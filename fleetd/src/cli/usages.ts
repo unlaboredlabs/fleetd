@@ -109,7 +109,7 @@ export const PROJECT_USAGE = `  project add [<path|github-url>] [--machine <id>]
   project add --new <name> [--machine <id>] [--dest <dir>] [--no-git] [--workspace <url>]
              start a new, empty bot: the machine makes its folder (~/fleetd/projects/<name>
              by default, or --dest; one that holds files is refused). A git repo with an empty
-             first commit, or a plain folder with --no-git; add a GitHub repo later with project repo add
+             first commit, or a plain folder with --no-git; project repo add adds GitHub's
   project list [--archived] [--machine <id>] [--ids] [--workspace <url>]
              each bot as <machine>/<bot>, its folder; --ids adds each bot's id
   project archive <machine>/<bot> [--workspace <url>]

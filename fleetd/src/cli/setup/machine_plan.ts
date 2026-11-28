@@ -18,7 +18,7 @@ import {
 /** How a person installs claude (node/runner/claude/version.rs `INSTALL`). */
 export const CLAUDE_INSTALL = ["curl -fsSL https://claude.ai/install.sh", "bash"].join(" | ");
 export const CLAUDE_SUPPORTED = ">=2.1.300, <2.2.0";
-export const CLAUDE_TESTED = "2.1.314";
+export const CLAUDE_TESTED = "2.1.332";
 const NODE_CONFIG_OWNED = ["hub", "machineId", "name", "claudeConfigDir"];
 
 export type MachineLayout = {

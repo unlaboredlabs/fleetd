@@ -75,7 +75,7 @@ describe("Administration › Machines' model", () => {
     const fix = { kind: "manual", label: "Let ada use KVM", command: "sudo usermod -aG kvm ada", on: "machine" } as const;
     const problems = problemsOf(
       [
-        check("laptop/claude_version", "ok", "claude 2.1.314"),
+        check("laptop/claude_version", "ok", "claude 2.1.332"),
         { ...check("laptop/android", "warn", "Android screens are off: /dev/kvm isn't readable by ada."), fix },
         check("laptop/desktop", "warn", "Linux desktops are off on laptop. Turn them on in Screens."),
         check("laptop/claude_login", "fail", "laptop: claude is not logged in, so its sessions can't start."),
