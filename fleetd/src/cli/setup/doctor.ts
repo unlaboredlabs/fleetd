@@ -32,10 +32,12 @@ export function cliKey(home: string): string {
   }
 }
 
-const again = (message: string): Failure => ({
-  message,
-  fix: "fleetd init (it starts the workspace and repairs its setup)",
-});
+/** A message that names its own fix (a damaged database) keeps it: `fleetd init` doesn't repair that. */
+const again = (message: string): Failure => {
+  const at = message.indexOf(". Fix: ");
+  if (at >= 0) return { message: message.slice(0, at), fix: message.slice(at + 7) };
+  return { message, fix: "fleetd init (it starts the workspace and repairs its setup)" };
+};
 
 /** The hub on this machine, with the CLI's own admin key. Throws a Failure. */
 export const connect = (home: string) => connectTo(home, undefined, "fleetd-doctor");

@@ -689,10 +689,11 @@ Stop what runs (kill -9 <pid> for one that didn't stop), then run the uninstall 
   # removes it, and linger with it.
   user_line=""
   if [ "$(uname -s)" = Linux ] && [ "$(id -un)" = fleetd ]; then
+    # Linger off first, or systemd starts the user's service manager again under userdel.
     off=""
-    [ ! -f /var/lib/systemd/linger/fleetd ] || off="loginctl disable-linger fleetd && "
+    [ ! -f /var/lib/systemd/linger/fleetd ] || off="loginctl disable-linger fleetd; "
     user_line="The user fleetd stays, with its home (repo clones, Claude Code, its gh login). As root, to remove it too:
-  pkill -u fleetd; ${off}userdel -r fleetd"
+  ${off}pkill -u fleetd; sleep 2; userdel -r fleetd"
   fi
   if [ -n "$kept" ]; then
     footer "Your data in ${kept} is still there; delete it yourself if you want it gone." "$user_line"

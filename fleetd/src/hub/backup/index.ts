@@ -87,7 +87,8 @@ export class Backups {
     if (newest) this.state.newest = newest;
   }
 
-  /** A check and a copy when the newest copy is a day old, or there is none; one at a time. */
+  /** A check and a copy when the newest copy is a day old, or there is none; one at a time. `run` checks always,
+   * and copies only when one is due. */
   runIfDue(): Promise<void> {
     const newest = this.state.newest;
     if (newest !== undefined && this.hub.clock.now() - newest.at < BACKUP_EVERY_MS) return Promise.resolve();
@@ -121,6 +122,9 @@ export class Backups {
     const ok = said.length === 1 && said[0] === "ok";
     this.state.checked = { at: now, ok, detail: ok ? "ok" : said.join("; ").slice(0, 400) };
     if (!ok) return failed("the database is damaged, so the copies from before stay as they are");
+    // A check at start makes no second copy the same day.
+    const newest = this.state.newest;
+    if (newest !== undefined && now - newest.at < BACKUP_EVERY_MS) return;
     const dir = backupDir(path);
     const need = dbBytes(path) + SPARE_BYTES;
     const free = freeBytes(dirname(path));
@@ -147,6 +151,20 @@ export class Backups {
   }
 }
 
+/** What to say when SQLite can't read the database at `dbPath` as one (`error`): that it's damaged, and the commands
+ * that put the newest copy in its place; undefined for any other error. */
+export function damagedDatabase(error: unknown, dbPath: string): string | undefined {
+  const code = String((error as { code?: unknown } | undefined)?.code ?? "");
+  if (!code.startsWith("SQLITE_CORRUPT") && !code.startsWith("SQLITE_NOTADB")) return undefined;
+  const newest = copies(backupDir(dbPath))[0];
+  const home = dirname(dbPath);
+  const restore =
+    newest === undefined
+      ? "it has no daily copy yet: export what can still be read with fleetd export, and import that into a fresh workspace"
+      : `put its newest copy (${day(newest.at)}) in place: cd ${home} && mv hub.sqlite hub.sqlite.damaged && rm -f hub.sqlite-wal hub.sqlite-shm && cp ${newest.file} hub.sqlite`;
+  return `the workspace's database ${dbPath} is damaged (${(error as Error).message}). Fix: stop the workspace; ${restore}; then start it again (docs: Moving a workspace › Restore from a daily copy)`;
+}
+
 const all = new WeakMap<Hub, Backups>();
 
 export function backups(hub: Hub): Backups {
@@ -163,8 +181,9 @@ export function start(hub: Hub): void {
   if (hub.db.path === undefined || hub.db.readonly) return;
   const b = backups(hub);
   const look = () => b.runIfDue();
+  // The first look checks the database even when no copy is due: a restart is when damage shows.
   const first = setTimeout(() => {
-    void look().catch((error) => console.warn("backup failed:", error));
+    void b.run().catch((error) => console.warn("backup failed:", error));
     every(hub, LOOK_EVERY_MS, look);
   }, FIRST_LOOK_MS);
   hub.shutdown.signal.addEventListener("abort", () => clearTimeout(first), { once: true });

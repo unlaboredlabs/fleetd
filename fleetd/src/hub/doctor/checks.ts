@@ -92,7 +92,7 @@ export function ghAuth(outcome: CmdOutcome, version?: CmdOutcome, installGh = "s
     return hubEntry(
       "gh_auth",
       "fail",
-      `The workspace's machine has ${ghOldText(v)}.`,
+      `On the workspace's machine, ${ghOldText(v)}.`,
       manual(`Install a current gh from GitHub's own packages (the distribution's is older), then run fleetd doctor again`, installGh),
     );
   }

@@ -30,7 +30,7 @@ test("doctor fails a gh older than the merge train needs, with GitHub's own inst
   const old = c.ghAuth(authed, ran("gh version 2.45.0 (2024-03-04)\nhttps://github.com/cli/cli/releases/tag/v2.45.0\n"), GH_APT);
   expect(old.status).toBe("fail");
   expect(old.message).toBe(
-    "The workspace's machine has gh 2.45.0 is too old for the merge train, which needs gh 2.53 or newer (gh pr update-branch): PRs wait to land and never merge.",
+    "On the workspace's machine, gh 2.45.0 is too old for the merge train, which needs gh 2.53 or newer (gh pr update-branch): PRs wait to land and never merge.",
   );
   expect(old.fix?.command).toBe(GH_APT);
   const fine = c.ghAuth(authed, ran("gh version 2.102.0 (2026-09-30)\n"));
@@ -122,9 +122,12 @@ test("the daily copy: checked first, copied whole for this user only, the newest
   const copy = new Database(first[0]!.file, { readonly: true });
   expect(copy.query("SELECT x FROM kept").all()).toEqual([{ x: "hello" }]);
   copy.close();
-  // Not due again within the day.
+  // Not due again within the day; a check at start still checks, and makes no second copy.
   now.ms += 3_600_000;
   await b.runIfDue();
+  expect(copies(dir).length).toBe(1);
+  await b.run();
+  expect(b.state.checked?.at).toBe(now.ms);
   expect(copies(dir).length).toBe(1);
   // A copy a day, the oldest past KEEP gone.
   for (let i = 1; i <= KEEP + 1; i++) {

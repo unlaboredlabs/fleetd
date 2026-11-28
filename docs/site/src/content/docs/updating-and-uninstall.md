@@ -92,7 +92,7 @@ If the installer made the user `fleetd` (a root install), that user stays, with 
 and its `gh` login. The uninstall's last line says how to remove it. As root:
 
 ```sh
-pkill -u fleetd; loginctl disable-linger fleetd; userdel -r fleetd
+loginctl disable-linger fleetd; pkill -u fleetd; sleep 2; userdel -r fleetd
 ```
 
 On the workspace, uninstalling names any machine that still runs this workspace's node. Run the same line there. A machine that
