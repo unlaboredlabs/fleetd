@@ -64,6 +64,7 @@ export async function ensureGh(list: Checklist, offer: (prompt: string) => Promi
       list.warn(TITLE, `${had}, and fleetd couldn't install it: ${got.why}. Bots on this machine can't add private repos until it is`, "install gh from https://cli.github.com, then run gh auth login");
       return;
     }
+    list.done(`Installing gh ${GH_VERSION}`, `at ${got.bin.replace(home(), "~")}: bots on this machine clone private repos through it`);
     found = { bin: got.bin, printed: `gh version ${GH_VERSION}` };
   }
   const bin = found.bin;

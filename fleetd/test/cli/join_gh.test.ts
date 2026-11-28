@@ -48,7 +48,7 @@ test("no gh, or one too old for the merge train, gets GitHub's own release; a pe
 test("nobody at the terminal: the login is left on the list with its line, and the join goes on", async () => {
   const list = quiet();
   await ensureGh(list, () => Promise.resolve(false), deps());
-  expect(list.items).toEqual([{ title: "gh", state: "skipped", detail: "not logged in" }]);
+  expect(list.items.map((i) => [i.title, i.state])).toEqual([[`Installing gh ${GH_VERSION}`, "done"], ["gh", "skipped"]]);
   expect(list.todos).toEqual([["log gh in so bots on this machine can add private repos", "/home/sam/.local/bin/gh auth login"]]);
 });
 
