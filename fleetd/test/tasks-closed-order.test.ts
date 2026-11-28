@@ -76,6 +76,8 @@ test("a lead's message to an ended task of a closed order is refused, saying why
   expect((refused as Error).message).toBe(
     "T1 can't go on: its order W1 is done, and its variables (its GitHub token among them) went with it.",
   );
+  // The lead is told to say plainly that a new agent starts (decision M), not that the old one can't.
+  expect((refused as Error & { fix?: string }).fix).toStartWith("Tell the person in one plain line that you'll start a new agent for it");
   expect(k.ports.sends).toEqual([]);
   expect(k.t.get("T1")?.state).toBe("done");
   k.hub.shutdown.abort();
