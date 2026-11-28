@@ -60,10 +60,13 @@ export function prGroup(state: ChangeState): StatusGroup {
   }
 }
 
-function prWhy(state: ChangeState): string | undefined {
+/** Why a PR stands where it does: its state's word, or for one landing the train's note on it, which says what it
+ * waits for and why its last pass failed (a gh too old to rebase it, GitHub refusing a merge). */
+function prWhy(c: Change): string | undefined {
+  if (prGroup(c.state) === "landing" && c.lastError !== undefined && c.lastError !== "") return c.lastError;
   return (
     { needs_rebase: "needs a rebase", ci_failed: "CI failed", refused: "refused by the train", abandoned: "abandoned" } as Record<string, string>
-  )[state];
+  )[c.state];
 }
 
 export function agentGroup(status: LaneStatus, pr: ChangeState | undefined, orderOpen: boolean): StatusGroup {
@@ -196,7 +199,7 @@ export function read(hub: Hub, r: ProjectRef, needsYou: boolean, now: number): [
     const change = reviewer ? undefined : changes.find((c) => lane.pr !== undefined && lane.pr.changeId === c.changeId);
     if (change) covered.add(change.changeId);
     const group = agentGroup(lane.status, change?.state, open.has(task.workstreamId));
-    const why = lane.statusReason ?? (change ? prWhy(change.state) : undefined);
+    const why = lane.statusReason ?? (change ? prWhy(change) : undefined);
     const at = [task.createdAt, task.startedAt, task.endedAt, change?.updatedAt]
       .filter((t): t is string => t !== undefined)
       .reduce((best, t) => (ms(t) > ms(best) ? t : best), task.createdAt);
@@ -211,7 +214,7 @@ export function read(hub: Hub, r: ProjectRef, needsYou: boolean, now: number): [
   }
   for (const c of changes) {
     if (covered.has(c.changeId) || (c.taskId !== undefined && listed.has(c.taskId))) continue;
-    const why = prWhy(c.state);
+    const why = prWhy(c);
     items.push({ at: c.updatedAt, group: prGroup(c.state), pr: prOf(c), title: line(c.branch, TITLE), ...(why ? { why: line(why, WHY) } : {}) });
   }
   let asks = 0;

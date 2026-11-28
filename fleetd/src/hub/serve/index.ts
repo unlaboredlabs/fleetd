@@ -5,6 +5,7 @@ import { listeners } from "../../cli/setup/shared.ts";
 import { refreshOwnUnit } from "../../cli/setup/units.ts";
 import { closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { databaseTrouble } from "../backup/index.ts";
 import { startAll } from "./loops.ts";
 import { registerAll } from "./areas.ts";
 import { systemClock } from "../../shared/clock.ts";
@@ -205,6 +206,11 @@ export async function hubStart(argv: string[]): Promise<number> {
   try {
     built = build(home, options.listen);
   } catch (error) {
+    const trouble = databaseTrouble(error, join(home, "hub.sqlite"));
+    if (trouble !== undefined) {
+      process.stderr.write(`fleetd: ${trouble}\n`);
+      return 1;
+    }
     if (!(error instanceof MigrationFailed)) throw error;
     process.stderr.write(`fleetd: ${error.message}\n`);
     return 1;

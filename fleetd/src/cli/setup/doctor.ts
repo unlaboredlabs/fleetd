@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { ArgError, parse } from "../args.ts";
 import { type Failure, readSetup, resolveHome, writePrivate } from "../common.ts";
 import { McpClient } from "../mcp_client.ts";
+import { databaseTrouble } from "../../hub/backup/index.ts";
 import { createKey, keyWorks, openHub } from "../store.ts";
 import * as versions from "../versions.ts";
 import { Checklist, type State } from "./checklist.ts";
@@ -32,10 +33,12 @@ export function cliKey(home: string): string {
   }
 }
 
-const again = (message: string): Failure => ({
-  message,
-  fix: "fleetd init (it starts the workspace and repairs its setup)",
-});
+/** A message that names its own fix (a damaged database) keeps it: `fleetd init` doesn't repair that. */
+const again = (message: string): Failure => {
+  const at = message.indexOf(". Fix: ");
+  if (at >= 0) return { message: message.slice(0, at), fix: message.slice(at + 7) };
+  return { message, fix: "fleetd init (it starts the workspace and repairs its setup)" };
+};
 
 /** The hub on this machine, with the CLI's own admin key. Throws a Failure. */
 export const connect = (home: string) => connectTo(home, undefined, "fleetd-doctor");
@@ -47,7 +50,7 @@ export async function connectTo(home: string, hub: string | undefined, client: s
   try {
     key = cliKey(home);
   } catch (error) {
-    throw again((error as Error).message);
+    throw again(databaseTrouble(error, join(home, "hub.sqlite")) ?? (error as Error).message);
   }
   return connectWith(home, hub, client, key);
 }
