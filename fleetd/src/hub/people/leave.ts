@@ -43,7 +43,12 @@ export async function removeFromWorkspace(hub: Hub, id: string, by?: Person): Pr
   // Their devices' open app connections close now, not at their next call.
   hub.auth.revokedSome();
   await leave(hub, refOf(person));
-  const summary = by === undefined ? `${person.name} was removed from the workspace` : `${by.name} removed ${person.name} from the workspace`;
+  const summary =
+    by === undefined
+      ? `${person.name} was removed from the workspace`
+      : by.personId === person.personId
+        ? `${person.name} left the workspace`
+        : `${by.name} removed ${person.name} from the workspace`;
   announce(hub, change("removed", refOf(person), by === undefined ? undefined : refOf(by)), summary);
   return removed;
 }

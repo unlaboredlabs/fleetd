@@ -12882,6 +12882,12 @@
         "person_avatar_set.output": {
           "$ref": "#/$defs/PersonAvatarSetOutput"
         },
+        "person_leave.input": {
+          "$ref": "#/$defs/PersonLeaveInput"
+        },
+        "person_leave.output": {
+          "$ref": "#/$defs/PersonRemoveOutput"
+        },
         "person_name_set.input": {
           "$ref": "#/$defs/PersonNameSetInput"
         },
@@ -13808,6 +13814,8 @@
         "person_avatar_get.output",
         "person_avatar_set.input",
         "person_avatar_set.output",
+        "person_leave.input",
+        "person_leave.output",
         "person_name_set.input",
         "person_name_set.output",
         "person_remove.input",
@@ -16377,6 +16385,10 @@
     "PersonId": {
       "pattern": "^p_[a-z2-7]{8}$",
       "type": "string"
+    },
+    "PersonLeaveInput": {
+      "description": "Leaving the workspace yourself: the caller's own person, from one of their devices.",
+      "type": "object"
     },
     "PersonNameSetInput": {
       "properties": {

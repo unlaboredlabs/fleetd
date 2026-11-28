@@ -6356,6 +6356,9 @@ export type PersonRef = {
   personId: PersonId;
 };
 
+/** Leaving the workspace yourself: the caller's own person, from one of their devices. */
+export type PersonLeaveInput = { [key: string]: unknown };
+
 export type PersonRemoveInput = {
   personId: PersonId;
 };
@@ -11668,6 +11671,7 @@ export interface ToolMap {
   people_list: { input: PeopleListInput; output: PeopleListOutput };
   person_avatar_get: { input: PersonAvatarGetInput; output: ProjectAvatarGetOutput };
   person_avatar_set: { input: PersonAvatarSetInput; output: PersonAvatarSetOutput };
+  person_leave: { input: PersonLeaveInput; output: PersonRemoveOutput };
   person_name_set: { input: PersonNameSetInput; output: PersonNameSetOutput };
   person_remove: { input: PersonRemoveInput; output: PersonRemoveOutput };
   person_set: { input: PersonSetInput; output: PersonSetOutput };
