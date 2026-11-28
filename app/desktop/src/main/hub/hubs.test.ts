@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { HubFrame } from "../../shared/hub";
 import { saveCredentials, type CredentialEnv } from "./credentials";
 import type { FixtureFile } from "./fixture";
-import { HUB_LIST, HUB_LIST_BAD, Hubs, RECOVERED_NOTE } from "./hubs";
+import { HUB_LIST, HUB_LIST_BAD, Hubs, RECOVERED_NOTE, revokeOwnKey } from "./hubs";
 import type { Transport } from "./transport";
 
 const dirs: string[] = [];
@@ -223,5 +223,37 @@ describe("hubs", () => {
       ["h2", "retrying"],
     ]);
     hubs.stop();
+  });
+});
+
+// Mac S2: Remove forgot the key here, and the workspace kept accepting it.
+describe("revokeOwnKey", () => {
+  it("signs this device's own key out: people_list names it, device_revoke revokes it", async () => {
+    const calls: Array<{ tool: string; input: unknown }> = [];
+    const service = {
+      call: (r: { tool: string; input: unknown }) => {
+        calls.push({ tool: r.tool, input: r.input });
+        return Promise.resolve({ ok: true as const, output: r.tool === "people_list" ? { people: [], devices: [], invites: [], thisDevice: "key_abc" } : {} });
+      },
+    };
+    expect(await revokeOwnKey(service as never)).toBe(true);
+    expect(calls).toEqual([
+      { tool: "people_list", input: {} },
+      { tool: "device_revoke", input: { keyId: "key_abc" } },
+    ]);
+  });
+
+  it("is false when the workspace can't be reached or names no device, and revokes nothing", async () => {
+    const offline = { call: () => Promise.resolve({ ok: false as const, error: { code: "offline", message: "offline" } }) };
+    expect(await revokeOwnKey(offline as never)).toBe(false);
+    const calls: string[] = [];
+    const older = {
+      call: (r: { tool: string }) => {
+        calls.push(r.tool);
+        return Promise.resolve({ ok: true as const, output: { people: [], devices: [], invites: [] } });
+      },
+    };
+    expect(await revokeOwnKey(older as never)).toBe(false);
+    expect(calls).toEqual(["people_list"]);
   });
 });

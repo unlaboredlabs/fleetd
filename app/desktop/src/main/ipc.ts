@@ -97,7 +97,10 @@ export const registerIpc = (
   handle(IPC.hubCacheRead, (_event, id) => hubs.get(id)?.cacheRead() ?? null);
   handle(IPC.hubCacheWrite, (_event, id, text) => hubs.get(id)?.cacheWrite(text));
   handle(IPC.hubConnect, (_event, { target, ...request }) => hubs.connect(request, target));
-  handle(IPC.hubForget, (_event, id) => hubs.remove(id));
+  // Signed out there first (its key revoked), so Remove cuts this device off and doesn't only blank it.
+  handle(IPC.hubForget, async (_event, id) => {
+    await hubs.signOutAndRemove(id);
+  });
   handle(IPC.secretSubmit, (_event, id, request) => submitSecret(request, call(id)));
   handle(IPC.projectEnvSubmit, (_event, id, request) => submitProjectEnv(request, call(id)));
   handle(IPC.mcpServerSubmit, (_event, id, request) => submitMcpServer(request, call(id)));

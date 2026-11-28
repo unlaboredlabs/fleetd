@@ -41,9 +41,9 @@ electronFuses:
 electronDownload:
   force: false
   checksums:
-    electron-v44.9.0-darwin-arm64.zip: 12d873a5ae98a6598e730402e9278c5d132e97ea1a4405a7713bec2a3e83921f
-    electron-v44.9.0-darwin-x64.zip: fd9d60a1d6cbe98105c3cdd345f7dcca0961364650e6fbbf49d13e58b0f34786
-    electron-v44.9.0-linux-x64.zip: ecced7ecb55697f92ca870939c5988557faa8acd8c222c232cae5913d318c8b9
+    electron-v44.11.6-darwin-arm64.zip: f92c65506d697687d958ded5c1049272b664e032eb58e3b1f384cce3e3edbc1c
+    electron-v44.11.6-darwin-x64.zip: d9458c5a75594fb2aac080b783cf7100290158b6ac9fbdb0e147cec3a591c81d
+    electron-v44.11.6-linux-x64.zip: 0852ee34438a1f9590e1cd9641dcd7e81073f480eb540bb1f192838916e5fcde
 extraResources:
   - from: build/app-update.yml
     to: app-update.yml

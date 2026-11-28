@@ -8,6 +8,7 @@ import { IPC } from "../shared/channels";
 import { asError } from "../shared/scrub";
 import { AppLog, diagnostics } from "./applog";
 import { reportMail } from "../shared/support";
+import { offerMoveToApplications } from "./moveToApplications";
 import { RELEASE_BUILD } from "./build";
 import { fixtureRequest, loadFixture } from "./hub/fixture";
 import { fromEnv } from "./hub/credentials";
@@ -237,8 +238,10 @@ const createWindow = (mode: HubsMode): BrowserWindow => {
   return win;
 };
 
-void app.whenReady().then(() => {
+void app.whenReady().then(async () => {
   if (!primary) return;
+  // Outside /Applications it can't update itself (Mac S3): asked once, and moving relaunches it from there.
+  if (await offerMoveToApplications({ release: RELEASE_BUILD, fixture: process.env["FLEETD_FIXTURE"] !== undefined })) return;
   lockSession(join(import.meta.dirname, "../renderer"));
   // Every window has spellcheck off; this keeps the session from setting up (and fetching) dictionaries anyway.
   session.defaultSession.setSpellCheckerEnabled(false);
