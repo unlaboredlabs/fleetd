@@ -5,12 +5,13 @@
 // comes here as a message (ARTIFACT_LINK) with the page's key, which only main's first script in the page holds, and
 // opens in the browser as a Markdown link does: the page's own scripts can't open anything.
 import { useEffect, useRef, useState } from "react";
+import type { ArtifactSource } from "../../../preload/api";
 import { linkOf } from "../../../shared/artifactLink";
 import { useDataLayer } from "../../src/data/react";
 import { Button, Text } from "../../ui";
 import s from "./artifacts.module.css";
 
-export function HtmlFrame({ html, title }: { html: string; title: string }) {
+export function HtmlFrame({ html, title, source }: { html: string; title: string; source?: ArtifactSource }) {
   // The address main gave for the page it was handed; none while it answers for a new one.
   const [framed, setFramed] = useState<{ html: string; url: string; key: string } | { html: string; failed: true } | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -18,7 +19,7 @@ export function HtmlFrame({ html, title }: { html: string; title: string }) {
   const { hub } = useDataLayer();
   useEffect(() => {
     let live = true;
-    window.fleetd.artifactFrame(html, hub).then(
+    window.fleetd.artifactFrame(html, hub, source).then(
       ({ url, key }) => {
         if (live) setFramed({ html, url, key });
       },
@@ -29,6 +30,8 @@ export function HtmlFrame({ html, title }: { html: string; title: string }) {
     return () => {
       live = false;
     };
+    // `source` names the same page as `html`: a new one comes with new html.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [html, hub, attempt]);
   const shown = framed?.html === html ? framed : null;
   const key = shown !== null && "key" in shown ? shown.key : null;

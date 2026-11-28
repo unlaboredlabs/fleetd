@@ -30,6 +30,7 @@ import { fixtureMacPorts } from "./macSetupFixture";
 import { isOwnPage } from "./security";
 import type { SessionWindows } from "./sessionWindow";
 import type { Updates } from "./updater";
+import { desktopPlatform, ErrorReports, reportOf, routeHub } from "../shared/errorReport";
 
 /** Only our own top-level page may call main: not a subframe, not a local file, not a page navigated elsewhere. */
 const trustedSender = (event: IpcMainInvokeEvent): boolean => {
@@ -301,6 +302,22 @@ export const registerIpc = (
   handle(IPC.appLog, (_event, { what, route, ...error }) => {
     frame.log.write({ source: "window", what, route, error });
   });
+  // Each error the log takes goes to the person's workspace too (shared/errorReport.ts): the one the screen names, else
+  // the first. Not a fixture's, which is no workspace.
+  if (fixtureRequest(process.env, RELEASE_BUILD).kind !== "fixture") {
+    const reports = new ErrorReports((id, errors) => {
+      const to = id !== null && hubs.get(id) !== undefined ? id : hubs.list()[0]?.id;
+      return to === undefined ? Promise.resolve() : call(to)("app_error_report", { errors });
+    });
+    const build = { platform: desktopPlatform(process.platform), build: app.getVersion(), os: process.getSystemVersion(), home: app.getPath("home") };
+    frame.log.onWrite((entry) => {
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      const [width = 0, height = 0] = win === undefined || win.isDestroyed() ? [] : win.getContentSize();
+      // The window's page dying (main/recovery.ts) is the app ending under the person.
+      const fatal = /^The window's page died/u.test(entry.what);
+      reports.add(reportOf({ ...entry, window: { width, height }, fatal }, build, Date.now()), routeHub(entry.route));
+    });
+  }
   handle(IPC.updatesState, () => frame.updates.state());
   handle(IPC.updatesCheck, () => frame.updates.check());
   handle(IPC.updatesInstall, () => frame.updates.install());

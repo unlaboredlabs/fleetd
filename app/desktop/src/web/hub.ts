@@ -8,6 +8,7 @@ import type { CallRequest, ChatScope, OrderFocus } from "../shared/ipc";
 import { HubClient } from "../main/hub/client";
 import { H264_CONFIG } from "../shared/h264";
 import type { Connection, ConnectionEvents, Transport } from "../main/hub/link";
+import type { EarlySocket } from "./first";
 
 /** What the cloud answers on the web socket alone: a browser can't send a WebSocket ping, nor see one. */
 const PING = JSON.stringify({ t: "ping" });
@@ -23,36 +24,61 @@ const withFeatures = (url: string, headers: Readonly<Record<string, string>> | u
 };
 
 /**
+ * The socket index.html's first script opened to `url` (first.ts), still open and not taken yet, now the caller's; null
+ * when there is none, or it was for another address.
+ */
+export const takeEarlySocket = (url: string): EarlySocket | null => {
+  if (typeof window === "undefined") return null;
+  const early = window.fleetdSocket ?? null;
+  if (early === null || early.url !== url || early.closed !== null) return null;
+  window.fleetdSocket = null;
+  return early;
+};
+
+/**
  * The browser's WebSocket as the client's transport. Its `authorization` header is dropped: the cookie goes on the
- * upgrade by itself. A Binary frame can only be one this page didn't ask for, so it drops the link.
+ * upgrade by itself. A Binary frame can only be one this page didn't ask for, so it drops the link. The first dial to
+ * the first team takes the socket the page's first script opened, with what it heard meanwhile (first.ts).
  */
 export const browserTransport =
   (Socket: typeof WebSocket = WebSocket): Transport =>
   (url: string, events: ConnectionEvents, headers?: Readonly<Record<string, string>>): Connection => {
     let closed = false;
+    /** Read through a call: a frame heard can close the link (a Binary one). */
+    const isClosed = () => closed;
     const close = (code: number, reason: string) => {
       if (closed) return;
       closed = true;
       events.onClose(code, reason);
     };
+    const target = withFeatures(url, headers);
+    const early = takeEarlySocket(target);
     let socket: WebSocket;
     try {
-      socket = new Socket(withFeatures(url, headers));
+      socket = early?.socket ?? new Socket(target);
     } catch (error) {
       queueMicrotask(() => close(1006, error instanceof Error ? error.message : String(error)));
       return { send: () => undefined, ping: () => undefined, close: () => close(1006, "closed by the app"), wholeFrames: true };
     }
-    socket.binaryType = "arraybuffer";
-    socket.onopen = () => events.onOpen();
-    socket.onmessage = (e: MessageEvent) => {
+    const heard = (data: unknown) => {
       events.onHeard();
-      if (typeof e.data === "string") events.onText(e.data);
+      if (typeof data === "string") events.onText(data);
       else {
         socket.close(1003, "binary frames aren't read here");
         close(1006, "the workspace sent a frame this page can't read");
       }
     };
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () => events.onOpen();
+    socket.onmessage = (e: MessageEvent) => heard(e.data);
     socket.onclose = (e: CloseEvent) => close(e.code, e.reason);
+    // What it heard before it was taken, once the caller holds the connection (as a new socket's events come later).
+    if (early !== null && early.opened)
+      queueMicrotask(() => {
+        if (isClosed()) return;
+        events.onOpen();
+        for (const data of early.heard.splice(0)) if (!isClosed()) heard(data);
+      });
     const open = () => socket.readyState === Socket.OPEN;
     return {
       send: (text) => {
