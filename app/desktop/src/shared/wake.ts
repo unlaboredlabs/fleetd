@@ -30,7 +30,7 @@ export type Wake =
    * waits to. */
   | { readonly phase: "working"; readonly retry?: { readonly reason: string; readonly since: number; readonly at?: number } }
   /** Its first words stream: the bot stays in the reply's place until the reply is whole. */
-  | { readonly phase: "writing" }
+  | { readonly phase: "writing"; readonly words?: number }
   /** Your message is in and the lead hasn't started on it yet: since when you sent it (hub epoch ms; undefined: just now). */
   | { readonly phase: "received"; readonly since: number | undefined }
   /** The lead can't take your message now, or (`start`) its start waits on something no try fixes, the team's billing:
@@ -130,7 +130,7 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
   // The bot stays in the reply's place for the whole of its lead's turn (W949): after its first words too, and on a
   // turn of its own (an agent's news, an automation), its step beside it in plain words. A reply streaming has it too.
   if (i.working || i.writing) {
-    if (i.writing || a?.kind === "writing") return { phase: "writing" };
+    if (i.writing || a?.kind === "writing") return a?.kind === "writing" && (a.words ?? 0) > 0 ? { phase: "writing", words: a.words } : { phase: "writing" };
     if (a?.kind === "retrying") {
       const at = ms(a.retryAt);
       return { phase: "working", ...(i.activitySince === undefined ? {} : { retry: { reason: a.reason, since: i.activitySince, ...(at === undefined ? {} : { at }) } }) };
@@ -173,9 +173,14 @@ export const turnClock = (ms: number): string => {
  */
 export const workingLine = (w: Wake, doing: string | undefined, since: number | undefined, nowMs: number): { readonly words: string; readonly count?: string } | undefined => {
   if (!atWork(w)) return undefined;
-  const words = w.phase === "writing" ? "Writing" : (doing ?? (w.phase === "thinking" ? "Thinking" : "Working"));
+  const words = w.phase === "writing" ? writingWords(w.words) : (doing ?? (w.phase === "thinking" ? "Thinking" : "Working"));
   return since === undefined ? { words } : { words, count: turnClock(nowMs - since) };
 };
+
+/** While the lead's reply streams (decision J, until the words themselves stream): "Writing… 120 words", so a long
+ * reply reads as on its way, not stuck; "Writing" before its first word, and from a hub that doesn't count them. */
+export const writingWords = (words: number | undefined): string =>
+  words === undefined || words <= 0 ? "Writing" : `Writing… ${words.toLocaleString("en-US")} ${words === 1 ? "word" : "words"}`;
 
 /** The bot's pose in the reply's place: still asleep until it stirs, heavy-lidded while its computer starts, eyes open
  * for its files, then the lead's own looks. */

@@ -290,6 +290,11 @@ describe("the bot in the reply's place on every turn", () => {
     const writing = some({ working: true, waiting: true, writing: true });
     expect(writing).toEqual({ phase: "writing" });
     expect(workingLine(writing, "Editing a.ts", T, T + 190_000)).toEqual({ words: "Writing", count: "3:10" });
+    // A long reply on its way says how far it is (decision J).
+    const long = some({ working: true, waiting: true, activity: { kind: "writing", words: 1240 } });
+    expect(long).toEqual({ phase: "writing", words: 1240 });
+    expect(workingLine(long, undefined, T, T + 12_000)).toEqual({ words: "Writing… 1,240 words", count: "0:12" });
+    expect(workingLine({ phase: "writing", words: 1 }, undefined, undefined, T)).toEqual({ words: "Writing… 1 word" });
     // Anything else is wakeWords' to say.
     expect(atWork(received)).toBe(false);
     expect(workingLine(received, undefined, T, T)).toBeUndefined();

@@ -356,6 +356,8 @@ export type Activity = {
   kind: "planning";
 } | {
   kind: "writing";
+  /** Words of the message streaming now, so the apps can say how far the reply is ("Writing… 120 words"). Absent before its first word, and from older hubs. */
+  words?: number;
 } | {
   kind: "thinking";
 } | {
