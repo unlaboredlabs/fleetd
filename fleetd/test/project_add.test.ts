@@ -26,7 +26,7 @@ const added = (k: ReturnType<typeof kit>) => events(k.hub).page(0, ["project.add
 /** The approval mode `project_approvals` reports for a project on devbox, read by Ada. */
 const mode = async (k: ReturnType<typeof kit>, projectId: unknown) => (await k.ok(person, "project_approvals", { machineId: "devbox", projectId })).approvals.mode;
 
-test("a new bot gets a folder under the bots root and no repo", async () => {
+test("a new bot gets a folder under the bots root, made a git repo so its agents can write", async () => {
   const k = kit();
   const n = await node(k, ["repos", "folder_make"]);
   gh(k, {});
@@ -36,17 +36,18 @@ test("a new bot gets a folder under the bots root and no repo", async () => {
   // An older app still sends onlyMe: it is ignored, without an error (D491).
   const out = await k.ok(person, "project_add", { machineId: "devbox", create: true, title: "Field Notes", onlyMe: true });
   const path = `${ROOT}/field-notes`;
-  expect([out.path, out.created, out.inspect.leadNeeds]).toEqual([path, true, FOLDER_NEEDS]);
+  expect([out.path, out.created]).toEqual([path, true]);
+  expect(out.inspect.leadNeeds).toStartWith("no GitHub remote");
   expect(out.next).toContain("project_repo_add");
   // Checked first, then made; then registered under its title.
   expect(n.calls.filter((c) => c.op === "folder_make")).toEqual([
     { op: "folder_make", path, gitInit: false, dryRun: true },
-    { op: "folder_make", path, gitInit: false, dryRun: false },
+    { op: "folder_make", path, gitInit: true, dryRun: false },
   ]);
   expect(n.calls.find((c) => c.op === "project_upsert")).toMatchObject({ title: "Field Notes", workspaceRoot: path });
   await settle();
   const r = { machineId: "devbox", projectId: out.projectId };
-  expect(repos.of(k.hub.db.conn, r)).toEqual([]);
+  expect(repos.of(k.hub.db.conn, r)).toHaveLength(1);
   expect(store(k.hub).projectGet(r)?.title).toBe("Field Notes");
   // A plain folder is open like any project (D491): another person and an agent's key list it, with no Only me or owner.
   expect(k.hub.db.conn.query("SELECT 1 FROM project_settings WHERE only_me = 1").get()).toBeNull();
@@ -65,11 +66,11 @@ test("a new bot gets a folder under the bots root and no repo", async () => {
   const made = store(k.hub).projectGet(r);
   expect([made?.avatarShape ?? "pebble", made?.avatarColor ?? "grey"]).toEqual([look.shape, look.color]);
   const event = added(k).at(-1);
-  expect(event?.summary).toBe(`Field Notes added on devbox: ${FOLDER_NEEDS}`);
+  expect(event?.summary).toStartWith("Field Notes added on devbox: no GitHub remote");
   expect(event?.data).toMatchObject({ title: "Field Notes", path, created: true });
 });
 
-test("a folder given is made there, git init runs only when asked, and a full one is refused", async () => {
+test("a folder given is made there, kept plain when asked, and a full one is refused", async () => {
   const k = kit();
   const n = await node(k, ["repos", "folder_make"]);
   gh(k, {});
@@ -78,11 +79,11 @@ test("a folder given is made there, git init runs only when asked, and a full on
   expect(dry.projectId).toBeUndefined();
   expect(dry.next).toBe(`project_add with create makes ${ROOT}/site on devbox, a new bot.`);
   expect(n.calls.map((c) => c.op)).toEqual(["repo_scan", "folder_make"]);
-  const site = await k.ok(operate, "project_add", { machineId: "devbox", create: true, path: "/home/me/work/site/", gitInit: true });
+  const site = await k.ok(operate, "project_add", { machineId: "devbox", create: true, path: "/home/me/work/site/", gitInit: false });
   expect(site.path).toBe("/home/me/work/site");
-  expect(site.inspect.leadNeeds).toStartWith("no GitHub remote");
+  expect(site.inspect.leadNeeds).toBe(FOLDER_NEEDS);
   expect(n.calls.find((c) => c.op === "project_upsert")).toMatchObject({ title: "site" });
-  expect(repos.of(k.hub.db.conn, { machineId: "devbox", projectId: site.projectId })).toHaveLength(1);
+  expect(repos.of(k.hub.db.conn, { machineId: "devbox", projectId: site.projectId })).toEqual([]);
   // With a repo and an agent's key too: any new project starts in YOLO.
   expect(await mode(k, site.projectId)).toBe("yolo");
   // A name with nothing to keep still gets a folder.

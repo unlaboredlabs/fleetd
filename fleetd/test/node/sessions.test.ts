@@ -243,6 +243,8 @@ test("windows, items, spans and the bot calls answer from the store and the chec
   const made = join(home.dir, "made");
   expect(await ok("folder_make", { path: made, gitInit: true })).toEqual({ kind: "folder", path: made });
   expect(existsSync(join(made, ".git"))).toBe(true);
+  // With an empty first commit, so a writer has a branch to start from.
+  expect(spawnSync("git", ["-C", made, "rev-list", "--count", "HEAD"]).stdout.toString().trim()).toBe("1");
   expect((await call("folder_make", { path: repo })).result).toMatchObject({ err: { message: expect.stringContaining("folder not empty: ") } });
   expect((await ok("repo_inspect", { path: repo })).defaultBranch).toBe("main");
   // repo_scan reads the user's home: here, the test's own.

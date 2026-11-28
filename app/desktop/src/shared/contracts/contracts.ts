@@ -6780,7 +6780,7 @@ export type ProjectAddInput = {
   /** With `url`: clone here instead of `<cloneRoot>/<name>`. */
   dest?: string;
   dryRun?: boolean;
-  /** With `create`: `git init` the new folder. Absent: a plain folder with no git. */
+  /** With `create`: false keeps the new folder plain, with no git. Absent: a git repo with an empty first commit, so agents can write there. */
   gitInit?: boolean;
   /** Absent: the best worker (see `project_discover.best`). */
   machineId?: MachineId;

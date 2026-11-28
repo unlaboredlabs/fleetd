@@ -272,7 +272,7 @@ fleetd project add [<path|github-url>] [--machine <id>] [--title <t>] [--dest <d
 Start a new, empty bot: the machine makes its folder (`~/fleetd/projects/<name>` by default, or `--dest`; one that holds files is refused).
 
 ```text
-fleetd project add --new <name> [--machine <id>] [--dest <dir>] [--git-init] [--workspace <url>]
+fleetd project add --new <name> [--machine <id>] [--dest <dir>] [--no-git] [--workspace <url>]
 ```
 
 ### fleetd project list {#project-list}

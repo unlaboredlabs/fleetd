@@ -1138,7 +1138,7 @@ export class SessionService {
     }
     if (!dryRun) {
       mkdirSync(dir, { recursive: true });
-      if (gitInit) await worktree.git(dir, ["init"]);
+      if (gitInit) await worktree.initWithCommit(dir);
     }
     return { kind: "folder", path: dir };
   }

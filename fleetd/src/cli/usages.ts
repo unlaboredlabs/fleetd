@@ -106,10 +106,10 @@ export const PROJECT_USAGE = `  project add [<path|github-url>] [--machine <id>]
              or a GitHub repo cloned onto one (the least busy worker by default), with progress;
              then its CI, merge rules and what the lead will need. No argument: pick one.
              Everyone in the workspace sees and uses it, as every bot
-  project add --new <name> [--machine <id>] [--dest <dir>] [--git-init] [--workspace <url>]
+  project add --new <name> [--machine <id>] [--dest <dir>] [--no-git] [--workspace <url>]
              start a new, empty bot: the machine makes its folder (~/fleetd/projects/<name>
-             by default, or --dest; one that holds files is refused). A plain folder with no
-             repo, unless --git-init; add a repo later with project repo add
+             by default, or --dest; one that holds files is refused). A git repo with an empty
+             first commit, or a plain folder with --no-git; add a GitHub repo later with project repo add
   project list [--archived] [--machine <id>] [--ids] [--workspace <url>]
              each bot as <machine>/<bot>, its folder; --ids adds each bot's id
   project archive <machine>/<bot> [--workspace <url>]

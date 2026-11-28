@@ -17710,7 +17710,7 @@
           "type": "boolean"
         },
         "gitInit": {
-          "description": "With `create`: `git init` the new folder. Absent: a plain folder with no git.",
+          "description": "With `create`: false keeps the new folder plain, with no git. Absent: a git repo with an empty first commit, so agents can write there.",
           "type": "boolean"
         },
         "machineId": {
