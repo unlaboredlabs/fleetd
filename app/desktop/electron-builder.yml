@@ -38,6 +38,9 @@ electronFuses:
 # (.github/actions/electron-cache) packing makes no request, so an outage of GitHub's release downloads doesn't fail
 # it. `force` (false, the default) makes these @electron/get's options, which pass the sums on. A test keeps them the
 # installed Electron's (src/main/electronDownload.test.ts).
+# Electron's and Chromium's licences, copied from the Electron zip just unpacked into Resources/licenses
+# (scripts/electronLicences.ts): node_modules/electron/dist is empty until Electron first runs.
+afterExtract: ./scripts/electronLicences.ts
 electronDownload:
   force: false
   checksums:
@@ -47,13 +50,10 @@ electronDownload:
 extraResources:
   - from: build/app-update.yml
     to: app-update.yml
-  # Open-source notices, in Resources/licenses (Help › Open Source Licences): Electron's and Chromium's, the Geist
-  # font's, the code adapted into the app, and what each bundle carries (electron.vite.config.ts `license`), since
-  # bundling strips the packages' own LICENSE files. The main process's other packages ship with theirs in the asar.
-  - from: node_modules/electron/dist/LICENSE
-    to: licenses/Electron-LICENSE.txt
-  - from: node_modules/electron/dist/LICENSES.chromium.html
-    to: licenses/LICENSES.chromium.html
+  # Open-source notices, in Resources/licenses (Help › Open Source Licences): the Geist font's, the code adapted into
+  # the app, and what each bundle carries (electron.vite.config.ts `license`), since bundling strips the packages' own
+  # LICENSE files; Electron's and Chromium's come from its unpacked zip (afterExtract). The main process's other
+  # packages ship with theirs in the asar.
   - from: src/renderer/ui/fonts/OFL-Geist.txt
     to: licenses/OFL-Geist.txt
   - from: THIRD_PARTY_NOTICES.md
