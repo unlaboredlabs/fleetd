@@ -44,6 +44,8 @@ let bare: boolean;
 let role: "owner" | "member";
 /** A fleetd cloud team, whose GitHub isn't connected: project_discover's GitHub says so. */
 let cloud: boolean;
+/** Set, project_discover answers only once it is called: the machines still being looked for. */
+let looking: (() => void) | undefined;
 
 beforeEach(() => {
   host = document.createElement("div");
@@ -55,6 +57,7 @@ beforeEach(() => {
   bare = false;
   role = "owner";
   cloud = false;
+  looking = undefined;
   window.location.hash = "#/projects/add";
   vi.stubGlobal("fleetd", {
     platform: "linux",
@@ -84,6 +87,10 @@ const render = async () => {
       calls.push({ tool, input });
       if (tool === "hub_info") return Promise.resolve({ ok: true, output: { version: "1", protocol: 1, busy: [], me: { personId: "p_aaaaaaaa", name: "Sam", role, createdAt: AT } } });
       if (tool === "project_discover" && bare) return Promise.resolve({ ok: true, output: { machines: [], github: { owners: [], repos: [] } } });
+      if (tool === "project_discover" && looking !== undefined) {
+        const machine = { machineId: "devbox", online: true, cloneRoot: "/home/w/src", repos: [], projectsRoot: ROOT };
+        return new Promise((resolve) => (looking = () => resolve({ ok: true, output: { machines: [machine], github: { owners: [], repos: [] }, best: "devbox" } })));
+      }
       if (tool === "project_discover") {
         const machine = { machineId: "devbox", online: true, cloneRoot: "/home/w/src", repos: cloud ? [] : [{ path: "/home/w/code/notes-cli", name: "notes-cli" }], ...(projectsRoot ? { projectsRoot } : {}) };
         const other = { machineId: "buildbox", online: true, cloneRoot: "/home/b/src", repos: [], projectsRoot: "/home/b/fleetd/projects" };
@@ -218,6 +225,23 @@ describe("New bot", () => {
     await render();
     expect(document.querySelector("[data-nothing-runs]")?.textContent).toBe("Nothing runs agents yet. Ask an owner or admin to connect a computer.");
     expect(button("Connect a computer")).toBeUndefined();
+  });
+
+  // Performance S5: Create pressed in the ~2 s before the machines were read said nothing that runs agents was online.
+  it("Create pressed while the machines are still being looked for waits for them, then makes the bot", async () => {
+    looking = () => undefined;
+    await render();
+    await type(field("Name"), "Trail log");
+    await key(field("Name"), "Enter");
+    expect(document.querySelector("[data-looking]")?.textContent).toBe("Looking for machines…");
+    expect(document.body.textContent).not.toContain("Nothing that runs agents");
+    expect(madeWith()).toEqual([]);
+    await act(async () => {
+      looking?.();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await settle();
+    expect(madeWith()).toEqual([["project_add", { machineId: "devbox", create: true, title: "Trail log" }]]);
   });
 
   it("makes a bot with no repo from just a name, in a folder the hub makes", async () => {
