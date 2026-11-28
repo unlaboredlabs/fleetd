@@ -11,6 +11,7 @@ import type {
   GithubApp,
   OnePasswordTest,
 } from "../../shared/contracts.ts";
+import { dirname } from "node:path";
 import { keepManagerCommand } from "../../update/service.ts";
 import type { MacHealth, NodeDisk, NodeLoad, NodeManager, NodeProbe, NodeRoot, ScreenHealth } from "../../shared/node_link.ts";
 import type { RunnerInfo, WorktreeBase } from "../../shared/sessions.ts";
@@ -148,8 +149,10 @@ export function hubDatabase(f: DatabaseFacts, now: number): DoctorCheck {
       manual(
         f.newest === undefined
           ? "Stop the workspace and export what can still be read, then import it into a fresh workspace (docs: Moving a workspace)"
-          : "Stop the workspace, then put the newest copy in place of hub.sqlite (docs: Moving a workspace › Restore from a copy)",
-        f.newest === undefined ? "fleetd export" : undefined,
+          : "Stop the workspace, then put the newest copy in place of hub.sqlite (docs: Moving a workspace › Restore from a daily copy)",
+        f.newest === undefined
+          ? "fleetd export"
+          : `cd ${dirname(f.dir)} && mv hub.sqlite hub.sqlite.damaged && rm -f hub.sqlite-wal hub.sqlite-shm && cp ${f.newest.file} hub.sqlite`,
       ),
     );
   }

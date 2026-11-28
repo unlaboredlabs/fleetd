@@ -120,7 +120,9 @@ export class Backups {
     }
     const said = rows.map((r) => String(r.quick_check ?? "")).filter((s) => s !== "");
     const ok = said.length === 1 && said[0] === "ok";
-    this.state.checked = { at: now, ok, detail: ok ? "ok" : said.join("; ").slice(0, 400) };
+    // SQLite's report comes as lines, under a "*** in database main ***" heading.
+    const detail = said.join("\n").replace(/^\*\*\*.*\*\*\*$/gm, "").split("\n").filter((l) => l.trim() !== "").join("; ");
+    this.state.checked = { at: now, ok, detail: ok ? "ok" : detail.slice(0, 400) };
     if (!ok) return failed("the database is damaged, so the copies from before stay as they are");
     // A check at start makes no second copy the same day.
     const newest = this.state.newest;
@@ -151,10 +153,14 @@ export class Backups {
   }
 }
 
-/** What to say when SQLite can't read the database at `dbPath` as one (`error`): that it's damaged, and the commands
- * that put the newest copy in its place; undefined for any other error. */
-export function damagedDatabase(error: unknown, dbPath: string): string | undefined {
+/** What to say when SQLite refuses the database at `dbPath` (`error`) for a reason no retry gets past: its disk is
+ * full, with where to free space; or it can't read it as a database, with the commands that put the newest copy in
+ * its place. Undefined for any other error. */
+export function databaseTrouble(error: unknown, dbPath: string): string | undefined {
   const code = String((error as { code?: unknown } | undefined)?.code ?? "");
+  if (code.startsWith("SQLITE_FULL")) {
+    return `the disk where the workspace keeps its data (${dirname(dbPath)}) is full, so it can't save anything. Fix: free space there (df -h ${dirname(dbPath)} shows it); the workspace carries on by itself once there is room`;
+  }
   if (!code.startsWith("SQLITE_CORRUPT") && !code.startsWith("SQLITE_NOTADB")) return undefined;
   const newest = copies(backupDir(dbPath))[0];
   const home = dirname(dbPath);

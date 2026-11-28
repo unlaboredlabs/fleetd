@@ -4,7 +4,7 @@
 import type { Database } from "bun:sqlite";
 import type { Grant, Role } from "../shared/contracts.ts";
 import { dirname, join } from "node:path";
-import { damagedDatabase } from "../hub/backup/index.ts";
+import { databaseTrouble } from "../hub/backup/index.ts";
 import { NAMELESS } from "../hub/auth/nodes.ts";
 import { HOSTED_ID, hostedIdRefused } from "../hub/hosted_gone/index.ts";
 import { AuditLog } from "../hub/audit/store.ts";
@@ -49,7 +49,7 @@ export function openHub(home: string): HubDb {
   try {
     return isLiveHubHome(home) ? HubDb.openReadonly(home) : HubDb.open(home);
   } catch (error) {
-    throw new Error(damagedDatabase(error, join(home, "hub.sqlite")) ?? (error as Error).message);
+    throw new Error(databaseTrouble(error, join(home, "hub.sqlite")) ?? (error as Error).message);
   }
 }
 

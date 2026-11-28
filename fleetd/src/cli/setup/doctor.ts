@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { ArgError, parse } from "../args.ts";
 import { type Failure, readSetup, resolveHome, writePrivate } from "../common.ts";
 import { McpClient } from "../mcp_client.ts";
+import { databaseTrouble } from "../../hub/backup/index.ts";
 import { createKey, keyWorks, openHub } from "../store.ts";
 import * as versions from "../versions.ts";
 import { Checklist, type State } from "./checklist.ts";
@@ -49,7 +50,7 @@ export async function connectTo(home: string, hub: string | undefined, client: s
   try {
     key = cliKey(home);
   } catch (error) {
-    throw again((error as Error).message);
+    throw again(databaseTrouble(error, join(home, "hub.sqlite")) ?? (error as Error).message);
   }
   return connectWith(home, hub, client, key);
 }

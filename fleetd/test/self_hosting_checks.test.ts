@@ -71,6 +71,9 @@ test("doctor reads the disk the database is on, and the database's daily check a
   expect(damaged.status).toBe("fail");
   expect(damaged.message).toContain("The workspace's database is damaged (database disk image is malformed)");
   expect(damaged.fix?.label).toContain("put the newest copy in place of hub.sqlite");
+  expect(damaged.fix?.command).toBe(
+    "cd /srv/fleetd && mv hub.sqlite hub.sqlite.damaged && rm -f hub.sqlite-wal hub.sqlite-shm && cp /srv/fleetd/backups/hub-2026-11-28.sqlite hub.sqlite",
+  );
   const none = c.hubDatabase({ dir: "/d", checked: { at: now, ok: false, detail: "file is not a database" } }, now);
   expect(none.fix?.command).toBe("fleetd export");
   expect(c.hubDatabase({ dir: "/d", newest, problem: { why: "no room" } }, now).status).toBe("warn");
