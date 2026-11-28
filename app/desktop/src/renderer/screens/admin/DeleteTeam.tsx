@@ -1,13 +1,16 @@
 // Delete team: the last row of Settings' Team group, red, for a fleetd cloud team's owner only. One confirm, the
 // team's name typed again, which the team checks (fleetd cloud's POST ACCOUNTS_TEAM_DELETE_PATH), never this app: the
 // label here may be this computer's own, or the team renamed since. It refuses a wrong name (saying the right one),
-// anyone but an owner, a plan that still renews and agents running, in its own words, shown as written. Once deleted, main
+// anyone but an owner, a plan that still renews and agents running, in its own words, shown as written. Before that, it
+// names what goes beyond the bots, from Billing: credits left, and invoices to download first. Once deleted, main
 // forgets the team (the web app goes back to its start).
 
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Button, Dialog, Field, Input, Text, toast } from "../../ui";
+import { deleteWorkspaceLines } from "../../../shared/legal";
 import { useHub } from "../../src/data/react";
+import { useBilling } from "./billingQuery";
 import { useHubRole } from "./role";
 
 /** Something typed to send: the team itself says whether it is its name. */
@@ -21,7 +24,9 @@ export function useDeletesTeam(): boolean {
 }
 
 export function DeleteTeamDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { id, label } = useHub();
+  const { id, label, cloud } = useHub();
+  const billing = useBilling(open && cloud === true);
+  const lost = billing.data === undefined ? [] : deleteWorkspaceLines({ creditsLeftCents: billing.data.credits.leftCents, customer: billing.data.customer });
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; fix?: string | undefined } | null>(null);
@@ -65,6 +70,11 @@ export function DeleteTeamDialog({ open, onClose }: { open: boolean; onClose: ()
         </>
       }
     >
+      {lost.map((line) => (
+        <Text key={line} as="p">
+          {line}
+        </Text>
+      ))}
       <Field label={`Type ${label} to confirm`}>
         <Input value={typed} autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} disabled={busy} />
       </Field>

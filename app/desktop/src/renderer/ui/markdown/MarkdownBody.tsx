@@ -1,6 +1,6 @@
 // The markdown parser (react-markdown, remark-gfm, micromark): about half the design system's code, so Markdown loads
 // it on first use rather than with the app.
-import { memo, useMemo, type ReactElement, type ReactNode } from "react";
+import { memo, useMemo, type ElementType, type JSX, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ContextMenu, ContextMenuCopy, ContextMenuItem } from "../primitives/ContextMenu";
@@ -140,7 +140,29 @@ const pre =
     return fence ? <Code code={fence.code} lang={fence.lang} /> : <pre>{children}</pre>;
   };
 
+/**
+ * A block of words laid out by its own first strong letter (`dir="auto"`): an Arabic or Hebrew paragraph runs right to
+ * left, an English one left to right, whatever the app's own direction.
+ */
+const auto =
+  <T extends "p" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "td" | "th">(Tag: T) =>
+  ({ node: _node, ...props }: JSX.IntrinsicElements[T] & { node?: unknown }) => {
+    const El = Tag as ElementType;
+    return <El dir="auto" {...props} />;
+  };
+
 const COMPONENTS: Components = {
+  p: auto("p"),
+  li: auto("li"),
+  h1: auto("h1"),
+  h2: auto("h2"),
+  h3: auto("h3"),
+  h4: auto("h4"),
+  h5: auto("h5"),
+  h6: auto("h6"),
+  blockquote: auto("blockquote"),
+  td: auto("td"),
+  th: auto("th"),
   pre: pre(false),
   code: ({ children }) => <InlineCode>{children}</InlineCode>,
   // An app route stays in the app; a ref link is the app's chip for the id.

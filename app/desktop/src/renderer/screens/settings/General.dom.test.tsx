@@ -2,8 +2,8 @@
 // Settings › You › General, the see-through sidebar: the switch shows only where the sidebar can be see-through (the
 // Mac desktop app, preload's vibrancy), never on the web, Linux or Windows; it is on by default, titled with no line
 // under it; turning it off makes the sidebar solid at once (data-solid-sidebar) and the choice holds the next time the
-// app opens. And Version: left out in the web app on fleetd cloud, which updates itself, where the page has no update
-// of its own to say.
+// app opens. And Version: its update status left out in the web app on fleetd cloud, which updates itself, while the
+// version numbers show everywhere: the workspace's, and the desktop app's own.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -17,6 +17,11 @@ vi.mock("../updates/UpdateStatus", () => ({ UpdateStatus: () => null }));
 // Whether the hub updates from here (hub_update): fleetd cloud leaves it out.
 const hub = vi.hoisted(() => ({ updates: true }));
 vi.mock("../admin/role", () => ({ useServes: () => hub.updates }));
+// The workspace's version, as its ready frame says it.
+vi.mock("../../src/data/react", () => ({
+  useHasData: () => true,
+  useData: <T,>(pick: (d: { hub: { phase: string; version: string } }) => T): T => pick({ hub: { phase: "live", version: "0.9.63+20261128.13e063e" } }),
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -30,7 +35,7 @@ const app = { presence: () => Promise.resolve(true) };
 const MAC = { shell: "desktop", platform: "darwin", vibrancy: true, fixture: null, app };
 
 /** What main.tsx marks <html> with as the page starts, from preload's vibrancy. */
-const stub = (fleetd: { vibrancy: boolean }) => {
+const stub = (fleetd: { vibrancy: boolean; version?: string }) => {
   vi.stubGlobal("fleetd", fleetd);
   if (fleetd.vibrancy) document.documentElement.dataset["vibrancy"] = "";
   else delete document.documentElement.dataset["vibrancy"];
@@ -116,16 +121,14 @@ it.each([
   expect(host.textContent).not.toContain("See-through");
 });
 
-it("leaves Version out in the web app on fleetd cloud, which updates itself; the desktop app keeps its own update there", async () => {
+it("names the version everywhere: the workspace's on the web, and on the desktop this app's own too", async () => {
   const web = { shell: "web", platform: "other", vibrancy: false, fixture: null, app };
-  const version = () => [...host.querySelectorAll("h2, h3")].some((h) => h.textContent === "Version");
+  const numbers = () => [...host.querySelectorAll("[data-version]")].map((row) => row.textContent);
   stub(web);
-  await render();
-  expect(version()).toBe(true);
   hub.updates = false;
   await render();
-  expect(version()).toBe(false);
-  stub(MAC);
+  expect(numbers()).toEqual(["Workspacefleetd 0.9.63 · Nov 28"]);
+  stub({ ...MAC, version: "0.9.60+20261127.8f801cd" });
   await render();
-  expect(version()).toBe(true);
+  expect(numbers()).toEqual(["This appfleetd 0.9.60 · Nov 27", "Workspacefleetd 0.9.63 · Nov 28"]);
 });

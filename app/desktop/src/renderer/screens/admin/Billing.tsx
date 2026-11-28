@@ -83,6 +83,40 @@ const endBillingReturn = (back: BillingReturn): void => {
   if (returned === back) returned = null;
 };
 
+/**
+ * A payment Stripe hasn't confirmed yet, kept for this browser tab (sessionStorage) until Billing shows it, for at most
+ * `PENDING_PAID_MS`: Billing opened again, or the page reloaded, still says it is being confirmed rather than "no plan
+ * and no credits". Only the toast is said once.
+ */
+const PENDING_PAID_MS = 30 * 60_000;
+const pendingKey = (hub: string): string => `fleetd.billing.paid.${hub}`;
+
+const keepPending = (back: BillingReturn): void => {
+  if (back.said !== "paid") return;
+  try {
+    window.sessionStorage.setItem(pendingKey(back.hub), String(back.atMs));
+  } catch {
+    // Storage off: the line holds for this visit only.
+  }
+};
+
+const pendingPaid = (hub: string, nowMs: number): BillingReturn | null => {
+  try {
+    const at = Number(window.sessionStorage.getItem(pendingKey(hub)));
+    return Number.isFinite(at) && at > 0 && nowMs - at < PENDING_PAID_MS ? { said: "paid", atMs: at, hub } : null;
+  } catch {
+    return null;
+  }
+};
+
+const endPending = (hub: string): void => {
+  try {
+    window.sessionStorage.removeItem(pendingKey(hub));
+  } catch {
+    // Nothing kept.
+  }
+};
+
 /** For tests: read the address again. */
 export const resetBillingReturn = (): void => {
   returned = undefined;
@@ -108,17 +142,25 @@ export function Billing() {
   const hub = useHub();
   const read = useBilling(hub.cloud === true);
   const [taken] = useState(() => takeBillingReturn(hub.id));
-  // Kept for this visit only (the line waits on Stripe here), and only while the page is on the team that paid.
-  const back = taken !== null && taken.hub === hub.id ? taken : null;
+  // Just back from Stripe, and only while the page is on the team that paid: the toast says it once.
+  const fresh = taken !== null && taken.hub === hub.id ? taken : null;
+  // The line waits on Stripe across visits: a payment it hasn't confirmed yet still says so.
+  const [kept] = useState(() => pendingPaid(hub.id, Date.now()));
+  const back = fresh ?? (kept !== null && kept.hub === hub.id ? kept : null);
   // Back from paying: read again until Stripe's word of it shows, for a minute at most.
   const waiting = back?.said === "paid" && (read.data === undefined || !showsPaid(read.data));
   const nowMs = useNow(true, waiting ? PAID_READ_EVERY_MS : 60_000);
   const { refetch } = read;
   useEffect(() => {
-    if (back === null) return;
-    toast({ title: back.said === "paid" ? "Payment received" : "Checkout cancelled: nothing was charged", tone: back.said === "paid" ? "success" : "neutral", key: "billing-return" });
-    endBillingReturn(back);
-  }, [back]);
+    if (fresh === null) return;
+    toast({ title: fresh.said === "paid" ? "Payment received" : "Checkout cancelled: nothing was charged", tone: fresh.said === "paid" ? "success" : "neutral", key: "billing-return" });
+    keepPending(fresh);
+    endBillingReturn(fresh);
+  }, [fresh]);
+  const confirmed = back !== null && read.data !== undefined && showsPaid(read.data);
+  useEffect(() => {
+    if (confirmed) endPending(hub.id);
+  }, [confirmed, hub.id]);
   useEffect(() => {
     if (waiting && nowMs - back.atMs < PAID_WAIT_MS) void refetch();
   }, [waiting, back, nowMs, refetch]);

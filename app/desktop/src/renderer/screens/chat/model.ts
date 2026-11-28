@@ -139,7 +139,8 @@ const formatter = (kind: "day" | "label" | "labelYear", timeZone: string | undef
     f =
       kind === "day"
         ? new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", ...zone })
-        : new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", ...(kind === "labelYear" ? { year: "numeric" } : {}), ...zone });
+        : // The person's own date order: "Fri, Nov 27" on a US computer, "Fri 27 Nov" on a British one.
+          new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", ...(kind === "labelYear" ? { year: "numeric" } : {}), ...zone });
     formatters.set(key, f);
   }
   return f;

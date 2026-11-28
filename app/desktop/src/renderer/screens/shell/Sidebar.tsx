@@ -301,10 +301,13 @@ const botOwn = (p: SidebarProject): Partial<BotIn> => ({ needs: p.want !== undef
 /** The row's line, as words: what waits on you, "Working…", its lead's status line, or its newest (shared/rowLine.ts). */
 const lineOf = (p: SidebarProject): string => lineWords(p.say);
 
-/** The row's line, drawn: what to do a step stronger, in the line's tone. */
+/**
+ * The row's line, drawn: what to do a step stronger, in the line's tone. Laid out by its own first strong letter, so an
+ * Arabic or Hebrew line runs right to left and cuts off at its end, not its start.
+ */
 function Line({ p }: { readonly p: SidebarProject }) {
   return (
-    <span className={s.line} data-tone={p.say.tone} data-empty={p.line === "" && p.say.tone === undefined && p.status === undefined ? true : undefined}>
+    <span className={s.line} dir="auto" data-tone={p.say.tone} data-empty={p.line === "" && p.say.tone === undefined && p.status === undefined ? true : undefined}>
       {p.say.lead === undefined ? null : <span className={s.lineLead}>{p.say.lead} </span>}
       <HubText>{p.say.text}</HubText>
     </span>

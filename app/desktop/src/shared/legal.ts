@@ -31,6 +31,8 @@ export interface DeletedWorkspace {
   readonly creditsCents?: number;
   /** Some of them were bought in the last 14 days, so still refundable. */
   readonly refundable?: boolean;
+  /** Whether it ever paid at Stripe, so it has invoices to download; absent from an older cloud, which is read as paid. */
+  readonly paid?: boolean;
 }
 
 /** What deleting the account would take, as the cloud answers it before anything is deleted. */
@@ -63,6 +65,7 @@ export const readPreview = (json: unknown): AccountPreview | null => {
       plan: typeof w.plan === "string" ? w.plan : null,
       ...(credits === undefined ? {} : { creditsCents: credits }),
       ...(w.refundable === true ? { refundable: true } : {}),
+      ...(typeof w.paid === "boolean" ? { paid: w.paid } : {}),
     });
   }
   return { email: o.email, deletes, leaves, blocked };
@@ -83,8 +86,17 @@ export const deleteAccountLines = (preview: AccountPreview): string[] => [
   ...preview.deletes.filter((d) => d.plan !== null).map((d) => `Your plan on ${d.name} stops now, with no refund for the rest of the month.`),
   ...preview.deletes.filter((d) => (d.creditsCents ?? 0) > 0).map((d) => `${dollars(d.creditsCents ?? 0)} of credits left on ${d.name} will be lost.`),
   ...(preview.deletes.some((d) => d.refundable === true) ? ["Bought some in the last 14 days? Write to support@fleetd.dev for a refund before you delete."] : []),
-  ...(preview.deletes.length === 0 ? [] : ["Download your invoices from Manage billing first: after this only support can send them."]),
+  ...(preview.deletes.some(paid) ? ["Download your invoices from Manage billing first: after this only support can send them."] : []),
   "Your sign-in and its history are erased. Billing records the law requires are kept.",
+];
+
+/** Whether a workspace that goes has invoices to download: it paid, or a plan or an older cloud says it may have. */
+const paid = (d: DeletedWorkspace): boolean => d.paid !== false || d.plan !== null;
+
+/** What deleting a workspace takes beyond its bots and data, from its Billing (Delete workspace's dialog). */
+export const deleteWorkspaceLines = (billing: { readonly creditsLeftCents: number; readonly customer?: boolean | undefined }): string[] => [
+  ...(billing.creditsLeftCents > 0 ? [`${dollars(billing.creditsLeftCents)} of credits left on it will be lost.`] : []),
+  ...(billing.customer === true ? ["Download your invoices from Manage billing first: after this only support can send them."] : []),
 ];
 
 /** Cents as dollars: $4.96. */
