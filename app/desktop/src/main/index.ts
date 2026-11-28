@@ -7,7 +7,7 @@ import { app, BrowserWindow, clipboard, crashReporter, dialog, Menu, nativeTheme
 import { IPC } from "../shared/channels";
 import { asError } from "../shared/scrub";
 import { AppLog, diagnostics } from "./applog";
-import { reportMail } from "../shared/support";
+import { REPORT_DETAILS_MAX, reportMail } from "../shared/support";
 import { offerMoveToApplications } from "./moveToApplications";
 import { RELEASE_BUILD } from "./build";
 import { fixtureRequest, loadFixture } from "./hub/fixture";
@@ -101,8 +101,10 @@ const help = {
   },
   copyDiagnostics: () => void clipboard.writeText(diagnosticsText()),
   licences: () => void shell.openPath(join(process.resourcesPath, "licenses")),
-  /** A mail to support in the person's own mail app: `details` (an error card's) above the diagnostics. */
-  reportProblem: (details?: string) => void shell.openExternal(reportMail([details ?? "", diagnosticsText()].filter((d) => d !== "").join("\n\n"))),
+  /** A mail to support in the person's own mail app: `details` (an error card's) above the diagnostics, cut to leave
+   * them room in the mail's length. */
+  reportProblem: (details?: string) =>
+    void shell.openExternal(reportMail([(details ?? "").slice(0, REPORT_DETAILS_MAX / 2), diagnosticsText()].filter((d) => d !== "").join("\n\n"))),
 };
 
 // Idle memory (perf/budgets.ts): the network service runs in this process, not a utility process of its own. Pages
