@@ -88,6 +88,10 @@ export const IPC = {
   cloudAccountPreview: "cloud:account-preview",
   /** invoke(hub) → InstallGithubOutcome. Opens GitHub's install page for fleetd's App, as the cloud team answers it (POST GITHUB_INSTALL_PATH with its key). */
   cloudInstallGithub: "cloud:install-github",
+  /** invoke(hub) → GithubReposOutcome. The repositories fleetd's App reaches for the cloud team, for Get started (GET GITHUB_REPOS_PATH with its key). */
+  cloudGithubRepos: "cloud:github-repos",
+  /** invoke(hub) → void. Skip for now on Get started, kept with the person on every device (POST /accounts/v1/start with the team's key). */
+  cloudStartLater: "cloud:start-later",
   /** invoke(hub) → BillingOutcome. A cloud team's plan, credits and use (GET BILLING_PATH with its key). */
   cloudBilling: "cloud:billing",
   /** invoke(hub, BillingOpen) → BillingOpenOutcome. Opens Stripe's checkout or portal in the browser, as the team answers it. */

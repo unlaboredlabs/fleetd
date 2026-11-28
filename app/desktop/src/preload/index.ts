@@ -188,8 +188,9 @@ const api: FleetdApi = {
     signin: (hub) => ipcRenderer.invoke(IPC.cloudSignin, hub) as Promise<SigninOutcome>,
     signinSet: (hub, change) => ipcRenderer.invoke(IPC.cloudSigninSet, hub, change) as Promise<SigninOutcome>,
     signinDomain: (hub) => ipcRenderer.invoke(IPC.cloudSigninDomain, hub) as Promise<SigninDomainOutcome>,
-    // Get started is the web app's: the desktop lists repos and connects GitHub from New bot and Settings.
-    githubRepos: () => Promise.resolve<GithubReposOutcome>({ ok: false, failure: { code: "desktop", message: "The desktop app lists repositories in New bot." } }),
+    githubRepos: (hub) => ipcRenderer.invoke(IPC.cloudGithubRepos, hub) as Promise<GithubReposOutcome>,
+    startLater: (hub) => ipcRenderer.invoke(IPC.cloudStartLater, hub) as Promise<void>,
+    // GitHub's trip in one tab is the web app's: the desktop connects through 127.0.0.1 (github.connect), then installs.
     connectGithub: () => Promise.resolve<ConnectGithubOutcome>({ ok: false, failure: { code: "desktop", message: "Connect GitHub in Settings › Accounts › GitHub." } }),
   },
   system: {

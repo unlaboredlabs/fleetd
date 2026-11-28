@@ -437,6 +437,8 @@ export const REQUESTS = {
   [IPC.cloudDeleteAccount]: z.tuple([z.string().max(320)]),
   [IPC.cloudAccountPreview]: none,
   [IPC.cloudInstallGithub]: z.tuple([HubId]),
+  [IPC.cloudGithubRepos]: z.tuple([HubId]),
+  [IPC.cloudStartLater]: z.tuple([HubId]),
   [IPC.cloudBilling]: z.tuple([HubId]),
   [IPC.cloudBillingOpen]: z.tuple([
     HubId,

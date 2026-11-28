@@ -1,6 +1,7 @@
 // What only this browser knows of a team's Get started (state.ts): GitHub skipped (or asked of an organization's
 // owner), and Skip for now pressed. Small, for the first run and the You menu to read without the page.
 import { useEffect, useState } from "react";
+import { onWeb } from "../../src/web";
 import { parseHash, type Screen } from "../shell/routes";
 import { githubReturnOf, withoutGithubReturn, type GithubReturn } from "./model";
 
@@ -60,6 +61,12 @@ export const skipped = (hub: string): boolean => skippedHere.has(hub);
 
 /** For tests: a page loaded again. */
 export const forgetSkips = (): void => skippedHere.clear();
+
+/**
+ * Whether a team has Get started: a team of fleetd cloud in the web app, or one the account brought in the desktop app.
+ * A team paired with a code (its hub_info's word alone) has no sign-in for its cloud calls: it keeps Where agents run.
+ */
+export const hasStart = (hub: { readonly cloud?: boolean | undefined; readonly codePaired?: true | undefined }): boolean => hub.cloud === true && (onWeb() || hub.codePaired !== true);
 
 /** Where Get started is for this team. */
 export const startScreen = (hub: string): Screen => ({
