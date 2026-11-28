@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { addLaterFonts, applyTheme, followTabTitle, toast, UiProvider } from "../renderer/ui";
 import "../renderer/src/styles.css";
 import { browserDeps } from "./browser";
-import { endedEmail } from "./ended";
+import { clearEnded, endedEmail } from "./ended";
 import { clearWebCache, keepSession, keptSession } from "./cache";
 import type { GateView } from "./Gate";
 import { createWebShell, DELETED_PARAM, followBrowser, followFreshBuild } from "./shell";
@@ -41,6 +41,13 @@ let joinedTeam: string | null = null;
 /** Whom the person was removed from since their last sign-in, until a screen has said it. */
 const removed = removedNotice();
 
+/** The cloud's words for an invitation that can't be joined any more, for a cloud that answered it as signed out. */
+const INVITE_REFUSED: WebFailure = {
+  code: "accept_refused",
+  message: "That invitation can't be joined: it was joined already, revoked or ran out.",
+  fix: "Ask whoever invited you to send a new one.",
+};
+
 const teamOf = (body: unknown): string | null => {
   const team = typeof body === "object" && body !== null ? (body as { team?: unknown }).team : undefined;
   const id = typeof team === "object" && team !== null ? (team as { id?: unknown }).id : undefined;
@@ -71,6 +78,10 @@ const show = async (view: GateView) => {
                 return null;
               }
               if (out.signedOut === true) {
+                // An older cloud refuses an invitation that was revoked, used or ran out with a 401 too: still signed
+                // in, that's what it was, said in the box rather than a sign-in page with no word why (teams S1).
+                const still = await readSession(window.fetch.bind(window));
+                if (still.ok) return INVITE_REFUSED;
                 window.location.assign(signInPath(here()));
                 return null;
               }
@@ -100,6 +111,8 @@ const show = async (view: GateView) => {
             },
             signOut: () => {
               clearWebCache(window.localStorage);
+              // Signed out on purpose: the welcome page says Sign in, not that a session ended, and names nobody.
+              clearEnded(window.localStorage);
               void webCall(window.fetch.bind(window), "POST", "/web/sign-out").then(() => window.location.assign("/"));
             },
             accountPreview: async () => (await import("./account")).readAccount(window.fetch.bind(window)),

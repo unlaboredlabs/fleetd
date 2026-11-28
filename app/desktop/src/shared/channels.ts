@@ -230,6 +230,8 @@ export const IPC = {
   appMenuState: "app:menuState",
   /** invoke(ErrorReport) → void. An error the page caught (an error card, an uncaught error); main logs it, scrubbed. */
   appLog: "app:log",
+  /** invoke(details | null) → void. Report a problem: main opens a mail to support with the diagnostics (shared/support.ts). */
+  appReportProblem: "app:reportProblem",
   /** invoke(SessionWindowRequest) → void. Opens one session in a window of its own, or brings that window forward. */
   appSessionWindow: "app:sessionWindow",
   /** invoke() → UpdatesState. The app's own update (src/main/updater.ts). */

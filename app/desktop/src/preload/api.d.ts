@@ -351,6 +351,8 @@ export interface FleetdApi {
     setMenuState(enabled: ReadonlyArray<MenuCommand>): Promise<void>;
     /** Logs an error the page caught to the app log (main scrubs it). Never rejects. */
     logError(report: ErrorReport): Promise<void>;
+    /** Report a problem: a mail to support in the person's mail app, `details` above the app's diagnostics; the desktop app's (the web app writes the mail itself). Never rejects. */
+    reportProblem?(details?: string): Promise<void>;
   };
 }
 

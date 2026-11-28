@@ -62,6 +62,8 @@ export const registerIpc = (
     macSetupWindow: { show(): void; exit(): void };
     /** The agents' Mac's menu bar icon and its popover. */
     menuBar: Pick<MenuBar, "look" | "fit" | "hide" | "showMenu">;
+    /** Report a problem: a mail to support with the diagnostics, and an error card's details above them. */
+    reportProblem: (details?: string) => void;
   },
   pairing: PairingService,
   cloud: Cloud,
@@ -300,6 +302,7 @@ export const registerIpc = (
   handle(IPC.appLinkHandler, (_event, claim) => (claim === null ? linkHandlerStatus() : claimLinkHandler(claim)));
   handle(IPC.appPresence, (_event, on) => (on === null ? frame.presence.on : frame.presence.set(on)));
   handle(IPC.appMenuState, (_event, enabled) => applyMenuState(Menu.getApplicationMenu(), enabled));
+  handle(IPC.appReportProblem, (_event, details) => frame.reportProblem(details ?? undefined));
   handle(IPC.appLog, (_event, { what, route, ...error }) => {
     frame.log.write({ source: "window", what, route, error });
   });

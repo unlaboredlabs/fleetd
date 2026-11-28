@@ -500,6 +500,7 @@ export const REQUESTS = {
   [IPC.appLinkHandler]: z.tuple([LinkHandlerClaim.nullable()]),
   [IPC.appPresence]: z.tuple([z.boolean().nullable()]),
   [IPC.appLog]: z.tuple([ErrorReport]),
+  [IPC.appReportProblem]: z.tuple([z.string().max(20_000).nullable()]),
   [IPC.appSessionWindow]: z.tuple([SessionWindowRequest]),
   [IPC.updatesState]: none,
   [IPC.updatesCheck]: none,

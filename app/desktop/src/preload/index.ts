@@ -274,6 +274,7 @@ const api: FleetdApi = {
     presence: (on) => ipcRenderer.invoke(IPC.appPresence, on) as Promise<boolean>,
     setMenuState: (enabled) => ipcRenderer.invoke(IPC.appMenuState, enabled) as Promise<void>,
     logError: (report) => (ipcRenderer.invoke(IPC.appLog, report) as Promise<void>).catch(() => undefined),
+    reportProblem: (details) => (ipcRenderer.invoke(IPC.appReportProblem, details ?? null) as Promise<void>).catch(() => undefined),
   },
 };
 
