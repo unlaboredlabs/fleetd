@@ -12,6 +12,8 @@ import { leadWakes } from "../src/hub/leads/seams.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { start as startLeadArea } from "../src/hub/project_lead/loops.ts";
 import { clones } from "../src/hub/projects/add.ts";
+import { removeTiming } from "../src/hub/projects/remove.ts";
+import { ExecutorError } from "../src/hub/executor/error.ts";
 import { start as startLoops } from "../src/hub/projects/loops.ts";
 import { FOLDER_NEEDS } from "../src/hub/projects/inspect.ts";
 import { dropClosed, orderEnvStore, refusal, saved } from "../src/hub/projects/order_env.ts";
@@ -456,6 +458,42 @@ test("removing a bot checks its gates, then removes it and the checkouts only it
     { op: "project_remove", projectId: "shop", erase: true, removeFolder: true },
     { op: "project_remove", projectId: api2 as string },
   ]);
+});
+
+test("a bot whose node takes long over its many sessions answers Delete at once, and goes in the background", async () => {
+  const k = kit();
+  const was = { ...removeTiming };
+  Object.assign(removeTiming, { answerWithinMs: 30, retryMs: 10 });
+  try {
+    const n = await node(k, ["repos", "project_settings", "project_erase"]);
+    store(k.hub).projectsUpsertMany("devbox", [
+      { machineId: "devbox", projectId: "big", title: "Big", workspaceRoot: "/w/big", lastActivityAt: AT, threads: { running: 0, idle: 600, failed: 0, waiting: 0 } } as never,
+    ]);
+    // Its node clears 600 sessions before it answers: the first try past the hub's wait (it fails), the second slow.
+    const ex = executors(k.hub);
+    const real = ex.call.bind(ex);
+    let tries = 0;
+    ex.call = (async (m, op, call, wait) => {
+      if (call.op !== "project_remove") return real(m, op, call, wait);
+      tries++;
+      await Bun.sleep(150);
+      if (tries === 1) throw new ExecutorError("node_failed", "devbox", "no answer within 70 s");
+      return real(m, op, call, wait);
+    }) as typeof ex.call;
+    const started = Date.now();
+    const out = await k.ok(admin, "project_remove", { machineId: "devbox", projectId: "big" });
+    expect(Date.now() - started).toBeLessThan(150);
+    expect(out.next).toStartWith("Erased:");
+    // Asked for, so a restart finishes it too; then tried again, and gone.
+    expect(k.hub.db.conn.query("SELECT COUNT(*) AS n FROM project_erases").get()).toEqual({ n: 1 });
+    for (let i = 0; i < 100 && events(k.hub).page(0, ["project.erased"]).events.length === 0; i++) await Bun.sleep(10);
+    expect(tries).toBe(2);
+    expect(events(k.hub).page(0, ["project.erased"]).events.map((e) => e.summary)).toEqual(["agent deleted the bot Big"]);
+    expect(k.hub.db.conn.query("SELECT COUNT(*) AS n FROM project_erases").get()).toEqual({ n: 0 });
+    expect(n.calls.filter((c) => c.op === "project_remove")).toHaveLength(1);
+  } finally {
+    Object.assign(removeTiming, was);
+  }
 });
 
 test("a bot of a machine the workspace no longer has is forgotten in the workspace, and says so", async () => {
