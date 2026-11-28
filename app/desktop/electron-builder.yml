@@ -47,6 +47,21 @@ electronDownload:
 extraResources:
   - from: build/app-update.yml
     to: app-update.yml
+  # Open-source notices, in Resources/licenses (Help › Open Source Licences): Electron's and Chromium's, the Geist
+  # font's, the code adapted into the app, and what each bundle carries (electron.vite.config.ts `license`), since
+  # bundling strips the packages' own LICENSE files. The main process's other packages ship with theirs in the asar.
+  - from: node_modules/electron/dist/LICENSE
+    to: licenses/Electron-LICENSE.txt
+  - from: node_modules/electron/dist/LICENSES.chromium.html
+    to: licenses/LICENSES.chromium.html
+  - from: src/renderer/ui/fonts/OFL-Geist.txt
+    to: licenses/OFL-Geist.txt
+  - from: THIRD_PARTY_NOTICES.md
+    to: licenses/THIRD_PARTY_NOTICES.md
+  - from: out/renderer/licenses.md
+    to: licenses/app-window.md
+  - from: out/main/licenses.md
+    to: licenses/app-main.md
 
 # The icons are rendered from app/icon/ by `npm run icons` in app/mobile: the icns and the Linux set carry the
 # small-size master at 16 and 32 px, which a scaled-down 1024 wouldn't.

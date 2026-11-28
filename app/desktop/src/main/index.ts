@@ -100,6 +100,7 @@ const help = {
     else void shell.openPath(dirname(appLog.file));
   },
   copyDiagnostics: () => void clipboard.writeText(diagnosticsText()),
+  licences: () => void shell.openPath(join(process.resourcesPath, "licenses")),
   /** A mail to support in the person's own mail app: `details` (an error card's) above the diagnostics. */
   reportProblem: (details?: string) => void shell.openExternal(reportMail([details ?? "", diagnosticsText()].filter((d) => d !== "").join("\n\n"))),
 };
