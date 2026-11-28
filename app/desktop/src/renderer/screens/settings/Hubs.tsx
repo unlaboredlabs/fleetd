@@ -96,8 +96,8 @@ export function ForgetHubDialog({ open, onOpenChange, only = true }: { open: boo
       title={only ? "Disconnect and forget the key?" : `Remove ${hub.label}?`}
       description={
         only
-          ? "This app stops showing the workspace's work until you pair it again with a code from fleetd pair, and drops messages still waiting to send. Agents keep running."
-          : `This app forgets ${hub.label}'s key and stops showing its work, and drops messages to it still waiting to send. Your other workspaces stay as they are, and agents on ${hub.label} keep running.`
+          ? "This app signs this device out of the workspace and stops showing its work until you pair it again with a code from fleetd pair, and drops messages still waiting to send. If the workspace can't be reached, it still accepts this device until an admin signs it out in People. Agents keep running."
+          : `This app signs this device out of ${hub.label} and stops showing its work, and drops messages to it still waiting to send. If ${hub.label} can't be reached, it still accepts this device until an admin signs it out in People. Your other workspaces stay as they are, and agents on ${hub.label} keep running.`
       }
       footer={
         <>
@@ -257,7 +257,7 @@ function HubSetting({ only }: { only: boolean }) {
               items={[
                 ...(hub !== null ? [{ label: "Name and color…", onSelect: () => setEditing(true) }] : []),
                 // Anyone in it may leave, while it is there to ask; its only owner is told what to do first.
-                ...(me !== undefined && state.phase === "live" ? [{ label: "Leave workspace…", onSelect: () => setLeaving(true), danger: true }] : []),
+                ...(state.phase === "live" ? [{ label: "Leave workspace…", onSelect: () => setLeaving(true), danger: true }] : []),
                 ...(administers && restarts && (state.phase === "live" || busy) ? [{ label: "Restart workspace…", onSelect: () => setConfirmRestart(true) }] : []),
                 ...(hub && !onWeb() ? [{ label: only ? "Disconnect and forget key…" : "Remove…", onSelect: () => setConfirm(true), danger: true }] : []),
               ]}

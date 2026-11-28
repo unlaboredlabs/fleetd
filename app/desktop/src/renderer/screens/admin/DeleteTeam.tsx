@@ -12,6 +12,7 @@ import { deleteWorkspaceLines } from "../../../shared/legal";
 import { useHub } from "../../src/data/react";
 import { useBilling } from "./billingQuery";
 import { useHubRole } from "./role";
+import s from "../settings/settings.module.css";
 
 /** Something typed to send: the team itself says whether it is its name. */
 export const teamTyped = (typed: string): boolean => typed.trim() !== "";
@@ -70,11 +71,15 @@ export function DeleteTeamDialog({ open, onClose }: { open: boolean; onClose: ()
         </>
       }
     >
-      {lost.map((line) => (
-        <Text key={line} as="p">
-          {line}
-        </Text>
-      ))}
+      {lost.length === 0 ? null : (
+        <ul className={s.lines}>
+          {lost.map((line) => (
+            <li key={line}>
+              <Text>{line}</Text>
+            </li>
+          ))}
+        </ul>
+      )}
       <Field label={`Type ${label} to confirm`}>
         <Input value={typed} autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} disabled={busy} />
       </Field>

@@ -95,7 +95,7 @@ const deleteHeld = async (email: string, account: HeldAccount): Promise<boolean>
   const typed = await new Promise<string | undefined>((done) =>
     Alert.prompt(
       "Delete Your fleetd Account?",
-      `${deleteAccountLines(read.value).join("\n\n")}\n\nThis can't be undone. Type ${email} to confirm.`,
+      `${deleteAccountLines(read.value, false).join("\n\n")}\n\nThis can't be undone. Type ${email} to confirm.`,
       [
         { text: "Cancel", style: "cancel", onPress: () => done(undefined) },
         { text: "Delete", style: "destructive", onPress: (t?: string) => done(t) },
@@ -358,7 +358,7 @@ export function CloudSettings() {
         return Alert.alert("Your Account Can't Be Deleted Yet", blocked);
       }
       haptics.warning();
-      ask(email, deleteAccountLines(read.value));
+      ask(email, deleteAccountLines(read.value, false));
     });
   };
   const ask = (email: string, lines: readonly string[]) => {

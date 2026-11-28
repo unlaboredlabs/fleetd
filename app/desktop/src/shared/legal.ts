@@ -73,8 +73,11 @@ export const readPreview = (json: unknown): AccountPreview | null => {
 
 const list = (names: readonly string[]): string => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}`);
 
-/** What the delete takes, a line each, in the order it happens. */
-export const deleteAccountLines = (preview: AccountPreview): string[] => [
+/**
+ * What the delete takes, a line each, in the order it happens. `portal`: Manage billing is there to download invoices
+ * from (the web and desktop apps); the phone has none, so says nothing of invoices.
+ */
+export const deleteAccountLines = (preview: AccountPreview, portal = true): string[] => [
   ...(preview.leaves.length === 0 ? [] : [`You leave ${list(preview.leaves)}.`]),
   ...(preview.deletes.length === 0
     ? []
@@ -86,7 +89,7 @@ export const deleteAccountLines = (preview: AccountPreview): string[] => [
   ...preview.deletes.filter((d) => d.plan !== null).map((d) => `Your plan on ${d.name} stops now, with no refund for the rest of the month.`),
   ...preview.deletes.filter((d) => (d.creditsCents ?? 0) > 0).map((d) => `${dollars(d.creditsCents ?? 0)} of credits left on ${d.name} will be lost.`),
   ...(preview.deletes.some((d) => d.refundable === true) ? ["Bought some in the last 14 days? Write to support@fleetd.dev for a refund before you delete."] : []),
-  ...(preview.deletes.some(paid) ? ["Download your invoices from Manage billing first: after this only support can send them."] : []),
+  ...(portal && preview.deletes.some(paid) ? ["Download your invoices from Manage billing first: after this only support can send them."] : []),
   "Your sign-in and its history are erased. Billing records the law requires are kept.",
 ];
 

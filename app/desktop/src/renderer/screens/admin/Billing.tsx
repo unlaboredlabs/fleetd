@@ -443,7 +443,7 @@ function Warnings({ state, can }: { state: BillingState; can: boolean }) {
     <SwitchRow
       reveal="hub.billing.warnings"
       title="Spend warnings"
-      hint="An email to the workspace's owners and admins, and a line in each bot's chat on fleetd's computers. Each goes once a month."
+      hint="An email to the workspace's owners and admins, and a line in each bot's chat on fleetd's computers. Each spend cap warning goes once a month, and the credits warning once for each top-up or plan month."
       line={
         error ??
         (!w.on
