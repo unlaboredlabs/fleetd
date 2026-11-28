@@ -356,6 +356,8 @@ export type Activity = {
   kind: "planning";
 } | {
   kind: "writing";
+  /** Words of the message streaming now, so the apps can say how far the reply is ("Writing… 120 words"). Absent before its first word, and from older hubs. */
+  words?: number;
 } | {
   kind: "thinking";
 } | {
@@ -6362,6 +6364,9 @@ export type PersonRef = {
   personId: PersonId;
 };
 
+/** Leaving the workspace yourself: the caller's own person, from one of their devices. */
+export type PersonLeaveInput = { [key: string]: unknown };
+
 export type PersonRemoveInput = {
   personId: PersonId;
 };
@@ -6786,7 +6791,7 @@ export type ProjectAddInput = {
   /** With `url`: clone here instead of `<cloneRoot>/<name>`. */
   dest?: string;
   dryRun?: boolean;
-  /** With `create`: `git init` the new folder. Absent: a plain folder with no git. */
+  /** With `create`: false keeps the new folder plain, with no git. Absent: a git repo with an empty first commit, so agents can write there. */
   gitInit?: boolean;
   /** Absent: the best worker (see `project_discover.best`). */
   machineId?: MachineId;
@@ -11674,6 +11679,7 @@ export interface ToolMap {
   people_list: { input: PeopleListInput; output: PeopleListOutput };
   person_avatar_get: { input: PersonAvatarGetInput; output: ProjectAvatarGetOutput };
   person_avatar_set: { input: PersonAvatarSetInput; output: PersonAvatarSetOutput };
+  person_leave: { input: PersonLeaveInput; output: PersonRemoveOutput };
   person_name_set: { input: PersonNameSetInput; output: PersonNameSetOutput };
   person_remove: { input: PersonRemoveInput; output: PersonRemoveOutput };
   person_set: { input: PersonSetInput; output: PersonSetOutput };

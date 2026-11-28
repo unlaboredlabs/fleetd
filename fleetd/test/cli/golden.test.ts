@@ -278,7 +278,7 @@ const OFFLINE: Case[] = [
   // update-claude with a stand-in claude in the scratch home: PATH has no other.
   { name: "update-claude-current", argv: ["update-claude"], env: { PATH: "/usr/bin:/bin" }, setup: async (f) => {
       mkdirSync(join(f.home, ".local/bin"), { recursive: true });
-      writeFileSync(join(f.home, ".local/bin/claude"), "#!/bin/sh\necho '2.1.314 (Claude Code)'\n", { mode: 0o755 });
+      writeFileSync(join(f.home, ".local/bin/claude"), "#!/bin/sh\necho '2.1.332 (Claude Code)'\n", { mode: 0o755 });
     } },
   { name: "update-claude-other", argv: ["update-claude"], env: { PATH: "/usr/bin:/bin" }, setup: async (f) => {
       mkdirSync(join(f.home, ".local/bin"), { recursive: true });

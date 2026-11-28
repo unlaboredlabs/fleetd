@@ -28,7 +28,7 @@ FROM ubuntu:26.04
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv dbus dbus-user-session sudo git procps curl ca-certificates >/dev/null && apt-get clean
 RUN userdel -r ubuntu 2>/dev/null; useradd -m -u 1000 -s /bin/bash dev && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/dev
 # A stand-in claude: setup only needs one installed.
-RUN mkdir -p /home/dev/.local/bin /home/dev/.fleetd/bin && printf '#!/bin/sh\ncase "$1" in --version) echo "2.1.314 (Claude Code)";; esac\n' > /home/dev/.local/bin/claude && chmod 755 /home/dev/.local/bin/claude
+RUN mkdir -p /home/dev/.local/bin /home/dev/.fleetd/bin && printf '#!/bin/sh\ncase "$1" in --version) echo "2.1.332 (Claude Code)";; esac\n' > /home/dev/.local/bin/claude && chmod 755 /home/dev/.local/bin/claude
 COPY fleetd /home/dev/.fleetd/bin/fleetd
 RUN chown -R dev:dev /home/dev
 STOPSIGNAL SIGRTMIN+3

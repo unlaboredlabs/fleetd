@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stop as stopHost } from "../../src/node/runner/host.ts";
 import { START_LOG } from "../../src/sandbox/providers/boat.ts";
+import { NO_SMTP, shq } from "../../src/sandbox/providers/shell.ts";
 import { heldPort } from "../ports.ts";
 
 export const KEY = "test-key-0123456789";
@@ -53,7 +54,8 @@ export type Runner = {
 function launch(runner: Runner, box: string, command: string, files: Map<string, Uint8Array>): void {
   const dir = join(process.env.TMPDIR ?? "/tmp", "stand-in-env");
   mkdirSync(dir, { recursive: true });
-  const text = command.replace(/\/tmp\/\.fleetd-env-[0-9a-f-]+/g, (at) => {
+  // The box's port-25 rule (NO_SMTP) is for a box, never this machine: its quoted form is taken out.
+  const text = command.replaceAll(shq(`{ ${NO_SMTP}; } && `).slice(1, -1), "").replace(/\/tmp\/\.fleetd-env-[0-9a-f-]+/g, (at) => {
     const local = join(dir, at.slice(5));
     writeFileSync(local, runner.rewrite(box, new TextDecoder().decode(files.get(at) ?? new Uint8Array())), { mode: 0o600 });
     return local;

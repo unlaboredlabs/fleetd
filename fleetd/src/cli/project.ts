@@ -42,6 +42,7 @@ const SPEC = {
     name: "str",
     new: "str",
     "git-init": "bool",
+    "no-git": "bool",
     archived: "bool",
     ids: "bool",
   },
@@ -780,7 +781,7 @@ async function addNew(client: McpClient, out: Out, v: Parsed, name: string, mach
     }
     input.path = dest;
   }
-  if (v.flag("git-init")) input.gitInit = true;
+  if (v.flag("no-git")) input.gitInit = false;
   const added = await call(client, "project_add", input);
   out.success(`${name} made at ${tilde(s(added, "/path"))} on ${s(added, "/machineId")}`);
   out.info(describe(added?.inspect ?? null));

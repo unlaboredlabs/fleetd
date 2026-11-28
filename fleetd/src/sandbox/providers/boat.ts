@@ -16,7 +16,7 @@
 import { badKey, type Box, type BuildOptions, type ClientOptions, type CreateOptions, DEFAULT_SIZE, LABEL, labelsFor, type Provider, notOffered, type ProviderAuth, sameSize, type Saved, SECRET_HEADER, type Size, type StartOptions } from "./common.ts";
 import { type Answer, Http, pause, ProviderError } from "./http.ts";
 import { parse } from "./recipe.ts";
-import { envFile, envPath, launcher, noQuery, shq } from "./shell.ts";
+import { envFile, envPath, launcher, NO_SMTP, noQuery, shq } from "./shell.ts";
 import { dial } from "./stream.ts";
 import { specOf } from "../../../../app/desktop/src/shared/providers.ts";
 
@@ -81,6 +81,30 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
         if (!again || now() + startingMs > until) throw e;
         await pause(startingMs, c.signal);
       }
+    }
+  }
+
+  /** Whether boat took the supplier-only inbound setting for this account: false once it refused it (a key without
+   * `network.write`, or no host that can hold a policy now), and every box after is made with the open one. */
+  let closedInbound = true;
+
+  /**
+   * A box, made with boat's supplier-only inbound setting (`inbound: boat-only`), so code in a box can't publish a port
+   * to the internet around fleetd's signed-in share links (launch sweep, computers S2); fleetd's own link and share
+   * links go through `POST /host`, which that setting keeps. An account whose key may not set it, or a moment no host
+   * can hold it, gets an open box rather than none, said once in the log.
+   */
+  async function createBox(body: Record<string, unknown>, key: string, signal?: AbortSignal): Promise<any> {
+    if (!closedInbound) return create(body, key, signal);
+    try {
+      return await create({ ...body, network: { inbound: "boat-only" } }, key, signal);
+    } catch (e) {
+      const said = e instanceof ProviderError ? `${e.code ?? ""} ${e.said ?? ""}` : "";
+      if (!/api_key_action_forbidden|network_policy_unsupported|network_policy_managed/.test(said)) throw e;
+      closedInbound = false;
+      console.warn(`${new Date().toISOString()} WARN ${NAME} refused the supplier-only inbound setting, so boxes are made open to inbound connections: ${said.trim().slice(0, 200)}`);
+      // Another key: boat keeps a key's first answer, and this body differs from that one's.
+      return create(body, `${key}-o`.slice(0, 63), signal);
     }
   }
 
@@ -158,7 +182,7 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
       const bad = badKey(c.key);
       if (bad) throw new ProviderError("failed", bad);
       const labels = labelsFor(c);
-      const s = await create(
+      const s = await createBox(
         {
           from: c.template,
           type: typeFor(c.size ?? DEFAULT_SIZE),
@@ -199,7 +223,7 @@ export function boat(auth: ProviderAuth, o: ClientOptions = {}): Provider {
         envAt = envPath();
         await onBox("PUT", `${box(id)}/files`, { body: { path: envAt, content: envFile(s.env) }, signal: s.signal });
       }
-      await run(id, launcher(s.argv, { envAt, cwd: s.cwd, log: START_LOG }), false, s.signal);
+      await run(id, launcher(s.argv, { envAt, cwd: s.cwd, log: START_LOG, first: NO_SMTP }), false, s.signal);
     },
 
     async connect(id, port, secret, c = {}) {
