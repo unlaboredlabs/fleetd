@@ -3428,6 +3428,8 @@ export const screens: readonly Screen[] = [
   ...Object.entries({
     computer: "computer",
     "computer-own": "computer",
+    "computer-desktop": "computer",
+    "computer-desktop-opened": "computer",
     unusable: "computer",
     offline: "computer",
     "hosted-failed": "computer",

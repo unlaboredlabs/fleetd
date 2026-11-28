@@ -8,7 +8,7 @@ import { LEGAL_PAGES } from "../shared/legal";
 import { REPORT_PROBLEM, reportMail } from "../shared/support";
 import type { BotState } from "../shared/bot";
 import type { AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
-import { Bot, Button, Text } from "../renderer/ui";
+import { Bot, Button, cx, Text } from "../renderer/ui";
 import { DeleteAccountDialog } from "../renderer/screens/settings/DeleteAccountDialog";
 import st from "../renderer/screens/start/start.module.css";
 import s from "./gate.module.css";
@@ -120,7 +120,7 @@ const gateReport = (where: string) => reportMail(`${where}\n${typeof navigator =
 /** Report a problem, quiet under the box: someone whose sign-in code never comes has somewhere to turn. */
 function Report({ where }: { where: string }) {
   return (
-    <Text as="p" size="sm" tone="quiet" className={s.foot}>
+    <Text as="p" size="sm" tone="quiet" className={cx(s.foot, s.report)}>
       Stuck?{" "}
       <a className={s.link} href={gateReport(where)} data-report="">
         {REPORT_PROBLEM}
