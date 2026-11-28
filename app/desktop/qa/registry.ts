@@ -1428,7 +1428,8 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("menuitem")).toHaveText(["PPersonal", "AAcme", "Connect a self-hosted workspace…"]);
     },
   },
-  // A fleetd account's switcher ends with New workspace, then Connect a self-hosted workspace.
+  // A fleetd account's switcher ends with New workspace, then Connect a self-hosted workspace; a workspace whose Get
+  // started has a step left (here its GitHub) says so under it, in the desktop app as in the web app.
   {
     id: "shell",
     route: "#/",
@@ -1436,7 +1437,7 @@ export const screens: readonly Screen[] = [
     variant: "workspace-switcher",
     open: async (page) => {
       await page.locator("[data-opens='hubs']").click();
-      await expect(page.getByRole("menuitem")).toHaveText(["Aacme", "New workspace…", "Connect a self-hosted workspace…"]);
+      await expect(page.getByRole("menuitem")).toHaveText(["Aacme", "Finish setting up1 left", "New workspace…", "Connect a self-hosted workspace…"]);
     },
   },
   // New workspace asks for a name; the cloud's refusal (the most one person may make) says what to do.
