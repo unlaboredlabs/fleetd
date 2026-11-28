@@ -7,6 +7,8 @@ import { app, BrowserWindow, clipboard, crashReporter, dialog, Menu, nativeTheme
 import { IPC } from "../shared/channels";
 import { asError } from "../shared/scrub";
 import { AppLog, diagnostics } from "./applog";
+import { reportMail } from "../shared/support";
+import { offerMoveToApplications } from "./moveToApplications";
 import { RELEASE_BUILD } from "./build";
 import { fixtureRequest, loadFixture } from "./hub/fixture";
 import { fromEnv } from "./hub/credentials";
@@ -98,6 +100,9 @@ const help = {
     else void shell.openPath(dirname(appLog.file));
   },
   copyDiagnostics: () => void clipboard.writeText(diagnosticsText()),
+  licences: () => void shell.openPath(join(process.resourcesPath, "licenses")),
+  /** A mail to support in the person's own mail app: `details` (an error card's) above the diagnostics. */
+  reportProblem: (details?: string) => void shell.openExternal(reportMail([details ?? "", diagnosticsText()].filter((d) => d !== "").join("\n\n"))),
 };
 
 // Idle memory (perf/budgets.ts): the network service runs in this process, not a utility process of its own. Pages
@@ -234,8 +239,10 @@ const createWindow = (mode: HubsMode): BrowserWindow => {
   return win;
 };
 
-void app.whenReady().then(() => {
+void app.whenReady().then(async () => {
   if (!primary) return;
+  // Outside /Applications it can't update itself (Mac S3): asked once, and moving relaunches it from there.
+  if (await offerMoveToApplications({ release: RELEASE_BUILD, fixture: process.env["FLEETD_FIXTURE"] !== undefined })) return;
   lockSession(join(import.meta.dirname, "../renderer"));
   // Every window has spellcheck off; this keeps the session from setting up (and fetching) dictionaries anyway.
   session.defaultSession.setSpellCheckerEnabled(false);
@@ -387,7 +394,7 @@ void app.whenReady().then(() => {
     },
     marker: join(app.getPath("userData"), "menu-bar-login"),
   });
-  macSetup.current = registerIpc(hub, { opener, notifier: new Notifier(opener), log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar }, pairing, cloud);
+  macSetup.current = registerIpc(hub, { opener, notifier: new Notifier(opener), log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar, reportProblem: help.reportProblem }, pairing, cloud);
   if (process.platform === "darwin" || (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC"] !== undefined)) menuBar.start();
   // QA opens the popover at once, under a fixture only: it has no menu bar to click.
   if (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC_OPEN"] === "1") void menuBar.look().then(() => menuBar.show({ pinned: true }));

@@ -75,10 +75,16 @@ it("signed out: Welcome to fleetd, and Sign in or Make an account in the box", a
   expect(host.textContent).toContain("With Google, GitHub, Apple or a code by email.");
   // The terms and privacy policy, before WorkOS's page: the App Store and the law ask for them where an account is made.
   const links = [...host.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]);
-  expect(links).toEqual([
+  expect(links.slice(0, 2)).toEqual([
     ["terms of service", "https://fleetd.sh/terms"],
     ["privacy policy", "https://fleetd.sh/privacy"],
   ]);
+  // The terms' age, said where the account is made (legal S10), in the phone's words.
+  expect(host.textContent).toContain("You must be 18 or older to use fleetd.");
+  // Someone whose code never comes has somewhere to turn (email S3): a mail to support.
+  expect(links[2]?.[0]).toBe("Report a problem");
+  expect(links[2]?.[1]).toMatch(/^mailto:support@fleetd\.dev\?subject=/u);
+  expect(links).toHaveLength(3);
   await press("Sign in");
   expect(actions.signIn).toHaveBeenCalledOnce();
   // The site's Sign up lands here: making an account is a button of its own, not a link under Sign in on WorkOS's page.

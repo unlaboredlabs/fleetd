@@ -88,6 +88,10 @@ export const IPC = {
   cloudAccountPreview: "cloud:account-preview",
   /** invoke(hub) → InstallGithubOutcome. Opens GitHub's install page for fleetd's App, as the cloud team answers it (POST GITHUB_INSTALL_PATH with its key). */
   cloudInstallGithub: "cloud:install-github",
+  /** invoke(hub) → GithubReposOutcome. The repositories fleetd's App reaches for the cloud team, for Get started (GET GITHUB_REPOS_PATH with its key). */
+  cloudGithubRepos: "cloud:github-repos",
+  /** invoke(hub) → void. Skip for now on Get started, kept with the person on every device (POST /accounts/v1/start with the team's key). */
+  cloudStartLater: "cloud:start-later",
   /** invoke(hub) → BillingOutcome. A cloud team's plan, credits and use (GET BILLING_PATH with its key). */
   cloudBilling: "cloud:billing",
   /** invoke(hub, BillingOpen) → BillingOpenOutcome. Opens Stripe's checkout or portal in the browser, as the team answers it. */
@@ -226,6 +230,8 @@ export const IPC = {
   appMenuState: "app:menuState",
   /** invoke(ErrorReport) → void. An error the page caught (an error card, an uncaught error); main logs it, scrubbed. */
   appLog: "app:log",
+  /** invoke(details | null) → void. Report a problem: main opens a mail to support with the diagnostics (shared/support.ts). */
+  appReportProblem: "app:reportProblem",
   /** invoke(SessionWindowRequest) → void. Opens one session in a window of its own, or brings that window forward. */
   appSessionWindow: "app:sessionWindow",
   /** invoke() → UpdatesState. The app's own update (src/main/updater.ts). */

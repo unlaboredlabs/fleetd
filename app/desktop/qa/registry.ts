@@ -1428,7 +1428,8 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("menuitem")).toHaveText(["PPersonal", "AAcme", "Connect a self-hosted workspace…"]);
     },
   },
-  // A fleetd account's switcher ends with New workspace, then Connect a self-hosted workspace.
+  // A fleetd account's switcher ends with New workspace, then Connect a self-hosted workspace; a workspace whose Get
+  // started has a step left (here its GitHub) says so under it, in the desktop app as in the web app.
   {
     id: "shell",
     route: "#/",
@@ -1436,7 +1437,7 @@ export const screens: readonly Screen[] = [
     variant: "workspace-switcher",
     open: async (page) => {
       await page.locator("[data-opens='hubs']").click();
-      await expect(page.getByRole("menuitem")).toHaveText(["Aacme", "New workspace…", "Connect a self-hosted workspace…"]);
+      await expect(page.getByRole("menuitem")).toHaveText(["Aacme", "Finish setting up1 left", "New workspace…", "Connect a self-hosted workspace…"]);
     },
   },
   // New workspace asks for a name; the cloud's refusal (the most one person may make) says what to do.
@@ -3395,7 +3396,8 @@ export const screens: readonly Screen[] = [
       await page.getByRole("textbox", { name: "Workspace address" }).waitFor({ timeout: 10_000 });
     },
   },
-  // Where agents run: a team of fleetd cloud with nothing to run agents on, as its owner. A computer: Connect this
+  // Where agents run: a team of fleetd cloud paired with a code with nothing to run agents on, as its owner (one the
+  // account brought has Get started, start.* below). A computer: Connect this
   // computer opens a terminal, or, where none opens, points at the line. Or hosted sandboxes: the team's providers.
   { id: "setup.machine", route: "#/", fixtures: ["cloud-connect"] },
   // ...hosted sandboxes connected that never get ready: past the wait, why, the fix and Try again (W743).
@@ -3428,6 +3430,8 @@ export const screens: readonly Screen[] = [
   ...Object.entries({
     computer: "computer",
     "computer-own": "computer",
+    "computer-desktop": "computer",
+    "computer-desktop-opened": "computer",
     unusable: "computer",
     offline: "computer",
     "hosted-failed": "computer",

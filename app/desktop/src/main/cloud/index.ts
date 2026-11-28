@@ -5,7 +5,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { cloudDomain, readAccepted, teamOrigin } from "../../shared/accounts";
-import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, SigninDomainOutcome, SigninOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
+import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, SigninDomainOutcome, SigninOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
 import type { LimitOf } from "../../shared/billing";
 import type { SigninChange } from "../../shared/signin";
 import type { HubId } from "../../shared/hubs";
@@ -19,8 +19,8 @@ import type { CloudConfig } from "./config";
 import { openBilling, readTeamBilling, setBillingCap, setBillingLimit, setBillingWarnings } from "./billing";
 import { openSigninDomain, readTeamSignin, setTeamSignin } from "./signin";
 import { connectComputer } from "./connect";
-import { installGithub } from "./github";
-import { deleteTeam, listInvites, makeWorkspace, odd, revokeInvite, sendInvite, renameTeam, teamName, type KeyedTeam, accountPreview, deleteAccount } from "./invites";
+import { githubRepos, installGithub } from "./github";
+import { call, deleteTeam, listInvites, makeWorkspace, odd, revokeInvite, sendInvite, renameTeam, teamName, type KeyedTeam, accountPreview, deleteAccount } from "./invites";
 import { cleanLabel } from "../../shared/hubs";
 
 export interface Cloud {
@@ -51,6 +51,9 @@ export interface Cloud {
   /** The person deletes their cloud account for good, `email` theirs typed again; on success the app forgets its workspaces. */
   deleteAccount(email: string): Promise<DeleteAccountOutcome>;
   installGithub(hub: HubId): Promise<InstallGithubOutcome>;
+  githubRepos(hub: HubId): Promise<GithubReposOutcome>;
+  /** Skip for now on Get started, kept with the person; nothing comes back, a failure included (this device keeps it too). */
+  startLater(hub: HubId): Promise<void>;
   billing(hub: HubId): Promise<BillingOutcome>;
   billingOpen(hub: HubId, what: BillingOpen): Promise<BillingOpenOutcome>;
   billingCap(hub: HubId, capCents: number | null): Promise<BillingCapOutcome>;
@@ -237,6 +240,14 @@ export const realCloud = (config: CloudConfig | null, hubs: Hubs, dir: string, l
     installGithub: async (id) => {
       const t = team(id);
       return t === null ? NOT_CLOUD : installGithub(fetch, t, open);
+    },
+    githubRepos: async (id) => {
+      const t = team(id);
+      return t === null ? NOT_CLOUD : githubRepos(fetch, t);
+    },
+    startLater: async (id) => {
+      const t = team(id);
+      if (t !== null) await call(fetch, t, "POST", "/accounts/v1/start", {});
     },
     billing: async (id) => {
       const t = team(id);

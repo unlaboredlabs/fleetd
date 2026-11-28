@@ -120,7 +120,7 @@ const lines = (): string[] => {
   return found;
 };
 const line = (key: string) => menuOf("Workspace lines")?.querySelector<HTMLElement>(`[data-line='${key}']`);
-const MENU = ["Settings · Ctrl+,", "Appearance · Match system", "Keyboard shortcuts · Ctrl+/", "Help & docs"];
+const MENU = ["Settings · Ctrl+,", "Appearance · Match system", "Keyboard shortcuts · Ctrl+/", "Help & docs", "Report a problem"];
 
 it("is your picture alone, your name its label, and no mark while all is well", async () => {
   await mount({ phase: "live", hub: HUB, protocol: 1 }, { me: { name: "Sam", role: "owner" }, machines: [machine("devbox", "online")] });

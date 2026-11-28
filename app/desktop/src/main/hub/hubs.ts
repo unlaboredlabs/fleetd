@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import type { PeopleListOutput } from "../../shared/contracts";
 import type { ConnectOutcome } from "../../shared/hub";
 import { hubOrigin } from "../../shared/pairing";
 import { cleanLabel, defaultLabel, FIRST_HUB, HUB_COLORS, HUB_ID, LABEL_MAX, type HubColor, type HubEntry, type HubId, type PairTarget } from "../../shared/hubs";
@@ -19,6 +20,18 @@ import { HubService } from "./service";
 import type { Transport } from "./transport";
 
 export const HUB_LIST = "desktop-hubs.json";
+
+/** How long Remove waits on the hub to sign this device out before it forgets the key all the same. */
+export const REVOKE_WAIT_MS = 5_000;
+
+/** This device's own key revoked on the hub (people_list's thisDevice, then device_revoke); false when it couldn't be. */
+export const revokeOwnKey = async (service: Pick<HubService, "call">): Promise<boolean> => {
+  const listed = await service.call({ tool: "people_list", input: {}, timeoutMs: REVOKE_WAIT_MS }).catch(() => null);
+  const keyId = listed?.ok === true ? (listed.output as Partial<PeopleListOutput> | null)?.thisDevice : undefined;
+  if (typeof keyId !== "string" || keyId === "") return false;
+  const out = await service.call({ tool: "device_revoke", input: { keyId }, timeoutMs: REVOKE_WAIT_MS }).catch(() => null);
+  return out?.ok === true;
+};
 /** Where an unreadable list goes, kept for the person rather than overwritten. */
 export const HUB_LIST_BAD = "desktop-hubs.json.bad";
 /** The hubs found again from their keys when the list was lost: they have no name until the person gives one. */
@@ -295,6 +308,18 @@ export class Hubs {
       const service = this.#services.get(e.id);
       return e.cloud === true && service !== undefined ? [{ id: e.id, label: labels.get(e.id) ?? "Workspace", service }] : [];
     });
+  }
+
+  /**
+   * Signs this device out of the hub, then forgets it (remove): its own key is revoked there when the hub answers
+   * within a few seconds, so a Mac given away after Remove is cut off, not just blank (Mac S2). `revoked`: whether it
+   * was; a hub out of reach still accepts the key until an admin signs the device out in People.
+   */
+  async signOutAndRemove(id: HubId): Promise<{ readonly revoked: boolean }> {
+    const service = this.#services.get(id);
+    const revoked = service !== undefined && this.#mode.kind === "hub" && service.keyed() !== null ? await revokeOwnKey(service) : false;
+    this.remove(id);
+    return { revoked };
   }
 
   /** Forgets the hub's key and cache; the last one stays listed, not paired, for onboarding. */

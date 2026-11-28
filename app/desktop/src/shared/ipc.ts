@@ -437,6 +437,8 @@ export const REQUESTS = {
   [IPC.cloudDeleteAccount]: z.tuple([z.string().max(320)]),
   [IPC.cloudAccountPreview]: none,
   [IPC.cloudInstallGithub]: z.tuple([HubId]),
+  [IPC.cloudGithubRepos]: z.tuple([HubId]),
+  [IPC.cloudStartLater]: z.tuple([HubId]),
   [IPC.cloudBilling]: z.tuple([HubId]),
   [IPC.cloudBillingOpen]: z.tuple([
     HubId,
@@ -498,6 +500,7 @@ export const REQUESTS = {
   [IPC.appLinkHandler]: z.tuple([LinkHandlerClaim.nullable()]),
   [IPC.appPresence]: z.tuple([z.boolean().nullable()]),
   [IPC.appLog]: z.tuple([ErrorReport]),
+  [IPC.appReportProblem]: z.tuple([z.string().max(20_000).nullable()]),
   [IPC.appSessionWindow]: z.tuple([SessionWindowRequest]),
   [IPC.updatesState]: none,
   [IPC.updatesCheck]: none,

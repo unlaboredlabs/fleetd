@@ -9,7 +9,7 @@
 
 import { Dialog as D } from "radix-ui";
 import { CloudDownload, Folder, Plus, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Button, Select, StateGlyph, Text, Truncate, cx, underModal, type GlyphState } from "../../ui";
 import { discovery as discoveryOf, orList, projectHome, repoSuggestions, target, type Discovery, type Worker } from "./discovery";
 import { botAtFolder, botHolding, botName, busy, needsUpdate, ownRepo, repoKey, typedRepo, type Bot, type RepoDraft, type RepoJob } from "./create";
@@ -210,8 +210,21 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
     if (typed !== null && "why" in typed) return refuseCreate(typed.why);
     const bot = typed?.repo.kind === "folder" ? botAt(typed.repo.path) : undefined;
     if (typed?.repo.kind === "folder" && bot !== undefined) return refuseCreate(`${tilde(typed.repo.path)} is already the bot ${bot}: open it from the sidebar.`);
+    // The workspace's machines aren't read yet (about 2 s after opening): Create waits for them and goes on by itself,
+    // rather than saying nothing runs agents while one is online (performance S5).
+    if (d === null) {
+      setLooking(true);
+      return;
+    }
     create(to?.machineId, block ?? undefined, typed?.repo, cloud);
   };
+  const [looking, setLooking] = useState(false);
+  const goNow = useEffectEvent(go);
+  useEffect(() => {
+    if (!looking || d === null) return;
+    setLooking(false);
+    goNow();
+  }, [looking, d]);
   return (
     <>
       <div className={s.field}>
@@ -284,6 +297,13 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
               </Button>
             ) : null}
           </div>
+        ) : looking ? (
+          <div role="status" className={s.refused} data-looking="">
+            <StateGlyph state="thinking" />
+            <Text size="sm" tone="quiet">
+              Looking for machines…
+            </Text>
+          </div>
         ) : ui.refused || block ? (
           <div role="alert">
             <Text as="p" size="sm" tone="warning" className={cx(s.refused)}>
@@ -304,7 +324,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
           ) : null}
           <span className={s.spacer} />
           <Button onClick={closeAddProject}>Cancel</Button>
-          <Button variant="primary" disabled={nothing} onClick={go}>
+          <Button variant="primary" disabled={nothing || looking} onClick={go}>
             Create
           </Button>
         </div>
