@@ -621,7 +621,10 @@ it("a computer whose claude didn't open its page: the step says so, and the link
 it("a computer that joined but can't run agents for another reason: it says so, in the hub's words with their fix", async () => {
   const stop = await render({ machines: [machine({ status: "degraded", degradedReason: "claude is not installed (claude not found). Fix: install Claude Code on devbox." })] });
   expect(screen()).toBe("start.computer");
-  expect(host.textContent).toContain("devbox is connected");
+  // Never a tick for a machine agents can't run on (first hour S4): it joined, and the terminal says what to do.
+  expect(host.textContent).not.toContain("devbox is connected");
+  expect(host.textContent).toContain("devbox joined, but agents can't run there yet.");
+  expect(host.textContent).toContain("Look at the terminal where you pasted the line");
   expect(host.textContent).toContain("claude is not installed (claude not found). Fix: install Claude Code on devbox.");
   expect(host.textContent).not.toContain("Waiting for it to connect");
   expect(host.textContent).not.toContain("Making a line");

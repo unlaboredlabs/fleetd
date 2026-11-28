@@ -322,13 +322,19 @@ function Place({ step, actions }: { step: ComputerStep; actions: StartActions })
     );
   }
   if (step.at === "unusable") {
-    // Agents can't run there yet: the hub's own words, with their fix; the step goes on once the machine is well.
+    // Agents can't run there yet: never a tick (a join failing in the terminal showed "connected ✓", first hour S4),
+    // the hub's own words, and the terminal the line ran in, which says what to do; the step goes on once it is well.
     return (
       <>
-        <Joined>{`${step.machine} is connected`}</Joined>
         <span role="status">
-          <Text tone="warning">{step.reason}</Text>
+          <Text tone="warning">{`${step.machine} joined, but agents can't run there yet.`}</Text>
         </span>
+        <Text as="p" tone="quiet">
+          {step.reason}
+        </Text>
+        <Text as="p" tone="quiet">
+          Look at the terminal where you pasted the line: it says what to do.
+        </Text>
         <Waiting>{`Waiting for ${step.machine} to be ready`}</Waiting>
       </>
     );
