@@ -701,9 +701,9 @@ export type AppError = {
 };
 
 /**
- * One error the phone app caught (a screen's drawing failed, or the JavaScript threw where nothing caught it), as
- * `app_error_report` takes it: where and on which build, never what the person sees or types. The app keeps the words
- * of a message short and drops quoted text from them.
+ * One error a fleetd app caught (the phone's: a screen's drawing failed, or the JavaScript threw where nothing caught
+ * it; the desktop's and the web's the same way), as `app_error_report` takes it: where and on which build, never what
+ * the person sees or types. The app keeps the words of a message short and drops quoted text from them.
  */
 export type AppErrorReport = {
   /** When it happened, on the phone's clock. */
@@ -717,7 +717,7 @@ export type AppErrorReport = {
   message: string;
   /** The phone's system version. */
   os?: string;
-  platform: PushPlatform;
+  platform: AppErrorPlatform;
   /** The route on top, or the screen whose drawing failed. */
   screen?: string;
   /** The JavaScript stack, then the components' (a screen's drawing). */
@@ -729,6 +729,12 @@ export type AppErrorReport = {
   /** The window's size in points, "<width>x<height>". */
   window: string;
 };
+
+/**
+ * Which app sent an error: the phone's (ios, android), the desktop app's on its system (mac, linux, windows), or the web
+ * app's.
+ */
+export type AppErrorPlatform = "ios" | "android" | "mac" | "linux" | "windows" | "web";
 
 export type AppErrorReportInput = {
   errors: AppErrorReport[];

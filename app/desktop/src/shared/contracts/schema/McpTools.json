@@ -911,7 +911,7 @@
       "type": "object"
     },
     "AppErrorReport": {
-      "description": "One error the phone app caught (a screen's drawing failed, or the JavaScript threw where nothing caught it), as `app_error_report` takes it: where and on which build, never what the person sees or types. The app keeps the words of a message short and drops quoted text from them.",
+      "description": "One error a fleetd app caught (the phone's: a screen's drawing failed, or the JavaScript threw where nothing caught it; the desktop's and the web's the same way), as `app_error_report` takes it: where and on which build, never what the person sees or types. The app keeps the words of a message short and drops quoted text from them.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Timestamp",
@@ -948,7 +948,7 @@
           "type": "string"
         },
         "platform": {
-          "$ref": "#/$defs/PushPlatform"
+          "$ref": "#/$defs/AppErrorPlatform"
         },
         "screen": {
           "description": "The route on top, or the screen whose drawing failed.",
@@ -30091,6 +30091,18 @@
         "ok"
       ],
       "type": "object"
+    },
+    "AppErrorPlatform": {
+      "description": "Which app sent an error: the phone's (ios, android), the desktop app's on its system (mac, linux, windows), or the web app's.",
+      "enum": [
+        "ios",
+        "android",
+        "mac",
+        "linux",
+        "windows",
+        "web"
+      ],
+      "type": "string"
     }
   },
   "$ref": "#/$defs/McpTools",

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HubClient, PING_EVERY_MS, PONG_WAIT_MS, QUIET_PING_MS, QUIET_PONG_MS } from "../main/hub/client";
 import type { ConnectionEvents } from "../main/hub/link";
 import type { HubFrame } from "../shared/hub";
+import type { EarlySocket } from "./first";
 import { browserTransport } from "./hub";
 
 class FakeSocket {
@@ -44,6 +45,49 @@ const events = () => {
 const transport = browserTransport(FakeSocket as unknown as typeof WebSocket);
 
 describe("browserTransport", () => {
+  it("takes the socket the page's first script opened to the same address, with what it heard, once", async () => {
+    FakeSocket.made = [];
+    const opened = new FakeSocket("wss://app.fleetd.dev/t/t1/app");
+    opened.readyState = FakeSocket.OPEN;
+    const early: EarlySocket = { url: opened.url, socket: opened as unknown as WebSocket, heard: ['{"t":"ready","protocol":1}', '{"t":"snapshot","cursor":3}'], opened: true, closed: null };
+    vi.stubGlobal("window", { fleetdSocket: early });
+    try {
+      const { e, heard } = events();
+      const link = transport("wss://app.fleetd.dev/t/t1/app", e);
+      // As a new socket's events, they come once the caller holds the connection.
+      expect(heard).toEqual([]);
+      await Promise.resolve();
+      expect(heard).toEqual(["open", "heard", 'text:{"t":"ready","protocol":1}', "heard", 'text:{"t":"snapshot","cursor":3}']);
+      opened.onmessage?.({ data: '{"t":"event","seq":4}' });
+      expect(heard.at(-1)).toBe('text:{"t":"event","seq":4}');
+      link.send('{"t":"auth","key":""}');
+      expect(opened.sent).toEqual(['{"t":"auth","key":""}']);
+      expect(FakeSocket.made).toEqual([opened]);
+      // Taken: the next dial makes its own.
+      transport("wss://app.fleetd.dev/t/t1/app", events().e);
+      expect(FakeSocket.made).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("dials its own when the early socket is for another team, or closed already", () => {
+    FakeSocket.made = [];
+    const other = new FakeSocket("wss://app.fleetd.dev/t/t2/app");
+    const early: EarlySocket = { url: other.url, socket: other as unknown as WebSocket, heard: [], opened: true, closed: null };
+    vi.stubGlobal("window", { fleetdSocket: early });
+    try {
+      transport("wss://app.fleetd.dev/t/t1/app", events().e);
+      expect(FakeSocket.made.map((s) => s.url)).toEqual(["wss://app.fleetd.dev/t/t2/app", "wss://app.fleetd.dev/t/t1/app"]);
+      expect((globalThis as unknown as { window: Window }).window.fleetdSocket).toBe(early);
+      early.closed = { code: 1006, reason: "gone" };
+      transport("wss://app.fleetd.dev/t/t2/app", events().e);
+      expect(FakeSocket.made).toHaveLength(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("asks for the client's features in the query, without deflate, and sends no key", () => {
     FakeSocket.made = [];
     transport("wss://app.fleetd.dev/t/t1/app", events().e, { authorization: "Bearer k", "x-fleetd-features": "deflate" });
