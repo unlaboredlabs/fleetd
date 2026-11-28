@@ -41,6 +41,7 @@ const SPEC = {
     delete: "bool",
     name: "str",
     new: "str",
+    // Still taken from older scripts, and needs nothing now: a new bot's folder is a git repo unless --no-git.
     "git-init": "bool",
     "no-git": "bool",
     archived: "bool",
