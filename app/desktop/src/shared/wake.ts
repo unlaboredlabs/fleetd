@@ -130,7 +130,7 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
   // The bot stays in the reply's place for the whole of its lead's turn (W949): after its first words too, and on a
   // turn of its own (an agent's news, an automation), its step beside it in plain words. A reply streaming has it too.
   if (i.working || i.writing) {
-    if (i.writing || a?.kind === "writing") return a?.kind === "writing" && (a.words ?? 0) > 0 ? { phase: "writing", words: a.words } : { phase: "writing" };
+    if (i.writing || a?.kind === "writing") return a?.kind === "writing" && a.words !== undefined && a.words > 0 ? { phase: "writing", words: a.words } : { phase: "writing" };
     if (a?.kind === "retrying") {
       const at = ms(a.retryAt);
       return { phase: "working", ...(i.activitySince === undefined ? {} : { retry: { reason: a.reason, since: i.activitySince, ...(at === undefined ? {} : { at }) } }) };
