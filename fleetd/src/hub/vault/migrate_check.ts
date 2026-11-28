@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { publicKeyOf, seal } from "../../shared/sealed_box.ts";
 import { fingerprintOf } from "../../node/secrets/files.ts";
+import { projectEntries } from "../../node/secrets/env.ts";
 import { readSecret } from "../../node/secrets/index.ts";
 import { Hub } from "../api/hub.ts";
 import { boxKey } from "../auth/box_key.ts";
@@ -25,9 +26,9 @@ function adoptAnswer(db: HubDb, nodeHome: string, machineId: string, to: Uint8Ar
   const vars: Record<string, unknown>[] = [];
   const projects = join(nodeHome, "project-env");
   for (const f of existsSync(projects) ? readdirSync(projects).filter((x) => x.endsWith(".json")) : []) {
-    const file = readJson<{ vars: Record<string, { value: string; secret?: boolean }> }>(join(projects, f), { vars: {} });
-    for (const [name, v] of Object.entries(file.vars ?? {})) {
-      vars.push({ scope: "project", projectId: f.slice(0, -5), name, secret: v.secret !== false, sealed: sealed(v.value), fingerprint: fingerprintOf(v.value), bytes: Buffer.byteLength(v.value) });
+    // As the node reads them, its sealed secrets opened.
+    for (const v of projectEntries(nodeHome, f.slice(0, -5))) {
+      vars.push({ scope: "project", projectId: f.slice(0, -5), name: v.name, secret: v.secret, sealed: sealed(v.value), fingerprint: fingerprintOf(v.value), bytes: Buffer.byteLength(v.value) });
     }
   }
   const orders = join(nodeHome, "order-env");
