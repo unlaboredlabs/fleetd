@@ -276,7 +276,7 @@ describe("New bot", () => {
     await type(field("Repo to add"), "acme/shop");
     await press(button("Create"));
     expect(madeWith()).toEqual([
-      ["project_add", { machineId: "devbox", create: true, title: "shop" }],
+      ["project_add", { machineId: "devbox", create: true, title: "shop", gitInit: false }],
       ["project_repo_add", { machineId: "devbox", projectId: "p9", url: "acme/shop" }],
     ]);
     await act(async () => {
