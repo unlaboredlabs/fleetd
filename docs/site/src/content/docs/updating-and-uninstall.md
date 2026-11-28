@@ -88,6 +88,13 @@ pid and keeps the CLI, so you can stop it and run the uninstall again.
 
 Your data in `~/.fleetd` stays; delete it yourself if you want it gone.
 
+If the installer made the user `fleetd` (a root install), that user stays, with its home: repo clones, Claude Code
+and its `gh` login. The uninstall's last line says how to remove it. As root:
+
+```sh
+pkill -u fleetd; loginctl disable-linger fleetd; userdel -r fleetd
+```
+
 On the workspace, uninstalling names any machine that still runs this workspace's node. Run the same line there. A machine that
 joined by itself stays listed on its workspace until an admin removes it in Settings › Workspace › Machines.
 
@@ -103,6 +110,25 @@ kept the workspace's data in ~/.fleetd/hub; fleetd init starts it again, --purge
 
 `--purge` also deletes the workspace's data in `~/.fleetd/hub`, the vault's key in `~/.fleetd/vault` (and its keychain
 copy) and the node's files.
+
+## Remove the Mac app only {#mac-app}
+
+To remove the app from a Mac that runs no workspace or agents:
+
+1. In the app, sign out of fleetd cloud, or remove each paired workspace in **Settings › Workspaces & devices**.
+   Otherwise its key stays in the keychain. Removing a paired workspace forgets its key on this Mac only: to cut the
+   Mac off, remove it under **Your devices** in **Settings › Workspaces & devices** on another device.
+2. Quit fleetd and drag it from **Applications** to the Trash.
+
+These stay behind; delete them too if you want nothing left:
+
+- `~/Library/Application Support/fleetd`
+- `~/Library/Logs/fleetd`
+- `~/Library/Caches/sh.fleetd.app` and `~/Library/Caches/sh.fleetd.app.ShipIt`
+- `~/Library/Preferences/sh.fleetd.app.plist`
+
+On a Mac where you also ran the install line, use [Remove fleetd from a machine](#remove) instead: it removes the app
+too.
 
 ## If the workspace's port is taken {#port}
 

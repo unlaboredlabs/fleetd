@@ -591,7 +591,7 @@ test("the workspace's own sources read a fresh workspace as nothing set up", asy
   d.health = async () => ({ ok: true });
   d.runCmd = async () => ({ ran: false, error: "ENOENT" });
   const results = await d.list(false);
-  expect(results.checks.map((x) => x.id)).toEqual(["hub/reachable", "hub/gh_auth", "hub/https", "hub/claude_key", "hub/claude_owner"]);
+  expect(results.checks.map((x) => x.id)).toEqual(["hub/reachable", "hub/gh_auth", "hub/https", "hub/disk", "hub/database", "hub/claude_key", "hub/claude_owner"]);
   expect(results.checks[1]!.status).toBe("fail");
 });
 

@@ -685,10 +685,19 @@ Stop what runs (kill -9 <pid> for one that didn't stop), then run the uninstall 
   for d in "${XDG_CONFIG_HOME:-$HOME/.config}/fleetd" "$HOME/Library/Application Support/fleetd"; do
     [ ! -d "$d" ] || kept="${kept:+${kept} and }$(tilde "$d")"
   done
+  # The user a root install made (as_root) stays, with its home: repo clones, Claude Code, the gh login. Only root
+  # removes it, and linger with it.
+  user_line=""
+  if [ "$(uname -s)" = Linux ] && [ "$(id -un)" = fleetd ]; then
+    off=""
+    [ ! -f /var/lib/systemd/linger/fleetd ] || off="loginctl disable-linger fleetd && "
+    user_line="The user fleetd stays, with its home (repo clones, Claude Code, its gh login). As root, to remove it too:
+  pkill -u fleetd; ${off}userdel -r fleetd"
+  fi
   if [ -n "$kept" ]; then
-    footer "Your data in ${kept} is still there; delete it yourself if you want it gone."
+    footer "Your data in ${kept} is still there; delete it yourself if you want it gone." "$user_line"
   else
-    footer "fleetd is gone from this machine."
+    footer "fleetd is gone from this machine." "$user_line"
   fi
 }
 
@@ -730,6 +739,43 @@ join_hub() {
 # shq <word>: <word> in single quotes, as sh reads it back.
 shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
+# gh_new: whether this machine's gh runs `gh pr update-branch --rebase`, which the merge train needs: gh 2.53 or newer.
+# Ubuntu's and Debian's own gh packages (2.4 to 2.45) are older.
+gh_new() {
+  v="$(gh --version 2>/dev/null | sed -n '1s/^gh version \([0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
+  [ -n "$v" ] || return 1
+  [ "${v% *}" -gt 2 ] || { [ "${v% *}" = 2 ] && [ "${v#* }" -ge 53 ]; }
+}
+
+# root_packages: what fleetd needs that this machine lacks and apt adds, a package a word: git, xz-utils (the node
+# unpacks its tools with xz), iproute2 (pairing reads the address with ip) and, for a workspace, gh from GitHub's own
+# apt repository, as the distribution's is too old for the merge train. Empty without apt-get.
+root_packages() {
+  command -v apt-get >/dev/null 2>&1 || return 0
+  pkgs=""
+  command -v git >/dev/null 2>&1 || pkgs="$pkgs git"
+  command -v xz >/dev/null 2>&1 || pkgs="$pkgs xz-utils"
+  command -v ip >/dev/null 2>&1 || pkgs="$pkgs iproute2"
+  [ -n "$join" ] || gh_new || pkgs="$pkgs gh"
+  printf '%s' "${pkgs# }"
+}
+
+# apt_add <package>...: the packages, gh from cli.github.com/packages (GitHub's own repository); its output goes to
+# $tmp/apt.log, and $why holds its end when it fails.
+apt_add() {
+  case " $* " in
+    *" gh "*)
+      mkdir -p /etc/apt/keyrings && chmod 755 /etc/apt/keyrings &&
+        get -o /etc/apt/keyrings/githubcli-archive-keyring.gpg https://cli.github.com/packages/githubcli-archive-keyring.gpg &&
+        chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg &&
+        printf 'deb [arch=%s signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\n' \
+          "$(dpkg --print-architecture)" >/etc/apt/sources.list.d/github-cli.list || return 1
+      ;;
+  esac
+  DEBIAN_FRONTEND=noninteractive apt-get update >"$tmp/apt.log" 2>&1 &&
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" >>"$tmp/apt.log" 2>&1
+}
+
 # as_root: on Linux as root, fleetd's agents can't run (Claude Code won't skip its permission prompts as root), so
 # fleetd goes to a user of its own (D759): with a terminal, asked (yes by default), the user fleetd is made, linger
 # turned on for it with systemd, and this installer run again as fleetd, with the same options and a join's code;
@@ -756,7 +802,10 @@ Make a user for fleetd and install it as that user. As root:
 Nothing was changed."
   fi
   say "Claude Code won't run agents as root, so fleetd runs as a user of its own"
-  printf '%s  %s ' "$(paint 36 "?")" "Make the user fleetd and install fleetd as it? [Y/n]" >&2
+  pkgs="$(root_packages)"
+  question="Make the user fleetd and install fleetd as it?"
+  [ -z "$pkgs" ] || question="Make the user fleetd, add $(printf '%s' "$pkgs" | sed 's/ /, /g') with apt, and install fleetd as it?"
+  printf '%s  %s ' "$(paint 36 "?")" "$question [Y/n]" >&2
   answer=""
   IFS= read -r answer </dev/tty || true
   case "$answer" in
@@ -774,6 +823,16 @@ To install it as a user of its own later, as root:
       adduser -D -s "$shell" fleetd || die "could not make the user fleetd (adduser failed)"
     fi
     done_step User "made fleetd, with its home in $(eval "printf '%s' ~fleetd")"
+  fi
+  if [ -n "$pkgs" ]; then
+    # shellcheck disable=SC2086 # one package a word
+    if spin Packages "adding $pkgs with apt" apt_add $pkgs; then
+      done_step Packages "$pkgs"
+    else
+      warn "could not add $pkgs with apt (its log: $tmp/apt.log goes when this ends)
+$(tail -n 3 "$tmp/apt.log" 2>/dev/null)
+fleetd init says what each is for; as root, apt-get install them, gh from https://cli.github.com/packages"
+    fi
   fi
   # Linger runs fleetd's services when nobody is logged in; the drop-in starts fleetd's service manager again when it
   # stops, as `fleetd init` asks an admin to (update/service.ts keepManagerScript).
@@ -814,13 +873,21 @@ Check this machine's connection, then run: ${su_line}"
 As root, run: ${su_line}"
     envs="${envs}FLEETD_JOIN_CODE=\"\$(cat $(shq "$tmp/join-code"))\" "
   fi
-  say "installing as the user fleetd from here; later, su - fleetd runs its fleetd commands"
+  say "installing as the user fleetd from here"
   footer "Continuing as fleetd"
-  # su -c runs the command in a session of its own, with no terminal for fleetd init: --pty gives it one.
+  # su -c runs the command in a session of its own, with no terminal for fleetd init: --pty gives it one, and copies
+  # su's stdin into it. That is the terminal: with curl | sh, this script's stdin is the download, which has ended,
+  # so fleetd init would read the end of its input at its first question.
   pty=""
   ! su --help 2>&1 | grep -q -- --pty || pty="--pty"
   rc=0
-  su ${pty} - fleetd -c "${envs}sh $(shq "$tmp/install.sh")${args}" || rc=$?
+  su ${pty} - fleetd -c "${envs}sh $(shq "$tmp/install.sh")${args}" </dev/tty || rc=$?
+  # Back at root's prompt, where `fleetd` isn't a command: every fleetd command above runs as fleetd.
+  if [ "$rc" = 0 ]; then
+    footer "fleetd runs as the user fleetd: its commands work after $(paint 1 "su - fleetd")"
+  else
+    footer "To go on, as the user fleetd:" "su - fleetd, then $(paint 1 "fleetd init")${join:+ (or the join line again, as root)}"
+  fi
   exit "$rc"
 }
 
@@ -1010,8 +1077,14 @@ There is no fleetd build for $os-$arch on the $channel channel yet."
   summary="Installed fleetd${version:+ $version}"
   if [ -n "$join" ]; then
     footer "$summary. Joining the workspace at $join"
-    join_hub
-    return
+    status=0
+    join_hub || status=$?
+    # Its fix lines start with fleetd, which this shell doesn't find until ~/.local/bin is on its PATH.
+    if [ "$status" != 0 ] && ! command -v fleetd >/dev/null 2>&1; then
+      # shellcheck disable=SC2088 # the tilde is printed for the user to type
+      warn "fleetd isn't on this shell's PATH yet: type ~/.local/bin/fleetd where a line above says fleetd, or open a new shell first"
+    fi
+    return "$status"
   fi
   # `curl | sh` has the script on stdin, so the wizard reads the terminal itself. Without one (CI, a pipe), or with
   # --no-init, only the next command is printed. The binary is in place either way; Ctrl-C in the wizard leaves it.
