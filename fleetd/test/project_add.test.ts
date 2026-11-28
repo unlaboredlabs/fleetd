@@ -6,7 +6,9 @@ import { botLookOf } from "../src/shared/contracts.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { checksDone, onThreadEvent } from "../src/hub/approvals/permissions.ts";
 import { executors } from "../src/hub/executor/index.ts";
+import { chat } from "../src/hub/chat/index.ts";
 import { link } from "../src/hub/link/index.ts";
+import { leadWakes } from "../src/hub/leads/seams.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { start as startLeadArea } from "../src/hub/project_lead/loops.ts";
 import { clones } from "../src/hub/projects/add.ts";
@@ -311,6 +313,30 @@ test("a clone that fails says why, with git's fix", async () => {
   ]);
   // gh on the hub can't see a repository: refused before anything is cloned.
   expect(await k.refused(operate, "project_add", { url: "acme/secret", machineId: "devbox" })).toBe("not_found");
+});
+
+test("a repo a person adds whose clone fails stays in the bot's chat with its fix, and its lead hears of it", async () => {
+  const k = kit();
+  clones(k.hub);
+  await node(k, ["repos", "folder_make"], (call) => {
+    if (call.op === "repo_clone") return { err: { code: "git", message: "could not read Username for 'https://github.com': terminal prompts disabled" } };
+    return undefined;
+  });
+  gh(k, { "repos/acme/shop": { default_branch: "main" } });
+  const told: string[] = [];
+  const wakes = leadWakes(k.hub) as unknown as { trigger: (r: unknown, w: { text: string }) => void };
+  wakes.trigger = (_r, w) => void told.push(w.text);
+  const bot = await k.ok(person, "project_add", { machineId: "devbox", create: true, title: "Shop" });
+  const r = { machineId: "devbox", projectId: bot.projectId };
+  await settle();
+  await k.ok(person, "project_repo_add", { ...r, url: "acme/shop" });
+  await settle();
+  const lines = chat(k.hub).page(r, undefined, undefined, 50).messages.map((m) => m.text);
+  expect(lines).toContain(
+    "Couldn't add the repo acme/shop yet: cloning acme/shop on devbox failed: could not read Username for 'https://github.com': terminal prompts disabled. " +
+      "Fix: On devbox, run `gh auth login` with an account that can read acme/shop, then add it again. The lead adds it again when you ask.",
+  );
+  expect(told.some((t) => t.startsWith("A person added the repo acme/shop to this bot, and its clone failed"))).toBe(true);
 });
 
 test("a plain folder takes a repo by path, lists it and takes it out again", async () => {

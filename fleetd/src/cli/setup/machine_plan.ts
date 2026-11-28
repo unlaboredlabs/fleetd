@@ -332,8 +332,9 @@ export function planMachineAdd(facts: Facts, input: MachineAddInput): MachinePla
   const dirs = { home: facts.home, configHome: facts.configHome };
   const unitFile = (role: Role) => unitPath(platform, dirs, role);
   const services = new ServiceManager(platform, facts.uid, unitFile);
+  // ~/.local/bin holds the gh the join installs (gh_join.ts), ahead of an older one of the machine's.
   const pathDirs = [l.binDir, claude !== undefined ? dirname(claude) : `${l.nodeHome}/mac/node/bin`];
-  for (const d of facts.path.split(":")) if (d !== "" && !pathDirs.includes(d)) pathDirs.push(d);
+  for (const d of [`${facts.home}/.local/bin`, ...facts.path.split(":")]) if (d !== "" && !pathDirs.includes(d)) pathDirs.push(d);
   const env: [string, string][] = [
     ["HOME", facts.home],
     ["PATH", pathDirs.join(":")],
