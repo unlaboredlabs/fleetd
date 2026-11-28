@@ -3395,7 +3395,8 @@ export const screens: readonly Screen[] = [
       await page.getByRole("textbox", { name: "Workspace address" }).waitFor({ timeout: 10_000 });
     },
   },
-  // Where agents run: a team of fleetd cloud with nothing to run agents on, as its owner. A computer: Connect this
+  // Where agents run: a team of fleetd cloud paired with a code with nothing to run agents on, as its owner (one the
+  // account brought has Get started, start.* below). A computer: Connect this
   // computer opens a terminal, or, where none opens, points at the line. Or hosted sandboxes: the team's providers.
   { id: "setup.machine", route: "#/", fixtures: ["cloud-connect"] },
   // ...hosted sandboxes connected that never get ready: past the wait, why, the fix and Try again (W743).
