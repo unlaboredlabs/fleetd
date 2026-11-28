@@ -50,6 +50,8 @@ describe("a new bot", () => {
 
   it("that the hub refuses is not made: Back returns to the form", () => {
     const [s, calls] = start({ name: "Old notes", machineId: "devbox", repos: [{ kind: "clone", repo: "acme/x" }] });
+    // Its repos are cloned in, so its own folder stays plain: no repo with no remote beside them.
+    expect(calls[0]?.input).toEqual({ machineId: "devbox", create: true, title: "Old notes", gitInit: false });
     const [failed] = createStep(s, { t: "answer", call: calls[0] as Call, outcome: { ok: false, error: { code: "invalid", message: "it already holds files", fix: "Give it another name" } } });
     expect(failed.phase).toEqual({ kind: "failed", title: "Old notes", message: "it already holds files.", fix: "Give it another name." });
     expect(createStep(failed, { t: "back" })[0].phase).toEqual({ kind: "form" });
