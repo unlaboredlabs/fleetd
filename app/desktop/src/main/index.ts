@@ -241,10 +241,8 @@ const createWindow = (mode: HubsMode): BrowserWindow => {
   return win;
 };
 
-void app.whenReady().then(async () => {
+void app.whenReady().then(() => {
   if (!primary) return;
-  // Outside /Applications it can't update itself (Mac S3): asked once, and moving relaunches it from there.
-  if (await offerMoveToApplications({ release: RELEASE_BUILD, fixture: process.env["FLEETD_FIXTURE"] !== undefined })) return;
   lockSession(join(import.meta.dirname, "../renderer"));
   // Every window has spellcheck off; this keeps the session from setting up (and fetching) dictionaries anyway.
   session.defaultSession.setSpellCheckerEnabled(false);
@@ -441,6 +439,9 @@ void app.whenReady().then(async () => {
   void readAgentsMac().then(openApp);
   hub.start();
   updater.start();
+  // Outside /Applications it can't update itself (Mac S3): asked once the app is up, never waited on, so a launch (or
+  // an update) goes on while the question is open; Move quits it and opens it again from there.
+  void offerMoveToApplications({ release: RELEASE_BUILD, fixture: process.env["FLEETD_FIXTURE"] !== undefined });
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().every((w) => w.isDestroyed() || !w.isVisible())) void readAgentsMac().then(openApp);
   });
