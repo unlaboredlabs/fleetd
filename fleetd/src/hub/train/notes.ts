@@ -38,9 +38,10 @@ export const timedOut = (change: Change) => change.state === "ci_failed" && (cha
 
 /**
  * What the lead does next about a Change: almost always nothing, since the train and reviews move it on.
- * `peopleMerge`: people merge its bot's PRs, so the train never merges it.
+ * `peopleMerge`: whether people merge its bot's PRs now (its Who merges); absent, the Change's own note says. A note
+ * from before the bot switched to fleetd merges is never read as people merging still.
  */
-export function changeNext(change: Change, peopleMerge = false): string {
+export function changeNext(change: Change, peopleMerge?: boolean): string {
   switch (change.state) {
     case "merged":
       return "nothing; it is merged.";
@@ -52,11 +53,20 @@ export function changeNext(change: Change, peopleMerge = false): string {
     case "abandoned":
       return "fix what it says and enqueue the PR again, or drop it.";
     default:
-      if (peopleMerge || change.lastError === PEOPLE)
+      if (peopleMerge ?? change.lastError === PEOPLE)
         return "nothing: people merge this bot's PRs, and the train merges this one only if every file matches its merges-itself rules. It reviews it and keeps it up to date either way, and says when one waiting for a person is reviewed and green: tell the human then, once. Never merge it yourself.";
+      if (change.lastError === PEOPLE) return `nothing: ${FLEETD_MERGES_NOW}`;
       return "don't merge it yourself or post the fleetd/train status; the train merges it and the outcome arrives in a wake.";
   }
 }
+
+/** What the lead hears of a bot whose Who merges is fleetd now, for PRs it was told a person merges. */
+export const FLEETD_MERGES_NOW =
+  "fleetd merges this bot's PRs now (its Who merges changed): the train merges each once it is reviewed and green, a PR it held for a person included, at its next pass. Don't merge them yourself.";
+
+/** What the lead hears of a bot whose Who merges is people now. */
+export const PEOPLE_MERGE_NOW =
+  "people merge this bot's PRs now: the train reviews each and keeps it up to date, and merges one itself only when every file matches the bot's merges-itself rules. Tell the human once when one waiting for a person is reviewed and green, with its link. Never merge them yourself.";
 
 /** A ready Change's `lastError` while people merge its bot's PRs (its Who merges). */
 export const PEOPLE = "held: it waits for a person to merge it on GitHub, by its bot's Who merges and risk rules; a merge there is recorded";

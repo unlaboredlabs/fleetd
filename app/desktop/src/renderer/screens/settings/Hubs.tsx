@@ -7,7 +7,8 @@ import { useState } from "react";
 import type { HubState } from "../../../shared/hub";
 import { LABEL_MAX, type HubColor } from "../../../shared/hubs";
 import { keyStoreLine } from "../../../shared/pairing";
-import { Button, Dialog, Field, Input, type TextTone } from "../../ui";
+import type { ToolName } from "../../../shared/contracts";
+import { Button, Dialog, Field, Input, Text, toast, type TextTone } from "../../ui";
 import { HubScope, useData, useHub, useHubs } from "../../src/data/react";
 import { useKeyStore } from "../onboarding";
 import { sentence } from "../onboarding/form";
@@ -16,6 +17,7 @@ import { HubText } from "../projects/HubText";
 import { useHubRole, useServes, useSettledAdministers } from "../admin/role";
 import { MyLimitLine } from "../admin/Limits";
 import { ColorPick } from "../shell/ColorPick";
+import { errorText, useHubCall } from "./hub";
 import { restartLine, useHubRestart } from "./hubRestart";
 import { AddButton, GroupNote, Notice, RowMenu, SettingsRow, SettingsSection } from "./parts";
 import { onWeb } from "../../src/web";
@@ -94,8 +96,8 @@ export function ForgetHubDialog({ open, onOpenChange, only = true }: { open: boo
       title={only ? "Disconnect and forget the key?" : `Remove ${hub.label}?`}
       description={
         only
-          ? "This app stops showing the workspace's work until you pair it again with a code from fleetd pair, and drops messages still waiting to send. Agents keep running."
-          : `This app forgets ${hub.label}'s key and stops showing its work, and drops messages to it still waiting to send. Your other workspaces stay as they are, and agents on ${hub.label} keep running.`
+          ? "This app signs this device out of the workspace and stops showing its work until you pair it again with a code from fleetd pair, and drops messages still waiting to send. If the workspace can't be reached, it still accepts this device until an admin signs it out in People. Agents keep running."
+          : `This app signs this device out of ${hub.label} and stops showing its work, and drops messages to it still waiting to send. If ${hub.label} can't be reached, it still accepts this device until an admin signs it out in People. Your other workspaces stay as they are, and agents on ${hub.label} keep running.`
       }
       footer={
         <>
@@ -108,6 +110,63 @@ export function ForgetHubDialog({ open, onOpenChange, only = true }: { open: boo
             }}
           >
             {only ? "Disconnect" : "Remove"}
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
+// The self-service leave (person_leave, beside person_remove): named here until its contract is in this build's tools.
+const LEAVE = "person_leave" as ToolName;
+
+/**
+ * Leave the workspace in scope, once confirmed: the same removal an admin's Remove from workspace does, for yourself.
+ * The workspace signs out this person's devices at once, so this app then forgets it (the web app goes back to its
+ * start). Its only owner, or a workspace that can't do it yet, is refused in its own words.
+ */
+function LeaveHubDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const hub = useHub();
+  const call = useHubCall();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const close = () => {
+    setError(undefined);
+    onOpenChange(false);
+  };
+  const leave = () => {
+    setBusy(true);
+    setError(undefined);
+    call(LEAVE, {})
+      .then(() => {
+        onOpenChange(false);
+        toast({ title: `You left ${hub.label}` });
+        if (onWeb()) window.location.assign("/");
+        else void window.fleetd.hub.forget(hub.id);
+      })
+      .catch((e: unknown) => setError(errorText(e)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => !next && !busy && close()}
+      title={`Leave ${hub.label}?`}
+      description="You lose its bots, chats and vault, and your devices are signed out of it at once. What you did there stays, and what waits on you goes to its owner. To come back, someone there invites you again."
+      footer={
+        <>
+          {error === undefined ? null : (
+            <p role="alert" className={s.alertLine}>
+              <Text size="xs" tone="danger">
+                {error}
+              </Text>
+            </p>
+          )}
+          <Button onClick={close} disabled={busy}>
+            Cancel
+          </Button>
+          <Button variant="danger" disabled={busy} onClick={leave}>
+            {busy ? "Leaving…" : "Leave workspace"}
           </Button>
         </>
       }
@@ -155,6 +214,7 @@ function HubSetting({ only }: { only: boolean }) {
   const { step, restart } = useHubRestart();
   const [confirm, setConfirm] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   // Its name and colour open in the row from its menu: at rest the hub is one row.
   const [editing, setEditing] = useState(false);
   const hub = state.phase === "unpaired" ? null : state.hub;
@@ -196,6 +256,8 @@ function HubSetting({ only }: { only: boolean }) {
               disabled={busy}
               items={[
                 ...(hub !== null ? [{ label: "Name and color…", onSelect: () => setEditing(true) }] : []),
+                // Anyone in it may leave, while it is there to ask; its only owner is told what to do first.
+                ...(state.phase === "live" ? [{ label: "Leave workspace…", onSelect: () => setLeaving(true), danger: true }] : []),
                 ...(administers && restarts && (state.phase === "live" || busy) ? [{ label: "Restart workspace…", onSelect: () => setConfirmRestart(true) }] : []),
                 ...(hub && !onWeb() ? [{ label: only ? "Disconnect and forget key…" : "Remove…", onSelect: () => setConfirm(true), danger: true }] : []),
               ]}
@@ -225,6 +287,7 @@ function HubSetting({ only }: { only: boolean }) {
       )}
       <ForgetHubDialog open={confirm} onOpenChange={setConfirm} only={only} />
       <RestartHubDialog open={confirmRestart} onOpenChange={setConfirmRestart} onRestart={restart} only={only} />
+      <LeaveHubDialog open={leaving} onOpenChange={setLeaving} />
     </SettingsRow>
   );
 }

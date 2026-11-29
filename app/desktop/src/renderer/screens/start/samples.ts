@@ -31,6 +31,9 @@ export const SAMPLES = {
   // ...signing in to Tailscale for fleetd's computers, or connected.
   "computer-tailscale-signin": { ...owner, computer: choose, tailscale: { at: "signin", url: "https://login.tailscale.com/a/1a2b3c" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
   "computer-tailscale-done": { ...owner, computer: choose, tailscale: { at: "done", tailnet: "Sam's tailnet" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
+  // ...in the desktop app: Connect this Mac at one press, the line then for another computer.
+  "computer-desktop": { ...owner, computer: { ...choose, here: { at: "todo", name: "this Mac" } }, tailscale: { at: "todo" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
+  "computer-desktop-opened": { ...owner, computer: { ...choose, here: { at: "opened", name: "this Mac" } }, tailscale: { at: "todo" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
   // ...before fleetd's computers are on for the workspace: its own computer alone.
   "computer-own": { ...owner, computer: { at: "line", line: LINE }, tailscale: { at: "todo" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
   unusable: {

@@ -24,6 +24,7 @@ export const TOOLS = {
   project_avatar_get: { scope: "read", module: "src/hub/projects" },
   person_avatar_set: { scope: "read", module: "src/hub/people" },
   person_avatar_get: { scope: "read", module: "src/hub/people" },
+  person_leave: { scope: "read", module: "src/hub/people" },
   person_name_set: { scope: "read", module: "src/hub/people" },
   project_icon_set: { scope: "operate", module: "src/hub/projects" },
   project_sites: { scope: "read", module: "src/hub/project_lead" },

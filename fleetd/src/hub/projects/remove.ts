@@ -64,18 +64,56 @@ export async function remove(hub: Hub, caller: Caller, input: ProjectRemoveInput
       checkouts.push(checkout.projectId);
     }
   }
-  for (const projectId of [input.projectId, ...checkouts]) {
-    const own = projectId === input.projectId;
-    await projectRemove(hub, m, projectId, removeWorktrees, own, removeFolder && own).catch((e) => {
-      throw fromExecutor(e);
-    });
-  }
-  erase(hub, r, `${whoOf(caller)} removed the bot ${title === undefined ? `${input.projectId}` : `"${title}"`} from ${m}`);
-  tell();
+  const left = [input.projectId, ...checkouts];
+  const once = async () => {
+    // Each checkout its node removed is done: a try after a failure asks only for the rest.
+    while (left.length > 0) {
+      const projectId = left[0]!;
+      const own = projectId === input.projectId;
+      await projectRemove(hub, m, projectId, removeWorktrees, own, removeFolder && own).catch((e) => {
+        throw fromExecutor(e);
+      });
+      left.shift();
+    }
+    erase(hub, r, `${whoOf(caller)} removed the bot ${title === undefined ? `${input.projectId}` : `"${title}"`} from ${m}`);
+    tell();
+  };
   const next = removeFolder
     ? `${ERASED}, and its folder with everything in it.`
     : `${ERASED}. Its folder, files and branches stay on the machine.`;
+  // A bot with hundreds of sessions takes its node longer than a call may wait ("no answer within 70 s", then a
+  // second and third Delete): past removeTiming.answerWithinMs the person has their answer, and its node finishes in the
+  // background, tried again on a failure. A refusal before then is still the call's own.
+  const work = once();
+  const quick = await Promise.race([work.then(() => true), pause(removeTiming.answerWithinMs).then(() => false)]);
+  if (!quick) void inBackground(work, once, m, title ?? input.projectId);
   return { ok: true, next };
+}
+
+/** How long Delete waits on the bot's node before it answers, the rest going on in the background; and the wait before
+ * each background try after the first (times its count). Tests shorten them. */
+export const removeTiming = { answerWithinMs: 5_000, retryMs: 15_000 };
+/** The background tries of a delete its node didn't finish. */
+const BACKGROUND_TRIES = 3;
+
+const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms).unref?.());
+
+/** A delete that goes on after its answer: its first try, then up to BACKGROUND_TRIES - 1 more. Never throws. */
+async function inBackground(first: Promise<void>, again: () => Promise<void>, m: string, name: string): Promise<void> {
+  let attempt: Promise<void> = first;
+  for (let tries = 1; ; tries++) {
+    try {
+      await attempt;
+      return;
+    } catch (error) {
+      if (tries >= BACKGROUND_TRIES) {
+        console.warn(`deleting the bot ${name} on ${m} didn't finish after ${tries} tries: ${(error as Error).message}`);
+        return;
+      }
+      await pause(removeTiming.retryMs * tries);
+      attempt = again();
+    }
+  }
 }
 
 /**

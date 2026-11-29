@@ -34,6 +34,8 @@ import type { Caller, Registry } from "../api/registry.ts";
 import { newUuid } from "../executor/index.ts";
 import { projectEnvCopy, projectUpsert } from "../executor/projects.ts";
 import { fromExecutor } from "../executor/tools.ts";
+import { chat } from "../chat/index.ts";
+import { leadWakes } from "../leads/seams.ts";
 import { link } from "../link/index.ts";
 import * as repos from "../repos/store.ts";
 import { events } from "../store/events.ts";
@@ -125,7 +127,29 @@ export type AddHooks = {
 function add(hub: Hub, caller: Caller, input: ProjectRepoAddInput): Promise<ProjectRepoAddOutput> {
   checkInput(input);
   requireRole(caller, "operate", input.machineId);
-  return addTo(hub, input, {});
+  const r = { machineId: input.machineId, projectId: input.projectId };
+  return addTo(hub, input, { cloneFailed: (p) => keepFailed(hub, r, input.url ?? input.path ?? "the repo", p) });
+}
+
+/**
+ * A repo a person asked for whose clone failed (a private repo on a machine whose gh isn't logged in) stays with its
+ * bot, never dropped without a word once the dialog that showed the failure closes: the bot's chat keeps the line with
+ * its fix, and its lead hears that the person wants it, so "add it again" is all they need to say.
+ */
+function keepFailed(hub: Hub, r: ProjectRef, asked: string, p: ProjectProblem): void {
+  const fix = p.fix ? ` Fix: ${p.fix.replace(/\.$/, "")}.` : "";
+  const ask = fix.includes("again") ? " The lead adds it again when you ask." : " Then ask the lead to add it again.";
+  const text = `Couldn't add the repo ${asked} yet: ${p.message.replace(/\.$/, "")}.${fix}${ask}`;
+  try {
+    chat(hub).add(r, { author: "system", text, source: `repo_failed:${asked}:${hub.clock.now()}` });
+    leadWakes(hub).trigger(r, {
+      kind: "line",
+      line: "quiet",
+      text: `A person added the repo ${asked} to this bot, and its clone failed: ${p.message}.${fix} The chat says so. When they ask, add it again with repo_add.`,
+    });
+  } catch (error) {
+    console.warn("a failed repo add was not kept in its bot's chat:", error);
+  }
 }
 
 /**

@@ -1,12 +1,12 @@
-// #/start: Get started, on a fleetd cloud team in the web app, from the team's own state (state.ts); `?sample=<name>`
-// shows one of its sample views instead (the QA screens). Anywhere else (the desktop, a self-hosted hub) it goes home,
+// #/start: Get started, on a fleetd cloud team (kept.ts hasStart), from the team's own state (state.ts); `?sample=<name>`
+// shows one of its sample views instead (the QA screens). Anywhere else (a self-hosted hub, a team paired with a code) it goes home,
 // and so does an owner's page once nothing is left: their first bot's chat is home.
 import { useEffect } from "react";
 import { useHub } from "../../src/data/react";
-import { onWeb } from "../../src/web";
 import { useAddUi } from "../projects/store";
 import { navigate } from "../shell/navigation";
 import { HOME } from "../shell/routes";
+import { hasStart } from "./kept";
 import { stepsLeft } from "./model";
 import { isSample, SAMPLES } from "./samples";
 import { StartPage } from "./StartPage";
@@ -20,7 +20,7 @@ export function StartScreen({ sample }: { sample: string | null }) {
 function Live() {
   const hub = useHub();
   const { view, actions } = useStart(true, useAddUi());
-  const away = !onWeb() || hub.cloud !== true || (view !== null && view.who === "owner" && stepsLeft(view) === 0);
+  const away = !hasStart(hub) || (view !== null && view.who === "owner" && stepsLeft(view) === 0);
   useEffect(() => {
     if (away) navigate({ ...HOME, at: hub.id }, { replace: true });
   }, [away, hub.id]);

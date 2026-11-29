@@ -1,22 +1,35 @@
 // A project's variables (`<node home>/project-env/<project>.json`) and an
 // order's (order_env.rs, `<node home>/order-env/<project>/<order>.json` and its `.sh`), added to every claude the node
 // starts for them. Written whole and renamed, 0600 in 0700 directories; errors name a variable, never a value.
-import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+//
+// A project's secret variable is kept sealed to the node's own box key (`sealed`), never as plain text: a broad search
+// over the node's home by any tool, an agent's included, printed every bot's secrets from these files (launch sweep,
+// security S4). A file from before keeps its plain secrets until it is next read, when they are sealed in place. An
+// order's `.sh` stays plain, as a session's shell sources it at each command: its folder, as the project's, carries an
+// `.ignore` that ripgrep and the tools built on it (Claude Code's Grep) skip it by.
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { mkdirPrivate } from "../config.ts";
-import type { NodeBoxKey } from "../identity.ts";
+import { loadOrCreateBoxKey, type NodeBoxKey } from "../identity.ts";
 import { ENV_TOTAL_MAX_BYTES, ENV_VALUE_MAX_BYTES, PROJECT_ENV_MAX, envNameReserved, fingerprintOf, shellQuote, writeAtomic } from "./files.ts";
 
 export type Vars = [name: string, value: string][];
 const PROJECT_DIR = "project-env";
 const ORDER_DIR = "order-env";
 
-type ProjectFile = { vars: Record<string, { value: string; secret?: boolean }> };
+/** A variable as kept: a plain one's `value`; a secret's `sealed` to the node's box key (base64), or, in a file from
+ * before sealing, its plain `value`. */
+type Kept = { value?: string; sealed?: string; secret?: boolean };
+type ProjectFile = { vars: Record<string, Kept> };
+/** A project's variables once read: every value plain, in memory only. */
+type Opened = { vars: Record<string, { value: string; secret?: boolean }> };
 type OrderFile = { vars: Record<string, string> };
 
 const why = (error: unknown) => (error as { code?: string }).code ?? String(error);
 const projectFile = (home: string, projectId: string) => join(home, PROJECT_DIR, `${projectId}.json`);
+/** What makes ripgrep, and the search tools built on it, pass a folder by. */
+const IGNORE = "# fleetd: bots' variables; searches skip them.\n*\n";
 
 function readJson<T>(path: string, empty: T): T {
   if (!existsSync(path)) return empty;
@@ -27,28 +40,73 @@ function readJson<T>(path: string, empty: T): T {
   }
 }
 
-/** The project's variables, sorted by name as the Rust BTreeMap keeps them; none when its file can't be read. */
-export function projectVars(home: string, projectId: string): Vars {
+/** The node's box key, which seals its secret variables at rest: one read per home. */
+const keys = new Map<string, NodeBoxKey>();
+const keyOf = (home: string, given?: NodeBoxKey): NodeBoxKey => {
+  if (given) return given;
+  let key = keys.get(home);
+  if (!key) keys.set(home, (key = loadOrCreateBoxKey(home)));
+  return key;
+};
+
+/** A private folder of variables, with its `.ignore`. */
+function privateDir(dir: string): void {
+  mkdirPrivate(dir);
+  const ignore = join(dir, ".ignore");
+  if (!existsSync(ignore)) writeFileSync(ignore, IGNORE, { mode: 0o600 });
+}
+
+/**
+ * The project's variables with every value plain, its sealed secrets opened. A file whose secrets are still plain
+ * (from before sealing) is written again sealed. Throws when it doesn't parse or a secret can't be opened.
+ */
+function readProject(home: string, projectId: string, box?: NodeBoxKey): Opened {
+  const kept = readJson<ProjectFile>(projectFile(home, projectId), { vars: {} });
+  const out: Opened = { vars: {} };
+  let plainSecrets = false;
+  for (const [name, e] of Object.entries(kept.vars ?? {})) {
+    if (e.sealed !== undefined) {
+      const opened = keyOf(home, box).open(Buffer.from(e.sealed, "base64"));
+      if (!opened) throw new Error(`${name} isn't sealed to this machine's box key`);
+      out.vars[name] = { value: new TextDecoder().decode(opened), secret: true };
+      opened.fill(0);
+    } else {
+      out.vars[name] = { value: e.value ?? "", secret: e.secret === true };
+      if (e.secret === true) plainSecrets = true;
+    }
+  }
+  if (plainSecrets) {
+    try {
+      writeProject(home, projectId, out, box);
+    } catch (error) {
+      console.warn(`a bot's secret variables were not sealed at rest (${PROJECT_DIR}/${projectId}.json): ${(error as Error).message}`);
+    }
+  }
+  return out;
+}
+
+/** The project's variables, each with its value and whether it is a secret, sorted by name; none when unreadable. */
+export function projectEntries(home: string, projectId: string): { name: string; value: string; secret: boolean }[] {
   try {
-    const file = readJson<ProjectFile>(projectFile(home, projectId), { vars: {} });
+    const file = readProject(home, projectId);
     return Object.keys(file.vars)
       .sort()
-      .map((name) => [name, file.vars[name]!.value]);
+      .map((name) => ({ name, value: file.vars[name]!.value, secret: file.vars[name]!.secret === true }));
   } catch {
     return [];
   }
 }
 
+/** The project's variables, sorted by name as the Rust BTreeMap keeps them; none when its file can't be read. */
+export function projectVars(home: string, projectId: string): Vars {
+  return projectEntries(home, projectId).map((e) => [e.name, e.value]);
+}
+
 /** The project's secret variables' values, for masking. */
 export function projectSecrets(home: string, projectId: string): string[] {
-  try {
-    const file = readJson<ProjectFile>(projectFile(home, projectId), { vars: {} });
-    return Object.values(file.vars)
-      .filter((e) => e.secret)
-      .map((e) => e.value);
-  } catch {
-    return [];
-  }
+  return projectEntries(home, projectId)
+    .filter((e) => e.secret)
+    .map((e) => e.value);
 }
 
 export type EnvVarSet = { name: string; value?: string; sealed?: string; kind?: string };
@@ -62,9 +120,9 @@ export function applyProjectEnv(
   boxKey?: NodeBoxKey,
 ): { name: string; fingerprint: string }[] {
   const shown = `${PROJECT_DIR}/${projectId}.json`;
-  let file: ProjectFile;
+  let file: Opened;
   try {
-    file = readJson<ProjectFile>(projectFile(home, projectId), { vars: {} });
+    file = readProject(home, projectId, boxKey);
   } catch (error) {
     throw new Error(`cannot read ${shown}: ${(error as Error).message}`);
   }
@@ -97,15 +155,18 @@ export function applyProjectEnv(
   const total = Object.values(file.vars).reduce((n, e) => n + Buffer.byteLength(e.value), 0);
   if (total > ENV_TOTAL_MAX_BYTES)
     throw new Error(`A bot's variables take at most 512 KiB together; these would take ${Math.ceil(total / 1024)} KiB.`);
-  writeProject(home, projectId, file);
+  writeProject(home, projectId, file, boxKey);
   return saved;
 }
 
-function writeProject(home: string, projectId: string, file: ProjectFile): void {
+/** Writes the project's variables, each secret sealed to the node's box key. */
+function writeProject(home: string, projectId: string, file: Opened, box?: NodeBoxKey): void {
   const shown = `${PROJECT_DIR}/${projectId}.json`;
   try {
-    mkdirPrivate(join(home, PROJECT_DIR));
-    const sorted: ProjectFile = { vars: Object.fromEntries(Object.keys(file.vars).sort().map((k) => [k, file.vars[k]!])) };
+    privateDir(join(home, PROJECT_DIR));
+    const keep = ({ value, secret }: { value: string; secret?: boolean }): Kept =>
+      secret === true ? { sealed: Buffer.from(keyOf(home, box).seal(Buffer.from(value, "utf8"))).toString("base64"), secret: true } : { value, secret: false };
+    const sorted: ProjectFile = { vars: Object.fromEntries(Object.keys(file.vars).sort().map((k) => [k, keep(file.vars[k]!)])) };
     writeAtomic(projectFile(home, projectId), JSON.stringify(sorted));
   } catch (error) {
     throw new Error(`cannot write ${shown}: ${why(error)}`);
@@ -114,8 +175,8 @@ function writeProject(home: string, projectId: string, file: ProjectFile): void 
 
 /** `project_env_copy`: `from`'s variables into `to`'s, replacing any of the same name. */
 export function copyProjectEnv(home: string, from: string, to: string): void {
-  const source = readJson<ProjectFile>(projectFile(home, from), { vars: {} });
-  const target = readJson<ProjectFile>(projectFile(home, to), { vars: {} });
+  const source = readProject(home, from);
+  const target = readProject(home, to);
   Object.assign(target.vars, source.vars);
   writeProject(home, to, target);
 }
@@ -182,7 +243,7 @@ export function deliverOrderVar(home: string, projectId: string, orderId: string
       `An order's agents take at most 512 KiB of variables together with the bot's; these would take ${Math.ceil(total / 1024)} KiB.`,
     );
   try {
-    mkdirPrivate(join(home, ORDER_DIR));
+    privateDir(join(home, ORDER_DIR));
     mkdirPrivate(join(home, ORDER_DIR, projectId));
   } catch (error) {
     throw new Error(`cannot make ${ORDER_DIR}: ${why(error)}`);

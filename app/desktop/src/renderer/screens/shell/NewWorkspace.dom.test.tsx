@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// New workspace's dialog: a name (or none), the cloud's refusal shown as written with what to do, and once made the
+// New workspace's dialog: a name of its own (needed), the cloud's refusal shown as written with what to do, and once made the
 // app on the new workspace's Get started. And which workspace it is asked on.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -19,7 +19,7 @@ vi.mock("../../src/data/react", () => {
       return () => void known.listeners.delete(each);
     },
   };
-  return { useHubSet: () => set };
+  return { useHubSet: () => set, useHubs: () => known.hubs.map((h) => ({ ...h, label: h.id === "acme" ? "Acme" : h.id })) };
 });
 const listed = (ids: string[]) =>
   act(() => {
@@ -90,11 +90,24 @@ it("makes the workspace named, asked on the one given, then opens on its Get sta
 
 it("shows the cloud's refusal and what to do, and stays open", async () => {
   answer = { ok: false, failure: { code: "workspace_cap", message: "You've made 10 workspaces, the most one person can have.", fix: "Delete one you don't use in Settings › Workspace, then make a new one." } };
+  type("Side project");
   await create();
-  expect(asked).toEqual([["acme", ""]]);
+  expect(asked).toEqual([["acme", "Side project"]]);
   expect(closed).toBe(0);
   expect(document.querySelector("[role='alert']")?.textContent).toBe("You've made 10 workspaces, the most one person can have.Delete one you don't use in Settings › Workspace, then make a new one.");
   answer = { ok: true, hub: "side" };
+});
+
+// First hour S3: an empty name made a second workspace with the first one's name.
+it("needs a name, and one the person's workspaces don't have already", async () => {
+  expect(button("Create")?.disabled).toBe(true);
+  type("  ");
+  expect(button("Create")?.disabled).toBe(true);
+  type("acme");
+  expect(button("Create")?.disabled).toBe(true);
+  expect(document.querySelector("[role='dialog']")?.textContent).toContain("You have a workspace named Acme already.");
+  await create();
+  expect(asked).toEqual([]);
 });
 
 it("takes 60 characters at most before it asks", () => {

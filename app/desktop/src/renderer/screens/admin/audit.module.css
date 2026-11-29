@@ -23,8 +23,9 @@
   font-size: var(--text-md);
   line-height: var(--leading-md);
 }
+/* Wide enough for a 12-hour clock with its day: "Oct 18, 11:03 PM". */
 .colWhen {
-  width: 88px;
+  width: 124px;
 }
 .colWho {
   width: 120px;

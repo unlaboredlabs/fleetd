@@ -1,7 +1,7 @@
 // `fleetd init` and `fleetd uninstall`. `init` without a terminal and without
 // --yes (or --join) only sets up the hub, as scripts expect: setup.json, and unless --no-service the user service
 // that runs it. The wizard (a terminal, --yes, --join, --step) is listed as not ported in PORT_MAP.md.
-import { existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { NotImplemented } from "../../shared/errors.ts";
@@ -416,9 +416,10 @@ export async function uninstallCommand(argv: string[]): Promise<number> {
   return 0;
 }
 
-/** A workspace started by hand on `home` (no systemd: fleetd workspace start, as init prints), which no service stops:
- * stopped as its service would be, and said. Only fleetd's own processes, never another program that has its database
- * open. Why it couldn't, or undefined. */
+/** What fleetd started by hand on this machine (no systemd: fleetd workspace start and fleetd node run, as init
+ * prints), which no service stops: the workspace on `home`, and this machine's node with the agents it left running,
+ * stopped as their services would be, and said. Only fleetd's own processes, never another program that has the
+ * workspace's database open. Why it couldn't, or undefined. */
 async function stopByHand(home: string): Promise<string | undefined> {
   const ours = (pid: number) => {
     try {
@@ -427,19 +428,58 @@ async function stopByHand(home: string): Promise<string | undefined> {
       return false;
     }
   };
+  const fleetd = relocated();
+  const layout = fleetd === undefined ? machineLayout(localDirs().home) : machineLayoutAt(localDirs().home, fleetd);
+  const nodes = () => handStartedNodes(layout.nodeHome, fleetd === undefined).filter(ours);
   const held = () => processesHolding(join(home, "hub.sqlite")).filter(ours);
-  const pids = held();
-  if (pids.length === 0) return undefined;
-  for (const pid of pids) {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {}
+  for (const [what, find] of [
+    ["the node you started yourself", nodes],
+    ["the workspace you started yourself", held],
+  ] as const) {
+    const pids = find();
+    if (pids.length === 0) continue;
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {}
+    }
+    for (let i = 0; i < 20 && find().length > 0; i++) await Bun.sleep(500);
+    const left = find();
+    if (left.length > 0) return `${what} still runs (pid ${left.join(", ")}). Fix: kill -9 ${left.join(" ")}, then run fleetd uninstall again`;
+    say(`stopped ${what} (pid ${pids.join(", ")})`);
+    // Its agents' session hosts outlive the node on purpose, as with its service (machine_plan.ts planMachineRemove).
+    const hosts = join(layout.nodeHome, "hosts");
+    if (find === nodes && existsSync(hosts)) {
+      Bun.spawnSync([process.execPath, "session-host", "stop-all", hosts], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    }
   }
-  for (let i = 0; i < 20 && held().length > 0; i++) await Bun.sleep(500);
-  const left = held();
-  if (left.length > 0) return `the workspace you started yourself still runs (pid ${left.join(", ")}). Fix: kill -9 ${left.join(" ")}, then run fleetd uninstall again`;
-  say(`stopped the workspace you started yourself (pid ${pids.join(", ")})`);
   return undefined;
+}
+
+/** The pids of `fleetd node run` processes on `nodeHome`, by their command lines: its --home, or none when `nodeHome` is
+ * the default one. */
+export function handStartedNodes(nodeHome: string, isDefault: boolean, proc = "/proc"): number[] {
+  let names: string[];
+  try {
+    names = readdirSync(proc);
+  } catch {
+    return [];
+  }
+  const out: number[] = [];
+  for (const name of names) {
+    if (!/^[0-9]+$/.test(name) || Number(name) === process.pid) continue;
+    let args: string[];
+    try {
+      args = readFileSync(`${proc}/${name}/cmdline`, "utf8").split("\0").filter((a) => a !== "");
+    } catch {
+      continue;
+    }
+    if (args[1] !== "node" || args[2] !== "run") continue;
+    const at = args.indexOf("--home");
+    const given = at >= 0 ? args[at + 1] : args.find((a) => a.startsWith("--home="))?.slice(7);
+    if (given === undefined ? isDefault : given === nodeHome) out.push(Number(name));
+  }
+  return out;
 }
 
 /** What removes fleetd from a machine, as a person pastes it there. */

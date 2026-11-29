@@ -62,9 +62,10 @@ function Woken({ project, wake }: { project: ProjectRef; wake: Wake }) {
     ) : (
       <>
         {said.words}
-        {said.count === undefined ? null : <span className={s.count}>{said.count}</span>}
+        {said.count === undefined ? null : <span className={s.count} aria-hidden>{said.count}</span>}
       </>
     );
+  // A live status for what it does, never its clock: a ticking count read out every second drowns everything else.
   return (
     <div className={s.row} data-wake={wake.phase} role="status" aria-label={said === undefined ? (wake.phase === "working" || wake.phase === "writing" ? "Working" : "Thinking") : plainWords(said.words)}>
       <span className={s.bot}>
@@ -73,7 +74,7 @@ function Woken({ project, wake }: { project: ProjectRef; wake: Wake }) {
       {step && said !== undefined ? (
         <TurnSteps project={project} since={since} now={now} doing={doing}>
           {words}
-          {said.count === undefined ? null : <span className={s.clock}>{said.count}</span>}
+          {said.count === undefined ? null : <span className={s.clock} aria-hidden>{said.count}</span>}
         </TurnSteps>
       ) : (
         <span className={plain ? s.reason : s.words}>

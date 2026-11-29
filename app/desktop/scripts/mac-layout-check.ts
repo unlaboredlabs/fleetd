@@ -1,7 +1,8 @@
 // `node scripts/mac-layout-check.ts <fleetd.app>`: the mac app electron-builder packed (on Linux in ci.yml's
 // `desktop (mac layout)`, unsigned) holds what the app needs at runtime: every file of out/ in its asar, both darwin
 // keyring modules unpacked beside it (a native module can't load from inside the asar), the update feed's
-// app-update.yml, Electron's helpers, and an Info.plist with the bundle id, the fleetd:// scheme, the minimum macOS and
+// app-update.yml, the open-source notices in Resources/licenses (Help › Open Source Licences; the bundles' licence
+// lists from out/ go there, not in the asar), Electron's helpers, and an Info.plist with the bundle id, the fleetd:// scheme, the minimum macOS and
 // the asar's integrity hash. Launching it is the macOS packaged smoke's (mac.yml). Run after `pnpm build`.
 import fs from "node:fs";
 import path from "node:path";
@@ -45,11 +46,16 @@ for (const helper of ["fleetd Helper.app", "fleetd Helper (GPU).app", "fleetd He
   need(fs.existsSync(path.join(contents, "Frameworks", helper)), `no ${helper}`);
 }
 need(fs.existsSync(path.join(resources, "app-update.yml")), "no Resources/app-update.yml (the update feed)");
+/** The notices electron-builder.yml ships, Electron's and Chromium's from its afterExtract (scripts/electronLicences.ts). */
+const LICENCES = ["Electron-LICENSE.txt", "LICENSES.chromium.html", "OFL-Geist.txt", "THIRD_PARTY_NOTICES.md", "app-window.md", "app-main.md"];
+for (const file of LICENCES) need(fs.existsSync(path.join(resources, "licenses", file)), `no Resources/licenses/${file} (Help › Open Source Licences)`);
+/** Each bundle's licence list (electron.vite.config.ts `license`): shipped in Resources/licenses, above. */
+const LICENCE_LISTS = /^out\/[^/]+\/licenses\.md$/u;
 
 const asar = path.join(resources, "app.asar");
 if (fs.existsSync(asar)) {
   const files = asarFiles(asar);
-  for (const file of ["package.json", ...listed(path.join(ROOT, "out"))]) need(files.has(file), `app.asar has no ${file}`);
+  for (const file of ["package.json", ...listed(path.join(ROOT, "out")).filter((f) => !LICENCE_LISTS.test(f))]) need(files.has(file), `app.asar has no ${file}`);
 } else {
   problems.push("no Resources/app.asar");
 }

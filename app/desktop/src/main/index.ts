@@ -7,6 +7,8 @@ import { app, BrowserWindow, clipboard, crashReporter, dialog, Menu, nativeTheme
 import { IPC } from "../shared/channels";
 import { asError } from "../shared/scrub";
 import { AppLog, diagnostics } from "./applog";
+import { REPORT_DETAILS_MAX, reportMail } from "../shared/support";
+import { offerMoveToApplications } from "./moveToApplications";
 import { RELEASE_BUILD } from "./build";
 import { fixtureRequest, loadFixture } from "./hub/fixture";
 import { fromEnv } from "./hub/credentials";
@@ -98,6 +100,11 @@ const help = {
     else void shell.openPath(dirname(appLog.file));
   },
   copyDiagnostics: () => void clipboard.writeText(diagnosticsText()),
+  licences: () => void shell.openPath(join(process.resourcesPath, "licenses")),
+  /** A mail to support in the person's own mail app: `details` (an error card's) above the diagnostics, cut to leave
+   * them room in the mail's length. */
+  reportProblem: (details?: string) =>
+    void shell.openExternal(reportMail([(details ?? "").slice(0, REPORT_DETAILS_MAX / 2), diagnosticsText()].filter((d) => d !== "").join("\n\n"))),
 };
 
 // Idle memory (perf/budgets.ts): the network service runs in this process, not a utility process of its own. Pages
@@ -165,6 +172,8 @@ const pagePreferences = (mode: HubsMode) => {
   };
 };
 
+/** Move to Applications was asked this run: once, on the first window shown. */
+let moveAsked = false;
 const createWindow = (mode: HubsMode): BrowserWindow => {
   const mac = process.platform === "darwin";
   const placement = restorePlacement(LIMITS);
@@ -193,6 +202,12 @@ const createWindow = (mode: HubsMode): BrowserWindow => {
     if (placement.maximized) win.maximize();
     if (placement.fullScreen) win.setFullScreen(true);
     win.show();
+    // Outside /Applications it can't update itself (Mac S3): asked once, as a sheet on the window just shown, which
+    // returns at once, so the workspaces and the updater go on while it is open; Move quits and opens it from there.
+    if (!moveAsked) {
+      moveAsked = true;
+      void offerMoveToApplications(win, { release: RELEASE_BUILD, fixture: process.env["FLEETD_FIXTURE"] !== undefined });
+    }
   });
   // With no window the page can't keep the count current; a stale one would lie.
   win.once("closed", () => app.setBadgeCount(0));
@@ -387,7 +402,7 @@ void app.whenReady().then(() => {
     },
     marker: join(app.getPath("userData"), "menu-bar-login"),
   });
-  macSetup.current = registerIpc(hub, { opener, notifier: new Notifier(opener), log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar }, pairing, cloud);
+  macSetup.current = registerIpc(hub, { opener, notifier: new Notifier(opener), log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar, reportProblem: help.reportProblem }, pairing, cloud);
   if (process.platform === "darwin" || (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC"] !== undefined)) menuBar.start();
   // QA opens the popover at once, under a fixture only: it has no menu bar to click.
   if (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC_OPEN"] === "1") void menuBar.look().then(() => menuBar.show({ pinned: true }));

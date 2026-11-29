@@ -277,7 +277,7 @@ function Choose(props: {
     <>
       <Head
         title="Add machine"
-        line="Runs agents, their browsers and devices. It needs Claude Code installed."
+        line="Runs agents, their browsers and devices. Joining installs Claude Code if it isn't there."
         aside={
           props.onClose === undefined ? undefined : (
             <Button variant="ghost" iconOnly aria-label="Close" title="Close" className={s.close} onClick={props.onClose}>
@@ -716,7 +716,7 @@ function Line(props: { machineId: string | undefined; rejoin: boolean; mac?: boo
             ? MAC_HEAD
             : props.rejoin
               ? "Run this line in a terminal on it: it installs this workspace's fleetd again and enrolls the machine with a new code."
-              : "Run one line in a terminal on it: it installs this workspace's fleetd and joins. The machine needs claude and must reach the workspace."
+              : "Run one line in a terminal on it: it installs this workspace's fleetd, and Claude Code if it isn't there, and joins. The machine must reach the workspace."
         }
       />
       {mac && guide?.[0] !== undefined ? <GuideParts parts={[guide[0]]} /> : null}

@@ -24,6 +24,7 @@ import {
   shortRemote,
   type Tailnet,
 } from "./detect.ts";
+import { ghOldText, ghTooOld, ghVersion } from "../../hub/doctor/checks.ts";
 import { addProject, connect, hubHasTool, run as runDoctor, show as showChecks, stillChecking, tally } from "./doctor.ts";
 import { installHub } from "./index.ts";
 import { type Added, add as addMachine, candidates, Stop } from "./machine.ts";
@@ -313,10 +314,16 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
   }
 }
 
-/** gh installed and logged in, as the hub service runs it; offers `gh auth login` right here. */
+/** gh installed, new enough for the merge train, and logged in, as the hub service runs it; offers `gh auth login`
+ * right here. */
 async function ghCheck(ui: Ui, list: Checklist): Promise<boolean> {
   if (which("gh") === undefined) {
     list.failed("gh", "is not installed; the merge train and PR checks need it", ghInstall(install("gh")));
+    return false;
+  }
+  const version = ghVersion(hubEnvRun("gh", ["--version"])?.stdout ?? "");
+  if (version !== undefined && ghTooOld(version)) {
+    list.failed("gh", ghOldText(version), `${install("gh")}, then run fleetd init again`);
     return false;
   }
   let offered = false;
@@ -340,6 +347,36 @@ async function ghCheck(ui: Ui, list: Checklist): Promise<boolean> {
     );
     return false;
   }
+}
+
+/** The oldest Node.js agent browsers install with (Playwright's installer runs on it): Ubuntu 24.04's is 18. */
+export const NODE_FLOOR = 20;
+
+/** The programs fleetd runs besides claude and gh: git for every agent, and on Linux xz (the node unpacks its tools
+ * with it) and ip (pairing reads the LAN address with it); Node.js 20 or newer for agent browsers. A minimal server
+ * image has none of them. */
+export function toolsCheck(list: Checklist, has = (bin: string) => which(bin) !== undefined, nodeVersion = nodeMajor): void {
+  const missing = ["git", ...(process.platform === "linux" ? ["xz", "ip"] : [])].filter((t) => !has(t));
+  if (missing.includes("git")) list.failed("git", "is not installed; every agent works in a git checkout", install("git"));
+  const rest = missing.filter((t) => t !== "git");
+  if (rest.length > 0) {
+    const why = rest.map((t) => (t === "xz" ? "xz (the node unpacks its tools with it)" : "ip (pairing reads this machine's address with it)"));
+    list.warn("tools", `${why.join(" and ")} ${rest.length === 1 ? "isn't" : "aren't"} installed`, rest.map(install).join(" && "));
+  }
+  const node = nodeVersion();
+  if (node === undefined) {
+    list.warn("node", `Node.js isn't installed; agents' browsers need Node.js ${NODE_FLOOR} or newer to install`, install("node"));
+  } else if (node < NODE_FLOOR) {
+    list.warn("node", `Node.js ${node} is too old for agents' browsers, which need ${NODE_FLOOR} or newer`, install("node"));
+  }
+}
+
+/** The major version of the `node` on PATH; undefined without one. */
+function nodeMajor(): number | undefined {
+  if (which("node") === undefined) return undefined;
+  const out = hubEnvRun("node", ["--version"]);
+  const m = /^v(\d+)\./.exec(out?.stdout.trim() ?? "");
+  return m ? Number(m[1]) : undefined;
 }
 
 async function commitIdentity(opts: InitOptions, ui: Ui, list: Checklist, ghOk: boolean): Promise<GitIdentity | undefined> {
@@ -704,6 +741,7 @@ export async function hubSteps(opts: InitOptions, ui: Ui, list: Checklist): Prom
   const account = opts.previous === undefined ? undefined : hubClaudeAccount(opts.home);
   const claudeHere = await hubClaude(ui, list, account);
   const ghOk = await ghCheck(ui, list);
+  toolsCheck(list);
   const identity = await commitIdentity(opts, ui, list, ghOk);
   list.sectionHeader("Workspace");
   list.start("Starting the workspace");

@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { readBilling, type BillingState, type LimitOf } from "../../shared/billing";
 import { readSignin, type SigninChange, type SigninState } from "../../shared/signin";
-import type { Arrival, BillingCapOutcome, BillingLimitOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, BillingOpenOutcome, BillingOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
+import type { Arrival, BillingCapOutcome, BillingLimitOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, BillingOpenOutcome, BillingOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
 import type { AccountsInvite } from "../../shared/contracts";
 import type { Cloud } from "./index";
 
@@ -280,5 +280,15 @@ export class FixtureCloud implements Cloud {
     if (refusal === undefined) return Promise.resolve({ ok: true });
     const { connectFirst, ...rest } = refusal;
     return Promise.resolve({ ...failed(rest), ...(connectFirst === true ? { connectFirst } : {}) });
+  }
+
+  /** Sample data's App reaches no repository: Get started lists none. */
+  githubRepos(): Promise<GithubReposOutcome> {
+    if (!this.#team()) return Promise.resolve(failed({ code: "", message: "That workspace isn't one of your fleetd cloud workspaces." }));
+    return Promise.resolve({ ok: true, repos: [], truncated: false });
+  }
+
+  startLater(): Promise<void> {
+    return Promise.resolve();
   }
 }
