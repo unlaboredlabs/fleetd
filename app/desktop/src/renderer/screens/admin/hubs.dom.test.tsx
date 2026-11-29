@@ -347,7 +347,7 @@ it("back from paying at Stripe, Billing says the payment arrived rather than tha
   resetBillingReturn();
 });
 
-it("Stripe's way back is said once, and only on the team that paid: not on another team's Billing, nor on a later visit", async () => {
+it("Stripe's way back is said once, and only on the team that paid; a later visit still says it is being confirmed until Billing shows it", async () => {
   fake.roles.set("a1b2", "owner").set("c3d4", "owner");
   fake.billing.set("a1b2", readBilling(BILLING_SAMPLES.none));
   fake.billing.set("c3d4", readBilling(BILLING_SAMPLES.none));
@@ -364,12 +364,22 @@ it("Stripe's way back is said once, and only on the team that paid: not on anoth
   await go("#/settings/hub/billing?at=c3d4");
   expect(page()).not.toContain("Payment received");
   expect(page()).not.toContain("Stripe hasn't confirmed");
-  // Back on the team that paid, a later visit: said already, so the page is as Billing reads.
+  // Back on the team that paid, a later visit while Stripe's word is still on its way: still said, not "no plan".
   await go("#/settings/hub/people?at=a1b2");
   await go("#/settings/hub/billing?at=a1b2");
-  expect(page()).not.toContain("Payment received");
+  expect(page()).toContain("once Stripe confirms it");
+  // Once Billing shows it, the line is gone, and stays gone.
+  fake.billing.set("a1b2", readBilling(BILLING_SAMPLES.plan));
+  await go("#/settings/hub/people?at=a1b2");
+  await go("#/settings/hub/billing?at=a1b2");
+  expect(page()).not.toContain("once Stripe confirms it");
+  fake.billing.set("a1b2", readBilling(BILLING_SAMPLES.none));
+  await go("#/settings/hub/people?at=a1b2");
+  await go("#/settings/hub/billing?at=a1b2");
+  expect(page()).not.toContain("once Stripe confirms it");
   expect(page()).not.toContain("Stripe hasn't confirmed");
   window.history.replaceState(null, "", "/#/");
+  window.sessionStorage.clear();
   resetBillingReturn();
 });
 

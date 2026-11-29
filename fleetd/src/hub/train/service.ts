@@ -77,6 +77,7 @@ import {
   CI_WATCHED,
   NEVER_RAN_WAIT_MS,
   NO_CI_REQUEUED,
+  heldFor,
   PEOPLE,
   PIPELINE_DEPTH,
   PUSH_AGAIN,
@@ -460,6 +461,16 @@ export class Train {
         data,
       );
       if (TERMINAL_STATES.includes(changed.state) && !TERMINAL_STATES.includes(was)) this.closeLabelled(changed);
+    } else if (heldFor(current) !== heldFor(changed)) {
+      // A ready PR that starts or stops waiting for a person keeps its state: the apps read its PR panel again on this.
+      const held = heldFor(changed);
+      this.emit(changed.projectRef, "change.held", `${changed.changeId} ${held ?? "no longer held"}: ${changed.repo}#${changed.prNumber}`, {
+        changeId: changed.changeId,
+        workstreamId: changed.workstreamId,
+        repo: changed.repo,
+        prNumber: changed.prNumber,
+        ...(held === undefined ? {} : { heldFor: held }),
+      });
     }
     return changed;
   }

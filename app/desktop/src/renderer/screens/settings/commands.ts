@@ -8,6 +8,7 @@ import { administers } from "../admin/model";
 import { toHash, type HubTab } from "../shell/routes";
 import { tabHref } from "./route";
 import { revealNext } from "./search";
+import { vaultServed } from "./vaultModel";
 import { onWeb } from "../../src/web";
 
 const go = (hash: string) => {
@@ -117,6 +118,10 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
   // The Hub group, for an owner or admin as hub_info last said (D211).
   const info = layer.toolQuery("hub_info", {});
   const admin = () => administers(layer.queryClient.getQueryData<HubInfoOutput>(info.queryKey));
+  // A fleetd cloud workspace, as its hub_info's `leftOut` says (only the cloud leaves tools out): Billing and Sign-in
+  // are its alone.
+  const cloud = () => (layer.queryClient.getQueryData<HubInfoOutput>(info.queryKey)?.leftOut?.length ?? 0) > 0;
+  const vault = () => vaultServed(layer.store.getState().features);
   const setup = layer.toolQuery("setup_list", {});
   // Settings opens on Hub › Setup while a required step is left, for those who can take it.
   const left = () => (admin() ? (layer.queryClient.getQueryData<SetupListOutput>(setup.queryKey)?.requiredLeft ?? 0) : 0);
@@ -130,17 +135,32 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
       run: () => go(left() > 0 ? toHash({ id: "settings", tab: "hub.setup" }) : tabHref("general")),
     },
     ...pages,
+    {
+      id: "go:settings.vault",
+      title: "Vault",
+      detail: "The workspace's logins, cards and addresses that agents fill",
+      group: "settings",
+      keywords: ["vault", "passwords", "logins", "cards", "credit card", "addresses", "secrets"],
+      enabled: vault,
+      run: () => go(tabHref("vault")),
+    },
   ]);
-  const hubPage = (id: string, title: string, detail: string, tab: HubTab, keywords: ReadonlyArray<string>): Command => ({
+  const hubPage = (id: string, title: string, detail: string, tab: HubTab, keywords: ReadonlyArray<string>, onCloud = false): Command => ({
     id,
     title,
     detail,
     group: "settings",
     keywords: ["hub", "administration", "admin", ...keywords],
-    enabled: admin,
+    enabled: onCloud ? () => admin() && cloud() : admin,
     run: () => go(toHash({ id: "settings", tab })),
   });
   const offAdmin = registerCommands([
+    hubPage("go:hub.people", "People", "Who is in the workspace, their roles, invites and spend limits", "hub.people", ["people", "members", "team", "invite", "roles", "remove", "spend limit"]),
+    hubPage("go:hub.usage", "Usage", "Time and spend by person and bot", "hub.usage", ["usage", "hours", "spend", "cost", "minutes"]),
+    hubPage("go:hub.billing", "Billing", "The plan, credits, spend cap and invoices", "hub.billing", ["billing", "plan", "credits", "payment", "invoice", "spend cap", "subscription"], true),
+    hubPage("go:hub.signin", "Sign-in", "How people sign in to the workspace", "hub.signin", ["sign in", "sign-in", "login", "google only", "email domain"], true),
+    hubPage("go:hub.audit", "Audit log", "Who did what in the workspace", "hub.audit", ["audit", "log", "history", "security", "who did", "export", "csv"]),
+    hubPage("go:hub.share", "Share links", "Dev servers shared as links, and Stop", "hub.share", ["share", "share link", "preview", "dev server", "port", "link"]),
     hubPage("go:hub.machines", "Machines", "Add a machine, its roles, max agents, updates", "hub.machines", ["machine", "add machine", "fleet cap", "machine roles", "update", "upgrade"]),
     hubPage("go:hub.agents", "Agents for every bot", "Bot defaults: the default profile, what leads run on, global MCP servers and workspace-wide skills", "hub.agents", ["default profile", "lead", "every bot"]),
     hubPage("go:hub.profiles", "Profiles", "Providers: each provider's task profiles, their models and effort", "hub.profiles", ["profiles", "task profiles", "model", "effort"]),

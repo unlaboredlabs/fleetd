@@ -343,6 +343,8 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
         <textarea
           ref={box}
           className={c.input}
+          // Arabic or Hebrew typed runs right to left: the box follows the first strong letter.
+          dir="auto"
           aria-label="Message the lead"
           placeholder={placeholder(working === true && !held, away, about?.title)}
           rows={1}

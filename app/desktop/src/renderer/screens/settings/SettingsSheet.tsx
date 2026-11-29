@@ -43,7 +43,6 @@ import { useServes, useSettledAdministers } from "../admin/role";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { isArchived } from "../projects/model";
 import { navigate } from "../shell/navigation";
-import { onWeb } from "../../src/web";
 import type { HubTab } from "../shell/routes";
 import { HeadSlot, useProjects } from "./parts";
 import {
@@ -210,9 +209,6 @@ function useEntries() {
   // Sign-in is a fleetd cloud workspace's alone: its sign-in is the cloud's.
   const signin = cloud === true;
   const steps = useServes("setup_list");
-  // General's Version, as General shows it: not in the web app on fleetd cloud, which updates itself.
-  const updates = useServes("hub_update");
-  const version = !onWeb() || updates;
   const setup = useToolQuery("setup_list", noInput, {
     enabled: steps && administers,
   });
@@ -266,7 +262,7 @@ function useEntries() {
         go: () => navigate({ id: "settings", tab: p.tab, at: id }),
       }))
     : null;
-  return { you, bots, hub, administers, vault, billing, signin, version };
+  return { you, bots, hub, administers, vault, billing, signin };
 }
 
 function Item({ entry }: { entry: Entry }) {
@@ -314,11 +310,11 @@ function Group({
 
 /** The sheet's index: its title on the page title's line, a search, then the three groups. */
 function Index() {
-  const { you, bots, hub, administers, vault, billing, signin, version } = useEntries();
+  const { you, bots, hub, administers, vault, billing, signin } = useEntries();
   const deletes = useDeletesTeam();
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
-  const results = searchSettings(query, optionsFor(administers, vault, billing, version, signin));
+  const results = searchSettings(query, optionsFor(administers, vault, billing, signin));
   return (
     <nav className={n.index} aria-label="Settings" onKeyDown={walkIndex}>
       <div className={n.indexHead}>

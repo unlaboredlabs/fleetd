@@ -52,7 +52,7 @@ const frame = (task: Task, next?: string) => ({ task, ...(next !== undefined ? {
 const internal = (error: unknown) => {
   if (error instanceof ToolError) return error;
   console.error("task lead call failed:", error);
-  return internalError();
+  return internalError(error);
 };
 
 /** One task lead call, attributed: the result without its `op`. */

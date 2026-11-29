@@ -32,7 +32,7 @@ const item = (opener: Opener, id: MenuCommand, label: string): MenuItemConstruct
  */
 export const installMenu = (
   opener: Opener,
-  help: { readonly revealLogs: () => void; readonly copyDiagnostics: () => void },
+  help: { readonly revealLogs: () => void; readonly copyDiagnostics: () => void; readonly reportProblem: () => void; readonly licences: () => void },
   /** On a Mac: opens Set up this Mac for agents (main/macSetup.ts). */
   macSetup?: () => void,
 ): void => {
@@ -124,9 +124,14 @@ export const installMenu = (
         { label: "fleetd on GitHub", click: () => void shell.openExternal(REPO_URL) },
         { label: "Docs", click: () => void shell.openExternal(DOCS_URL) },
         separator,
+        // A mail to support with the diagnostics filled in (shared/support.ts).
+        { label: "Report a Problem…", click: help.reportProblem },
         // For a bug report: the app log (main/applog.ts) and the version, OS, connection and recent log lines.
         { label: "Reveal Logs", click: help.revealLogs },
         { label: "Copy Diagnostics", click: help.copyDiagnostics },
+        separator,
+        // The open-source notices shipped in Resources/licenses (electron-builder.yml).
+        { label: "Open Source Licences", click: help.licences },
         ...(mac ? [] : [separator, updates, { role: "about" } as const]),
       ],
     },

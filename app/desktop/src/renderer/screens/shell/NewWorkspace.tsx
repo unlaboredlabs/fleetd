@@ -1,11 +1,12 @@
 // New workspace (W901): the switcher's last item makes an empty fleetd cloud workspace of the person's own, its own
 // address, members, bots, plan and credits, asked on one of their cloud workspaces (fleetd cloud's POST
-// ACCOUNTS_WORKSPACES_PATH: the key there only says who asks). A name, or none for the cloud's own; then it opens on its
+// ACCOUNTS_WORKSPACES_PATH: the key there only says who asks). A name of its own, needed: an empty one made a second
+// workspace under the cloud's name for the first, two the same in every list (first hour S3); then it opens on its
 // Get started, as a first sign-up's does. The cloud's refusals (the most one person may make, too many new ones from
 // this address) are shown as written, with what to do.
 import { useState } from "react";
 import { Button, Dialog, Field, Input, Text } from "../../ui";
-import { useHubSet } from "../../src/data/react";
+import { useHubs, useHubSet } from "../../src/data/react";
 import { startScreen } from "../start/kept";
 import { navigate, setRouteHubs } from "./navigation";
 import { showHub } from "./sidebarLayout";
@@ -37,6 +38,10 @@ export function NewWorkspaceDialog({ from, open, onClose }: { from: string; open
     });
   };
   const long = name.trim().length > WORKSPACE_NAME_MAX;
+  const hubs = useHubs();
+  const same = hubs.find((h) => h.label.trim().toLowerCase() === name.trim().toLowerCase());
+  const empty = name.trim() === "";
+  const problem = long ? `${String(WORKSPACE_NAME_MAX)} characters at most.` : same !== undefined ? `You have a workspace named ${same.label} already.` : undefined;
 
   const close = () => {
     setName("");
@@ -46,7 +51,7 @@ export function NewWorkspaceDialog({ from, open, onClose }: { from: string; open
   };
 
   const make = async () => {
-    if (busy || long) return;
+    if (busy || empty || problem !== undefined) return;
     setBusy(true);
     setError(null);
     const out = await window.fleetd.cloud.newWorkspace(from, name);
@@ -72,7 +77,7 @@ export function NewWorkspaceDialog({ from, open, onClose }: { from: string; open
           <Button onClick={close} disabled={busy}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={busy || long} onClick={() => void make()}>
+          <Button variant="primary" disabled={busy || empty || problem !== undefined} onClick={() => void make()}>
             {busy ? "Creating…" : "Create"}
           </Button>
         </>
@@ -84,7 +89,7 @@ export function NewWorkspaceDialog({ from, open, onClose }: { from: string; open
           void make();
         }}
       >
-        <Field label="Name" error={long ? `${String(WORKSPACE_NAME_MAX)} characters at most.` : undefined}>
+        <Field label="Name" error={problem}>
           <Input value={name} autoFocus autoComplete="off" placeholder="Side project" onChange={(e) => setName(e.target.value)} disabled={busy} />
         </Field>
       </form>

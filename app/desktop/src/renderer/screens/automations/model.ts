@@ -16,6 +16,7 @@ import type {
 import type { StatusTone } from "../../ui";
 import { toHash } from "../shell/routes";
 import { describeCron } from "./cron";
+import { clockFormat } from "../../../shared/clock";
 
 export const NAME_MAX = 80;
 export const PROMPT_MAX = 2000;
@@ -165,9 +166,8 @@ export const orderHref = (workstreamId: string): string => toHash({ id: "time", 
 /** A run's message in its bot's chat. */
 export const messageHref = (project: ProjectRef, messageId: string): string => toHash({ id: "project", project, message: messageId });
 
-/** "Mon 19 Oct, 09:00", in the app's zone. */
-export const when = (iso: string): string =>
-  new Date(iso).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+/** "Mon 19 Oct, 09:00" or "Mon, Oct 19, 9:00 AM", in the app's zone and the person's own clock (shared/clock.ts). */
+export const when = (iso: string): string => clockFormat(undefined, { weekday: "short", day: "numeric", month: "short" }).format(new Date(iso));
 
 /**
  * "Next run Tue 20 Oct, 07:00", in this computer's time: with "your time" after it when the schedule above it reads in

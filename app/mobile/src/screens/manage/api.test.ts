@@ -234,7 +234,7 @@ describe("New Bot", () => {
     };
     const off = session.onEvent((event: HubEvent) => send({ t: "event", event }));
     send({ t: "start", draft: { name: "Web", machineId: "devbox", repos: [{ kind: "clone", repo: "acme/web" }] } });
-    expect(calls("project_add").at(-1)?.input).toEqual({ machineId: "devbox", create: true, title: "Web" });
+    expect(calls("project_add").at(-1)?.input).toEqual({ machineId: "devbox", create: true, title: "Web", gitInit: false });
     hub.answer("project_add", { created: true, machineId: "devbox", path: "/home/ada/fleetd/projects/web", projectId: "web", inspect: { ci: { workflows: [], requiredChecks: [] }, merge: { protected: false, rulesets: [] }, leadNeeds: "", notes: [] } });
     await flush();
     expect(calls("project_repo_add").at(-1)?.input).toEqual({ machineId: "devbox", projectId: "web", url: "acme/web" });

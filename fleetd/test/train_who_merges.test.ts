@@ -211,3 +211,22 @@ test("two bots on one repo: each PR goes by its own bot's Who merges, and a hold
   expect(k.change(63).lastError).toBe(HELD);
   expect(merges(k)).toEqual(["merge #62"]);
 });
+
+test("a ready PR that starts waiting for a person says so in a change.held event, so the PR panel reads it again", async () => {
+  const k = peopleKit();
+  k.pr(55, "fleetd/T55-x", { "src/x.ts": "export const x = 1;\n" });
+  await k.enqueue(55);
+  await passes(k, 8);
+  expect(k.change(55)).toMatchObject({ state: "ready", lastError: PEOPLE });
+  expect(k.host.eventsOf("change.held")).toMatchObject([{ changeId: k.change(55).changeId, prNumber: 55, heldFor: "person" }]);
+  // Held already: another pass sends none.
+  await passes(k, 2);
+  expect(k.host.eventsOf("change.held").length).toBe(1);
+  // Let go, it says so once.
+  k.train.update(k.change(55).changeId, undefined, (c) => {
+    const { lastError: _, ...rest } = c;
+    return rest;
+  });
+  expect(k.host.eventsOf("change.held").at(-1)).toMatchObject({ prNumber: 55 });
+  expect(k.host.eventsOf("change.held").at(-1)).not.toHaveProperty("heldFor");
+});

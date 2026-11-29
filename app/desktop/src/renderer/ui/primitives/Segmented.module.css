@@ -44,3 +44,18 @@
   color: var(--faint);
   cursor: default;
 }
+
+/* High contrast (Windows' forced colours): the chosen segment's fill is dropped, so it draws in Highlight. */
+@media (forced-colors: active) {
+  .segmented {
+    border: 1px solid ButtonText;
+  }
+  .segment[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .segment[aria-pressed="true"] .segmentCount {
+    color: HighlightText;
+  }
+}

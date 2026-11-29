@@ -7,6 +7,7 @@
 //   POST /web/sign-out             204
 //   POST /web/accept { accept }    200 { team }: an invitation joined
 //   POST /t/<team>/web/frames      200 { url }: an HTML report's page, served on the team's own address
+//   POST /t/<team>/web/frames/ref  the same, the report named ({ projectRef, name, version, key }), not uploaded
 //   /t/<team>/app                  the team's hub socket; /t/<team>/accounts/v1/invites…, /t/<team>/github/v1/install
 // Every call but a GET carries `x-fleetd-web: 1`, which a page on another origin can't send without a preflight the
 // cloud never answers.
@@ -112,9 +113,21 @@ export const webCall = async (
   return { ok: true, body: response.status === 204 ? undefined : await readJson(response) };
 };
 
+/**
+ * The answer of the session's read index.html's first script started (first.ts), for the page's first read alone; any
+ * later read asks again. Taken or not, the script won't start one after this.
+ */
+const earlyRead = (): Promise<Response> | null => {
+  if (typeof window === "undefined") return null;
+  const early = window.fleetdSession ?? null;
+  window.fleetdSession = null;
+  return early;
+};
+
 /** Who is signed in and their teams; `signedOut` when no one is. */
 export const readSession = async (fetch: Fetch): Promise<SessionRead> => {
-  const answer = await webCall(fetch, "GET", "/web/session");
+  const early = earlyRead();
+  const answer = await webCall(early === null ? fetch : () => early, "GET", "/web/session");
   if (!answer.ok) return answer;
   const got = sessionOf(answer.body);
   if (got === null) return { ok: false, failure: { code: "", message: "fleetd cloud answered in a way this page doesn't read.", fix: "Reload the page." } };

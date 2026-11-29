@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeAccounts } from "../../../../../fleetd/test/fake-accounts.ts";
 import { IPC } from "../../shared/channels";
 import { parseRequest } from "../../shared/ipc";
-import { blockedLine, deleteAccountLines, emailMatches, readPreview } from "../../shared/legal";
+import { blockedLine, deleteAccountLines, deleteWorkspaceLines, emailMatches, readPreview } from "../../shared/legal";
 import type { Hubs } from "../hub/hubs";
 import type { HubService } from "../hub/service";
 import { cloudConfig } from "./config";
@@ -52,6 +52,18 @@ describe("a person deletes their cloud account", () => {
       "Download your invoices from Manage billing first: after this only support can send them.",
       "Your sign-in and its history are erased. Billing records the law requires are kept.",
     ]);
+    // A workspace that never paid has no invoices to download, and the phone, with no Manage billing, never says it.
+    const unpaid = { ...bob.preview, leaves: [], deletes: [{ name: "solo", plan: null, paid: false }] };
+    expect(deleteAccountLines(unpaid)).not.toContain("Download your invoices from Manage billing first: after this only support can send them.");
+    expect(deleteAccountLines({ ...unpaid, deletes: [{ name: "solo", plan: null, paid: true }] })).toContain("Download your invoices from Manage billing first: after this only support can send them.");
+    expect(deleteAccountLines(bob.preview, false)).not.toContain("Download your invoices from Manage billing first: after this only support can send them.");
+    expect(readPreview({ email: "a@b.c", deletes: [{ name: "solo", plan: null, paid: false }], leaves: [], blocked: [] })?.deletes[0]?.paid).toBe(false);
+    // Delete workspace's own lines, from its Billing.
+    expect(deleteWorkspaceLines({ creditsLeftCents: 1840, customer: true })).toEqual([
+      "$18.40 of credits left on it will be lost.",
+      "Download your invoices from Manage billing first: after this only support can send them.",
+    ]);
+    expect(deleteWorkspaceLines({ creditsLeftCents: 0, customer: false })).toEqual([]);
     expect(blockedLine(bob.preview)).toBeNull();
     // Sam is acme's only owner, and Bob is in it too.
     const sam = await accountPreview(fetch, as("acme", "sam@acme.example"));

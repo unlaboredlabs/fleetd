@@ -11,6 +11,7 @@ import type {
   GithubApp,
   OnePasswordTest,
 } from "../../shared/contracts.ts";
+import { dirname } from "node:path";
 import { keepManagerCommand } from "../../update/service.ts";
 import type { MacHealth, NodeDisk, NodeLoad, NodeManager, NodeProbe, NodeRoot, ScreenHealth } from "../../shared/node_link.ts";
 import type { RunnerInfo, WorktreeBase } from "../../shared/sessions.ts";
@@ -54,17 +55,47 @@ export function hubReachable(url: string, probe: Probe, restart: string): Doctor
 /** A finished command, or why it could not start (`ENOENT` when the binary is missing). */
 export type CmdOutcome = { ran: true; exitCode: number; stdout: string; stderr: string } | { ran: false; error: string };
 
-export function ghAuth(outcome: CmdOutcome): DoctorCheck {
+/** The oldest gh the merge train works with: 2.53 added `gh pr update-branch`, which it runs with --rebase. Ubuntu's
+ * and Debian's own gh packages (2.4 to 2.45) are older. */
+export const GH_FLOOR: readonly [number, number] = [2, 53];
+
+/** The version `gh --version` prints first ("gh version 2.45.0 (2024-…)"), as [major, minor, patch]. */
+export function ghVersion(text: string): [number, number, number] | undefined {
+  const m = /gh version (\d+)\.(\d+)(?:\.(\d+))?/.exec(text);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)] : undefined;
+}
+
+/** Whether `version` is older than GH_FLOOR. */
+export const ghTooOld = (version: readonly number[]) => version[0]! < GH_FLOOR[0] || (version[0] === GH_FLOOR[0] && version[1]! < GH_FLOOR[1]);
+
+/** What a gh older than GH_FLOOR can't do, said the same everywhere. */
+export const ghOldText = (version: readonly number[]) =>
+  `gh ${version.join(".")} is too old for the merge train, which needs gh ${GH_FLOOR.join(".")} or newer (gh pr update-branch): PRs wait to land and never merge`;
+
+/**
+ * gh on the hub's machine: installed, new enough for the merge train (`version`, from `gh --version`), and logged in.
+ * `installGh` is the line that installs a current gh there.
+ */
+export function ghAuth(outcome: CmdOutcome, version?: CmdOutcome, installGh = "see https://github.com/cli/cli#installation"): DoctorCheck {
   if (!outcome.ran) {
     if (outcome.error === "ENOENT") {
       return hubEntry(
         "gh_auth",
         "fail",
         "The GitHub CLI (gh) is not installed on the workspace's machine; the merge train and PR checks need it.",
-        manual("Install gh (https://cli.github.com), then log in", "gh auth login"),
+        manual(`Install gh ${GH_FLOOR.join(".")} or newer, then log in: ${installGh}`, "gh auth login"),
       );
     }
     return hubEntry("gh_auth", "unknown", `Could not run gh on the workspace's machine: ${outcome.error}`);
+  }
+  const v = version?.ran ? ghVersion(version.stdout) : undefined;
+  if (v !== undefined && ghTooOld(v)) {
+    return hubEntry(
+      "gh_auth",
+      "fail",
+      `On the workspace's machine, ${ghOldText(v)}.`,
+      manual(`Install a current gh from GitHub's own packages (the distribution's is older), then run fleetd doctor again`, installGh),
+    );
   }
   if (outcome.exitCode !== 0) {
     return hubEntry(
@@ -78,9 +109,59 @@ export function ghAuth(outcome: CmdOutcome): DoctorCheck {
     );
   }
   const account = /account (\S+)/.exec(`${outcome.stdout}\n${outcome.stderr}`);
+  const as = v === undefined ? "" : ` (gh ${v.join(".")})`;
   return account
-    ? hubEntry("gh_auth", "ok", `gh is logged in on the workspace's machine as ${account[1]}.`)
-    : hubEntry("gh_auth", "ok", "gh is logged in on the workspace's machine.");
+    ? hubEntry("gh_auth", "ok", `gh is logged in on the workspace's machine as ${account[1]}${as}.`)
+    : hubEntry("gh_auth", "ok", `gh is logged in on the workspace's machine${as}.`);
+}
+
+/** Below these the workspace's own disk warns, then fails: SQLite refuses every write once it is full. */
+export const HUB_DISK_LOW = 2e9;
+export const HUB_DISK_FULL = 2.5e8;
+
+/** Free space where the workspace keeps its database; undefined when it can't be read (no file: tests). */
+export function hubDisk(home: string, free: number | undefined): DoctorCheck | undefined {
+  if (free === undefined) return undefined;
+  const space = `${gb(free)} free where the workspace keeps its data (${home})`;
+  if (free >= HUB_DISK_LOW) return hubEntry("disk", "ok", `${space}.`);
+  const fix = manual(`Free space on the workspace's machine; the workspace carries on by itself once there is room`, `df -h ${home}`);
+  return free < HUB_DISK_FULL
+    ? hubEntry("disk", "fail", `${space}: the workspace can't save chats or work once the disk is full, and every request then fails.`, fix)
+    : hubEntry("disk", "warn", `${space}: below ${gb(HUB_DISK_FULL)} the workspace stops saving.`, fix);
+}
+
+/** The workspace's database by its daily check, and its daily copies (hub/backup). */
+export type DatabaseFacts = {
+  dir: string;
+  checked?: { at: number; ok: boolean; detail: string };
+  newest?: { file: string; at: number };
+  problem?: { why: string };
+};
+
+export function hubDatabase(f: DatabaseFacts, now: number): DoctorCheck {
+  const when = (at: number) => new Date(at).toISOString().slice(0, 16).replace("T", " ");
+  const copy = f.newest === undefined ? "no copy yet" : `its newest copy is ${f.newest.file}, from ${when(f.newest.at)} UTC`;
+  if (f.checked !== undefined && !f.checked.ok) {
+    return hubEntry(
+      "database",
+      "fail",
+      `The workspace's database is damaged (${f.checked.detail}); requests that touch it fail. ${copy[0]!.toUpperCase()}${copy.slice(1)}.`,
+      manual(
+        f.newest === undefined
+          ? "Stop the workspace and export what can still be read, then import it into a fresh workspace (docs: Moving a workspace)"
+          : "Stop the workspace, then put the newest copy in place of hub.sqlite (docs: Moving a workspace › Restore from a daily copy)",
+        f.newest === undefined
+          ? "fleetd export"
+          : `cd ${dirname(f.dir)} && mv hub.sqlite hub.sqlite.damaged && rm -f hub.sqlite-wal hub.sqlite-shm && cp ${f.newest.file} hub.sqlite`,
+      ),
+    );
+  }
+  const checked = f.checked === undefined ? "" : `checked fine at ${when(f.checked.at)} UTC; `;
+  if (f.problem !== undefined) {
+    return hubEntry("database", "warn", `The workspace's database ${checked}today's copy wasn't made: ${f.problem.why}. ${copy[0]!.toUpperCase()}${copy.slice(1)}.`);
+  }
+  const old = f.newest !== undefined && now - f.newest.at > 2 * 24 * 3_600_000;
+  return hubEntry("database", old ? "warn" : "ok", `The workspace's database ${checked}${copy}${old ? ", over two days old" : ""}; copies go in ${f.dir}.`);
 }
 
 /** What the hub keeps of its optional setup: each check below is there only once its step is set up. */
@@ -281,7 +362,7 @@ export function sealedHttp(url: string): string | undefined {
 export function httpsReachable(config: HubSetup, problem: string | undefined, port: number, probe?: Probe): DoctorCheck {
   const serve = () =>
     manual(
-      "Serve the workspace over HTTPS (Tailscale Serve shown), then stop the workspace and run fleetd init --url https://<that address>",
+      "Serve the workspace over HTTPS (Tailscale Serve shown, or a reverse proxy), then run fleetd init --url https://<that address>; it keeps the workspace's data",
       `tailscale serve --bg ${port}`,
     );
   if (problem !== undefined) return hubEntry("https", "warn", problem, serve());

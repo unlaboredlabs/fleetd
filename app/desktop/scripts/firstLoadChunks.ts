@@ -6,8 +6,9 @@
 //   its own, since Rolldown can't tell that screen loads only once the app has run: a dozen files of a few hundred
 //   bytes each in the first load. A module that can load before the app (the entry's, or one a chunk the entry imports
 //   by import() reaches: the gate, Shiki, the side panel) stays out of it, so the gate never runs the app's modules.
-// - `icons`: the icons the first chat's modules import, in one file (each would be ~200 bytes of its own). An icon
-//   only a later screen draws comes with that screen.
+// - `icons`: the icons the first chat's modules import, in one file (each would be ~200 bytes of its own).
+// - `icons-later`: every other icon, in one file too, with the first later screen that draws one: left to Rolldown, an
+//   icon two later screens share was a file of its own, 17 requests of ~200 bytes once the chat had shown.
 import type { Plugin } from "vite";
 
 /** Every icon of lucide-react's index, by each name it exports: `ChevronRight` → its module's path's end. */
@@ -106,6 +107,7 @@ export const firstLoadChunks = ({ entry, app }: FirstLoadChunks) => {
         return file !== null && (allIcons || firstIcons.has(file));
       },
     },
+    { name: "icons-later", test: (id: string) => icon(id) !== null },
     // Only the modules found above: Rolldown's default would add their imports too, the page's own among them.
     { name: "main", test: (id: string) => inApp.has(id), includeDependenciesRecursively: false },
   ];
