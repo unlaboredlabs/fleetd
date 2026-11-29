@@ -178,6 +178,9 @@ test("a clone that fails wakes the lead with why and the fix, and posts no line"
   expect(k.db.query("SELECT COUNT(*) AS n FROM project_setup_clones").get()).toEqual({ n: 0 });
   // A repository gh on the hub can't see is refused before anything is cloned.
   expect(refusal(await k.send("th-lead", { op: "repo_add", url: "acme/secret" }))?.code).toBe("not_found");
+  // The lead reads that refusal itself: nothing is kept in the chat or woken for it, as for a person's add.
+  expect(chat(k.hub).page(NOTES, undefined, undefined, 50).messages.filter((m: ChatMessage) => m.text.startsWith("Couldn't add the repo"))).toEqual([]);
+  expect(k.wakes).toHaveLength(1);
   expect(refusal(await k.send("th-lead", { op: "repo_add" }))?.code).toBe("invalid");
   expect(refusal(await k.send("th-lead", { op: "repo_add", url: "acme/shop", path: "/home/me/src/api" }))?.code).toBe("invalid");
 });
