@@ -71,7 +71,7 @@ describe("a fleetd cloud workspace", () => {
       explainAbandon(team, "not-ready", true, false, true),
     ]) {
       expect(loss.reason).toBe("Can't reach fleetd's cloud");
-      expect(loss.fix).toContain("status.fleetd.dev");
+      expect(loss.fix).toContain("fleetd.betteruptime.com");
       expect(loss.fix).not.toMatch(/doctor|typo|address|port|machine|Tailscale/u);
     }
   });
