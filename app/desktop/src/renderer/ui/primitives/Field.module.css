@@ -222,32 +222,3 @@
 .switch[data-state="checked"] .thumb {
   transform: translateX(16px);
 }
-/* High contrast (Windows' forced colours): the fills above are dropped, so the track and thumb draw in the system's
-   own colours, on in Highlight. */
-@media (forced-colors: active) {
-  .switch {
-    forced-color-adjust: none;
-    border: 1px solid ButtonText;
-    background: Canvas;
-  }
-  .switch[data-state="checked"] {
-    border-color: Highlight;
-    background: Highlight;
-  }
-  .switch:disabled {
-    border-color: GrayText;
-    background: Canvas;
-  }
-  .thumb {
-    background: ButtonText;
-    box-shadow: none;
-    transform: translateX(1px);
-  }
-  .switch[data-state="checked"] .thumb {
-    background: HighlightText;
-    transform: translateX(15px);
-  }
-  .switch:disabled .thumb {
-    background: GrayText;
-  }
-}

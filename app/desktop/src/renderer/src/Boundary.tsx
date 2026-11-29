@@ -2,9 +2,7 @@
 // instead of taking the whole window down to a blank page. The error goes to the app log, scrubbed (shared/scrub.ts).
 import { Component, Fragment, useEffect, useState, type ReactNode } from "react";
 import { asError, errorText, routeShape } from "../../shared/scrub";
-import { REPORT_PROBLEM } from "../../shared/support";
 import { Button, copyText, EmptyState, toast } from "../ui";
-import { reportProblem } from "./report";
 
 /** An error card's Copy details: what failed, the error and its frames (scrubbed), the version and the route's shape. */
 export const errorDetails = (part: string, error: unknown): string =>
@@ -48,9 +46,6 @@ function Card({ part, error, root, onReload }: { part: string; error: unknown; r
             </Button>
             <Button variant="quiet" onClick={copy}>
               Copy details
-            </Button>
-            <Button variant="quiet" onClick={() => reportProblem(errorDetails(part, error))}>
-              {REPORT_PROBLEM}
             </Button>
           </>
         }

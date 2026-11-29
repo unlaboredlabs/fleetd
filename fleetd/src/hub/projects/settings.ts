@@ -59,8 +59,6 @@ import {
   setMerges,
   setRiskRules,
 } from "../project_lead/store.ts";
-import { leadWakes } from "../leads/seams.ts";
-import { FLEETD_MERGES_NOW, PEOPLE_MERGE_NOW } from "../train/notes.ts";
 import { trainArea } from "../train/index.ts";
 import { knownRuleOf, turnOffOn } from "../train/up_to_date.ts";
 import { rulesProblems, tidyRules } from "../train/merge_rules.ts";
@@ -361,17 +359,6 @@ export function whoMergesTo(hub: Hub, project: ProjectSummary, merges: Merger, b
   setMerges(hub.db.conn, r, merges);
   const said = merges === "people" ? `People merge ${project.title}'s PRs now` : `fleetd merges ${project.title}'s PRs now`;
   announce(hub, r, `${said}, by ${by.name}`, { merges, ...(by.person ? { by: by.person } : {}) });
-  // The lead was told who merges in earlier wakes and digests: it hears the change at once, so it never says the old
-  // one again ("People merge…" after a switch to fleetd, core S4).
-  const line =
-    merges === "people"
-      ? `${by.name} set Who merges to people: ${PEOPLE_MERGE_NOW}`
-      : `${by.name} set Who merges to fleetd: ${FLEETD_MERGES_NOW} What you said earlier about people merging this bot's PRs no longer holds: say so if the human asks.`;
-  try {
-    leadWakes(hub).trigger(r, { kind: "line", line: "quiet", text: line });
-  } catch (error) {
-    console.warn("a lead was not told its bot's Who merges changed:", error);
-  }
   return true;
 }
 

@@ -314,12 +314,6 @@
   background: var(--sheet);
   box-shadow: var(--settings-chip);
 }
-/* High contrast: the chosen segment in Highlight, as everywhere else (ui/primitives/Segmented.module.css). */
-@media (forced-colors: active) {
-  .sheet [role="group"] > button[aria-pressed="true"] {
-    background: Highlight;
-  }
-}
 .sheet button[role="switch"] {
   width: 34px;
   height: 20px;

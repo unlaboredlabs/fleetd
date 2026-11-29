@@ -37,19 +37,6 @@ export class ToolError extends Error {
   }
 }
 
-/** Store failures and crashes: logged, and answered with this. A full disk or a damaged database (`cause`, as SQLite
- * names it), which no retry gets past, says so. */
-export const internalError = (cause?: unknown) => {
-  const code = String((cause as { code?: unknown } | undefined)?.code ?? "");
-  if (code.startsWith("SQLITE_FULL")) {
-    return new ToolError(
-      "failed",
-      "The workspace's disk is full, so it can't save anything.",
-      "Free space on the workspace's machine; it carries on by itself once there is room (fleetd doctor shows how much is free).",
-    );
-  }
-  if (code.startsWith("SQLITE_CORRUPT") || code.startsWith("SQLITE_NOTADB")) {
-    return new ToolError("failed", "The workspace's database is damaged.", "Run fleetd doctor on the workspace's machine: it says how to restore its newest copy.");
-  }
-  return new ToolError("failed", "The workspace failed to answer that request.", "Retry; if it keeps failing, check the workspace log.");
-};
+/** Store failures and crashes: logged, and answered with this. */
+export const internalError = () =>
+  new ToolError("failed", "The workspace failed to answer that request.", "Retry; if it keeps failing, check the workspace log.");

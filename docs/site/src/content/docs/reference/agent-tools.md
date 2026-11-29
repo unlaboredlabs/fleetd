@@ -123,7 +123,7 @@ These limits cover calls to fleetd, not the agent's own shell, which can do what
 
 ## Claude Code tools
 
-As listed by Claude Code 2.1.302. fleetd is tested with 2.1.332.
+As listed by Claude Code 2.1.302. fleetd is tested with 2.1.314.
 
 **Allowed:** `Bash`, `Edit`, `Read`, `Skill`, `ToolSearch`, `WebFetch`, `WebSearch`, `Write`.
 

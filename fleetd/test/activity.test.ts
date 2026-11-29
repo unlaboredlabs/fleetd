@@ -88,13 +88,9 @@ test("says what the thread is doing now", () => {
   t.apply(item("i1", "completed", { type: "command", command: "cargo test" }), T0 + 600);
   t.apply(delta("Done."), T0 + 700);
   const writing = t.now(T0 + 1000);
-  expect(writing?.activity).toEqual({ kind: "writing", words: 1 });
+  expect(writing?.activity).toEqual({ kind: "writing" });
   expect(writing?.since).toBe(isoMs(T0 + 700));
   expect(t.now(T0 + 700 + WRITING_FOR_MS + 1)?.activity).toEqual({ kind: "thinking" });
-  // Its words counted as they stream, a word split across deltas once (decision J).
-  t.apply(delta(" All tes"), T0 + 4000);
-  t.apply(delta("ts pass,\nand the  build"), T0 + 4100);
-  expect(t.now(T0 + 4200)?.activity).toEqual({ kind: "writing", words: 7 });
   t.apply(run("completed"), T0 + 5000);
   expect(t.now(T0 + 5001)).toBeUndefined();
   expect(t.tokens()).toEqual({ input: 100, output: 20, cacheRead: 5, live: false });

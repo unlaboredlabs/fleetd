@@ -3,7 +3,7 @@
 // (claude_accounts_get), the person's GitHub and the App's installations (github_app_get), the team's
 // bots, the repositories the App reaches (the cloud's GITHUB_REPOS_PATH), New bot's flow while it makes one. The two
 // things only this browser knows, a skipped GitHub and Skip for now, are kept in its storage per team. Shown only on a
-// fleetd cloud team (kept.ts hasStart); the self-hosted hub keeps its own first run (setup/FirstRun).
+// fleetd cloud team in the web app; the self-hosted hub and the desktop keep their own first run (setup/FirstRun).
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClaudeAccountRequest } from "../../../shared/ipc";
 import type { MachineJoinOutput } from "../../../shared/contracts";
@@ -27,13 +27,12 @@ import {
   stepsLeft,
   type ComputerStep,
   type GithubStep,
-  type HereChoice,
   type KeyState,
   type ProjectStep,
   type StartView,
   type TailscaleStep,
 } from "./model";
-import { hasStart, skipHere, startScreen, takeGithubReturn, useKept, writeKept } from "./kept";
+import { skipHere, startScreen, takeGithubReturn, useKept, writeKept } from "./kept";
 import type { StartActions } from "./StartPage";
 import { specOf } from "../../../shared/providers";
 import { hostedProblem, runnerNeedsClaude, useWaitedOut } from "../setup/hostedWait";
@@ -82,7 +81,7 @@ export function useStart(
   // Whether each bot's agents are at work, once the hub's work is read; a bot is listed before that.
   const rows = useData(selectShownProjects);
   const kept = useKept(hub.id);
-  const cloudTeam = hasStart(hub);
+  const cloudTeam = hub.cloud === true && onWeb();
   const github = useToolQuery("github_app_get", noInput, {
     enabled: cloudTeam,
   });
@@ -100,9 +99,7 @@ export function useStart(
       }))
       .sort((a, b) => a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key));
   }, [projects, rows]);
-  // An owner or admin of the team, who has its steps to take; a bot made doesn't take them (S5): once none is left, they
-  // see the team's bots as a teammate does.
-  const admin = cloudTeam && hub.invited !== true && role.administers && !role.pending;
+  const teammate = hub.invited === true || !role.administers || bots.length > 0;
   // The team's computers: neither the agents' Mac nor the hub's runner for hosted sandboxes, which is none.
   const listed = Object.values(machines).filter((m) => m.agentsMac !== true && m.runner !== true);
   const runnerMachine = Object.values(machines).find((m) => m.runner === true);
@@ -117,17 +114,18 @@ export function useStart(
   }, [back, hub.id, refetch]);
 
   // The join line, made while nothing runs agents, and again each time its code runs out.
+  const owner = cloudTeam && !teammate && !role.pending;
   // fleetd's computers, once the cloud has them on (GET /billing/v1): where agents run, never a key of the team's own.
   // Read before anything else, so no join line is made for a team whose agents run on them already.
-  const billing = useBilling(admin && live);
+  const billing = useBilling(owner && live);
   const provided = billing.data?.providedOn === true ? billing.data : undefined;
   const held = provided === undefined ? null : topLine(provided);
   const settled = !billing.isLoading;
   // Before that, a hosted provider connected in Settings on the team's own key still counts: its connection and last check.
-  const sandboxes = useToolQuery("sandbox_get", noInput, { enabled: admin && live && settled && provided === undefined });
+  const sandboxes = useToolQuery("sandbox_get", noInput, { enabled: owner && live && settled && provided === undefined });
   const hosted = sandboxes.data?.providers.find((p) => p.connected && p.check?.ok === true);
   // Held fleetd's computers (no plan or credits yet) leave a computer of the team's own as the free way, side by side.
-  const wantLine = page && admin && live && settled && !sandboxes.isLoading && (provided === undefined ? hosted === undefined : held !== null) && listed.length === 0;
+  const wantLine = page && owner && live && settled && !sandboxes.isLoading && (provided === undefined ? hosted === undefined : held !== null) && listed.length === 0;
   const [join, setJoin] = useState<{
     readonly out: MachineJoinOutput | null;
     readonly error?: string;
@@ -163,11 +161,6 @@ export function useStart(
     };
   }, [wantLine, call]);
 
-  // The desktop app's Connect this computer: main opens a terminal that installs fleetd and joins with a line of its own.
-  const [here, setHere] = useState<HereChoice["at"] | { readonly error: string }>("todo");
-  const hereName = (window.fleetd as Partial<Window["fleetd"]> | undefined)?.platform === "darwin" ? "this Mac" : "this computer";
-  const hereChoice: HereChoice | undefined = onWeb() ? undefined : typeof here === "string" ? { at: here, name: hereName } : { at: "todo", name: hereName, error: here.error };
-
   // Claude's login on the machine that joined: Log in, its page, the code.
   const [login, setLogin] = useState<Login | null>(null);
   const [loggedIn, setLoggedIn] = useState<ReadonlySet<string>>(() => new Set());
@@ -185,7 +178,7 @@ export function useStart(
   const needsClaude = runnerNeedsClaude(runnerMachine);
   const hostedWaits = ready === null && hosted !== undefined && listed.length === 0 && runnerMachine?.status !== "online" && !needsClaude;
   // Not ready within the wait: why, its fix, and Try again (the provider's key tested again).
-  const hostedWait = useWaitedOut(admin && hostedWaits);
+  const hostedWait = useWaitedOut(owner && hostedWaits);
   const [hostedTrying, setHostedTrying] = useState(false);
   const [hostedTried, setHostedTried] = useState<string | null>(null);
   const hostedFailed = hostedWait.over && hosted !== undefined ? hostedProblem(hosted, runnerMachine, hub.cloud === true) : undefined;
@@ -210,7 +203,6 @@ export function useStart(
                   at: "line",
                   line: join.out === null ? null : lineWithIdentity(join.out.line, github.data?.me?.lapsed === true ? undefined : github.data?.me, role.me?.name),
                   ...(join.error === undefined ? {} : { error: join.error }),
-                  ...(hereChoice === undefined ? {} : { here: hereChoice }),
                   // A new team's are just not bought yet: no warning for that, only for ones that stopped.
                   ...(provided === undefined || held === null
                     ? {}
@@ -219,7 +211,7 @@ export function useStart(
 
   // Tailscale, a line of Where agents run: the hub's one device, on a hub that runs it. Read here rather than
   // through Settings' row (settings/Tailscale.tsx), which the You menu's first load would then carry.
-  const tailnetRead = useToolQuery("tailnet_get", noInput, { enabled: admin && live });
+  const tailnetRead = useToolQuery("tailnet_get", noInput, { enabled: owner && live });
   const tailnetState = tailnetRead.data;
   const [tailnetBusy, setTailnetBusy] = useState(false);
   const [tailnetProblem, setTailnetProblem] = useState<string | null>(null);
@@ -248,14 +240,14 @@ export function useStart(
               };
 
   // Claude: the hub's API key (with its endpoint) reaches every place; else each place's own way in.
-  const accounts = useToolQuery("claude_accounts_get", noInput, { enabled: admin && live });
+  const accounts = useToolQuery("claude_accounts_get", noInput, { enabled: owner && live });
   const [keyState, setKeyState] = useState<KeyState | undefined>(undefined);
   const withKey = keyState === undefined ? {} : { key: keyState };
   // The key's Test, run here once for each key saved without one (just now, or elsewhere): the hub keeps how it went
   // as the key's last Test; one that couldn't run at all (no machine holding it online) says why, here only.
   const hubApi = accounts.data?.hubApi;
   const [testThrew, setTestThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
-  const untested = page && admin && hubApi !== undefined && hubApi.lastTest === undefined ? hubApi.updatedAt : null;
+  const untested = page && owner && hubApi !== undefined && hubApi.lastTest === undefined ? hubApi.updatedAt : null;
   useEffect(() => {
     if (untested === null) return;
     call("claude_account_test", { account: "hub_api" }, { timeoutMs: 120_000 }).then(
@@ -292,10 +284,6 @@ export function useStart(
           },
     ...withKey,
   });
-
-  // Their bots for a teammate, and for an admin whose team has bots and runs agents with Claude reaching them.
-  const teammate = !admin || (bots.length > 0 && (computer.at === "ready" || computer.at === "hosted") && claude.at === "done");
-  const owner = admin && !teammate;
 
   // GitHub: the person's own connection, and for an owner the App installed on the team.
   const [githubBusy, setGithubBusy] = useState<string | null | true>(null);
@@ -354,9 +342,7 @@ export function useStart(
             ...(repos.none === true || (repos.list !== null && repos.list.length === 0 && repos.problem === undefined) ? { none: true as const } : {}),
           };
 
-  // An admin's team with bots: the view waits on what says whether a step is left, so it never turns from one to the other.
-  const told = (q: { readonly data?: unknown; readonly error: unknown }) => q.data !== undefined || q.error !== null;
-  const known = cloudTeam && live && !role.pending && told(github) && (!admin || bots.length === 0 || (settled && told(accounts)));
+  const known = cloudTeam && live && !role.pending && (github.data !== undefined || github.error !== null);
   const view: StartView | null = !known
     ? null
     : teammate
@@ -411,47 +397,8 @@ export function useStart(
     );
   };
 
-  // The desktop app's trip to GitHub's install page ends in the browser: the App is read again when the window gets
-  // focus back from it, and the step stops waiting.
-  const browsing = githubBusy === true && !onWeb();
-  useEffect(() => {
-    if (!browsing) return undefined;
-    const back = () => {
-      setGithubBusy(null);
-      refetch(["github_app_get"]);
-    };
-    window.addEventListener("focus", back);
-    return () => window.removeEventListener("focus", back);
-  }, [browsing, refetch]);
-
-  /** The desktop app's GitHub: the person's own account through 127.0.0.1 (as Settings › Accounts), then for an owner
-   * fleetd's App's install page in the browser. */
-  const githubHere = async (install: boolean) => {
-    setGithubBusy(true);
-    writeKept(hub.id, { github: null });
-    if (!install && !connected) {
-      const out = await window.fleetd.github.connect(hub.id).catch((e: unknown) => ({ ok: false as const, error: { code: "failed", message: errorText(e) } }));
-      if (!mounted.current) return;
-      if (!out.ok) {
-        setGithubBusy(out.error.code === "cancelled" ? null : errorText(new CallError(out.error)));
-        return;
-      }
-      refetch(["github_app_get"]);
-      if (teammate || installed) {
-        setGithubBusy(null);
-        return;
-      }
-    }
-    const out = await window.fleetd.cloud.installGithub(hub.id);
-    if (mounted.current && !out.ok) setGithubBusy(errorText(new CallError(out.failure)));
-  };
-
   /** GitHub's trip, from this tab; `install`: its install page again, to choose more repositories. */
   const goGithub = (install: boolean) => {
-    if (!onWeb()) {
-      void githubHere(install);
-      return;
-    }
     setGithubBusy(true);
     writeKept(hub.id, { github: null });
     const backTo = `${window.location.pathname}${toHash(startScreen(hub.id))}`;
@@ -463,13 +410,6 @@ export function useStart(
   };
 
   const actions: StartActions = {
-    onConnectHere: () => {
-      setHere("opening");
-      void window.fleetd.cloud.connectComputer(hub.id).then(
-        (out) => mounted.current && setHere(out.ok ? "opened" : { error: out.message }),
-        (e: unknown) => mounted.current && setHere({ error: errorText(e) }),
-      );
-    },
     onHostedRetry: () => {
       if (hosted === undefined) return;
       setHostedTrying(true);
@@ -603,7 +543,7 @@ export function useStart(
   return { view, actions, later: kept.later === true };
 }
 
-/** Get started's steps left for the You menu's quiet row: 0 anywhere but a fleetd cloud team (kept.ts hasStart). */
+/** Get started's steps left for the You menu's quiet row: 0 anywhere but a fleetd cloud team in the web app. */
 export const useStartLeft = (): number => {
   const { view } = useStart(false);
   return view === null ? 0 : stepsLeft(view);

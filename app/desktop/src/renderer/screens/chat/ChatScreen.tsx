@@ -41,9 +41,6 @@ import { useCommands } from "../palette";
 import { display } from "../../../shared/shortcuts";
 import { usePersonNames } from "../admin/names";
 import { useHubRole, useSettledAdministers } from "../admin/role";
-import { useBlockedFixes } from "./blockedFixes";
-import { nextHeard, type Heard } from "./heard";
-import type { ChatItem } from "../../src/data/chat";
 import s from "./view.module.css";
 
 /** The search field loads with its first ⌘F, not with the chat. */
@@ -95,8 +92,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const admin = useSettledAdministers();
   const down = data.machineDown;
   const openMachine = down === undefined || !admin ? undefined : () => navigate({ id: "settings", tab: "hub.machines", machine: down });
-  // Blocked for billing on fleetd's computers: an admin's way out, Billing, and a machine of their own, which runs free.
-  const fixes = useBlockedFixes(data.blocked !== undefined && down === undefined, admin);
   const names = usePersonNames();
   // The tagged chat (the project's trial): tags name its open orders, a lens shows one order.
   const tagsOn = useData((d) => d.projects[key]?.chatTags === true);
@@ -577,7 +572,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
                   </Suspense>
                 </Boundary>
               ) : null}
-              <LeadHeard key={key} items={view?.items} live={live} />
               <span className={s.say} data-say="">
                 {view?.held === true && !(view.offline && starting) ? <StatusChip tone="quiet">{heldLabel(view.offline, asOf)}</StatusChip> : null}
                 <AttentionLine
@@ -587,8 +581,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
                   which={showing >= 0 && targets !== undefined && targets.length > 1 ? `${String(showing + 1)} of ${String(targets.length)}` : undefined}
                   resume={view?.held === true ? undefined : data.usagePausedOn}
                   onOpenMachine={view?.held === true ? undefined : openMachine}
-                  onBilling={view?.held === true ? undefined : fixes.onBilling}
-                  onAddMachine={view?.held === true ? undefined : fixes.onAddMachine}
                   onShow={showNext}
                   looks={looks}
                   onLook={showLook}
@@ -612,20 +604,5 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
         )}
       </div>
     </div>
-  );
-}
-
-/**
- * The lead's replies for a screen reader: each one, once written, said politely as "Lead: its first words" (heard.ts).
- * The conversation itself isn't a live region, so opening a chat or loading older pages says nothing.
- */
-function LeadHeard({ items, live }: { items: readonly ChatItem[] | undefined; live: boolean }) {
-  const [heard, setHeard] = useState<Heard>();
-  const next = nextHeard(heard, items, live);
-  if (next !== heard) setHeard(next);
-  return (
-    <span role="status" aria-live="polite" className={s.srOnly} data-heard="">
-      {next.words}
-    </span>
   );
 }

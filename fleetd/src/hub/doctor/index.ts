@@ -2,12 +2,9 @@
 // with rerun) and each minute from its loop: every check when the last full run is 15 min old, else those of the
 // machines whose status moved since. Emits one doctor.changed per machine (and one for the hub) whose checks changed
 // status since the last run. Every fix is a command for a person to run; doctor_fix answers with it.
-import { readFileSync } from "node:fs";
-import { installCommand } from "../../cli/setup/detect.ts";
 import type { DoctorCheck, DoctorStatus } from "../../shared/contracts.ts";
 import { readManager, runsAsRoot } from "../../update/service.ts";
 import type { Hub } from "../api/hub.ts";
-import { backupDir, backups, freeBytes } from "../backup/index.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { Mutex } from "../train/mutex.ts";
@@ -102,15 +99,6 @@ async function chunked<T, U>(items: T[], fn: (item: T) => Promise<U[]>): Promise
   return out;
 }
 
-/** The line that installs a current gh on this machine. */
-function ghInstallLine(): string {
-  let osRelease: string | undefined;
-  try {
-    osRelease = readFileSync("/etc/os-release", "utf8");
-  } catch {}
-  return installCommand("gh", process.platform === "darwin" ? "macos" : process.platform, osRelease);
-}
-
 export class Doctor {
   /** Where the checks read the hub's state; an area not ported yet keeps its default, its owner sets its own. */
   readonly sources: DoctorSources;
@@ -142,10 +130,9 @@ export class Doctor {
     const { host, port } = this.hub.config.listen;
     const own = selfUrl(host, port);
     const pub = config.url?.startsWith("https://") && problem === undefined ? config.url : undefined;
-    const [reachable, gh, ghVersion, https] = await Promise.all([
+    const [reachable, gh, https] = await Promise.all([
       this.health(own),
       this.runCmd("gh", ["auth", "status"]),
-      this.runCmd("gh", ["--version"]),
       pub === undefined ? Promise.resolve(undefined) : this.health(pub.replace(/\/+$/, "")),
     ]);
     const hubSetup: MachineSetup = {
@@ -156,17 +143,9 @@ export class Doctor {
     };
     const out = [
       checks.hubReachable(`${own}/healthz`, reachable, restartCommand("hub", hubSetup)),
-      checks.ghAuth(gh, ghVersion, ghInstallLine()),
+      checks.ghAuth(gh),
       checks.httpsReachable(config, problem, port, https),
     ];
-    // The database's file, its disk and its daily check and copy; an in-memory one (tests) has none.
-    const path = this.hub.db.path;
-    if (path !== undefined) {
-      const disk = checks.hubDisk(this.hub.config.home, freeBytes(this.hub.config.home));
-      if (disk) out.push(disk);
-      const b = backups(this.hub).state;
-      out.push(checks.hubDatabase({ dir: backupDir(path), ...b }, this.now()));
-    }
     const manager = checks.serviceManager("hub", "workspace", this.manager());
     if (manager) out.push(manager);
     const root = checks.asRoot("hub", this.root());

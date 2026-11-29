@@ -193,7 +193,7 @@ function ArtifactView({ project, name, version }: { project: ProjectKey; name: s
         </div>
       </header>
       {artifact.format === "html" ? (
-        <HtmlFrame html={got.content} title={artifact.title} source={{ projectRef: refOf(project), name, version: artifact.version }} />
+        <HtmlFrame html={got.content} title={artifact.title} />
       ) : (
         <div className={s.scroll}>
           <div className={s.doc}>

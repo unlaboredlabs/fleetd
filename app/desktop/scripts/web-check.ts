@@ -16,27 +16,18 @@ const FORBIDDEN: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 /**
- * The first chat's load's budget, gzip (level 9) of every file index.html names for a signed-in page (its own and the
- * signed-in <template>'s, scripts/preloadChunks.ts): 641 KB / 47 files when set (W701), down from 827 KB / 50 files
- * in 3-4 waves; 613 KB / 34 once the side panel loaded after the chat, 441 KB / 28 once the fonts' everyday cut, the
- * markdown parser and the chat's cards of other screens came after it too, 373 KB / 29 once the hub's frames and the
- * session were read without zod and Medium and SemiBold came after the chat (W793), 383 KB / 22 once the app's shared
- * modules came as one chunk and the icons chunk held only the first chat's (scripts/firstLoadChunks.ts), 359 KB / 20
- * once New bot's flow, Get started's model and the chart card came after the chat, 366 KB / 23 with the page's first
- * script (src/web/first.ts) and the error reports (shared/errorReport.ts). A change that needs more moves what
- * the first chat doesn't draw out of it (a chunk loaded on use, or once the chat has shown: ui/lib/idle.ts), rather
- * than raising these.
+ * The first load's budget, gzip (level 9) of every file index.html names: 641 KB / 47 files when set (W701), down from
+ * 827 KB / 50 files in 3-4 waves; 613 KB / 34 once the side panel loaded after the chat, 441 KB / 28 once the fonts'
+ * everyday cut, the markdown parser and the chat's cards of other screens came after it too, 373 KB / 29 once the
+ * hub's frames and the session were read without zod and Medium and SemiBold came after the chat (W793), 383 KB / 22
+ * once the app's shared modules came as one chunk and the icons chunk held only the first chat's (scripts/
+ * firstLoadChunks.ts), 359 KB / 20 once New bot's flow, Get started's model and the chart card came after the chat. A
+ * change that needs more moves what the first chat doesn't draw out of it (a chunk loaded on
+ * use, or once the chat has shown: ui/lib/idle.ts), rather than raising these.
  */
 const FIRST_LOAD_KB = 390;
 const FIRST_LOAD_FILES = 32;
-/**
- * The sign-in page's (signed out: the gate), the same way: 360 KB / 21 files while it downloaded the whole app too (the
- * launch sweep's Lighthouse 80 on a phone), 257 KB / 23 once only the gate and its faces came, the app's files in their
- * <template>. Its entry still holds the web shell the app starts (main.tsx imports it), the next thing to move out.
- */
-const SIGNED_OUT_KB = 265;
-const SIGNED_OUT_FILES = 26;
-/** Chunks and files that load on use or once the chat has shown, never with either first load. */
+/** Chunks and files that load on use or once the chat has shown, never with the first load. */
 const NOT_FIRST: ReadonlyArray<readonly [RegExp, string]> = [
   [/^Settings(Screen|Sheet)-/u, "Settings, loaded once the chat has shown"],
   [/^(core|engine-javascript|typescript|tsx|javascript)-/u, "Shiki, loaded once the chat has painted"],
@@ -44,37 +35,14 @@ const NOT_FIRST: ReadonlyArray<readonly [RegExp, string]> = [
   [/^(ProjectPanel|panes|ChecklistPane)-[\w-]+\.js$/u, "the side panel, loaded once the chat has shown"],
   [/-(more|latin)-[\w-]+\.woff2$/u, "a font's symbols or extended Latin, loaded when the text uses them"],
   [/^MarkdownBody-[\w-]+\.js$/u, "the markdown parser, loaded once the chat has shown its plain words"],
+  [/^Geist-(Medium|SemiBold)-/u, "Geist's Medium and SemiBold, added once the chat has shown (ui/laterFonts.ts)"],
   [/^GeistMono-/u, "the mono font, loaded when code or an id shows"],
 ];
-/** Each case: its <template>, what it draws first (named, or it comes a wave later), and what it never loads first. */
-const CASES = [
-  {
-    name: "the first chat (signed in)",
-    template: "fleetd-signed-in",
-    kb: FIRST_LOAD_KB,
-    files: FIRST_LOAD_FILES,
-    first: [
-      [/^main-[\w-]+\.js$/u, "the app"],
-      [/^Geist-Regular-basic-[\w-]+\.woff2$/u, "the text's font"],
-    ],
-    never: [
-      [/^Geist-(Medium|SemiBold)-/u, "Geist's Medium and SemiBold, added once the chat has shown (ui/laterFonts.ts)"],
-      [/^Gate-[\w-]+\.js$/u, "the gate, which a signed-in page never draws"],
-    ],
-  },
-  {
-    name: "the sign-in page (signed out)",
-    template: "fleetd-signed-out",
-    kb: SIGNED_OUT_KB,
-    files: SIGNED_OUT_FILES,
-    first: [
-      [/^Gate-[\w-]+\.js$/u, "the gate"],
-      [/^Geist-Regular-basic-[\w-]+\.woff2$/u, "the text's font"],
-      [/^Geist-(Medium|SemiBold)-basic-[\w-]+\.woff2$/u, "the gate's title and box's faces (main.tsx's addLaterFonts)"],
-    ],
-    never: [[/^main-[\w-]+\.js$/u, "the app, which the gate doesn't draw"]],
-  },
-] as const satisfies ReadonlyArray<{ first: ReadonlyArray<readonly [RegExp, string]>; never: ReadonlyArray<readonly [RegExp, string]> } & Record<string, unknown>>;
+/** What the first chat draws, loaded by import(): named in index.html, or it comes a wave (a round trip) later. */
+const FIRST: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^main-[\w-]+\.js$/u, "the app"],
+  [/^Geist-Regular-basic-[\w-]+\.woff2$/u, "the text's font"],
+];
 
 const found: string[] = [];
 const walk = (at: string): void => {
@@ -116,47 +84,29 @@ if (found.length > 0) {
   process.exit(1);
 }
 
-// Each first load: every file index.html names outside the <template>s, and its case's <template>'s (src/web/first.ts
-// adds it), their static imports among them (else they'd come a wave later).
+// The first load: every file index.html names, its static imports among them (else they'd come a wave later).
 const html = fs.readFileSync(path.join(dir, "index.html"), "utf8");
-const names = (text: string) => new Set([...text.matchAll(/(?:src|href)="\/assets\/([^"]+)"/gu)].map((m) => m[1] ?? ""));
-const templates = new Map([...html.matchAll(/<template id="([\w-]+)">([\s\S]*?)<\/template>/gu)].map((m) => [m[1] ?? "", m[2] ?? ""]));
-const every = names(html.replace(/<template[\s\S]*?<\/template>/gu, ""));
-const sizes: string[] = [];
-for (const each of CASES) {
-  const own = templates.get(each.template);
-  if (own === undefined) {
-    found.push(`index.html has no <template id="${each.template}">: ${each.name} would come a wave later`);
+const first = new Set([...html.matchAll(/(?:src|href)="\/assets\/([^"]+)"/gu)].map((m) => m[1] ?? ""));
+let bytes = 0;
+for (const file of first) {
+  const at = path.join(dir, "assets", file);
+  if (!fs.existsSync(at)) {
+    found.push(`index.html names assets/${file}, which the build doesn't hold`);
     continue;
   }
-  const first = new Set([...every, ...names(own)]);
-  let bytes = 0;
-  for (const file of first) {
-    const at = path.join(dir, "assets", file);
-    if (!fs.existsSync(at)) {
-      found.push(`index.html names assets/${file}, which the build doesn't hold`);
-      continue;
-    }
-    const body = fs.readFileSync(at);
-    bytes += gzipSync(body, { level: 9 }).length;
-    for (const [pattern, what] of [...NOT_FIRST, ...each.never]) if (pattern.test(file)) found.push(`${each.name} loads ${file} first: ${what}`);
-    if (!file.endsWith(".js")) continue;
-    for (const m of body.toString("utf8").matchAll(/(?:import|from)\s*["']\.\/([^"']+\.js)["']/gu)) {
-      const dep = m[1] ?? "";
-      if (!first.has(dep)) found.push(`${file} imports ${dep}, which index.html doesn't name for ${each.name}: it would load a wave later`);
-    }
+  const body = fs.readFileSync(at);
+  bytes += gzipSync(body, { level: 9 }).length;
+  for (const [pattern, what] of NOT_FIRST) if (pattern.test(file)) found.push(`index.html loads ${file} first: ${what}`);
+  if (!file.endsWith(".js")) continue;
+  for (const m of body.toString("utf8").matchAll(/(?:import|from)\s*["']\.\/([^"']+\.js)["']/gu)) {
+    const dep = m[1] ?? "";
+    if (!first.has(dep)) found.push(`${file} imports ${dep}, which index.html doesn't name: it would load a wave later`);
   }
-  for (const [pattern, what] of each.first) {
-    if (![...first].some((f) => pattern.test(f))) found.push(`index.html doesn't name ${what} (${pattern.source}) for ${each.name}: it would load a wave later`);
-  }
-  const kb = Math.round(bytes / 1024);
-  if (kb > each.kb) found.push(`${each.name}'s first load is ${kb} KB gzip, over its ${each.kb} KB budget`);
-  if (first.size > each.files) found.push(`${each.name}'s first load is ${first.size} files, over its ${each.files}`);
-  sizes.push(`${each.name} ${first.size} files, ${kb} KB gzip`);
 }
-// The page's first script, which adds a case's <template> (src/web/first.ts): without it, neither comes first.
-if (!/<script type="module" async crossorigin src="\/assets\/first-[\w-]+\.js">/u.test(html))
-  found.push("index.html doesn't run first.ts ahead of its entry: neither case's files would come with the first wave");
+for (const [pattern, what] of FIRST) {
+  if (![...first].some((f) => pattern.test(f)))
+    found.push(`index.html doesn't name ${what} (${pattern.source}): it would load a wave later`);
+}
 if (!html.includes('<link rel="preload" href="/web/session" as="fetch"'))
   found.push("index.html doesn't preload /web/session: the page would ask who is signed in only once its script has run");
 // The tab's icon, at the origin's root: a browser asks /favicon.ico by itself, and the cloud answers index.html for a
@@ -167,8 +117,11 @@ for (const icon of ["favicon.svg", "favicon.ico", "apple-touch-icon.png"]) {
 }
 // The service worker that serves a page opened again from the browser (src/web/public/sw.js), at the origin's root.
 if (!fs.existsSync(path.join(dir, "sw.js"))) found.push("the build holds no sw.js: a page opened again would wait on the network");
+const kb = Math.round(bytes / 1024);
+if (kb > FIRST_LOAD_KB) found.push(`the first load is ${kb} KB gzip, over its ${FIRST_LOAD_KB} KB budget`);
+if (first.size > FIRST_LOAD_FILES) found.push(`the first load is ${first.size} files, over its ${FIRST_LOAD_FILES}`);
 if (found.length > 0) {
   console.error(`The web bundle's first load is off:\n${found.join("\n")}`);
   process.exit(1);
 }
-console.log(`out/web: the web app's bundle, browser only; first load in one wave: ${sizes.join("; ")}`);
+console.log(`out/web: the web app's bundle, browser only; first load ${first.size} files, ${kb} KB gzip, in one wave`);

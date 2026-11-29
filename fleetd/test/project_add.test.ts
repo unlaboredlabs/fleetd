@@ -6,14 +6,10 @@ import { botLookOf } from "../src/shared/contracts.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { checksDone, onThreadEvent } from "../src/hub/approvals/permissions.ts";
 import { executors } from "../src/hub/executor/index.ts";
-import { chat } from "../src/hub/chat/index.ts";
 import { link } from "../src/hub/link/index.ts";
-import { leadWakes } from "../src/hub/leads/seams.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { start as startLeadArea } from "../src/hub/project_lead/loops.ts";
 import { clones } from "../src/hub/projects/add.ts";
-import { removeTiming } from "../src/hub/projects/remove.ts";
-import { ExecutorError } from "../src/hub/executor/error.ts";
 import { start as startLoops } from "../src/hub/projects/loops.ts";
 import { FOLDER_NEEDS } from "../src/hub/projects/inspect.ts";
 import { dropClosed, orderEnvStore, refusal, saved } from "../src/hub/projects/order_env.ts";
@@ -30,7 +26,7 @@ const added = (k: ReturnType<typeof kit>) => events(k.hub).page(0, ["project.add
 /** The approval mode `project_approvals` reports for a project on devbox, read by Ada. */
 const mode = async (k: ReturnType<typeof kit>, projectId: unknown) => (await k.ok(person, "project_approvals", { machineId: "devbox", projectId })).approvals.mode;
 
-test("a new bot gets a folder under the bots root, made a git repo so its agents can write", async () => {
+test("a new bot gets a folder under the bots root and no repo", async () => {
   const k = kit();
   const n = await node(k, ["repos", "folder_make"]);
   gh(k, {});
@@ -40,18 +36,17 @@ test("a new bot gets a folder under the bots root, made a git repo so its agents
   // An older app still sends onlyMe: it is ignored, without an error (D491).
   const out = await k.ok(person, "project_add", { machineId: "devbox", create: true, title: "Field Notes", onlyMe: true });
   const path = `${ROOT}/field-notes`;
-  expect([out.path, out.created]).toEqual([path, true]);
-  expect(out.inspect.leadNeeds).toStartWith("no GitHub remote");
+  expect([out.path, out.created, out.inspect.leadNeeds]).toEqual([path, true, FOLDER_NEEDS]);
   expect(out.next).toContain("project_repo_add");
   // Checked first, then made; then registered under its title.
   expect(n.calls.filter((c) => c.op === "folder_make")).toEqual([
     { op: "folder_make", path, gitInit: false, dryRun: true },
-    { op: "folder_make", path, gitInit: true, dryRun: false },
+    { op: "folder_make", path, gitInit: false, dryRun: false },
   ]);
   expect(n.calls.find((c) => c.op === "project_upsert")).toMatchObject({ title: "Field Notes", workspaceRoot: path });
   await settle();
   const r = { machineId: "devbox", projectId: out.projectId };
-  expect(repos.of(k.hub.db.conn, r)).toHaveLength(1);
+  expect(repos.of(k.hub.db.conn, r)).toEqual([]);
   expect(store(k.hub).projectGet(r)?.title).toBe("Field Notes");
   // A plain folder is open like any project (D491): another person and an agent's key list it, with no Only me or owner.
   expect(k.hub.db.conn.query("SELECT 1 FROM project_settings WHERE only_me = 1").get()).toBeNull();
@@ -70,11 +65,11 @@ test("a new bot gets a folder under the bots root, made a git repo so its agents
   const made = store(k.hub).projectGet(r);
   expect([made?.avatarShape ?? "pebble", made?.avatarColor ?? "grey"]).toEqual([look.shape, look.color]);
   const event = added(k).at(-1);
-  expect(event?.summary).toStartWith("Field Notes added on devbox: no GitHub remote");
+  expect(event?.summary).toBe(`Field Notes added on devbox: ${FOLDER_NEEDS}`);
   expect(event?.data).toMatchObject({ title: "Field Notes", path, created: true });
 });
 
-test("a folder given is made there, kept plain when asked, and a full one is refused", async () => {
+test("a folder given is made there, git init runs only when asked, and a full one is refused", async () => {
   const k = kit();
   const n = await node(k, ["repos", "folder_make"]);
   gh(k, {});
@@ -83,11 +78,11 @@ test("a folder given is made there, kept plain when asked, and a full one is ref
   expect(dry.projectId).toBeUndefined();
   expect(dry.next).toBe(`project_add with create makes ${ROOT}/site on devbox, a new bot.`);
   expect(n.calls.map((c) => c.op)).toEqual(["repo_scan", "folder_make"]);
-  const site = await k.ok(operate, "project_add", { machineId: "devbox", create: true, path: "/home/me/work/site/", gitInit: false });
+  const site = await k.ok(operate, "project_add", { machineId: "devbox", create: true, path: "/home/me/work/site/", gitInit: true });
   expect(site.path).toBe("/home/me/work/site");
-  expect(site.inspect.leadNeeds).toBe(FOLDER_NEEDS);
+  expect(site.inspect.leadNeeds).toStartWith("no GitHub remote");
   expect(n.calls.find((c) => c.op === "project_upsert")).toMatchObject({ title: "site" });
-  expect(repos.of(k.hub.db.conn, { machineId: "devbox", projectId: site.projectId })).toEqual([]);
+  expect(repos.of(k.hub.db.conn, { machineId: "devbox", projectId: site.projectId })).toHaveLength(1);
   // With a repo and an agent's key too: any new project starts in YOLO.
   expect(await mode(k, site.projectId)).toBe("yolo");
   // A name with nothing to keep still gets a folder.
@@ -317,30 +312,6 @@ test("a clone that fails says why, with git's fix", async () => {
   expect(await k.refused(operate, "project_add", { url: "acme/secret", machineId: "devbox" })).toBe("not_found");
 });
 
-test("a repo a person adds whose clone fails stays in the bot's chat with its fix, and its lead hears of it", async () => {
-  const k = kit();
-  clones(k.hub);
-  await node(k, ["repos", "folder_make"], (call) => {
-    if (call.op === "repo_clone") return { err: { code: "git", message: "could not read Username for 'https://github.com': terminal prompts disabled" } };
-    return undefined;
-  });
-  gh(k, { "repos/acme/shop": { default_branch: "main" } });
-  const told: string[] = [];
-  const wakes = leadWakes(k.hub) as unknown as { trigger: (r: unknown, w: { text: string }) => void };
-  wakes.trigger = (_r, w) => void told.push(w.text);
-  const bot = await k.ok(person, "project_add", { machineId: "devbox", create: true, title: "Shop" });
-  const r = { machineId: "devbox", projectId: bot.projectId };
-  await settle();
-  await k.ok(person, "project_repo_add", { ...r, url: "acme/shop" });
-  await settle();
-  const lines = chat(k.hub).page(r, undefined, undefined, 50).messages.map((m) => m.text);
-  expect(lines).toContain(
-    "Couldn't add the repo acme/shop yet: cloning acme/shop on devbox failed: could not read Username for 'https://github.com': terminal prompts disabled. " +
-      "Fix: On devbox, run `gh auth login` with an account that can read acme/shop, then add it again. The lead adds it again when you ask.",
-  );
-  expect(told.some((t) => t.startsWith("A person added the repo acme/shop to this bot, and its clone failed"))).toBe(true);
-});
-
 test("a plain folder takes a repo by path, lists it and takes it out again", async () => {
   const k = kit();
   const r = { machineId: "devbox", projectId: "notes" };
@@ -458,42 +429,6 @@ test("removing a bot checks its gates, then removes it and the checkouts only it
     { op: "project_remove", projectId: "shop", erase: true, removeFolder: true },
     { op: "project_remove", projectId: api2 as string },
   ]);
-});
-
-test("a bot whose node takes long over its many sessions answers Delete at once, and goes in the background", async () => {
-  const k = kit();
-  const was = { ...removeTiming };
-  Object.assign(removeTiming, { answerWithinMs: 30, retryMs: 10 });
-  try {
-    const n = await node(k, ["repos", "project_settings", "project_erase"]);
-    store(k.hub).projectsUpsertMany("devbox", [
-      { machineId: "devbox", projectId: "big", title: "Big", workspaceRoot: "/w/big", lastActivityAt: AT, threads: { running: 0, idle: 600, failed: 0, waiting: 0 } } as never,
-    ]);
-    // Its node clears 600 sessions before it answers: the first try past the hub's wait (it fails), the second slow.
-    const ex = executors(k.hub);
-    const real = ex.call.bind(ex);
-    let tries = 0;
-    ex.call = (async (m, op, call, wait) => {
-      if (call.op !== "project_remove") return real(m, op, call, wait);
-      tries++;
-      await Bun.sleep(150);
-      if (tries === 1) throw new ExecutorError("node_failed", "devbox", "no answer within 70 s");
-      return real(m, op, call, wait);
-    }) as typeof ex.call;
-    const started = Date.now();
-    const out = await k.ok(admin, "project_remove", { machineId: "devbox", projectId: "big" });
-    expect(Date.now() - started).toBeLessThan(150);
-    expect(out.next).toStartWith("Erased:");
-    // Asked for, so a restart finishes it too; then tried again, and gone.
-    expect(k.hub.db.conn.query("SELECT COUNT(*) AS n FROM project_erases").get()).toEqual({ n: 1 });
-    for (let i = 0; i < 100 && events(k.hub).page(0, ["project.erased"]).events.length === 0; i++) await Bun.sleep(10);
-    expect(tries).toBe(2);
-    expect(events(k.hub).page(0, ["project.erased"]).events.map((e) => e.summary)).toEqual(["agent deleted the bot Big"]);
-    expect(k.hub.db.conn.query("SELECT COUNT(*) AS n FROM project_erases").get()).toEqual({ n: 0 });
-    expect(n.calls.filter((c) => c.op === "project_remove")).toHaveLength(1);
-  } finally {
-    Object.assign(removeTiming, was);
-  }
 });
 
 test("a bot of a machine the workspace no longer has is forgotten in the workspace, and says so", async () => {

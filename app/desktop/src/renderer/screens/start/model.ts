@@ -1,4 +1,4 @@
-// Get started (fleetd cloud's first run, in the web app and the desktop app, #/start): what a team still needs before its first bot's lead
+// Get started (fleetd cloud's first run in the web app, #/start): what a team still needs before its first bot's lead
 // can work, told from the hub's own state (state.ts reads it), so leaving and coming back lands on the same step.
 // Nothing here is stored but a skipped GitHub and a Skip for now: a computer that joined, its Claude login, a GitHub
 // connection and a bot are the hub's. Pure, so every state is unit-tested.
@@ -37,17 +37,6 @@ export interface TeamProject {
   readonly busy: boolean;
 }
 
-/**
- * In the desktop app, the computer it runs on joins with one press (a terminal opens, installs fleetd and joins), the
- * line then for another one: not pressed yet (`error`: why no terminal opened), a terminal opening, or one at work.
- */
-export interface HereChoice {
-  readonly at: "todo" | "opening" | "opened";
-  /** What this computer is called: "this Mac" on macOS. */
-  readonly name: string;
-  readonly error?: string;
-}
-
 /** fleetd's computers, beside a computer of the team's own while neither runs agents yet. */
 export interface ComputersChoice {
   /** Why they stopped, in Billing's words, on a team that had a plan or credits before; none on a new one. */
@@ -66,7 +55,6 @@ export type ComputerStep =
       readonly line: string | null;
       readonly error?: string;
       readonly computers?: ComputersChoice;
-      readonly here?: HereChoice;
     }
   /** Joined before, and offline now: agents run there once it is back. */
   | { readonly at: "offline"; readonly machine: string }

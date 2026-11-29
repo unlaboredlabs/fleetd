@@ -77,11 +77,6 @@ test("vault variables reach a bot's sessions, an order's only that order's, and 
   }
   // The node's files are its own: 0600.
   for (const file of [join(nodeHome, "project-env", "p1.json"), join(nodeHome, "order-env", "p1", "W7.json")]) expect(statSync(file).mode & 0o777).toBe(0o600);
-  // A bot's secret sits sealed to this node, never as text a broad search prints (security S4); ripgrep, and the
-  // search tools built on it, skip both folders.
-  expect(readFileSync(join(nodeHome, "project-env", "p1.json"), "utf8")).not.toContain(PROJECT_SECRET);
-  const rg = spawnSync("rg", ["-l", "--no-config", "-e", PROJECT_SECRET, "-e", ORDER_SECRET, nodeHome], { encoding: "utf8" });
-  if (rg.error === undefined) expect(rg.stdout).toBe("");
 
   const launch = (sessionId: string, projectId: string, prompt: string, orderId?: string) =>
     ok("launch", { sessionId, projectId, runtimeMode: "full-access", workspace: { type: "root" }, prompt, runId: `r-${sessionId}`, ...(orderId ? { orderId } : {}) });

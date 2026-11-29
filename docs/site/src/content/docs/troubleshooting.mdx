@@ -39,44 +39,12 @@ which; stop that program, then run `fleetd init`.
 
 ### The workspace's address isn't HTTPS
 
-Plain HTTP is fine on this machine and on a tailnet, where Tailscale encrypts it. On a LAN address, keys from the app
-cross the network unencrypted: serve the workspace over HTTPS, or reach it over a tailnet. With Tailscale:
+Plain HTTP is fine on this machine and on a tailnet. Anywhere else, serve the workspace over HTTPS. With Tailscale:
 
 ```sh
 tailscale serve --bg 4790
 fleetd init --url https://<that address>
 ```
-
-`fleetd init --url` keeps the workspace's data and restarts its service; there's no need to stop it first. For a
-server with no tailnet, see [Run it on a server](/docs/install#server).
-
-### PRs wait to land and never merge {#gh-old}
-
-`fleetd doctor` says *gh … is too old for the merge train*, and Status shows the PR landing with *the workspace's gh is
-too old for gh pr update-branch*. The merge train needs `gh` 2.53 or newer, and Ubuntu's and Debian's own `gh` package is
-older. Install it from GitHub's own packages; on Ubuntu or Debian:
-
-```sh
-sudo mkdir -p -m 755 /etc/apt/keyrings
-curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
-sudo apt update && sudo apt install -y gh
-```
-
-The train takes the waiting PRs up again by itself.
-
-### The disk is full, or the database is damaged {#database}
-
-A chat line saying *The workspace's disk is full* means SQLite can't save. Free space on the workspace's machine;
-the workspace carries on by itself. `fleetd doctor` shows the free space where the workspace keeps its data.
-
-*The workspace's database is damaged* means its file can't be read whole. `fleetd doctor` names the newest daily copy:
-see [Restore from a daily copy](/docs/moving-a-workspace#restore). With no copy, `fleetd export` still reads what it can.
-
-### `fleetd: command not found` as root {#root}
-
-A root install puts fleetd under the user `fleetd`. Run `su - fleetd` first, then the command. See
-[Logged in as root](/docs/install#root).
 
 ### GitHub isn't set up
 

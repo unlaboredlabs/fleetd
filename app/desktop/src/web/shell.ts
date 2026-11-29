@@ -35,7 +35,6 @@ import { externalUrl } from "../main/external";
 import type { Transport } from "../main/hub/link";
 import { submitClaudeAccount, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret } from "../main/secret";
 import { sessionHash } from "../shared/sessionHash";
-import { ErrorReports, reportOf, routeHub } from "../shared/errorReport";
 import { saveVaultItem, unlockVault } from "../main/vault";
 import { clearWebCache, keepSession, webCache, type CacheStorage } from "./cache";
 import { startScreen } from "../renderer/screens/start/kept";
@@ -167,8 +166,6 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
   // While Delete account runs: the cloud closes the sockets and ends the session before it answers, and a reload
   // then would beat its own way to the welcome page, which says the account is deleted.
   let deleting = false;
-  // While Sign out runs, the same way: the sockets it closes aren't the session ending, so the gate mustn't say so.
-  let signingOut = false;
   const recheck = () => {
     const now = Date.now();
     if (checking || now - checkedAt < 10_000) return;
@@ -176,7 +173,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
     checkedAt = now;
     void readSession(deps.fetch).then((read) => {
       checking = false;
-      if (deleting || signingOut) return;
+      if (deleting) return;
       if (!read.ok && read.signedOut === true) {
         cache.clear();
         // The page starts again on the gate, which says the session ended and signs back in as this account.
@@ -195,13 +192,6 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
   const gone: CallOutcome = { ok: false, error: { code: "offline", message: "That workspace isn't in this account." } };
   const call = (id: HubId) => (tool: string, input: unknown, timeoutMs?: number) =>
     hubs.get(id)?.call({ tool, input: input as CallRequest["input"], ...(timeoutMs === undefined ? {} : { timeoutMs }) }) ?? Promise.resolve(gone);
-
-  // The page's errors, for the person's own workspace as the desktop's go to theirs (shared/errorReport.ts): the one the
-  // screen names, else the first.
-  const reports = new ErrorReports((id, errors) => {
-    const to = id !== null && hubs.has(id) ? id : hubs.keys().next().value;
-    return to === undefined ? Promise.resolve() : call(to)("app_error_report", { errors });
-  });
 
   /** A team's own HTTP paths, as the desktop's calls to the team's address are made: the cookie stands in for the key. */
   const keyed = (id: HubId): KeyedTeam | null => {
@@ -261,15 +251,11 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
     softwareCompositing: false,
     version: deps.version,
     copy: (text) => deps.copy(text),
-    artifactFrame: async (html, hub, source) => {
+    artifactFrame: async (html, hub) => {
       const team = hub === undefined ? session.teams[0] : teams.get(hub);
       if (team === undefined) throw new Error("No workspace to show this report on.");
       const key = hex(deps.random(16));
-      // By reference, the team reads the artifact and fences it itself: nothing goes up, which on a slow upload (a
-      // phone, hotel wifi) took a big report past the call's time limit. A cloud without it (404), or one that fails
-      // it, gets the page uploaded as before; signed out is said as such.
-      const byRef = source === undefined ? null : await webCall(deps.fetch, "POST", teamPath(team.id, "/web/frames/ref"), { json: { ...source, key } });
-      const answer = byRef !== null && (byRef.ok || byRef.signedOut === true) ? byRef : await webCall(deps.fetch, "POST", teamPath(team.id, "/web/frames"), { html: framedPage(html, key) });
+      const answer = await webCall(deps.fetch, "POST", teamPath(team.id, "/web/frames"), { html: framedPage(html, key) });
       if (!answer.ok) throw new Error(answer.signedOut === true ? "Signed out." : answer.failure.message);
       const url = frameUrl(answer.body, deps.origin);
       if (url === null) throw new Error("fleetd cloud answered with no address to show the report at.");
@@ -392,17 +378,13 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       reopen: () => Promise.resolve(),
       link: () => Promise.resolve(null),
       signOut: async () => {
-        signingOut = true;
         const out = await webCall(deps.fetch, "POST", "/web/sign-out");
         // Signed out already (a 401) is signed out; any other failure leaves the session as it was, and says so.
         if (!out.ok && out.signedOut !== true) {
-          signingOut = false;
           const { code, message, fix } = out.failure;
           return { kept: [], failure: { code, message: `Not signed out: ${message}`, ...(fix === undefined ? {} : { fix }) } };
         }
         cache.clear();
-        // Signed out on purpose: the gate says Sign in, not that the session ended.
-        clearEnded(deps.storage);
         deps.go("/");
         return { kept: [] };
       },
@@ -560,9 +542,6 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       setMenuState: () => Promise.resolve(),
       logError: (report) => {
         console.error(`${report.what} (${report.route}):`, report.message, report.stack ?? "");
-        const { what, route, ...error } = report;
-        const window = { width: globalThis.innerWidth, height: globalThis.innerHeight };
-        reports.add(reportOf({ what, route, error, window }, { platform: "web", build: deps.version }, Date.now()), routeHub(route));
         return Promise.resolve();
       },
     },

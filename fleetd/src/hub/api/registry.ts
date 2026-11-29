@@ -137,7 +137,7 @@ export class Registry {
         return { error: { kind: "tool", error: new ToolError("failed", error.message, "Use the Rust workspace for this tool for now.") } };
       }
       console.error(`tool call failed: ${tool}:`, error);
-      return { error: { kind: "tool", error: internalError(error) } };
+      return { error: { kind: "tool", error: internalError() } };
     }
   }
 }

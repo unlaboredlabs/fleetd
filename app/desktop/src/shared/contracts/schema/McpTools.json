@@ -231,12 +231,6 @@
             "kind": {
               "const": "writing",
               "type": "string"
-            },
-            "words": {
-              "description": "Words of the message streaming now, so the apps can say how far the reply is (\"Writing… 120 words\"). Absent before its first word, and from older hubs.",
-              "maximum": 9007199254740991,
-              "minimum": 0,
-              "type": "integer"
             }
           },
           "required": [
@@ -917,7 +911,7 @@
       "type": "object"
     },
     "AppErrorReport": {
-      "description": "One error a fleetd app caught (the phone's: a screen's drawing failed, or the JavaScript threw where nothing caught it; the desktop's and the web's the same way), as `app_error_report` takes it: where and on which build, never what the person sees or types. The app keeps the words of a message short and drops quoted text from them.",
+      "description": "One error the phone app caught (a screen's drawing failed, or the JavaScript threw where nothing caught it), as `app_error_report` takes it: where and on which build, never what the person sees or types. The app keeps the words of a message short and drops quoted text from them.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Timestamp",
@@ -954,7 +948,7 @@
           "type": "string"
         },
         "platform": {
-          "$ref": "#/$defs/AppErrorPlatform"
+          "$ref": "#/$defs/PushPlatform"
         },
         "screen": {
           "description": "The route on top, or the screen whose drawing failed.",
@@ -12888,12 +12882,6 @@
         "person_avatar_set.output": {
           "$ref": "#/$defs/PersonAvatarSetOutput"
         },
-        "person_leave.input": {
-          "$ref": "#/$defs/PersonLeaveInput"
-        },
-        "person_leave.output": {
-          "$ref": "#/$defs/PersonRemoveOutput"
-        },
         "person_name_set.input": {
           "$ref": "#/$defs/PersonNameSetInput"
         },
@@ -13820,8 +13808,6 @@
         "person_avatar_get.output",
         "person_avatar_set.input",
         "person_avatar_set.output",
-        "person_leave.input",
-        "person_leave.output",
         "person_name_set.input",
         "person_name_set.output",
         "person_remove.input",
@@ -16392,10 +16378,6 @@
       "pattern": "^p_[a-z2-7]{8}$",
       "type": "string"
     },
-    "PersonLeaveInput": {
-      "description": "Leaving the workspace yourself: the caller's own person, from one of their devices.",
-      "type": "object"
-    },
     "PersonNameSetInput": {
       "properties": {
         "name": {
@@ -17728,7 +17710,7 @@
           "type": "boolean"
         },
         "gitInit": {
-          "description": "With `create`: false keeps the new folder plain, with no git. Absent: a git repo with an empty first commit, so agents can write there.",
+          "description": "With `create`: `git init` the new folder. Absent: a plain folder with no git.",
           "type": "boolean"
         },
         "machineId": {
@@ -30109,18 +30091,6 @@
         "ok"
       ],
       "type": "object"
-    },
-    "AppErrorPlatform": {
-      "description": "Which app sent an error: the phone's (ios, android), the desktop app's on its system (mac, linux, windows), or the web app's.",
-      "enum": [
-        "ios",
-        "android",
-        "mac",
-        "linux",
-        "windows",
-        "web"
-      ],
-      "type": "string"
     }
   },
   "$ref": "#/$defs/McpTools",

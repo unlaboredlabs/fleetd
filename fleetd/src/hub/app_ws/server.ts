@@ -531,7 +531,7 @@ export class AppWs {
         }
       } catch (error) {
         console.error(`app call ${tool} failed:`, error);
-        frame = errorFrame(internalError(error), id);
+        frame = errorFrame(internalError(), id);
       }
       const text = JSON.stringify(frame);
       // Status answers share the live feed's per-connection budget, so a slow link isn't sent more than it takes. A

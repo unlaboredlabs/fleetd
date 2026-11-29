@@ -356,8 +356,6 @@ export type Activity = {
   kind: "planning";
 } | {
   kind: "writing";
-  /** Words of the message streaming now, so the apps can say how far the reply is ("Writing… 120 words"). Absent before its first word, and from older hubs. */
-  words?: number;
 } | {
   kind: "thinking";
 } | {
@@ -703,9 +701,9 @@ export type AppError = {
 };
 
 /**
- * One error a fleetd app caught (the phone's: a screen's drawing failed, or the JavaScript threw where nothing caught
- * it; the desktop's and the web's the same way), as `app_error_report` takes it: where and on which build, never what
- * the person sees or types. The app keeps the words of a message short and drops quoted text from them.
+ * One error the phone app caught (a screen's drawing failed, or the JavaScript threw where nothing caught it), as
+ * `app_error_report` takes it: where and on which build, never what the person sees or types. The app keeps the words
+ * of a message short and drops quoted text from them.
  */
 export type AppErrorReport = {
   /** When it happened, on the phone's clock. */
@@ -719,7 +717,7 @@ export type AppErrorReport = {
   message: string;
   /** The phone's system version. */
   os?: string;
-  platform: AppErrorPlatform;
+  platform: PushPlatform;
   /** The route on top, or the screen whose drawing failed. */
   screen?: string;
   /** The JavaScript stack, then the components' (a screen's drawing). */
@@ -731,12 +729,6 @@ export type AppErrorReport = {
   /** The window's size in points, "<width>x<height>". */
   window: string;
 };
-
-/**
- * Which app sent an error: the phone's (ios, android), the desktop app's on its system (mac, linux, windows), or the web
- * app's.
- */
-export type AppErrorPlatform = "ios" | "android" | "mac" | "linux" | "windows" | "web";
 
 export type AppErrorReportInput = {
   errors: AppErrorReport[];
@@ -6364,9 +6356,6 @@ export type PersonRef = {
   personId: PersonId;
 };
 
-/** Leaving the workspace yourself: the caller's own person, from one of their devices. */
-export type PersonLeaveInput = { [key: string]: unknown };
-
 export type PersonRemoveInput = {
   personId: PersonId;
 };
@@ -6791,7 +6780,7 @@ export type ProjectAddInput = {
   /** With `url`: clone here instead of `<cloneRoot>/<name>`. */
   dest?: string;
   dryRun?: boolean;
-  /** With `create`: false keeps the new folder plain, with no git. Absent: a git repo with an empty first commit, so agents can write there. */
+  /** With `create`: `git init` the new folder. Absent: a plain folder with no git. */
   gitInit?: boolean;
   /** Absent: the best worker (see `project_discover.best`). */
   machineId?: MachineId;
@@ -11679,7 +11668,6 @@ export interface ToolMap {
   people_list: { input: PeopleListInput; output: PeopleListOutput };
   person_avatar_get: { input: PersonAvatarGetInput; output: ProjectAvatarGetOutput };
   person_avatar_set: { input: PersonAvatarSetInput; output: PersonAvatarSetOutput };
-  person_leave: { input: PersonLeaveInput; output: PersonRemoveOutput };
   person_name_set: { input: PersonNameSetInput; output: PersonNameSetOutput };
   person_remove: { input: PersonRemoveInput; output: PersonRemoveOutput };
   person_set: { input: PersonSetInput; output: PersonSetOutput };

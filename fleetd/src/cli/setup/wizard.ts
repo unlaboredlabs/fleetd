@@ -12,7 +12,6 @@ import { localHostName, machineIdFromHost } from "../project.ts";
 import * as tty from "../tty.ts";
 import { Checklist } from "./checklist.ts";
 import { claudeLogin } from "./claude_login.ts";
-import { ensureGh } from "./gh_join.ts";
 import { asOwner, claudeKey } from "./connect_steps.ts";
 import { type Added, Stop, join as joinHubAs, localArgs, newJoinLine } from "./machine.ts";
 import { setupRows } from "../../node/agents_mac/rows.ts";
@@ -363,7 +362,6 @@ async function joinHub(opts: InitOptions, ui: Ui, list: Checklist): Promise<numb
     return workerEnd(list, "This Mac is the agents' Mac now.", true);
   }
   await workerClaude(ui, list, added);
-  await ensureGh(list, (prompt) => ui.offerToRun(list, prompt));
   return workerEnd(list, "This machine is a worker now.", true);
 }
 
@@ -402,7 +400,6 @@ async function repairWorker(opts: InitOptions, ui: Ui, list: Checklist, joined: 
     nodeLine(list, title, added, `enrolled with ${joined.hub}`);
     notes(list, said);
     await workerClaude(ui, list, added);
-    await ensureGh(list, (prompt) => ui.offerToRun(list, prompt));
   }
   return workerEnd(list, "This machine is a worker.", true);
 }

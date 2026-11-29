@@ -164,14 +164,8 @@ function tailnetIp(): string | undefined {
 
 /** The address of the interface the default route leaves by: a UDP socket connected sends nothing. */
 function lanIp(): string | undefined {
-  // `ip route get` names the address a connected UDP socket would take. A machine without iproute2 has no `ip`, and
-  // no LAN address to offer then.
-  let out: string;
-  try {
-    out = Bun.spawnSync(["ip", "-o", "route", "get", "192.0.2.1"], { stdin: "ignore", stderr: "ignore" }).stdout.toString();
-  } catch {
-    return undefined;
-  }
+  // `ip route get` names the address a connected UDP socket would take.
+  const out = Bun.spawnSync(["ip", "-o", "route", "get", "192.0.2.1"], { stderr: "ignore" }).stdout.toString();
   const ip = /\bsrc (\S+)/.exec(out)?.[1];
   return ip !== undefined && !isUnspecified(ip) && !isLoopback(ip) ? ip : undefined;
 }

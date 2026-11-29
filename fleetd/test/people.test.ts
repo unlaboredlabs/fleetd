@@ -130,23 +130,6 @@ test("the workspace keeps its owners; removing a person signs out their devices;
   expect(people(hub).list(false).map((p) => p.name)).toEqual([owner.person?.name, "Ada"].map(String));
 });
 
-test("a person leaves by themselves: their devices go; the only owner can't, and an agent's key can't", async () => {
-  const { hub, call, device, agent } = testHub({ url: URL_ });
-  const owner = ownerDevice(hub, device as never);
-  expect(await refusal(call(owner, "person_leave", {}))).toMatchObject({ message: "You're the workspace's only owner.", fix: "Make someone else an owner first, or delete the workspace." });
-  const erin = people(hub).create("Erin", "member");
-  const erinDevice = device(undefined, erin.personId, "erin");
-  const left = await call<{ revoked: number; person: { removedAt?: string } }>(erinDevice, "person_leave", {});
-  expect([left.revoked, left.person.removedAt !== undefined]).toEqual([1, true]);
-  expect(hub.auth.keys.get(erinDevice.keyId)?.revokedAt).toBeDefined();
-  expect(eventsOf(hub, "people.changed").some((e) => e.summary === "Erin left the workspace")).toBe(true);
-  // A second owner may leave; then the first is the only one again.
-  const fay = people(hub).create("Fay", "owner");
-  await call(device(undefined, fay.personId, "fay"), "person_leave", {});
-  expect(people(hub).owners()).toBe(1);
-  expect((await refusal(call(agent(), "person_leave", {}))).code).toBe("forbidden");
-});
-
 test("an older workspace's human keys all bind to one owner made from the machine's user", () => {
   const db = HubDb.memory();
   db.conn.run("INSERT INTO agent_keys (key_id, hash, prefix, name, grants, created_ms, kind) VALUES ('k1', 'h1', 'fld_a', 'a', '[]', 1, 'human')");

@@ -2434,8 +2434,7 @@ export class Tasks {
     if (!w || w.state === "open") return undefined;
     return [
       `${task.taskId} can't go on: its order ${task.workstreamId} is ${w.state}, and its variables (its GitHub token among them) went with it.`,
-      // The lead says so in plain words before it spawns (decision M): a new agent, not the old one picked up again.
-      "Tell the person in one plain line that you'll start a new agent for it, since a finished agent in a closed order can't be picked up again, then spawn it in an open order with a short handoff of what the old one did.",
+      "Spawn a new task in an open order for the work that's left.",
     ];
   }
 

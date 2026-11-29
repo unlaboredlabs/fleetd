@@ -246,10 +246,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: cli
-          # It replaces the Linux job's artifact: the notices beside the binaries go with them.
-          path: |
-            dist/fleetd-bun-*
-            dist/fleetd-NOTICE.txt
+          path: dist/fleetd-bun-*
           if-no-files-found: error
           overwrite: true
 

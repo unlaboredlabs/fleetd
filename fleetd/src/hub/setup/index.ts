@@ -16,7 +16,6 @@ import type {
   SetupWay,
 } from "../../shared/contracts.ts";
 import { VERSION } from "../../shared/version.ts";
-import { sealedHttp } from "../doctor/checks.ts";
 import { phoneUrl, workerReachNote } from "../pair/urls.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
@@ -40,19 +39,6 @@ function part(title: string, note: string | undefined, links: SetupLink[], value
 const way = (label: string | undefined, checks: string[]): SetupWay => ({ checks, ...(label === undefined ? {} : { label }) });
 
 /** The host's first label, which names this workspace at each provider: `fleetd on devbox`. */
-/** Whether `hub` is plain HTTP at a bare address that is neither this machine's nor a tailnet's: a LAN's. */
-function lanHttp(hub: string): boolean {
-  let host: string;
-  try {
-    const u = new URL(hub);
-    if (u.protocol !== "http:") return false;
-    host = u.hostname.replace(/^\[|\]$/g, "");
-  } catch {
-    return false;
-  }
-  return isIP(host) !== 0 && sealedHttp(hub) === undefined;
-}
-
 export function hostOf(hub: string): string {
   const scheme = hub.indexOf("://");
   const rest = scheme < 0 ? hub : hub.slice(scheme + 3);
@@ -117,10 +103,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
       parts: [
         part(
           "Pick the address",
-          // A bare address that isn't this machine's or a tailnet's is a LAN's (the wizard offers no public one).
-          lanHttp(base)
-            ? "This address is plain HTTP on your network, so keys from the app cross it unencrypted: put HTTPS in front of it (Tailscale Serve, or a reverse proxy), or reach it over a tailnet. On a server, see Install › Run it on a server in the docs."
-            : "Your tailnet keeps it private, and plain HTTP is fine there. HTTPS (Tailscale Serve) is optional.",
+          "Your tailnet keeps it private, and plain HTTP is fine there. HTTPS (Tailscale Serve) is optional.",
           [link("Tailscale admin", "https://login.tailscale.com/admin/machines")],
           [
             noted(
