@@ -2346,6 +2346,8 @@ export type ChatStatusLine = {
  * person's latest message before the reply: its id, to jump to, and its first line, to show without loading it.
  */
 export type ChatAnswers = {
+  /** Its writer's first name, only while more than one person has written in the chat. */
+  by?: string;
   messageId: ChatMessageId;
   /** The message's first line, without the quote of a bubble it replied to, cut short with "…". */
   quote: string;

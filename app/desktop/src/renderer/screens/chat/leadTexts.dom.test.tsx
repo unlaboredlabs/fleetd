@@ -126,6 +126,11 @@ it("quotes the message of yours a lead bubble answers, and goes to it when press
   expect(quotes[0]?.textContent).toBe("is the dates PR merged?");
   act(() => quotes[0]?.click());
   expect(shown).toEqual(["m6"]);
+  // In a chat more than one person writes in, the hub names the writer: their first name goes before the quote.
+  const named: ChatMessage = { ...message, parts: [{ start: 0, end: 19, answers: { by: "Dana", messageId: "m6", quote: "is the dates PR merged?" } }, { start: 21, end: 33 }] };
+  mount({ ...reply, message: named });
+  expect(host.querySelector("[data-answers]")?.textContent).toBe("Danais the dates PR merged?");
+  expect(host.querySelector("[data-answers]")?.getAttribute("aria-label")).toBe("Answering Dana: is the dates PR merged?");
   // A message of one bubble carries it on the message itself.
   const { parts: _, ...whole } = message;
   const one: ChatItem = { ...reply, text: "Merged.", message: { ...whole, text: "Merged.", answers: { messageId: "m6", quote: "is the dates PR merged?" } } };

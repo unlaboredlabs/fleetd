@@ -2,7 +2,7 @@
 // stripped, and the answer is kept only when the message answered isn't the person's latest before the reply.
 import { expect, test } from "bun:test";
 import { chat } from "../src/hub/chat/index.ts";
-import { ANSWER_QUOTE_MAX, answerFor, answerIds, answerMarker, answerQuote, answerShown, markAnswers } from "../src/hub/chat/answers.ts";
+import { ANSWER_QUOTE_MAX, answerFor, answerIds, answerMarker, answerQuote, answerShown, firstName, markAnswers } from "../src/hub/chat/answers.ts";
 import { setChatTags } from "../src/hub/project_lead/store.ts";
 import type { ChatMessage } from "../src/shared/contracts.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
@@ -41,6 +41,12 @@ test("a quote shows only for a person's earlier message of the same chat that is
   expect(answerShown(reply, undefined, 7)).toBe(false);
   expect(answerFor(reply, { ...asked, text: "merge it" }, 7)).toEqual({ messageId: "m5", quote: "merge it" });
   expect(answerFor(reply, asked, 5)).toBeUndefined();
+  // Its writer's first name, only with more than one person in the chat.
+  const dana = { ...asked, text: "merge it", person: { personId: "p_dddddddd", name: "  Dana  Park " } };
+  expect(answerFor(reply, dana, 7)).toEqual({ messageId: "m5", quote: "merge it" });
+  expect(answerFor(reply, dana, 7, true)).toEqual({ by: "Dana", messageId: "m5", quote: "merge it" });
+  expect(answerFor(reply, { ...asked, text: "merge it" }, 7, true)).toEqual({ messageId: "m5", quote: "merge it" });
+  expect(firstName(" ")).toBeUndefined();
 });
 
 test("markers are stripped from every bubble, offsets kept, and each found answer lands on its bubble", () => {
@@ -93,6 +99,24 @@ test("in the hub: a burst of asks answered at once quotes each but the latest, s
     expect(self.answers).toBeUndefined();
     // Nobody else's message is touched: a person's own "[m3]" stays as written.
     expect(say(`[${a.messageId}] typo`).text).toBe(`[${a.messageId}] typo`);
+  } finally {
+    done();
+  }
+});
+
+test("in the hub: a quote names its writer by first name once a second person has written in the chat", () => {
+  const { hub, done } = testHub();
+  try {
+    const DANA = { personId: "p_dddddddd", name: "Dana Park" };
+    const SAM = { personId: "p_ssssssss", name: "Sam Rivera" };
+    const say = (text: string, person: typeof DANA) => chat(hub).add(PROJECT, { author: "human", text, request: text, person }).message;
+    const a = say("is the dates PR merged?", DANA);
+    say("and the CI bump?", DANA);
+    const alone = chat(hub).add(PROJECT, { author: "lead", text: `[${a.messageId}] Merged.`, source: "lead:1" }).message;
+    expect(alone.answers).toEqual({ messageId: a.messageId, quote: "is the dates PR merged?" });
+    say("what about discounts?", SAM);
+    const two = chat(hub).add(PROJECT, { author: "lead", text: `[${a.messageId}] Merged.`, source: "lead:2" }).message;
+    expect(two.answers).toEqual({ by: "Dana", messageId: a.messageId, quote: "is the dates PR merged?" });
   } finally {
     done();
   }

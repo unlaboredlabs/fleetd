@@ -50,9 +50,18 @@ export function answerShown(reply: ChatMessage, answered: ChatMessage | undefine
   return same && answered.seq < reply.seq && answered.seq !== latest;
 }
 
-/** The answer a reply's bubble keeps for `answered` (answerShown's rule), else undefined. */
-export const answerFor = (reply: ChatMessage, answered: ChatMessage | undefined, latest: number | undefined): ChatAnswers | undefined =>
-  answerShown(reply, answered, latest) ? { messageId: answered.messageId, quote: answerQuote(answered) } : undefined;
+/** A person's first name, as a quote names its writer: the first word of their name. */
+export const firstName = (name: string): string | undefined => name.trim().split(/\s+/u)[0] || undefined;
+
+/**
+ * The answer a reply's bubble keeps for `answered` (answerShown's rule), else undefined. `many`: more than one person
+ * has written in the chat, so the quote names its writer by their first name.
+ */
+export function answerFor(reply: ChatMessage, answered: ChatMessage | undefined, latest: number | undefined, many = false): ChatAnswers | undefined {
+  if (!answerShown(reply, answered, latest)) return undefined;
+  const by = many && answered.person ? firstName(answered.person.name) : undefined;
+  return { ...(by === undefined ? {} : { by }), messageId: answered.messageId, quote: answerQuote(answered) };
+}
 
 /** The ids `m`'s bubbles open with, in order: what a store reads before `markAnswers`, where its reads are async. */
 export function answerIds(m: ChatMessage): string[] {

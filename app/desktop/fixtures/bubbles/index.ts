@@ -277,6 +277,38 @@ const LEADS: Draft[] = [
   ]),
 ];
 
+const SAM = { personId: "p_aaaaaaaa", name: "Sam Rivera" };
+const DANA = { personId: "p_dddddddd", name: "Dana Park" };
+const by = (person: typeof SAM, minutesAgo: number, text: string): Draft => ({ author: "human", text, minutesAgo, extra: { person: { ...person } } });
+
+// Sam and Dana's chat, as Sam sees it: with two people writing, each quote names its writer by first name.
+const PEOPLE: Draft[] = [
+  by(SAM, 12, "is the dates PR merged?"),
+  by(DANA, 11, "also bump the node version in CI"),
+  by(SAM, 10, "and what's left on discounts?"),
+  answering(8, [
+    ["Merged an hour ago, it's on main.", { by: "Sam", messageId: "m1", quote: "is the dates PR merged?" }],
+    ["Bumped to Node 24 in #212, CI's running on it now.", { by: "Dana", messageId: "m2", quote: "also bump the node version in CI" }],
+    ["Discounts: just the coupon edge case. A writer has it, PR in about an hour.", undefined],
+  ]),
+];
+
+/** `drafts` in storefront's chat on a hub of two people, Sam (who looks) and Dana. */
+const twoPeople = (base: Fixture, name: string, note: string, drafts: Draft[]): Fixture => {
+  const f = chat(base, name, note, drafts);
+  f.answer("hub_info", undefined, { version: "0.9.0", protocol: 1, busy: [], admin: true, me: { ...SAM, role: "owner", createdAt: "2026-09-01T08:00:00.000Z" }, people: 2 });
+  f.answer("people_list", undefined, {
+    people: [
+      { ...SAM, role: "owner", createdAt: "2026-09-01T08:00:00.000Z" },
+      { ...DANA, role: "member", createdAt: "2026-10-02T08:00:00.000Z" },
+    ],
+    devices: [],
+    invites: [],
+    me: SAM.personId,
+  });
+  return f;
+};
+
 const chat = (base: Fixture, name: string, note: string, drafts: Draft[], opts: { needsYou?: boolean } = {}): Fixture => {
   const f = Fixture.from(base, name, note);
   writeChat(f, firstProject(f), drafts, opts);
@@ -289,6 +321,7 @@ export default defineGroup({
     chat(base("typical"), "bubbles-charts", "The lead answers with a line chart, a bar chart and a table.", CHARTS),
     chat(base("typical"), "bubbles-pr", "The lead shows a PR as a live card and the part of its diff that matters.", PR),
     chat(base("typical"), "bubbles-leads", "Texts with the Company bot's lead, folded, and a reply whose bubbles quote the asks they answer.", LEADS),
+    twoPeople(base("typical"), "bubbles-leads-people", "Sam and Dana's asks answered in one reply: each quote names its writer.", PEOPLE),
     chat(base("typical"), "bubbles-sources", "Your messages from Shortcuts and the Share Sheet, each saying so under it.", SOURCES),
     agentCards(base("typical")),
     previewCards(base("typical")),
