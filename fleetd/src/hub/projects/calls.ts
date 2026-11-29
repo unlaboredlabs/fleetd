@@ -51,7 +51,7 @@ import { peopleOnly } from "./people_only.ts";
 import * as propose from "./propose.ts";
 import * as create from "./repo_create_rules.ts";
 import { applyTighten, checkTighten, tightening } from "./tighten.ts";
-import { type AddHooks, addTo, removeFrom } from "./repos.ts";
+import { type AddHooks, addedSource, addTo, removeFrom } from "./repos.ts";
 import { announce, BOT_COLOR_DEFAULT, BOT_SHAPE_DEFAULT, botColorOf, projectSettings, rename, repoNamed, setColor, setEnv, setShape } from "./settings.ts";
 
 export const OPS = ["repo_add", "repo_create", "repo_remove", "project_setup"] as const;
@@ -100,9 +100,9 @@ function projectOf(hub: Hub, r: ProjectRef): ProjectSummary {
 // ---- The chat line, and what it keeps for Undo.
 
 /** One system line that says what changed, with what was there before kept under its message. */
-function post(hub: Hub, r: ProjectRef, text: string, before: Before, names?: string[], picture?: Uint8Array): void {
+function post(hub: Hub, r: ProjectRef, text: string, before: Before, names?: string[], picture?: Uint8Array, source?: string): void {
   const kind: SetupChangeKind = before.kind;
-  const { message } = chat(hub).add(r, { author: "system", text, setupChanged: { kind, ...(names ? { names } : {}) } });
+  const { message } = chat(hub).add(r, { author: "system", text, setupChanged: { kind, ...(names ? { names } : {}) }, ...(source ? { source } : {}) });
   hub.db.conn
     .query("INSERT OR REPLACE INTO project_setup_changes (message_id, machine_id, project_id, before, picture, at_ms) VALUES (?, ?, ?, ?, ?, ?)")
     .run(message.messageId, r.machineId, r.projectId, JSON.stringify(before), picture ?? null, hub.clock.now());
@@ -133,7 +133,8 @@ const cloneDone = (hub: Hub, addId: string) => hub.db.conn.query("DELETE FROM pr
 
 /** The line of a repo that is in the project now. `created`: its checkout was no project of the machine before. */
 function added(hub: Hub, r: ProjectRef, repo: ProjectRepo, created: boolean): void {
-  post(hub, r, `Added the repo ${repo.name}`, { kind: "repo_added", repo: repo.name, created }, [repo.name]);
+  // Its source settles a failure of the repo kept in the chat (repos.ts `addedSource`): the card is the only line.
+  post(hub, r, `Added the repo ${repo.name}`, { kind: "repo_added", repo: repo.name, created }, [repo.name], undefined, addedSource(hub, repo.repoKey));
 }
 
 async function repoAdd(hub: Hub, caller: LeadCaller, call: LeadCall): Promise<Record<string, unknown>> {

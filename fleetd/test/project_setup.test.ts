@@ -157,6 +157,16 @@ test("a lead adds a repo by GitHub URL: the clone runs on, and its end posts the
   expect(k.names()).toEqual(["storefront"]);
 });
 
+test("a lead's add of a repo a person couldn't add posts only its card, which settles the earlier failure", async () => {
+  const k = await rig();
+  chat(k.hub).add(NOTES, { author: "system", text: "Couldn't add the repo acme/api yet: …", source: "repo_failed:acme/api:1:x" });
+  await k.lead({ op: "repo_add", path: "/home/me/src/api" });
+  const texts = () => chat(k.hub).page(NOTES, undefined, undefined, 50).messages.map((m: ChatMessage) => m.text);
+  expect(texts().filter((t) => t.startsWith("Couldn't add") || t.startsWith("Added the repo"))).toEqual(["Couldn't add the repo acme/api yet: …", "Added the repo api"]);
+  const card = k.db.query<{ source: string | null }, []>("SELECT source FROM chat_messages WHERE json_extract(data, '$.text') = 'Added the repo api'").get();
+  expect(card?.source).toStartWith("repo_added:acme/api:");
+});
+
 test("a clone that fails wakes the lead with why and the fix, and posts no line", async () => {
   const k = await rig((call) => {
     if (call.op === "repo_inspect" && call.path === "/home/me/src/shop") return { ok: { kind: "repo_facts", exists: false, isGit: false } };
