@@ -1,9 +1,9 @@
 // A project's factory bridge: a project's lead texts another project's lead (`project_message`), reads the factory in
 // one call (`factory_status`), and is woken when what it asked for changes. Each message is an ask `N<n>`. The other
 // lead may answer it with the same call (`reply: "N<n>"`), which wakes the first; both chats show each text as a quiet
-// line, and a pair of leads trades at most PAIR_PER_HOUR texts an hour. The lead that opens an order for one passes
-// `asked: "N<n>"` to `brief`, and from then on `step` follows the order in the event log and wakes the asking lead
-// with one line.
+// line, and a pair of leads that trades PAIR_RUNAWAY texts in a row with nothing else happening is held (`held`). The
+// lead that opens an order for one passes `asked: "N<n>"` to `brief`, and from then on `step` follows the order in the
+// event log and wakes the asking lead with one line.
 //
 // The checklist and the chat's `sendAsAgent` come from their modules. The status rows (`statusRows`) are set on `found`
 // by their area; a call that needs them not set yet says so.
@@ -12,15 +12,14 @@ import type { HubEvent, LeadText, ProjectRef, ProjectSummary, TodoItem } from ".
 import { NotImplemented, ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes } from "../api/leads.ts";
-import { noteSent, sendAsAgent } from "../chat/index.ts";
+import { chat, noteSent, sendAsAgent } from "../chat/index.ts";
 import { read as readChecklist } from "../checklist/index.ts";
 import { workstreamGet, workstreamsList } from "../orders/workstreams.ts";
 import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
-import { isoMs } from "../store/time.ts";
-import { HOUR_MS, PAIR_PER_HOUR, RETRY_MS } from "./asks.ts";
+import { heldLine, PAIR_RUNAWAY, RETRY_MS } from "./asks.ts";
 
-export { leadFooter, PAIR_PER_HOUR, RETRY_MS } from "./asks.ts";
+export { leadFooter, PAIR_RUNAWAY, RETRY_MS } from "./asks.ts";
 
 export const OPS = ["project_message", "factory_status"] as const;
 /** `project_message` as a project's session asks for it. */
@@ -212,23 +211,52 @@ function answering(hub: Hub, from: ProjectRef, to: ProjectSummary, reply: string
   return a.handle;
 }
 
-/** Refuses a new text once two bots' leads traded PAIR_PER_HOUR in the last hour, both ways together. */
-function capped(hub: Hub, a: ProjectRef, b: ProjectRef, title: string, now: number): void {
-  const at = hub.db.conn
-    .query<{ at_ms: number }, [string, string, string, string, number, number]>(
-      `SELECT at_ms FROM project_asks WHERE at_ms > ?5
-         AND ((from_machine_id = ?1 AND from_project_id = ?2 AND to_machine_id = ?3 AND to_project_id = ?4)
-           OR (from_machine_id = ?3 AND from_project_id = ?4 AND to_machine_id = ?1 AND to_project_id = ?2))
-         ORDER BY at_ms LIMIT ?6`,
+/** Whether `r` moved on since `sinceMs`: a person wrote in its chat, or an order or an agent of its started. */
+function progressed(c: Database, r: ProjectRef, sinceMs: number): boolean {
+  const person = c
+    .query(
+      `SELECT 1 FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND created_ms >= ?3
+         AND json_valid(data) AND json_extract(data, '$.author') = 'human' LIMIT 1`,
     )
-    .all(a.machineId, a.projectId, b.machineId, b.projectId, now - HOUR_MS, PAIR_PER_HOUR)
+    .get(r.machineId, r.projectId, sinceMs);
+  if (person !== null) return true;
+  // The newest order and agent by number are the last to start.
+  const newest = (table: "workstreams" | "tasks") =>
+    c
+      .query<{ at: string | null }, [string, string]>(
+        `SELECT json_extract(data, '$.createdAt') AS at FROM ${table} WHERE machine_id = ? AND project_id = ? AND json_valid(data)
+           ORDER BY n DESC LIMIT 1`,
+      )
+      .get(r.machineId, r.projectId)?.at;
+  return [newest("workstreams"), newest("tasks")].some((at) => typeof at === "string" && Date.parse(at) >= sinceMs);
+}
+
+/**
+ * The runaway guard: whether two bots' leads traded their last PAIR_RUNAWAY texts, both ways together, with no person's
+ * message, order or agent in either bot since the first of them.
+ */
+export function held(c: Database, a: ProjectRef, b: ProjectRef): boolean {
+  const at = c
+    .query<{ at_ms: number }, [string, string, string, string, number]>(
+      `SELECT at_ms FROM project_asks
+         WHERE (from_machine_id = ?1 AND from_project_id = ?2 AND to_machine_id = ?3 AND to_project_id = ?4)
+            OR (from_machine_id = ?3 AND from_project_id = ?4 AND to_machine_id = ?1 AND to_project_id = ?2)
+         ORDER BY n DESC LIMIT ?5`,
+    )
+    .all(a.machineId, a.projectId, b.machineId, b.projectId, PAIR_RUNAWAY)
     .map((r) => r.at_ms);
-  if (at.length < PAIR_PER_HOUR) return;
-  const again = isoMs((at[0] as number) + HOUR_MS).slice(11, 16);
+  if (at.length < PAIR_RUNAWAY) return false;
+  const since = at[at.length - 1] as number;
+  return !progressed(c, a, since) && !progressed(c, b, since);
+}
+
+/** Refuses a new text between a held pair, saying how it resumes. */
+function refuseHeld(hub: Hub, a: ProjectRef, b: ProjectRef, title: string): void {
+  if (!held(hub.db.conn, a, b)) return;
   throw new ToolError(
     "invalid",
-    `This bot's lead and ${title}'s have texted each other ${PAIR_PER_HOUR} times in the last hour, the most fleetd allows.`,
-    `Write again after ${again} UTC, all in one message, or end your turn. What needs the person goes in your own chat.`,
+    `This bot's lead and ${title}'s have traded ${PAIR_RUNAWAY} texts in a row with nothing else happening, so fleetd holds this pair.`,
+    "It resumes once a person writes in either chat, or either bot opens an order or starts an agent. Put what needs the person in your own chat and end your turn.",
   );
 }
 
@@ -260,7 +288,7 @@ export async function projectMessage(hub: Hub, from: ProjectRef, call: ProjectMe
   // A retry, the same words to the same project within RETRY_MS, is the first ask: its message isn't posted again. A
   // lead's text is one only while nothing went between the two bots since, and answering the same text.
   const first = retried(c, from, toRef, text, answers, now);
-  if (first === undefined) capped(hub, from, toRef, to.title, now);
+  if (first === undefined) refuseHeld(hub, from, toRef, to.title);
   const n =
     first ??
     (c
@@ -276,6 +304,11 @@ export async function projectMessage(hub: Hub, from: ProjectRef, call: ProjectMe
   const lead: LeadText = { handle, ...(replied !== undefined ? { reply: replied } : {}) };
   const sent = await (found.sendAsAgent ?? sendAsAgent)(hub, toRef, by, text, `ask:${handle}`, lead);
   await (found.noteSent ?? noteSent)(hub, from, by, text, `sent:${handle}`, { ...lead, to: to.title });
+  // The text that holds the pair: both chats say so once, and how it resumes.
+  if (first === undefined && held(c, from, toRef)) {
+    const line = heldLine(by, to.title);
+    for (const r of [from, toRef]) chat(hub).add(r, { author: "system", text: line, source: `pair-held:${handle}` });
+  }
   const waiting = typeof sent.leadWaiting === "string" ? sent.leadWaiting : undefined;
   return {
     handle,

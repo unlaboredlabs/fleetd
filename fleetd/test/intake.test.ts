@@ -502,11 +502,14 @@ test("screenshots a person attaches in chat reach an agent the lead names them t
     expect(saved.content[0]!.text).toBe(`Saved ${id} (Screenshot 2026-11-19 at 12.1${8 + i}.34_AM.png, ${shots[i]!.length} bytes) at ${path}: open it with Read.`);
     expect(Buffer.from(readFileSync(path)).equals(Buffer.from(shots[i]!))).toBe(true);
   }
-  // Another bot's agent finds none.
+  // Another bot's agent reads it only from a bot this workspace shows to its people (cross_bot_reads.test.ts): this
+  // rig's bot isn't one.
   const shop: LeadCaller = { projectRef: { machineId: "devbox", projectId: "shop" }, by: leadBy({ machineId: "devbox", projectId: "shop" }), agent: { kind: "task", taskId: "T2" } };
   const other = await save(shop, ids[0]!);
   expect(other.isError).toBe(true);
-  expect(other.content[0]!.text).toContain(`No attachment ${ids[0]} in this bot.`);
+  expect(other.content[0]!.text).toContain("app is archived, or its people can't see it from this bot: its items aren't readable here.");
+  // An id this workspace has no file for.
+  expect((await save(shop, "F999")).content[0]!.text).toContain("No attachment F999 in this workspace.");
 });
 
 test("the tools go through the registry: input decoded, a key without operate everywhere refused", async () => {

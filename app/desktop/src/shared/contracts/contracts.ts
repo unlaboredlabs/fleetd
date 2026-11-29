@@ -1069,6 +1069,7 @@ export type KnownAuditKind =
   | "device.revoked"
   | "bot.settings"
   | "bot.erased"
+  | "bot.read"
   | "vault.created"
   | "vault.changed"
   | "vault.deleted"

@@ -1,7 +1,8 @@
 // A chat's Artifacts (W367, D292), kept pure: a format's word, a row's and a file's hover, an artifact's line, a version's, the version a route
-// opens, and the chat text's artifact links (`[Title](artifact:<name>)`, `artifact:<name>@<version>`) as routes to
-// the panel's tab.
+// opens, and the chat text's artifact links (`[Title](artifact:<name>)`, `artifact:<name>@<version>`, another bot's
+// `artifact:<bot>/<name>`) as routes to the panel's tab.
 import type { ArtifactFormat, ArtifactVersion, ChatFile } from "../../../shared/contracts";
+import { ARTIFACT_TARGET } from "../../../shared/artifactTarget";
 import { kindOf } from "../../../shared/files";
 import { fmtBytes } from "../chat/attachments";
 import { when } from "../live/when";
@@ -24,12 +25,17 @@ export const versionLabel = (v: ArtifactVersion, newest: number, now: number): s
   `Version ${String(v.version)}${v.version === newest ? " (newest)" : ""} · ${v.by} · ${when(v.at, now)}`;
 
 // Code (fences, spans) is left alone; a link whose target is an artifact becomes its route.
-const LINKS = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\[([^\]\n]+)\]\(artifact:([a-z0-9]+(?:-[a-z0-9]+)*)(?:@([1-9]\d{0,8}))?\)/g;
+const LINKS = new RegExp(`${/```[\s\S]*?(?:```|$)|`[^`\n]*`/.source}|\\[([^\\]\\n]+)\\]\\(artifact:${ARTIFACT_TARGET}\\)`, "gu");
 
-/** Markdown with its artifact links pointing at `href` (the artifact in the panel); code and other links stay. */
-export const artifactLinks = (md: string, href: (name: string, version: number | undefined) => string): string =>
+/**
+ * Markdown with its artifact links pointing at `href` (the artifact in the panel; another bot's, `artifact:<bot>/<name>`,
+ * with its `bot`); code and other links stay, and so does a link `href` has no route for (undefined), read as its words.
+ */
+export const artifactLinks = (md: string, href: (name: string, version: number | undefined, bot?: string) => string | undefined): string =>
   md.includes("](artifact:")
-    ? md.replace(LINKS, (whole, title: string | undefined, name: string | undefined, version: string | undefined) =>
-        title === undefined || name === undefined ? whole : `[${title}](${href(name, version === undefined ? undefined : Number(version))})`,
-      )
+    ? md.replace(LINKS, (whole, title: string | undefined, bot: string | undefined, name: string | undefined, version: string | undefined) => {
+        if (title === undefined || name === undefined) return whole;
+        const to = href(name, version === undefined ? undefined : Number(version), ...(bot === undefined ? [] : [bot]));
+        return to === undefined ? whole : `[${title}](${to})`;
+      })
     : md;

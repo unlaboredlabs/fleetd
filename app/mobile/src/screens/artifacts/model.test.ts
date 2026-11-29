@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { HubEvent } from "../../desktop";
+import type { HubEvent, ProjectSummary } from "../../desktop";
 import { touchesArtifacts } from "./api";
 import { ARTIFACT_CSP, ARTIFACT_LINK, artifactPage, cardLine, FENCE, fileLine, first, linkOf, linkTarget, loadsOnly, rowLine } from "./model";
+
+const K = "devbox/p-shop";
+const BOTS = Object.fromEntries(
+  [["p-shop", "Shop"], ["p-labs", "Unlabored Labs"]].map(([projectId, title]) => [`devbox/${projectId}`, { machineId: "devbox", projectId, title } as ProjectSummary]),
+);
 
 const directives = (csp: string): Map<string, string> => new Map(csp.split(";").map((d) => d.trim().split(/\s+/u)).map(([name, ...values]) => [name ?? "", values.join(" ")]));
 
@@ -78,9 +83,13 @@ describe("an HTML artifact on the phone", () => {
 
 describe("artifact words and links", () => {
   it("reads a link's artifact and version, and nothing else", () => {
-    expect(linkTarget("artifact:dependency-sweep")).toEqual({ name: "dependency-sweep", version: undefined });
-    expect(linkTarget("artifact:dependency-sweep@2")).toEqual({ name: "dependency-sweep", version: 2 });
-    for (const url of ["artifact:", "artifact:Sweep", "artifact:a@0", "https://x.dev", "artifact:a b"]) expect(linkTarget(url), url).toBeUndefined();
+    expect(linkTarget("artifact:dependency-sweep", K, BOTS)).toEqual({ key: K, name: "dependency-sweep", version: undefined });
+    expect(linkTarget("artifact:dependency-sweep@2", K, BOTS)).toEqual({ key: K, name: "dependency-sweep", version: 2 });
+    for (const url of ["artifact:", "artifact:Sweep", "artifact:a@0", "https://x.dev", "artifact:a b"]) expect(linkTarget(url, K, BOTS), url).toBeUndefined();
+    // Another bot's, by its name in links or its id, opens in that bot's chat; one no bot answers to is no link.
+    expect(linkTarget("artifact:unlabored-labs/vat-forms@3", K, BOTS)).toEqual({ key: "devbox/p-labs", name: "vat-forms", version: 3 });
+    expect(linkTarget("artifact:p-labs/vat-forms", K, BOTS)).toEqual({ key: "devbox/p-labs", name: "vat-forms", version: undefined });
+    expect(linkTarget("artifact:acme/books", K, BOTS)).toBeUndefined();
   });
 
   it("words a row and a card plainly, with no ids", () => {

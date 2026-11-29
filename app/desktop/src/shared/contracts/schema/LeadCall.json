@@ -79,6 +79,11 @@
       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
       "type": "string"
     },
+    "ArtifactRef": {
+      "description": "An artifact's name, or another bot's as `<bot>/<name>`: the bot by its id or its title as lowercase hyphen-words",
+      "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,63}/)?[a-z0-9]+(-[a-z0-9]+)*$",
+      "type": "string"
+    },
     "ArtifactPublishCall": {
       "description": "`artifact_publish`: a lead or task publishes a report in its project's chat. With `path`, the agent's own\nfleetd tool reads the file and sends it as `content`; the hub takes `content` only.",
       "properties": {
@@ -118,11 +123,11 @@
       "type": "object"
     },
     "ArtifactReadCall": {
-      "description": "`artifact_read`: a lead or task reads back an artifact published in its own project (its own or another\nagent's), the same ones `artifact_publish` writes to.",
+      "description": "`artifact_read`: a lead or task reads back an artifact published in its own project (its own or another\nagent's), the same ones `artifact_publish` writes to, or another bot's of the same workspace as `<bot>/<name>`.",
       "properties": {
         "name": {
-          "$ref": "#/$defs/ArtifactName",
-          "description": "Its name in the project: `sweep-report`, as in a link `artifact:sweep-report`."
+          "$ref": "#/$defs/ArtifactRef",
+          "description": "Its name in the project: `sweep-report`, as in a link `artifact:sweep-report`; another bot's as\n`unlabored-labs/sweep-report`."
         },
         "version": {
           "description": "One version (`artifact:sweep-report@2`); absent, the newest.",
@@ -137,7 +142,7 @@
       "type": "object"
     },
     "AttachmentReadCall": {
-      "description": "`attachment_read`: a lead or task reads a file attached in its own project (a file a person attached in chat or\nto an order, or one shown in its chat) by id, one piece at a time: `length` bytes from `offset`.",
+      "description": "`attachment_read`: a lead or task reads a file attached in its own project (a file a person attached in chat or\nto an order, or one shown in its chat), or in another bot of the same workspace, by id, one piece at a time:\n`length` bytes from `offset`.",
       "properties": {
         "attachmentId": {
           "$ref": "#/$defs/AttachmentId",
@@ -2032,7 +2037,7 @@
         },
         {
           "$ref": "#/$defs/ArtifactReadCall",
-          "description": "Reads one back, a lead's or task's, from its own project only.",
+          "description": "Reads one back, a lead's or task's, from its own project or another bot of the workspace.",
           "properties": {
             "op": {
               "const": "artifact_read",
@@ -2046,7 +2051,7 @@
         },
         {
           "$ref": "#/$defs/AttachmentReadCall",
-          "description": "Reads a file of its own project by id, a piece at a time.",
+          "description": "Reads a file of its own project, or another bot's of the workspace, by id, a piece at a time.",
           "properties": {
             "op": {
               "const": "attachment_read",

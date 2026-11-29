@@ -2,7 +2,7 @@
 // rules, a file's trip to and from the hub, the chat reducers, whose a project is and the tools it calls, the Add
 // project flow, a project's allowed profiles, its watchers' words, its approvals', who merges' and payments' words, the prose
 // diff a skill's history shows, the Update button's run and its wording, the characters an approval card marks, the
-// state glyph's frames, the lead's turn line's words and how it holds steady, a chat row's second line, a finished agent's words and an order's whole time (finished.ts), the New screen picker's machines, the device a phone screen shows (deviceModel), Connections' named services (Paper, Notion), custom MCPs and Tailscale's words, a cloud bot waking and the working row (wake.ts), steps in plain words (steps.ts),
+// state glyph's frames, the lead's turn line's words and how it holds steady, a chat row's second line, a finished agent's words and an order's whole time (finished.ts), the New screen picker's machines, the device a phone screen shows (deviceModel), Connections' named services (Paper, Notion), custom MCPs and Tailscale's words, a cloud bot waking and the working row (wake.ts), steps in plain words (steps.ts), an artifact link's target (artifactTarget.ts),
 // fleetd cloud's accounts call, and the agent providers (Anthropic, Google) with their models. Pure modules that import no packages, so Metro and vitest read them as they are (metro.config.js); ci.yml
 // runs this app's checks when they change.
 export type {
@@ -120,6 +120,7 @@ export { cloudDomain, madeTeam, invitationLine, invitationTitle, readAccepted, r
 export type { CallOutcome, HubError, HubState } from "../../desktop/src/shared/hub";
 export { BOT_ADMIN_ONLY, botLocked, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";
 export { RUNNER_ID } from "../../desktop/src/shared/providers";
+export { artifactTarget, botNamed } from "../../desktop/src/shared/artifactTarget";
 export { settingsPath } from "../../desktop/src/shared/settingsPages";
 export { CODE_SHAPE, hubOrigin, normalizeCode, type PairFailure } from "../../desktop/src/shared/pairing";
 export { initials, tintIndex } from "../../desktop/src/shared/avatar";

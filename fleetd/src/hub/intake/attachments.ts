@@ -39,8 +39,10 @@ import type { Hub } from "../api/hub.ts";
 import { forbidden, isHuman } from "../api/grants.ts";
 import type { Caller } from "../api/registry.ts";
 import { ExecutorError, executors } from "../executor/index.ts";
-import { leadBy } from "../lead_calls/index.ts";
+import { leadBy, type LeadCaller } from "../lead_calls/index.ts";
 import { CAP_HAS_FILE, link } from "../link/index.ts";
+import { logRead, mayRead } from "../projects/across.ts";
+import { store as hubStore } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { type Chunks, concat, DOCX, fits, isImage, kind, mimeOf, named, PPTX, reencode, TEXT_HEAD, textPlan, XLSX } from "./mime.ts";
 import { officeText } from "./office.ts";
@@ -478,22 +480,43 @@ export async function get(hub: Hub, caller: Caller, input: AttachmentGetInput): 
 /** The most one `attachment_read` returns: a piece well inside a node frame, base64 and all. */
 export const ATTACHMENT_READ_PIECE = 4 * 1024 * 1024;
 
+/** The bot a file is shown in, or attached to an order of: none for one only uploaded or put by a lead, never shown. */
+function ownerOf(hub: Hub, n: number): ProjectRef | undefined {
+  const row = hub.db.conn
+    .query<{ project: string | null; machine_id: string | null; project_id: string | null }, [number]>(
+      `SELECT a.project, w.machine_id, w.project_id FROM attachments a
+       LEFT JOIN workstreams w ON w.n = CAST(substr(a.workstream_id, 2) AS INTEGER) WHERE a.n = ?1`,
+    )
+    .get(n);
+  if (row?.project) {
+    const at = row.project.indexOf("/");
+    if (at > 0) return { machineId: row.project.slice(0, at), projectId: row.project.slice(at + 1) };
+  }
+  return row?.machine_id && row.project_id ? { machineId: row.machine_id, projectId: row.project_id } : undefined;
+}
+
 /**
  * `attachment_read`: a piece of one of the caller's project's files, by id, for its lead or a task, whose agent-mcp
  * saves it in that agent's own session. A file a person attached reaches any agent the lead names it to this way,
- * wherever that agent runs (its worktree, a VM, a hosted box), where a path in the lead's checkout does not.
+ * wherever that agent runs (its worktree, a VM, a hosted box), where a path in the lead's checkout does not. A file
+ * another bot of this workspace shows is read the same way when the caller's people may see that bot (projects/across.ts),
+ * and each such read is logged; its answer names the bot.
  */
 export async function readPiece(
   hub: Hub,
-  project: ProjectRef,
+  caller: LeadCaller,
   input: { attachmentId: string; offset?: number; length?: number },
-): Promise<{ attachmentId: AttachmentId; name: string; mime: KnownAttachmentMime; bytes: number; offset: number; dataB64: string }> {
+): Promise<{ attachmentId: AttachmentId; name: string; mime: KnownAttachmentMime; bytes: number; offset: number; dataB64: string; bot?: string }> {
+  const project = caller.projectRef;
   const id = input.attachmentId as AttachmentId;
-  const gone = () => new ToolError("not_found", `No attachment ${id} in this bot.`, "Use the id (F12) your brief or chat names for the file.");
+  const gone = () => new ToolError("not_found", `No attachment ${id} in this workspace.`, "Use the id (F12) your brief, chat or another bot's text names for the file.");
   const n = numberOf(id);
   const r = row(hub, id);
-  const own = !!hub.db.conn.query("SELECT 1 FROM attachments WHERE n = ?1 AND project IS NULL AND by = ?2").get(n, leadBy(project));
-  if (!r || !(inProject(hub, n, project) || own)) throw gone();
+  if (!r) throw gone();
+  const own = inProject(hub, n, project) || !!hub.db.conn.query("SELECT 1 FROM attachments WHERE n = ?1 AND project IS NULL AND by = ?2").get(n, leadBy(project));
+  const other = own ? undefined : ownerOf(hub, n);
+  if (!own && !other) throw gone();
+  if (other) mayRead(hub, project, other);
   const mime = mimeOf(r.mime);
   if (!mime) throw internalError();
   const at = input.offset ?? 0;
@@ -505,7 +528,10 @@ export async function readPiece(
   const bytes = await Bun.file(path)
     .slice(at, at + Math.min(input.length ?? ATTACHMENT_READ_PIECE, ATTACHMENT_READ_PIECE))
     .bytes();
-  return { attachmentId: id, name: line(r.name), mime, bytes: r.bytes, offset: at, dataB64: b64(bytes) };
+  const bot = other ? (hubStore(hub).projectGet(other)?.title ?? other.projectId) : undefined;
+  // One row per file and reader, not per piece: its first piece.
+  if (other && at === 0) logRead(hub, caller, other, id, { attachmentId: id });
+  return { attachmentId: id, name: line(r.name), mime, bytes: r.bytes, offset: at, dataB64: b64(bytes), ...(bot !== undefined ? { bot } : {}) };
 }
 
 /**

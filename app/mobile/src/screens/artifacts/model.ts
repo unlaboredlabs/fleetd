@@ -1,5 +1,6 @@
 // A chat's Artifacts on the phone (W367, D292), kept pure: the hub calls' shapes, a format's word, the lines under a
-// row, a file and a version, an artifact link's target (`artifact:<name>`, `artifact:<name>@<version>`), and the fence an
+// row, a file and a version, an artifact link's target (`artifact:<name>`, `artifact:<name>@<version>`, another bot's
+// `artifact:<bot>/<name>`), and the fence an
 // HTML artifact runs in. An HTML artifact is a page with its scripts on and nothing else, as on the desktop: the page
 // gets a CSP ahead of everything it says (default-src 'none', its own inline scripts and styles, data: images and
 // fonts, every HTML string through one Trusted Types policy) and DNS prefetching off, then a first script that takes
@@ -10,7 +11,7 @@
 // the browser as a Markdown link does. On iOS its own data store sends every connection to a proxy that goes nowhere
 // (patches/react-native-webview), as the desktop's does: no CSP covers a preconnect.
 import { fileSize } from "../../chatView";
-import { kindOf, type ArtifactFormat, type ArtifactPublished, type ArtifactSummary, type ArtifactVersion, type ChatFile, type HubState } from "../../desktop";
+import { artifactTarget, botNamed, kindOf, type ArtifactFormat, type ArtifactPublished, type ArtifactSummary, type ArtifactVersion, type ChatFile, type HubState, type ProjectSummary } from "../../desktop";
 
 export type { ArtifactFormat, ArtifactPublished, ArtifactSummary, ArtifactVersion, ChatFile };
 
@@ -39,11 +40,20 @@ export const fileLine = (f: ChatFile, when: string): string => [kindOf(f.mime), 
 /** The chat card's line: its format, the version it published once past the first, and who. */
 export const cardLine = (p: ArtifactPublished): string => [formatWord(p.format), ...(p.version > 1 ? [`Version ${String(p.version)}`] : []), p.by].join(" · ");
 
-/** A link's artifact and version, or undefined for any other link. */
-export const linkTarget = (url: string): { name: string; version: number | undefined } | undefined => {
-  const m = /^artifact:([a-z0-9]+(?:-[a-z0-9]+)*)(?:@([1-9]\d{0,8}))?$/u.exec(url);
-  if (m === null) return undefined;
-  return { name: m[1] ?? "", version: m[2] === undefined ? undefined : Number(m[2]) };
+/**
+ * A link's artifact, version and the chat it is in, or undefined for any other link: the chat `key`'s own, or another
+ * bot's (`artifact:<bot>/<name>`) among `projects`; one no bot there answers to is no link.
+ */
+export const linkTarget = (
+  url: string,
+  key: string,
+  projects: Readonly<Record<string, ProjectSummary>> | undefined,
+): { key: string; name: string; version: number | undefined } | undefined => {
+  const to = artifactTarget(url);
+  if (to === undefined) return undefined;
+  const bot = to.bot === undefined ? undefined : botNamed(to.bot, Object.values(projects ?? {}));
+  if (to.bot !== undefined && bot === undefined) return undefined;
+  return { key: bot === undefined ? key : `${bot.machineId}/${bot.projectId}`, name: to.name, version: to.version };
 };
 
 /** What an artifact's page may do: run its own inline scripts and styles; load nothing. */
