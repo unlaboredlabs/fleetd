@@ -8,7 +8,7 @@ import { useDataLayer } from "../../src/data/react";
 import { projectKey, type DataState } from "../../src/data/store";
 import { toast } from "../../ui";
 import type { Machine } from "./contracts";
-import { botName, busy, createStep, hubMessages, initialCreate, outcomeLine, repoKey, type Call, type CreateMsg, type CopyChoice, type CreateState, type HubView, type RepoDraft } from "./create";
+import { botName, busy, createStep, hubMessages, initialCreate, outcomeLine, repoKey, type Bot, type Call, type CreateMsg, type CopyChoice, type CreateState, type HubView, type RepoDraft } from "./create";
 import { navigate } from "../shell/navigation";
 import { addSource, machineIdFromHost, omit, tilde } from "./source";
 import { settingsPath } from "../../../shared/settingsPages";
@@ -36,6 +36,8 @@ export interface AddUi {
   readonly open: boolean;
   /** This computer's host name, once main has said. */
   readonly hostName?: string;
+  /** Who merges the bot's PRs, picked on its line: absent, You, a new bot's default. */
+  readonly merges?: "fleetd";
 }
 
 let ui: AddUi = { add: initialCreate, name: "", repos: [], adding: null, open: false };
@@ -88,6 +90,7 @@ const dispatch = (msg: CreateMsg) => {
   if (before.phase.kind === "creating" && next.phase.kind === "made") {
     // Made: its chat opens behind the dialog at once, which stays to show its repos coming in, if it has any.
     if (layer !== undefined) openWhenListed(next.phase.bot.project, layer);
+    if (ui.merges === "fleetd" && layer !== undefined) letFleetdMerge(next.phase.bot, layer);
     if (next.jobs.every((j) => j.state.t === "added")) {
       // Nothing more to show, open or hidden: one toast, and the next New bot starts fresh.
       const done = next.phase.bot.title;
@@ -97,6 +100,18 @@ const dispatch = (msg: CreateMsg) => {
     }
   }
   if (!ui.open) announce(before);
+};
+
+/**
+ * The bot just made, its Who merges picked fleetd on its line: set once it exists, as Settings › its bot does. Refused,
+ * it stays You and a toast says so, with where to change it.
+ */
+const letFleetdMerge = (bot: Bot, on: DataLayer) => {
+  void on.call("project_settings_set", { ...bot.project, merges: "fleetd" }).then((out) => {
+    if (out.ok) return;
+    const why = out.error.fix === undefined ? out.error.message : `${out.error.message} ${out.error.fix}`;
+    toast({ title: `You still merge ${bot.title}'s PRs`, description: `${why} Change it in the bot's Settings › Who merges.`, tone: "danger" });
+  });
 };
 
 /** Each call goes through the data layer, whose `call` is the one way to the hub. */
@@ -254,6 +269,9 @@ export const pickHub = (hub: string, from: string, to: string): void => {
   const note = { text: `Took out ${moved.map(tilde).join(", ")}: ${moved.length === 1 ? "a folder" : "folders"} on ${from}'s machines, not ${to}'s.`, problem: true };
   set({ ...rest, repos: ui.repos.filter((r) => r.kind !== "folder"), note });
 };
+
+/** Who merges the bot's PRs, flipped on its line before Create. */
+export const setMerges = (merges: "people" | "fleetd"): void => set(merges === "fleetd" ? { ...ui, merges } : omit(ui, "merges"));
 
 export const setNote = (note: Note | undefined): void => set(note === undefined ? omit(ui, "note") : { ...ui, note });
 

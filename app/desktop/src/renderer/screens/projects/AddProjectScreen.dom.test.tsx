@@ -46,6 +46,8 @@ let role: "owner" | "member";
 let cloud: boolean;
 /** Set, project_discover answers only once it is called: the machines still being looked for. */
 let looking: (() => void) | undefined;
+/** project_settings_set refuses: a Who merges the workspace won't take. */
+let mergesRefused: boolean;
 
 beforeEach(() => {
   host = document.createElement("div");
@@ -58,6 +60,7 @@ beforeEach(() => {
   role = "owner";
   cloud = false;
   looking = undefined;
+  mergesRefused = false;
   window.location.hash = "#/projects/add";
   vi.stubGlobal("fleetd", {
     platform: "linux",
@@ -109,6 +112,7 @@ const render = async () => {
         if (held !== undefined) return new Promise((resolve) => (held = () => resolve(answer)));
         return Promise.resolve(answer);
       }
+      if (tool === "project_settings_set" && mergesRefused) return Promise.resolve({ ok: false, error: { code: "forbidden", message: "Only a person picks who merges a bot's PRs." } });
       if (tool === "project_repo_add") {
         const { url } = input as { url?: string };
         if (url === "acme/broken") return Promise.resolve({ ok: false, error: { code: "not_found", message: "gh on the workspace can't see acme/broken", fix: "Run gh auth login with an account that can read it" } });
@@ -184,6 +188,8 @@ const addRepo = async (text: string) => {
 };
 const listed = () => [...document.querySelectorAll('ul[aria-labelledby="new-bot-repos"] li')].map((li) => li.textContent);
 const options = () => [...document.querySelectorAll('[role="option"]')].map((o) => o.textContent);
+const mergesLine = () => document.querySelector("[data-merges]")?.textContent;
+const mergesSet = () => calls.filter((c) => c.tool === "project_settings_set").map((c) => c.input);
 const madeWith = () => calls.filter((c) => c.tool === "project_add" || c.tool === "project_repo_add").map((c) => [c.tool, c.input]);
 
 describe("New bot", () => {
@@ -250,6 +256,45 @@ describe("New bot", () => {
     await type(field("Name"), "Field notes");
     await key(field("Name"), "Enter");
     expect(madeWith()).toEqual([["project_add", { machineId: "devbox", create: true, title: "Field notes" }]]);
+  });
+
+  it("says You merge its PRs by default, and leaves who merges as it is", async () => {
+    await render();
+    expect(mergesLine()).toBe("You merge its PRs on GitHub once reviewed and green. Let fleetd merge");
+    await type(field("Name"), "Kite log");
+    await key(field("Name"), "Enter");
+    expect(madeWith()).toEqual([["project_add", { machineId: "devbox", create: true, title: "Kite log" }]]);
+    expect(mergesSet()).toEqual([]);
+  });
+
+  it("lets fleetd merge its PRs from the line, set on the bot once it is made, and flips back", async () => {
+    await render();
+    await press(button("Let fleetd merge"));
+    expect(mergesLine()).toBe("fleetd merges its PRs once reviewed and green. Merge them myself");
+    await press(button("Merge them myself"));
+    expect(mergesLine()).toContain("You merge its PRs");
+    await press(button("Let fleetd merge"));
+    await type(field("Name"), "Kite log");
+    await key(field("Name"), "Enter");
+    expect(mergesSet()).toEqual([{ machineId: "devbox", projectId: "p9", merges: "fleetd" }]);
+  });
+
+  it("says so when the workspace won't let fleetd merge the bot just made", async () => {
+    mergesRefused = true;
+    await render();
+    await press(button("Let fleetd merge"));
+    await type(field("Name"), "Kite log");
+    await key(field("Name"), "Enter");
+    await settle();
+    expect(document.body.textContent).toContain("You still merge Kite log's PRs");
+    expect(document.body.textContent).toContain("Change it in the bot's Settings › Who merges.");
+  });
+
+  it("shows a member the line alone: who merges is an owner's or admin's", async () => {
+    role = "member";
+    await render();
+    expect(mergesLine()).toBe("You merge its PRs on GitHub once reviewed and green.");
+    expect(button("Let fleetd merge")).toBeUndefined();
   });
 
   it("asks for a name only when there is none and no repo to take one from", async () => {

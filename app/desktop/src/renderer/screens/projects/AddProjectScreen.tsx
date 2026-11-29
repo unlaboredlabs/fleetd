@@ -17,6 +17,8 @@ import { CallError, callKey } from "../../src/data/queries";
 import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { useHubRole } from "../admin/role";
+import { useBotLocked } from "../settings/botAdmin";
+import { NEW_BOT_MERGES } from "../settings/whoMergesModel";
 import { navigate } from "../shell/navigation";
 import { onWeb } from "../../src/web";
 import { HubText } from "./HubText";
@@ -35,6 +37,7 @@ import {
   removeRepo,
   retryRepo,
   setAdding,
+  setMerges,
   setName,
   setNote,
   useAddUi,
@@ -279,6 +282,7 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
         ) : null}
       </div>
       <div className={s.foot}>
+        <WhoMergesLine merges={ui.merges ?? "people"} />
         {nothing ? (
           <div role="alert" className={s.refused} data-nothing-runs="">
             <Text size="sm" tone="warning">
@@ -330,6 +334,30 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
         </div>
       </div>
     </>
+  );
+}
+
+/**
+ * Who merges the bot's PRs, in one line over Create: You by default, and the link that lets fleetd merge them
+ * instead (its Settings › Who merges later). A member sees the line alone: Who merges is an owner's or admin's.
+ */
+function WhoMergesLine({ merges }: { merges: "people" | "fleetd" }) {
+  const locked = useBotLocked();
+  const words = NEW_BOT_MERGES[merges];
+  return (
+    <p className={s.mergesLine} data-merges={merges}>
+      <Text size="sm" tone="quiet">
+        {words.line}
+      </Text>
+      {locked ? null : (
+        <>
+          {" "}
+          <Button variant="link" size="sm" onClick={() => setMerges(merges === "people" ? "fleetd" : "people")}>
+            {words.flip}
+          </Button>
+        </>
+      )}
+    </p>
   );
 }
 

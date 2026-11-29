@@ -22,6 +22,15 @@ export const WHO_MERGES_LINE: Readonly<Record<Merger, string>> = {
   fleetd: "fleetd: the merge train merges each PR once it's reviewed and green.",
 };
 
+/**
+ * New bot's one line on who merges (AddProjectScreen.tsx): what the pick means, and the link that flips it before
+ * Create. A new bot is You unless the person picks fleetd right there.
+ */
+export const NEW_BOT_MERGES: Readonly<Record<Merger, { readonly line: string; readonly flip: string }>> = {
+  people: { line: "You merge its PRs on GitHub once reviewed and green.", flip: "Let fleetd merge" },
+  fleetd: { line: "fleetd merges its PRs once reviewed and green.", flip: "Merge them myself" },
+};
+
 /** The rules' explanation: what a rule may be. */
 export const RULES_WORDS =
   "One a line: a path such as docs/** or *.sql, or a kind. Merges itself: docs, tests, lockfile-bumps (lockfile-only patch or minor bumps), formatting (blank lines and spaces at a line's end only). Always a person: auth, billing, migrations, infra, ci, secrets.";
