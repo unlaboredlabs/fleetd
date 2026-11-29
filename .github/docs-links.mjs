@@ -58,7 +58,7 @@ const decode = (s) => s.replaceAll("&amp;", "&").replaceAll("&quot;", '"').repla
 for (const page of PAGES) {
   for (const [, raw] of fs.readFileSync(page, "utf8").matchAll(/\s(?:href|src)="([^"]*)"/gu)) {
     const link = decode(raw);
-    if (/^(mailto:|data:)/u.test(link)) continue;
+    if (/^(mailto:|tel:|data:)/u.test(link)) continue;
     const own = OWN.exec(link.split("#")[0]);
     if (own) {
       if (!fs.existsSync(own[1])) errors.push(`${page}: ${link}: ${own[1]} is not in the repository`);

@@ -15,13 +15,13 @@ GitHub:      https://github.com/unlaboredlabs/fleetd
 
 OTHER TOOLS GIVE DEVELOPERS MORE THREADS. FLEETD GIVES THE WHOLE TEAM ONE LEAD AGENT.
 fleetd puts one lead on each project. It orchestrates thousands of agents,
-lands changes autonomously and learns from all requests, retaining all context
-of your work.
+can land changes on its own and learns from all requests, retaining all
+context of your work.
 
 
-ASK THE LEAD; IT LANDS THE PRS
+ASK THE LEAD; IT READIES OR LANDS THE PRS
 The lead splits your request between agents, each PR gets its own reviewer,
-and the merge train lands them together.
+and the merge train keeps them current and ready to merge.
 Clip: showcase-lead-dark.webm, showcase-lead-light.webm. Still:
 showcase-lead-dark.jpg. More: https://fleetd.sh/docs/merge-train
 
