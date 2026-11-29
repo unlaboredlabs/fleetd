@@ -1461,16 +1461,18 @@ function NotSent({ chatKey, id, note }: { chatKey: Key; id: string; note: string
 }
 
 /** What a reply quotes, inside its bubble: whose and their first line, as chat apps show it; tapping goes to it. */
-function Quote({ who, quote, onAccent, onPress }: { who: string; quote: string; onAccent: boolean; onPress: (() => void) | undefined }) {
+function Quote({ who, quote, onAccent, onPress }: { who: string | undefined; quote: string; onAccent: boolean; onPress: (() => void) | undefined }) {
   const t = useTheme();
   const ink = onAccent ? t.onAccentDeep : t.accent;
   return (
-    <Pressable disabled={onPress === undefined} onPress={onPress} accessibilityRole="button" accessibilityLabel={`Reply to ${who}: ${quote}`} style={[styles.quote, { backgroundColor: onAccent ? "rgba(255,255,255,0.18)" : t.accentSoft }]}>
+    <Pressable disabled={onPress === undefined} onPress={onPress} accessibilityRole="button" accessibilityLabel={who === undefined ? `Answers: ${quote}` : `Reply to ${who}: ${quote}`} style={[styles.quote, { backgroundColor: onAccent ? "rgba(255,255,255,0.18)" : t.accentSoft }]}>
       <View style={[styles.quoteRule, { backgroundColor: ink }]} />
       <View style={styles.quoteText}>
-        <Text style={[type.footnote, styles.strong, { color: ink }]} numberOfLines={1}>
-          {who}
-        </Text>
+        {who === undefined ? null : (
+          <Text style={[type.footnote, styles.strong, { color: ink }]} numberOfLines={1}>
+            {who}
+          </Text>
+        )}
         <Text style={[type.footnote, { color: onAccent ? t.onAccentDeep : t.label }]} numberOfLines={1}>
           {quote}
         </Text>
@@ -1688,7 +1690,7 @@ function BubbleView({
               <Jumbo side="them" text={bubble.text} count={jumbo(bubble.text)} />
             ) : (
               <Bubble side="them">
-                {answers === undefined ? null : <Quote who="You" quote={answers.quote} onAccent={false} onPress={() => actions.jumpTo(answers.messageId)} />}
+                {answers === undefined ? null : <Quote who={answers.by} quote={answers.quote} onAccent={false} onPress={() => actions.jumpTo(answers.messageId)} />}
                 <Markdown text={bubble.text} ink={t.label} fit={fit} streaming={!fit} />
               </Bubble>
             )

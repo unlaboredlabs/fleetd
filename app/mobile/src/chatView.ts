@@ -129,6 +129,8 @@ export const leadPreview = (text: string): string => {
 export interface Answers {
   readonly messageId: string;
   readonly quote: string;
+  /** Who asked, by first name: only in a chat more than one person writes in. */
+  readonly by?: string;
 }
 type WithAnswers = { readonly answers?: Answers };
 
@@ -136,7 +138,8 @@ export const answersOf = (m: ChatMessage | undefined, part: number): Answers | u
   if (m === undefined) return undefined;
   const parts = m.parts;
   const a = parts === undefined || parts.length === 0 ? (part === 0 ? (m as WithAnswers).answers : undefined) : (parts[part] as WithAnswers | undefined)?.answers;
-  return a === undefined || typeof a.messageId !== "string" || typeof a.quote !== "string" || a.quote.trim() === "" ? undefined : a;
+  if (a === undefined || typeof a.messageId !== "string" || typeof a.quote !== "string" || a.quote.trim() === "") return undefined;
+  return typeof a.by === "string" && a.by.trim() !== "" ? { messageId: a.messageId, quote: a.quote, by: a.by } : { messageId: a.messageId, quote: a.quote };
 };
 
 /** Your words as a reply to a bubble: its quote, a blank line, then what you wrote. */

@@ -571,6 +571,11 @@ describe("answersOf", () => {
     expect(answersOf(m, 1)).toEqual(a);
   });
 
+  it("names who asked only when the hub says so", () => {
+    expect(answersOf({ ...message("Done."), answers: { ...a, by: "Dana" } } as ChatMessage, 0)).toEqual({ ...a, by: "Dana" });
+    expect(answersOf({ ...message("Done."), answers: { ...a, by: " " } } as ChatMessage, 0)).toEqual(a);
+  });
+
   it("is none without one, or with one a newer hub sent half of", () => {
     expect(answersOf(message("Done."), 0)).toBeUndefined();
     expect(answersOf(undefined, 0)).toBeUndefined();
