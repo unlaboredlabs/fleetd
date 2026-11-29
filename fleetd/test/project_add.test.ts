@@ -341,6 +341,36 @@ test("a repo a person adds whose clone fails stays in the bot's chat with its fi
   expect(told.some((t) => t.startsWith("A person added the repo acme/shop to this bot, and its clone failed"))).toBe(true);
 });
 
+test("a repo a person adds that gh on the workspace's machine can't see, refused before cloning, stays in the bot's chat with its fix", async () => {
+  const k = kit();
+  clones(k.hub);
+  const n = await node(k, ["repos", "folder_make"], () => undefined);
+  gh(k, { "repos/acme/shop": { default_branch: "main" } });
+  const told: { text: string; line: string }[] = [];
+  const wakes = leadWakes(k.hub) as unknown as { trigger: (r: unknown, w: { text: string; line: string }) => void };
+  wakes.trigger = (_r, w) => void told.push(w);
+  const bot = await k.ok(person, "project_add", { machineId: "devbox", create: true, title: "Shop" });
+  const r = { machineId: "devbox", projectId: bot.projectId };
+  await settle();
+  expect(await k.refused(person, "project_repo_add", { ...r, url: "acme/secret" })).toBe("not_found");
+  expect(n.calls.filter((c) => c.op === "repo_clone")).toEqual([]);
+  const kept = () => chat(k.hub).page(r, undefined, undefined, 50).messages.filter((m) => m.text.startsWith("Couldn't add the repo"));
+  expect(kept().map((m) => [m.author, m.text])).toEqual([
+    [
+      "system",
+      "Couldn't add the repo acme/secret yet: gh on the workspace's machine can't see acme/secret: it is private to another account, renamed, or misspelled. " +
+        "Fix: Check the name; or run `gh auth login` on the workspace's machine with an account that can read acme/secret. Then ask the lead to add it again.",
+    ],
+  ]);
+  expect(told.map((w) => [w.line, w.text.startsWith("A person added the repo acme/secret to this bot, and it was refused before its clone began: gh on the workspace's machine can't see acme/secret")])).toEqual([
+    ["quiet", true],
+  ]);
+  // A mistake fixed in the dialog itself (a name the bot already has: its own folder's) keeps nothing.
+  expect(await k.refused(person, "project_repo_add", { ...r, url: "acme/other", name: "shop" })).toBe("invalid");
+  expect(kept()).toHaveLength(1);
+  expect(told).toHaveLength(1);
+});
+
 test("a plain folder takes a repo by path, lists it and takes it out again", async () => {
   const k = kit();
   const r = { machineId: "devbox", projectId: "notes" };

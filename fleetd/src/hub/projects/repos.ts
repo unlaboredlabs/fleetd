@@ -122,21 +122,28 @@ export type AddHooks = {
   takeBack?: boolean;
   cloned?(repo: ProjectRepo): void;
   cloneFailed?(problem: ProjectProblem): void;
+  /** The add refused before its clone began, as gh on the workspace's machine doesn't show the repo. */
+  unreached?(error: ToolError): void;
 };
 
 function add(hub: Hub, caller: Caller, input: ProjectRepoAddInput): Promise<ProjectRepoAddOutput> {
   checkInput(input);
   requireRole(caller, "operate", input.machineId);
   const r = { machineId: input.machineId, projectId: input.projectId };
-  return addTo(hub, input, { cloneFailed: (p) => keepFailed(hub, r, input.url ?? input.path ?? "the repo", p) });
+  const asked = input.url ?? input.path ?? "the repo";
+  return addTo(hub, input, {
+    cloneFailed: (p) => keepFailed(hub, r, asked, p, "its clone failed"),
+    unreached: (e) => keepFailed(hub, r, asked, { message: e.message, fix: e.personFix ?? e.fix }, "it was refused before its clone began"),
+  });
 }
 
 /**
- * A repo a person asked for whose clone failed (a private repo on a machine whose gh isn't logged in) stays with its
- * bot, never dropped without a word once the dialog that showed the failure closes: the bot's chat keeps the line with
- * its fix, and its lead hears that the person wants it, so "add it again" is all they need to say.
+ * A repo a person asked for whose clone failed (a private repo on a machine whose gh isn't logged in), or that was
+ * refused before its clone began as gh on the workspace's machine doesn't show it, stays with its bot, never dropped
+ * without a word once the dialog that showed the failure closes: the bot's chat keeps the line with its fix, and its
+ * lead hears that the person wants it, so "add it again" is all they need to say.
  */
-function keepFailed(hub: Hub, r: ProjectRef, asked: string, p: ProjectProblem): void {
+function keepFailed(hub: Hub, r: ProjectRef, asked: string, p: { message: string; fix?: string | undefined }, what: string): void {
   const fix = p.fix ? ` Fix: ${p.fix.replace(/\.$/, "")}.` : "";
   const ask = fix.includes("again") ? " The lead adds it again when you ask." : " Then ask the lead to add it again.";
   const text = `Couldn't add the repo ${asked} yet: ${p.message.replace(/\.$/, "")}.${fix}${ask}`;
@@ -145,7 +152,7 @@ function keepFailed(hub: Hub, r: ProjectRef, asked: string, p: ProjectProblem): 
     leadWakes(hub).trigger(r, {
       kind: "line",
       line: "quiet",
-      text: `A person added the repo ${asked} to this bot, and its clone failed: ${p.message}.${fix} The chat says so. When they ask, add it again with repo_add.`,
+      text: `A person added the repo ${asked} to this bot, and ${what}: ${p.message}.${fix} The chat says so. When they ask, add it again with repo_add.`,
     });
   } catch (error) {
     console.warn("a failed repo add was not kept in its bot's chat:", error);
@@ -190,14 +197,14 @@ export async function addTo(hub: Hub, input: ProjectRepoAddInput, hooks: AddHook
       );
     }
     alreadyHas(hub, r, repo);
-    await readGithub(hub, repo, undefined);
+    await reachable(hub, repo, hooks);
     const t = await cloneTarget(hub, m, repo, path);
     return startClone(hub, r, input.name, repo, await freeFolder(hub, m, repo, path), t, hooks);
   }
   const repo = repoOf(input.url as string);
   alreadyHas(hub, r, repo);
   // Before cloning: does gh see it, and is the destination free?
-  await readGithub(hub, repo, undefined);
+  await reachable(hub, repo, hooks);
   const t = await cloneTarget(hub, m, repo, input.dest);
   if (!t.exists) return startClone(hub, r, input.name, repo, t, undefined, hooks);
   // A folder no bot uses, holding this repo: it is used as it is, or copied, as asked. A bot's folder is never
@@ -211,6 +218,19 @@ export async function addTo(hub: Hub, input: ProjectRepoAddInput, hooks: AddHook
   if (unused && input.copy !== true) throw sameRepoThere(m, repo, t.path);
   if (input.dest !== undefined && input.copy !== true) throw t.projectId === undefined ? destTaken(m, repo, t) : botsFolder(hub, m, t.path, t.projectId);
   return startClone(hub, r, input.name, repo, await freeFolder(hub, m, repo, t.path), t, hooks);
+}
+
+/**
+ * Before cloning `repo`: gh on the workspace's machine shows it. A refusal reaches `hooks.unreached` (a person's add
+ * keeps it in the chat), then the caller. A lead's own add has no `unreached`: it reads the refusal itself.
+ */
+async function reachable(hub: Hub, repo: GitHubRepo, hooks: AddHooks): Promise<void> {
+  try {
+    await readGithub(hub, repo, undefined);
+  } catch (error) {
+    if (error instanceof ToolError) hooks.unreached?.(error);
+    throw error;
+  }
 }
 
 /** Whether the checkout may be added as it is: no live bot's (`repos.inUse`), or one an Undo takes back that no bot holds. */
