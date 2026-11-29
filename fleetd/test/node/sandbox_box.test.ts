@@ -585,7 +585,11 @@ setInterval(() => {}, 1000);
 
 test.skipIf(process.platform !== "linux")("a dev server the box's agent shared outlives its session, by the port alone, and nothing else of it does", async () => {
   const b = await standIn();
-  const box = await Box.open({ session: "s-kept", dial: b.dial, nodeSock: b.nodeSock, tcp: [], lead: channels(leadHooks()), goneMs: 10_000 });
+  // Its processes carry the session id alone, and a session's end anywhere on this machine SIGKILLs every process
+  // carrying its id: a test file run beside this one ending a session of the same name (hosted_checkpoint's "s-kept"
+  // did, in CI) would end this dev server too. So an id no other test process here has.
+  const session = `s-kept-${process.pid}`;
+  const box = await Box.open({ session, dial: b.dial, nodeSock: b.nodeSock, tcp: [], lead: channels(leadHooks()), goneMs: 10_000 });
   const dev = await program("dev-server.ts", DEV_SERVER);
   const [keptAt, otherAt] = [join(b.dir, "kept"), join(b.dir, "other")];
   // As claude's Bash tool runs an agent's `vite &`, once per call: a shell in a session of its own, its server in the
@@ -600,7 +604,7 @@ exec cat > /dev/null
 `,
   );
   // The cloud's box spawns mark their processes with the session id alone (its start's spawnEnv).
-  await box.start({ sessionId: "s-kept", program: claude, args: [], cwd: b.dir, env: { ...process.env, FLEETD_RUNNER_SESSION: "s-kept" } });
+  await box.start({ sessionId: session, program: claude, args: [], cwd: b.dir, env: { ...process.env, FLEETD_RUNNER_SESSION: session } });
   const link = await HostLink.connect("", { dial: (h) => box.dialHost(h), registration: boxRegistration });
   expect(await applyInits(link, 1)).toEqual(["m0"]);
   const listening = async (at: string) => {
@@ -612,10 +616,10 @@ exec cat > /dev/null
     return { port, pid };
   };
   const [kept, other] = [await listening(keptAt), await listening(otherAt)];
-  const registered = JSON.parse(readFileSync(join(b.dir, "hosts", "s-kept", "host.json"), "utf8")) as { hostPid: number };
+  const registered = JSON.parse(readFileSync(join(b.dir, "hosts", session, "host.json"), "utf8")) as { hostPid: number };
   try {
     // What the cloud writes into the box before its stop: the port alone, no group.
-    writeFileSync(keptFile(join(b.dir, "hosts", "s-kept")), keptText([{ port: kept.port, untilMs: Date.now() + 60_000 }]));
+    writeFileSync(keptFile(join(b.dir, "hosts", session)), keptText([{ port: kept.port, untilMs: Date.now() + 60_000 }]));
     link.send(shutdown(500));
     while ((await within(link.next(), 15_000, "the exit")) !== undefined) link.applied++;
     // The host ends after its last sweep by the marker.
