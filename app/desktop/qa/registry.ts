@@ -3835,6 +3835,18 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("combobox", { name: "Workspace" })).toBeFocused();
     },
   },
+  // Who merges, flipped on its line over Create: fleetd merges its PRs, with the link back to You.
+  {
+    id: "projects.add",
+    route: "#/projects/add",
+    fixtures: ["typical"],
+    variant: "fleetd-merges",
+    open: async (page) => {
+      await page.getByRole("textbox", { name: "Name" }).fill("Field notes");
+      await page.getByRole("button", { name: "Let fleetd merge" }).click();
+      await expect(page.getByRole("button", { name: "Merge them myself" })).toBeVisible();
+    },
+  },
   // On a machine whose node is too old to make a bot's folder: Create says why and the fix.
   {
     id: "projects.add",

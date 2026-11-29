@@ -284,6 +284,10 @@
 .refused {
   margin: 0;
 }
+/* Who merges its PRs, and the link that flips it at the sentence's end: one line, wrapping as words if it must. */
+.mergesLine {
+  margin: 0;
+}
 .inlineSelect {
   width: auto;
   height: 32px;
