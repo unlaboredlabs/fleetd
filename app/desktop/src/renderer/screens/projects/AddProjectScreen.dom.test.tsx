@@ -287,7 +287,7 @@ describe("New bot", () => {
     await key(field("Name"), "Enter");
     await settle();
     expect(document.body.textContent).toContain("You still merge Kite log's PRs");
-    expect(document.body.textContent).toContain("Change it in its Settings › Who merges.");
+    expect(document.body.textContent).toContain("Change it in the bot's Settings › Who merges.");
   });
 
   it("shows a member the line alone: who merges is an owner's or admin's", async () => {
