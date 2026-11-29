@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRow, OrderCard, PrRow, ProfilesListOutput, ProjectSettings, ProjectSummary, TodoItem } from "../../desktop";
-import { deleteWords as desktopDeleteWords } from "../../desktop";
+import { deleteWords as desktopDeleteWords, NEW_BOT_MERGES } from "../../desktop";
 import { machineName, offFooter, onlineNow } from "./model";
-import { agentLines, checklist, createRefusal, deleteBlocked, deleteConfirmed, deleteWords, merges, leadLines, leadRestartRow, leadSections, leadValue, LEAD_HUB, orderLines, profileLines, profilesValue, NOT_CONNECTED, refusalNow, subtitle } from "./model";
+import { agentLines, checklist, createRefusal, deleteBlocked, deleteConfirmed, deleteWords, merges, leadLines, leadRestartRow, leadSections, leadValue, LEAD_HUB, mergesRefused, orderLines, profileLines, profilesValue, NOT_CONNECTED, refusalNow, subtitle } from "./model";
 
 const AT = "2026-10-28T10:00:00Z";
 
@@ -235,6 +235,19 @@ describe("New Bot's Create", () => {
     expect(refusalNow(NOT_CONNECTED, true)).toBeUndefined();
     expect(refusalNow(NOT_CONNECTED, false)).toBe(NOT_CONNECTED);
     expect(refusalNow("Name it, or add a repo.", true)).toBe("Name it, or add a repo.");
+  });
+
+  it("says You merge its PRs by default, in the desktop's words, with the link that flips it", () => {
+    expect(NEW_BOT_MERGES.people).toEqual({ line: "You merge its PRs on GitHub once reviewed and green.", flip: "Let fleetd merge" });
+    expect(NEW_BOT_MERGES.fleetd).toEqual({ line: "fleetd merges its PRs once reviewed and green.", flip: "Merge them myself" });
+  });
+
+  it("says the bot still merges on You when the workspace won't let fleetd merge it, and where to change it", () => {
+    expect(mergesRefused("Kite log", { message: "Only a person picks who merges a bot's PRs." })).toEqual({
+      title: "You Still Merge Kite log's PRs",
+      message: "Only a person picks who merges a bot's PRs. Change it on the bot's screen, under Who merges.",
+    });
+    expect(mergesRefused("Kite log", { message: "This workspace is too old.", fix: "Update `fleetd`." }).message).toBe("This workspace is too old. Update fleetd. Change it on the bot's screen, under Who merges.");
   });
 });
 

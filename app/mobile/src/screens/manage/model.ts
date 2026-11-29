@@ -240,6 +240,15 @@ export const deleteBlocked = (settings: ProjectSettings): string | undefined =>
 /** New Bot's line while the hub link is down: Create stays pressable and says this rather than going grey. */
 export const NOT_CONNECTED = "Not connected to the workspace. Create works once it's back.";
 
+/**
+ * A bot just made with Let fleetd merge on New Bot's line, the workspace refusing to set it: it stays You, and the
+ * alert says so, why, and where to change it (its screen's Who merges).
+ */
+export const mergesRefused = (title: string, e: { readonly message: string; readonly fix?: string | undefined }): { title: string; message: string } => ({
+  title: `You Still Merge ${title}'s PRs`,
+  message: `${(e.fix === undefined || e.fix.trim() === "" ? e.message : `${e.message} ${e.fix}`).replace(/`/gu, "")} Change it on the bot's screen, under Who merges.`,
+});
+
 /** What New Bot still says once the link is `live` again: not that it is down. */
 export const refusalNow = (refused: string | undefined, live: boolean): string | undefined => (live && refused === NOT_CONNECTED ? undefined : refused);
 
