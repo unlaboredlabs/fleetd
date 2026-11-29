@@ -13,6 +13,7 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { start as startLeadArea } from "../src/hub/project_lead/loops.ts";
 import { clones } from "../src/hub/projects/add.ts";
 import { removeTiming } from "../src/hub/projects/remove.ts";
+import { KEPT_FOR_MS } from "../src/hub/projects/repos.ts";
 import { ExecutorError } from "../src/hub/executor/error.ts";
 import { start as startLoops } from "../src/hub/projects/loops.ts";
 import { FOLDER_NEEDS } from "../src/hub/projects/inspect.ts";
@@ -339,6 +340,62 @@ test("a repo a person adds whose clone fails stays in the bot's chat with its fi
       "Fix: On devbox, run `gh auth login` with an account that can read acme/shop, then add it again. The lead adds it again when you ask.",
   );
   expect(told.some((t) => t.startsWith("A person added the repo acme/shop to this bot, and its clone failed"))).toBe(true);
+});
+
+test("a repo's failure is kept once for its retries, and a later add of it says the failure is fixed", async () => {
+  const k = kit();
+  clones(k.hub);
+  const facts = { kind: "repo_facts" as const, exists: true, isGit: true, remote: "https://github.com/acme/shop", defaultBranch: "main", workflowFiles: [] };
+  let works = false;
+  let cloned = false;
+  await node(k, ["repos", "folder_make"], (call) => {
+    if (call.op === "repo_inspect" && call.path === "/home/me/src/shop") return { ok: cloned ? facts : { kind: "repo_facts", exists: false, isGit: false } };
+    if (call.op !== "repo_clone") return undefined;
+    if (!works) return { err: { code: "git", message: "could not read Username for 'https://github.com': terminal prompts disabled" } };
+    cloned = true;
+    return { ok: facts };
+  });
+  gh(k, { "repos/acme/shop": { default_branch: "main" } });
+  const told: string[] = [];
+  const wakes = leadWakes(k.hub) as unknown as { trigger: (r: unknown, w: { text: string }) => void };
+  wakes.trigger = (_r, w) => void told.push(w.text);
+  const bot = await k.ok(person, "project_add", { machineId: "devbox", create: true, title: "Notes" });
+  const r = { machineId: "devbox", projectId: bot.projectId };
+  await settle();
+  const kept = () =>
+    chat(k.hub)
+      .page(r, undefined, undefined, 50)
+      .messages.map((m) => m.text)
+      .filter((t) => t.startsWith("Couldn't add the repo") || t.startsWith("Added the repo acme/shop"));
+  const fails = async (url: string) => {
+    await k.ok(person, "project_repo_add", { ...r, url });
+    await settle();
+  };
+  // Retried at once, by another spelling of the same repo: one line, one wake.
+  await fails("acme/shop");
+  await fails("https://github.com/acme/shop");
+  expect(kept()).toHaveLength(1);
+  expect(told).toHaveLength(1);
+  // Once the window has passed, a failure is said again.
+  k.clock.ms += KEPT_FOR_MS;
+  await fails("acme/shop");
+  expect(kept()).toHaveLength(2);
+  expect(told).toHaveLength(2);
+  // A later add that goes through says so under the failure, and wakes no one.
+  works = true;
+  await k.ok(person, "project_repo_add", { ...r, url: "acme/shop" });
+  await settle();
+  await settle();
+  expect(kept().at(-1)).toBe("Added the repo acme/shop: the earlier failure is fixed.");
+  expect(told).toHaveLength(2);
+  // Settled: a failure after it is a new line at once.
+  await k.ok(operate, "project_repo_remove", { ...r, name: "shop" });
+  cloned = false;
+  works = false;
+  await fails("acme/shop");
+  expect(kept()).toHaveLength(4);
+  expect(kept().at(-1)).toStartWith("Couldn't add the repo acme/shop yet: ");
+  expect(told).toHaveLength(3);
 });
 
 test("a repo a person adds that gh on the workspace's machine can't see, refused before cloning, stays in the bot's chat with its fix", async () => {

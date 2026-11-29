@@ -121,34 +121,92 @@ export type AddHooks = {
    */
   takeBack?: boolean;
   cloned?(repo: ProjectRepo): void;
-  cloneFailed?(problem: ProjectProblem): void;
-  /** The add refused before its clone began, as gh on the workspace's machine doesn't show the repo. */
-  unreached?(error: ToolError): void;
+  cloneFailed?(problem: ProjectProblem, repo: GitHubRepo): void;
+  /** The add of `repo` refused before its clone began, as gh on the workspace's machine doesn't show it. */
+  unreached?(error: ToolError, repo: GitHubRepo): void;
 };
 
-function add(hub: Hub, caller: Caller, input: ProjectRepoAddInput): Promise<ProjectRepoAddOutput> {
+async function add(hub: Hub, caller: Caller, input: ProjectRepoAddInput): Promise<ProjectRepoAddOutput> {
   checkInput(input);
   requireRole(caller, "operate", input.machineId);
   const r = { machineId: input.machineId, projectId: input.projectId };
   const asked = input.url ?? input.path ?? "the repo";
-  return addTo(hub, input, {
-    cloneFailed: (p) => keepFailed(hub, r, asked, p, "its clone failed"),
-    unreached: (e) => keepFailed(hub, r, asked, { message: e.message, fix: e.personFix ?? e.fix }, "it was refused before its clone began"),
+  const out = await addTo(hub, input, {
+    cloned: (repo) => settleKept(hub, r, repo.repoKey),
+    cloneFailed: (p, repo) => keepFailed(hub, r, asked, repo, p, "its clone failed"),
+    unreached: (e, repo) => keepFailed(hub, r, asked, repo, { message: e.message, fix: e.personFix ?? e.fix }, "it was refused before its clone began"),
   });
+  if (out.repo) settleKept(hub, r, out.repo.repoKey);
+  return out;
+}
+
+/** How long a repo's kept failure stands for its retries: one line and one lead wake, not one per retry. */
+export const KEPT_FOR_MS = 10 * 60_000;
+
+const FAILED = "repo_failed:";
+const ADDED = "repo_added:";
+
+/**
+ * The bot's newest kept line about `repo` (owner/name, any case): a failure (`repo_failed:`), or the line that said a
+ * later add of it went through (`repo_added:`).
+ */
+function lastKept(hub: Hub, r: ProjectRef, repo: GitHubRepo): { source: string; createdMs: number } | undefined {
+  const key = repo.toLowerCase();
+  return (
+    hub.db.conn
+      .query<{ source: string; created_ms: number }, [string, string, string, string]>(
+        `SELECT source, created_ms FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
+           AND (substr(source, 1, length(?3)) = ?3 OR substr(source, 1, length(?4)) = ?4) ORDER BY seq DESC LIMIT 1`,
+      )
+      .all(r.machineId, r.projectId, `${FAILED}${key}:`, `${ADDED}${key}:`)
+      .map((x) => ({ source: x.source, createdMs: x.created_ms }))[0]
+  );
+}
+
+const githubOf = (repoKey: string | undefined): GitHubRepo | undefined =>
+  repoKey?.toLowerCase().startsWith("github.com/") ? (repoKey.slice("github.com/".length) as GitHubRepo) : undefined;
+
+/**
+ * The chat source of a line saying the repo `repoKey` was added (the lead's "Added the repo" card): it settles a kept
+ * failure of that repo, so a later failure is a new line.
+ */
+export function addedSource(hub: Hub, repoKey: string | undefined): string | undefined {
+  const repo = githubOf(repoKey);
+  return repo === undefined ? undefined : `${ADDED}${repo.toLowerCase()}:${hub.clock.now()}:${newUuid()}`;
+}
+
+/**
+ * A repo a person added to the bot after a kept failure no later add settled: the chat says it went through, so the
+ * earlier line doesn't read as an open problem. A lead's repo_add posts its own "Added the repo" card instead, which
+ * settles it too (`addedSource`): never two lines for one add.
+ */
+function settleKept(hub: Hub, r: ProjectRef, repoKey: string | undefined): void {
+  const repo = githubOf(repoKey);
+  const source = addedSource(hub, repoKey);
+  if (repo === undefined || source === undefined) return;
+  try {
+    if (!lastKept(hub, r, repo)?.source.startsWith(FAILED)) return;
+    chat(hub).add(r, { author: "system", text: `Added the repo ${repo}: the earlier failure is fixed.`, source });
+  } catch (error) {
+    console.warn("a repo's earlier failure was not marked fixed in its bot's chat:", error);
+  }
 }
 
 /**
  * A repo a person asked for whose clone failed (a private repo on a machine whose gh isn't logged in), or that was
  * refused before its clone began as gh on the workspace's machine doesn't show it, stays with its bot, never dropped
  * without a word once the dialog that showed the failure closes: the bot's chat keeps the line with its fix, and its
- * lead hears that the person wants it, so "add it again" is all they need to say.
+ * lead hears that the person wants it, so "add it again" is all they need to say. Retries within `KEPT_FOR_MS` of a
+ * failure still standing add nothing: one line and one wake, not one per retry.
  */
-function keepFailed(hub: Hub, r: ProjectRef, asked: string, p: { message: string; fix?: string | undefined }, what: string): void {
+function keepFailed(hub: Hub, r: ProjectRef, asked: string, repo: GitHubRepo, p: { message: string; fix?: string | undefined }, what: string): void {
   const fix = p.fix ? ` Fix: ${p.fix.replace(/\.$/, "")}.` : "";
   const ask = fix.includes("again") ? " The lead adds it again when you ask." : " Then ask the lead to add it again.";
   const text = `Couldn't add the repo ${asked} yet: ${p.message.replace(/\.$/, "")}.${fix}${ask}`;
   try {
-    chat(hub).add(r, { author: "system", text, source: `repo_failed:${asked}:${hub.clock.now()}` });
+    const last = lastKept(hub, r, repo);
+    if (last?.source.startsWith(FAILED) && hub.clock.now() - last.createdMs < KEPT_FOR_MS) return;
+    chat(hub).add(r, { author: "system", text, source: `${FAILED}${repo.toLowerCase()}:${hub.clock.now()}:${newUuid()}` });
     leadWakes(hub).trigger(r, {
       kind: "line",
       line: "quiet",
@@ -228,7 +286,7 @@ async function reachable(hub: Hub, repo: GitHubRepo, hooks: AddHooks): Promise<v
   try {
     await readGithub(hub, repo, undefined);
   } catch (error) {
-    if (error instanceof ToolError) hooks.unreached?.(error);
+    if (error instanceof ToolError) hooks.unreached?.(error, repo);
     throw error;
   }
 }
@@ -265,7 +323,7 @@ function startClone(
       hooks.cloned?.(got);
     },
     fix: `Add the folder ${p} on ${m} as a repo again: the copy there is added as it is`,
-    ...(hooks.cloneFailed ? { failed: hooks.cloneFailed } : {}),
+    ...(hooks.cloneFailed ? { failed: (p: ProjectProblem) => hooks.cloneFailed?.(p, repo) } : {}),
   });
   void cloneAndRegister(hub, m, repo, path, into, run);
   const owner = beside?.projectId !== undefined ? whose(hub, { machineId: m, projectId: beside.projectId }) : undefined;
