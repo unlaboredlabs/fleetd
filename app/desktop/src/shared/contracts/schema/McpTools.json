@@ -3685,6 +3685,13 @@
     "ChatAnswers": {
       "description": "The person's message a lead bubble answers, set by the hub from the bubble's `[m12]` marker only when it isn't the\nperson's latest message before the reply: its id, to jump to, and its first line, to show without loading it.",
       "properties": {
+        "by": {
+          "description": "Its writer's first name, only while more than one person has written in the chat.",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
         "messageId": {
           "$ref": "#/$defs/ChatMessageId"
         },

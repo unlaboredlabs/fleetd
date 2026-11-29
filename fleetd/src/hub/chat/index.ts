@@ -265,6 +265,7 @@ export class Chat {
     if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
     const { machineId, projectId } = m.projectRef;
     let latest: number | null | undefined;
+    let many: boolean | undefined;
     markAnswers(m, (id) => {
       const row = c.query<{ data: string }, [number]>("SELECT data FROM chat_messages WHERE n = ?1").get(numberOf(id));
       const answered = row ? parse(row.data) : undefined;
@@ -274,7 +275,14 @@ export class Chat {
            AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`,
         )
         .get(machineId, projectId, m.seq)?.seq;
-      return answerFor(m, answered, latest ?? undefined);
+      many ??=
+        (c
+          .query<{ n: number }, [string, string]>(
+            `SELECT COUNT(DISTINCT json_extract(data, '$.person.personId')) AS n FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2
+             AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`,
+          )
+          .get(machineId, projectId)?.n ?? 0) > 1;
+      return answerFor(m, answered, latest ?? undefined, many);
     });
   }
 

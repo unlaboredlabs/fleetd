@@ -652,6 +652,15 @@ span.changeUndo {
 .quoteAfter {
   margin-top: var(--space-2);
 }
+/* Whose message it is, in a chat more than one person writes in: their first name, as a lead text's row names its bot. */
+.quoteBy {
+  flex: none;
+  margin-right: var(--space-1);
+  font-size: 12px;
+  line-height: var(--leading-xs);
+  color: var(--text);
+  font-weight: 500;
+}
 /*
  * A text between this bot's lead and another's, folded to one row: whom it went to or came from, then its first
  * words, quiet; pressed, the whole text opens under the same row.

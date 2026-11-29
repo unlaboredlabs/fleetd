@@ -280,6 +280,7 @@ export const fixtures = [
   "bubbles-preview",
   // Texts with another bot's lead, each folded to one row, and a reply whose bubbles quote the asks they answer.
   "bubbles-leads",
+  "bubbles-leads-people",
   // F5 (A5): a chat with every state of the two inline items (fixtures/inline), with every answer failing, and with
   // two approvals the hub reopens after Approve.
   "inline-items",
@@ -2617,6 +2618,7 @@ export const screens: readonly Screen[] = [
   // PR card with its diff, and an ask waiting on you.
   { id: "chat", route: CHAT, fixtures: ["bubbles-casual", "bubbles-charts", "bubbles-pr", "bubbles-agent", "bubbles-ask", "bubbles-sources", "bubbles-preview"], variant: "bubbles" },
   // Texts between this bot's lead and another's, folded to a row each, and opened; a reply quoting the asks it answers.
+  { id: "chat", route: CHAT, fixtures: ["bubbles-leads-people"], variant: "lead-quotes", open: (page) => expect(page.locator("[data-answers]").first()).toBeVisible() },
   { id: "chat", route: CHAT, fixtures: ["bubbles-leads"], variant: "lead-texts", open: (page) => expect(page.locator("[data-lead-text]").first()).toBeVisible() },
   {
     id: "chat",
