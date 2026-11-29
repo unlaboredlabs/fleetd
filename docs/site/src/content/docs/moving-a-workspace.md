@@ -1,9 +1,45 @@
 ---
 title: Moving a workspace
-description: Move a self-hosted workspace to fleetd cloud, or to another machine with fleetd export and fleetd import.
+description: Back up a self-hosted workspace, restore it, and move it to fleetd cloud or to another machine with fleetd export and fleetd import.
 ---
 
-Move everything a workspace knows to fleetd cloud, or to a new workspace on another machine.
+Back up everything a self-hosted workspace knows, and move it to fleetd cloud or to a new workspace on another machine.
+
+## Back up your workspace {#backup}
+
+A workspace keeps all it knows in one database, `~/.fleetd/hub/hub.sqlite`. Two kinds of copy protect it:
+
+- **A daily copy, made for you.** Once a day the workspace checks its database, then copies it to
+  `~/.fleetd/hub/backups/hub-<date>.sqlite`. It keeps the newest 3. A damaged database is never copied over them, and
+  no copy is made when the disk is short of room. `fleetd doctor` shows the last check and the newest copy. These
+  copies sit on the same disk, so they cover a damaged database, not a lost machine.
+- **An export, made by you.** `fleetd export` writes everything to one file, with secrets sealed under a passphrase
+  (see [below](#export)). Make one regularly, for example weekly from cron, and keep it on another machine. It also
+  reads a damaged database.
+
+### Restore from a daily copy {#restore}
+
+When `fleetd doctor` says the database is damaged:
+
+1. Stop the workspace: `fleetd workspace stop`.
+2. Put the newest copy in place, and remove the old database's journal files:
+
+   ```sh
+   cd ~/.fleetd/hub
+   mv hub.sqlite hub.sqlite.damaged
+   rm -f hub.sqlite-wal hub.sqlite-shm
+   cp backups/hub-<date>.sqlite hub.sqlite
+   ```
+
+3. Start it again: `fleetd workspace restart`, then run `fleetd doctor`.
+
+What happened after that copy was made is lost. The vault's key isn't in the copy; it stays in `~/.fleetd/vault` on the
+same machine, so the vault opens as before.
+
+### Restore from an export {#restore-export}
+
+Import it into a fresh workspace, as in [Move to another machine](#export). The new workspace's Claude API key reaches
+a machine only once that machine is online and joined: until then `fleetd doctor` says the key "isn't on" it.
 
 ## Move to the cloud {#cloud}
 

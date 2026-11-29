@@ -1089,23 +1089,33 @@ export class SessionService {
     const project = this.store.project(projectId);
     const ids = this.store.sessions().filter((r) => r.summary.projectId === projectId);
     for (const row of ids) if (this.#live.has(row.summary.sessionId)) await this.#stop(row.summary.sessionId, false, "the bot was removed");
-    // Its agents' tasks end with it, and what their sessions left running too.
-    for (const row of ids) {
-      if (row.local.role !== "worker") continue;
-      const dir = hostDir(this.home, row.summary.sessionId);
-      await placeAt(dir).end(dir);
-    }
-    if (removeWorktrees && project) {
+    // Its agents' tasks end with it, and what their sessions left running too: after the answer, one at a time, so a
+    // bot with hundreds of agents' sessions answers its delete at once rather than past the hub's wait.
+    // Its worktrees and folder go after them, as before.
+    const workers = ids.filter((row) => row.local.role === "worker").map((row) => hostDir(this.home, row.summary.sessionId));
+    const worktreesDir = this.#worktreesDir(projectId);
+    void (async () => {
+      for (const dir of workers) {
+        try {
+          await placeAt(dir).end(dir);
+        } catch (error) {
+          console.warn(`${nowIso()} WARN a removed bot's agent's place wasn't ended: ${(error as Error).message} {"project":"${projectId}"}`);
+        }
+      }
       try {
-        await worktree.removeAll(project.workspaceRoot, this.#worktreesDir(projectId));
-      } catch {}
-      await rm(this.#worktreesDir(projectId), { recursive: true, force: true });
-      await warm.dropPool(this.home, project.workspaceRoot);
-    }
-    if (erase) {
-      this.store.forgetSessions(projectId);
-      if (removeFolder && project) await rm(project.workspaceRoot, { recursive: true, force: true });
-    }
+        if (removeWorktrees && project) {
+          try {
+            await worktree.removeAll(project.workspaceRoot, worktreesDir);
+          } catch {}
+          await rm(worktreesDir, { recursive: true, force: true });
+          await warm.dropPool(this.home, project.workspaceRoot);
+        }
+        if (erase && removeFolder && project) await rm(project.workspaceRoot, { recursive: true, force: true });
+      } catch (error) {
+        console.warn(`${nowIso()} WARN a removed bot's files weren't all removed: ${(error as Error).message} {"project":"${projectId}"}`);
+      }
+    })();
+    if (erase) this.store.forgetSessions(projectId);
     // Its kept browser profile goes with it, before the project does.
     await this.forgetSignins(projectId);
     await images()?.removeProject(projectId);
@@ -1138,7 +1148,7 @@ export class SessionService {
     }
     if (!dryRun) {
       mkdirSync(dir, { recursive: true });
-      if (gitInit) await worktree.git(dir, ["init"]);
+      if (gitInit) await worktree.initWithCommit(dir);
     }
     return { kind: "folder", path: dir };
   }

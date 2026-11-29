@@ -768,3 +768,19 @@ test("a PR that puts files back to an older version of its base undoes those com
   expect(deliberate("revert abcdef1")).toBe(true);
   expect(deliberate("An ordinary change")).toBe(false);
 });
+
+test("a gh too old for pr update-branch leaves the PR landing with a note that says so, which Status shows", async () => {
+  // Ubuntu's and Debian's own gh (2.45 and older) has no `pr update-branch`.
+  const k = kit({}, (gh) => ({
+    run: async (args) =>
+      args[0] === "pr" && args[1] === "update-branch" ? { exitCode: 1, stdout: "", stderr: "unknown flag: --rebase\n\nUsage:  gh pr <command> [flags]\n" } : gh.run(args),
+  }));
+  k.pr(9, "fleetd/T9-old-gh", { "old.md": "old\n" });
+  k.commitMain({ "other.md": "moved on\n" });
+  await k.enqueue(9);
+  await k.settle();
+  const c = k.change(9);
+  expect(c.state).toBe("ready");
+  expect(c.lastError).toContain("the workspace's gh is too old for gh pr update-branch, which needs gh 2.53 or newer");
+  expect(c.lastError).toContain("fleetd doctor says how to install it");
+});

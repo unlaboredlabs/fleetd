@@ -1,6 +1,6 @@
 // fleetd cloud's Sign in, on a build that has it (src/main/cloud/fixture.ts reads each fixture's `cloud` section):
 // the first screen's two ways in, the wait for the browser and how a sign-in fails; back from it, who signed in and
-// an invitation asked about before anything connects; Connect a computer on a team with
+// an invitation asked about before anything connects; Connect a computer on a team paired with a code with
 // no machine yet; the account's row in Settings, and its Delete account (`cloud-account-delete*`: what goes, a plan that
 // stops, and the only owner of a team with others in it held back); People on a team, where owners and admins invite by email; and
 // `cloud-admin`, the Hub group as a team's owner sees it, the hub's own controls (Updates, Restart hub, adding a machine
@@ -71,6 +71,23 @@ const team = (base: Fixture, name: string, note: string, cloud: JsonObject): Fix
     boxPubKey: "dGVhbS1ib3gta2V5LWZvci1zYW5kYm94LWtleXMtMDAwMDA=",
     placing: true,
     providers: [{ provider: "boat", connected: false, limit: 0 }],
+  });
+  return f;
+};
+
+/**
+ * The team paired with a code rather than brought by the account (hub_info's leftOut says it is fleetd cloud's, no
+ * sign-in does), its person its owner: Where agents run, which a team the account brought has as Get started instead.
+ */
+const paired = (f: Fixture): Fixture => {
+  f.cloud = { ...f.cloud, hub: false };
+  f.answer("hub_info", undefined, {
+    version: "0.9.0",
+    protocol: 1,
+    busy: [],
+    admin: true,
+    leftOut: LEFT_OUT,
+    me: { personId: "p_samrivea", name: "Sam Rivera", createdAt: "2026-10-01T09:00:00.000Z", role: "owner" },
   });
   return f;
 };
@@ -223,12 +240,12 @@ export default defineGroup({
     unpaired("sign-in-timeout", "The sign-in page was left unfinished and ran out.", {
       signIn: { failure: { code: "timeout", message: "The sign-in page wasn't finished, so it ran out after 10 minutes." } },
     }),
-    team(base("empty"), "connect", "Signed in, the workspace has no machine: Connect a computer, and a terminal opens.", { terminal: "a terminal" }),
-    team(base("empty"), "connect-no-terminal", "Connect a computer where no terminal opens: the line is the way.", {}),
+    paired(team(base("empty"), "connect", "Paired with a code, the workspace has no machine: Connect a computer, and a terminal opens.", { terminal: "a terminal" })),
+    paired(team(base("empty"), "connect-no-terminal", "Connect a computer where no terminal opens: the line is the way.", {})),
     (() => {
       // W743: fleetd's computers connected, its sandboxes stuck coming up: past the wait (3 s in the QA build), why, the fix and
       // Try again.
-      const f = team(base("empty"), "hosted-stuck", "Hosted sandboxes connected that never get ready: why, the fix and Try again.", { terminal: "a terminal" });
+      const f = paired(team(base("empty"), "hosted-stuck", "Hosted sandboxes connected that never get ready: why, the fix and Try again.", { terminal: "a terminal" }));
       f.answer("sandbox_get", undefined, {
         boxPubKey: "dGVhbS1ib3gta2V5LWZvci1zYW5kYm94LWtleXMtMDAwMDA=",
         placing: true,

@@ -30,6 +30,11 @@
   padding-inline: var(--space-4);
 }
 
+/* Report a problem, a line under the legal one, close to it. */
+.report {
+  margin-top: var(--space-1);
+}
+
 .link {
   color: inherit;
   text-decoration: underline;

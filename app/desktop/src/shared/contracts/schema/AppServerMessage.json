@@ -124,6 +124,12 @@
             "kind": {
               "const": "writing",
               "type": "string"
+            },
+            "words": {
+              "description": "Words of the message streaming now, so the apps can say how far the reply is (\"Writing… 120 words\"). Absent before its first word, and from older hubs.",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [

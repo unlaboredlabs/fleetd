@@ -139,6 +139,15 @@ export function findRepos(roots: string[]): Repo[] {
   return found;
 }
 
+/** gh from cli.github.com/packages, GitHub's own apt repository, as its install page gives it. */
+export const GH_APT = [
+  "sudo mkdir -p -m 755 /etc/apt/keyrings",
+  "curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null",
+  'echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null',
+  "sudo apt update",
+  "sudo apt install -y gh",
+].join(" && ");
+
 export function installCommand(tool: string, os: string, osRelease?: string): string {
   const like = (osRelease ?? "")
     .split("\n")
@@ -150,10 +159,21 @@ export function installCommand(tool: string, os: string, osRelease?: string): st
   if (tool === "claude") return ["curl -fsSL https://claude.ai/install.sh", "bash"].join(" | ");
   if (tool === "gh") {
     if (os === "macos") return "brew install gh";
-    if (family("debian") || family("ubuntu")) return "sudo apt install gh";
+    // GitHub's own apt repository: Ubuntu's and Debian's gh is too old for the merge train (doctor GH_FLOOR).
+    if (family("debian") || family("ubuntu")) return GH_APT;
     if (family("fedora") || family("rhel")) return "sudo dnf install gh";
     if (family("arch")) return "sudo pacman -S github-cli";
     return "see https://github.com/cli/cli#installation";
+  }
+  // What Linux has as a package of another name: xz (the node unpacks its tools with it), ip (pairing reads the
+  // address with it) and git.
+  const pkg = { xz: ["xz-utils", "xz", "xz"], ip: ["iproute2", "iproute", "iproute2"], git: ["git", "git", "git"] }[tool];
+  if (pkg !== undefined) {
+    if (os === "macos") return tool === "git" ? "xcode-select --install" : `brew install ${tool}`;
+    if (family("debian") || family("ubuntu")) return `sudo apt install ${pkg[0]}`;
+    if (family("fedora") || family("rhel")) return `sudo dnf install ${pkg[1]}`;
+    if (family("arch")) return `sudo pacman -S ${pkg[2]}`;
+    return `install ${pkg[0]} with this machine's package manager`;
   }
   if (tool === "node") {
     return os === "macos"

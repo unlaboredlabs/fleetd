@@ -96,7 +96,7 @@ const check = (name: string, status: string, message: string, fix?: JsonObject):
 /** laptop's checks after it joined: claude installed, its identity set, no project yet; `out` has claude logged out, `kvm` Android not ready. */
 const laptopChecks = (wrong: { out?: boolean; kvm?: boolean }): JsonObject[] => [
   check("online", "ok", "laptop is online."),
-  check("claude_version", "ok", "laptop runs claude 2.1.314, the version fleetd was tested with."),
+  check("claude_version", "ok", "laptop runs claude 2.1.332, the version fleetd was tested with."),
   wrong.out === true
     ? check("claude_login", "fail", "laptop: claude is not logged in, so its sessions can't start.", { kind: "manual", label: "Log claude in on laptop", command: "claude auth login", on: "machine" })
     : check("claude_login", "ok", "laptop: claude is logged in."),

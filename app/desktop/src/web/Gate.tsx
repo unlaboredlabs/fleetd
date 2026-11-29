@@ -5,9 +5,10 @@
 import { useState, type ReactNode } from "react";
 import { invitationLine } from "../shared/accounts";
 import { LEGAL_PAGES } from "../shared/legal";
+import { REPORT_PROBLEM, reportMail } from "../shared/support";
 import type { BotState } from "../shared/bot";
 import type { AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
-import { Bot, Button, Text } from "../renderer/ui";
+import { Bot, Button, cx, Text } from "../renderer/ui";
 import { DeleteAccountDialog } from "../renderer/screens/settings/DeleteAccountDialog";
 import st from "../renderer/screens/start/start.module.css";
 import s from "./gate.module.css";
@@ -65,7 +66,17 @@ function Stage({ id, bot, title, children, foot }: { id: string; bot: BotState; 
 export function Gate({ view, actions }: { view: GateView; actions: GateActions }) {
   if (view.at === "signed-out") {
     return (
-      <Stage id="web.sign-in" bot="idle" title="Welcome to fleetd" foot={<Legal />}>
+      <Stage
+        id="web.sign-in"
+        bot="idle"
+        title="Welcome to fleetd"
+        foot={
+          <>
+            <Legal />
+            <Report where="Signing in to fleetd's web app" />
+          </>
+        }
+      >
         {view.deleted === true ? (
           // After Delete account the page was only the welcome, with no word that the account was gone (S10).
           <div role="status" className={s.deleted} data-deleted="">
@@ -88,7 +99,7 @@ export function Gate({ view, actions }: { view: GateView; actions: GateActions }
   }
   if (view.at === "failed") {
     return (
-      <Stage id="web.failed" bot="error" title="Can't open fleetd">
+      <Stage id="web.failed" bot="error" title="Can't open fleetd" foot={<Report where={`fleetd's web app didn't open: ${view.failure.message}`} />}>
         <Text strong>{view.failure.message}</Text>
         {view.failure.fix === undefined ? null : <Text tone="quiet">{view.failure.fix}</Text>}
         <div className={st.actions}>
@@ -103,7 +114,25 @@ export function Gate({ view, actions }: { view: GateView; actions: GateActions }
   return <Invitations view={view} actions={actions} />;
 }
 
-/** fleetd's terms and privacy policy, under Sign in: what making an account agrees to, before WorkOS's page. */
+/** A mail to support from the gate, which has no app to say more: where it is, and the browser. */
+const gateReport = (where: string) => reportMail(`${where}\n${typeof navigator === "undefined" ? "" : navigator.userAgent}`);
+
+/** Report a problem, quiet under the box: someone whose sign-in code never comes has somewhere to turn. */
+function Report({ where }: { where: string }) {
+  return (
+    <Text as="p" size="sm" tone="quiet" className={cx(s.foot, s.report)}>
+      Stuck?{" "}
+      <a className={s.link} href={gateReport(where)} data-report="">
+        {REPORT_PROBLEM}
+      </a>
+    </Text>
+  );
+}
+
+/**
+ * fleetd's terms and privacy policy, under Sign in: what making an account agrees to, before WorkOS's page, with the
+ * terms' age (18 or older) said here, where the account is made. Then Report a problem.
+ */
 function Legal() {
   const link = (id: "terms" | "privacy", words: string) => (
     <a className={s.link} href={LEGAL_PAGES.find((p) => p.id === id)?.url} target="_blank" rel="noreferrer">
@@ -112,7 +141,7 @@ function Legal() {
   );
   return (
     <Text as="p" size="sm" tone="quiet" className={s.foot}>
-      By signing in, you accept fleetd's {link("terms", "terms of service")} and {link("privacy", "privacy policy")}.
+      You must be 18 or older to use fleetd. By signing in, you accept fleetd's {link("terms", "terms of service")} and {link("privacy", "privacy policy")}.
     </Text>
   );
 }

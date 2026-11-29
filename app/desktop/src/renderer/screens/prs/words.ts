@@ -262,7 +262,8 @@ const format = (opts: Intl.DateTimeFormatOptions, timeZone: string | undefined):
   const key = `${JSON.stringify(opts)}${timeZone ?? ""}`;
   let f = formats.get(key);
   if (f === undefined) {
-    f = new Intl.DateTimeFormat("en-GB", { ...opts, ...(timeZone === undefined ? {} : { timeZone }) });
+    // The person's own date order ("Oct 12", "12 Oct"), as their clock (shared/clock.ts).
+    f = new Intl.DateTimeFormat(undefined, { ...opts, ...(timeZone === undefined ? {} : { timeZone }) });
     formats.set(key, f);
   }
   return f;

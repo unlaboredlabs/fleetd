@@ -272,7 +272,7 @@ fleetd project add [<path|github-url>] [--machine <id>] [--title <t>] [--dest <d
 Start a new, empty bot: the machine makes its folder (`~/fleetd/projects/<name>` by default, or `--dest`; one that holds files is refused).
 
 ```text
-fleetd project add --new <name> [--machine <id>] [--dest <dir>] [--git-init] [--workspace <url>]
+fleetd project add --new <name> [--machine <id>] [--dest <dir>] [--no-git] [--workspace <url>]
 ```
 
 ### fleetd project list {#project-list}
@@ -393,7 +393,7 @@ fleetd project profile <name> [--model <model>] [--effort low|medium|high|xhigh|
 ## Running by hand {#running-by-hand}
 
 :::tip
-Run `fleetd init --no-service` before `fleetd workspace start`: it writes the setup the other commands read. The whole order is in [Run a second fleet on one machine](/docs/config-and-files#second-fleet).
+Run `fleetd init --no-service` before `fleetd workspace start`: it writes the setup the other commands read. The whole order is in [Run a second workspace on one machine](/docs/config-and-files#second-fleet).
 :::
 
 ### fleetd workspace start {#workspace-start}

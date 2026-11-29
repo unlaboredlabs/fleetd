@@ -38,7 +38,7 @@ const check = (name: string, status: DoctorCheck["status"], message: string, fix
 /** laptop just joined: claude installed but logged out, its identity set, a project fetched, Android not ready. */
 const LOGGED_OUT: DoctorCheck[] = [
   check("online", "ok", "laptop is online."),
-  check("claude_version", "ok", "laptop runs claude 2.1.314, the version fleetd was tested with."),
+  check("claude_version", "ok", "laptop runs claude 2.1.332, the version fleetd was tested with."),
   check("claude_login", "fail", "laptop: claude is not logged in, so its sessions can't start.", { kind: "manual", label: "Log claude in on laptop", command: "claude auth login" }),
   check("commit_identity", "ok", "laptop commits as 1+ada-lovelace@users.noreply.github.com."),
   check("git_fetch", "ok", "At each bot's last start on laptop: storefront fetched its remote."),
@@ -338,7 +338,7 @@ it("shows nothing about a machine's checks while they all pass, or before the hu
   expect(host.querySelector("[data-problems]")).toBeNull();
   expect(problems()).toEqual([]);
   expect(host.textContent).not.toContain("Checklist");
-  expect(host.textContent).not.toContain("laptop runs claude 2.1.314");
+  expect(host.textContent).not.toContain("laptop runs claude 2.1.332");
   // Nothing wrong: nothing to check again.
   expect(() => button("Check again")).toThrow();
 

@@ -165,7 +165,7 @@ test("a degraded machine gets the one fix for its cause", () => {
     expect(entry.message).toBe("mac is degraded: claude is not logged in.");
     return [entry.fix!.label, entry.fix!.command];
   };
-  const ok = "2.1.314 (Claude Code)";
+  const ok = "2.1.332 (Claude Code)";
   expect(fix(runner(ok, "logged_out"))).toEqual(["Log claude in on mac", "claude auth login"]);
   const [label, command] = fix(runner(ok, "logged_out", "http://127.0.0.1:8317"));
   expect(command).toBeUndefined();
@@ -178,7 +178,7 @@ test("a degraded machine gets the one fix for its cause", () => {
   expect(fix(runner(undefined, "unknown"))[1]).toBe("curl -fsSL https://claude.ai/install.sh | bash");
   // Two causes: one ordered sentence, the install first.
   expect(fix({ ...runner(ok, "logged_out"), conformanceOk: false })).toEqual([
-    "On mac: claude install 2.1.314, then claude auth login",
+    "On mac: claude install 2.1.332, then claude auth login",
     undefined,
   ]);
   // No runner report: the node's own fix, never a restart for a login problem.
@@ -326,7 +326,7 @@ test("claude settings that outrank the account warn", () => {
 
 test("the doctor checks claude doesn't update itself", () => {
   const info = (selfUpdate?: boolean): RunnerInfo => ({
-    ...runner("2.1.314 (Claude Code)", "logged_in"),
+    ...runner("2.1.332 (Claude Code)", "logged_in"),
     configDir: "/home/u/.claude",
     ...(selfUpdate === undefined ? {} : { selfUpdate }),
   });
@@ -346,20 +346,20 @@ test("claude checks from the runner's report", () => {
     return { ...rest, loginKind: "subscription", ...(conformanceOk === undefined ? {} : { conformanceOk }) };
   };
   const statuses = (i: RunnerInfo) => c.runnerChecks("mac", i).map((e) => [e.id, e.status]);
-  expect(statuses(info("2.1.314 (Claude Code)", "logged_in", true))).toEqual([
+  expect(statuses(info("2.1.332 (Claude Code)", "logged_in", true))).toEqual([
     ["mac/claude_version", "ok"],
     ["mac/claude_login", "ok"],
     ["mac/runner_conformance", "ok"],
   ]);
   const bad = c.runnerChecks("mac", info("2.2.1", "logged_out", false));
   // Past the tested range: a warning with the tested version, never a refusal.
-  expect([bad[0]!.status, bad[0]!.fix?.command]).toEqual(["warn", "claude install 2.1.314"]);
+  expect([bad[0]!.status, bad[0]!.fix?.command]).toEqual(["warn", "claude install 2.1.332"]);
   const older = c.runnerChecks("mac", info("2.1.296", "logged_in", true));
   expect([older[0]!.status, older[0]!.fix?.command]).toEqual(["warn", "claude update"]);
   expect(bad[1]!.fix?.command).toBe("claude auth login");
   // Behind a proxy the proxy holds the login: no `claude auth login`, and the message names the proxy.
   const proxied = c.runnerChecks("mac", {
-    ...info("2.1.314 (Claude Code)", "logged_out", true),
+    ...info("2.1.332 (Claude Code)", "logged_out", true),
     proxy: "http://127.0.0.1:8317",
     proxySource: "~/.claude/settings.json",
     configDir: "/Users/ada/.claude",
@@ -367,21 +367,21 @@ test("claude checks from the runner's report", () => {
   expect(proxied[1]!.fix?.command).toBeUndefined();
   expect(proxied[1]!.fix?.label).toContain("log in with your proxy");
   const ok = c.runnerChecks("mac", {
-    ...info("2.1.314 (Claude Code)", "logged_in", true),
+    ...info("2.1.332 (Claude Code)", "logged_in", true),
     loginLabel: "Max",
     proxy: "http://127.0.0.1:8317",
     proxySource: "~/.claude/settings.json",
     configDir: "/Users/ada/.claude",
   });
   expect(ok[1]!.message).toBe(
-    "mac: claude 2.1.314, logged in (Max), via proxy http://127.0.0.1:8317 from ~/.claude/settings.json.",
+    "mac: claude 2.1.332, logged in (Max), via proxy http://127.0.0.1:8317 from ~/.claude/settings.json.",
   );
   expect(bad[2]!.status).toBe("fail");
   expect(c.runnerChecks("mac", info("2.1.399", "logged_in", true))[0]!.status).toBe("ok");
   expect(c.runnerChecks("mac", info(undefined, "unknown"))[0]!.fix?.command).toBe("curl -fsSL https://claude.ai/install.sh | bash");
   // A node from before configDir ran in fleetd's old profile, which the message names.
-  expect(c.runnerChecks("mac", info("2.1.314 (Claude Code)", "logged_in", true))[1]!.message).toBe(
-    "mac: claude 2.1.314, logged in (subscription), config ~/.fleetd/claude.",
+  expect(c.runnerChecks("mac", info("2.1.332 (Claude Code)", "logged_in", true))[1]!.message).toBe(
+    "mac: claude 2.1.332, logged in (subscription), config ~/.fleetd/claude.",
   );
 });
 
@@ -461,7 +461,7 @@ function doctorHub() {
   d.runCmd = async () => ({ ran: true, exitCode: 0, stdout: "", stderr: "Logged in to github.com account ada (keyring)" });
   Object.assign(d.sources, {
     machines: () => machines,
-    runnerInfo: async () => runner("2.1.314 (Claude Code)", "logged_in"),
+    runnerInfo: async () => runner("2.1.332 (Claude Code)", "logged_in"),
     probe: async () => {
       probes++;
       return { ok: true, probe: { gitEmail: "ada@devbox.example" } };
@@ -591,7 +591,7 @@ test("the workspace's own sources read a fresh workspace as nothing set up", asy
   d.health = async () => ({ ok: true });
   d.runCmd = async () => ({ ran: false, error: "ENOENT" });
   const results = await d.list(false);
-  expect(results.checks.map((x) => x.id)).toEqual(["hub/reachable", "hub/gh_auth", "hub/https", "hub/claude_key", "hub/claude_owner"]);
+  expect(results.checks.map((x) => x.id)).toEqual(["hub/reachable", "hub/gh_auth", "hub/https", "hub/disk", "hub/database", "hub/claude_key", "hub/claude_owner"]);
   expect(results.checks[1]!.status).toBe("fail");
 });
 

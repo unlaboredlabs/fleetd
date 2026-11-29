@@ -243,6 +243,8 @@ test("windows, items, spans and the bot calls answer from the store and the chec
   const made = join(home.dir, "made");
   expect(await ok("folder_make", { path: made, gitInit: true })).toEqual({ kind: "folder", path: made });
   expect(existsSync(join(made, ".git"))).toBe(true);
+  // With an empty first commit, so a writer has a branch to start from.
+  expect(spawnSync("git", ["-C", made, "rev-list", "--count", "HEAD"]).stdout.toString().trim()).toBe("1");
   expect((await call("folder_make", { path: repo })).result).toMatchObject({ err: { message: expect.stringContaining("folder not empty: ") } });
   expect((await ok("repo_inspect", { path: repo })).defaultBranch).toBe("main");
   // repo_scan reads the user's home: here, the test's own.
@@ -492,4 +494,24 @@ test("a launch started ahead whose claude can't start says nothing; its first se
   } finally {
     await other.stopAll();
   }
+});
+
+test("a bot with hundreds of agents' sessions answers its delete at once; its sessions are forgotten with it", async () => {
+  await ok("project_upsert", { projectId: "p-many", title: "many", workspaceRoot: repo });
+  const like = service.store.session("s1")!;
+  for (let i = 0; i < 600; i++) {
+    const sessionId = `many-${i}`;
+    service.store.commit(
+      { ...like, summary: { ...like.summary, sessionId, projectId: "p-many" }, local: { ...like.local, role: "worker", pid: undefined } } as typeof like,
+      [],
+      false,
+    );
+  }
+  expect(service.store.sessions().filter((r) => r.summary.projectId === "p-many")).toHaveLength(600);
+  const started = Date.now();
+  expect(await ok("project_remove", { projectId: "p-many", erase: true })).toEqual({ kind: "done" });
+  // Well inside the hub's wait (70 s), however many sessions it had: what each left running ends after the answer.
+  expect(Date.now() - started).toBeLessThan(5_000);
+  expect(service.store.project("p-many")).toBeUndefined();
+  expect(service.store.sessions().filter((r) => r.summary.projectId === "p-many")).toEqual([]);
 });

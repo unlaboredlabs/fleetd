@@ -9,9 +9,10 @@ import { join } from "node:path";
 import type { VaultAdoptSink, VaultAdoptVar } from "../../shared/sessions.ts";
 import { seal } from "../../shared/sealed_box.ts";
 import { readSecret, type SecretsContext } from "./index.ts";
+import { projectEntries } from "./env.ts";
 import { fingerprintOf } from "./files.ts";
 
-type ProjectFile = { vars?: Record<string, { value?: unknown; secret?: unknown }> };
+type ProjectFile = { vars?: Record<string, unknown> };
 type OrderFile = { vars?: Record<string, unknown> };
 type SinkIndex = Record<string, { kind?: unknown; path?: unknown; envName?: unknown }>;
 
@@ -58,10 +59,11 @@ export function adopt(ctx: Pick<SecretsContext, "home" | "roots" | "machineId">,
   for (const file of names(projects).filter((f) => f.endsWith(".json"))) {
     const projectId = file.slice(0, -5);
     if (!PLAIN_ID.test(projectId)) continue;
-    const read = json<ProjectFile>(join(projects, file));
-    for (const [name, entry] of sorted(read?.vars)) {
-      if (!NAME.test(name) || typeof entry?.value !== "string") continue;
-      vars.push({ scope: "project", projectId, name, secret: entry.secret === true, ...one(entry.value) });
+    // Read as the node reads them, its sealed secrets opened (env.ts).
+    if (json<ProjectFile>(join(projects, file)) === undefined) continue;
+    for (const entry of projectEntries(ctx.home, projectId)) {
+      if (!NAME.test(entry.name)) continue;
+      vars.push({ scope: "project", projectId, name: entry.name, secret: entry.secret, ...one(entry.value) });
     }
   }
   const orders = join(ctx.home, "order-env");

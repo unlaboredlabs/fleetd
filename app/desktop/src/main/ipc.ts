@@ -30,6 +30,7 @@ import { fixtureMacPorts } from "./macSetupFixture";
 import { isOwnPage } from "./security";
 import type { SessionWindows } from "./sessionWindow";
 import type { Updates } from "./updater";
+import { desktopPlatform, ErrorReports, reportOf, routeHub } from "../shared/errorReport";
 
 /** Only our own top-level page may call main: not a subframe, not a local file, not a page navigated elsewhere. */
 const trustedSender = (event: IpcMainInvokeEvent): boolean => {
@@ -62,6 +63,8 @@ export const registerIpc = (
     macSetupWindow: { show(): void; exit(): void };
     /** The agents' Mac's menu bar icon and its popover. */
     menuBar: Pick<MenuBar, "look" | "fit" | "hide" | "showMenu">;
+    /** Report a problem: a mail to support with the diagnostics, and an error card's details above them. */
+    reportProblem: (details?: string) => void;
   },
   pairing: PairingService,
   cloud: Cloud,
@@ -95,7 +98,10 @@ export const registerIpc = (
   handle(IPC.hubCacheRead, (_event, id) => hubs.get(id)?.cacheRead() ?? null);
   handle(IPC.hubCacheWrite, (_event, id, text) => hubs.get(id)?.cacheWrite(text));
   handle(IPC.hubConnect, (_event, { target, ...request }) => hubs.connect(request, target));
-  handle(IPC.hubForget, (_event, id) => hubs.remove(id));
+  // Signed out there first (its key revoked), so Remove cuts this device off and doesn't only blank it.
+  handle(IPC.hubForget, async (_event, id) => {
+    await hubs.signOutAndRemove(id);
+  });
   handle(IPC.secretSubmit, (_event, id, request) => submitSecret(request, call(id)));
   handle(IPC.projectEnvSubmit, (_event, id, request) => submitProjectEnv(request, call(id)));
   handle(IPC.mcpServerSubmit, (_event, id, request) => submitMcpServer(request, call(id)));
@@ -264,6 +270,8 @@ export const registerIpc = (
   handle(IPC.cloudDeleteAccount, (_event, email) => cloud.deleteAccount(email));
   handle(IPC.cloudAccountPreview, () => cloud.accountPreview());
   handle(IPC.cloudInstallGithub, (_event, id) => cloud.installGithub(id));
+  handle(IPC.cloudGithubRepos, (_event, id) => cloud.githubRepos(id));
+  handle(IPC.cloudStartLater, (_event, id) => cloud.startLater(id));
   handle(IPC.cloudBilling, (_event, id) => cloud.billing(id));
   handle(IPC.cloudBillingOpen, (_event, id, what) => cloud.billingOpen(id, what));
   handle(IPC.cloudBillingCap, (_event, id, capCents) => cloud.billingCap(id, capCents));
@@ -298,9 +306,26 @@ export const registerIpc = (
   handle(IPC.appLinkHandler, (_event, claim) => (claim === null ? linkHandlerStatus() : claimLinkHandler(claim)));
   handle(IPC.appPresence, (_event, on) => (on === null ? frame.presence.on : frame.presence.set(on)));
   handle(IPC.appMenuState, (_event, enabled) => applyMenuState(Menu.getApplicationMenu(), enabled));
+  handle(IPC.appReportProblem, (_event, details) => frame.reportProblem(details ?? undefined));
   handle(IPC.appLog, (_event, { what, route, ...error }) => {
     frame.log.write({ source: "window", what, route, error });
   });
+  // Each error the log takes goes to the person's workspace too (shared/errorReport.ts): the one the screen names, else
+  // the first. Not a fixture's, which is no workspace.
+  if (fixtureRequest(process.env, RELEASE_BUILD).kind !== "fixture") {
+    const reports = new ErrorReports((id, errors) => {
+      const to = id !== null && hubs.get(id) !== undefined ? id : hubs.list()[0]?.id;
+      return to === undefined ? Promise.resolve() : call(to)("app_error_report", { errors });
+    });
+    const build = { platform: desktopPlatform(process.platform), build: app.getVersion(), os: process.getSystemVersion(), home: app.getPath("home") };
+    frame.log.onWrite((entry) => {
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      const [width = 0, height = 0] = win === undefined || win.isDestroyed() ? [] : win.getContentSize();
+      // The window's page dying (main/recovery.ts) is the app ending under the person.
+      const fatal = /^The window's page died/u.test(entry.what);
+      reports.add(reportOf({ ...entry, window: { width, height }, fatal }, build, Date.now()), routeHub(entry.route));
+    });
+  }
   handle(IPC.updatesState, () => frame.updates.state());
   handle(IPC.updatesCheck, () => frame.updates.check());
   handle(IPC.updatesInstall, () => frame.updates.install());

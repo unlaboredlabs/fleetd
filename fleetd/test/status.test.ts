@@ -249,3 +249,23 @@ test("the areas the workspace starts give a row its running agents, a red main, 
   hub.shutdown.abort();
   await Bun.sleep(10);
 });
+
+test("a landing PR says why it waits: the train's note, such as a pass that failed", () => {
+  const { hub, r } = setup();
+  const why = "GitHub: rebasing acme/web#11 on GitHub failed: the workspace's gh is too old for gh pr update-branch";
+  hub.db.conn
+    .query(
+      `INSERT INTO changes (n, repo, pr_number, state, machine_id, project_id, train_order, data)
+       VALUES (1, 'acme/web', 11, 'ready', 'devbox', 'app', 1, ?1)`,
+    )
+    .run(
+      JSON.stringify({
+        changeId: "X1", projectRef: r, repo: "acme/web", prNumber: 11, prUrl: "https://github.com/acme/web/pull/11",
+        branch: "b1", workstreamId: "W1", headSha: "a".repeat(40), state: "ready", reviews: [], lastError: why,
+        createdAt: isoMs(NOW - 1000), updatedAt: isoMs(NOW - 1000),
+      }),
+    );
+  const item = statusRows(hub)[0]?.items[0];
+  expect(item?.group).toBe("landing");
+  expect(item?.why).toBe(why);
+});
