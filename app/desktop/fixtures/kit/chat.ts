@@ -15,7 +15,7 @@ export type Ref = { readonly machineId: string; readonly projectId: string };
 
 /** A message before seq and ids are given; `item` and `history` as the contract names them. */
 export interface Draft {
-  readonly author: "human" | "lead" | "system";
+  readonly author: "human" | "lead" | "system" | "agent";
   readonly text: string;
   readonly attachments?: ReadonlyArray<Attachment>;
   readonly state?: "streaming" | "final";

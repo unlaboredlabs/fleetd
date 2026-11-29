@@ -3,7 +3,7 @@
 // A lead message the hub split (`parts`) is one bubble per part, a block where the part has one this build knows;
 // any other text is one bubble. A reply travels as plain chat text, a one-line quote of the bubble then a blank line,
 // so every client (the CLI too) shows it as it is, and names the bubble (`replyTo`), which the lead reads whole.
-import type { ChatBlock } from "../../../shared/contracts";
+import type { ChatAnswers, ChatBlock } from "../../../shared/contracts";
 import type { ChatItem } from "../../src/data/chat";
 
 /** The block schema this build reads (the hub's BLOCK_VERSION). A newer one shows as its text. */
@@ -72,6 +72,16 @@ export function bubblesOf(item: ChatItem): readonly Bubble[] {
     else if (text !== "") out.push({ kind: "text", key: String(n), text });
   });
   return out;
+}
+
+/**
+ * The person's message a lead bubble answers, where the hub set one (it does only when that message isn't the person's
+ * latest before the reply): the part's, or the message's own for a message of one bubble.
+ */
+export function answersOf(item: ChatItem, key: string): ChatAnswers | undefined {
+  const m = item.message;
+  if (item.author !== "lead" || m === undefined) return undefined;
+  return m.parts === undefined || m.parts.length === 0 ? (key === "0" ? m.answers : undefined) : m.parts[Number(key)]?.answers;
 }
 
 /** A bubble that is only a lead's block that didn't show (its fence as written): its chip stands alone, unbubbled. */

@@ -115,6 +115,7 @@ export function serialize(m: ChatMessage): string {
     "item",
     "history",
     "parts",
+    "answers",
     "remembered",
     "memoryRefreshed",
     "worktreesKept",

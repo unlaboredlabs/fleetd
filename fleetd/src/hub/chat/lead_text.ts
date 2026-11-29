@@ -41,7 +41,7 @@ export function forLead(
   }
   if (message.author === "agent") return set.render("chat.agent", { agent: oneLine(message.by ?? "unnamed"), text: quoted(text), files });
   const about = !tagged ? "" : message.about ? ` about ${message.about.title} (${message.about.workstreamId})` : ", not about an order";
-  return set.render("chat.human", { writer: via ?? name, about, when, text, files });
+  return set.render("chat.human", { writer: via ?? name, about, when, id: message.messageId, text, files });
 }
 
 /**

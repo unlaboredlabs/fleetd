@@ -29,6 +29,7 @@ import { show } from "../intake/attachments.ts";
 import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
+import { answerFor, markAnswers } from "./answers.ts";
 import { tagLead } from "./tags.ts";
 import { messageFor } from "./whom.ts";
 import { statusShown } from "./status_line.ts";
@@ -251,10 +252,29 @@ export class Chat {
       if (n.skills && n.skills.length > 0) message.skills = n.skills;
       const parts = show(c, r, author === "lead" && !n.streaming ? partsOf(text) : undefined);
       if (parts) message.parts = parts;
+      this.answers(c, message);
       tagLead(this.hub, message);
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
       if (!this.db.readonly) showIndexed(c, rowid, message);
       return { message, created: true };
+    });
+  }
+
+  /** A final lead message's `[m12]` markers stripped, and the person's messages its bubbles answer set (answers.ts). */
+  private answers(c: Database, m: ChatMessage): void {
+    if (m.author !== "lead" || m.state !== "final" || m.history !== undefined) return;
+    const { machineId, projectId } = m.projectRef;
+    let latest: number | null | undefined;
+    markAnswers(m, (id) => {
+      const row = c.query<{ data: string }, [number]>("SELECT data FROM chat_messages WHERE n = ?1").get(numberOf(id));
+      const answered = row ? parse(row.data) : undefined;
+      latest ??= c
+        .query<{ seq: number | null }, [string, string, number]>(
+          `SELECT MAX(seq) AS seq FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
+           AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`,
+        )
+        .get(machineId, projectId, m.seq)?.seq;
+      return answerFor(m, answered, latest ?? undefined);
     });
   }
 
@@ -545,6 +565,7 @@ export class Chat {
       m.text = final;
       m.state = "final";
       m.updatedAt = now;
+      this.answers(this.db.conn, m);
       tagLead(this.hub, m);
       this.stampFor(m);
       return true;

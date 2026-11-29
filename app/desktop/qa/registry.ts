@@ -278,6 +278,8 @@ export const fixtures = [
   "bubbles-ask",
   "bubbles-sources",
   "bubbles-preview",
+  // Texts with another bot's lead, each folded to one row, and a reply whose bubbles quote the asks they answer.
+  "bubbles-leads",
   // F5 (A5): a chat with every state of the two inline items (fixtures/inline), with every answer failing, and with
   // two approvals the hub reopens after Approve.
   "inline-items",
@@ -2614,6 +2616,22 @@ export const screens: readonly Screen[] = [
   // The chat as bubbles: a casual exchange the hub split into bubbles with your reply to one, charts and a table, a
   // PR card with its diff, and an ask waiting on you.
   { id: "chat", route: CHAT, fixtures: ["bubbles-casual", "bubbles-charts", "bubbles-pr", "bubbles-agent", "bubbles-ask", "bubbles-sources", "bubbles-preview"], variant: "bubbles" },
+  // Texts between this bot's lead and another's, folded to a row each, and opened; a reply quoting the asks it answers.
+  { id: "chat", route: CHAT, fixtures: ["bubbles-leads"], variant: "lead-texts", open: (page) => expect(page.locator("[data-lead-text]").first()).toBeVisible() },
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["bubbles-leads"],
+    variant: "lead-texts-open",
+    open: async (page) => {
+      await page.locator("[data-lead-text]").first().click();
+      await expect(page.getByText("VAT PATH (official sources):")).toBeVisible();
+      // Its row at the top, with the whole text under it.
+      await page.locator("[data-lead-text]").first().evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await expect(page.locator("[data-lead-text]").first()).toHaveAttribute("aria-expanded", "true");
+      await page.mouse.move(0, 0);
+    },
+  },
   // The tagged chat (a project's trial): a quiet line over each run names its order and, over the lead's, whom it is
   // for; the closed order's messages stay as bubbles where they were. With one order open no tag names it; with the
   // trial off the chat is today's.

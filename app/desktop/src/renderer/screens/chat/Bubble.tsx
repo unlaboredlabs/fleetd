@@ -2,10 +2,11 @@
 // stack, its inner corners tight. A lead message the hub split shows one bubble per part, its blocks as
 // cards. While the lead writes, its bot stands in the reply's place saying so (WakeRow.tsx) until the text is whole. Hovering a bubble shows its time and, on the
 // lead's, Reply; right-clicking one copies it, and on the lead's replies to it too. A reply of yours
-// shows the bubble it answers above it.
-import { Check, Paperclip, Pin, PinOff, Reply, Send, Tag } from "lucide-react";
+// shows the bubble it answers above it, and a lead's bubble the message of yours it answers, when the hub says so. A text
+// between this bot's lead and another's is one quiet row ("To Shop", its first words) that opens to the whole text.
+import { Check, ChevronDown, ChevronRight, Paperclip, Pin, PinOff, Reply, Send, Tag } from "lucide-react";
 import { lazy, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { AttachmentRef, ChatClosed } from "../../../shared/contracts";
+import type { AttachmentRef, ChatAnswers, ChatClosed } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";
 import { useToolQuery } from "../../src/data/react";
@@ -30,10 +31,10 @@ import { fmtBytes, imageFit, pngDensity } from "./attachments";
 import { FileCard } from "./blocks/FileCard";
 import { ChatShotsContext, ImageViewerContext, useOpenImage } from "./viewing";
 import { Block } from "./blocks/Block";
-import { bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
+import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
 import { MessageReceipt, ReceiptMarkView } from "./Composer";
 import { shortClock } from "./format";
-import { authorLabel, ENTER_MS, isMineRow, viaOf, type Arrival, type Row } from "./model";
+import { authorLabel, ENTER_MS, isMineRow, leadTextLabel, viaOf, type Arrival, type Row } from "./model";
 import { Picture } from "./picture";
 import { plainText } from "./plain";
 import { useLooked } from "./looked";
@@ -285,6 +286,41 @@ function BubbleLine(props: {
 
 export { SKIP } from "./SkipButton";
 
+/**
+ * The lead texts opened in this window, by message id: a row the list drops and mounts again stays as it was. Nothing
+ * is kept past the window; every text starts collapsed.
+ */
+const openTexts = new Set<string>();
+
+function useOpenText(id: string): [boolean, () => void] {
+  const [open, setOpen] = useState(() => openTexts.has(id));
+  const toggle = () => {
+    if (open) openTexts.delete(id);
+    else openTexts.add(id);
+    setOpen(!open);
+  };
+  return [open, toggle];
+}
+
+/** The message of yours a lead bubble answers, quoted small above it; pressed, the chat goes to it. */
+function AnswersQuote({ answers, after, enter }: { answers: ChatAnswers; after: boolean; enter: { className?: string | undefined; style?: CSSProperties | undefined } }) {
+  const actions = useBubbleActions();
+  return (
+    <button
+      type="button"
+      className={cx(s.quote, after && s.quoteAfter, enter.className)}
+      style={enter.style}
+      onClick={() => actions?.show(answers.messageId)}
+      aria-label={`Answering: ${answers.quote}`}
+      data-answers={answers.messageId}
+    >
+      <Truncate size="xs" tone="quiet" expand="none" className={s.quoteText}>
+        {answers.quote}
+      </Truncate>
+    </button>
+  );
+}
+
 export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, { kind: "message" }>; mineLatest: boolean; enter?: Arrival | undefined }) {
   const i = r.item;
   const actions = useBubbleActions();
@@ -314,6 +350,10 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
   const skip = skippable ? () => actions.send(SKIP) : undefined;
   const askAt = skippable ? bubbles.findLastIndex((b) => b.kind === "block" && b.block.kind === "ask" && r.answered?.[b.key] === undefined) : -1;
   const [viewing, setViewing] = useState<string | undefined>(undefined);
+  // A text between this bot's lead and another's: one row until opened.
+  const leadText = r.history ? undefined : leadTextLabel(i.message);
+  const [open, toggle] = useOpenText(i.id);
+  const folded = leadText !== undefined && !open;
   return (
     <ImageViewerContext.Provider value={shots.length > 0 ? setViewing : undefined}>
       <div
@@ -323,7 +363,17 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
         data-author={i.author}
         data-mine={mine ? "" : undefined}
       >
-        {r.tag !== undefined || (tags !== undefined && r.head && !mine && i.author !== "lead") ? (
+        {leadText !== undefined ? (
+          <button type="button" className={cx(s.disclosure, s.leadText)} aria-expanded={open} onClick={toggle} data-lead-text="">
+            {open ? <ChevronDown className={s.chevron} aria-hidden /> : <ChevronRight className={s.chevron} aria-hidden />}
+            <span className={s.leadTextWho}>{leadText}</span>
+            {folded ? (
+              <Truncate size="xs" tone="inherit" expand="none" className={s.leadTextFirst}>
+                {quoteOf(i.text) || i.attachments[0]?.name || ""}
+              </Truncate>
+            ) : null}
+          </button>
+        ) : r.tag !== undefined || (tags !== undefined && r.head && !mine && i.author !== "lead") ? (
           // A tagged chat's names sit as its tags do, level with the bubbles' words.
           <TagLine by={r.head && !mine && i.author !== "lead" ? (r.by ?? authorLabel(i)) : undefined} tag={r.tag ?? {}} mine={mine} from={i.id} />
         ) : r.head && !mine && i.author !== "lead" ? (
@@ -341,19 +391,25 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
           </button>
         ) : null}
         {/* Streaming, nothing yet: the bot stands in the reply's place saying it writes (WakeRow.tsx), never dots. */}
-        {typing ? null : (
+        {typing || folded ? null : (
           bubbles.map((b, n) => {
             // A message about several orders: a bubble whose order isn't the one before it says which, as a run would.
             const own = n > 0 && tags?.named === true ? partAbout(i, b.key) : undefined;
             const turns = own !== undefined && own.workstreamId !== tags?.lens && own.workstreamId !== partAbout(i, bubbles[n - 1]?.key ?? "")?.workstreamId;
+            const answers = lead ? answersOf(i, b.key) : undefined;
+            // A quote between two bubbles ends the stack above it and starts the one below.
+            const quoted = answers !== undefined || turns;
+            const nextKey = bubbles[n + 1]?.key;
+            const breaksAfter = lead && nextKey !== undefined && answersOf(i, nextKey) !== undefined;
             return [
               turns ? <TagLine key={`tag:${b.key}`} tag={{ order: own }} mine={mine} from={i.id} inner /> : null,
+              answers !== undefined ? <AnswersQuote key={`answers:${b.key}`} answers={answers} after={n > 0} enter={quote} /> : null,
               <BubbleLine
                 key={b.key}
                 item={i}
                 bubble={b}
-                first={(r.run && n === 0) || turns}
-                last={r.end && n === bubbles.length - 1 && !files}
+                first={(r.run && n === 0) || quoted}
+                last={(r.end && n === bubbles.length - 1 && !files) || breaksAfter}
                 lead={lead}
                 answer={r.answered?.[b.key]}
                 enter={enter}
@@ -368,12 +424,12 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
             ];
           })
         )}
-        {skip !== undefined && askAt === -1 ? (
+        {skip !== undefined && askAt === -1 && !folded ? (
           <div className={cx(s.skip, tail.className)} style={tail.style}>
             <SkipButton skip={skip} size="sm" />
           </div>
         ) : null}
-        {files && actions !== undefined ? (
+        {files && actions !== undefined && !folded ? (
           <div className={cx(s.attachments, tail.className)} style={tail.style}>
             {i.attachments.map((a) => (
               <Attachment key={a.attachmentId} project={actions.project} file={a} />
