@@ -32,7 +32,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { aboutChoices, aboutOf, agentName, lensHides, openOrdersOf, sendAbout, tagOf, taggedItems, type ChatAbout, type OpenOrder, type Tag } from "../chatTags";
-import { farFailure, farOpening, farStep, shownWindow, windowChat, aimOf, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, dayLine, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, viaNote, threadRows, withScreens, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { answersOf, leadLine, leadPreview, farFailure, farOpening, farStep, shownWindow, windowChat, aimOf, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, dayLine, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { chatItems, holds, wakeShown, type AttachmentRef, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { useHub, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -1315,17 +1315,12 @@ function ItemView({
   // A message about several orders: each bubble whose order differs from the one before says its own.
   const partAbout = (n: number) => (tags && item.message?.about === undefined ? item.message?.parts?.[n]?.about : undefined);
   const lensOn = (a: ChatAbout) => actions.lens(a, messageId);
-  return (
-    <View style={[styles.them, gap]}>
-      {tag !== undefined ? (
-        <TagLine tag={tag} mine={false} onLens={lensOn} />
-      ) : first && item.author === "agent" ? (
-        <Text style={[type.caption, styles.by, { color: t.secondary }]}>{agentName(item.message)}</Text>
-      ) : null}
-      {parts.map(({ bubble: b, part }, i) => {
+  const shown = parts.map(({ bubble: b, part }, i) => {
         const own = partAbout(part);
         const before = i === 0 ? undefined : partAbout(parts[i - 1]?.part ?? 0);
         const says = i > 0 && own !== undefined && own.workstreamId !== before?.workstreamId && own.workstreamId !== lens ? own : undefined;
+        // The person's message this bubble answers, over its first bubble: only where the hub kept one.
+        const answers = streaming || (i > 0 && parts[i - 1]?.part === part) ? undefined : answersOf(item.message, part);
         return (
           <Fragment key={i}>
             {says === undefined ? null : <TagLine tag={{ key: says.workstreamId, endKey: says.workstreamId, who: undefined, order: says }} mine={false} onLens={lensOn} />}
@@ -1339,14 +1334,74 @@ function ItemView({
               fit={!streaming}
               when={when}
               said={said}
+              answers={answers}
             />
           </Fragment>
         );
-      })}
-      {files.map((b, i) => (
-        <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={messageId === undefined ? undefined : { id: messageId, part: 0, who }} about={about} />
-      ))}
+      });
+  const media = files.map((b, i) => (
+    <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={messageId === undefined ? undefined : { id: messageId, part: 0, who }} about={about} />
+  ));
+  const line = leadLine(item.message);
+  return (
+    <View style={[styles.them, gap]}>
+      {tag !== undefined ? <TagLine tag={tag} mine={false} onLens={lensOn} /> : first && item.author === "agent" && line === undefined ? <Text style={[type.caption, styles.by, { color: t.secondary }]}>{agentName(item.message)}</Text> : null}
+      {line === undefined ? (
+        <>
+          {shown}
+          {media}
+        </>
+      ) : (
+        <LeadFold line={line} preview={leadPreview(item.text)} files={files.length}>
+          {shown}
+          {media}
+        </LeadFold>
+      )}
     </View>
+  );
+}
+
+/**
+ * A text between two bots' leads: one quiet line, "To Company" and its first words, until tapped; then its name over the
+ * whole text, as any message, which a tap folds again. Kept only while the row is drawn: it opens folded every time.
+ */
+function LeadFold({ line, preview, files, children }: { line: string; preview: string; files: number; children: ReactNode }) {
+  const t = useTheme();
+  const reduce = useReduceMotion();
+  const [open, setOpen] = useState(false);
+  const toggle = () => {
+    haptics.tap();
+    setOpen((o) => !o);
+  };
+  const words = preview !== "" ? preview : files === 1 ? "A file" : `${String(files)} files`;
+  if (!open)
+    return (
+      <Pressable onPress={toggle} accessibilityRole="button" accessibilityState={{ expanded: false }} accessibilityLabel={`${line}: ${words}`} accessibilityHint="Shows the whole text">
+        {({ pressed }) => (
+          // A thin capsule in the bubbles' own fill, its words a footnote: an aside, not a message to read.
+          <View style={[styles.leadRow, { backgroundColor: t.bubble }, pressed && { opacity: PRESSED_OPACITY }]}>
+            <Text style={[type.footnote, styles.leadWords, { color: t.secondary }]} numberOfLines={1}>
+              <Text style={styles.strong}>{line}</Text>
+              {"  "}
+              {words}
+            </Text>
+            <Icon name="chevronDown" size={11} color={t.tertiary} weight="semibold" />
+          </View>
+        )}
+      </Pressable>
+    );
+  return (
+    <Animated.View {...(reduce ? {} : { entering: FadeIn.duration(dur.quick).easing(ease.snap) })} style={styles.leadOpen}>
+      <Pressable onPress={toggle} hitSlop={8} accessibilityRole="button" accessibilityState={{ expanded: true }} accessibilityLabel={line} accessibilityHint="Folds the text to one line" style={styles.leadHead}>
+        {({ pressed }) => (
+          <View style={[styles.leadHeadRow, pressed && { opacity: PRESSED_OPACITY }]}>
+            <Text style={[type.caption, { color: t.secondary }]}>{line}</Text>
+            <Icon name="chevronDown" size={10} color={t.tertiary} weight="semibold" style={styles.flip} />
+          </View>
+        )}
+      </Pressable>
+      {children}
+    </Animated.View>
   );
 }
 
@@ -1406,16 +1461,18 @@ function NotSent({ chatKey, id, note }: { chatKey: Key; id: string; note: string
 }
 
 /** What a reply quotes, inside its bubble: whose and their first line, as chat apps show it; tapping goes to it. */
-function Quote({ who, quote, onAccent, onPress }: { who: string; quote: string; onAccent: boolean; onPress: (() => void) | undefined }) {
+function Quote({ who, quote, onAccent, onPress }: { who: string | undefined; quote: string; onAccent: boolean; onPress: (() => void) | undefined }) {
   const t = useTheme();
   const ink = onAccent ? t.onAccentDeep : t.accent;
   return (
-    <Pressable disabled={onPress === undefined} onPress={onPress} accessibilityRole="button" accessibilityLabel={`Reply to ${who}: ${quote}`} style={[styles.quote, { backgroundColor: onAccent ? "rgba(255,255,255,0.18)" : t.accentSoft }]}>
+    <Pressable disabled={onPress === undefined} onPress={onPress} accessibilityRole="button" accessibilityLabel={who === undefined ? `Answers: ${quote}` : `Reply to ${who}: ${quote}`} style={[styles.quote, { backgroundColor: onAccent ? "rgba(255,255,255,0.18)" : t.accentSoft }]}>
       <View style={[styles.quoteRule, { backgroundColor: ink }]} />
       <View style={styles.quoteText}>
-        <Text style={[type.footnote, styles.strong, { color: ink }]} numberOfLines={1}>
-          {who}
-        </Text>
+        {who === undefined ? null : (
+          <Text style={[type.footnote, styles.strong, { color: ink }]} numberOfLines={1}>
+            {who}
+          </Text>
+        )}
         <Text style={[type.footnote, { color: onAccent ? t.onAccentDeep : t.label }]} numberOfLines={1}>
           {quote}
         </Text>
@@ -1601,6 +1658,7 @@ function BubbleView({
   when,
   fit,
   said,
+  answers,
 }: {
   bubble: BubbleData;
   canAnswer: boolean;
@@ -1612,6 +1670,8 @@ function BubbleView({
   /** The words take only their longest line's width: not while they still stream in. */
   fit: boolean;
   said: Said;
+  /** The person's message it answers, quoted over its words; tapping the quote goes to it. */
+  answers?: Answers | undefined;
 }) {
   const t = useTheme();
   switch (bubble.kind) {
@@ -1626,10 +1686,11 @@ function BubbleView({
           target={target}
           about={about}
           bubble={
-            jumbo(bubble.text) > 0 ? (
+            answers === undefined && jumbo(bubble.text) > 0 ? (
               <Jumbo side="them" text={bubble.text} count={jumbo(bubble.text)} />
             ) : (
               <Bubble side="them">
+                {answers === undefined ? null : <Quote who={answers.by} quote={answers.quote} onAccent={false} onPress={() => actions.jumpTo(answers.messageId)} />}
                 <Markdown text={bubble.text} ink={t.label} fit={fit} streaming={!fit} />
               </Bubble>
             )
@@ -1929,6 +1990,12 @@ const styles = StyleSheet.create({
   previewRow: { flexDirection: "row", alignItems: "center", gap: space.md },
   grow: { flex: 1 },
   pressed: { opacity: 0.7 },
+  leadRow: { flexDirection: "row", alignItems: "center", gap: space.sm, borderRadius: metrics.radius, borderCurve: "continuous", paddingHorizontal: metrics.padX, paddingVertical: 7 },
+  leadWords: { flexShrink: 1 },
+  leadOpen: { alignItems: "flex-start", gap: metrics.gap },
+  leadHead: { marginLeft: metrics.padX, marginBottom: 1 },
+  leadHeadRow: { flexDirection: "row", alignItems: "center", gap: 4 },
+  flip: { transform: [{ rotate: "180deg" }] },
   cardHead: { flexDirection: "row", alignItems: "baseline" },
   progressTrack: { height: 4, borderRadius: 2, overflow: "hidden" },
   progressFill: { height: 4, borderRadius: 2 },

@@ -29,9 +29,16 @@ export const bubbles = (item: Pick<ChatItem, "text" | "message">): readonly Bubb
 /** A message's bubbles, each with the part it came from (a tagged chat's per-bubble order is the part's). */
 export const partBubbles = (item: Pick<ChatItem, "text" | "message">): ReadonlyArray<{ readonly bubble: Bubble; readonly part: number }> => {
   const parts = item.message?.parts;
-  if (parts === undefined || parts.length === 0 || item.message?.state === "streaming") return item.text.trim() === "" ? [] : [{ bubble: { kind: "text", text: item.text }, part: 0 }];
+  if (parts === undefined || parts.length === 0 || item.message?.state === "streaming") {
+    // While it streams the hub hasn't taken out yet the mark a bubble opens with to say which ask it answers.
+    const text = item.message?.state === "streaming" ? unmarked(item.text) : item.text;
+    return text.trim() === "" ? [] : [{ bubble: { kind: "text", text }, part: 0 }];
+  }
   return parts.flatMap((p, part) => partBubble(item.text, p).map((bubble) => ({ bubble, part })));
 };
+
+/** Streamed words without the `[m12]` (after any `[W3]`) that opens a paragraph, which the final message has as `answers`. */
+export const unmarked = (text: string): string => text.replace(/(^|\n)([ \t]*)(\[W[1-9][0-9]*\][ \t]*)?\[m[1-9][0-9]*\][ \t]*/gu, "$1$2$3");
 
 const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]>["parts"]>[number]): Bubble[] => {
   const block = p.block;
@@ -97,6 +104,42 @@ export const quoteOf = (text: string): string => {
       )
       .find((l) => l !== "") ?? "";
   return line.length > QUOTE_MAX ? `${line.slice(0, QUOTE_MAX - 1).trimEnd()}…` : line;
+};
+
+// Texts between two bots' leads (ChatMessage.lead) aren't the person's conversation: each shows as one quiet line, "To
+// Company" or "From Company" and its first words, until it is tapped open. Nothing about that is kept.
+
+/** A lead-to-lead text's line: which way it went and the other bot. Undefined for any other message. */
+export const leadLine = (m: ChatMessage | undefined): string | undefined =>
+  m?.lead === undefined ? undefined : m.lead.to !== undefined ? `To ${m.lead.to}` : `From ${m.by ?? "another bot"}`;
+
+const LEAD_PREVIEW_MAX = 140;
+
+/** A collapsed lead-to-lead text's first words: its markdown as plain words on one line, cut short. */
+export const leadPreview = (text: string): string => {
+  const words = previewText(text, { blocks: false });
+  return words.length > LEAD_PREVIEW_MAX ? `${words.slice(0, LEAD_PREVIEW_MAX - 1).trimEnd()}…` : words;
+};
+
+/**
+ * The person's message a lead's bubble answers (`answers`, on the part, or on the message when it is one bubble), for
+ * the quote over it. The hub keeps one only where it says something: never for the person's latest message before the
+ * reply, so the phone draws whatever it finds.
+ */
+export interface Answers {
+  readonly messageId: string;
+  readonly quote: string;
+  /** Who asked, by first name: only in a chat more than one person writes in. */
+  readonly by?: string;
+}
+type WithAnswers = { readonly answers?: Answers };
+
+export const answersOf = (m: ChatMessage | undefined, part: number): Answers | undefined => {
+  if (m === undefined) return undefined;
+  const parts = m.parts;
+  const a = parts === undefined || parts.length === 0 ? (part === 0 ? (m as WithAnswers).answers : undefined) : (parts[part] as WithAnswers | undefined)?.answers;
+  if (a === undefined || typeof a.messageId !== "string" || typeof a.quote !== "string" || a.quote.trim() === "") return undefined;
+  return typeof a.by === "string" && a.by.trim() !== "" ? { messageId: a.messageId, quote: a.quote, by: a.by } : { messageId: a.messageId, quote: a.quote };
 };
 
 /** Your words as a reply to a bubble: its quote, a blank line, then what you wrote. */

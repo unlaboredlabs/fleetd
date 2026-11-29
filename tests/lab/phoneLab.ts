@@ -65,6 +65,34 @@ const PROJECTS: ReadonlyArray<{ readonly title: string; readonly picture?: reado
   },
 ];
 
+/** Two bots' leads texting each other (`project_message`), which both chats show folded to a line: inventory hands
+ * storefront some work, storefront answers, and each lead then says so in its own chat. */
+const HANDOFF = [
+  "Hand-off: the restock banner on the product page is yours (the person split it off from inventory). Please open an order for it.",
+  "",
+  "What you need:",
+  "- `GET /stock/:sku` now returns `restockAt` (ISO date) when a SKU is out",
+  '- show "Back on <date>" under the price when it is set, nothing otherwise',
+  "- the low-stock alert fix stays with me: text me if the banner needs anything from the API",
+].join("\n");
+const HANDOFF_REPLY = "Got it: the restock banner is mine now. I've opened an order for it and will text you if the API needs to change.";
+const HANDOFF_SAID: ReadonlyArray<readonly [string, string]> = [
+  ["restock banner on the product page is yours", "Inventory's lead handed me the restock banner. I've opened an order for it."],
+  ["the restock banner is mine now", "Storefront has the restock banner now; I'll keep to the alert fix."],
+];
+
+/** A burst of separate asks in docs' chat, then one reply that answers each in a bubble of its own: the first two
+ * bubbles point at their ask (`[m<id>]`, which the hub turns into a quote over the bubble); the last answers the
+ * latest ask, which needs no quote. */
+const BURST = ["Add a page on the new webhooks.", "Is the search box broken on mobile?", "Rename “Quickstart” to “Getting started” everywhere."] as const;
+const BURST_ACK = "On it.";
+const burstReply = ([webhooks, search]: readonly string[]) =>
+  [
+    `[${webhooks}] The webhooks page is up in PR #16: events, retries and how to check the signature.`,
+    `[${search}] Yes: on screens under 400 px the results list opened under the keyboard. Fixed in PR #17.`,
+    "Renamed in 9 places, the sidebar and old links included. PR #18.",
+  ].join("\n\n");
+
 /**
  * PHONE_LAB_BUSY=<ms>: a busy workspace, for the phone's long-use checks (memory, CPU, frame rate over half an hour).
  * PHONE_LAB_BUSY_BOTS more bots, a message to the next bot every <ms>, each lead running a tool then streaming a
@@ -123,7 +151,7 @@ const picture = ([from, to]: readonly [Rgb, Rgb], size = 256) => {
 await withFactory(
   path.join(runDir, "fleet"),
   async (f) => {
-    fs.writeFileSync(path.join(f.dir, "replies.json"), JSON.stringify(PROJECTS.flatMap((p) => p.chat)));
+    fs.writeFileSync(path.join(f.dir, "replies.json"), JSON.stringify([...HANDOFF_SAID, ...PROJECTS.flatMap((p) => p.chat)]));
     // The person: a human admin key, as a paired phone's, so the chats are theirs.
     const env = { HOME: path.join(f.dir, "hub-user"), PATH: process.env.PATH ?? "", LANG: "C.UTF-8", USER: process.env.USER ?? "lab", FLEETD_HOME: f.dir };
     const keyFile = path.join(f.dir, "person.key");
@@ -144,6 +172,7 @@ await withFactory(
     try {
       const machineHome = path.dirname(f.project.root);
       const seeded: Array<{ machineId: string; projectId: string }> = [];
+      const threads = new Map<string, string>();
       for (const p of PROJECTS) {
         let projectId = f.ref.projectId;
         if (p.title !== "inventory") {
@@ -164,6 +193,7 @@ await withFactory(
         let cursor = await f.cursor();
         const threadId = (await must("lead_start", ref)).threadId as string;
         await turnEnds(`${p.title}'s lead starts`, threadId, cursor);
+        threads.set(p.title, threadId);
         for (const [text] of p.chat) {
           cursor = await f.cursor();
           await must("chat_send", { projectRef: ref, text, clientRequestId: randomUUID() });
@@ -176,6 +206,30 @@ await withFactory(
         seeded.push(ref);
         ok(`seeded ${p.title} (${projectId})`);
       }
+      // Inventory's lead hands storefront's some work, and storefront's answers: a lead-to-lead text in each chat.
+      let cursor = await f.cursor();
+      const handoff = f.lead("project_message", { project: "storefront", text: HANDOFF });
+      check(handoff.code === 0, `project_message: ${handoff.text}`);
+      await turnEnds("storefront's lead reads the hand-off", threads.get("storefront") ?? "", cursor);
+      cursor = await f.cursor();
+      const answered = f.leadAt(path.join(machineHome, "storefront"))("project_message", { project: "inventory", text: HANDOFF_REPLY, reply: handoff.result?.handle });
+      check(answered.code === 0, `project_message reply: ${answered.text}`);
+      await turnEnds("inventory's lead reads storefront's answer", threads.get("inventory") ?? "", cursor);
+      ok("inventory and storefront's leads texted each other");
+      // Three asks in a row to docs' lead, then its one reply to all three, each bubble pointing at its ask.
+      const docs = seeded[seeded.length - 1]!;
+      const replies = path.join(f.dir, "replies.json");
+      const canned = JSON.parse(fs.readFileSync(replies, "utf8")) as Array<[string, string]>;
+      const asked: string[] = [];
+      for (const [i, text] of BURST.entries()) {
+        if (i === BURST.length - 1) fs.writeFileSync(replies, JSON.stringify([[text, burstReply(asked)], ...canned]));
+        else fs.writeFileSync(replies, JSON.stringify([[text, BURST_ACK], ...canned]));
+        cursor = await f.cursor();
+        asked.push(((await must("chat_send", { projectRef: docs, text, clientRequestId: randomUUID() })).message as { messageId: string }).messageId);
+        await turnEnds(`docs' lead answers "${text}"`, threads.get("docs") ?? "", cursor);
+      }
+      fs.writeFileSync(replies, JSON.stringify(canned));
+      ok("docs' lead answered a burst of asks, each bubble pointing at its own");
       // An order of inventory's waiting on the person: the lead's gated command, Approve or Deny in its chat.
       const workstreamId = f.workstream("Ship the low-stock alert fix.");
       const gated = f.lead("gated_run", {
