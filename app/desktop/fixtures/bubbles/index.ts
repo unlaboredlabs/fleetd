@@ -229,6 +229,54 @@ const agentCards = (base: Fixture): Fixture => {
   return f;
 };
 
+/**
+ * A text between this bot's lead and another's (`project_message`): `to` for one this lead sent, else one it got from
+ * `by`'s lead.
+ */
+const leadText = (minutesAgo: number, text: string, bot: string, handle: string, sent: boolean): Draft => ({
+  author: "agent",
+  text,
+  minutesAgo,
+  extra: { by: sent ? "Lead" : bot, lead: sent ? { handle, to: bot } : { handle } },
+});
+
+/** A lead reply whose bubbles answer your messages: `answers` by bubble, the hub's `ChatAnswers` (m<seq> ids). */
+const answering = (minutesAgo: number, pieces: ReadonlyArray<readonly [string, JsonObject | undefined]>): Draft => {
+  let text = "";
+  const parts: JsonObject[] = [];
+  for (const [words, answers] of pieces) {
+    if (text !== "") text += "\n\n";
+    const start = text.length;
+    text += words;
+    parts.push({ start, end: text.length, ...(answers === undefined ? {} : { answers }) });
+  }
+  return { author: "lead", text, minutesAgo, parts };
+};
+
+// Two hand-offs with the Company bot, the long one first, then a burst of separate asks the lead answers in one reply:
+// each bubble quotes the ask it answers, but the last, which answers your latest message.
+const LEADS: Draft[] = [
+  you(60, "hand the company paperwork over to the Company bot"),
+  lead(59, "On it, texting its lead now."),
+  leadText(
+    58,
+    "Hand-off 1 of 2: the company work is now yours (the person split it off from engineering). Please open an order for it. Site and app changes (imprint, privacy page, VAT number on the site) stay with me: text me when one is needed.\n\nFACTS. Registered in Delaware, run day to day from Rotterdam. Support email: support@example.com.\n\nVAT PATH (official sources):\n\n1. Registration as a foreign legal entity, in person or by post.\n2. The VAT number arrives by post, usually within 2 weeks.\n3. Then Union OSS, and the payment provider's tax settings.",
+    "Company",
+    "N4",
+    true,
+  ),
+  leadText(52, "Got both. Opened an order for the registration; I'll text you when the site needs the VAT number.", "Company", "N5", false),
+  lead(51, "Company has it and opened an order. I'll tell you when the site needs the VAT number."),
+  you(12, "is the dates PR merged?"),
+  you(11, "also bump the node version in CI"),
+  you(10, "and what's left on discounts?"),
+  answering(8, [
+    ["Merged an hour ago, it's on main.", { messageId: "m6", quote: "is the dates PR merged?" }],
+    ["Bumped to Node 24 in #212, CI's running on it now.", { messageId: "m7", quote: "also bump the node version in CI" }],
+    ["Discounts: just the coupon edge case. A writer has it, PR in about an hour.", undefined],
+  ]),
+];
+
 const chat = (base: Fixture, name: string, note: string, drafts: Draft[], opts: { needsYou?: boolean } = {}): Fixture => {
   const f = Fixture.from(base, name, note);
   writeChat(f, firstProject(f), drafts, opts);
@@ -240,6 +288,7 @@ export default defineGroup({
     chat(base("typical"), "bubbles-casual", "A casual exchange: lead replies split into bubbles, a pause, your reply to one bubble and an emoji.", CASUAL),
     chat(base("typical"), "bubbles-charts", "The lead answers with a line chart, a bar chart and a table.", CHARTS),
     chat(base("typical"), "bubbles-pr", "The lead shows a PR as a live card and the part of its diff that matters.", PR),
+    chat(base("typical"), "bubbles-leads", "Texts with the Company bot's lead, folded, and a reply whose bubbles quote the asks they answer.", LEADS),
     chat(base("typical"), "bubbles-sources", "Your messages from Shortcuts and the Share Sheet, each saying so under it.", SOURCES),
     agentCards(base("typical")),
     previewCards(base("typical")),

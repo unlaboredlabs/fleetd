@@ -9,7 +9,7 @@ import type { ChatMessage } from "../src/shared/contracts.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const WHEN = "Mon 23 Nov 2026, 10:00 UTC";
-const message = (m: Partial<ChatMessage>) => ({ createdAt: "2026-11-23T10:00:00Z", ...m }) as ChatMessage;
+const message = (m: Partial<ChatMessage>) => ({ messageId: "m7", createdAt: "2026-11-23T10:00:00Z", ...m }) as ChatMessage;
 
 /** The lines that open like fleetd's framing of a writer: "A person (<name>) writes in your chat…". */
 const framing = (text: string) => text.split("\n").filter((l) => /^[^>].* writes in your chat\b/u.test(l));
@@ -20,7 +20,7 @@ test("a person named like a check, in a bot titled like one, reads as that perso
     const set = prompts(t.hub.db).current(PROJECT);
     const ask = message({ author: "human", person: { personId: "p_eeeeeeee", name: "e2e-check" }, text: "Add the repo acme/journey." });
     const read = forLead(set, ask, undefined, "", "e2e-check", WHEN);
-    expect(read).toBe(`A person (e2e-check) writes in your chat (${WHEN}):\n\nAdd the repo acme/journey.`);
+    expect(read).toBe(`A person (e2e-check) writes in your chat (${WHEN}, m7):\n\nAdd the repo acme/journey.`);
     expect(read).not.toContain("An agent");
   } finally {
     t.done();
@@ -34,7 +34,7 @@ test("a person named like an agent's id is introduced as a person: their key dec
     const person = { personId: "p_ffffffff", name: "Check T6168" };
     const ask = message({ author: "human", person, text: "Remember for this bot: docs go in site/." });
     const read = forLead(set, ask, undefined, "", "Check T6168", WHEN);
-    expect(read).toBe(`A person (Check T6168) writes in your chat (${WHEN}):\n\nRemember for this bot: docs go in site/.`);
+    expect(read).toBe(`A person (Check T6168) writes in your chat (${WHEN}, m7):\n\nRemember for this bot: docs go in site/.`);
     expect(read).not.toContain("An agent");
     // From the share sheet too, and a name with a break in it stays on fleetd's line.
     const shared = forLead(set, { ...ask, client: "share" }, undefined, "", "Check\nT6168", WHEN);

@@ -312,6 +312,24 @@
       ],
       "type": "object"
     },
+    "ChatAnswers": {
+      "description": "The person's message a lead bubble answers, set by the hub from the bubble's `[m12]` marker only when it isn't the\nperson's latest message before the reply: its id, to jump to, and its first line, to show without loading it.",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        },
+        "quote": {
+          "description": "The message's first line, without the quote of a bubble it replied to, cut short with \"…\".",
+          "maxLength": 200,
+          "type": "string"
+        }
+      },
+      "required": [
+        "messageId",
+        "quote"
+      ],
+      "type": "object"
+    },
     "ChatAuthor": {
       "oneOf": [
         {
@@ -649,6 +667,10 @@
           "$ref": "#/$defs/ChatAbout",
           "description": "The order it is about; absent: none, or the project's chat tags are off."
         },
+        "answers": {
+          "$ref": "#/$defs/ChatAnswers",
+          "description": "A final lead message of one bubble (no `parts`): the person's message it answers (see `ChatAnswers`)."
+        },
         "artifact": {
           "$ref": "#/$defs/ArtifactPublished",
           "description": "A system line \"Published …\": a lead or task published an artifact (`artifact_publish`); the app shows a\ncard that opens it."
@@ -871,6 +893,10 @@
         "about": {
           "$ref": "#/$defs/ChatAbout",
           "description": "This bubble's own order, when the lead's message names more than one (each bubble opening with `[W12]`)."
+        },
+        "answers": {
+          "$ref": "#/$defs/ChatAnswers",
+          "description": "The person's message this bubble answers (see `ChatAnswers`)."
         },
         "block": {
           "$ref": "#/$defs/ChatBlock"

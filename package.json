@@ -136,6 +136,7 @@
     "./hub/browser/check": "./fleetd/src/hub/browser/check.ts",
     "./hub/browser/flow": "./fleetd/src/hub/browser/flow.ts",
     "./hub/browser/pace": "./fleetd/src/hub/browser/pace.ts",
+    "./hub/chat/answers": "./fleetd/src/hub/chat/answers.ts",
     "./hub/chat/history": "./fleetd/src/hub/chat/history.ts",
     "./hub/chat/lead_text": "./fleetd/src/hub/chat/lead_text.ts",
     "./hub/chat/parts": "./fleetd/src/hub/chat/parts.ts",

@@ -648,6 +648,27 @@ span.changeUndo {
   padding: 2px var(--space-2) 2px 0;
   text-align: right;
 }
+/* A lead bubble's quote of the message of yours it answers, under another bubble of the same reply: a step apart. */
+.quoteAfter {
+  margin-top: var(--space-2);
+}
+/*
+ * A text between this bot's lead and another's, folded to one row: whom it went to or came from, then its first
+ * words, quiet; pressed, the whole text opens under the same row.
+ */
+.leadText {
+  max-width: 80%;
+  padding: 2px 0;
+}
+.leadTextWho {
+  flex: none;
+  color: var(--text);
+  font-weight: 500;
+}
+.leadTextFirst {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .quote:disabled {
   cursor: default;
 }

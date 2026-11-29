@@ -2138,6 +2138,8 @@ export type ChatItem = SecretRequestItem & {
 export type ChatMessage = {
   /** The order it is about; absent: none, or the project's chat tags are off. */
   about?: ChatAbout;
+  /** A final lead message of one bubble (no `parts`): the person's message it answers (see `ChatAnswers`). */
+  answers?: ChatAnswers;
   /**
    * A system line "Published …": a lead or task published an artifact (`artifact_publish`); the app shows a
    * card that opens it.
@@ -2339,9 +2341,21 @@ export type ChatStatusLine = {
  * One bubble of a lead message: `text.slice(start, end)` (UTF-16 offsets, like `ChatDelta.offset`), shown as
  * markdown, or as `block` when it has one (the slice is then the block's fence, its readable fallback).
  */
+/**
+ * The person's message a lead bubble answers, set by the hub from the bubble's `[m12]` marker only when it isn't the
+ * person's latest message before the reply: its id, to jump to, and its first line, to show without loading it.
+ */
+export type ChatAnswers = {
+  messageId: ChatMessageId;
+  /** The message's first line, without the quote of a bubble it replied to, cut short with "…". */
+  quote: string;
+};
+
 export type ChatPart = {
   /** This bubble's own order, when the lead's message names more than one (each bubble opening with `[W12]`). */
   about?: ChatAbout;
+  /** The person's message this bubble answers (see `ChatAnswers`). */
+  answers?: ChatAnswers;
   block?: ChatBlock;
   end: number;
   start: number;
