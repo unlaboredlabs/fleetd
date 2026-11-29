@@ -5,7 +5,7 @@
 // this app's update to take, going on or not taken is a small mark on your picture, its words in the tooltip after
 // your name and its row in the menu (AppItem). Hubs, and what is off with them, a hub's update among it, are the hub
 // row's (Sidebar.tsx HubSwitcher), which useHubsMark and useHubUpdate mark.
-import { ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, MessageSquareWarning, Monitor, MonitorSmartphone, Moon, Settings, Sun, SunMoon } from "lucide-react";
+import { ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, Monitor, MonitorSmartphone, Moon, Settings, Sun, SunMoon } from "lucide-react";
 import type { ReactNode } from "react";
 import { display } from "../../../shared/shortcuts";
 import { useData, useHub, useHubs, useToolQuery } from "../../src/data/react";
@@ -13,8 +13,6 @@ import { Avatar, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, Me
 import { openShortcuts } from "../palette/state";
 import { openConnections, useConnectionsOpen } from "../connections/state";
 import { onWeb } from "../../src/web";
-import { reportProblem } from "../../src/report";
-import { REPORT_PROBLEM } from "../../../shared/support";
 import { useHubRole } from "../admin/role";
 import { useAppUpdate } from "../updates/state";
 import { appLine } from "./youMenu";
@@ -165,9 +163,6 @@ export function You({ go }: Pick<YouProps, "go">) {
           </MenuItem>
           <MenuItem icon={<LifeBuoy aria-hidden />} hint={<ArrowUpRight className={s.youOut} aria-hidden />} onSelect={() => void window.fleetd.openExternal(DOCS)}>
             Help & docs
-          </MenuItem>
-          <MenuItem icon={<MessageSquareWarning aria-hidden />} onSelect={() => reportProblem()}>
-            {REPORT_PROBLEM}
           </MenuItem>
           {onWeb() ? (
             <>

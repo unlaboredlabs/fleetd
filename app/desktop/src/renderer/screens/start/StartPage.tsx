@@ -27,15 +27,9 @@ import {
   type TeamProject,
 } from "./model";
 import s from "./start.module.css";
-import { onWeb } from "../../src/web";
-
-/** GitHub's trip under way: the web app's tab leaves for it; the desktop app waits on the browser. */
-const githubWait = () => (onWeb() ? "Opening GitHub…" : "Waiting for GitHub…");
 
 export interface StartActions {
   readonly onCopy?: (line: string) => void;
-  /** The desktop app's Connect this computer: a terminal opens, installs fleetd and joins this workspace. */
-  readonly onConnectHere?: () => void;
   /** Hosted sandboxes that didn't get ready: their provider's key tested again, and the wait started over. */
   readonly onHostedRetry?: () => void;
   /** Settings › Workspace › Billing: a plan or credits for fleetd's computers. */
@@ -129,7 +123,7 @@ function Ended({ id, view, actions }: { id: StepId; view: StartView; actions: St
       </Button>
     );
   }
-  if (id === "github" && view.who === "teammate" && view.github.at === "waiting") return <Text tone="quiet">{githubWait()}</Text>;
+  if (id === "github" && view.who === "teammate" && view.github.at === "waiting") return <Text tone="quiet">Opening GitHub…</Text>;
   if (id === "github" && view.github.at === "skipped") {
     return (
       <Button variant="quiet" className={s.end} onClick={actions.onGithub}>
@@ -236,43 +230,11 @@ function Place({ step, actions }: { step: ComputerStep; actions: StartActions })
       </>
     );
   if (step.at === "line") {
-    const { line, here } = step;
-    // In the desktop app, the computer it runs on first, at one press; the line then for another one.
-    if (here?.at === "opened")
-      return (
-        <>
-          <Waiting>{`Connecting ${here.name}`}</Waiting>
-          <Text as="p" tone="quiet">
-            The terminal is installing fleetd and joining. This page moves on by itself when it has.
-          </Text>
-        </>
-      );
+    const { line } = step;
     return (
       <>
-        {here === undefined ? null : (
-          <div className={s.here}>
-            <div className={s.actions}>
-              <Button variant="primary" size="md" disabled={here.at === "opening"} onClick={actions.onConnectHere}>
-                {here.at === "opening" ? "Opening a terminal…" : `Connect ${here.name}`}
-              </Button>
-            </div>
-            {here.error === undefined ? (
-              <Text as="p" size="sm" tone="quiet">
-                {`A terminal opens, installs fleetd and joins. Agents run while ${here.name} is on and awake.`}
-              </Text>
-            ) : (
-              <span role="alert">
-                <Text size="sm" tone="warning">
-                  {here.error}
-                </Text>
-              </span>
-            )}
-          </div>
-        )}
         <Text as="p" tone="quiet">
-          {here === undefined
-            ? "Paste this in a terminal on a Mac or Linux computer of yours. It installs fleetd and joins this workspace."
-            : `Or paste this in a terminal on ${here.error === undefined ? "another" : "this or another"} Mac or Linux computer of yours.`}
+          Paste this in a terminal on a Mac or Linux computer of yours. It installs fleetd and joins this workspace.
         </Text>
         {line !== null ? (
           <>
@@ -322,19 +284,13 @@ function Place({ step, actions }: { step: ComputerStep; actions: StartActions })
     );
   }
   if (step.at === "unusable") {
-    // Agents can't run there yet: never a tick (a join failing in the terminal showed "connected ✓", first hour S4),
-    // the hub's own words, and the terminal the line ran in, which says what to do; the step goes on once it is well.
+    // Agents can't run there yet: the hub's own words, with their fix; the step goes on once the machine is well.
     return (
       <>
+        <Joined>{`${step.machine} is connected`}</Joined>
         <span role="status">
-          <Text tone="warning">{`${step.machine} joined, but agents can't run there yet.`}</Text>
+          <Text tone="warning">{step.reason}</Text>
         </span>
-        <Text as="p" tone="quiet">
-          {step.reason}
-        </Text>
-        <Text as="p" tone="quiet">
-          Look at the terminal where you pasted the line: it says what to do.
-        </Text>
         <Waiting>{`Waiting for ${step.machine} to be ready`}</Waiting>
       </>
     );
@@ -571,7 +527,7 @@ function Github({ step, actions }: { step: GithubStep; actions: StartActions }) 
       ) : null}
       <div className={s.actions}>
         <Button variant="primary" size="md" icon={<GithubMark />} disabled={going} onClick={actions.onGithub}>
-          {going ? githubWait() : "Connect GitHub"}
+          {going ? "Opening GitHub…" : "Connect GitHub"}
         </Button>
         <Button variant="quiet" size="md" disabled={going} onClick={actions.onGithubSkip}>
           Skip

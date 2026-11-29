@@ -619,9 +619,3 @@
 .profilePick {
   width: 280px;
 }
-
-/* General › Version's numbers: copyable, for support. */
-.versionNumber {
-  user-select: text;
-  -webkit-user-select: text;
-}

@@ -1,4 +1,4 @@
-// The app's people tools: people_list for everyone, person_leave for a person's own device; invite_create,
+// The app's people tools: people_list for everyone; invite_create,
 // invite_revoke, person_set and person_remove for an owner's or admin's device; device_revoke for a person's own
 // devices, or anyone's for an owner or admin. A person's own picture and name are avatar.ts's and name.ts's.
 import type { AgentKeyInfo, Grant, HubRole, Person, Role } from "../../shared/contracts.ts";
@@ -161,20 +161,6 @@ export function register(tools: Registry): void {
   });
 
   tools.add("person_remove", async (hub, caller, input) => removeFromWorkspace(hub, input.personId, requireAdministrator(hub, caller)));
-
-  // Leaving by yourself (teams S2): the same removal, by the person who goes. The last owner stays, as with person_remove.
-  tools.add("person_leave", async (hub, caller) => {
-    if (!isHuman(caller) || caller.person === undefined) {
-      throw new ToolError("forbidden", "Only a person leaves a workspace, from one of their own devices.", "Sign in to the app as yourself.");
-    }
-    const all = people(hub);
-    const me = all.get(caller.person.personId);
-    if (!me || me.removedAt !== undefined) throw unknownPerson(caller.person.personId);
-    if (me.role === "owner" && all.owners() <= 1) {
-      throw new ToolError("invalid", "You're the workspace's only owner.", "Make someone else an owner first, or delete the workspace.");
-    }
-    return removeFromWorkspace(hub, me.personId, me);
-  });
 
   tools.add("device_revoke", (hub, caller, input) => {
     const notFound = () =>

@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-// Get started on a fleetd cloud team, from the team's own state: where a fresh team lands, each step as
+// Get started on a fleetd cloud team in the web app, from the team's own state: where a fresh team lands, each step as
 // the hub's state moves it on (a computer of the team's own or fleetd's computers, Tailscale's Connect, Claude's login or the hub's key with its
-// endpoint, GitHub in one trip, a repository), GitHub's way back, a teammate's page, and the same page in the desktop
-// app, with Connect this computer and GitHub through its own sign-in.
+// endpoint, GitHub in one trip, a repository), GitHub's way back, a teammate's page, and that nothing of it shows on the
+// desktop.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -621,10 +621,7 @@ it("a computer whose claude didn't open its page: the step says so, and the link
 it("a computer that joined but can't run agents for another reason: it says so, in the hub's words with their fix", async () => {
   const stop = await render({ machines: [machine({ status: "degraded", degradedReason: "claude is not installed (claude not found). Fix: install Claude Code on devbox." })] });
   expect(screen()).toBe("start.computer");
-  // Never a tick for a machine agents can't run on (first hour S4): it joined, and the terminal says what to do.
-  expect(host.textContent).not.toContain("devbox is connected");
-  expect(host.textContent).toContain("devbox joined, but agents can't run there yet.");
-  expect(host.textContent).toContain("Look at the terminal where you pasted the line");
+  expect(host.textContent).toContain("devbox is connected");
   expect(host.textContent).toContain("claude is not installed (claude not found). Fix: install Claude Code on devbox.");
   expect(host.textContent).not.toContain("Waiting for it to connect");
   expect(host.textContent).not.toContain("Making a line");
@@ -742,81 +739,18 @@ it("Skip for now is kept in this browser and with the person, for their other de
   stop();
 });
 
-// Launch blocker: a person who signed up in the Mac app saw only Connect this computer, never fleetd's computers or a
-// way on, and it stayed so after credits came.
-it("in the desktop app a team the account brought opens Get started too: both places, Connect this Mac opens a terminal, and credits move it on", async () => {
-  const connectComputer = vi.fn(() => Promise.resolve({ ok: true as const, terminal: "Terminal" }));
-  vi.stubGlobal("fleetd", {
-    shell: "desktop",
-    platform: "darwin",
-    cloud: { ...shell, connectComputer },
-    openExternal: shell.openExternal,
-    system: { hostName: () => Promise.resolve("") },
-  });
-  billing = BILLING_SAMPLES.none;
-  let stop = await render({}, "first-run");
-  expect(window.location.hash).toBe("#/start");
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  stop = await render({});
-  await until("start.computer");
-  expect(way("Your own machine")).toBeDefined();
-  expect(way("fleetd's computers")).toBeDefined();
-  expect(button("Skip for now")).toBeDefined();
-  expect(host.textContent).toContain("--code 7QK4-M2XD");
-  await click("Connect this Mac");
-  expect(connectComputer).toHaveBeenCalledWith("sam");
-  expect(host.textContent).toContain("Connecting this Mac");
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  // Credits came: step 1 is done on fleetd's computers, Claude next.
-  billing = { ...BILLING_SAMPLES.plan, providedOn: true };
-  stop = await render({});
-  await until("start.claude");
-  stop();
-});
-
-it("in the desktop app GitHub connects through Settings' own sign-in, then opens the App's install page, and the repositories list", async () => {
-  const connect = vi.fn(() => Promise.resolve({ ok: true as const, output: {} }));
-  const installGithub = vi.fn(() => Promise.resolve({ ok: true as const }));
+it("never on the desktop: the page goes home", async () => {
   vi.stubGlobal("fleetd", {
     shell: "desktop",
     platform: "linux",
-    cloud: { ...shell, installGithub },
-    github: { connect, cancel: () => Promise.resolve() },
+    cloud: shell,
     openExternal: shell.openExternal,
     system: { hostName: () => Promise.resolve("") },
   });
-  let stop = await render({ machines: [machine()] });
-  await until("start.github");
-  await click("Connect GitHub");
-  expect(connect).toHaveBeenCalledWith("sam");
-  expect(installGithub).toHaveBeenCalledWith("sam");
-  expect(shell.connectGithub).not.toHaveBeenCalled();
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  stop = await render({ machines: [machine()], me: { login: "sam-dev" }, installations: 1 });
-  await until("start.project");
-  expect(shell.githubRepos).toHaveBeenCalledWith("sam");
-  expect(host.textContent).toContain("notes-api");
-  stop();
-});
-
-// S5: a second workspace with a bot and no Claude key showed only Open a bot and Connect GitHub.
-it("an owner whose team has a bot but no Claude reaching its agents still has the Claude step; once it does, the team's bots", async () => {
-  billing = { ...BILLING_SAMPLES.plan, providedOn: true };
-  let stop = await render({ projects: [bot("web", "website")] });
-  await until("start.claude");
-  expect([...host.querySelectorAll("[data-step]")].map((x) => x.getAttribute("data-step"))).toEqual(["computer", "claude", "github", "project"]);
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  stop = await render({ machines: [machine()], projects: [bot("web", "website")] });
-  await until("start.project");
-  expect(host.querySelector("h1")?.textContent).toBe("Welcome to sam");
+  window.location.hash = "#/start?at=sam";
+  const stop = await render({});
+  expect(host.querySelector("[data-screen^='start.']")).toBeNull();
+  expect(window.location.hash).not.toContain("start");
   stop();
 });
 

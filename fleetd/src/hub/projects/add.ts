@@ -258,9 +258,8 @@ function folderRefused(m: MachineId, path: string) {
 }
 
 /**
- * `project_add` with `create`: the node makes the folder (`path`, else `<projectsRoot>/<name>`), empty or new, and makes
- * it a repo with an empty first commit, so the bot's agents can write from the start (on fleetd's computers nobody
- * else can reach the folder to do it); `gitInit: false` keeps a plain folder. Then it is added as a `path` is.
+ * `project_add` with `create`: the node makes the folder (`path`, else `<projectsRoot>/<name>`), empty or new, and
+ * `git init`s it when asked; then it is added as a `path` is, a plain folder with no repo unless it was.
  */
 async function create(hub: Hub, m: MachineId, input: ProjectAddInput, dryRun: boolean): Promise<ProjectAddOutput> {
   if (!link(hub).can(m, CAP_FOLDER_MAKE)) throw cantMake(m);
@@ -272,7 +271,7 @@ async function create(hub: Hub, m: MachineId, input: ProjectAddInput, dryRun: bo
     if (root === undefined) throw cantMake(m);
     path = `${root.replace(/\/+$/, "")}/${slugOr(title ?? "", "project")}`;
   }
-  const gitInit = input.gitInit !== false;
+  const gitInit = input.gitInit === true;
   // Checked first, making nothing: the folder as the node names it, and whether it could be made.
   path = await folderMake(hub, m, path, false, true).catch(folderRefused(m, path));
   // An empty folder that is already a project is that project, never a new one under another name, and it is left as

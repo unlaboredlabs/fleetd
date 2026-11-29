@@ -234,11 +234,8 @@ const start = (s: CreateState, draft: Draft): Step_ => {
     jobs.push({ key, draft: r, state: { t: "waiting" } });
   }
   const gen = s.gen + 1;
-  // A bot whose repos are cloned in keeps its own folder plain: made a repo of its own with no remote, an agent
-  // spawned with no repo would work there and open no PR. An Empty bot's folder is a repo, so its agents can write.
-  const plain = jobs.length > 0 ? { gitInit: false } : {};
   const input: ToolInput<"project_add"> =
-    own === undefined ? { machineId: draft.machineId, create: true, title, ...plain } : { machineId: draft.machineId, path: own.kind === "folder" ? own.path : "", title };
+    own === undefined ? { machineId: draft.machineId, create: true, title } : { machineId: draft.machineId, path: own.kind === "folder" ? own.path : "", title };
   return [{ phase: { kind: "creating", title }, jobs, early: [], gen, live: s.live }, [{ kind: "create", gen, input }]];
 };
 

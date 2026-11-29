@@ -157,15 +157,6 @@
   border-top: 1px solid var(--hairline);
 }
 
-/* The desktop app's Connect this computer, over the line for another one. */
-.here {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding-bottom: var(--space-3);
-  border-bottom: 1px solid var(--hairline);
-}
-
 /* The join line: the one thing to take from the page, on the raised tone of a control. */
 .line {
   display: flex;

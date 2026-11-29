@@ -139,7 +139,6 @@ const PLANS: Partial<Record<ToolName, Plan>> = {
       data: { personId: input.personId },
     };
   },
-  person_leave: (hub, _input, caller) => ({ kind: "person.left", target: caller.person?.name ?? "someone", summary: "Left the workspace" }),
   person_remove: (hub, input, caller) => {
     const name = personName(hub, input.personId) ?? "someone";
     if (caller.person?.personId === input.personId) return { kind: "person.left", target: name, summary: "Left the workspace" };

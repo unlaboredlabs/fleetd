@@ -7,7 +7,6 @@ import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { mergesFlag } from "../src/cli/project.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { mergesOf, riskRulesOf } from "../src/hub/project_lead/store.ts";
-import { leadWakes } from "../src/hub/leads/seams.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -21,8 +20,6 @@ import {
   type MergeFile,
   rulesProblems,
 } from "../src/hub/train/merge_rules.ts";
-import { changeNext, FLEETD_MERGES_NOW, PEOPLE } from "../src/hub/train/notes.ts";
-import type { Change } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 const file = (path: string, patch?: string, status = "modified"): MergeFile => ({ path, status, ...(patch === undefined ? {} : { patch }) });
@@ -160,34 +157,20 @@ test("project_settings_set and project_set: a person picks who merges and the ru
     if (out.error) throw new Error(out.error.error?.message ?? out.error.message ?? "refused");
     return out.output;
   };
-  // The lead hears each change of who merges at once (core S4).
-  const told: string[] = [];
-  (leadWakes(t.hub) as unknown as { trigger: (r: unknown, w: { text: string }) => void }).trigger = (_r, w) => void told.push(w.text);
   // The test hub's bot was made after the migration: people merge it.
   expect(store(t.hub).projectGet(PROJECT)?.merges).toBe("people");
   await expect(call("project_settings_set", { ...PROJECT, merges: "fleetd" }, false)).rejects.toThrow("Only a person picks who merges");
   const set = await call("project_settings_set", { ...PROJECT, merges: "fleetd" });
   expect(set.next).toContain("merges each of its PRs");
   expect(store(t.hub).projectGet(PROJECT)?.merges).toBe("fleetd");
-  expect(told.at(-1)).toContain("set Who merges to fleetd: fleetd merges this bot's PRs now");
   await call("project_set", { ...PROJECT, merges: "people" });
   expect(store(t.hub).projectGet(PROJECT)?.merges).toBe("people");
-  expect(told.at(-1)).toContain("set Who merges to people: people merge this bot's PRs now");
-  expect(told).toHaveLength(2);
   await expect(call("project_settings_set", { ...PROJECT, mergeRules: { itself: ["migrations"], person: [] } })).rejects.toThrow("can't be saved");
   await call("project_settings_set", { ...PROJECT, mergeRules: { itself: [" docs ", "site/**", "docs"], person: ["*.sql"] } });
   expect(riskRulesOf(t.hub.db.conn, PROJECT)).toEqual({ itself: ["docs", "site/**"], person: ["*.sql"] });
   // Back to the defaults is kept as none.
   await call("project_settings_set", { ...PROJECT, mergeRules: DEFAULT_RISK_RULES });
   expect(t.hub.db.conn.query("SELECT merge_rules FROM project_settings WHERE project_id = ?1").get(PROJECT.projectId)).toEqual({ merge_rules: null });
-});
-
-test("a PR the train held for a person reads as fleetd's to merge once the bot switched", () => {
-  const held = { changeId: "X1", state: "ready", lastError: PEOPLE } as unknown as Change;
-  expect(changeNext(held)).toStartWith("nothing: people merge this bot's PRs");
-  expect(changeNext(held, true)).toStartWith("nothing: people merge this bot's PRs");
-  expect(changeNext(held, false)).toBe(`nothing: ${FLEETD_MERGES_NOW}`);
-  expect(changeNext({ ...held, lastError: undefined }, false)).toStartWith("don't merge it yourself");
 });
 
 test("fleetd project set --merges takes you or fleetd", () => {

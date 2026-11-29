@@ -1,8 +1,7 @@
 # Third-party notices
 
-Code adapted from other projects into app/desktop, with its license. The npm packages the app bundles are listed with
-their licenses in `app-window.md` and `app-main.md` beside this file in the app's `licenses` folder (made at build
-time), with Electron's, Chromium's and the Geist font's own.
+Code adapted from other projects into app/desktop, with its license. npm dependencies carry their own licenses in
+`node_modules` and are not listed here.
 
 ## T3 Code (pingdotgg/t3code), MIT
 

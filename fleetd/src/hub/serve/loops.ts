@@ -1,7 +1,6 @@
 // Every module's background loops, each started from its loops.ts. A new module adds its line here.
 import type { Hub } from "../api/hub.ts";
 import { start as sAudit } from "../audit/loops.ts";
-import { start as sBackup } from "../backup/index.ts";
 import { start as s0 } from "../automations/loops.ts";
 import { start as s1 } from "../browser/loops.ts";
 import { start as s2 } from "../chat/loops.ts";
@@ -44,7 +43,6 @@ import { start as sShare } from "../share_links/loops.ts";
 export function startAll(hub: Hub): void {
   followOthers(hub); // hub/store: what another process (the CLI) appended to the log
   sAudit(hub); // hub/audit
-  sBackup(hub); // hub/backup: the daily copy of the database
   s0(hub); // hub/automations
   s1(hub); // hub/browser
   s2(hub); // hub/chat

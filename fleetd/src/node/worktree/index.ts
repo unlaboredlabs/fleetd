@@ -111,18 +111,6 @@ async function askedHead(root: string, remoteName: string): Promise<string | nul
   return name;
 }
 
-/**
- * `git init` at `dir` with an empty first commit, so an agent that writes has a branch to start from. Commits carry the
- * node's identity (its GIT_AUTHOR_* or git's config); a machine with neither signs this one as fleetd.
- */
-export async function initWithCommit(dir: string): Promise<void> {
-  await git(dir, ["init"]);
-  if (await hasCommit(dir)) return;
-  const named = !!(process.env.GIT_AUTHOR_EMAIL ?? process.env.GIT_COMMITTER_EMAIL) || !!(await tryGit(dir, ["config", "user.email"]))?.trim();
-  const who = named ? [] : ["-c", "user.name=fleetd", "-c", "user.email=fleetd@localhost"];
-  await git(dir, [...who, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-q", "-m", "Start"]);
-}
-
 /** Whether the repo has any commit, on any branch or remote-tracking ref. */
 export const hasCommit = async (root: string) => ((await tryGit(root, ["rev-list", "-n", "1", "--all"])) ?? "").trim() !== "";
 

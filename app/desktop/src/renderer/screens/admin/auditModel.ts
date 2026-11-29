@@ -1,7 +1,6 @@
 // Settings › Workspace › Audit log's words and filters (AuditLog.tsx): the kind groups a person picks from, the
 // date ranges, how a row's time reads, and the file Export writes.
 import type { AuditEvent, AuditListInput } from "../../../shared/contracts";
-import { clock, clockFormat, dateFormat } from "../../../shared/clock";
 
 /** Each group of kinds, as `audit_list`'s `kind` takes it, and its name; the cloud's own after the workspace's. */
 export const KIND_GROUPS: ReadonlyArray<{ value: string; label: string; cloud?: true }> = [
@@ -48,21 +47,19 @@ export function inputOf(f: Filters, now: number): AuditListInput {
 
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
-/**
- * In the person's own clock and date order (shared/clock.ts): "2:05 PM" today, "Nov 26, 2:05 PM" this year and
- * "Nov 26, 2025" before on a US computer; "14:05", "26 Nov, 14:05" and "26 Nov 2025" on a British one.
- */
+/** "14:05" today, "26 Nov 14:05" this year, "26 Nov 2025" before. */
 export function whenText(iso: string, now: number): string {
   const at = new Date(iso);
   const today = new Date(now);
-  if (sameDay(at, today)) return clock(at);
-  if (at.getFullYear() === today.getFullYear()) return clockFormat(undefined, { day: "numeric", month: "short" }).format(at);
-  return dateFormat({ day: "numeric", month: "short", year: "numeric" }).format(at);
+  const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  if (sameDay(at, today)) return time;
+  if (at.getFullYear() === today.getFullYear()) return `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${time}`;
+  return at.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 }
 
-/** The row's full time, for its tooltip, to the second. */
+/** The row's full time, for its tooltip. */
 export const fullTime = (iso: string): string =>
-  clockFormat(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric", second: "2-digit" }).format(new Date(iso));
+  new Date(iso).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 /** Who, as the row says it: an agent's and the workspace's names are quiet. */
 export const actorQuiet = (e: AuditEvent): boolean => e.actor.kind !== "person";

@@ -680,22 +680,6 @@ test.skipIf(process.platform !== "linux" || !Bun.which("script"))("as root on a 
   expect(r.fleetdArgs(), "fleetd ran as the user fleetd, the code in its environment").toEqual(["init", "--join", "http://devbox.example:4790", "env:abc123"]);
   expect(root.suArgs()).toContain("--join");
   expect(root.suArgs(), "the code in no command's arguments").not.toContain("abc123");
-  // Back at root's prompt, where fleetd isn't a command.
-  expect(out.stdout).toContain("fleetd runs as the user fleetd: its commands work after");
-  expect(out.stdout).toContain("su - fleetd");
-});
-
-// A join that failed (no systemd, a code used up) prints fix lines starting with fleetd, which a shell without
-// ~/.local/bin on its PATH doesn't find: the installer says where it is.
-test("a failed join off PATH says to type ~/.local/bin/fleetd for fleetd", async () => {
-  const r = release('#!/bin/sh\necho "Fix: fleetd init --join http://hub:4790 --no-service" >&2\nexit 3\n');
-  const out = await r.sh('PATH=/usr/bin:/bin sh "$INSTALLER" --join http://hub:4790 --code c');
-  expect(out.code).toBe(3);
-  expect(out.stderr).toContain("fleetd isn't on this shell's PATH yet: type ~/.local/bin/fleetd where a line above says fleetd");
-  // On PATH, nothing more to say.
-  const on = await r.sh(`PATH=${join(r.home, ".local/bin")}:/usr/bin:/bin sh "$INSTALLER" --join http://hub:4790 --code c`);
-  expect(on.code).toBe(3);
-  expect(on.stderr).not.toContain("isn't on this shell's PATH");
 });
 
 // Without a terminal it prints the commands instead, and the line it prints for a join brings the code too, on su's

@@ -53,26 +53,6 @@ describe("the app log", () => {
     now += 60_000;
     expect(log.write({ source: "window", what: "a minute later" })).toBe(true);
   });
-
-  it("tells its listeners each entry it takes, even one the disk refused, and none past the rate", () => {
-    const dir = temp();
-    const log = new AppLog(join(dir, "app.log"), { version: "1", now: () => 0 });
-    const heard: string[] = [];
-    const stop = log.onWrite((entry) => void heard.push(entry.what));
-    log.onWrite(() => {
-      throw new Error("a listener's own failure");
-    });
-    for (let i = 0; i < 25; i++) log.write({ source: "window", what: `loop ${String(i)}` });
-    expect(heard).toHaveLength(20);
-    // A log whose folder is a file can't write; its entry is still heard.
-    const refused = new AppLog(join(dir, "app.log", "nested.log"), { version: "1" });
-    refused.onWrite((entry) => void heard.push(entry.what));
-    expect(refused.write({ source: "main", what: "disk full" })).toBe(false);
-    expect(heard.at(-1)).toBe("disk full");
-    stop();
-    log.write({ source: "main", what: "after stop" });
-    expect(heard).not.toContain("after stop");
-  });
 });
 
 describe("Copy Diagnostics", () => {

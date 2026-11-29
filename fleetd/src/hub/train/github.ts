@@ -2,7 +2,6 @@
 // rebasing a PR's branch, batch branches built by merges, patch ids, check runs on a head, the `fleetd/train` commit
 // status, the pinned squash merge, and recently merged PRs, to report merges outside it. The train runs no git of its
 // own but `git patch-id`.
-import { GH_FLOOR } from "../doctor/checks.ts";
 import type { CiInfo } from "../../shared/contracts.ts";
 import { type GhOut, type GhRunner, GhStartError } from "./gh.ts";
 import { type FreshLike, freshGithub, parseMs } from "./seams.ts";
@@ -751,12 +750,6 @@ export class TrainGitHub {
         throw new GhError("unavailable", `rebasing ${repo}#${n}: ${limitText(reset)} (${why})`, reset);
       }
       this.missed(path, why);
-      // A gh from before `pr update-branch` (Ubuntu's and Debian's own) knows neither it nor --rebase.
-      if (/unknown (flag|command)/i.test(why)) {
-        throw GhError.failed(
-          `rebasing ${repo}#${n} on GitHub failed: the workspace's gh is too old for gh pr update-branch, which needs gh ${GH_FLOOR.join(".")} or newer (fleetd doctor says how to install it; gh said: ${why})`,
-        );
-      }
       throw GhError.failed(`rebasing ${repo}#${n} on GitHub failed: ${why}`);
     }
     this.reached(path);

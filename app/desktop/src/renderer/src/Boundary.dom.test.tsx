@@ -33,30 +33,3 @@ it("the whole app's card doesn't promise a working rest of the app, and confirms
   expect(copy).toHaveBeenCalledOnce();
   expect(host.textContent).toContain("Copied the details");
 });
-
-// Email S3: a crash card said Copy details, never where to send them.
-it("an error card's Report a problem hands main the error's details for a mail to support", async () => {
-  const reportProblem = vi.fn(() => Promise.resolve());
-  vi.stubGlobal("fleetd", { version: "1.0.0", platform: "darwin", app: { logError: () => Promise.resolve(), reportProblem } });
-  vi.spyOn(console, "error").mockImplementation(() => undefined);
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  const host = document.createElement("div");
-  document.body.append(host);
-  await act(async () => {
-    createRoot(host).render(
-      <Boundary part="the chat">
-        <Throws />
-      </Boundary>,
-    );
-    await Promise.resolve();
-  });
-  const button = [...host.querySelectorAll("button")].find((b) => b.textContent === "Report a problem");
-  await act(async () => {
-    button?.click();
-    await Promise.resolve();
-  });
-  expect(reportProblem).toHaveBeenCalledOnce();
-  const [details] = reportProblem.mock.calls[0] as unknown as [string];
-  expect(details).toContain("Part: the chat");
-  expect(details).toContain("boom");
-});

@@ -94,7 +94,6 @@ export type HostedPins = {
  * bump of TESTED adds its line here. */
 export const CLAUDE_LINUX_X64: Readonly<Record<string, string>> = {
   "2.1.314": "4487042b4c4f5d88d4568f68ae98aae0b1ffae58864cf57fb868641bc5f84594",
-  "2.1.332": "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026",
 };
 export const CLAUDE_DOWNLOADS = "https://downloads.claude.ai/claude-code-releases";
 /** Where every hosted template has its Claude Code, which a hosted start runs (node/place/hosted.ts BOX_CLAUDE): its

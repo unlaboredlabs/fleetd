@@ -15,17 +15,12 @@ const devCsp = (): Plugin => ({
   transformIndexHtml: (html) => html.replace(/(http-equiv="Content-Security-Policy"\s+content=")[^"]*"/u, `$1${CSP_DEV}"`),
 });
 
-// The licences of what each bundle carries (Vite's build.license), written beside it and shipped with the app in
-// Resources/licenses (electron-builder.yml), since bundling strips the packages' own LICENSE files.
-const license = { fileName: "licenses.md" };
-
 export default defineConfig({
   // zod and ws are bundled: loading zod's ESM build file by file took ~25 ms of startup, and ws's CommonJS files ~6 ms more.
-  main: { build: { license, externalizeDeps: { exclude: ["zod", "ws"] } } },
+  main: { build: { externalizeDeps: { exclude: ["zod", "ws"] } } },
   // A sandboxed preload can't require anything but `electron`, so it is one self-contained CommonJS file.
   preload: {
     build: {
-      license,
       externalizeDeps: false,
       rollupOptions: { output: { format: "cjs", entryFileNames: "[name].cjs" } },
     },
@@ -38,6 +33,6 @@ export default defineConfig({
     plugins: [react(), devCsp(), pdfjsDecoders(), preloadChunks({ entries: ["src/renderer/ui/markdown/MarkdownBody.tsx"], fonts: /Geist-(Regular|SemiBold)-basic-/u })],
     // The FLEETD_RECORD encoder is a page of its own (src/main/instrument/record.ts); nothing else loads it.
     // Minified: a third of the code for the renderer to parse at launch.
-    build: { license, minify: true, rollupOptions: { input: { index: resolve(import.meta.dirname, "src/renderer/index.html"), recorder: resolve(import.meta.dirname, "src/renderer/demo/recorder.html") } } },
+    build: { minify: true, rollupOptions: { input: { index: resolve(import.meta.dirname, "src/renderer/index.html"), recorder: resolve(import.meta.dirname, "src/renderer/demo/recorder.html") } } },
   },
 });

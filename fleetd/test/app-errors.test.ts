@@ -74,18 +74,6 @@ test("a report the schema doesn't admit is refused, and nothing is logged", asyn
   expect(warned).toHaveLength(0);
 });
 
-test("the desktop and web apps' reports land the same way, their window without a phone's folded or not", async () => {
-  const kit = testHub();
-  const laptop = kit.device([{ role: "admin", machines: "*" }], undefined, "Ada's Mac");
-  const desktop = report({ platform: "mac", build: "0.9.66", window: "1512x956", screen: "#/project/…", update: undefined, device: undefined, os: "darwin 25.1.0" });
-  const out = await kit.call<AppErrorReportOutput>(laptop, "app_error_report", { errors: [desktop, report({ platform: "web", build: "4f2c1d0", window: "1280x800", update: undefined, os: undefined, device: undefined })] });
-  expect(out.kept).toBe(2);
-  expect(warned[0]).toContain(": TypeError: undefined is not a function | screen #/project/… | window 1512x956 | build 0.9.66 | mac darwin 25.1.0 |");
-  expect(warned[1]).toContain("| window 1280x800 | build 4f2c1d0 | web |");
-  // A platform the contract doesn't name is refused.
-  await expect(kit.call(laptop, "app_error_report", { errors: [report({ platform: "beos" as AppErrorReport["platform"] })] })).rejects.toThrow();
-});
-
 test("the log line keeps to one line whatever the message holds", () => {
   const line = logLine(report({ message: "Error:\n  two\tlines", stack: "" }), "phone");
   expect(line).toBe("app error from phone: Error: two lines | screen Chats | narrow 466x678 | build 115 update embedded | ios 27.1 iPhone19,4 | at 2026-11-26T19:18:20.000Z");

@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-// The first run on a team of fleetd cloud in the desktop app: one the account brought opens on Get started, as in the
-// web app (start.dom.test.tsx has its page). A team paired with a code (no sign-in's word on it, only its hub_info's)
-// with nothing to run agents on opens on Where agents run for its owner alone; hosted sandboxes connected there ask
-// for Claude until an account reaches them, and say why, with Try again, once they don't get ready within the wait.
+// The first run on a team of fleetd cloud with nothing to run agents on yet: its owners and admins land on Where agents
+// run, unless this device joined the team by an invitation (decision hosted.invites-need-accept); hosted sandboxes
+// connected there ask for Claude until an account reaches them, and say why, with Try again, once they don't get ready
+// within the wait. A team paired with a code (no sign-in's word on it, only its hub_info's) opens there for its owner
+// alone.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -77,18 +78,11 @@ const render = async (entry: { cloud?: true; invited?: true }) => {
 };
 
 const screen = () => host.querySelector("[data-screen]")?.getAttribute("data-screen");
-/** Waits for the screen the hub's answers lead to: billing is read after hub_info. */
-const until = async (shown: string) => {
-  for (let i = 0; i < 100 && screen() !== shown; i++) await act(() => new Promise((r) => setTimeout(r, 10)));
-  expect(screen()).toBe(shown);
-};
 
 beforeEach(() => {
   resetServes();
   calls = [];
   me = undefined;
-  // A team with no plan or credits: nothing runs its agents yet.
-  vi.stubGlobal("fleetd", { platform: "linux", cloud: { billing: () => Promise.resolve({ ok: true, billing: BILLING_SAMPLES.none }) } });
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -96,27 +90,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Launch blocker: signing up in the Mac app showed only Connect this computer, never fleetd's computers or a way on.
-it("a team the account brought opens on Get started in the desktop app, never on Connect a computer alone", async () => {
-  window.history.replaceState(null, "", "/");
+// First: Where agents run, once open on a hub, stays open for the page (ConnectComputer `opened`).
+it("a team on a plan with no computer of its own can run its agents on fleetd's computers: Get started, never Connect a computer", async () => {
+  vi.stubGlobal("fleetd", { platform: "linux", cloud: { billing: () => Promise.resolve({ ok: true, billing: { ...BILLING_SAMPLES.plan, providedOn: true } }) } });
   const stop = await render({ cloud: true });
+  await act(() => new Promise((r) => setTimeout(r, 0)));
   expect(screen()).not.toBe("setup.machine");
-  expect(window.location.hash).toBe("#/start");
+  expect(host.textContent).toContain("Add a bot");
   stop();
 });
 
-it("a team this device joined by invitation opens on Get started too", async () => {
-  window.history.replaceState(null, "", "/");
+it("a team of the person's own opens on Connect a computer", async () => {
+  const stop = await render({ cloud: true });
+  expect(screen()).toBe("setup.machine");
+  stop();
+});
+
+it("a team this device joined by invitation never opens on Connect a computer: Get started instead", async () => {
   const stop = await render({ cloud: true, invited: true });
+  expect(screen()).not.toBe("setup.machine");
   expect(host.textContent).not.toContain("Connect this computer");
-  expect(window.location.hash).toBe("#/start");
+  expect(host.textContent).toContain("Add a bot");
   stop();
 });
 
 it("a team paired with a code opens on Connect a computer for its owner alone: an admin who didn't make it gets Get started", async () => {
   me = { role: "owner" };
   let stop = await render({});
-  await until("setup.machine");
+  expect(screen()).toBe("setup.machine");
   stop();
   act(() => root.unmount());
   host.remove();
@@ -128,9 +129,7 @@ it("a team paired with a code opens on Connect a computer for its owner alone: a
 });
 
 it("hosted sandboxes connected with no Claude account that reaches them: Connect Claude, never that agents run there", async () => {
-  me = { role: "owner" };
-  const stop = await render({});
-  await until("setup.machine");
+  const stop = await render({ cloud: true });
   const runner = {
     machineId: "hosted",
     name: "Hosted sandboxes",
@@ -161,9 +160,7 @@ it("hosted sandboxes that don't get ready within the wait say why, the fix and T
   const was = HOSTED_WAIT.ms;
   HOSTED_WAIT.ms = 50;
   try {
-    me = { role: "owner" };
-    const stop = await render({});
-    await until("setup.machine");
+    const stop = await render({ cloud: true });
     // Stuck coming up: the hub's start words, which aren't a reason to show.
     const runner = { machineId: "hosted", name: "Hosted sandboxes", runner: true, status: "degraded", degradedReason: "checking the node's runner", lastSeenAt: "2026-11-18T00:00:00Z", nodeVersion: "1.0.0" };
     await act(async () => {

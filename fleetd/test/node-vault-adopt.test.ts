@@ -118,17 +118,12 @@ test("vault_adopt hands every variable and sink to the hub sealed, in both runti
   ]);
   // Sealed to the hub alone: this node's own key doesn't open them.
   expect(boxKey.open(Buffer.from(String(answer.vars[0].sealed), "base64"))).toBeNull();
-  // What it couldn't read is named by its file, never by a value; the files keep every variable, a plain secret from
-  // before now sealed to the node's own box key (security S4), so no search over the node's home prints it.
+  // What it couldn't read is named by its file, never by a value; the files stay as they were.
   const log = lines.join("\n");
   expect(log).toContain("broken.json left out");
   expect(log).toContain(`${join(work, "gone.pem")} left out`);
   expectClean("the node's log", log);
-  const after = readFileSync(join(nodeHome, "project-env", "p1.json"), "utf8");
-  expect(after).not.toContain(PROJECT_SECRET);
-  const kept = JSON.parse(after).vars;
-  expect(kept.API_URL).toEqual(JSON.parse(before).vars.API_URL);
-  expect(new TextDecoder().decode(boxKey.open(Buffer.from(kept.STRIPE_KEY.sealed, "base64"))!)).toBe(PROJECT_SECRET);
+  expect(readFileSync(join(nodeHome, "project-env", "p1.json"), "utf8")).toBe(before);
   // A key that isn't one is refused.
   const bad = await service.handle({ id: "bad", call: { op: "vault_adopt", to: "AAAA" } as never });
   expect(JSON.stringify(bad.result)).toContain("not 32 bytes");

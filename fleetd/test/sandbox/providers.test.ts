@@ -12,7 +12,7 @@ import { SAVE_MS, STEP_MS, TYPES, typeFor } from "../../src/sandbox/providers/bo
 import { DEFAULT_SIZE, SIZES } from "../../src/sandbox/providers/common.ts";
 import { CLAUDE_LINUX_X64, CLAUDE_PATH, hosted, hostedCheck, parse, templateName } from "../../src/sandbox/providers/recipe.ts";
 import { TESTED } from "../../src/node/runner/claude_pins.ts";
-import { envFile, launcher, NO_SMTP } from "../../src/sandbox/providers/shell.ts";
+import { envFile, launcher } from "../../src/sandbox/providers/shell.ts";
 
 const running: StandIn[] = [];
 afterEach(() => {
@@ -100,50 +100,6 @@ for (const id of ["boat"] as const) {
       const at = /\/tmp\/\.fleetd-env-[0-9a-f-]+/.exec(command)![0];
       expect(command).toContain(`. '\\''${at}'\\'' && rm -f '\\''${at}'\\''`);
       expect(new TextDecoder().decode(s.files.get(at))).toBe(envFile({ FLEETD_BOX_SECRET: "s3cret value'x", GH_TOKEN: "ghs_abc" }));
-    });
-
-    test("a box takes only the supplier's own inbound connections; an account that may not set it still gets a box", async () => {
-      const { s, p } = make(id);
-      const b = await create(p);
-      expect(s.boxes.get(b.id).req.network).toEqual({ inbound: "boat-only" });
-      const { s: t, p: q } = make(id);
-      t.fail({ path: /^POST \/api\/v1\/sandboxes$/, status: 403, body: { ok: false, code: "api_key_action_forbidden", message: "network.write" } });
-      const open = await create(q, "sess-2");
-      expect(t.boxes.get(open.id).req.network).toBeUndefined();
-      // Asked once: the next box is made open at once.
-      const posts = () => t.calls.filter((c) => c.method === "POST" && /\/sandboxes$/.test(c.path)).length;
-      const before = posts();
-      await create(q, "sess-3");
-      expect(posts()).toBe(before + 1);
-      // Any other refusal is the create's own.
-      const { s: u, p: r } = make(id);
-      u.fail({ path: /^POST \/api\/v1\/sandboxes$/, status: 402, body: { ok: false, code: "billing_required", message: "billing" } });
-      expect((await create(r).catch((e) => e)).reason).toBe("billing");
-    });
-
-    test("every start refuses outbound mail on port 25 first, once, and goes on where it can't", async () => {
-      const { s, p } = make(id);
-      const b = await create(p);
-      await p.start(b.id, { argv: ["fleetd", "sandbox-guest"], env: {} });
-      expect(s.boxes.get(b.id).commands.at(-1).command).toStartWith(`sh -c '{ ${NO_SMTP.replaceAll("'", `'\\''`)}; } && exec`);
-      // Run as a box would, with a stand-in sudo and iptables that note what they are asked.
-      const dir = mkdtempSync(join(tmpdir(), "no-smtp-"));
-      try {
-        const log = join(dir, "log");
-        writeFileSync(join(dir, "sudo"), `#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n`, { mode: 0o755 });
-        writeFileSync(join(dir, "iptables"), `#!/bin/sh\necho "$*" >> ${log}\n[ "$1" = -C ] && grep -q -- '^-I' ${log} && exit 0\n[ "$1" = -C ] && exit 1\nexit 0\n`, { mode: 0o755 });
-        const env = { PATH: `${dir}:/usr/bin:/bin` };
-        for (let i = 0; i < 2; i++) expect(Bun.spawnSync(["sh", "-c", NO_SMTP], { env }).exitCode).toBe(0);
-        expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
-          "-C OUTPUT -p tcp --dport 25 -j REJECT",
-          "-I OUTPUT -p tcp --dport 25 -j REJECT",
-          "-C OUTPUT -p tcp --dport 25 -j REJECT",
-        ]);
-        // No sudo that works: the start goes on.
-        expect(Bun.spawnSync(["/bin/sh", "-c", `${NO_SMTP} && echo on`], { env: { PATH: "/nonexistent" } }).stdout.toString()).toBe("on\n");
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
     });
 
     test("the guest's port as a byte stream: the provider's access header and fleetd's secret", async () => {

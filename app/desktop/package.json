@@ -55,7 +55,7 @@
     "@types/ws": "8.18.2",
     "@vitejs/plugin-react": "6.1.2",
     "ajv": "8.20.0",
-    "electron": "44.11.6",
+    "electron": "44.9.0",
     "electron-builder": "26.15.3",
     "electron-vite": "6.0.0",
     "esbuild": "0.28.2",

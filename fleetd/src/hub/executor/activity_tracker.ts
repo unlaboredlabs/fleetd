@@ -37,24 +37,11 @@ export function jsTake(s: string, max: number): string {
 
 /** The assistant text streaming now: its message, its last TEXT_TAIL_CHARS, and how many characters came in all. */
 export class StreamText {
-  /** Its words so far, counted as they come (decision J: "Writing… 120 words" while a long reply streams). */
-  words = 0;
-  private inWord = false;
-
   constructor(
     readonly messageId: string,
     public tail = "",
     public total = 0,
   ) {}
-
-  /** Counts the words `append` starts: one where a run of non-space characters begins, across deltas. */
-  count(append: string): void {
-    for (const c of append) {
-      const space = /\s/u.test(c);
-      if (!space && !this.inWord) this.words++;
-      this.inWord = !space;
-    }
-  }
 
   /** What came after the first `sent` characters, as far as the tail still has it. */
   since(sent: number): string {
@@ -143,7 +130,6 @@ export class ActivityTracker {
         if (this.streaming?.messageId !== event.messageId) this.streaming = new StreamText(event.messageId);
         const text = this.streaming;
         text.total += chars;
-        text.count(event.append);
         text.tail += event.append;
         const kept = [...text.tail];
         if (kept.length > TEXT_TAIL_CHARS) text.tail = kept.slice(kept.length - TEXT_TAIL_CHARS).join("");
@@ -228,8 +214,7 @@ export class ActivityTracker {
     if (this.activeRun === undefined) return undefined;
     const last = this.lastDeltaMs;
     if (last !== undefined && this.writingSinceMs !== undefined && nowMs - last <= WRITING_FOR_MS) {
-      const words = this.streaming?.words ?? 0;
-      return at(words > 0 ? { kind: "writing", words } : { kind: "writing" }, this.writingSinceMs);
+      return at({ kind: "writing" }, this.writingSinceMs);
     }
     const since = last === undefined ? this.quietSinceMs : Math.max(this.quietSinceMs, last + WRITING_FOR_MS);
     return at({ kind: "thinking" }, since);

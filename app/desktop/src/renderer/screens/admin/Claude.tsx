@@ -110,7 +110,7 @@ function HubKey({ api, pause, children }: { api: ClaudeHubApi | undefined; pause
   return (
     <SettingsRow
       title={"Workspace API key"}
-      hint="From the Claude Console. fleetd never shows it again, but agents hold it while they run, so make a key for fleetd alone."
+      hint="From the Claude Console. fleetd never shows it again, and no agent sees it."
       line={api === undefined ? null : `${sealedLine(api.sealedOn)}${api.endpoint === undefined ? "" : ` Through ${api.endpoint}.`}`}
       control={
         api === undefined ? undefined : (

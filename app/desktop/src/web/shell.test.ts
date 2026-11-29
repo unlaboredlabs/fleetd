@@ -4,7 +4,7 @@ import type { HubFrame } from "../shared/hub";
 import type { ConnectionEvents, Transport } from "../main/hub/link";
 import { createWebShell, followBrowser, followFreshBuild, frameUrl, NEEDS_DESKTOP, platformOf, SLEEP_GAP_MS, SLEEP_TICK_MS, socketUrl, type WebDeps } from "./shell";
 import type { WebHub } from "./hub";
-import { teamHubId, type WebSession } from "./session";
+import type { WebSession } from "./session";
 
 const ORIGIN = "https://app.fleetd.dev";
 const SESSION: WebSession = {
@@ -336,25 +336,6 @@ describe("the web shell", () => {
     expect(stored.has("fleetd.web.ended")).toBe(false);
   });
 
-  it("goes to Sign in, not to a session that ended, though Sign out's sockets close before it answers", async () => {
-    let answer: (r: Response) => void = () => undefined;
-    const { api, calls, sockets, went, stored } = setup((path) => {
-      if (path === "/web/sign-out") return new Promise<Response>((resolve) => (answer = resolve));
-      return path === "/web/session" ? new Response(null, { status: 401 }) : new Response(null, { status: 404 });
-    });
-    api.hub.subscribe(ACME, () => undefined);
-    const signingOut = api.cloud.signOut();
-    await vi.waitFor(() => expect(calls.some((c) => c.path === "/web/sign-out")).toBe(true));
-    // fleetd cloud ends the session and closes the sockets, then answers.
-    sockets[0]?.events.onClose(4401, "unauthorized");
-    await vi.runAllTimersAsync();
-    answer(new Response(null, { status: 204 }));
-    expect(await signingOut).toEqual({ kept: [] });
-    await vi.runAllTimersAsync();
-    expect(went).toEqual(["/"]);
-    expect(stored.has("fleetd.web.ended")).toBe(false);
-  });
-
   it("starts the page again when the session's teams changed since", async () => {
     const { api, sockets, went } = setup(() => json({ email: SESSION.email, teams: SESSION.teams.slice(1) }));
     api.hub.subscribe(ACME, () => undefined);
@@ -374,24 +355,6 @@ describe("the web shell", () => {
     const body = typeof posted?.init?.body === "string" ? posted.init.body : "";
     expect(body).toMatch(/^<!doctype html><script>/u);
     expect(body).toContain(`key: "${"ab".repeat(16)}"`);
-  });
-
-  it("has the team frame a report by reference, uploading nothing, and uploads it to a cloud that can't", async () => {
-    const team = SESSION.teams[0]?.id ?? "";
-    const source = { projectRef: { machineId: "devbox", projectId: "p1" }, name: "sweep-report", version: 3 };
-    const byRef = setup((path) => (path === `/t/${team}/web/frames/ref` ? json({ url: "https://acme.fleetd.dev/frames/ref" }) : new Response(null, { status: 404 })));
-    expect(await byRef.api.artifactFrame("<p>big</p>", ACME, source)).toEqual({ url: "https://acme.fleetd.dev/frames/ref", key: "ab".repeat(16) });
-    expect(byRef.calls).toHaveLength(1);
-    expect(JSON.parse(byRef.calls[0]?.init?.body as string)).toEqual({ ...source, key: "ab".repeat(16) });
-    expect(header(byRef.calls[0]?.init, "content-type")).toBe("application/json");
-    // An older cloud has no such path: the page goes up as before.
-    const older = setup((path) => (path === `/t/${team}/web/frames` ? json({ url: "https://acme.fleetd.dev/frames/abc" }) : new Response(null, { status: 404 })));
-    expect(await older.api.artifactFrame("<p>big</p>", ACME, source)).toEqual({ url: "https://acme.fleetd.dev/frames/abc", key: "ab".repeat(16) });
-    expect(older.calls.map((c) => c.path)).toEqual([`/t/${team}/web/frames/ref`, `/t/${team}/web/frames`]);
-    // Signed out is signed out, with nothing uploaded.
-    const out = setup(() => new Response(null, { status: 401 }));
-    await expect(out.api.artifactFrame("<p>big</p>", ACME, source)).rejects.toThrow(/Signed out/u);
-    expect(out.calls).toHaveLength(1);
   });
 
   it("refuses a report frame the cloud would serve on the web app's own origin", async () => {
@@ -498,25 +461,6 @@ describe("the web shell", () => {
     const t = setup();
     await t.api.app.sessionWindow({ machineId: "devbox", projectId: "p1", session: "s1", hub: ACME });
     expect(t.opened).toEqual([`/#/session/devbox/p1/s1?at=${ACME}`]);
-  });
-
-  it("sends a caught error to the workspace the screen names, scrubbed, once", async () => {
-    const t = setup();
-    const side = teamHubId(SESSION.teams[1]?.id ?? "");
-    t.api.hub.subscribe(side, () => undefined);
-    const socket = t.sockets[0];
-    if (socket === undefined) throw new Error("no socket");
-    socket.events.onOpen();
-    socket.events.onText(JSON.stringify({ t: "ready", protocol: 1 }));
-    const error = { what: "the conversation", name: "TypeError", message: "x is undefined in \"a message the person typed, word for word\"", stack: "TypeError: x\n    at Chat (https://app.fleetd.dev/assets/main-a1.js:1:2)", route: `#/project/devbox/p1?at=${side}` };
-    await t.api.app.logError(error);
-    await t.api.app.logError(error);
-    await vi.advanceTimersByTimeAsync(0);
-    const sent = socket.sent.filter((f) => f["t"] === "call" && f["tool"] === "app_error_report");
-    expect(sent).toHaveLength(1);
-    const report = (sent[0]?.["input"] as { errors: Array<Record<string, unknown>> }).errors[0];
-    expect(report).toMatchObject({ platform: "web", fatal: false, screen: "#/project/…", message: 'the conversation: TypeError: x is undefined in "…"' });
-    expect(report?.["stack"]).toBe("at Chat (https://app.fleetd.dev/assets/main-a1.js:1:2)");
   });
 
   it("saves a chat's file as a download, never opened in a tab of this origin", async () => {

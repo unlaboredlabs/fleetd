@@ -54,7 +54,7 @@ const compiled: Compiled[] = ROUTES.map(([method, path, route]) => ({ method, ro
 /** What escapes a route (and Bun.serve's own failures): logged, and answered `failed` as JSON. */
 export function onError(error: Error): Response {
   console.error("workspace http:", error);
-  return json(internalError(error).toJSON(), 500);
+  return json(internalError().toJSON(), 500);
 }
 
 /** The path's `{name}` segments, decoded; undefined when one isn't valid percent-encoding. */
@@ -107,7 +107,7 @@ export function serve(hub: Hub, tools: Registry, port = hub.config.listen.port):
             return json({ code: "failed", message: error.message, fix: "Use the Rust workspace for this for now." }, 501);
           }
           console.error(`workspace http ${req.method} ${path}:`, error);
-          return json(internalError(error).toJSON(), 500);
+          return json(internalError().toJSON(), 500);
         }
       }
       return new Response(null, { status: 404 });

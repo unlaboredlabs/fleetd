@@ -1,6 +1,5 @@
-// `app_error_report`: the apps' errors into the workspace's own log, one line each, so the next crash says where it
-// happened (the screen, the build, folded or not on a phone, the stack) without anyone sending Apple's report; the
-// desktop and web apps' too, which have no crash report of their own. Nothing is kept
+// `app_error_report`: the phone app's errors into the workspace's own log, one line each, so the next crash says where
+// it happened (the screen, the build, folded or not, the stack) without anyone sending Apple's report. Nothing is kept
 // past the log. A key sends at most REPORTS_PER_HOUR in an hour; the rest are counted, not logged. On fleetd's own
 // workspace each one also counts against the over-the-air update it ran, which is pulled when they spike (pull.ts).
 import { join } from "node:path";
@@ -17,8 +16,7 @@ const HOUR_MS = 3_600_000;
 export const logLine = (report: AppErrorReport, from: string): string => {
   const where = [
     report.screen === undefined ? undefined : `screen ${report.screen}`,
-    // Folded or not says something of a phone only.
-    report.platform === "ios" || report.platform === "android" ? `${report.wide ? "wide" : "narrow"} ${report.window}` : `window ${report.window}`,
+    `${report.wide ? "wide" : "narrow"} ${report.window}`,
     `build ${report.build}${report.update === undefined ? "" : ` update ${report.update}`}`,
     [report.platform, report.os, report.device].filter((p) => p !== undefined).join(" "),
     `at ${report.at}`,

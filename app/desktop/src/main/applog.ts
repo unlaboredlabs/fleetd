@@ -1,8 +1,7 @@
 // The app's own log: errors from main and the window, in the OS log directory (macOS ~/Library/Logs/fleetd/app.log,
 // Linux $XDG_STATE_HOME/fleetd/app.log). Each entry is an error's message and stack, the app version and the route,
 // scrubbed (shared/scrub.ts): never secrets, keys, message bodies or pasted text. It rotates past LOG_MAX_BYTES, keeping
-// one previous file, so it never grows past twice that. Each entry written also goes to `onWrite`'s listeners: the
-// person's workspace takes it as a report (main/ipc.ts, shared/errorReport.ts).
+// one previous file, so it never grows past twice that.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { HubState } from "../shared/hub";
@@ -28,7 +27,6 @@ export class AppLog {
   readonly #maxBytes: number;
   readonly #now: () => number;
   #window = { minute: 0, count: 0 };
-  readonly #listeners = new Set<(entry: LogEntry) => void>();
 
   constructor(file: string, opts: { version: string; home?: string; maxBytes?: number; now?: () => number }) {
     this.file = file;
@@ -49,29 +47,14 @@ export class AppLog {
     const route = entry.route === undefined ? "" : ` ${routeShape(entry.route)}`;
     const head = `${new Date(now).toISOString()} ${entry.source} v${this.#version}${route}: ${scrub(entry.what, this.#home)}`;
     const body = entry.error === undefined ? "" : `\n${errorText(entry.error, this.#home).replace(/^/gmu, "  ")}`;
-    let written = true;
     try {
       mkdirSync(dirname(this.file), { recursive: true });
       if (existsSync(this.file) && statSync(this.file).size >= this.#maxBytes) renameSync(this.file, `${this.file}.1`);
       appendFileSync(this.file, `${head}${body}\n`, { mode: 0o600 });
+      return true;
     } catch {
-      written = false;
+      return false;
     }
-    // Over the window's rate it returned above, unheard; one the disk refused is heard all the same.
-    for (const listener of this.#listeners) {
-      try {
-        listener(entry);
-      } catch {
-        // A listener's failure is never the log's.
-      }
-    }
-    return written;
-  }
-
-  /** Hears each entry written from now on; the returned function stops it. */
-  onWrite(listener: (entry: LogEntry) => void): () => void {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
   }
 
   /** The file as a person would read it: the home directory as `~`. */

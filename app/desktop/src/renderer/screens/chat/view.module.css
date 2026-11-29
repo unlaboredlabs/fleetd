@@ -942,13 +942,3 @@ span.changeUndo {
 .say:empty {
   display: none;
 }
-
-/* Words for a screen reader only: the lead's replies as they land (ChatScreen's LeadHeard). */
-.srOnly {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}

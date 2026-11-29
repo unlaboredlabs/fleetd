@@ -4,9 +4,7 @@
 // things stand. Last, About: fleetd's privacy policy, terms and support, each opened in the browser (shared/legal.ts).
 import { useEffect, useState } from "react";
 import { LEGAL_PAGES } from "../../../shared/legal";
-import { knownVersion, versionLabel } from "../../../shared/updates";
-import { useData, useHasData } from "../../src/data/react";
-import { canSeeThrough, Segmented, Text, THEME_MODES, useSeeThrough, useTheme } from "../../ui";
+import { canSeeThrough, Segmented, THEME_MODES, useSeeThrough, useTheme } from "../../ui";
 import { useServes } from "../admin/role";
 import { useUpdateStatus } from "../updates/hooks";
 import { UpdateStatus } from "../updates/UpdateStatus";
@@ -43,46 +41,17 @@ export function General() {
 }
 
 /**
- * Which fleetd this is, for support and to check an update came through: this app's own version (the desktop app's),
- * and the workspace's, as it says in its ready frame. Then where updates stand, in the same words as Hub › Machines ›
- * Updates: an admin updates everything from either. On the web on fleetd cloud, no status: the team updates itself
- * and the page has no update of its own.
+ * Where updates stand, in the same words as Hub › Machines › Updates: an admin updates everything from either. On the
+ * web on fleetd cloud, nothing: the team updates itself and the page has no update of its own.
  */
 function Versions() {
   const status = useUpdateStatus();
   const updates = useServes("hub_update");
-  const has = useHasData();
-  const app = onWeb() ? undefined : window.fleetd.version;
-  const said = !onWeb() || updates;
-  const own = app !== undefined && knownVersion(app);
-  if (!said && !own && !has) return null;
+  if (onWeb() && !updates) return null;
   return (
     <SettingsSection title="Version" reveal="general.updates">
-      {said ? <UpdateStatus status={status} /> : null}
-      {own ? <VersionRow which="app" title="This app" version={app} /> : null}
-      {has ? <WorkspaceVersion /> : null}
+      <UpdateStatus status={status} />
     </SettingsSection>
-  );
-}
-
-/** The workspace's fleetd, as its ready frame says it; nothing from a workspace that hasn't said, or a local build. */
-function WorkspaceVersion() {
-  const version = useData((d) => (d.hub.phase === "live" ? d.hub.version : undefined));
-  return version !== undefined && knownVersion(version) ? <VersionRow which="workspace" title="Workspace" version={version} /> : null;
-}
-
-/** "fleetd 0.9.63 · Nov 28", copyable, for support. */
-function VersionRow({ which, title, version }: { which: string; title: string; version: string }) {
-  return (
-    <SettingsRow
-      title={title}
-      data={{ "data-version": which }}
-      control={
-        <Text size="sm" tone="quiet" tabular className={s.versionNumber}>
-          {`fleetd ${versionLabel(version)}`}
-        </Text>
-      }
-    />
   );
 }
 

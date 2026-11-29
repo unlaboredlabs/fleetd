@@ -6,16 +6,15 @@
 // Providers (what agents run on: Anthropic, Google; Providers.tsx), on a
 // fleetd cloud team Billing once fleetd's computers are on for it (Billing.tsx), the Vault (screens/vault) on a
 // hub that has one, Memory (the person's own, with Import Memory), this phone (its notifications, name and app), fleetd.sh's
-// Privacy Policy, Terms of Service and Support in Safari (App Store 5.1.1(i)) and the Open Source Licences, and Disconnect, which asks first, where it
+// Privacy Policy, Terms of Service and Support in Safari (App Store 5.1.1(i)), and Disconnect, which asks first, where it
 // does something the account's Sign Out doesn't (team.ts disconnectShown).
 import { useFocusEffect, useNavigation, type NavigationProp } from "@react-navigation/native";
-import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import * as Updates from "expo-updates";
 import { useCallback, useEffect, useState } from "react";
-import { ActionSheetIOS, Alert, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { ActionSheetIOS, Alert, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { linkTone, linkWords as statusOf } from "../chatsBar";
 import { WORKSPACE_DELETED, type HubRole } from "../desktop";
 import { useHub, type RootParams, type SettingsParams } from "../hubContext";
@@ -45,21 +44,11 @@ import { pairAgainTitle } from "../hub/pairLink";
 /** Settings' words for fleetd.sh's pages, in iOS's title case. */
 const LEGAL_TITLES = { privacy: "Privacy Policy", terms: "Terms of Service", support: "Support" } as const;
 
-/** What the running JavaScript is: the build's own, or an update over the air, when it was made and its id's start
- * (which the phone's error reports name). */
+/** What the running JavaScript is: the build's own, or an update over the air and when it was made. */
 const updateWords = (): string => {
   if (!Updates.isEnabled) return "Off";
   if (Updates.isEmbeddedLaunch || Updates.createdAt === null) return "Built in";
-  const made = Updates.createdAt.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-  return Updates.updateId === null ? made : `${made} · ${Updates.updateId.slice(0, 8)}`;
-};
-
-/** The build, as TestFlight and the App Store name it, "0.9.214 (214)": from its own Info.plist, never the
- * JavaScript's config, which an update over the air brings from where it was made. */
-const appVersion = (): string | undefined => {
-  const version = Application.nativeApplicationVersion ?? Constants.expoConfig?.version;
-  const build = Application.nativeBuildVersion;
-  return version === undefined || build === null || build === "" ? version : `${version} (${build})`;
+  return Updates.createdAt.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 };
 
 /** A role as the person reads it; one a newer hub has that this app doesn't know reads as a member's. */
@@ -112,6 +101,7 @@ export function Settings() {
     }, [asksBilling, paired]),
   );
   const hub = state.hub;
+  const version = Constants.expoConfig?.version;
   // A tap shows the hub's whole version, as iOS's About shows its build.
   const [wholeVersion, setWholeVersion] = useState(false);
 
@@ -178,17 +168,15 @@ export function Settings() {
   const versionShown = hub.phase === "live" && hub.version !== undefined && paired.cloud !== true;
   // Up to date with nothing more to say: the Version row says so, rather than a section holding one row.
   const current = merelyCurrent(useUpdateStatus());
-  // At the accessibility text sizes the photo goes above the name and role, which get the card's whole width.
-  const big = useWindowDimensions().fontScale >= 1.35;
   const picture = <Avatar person name={name} size={58} picture={me === undefined ? undefined : { personId: me, avatar: state.meAvatar }} />;
 
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={{ paddingBottom: space.xxl }}>
-      <View style={[styles.card, styles.me, big && styles.meStacked, { backgroundColor: t.cell }]}>
+      <View style={[styles.card, styles.me, { backgroundColor: t.cell }]}>
         {me === undefined || state.meName === undefined ? (
           <>
             {picture}
-            <View style={[styles.meText, big && styles.meTextStacked]} accessible accessibilityLabel={name}>
+            <View style={styles.meText} accessible accessibilityLabel={name}>
               <Text style={[styles.name, { color: t.label }]} numberOfLines={1}>
                 {name}
               </Text>
@@ -199,7 +187,7 @@ export function Settings() {
             <Pressable accessibilityRole="button" accessibilityLabel="Your photo" accessibilityHint="Chooses or removes your photo." hitSlop={8} onPress={onMe} style={({ pressed }) => pressed && styles.pressed}>
               {picture}
             </Pressable>
-            <MyName saved={state.meName} role={role} big={big} />
+            <MyName saved={state.meName} role={role} />
           </>
         )}
       </View>
@@ -249,8 +237,8 @@ export function Settings() {
       <ListSection header={`This ${DEVICE}`}>
         <ListRow title="Notifications" detail={`Sealed so only this ${DEVICE} reads them`} value={notifications} onPress={onNotifications} />
         <ListRow title="Name" value={Device.deviceName ?? undefined} />
-        <ListRow title="App version" value={appVersion()} selectable />
-        <ListRow title="App update" value={updateWords()} selectable />
+        <ListRow title="App version" value={version} selectable />
+        <ListRow title="App update" value={updateWords()} />
       </ListSection>
       <ListSection>
         {LEGAL_PAGES.map((page) => (
@@ -262,7 +250,6 @@ export function Settings() {
             chevron={false}
           />
         ))}
-        <ListRow title="Open Source Licences" onPress={() => navigation.navigate("Licences")} />
       </ListSection>
       {disconnectShown(paired, cloud !== null && account !== null) ? (
         <ListSection footer={`Signs this ${DEVICE} out of ${paired.hubName} only. Pairing again takes a new code.`}>
@@ -280,7 +267,7 @@ export function Settings() {
  * keyboard still up takes the screen away before the field hears it was left, so going away saves what was typed too;
  * with no field left to say why the hub refused that, an alert does.
  */
-function MyName({ saved, role, big }: { saved: string; role: string | undefined; big: boolean }) {
+function MyName({ saved, role }: { saved: string; role: string | undefined }) {
   const t = useTheme();
   const { session } = useHub();
   const [edit, setEdit] = useState<NameEdit>(atRest);
@@ -302,7 +289,7 @@ function MyName({ saved, role, big }: { saved: string; role: string | undefined;
   useEffect(() => field.named(saved), [field, saved]);
   useEffect(() => () => field.gone(), [field]);
   return (
-    <View style={[styles.meText, big && styles.meTextStacked]}>
+    <View style={styles.meText}>
       <TextInput
         value={shownName(edit, saved)}
         onChangeText={(text) => field.typed(text)}
@@ -325,7 +312,7 @@ function MyName({ saved, role, big }: { saved: string; role: string | undefined;
           {edit.error}
         </Text>
       ) : role === undefined ? null : (
-        <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={big ? 4 : 2}>
+        <Text style={[type.subhead, { color: t.secondary }]} numberOfLines={1}>
           {role}
         </Text>
       )}
@@ -336,12 +323,9 @@ function MyName({ saved, role, big }: { saved: string; role: string | undefined;
 const styles = StyleSheet.create({
   card: { marginHorizontal: space.lg, marginTop: space.sm, borderRadius: shape.group, borderCurve: "continuous", overflow: "hidden" },
   me: { flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: space.lg, paddingVertical: 14 },
-  meStacked: { flexDirection: "column", alignItems: "flex-start" },
   meText: { flex: 1, gap: 2 },
-  meTextStacked: { flex: 0, alignSelf: "stretch" },
   name: { fontSize: 20, lineHeight: 25, fontWeight: "600", letterSpacing: -0.2 },
-  // The name as a field: no line height, which iOS would set a field's text low by, and no fixed height, which cut the
-  // name off at the larger text sizes: a one-line field is as tall as its text.
-  nameField: { fontSize: 20, fontWeight: "600", letterSpacing: -0.2, padding: 0 },
+  // The name as a field: its line's height without a line height, which iOS would set a field's text low by.
+  nameField: { fontSize: 20, fontWeight: "600", letterSpacing: -0.2, height: 25, padding: 0 },
   pressed: { opacity: 0.6 },
 });
