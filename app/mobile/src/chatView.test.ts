@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyDelta, applyHistory, chatItems, emptyChat, type Chat, type ChatItem, type ChatMessage } from "./desktop";
-import { aimOf, arrivedSince, attachmentBubbles, bubbleTime, bubbles, dayLine, fileSize, fullTime, holdFrom, listTime, olderOffset, outgoing, previewOf, quoteOf, replyOf, replyText, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, SLOW_SEND_MS, streamingAt, viaNote, threadRows, timeLine, viewOffsetOf, withScreens, type ThreadRow } from "./chatView";
+import { aimOf, answersOf, arrivedSince, leadLine, leadPreview, attachmentBubbles, bubbleTime, bubbles, dayLine, fileSize, fullTime, holdFrom, listTime, olderOffset, outgoing, previewOf, quoteOf, replyOf, replyText, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, SLOW_SEND_MS, streamingAt, viaNote, threadRows, timeLine, viewOffsetOf, withScreens, type ThreadRow } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -530,5 +530,51 @@ describe("arrivedSince", () => {
   });
   it("counts nothing at the newest end", () => {
     expect(arrivedSince(items, null)).toBe(0);
+  });
+});
+
+describe("lead-to-lead texts", () => {
+  const lead = (l: ChatMessage["lead"], by?: string): ChatMessage => ({ ...message("Hand-off"), author: "agent", ...(l === undefined ? {} : { lead: l }), ...(by === undefined ? {} : { by }) });
+
+  it("names which way it went and the other bot", () => {
+    expect(leadLine(lead({ handle: "N1", to: "Company" }))).toBe("To Company");
+    expect(leadLine(lead({ handle: "N2" }, "Company"))).toBe("From Company");
+    expect(leadLine(lead({ handle: "N3" }))).toBe("From another bot");
+  });
+
+  it("leaves every other message alone", () => {
+    expect(leadLine(message("Hi"))).toBeUndefined();
+    expect(leadLine(lead(undefined, "Writer"))).toBeUndefined();
+    expect(leadLine(undefined)).toBeUndefined();
+  });
+
+  it("folds its first words to one plain line, cut short", () => {
+    expect(leadPreview("**Hand-off 1 of 2:** the work\n\n1. Form 6\n2. Form 11")).toBe("Hand-off 1 of 2: the work Form 6, Form 11");
+    const long = leadPreview("word ".repeat(80));
+    expect(long.length).toBe(140);
+    expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("answersOf", () => {
+  const a = { messageId: "h7", quote: "Fix the login page" };
+
+  it("reads a one-bubble message's own", () => {
+    expect(answersOf({ ...message("Done."), answers: a } as ChatMessage, 0)).toEqual(a);
+    expect(answersOf({ ...message("Done."), answers: a } as ChatMessage, 1)).toBeUndefined();
+  });
+
+  it("reads each bubble's own from its part, never the message's", () => {
+    const parts = [{ start: 0, end: 5 }, { start: 7, end: 12, answers: a }] as ChatMessage["parts"];
+    const m = { ...message("First\n\nSecond", parts), answers: { messageId: "h1", quote: "x" } } as ChatMessage;
+    expect(answersOf(m, 0)).toBeUndefined();
+    expect(answersOf(m, 1)).toEqual(a);
+  });
+
+  it("is none without one, or with one a newer hub sent half of", () => {
+    expect(answersOf(message("Done."), 0)).toBeUndefined();
+    expect(answersOf(undefined, 0)).toBeUndefined();
+    expect(answersOf({ ...message("Done."), answers: { messageId: "h7", quote: " " } } as ChatMessage, 0)).toBeUndefined();
+    expect(answersOf({ ...message("Done."), answers: { messageId: 7 } } as unknown as ChatMessage, 0)).toBeUndefined();
   });
 });

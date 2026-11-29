@@ -99,6 +99,39 @@ export const quoteOf = (text: string): string => {
   return line.length > QUOTE_MAX ? `${line.slice(0, QUOTE_MAX - 1).trimEnd()}…` : line;
 };
 
+// Texts between two bots' leads (ChatMessage.lead) aren't the person's conversation: each shows as one quiet line, "To
+// Company" or "From Company" and its first words, until it is tapped open. Nothing about that is kept.
+
+/** A lead-to-lead text's line: which way it went and the other bot. Undefined for any other message. */
+export const leadLine = (m: ChatMessage | undefined): string | undefined =>
+  m?.lead === undefined ? undefined : m.lead.to !== undefined ? `To ${m.lead.to}` : `From ${m.by ?? "another bot"}`;
+
+const LEAD_PREVIEW_MAX = 140;
+
+/** A collapsed lead-to-lead text's first words: its markdown as plain words on one line, cut short. */
+export const leadPreview = (text: string): string => {
+  const words = previewText(text, { blocks: false });
+  return words.length > LEAD_PREVIEW_MAX ? `${words.slice(0, LEAD_PREVIEW_MAX - 1).trimEnd()}…` : words;
+};
+
+/**
+ * The person's message a lead's bubble answers (`answers`, on the part, or on the message when it is one bubble), for
+ * the quote over it. The hub keeps one only where it says something: never for the person's latest message before the
+ * reply, so the phone draws whatever it finds.
+ */
+export interface Answers {
+  readonly messageId: string;
+  readonly quote: string;
+}
+type WithAnswers = { readonly answers?: Answers };
+
+export const answersOf = (m: ChatMessage | undefined, part: number): Answers | undefined => {
+  if (m === undefined) return undefined;
+  const parts = m.parts;
+  const a = parts === undefined || parts.length === 0 ? (part === 0 ? (m as WithAnswers).answers : undefined) : (parts[part] as WithAnswers | undefined)?.answers;
+  return a === undefined || typeof a.messageId !== "string" || typeof a.quote !== "string" || a.quote.trim() === "" ? undefined : a;
+};
+
 /** Your words as a reply to a bubble: its quote, a blank line, then what you wrote. */
 export const replyText = (quote: string, text: string): string => (quote === "" ? text : `> ${quote}\n\n${text}`);
 
