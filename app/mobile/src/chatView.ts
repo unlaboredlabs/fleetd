@@ -29,9 +29,16 @@ export const bubbles = (item: Pick<ChatItem, "text" | "message">): readonly Bubb
 /** A message's bubbles, each with the part it came from (a tagged chat's per-bubble order is the part's). */
 export const partBubbles = (item: Pick<ChatItem, "text" | "message">): ReadonlyArray<{ readonly bubble: Bubble; readonly part: number }> => {
   const parts = item.message?.parts;
-  if (parts === undefined || parts.length === 0 || item.message?.state === "streaming") return item.text.trim() === "" ? [] : [{ bubble: { kind: "text", text: item.text }, part: 0 }];
+  if (parts === undefined || parts.length === 0 || item.message?.state === "streaming") {
+    // While it streams the hub hasn't taken out yet the mark a bubble opens with to say which ask it answers.
+    const text = item.message?.state === "streaming" ? unmarked(item.text) : item.text;
+    return text.trim() === "" ? [] : [{ bubble: { kind: "text", text }, part: 0 }];
+  }
   return parts.flatMap((p, part) => partBubble(item.text, p).map((bubble) => ({ bubble, part })));
 };
+
+/** Streamed words without the `[m12]` (after any `[W3]`) that opens a paragraph, which the final message has as `answers`. */
+export const unmarked = (text: string): string => text.replace(/(^|\n)([ \t]*)(\[W[1-9][0-9]*\][ \t]*)?\[m[1-9][0-9]*\][ \t]*/gu, "$1$2$3");
 
 const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]>["parts"]>[number]): Bubble[] => {
   const block = p.block;

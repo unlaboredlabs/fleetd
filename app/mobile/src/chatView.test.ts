@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyDelta, applyHistory, chatItems, emptyChat, type Chat, type ChatItem, type ChatMessage } from "./desktop";
-import { aimOf, answersOf, arrivedSince, leadLine, leadPreview, attachmentBubbles, bubbleTime, bubbles, dayLine, fileSize, fullTime, holdFrom, listTime, olderOffset, outgoing, previewOf, quoteOf, replyOf, replyText, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, SLOW_SEND_MS, streamingAt, viaNote, threadRows, timeLine, viewOffsetOf, withScreens, type ThreadRow } from "./chatView";
+import { aimOf, answersOf, arrivedSince, leadLine, leadPreview, attachmentBubbles, bubbleTime, bubbles, dayLine, fileSize, fullTime, holdFrom, listTime, olderOffset, outgoing, previewOf, quoteOf, replyOf, unmarked, replyText, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, SLOW_SEND_MS, streamingAt, viaNote, threadRows, timeLine, viewOffsetOf, withScreens, type ThreadRow } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -576,5 +576,20 @@ describe("answersOf", () => {
     expect(answersOf(undefined, 0)).toBeUndefined();
     expect(answersOf({ ...message("Done."), answers: { messageId: "h7", quote: " " } } as ChatMessage, 0)).toBeUndefined();
     expect(answersOf({ ...message("Done."), answers: { messageId: 7 } } as unknown as ChatMessage, 0)).toBeUndefined();
+  });
+});
+
+describe("unmarked", () => {
+  it("drops the ask mark that opens each streamed paragraph, keeping an order tag before it", () => {
+    expect(unmarked("[m12] The page is up.\n\n[W3] [m14] Fixed.\n\nRenamed.")).toBe("The page is up.\n\n[W3] Fixed.\n\nRenamed.");
+  });
+
+  it("leaves a mark inside the words alone", () => {
+    expect(unmarked("See [m12] above")).toBe("See [m12] above");
+  });
+
+  it("draws a streaming reply without its marks", () => {
+    const m = { ...message("[m3] Done."), state: "streaming" } as ChatMessage;
+    expect(bubbles({ text: "[m3] Done.", message: m })).toEqual([{ kind: "text", text: "Done." }]);
   });
 });
