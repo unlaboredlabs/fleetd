@@ -172,6 +172,8 @@ const pagePreferences = (mode: HubsMode) => {
   };
 };
 
+/** Move to Applications was asked this run: once, on the first window shown. */
+let moveAsked = false;
 const createWindow = (mode: HubsMode): BrowserWindow => {
   const mac = process.platform === "darwin";
   const placement = restorePlacement(LIMITS);
@@ -200,6 +202,12 @@ const createWindow = (mode: HubsMode): BrowserWindow => {
     if (placement.maximized) win.maximize();
     if (placement.fullScreen) win.setFullScreen(true);
     win.show();
+    // Outside /Applications it can't update itself (Mac S3): asked once, as a sheet on the window just shown, which
+    // returns at once, so the workspaces and the updater go on while it is open; Move quits and opens it from there.
+    if (!moveAsked) {
+      moveAsked = true;
+      void offerMoveToApplications(win, { release: RELEASE_BUILD, fixture: process.env["FLEETD_FIXTURE"] !== undefined });
+    }
   });
   // With no window the page can't keep the count current; a stale one would lie.
   win.once("closed", () => app.setBadgeCount(0));
@@ -439,9 +447,6 @@ void app.whenReady().then(() => {
   void readAgentsMac().then(openApp);
   hub.start();
   updater.start();
-  // Outside /Applications it can't update itself (Mac S3): asked once the app is up, never waited on, so a launch (or
-  // an update) goes on while the question is open; Move quits it and opens it again from there.
-  void offerMoveToApplications({ release: RELEASE_BUILD, fixture: process.env["FLEETD_FIXTURE"] !== undefined });
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().every((w) => w.isDestroyed() || !w.isVisible())) void readAgentsMac().then(openApp);
   });
