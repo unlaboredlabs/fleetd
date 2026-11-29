@@ -106,6 +106,6 @@ workspaces you own, with their bots, chats and vault. Cancel a paid plan first. 
 ### How do I report a problem? {#report}
 
 Write to support@fleetd.dev. Say what you did, what you saw, and which app and device you use. In the desktop app,
-**Help › Copy Diagnostics** copies details we can use; paste them in. Check [status.fleetd.dev](https://status.fleetd.dev)
+**Help › Copy Diagnostics** copies details we can use; paste them in. Check [fleetd.betteruptime.com](https://fleetd.betteruptime.com)
 first for an outage, and see [Troubleshooting](/docs/troubleshooting) for a workspace you run yourself. Self-hosted
 bugs can also go to [GitHub issues](https://github.com/unlaboredlabs/fleetd/issues).

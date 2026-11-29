@@ -46,7 +46,7 @@ const unreachable = (host: string, cause: string): Loss => ({
  */
 const CLOUD: Loss = {
   reason: "Can't reach fleetd's cloud",
-  fix: "Check this computer's internet connection. If it's working, see status.fleetd.dev for fleetd's own status. The app reconnects by itself.",
+  fix: "Check this computer's internet connection. If it's working, see fleetd.betteruptime.com for fleetd's own status. The app reconnects by itself.",
 };
 const forCloud = (loss: Loss): Loss => (/^The workspace (is restarting|closed the connection)/u.test(loss.reason) ? loss : CLOUD);
 

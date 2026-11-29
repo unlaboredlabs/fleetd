@@ -271,7 +271,7 @@ const APP_ONLY = `(() => {
   const policies = new RegExp("^/(" + ${JSON.stringify(POLICIES.join("|"))} + ")$");
   for (const a of document.querySelectorAll("a[href]")) {
     const url = new URL(a.getAttribute("href"), location.href);
-    if (url.protocol === "mailto:" || url.host === "status.fleetd.dev") continue;
+    if (url.protocol === "mailto:" || url.host === "fleetd.betteruptime.com") continue;
     if (url.host === location.host && url.pathname === location.pathname && url.hash !== "") continue;
     if (url.host === location.host && policies.test(url.pathname) && url.searchParams.get("app") === "1") continue;
     found.push("a link to " + a.getAttribute("href") + " (" + a.textContent.trim().slice(0, 40) + ")");

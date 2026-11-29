@@ -7,7 +7,7 @@
   var POLICIES = /^\/(terms|privacy|refunds|imprint|support|security|subprocessors)$/;
   document.querySelectorAll("a[href]").forEach(function (a) {
     var url = new URL(a.getAttribute("href"), location.href);
-    if (url.protocol === "mailto:" || url.host === "status.fleetd.dev") return;
+    if (url.protocol === "mailto:" || url.host === "fleetd.betteruptime.com") return;
     if (url.host === location.host && POLICIES.test(url.pathname)) {
       url.searchParams.set("app", "1");
       a.setAttribute("href", url.pathname + url.search + url.hash);
