@@ -144,7 +144,7 @@ const NO_STORE = createStore<DataState | undefined>(() => undefined);
 
 /** useData where a hub's data may not be (a chip in a window with no hub): `selector` gets undefined there. */
 export const useDataIf = <T,>(selector: (s: DataState | undefined) => T): T =>
-  useStore((useContext(DataContext)?.store ?? NO_STORE) as typeof NO_STORE, selector);
+  useStore(useContext(DataContext)?.store ?? NO_STORE, selector);
 
 /** Fresh and connected: a restart's held view (store.ts RESTART_HOLD_MS) keeps its answers and asks nothing meanwhile. */
 const linked = (s: DataState): boolean => s.fresh && s.hub.phase === "live";
