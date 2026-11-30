@@ -230,7 +230,8 @@ export function SectionLabel({ line, items }: { line: Extract<SectionLine, { t: 
       accessibilityRole="header"
       accessibilityLabel={labelWords(line)}
       accessibilityHint={line.folded ? "Opens the section" : "Folds the section"}
-      style={({ pressed }) => (pressed ? { backgroundColor: t.fillQuiet } : null)}
+      // A press dims the words, as iOS's headers that fold do: no fill, which ran as a grey band across the list.
+      style={({ pressed }) => (pressed ? styles.labelPressed : null)}
     >
       <View style={styles.label}>
         <Text style={[type.subhead, styles.labelName, { color: t.secondary }]} numberOfLines={1}>
@@ -248,12 +249,21 @@ export function SectionLabel({ line, items }: { line: Extract<SectionLine, { t: 
   );
 }
 
+/**
+ * Where a header's words start: on the line every row's avatar starts on, a bot's body or a picture alike (ui/Avatar.tsx
+ * BOT_INK_INSET: 3 pt into the row's 52 pt box, which starts at 16), less the 1 pt a letter's side bearing leaves at
+ * this size, so the first letter's ink, not its frame, stands on that line.
+ */
+export const HEADER_INSET = 18;
+
 /** A held label lifts as a card with these corners. */
 const LABEL_RADIUS = 12;
 
 const styles = StyleSheet.create({
   // As tall as a finger needs (44 pt), its name nearer its own chats than those above.
-  label: { flexDirection: "row", alignItems: "flex-end", gap: space.sm, minHeight: 44, paddingHorizontal: space.lg, paddingTop: space.lg, paddingBottom: 6 },
+  // Its words start on the avatars' line (HEADER_INSET): at the rows' 16 pt they stood left of the bots.
+  label: { flexDirection: "row", alignItems: "flex-end", gap: space.sm, minHeight: 44, paddingLeft: HEADER_INSET, paddingRight: space.lg, paddingTop: space.lg, paddingBottom: 6 },
+  labelPressed: { opacity: 0.5 },
   labelName: { flex: 1 },
   labelEnd: { flexDirection: "row", alignItems: "center", gap: 6 },
   labelDot: { width: 8, height: 8, borderRadius: 4 },

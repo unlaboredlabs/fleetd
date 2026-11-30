@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { linkStatus, unreachable } from "./link";
+import { LINK_GRACE_MS, linkStatus, unreachable } from "./link";
 
 const SRC = import.meta.dirname;
 
@@ -42,12 +42,25 @@ describe("the link's indicator", () => {
     expect(hook).toMatch(/\): void => \{/u);
   });
 
-  it("is the chat list's title, which has none while there is nothing to say (hubWord.ts); its avatar's dot shows the link in place of the spinner", () => {
+  it("is the chat list's title, which has none while there is nothing to say (hubWord.ts), with the spinner beside its words while it dials", () => {
     const chats = files.find(([name]) => name === "screens/Chats.tsx")?.[1] ?? "";
     expect(chats).toContain('title: text ?? ""');
     // A tap on the word opens Settings, where Update says what happened.
     expect(chats).toMatch(/headerTitle: \(\) =>\s+text === undefined \? null : \(\s+<Pressable onPress=\{openSettings\}/u);
     expect(chats).toContain('meAvatar(state.meName, paired.hubName, link === undefined ? "live" : state.hub.phase, link?.restart === true ? link.text : undefined)');
+    expect(chats).toContain('{busy ? <ActivityIndicator size="small" color={t.secondary} /> : null}');
+  });
+
+  it("is a ring round the avatar on the folded iPhone Duo, never the title there: a title brings back the hidden bar and pushes the list down", () => {
+    const chats = files.find(([name]) => name === "screens/Chats.tsx")?.[1] ?? "";
+    expect(chats).toContain("const titleWord = strip === undefined ? word : undefined;");
+    expect(chats).toContain("{strip === undefined || word?.busy !== true ? null : <MeRing strip={strip} reduce={reduce} />}");
+    // Absolute, so it takes no room from the list.
+    expect(chats).toMatch(/ring: \{ position: "absolute"/u);
+  });
+
+  it("waits two seconds before it says so: a wake's redial doesn't flash Connecting… on every resume", () => {
+    expect(LINK_GRACE_MS).toBe(2000);
   });
 });
 

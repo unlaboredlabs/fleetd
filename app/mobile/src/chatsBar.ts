@@ -1,5 +1,5 @@
-// What the chats list's bars say, as Messages' on iOS 26: at the top, the person's avatar, which opens Settings and
-// carries the link to the hub as a dot (in the iPhone Duo's side strip, one of iOS's buttons there); at the bottom, a
+// What the chats list's bars say, as Messages' on iOS 26: at the top, the person's avatar, which opens Settings (in the
+// iPhone Duo's side strip, one of iOS's buttons there), and the link's word in the title's place; at the bottom, a
 // round button whose menu picks a filter, beside the search field (screens/Chats.tsx, ui/Toolbar.tsx).
 import type { SFSymbol } from "expo-symbols";
 import type { HubState } from "./desktop";
@@ -32,13 +32,8 @@ export const filterChoices = (counts: { readonly unread: number; readonly needsY
 export const filterLabel = (filter: Filter): string => (filter === "all" ? "Filter Chats" : `Filter Chats, ${CHOICES.find((c) => c.id === filter)?.title ?? ""}`);
 
 export type LinkTone = "live" | "busy" | "down";
-/** The link for the avatar's mark (meMark): its tone, or a ring while the hub restarts for an update. */
-export type MeTone = LinkTone | "restarting";
 
-/** The avatar's mark: none while connected, as iOS's account buttons have none; the link's tone once it is wrong. */
-export const meMark = (tone: MeTone): Exclude<MeTone, "live"> | undefined => (tone === "live" ? undefined : tone);
-
-/** How the link to the hub is, in the avatar's dot: green live, orange while it dials, grey once it can't. */
+/** How the link to the hub is, in Settings' Status row's dot: green live, orange while it dials, grey once it can't. */
 export const linkTone = (phase: HubState["phase"]): LinkTone => (phase === "live" ? "live" : phase === "connecting" || phase === "retrying" ? "busy" : "down");
 
 export const linkWords = (phase: HubState["phase"]): string =>
@@ -46,14 +41,14 @@ export const linkWords = (phase: HubState["phase"]): string =>
 
 /**
  * The avatar at the top left: the person's first initial (the hub's before it says who they are, and on a hub before
- * people), and VoiceOver's words for it, which say it opens Settings and how the link is. `restarting`: the bar's
- * word for a planned restart (hubWord.ts), whose dot is a ring rather than the orange of a link that dropped.
+ * people), and VoiceOver's words for it, which say it opens Settings and how the link is. It carries no mark: the
+ * bar's title already says "Connecting…" or "Updating…" while the link is wrong, as iOS's account buttons carry none.
+ * `restarting`: the bar's word for a planned restart (hubWord.ts).
  */
-export const meAvatar = (meName: string | undefined, hubName: string, phase: HubState["phase"], restarting?: string): { readonly initial: string; readonly tone: MeTone; readonly label: string } => {
+export const meAvatar = (meName: string | undefined, hubName: string, phase: HubState["phase"], restarting?: string): { readonly initial: string; readonly label: string } => {
   const name = (meName ?? "").trim() === "" ? hubName : (meName ?? "");
   const initial = [...name.trim()][0]?.toLocaleUpperCase() ?? "";
-  if (restarting !== undefined) return { initial, tone: "restarting", label: `Settings, ${restarting}` };
-  return { initial, tone: linkTone(phase), label: `Settings, ${linkWords(phase)}` };
+  return { initial, label: `Settings, ${restarting ?? linkWords(phase)}` };
 };
 
 /**

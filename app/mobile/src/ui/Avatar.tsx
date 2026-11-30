@@ -91,6 +91,13 @@ export const NEUTRAL = {
   dark: { top: "#5C5C62", bottom: "#38383C", ink: "#F2F2F7", rim: "rgba(255,255,255,0.09)" },
 } as const;
 
+/**
+ * How far in from its box a bot's body starts, as a share of the box: its bodies span x 14.5 to 85.5 of the 10 to 90
+ * its crop shows (desktop/src/shared/bot.ts CROP). A project's picture is drawn that far in too, so a picture and a
+ * bot are one size and start on one line down the list, and a section's header lines up with both (Sections.tsx).
+ */
+export const BOT_INK_INSET = (14.5 - 10) / 80;
+
 export function Avatar({
   name,
   size = 52,
@@ -125,7 +132,7 @@ export function Avatar({
       <View accessible={false} style={{ width: size, height: size }}>
         {uri !== undefined && covers === uri ? null : <Being state={drawn} size={size} color={color} shape={shape} />}
         {uri === undefined ? null : (
-          <View style={[StyleSheet.absoluteFill, styles.base, box]}>
+          <View style={[styles.base, inked(size)]}>
             <Picture key={uri} uri={uri} fade={shown.fresh} onShown={() => setCovers(uri)} />
           </View>
         )}
@@ -170,6 +177,12 @@ function Picture({ uri, fade, onShown }: { uri: string; fade: boolean; onShown?:
     </Animated.View>
   );
 }
+
+/** A project's picture, a circle as wide as its bot's body, centred where the bot stands. */
+const inked = (size: number) => {
+  const inset = Math.round(size * BOT_INK_INSET * 2) / 2;
+  return { position: "absolute", left: inset, top: inset, width: size - 2 * inset, height: size - 2 * inset, borderRadius: (size - 2 * inset) / 2 } as const;
+};
 
 const styles = StyleSheet.create({
   base: { alignItems: "center", justifyContent: "center", overflow: "hidden" },

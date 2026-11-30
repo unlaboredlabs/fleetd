@@ -1,11 +1,11 @@
-// The chats list's bars, as Messages' on iOS 26: the avatar at the top left opens Settings and shows the link to the
-// hub as a dot, and the round button at the bottom left opens the filters as iOS's own menu, beside the search field,
+// The chats list's bars, as Messages' on iOS 26: the avatar at the top left opens Settings, with no dot
+// (the title says how the link is), and the round button at the bottom left opens the filters as iOS's own menu, beside the search field,
 // in the place of the chips over the list. A build without the bottom bar keeps search on top and the filters' menu
 // in the header, so the JavaScript runs on any build.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { filterChoices, filterLabel, linkTone, meAvatar, meMark, meSymbol } from "./chatsBar";
+import { filterChoices, filterLabel, meAvatar, meSymbol } from "./chatsBar";
 
 const read = (path: string): string => readFileSync(join(import.meta.dirname, path), "utf8");
 const chats = read("screens/Chats.tsx");
@@ -64,21 +64,21 @@ describe("the avatar that opens Settings", () => {
     expect(meAvatar("Émile", "devbox", "live").initial).toBe("É");
   });
 
-  it("carries the link as a dot: live, dialling, or down, and says so to VoiceOver", () => {
-    expect([linkTone("live"), linkTone("connecting"), linkTone("retrying"), linkTone("refused"), linkTone("unpaired")]).toEqual(["live", "busy", "busy", "down", "down"]);
+  it("says how the link is to VoiceOver, and the title says it on screen", () => {
     expect(meAvatar("Sam", "devbox", "live").label).toBe("Settings, Connected");
     expect(meAvatar("Sam", "devbox", "retrying").label).toBe("Settings, Reconnecting…");
+    expect(meAvatar("Sam", "devbox", "connecting", "Updating…").label).toBe("Settings, Updating…");
   });
 
-  it("marks the avatar only when the link is wrong, never with a dot while connected", () => {
-    // The person, on the folded Duo: "why is there pfp small and there's a ugly green dot".
-    expect([meMark("live"), meMark("busy"), meMark("down"), meMark("restarting")]).toEqual([undefined, "busy", "down", "restarting"]);
+  it("never carries a dot: the title already says Connecting…", () => {
+    // The person: a green dot was "ugly" while connected, and the orange one while connecting too.
+    expect(chats).not.toMatch(/badge:|meDot/u);
   });
 
   it("is one of iOS's buttons in the iPhone Duo's side strip, which iOS stands there under the status", () => {
     // A view of the app's own stays in a row over the list (F1919): only iOS's buttons move into the strip.
     // So on iOS it is one of iOS's buttons everywhere: a picture of the avatar, the size of + beside it (F1932).
-    expect(chats).toContain("const left = meItem(me.initial, me.label, mark === undefined ? undefined : t[DOT[mark]], meIcon, openSettings);");
+    expect(chats).toContain("const left = meItem(me.initial, me.label, meIcon, openSettings);");
     expect([meSymbol("W"), meSymbol("S"), meSymbol("É"), meSymbol(""), meSymbol("7")]).toEqual(["w.circle.fill", "s.circle.fill", "person.crop.circle.fill", "person.crop.circle.fill", "person.crop.circle.fill"]);
   });
 
