@@ -17,7 +17,8 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NativeStackHeaderItem, NativeStackHeaderItemMenu, NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import Animated, { FadeIn, FadeOut, useAnimatedStyle, type SharedValue } from "react-native-reanimated";
+import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withTiming, type SharedValue } from "react-native-reanimated";
+import Svg, { Circle } from "react-native-svg";
 import { filterChoices, filterLabel, meAvatar, meSymbol, type FilterChoice } from "../chatsBar";
 import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
@@ -53,7 +54,6 @@ import { Toolbar, bottomBar } from "../ui/Toolbar";
 import { unreachable } from "../link";
 import { ConnectComputer } from "./Cloud";
 import { FirstRun } from "./FirstRun";
-import type { HubWord } from "../hubWord";
 import { useHubWord, useLinkDown } from "./linkHeader";
 import { newChatItem } from "./manage";
 import { setArchived } from "./manage/api";
@@ -141,7 +141,8 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   useAnnounce(hubSays.line?.text);
   const word = state.hub.phase === "live" ? hubSays.word : link;
   // On the folded iPhone Duo iOS hides the list's bar while it has no title (its buttons stand in the side strip), so a
-  // title would bring the bar back and push the list down by its height: there the word stands in the strip instead.
+  // title would bring the bar back and push the list down by its height: there a ring turns round the avatar instead,
+  // while it dials (MeRing), and the words, which only Settings needs then, wait for a bar that has a title.
   const strip = useStrip();
   const titleWord = strip === undefined ? word : undefined;
   const me = meAvatar(state.meName, paired.hubName, link === undefined ? "live" : state.hub.phase, link?.restart === true ? link.text : undefined);
@@ -416,7 +417,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         }}
       />
       {/* After the list: the screen's first view is the scroll view the bars follow. */}
-      {strip === undefined || word === undefined ? null : <StripWord word={word} strip={strip} reduce={reduce} />}
+      {strip === undefined || word?.busy !== true ? null : <MeRing strip={strip} reduce={reduce} />}
       <Toolbar filters={choices} selected={filter} label={filterLabel(filter)} onSelect={pick} />
       {sectionMenus.asking}
     </>
@@ -475,38 +476,46 @@ function MeButton({ initial, label, picture, onPress }: { initial: string; label
 }
 
 /**
- * Where the folded Duo's strip word stands, measured on its simulator: under +, whose foot iOS puts 292 pt down, as far
- * as the avatar is above + (17.6 pt); and on the buttons' centre line, which iOS keeps 5.5 pt in from the strip's middle.
+ * Where iOS stands the avatar's button in the folded Duo's strip, measured on its simulator: its centre 48 pt in from
+ * the window's edge and 203 pt down, its glass 48 pt across. The ring circles it 2 pt clear of the glass.
  */
-const STRIP_WORD_TOP = 310;
-const STRIP_BUTTONS_IN = 5.5;
+const STRIP_ME = { in: 48, down: 203 } as const;
+const RING = 56;
+const RING_LINE = 2;
 
 /**
- * The link's word on the folded iPhone Duo, in its side strip under +, where the status and the bar's buttons stand
- * in a column: a small spinner over "Connecting…" while it dials, as the status shows what the phone's link does. It
- * takes no room from the list, which stays where it is as the word comes and goes, and it fades on the snap curve.
+ * The link dialling, on the folded iPhone Duo: a thin ring that turns around the avatar's button in the side strip, as
+ * a picture loading or a call ringing circles an avatar. It is drawn on the screen's ground under iOS's button, takes
+ * no room and says nothing of its own (the button already tells VoiceOver "Settings, Connecting…"); it fades in and
+ * out on the snap curve, and stands still as a full ring under Reduce Motion.
  */
-function StripWord({ word, strip, reduce }: { word: HubWord; strip: Strip; reduce: boolean }) {
+function MeRing({ strip, reduce }: { strip: Strip; reduce: boolean }) {
   const t = useTheme();
-  const width = strip.right > 0 ? strip.right : strip.left;
-  // Absolute in StripRoom, whose padding is the strip: its edge is the window's, so the strip is its last `width` points.
-  const side = strip.right > 0 ? { right: 0, paddingRight: 2 * STRIP_BUTTONS_IN } : { left: 0, paddingLeft: 2 * STRIP_BUTTONS_IN };
-  const fade = reduce ? dur.fast : dur.base;
+  const turn = useSharedValue(0);
+  useEffect(() => {
+    if (reduce) return;
+    turn.value = withRepeat(withTiming(360, { duration: 1000, easing: Easing.linear }), -1, false);
+    return () => cancelAnimation(turn);
+  }, [reduce, turn]);
+  const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${String(turn.value)}deg` }] }));
+  const r = (RING - RING_LINE) / 2;
+  const round = 2 * Math.PI * r;
+  const side = strip.right > 0 ? { right: STRIP_ME.in - RING / 2 } : { left: STRIP_ME.in - RING / 2 };
   return (
     <Animated.View
-      key={word.text}
-      entering={FadeIn.duration(fade).easing(ease.out)}
-      exiting={FadeOut.duration(dur.fast).easing(ease.out)}
+      entering={FadeIn.duration(dur.base).easing(ease.snap)}
+      exiting={FadeOut.duration(dur.fast).easing(ease.snap)}
       pointerEvents="none"
-      accessible
-      accessibilityLabel={word.text}
-      accessibilityLiveRegion="polite"
-      style={[styles.stripWord, side, { width, top: STRIP_WORD_TOP }]}
+      accessible={false}
+      importantForAccessibility="no-hide-descendants"
+      style={[styles.ring, side, { top: STRIP_ME.down - RING / 2 }]}
     >
-      {word.busy ? <ActivityIndicator size="small" color={t.secondary} /> : null}
-      <Text style={[type.caption2, styles.stripWordText, { color: word.tone === "danger" ? t.danger : t.secondary }]} numberOfLines={2}>
-        {word.text}
-      </Text>
+      <Animated.View style={[StyleSheet.absoluteFill, spin]}>
+        <Svg width={RING} height={RING}>
+          <Circle cx={RING / 2} cy={RING / 2} r={r} stroke={t.separator} strokeWidth={RING_LINE} fill="none" />
+          <Circle cx={RING / 2} cy={RING / 2} r={r} stroke={t.secondary} strokeWidth={RING_LINE} fill="none" strokeLinecap="round" {...(reduce ? {} : { strokeDasharray: [round * 0.28, round] })} />
+        </Svg>
+      </Animated.View>
     </Animated.View>
   );
 }
@@ -731,8 +740,7 @@ const ROW_RADIUS = 16;
 const styles = StyleSheet.create({
   word: { fontSize: type.subhead.fontSize, fontWeight: "600" },
   wordRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  stripWord: { position: "absolute", alignItems: "center", gap: 4 },
-  stripWordText: { textAlign: "center" },
+  ring: { position: "absolute", width: RING, height: RING },
   undoLine: { flexDirection: "row", justifyContent: "center", gap: space.sm, paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.sm },
   slow: { paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.sm, textAlign: "center" },
   section: { paddingLeft: HEADER_INSET, paddingRight: space.lg, paddingTop: space.lg, paddingBottom: space.xs, fontWeight: "600" },
