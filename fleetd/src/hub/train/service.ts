@@ -77,6 +77,7 @@ import {
   CI_WATCHED,
   NEVER_RAN_WAIT_MS,
   NO_CI_REQUEUED,
+  HELD,
   heldFor,
   PEOPLE,
   PIPELINE_DEPTH,
@@ -1678,6 +1679,8 @@ export class Train {
     let status: number;
     let message: string;
     for (;;) {
+      // Read again right before the merge: a `hold` label, a close or a push since its CI started keeps it out.
+      if (await this.leftBeforeMerge(merging)) return;
       const out = await this.github.merge(repo, inCi.prNumber, headSha, [title, body], method);
       if (out.kind === "merged") {
         watchMerge(this, repo, base, out.sha, merging.prUrl);
@@ -1737,6 +1740,21 @@ export class Train {
     this.mergeRefusals.delete(inCi.changeId);
     this.update(inCi.changeId, ["merging"], (c) => ({ ...c, state: "ci_failed", lastError: errorText(`${why}; gave up after ${refusals} tries`) }));
     await this.wakeLead(inCi.projectRef, prGaveUp(inCi.changeId, inCi.prUrl, why, refusals));
+  }
+
+  /**
+   * Whether the PR of `change`, in `merging`, left it since its CI started: held by its `hold` label (back in line,
+   * held), closed or merged on GitHub, or pushed to (leftCi). Thrown when GitHub doesn't answer: no merge unread.
+   */
+  private async leftBeforeMerge(change: Change): Promise<boolean> {
+    const pull = await this.github.pull(change.repo, change.prNumber);
+    if (pull.merged || pull.state !== "open") await this.leftCi(change, { closed: true });
+    else if (pull.head.sha.toLowerCase() !== change.headSha) await this.leftCi(change, {});
+    else if (isHeld(pull)) {
+      console.info(`train: ${change.changeId} got the \`hold\` label during its CI; it waits in line, held`);
+      this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: HELD }));
+    } else return false;
+    return true;
   }
 
   /** Changes waiting on something outside the train: a patch id to read, reviews, or the author's next push. */
