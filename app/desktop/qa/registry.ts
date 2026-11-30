@@ -3952,6 +3952,8 @@ export const screens: readonly Screen[] = [
       await page.getByRole("textbox", { name: "Name" }).fill("Field notes");
       await page.keyboard.press("Enter");
       await page.getByText("Field notes is ready").first().waitFor();
+      // The new bot's chat opens once the hub lists it, after the toast: leave only then, or it opens over Settings.
+      await page.getByRole("heading", { name: "What should the lead do in Field notes?" }).waitFor();
       await page.evaluate(() => (window.location.hash = "#/settings/projects?for=devbox/field-notes"));
       await page.getByText(/^No repo, a plain folder/u).waitFor({ timeout: 15_000 });
     },
@@ -3967,6 +3969,8 @@ export const screens: readonly Screen[] = [
       await page.getByRole("textbox", { name: "Name" }).fill("Field notes");
       await page.keyboard.press("Enter");
       await page.getByText("Field notes is ready").first().waitFor();
+      // The new bot's chat opens once the hub lists it, after the toast: leave only then, or it opens over Settings.
+      await page.getByRole("heading", { name: "What should the lead do in Field notes?" }).waitFor();
       await page.evaluate(() => (window.location.hash = "#/settings/projects?for=devbox/field-notes"));
       await page.getByText(/^No repo, a plain folder/u).waitFor({ timeout: 15_000 });
       await page.getByRole("button", { name: "Add a repo" }).click();
