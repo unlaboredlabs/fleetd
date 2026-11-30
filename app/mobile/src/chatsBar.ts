@@ -2,7 +2,8 @@
 // iPhone Duo's side strip, one of iOS's buttons there), and the link's word in the title's place; at the bottom, a
 // round button whose menu picks a filter, beside the search field (screens/Chats.tsx, ui/Toolbar.tsx).
 import type { SFSymbol } from "expo-symbols";
-import type { HubState } from "./desktop";
+import type { HubState, HubUpdateData, UpdateRun } from "./desktop";
+import type { Restart } from "./store";
 import type { HubWord } from "./hubWord";
 import type { Filter } from "./lists";
 
@@ -71,4 +72,16 @@ export const stripSays = (word: HubWord | undefined): { readonly ring?: "turning
   // A refused key has its own alert (Pair This Phone Again), which says it: the ring alone stays after it.
   if (word.text === "Not Connected") return { ring: "still" };
   return { ring: "still", words: word.text };
+};
+
+/**
+ * Which hub state the folded Duo's capsule says (stripSays' words), so it says each once: the same words of the same
+ * update, the hub's own record of it first, as hubWord.ts reads them (the hub's run, else an admin's, else the restart
+ * the phone saw), are the same state at every fold and launch; a new update is a new one.
+ */
+export const capsuleKey = (words: string, { update, run, restart }: { readonly update?: HubUpdateData | undefined; readonly run: UpdateRun | null; readonly restart: Restart | null }): string => {
+  if (update?.finishedAt !== undefined) return `${words}|hub|${update.runId}|${update.finishedAt}`;
+  if (run?.finishedAt !== undefined) return `${words}|run|${run.id}`;
+  if (restart?.t === "updated") return `${words}|restart|${restart.to}|${String(restart.at)}`;
+  return words;
 };

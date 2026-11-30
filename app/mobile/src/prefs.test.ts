@@ -67,9 +67,19 @@ describe("reducePrefs", () => {
   });
 });
 
+describe("told", () => {
+  it("keeps, by hub, the last state the folded Duo's capsule said, so it says it once", () => {
+    const once = reducePrefs(noPrefs, { t: "told", hub: "h", key: "Not Updated|hub|r1|t" });
+    expect(once.told).toEqual({ h: "Not Updated|hub|r1|t" });
+    expect(reducePrefs(once, { t: "told", hub: "h", key: "Not Updated|hub|r1|t" })).toBe(once);
+    expect(reducePrefs(once, { t: "told", hub: "g", key: "Updated" }).told).toEqual({ h: "Not Updated|hub|r1|t", g: "Updated" });
+    expect(parsePrefs(JSON.parse(JSON.stringify(once)))).toEqual(once);
+  });
+});
+
 describe("parsePrefs", () => {
   it("keeps what has the right shape and drops the rest", () => {
-    expect(parsePrefs({ pins: { h: ["a", 3] }, pinsPending: "h", legacyPinned: [1], muted: "x", read: { a: 4, b: "5" }, unread: ["c"] })).toEqual({
+    expect(parsePrefs({ pins: { h: ["a", 3] }, pinsPending: "h", legacyPinned: [1], muted: "x", read: { a: 4, b: "5" }, unread: ["c"], told: { h: "Updated|hub|r1|t", g: 2 } })).toEqual({
       pins: { h: ["a"] },
       pinsPending: [],
       legacyPinned: [],
@@ -79,6 +89,7 @@ describe("parsePrefs", () => {
       muted: [],
       read: { a: 4 },
       unread: ["c"],
+      told: { h: "Updated|hub|r1|t" },
     });
     expect(parsePrefs(null)).toEqual(noPrefs);
   });

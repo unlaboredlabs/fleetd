@@ -20,7 +20,7 @@ import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshContr
 import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withTiming, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
-import { filterChoices, filterLabel, meAvatar, meSymbol, stripSays, type FilterChoice } from "../chatsBar";
+import { capsuleKey, filterChoices, filterLabel, meAvatar, meSymbol, stripSays, type FilterChoice } from "../chatsBar";
 import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
 import { firstRunShown } from "../firstRun";
@@ -32,7 +32,7 @@ import { dispatchPrefs, usePrefs } from "../prefsStore";
 import { matchesName, queryOf, searchMessages, type MessageHit } from "../search";
 import { lineBelow, sectionLines, type SectionLine } from "../sections";
 import type { Strip } from "../split";
-import { lineWords, type ChatMessage } from "../desktop";
+import { lineWords, useRun, type ChatMessage } from "../desktop";
 import type { Key } from "../store";
 import { space, type, useTheme } from "../theme";
 import { archiveWords, UNDO_MS } from "../archive";
@@ -153,6 +153,21 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   if (word !== undefined || state.hub.phase === "live") kept.current = word;
   const says = strip === undefined ? {} : stripSays(kept.current);
   const wordColor = kept.current?.tone === "danger" ? t.danger : t.secondary;
+  // The capsule says each hub state once (chatsBar.ts capsuleKey), kept by hub on this phone: not again at each fold or
+  // launch, only when a new one comes.
+  const run = useRun();
+  const tellKey = says.words === undefined ? undefined : capsuleKey(says.words, { update: state.hubUpdate, run, restart: state.restart });
+  const [passing, setPassing] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (tellKey === undefined || says.words === undefined || prefs.told[paired.hub] === tellKey) return;
+    dispatchPrefs({ t: "told", hub: paired.hub, key: tellKey });
+    setPassing(says.words);
+  }, [tellKey, says.words, prefs.told, paired.hub]);
+  useEffect(() => {
+    if (passing === undefined) return;
+    const gone = setTimeout(() => setPassing(undefined), CAPSULE_MS);
+    return () => clearTimeout(gone);
+  }, [passing]);
   const me = meAvatar(state.meName, paired.hubName, link === undefined ? "live" : state.hub.phase, link?.restart === true ? link.text : undefined);
   const mePicture = state.me === undefined ? undefined : { personId: state.me, avatar: state.meAvatar };
   // iOS's avatar button is a picture of it (ui/MeImage.tsx), drawn again when the photo, the initial or the scheme change.
@@ -425,8 +440,10 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         }}
       />
       {/* After the list: the screen's first view is the scroll view the bars follow. */}
-      {strip === undefined || says.ring === undefined ? null : <MeRing key={says.ring} strip={strip} reduce={reduce} still={says.ring === "still"} color={wordColor} />}
-      {strip === undefined || says.words === undefined ? null : <WordCapsule words={says.words} color={wordColor} strip={strip} onPress={() => root.settings()} />}
+      {strip === undefined || says.ring === undefined || kept.current === undefined ? null : (
+        <MeRing key={says.ring} strip={strip} reduce={reduce} still={says.ring === "still"} color={wordColor} label={kept.current.text} />
+      )}
+      {strip === undefined || passing === undefined ? null : <WordCapsule words={passing} color={wordColor} strip={strip} onPress={() => root.settings()} />}
       <Toolbar filters={choices} selected={filter} label={filterLabel(filter)} onSelect={pick} />
       {sectionMenus.asking}
     </>
@@ -496,11 +513,11 @@ const RING_LINE = 2;
  * The hub's state round the avatar, on the folded iPhone Duo: a thin ring about its button in the side strip, as a
  * picture loading or a call ringing circles an avatar. It turns while the link is dialled; `still`, a whole ring in
  * the word's `color`, while something stays wrong, till it's put right. It is drawn on the screen's ground under iOS's
- * button, takes no room and says nothing of its own (the button tells VoiceOver "Settings, Connecting…" or what's
- * wrong, and opens Settings, which says the rest); it fades in and out on the snap curve, and stands still as a whole
- * ring under Reduce Motion.
+ * button and takes no room. VoiceOver reads it as its own picture, `label` (Connecting…, Not Updated, Not Connected),
+ * next to the button, which opens Settings, where the rest is said; it fades in and out on the snap curve, and stands
+ * still as a whole ring under Reduce Motion.
  */
-function MeRing({ strip, reduce, still = false, color }: { strip: Strip; reduce: boolean; still?: boolean; color: string }) {
+function MeRing({ strip, reduce, still = false, color, label }: { strip: Strip; reduce: boolean; still?: boolean; color: string; label: string }) {
   const t = useTheme();
   const turn = useSharedValue(0);
   const whole = reduce || still;
@@ -518,8 +535,9 @@ function MeRing({ strip, reduce, still = false, color }: { strip: Strip; reduce:
       entering={FadeIn.duration(dur.base).easing(ease.snap)}
       exiting={FadeOut.duration(dur.fast).easing(ease.snap)}
       pointerEvents="none"
-      accessible={false}
-      importantForAccessibility="no-hide-descendants"
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={label}
       style={[styles.ring, side, { top: STRIP_ME.down - RING / 2 }]}
     >
       <Animated.View style={[StyleSheet.absoluteFill, spin]}>
@@ -541,20 +559,13 @@ const CAPSULE_ICON: Readonly<Record<string, IconName>> = { Updated: "check", "No
 /**
  * The bar's words for a moment on the folded iPhone Duo, where the list's bar has no title (chatsBar.ts stripSays): a
  * card-white capsule with a soft shadow and the word's mark that rises in at the foot of the list, over it rather than
- * pushing it, as iOS's own passing notes do ("Copied", AirPods connecting), and goes after CAPSULE_MS. Each new word
- * brings it back. A tap opens Settings, which says what happened, as the avatar does; VoiceOver hears the words.
+ * pushing it, as iOS's own passing notes do ("Copied", AirPods connecting), and goes after CAPSULE_MS (Chats holds
+ * it, once per hub state). A tap opens Settings, which says what happened, as the avatar does; VoiceOver hears the words.
  */
 function WordCapsule({ words, color, strip, onPress }: { words: string; color: string; strip: Strip; onPress: () => void }) {
   const t = useTheme();
   const { bottom } = useSafeAreaInsets();
-  const [shown, setShown] = useState(true);
-  useEffect(() => {
-    setShown(true);
-    const gone = setTimeout(() => setShown(false), CAPSULE_MS);
-    return () => clearTimeout(gone);
-  }, [words]);
   useAnnounce(words);
-  if (!shown) return null;
   const icon = CAPSULE_ICON[words];
   const mark = words === "Updated" ? t.success : color;
   return (

@@ -5,7 +5,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { filterChoices, filterLabel, meAvatar, meSymbol, stripSays } from "./chatsBar";
+import type { HubUpdateData, UpdateRun } from "./desktop";
+import { capsuleKey, filterChoices, filterLabel, meAvatar, meSymbol, stripSays } from "./chatsBar";
 
 const read = (path: string): string => readFileSync(join(import.meta.dirname, path), "utf8");
 const chats = read("screens/Chats.tsx");
@@ -121,5 +122,22 @@ describe("what the folded Duo's list shows of the bar's word", () => {
   it("only says Updated, with no ring, and nothing when there is nothing to say", () => {
     expect(stripSays({ text: "Updated", tone: "quiet", busy: false })).toEqual({ words: "Updated" });
     expect(stripSays(undefined)).toEqual({});
+  });
+});
+
+describe("which hub state the capsule says", () => {
+  const update: HubUpdateData = { runId: "r1", from: "0.9.1", hub: "rolled_back", machines: [], startedAt: "2026-11-30T10:00:00Z", finishedAt: "2026-11-30T10:03:00Z", state: "put_back" };
+
+  it("is the same update's words at every fold and launch, by the hub's own record first", () => {
+    const a = capsuleKey("Not Updated", { update, run: null, restart: null });
+    expect(capsuleKey("Not Updated", { update, run: null, restart: { t: "updated", at: 5, from: "0.9.1", to: "0.9.2", took: 3 } })).toBe(a);
+    expect(capsuleKey("Not Updated", { update: { ...update, runId: "r2", finishedAt: "2026-11-30T11:00:00Z" }, run: null, restart: null })).not.toBe(a);
+  });
+
+  it("falls back to an admin's run, then the restart the phone saw", () => {
+    const run: UpdateRun = { id: "run-9", channel: "edge", startedAt: "2026-11-30T10:00:00Z", finishedAt: "2026-11-30T10:01:00Z", parts: [] };
+    expect(capsuleKey("Updated", { run, restart: null })).toBe("Updated|run|run-9");
+    expect(capsuleKey("Updated", { run: null, restart: { t: "updated", at: 5, from: "0.9.1", to: "0.9.2", took: 3 } })).toBe("Updated|restart|0.9.2|5");
+    expect(capsuleKey("Updated", { run: null, restart: null })).toBe("Updated");
   });
 });
