@@ -12,7 +12,7 @@ The audit log records who did what in the workspace, when, and on which bot or i
 | People | Someone joins, leaves or is removed, and role changes |
 | Invites | Invites made and revoked |
 | Devices | A new device pairs, and a device is signed out |
-| Bots | Changes to a bot's approval mode, who merges and how, max agents, card and automations, and a bot deleted |
+| Bots | Changes to a bot's approval mode, who merges and how, max agents, card and automations, a bot deleted, and a read of its reports or files by another bot's agent |
 | Vault | Items added, changed, deleted or shown, and fills by agents, including refused ones |
 | Approvals | Approvals answered and secrets entered (never the secret itself) |
 | Merges | PRs merged by the merge train, or on GitHub |

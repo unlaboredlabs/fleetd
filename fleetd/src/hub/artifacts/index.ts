@@ -2,7 +2,8 @@
 // person with `artifact_publish`, a Markdown or HTML document under a name in its project. Each publish keeps a version
 // in `artifact_versions` (the newest ARTIFACT_VERSIONS_KEPT of a name), posts a system line with the artifact as a card
 // in the project's chat, and announces `artifacts.changed`. The content is stored and served as written. A lead or task
-// reads one of its own project's back with `artifact_read`, cut at ARTIFACT_READ_CAP.
+// reads one back with `artifact_read`, cut at ARTIFACT_READ_CAP: its own project's, or another bot's on this workspace
+// as `<bot>/<name>` (projects/across.ts says which).
 import type { Database } from "bun:sqlite";
 import type { ArtifactFormat, ArtifactSummary, ArtifactVersion, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -11,6 +12,7 @@ import { chat } from "../chat/index.ts";
 import type { LeadCall, LeadCaller } from "../leads/seams.ts";
 import type { HubDb } from "../store/db.ts";
 import { events } from "../store/events.ts";
+import { botNamed, logRead, mayRead, sameBot, splitRef } from "../projects/across.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
 
@@ -179,25 +181,34 @@ export function cut(content: string, cap: number): { content: string; truncated:
   return { content: `${head}\n\n[cut at ${cap / 1024} KB of ${Math.ceil(units / 1024)} KB]`, truncated: true };
 }
 
-/** `artifact_read`: one of the caller's own project's artifacts, `version` or the newest, as published. */
+/**
+ * `artifact_read`: one of the caller's own project's artifacts, `version` or the newest, as published; or, named
+ * `<bot>/<name>`, another bot's on this workspace that the caller's people may see, logged as a read of that bot.
+ */
 export function read(hub: Hub, caller: LeadCaller, raw: LeadCall): Record<string, unknown> {
-  const r = caller.projectRef;
-  const { name, version } = raw as unknown as { name: string; version?: number };
+  const { name: ref, version } = raw as unknown as { name: string; version?: number };
+  const { bot, name } = splitRef(ref);
+  const source = bot === undefined ? undefined : botNamed(hub, bot);
+  const other = source !== undefined && !sameBot(source, caller.projectRef) ? source : undefined;
+  const r = other ? { machineId: other.machineId, projectId: other.projectId } : caller.projectRef;
+  if (other) mayRead(hub, caller.projectRef, r);
+  const where = other ? other.title : "this bot";
   const found = get(hub.db, r, name, version);
   if (!found) {
     const names = list(hub.db, r)
       .slice(0, 20)
-      .map((a) => a.name);
+      .map((a) => (other ? `${bot}/${a.name}` : a.name));
     const fix =
       names.length === 0
-        ? "This bot has no artifacts yet: only its own are readable here."
-        : `This bot's newest artifacts: ${names.join(", ")}.`;
+        ? `${other ? other.title : "This bot"} has no artifacts yet.`
+        : `${other ? `The newest artifacts of ${other.title}` : "This bot's newest artifacts"}: ${names.join(", ")}.`;
     throw new ToolError(
       "not_found",
-      version !== undefined ? `${name} has no version ${version} in this bot.` : `No artifact ${name} in this bot.`,
+      version !== undefined ? `${name} has no version ${version} in ${where}.` : `No artifact ${name} in ${where}.`,
       fix,
     );
   }
+  if (other) logRead(hub, caller, r, name, { artifact: name, version: found.artifact.version });
   const { content, truncated } = cut(found.content, ARTIFACT_READ_CAP);
   return {
     name,
@@ -205,5 +216,6 @@ export function read(hub: Hub, caller: LeadCaller, raw: LeadCall): Record<string
     content,
     ...(truncated ? { truncated: true } : {}),
     versions: versions(hub.db, r, name).map((v) => v.version),
+    ...(other ? { bot: other.title } : {}),
   };
 }

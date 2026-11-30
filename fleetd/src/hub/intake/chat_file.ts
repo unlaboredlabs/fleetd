@@ -21,9 +21,9 @@ export const OPS = ["chat_file", "attachment_read"] as const;
 
 export function registerLeadCalls(hub: Hub): void {
   leadCalls(hub).register("chat_file", (caller, call) => chatFile(hub, caller, call));
-  // The other way: a file of the project, a piece at a time, for the agent's own agent-mcp to save where it runs.
+  // The other way: a file of the project (or of another bot it may read), a piece at a time, for the agent's own agent-mcp to save where it runs.
   leadCalls(hub).register("attachment_read", (caller, call) =>
-    readPiece(hub, caller.projectRef, call as unknown as { attachmentId: string; offset?: number; length?: number }),
+    readPiece(hub, caller, call as unknown as { attachmentId: string; offset?: number; length?: number }),
   );
 }
 

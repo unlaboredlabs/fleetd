@@ -140,8 +140,8 @@ interface ThreadActions {
   readonly answer: (text: string) => void;
   /** A skill its lead saved, opened over its Info screen. */
   readonly openSkill: (name: string) => void;
-  /** An artifact a card or link names, opened over its Info screen: its newest version, or `version`. */
-  readonly openArtifact: (name: string, version: number | undefined) => void;
+  /** An artifact a card or link names, opened over its Info screen: its newest version, or `version`; another bot's over that bot's. */
+  readonly openArtifact: (name: string, version: number | undefined, key?: string) => void;
   /** The project's Info screen, where a setup change its lead made shows. */
   readonly openInfo: () => void;
   /** Its Memory over its Info screen, where an admin keeps a held memory line or not. */
@@ -697,9 +697,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         const key = now.current.chatKey;
         navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Skill", params: { key, origin: "project", name } }] } });
       },
-      openArtifact: (name, version) => {
+      openArtifact: (name, version, other) => {
         haptics.tap();
-        const key = now.current.chatKey;
+        const key = other ?? now.current.chatKey;
         navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Artifact", params: { key, name, version } }] } });
       },
       openInfo: () => {
@@ -769,11 +769,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // An artifact link in a message opens it as its card does.
   const openLink = useCallback(
     (url: string) => {
-      const to = linkTarget(url);
-      if (to !== undefined) actions.openArtifact(to.name, to.version);
+      const to = linkTarget(url, chatKey, state.projects);
+      if (to !== undefined) actions.openArtifact(to.name, to.version, to.key);
       return to !== undefined;
     },
-    [actions],
+    [actions, chatKey, state.projects],
   );
   const loading = !chat.loaded && chat.cached !== true;
   // A window's page that didn't come is said where the older ones would be, as theirs.

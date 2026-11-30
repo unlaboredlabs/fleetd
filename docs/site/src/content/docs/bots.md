@@ -100,6 +100,10 @@ If any agent copy has uncommitted changes, the dialog names them first.
 
 A lead can text another bot's lead: a question, a heads-up, or an ask for work. Both chats show each text as a quiet line. A text from another lead can't approve anything or answer for you.
 
+There's no cap on texts. If two leads trade 20 texts in a row with no message from you, no order opened and no agent started, fleetd holds their texts and both chats say so. They resume once you write in either chat, or either bot opens an order or starts an agent.
+
+A lead or agent can read another bot's reports and files when everyone who sees its own bot can see that one too. A hand-off links a report as `artifact:<bot>/<name>`, where `<bot>` is the bot's name in lowercase hyphen-words (`unlabored-labs`), and names a file by its id (F12). Each such read goes in the [audit log](/docs/audit-log).
+
 Work this bot asked of others shows in the panel's **Plan** tab, under **Asked of other bots**.
 
 ## Who sees a bot {#who-sees}

@@ -1422,7 +1422,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Text another bot's lead in its chat, as this bot's lead, when the work needs it: a question, a heads-up or an ask. Its reply wakes you. Returns a handle (N<n>); later wakes say when an order opened for it opens, closes, merges or fails. reply: the handle of a text you answer, only when the work needs an answer. Two bots trade at most 10 texts an hour. project: a title or bot id from factory_status.",
+   "description": "Text another bot's lead in its chat, as this bot's lead, when the work needs it: a question, a heads-up or an ask. Its reply wakes you. Returns a handle (N<n>); later wakes say when an order opened for it opens, closes, merges or fails. reply: the handle of a text you answer, only when the work needs an answer. project: a title or bot id from factory_status.",
    "inputSchema": {
     "properties": {
      "project": {
@@ -1902,11 +1902,11 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Read a report published in this bot (publish_artifact), anyone's: its source as published, title, who published it and every version kept. name as in a link `artifact:sweep-report`; version as in `artifact:sweep-report@2`, else the newest. Past 64 KB it is cut, saying so. Another bot's are refused.",
+   "description": "Read a report published in this bot (publish_artifact), anyone's: its source as published, title, who published it and every version kept. name as in a link `artifact:sweep-report`; another bot's as `artifact:<bot>/<name>`. version as in `artifact:sweep-report@2`, else the newest. Past 64 KB it is cut, saying so.",
    "inputSchema": {
     "properties": {
      "name": {
-      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,63}/)?[a-z0-9]+(-[a-z0-9]+)*$",
       "type": "string"
      },
      "version": {
@@ -1927,7 +1927,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Save a file a person attached (a screenshot, a PDF, a document) in your own session, by its id (F12) as your brief or the chat names it, then open the path it returns with Read. It works wherever you run (a worktree, a hosted box), where a path into the lead's or another agent's folder does not. Another bot's are refused.",
+   "description": "Save a file a person attached (a screenshot, a PDF, a document) in your own session, by its id (F12) as your brief or the chat names it, then open the path it returns with Read. It works wherever you run (a worktree, a hosted box), where a path into the lead's or another agent's folder does not. Another bot's too, by id.",
    "inputSchema": {
     "properties": {
      "attachmentId": {
@@ -3281,7 +3281,7 @@
   "artifact_read": {
    "/name": {
     "expected": "a string",
-    "pattern": "expected lowercase letters, digits and single hyphens, at most 64 characters, got {got}"
+    "pattern": "expected a name like sweep-report, or another bot's like unlabored-labs/sweep-report, got {got}"
    },
    "/version": {
     "expected": "a JSON number",

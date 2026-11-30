@@ -140,6 +140,12 @@ export const useDataLayer = (): DataLayer => {
 /** Reads the store through a selector from ./selectors (memoized, so the value is stable between changes). */
 export const useData = <T,>(selector: (s: DataState) => T): T => useStore(useDataLayer().store, selector);
 
+const NO_STORE = createStore<DataState | undefined>(() => undefined);
+
+/** useData where a hub's data may not be (a chip in a window with no hub): `selector` gets undefined there. */
+export const useDataIf = <T,>(selector: (s: DataState | undefined) => T): T =>
+  useStore(useContext(DataContext)?.store ?? NO_STORE, selector);
+
 /** Fresh and connected: a restart's held view (store.ts RESTART_HOLD_MS) keeps its answers and asks nothing meanwhile. */
 const linked = (s: DataState): boolean => s.fresh && s.hub.phase === "live";
 

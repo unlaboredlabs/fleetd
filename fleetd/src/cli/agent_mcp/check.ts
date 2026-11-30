@@ -37,6 +37,8 @@ const SINGLE_LINE = "^[^\\r\\n]*$";
 const BRAND_CHECKS: Record<string, (value: string) => boolean> = {
   // ArtifactName, SkillName: at most 64 bytes.
   "^[a-z0-9]+(-[a-z0-9]+)*$": (s) => Buffer.byteLength(s) <= 64,
+  // ArtifactRef: its name, after any `<bot>/`, at most 64 bytes.
+  "^([A-Za-z0-9][A-Za-z0-9_.-]{0,63}/)?[a-z0-9]+(-[a-z0-9]+)*$": (s) => Buffer.byteLength(s.slice(s.indexOf("/") + 1)) <= 64,
   // DecisionKey: at most 80 UTF-16 units.
   "^[a-z0-9]+(\\.[a-z0-9_-]+)*$": (s) => s.length <= 80,
   // MemoryTopic: "memory" is the index itself.

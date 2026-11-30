@@ -78,17 +78,17 @@ export function Artifact({ navigation, route }: ChatInfoProps<"Artifact">) {
     });
   }, [navigation, t, v?.artifact.title, versions, shown, now, key, name]);
 
-  // A link in a report to another of the chat's artifacts opens it over this one.
+  // A link in a report to another of the chat's artifacts, or another bot's, opens it over this one.
   const openLink = useCallback(
     (url: string) => {
-      const to = linkTarget(url);
+      const to = linkTarget(url, key, state.projects);
       if (to !== undefined) {
         haptics.tap();
-        navigation.push("Artifact", { key, name: to.name, version: to.version });
+        navigation.push("Artifact", { key: to.key, name: to.name, version: to.version });
       }
       return to !== undefined;
     },
-    [navigation, key],
+    [navigation, key, state.projects],
   );
 
   if (p === undefined) return <EmptyState icon="folder" title="Not Here" body="The workspace doesn't list it any more." />;

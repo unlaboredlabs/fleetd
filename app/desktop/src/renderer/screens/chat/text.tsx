@@ -1,21 +1,34 @@
 // How chat text renders: markdown with machine tokens (ids, hashes, keys) set as code, and one-line text with its
 // `code` runs. Shared by the messages and the told panel. With the project, its PR mentions and artifact links
-// (`[Title](artifact:<name>)`) are links that open the PR or the artifact in the panel.
+// (`[Title](artifact:<name>)`, another bot's `artifact:<bot>/<name>`) are links that open the PR or the artifact in the panel.
 import { useMemo } from "react";
 import { InlineCode, Markdown, RefMark, RefText, Text, type TextProps } from "../../ui";
 import { refOf } from "../../../shared/refs";
 import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
 import { artifactLinks } from "../artifacts/model";
+import { botNamed } from "../../../shared/artifactTarget";
+import type { ProjectSummary } from "../../../shared/contracts";
+import { useDataIf } from "../../src/data/react";
+import type { DataState } from "../../src/data/store";
 import { codeRuns, machineCode, prLinks } from "./format";
 import s from "./view.module.css";
 
-const source = (text: string, machineId: string | undefined, projectId: string | undefined): string => {
+type Bots = Readonly<Record<string, ProjectSummary>> | undefined;
+
+const source = (text: string, machineId: string | undefined, projectId: string | undefined, bots: Bots): string => {
   const md = machineCode(text);
   if (machineId === undefined || projectId === undefined) return md;
   const project = { machineId, projectId };
-  const linked = artifactLinks(md, (artifact, version) => toHash(panelRoute(project, { tab: "artifacts", artifact, ...(version === undefined ? {} : { version }) })));
+  // Another bot's (`artifact:<bot>/<name>`) opens in that bot's panel; one the workspace doesn't list reads as words.
+  const linked = artifactLinks(md, (artifact, version, bot) => {
+    const at = bot === undefined ? project : botNamed(bot, Object.values(bots ?? {}));
+    return at === undefined ? undefined : toHash(panelRoute({ machineId: at.machineId, projectId: at.projectId }, { tab: "artifacts", artifact, ...(version === undefined ? {} : { version }) }));
+  });
   return prLinks(linked, (pr) => toHash(panelRoute(project, { tab: "prs", pr })));
 };
+
+/** The workspace's bots, for another bot's artifact links; none outside a hub's data. */
+const selectBots = (st: DataState | undefined): Bots => st?.projects;
 
 /**
  * A message in markdown, with its machine tokens set as code and its line breaks kept; parsed once per text. `blocks` (on unless a person wrote
@@ -23,7 +36,8 @@ const source = (text: string, machineId: string | undefined, projectId: string |
  */
 export function Message({ text, project, blocks = true }: { text: string; project?: ProjectKey | undefined; blocks?: boolean }) {
   const { machineId, projectId } = project ?? {};
-  const md = useMemo(() => source(text, machineId, projectId), [text, machineId, projectId]);
+  const bots = useDataIf(selectBots);
+  const md = useMemo(() => source(text, machineId, projectId, bots), [text, machineId, projectId, bots]);
   return <Markdown source={md} blocks={blocks} breaks />;
 }
 
@@ -31,7 +45,8 @@ export function Message({ text, project, blocks = true }: { text: string; projec
 export function InlineText(props: { text: string; project?: ProjectKey | undefined } & Omit<TextProps, "children">) {
   const { text, project, ...style } = props;
   const { machineId, projectId } = project ?? {};
-  const runs = useMemo(() => codeRuns(source(text, machineId, projectId)), [text, machineId, projectId]);
+  const bots = useDataIf(selectBots);
+  const runs = useMemo(() => codeRuns(source(text, machineId, projectId, bots)), [text, machineId, projectId, bots]);
   return (
     <Text {...style}>
       {runs.map((r, i) => {

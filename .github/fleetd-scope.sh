@@ -33,6 +33,8 @@ paths=(
   app/desktop/src/shared/auditCsv.ts
   # The safe name a file goes in the chat under, which the hub stores attachments by and the apps match them with.
   app/desktop/src/shared/files.ts
+  # An artifact link's target, which artifact_read reads another bot's by as the apps' chats do.
+  app/desktop/src/shared/artifactTarget.ts
 )
 
 run=true

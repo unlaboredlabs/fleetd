@@ -1,13 +1,14 @@
 // Leads texting each other (D580): one bot's lead texts another's with project_message, with no card; the
-// other lead is woken once and answers with the same call; both chats show each text as a quiet line; a pair's texts
-// an hour are capped; a text is never the person's answer, approval or ring.
+// other lead is woken once and answers with the same call; both chats show each text as a quiet line; a pair that only
+// texts, with no person's message, order or agent between, is held; a text is never the person's answer, approval or ring.
 import { expect, test } from "bun:test";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { forLead } from "../src/hub/chat/lead_text.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
-import { answer, found, PAIR_PER_HOUR } from "../src/hub/project_lead/bridge.ts";
+import { leads } from "../src/hub/leads/index.ts";
+import { answer, found, PAIR_RUNAWAY } from "../src/hub/project_lead/bridge.ts";
 import { personMessages } from "../src/hub/project_lead/checker_turn.ts";
 import { promptVerdict } from "../src/hub/project_lead/prompt_rules.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
@@ -144,26 +145,87 @@ test("the same short answer to two texts is two answers, and the same words afte
   }
 });
 
-test("the per-pair cap refuses the next text with a plain reason, both ways together, and lifts after the hour", async () => {
-  const { hub, clock, done } = twoBots();
+/** `count` texts back and forth between Shop and Storefront, a minute apart, Shop first: their handles. */
+async function trade(hub: Parameters<typeof answer>[0], clock: { ms: number }, count: number, tag: string): Promise<string[]> {
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const [from, to] = i % 2 === 0 ? [HOME, "Storefront"] : [SHOP, "Shop"];
+    out.push(((await answer(hub, from, text(to, `${tag} ${i}`))) as { handle: string }).handle);
+    clock.ms += 60_000;
+  }
+  return out;
+}
+
+const HELD = `Shop's and Storefront's leads traded ${PAIR_RUNAWAY} texts in a row with no message from you, no order and no agent in between, so fleetd holds their texts. They resume once you write in either chat, or either bot opens an order or starts an agent.`;
+
+test("two leads trade well over 10 texts in an hour while a person, an order or an agent moves the work along", async () => {
+  const { hub, clock, texts, done } = twoBots();
   try {
-    for (let i = 0; i < PAIR_PER_HOUR; i++) {
-      const [from, to] = i % 2 === 0 ? [HOME, "Storefront"] : [SHOP, "Shop"];
-      await answer(hub, from, text(to, `note ${i}`));
-      clock.ms += 60_000;
-    }
+    // 19 in a row with nothing else is no runaway yet: far past the old 10 an hour.
+    expect((await trade(hub, clock, PAIR_RUNAWAY - 1, "a")).at(-1)).toBe(`N${PAIR_RUNAWAY - 1}`);
+    // A person writes in Storefront's chat: the count starts again.
+    chat(hub).add(SHOP, { author: "human", text: "Keep going, you two." });
+    await trade(hub, clock, PAIR_RUNAWAY - 1, "b");
+    // Shop's lead opens an order: again.
+    leads(hub).records.workstreamCreate({ projectRef: HOME, title: "Gift cards", text: "gift cards", channel: "chat", by: "lead", at: new Date(clock.ms).toISOString() });
+    await trade(hub, clock, PAIR_RUNAWAY - 1, "c");
+    // Storefront starts an agent: again.
+    hub.db.conn
+      .query("INSERT INTO tasks (machine_id, project_id, workstream_id, state, data) VALUES (?, ?, 'W9', 'running', ?)")
+      .run(SHOP.machineId, SHOP.projectId, JSON.stringify({ createdAt: new Date(clock.ms).toISOString() }));
+    const last = await trade(hub, clock, PAIR_RUNAWAY - 1, "d");
+    // 76 texts in 76 minutes, none held, and neither chat says so.
+    expect(last.at(-1)).toBe(`N${4 * (PAIR_RUNAWAY - 1)}`);
+    expect([...texts(HOME), ...texts(SHOP)].filter((m) => m.author === "system")).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("a pair that only texts each other is held at the 20th in a row: both chats say so, and a person's message frees it", async () => {
+  const { hub, clock, texts, done } = twoBots();
+  try {
+    // A person spoke before the loop began: it counts only from their message on.
+    chat(hub).add(HOME, { author: "human", text: "Sort the API version out with Storefront." });
+    clock.ms += 60_000;
+    expect((await trade(hub, clock, PAIR_RUNAWAY, "loop")).at(-1)).toBe(`N${PAIR_RUNAWAY}`);
+    // The 20th went through, and both chats say plainly that the pair is held and how it resumes.
+    const system = (r: ProjectRef) => texts(r).filter((m) => m.author === "system").map((m) => m.text);
+    expect(system(HOME)).toEqual([HELD.replace("Shop's and Storefront's", "Storefront's and Shop's")]);
+    expect(system(SHOP)).toEqual([HELD.replace("Shop's and Storefront's", "Storefront's and Shop's")]);
+    // The next is refused, both ways, with how it resumes.
     const refused = await answer(hub, HOME, text("Storefront", "one more")).catch((e: { toJSON(): unknown }) => e.toJSON());
     expect(refused).toEqual({
       code: "invalid",
-      message: `This bot's lead and Storefront's have texted each other ${PAIR_PER_HOUR} times in the last hour, the most fleetd allows.`,
-      fix: "Write again after 11:00 UTC, all in one message, or end your turn. What needs the person goes in your own chat.",
+      message: `This bot's lead and Storefront's have traded ${PAIR_RUNAWAY} texts in a row with nothing else happening, so fleetd holds this pair.`,
+      fix: "It resumes once a person writes in either chat, or either bot opens an order or starts an agent. Put what needs the person in your own chat and end your turn.",
     });
-    await expect(answer(hub, SHOP, text("Shop", "me too"))).rejects.toThrow("the most fleetd allows");
-    // A retry of the last is the same text, not a new one.
-    expect(((await answer(hub, SHOP, text("Shop", `note ${PAIR_PER_HOUR - 1}`))) as { handle: string }).handle).toBe(`N${PAIR_PER_HOUR}`);
-    // The first falls out of the hour: one more goes.
-    clock.ms = Date.parse("2026-11-08T11:00:00.000Z");
-    expect(((await answer(hub, HOME, text("Storefront", "one more"))) as { handle: string }).handle).toBe(`N${PAIR_PER_HOUR + 1}`);
+    await expect(answer(hub, SHOP, text("Shop", "me too"))).rejects.toThrow("so fleetd holds this pair");
+    // A retry of the last is that text, and posts nothing again.
+    expect(((await answer(hub, SHOP, text("Shop", `loop ${PAIR_RUNAWAY - 1}`))) as { handle: string }).handle).toBe(`N${PAIR_RUNAWAY}`);
+    expect(system(HOME).length).toBe(1);
+    // Time alone frees nothing: a day later it is still held.
+    clock.ms += 24 * 3600_000;
+    await expect(answer(hub, HOME, text("Storefront", "one more"))).rejects.toThrow("so fleetd holds this pair");
+    // A person writes in either chat: the pair resumes.
+    chat(hub).add(SHOP, { author: "human", text: "What are you two stuck on?" });
+    expect(((await answer(hub, HOME, text("Storefront", "one more"))) as { handle: string }).handle).toBe(`N${PAIR_RUNAWAY + 1}`);
+  } finally {
+    done();
+  }
+});
+
+test("a held pair holds only itself: a third bot's lead still texts both", async () => {
+  const { hub, clock, done } = twoBots();
+  try {
+    store(hub).projectsUpsertMany(SHOP.machineId, [
+      { machineId: SHOP.machineId, projectId: "p3", title: "Checkout", workspaceRoot: "/srv/checkout", lastActivityAt: "", threads: { failed: 0, idle: 0, running: 0, waiting: 0 } } as unknown as ProjectSummary,
+    ]);
+    await trade(hub, clock, PAIR_RUNAWAY, "loop");
+    await expect(answer(hub, HOME, text("Storefront", "again"))).rejects.toThrow("so fleetd holds this pair");
+    const checkout: ProjectRef = { machineId: SHOP.machineId, projectId: "p3" };
+    expect(((await answer(hub, checkout, text("Shop", "hi"))) as { handle: string }).handle).toBe(`N${PAIR_RUNAWAY + 1}`);
+    expect(((await answer(hub, checkout, text("Storefront", "hi"))) as { handle: string }).handle).toBe(`N${PAIR_RUNAWAY + 2}`);
   } finally {
     done();
   }
