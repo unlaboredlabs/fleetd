@@ -40,8 +40,11 @@ describe("the chat's top bar", () => {
     // (folded, it runs to ~150 pt, where a button at a fixed 124 pt sat on the signal), and only iOS knows it.
     expect(chat).toContain("const strip = useStrip();");
     expect(chat).toContain("<View style={[styles.fill, { marginLeft: stripLeft, marginRight: stripRight }]}>");
-    expect(chat).toMatch(/navigation\.setOptions\(inStrip \? stripBar\(t, \(\) => <ChatTitle [^]*?, openInfo\) : \{ headerShown: false \}\);/u);
-    expect(chat).toMatch(/export const stripBar = [^]*?headerShown: true,\s*headerTransparent: true,[^]*?headerBackButtonDisplayMode: "minimal",[^]*?unstable_headerRightItems: \(\) => \[\{ type: "button", label: "Info", icon: \{ type: "sfSymbol", name: "info\.circle" \}/u);
+    expect(chat).toMatch(/navigation\.setOptions\(inStrip \? stripBar\(t, \(\) => <ChatTitle [^]*?, wide \? undefined : openInfo\) : \{ headerShown: false \}\);/u);
+    expect(chat).toMatch(/export const stripBar = [^]*?headerShown: true,\s*headerTransparent: true,[^]*?headerBackButtonDisplayMode: "minimal",[^]*?unstable_headerRightItems: \(\) => \(onInfo === undefined \? \[\] : \[\{ type: "button", label: "Info", icon: \{ type: "sfSymbol", name: "info\.circle" \}/u);
+    // Beside the list, no Info stands in the strip a pane away from the chat: the title capsule opens it, with a chevron.
+    expect(chat).toContain("const wide = beside !== null;");
+    expect(chat).toMatch(/<ChatTitle [^>]*strip=\{strip\} more=\{wide\} onPress=\{openInfo\} \/>/u);
     expect(chat).not.toContain("STRIP_TOP");
     expect(chat).not.toContain("function StripButtons(");
   });

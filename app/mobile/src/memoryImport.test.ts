@@ -186,7 +186,7 @@ describe("the screen", () => {
 
   it("keeps the paste box and Add to Memory clear of the keyboard", () => {
     expect(screen).toContain("<KeyboardAwareScrollView");
-    expect(screen).toMatch(/<KeyboardStickyView offset=\{\{ closed: 0, opened: lift \}\}/u);
+    expect(screen).toMatch(/<KeyboardDock lift=\{lift\}/u);
     expect(screen).toMatch(/bottomOffset=\{dock - lift \+ space\.lg\}/u);
   });
 

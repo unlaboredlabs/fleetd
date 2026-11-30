@@ -26,7 +26,8 @@ import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActionSheetIOS, ActivityIndicator, Alert, AppState, findNodeHandle, FlatList, Keyboard, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken } from "react-native";
-import { KeyboardChatScrollView, KeyboardStickyView, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
+import { KeyboardChatScrollView, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
+import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
@@ -165,6 +166,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const insets = useSafeAreaInsets();
   // Beside the list (src/split.ts), a chat straight on Home has nothing to go back to: the list picks another.
   const beside = useBeside();
+  const wide = beside !== null;
   const besideList = beside !== null && onHome(navigation.getState().routes, navigation.getState().routes.findIndex((r) => r.key === route.key));
   const project = state.projects?.[chatKey];
   const chatState = state.chatStates[chatKey];
@@ -308,11 +310,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Its bot: done a moment after the lead's turn ends, as the desktop's chat title.
   const bot = useBot(chatKey, useJustDone(working));
   const openInfo = useCallback(() => navigation.navigate("ChatInfo", { screen: "Info", params: { key: chatKey } }), [navigation, chatKey]);
-  // iOS's bar, in the Duo's side-strip poses only: its Back and Info in the strip, the title in it as on Android.
+  // iOS's bar, in the Duo's side-strip poses only: its Back and Info in the strip, the title in it as on Android. Beside
+  // the list (the Duo unfolded) no Info stands apart in the strip, a pane away from the chat: the title capsule opens it,
+  // with Messages' chevron, as Messages' does there.
   useLayoutEffect(() => {
     if (Platform.OS !== "ios") return;
-    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} strip={strip} onPress={openInfo} />, openInfo) : { headerShown: false });
-  }, [navigation, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo]);
+    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} strip={strip} more={wide} onPress={openInfo} />, wide ? undefined : openInfo) : { headerShown: false });
+  }, [navigation, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide]);
   // Android's stack draws the bar.
   useEffect(() => {
     if (Platform.OS === "ios") return;
@@ -887,7 +891,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           </View>
         )}
         {/* The composer and what sits on it ride on the keyboard. */}
-        <KeyboardStickyView offset={{ closed: 0, opened: lift }} style={styles.dock} pointerEvents="box-none">
+        <KeyboardDock lift={lift} style={styles.dock} pointerEvents="box-none">
           {chat.error === undefined ? null : <Text style={[type.footnote, styles.error, { color: t.danger, bottom: composerHeight + space.xs }]}>{chat.error.message}</Text>}
           {atNewest ? null : (
             // Its glass materializes rather than fading in: glass under an opacity below 1 doesn't draw (UIKit).
@@ -942,7 +946,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               onHeight={setComposerHeight}
             />
           </EdgeEffect>
-        </KeyboardStickyView>
+        </KeyboardDock>
       </View>
       {focused ? <StatusBarTap onTap={olderByAScreen} /> : null}
       <SelectText text={selecting} onClose={() => setSelecting(null)} />
@@ -1030,16 +1034,17 @@ function ChatBar({ top, onBack, onInfo, children }: { top: number; onBack: (() =
 
 /**
  * The chat's bar in the Duo's side-strip poses: iOS's own, see-through over the thread, the title capsule in it, its
- * Back and an Info button, which iOS stands in the strip under the status. Beside the list, App.tsx hides its Back.
+ * Back and an Info button (`onInfo`; none beside the list), which iOS stands in the strip under the status. Beside the
+ * list, App.tsx hides its Back.
  */
-export const stripBar = (t: Palette, headerTitle: () => ReactNode, onInfo: () => void): NativeStackNavigationOptions => ({
+export const stripBar = (t: Palette, headerTitle: () => ReactNode, onInfo: (() => void) | undefined): NativeStackNavigationOptions => ({
   headerShown: true,
   headerTransparent: true,
   headerShadowVisible: false,
   headerTintColor: t.label,
   headerBackButtonDisplayMode: "minimal",
   headerTitle,
-  unstable_headerRightItems: () => [{ type: "button", label: "Info", icon: { type: "sfSymbol", name: "info.circle" }, accessibilityLabel: "Info", onPress: onInfo }],
+  unstable_headerRightItems: () => (onInfo === undefined ? [] : [{ type: "button", label: "Info", icon: { type: "sfSymbol", name: "info.circle" }, accessibilityLabel: "Info", onPress: onInfo }]),
 });
 
 /** One of the bar's glass buttons. */
@@ -1058,8 +1063,9 @@ function BarButton({ label, symbol, onPress }: { label: string; symbol: "chevron
  * The chat's name and how it is, in a glass capsule over the thread, as iOS 26's chat apps draw it. Tapped, its Info, as
  * Messages'. `strip`: in the Duo's side-strip poses, where iOS's bar centres its title STRIP_TITLE_DRIFT toward the strip from the
  * thread's middle, the capsule keeps twice that clear on the strip's side, so it centres over the thread under it.
+ * `more`: where no Info button stands beside it, a chevron after the name says it opens Info, as Messages' capsule's.
  */
-function ChatTitle({ picture, bot, title, status, busy, onPress, strip }: { picture: Pictured | undefined; bot: BotState | undefined; title: string; status: string | undefined; busy: boolean; onPress: () => void; strip?: Strip | undefined }) {
+function ChatTitle({ picture, bot, title, status, busy, onPress, strip, more }: { picture: Pictured | undefined; bot: BotState | undefined; title: string; status: string | undefined; busy: boolean; onPress: () => void; strip?: Strip | undefined; more?: boolean }) {
   const t = useTheme();
   const face = (
     // The glass gives the press its own response: no dimming, which glass doesn't draw under.
@@ -1068,9 +1074,12 @@ function ChatTitle({ picture, bot, title, status, busy, onPress, strip }: { pict
         <View style={styles.title}>
           <Avatar name={title} size={30} picture={picture} bot={bot} />
           <View style={styles.titleText}>
-            <Text style={[type.headline, { color: t.label }]} numberOfLines={1} maxFontSizeMultiplier={1.3}>
-              {title}
-            </Text>
+            <View style={styles.titleName}>
+              <Text style={[type.headline, styles.titleNameText, { color: t.label }]} numberOfLines={1} maxFontSizeMultiplier={1.3}>
+                {title}
+              </Text>
+              {more === true ? <Icon name="chevron" size={11} color={t.tertiary} weight="semibold" /> : null}
+            </View>
             {status === undefined ? null : (
               <Text style={[type.caption2, { color: busy ? t.accent : t.secondary }]} numberOfLines={1} maxFontSizeMultiplier={1.3}>
                 {status}
@@ -1961,6 +1970,8 @@ const styles = StyleSheet.create({
   titleGlass: { borderRadius: 22, borderCurve: "continuous" },
   title: { flexDirection: "row", alignItems: "center", gap: space.sm, maxWidth: 240, paddingLeft: 6, paddingRight: space.lg, paddingVertical: 5 },
   titleText: { flexShrink: 1 },
+  titleName: { flexDirection: "row", alignItems: "center", gap: 3 },
+  titleNameText: { flexShrink: 1 },
   timeRow: { alignItems: "center", marginTop: space.lg + space.xs, marginBottom: space.sm },
   unreadBar: { alignItems: "center", paddingVertical: 5, marginTop: space.md, marginHorizontal: -space.md },
   strong: { fontWeight: "600" },
