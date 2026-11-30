@@ -55,7 +55,11 @@ describe("the link's indicator", () => {
     const chats = files.find(([name]) => name === "screens/Chats.tsx")?.[1] ?? "";
     expect(chats).toContain("const titleWord = strip === undefined ? word : undefined;");
     expect(chats).toContain("const says = strip === undefined ? {} : stripSays(kept.current);");
-    expect(chats).toContain('{strip === undefined || says.ring === undefined ? null : <MeRing key={says.ring} strip={strip} reduce={reduce} still={says.ring === "still"} color={wordColor} />}');
+    expect(chats).toContain('<MeRing key={says.ring} strip={strip} reduce={reduce} still={says.ring === "still"} color={wordColor} label={kept.current.text} />');
+    // VoiceOver reads the ring as its own picture: Connecting…, Not Updated, Not Connected.
+    expect(chats).toMatch(/accessible\s+accessibilityRole="image"\s+accessibilityLabel=\{label\}/u);
+    // The capsule once per hub state, kept on this phone: not at each fold or launch.
+    expect(chats).toContain("if (tellKey === undefined || says.words === undefined || prefs.told[paired.hub] === tellKey) return;");
     // The words, for a moment, over the list: absolute too.
     expect(chats).toMatch(/capsuleAt: \{ position: "absolute"/u);
     // Absolute, so it takes no room from the list.
