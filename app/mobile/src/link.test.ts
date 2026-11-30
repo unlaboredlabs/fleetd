@@ -51,6 +51,14 @@ describe("the link's indicator", () => {
     expect(chats).toContain('{busy ? <ActivityIndicator size="small" color={t.secondary} /> : null}');
   });
 
+  it("stands in the folded iPhone Duo's side strip, never the title there: a title brings back the hidden bar and pushes the list down", () => {
+    const chats = files.find(([name]) => name === "screens/Chats.tsx")?.[1] ?? "";
+    expect(chats).toContain("const titleWord = strip === undefined ? word : undefined;");
+    expect(chats).toContain("{strip === undefined || word === undefined ? null : <StripWord word={word} strip={strip} reduce={reduce} />}");
+    // Absolute, so it takes no room from the list.
+    expect(chats).toMatch(/stripWord: \{ position: "absolute"/u);
+  });
+
   it("waits two seconds before it says so: a wake's redial doesn't flash Connecting… on every resume", () => {
     expect(LINK_GRACE_MS).toBe(2000);
   });

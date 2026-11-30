@@ -474,8 +474,12 @@ function MeButton({ initial, label, picture, onPress }: { initial: string; label
   );
 }
 
-/** How far down the folded Duo's strip its word stands: under +, whose foot iOS puts 292 pt down (measured on its simulator). */
-const STRIP_WORD_TOP = 306;
+/**
+ * Where the folded Duo's strip word stands, measured on its simulator: under +, whose foot iOS puts 292 pt down, as far
+ * as the avatar is above + (17.6 pt); and on the buttons' centre line, which iOS keeps 5.5 pt in from the strip's middle.
+ */
+const STRIP_WORD_TOP = 310;
+const STRIP_BUTTONS_IN = 5.5;
 
 /**
  * The link's word on the folded iPhone Duo, in its side strip under +, where the status and the bar's buttons stand
@@ -485,7 +489,8 @@ const STRIP_WORD_TOP = 306;
 function StripWord({ word, strip, reduce }: { word: HubWord; strip: Strip; reduce: boolean }) {
   const t = useTheme();
   const width = strip.right > 0 ? strip.right : strip.left;
-  const side = strip.right > 0 ? { right: -width } : { left: -width };
+  // Absolute in StripRoom, whose padding is the strip: its edge is the window's, so the strip is its last `width` points.
+  const side = strip.right > 0 ? { right: 0, paddingRight: 2 * STRIP_BUTTONS_IN } : { left: 0, paddingLeft: 2 * STRIP_BUTTONS_IN };
   const fade = reduce ? dur.fast : dur.base;
   return (
     <Animated.View
@@ -726,7 +731,7 @@ const ROW_RADIUS = 16;
 const styles = StyleSheet.create({
   word: { fontSize: type.subhead.fontSize, fontWeight: "600" },
   wordRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  stripWord: { position: "absolute", alignItems: "center", gap: 4, paddingHorizontal: 4 },
+  stripWord: { position: "absolute", alignItems: "center", gap: 4 },
   stripWordText: { textAlign: "center" },
   undoLine: { flexDirection: "row", justifyContent: "center", gap: space.sm, paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.sm },
   slow: { paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.sm, textAlign: "center" },
