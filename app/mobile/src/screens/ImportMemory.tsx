@@ -6,7 +6,8 @@ import * as Clipboard from "expo-clipboard";
 import { LinearGradient } from "expo-linear-gradient";
 import { useEffect, useMemo, useReducer, useState } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
-import { KeyboardAwareScrollView, KeyboardStickyView } from "react-native-keyboard-controller";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHub, type SettingsProps } from "../hubContext";
@@ -163,7 +164,7 @@ export function ImportMemory({ navigation }: SettingsProps<"ImportMemory">) {
         )}
       </KeyboardAwareScrollView>
       {/* The button rides on the keyboard, over a fade of the page's ground, as a chat's composer. */}
-      <KeyboardStickyView offset={{ closed: 0, opened: lift }} style={styles.dock} pointerEvents="box-none">
+      <KeyboardDock lift={lift} style={styles.dock} pointerEvents="box-none">
         {Platform.OS === "ios" ? <LinearGradient pointerEvents="none" colors={[t.dark ? "rgba(0,0,0,0)" : "rgba(242,242,247,0)", t.grouped]} locations={[0, 0.45]} style={StyleSheet.absoluteFill} /> : null}
         <View style={[styles.dockRow, { paddingBottom: Math.max(insets.bottom, space.lg) }]} onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
           {working ? (
@@ -173,7 +174,7 @@ export function ImportMemory({ navigation }: SettingsProps<"ImportMemory">) {
           ) : null}
           <Button size="large" label={button.label} onPress={button.onPress} disabled={button.disabled} busy={working} />
         </View>
-      </KeyboardStickyView>
+      </KeyboardDock>
     </View>
   );
 }
