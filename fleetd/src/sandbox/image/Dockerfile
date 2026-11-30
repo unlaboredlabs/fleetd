@@ -12,12 +12,17 @@ ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 # changes under a build or one the base image brought (a hosted provider's base adds PPAs): moving the date is a
 # change of this file, so a new image. snapshot.ubuntu.com is served over https, and Docker's ubuntu image has no CA
 # certificates yet: those alone come from the image's own Ubuntu sources first.
-# The snapshot is slow and uneven (0.4 to 2 MB/s from a hosted build box, slower on bad days: a build's first apt step
-# took 2 to over 15 minutes), so apt reads only the indexes there (the date's, signed), and fetches each .deb from
-# Ubuntu's own archive (20 MB/s), the same file checked against the snapshot's hash; one the archive dropped since
-# comes from the snapshot (/etc/apt/fleetd-mirrors, apt-transport-mirror). Index translations aren't fetched (the
-# setting read last, after a hosted provider's base image sets its own), and the indexes stay until the last apt
-# step, so later steps' `apt-get update` refetch nothing.
+# The snapshot is slow and uneven (0.4 MB/s and 5 to 13 s a file on bad days): its indexes timed a build's first apt
+# step out at 15 minutes on Nov 27, 28 and 30. So a build reads it from a copy: the date's indexes and every .deb the
+# build installs, one tarball on a release of fleetd's own repo, pinned by its SHA-256 (fleetd/scripts/apt-snapshot.sh
+# makes it: run it when the date moves). apt checks those files as it would the snapshot's: each suite's InRelease is
+# signed by Ubuntu and names every index's hash, each index every .deb's. A .deb not in the copy (a hosted provider's
+# base may need one more) comes from Ubuntu's own archive, else the snapshot (apt-transport-mirror).
+# Only the build reads the copy: zz-fleetd-build points apt at a copy of the sources that reads it (package lists
+# only), and the last apt step deletes both with the indexes, so a box's own `apt-get update` reads the snapshot's
+# indexes and the archive's .debs as /etc/apt/fleetd-mirrors says. Index translations aren't fetched (the setting
+# read last, after a hosted provider's base image sets its own), and the indexes stay until the last apt step, so
+# later steps' `apt-get update` refetch nothing.
 # What agents reach for on a plain Linux machine: git and gh, a C toolchain (native modules, cargo's linker), the
 # usual unpackers and network tools, `ss` and `script` (some of fleetd's own tests run them), and tini and socat for
 # the init.
@@ -30,6 +35,12 @@ RUN tries() { for t in 1 2 3; do "$@" && return; s=$?; [ "$t" -lt 3 ] || return 
  && printf 'https://snapshot.ubuntu.com/ubuntu/20261119T000000Z/\tpriority:1 type:index\nhttp://archive.ubuntu.com/ubuntu/\tpriority:1 type:deb\nhttps://snapshot.ubuntu.com/ubuntu/20261119T000000Z/\tpriority:2 type:deb\n' > /etc/apt/fleetd-mirrors \
  && printf 'Types: deb\nURIs: mirror+file:/etc/apt/fleetd-mirrors\nSuites: noble noble-updates noble-security\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' > /etc/apt/sources.list.d/ubuntu.sources \
  && printf 'Acquire::Languages "none";\n' > /etc/apt/apt.conf.d/zz-fleetd-languages \
+ && mkdir -p /tmp/fleetd-apt/ubuntu /tmp/fleetd-apt/parts \
+ && /usr/lib/apt/apt-helper download-file https://github.com/unlaboredlabs/fleetd/releases/download/apt-20261119T000000Z/ubuntu-snapshot.tar /tmp/fleetd-apt.tar SHA256:12965b2760d1f3e7248a1c0636e0ed30ddee06d4dcd998a524044c2695a9bd38 \
+ && tar -xf /tmp/fleetd-apt.tar -C /tmp/fleetd-apt/ubuntu && rm /tmp/fleetd-apt.tar \
+ && printf 'file:/tmp/fleetd-apt/ubuntu/\tpriority:1\nhttp://archive.ubuntu.com/ubuntu/\tpriority:2 type:deb\nhttps://snapshot.ubuntu.com/ubuntu/20261119T000000Z/\tpriority:3 type:deb\n' > /tmp/fleetd-apt/mirrors \
+ && sed 's|^URIs: .*|URIs: mirror+file:/tmp/fleetd-apt/mirrors|; $a Targets: Packages' /etc/apt/sources.list.d/ubuntu.sources > /tmp/fleetd-apt/ubuntu.sources \
+ && printf 'Dir::Etc::SourceList "/tmp/fleetd-apt/ubuntu.sources";\nDir::Etc::SourceParts "/tmp/fleetd-apt/parts";\n' > /etc/apt/apt.conf.d/zz-fleetd-build \
  && apt-get update && tries apt-get install -y --no-install-recommends \
       build-essential ca-certificates curl file git git-lfs gnupg iproute2 iputils-ping jq less locales make \
       netcat-openbsd openssh-client patch pkg-config procps python3 python3-venv ripgrep rsync socat sqlite3 sudo \
@@ -103,10 +114,10 @@ RUN tries() { for t in 1 2 3; do "$@" && return; s=$?; [ "$t" -lt 3 ] || return 
 # GTK 3, which Electron links even headless (app/desktop's engine tests start it), with dbus-x11 as the session bus
 # dconf asks for, which keeps systemd out. Its icon themes go: nothing headless draws them, and they're most of its size.
 # Xvfb, openbox and xterm: a hosted agent's Linux desktop runs in its box (fleetd/src/node/place/box_screens.ts).
-# The last apt step: the indexes go here.
+# The last apt step: the indexes go here, with the build's own apt sources.
 RUN tries() { for t in 1 2 3; do "$@" && return; s=$?; [ "$t" -lt 3 ] || return "$s"; echo "fleetd: an apt install failed (try $t of 3), trying again in 15 s" >&2; sleep 15; done; } \
  && apt-get update && tries apt-get install -y --no-install-recommends dbus-x11 libgtk-3-0t64 openbox xterm xvfb \
- && rm -rf /usr/share/icons/* /var/lib/apt/lists/*
+ && rm -rf /usr/share/icons/* /var/lib/apt/lists/* /tmp/fleetd-apt /etc/apt/apt.conf.d/zz-fleetd-build
 
 # An ffmpeg with x264 at the node's own pin (fleetd/src/node/device/pins.ts): a desktop's live view and video are
 # encoded in its box (fleetd/src/node/desktop/box_frames.ts, BOX_FFMPEG); without it they are JPEG.

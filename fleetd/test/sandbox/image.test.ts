@@ -75,6 +75,39 @@ test("every download into an image is checked against its pinned SHA-256, and ap
   expect(DOCKERFILE.indexOf("snapshot.ubuntu.com")).toBeLessThan(first);
 });
 
+// snapshot.ubuntu.com timed the build's first apt step out fetching its indexes (Nov 27, 28 and 30): a build reads the
+// date's indexes and .debs from a copy on a release of fleetd's own, files apt checks against Ubuntu's signature as
+// it would the snapshot's, and leaves the image's own sources as written.
+test("the build reads the snapshot from fleetd's copy of the same date, and leaves no trace of it", () => {
+  const flat = DOCKERFILE.replace(/\\\n/gu, " ");
+  const date = /snapshot\.ubuntu\.com\/ubuntu\/(\d{8}T\d{6}Z)\//u.exec(flat)?.[1];
+  const fetch = /apt-helper download-file (\S+) (\S+) SHA256:([0-9a-f]{64}) /u.exec(flat);
+  expect(fetch?.[1]).toBe(`https://github.com/unlaboredlabs/fleetd/releases/download/apt-${date}/ubuntu-snapshot.tar`);
+  expect(flat).toContain(`tar -xf ${fetch![2]} -C /tmp/fleetd-apt/ubuntu`);
+  // The copy first, for indexes and .debs; a .deb it lacks from the archive, else the snapshot. Never the snapshot's
+  // indexes.
+  const mirrors = /printf '([^']*)' > \/tmp\/fleetd-apt\/mirrors/u.exec(flat)?.[1]?.split("\\n").filter(Boolean);
+  expect(mirrors?.map((l) => l.split("\\t"))).toEqual([
+    ["file:/tmp/fleetd-apt/ubuntu/", "priority:1"],
+    ["http://archive.ubuntu.com/ubuntu/", "priority:2 type:deb"],
+    [`https://snapshot.ubuntu.com/ubuntu/${date}/`, "priority:3 type:deb"],
+  ]);
+  expect(flat).toContain("$a Targets: Packages' /etc/apt/sources.list.d/ubuntu.sources > /tmp/fleetd-apt/ubuntu.sources");
+  // All before the first apt-get update that reads them.
+  const first = flat.indexOf("&& apt-get update && tries apt-get install");
+  expect(flat.indexOf("apt-helper download-file")).toBeLessThan(first);
+  expect(flat.indexOf("> /etc/apt/apt.conf.d/zz-fleetd-build")).toBeLessThan(first);
+  // Gone with the indexes, in the last step that runs apt.
+  const runs = flat.split("\n").filter((l) => l.startsWith("RUN "));
+  expect(runs.findLast((l) => l.includes("apt-get"))).toMatch(/rm -rf .*\/var\/lib\/apt\/lists\/\* \/tmp\/fleetd-apt \/etc\/apt\/apt\.conf\.d\/zz-fleetd-build$/u);
+  // The script that makes the copy reads the Dockerfile's date and download line.
+  const script = readFileSync(join(import.meta.dir, "../../scripts/apt-snapshot.sh"), "utf8");
+  expect(script).toContain('tag="apt-$date"');
+  expect(script).toContain("ubuntu-snapshot.tar");
+  expect(script).toContain("s#/usr/lib/apt/apt-helper download-file [^ ]+ (/tmp/fleetd-apt\\.tar) SHA256:");
+  expect(flat).toMatch(/apt-helper download-file [^ ]+ \/tmp\/fleetd-apt\.tar SHA256:/u);
+});
+
 // The mirror served a broken .deb on 2026-11-27 (a hash mismatch, which apt never retries itself) and sank the build.
 test("every apt install is tried up to 3 times, and the last try's own error fails the step", () => {
   const runs = DOCKERFILE.replace(/\\\n/gu, " ").split("\n").filter((l) => l.startsWith("RUN "));
