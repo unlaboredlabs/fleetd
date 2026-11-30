@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { filterChoices, filterLabel, meAvatar, meSymbol } from "./chatsBar";
+import { filterChoices, filterLabel, meAvatar, meSymbol, stripSays } from "./chatsBar";
 
 const read = (path: string): string => readFileSync(join(import.meta.dirname, path), "utf8");
 const chats = read("screens/Chats.tsx");
@@ -100,5 +100,26 @@ describe("Open Approvals' link", () => {
     expect(app).toMatch(/const openApprovals = \(\): void => \{[^]*?if \(askBeside !== null\) askBeside\(asked\);\s*else nav\.navigate\("Home", \{ screen: "Chats", params: asked \}\);/u);
     expect(app).toContain("askBeside = setAsked;");
     expect(chats).toContain("const asked = beside === null ? route.params : beside.asked;");
+  });
+});
+
+describe("what the folded Duo's list shows of the bar's word", () => {
+  it("turns a ring while it dials or updates, with no words", () => {
+    expect(stripSays({ text: "Connecting…", tone: "quiet", busy: true })).toEqual({ ring: "turning" });
+    expect(stripSays({ text: "Updating…", tone: "quiet", busy: true, restart: true })).toEqual({ ring: "turning" });
+    expect(stripSays({ text: "Updating…", tone: "quiet", busy: false })).toEqual({ ring: "turning" });
+  });
+
+  it("holds a still ring while something stays wrong, and says it for a moment", () => {
+    expect(stripSays({ text: "Not Updated", tone: "danger", busy: false })).toEqual({ ring: "still", words: "Not Updated" });
+  });
+
+  it("holds only the ring for a refused key, whose own alert says it", () => {
+    expect(stripSays({ text: "Not Connected", tone: "quiet", busy: false })).toEqual({ ring: "still" });
+  });
+
+  it("only says Updated, with no ring, and nothing when there is nothing to say", () => {
+    expect(stripSays({ text: "Updated", tone: "quiet", busy: false })).toEqual({ words: "Updated" });
+    expect(stripSays(undefined)).toEqual({});
   });
 });

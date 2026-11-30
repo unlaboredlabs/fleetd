@@ -18,8 +18,9 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { NativeStackHeaderItem, NativeStackHeaderItemMenu, NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withTiming, type SharedValue } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
-import { filterChoices, filterLabel, meAvatar, meSymbol, type FilterChoice } from "../chatsBar";
+import { filterChoices, filterLabel, meAvatar, meSymbol, stripSays, type FilterChoice } from "../chatsBar";
 import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
 import { firstRunShown } from "../firstRun";
@@ -141,10 +142,17 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   useAnnounce(hubSays.line?.text);
   const word = state.hub.phase === "live" ? hubSays.word : link;
   // On the folded iPhone Duo iOS hides the list's bar while it has no title (its buttons stand in the side strip), so a
-  // title would bring the bar back and push the list down by its height: there a ring turns round the avatar instead,
-  // while it dials (MeRing), and the words, which only Settings needs then, wait for a bar that has a title.
+  // title would bring the bar back and push the list down by its height: there a ring round the avatar says it instead
+  // (MeRing), turning while it dials, still while something stays wrong, and the words come for a moment in a capsule
+  // over the list (WordCapsule), chatsBar.ts stripSays.
   const strip = useStrip();
   const titleWord = strip === undefined ? word : undefined;
+  // A blip (the link down for less than its grace) keeps what the strip said, so a still ring doesn't drop out and
+  // fade back, nor its capsule come again; live with nothing to say clears it.
+  const kept = useRef(word);
+  if (word !== undefined || state.hub.phase === "live") kept.current = word;
+  const says = strip === undefined ? {} : stripSays(kept.current);
+  const wordColor = kept.current?.tone === "danger" ? t.danger : t.secondary;
   const me = meAvatar(state.meName, paired.hubName, link === undefined ? "live" : state.hub.phase, link?.restart === true ? link.text : undefined);
   const mePicture = state.me === undefined ? undefined : { personId: state.me, avatar: state.meAvatar };
   // iOS's avatar button is a picture of it (ui/MeImage.tsx), drawn again when the photo, the initial or the scheme change.
@@ -417,7 +425,8 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         }}
       />
       {/* After the list: the screen's first view is the scroll view the bars follow. */}
-      {strip === undefined || word?.busy !== true ? null : <MeRing strip={strip} reduce={reduce} />}
+      {strip === undefined || says.ring === undefined ? null : <MeRing key={says.ring} strip={strip} reduce={reduce} still={says.ring === "still"} color={wordColor} />}
+      {strip === undefined || says.words === undefined ? null : <WordCapsule words={says.words} color={wordColor} strip={strip} onPress={() => root.settings()} />}
       <Toolbar filters={choices} selected={filter} label={filterLabel(filter)} onSelect={pick} />
       {sectionMenus.asking}
     </>
@@ -484,19 +493,22 @@ const RING = 56;
 const RING_LINE = 2;
 
 /**
- * The link dialling, on the folded iPhone Duo: a thin ring that turns around the avatar's button in the side strip, as
- * a picture loading or a call ringing circles an avatar. It is drawn on the screen's ground under iOS's button, takes
- * no room and says nothing of its own (the button already tells VoiceOver "Settings, Connecting…"); it fades in and
- * out on the snap curve, and stands still as a full ring under Reduce Motion.
+ * The hub's state round the avatar, on the folded iPhone Duo: a thin ring about its button in the side strip, as a
+ * picture loading or a call ringing circles an avatar. It turns while the link is dialled; `still`, a whole ring in
+ * the word's `color`, while something stays wrong, till it's put right. It is drawn on the screen's ground under iOS's
+ * button, takes no room and says nothing of its own (the button tells VoiceOver "Settings, Connecting…" or what's
+ * wrong, and opens Settings, which says the rest); it fades in and out on the snap curve, and stands still as a whole
+ * ring under Reduce Motion.
  */
-function MeRing({ strip, reduce }: { strip: Strip; reduce: boolean }) {
+function MeRing({ strip, reduce, still = false, color }: { strip: Strip; reduce: boolean; still?: boolean; color: string }) {
   const t = useTheme();
   const turn = useSharedValue(0);
+  const whole = reduce || still;
   useEffect(() => {
-    if (reduce) return;
+    if (whole) return;
     turn.value = withRepeat(withTiming(360, { duration: 1000, easing: Easing.linear }), -1, false);
     return () => cancelAnimation(turn);
-  }, [reduce, turn]);
+  }, [whole, turn]);
   const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${String(turn.value)}deg` }] }));
   const r = (RING - RING_LINE) / 2;
   const round = 2 * Math.PI * r;
@@ -512,10 +524,58 @@ function MeRing({ strip, reduce }: { strip: Strip; reduce: boolean }) {
     >
       <Animated.View style={[StyleSheet.absoluteFill, spin]}>
         <Svg width={RING} height={RING}>
-          <Circle cx={RING / 2} cy={RING / 2} r={r} stroke={t.separator} strokeWidth={RING_LINE} fill="none" />
-          <Circle cx={RING / 2} cy={RING / 2} r={r} stroke={t.secondary} strokeWidth={RING_LINE} fill="none" strokeLinecap="round" {...(reduce ? {} : { strokeDasharray: [round * 0.28, round] })} />
+          {still ? null : <Circle cx={RING / 2} cy={RING / 2} r={r} stroke={t.separator} strokeWidth={RING_LINE} fill="none" />}
+          <Circle cx={RING / 2} cy={RING / 2} r={r} stroke={still ? color : t.secondary} strokeWidth={RING_LINE} fill="none" strokeLinecap="round" {...(whole ? {} : { strokeDasharray: [round * 0.28, round] })} />
         </Svg>
       </Animated.View>
+    </Animated.View>
+  );
+}
+
+/** How long the folded Duo's capsule stays: long enough to read two words, and gone before it's in the way. */
+const CAPSULE_MS = 4000;
+
+/** The capsule's mark for each word: a passing note says at a glance whether it is good news. */
+const CAPSULE_ICON: Readonly<Record<string, IconName>> = { Updated: "check", "Not Updated": "error" };
+
+/**
+ * The bar's words for a moment on the folded iPhone Duo, where the list's bar has no title (chatsBar.ts stripSays): a
+ * card-white capsule with a soft shadow and the word's mark that rises in at the foot of the list, over it rather than
+ * pushing it, as iOS's own passing notes do ("Copied", AirPods connecting), and goes after CAPSULE_MS. Each new word
+ * brings it back. A tap opens Settings, which says what happened, as the avatar does; VoiceOver hears the words.
+ */
+function WordCapsule({ words, color, strip, onPress }: { words: string; color: string; strip: Strip; onPress: () => void }) {
+  const t = useTheme();
+  const { bottom } = useSafeAreaInsets();
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    setShown(true);
+    const gone = setTimeout(() => setShown(false), CAPSULE_MS);
+    return () => clearTimeout(gone);
+  }, [words]);
+  useAnnounce(words);
+  if (!shown) return null;
+  const icon = CAPSULE_ICON[words];
+  const mark = words === "Updated" ? t.success : color;
+  return (
+    <Animated.View
+      key={words}
+      entering={FadeIn.duration(dur.base).easing(ease.snap)}
+      exiting={FadeOut.duration(dur.base).easing(ease.snap)}
+      pointerEvents="box-none"
+      style={[styles.capsuleAt, { left: strip.left, right: strip.right, bottom: bottom + space.md }]}
+    >
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={words}
+        accessibilityHint="Opens Settings"
+        hitSlop={8}
+        style={({ pressed }) => [styles.capsule, { backgroundColor: t.dark ? t.lifted : t.cell, opacity: pressed ? 0.7 : 1 }]}
+      >
+        {icon === undefined ? null : <Icon name={icon} size={17} color={mark} />}
+        <Text style={[type.subhead, styles.capsuleText, { color: t.label }]}>{words}</Text>
+      </Pressable>
     </Animated.View>
   );
 }
@@ -741,6 +801,22 @@ const styles = StyleSheet.create({
   word: { fontSize: type.subhead.fontSize, fontWeight: "600" },
   wordRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   ring: { position: "absolute", width: RING, height: RING },
+  capsuleAt: { position: "absolute", alignItems: "center" },
+  capsule: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    borderRadius: 22,
+    borderCurve: "continuous",
+    paddingLeft: space.md,
+    paddingRight: space.lg,
+    minHeight: 44,
+    shadowColor: "#000000",
+    shadowOpacity: 0.12,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  capsuleText: { fontWeight: "600" },
   undoLine: { flexDirection: "row", justifyContent: "center", gap: space.sm, paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.sm },
   slow: { paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.sm, textAlign: "center" },
   section: { paddingLeft: HEADER_INSET, paddingRight: space.lg, paddingTop: space.lg, paddingBottom: space.xs, fontWeight: "600" },

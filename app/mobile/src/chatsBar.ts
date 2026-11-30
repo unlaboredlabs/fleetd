@@ -3,6 +3,7 @@
 // round button whose menu picks a filter, beside the search field (screens/Chats.tsx, ui/Toolbar.tsx).
 import type { SFSymbol } from "expo-symbols";
 import type { HubState } from "./desktop";
+import type { HubWord } from "./hubWord";
 import type { Filter } from "./lists";
 
 export interface FilterChoice {
@@ -56,3 +57,18 @@ export const meAvatar = (meName: string | undefined, hubName: string, phase: Hub
  * letter SF Symbols draws (A to Z), else a person on one.
  */
 export const meSymbol = (initial: string): SFSymbol => (/^[A-Z]$/u.test(initial) ? (`${initial.toLowerCase()}.circle.fill` as SFSymbol) : "person.crop.circle.fill");
+
+/**
+ * What the folded iPhone Duo's list shows of the bar's word (hubWord.ts), where its bar has no title to hold it: a ring
+ * round the avatar that turns while the hub is dialled or updates; a still one, in the word's tone, while something
+ * stays wrong (Not Connected, Not Updated), as long as it lasts; and the words themselves, for a moment, in a capsule
+ * over the list, for Not Updated and Updated (Not Connected has its own alert). Undefined parts show nothing.
+ */
+export const stripSays = (word: HubWord | undefined): { readonly ring?: "turning" | "still"; readonly words?: string } => {
+  if (word === undefined) return {};
+  if (word.busy || word.text === "Updating…") return { ring: "turning" };
+  if (word.text === "Updated") return { words: word.text };
+  // A refused key has its own alert (Pair This Phone Again), which says it: the ring alone stays after it.
+  if (word.text === "Not Connected") return { ring: "still" };
+  return { ring: "still", words: word.text };
+};
