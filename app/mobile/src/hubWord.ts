@@ -25,9 +25,9 @@ export type WordTone = "quiet" | "danger";
 export interface HubWord {
   readonly text: string;
   readonly tone: WordTone;
-  /** While the link is dialled, which a screen without the avatar's dot shows with a spinner. */
+  /** While the link is dialled, which the title shows with iOS's small spinner. */
   readonly busy: boolean;
-  /** A planned restart's, which the avatar's dot shows as a ring. */
+  /** A planned restart's: VoiceOver says it on the avatar. */
   readonly restart?: true;
 }
 

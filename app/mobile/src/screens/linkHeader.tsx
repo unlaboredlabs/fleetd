@@ -1,7 +1,7 @@
 // The link's state in the navigation bar, never in the screen: the title reads "Connecting…" with iOS's small spinner
 // beside it while the hub is dialled (link.ts), or "Updating…" while it restarts for an update (hubWord.ts). The bar
-// is the same height either way, so content stays put. A screen whose bar already shows the link (the chats list's
-// avatar and its dot) keeps its left side and goes without the spinner.
+// is the same height either way, so content stays put. A screen that draws its own title (the chats list's) keeps its
+// left side and goes without this spinner.
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { ActivityIndicator, Platform } from "react-native";

@@ -2,7 +2,7 @@
 // (Pinned.tsx), then the chats that wait on you on top, then whatever spoke last, each a full-bleed row with its avatar, its
 // line (what waits on you in orange, "Working…", its lead's status line, or its newest message: shared/rowLine.ts) and when,
 // and a count for what you haven't read (grey when muted); its bot hops while it needs you and moves while it works. Its bars are Messages' on iOS 26: a compact top
-// with the person's avatar on the left, which opens Settings and shows the link to the hub as a dot, and + on the
+// with the person's avatar on the left, which opens Settings, and + on the
 // right; at the bottom, a round button whose menu narrows the list to the unread, the chats that need you, the pinned,
 // or the archived, beside the search field (ui/Toolbar.tsx). A build without that bar keeps search on top
 // and the filters in the header (Android: a row of chips over the list). Swipe a row right to mark it read or unread or to pin it, left to mute
@@ -16,9 +16,9 @@ import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NativeStackHeaderItem, NativeStackHeaderItemMenu, NativeStackNavigationOptions } from "@react-navigation/native-stack";
-import { Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
-import { filterChoices, filterLabel, meAvatar, meMark, meSymbol, type FilterChoice, type MeTone } from "../chatsBar";
+import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import Animated, { FadeIn, FadeOut, useAnimatedStyle, type SharedValue } from "react-native-reanimated";
+import { filterChoices, filterLabel, meAvatar, meSymbol, type FilterChoice } from "../chatsBar";
 import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
 import { firstRunShown } from "../firstRun";
@@ -29,6 +29,7 @@ import { MAX_PINNED, pinsOf, sectionsOf, togglePin } from "../prefs";
 import { dispatchPrefs, usePrefs } from "../prefsStore";
 import { matchesName, queryOf, searchMessages, type MessageHit } from "../search";
 import { lineBelow, sectionLines, type SectionLine } from "../sections";
+import type { Strip } from "../split";
 import { lineWords, type ChatMessage } from "../desktop";
 import type { Key } from "../store";
 import { space, type, useTheme } from "../theme";
@@ -38,13 +39,13 @@ import { Avatar, usePicture, type Pictured } from "../ui/Avatar";
 import { MeImage } from "../ui/MeImage";
 import { useBot } from "../ui/botState";
 import { Names, useSpoken } from "../ui/Names";
-import { useBeside } from "../ui/pane";
+import { useBeside, useStrip } from "../ui/pane";
 import { Glass, GlassGroup, liquidGlass } from "../ui/Glass";
 import { haptics } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/Icon";
 import { HoldMenu } from "../ui/HoldMenu";
 import type { MenuItem } from "../ui/Menu";
-import { rowIn, rowMove, rowOut, useReduceMotion } from "../ui/motion";
+import { dur, ease, rowIn, rowMove, rowOut, useReduceMotion } from "../ui/motion";
 import { SkeletonRow } from "../ui/Skeleton";
 import { Badge, EmptyState } from "../ui/States";
 import { SwipeRow, useSwipes, type SwipeAction } from "../ui/SwipeRow";
@@ -52,12 +53,13 @@ import { Toolbar, bottomBar } from "../ui/Toolbar";
 import { unreachable } from "../link";
 import { ConnectComputer } from "./Cloud";
 import { FirstRun } from "./FirstRun";
+import type { HubWord } from "../hubWord";
 import { useHubWord, useLinkDown } from "./linkHeader";
 import { newChatItem } from "./manage";
 import { setArchived } from "./manage/api";
 import { errorWords } from "./manage/parts";
 import { PinnedGrid } from "./Pinned";
-import { SectionLabel, useSectionMenus } from "./Sections";
+import { HEADER_INSET, SectionLabel, useSectionMenus } from "./Sections";
 import { useRefreshing } from "./refresh";
 import { useNow } from "./time";
 import { DEVICE } from "../device";
@@ -132,12 +134,16 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const swiped = useSwipes();
   useEffect(() => navigation.addListener("blur", swiped.close), [navigation, swiped]);
   // No title: the bar says what the hub is doing only while there is something to say (hubWord.ts), "Connecting…" or
-  // "Updating…" while the link is down, "Updated" or "Not Updated" after an update, and the avatar's dot says the rest.
+  // "Updating…" while the link is down, "Updated" or "Not Updated" after an update; the avatar carries no mark.
   const link = useLinkDown();
   const hubSays = useHubWord();
   // VoiceOver hears the long restart's line as it comes, as a live region says it on Android.
   useAnnounce(hubSays.line?.text);
   const word = state.hub.phase === "live" ? hubSays.word : link;
+  // On the folded iPhone Duo iOS hides the list's bar while it has no title (its buttons stand in the side strip), so a
+  // title would bring the bar back and push the list down by its height: there the word stands in the strip instead.
+  const strip = useStrip();
+  const titleWord = strip === undefined ? word : undefined;
   const me = meAvatar(state.meName, paired.hubName, link === undefined ? "live" : state.hub.phase, link?.restart === true ? link.text : undefined);
   const mePicture = state.me === undefined ? undefined : { personId: state.me, avatar: state.meAvatar };
   // iOS's avatar button is a picture of it (ui/MeImage.tsx), drawn again when the photo, the initial or the scheme change.
@@ -148,8 +154,10 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const meIcon = meImage?.key === meKey ? meImage.uri : undefined;
   // A tap on the word opens Settings, whose Update section says what happened (UpdateFleetd.tsx), as the avatar does.
   useLayoutEffect(() => {
-    const text = word?.text;
-    const color = word?.tone === "danger" ? t.danger : t.secondary;
+    const text = titleWord?.text;
+    // While it dials, iOS's small spinner before the words, as Mail and Messages say they're connecting.
+    const busy = titleWord?.busy === true;
+    const color = titleWord?.tone === "danger" ? t.danger : t.secondary;
     const openSettings = () => {
       swiped.close();
       root.settings();
@@ -159,11 +167,14 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       headerTitle: () =>
         text === undefined ? null : (
           <Pressable onPress={openSettings} accessibilityRole="button" accessibilityLabel={text} accessibilityHint="Opens Settings" hitSlop={10} style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}>
-            <Text style={[styles.word, { color }]}>{text}</Text>
+            <View style={styles.wordRow}>
+              {busy ? <ActivityIndicator size="small" color={t.secondary} /> : null}
+              <Text style={[styles.word, { color }]}>{text}</Text>
+            </View>
           </Pressable>
         ),
     });
-  }, [navigation, root, swiped, word?.text, word?.tone, t.danger, t.secondary]);
+  }, [navigation, root, swiped, titleWord?.text, titleWord?.tone, titleWord?.busy, t.danger, t.secondary]);
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -278,14 +289,13 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       swiped.close();
       root.settings();
     };
-    const avatar = <MeButton initial={me.initial} tone={me.tone} label={me.label} picture={mePicture} onPress={openSettings} />;
+    const avatar = <MeButton initial={me.initial} label={me.label} picture={mePicture} onPress={openSettings} />;
     const filters = filterMenu(choices, filter, pick);
     const add = newChatItem(root.newChat);
     // iOS moves only its own buttons into the strip (a view of ours stays in a row over the list), so on iOS the avatar
     // is one of its buttons, a picture of the avatar the size of + beside it (meItem), in the strip and in the bar alike.
     // The strip shows only the picture a button has as it is made: patches/react-native-screens decodes it at once.
-    const mark = meMark(me.tone);
-    const left = meItem(me.initial, me.label, mark === undefined ? undefined : t[DOT[mark]], meIcon, openSettings);
+    const left = meItem(me.initial, me.label, meIcon, openSettings);
     const options: Partial<NativeStackNavigationOptions> =
       Platform.OS === "ios"
         ? {
@@ -295,7 +305,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         : { headerLeft: () => avatar };
     navigation.setOptions(options);
     // The choices by their value, as they're made again each render; `pick` changes with the filter.
-  }, [navigation, root, swiped, me.initial, me.tone, me.label, state.me, state.meAvatar, meIcon, filter, choicesKey, t]);
+  }, [navigation, root, swiped, me.initial, me.label, state.me, state.meAvatar, meIcon, filter, choicesKey, t]);
 
   const empty =
     // A planned restart's first seconds hold off can't-reach: the hub is back in a moment.
@@ -406,6 +416,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         }}
       />
       {/* After the list: the screen's first view is the scroll view the bars follow. */}
+      {strip === undefined || word === undefined ? null : <StripWord word={word} strip={strip} reduce={reduce} />}
       <Toolbar filters={choices} selected={filter} label={filterLabel(filter)} onSelect={pick} />
       {sectionMenus.asking}
     </>
@@ -434,40 +445,64 @@ const filterMenu = (choices: readonly FilterChoice[], filter: Filter, onPick: (f
 /**
  * The avatar as one of iOS's bar buttons: its picture (`icon`, ui/MeImage.tsx) edge to edge with no glass round it, as
  * iOS 26's account buttons; the initial on a grey disc for the moment before it is drawn, as Contacts shows someone
- * without a photo (chatsBar.ts meSymbol). `dot`: the link's tone as the button's badge, only while it is wrong.
+ * without a photo (chatsBar.ts meSymbol). Nothing on it: the title says how the link is.
  */
-const meItem = (initial: string, label: string, dot: string | undefined, icon: string | undefined, onPress: () => void): NativeStackHeaderItem => ({
+const meItem = (initial: string, label: string, icon: string | undefined, onPress: () => void): NativeStackHeaderItem => ({
   type: "button",
   label: "Settings",
   icon: icon === undefined ? { type: "sfSymbol", name: meSymbol(initial) } : { type: "image", source: { uri: icon, scale: PixelRatio.get() }, tinted: false },
   ...(icon === undefined ? {} : { hidesSharedBackground: true }),
   tintColor: MONOGRAM,
   accessibilityLabel: label,
-  ...(dot === undefined ? {} : { badge: { value: "", style: { backgroundColor: dot, fontSize: 2 } } }),
   onPress,
 });
 
 /** iOS's system grey, Contacts' monogram disc, in light and dark alike. */
 const MONOGRAM = "#8E8E93";
 
-const DOT: Record<MeTone, "success" | "warning" | "tertiary" | "secondary"> = { live: "success", busy: "warning", down: "tertiary", restarting: "secondary" };
-
 /**
  * The person's avatar at the top left, as the account button of iOS 26's apps: their photo, else their initial on a
- * neutral round, in the bar's glass, and a dot at its foot for the link to the hub. It opens Settings.
+ * neutral round, in the bar's glass. It opens Settings.
  */
-function MeButton({ initial, tone, label, picture, onPress }: { initial: string; tone: MeTone; label: string; picture: Pictured | undefined; onPress: () => void }) {
-  const t = useTheme();
+function MeButton({ initial, label, picture, onPress }: { initial: string; label: string; picture: Pictured | undefined; onPress: () => void }) {
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} hitSlop={6} style={styles.me}>
       <View style={styles.meFace}>
         <Avatar person name={initial} size={ME} picture={picture} />
-        {/* Only while the link is wrong; a planned restart opens the dot to a ring, which goes when the hub answers. */}
-        {meMark(tone) === undefined ? null : (
-          <View style={[styles.meDot, tone === "restarting" ? { backgroundColor: t.bg, borderColor: t[DOT[tone]], borderWidth: 2.5 } : { backgroundColor: t[DOT[tone]], borderColor: t.bg }]} />
-        )}
       </View>
     </Pressable>
+  );
+}
+
+/** How far down the folded Duo's strip its word stands: under +, whose foot iOS puts 292 pt down (measured on its simulator). */
+const STRIP_WORD_TOP = 306;
+
+/**
+ * The link's word on the folded iPhone Duo, in its side strip under +, where the status and the bar's buttons stand
+ * in a column: a small spinner over "Connecting…" while it dials, as the status shows what the phone's link does. It
+ * takes no room from the list, which stays where it is as the word comes and goes, and it fades on the snap curve.
+ */
+function StripWord({ word, strip, reduce }: { word: HubWord; strip: Strip; reduce: boolean }) {
+  const t = useTheme();
+  const width = strip.right > 0 ? strip.right : strip.left;
+  const side = strip.right > 0 ? { right: -width } : { left: -width };
+  const fade = reduce ? dur.fast : dur.base;
+  return (
+    <Animated.View
+      key={word.text}
+      entering={FadeIn.duration(fade).easing(ease.out)}
+      exiting={FadeOut.duration(dur.fast).easing(ease.out)}
+      pointerEvents="none"
+      accessible
+      accessibilityLabel={word.text}
+      accessibilityLiveRegion="polite"
+      style={[styles.stripWord, side, { width, top: STRIP_WORD_TOP }]}
+    >
+      {word.busy ? <ActivityIndicator size="small" color={t.secondary} /> : null}
+      <Text style={[type.caption2, styles.stripWordText, { color: word.tone === "danger" ? t.danger : t.secondary }]} numberOfLines={2}>
+        {word.text}
+      </Text>
+    </Animated.View>
   );
 }
 
@@ -690,9 +725,12 @@ const ROW_RADIUS = 16;
 
 const styles = StyleSheet.create({
   word: { fontSize: type.subhead.fontSize, fontWeight: "600" },
+  wordRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  stripWord: { position: "absolute", alignItems: "center", gap: 4, paddingHorizontal: 4 },
+  stripWordText: { textAlign: "center" },
   undoLine: { flexDirection: "row", justifyContent: "center", gap: space.sm, paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.sm },
   slow: { paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.sm, textAlign: "center" },
-  section: { paddingHorizontal: space.lg, paddingTop: space.lg, paddingBottom: space.xs, fontWeight: "600" },
+  section: { paddingLeft: HEADER_INSET, paddingRight: space.lg, paddingTop: space.lg, paddingBottom: space.xs, fontWeight: "600" },
   filters: { paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.md },
   filterGroup: { flexDirection: "row", gap: space.sm },
   filter: { flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 18, borderCurve: "continuous", paddingHorizontal: 16, minHeight: 36 },
@@ -723,5 +761,4 @@ const styles = StyleSheet.create({
   open: { position: "absolute", left: space.sm, right: space.sm, top: 2, bottom: 2, borderRadius: 12, borderCurve: "continuous" },
   me: { width: ME_BOX, height: ME_BOX },
   meFace: { position: "absolute", left: (ME_BOX - ME) / 2, top: (ME_BOX - ME) / 2, width: ME, height: ME },
-  meDot: { position: "absolute", right: -1, bottom: -1, width: 12, height: 12, borderRadius: 6, borderWidth: 2 },
 });

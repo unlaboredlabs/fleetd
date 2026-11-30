@@ -230,7 +230,8 @@ export function SectionLabel({ line, items }: { line: Extract<SectionLine, { t: 
       accessibilityRole="header"
       accessibilityLabel={labelWords(line)}
       accessibilityHint={line.folded ? "Opens the section" : "Folds the section"}
-      style={({ pressed }) => (pressed ? { backgroundColor: t.fillQuiet } : null)}
+      // A press dims the words, as iOS's headers that fold do: no fill, which ran as a grey band across the list.
+      style={({ pressed }) => (pressed ? styles.labelPressed : null)}
     >
       <View style={styles.label}>
         <Text style={[type.subhead, styles.labelName, { color: t.secondary }]} numberOfLines={1}>
@@ -248,12 +249,17 @@ export function SectionLabel({ line, items }: { line: Extract<SectionLine, { t: 
   );
 }
 
+/** Where a header's words start: iOS's list margin, where the rows' bots are drawn (their box starts at 16 pt). */
+export const HEADER_INSET = 20;
+
 /** A held label lifts as a card with these corners. */
 const LABEL_RADIUS = 12;
 
 const styles = StyleSheet.create({
   // As tall as a finger needs (44 pt), its name nearer its own chats than those above.
-  label: { flexDirection: "row", alignItems: "flex-end", gap: space.sm, minHeight: 44, paddingHorizontal: space.lg, paddingTop: space.lg, paddingBottom: 6 },
+  // Its words start at iOS's 20 pt margin, where the rows' bots start: at the rows' 16 pt they stood left of them.
+  label: { flexDirection: "row", alignItems: "flex-end", gap: space.sm, minHeight: 44, paddingLeft: HEADER_INSET, paddingRight: space.lg, paddingTop: space.lg, paddingBottom: 6 },
+  labelPressed: { opacity: 0.5 },
   labelName: { flex: 1 },
   labelEnd: { flexDirection: "row", alignItems: "center", gap: 6 },
   labelDot: { width: 8, height: 8, borderRadius: 4 },

@@ -16,8 +16,8 @@ export const linkStatus = (state: HubState): { readonly text: string; readonly b
   }
 };
 
-/** How long a link is down before the title says so: a wake's quick redial doesn't flash it. */
-export const LINK_GRACE_MS = 1000;
+/** How long a link is down before the title says so: a wake's redial, which takes a second or two, doesn't flash it. */
+export const LINK_GRACE_MS = 2000;
 
 /**
  * With nothing to show yet: whether the hub has failed to answer at least once, so the screen says it can't reach it,
