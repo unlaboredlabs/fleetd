@@ -302,7 +302,10 @@ function useOpenText(id: string): [boolean, () => void] {
   return [open, toggle];
 }
 
-/** The message of yours a lead bubble answers, quoted small above it; pressed, the chat goes to it. */
+/**
+ * The message of yours a lead bubble answers, quoted small above it, after its writer's first name where the hub gives
+ * one (a chat more than one person writes in); pressed, the chat goes to it.
+ */
 function AnswersQuote({ answers, after, enter }: { answers: ChatAnswers; after: boolean; enter: { className?: string | undefined; style?: CSSProperties | undefined } }) {
   const actions = useBubbleActions();
   return (
@@ -311,9 +314,10 @@ function AnswersQuote({ answers, after, enter }: { answers: ChatAnswers; after: 
       className={cx(s.quote, after && s.quoteAfter, enter.className)}
       style={enter.style}
       onClick={() => actions?.show(answers.messageId)}
-      aria-label={`Answering: ${answers.quote}`}
+      aria-label={`Answering${answers.by === undefined ? "" : ` ${answers.by}`}: ${answers.quote}`}
       data-answers={answers.messageId}
     >
+      {answers.by !== undefined ? <span className={s.quoteBy}>{answers.by}</span> : null}
       <Truncate size="xs" tone="quiet" expand="none" className={s.quoteText}>
         {answers.quote}
       </Truncate>
