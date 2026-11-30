@@ -54,7 +54,10 @@ describe("the link's indicator", () => {
   it("is a ring round the avatar on the folded iPhone Duo, never the title there: a title brings back the hidden bar and pushes the list down", () => {
     const chats = files.find(([name]) => name === "screens/Chats.tsx")?.[1] ?? "";
     expect(chats).toContain("const titleWord = strip === undefined ? word : undefined;");
-    expect(chats).toContain("{strip === undefined || word?.busy !== true ? null : <MeRing strip={strip} reduce={reduce} />}");
+    expect(chats).toContain("const says = strip === undefined ? {} : stripSays(kept.current);");
+    expect(chats).toContain('{strip === undefined || says.ring === undefined ? null : <MeRing key={says.ring} strip={strip} reduce={reduce} still={says.ring === "still"} color={wordColor} />}');
+    // The words, for a moment, over the list: absolute too.
+    expect(chats).toMatch(/capsuleAt: \{ position: "absolute"/u);
     // Absolute, so it takes no room from the list.
     expect(chats).toMatch(/ring: \{ position: "absolute"/u);
   });
