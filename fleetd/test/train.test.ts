@@ -523,6 +523,27 @@ test("the hold label keeps a ready PR off the train until it is gone", async () 
   expect(k.change(19).state).toBe("merged");
 });
 
+test("a hold label added while the PR's CI runs keeps it from merging; it merges once the label is gone", async () => {
+  const k = kit();
+  // As fleetd-cloud #1083 on 2026-11-30: its author held it 13 s into its CI, and the train merged it when CI passed.
+  k.pr(27, "fleetd/T27-x", { "x.md": "x\n" });
+  let reads = 0;
+  k.gh.runs = () => {
+    if (reads++ === 0) return [{ id: 1, name: "build", status: "in_progress", conclusion: null }];
+    k.gh.pulls.get(27)!.labels = ["hold"];
+    return [{ id: 1, name: "build", status: "completed", conclusion: "success" }];
+  };
+  await k.enqueue(27);
+  await k.settle();
+  expect(reads).toBeGreaterThan(1);
+  expect(k.gh.log.some((l) => l.startsWith("merge "))).toBe(false);
+  expect(k.change(27)).toMatchObject({ state: "ready", lastError: "held: the PR has the `hold` label; the train takes it once the label is gone" });
+  k.gh.pulls.get(27)!.labels = [];
+  k.gh.runs = () => [{ id: 1, name: "build", status: "completed", conclusion: "success" }];
+  await k.settle();
+  expect(k.change(27).state).toBe("merged");
+});
+
 test("a repo with no CI merges a reviewed PR on its review alone, and the chat says so once", async () => {
   const k = kit();
   k.gh.noCi = true;
