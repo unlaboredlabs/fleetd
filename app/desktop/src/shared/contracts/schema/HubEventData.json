@@ -982,6 +982,13 @@
           "$ref": "#/$defs/ChatDelivery",
           "description": "A human message: how it reached the lead."
         },
+        "endsWait": {
+          "description": "A system line that ends the wait on the person's newest message: the lead ended its turn without replying to it, asked\nonce more and still silent, or the person stopped the lead.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
         "for": {
           "$ref": "#/$defs/PersonRef",
           "description": "A lead message or inline item: the person it is for, whose needs-you and phone it reaches (the order's starter,\nelse the person the lead was answering; an item of an order nobody started, the hub's owner). Absent: nobody in\nparticular."

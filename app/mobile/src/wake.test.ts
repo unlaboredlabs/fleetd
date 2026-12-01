@@ -118,9 +118,12 @@ describe("a cloud bot waking on the phone", () => {
     expect(staleAt(s, k, t0 + 5_000)).toBe(t0 + 4_000 + FOLLOW_UP_MS);
     expect(wakeIn(s, k, false, t0 + 4_000 + FOLLOW_UP_MS)).toBeUndefined();
     expect(chatWakeIn(s, k, false, t0 + 4_000 + FOLLOW_UP_MS)).toBeUndefined();
+    // A line of fleetd's in that turn that answers nothing ("Remembered: …"): it thinks on.
+    const saved = { messageId: "m2", author: "system", state: "final", createdAt: "2026-11-22T10:00:03.000Z" };
+    expect(chatWakeIn({ ...s, chats: { [k]: { messages: [ask, saved], leadWaiting: {} } } } as never, k, false, t0 + 5_000)).toEqual({ phase: "thinking" });
     // The hub says the lead ended without replying: gone at once.
-    const none = { messageId: "m2", author: "system", state: "final", createdAt: "2026-11-22T10:00:04.500Z" };
-    const told = { ...s, chats: { [k]: { messages: [ask, none], leadWaiting: {} } } } as never;
+    const none = { messageId: "m3", author: "system", state: "final", createdAt: "2026-11-22T10:00:04.500Z", endsWait: true };
+    const told = { ...s, chats: { [k]: { messages: [ask, saved, none], leadWaiting: {} } } } as never;
     expect(chatWakeIn(told, k, false, t0 + 5_000)).toBeUndefined();
   });
 

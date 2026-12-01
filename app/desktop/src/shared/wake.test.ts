@@ -444,17 +444,19 @@ describe("the bot in the chat, only while your message waits", () => {
     expect(chatWake(at({ waiting: true, asked, endedAt: T + 3_000, idleKnown: true, followUp: false }))).toBeUndefined();
   });
 
-  test("the hub's ask again is due FOLLOW_UP_MS after a quiet end on your message, until it says the lead didn't reply", () => {
+  test("the hub's ask again is due FOLLOW_UP_MS after a quiet end on your message, until a line of its ends the wait", () => {
     const asked = T + 1_000;
     const human = { author: "human" };
     expect(followUpUntil([human], asked, T + 3_000)).toBe(T + 3_000 + FOLLOW_UP_MS);
     // No turn ended since your message: nothing is asked again.
     expect(followUpUntil([human], asked, T)).toBeUndefined();
     expect(followUpUntil([human], asked, undefined)).toBeUndefined();
-    // The hub's "ended without replying" line after it: the wait is over.
-    expect(followUpUntil([human, { author: "system" }], asked, T + 3_000)).toBeUndefined();
-    // A line of the hub's from before your message doesn't count.
-    expect(followUpUntil([{ author: "system" }, human], asked, T + 3_000)).toBe(T + 3_000 + FOLLOW_UP_MS);
+    // The hub's "ended without replying" line after it, or your Stop's: the wait is over.
+    expect(followUpUntil([human, { author: "system", endsWait: true }], asked, T + 3_000)).toBeUndefined();
+    // Its other lines ("Remembered: …" in that turn) don't stop the hub asking again, so they don't end it.
+    expect(followUpUntil([human, { author: "system" }], asked, T + 3_000)).toBe(T + 3_000 + FOLLOW_UP_MS);
+    // A line that ended an earlier wait, from before your message, doesn't count.
+    expect(followUpUntil([{ author: "system", endsWait: true }, human], asked, T + 3_000)).toBe(T + 3_000 + FOLLOW_UP_MS);
   });
 
   test("the line swaps for each step, never for each word written", () => {

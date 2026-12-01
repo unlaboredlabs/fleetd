@@ -64,8 +64,9 @@ export interface WakeIn {
   readonly endedAt?: number | undefined;
   /** The hub says when the lead's turns end (leadIdleAt): a start that never came is one it can name. */
   readonly idleKnown?: boolean | undefined;
-  /** A turn ended quietly on your message (no reply, or only `(quiet)`) under FOLLOW_UP_MS ago, and the hub hasn't said
-   * the lead ended without replying: the hub asks the lead again (its chat/unanswered.ts), so your message still waits. */
+  /** A turn ended quietly on your message (no reply, or only `(quiet)`) under FOLLOW_UP_MS ago, and no line of the hub's
+   * ended the wait since (ChatMessage.endsWait): the hub asks the lead again (its chat/unanswered.ts), so your message
+   * still waits. */
   readonly followUp?: boolean | undefined;
   /** The hub's word that the lead doesn't have it (`heldWords` of chat_send's leadWaiting): said even while it works. */
   readonly held?: string | undefined;
@@ -384,19 +385,21 @@ export const endedAt = (leadIdleAt: string | undefined, seen: number | undefined
 
 /**
  * Until when (hub epoch ms) the hub's ask again after a quiet turn on your message is due (WakeIn.followUp), or
- * undefined when none is: no turn ended since your message (`asked`), or the hub already said in the chat that the lead
- * ended without replying (`messages`: a line of its own after your newest message).
+ * undefined when none is: no turn ended since your message (`asked`), or a line of the hub's after it ended the wait
+ * (`messages`: the lead ended without replying, or you stopped it).
  */
 export const followUpUntil = (
-  messages: readonly { readonly author: string }[] | undefined,
+  messages: readonly { readonly author: string; readonly endsWait?: true | undefined }[] | undefined,
   asked: number | undefined,
   ended: number | undefined,
 ): number | undefined => {
   if (asked === undefined || ended === undefined || ended < asked) return undefined;
   for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
-    const author = messages?.[i]?.author;
-    if (author === "human") break;
-    if (author === "system") return undefined;
+    const m = messages?.[i];
+    if (m?.author === "human") break;
+    // Only the hub's lines that end the wait (ChatMessage.endsWait): its other lines ("Remembered: …") don't stop it
+    // asking again, which only a lead's line does.
+    if (m?.endsWait === true) return undefined;
   }
   return ended + FOLLOW_UP_MS;
 };

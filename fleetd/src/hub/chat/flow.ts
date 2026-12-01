@@ -717,7 +717,7 @@ export async function chatStop(hub: Hub, caller: Caller, input: ChatStopInput): 
   if (stored) return { message: stored, stopped: stored.text.startsWith("Stopped") };
   const done = await stopAll(hub, caller, r, undefined);
   await ensure(hub, r);
-  const { message } = chat(hub).add(r, { author: "system", text: done.text, source });
+  const { message } = chat(hub).add(r, { author: "system", text: done.text, source, endsWait: true });
   state(hub, r);
   return { message, stopped: done.any };
 }

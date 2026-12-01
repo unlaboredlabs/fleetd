@@ -211,7 +211,7 @@ it("holds through the lead's turn ending without a reply, a quiet one, and goes 
   act(() => n.send({ t: "live", frame: { at: later(2), full: true, lanes: [liveLane(leadLaneId(project), "idle")] } }));
   await flush();
   expect(wake()?.dataset["wake"]).toBe("thinking");
-  const none = { ...ASK, messageId: "m2", seq: 2, author: "system", text: "The lead ended its turn without replying to your message." };
+  const none = { ...ASK, messageId: "m2", seq: 2, author: "system", text: "The lead ended its turn without replying to your message.", endsWait: true };
   act(() => n.send(event(3, "chat.message", { projectRef: project, messageId: "m2", seq: 2, author: "system", state: "final", message: none })));
   await act(() => new Promise((done) => setTimeout(done, MIN_SHOWN_MS + 100)));
   expect(wake()).toBeNull();

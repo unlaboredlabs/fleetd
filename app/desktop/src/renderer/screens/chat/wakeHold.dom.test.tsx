@@ -45,7 +45,16 @@ const layout = () => {
 
 const T0 = Date.now() - 60_000;
 const ago = (ms: number) => new Date(T0 + ms).toISOString();
-const message = (seq: number, author: "human" | "lead" | "system", text: string, state = "final", createdAt = ago(seq * 1000)) => ({ messageId: `m${String(seq)}`, projectRef: project, seq, author, state, text, createdAt });
+const message = (seq: number, author: "human" | "lead" | "system", text: string, state = "final", createdAt = ago(seq * 1000), endsWait?: true) => ({
+  messageId: `m${String(seq)}`,
+  projectRef: project,
+  seq,
+  author,
+  state,
+  text,
+  createdAt,
+  ...(endsWait ? { endsWait } : {}),
+});
 const ANSWERED = [message(1, "human", "Is the receipts fix out?"), message(2, "lead", "Yes, #84 merged at 9:12.")];
 const flush = async () => {
   for (let i = 0; i < 5; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
@@ -169,7 +178,10 @@ it("through a quiet turn on your message the bot holds its place until the hub's
   await pass(SHOW_AFTER_MS + MIN_SHOWN_MS + 100);
   const bot = wake();
   expect(bot?.dataset["wake"]).toBe("thinking");
-  // The turn ends with no reply.
+  // In that turn the lead saves a memory, a line of fleetd's that answers nothing ("Remembered: …"), then ends with no
+  // reply.
+  await n.say(message(4, "system", "Remembered: checkout photos load at full size.", "final", new Date().toISOString()));
+  expect(wake()).toBe(bot);
   await n.working(false);
   await n.lead(undefined);
   for (const ms of [50, MIN_SHOWN_MS + 200]) {
@@ -183,7 +195,7 @@ it("through a quiet turn on your message the bot holds its place until the hub's
   expect(wake()).toBe(bot);
   await pass(SHOW_AFTER_MS + 100);
   expect(wake()).toBe(bot);
-  await n.say(message(4, "lead", "The photos load at full size on phones.", "final", new Date().toISOString()));
+  await n.say(message(5, "lead", "The photos load at full size on phones.", "final", new Date().toISOString()));
   expect(wake()).toBeNull();
 });
 
@@ -199,7 +211,7 @@ it("once shown, the bot stays its least time after the hub says the lead ended w
   // it last was, its least time.
   await n.working(false);
   await n.lead(undefined);
-  await n.say(message(4, "system", "The lead ended its turn without replying to your message. Write again if you still need an answer.", "final", new Date().toISOString()));
+  await n.say(message(4, "system", "The lead ended its turn without replying to your message. Write again if you still need an answer.", "final", new Date().toISOString(), true));
   expect(wake()?.dataset["wake"]).toBe("thinking");
   await pass(MIN_SHOWN_MS / 2);
   expect(wake()?.dataset["wake"]).toBe("thinking");
