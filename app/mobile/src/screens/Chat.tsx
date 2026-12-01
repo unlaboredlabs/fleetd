@@ -345,13 +345,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // with Messages' chevron, as Messages' does there.
   useLayoutEffect(() => {
     if (Platform.OS !== "ios") return;
-    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} strip={strip} more={wide} onPress={openInfo} onStop={titleStop} />, wide ? undefined : openInfo) : { headerShown: false });
+    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} strip={strip} more={wide} onPress={openInfo} />, wide ? undefined : openInfo) : { headerShown: false });
   }, [navigation, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide, titleStop]);
   // Android's stack draws the bar.
   useEffect(() => {
     if (Platform.OS === "ios") return;
     navigation.setOptions({
-      headerTitle: () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onPress={openInfo} onStop={titleStop} />,
+      headerTitle: () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} onPress={openInfo} />,
       title,
     });
     // A picture set or removed (here or on another device) draws the header again: its id is all that changes.
@@ -912,7 +912,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           >
             {inStrip ? null : (
               <ChatBar top={barTop} onBack={goBack} onInfo={openInfo}>
-                <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onPress={openInfo} onStop={titleStop} />
+                <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} onPress={openInfo} />
               </ChatBar>
             )}
           </EdgeEffect>
