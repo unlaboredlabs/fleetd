@@ -714,20 +714,14 @@ const hero = (base: (name: SharedName) => Fixture): Fixture => {
 };
 
 /**
- * The hero's storefront as the landing page's "Simpler with every model" shows it (qa/showcase.spec.ts's "showcase
- * still simple"): its chat a morning of short asks, one for each order at work in its panel, and no screens, so the
- * window folded down to its chat is the conversation and the box to type in.
+ * The hero's storefront as the landing page's "Others chase complexity" section shows it (qa/showcase.spec.ts's "showcase
+ * simple"): its chat three short asks, one for each order at work in its panel, and no screens, so the window with its
+ * sidebar and panel closed is the conversation and the box to type in.
  */
 const simple = (base: (name: SharedName) => Fixture): Fixture => {
-  const f = Fixture.from(hero(base), "showcase-simple", "The hero's storefront with a morning of short asks in its chat, one for each order at work, and no screens: the landing page's Simpler with every model.");
+  const f = Fixture.from(hero(base), "showcase-simple", "The hero's storefront with three short asks in its chat, one for each order at work, and no screens: the landing page's Others chase complexity section.");
   const ref = firstProject(f);
   writeChat(f, ref, [
-    { author: "human", text: "Product pages feel slow on phones.", minutesAgo: 230 },
-    { author: "lead", text: "#226 is merged: product images now load at the phone’s size, and the page draws before they arrive.", minutesAgo: 205 },
-    { author: "human", text: "The checkout should speak the shopper’s language.", minutesAgo: 150 },
-    { author: "lead", text: "On it: one writer translates the checkout, and a QA agent checks the Dutch one in a real browser. #230 is up for the first part.", minutesAgo: 149 },
-    { author: "human", text: "Show prices in their currency too.", minutesAgo: 121 },
-    { author: "lead", text: "Added to the same order: a writer is on prices, next to the translation.", minutesAgo: 120 },
     { author: "human", text: "Let shoppers filter search results by price.", minutesAgo: 95 },
     { author: "lead", text: "On it. #229 adds the price filter and is in review; two more writers make search instant, so results show as you type.", minutesAgo: 94 },
     { author: "human", text: "Gift cards should apply before tax. Customers keep asking.", minutesAgo: 41 },

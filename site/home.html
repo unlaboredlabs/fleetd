@@ -200,33 +200,19 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .shot[data-clip] img,.shot video{aspect-ratio:14/9}
 .shot video{position:absolute;inset:0;opacity:0}
 .shot.on video{opacity:1}
-/* Simpler with every model: the app's window with its sidebar and panel (1512x956 points, the hero's size), then the
-   same window folded down to its chat (qa/showcase.spec.ts's "showcase still simple", at 3x). The fold moves the open
-   shot's own parts, each a copy of it clipped to one part: the sidebar (x 0 to 258, its edge at 256) out to the left,
-   the panel (from 1057, its edge at 1058) out to the right, the chat between them 99 pt right, from 68 pt down (under
-   its top bar and the pill's shadow), to where the folded shot has it at the same width; the top bar's pill fades
-   first. Meanwhile the camera (.cam, all of them together) pushes in 1.92 times onto the window's last 498 pt, from a
-   gap between two messages (y 458) to the bottom, the chat's column centred (x 357.25 to 1144.75): the last two
-   exchanges and the box to type in. The folded shot fades in over the chat once it is in place. Under the parts, the
-   folded window's empty top bar and background. With reduced motion, the folded shot, pushed in, alone. */
-.less .cam{position:relative;transform-origin:0 0;transform:scale(1.92) translate(-23.628%,-47.908%);--top:#1a1b1f;--body:#121317;background:linear-gradient(var(--top) 0 5.021%,var(--body) 5.021%)}
-[data-theme="light"] .less .cam{--top:#fff;--body:#fff}
-.less[data-at="open"] .cam{transform:none}
-.less img{aspect-ratio:1512/956}
-.less picture{display:block}
-.less .now,.less .part{position:absolute;inset:0}
-.less .part img{height:100%}
-.less[data-at="open"] .now{opacity:0}
-.less .side{clip-path:inset(0 82.937% 0 0)}
-.less .pane{clip-path:inset(0 0 0 69.907%)}
-.less .bar{clip-path:inset(0 30.093% 92.887% 17.063%)}
-.less .chat{clip-path:inset(7.113% 30.093% 0 17.063%)}
-.less[data-at="folding"] .side{transform:translateX(-17.063%)}
-.less[data-at="folding"] .pane{transform:translateX(30.093%)}
-.less[data-at="folding"] .bar{opacity:0}
-.less[data-at="folding"] .chat{transform:translateX(6.548%)}
-.less[data-at="folding"] .was{visibility:hidden}
-.less:not([data-at]) .part{display:none}
+/* Its headline a contrast: the first sentence a step quieter, each on its own line. */
+.sec h2.vs{max-width:none}
+.sec .vs>span{display:block}
+.sec .vs .then{color:var(--faint)}
+/* Others chase complexity. We chase simplicity: the app in a small window of its own (1024x640 points, a Mac's frame
+   and traffic lights), recorded at 2x as it closes its sidebar, then its panel, with its own slides
+   (qa/showcase.spec.ts's "showcase simple"). The window's first frame is the poster; the video plays over it once and
+   stops on its last, the folded still, which is all reduced motion shows. Rounded and shadowed as a Mac draws a window. */
+.win{position:relative;align-self:center;aspect-ratio:1024/640;border-radius:10px;overflow:hidden;background:var(--tone);box-shadow:0 0 0 1px var(--ring),0 24px 56px -22px rgba(0,0,0,.6),0 8px 18px -10px rgba(0,0,0,.35)}
+[data-theme="light"] .win{box-shadow:0 0 0 1px var(--ring),0 24px 56px -24px rgba(0,0,0,.28),0 8px 18px -10px rgba(0,0,0,.14)}
+.win picture,.win img,.win video{position:absolute;inset:0;display:block;width:100%;height:100%}
+.win .folded,.win video{opacity:0}
+.win:not([data-at]) .folded,.win video.on{opacity:1}
 .duo{display:grid;grid-template-columns:1fr 1fr;gap:clamp(12px,1.6vw,20px)}
 .duo .shot img{aspect-ratio:400/556}
 .shot.wide img{aspect-ratio:730/348}
@@ -424,9 +410,6 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 @media (prefers-reduced-motion:no-preference){
   .nav a,a,.theme{transition:color .14s var(--snap),border-color .14s var(--snap),text-decoration-color .14s var(--snap)}
   .shot video,.play{transition:opacity .14s var(--snap),visibility .14s var(--snap)}
-  .less .cam,.less .side,.less .pane,.less .chat{transition:transform 1.2s cubic-bezier(.45,0,.15,1)}
-  .less .bar{transition:opacity .2s ease-out}
-  .less .now{transition:opacity .3s ease-in-out .95s}
 }
 </style>
 </head>
@@ -504,25 +487,24 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
   </div>
 </section>
 
-<!-- Why fleetd stays small: models work out what other apps add a setting for. The window as it is, then folded
-     down to the chat (qa/showcase.spec.ts's "showcase still simple"), 500 ms after the whole of it is in view. -->
+<!-- Why fleetd stays small: others chase complexity, fleetd chases simplicity. The app in a small window closes its
+     sidebar, then its panel, leaving the chat (qa/showcase.spec.ts's "showcase still simple"), 500 ms after the whole of it is in view. -->
 <section class="w sec" aria-labelledby="simple">
   <div>
-    <h2 id="simple">Simpler with every model</h2>
-    <p>Agent apps keep adding modes, panels and settings for what models can’t do yet. fleetd leaves that to the model, so the whole app folds down to one chat.</p>
+    <h2 id="simple" class="vs"><span class="then">Others chase complexity.</span> <span>We chase simplicity.</span></h2>
+    <p>Most agent tools keep adding features until the whole app is bloated, and you spend your time learning it. We believe simplicity ships faster.</p>
   </div>
-  <figure class="shot less" id="less">
+  <figure class="win" id="less">
     <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.getElementById("less").dataset.at="open"</script>
-    <div class="cam">
-      <picture class="was">
-        <source data-light srcset="/showcase-simple-open-light-small.jpg 1512w, /showcase-simple-open-light.jpg 4536w" sizes="(min-width: 1001px) 60vw, 100vw" media="not all">
-        <img src="/showcase-simple-open-dark.jpg" srcset="/showcase-simple-open-dark-small.jpg 1512w, /showcase-simple-open-dark.jpg 4536w" sizes="(min-width: 1001px) 60vw, 100vw" width="4536" height="2868" decoding="async" alt="">
-      </picture>
-      <picture class="now">
-        <source data-light srcset="/showcase-simple-folded-light-small.jpg 1512w, /showcase-simple-folded-light.jpg 4536w" sizes="(min-width: 1001px) 60vw, 100vw" media="not all">
-        <img src="/showcase-simple-folded-dark.jpg" srcset="/showcase-simple-folded-dark-small.jpg 1512w, /showcase-simple-folded-dark.jpg 4536w" sizes="(min-width: 1001px) 60vw, 100vw" width="4536" height="2868" decoding="async" alt="storefront’s chat in the fleetd app with the sidebar and the panel folded away, close up: you asked to let shoppers filter search results by price, and the lead answered that #229 adds the filter and two more writers make search instant; gift cards should apply before tax, and one writer moves them while another shows the card’s balance; will German orders still go through, and a verifier is placing one end to end. Under it, a capsule says eleven agents are at work, over the box to message the lead.">
-      </picture>
-    </div>
+    <picture class="open">
+      <source data-light srcset="/showcase-simple-open-light.jpg" media="not all">
+      <img src="/showcase-simple-open-dark.jpg" width="2048" height="1280" decoding="async" alt="">
+    </picture>
+    <picture class="folded">
+      <source data-light srcset="/showcase-simple-folded-light.jpg" media="not all">
+      <img src="/showcase-simple-folded-dark.jpg" width="2048" height="1280" decoding="async" alt="The fleetd app in a small window, on storefront’s chat with the sidebar and the panel closed: you asked to let shoppers filter search results by price, and the lead answered that #229 adds the filter; gift cards should apply before tax, and one writer moves them while another shows the card’s balance; will German orders still go through, and a verifier is placing one end to end. Under it, a capsule says eleven agents are at work, over the box to message the lead.">
+    </picture>
+    <video muted playsinline preload="none" disablepictureinpicture tabindex="-1" aria-hidden="true" data-dark-webm="/showcase-simple-dark.webm" data-dark-mp4="/showcase-simple-dark.mp4" data-light-webm="/showcase-simple-light.webm" data-light-mp4="/showcase-simple-light.mp4"></video>
   </figure>
 </section>
 
@@ -1273,35 +1255,36 @@ var fleetdMedia={};
     calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); opened(); } });
   }
 
-  // ---- Simpler with every model: the window folds down to its chat once, 500 ms after the whole of it is in view (on
-  // load too, when it already is), once its pictures are drawn. The parts are copies of the open shot (the CSS says
-  // how each moves); they go once the folded shot is over them. With reduced motion it is folded from the start.
+  // ---- Others chase complexity. We chase simplicity: the window closes its sidebar, then its panel, once, 500 ms after
+  // the whole of it is in view (on load too, when it already is), as a video over its poster: the one for the theme,
+  // VP9 where the browser is sure of it, else H.264. It stops on its last frame, the folded still, which takes over once
+  // it ends, fails or stalls, or the theme changes. With reduced motion it is folded from the start.
   {
-    const less = document.getElementById("less");
-    if (less.dataset.at === "open") {
-      const was = less.querySelector(".was");
-      const parts = ["side", "pane", "bar", "chat"].map((name) => {
-        const part = was.cloneNode(true);
-        part.className = "part " + name;
-        part.querySelector("img").removeAttribute("alt");
-        return part;
-      });
-      was.after(...parts);
-      const pictures = [...less.querySelectorAll("img")];
-      const folded = () => { delete less.dataset.at; parts.forEach((p) => p.remove()); };
+    const win = document.getElementById("less");
+    if (win.dataset.at === "open") {
+      const video = win.querySelector("video");
+      const folded = () => { delete win.dataset.at; video.classList.remove("on"); video.removeAttribute("src"); video.load(); };
+      const play = () => {
+        const kind = video.canPlayType('video/webm; codecs="vp9"') === "probably" ? "Webm" : "Mp4";
+        video.src = video.dataset[fleetdTheme.get() + kind];
+        let late = setTimeout(folded, 4000);
+        video.addEventListener("playing", () => { clearTimeout(late); video.classList.add("on"); }, { once: true });
+        video.addEventListener("waiting", () => { late = setTimeout(folded, 1000); });
+        video.addEventListener("ended", () => { clearTimeout(late); delete win.dataset.at; }, { once: true });
+        video.addEventListener("error", folded, { once: true });
+        video.muted = true;
+        video.play().catch(folded);
+      };
       const watch = new IntersectionObserver((es) => {
         if (es[es.length - 1].intersectionRatio < 0.99) return;
         watch.disconnect();
         const start = performance.now();
-        Promise.all(pictures.map((i) => i.decode().catch(() => {}))).then(() => {
-          setTimeout(() => {
-            less.dataset.at = "folding";
-            less.querySelector(".now").addEventListener("transitionend", folded, { once: true });
-          }, Math.max(0, 500 - (performance.now() - start)));
-        });
+        const ready = document.readyState === "complete" ? Promise.resolve() : new Promise((done) => addEventListener("load", done, { once: true }));
+        ready.then(() => setTimeout(play, Math.max(0, 500 - (performance.now() - start))));
       }, { threshold: [0, 0.99, 1] });
-      watch.observe(less);
+      watch.observe(win);
       calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); folded(); } });
+      addEventListener("fleetdtheme", folded);
     }
   }
 

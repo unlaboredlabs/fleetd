@@ -33,7 +33,7 @@ import { DIGIT_MS, REQUEST, STEPS } from "../fixtures/showcase/index.ts";
 import { TEAM_REQUEST, TEAM_STEPS } from "../fixtures/showcase/more.ts";
 import { type Box, type Direction, direct, type Step } from "./camera.ts";
 import { appMain, desktopDir, fixtureMeta, fixturesDir, launch, scale, settle, setView, show } from "./harness.ts";
-import { screens, sizes } from "./registry.ts";
+import { screens } from "./registry.ts";
 
 const repo = path.resolve(desktopDir, "../..");
 const STOREFRONT = "devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
@@ -759,60 +759,131 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
-// The landing page's first section after the hero (site/home.html): one window, storefront's chat on the
-// showcase-simple fixture (a morning of short asks, no screens), shot twice: with the sidebar and the panel open, then with both folded away (⌘B and ⌥⌘B), the chat alone. At the hero's
-// size the chat's column is as wide either way, so the page folds the one into the other by moving the open shot's
-// parts (the sidebar out left, the panel out right, the chat to the middle) to where the folded shot has them: the run
-// fails when the column's width differs, and logs where each part is for the page's CSS.
-// site/showcase-simple-{open,folded}-<theme>.jpg at 3x (QA_SCALE=3, as site:showcase runs), so the page's push-in onto
-// the conversation stays sharp, with a -small twin at 1x.
+// The landing page's first section after the hero (site/home.html): the app in a small window, as on a Mac (traffic
+// lights, ⌘ shortcuts), on storefront's chat (the showcase-simple fixture: a morning of short asks, no screens). The
+// sidebar closes with the app's own slide (⌘B), then the panel with its own (⌥⌘B), the chat gliding to the middle,
+// leaving the conversation alone. The slides are the app's CSS transitions and Web Animations, held still (CDP's
+// Animation.setPlaybackRate 0) and stepped to each 60 fps frame's time, so every frame is the app drawn exactly at that
+// moment, whatever this machine's speed: site/showcase-simple-<theme>.webm (VP9) and .mp4 (H.264) at the window's 2x,
+// its first frame the poster, showcase-simple-open-<theme>.jpg, and its last the still for reduced motion,
+// showcase-simple-folded-<theme>.jpg.
+const SIMPLE = { width: 1024, height: 640 } as const;
+/** The clip's beats, in frames at 60 fps: the window as it is, the sidebar's slide, a breath, the panel's, the end. */
+const SIMPLE_BEATS = { open: 18, between: 21, end: 30 } as const;
 for (const theme of ["light", "dark"] as const) {
-  test(`showcase still simple ${theme}`, async () => {
-    test.setTimeout(120_000);
+  test(`showcase simple ${theme}`, async () => {
+    test.setTimeout(300_000);
+    if (scale !== 2) throw new Error("record the simple clip at QA_SCALE=2: the page shows it at the window's 2x");
     const { app, page, settled, close } = await launch("showcase-simple", appMain, { realClock: true });
     try {
       const { now } = fixtureMeta(path.join(fixturesDir, "showcase-simple.json"));
       await page.clock.install({ time: new Date(now ?? Date.now()) });
       await page.reload();
-      await setView(app, page, "hero", theme);
+      await setView(app, page, "window", theme);
       await show(page, "chat", `${CHAT}/agents`);
       await settled();
       await hideByClass(page, '[role="status"]', "Sample data, not connected", "display: none");
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "no-preference" });
-      // Nothing focused or hovered in either shot, so the two differ only by the fold.
+      // As the hero's shot does: a Mac's frame, its traffic lights where hiddenInset puts them, and its shortcuts.
+      await page.evaluate(() => {
+        document.documentElement.dataset["platform"] = "darwin";
+        const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top-bar-height")) || 52;
+        const lights = document.createElement("div");
+        lights.setAttribute("aria-hidden", "true");
+        lights.style.cssText = `position:fixed;z-index:2147483647;left:21px;top:${(top - 16) / 2 + 1}px;display:flex;gap:9px;pointer-events:none`;
+        for (const [fill, edge] of [["#ff5f57", "#e0443e"], ["#febc2e", "#dea123"], ["#28c840", "#1aab29"]]) {
+          const dot = document.createElement("span");
+          dot.style.cssText = `width:14px;height:14px;border-radius:50%;background:${fill};box-shadow:inset 0 0 0 .5px ${edge}`;
+          lights.append(dot);
+        }
+        document.body.append(lights);
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.textContent?.includes("Ctrl+")) n.textContent = n.textContent.replaceAll("Ctrl+", "⌘");
+      });
+      // No scroll bar: the chat's shows for a moment as the panel's leaving rewraps it, a stray line in a clip; a Mac's
+      // overlay scroll bars hide while nothing scrolls.
+      await page.addStyleTag({ content: "*::-webkit-scrollbar { display: none !important; } * { scrollbar-width: none !important; }" });
       const rest = async () => {
         await page.mouse.move(2, 2);
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
         await settle(page);
       };
       await rest();
-      const shoot = () => page.screenshot({ type: "jpeg", quality: 95, caret: "hide", animations: "disabled" });
-      const column = async () => {
-        const box = await page.locator("[data-composer]").first().boundingBox();
-        if (box === null) throw new Error("no composer");
-        return box;
+      const shoot = () => page.screenshot({ type: "jpeg", quality: 95, caret: "hide" });
+      const frames: Buffer[] = [];
+      const first = await shoot();
+      for (let i = 0; i < SIMPLE_BEATS.open; i++) frames.push(first);
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Animation.enable");
+      const nextFrame = () => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+      // One slide: its shortcut, then every animation it starts stepped from its start to its end, a frame at a time.
+      // The shortcut is one key event with its modifiers on it, not a held modifier: a held ⌘ shows the sidebar's
+      // quick-switch numbers, and the sidebar slides out as it was last drawn.
+      const slide = async (key: string, alt: boolean) => {
+        await cdp.send("Animation.setPlaybackRate", { playbackRate: 0 });
+        await page.evaluate(({ alt, mac }) => {
+          const init = { key: "b", code: "KeyB", ctrlKey: !mac, metaKey: mac, altKey: alt, bubbles: true, cancelable: true };
+          const at = document.activeElement ?? document;
+          at.dispatchEvent(new KeyboardEvent("keydown", init));
+          at.dispatchEvent(new KeyboardEvent("keyup", init));
+        }, { alt, mac: process.platform === "darwin" });
+        await nextFrame();
+        await nextFrame();
+        const longest = await page.evaluate(() => {
+          const w = window as unknown as { __slides: Animation[] };
+          // The slides move transform (the sides' transitions, the chat's glide); anything else the key started (⌘ held
+          // shows the sidebar's quick-switch numbers, which fade as it lifts) ends at once, as it would in a blink.
+          const moves = (a: Animation) =>
+            a instanceof CSSTransition
+              ? a.transitionProperty === "transform"
+              : (a.effect as KeyframeEffect | null)?.getKeyframes().some((k) => "transform" in k) === true;
+          const live = document.getAnimations().filter((a) => a.playState !== "finished");
+          for (const a of live) if (!moves(a)) a.finish();
+          w.__slides = live.filter(moves);
+          for (const a of w.__slides) a.currentTime = 0;
+          return Math.max(0, ...w.__slides.map((a) => Number(a.effect?.getComputedTiming().endTime ?? 0)));
+        });
+        if (longest === 0) throw new Error(`${key} started no animation to step`);
+        for (let t = 1000 / FPS; t < longest + 1000 / FPS; t += 1000 / FPS) {
+          await page.evaluate((t) => {
+            for (const a of (window as unknown as { __slides: Animation[] }).__slides) a.currentTime = Math.min(t, Number(a.effect?.getComputedTiming().endTime ?? t));
+          }, t);
+          await nextFrame();
+          frames.push(await shoot());
+        }
+        await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
+        await settle(page);
+        console.log(`simple ${theme}: ${key} slides for ${String(longest)} ms`);
       };
-      const sidebar = await where(page.getByRole("navigation", { name: "Sidebar" }));
-      const panel = await where(page.getByRole("complementary", { name: "Bot panel" }));
-      const before = await column();
-      const open = await shoot();
-      await page.keyboard.press("ControlOrMeta+B");
+      await slide("⌘B", false);
       await page.getByRole("navigation", { name: "Sidebar" }).waitFor({ state: "detached" });
-      await page.keyboard.press("ControlOrMeta+Alt+B");
+      const between = await shoot();
+      for (let i = 0; i < SIMPLE_BEATS.between; i++) frames.push(between);
+      await slide("⌥⌘B", true);
       await page.getByRole("complementary", { name: "Bot panel" }).waitFor({ state: "detached" });
       await rest();
-      const after = await column();
-      if (Math.abs(after.width - before.width) > 0.5) throw new Error(`the chat's column is ${String(before.width)} px wide open and ${String(after.width)} px folded: the page's fold needs them alike`);
-      console.log(`simple ${theme}: sidebar ${JSON.stringify(sidebar)} panel ${JSON.stringify(panel)} column open ${JSON.stringify(before)} folded ${JSON.stringify(after)}`);
-      const list = await where(page.getByRole("list", { name: "Conversation with the lead" }));
-      console.log(`simple ${theme}: conversation ${JSON.stringify(list)}`);
-      const folded = await shoot();
-      const { width } = sizes.hero;
-      for (const [state, shot] of [["open", open], ["folded", folded]] as const) {
-        const out = path.join(repo, "site", `showcase-simple-${state}-${theme}`);
-        await poster(page, shot, width * 3, 0.82, `${out}.jpg`);
-        await poster(page, shot, width, 0.85, `${out}-small.jpg`);
+      const last = await shoot();
+      for (let i = 0; i < SIMPLE_BEATS.end; i++) frames.push(last);
+      const out = path.join(repo, "site", `showcase-simple-${theme}`);
+      const size = { width: SIMPLE.width * 2, height: SIMPLE.height * 2 };
+      await poster(page, first, size.width, 0.85, path.join(repo, "site", `showcase-simple-open-${theme}.jpg`));
+      await poster(page, last, size.width, 0.85, path.join(repo, "site", `showcase-simple-folded-${theme}.jpg`));
+      const mjpeg = test.info().outputPath("frames.mjpeg");
+      mkdirSync(path.dirname(mjpeg), { recursive: true });
+      writeFileSync(mjpeg, "");
+      for (const jpeg of frames) appendFileSync(mjpeg, jpeg);
+      const log = path.join(test.info().outputPath(), "vp9");
+      for (const pass of [1, 2]) {
+        const encode = spawnSync(
+          ffmpeg(),
+          ["-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(FPS), "-c:v", "mjpeg", "-i", mjpeg, "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-crf", "20", "-b:v", "0", "-pass", String(pass), "-passlogfile", log, "-g", String(2 * FPS), "-row-mt", "1", "-tile-columns", "2", "-threads", "4", "-auto-alt-ref", "1", "-lag-in-frames", "25", "-deadline", "good", "-cpu-used", pass === 1 ? "4" : "2", "-an", ...(pass === 1 ? ["-f", "webm", devNull] : [`${out}.webm`])],
+          { maxBuffer: 1 << 26 },
+        );
+        if (encode.status !== 0) throw new Error(`ffmpeg failed: ${String(encode.stderr)}`);
       }
+      // 2048x1280 is past H.264 level 4.2's frame size: level 5.1, which every Mac and iPhone Safari runs on decodes.
+      await mp4(page, frames, size, "avc1.640033", 51, 20, 12_000_000, `${out}.mp4`);
+      console.log(`simple ${theme}: ${String(frames.length)} frames`);
     } finally {
       await close();
     }
