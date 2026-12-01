@@ -119,16 +119,15 @@ it("the bot stands in the reply's place while its computer starts, and the islan
   expect(wake()?.dataset["wake"]).toBe("writing");
   expect(wake()?.getAttribute("aria-label")).toBe("Writing");
   expect(host.querySelector("[data-typing]")).toBeNull();
-  // The reply lands, and the lead works on after it: the bot stays under the reply, saying what the lead does.
+  // The reply lands, and the lead works on after it: the reply takes the bot's place, and what the lead does on its own
+  // turn is the island's to say, not a bot in the chat.
   const reply = { ...ASK, messageId: "m2", seq: 2, author: "lead", state: "final", text: "The photos load at full size on phones." };
   act(() => n.send(event(3, "chat.message", { projectRef: project, messageId: "m2", seq: 2, author: "lead", state: "final", message: reply })));
   await n.lead({ kind: "read", path: "src/checkout/photos.ts" });
   expect(host.textContent).toContain("The photos load at full size on phones.");
-  expect(wake()?.dataset["wake"]).toBe("working");
-  // The line holds a second at least before the next (shared/steady.ts).
+  expect(wake()).toBeNull();
   await act(() => new Promise((done) => setTimeout(done, HOLD_MS + 100)));
-  expect(wake()?.getAttribute("aria-label")).toBe("Reading photos.ts");
-  expect(host.querySelector("[data-island]")).toBeNull();
+  expect(host.querySelector("[data-island]")?.textContent).toMatch(/^Reading\s*photos\.ts/u);
   expect(host.textContent).not.toContain("Starting its computer");
 });
 

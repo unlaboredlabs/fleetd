@@ -1,6 +1,7 @@
 // The bot in the reply's place (shared/wake.ts, the person's pick of W792's designs, for every turn since W852, for the
-// whole turn since W949): from your send, and for as long as its lead works, the bot at the chat's end in its own look
-// thinking or working, and one quiet line beside it: what the lead does now in plain words (shared/steps.ts) and how
+// whole turn since W949): while your message waits on a reply, the bot at the chat's end in its own look thinking or
+// working, in a slot that comes with your message and that the reply takes (never on the lead's own turns, which
+// mostly end quietly: shared/wake.ts chatWake; its timing, shared/wakeHold.ts), and one quiet line beside it: what the lead does now in plain words (shared/steps.ts) and how
 // long its turn has run ("Editing index.html · 0:42"). Never anonymous dots. A click or Enter on the line opens the
 // turn's last few steps above it, in the same words; a second click, a press outside or Escape closes them. Past
 // RETRY_SAID_MS of Claude not serving it, the line says so ("Claude is overloaded, retrying…"). While the lead can't
@@ -13,7 +14,7 @@ import type { StepLabel } from "../../../shared/steps";
 import { plainWords, StepText } from "../agents/StepText";
 import { useSteady } from "../../../shared/steady";
 import { leadLaneId } from "../../../shared/turnWords";
-import { askedAt, atWork, restartNote, STIR_MS, turnClock, tryAgainLabel, tryAgainNow, waitingFor, wakePose, wakeShown, wakeWords, workingLine, type Wake } from "../../../shared/wake";
+import { askedAt, atWork, lineKey, restartNote, STIR_MS, turnClock, tryAgainLabel, tryAgainNow, waitingFor, wakePose, wakeWords, workingLine, type Wake } from "../../../shared/wake";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { projectKey, type DataState, type ProjectKey } from "../../src/data/store";
 import { Avatar, Popover, PopoverContent, PopoverTrigger } from "../../ui";
@@ -21,16 +22,28 @@ import { usePicture } from "../projects/ProjectAvatar";
 import { activityWords, useStepWords } from "../../src/stepWords";
 import { leadTurnSince } from "./activity";
 import type { ProjectRef } from "./slots";
-import { useHubNow, useWake } from "./wake";
+import { useChatWake, useHubNow } from "./wake";
 import s from "./wake.module.css";
 
 /** The size of the bot in the reply's place: its face reads at a glance, a step under a bubble's line pair. */
 const BOT_SIZE = 36;
 
-export function WakeRow({ project, writing }: { project: ProjectRef; writing: boolean }) {
+/**
+ * The bot in the reply's place, in the slot the chat keeps for it (shared/wakeHold.ts): empty, at the bot's own height,
+ * until `shown`; then the bot, as the wait is now, or as it last was while it is held on after the wait.
+ */
+export function WakeRow({ project, writing, shown }: { project: ProjectRef; writing: boolean; shown: boolean }) {
   const key = projectKey(project);
-  const wake = useWake(key, writing);
-  if (!wakeShown(wake) || wake === undefined) return null;
+  const live = useChatWake(key, writing);
+  const [last, setLast] = useState(live);
+  if (live !== undefined && live !== last) setLast(live);
+  const wake = live ?? last;
+  if (!shown || wake === undefined)
+    return (
+      <div className={s.row} data-wake="slot" data-glide="row" aria-hidden>
+        <span className={s.bot} />
+      </div>
+    );
   return <Woken project={project} wake={wake} />;
 }
 
@@ -56,7 +69,7 @@ function Woken({ project, wake }: { project: ProjectRef; wake: Wake }) {
   const step = working && wakeWords(wake, now) === undefined;
   const words =
     said === undefined ? undefined : step ? (
-      <Swap id={said.words}>
+      <Swap id={lineKey(wake, said.words)}>
         <StepText text={said.words} />
       </Swap>
     ) : (
@@ -255,7 +268,7 @@ function Swap({ id, children }: { id: string; children: ReactNode }) {
   return (
     <span className={s.swap}>
       {shown.old === undefined ? null : (
-        <span key={`old:${shown.old.id}`} className={s.out} aria-hidden>
+        <span key={`old:${shown.old.id}`} className={s.out} aria-hidden data-leaving>
           {shown.old.node}
         </span>
       )}

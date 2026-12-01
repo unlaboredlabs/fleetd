@@ -118,9 +118,7 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
     const since = ms(a.startedAt);
     return { phase: "waking", step: a.step, since: since === undefined || i.asked === undefined ? since : Math.max(since, i.asked) };
   }
-  // Idle after a turn that ended since your message (a quiet one): that turn had it.
-  const ended = !i.working && i.endedAt !== undefined && i.asked !== undefined && i.endedAt >= i.asked;
-  const waiting = i.waiting === true && !ended;
+  const waiting = personWaits(i);
   // The hub said your message hasn't reached the lead: whatever it works on, it isn't this.
   if (waiting && i.held !== undefined) return { phase: "held", reason: i.held };
   // Its machine went offline: the lead's last state ("working") is stale, so no step that keeps counting (S9). Mid-turn,
@@ -146,6 +144,28 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
   }
   return i.asleep ? { phase: "asleep" } : undefined;
 };
+
+/** Your newest message waits on a reply: none has come, and no turn has ended on it since (idle after a turn that
+ * ended since your message, a quiet one, that turn had it). */
+const personWaits = (i: WakeIn): boolean => i.waiting === true && !(!i.working && i.endedAt !== undefined && i.asked !== undefined && i.endedAt >= i.asked);
+
+/**
+ * The wait as the chat shows it, the bot in the reply's place: only while your message waits on a reply. The lead's
+ * own turns (an agent's news, an automation), most of which end quietly, show nothing in the chat: drawn, the bot came
+ * and went many times an hour, and moved the messages each time. The bot in lists and the chat's title still say them
+ * (wakeOf), as the island over the composer does.
+ */
+export const chatWake = (i: WakeIn): Wake | undefined => {
+  if (!personWaits(i)) return undefined;
+  const w = wakeOf(i);
+  return wakeShown(w) ? w : undefined;
+};
+
+/**
+ * What the line's words are, for the swap between them (the old rise out as the new rise in): the step it is on, or
+ * "Writing" through the whole reply, whose count of words changes in place many times a second and never swaps.
+ */
+export const lineKey = (w: Wake, words: string): string => (w.phase === "writing" ? "Writing" : words);
 
 /** What the bot shows of its lead's start (botStateOf's `start`): starting, a failed try, or held by the team's billing. */
 export const startOf = (w: Wake | undefined): "waking" | "failed" | "held" | undefined =>

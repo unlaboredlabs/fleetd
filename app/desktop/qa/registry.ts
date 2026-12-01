@@ -482,6 +482,11 @@ export const fixtures = [
   "wake-slow",
   "wake-failed",
   "wake-stale",
+  // The bot in the reply's place, timed (wakeShift.spec.ts, fixtures/wake): the lead's quiet background turns, a send
+  // and its reply, a reply's words counted as it streams.
+  "wake-quiet",
+  "wake-reply",
+  "wake-writing",
 ] as const;
 export type FixtureName = (typeof fixtures)[number];
 

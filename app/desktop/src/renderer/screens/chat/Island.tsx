@@ -19,8 +19,7 @@ import { Lanes, middleEllipsis, selectStrip, stripHeadline, useSteadyLine, type 
 import { leadDoing, sentenceCase } from "./activity";
 import type { ProjectRef } from "./slots";
 import s from "./island.module.css";
-import { wakeShown } from "../../../shared/wake";
-import { useWake } from "./wake";
+import { useChatWake } from "./wake";
 
 /** Steps the lead's avatar already says by its motion: the island says nothing for them. */
 const BARE = new Set(["working", "thinking", "writing"]);
@@ -43,7 +42,7 @@ export function Island({ project, warning }: { project: ProjectRef; warning: str
   const doing = useSteady(now, now ?? "", now === undefined || now === "thinking" || now === "working");
   // The bot in the reply's place (WakeRow.tsx) says the lead is on your message: one sign of it, so nothing here repeats
   // it, the step in words included.
-  const waking = wakeShown(useWake(projectKey(project)));
+  const waking = useChatWake(projectKey(project)) !== undefined;
   const step = waking || doing === undefined || BARE.has(doing) ? undefined : sentenceCase(doing);
   // The lead at work, as the composer's Stop has it (live, or last known offline), with no words and no agents' glyphs
   // to say so: its glyph, still while offline.

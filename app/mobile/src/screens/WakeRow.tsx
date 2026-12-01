@@ -5,7 +5,9 @@
 // folds them. While the lead can't take it, one plain line instead says why; a start that never came, that it didn't start, with Restart Lead beside it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word
 // beside it that rises out as the next rises in (ui/motion.ts swapIn and swapOut). A failed try slumps, with one plain
 // reason and a Try again that counts down to the start's own retry (on the hub's clock) and goes at once when tapped; a
-// tap that starts nothing says why beside it. At the thread's newest end, under the last message.
+// tap that starts nothing says why beside it. At the thread's newest end, under the last message, only while your
+// message waits on a reply (shared/wake.ts chatWake), in a slot that comes with your message and that the reply takes
+// (WakeSlot; its timing, shared/wakeHold.ts).
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
@@ -20,6 +22,7 @@ import {
   STIR_MS,
   tryAgainLabel,
   tryAgainNow,
+  lineKey,
   turnClock,
   useSteady,
   waitingFor,
@@ -41,6 +44,15 @@ import { restartLead } from "./manage/api";
 
 /** The bot's size in the reply's place: its face reads at a glance, a step under a bubble's line pair. */
 const BOT_SIZE = 36;
+
+/** The bot's room kept empty, at its row's own height, until it shows (shared/wakeHold.ts): the thread never moves for it. */
+export function WakeSlot() {
+  return (
+    <View style={styles.row} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <View style={styles.slot} />
+    </View>
+  );
+}
 
 export function WakeRow({ chatKey, wake, title, picture }: { chatKey: Key; wake: Wake; title: string; picture: Pictured | undefined }) {
   const t = useTheme();
@@ -74,7 +86,8 @@ export function WakeRow({ chatKey, wake, title, picture }: { chatKey: Key; wake:
   const said = reason ?? workingLine(wake, doing, since, now);
   const atStep = working && reason === undefined && said !== undefined;
   const [open, setOpen] = useState(false);
-  const key = said === undefined ? "" : said.count === undefined || atStep ? said.words : "slow";
+  // "Writing… 42 words" counts on in place: its line swaps only for the next step, never for each word.
+  const key = said === undefined ? "" : said.count === undefined || atStep ? lineKey(wake, said.words) : "slow";
   return (
     <Animated.View entering={FadeIn.duration(reduce ? 0 : 360)}>
       <View style={styles.row} accessibilityRole="text" accessibilityLabel={said?.words ?? (wake.phase === "working" || wake.phase === "writing" ? "Working" : "Thinking")}>
@@ -265,6 +278,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: space.sm + 2, paddingTop: space.sm, paddingBottom: space.xs },
   words: { flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: space.sm + 2 },
   said: { flexShrink: 1 },
+  slot: { width: BOT_SIZE, height: BOT_SIZE },
   line: { flexDirection: "row", alignItems: "baseline", flexShrink: 1, marginLeft: -space.sm, paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: 8 },
   count: { fontVariant: ["tabular-nums"] },
   code: { fontFamily: mono, fontSize: 13 },

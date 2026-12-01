@@ -5,7 +5,7 @@
 // Status's blocked reason); whether this turn began with a start and has no reply yet is held
 // here, one record for the app, so the thread's row, the turn line and every list's bot agree. Pure, so it is
 // unit-tested.
-import { askedAt, ColdTurns, endedAt, heldWords, replied, START_STALE_MS, startOf, waitingFor, wakeOf, type Wake } from "./desktop";
+import { askedAt, chatWake, ColdTurns, endedAt, heldWords, replied, START_STALE_MS, startOf, waitingFor, wakeOf, type Wake, type WakeIn } from "./desktop";
 import type { Key, State } from "./store";
 import { leadActivityOf, leadActivitySinceOf } from "./turn";
 
@@ -16,12 +16,17 @@ const cold = new ColdTurns();
  * a turn of its lead ends after your message (`turnEnded`). `nowMs`, this device's clock: a wait for a start long past
  * shows nothing.
  */
-export const wakeIn = (
-  s: Pick<State, "chatStates" | "leadActivity"> & Partial<Pick<State, "chats" | "sends" | "turnEnded" | "skewMs" | "hub" | "blocked" | "leadActivitySince" | "machines">>,
-  key: Key,
-  writing = false,
-  nowMs = Date.now(),
-): Wake | undefined => {
+export const wakeIn = (s: WaitState, key: Key, writing = false, nowMs = Date.now()): Wake | undefined => wakeOf(waitIn(s, key, writing, nowMs));
+
+/**
+ * The wait as the thread shows it, the bot in the reply's place (shared/wake.ts chatWake): only while your message waits
+ * on a reply, never on the lead's own turns.
+ */
+export const chatWakeIn = (s: WaitState, key: Key, writing = false, nowMs = Date.now()): Wake | undefined => chatWake(waitIn(s, key, writing, nowMs));
+
+type WaitState = Pick<State, "chatStates" | "leadActivity"> & Partial<Pick<State, "chats" | "sends" | "turnEnded" | "skewMs" | "hub" | "blocked" | "leadActivitySince" | "machines">>;
+
+const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn => {
   const chat = s.chatStates[key];
   const working = chat?.leadWorking === true;
   const activity = leadActivityOf(s, key);
@@ -35,7 +40,7 @@ export const wakeIn = (
   const newest = messages?.findLast((m) => m.author === "human" || m.author === "lead");
   const leadWaiting = newest?.author === "human" ? s.chats?.[key]?.leadWaiting?.[newest.messageId] : undefined;
   const stale = asked !== undefined && nowMs + (s.skewMs ?? 0) - asked >= START_STALE_MS;
-  return wakeOf({
+  return {
     asleep: chat?.leadAsleep === true,
     working,
     activity,
@@ -54,7 +59,7 @@ export const wakeIn = (
     stale,
     // Its machine offline: "Machine offline" in one line, not dots that keep moving (S9).
     offline: s.machines?.some((m) => m.machineId === key.slice(0, key.indexOf("/")) && m.status === "offline") === true,
-  });
+  };
 };
 
 /**

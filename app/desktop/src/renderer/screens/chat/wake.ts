@@ -6,7 +6,7 @@
 // island and the bot in every list agree.
 import { useEffect, useMemo, useState } from "react";
 import { leadLaneId } from "../../../shared/turnWords";
-import { askedAt, ColdTurns, endedAt, heldWords, replied, START_STALE_MS, waitingFor, wakeOf, type Wake } from "../../../shared/wake";
+import { askedAt, chatWake, ColdTurns, endedAt, heldWords, replied, START_STALE_MS, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
 import { useData, useToolQuery } from "../../src/data/react";
 import type { DataState, ProjectKey } from "../../src/data/store";
 
@@ -36,8 +36,20 @@ const leadWaitingOf = (s: DataState, key: ProjectKey): string | undefined => {
   return newest?.author === "human" ? chat?.leadWaiting[newest.messageId] : undefined;
 };
 
-/** The wait in `key`'s chat now; `writing`: its lead's reply streams. */
+/** The wait in `key`'s chat now, for its bot in lists and the chat's title; `writing`: its lead's reply streams. */
 export function useWake(key: ProjectKey, writing = false): Wake | undefined {
+  const i = useWakeIn(key, writing);
+  return useMemo(() => wakeOf(i), [i]);
+}
+
+/** The wait as `key`'s chat shows it (chatWake): only while your message waits on a reply. */
+export function useChatWake(key: ProjectKey, writing = false): Wake | undefined {
+  const i = useWakeIn(key, writing);
+  return useMemo(() => chatWake(i), [i]);
+}
+
+/** What the wait in `key`'s chat is read from. */
+function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
   const asleep = useData((s) => s.chatStates[key]?.leadAsleep === true);
   const working = useData((s) => s.fresh && s.chatStates[key]?.leadWorking === true);
   const activity = useData((s) => activityOf(s, key));
@@ -69,7 +81,7 @@ export function useWake(key: ProjectKey, writing = false): Wake | undefined {
   const isCold = cold.see(key, working, activity, landed);
   const stale = asked !== undefined && staleAt === asked;
   return useMemo(
-    () => wakeOf({ asleep, working, activity, activitySince, cold: isCold, writing, asked, waiting, endedAt: ended, idleKnown: idleAt !== undefined, held, blocked, blockedWhy, stale, offline }),
+    (): WakeIn => ({ asleep, working, activity, activitySince, cold: isCold, writing, asked, waiting, endedAt: ended, idleKnown: idleAt !== undefined, held, blocked, blockedWhy, stale, offline }),
     [asleep, working, activity, activitySince, isCold, writing, asked, waiting, ended, idleAt, held, blocked, blockedWhy, stale, offline],
   );
 }

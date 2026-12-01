@@ -34,7 +34,7 @@ import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { aboutChoices, aboutOf, agentName, lensHides, openOrdersOf, sendAbout, tagOf, taggedItems, type ChatAbout, type OpenOrder, type Tag } from "../chatTags";
 import { answersOf, leadLine, leadPreview, farFailure, farOpening, farStep, shownWindow, windowChat, aimOf, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, dayLine, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { chatItems, holds, wakeShown, type AttachmentRef, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { chatItems, holds, replied, useWakeHold, type AttachmentRef, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { useHub, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview } from "../preview";
@@ -94,8 +94,8 @@ import { setupLine } from "./setupChanged";
 import { SetupChangedLine } from "./SetupChangedLine";
 import { heldLine } from "../botMemory";
 import { TURN_LINE_HEIGHT, TurnLine } from "./TurnLine";
-import { WakeRow } from "./WakeRow";
-import { staleAt, wakeIn } from "../wake";
+import { WakeRow, WakeSlot } from "./WakeRow";
+import { chatWakeIn, staleAt } from "../wake";
 import { useNow } from "./time";
 
 /**
@@ -192,7 +192,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const canPin = findPinsShown(state.hub);
   const [pinsOpen, setPinsOpen] = useState(false);
   const working = chatState?.leadWorking === true;
-  // A cloud bot waking: shown from its start until its reply's first words do (wake.ts).
+  // Your message waiting on a reply, its lead's reply streaming or not.
   const newest = items.at(-1);
   const writing = newest?.state === "streaming";
   // A wait for the lead's start turns stale on the clock, with nothing else changing: drawn again then (wake.ts staleAt).
@@ -203,8 +203,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     const timer = setTimeout(() => setStaleTick((n) => n + 1), Math.max(0, staleBy - Date.now()) + 50);
     return () => clearTimeout(timer);
   }, [staleBy]);
-  const waking = wakeIn(state, chatKey, writing);
-  const wake = win === undefined && wakeShown(waking) && !(writing && newest !== undefined && partBubbles(newest).length > 0) ? waking : undefined;
+  // While your message waits on a reply, the bot in the reply's place (shared/wakeHold.ts): its slot comes with your
+  // message, the bot in it a moment on, and the reply takes its place, its first streamed words included. The lead's own
+  // turns show nothing here (chatWakeIn).
+  const waking = chatWakeIn(state, chatKey, writing);
+  const streamed = writing && newest !== undefined && partBubbles(newest).length > 0;
+  const slot = useWakeHold(win === undefined && waking !== undefined && !streamed, streamed || replied(state.chats[chatKey]?.messages));
+  // Held on past the wait's end (MIN_SHOWN_MS), the bot is drawn as it last was.
+  const lastWake = useRef<Wake | undefined>(undefined);
+  if (waking !== undefined) lastWake.current = waking;
+  const wake = slot.shown ? (waking ?? lastWake.current) : undefined;
   const live = state.hub.phase === "live";
   // What was read when the chat opened: the unread bar stays there while it's open, as chat apps' does.
   // What was unread is what had come by then: a reply that comes while you look isn't.
@@ -859,7 +867,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
                 <View>
                   {win?.hasNewer === true ? <ActivityIndicator style={styles.older} color={t.secondary} /> : null}
                   {/* A cloud bot waking: its bot in the reply's place, under the newest message, until its words show. */}
-                  {wake === undefined ? null : <WakeRow chatKey={chatKey} wake={wake} title={title} picture={project} />}
+                  {wake !== undefined ? <WakeRow chatKey={chatKey} wake={wake} title={title} picture={project} /> : slot.slot ? <WakeSlot /> : null}
                   <ScreenStrip chatKey={chatKey} />
                   {/* The composer's room and the turn line's over it, always: the thread never moves for the line. */}
                   <View style={{ height: composerHeight + TURN_BAND }} />
