@@ -76,6 +76,12 @@ export type ExportOptions = {
    * those rows and those attachments, every other table listed with no rows. Absent: the whole workspace.
    */
   part?: { kind: "core" | "history"; cutMs: number; tables: readonly string[] };
+  /**
+   * A read transaction on the hub's database that the caller began and ends: the export reads in it and leaves it
+   * open, so a move's two files are cut from one state of the workspace and each split row is in exactly one of them
+   * (a rule that reads other rows, an order's state, may say otherwise a moment later). Absent: a transaction of its own.
+   */
+  snapshot?: Database;
 };
 
 /** How far an export is: `rows`, tables written of all; `files`, bytes of the files copied of all. */
@@ -240,8 +246,8 @@ export async function* fileChunks(path: string, buffer = new Uint8Array(1024 * 1
  * (its database is a newer fleetd's), and whatever the sink throws.
  */
 export async function exportHub(o: ExportOptions): Promise<ExportSummary> {
-  const db = HubDb.openReadonly(o.home);
-  const conn = db.conn;
+  const db = o.snapshot ? undefined : HubDb.openReadonly(o.home);
+  const conn = o.snapshot ?? (db as HubDb).conn;
   const tar = new TarWriter(o.write);
   const skipped: string[] = [];
   const createdAt = new Date(o.now()).toISOString();
@@ -252,7 +258,7 @@ export async function exportHub(o: ExportOptions): Promise<ExportSummary> {
   let manifest: Omit<HubExportManifest, "files">;
   let attachments: string[];
   let recordings: string[];
-  conn.run("BEGIN");
+  if (!o.snapshot) conn.run("BEGIN");
   try {
     const present = new Set(
       conn.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map((t) => t.name),
@@ -298,10 +304,12 @@ export async function exportHub(o: ExportOptions): Promise<ExportSummary> {
     };
   } finally {
     made?.key.fill(0);
-    try {
-      conn.run("COMMIT");
-    } catch {}
-    db.close();
+    if (db) {
+      try {
+        conn.run("COMMIT");
+      } catch {}
+      db.close();
+    }
   }
 
   // The files are listed and sized first, so their progress has a total from the start.
