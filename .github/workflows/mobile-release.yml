@@ -84,6 +84,7 @@ jobs:
       testflight: ${{ steps.secrets.outputs.testflight }}
       upload: ${{ steps.upload.outputs.upload }}
       updates: ${{ steps.secrets.outputs.updates }}
+      testflight_builds: ${{ steps.testflight.outputs.builds || 'unknown' }}
       due: ${{ steps.due.outputs.due || 'true' }}
     steps:
       # The workflow's own commit, not the one to build: its scripts decide, and an older commit's may lack what this
@@ -131,6 +132,20 @@ jobs:
           upload=false
           if [ "$ASKED" = true ] && [ "$IOS" = true ] && [ "$TESTFLIGHT" = true ]; then upload=true; fi
           echo "upload=$upload" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.secrets.outputs.testflight == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - id: testflight
+        # Which TestFlight builds phones can have: an upload Apple turned down, or not yet listed, isn't one, so the
+        # decide job doesn't publish an update for its fingerprint (testflight.ts).
+        name: TestFlight's builds
+        if: steps.secrets.outputs.testflight == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: bun .github/release/testflight.ts status | tee -a "$GITHUB_OUTPUT"
       - id: due
         if: inputs.only_if_changed
         env:
