@@ -81,7 +81,7 @@ export function HoldMenu({
       ref={ref}
       collapsable={false}
       onPress={onPress}
-      {...(NativeMenu === null ? { onLongPress: () => ref.current?.measureInWindow((x: number, y: number, width: number, height: number) => setAt({ x, y, width, height })), delayLongPress: 300 } : {})}
+      {...(NativeMenu === null && items.length > 0 ? { onLongPress: () => ref.current?.measureInWindow((x: number, y: number, width: number, height: number) => setAt({ x, y, width, height })), delayLongPress: 300 } : {})}
       accessibilityRole={accessibilityRole}
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={accessibilityHint}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { botOf } from "./botState";
-import { FOLLOW_UP_MS, leadLaneId, tryAgainNow } from "./desktop";
+import { FOLLOW_UP_MS, leadLaneId, ownTurn, tryAgainNow } from "./desktop";
 import { initial, reduce, type State } from "./store";
 import { chatWakeIn, staleAt, wakeIn } from "./wake";
 
@@ -136,6 +136,23 @@ describe("a cloud bot waking on the phone", () => {
     // The bot in lists still says it works; the thread shows nothing.
     expect(wakeIn(s, k)).toEqual({ phase: "thinking" });
     expect(chatWakeIn(s, k)).toBeUndefined();
+  });
+
+  // The lead's report (2026-12-01): on its own turn the composer still turned its button to Stop. Only your turn does.
+  it("puts Stop in the composer only on your turn, until it ends; never on the lead's own", () => {
+    const k = "devbox/w6";
+    const r = { machineId: "devbox", projectId: "w6" };
+    const ask = { messageId: "m1", author: "human", state: "final", createdAt: "2026-11-22T10:00:00.000Z" };
+    const reply = { messageId: "m2", author: "lead", state: "final", createdAt: "2026-11-22T10:00:05.000Z" };
+    const at = (leadWorking: boolean, messages: object[]) =>
+      ({ ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }), chatStates: { [k]: { projectRef: r, needsYou: false, leadWorking, lastSeq: 2 } }, chats: { [k]: { messages, leadWaiting: {} } }, leadActivity: { [leadLaneId(r)]: { kind: "thinking" } } }) as never;
+    const yours = (was: boolean, s: never) => ownTurn(was, chatWakeIn(s, k) !== undefined, (s as State).chatStates[k]?.leadWorking === true);
+    // The lead's own turn, its last reply long in: not yours.
+    expect(yours(false, at(true, [ask, reply]))).toBe(false);
+    // Your message waits: yours, through its reply while the lead works on, until the turn ends.
+    expect(yours(false, at(true, [reply, ask]))).toBe(true);
+    expect(yours(true, at(true, [reply, ask, reply]))).toBe(true);
+    expect(yours(true, at(false, [reply, ask, reply]))).toBe(false);
   });
 
   // W868 (F1486): "The lead restarted on neon." under the message, then a server not loaded as it started, and the

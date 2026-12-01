@@ -57,7 +57,7 @@ const layout = () => {
 const mount = async (
   row: Partial<ProjectStatusRow>,
   lead?: ReturnType<typeof liveLane>,
-  at: { working?: boolean; open?: boolean; messages?: readonly unknown[]; machine?: MachineStatus; hubInfo?: unknown } = {},
+  at: { working?: boolean; open?: boolean; messages?: readonly unknown[]; machine?: MachineStatus; hubInfo?: unknown; features?: readonly string[]; dms?: number } = {},
 ) => {
   const working = at.working ?? lead !== undefined;
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
@@ -65,6 +65,8 @@ const mount = async (
     status_get: { rows: [{ projectRef: project, title: "storefront", asOf: AT, agentsRunning: 0, state: "idle", ...row }] },
     orders_board: { orders: [] },
     ...(at.hubInfo === undefined ? {} : { hub_info: at.hubInfo }),
+    ...(at.dms === undefined ? {} : { agent_messages: { messages: [], total: at.dms, more: false } }),
+    chat_stop: { stopped: true, message: { messageId: "m90", projectRef: project, seq: 90, author: "system", state: "final", text: "Stopped the lead.", createdAt: AT } },
     usage_resume: { resumed: 2, status: { machineId: project.machineId, breaker: { state: "closed" } } },
     chat_history: {
       messages: at.messages ?? [{ messageId: "m1", projectRef: project, seq: 1, author: "human", state: "final", text: "Add dark mode", createdAt: AT }],
@@ -100,7 +102,7 @@ const mount = async (
     );
   });
   act(() => {
-    send(live());
+    send(live(at.features));
     const snap = snapshot(1);
     if (at.machine !== undefined && snap.t === "snapshot") snap.snapshot.machines = snap.snapshot.machines.map((m) => ({ ...m, status: at.machine as MachineStatus }));
     send(snap);
@@ -225,11 +227,13 @@ it("keeps the closing reply's stamp after the chat is read again, and it opens w
 /** The lead's Stop beside Send, and the island over the composer. */
 const stop = () => host.querySelector("button[aria-label='Stop the lead and its agents']");
 const island = () => host.querySelector("[data-band] > [data-island]");
+/** The chat title's right-click menu, around its pill. */
+const titleMenu = () => document.querySelector("[data-title-menu]");
 
 // The human's screenshot (2026-11-15): "start", then "1-16" sent as a steer while the turn ran, nothing from the lead
 // yet. The composer showed Stop and "It reads this at its next step.", the band over it nothing at all: the island
 // said only a step with more words than "Working", so a turn with none (or only thinking) drew no island.
-it("shows the lead at work with Stop: its bot while your message waits, and nothing over the composer on its own turns", async () => {
+it("shows Stop and the bot while your message waits; on the lead's own turns nothing over the composer, its Stop in the title's menu", async () => {
   layout();
   const human = (seq: number, text: string, delivery: string) => ({ messageId: `m${String(seq)}`, projectRef: project, seq, author: "human", state: "final", text, createdAt: AT, delivery });
   // The lead answered and works on: its own turn now, which only its avatar in the title says.
@@ -238,26 +242,57 @@ it("shows the lead at work with Stop: its bot while your message waits, and noth
   const asked = [human(1, "Add dark mode", "turn"), answered(2)];
   const waits = [answered(1), human(2, "Add dark mode", "turn")];
   const states: readonly [string, Parameters<typeof mount>[1], Parameters<typeof mount>[2], string | undefined][] = [
-    ["a turn with no step yet, after a steer", undefined, { working: true, messages: steered }, undefined],
-    ["a turn with no step yet", undefined, { working: true, messages: asked }, undefined],
-    ["a lane at work with no activity", liveLane(leadLaneId(project), "working"), { messages: asked }, undefined],
-    ["thinking", liveLane(leadLaneId(project), "working", { activity: { activity: { kind: "thinking" }, since: AT } }), { messages: asked }, undefined],
+    ["its own turn with no step yet, after a steer", undefined, { working: true, messages: steered }, undefined],
+    ["its own turn with no step yet", undefined, { working: true, messages: asked }, undefined],
+    ["its own turn, a lane at work with no activity", liveLane(leadLaneId(project), "working"), { messages: asked }, undefined],
+    ["its own turn, thinking", liveLane(leadLaneId(project), "working", { activity: { activity: { kind: "thinking" }, since: AT } }), { messages: asked }, undefined],
     ["your message waiting, thinking", liveLane(leadLaneId(project), "working", { activity: { activity: { kind: "thinking" }, since: AT } }), { messages: waits }, "Thinking"],
     ["your message waiting, writing", liveLane(leadLaneId(project), "working", { activity: { activity: { kind: "writing" }, since: AT } }), { messages: waits }, "Writing"],
   ];
   for (const [state, lead, at, words] of states) {
     await mount({ state: "working" }, lead, at);
-    expect(stop(), state).not.toBeNull();
+    // Stop beside Send only on your turn: the lead's own leave the composer as it was.
+    if (words === undefined) expect(stop(), state).toBeNull();
+    else expect(stop(), state).not.toBeNull();
+    // Nor do they change the box's words: what you type reads "at its next step" only on yours.
+    expect(host.querySelector("textarea")?.getAttribute("placeholder")?.includes("next step"), state).toBe(words !== undefined);
     expect(host.querySelector("[data-index] [data-wake]")?.getAttribute("aria-label"), state).toBe(words);
     // Never the island over the composer as well, nor instead.
     expect(island(), state).toBeNull();
+    // Any turn stops from the title's menu.
+    expect(titleMenu()?.hasAttribute("data-disabled"), state).toBe(false);
     act(() => root?.unmount());
   }
-  // Idle: no Stop, no bot at the end, no island.
+  // Idle: no Stop, no bot at the end, no island, nothing to stop from the title.
   await mount({ state: "idle" });
   expect(stop()).toBeNull();
   expect(host.querySelector("[data-wake]")).toBeNull();
   expect(island()).toBeNull();
+  expect(titleMenu()?.hasAttribute("data-disabled")).toBe(true);
+});
+
+// The lead's report (2026-12-01): on a background turn in a bot whose agents had messaged each other, a lead glyph
+// showed over the composer for ~3 s, the "Waiting on you" pill slid ~24 px beside it, and the composer showed Stop.
+it("draws nothing over the composer on the lead's own turn in a bot with agents' DMs: no glyph, no Stop", async () => {
+  layout();
+  const messages = [{ messageId: "m1", projectRef: project, seq: 1, author: "lead", state: "final", text: "Merged.", createdAt: AT }];
+  const thinking = liveLane(leadLaneId(project), "working", { activity: { activity: { kind: "thinking" }, since: AT } });
+  await mount({ state: "working" }, thinking, { messages, features: ["agent_messages"], dms: 12 });
+  expect(calls.some(([tool]) => tool === "agent_messages")).toBe(true);
+  expect(island()).toBeNull();
+  expect(stop()).toBeNull();
+  // Its Stop is the title's: a right-click there stops the lead.
+  const menu = titleMenu();
+  void act(() => menu?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+  expect(calls.filter(([tool, input]) => tool === "chat_stop" && (input as { projectRef?: unknown }).projectRef !== undefined)).toHaveLength(0);
+  const item = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find((m) => m.textContent === "Stop the lead and its agents");
+  expect(item).toBeDefined();
+  await act(async () => {
+    item?.click();
+    await new Promise((done) => setTimeout(done, 0));
+  });
+  // The probe asks with nothing; the press names the bot.
+  expect(calls.filter(([tool, input]) => tool === "chat_stop" && (input as { projectRef?: unknown }).projectRef !== undefined)).toHaveLength(1);
 });
 
 it("floats the composer as an island over the conversation, which runs on behind it rather than ending above it", async () => {

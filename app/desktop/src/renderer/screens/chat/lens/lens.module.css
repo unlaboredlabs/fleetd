@@ -51,7 +51,8 @@
 }
 
 /* The lens's capsule sits by the chat's pill, which then gives up the row's far end to it. */
-:global([data-glass]):has(+ .lens) {
+:global([data-glass]):has(+ .lens),
+:global([data-title-menu]):has(+ .lens) > :global([data-glass]) {
   margin-inline-end: 0;
 }
 .lens {

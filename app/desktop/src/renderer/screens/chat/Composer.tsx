@@ -3,9 +3,9 @@
 // sends, Shift+Enter is a new line, and while the lead works ⌘Enter stops its current step and delivers at once
 // (chat_send's `now`; Send's hint says so); either way it is a chat message like any other. ↑ in an empty box brings
 // back your last message. Files attach by the box's clip, drop or paste (images included); a long paste becomes a
-// file. While the lead works, Stop beside Send ends its turn now. The words, the files and an unsent message's error
-// stay per project across navigation, and the words across quitting (drafts.ts). Sent with no hub, a message is queued
-// and goes when the link is back. Replying to a bubble puts its quote over the words; what you send then answers it
+// file. While the lead works on your message, Stop beside Send ends its turn now and the box says it reads what you
+// type at its next step; its own turns change neither (they stop from the chat's title). The words, the files and an unsent message's error stay per project across navigation, and the words across
+// quitting (drafts.ts). Sent with no hub, a message is queued and goes when the link is back. Replying to a bubble puts its quote over the words; what you send then answers it
 // (Esc lets go).
 
 interface ProjectRef {
@@ -28,6 +28,7 @@ import { fmtBytes, PASTE_AS_FILE, pastedName } from "./attachments";
 import { ACT_LABEL, checkMessage, placeholder, receiptFor, receiptMark, recallsOn, stopFailed, type Act } from "./composerModel";
 import { useDraft, useDrafts } from "./drafts";
 import { useSkillPicker } from "./SkillPicker";
+import { useOwnTurnIn } from "./wake";
 import type { ReplyTarget } from "./actions";
 import { replyText } from "./bubbles";
 import { hubName } from "../shell/model";
@@ -76,11 +77,13 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
   // Asked for until the lead's turn ends (or the call says it can't): Stop stays pressed meanwhile.
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string>();
-  // The island over the box reads the same: Stop never shows without it saying the lead works. Offline, a lead last
-  // known to be working keeps its Stop, disabled, with why under the box.
+  // Stop only on your turn (one your message waited on, until it ends): the lead's own turns (an agent's news, an
+  // automation), most of which end quietly, change nothing here. They stop from the chat's title or the palette.
+  // Offline, a lead last known to be working on yours keeps its Stop, disabled, with why under the box.
   const atWork = useData(selectLeadAtWork(projectKey));
-  const stopOffline = atWork === "held";
-  const showStop = (atWork === "live" && canStop) || stopOffline;
+  const own = useOwnTurnIn(projectKey);
+  const stopOffline = own && atWork === "held";
+  const showStop = own && ((atWork === "live" && canStop) || stopOffline);
 
   // The turn ended: a new one starts with Stop unpressed.
   const [wasWorking, setWasWorking] = useState(working);
@@ -110,7 +113,7 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
     [
       { id: "composer.focus", title: "Focus the composer", group: "actions", run: () => box.current?.focus() },
       { id: "composer.attach", title: "Attach a file", group: "actions", run: () => fileInput.current?.click() },
-      { id: "lead.stop", title: "Stop the lead and its agents", group: "actions", detail: "Ends the lead’s turn and stops the bot’s agents", enabled: () => showStop && !stopOffline && !stopping, run: stop },
+      { id: "lead.stop", title: "Stop the lead and its agents", group: "actions", detail: "Ends the lead’s turn and stops the bot’s agents", enabled: () => atWork === "live" && canStop && !stopping, run: stop },
     ],
     [],
   );
@@ -346,7 +349,8 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
           // Arabic or Hebrew typed runs right to left: the box follows the first strong letter.
           dir="auto"
           aria-label="Message the lead"
-          placeholder={placeholder(working === true && !held, away, about?.title)}
+          // "It reads this at its next step" only on your turn: the lead's own turns leave the box's words as they are.
+          placeholder={placeholder(working === true && own && !held, away, about?.title)}
           rows={1}
           value={draft.text}
           autoFocus={autoFocus}

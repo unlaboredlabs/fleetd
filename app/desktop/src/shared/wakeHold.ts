@@ -52,3 +52,18 @@ export function useWakeHold(want: boolean, answered: boolean, already = want): {
   }, [now, want]);
   return { slot: now !== undefined, shown: now?.phase === "shown" };
 }
+
+/**
+ * Whether the lead's turn now is yours: one your message waited on (`asked`, chatWake), held so until that turn ends
+ * (`working`), after its reply too. Only such a turn puts Stop in the composer; the lead's own turns (an agent's news,
+ * an automation), most of which end quietly, change nothing over it, and stop from the chat's title instead.
+ */
+export const ownTurn = (was: boolean, asked: boolean, working: boolean): boolean => asked || (was && working);
+
+/** ownTurn, held across draws. */
+export function useOwnTurn(asked: boolean, working: boolean): boolean {
+  const [was, setWas] = useState(asked);
+  const now = ownTurn(was, asked, working);
+  if (now !== was) setWas(now);
+  return now;
+}

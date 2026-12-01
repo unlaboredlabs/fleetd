@@ -10,10 +10,11 @@
 //   its first attempts not answered yet: for the first seconds nothing says so, and the chat is shown as it was.
 // - offline-waking-long: the same a minute on: the banner says so, as of the wake, without sending the person to check
 //   the hub's address or update it (a hub this app was just connected to); the composer's line says Stop waits.
-import { firstProject } from "../kit/chat.ts";
+import { firstProject, setChatState } from "../kit/chat.ts";
 import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
-import type { JsonObject } from "../kit/json.ts";
+import { at } from "../kit/ids.ts";
+import { isObject, type JsonObject } from "../kit/json.ts";
 import { arr, obj } from "../kit/stress.ts";
 import { explainAbandon } from "../../src/main/hub/explain.ts";
 import { heldCache } from "./held.ts";
@@ -62,13 +63,25 @@ const reread = (base: Fixture, name: string, note: string, history: (f: Fixture,
 };
 
 /**
- * `typical` (its lead at work); the computer sleeps for the night and wakes `awayMs` before the fixture's now, once the
- * chat is up (QA opens the route once the fixture settles): its reads had landed long before the sleep.
+ * `typical` (its lead at work, on your newest message, so the turn is yours and the composer has Stop); the computer
+ * sleeps for the night and wakes `awayMs` before the fixture's now, once the chat is up (QA opens the route once the
+ * fixture settles): its reads had landed long before the sleep.
  */
 const waking = (base: Fixture, name: string, note: string, awayMs: number): Fixture => {
   const f = Fixture.from(base, name, note);
   const hub = f.state.phase === "live" ? f.state.hub : "";
   const now = Date.parse(f.now);
+  const ref = firstProject(f);
+  const projectRef = { ...ref };
+  const newest = obj(f.output("chat_history", { projectRef }));
+  const last = Number(arr(newest["messages"]).filter(isObject).at(-1)?.["seq"]);
+  if (!Number.isFinite(last)) throw new Error(`${name}: storefront's chat has no newest page`);
+  const seq = last + 1;
+  const createdAt = at(f.now, -10_000);
+  const message: JsonObject = { messageId: `m${String(seq)}`, projectRef, seq, author: "human", text: "Can you check the totals too?", attachments: [], createdAt, state: "final", delivery: "turn", by: "laptop", clientRequestId: "waking-1" };
+  const state = setChatState(f, ref, { needsYou: false, leadWorking: true, lastSeq: seq, lastMessageAt: createdAt });
+  f.answer("chat_history", { projectRef }, { ...newest, messages: [...arr(newest["messages"]), message], moreAfter: false, state });
+  f.answer("chat_history", { projectRef, after: seq }, { messages: [], moreBefore: true, moreAfter: false, state });
   // The words main gives a hub it was just connected to that doesn't answer in time (src/main/hub/explain.ts).
   const loss = explainAbandon(hub, "not-ready", false, true);
   f.later(WOKE_MS, "state", { phase: "retrying", hub, ...loss, retryAt: now + 500, waking: now - awayMs });

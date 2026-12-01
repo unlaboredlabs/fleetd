@@ -4,7 +4,7 @@
 // long the turn has run, faint, counting. Writing the reply is a step like any other, so the line holds through it. A
 // new wording crossfades in place, rising a few points, held steady as the desktop's are (shared/steady.ts useSteady:
 // it stays a second at least, and the short gap between two tool calls never shows), so a passing step doesn't
-// flicker; the count ticks without fading. Once the turn ends the line says "Worked for 4s" a moment (the reply keeps the time
+// flicker; the count ticks without fading. Once a turn of yours ends the line says "Worked for 4s" a moment (the reply keeps the time
 // it took with its own, a drag left away: ui/Reveal.tsx), then fades. VoiceOver hears it turn from thinking to working
 // and back, never each tick. Off screen (`still`) the glyph holds still, and the scan and the count stop.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -17,7 +17,7 @@ import type { Key } from "../store";
 import { mono, space, type, useTheme } from "../theme";
 import { codeRuns, leadActivityOf, SWEEP, SWEEP_WIDTH, turnView } from "../turn";
 import { useAnnounceChange } from "../ui/announce";
-import { wakeIn } from "../wake";
+import { chatWakeIn, wakeIn } from "../wake";
 import { swapIn, swapOut, useBeat, useReduceMotion } from "../ui/motion";
 import { GLYPH_SIZE, StateGlyph } from "../ui/StateGlyph";
 
@@ -42,9 +42,12 @@ export function TurnLine({ chatKey, writing, still }: { chatKey: Key; writing: b
   const ended = state.turnWorked[chatKey];
   const theme = useTheme();
   const reduce = useReduceMotion();
-  // A turn seen running here, by its start: only its end says "Worked for" here, not one long over as the chat opens.
+  // A turn of yours (one your message waited on) seen running here, by its start: only its end says "Worked for" here,
+  // not one long over as the chat opens, nor the lead's own turns (an agent's news, an automation), which change
+  // nothing over the composer (D855).
+  const asked = chatWakeIn(state, chatKey, writing) !== undefined;
   const [seen, setSeen] = useState<number>();
-  if (running && since !== undefined && seen !== since) setSeen(since);
+  if (running && asked && since !== undefined && seen !== since) setSeen(since);
   const over = !running && ended !== undefined && ended.since === seen;
   const [held, setHeld] = useState<number>();
   useEffect(() => {

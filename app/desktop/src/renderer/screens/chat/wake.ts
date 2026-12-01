@@ -7,7 +7,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { leadLaneId } from "../../../shared/turnWords";
 import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, replied, START_STALE_MS, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
+import { useOwnTurn } from "../../../shared/wakeHold";
 import { useData, useToolQuery } from "../../src/data/react";
+import { selectLeadAtWork } from "../../src/data/selectors";
 import type { DataState, ProjectKey } from "../../src/data/store";
 
 const cold = new ColdTurns();
@@ -46,6 +48,18 @@ export function useWake(key: ProjectKey, writing = false): Wake | undefined {
 export function useChatWake(key: ProjectKey, writing = false): Wake | undefined {
   const i = useWakeIn(key, writing);
   return useMemo(() => chatWake(i), [i]);
+}
+
+/**
+ * Whether the lead's turn in `key`'s chat is yours (shared/wakeHold.ts ownTurn): one your message waited on, until it
+ * ends. Only then does the composer show Stop; the lead's own turns change nothing over the composer. Offline, a turn
+ * last known to be on your newest message (the chat opened after the link dropped) is yours too.
+ */
+export function useOwnTurnIn(key: ProjectKey): boolean {
+  const wake = useChatWake(key) !== undefined;
+  const held = useData((s) => selectLeadAtWork(key)(s) === "held" && waitingFor(s.chats[key]?.messages, false));
+  const working = useData((s) => selectLeadAtWork(key)(s) !== undefined);
+  return useOwnTurn(wake || held, working);
 }
 
 /** What the wait in `key`'s chat is read from. */

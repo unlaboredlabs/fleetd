@@ -118,6 +118,7 @@ const SYMBOLS = {
   flat: ["iphone", "smartphone"],
   darkMode: ["moon", "dark_mode"],
   lightMode: ["sun.max", "light_mode"],
+  stop: ["stop.circle", "stop_circle"],
 } as const satisfies Record<string, readonly [Extract<SymbolViewProps["name"], string>, AndroidSymbol]>;
 
 export type IconName = keyof typeof SYMBOLS;

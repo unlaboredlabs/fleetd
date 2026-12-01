@@ -52,7 +52,9 @@ const opensMenu = (e: KeyboardEvent): boolean => e.key === "ContextMenu" || (e.s
 const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
   if (e.defaultPrevented || !opensMenu(e) || fromField(e)) return;
   e.preventDefault();
-  const r = e.currentTarget.getBoundingClientRect();
+  // A trigger with no box of its own (display: contents) opens at its first element's.
+  const box = e.currentTarget.getClientRects().length === 0 ? (e.currentTarget.firstElementChild ?? e.currentTarget) : e.currentTarget;
+  const r = box.getBoundingClientRect();
   e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 8, clientY: r.top + Math.min(r.height, 24) }));
 };
 
