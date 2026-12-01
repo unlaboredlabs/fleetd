@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-// Get started on a fleetd cloud team, from the team's own state: where a fresh team lands, each step as
-// the hub's state moves it on (a computer of the team's own or fleetd's computers, Tailscale's Connect, Claude's login or the hub's key with its
-// endpoint, GitHub in one trip, a repository), GitHub's way back, a teammate's page, and the same page in the desktop
-// app, with Connect this computer and GitHub through its own sign-in.
+// Get started from the workspace's own state, on a fleetd cloud team and on a self-hosted workspace: where a fresh
+// team lands, each step as the hub's state moves it on (GitHub in one trip and a repository; a model, Claude or
+// Antigravity side by side, each way in tested before it ticks; Start with who merges, the plans and the business
+// checkout), GitHub's way back, a teammate's page, and the bot made on the model picked, with its intro.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -67,7 +67,60 @@ interface Team {
   readonly sandbox?: { provider: string; connected: boolean; ok?: boolean }[];
   /** The hub's Tailscale device; absent, a hub that serves none. */
   tailnet?: TailnetState;
+  /** A self-hosted workspace (false); absent, a fleetd cloud team. */
+  readonly cloud?: boolean;
+  /** Each computer antigravity_status lists, and the plan it is signed in on. */
+  readonly google?: { machineId: string; signedIn?: string }[];
+  /** The workspace's profiles, as profiles_list answers. */
+  readonly profiles?: { id: number; name: string; model: string; default: boolean; lead?: boolean }[];
 }
+
+/** The workspace's Gemini key, once one was sealed, and whether Google takes it. */
+let geminiSaved = false;
+let geminiTest: { at: string; machineId: string; ok: boolean; error?: string } | undefined;
+let geminiWorks = true;
+/** Where Google's sign-in got to, by computer: signed in once the code ended it. */
+let googleSigned = new Map<string, string>();
+
+/** The answers of the model step's and Start's tools: undefined for the rest. */
+const modelAnswer = (team: Team, tool: string, input: Record<string, unknown>): unknown => {
+  if (tool === "antigravity_status") {
+    return {
+      keyIn: [],
+      machines: (team.google ?? []).map((m) => ({ machineId: m.machineId, checked: true, ...(googleSigned.has(m.machineId) || m.signedIn !== undefined ? { signedIn: googleSigned.get(m.machineId) ?? m.signedIn } : {}) })),
+      ...(geminiSaved ? { teamKey: { sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: "2026-11-18T00:00:00Z", ...(geminiTest === undefined ? {} : { lastTest: geminiTest }) } } : {}),
+    };
+  }
+  if (tool === "gemini_key_test") {
+    geminiTest = { at: "2026-11-18T00:00:01Z", machineId: "devbox", ok: geminiWorks, ...(geminiWorks ? {} : { error: "Google refused the key (HTTP 400): API key not valid." }) };
+    return { test: geminiTest };
+  }
+  if (tool === "machine_antigravity_login") {
+    const machineId = String(input.machineId);
+    if (input.code === undefined) return { machineId, message: "sign in", loginUrl: "https://accounts.google.com/o/oauth2/auth?x=1" };
+    googleSigned.set(machineId, "Google AI Pro");
+    return { machineId, message: "signed in", signedIn: "Google AI Pro" };
+  }
+  if (tool === "claude_account_test" && input.account === "mine") {
+    // Claude's sign-in on fleetd's computers saved the person's subscription: the leads run on it once it works.
+    if (keyWorks) leadsRunOn = { kind: "account", account: { kind: "person", personId: "p_sam" } };
+    return { test: { at: "2026-11-18T00:00:01Z", machineId: "hosted", ok: keyWorks, ...(keyWorks ? {} : { error: "Claude refused the sign-in." }) } };
+  }
+  if (tool === "profiles_list") {
+    return {
+      profiles: (team.profiles ?? [{ id: 1, name: "high", model: "claude-opus-5-5", default: true }]).map((p) => ({ note: "", effort: "high", fast: false, lead: false, updatedAt: "2026-11-18T00:00:00Z", ...p })),
+      models: [
+        { id: "claude-opus-5-5", displayName: "Claude Opus 5.5", fast: true },
+        { id: "gemini-4-neon", displayName: "Gemini 4 Neon (Antigravity)", fast: false },
+      ],
+      modelsFrom: "builtin",
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+    };
+  }
+  if (tool === "profile_create" || tool === "profile_update") return { profile: { id: 9, ...input } };
+  if (tool === "project_add") return { machineId: "devbox", projectId: "p1", path: "/home/sam/src/notes-api", created: true, inspect: { leadNeeds: "ready", notes: [] }, next: "" };
+  return undefined;
+};
 
 const shell = {
   githubRepos: vi.fn(() =>
@@ -96,6 +149,7 @@ const shell = {
   connectGithub: vi.fn(() => Promise.resolve({ ok: true as const })),
   openExternal: vi.fn(() => Promise.resolve({ ok: true as const })),
   billing: vi.fn(() => Promise.resolve({ ok: true as const, billing })),
+  billingOpen: vi.fn(() => Promise.resolve({ ok: true as const })),
   startLater: vi.fn(() => Promise.resolve()),
 };
 
@@ -107,6 +161,8 @@ const render = async (team: Team, at: "start" | "first-run" = "start") => {
   const hub: HubApi = {
     call: (tool, input) => {
       calls.push({ tool, input });
+      const answered = modelAnswer(team, tool, (input ?? {}) as Record<string, unknown>);
+      if (answered !== undefined) return Promise.resolve({ ok: true, output: answered } as never);
       const output =
         tool === "hub_info"
           ? {
@@ -212,7 +268,7 @@ const render = async (team: Team, at: "start" | "first-run" = "start") => {
   await act(async () => {
     root.render(
       <UiProvider>
-        <HubScope hub={{ id: "sam", label: "sam", layer, cloud: true }}>{at === "start" ? <StartScreen sample={null} /> : <FirstRun onAddProject={() => undefined} />}</HubScope>
+        <HubScope hub={{ id: "sam", label: "sam", layer, ...(team.cloud === false ? {} : { cloud: true as const }) }}>{at === "start" ? <StartScreen sample={null} /> : <FirstRun onAddProject={() => undefined} />}</HubScope>
       </UiProvider>,
     );
     await Promise.resolve();
@@ -267,6 +323,10 @@ beforeEach(() => {
   keyWorks = true;
   leadsRunOn = { kind: "machine_login" };
   billing = BILLING_SAMPLES.off;
+  geminiSaved = false;
+  geminiTest = undefined;
+  geminiWorks = true;
+  googleSigned = new Map();
   window.localStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.stubGlobal("fleetd", {
@@ -278,6 +338,11 @@ beforeEach(() => {
     secret: {
       claudeAccount: (_hub: string, request: ClaudeAccountRequest) => {
         sealed.push(request);
+        if (request.account === "gemini") {
+          geminiSaved = true;
+          geminiTest = undefined;
+          return Promise.resolve({ ok: true, output: { geminiKey: { sealedOn: [], updatedAt: "2026-11-18T00:00:00Z" } } });
+        }
         hubKey = true;
         keyTest = undefined;
         return Promise.resolve({ ok: true, output: { hubApi: { sealedOn: [], updatedAt: "2026-11-18T00:00:00Z" }, missingOn: [] } });
@@ -355,24 +420,7 @@ it("a fresh team's first run opened at Settings (Stripe's way back to Billing) s
   stop();
 });
 
-it("where agents run never asks a cloud team for a sandbox key of its own: before fleetd's computers, a computer's line alone", async () => {
-  const stop = await render({});
-  expect(host.textContent).toContain("Where agents run");
-  expect(host.textContent).toContain("--code 7QK4-M2XD");
-  expect(host.textContent).not.toContain("Hosted sandboxes");
-  expect(host.querySelectorAll("[data-sandbox]").length).toBe(0);
-  stop();
-});
 
-it("with fleetd's computers on, step 1 is done on them: no join line made, no provider asked, Claude next", async () => {
-  billing = { ...BILLING_SAMPLES.plan, providedOn: true };
-  const stop = await render({});
-  expect(screen()).toBe("start.claude");
-  expect(host.textContent).toContain("fleetd's computers");
-  expect(host.textContent).not.toContain("--code 7QK4-M2XD");
-  expect(calls.some((c) => c.tool === "machine_join" || c.tool === "sandbox_get")).toBe(false);
-  stop();
-});
 
 const way = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("[role=radio]")].find((b) => b.textContent.startsWith(name));
 const pick = async (name: string) => {
@@ -382,196 +430,15 @@ const pick = async (name: string) => {
   });
 };
 
-it("a new workspace with no plan: step 1 offers its own machine, free, beside fleetd's computers, and never says paying is needed", async () => {
-  billing = BILLING_SAMPLES.none;
-  const stop = await render({ tailnet: { status: "off" } });
-  expect(screen()).toBe("start.computer");
-  // Its own machine first: the join line, ready to copy, waiting for it to connect.
-  expect([...host.querySelectorAll("[role=radio]")].map((b) => b.textContent)).toEqual(["Your own machineFree · Mac or Linux", "fleetd's computersOn a plan or credits"]);
-  expect(way("Your own machine")?.getAttribute("aria-checked")).toBe("true");
-  expect(calls.some((c) => c.tool === "machine_join")).toBe(true);
-  expect(host.textContent).toContain("--code 7QK4-M2XD");
-  expect(host.textContent).toContain("Waiting for it to connect");
-  expect(host.textContent).not.toContain("no plan and no credits");
-  // A machine of its own dials out to the workspace: no Tailscale to connect for it.
-  expect(host.textContent).not.toContain("Connect Tailscale");
-  // fleetd's computers, one click over: Pick a plan opens Billing, Tailscale's Connect under it for private services.
-  await pick("fleetd's computers");
-  expect(host.textContent).toContain("Private services on a tailnet?Let agents on fleetd's computers reach them.");
-  expect(host.textContent).not.toContain("--code 7QK4-M2XD");
-  expect(host.textContent).not.toContain("no plan and no credits");
-  await click("Pick a plan");
-  expect(window.location.hash).toBe("#/settings/hub/billing");
-  stop();
-});
 
-it("a workspace's own machine joining ticks step 1 with no plan, Claude next", async () => {
-  billing = BILLING_SAMPLES.none;
-  const stop = await render({});
-  expect(screen()).toBe("start.computer");
-  await act(async () => {
-    send({ t: "snapshot", snapshot: { cursor: 2, attention: [], machines: [machine({ status: "degraded", degradedReason: "claude is not logged in" })], projects: [] } });
-    await new Promise((r) => setTimeout(r, 0));
-  });
-  await settle();
-  expect(screen()).toBe("start.claude");
-  expect(host.querySelector('[data-step="computer"]')?.textContent).toContain("devbox");
-  stop();
-});
 
-it("fleetd's computers that stopped (the cap reached): step 1 opens on them, in Billing's words, its own machine one click over", async () => {
-  billing = BILLING_SAMPLES.cap;
-  const stop = await render({});
-  expect(screen()).toBe("start.computer");
-  expect(way("fleetd's computers")?.getAttribute("aria-checked")).toBe("true");
-  expect(host.textContent).toContain("spend cap");
-  await pick("Your own machine");
-  expect(host.textContent).toContain("--code 7QK4-M2XD");
-  stop();
-});
 
-it("a provider connected and no computer: step 1 is done on it, and Claude takes the hub's key or your subscription while its sandboxes have no account", async () => {
-  const runner = machine({ machineId: "hosted", name: "Hosted sandboxes", runner: true, status: "degraded", degradedCause: "claude_login", degradedReason: "agents in hosted sandboxes run on a Claude account, and none reaches them." });
-  const sandbox = [{ provider: "boat", connected: true, ok: true }];
-  let stop = await render({ machines: [runner], sandbox });
-  expect(screen()).toBe("start.claude");
-  expect(host.querySelector('[data-step="computer"]')?.textContent).toContain("fleetd's computers");
-  // The key first, Anthropic's endpoint prefilled; the subscription one click over.
-  expect(host.querySelector<HTMLInputElement>("input[aria-label='Endpoint']")?.value).toBe("https://api.anthropic.com");
-  await click("Subscription");
-  expect(button("Connect Claude")).toBeDefined();
-  expect(calls.some((c) => c.tool === "machine_join")).toBe(false);
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  // Its runner up is no Claude: still no account reaches the sandboxes, so Claude stays open (G1).
-  const { degradedReason: _was, degradedCause: _cause, ...online } = runner;
-  stop = await render({ machines: [{ ...online, status: "online" }], sandbox });
-  expect(screen()).toBe("start.claude");
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  // The owner's subscription connected: the leads run on it, and Claude is done.
-  leadsRunOn = { kind: "account", account: { kind: "person", personId: "p_aaaaaaaa" } };
-  stop = await render({ machines: [{ ...online, status: "online" }], sandbox });
-  expect(screen()).toBe("start.github");
-  expect(host.querySelector('[data-step="claude"]')?.textContent).toContain("Claude subscription");
-  expect(host.querySelector('[data-step="computer"]')?.textContent).toContain("fleetd's computers");
-  stop();
-}, 20_000);
 
-it("a new cloud team on fleetd's computers, its runner up, has no Claude ticked until a key is saved (G1)", async () => {
-  billing = { ...BILLING_SAMPLES.plan, providedOn: true };
-  const runner = machine({ machineId: "hosted", name: "Hosted sandboxes", runner: true, status: "online", boxPubKey: "Az+6kf/abi0V7SO+sn4h++sIgyPoNDAneLBDFaJf3TA=" });
-  const stop = await render({ machines: [runner] });
-  await until("start.claude");
-  expect(host.querySelector('[data-step="claude"]')?.textContent).not.toContain("fleetd's computers");
-  const field = host.querySelector<HTMLInputElement>("input[aria-label='API key']");
-  if (field === null) throw new Error("no API key field");
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, "sk-ant-api03-standin");
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-    await Promise.resolve();
-  });
-  await click("Save");
-  await settle();
-  expect(host.querySelector('[data-step="claude"]')?.textContent).toContain("API key");
-  expect(screen()).toBe("start.github");
-  stop();
-}, 20_000);
 
 // S1: a made-up key ticked "API key" and opened GitHub; the first message then met Claude's refusal.
-it("a key Claude refuses keeps the Claude step open with Claude's words, and one that works ticks it", async () => {
-  billing = { ...BILLING_SAMPLES.plan, providedOn: true };
-  keyWorks = false;
-  const runner = machine({ machineId: "hosted", name: "Hosted sandboxes", runner: true, status: "online", boxPubKey: "Az+6kf/abi0V7SO+sn4h++sIgyPoNDAneLBDFaJf3TA=" });
-  const stop = await render({ machines: [runner] });
-  await until("start.claude");
-  const type = async (value: string) => {
-    const field = host.querySelector<HTMLInputElement>("input[aria-label='API key']");
-    if (field === null) throw new Error("no API key field");
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, value);
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-      await Promise.resolve();
-    });
-  };
-  await type("sk-ant-api03-notreal");
-  await click("Save");
-  for (let i = 0; i < 4; i++) await settle();
-  expect(calls.filter((c) => c.tool === "claude_account_test")).toHaveLength(1);
-  expect(screen()).toBe("start.claude");
-  expect(host.querySelector('[data-step="claude"] [role=alert]')?.textContent).toBe("Claude refused this key: it isn't a valid API key.");
-  keyWorks = true;
-  await type("sk-ant-api03-real");
-  await click("Save");
-  await until("start.github");
-  expect(host.querySelector('[data-step="claude"]')?.textContent).toContain("API key");
-  expect(calls.filter((c) => c.tool === "claude_account_test")).toHaveLength(2);
-  stop();
-}, 20_000);
 
-it("a provider whose sandboxes don't get ready within the wait says why, the fix and Try again, which tests the key and waits again", async () => {
-  const was = HOSTED_WAIT.ms;
-  HOSTED_WAIT.ms = 50;
-  try {
-    const runner = machine({ machineId: "hosted", name: "Hosted sandboxes", runner: true, status: "degraded", degradedReason: "checking the node's runner" });
-    const stop = await render({ machines: [runner], sandbox: [{ provider: "boat", connected: true, ok: true }] });
-    expect(screen()).toBe("start.computer");
-    expect(host.textContent).toContain("Getting fleetd's computers ready");
-    await act(() => new Promise((r) => setTimeout(r, 120)));
-    const step = host.querySelector('[data-step="computer"]');
-    expect(step?.querySelector("[role=alert]")?.textContent).toBe("fleetd's computers didn't get ready.");
-    expect(step?.textContent).toContain("If it keeps failing, check fleetd's computers in Settings › Workspace › Machines.");
-    expect(step?.textContent).not.toContain("runner");
-    expect(step?.textContent).not.toContain("Getting fleetd's computers ready");
-    await click("Try again");
-    expect(calls.some((c) => c.tool === "sandbox_test" && (c.input as { provider: string }).provider === "boat")).toBe(true);
-    expect(host.textContent).toContain("Getting fleetd's computers ready");
-    stop();
-  } finally {
-    HOSTED_WAIT.ms = was;
-  }
-}, 20_000);
 
-it("with no computer, step 1 is open on the team's join line, ready to copy", async () => {
-  const stop = await render({});
-  expect(screen()).toBe("start.computer");
-  expect(calls.some((c) => c.tool === "machine_join")).toBe(true);
-  expect(host.textContent).toContain("--code 7QK4-M2XD");
-  expect(host.textContent).toContain("Waiting for it to connect");
-  stop();
-});
 
-it("a computer whose claude isn't logged in: Log in to Claude opens its page, and the code finishes it", async () => {
-  const stop = await render({
-    machines: [
-      machine({
-        status: "degraded",
-        degradedReason: "claude is not logged in. Fix: run `claude` on this machine and log in",
-      }),
-    ],
-  });
-  // Step 1 is done on it; Claude is open on its own login.
-  expect(screen()).toBe("start.claude");
-  expect(host.querySelector('[data-step="computer"]')?.textContent).toContain("devbox");
-  await click("Log in to Claude");
-  expect(calls.find((c) => c.tool === "machine_claude_login")?.input).toEqual({
-    machineId: "devbox",
-  });
-  expect(shell.openExternal).toHaveBeenCalledWith("https://claude.ai/oauth/authorize?x=1");
-  const field = host.querySelector<HTMLInputElement>("input[aria-label='Code from Claude']");
-  expect(field).not.toBeNull();
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, " abc-123 ");
-    field?.dispatchEvent(new Event("input", { bubbles: true }));
-    await Promise.resolve();
-  });
-  await click("Log in");
-  expect(calls.filter((c) => c.tool === "machine_claude_login").at(-1)?.input).toEqual({ machineId: "devbox", code: "abc-123" });
-  expect(screen()).toBe("start.github");
-  stop();
-});
 
 it("a line still being made when the computer joins makes no next one", async () => {
   let release: () => void = () => undefined;
@@ -592,13 +459,6 @@ it("a line still being made when the computer joins makes no next one", async ()
   stop();
 });
 
-it("a computer that joined and is offline now: step 1 says so and waits, never done", async () => {
-  const stop = await render({ machines: [machine({ status: "offline" })] });
-  expect(screen()).toBe("start.computer");
-  expect(host.textContent).toContain("devbox is offline");
-  expect(host.textContent).not.toContain("Waiting for it to connect");
-  stop();
-});
 
 it("GitHub's way back to another screen (Settings) is cleaned from the address, and never Get started's to show", () => {
   window.history.replaceState(null, "", "/?github=failed&why=no#/settings/github");
@@ -607,49 +467,8 @@ it("GitHub's way back to another screen (Settings) is cleaned from the address, 
   expect(window.location.hash).toBe("#/settings/github");
 });
 
-it("a computer whose claude didn't open its page: the step says so, and the link opens it from the click", async () => {
-  shell.openExternal.mockResolvedValueOnce({ ok: false, message: "The browser blocked the new tab." } as never);
-  const stop = await render({ machines: [machine({ status: "degraded", degradedReason: "claude is not logged in." })] });
-  await click("Log in to Claude");
-  expect(host.textContent).toContain("The browser didn't open Claude's sign-in page");
-  await click("Open the sign-in page");
-  expect(shell.openExternal).toHaveBeenLastCalledWith("https://claude.ai/oauth/authorize?x=1");
-  expect(host.textContent).toContain("Sign in on the page that opened");
-  stop();
-});
 
-it("a computer that joined but can't run agents for another reason: it says so, in the hub's words with their fix", async () => {
-  const stop = await render({ machines: [machine({ status: "degraded", degradedReason: "claude is not installed (claude not found). Fix: install Claude Code on devbox." })] });
-  expect(screen()).toBe("start.computer");
-  // Never a tick for a machine agents can't run on (first hour S4): it joined, and the terminal says what to do.
-  expect(host.textContent).not.toContain("devbox is connected");
-  expect(host.textContent).toContain("devbox joined, but agents can't run there yet.");
-  expect(host.textContent).toContain("Look at the terminal where you pasted the line");
-  expect(host.textContent).toContain("claude is not installed (claude not found). Fix: install Claude Code on devbox.");
-  expect(host.textContent).not.toContain("Waiting for it to connect");
-  expect(host.textContent).not.toContain("Making a line");
-  stop();
-});
 
-it("Connect GitHub sends this tab on GitHub's one trip, back to this page; Skip goes on to an empty bot", async () => {
-  const stop = await render({ machines: [machine()] });
-  expect(screen()).toBe("start.github");
-  await click("Connect GitHub");
-  expect(shell.connectGithub).toHaveBeenCalledWith("sam", {
-    back: "/#/start?at=sam",
-  });
-  expect(button("Opening GitHub…")).toBeDefined();
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  const again = await render({ machines: [machine()] });
-  await click("Skip");
-  expect(readKept("sam").github).toBe("skipped");
-  expect(screen()).toBe("start.project");
-  expect(host.textContent).toContain("Empty bot");
-  expect(shell.githubRepos).not.toHaveBeenCalled();
-  again();
-});
 
 it("GitHub's way back: a failure says why on the step, and the address loses GitHub's words", async () => {
   window.history.replaceState(null, "", "/?github=failed&why=GitHub%20said%20no#/start?at=sam");
@@ -660,31 +479,6 @@ it("GitHub's way back: a failure says why on the step, and the address loses Git
   stop();
 });
 
-it("connected and installed: the repositories, newest first, and one starts a bot on the computer", async () => {
-  const stop = await render({
-    machines: [machine()],
-    me: { login: "sam-dev" },
-    installations: 1,
-  });
-  expect(screen()).toBe("start.project");
-  expect(host.textContent).toContain("sam-dev");
-  expect(shell.githubRepos).toHaveBeenCalledWith("sam");
-  const rows = [...host.querySelectorAll("li button")].map((b) => b.textContent);
-  expect(rows[0]).toContain("notes-api");
-  expect(rows[1]).toContain("website");
-  expect(host.textContent).not.toContain("Only your most recently pushed repositories");
-  await act(async () => {
-    [...host.querySelectorAll<HTMLButtonElement>("li button")][0]?.click();
-    await Promise.resolve();
-  });
-  await settle();
-  // New bot's own flow: the bot named from the repository on the computer, then its clone; the page waits meanwhile.
-  expect(calls.find((c) => c.tool === "project_add")?.input).toMatchObject({
-    machineId: "devbox",
-    title: "notes-api",
-  });
-  stop();
-});
 
 it("a list the cloud cut short says so", async () => {
   shell.githubRepos.mockResolvedValueOnce({ ok: true, truncated: true, repos: [{ owner: "sam-dev", name: "notes-api", fullName: "sam-dev/notes-api", private: true, cloneUrl: "x" }] } as never);
@@ -742,176 +536,262 @@ it("Skip for now is kept in this browser and with the person, for their other de
   stop();
 });
 
-// Launch blocker: a person who signed up in the Mac app saw only Connect this computer, never fleetd's computers or a
-// way on, and it stayed so after credits came.
-it("in the desktop app a team the account brought opens Get started too: both places, Connect this Mac opens a terminal, and credits move it on", async () => {
-  const connectComputer = vi.fn(() => Promise.resolve({ ok: true as const, terminal: "Terminal" }));
-  vi.stubGlobal("fleetd", {
-    shell: "desktop",
-    platform: "darwin",
-    cloud: { ...shell, connectComputer },
-    openExternal: shell.openExternal,
-    system: { hostName: () => Promise.resolve("") },
+// ── The model step ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A cloud team before paying for fleetd's computers: their plans on offer. */
+const toBuy = (): BillingState => ({ ...BILLING_SAMPLES.none, providedOn: true });
+/** A cloud team whose fleetd's computers are bought, their runner joined. */
+const runner = (): Machine => machine({ machineId: "hosted", name: "fleetd's computers", runner: true, boxPubKey: "Az+6kf/abi0V7SO+sn4h++sIgyPoNDAneLBDFaJf3TA=" });
+/** A button inside one step: the repo's and the model's both say Change. */
+const clickIn = async (id: string, name: string) => {
+  const b = [...host.querySelectorAll<HTMLButtonElement>(`[data-step="${id}"] button`)].find((x) => x.textContent.trim() === name);
+  if (b === undefined) throw new Error(`no button ${name} in step ${id}: ${host.textContent}`);
+  await act(async () => {
+    b.click();
+    await Promise.resolve();
   });
-  billing = BILLING_SAMPLES.none;
-  let stop = await render({}, "first-run");
-  expect(window.location.hash).toBe("#/start");
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  stop = await render({});
-  await until("start.computer");
-  expect(way("Your own machine")).toBeDefined();
-  expect(way("fleetd's computers")).toBeDefined();
-  expect(button("Skip for now")).toBeDefined();
-  expect(host.textContent).toContain("--code 7QK4-M2XD");
-  await click("Connect this Mac");
-  expect(connectComputer).toHaveBeenCalledWith("sam");
-  expect(host.textContent).toContain("Connecting this Mac");
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  // Credits came: step 1 is done on fleetd's computers, Claude next.
-  billing = { ...BILLING_SAMPLES.plan, providedOn: true };
-  stop = await render({});
-  await until("start.claude");
-  stop();
-});
-
-it("in the desktop app GitHub connects through Settings' own sign-in, then opens the App's install page, and the repositories list", async () => {
-  const connect = vi.fn(() => Promise.resolve({ ok: true as const, output: {} }));
-  const installGithub = vi.fn(() => Promise.resolve({ ok: true as const }));
-  vi.stubGlobal("fleetd", {
-    shell: "desktop",
-    platform: "linux",
-    cloud: { ...shell, installGithub },
-    github: { connect, cancel: () => Promise.resolve() },
-    openExternal: shell.openExternal,
-    system: { hostName: () => Promise.resolve("") },
-  });
-  let stop = await render({ machines: [machine()] });
-  await until("start.github");
-  await click("Connect GitHub");
-  expect(connect).toHaveBeenCalledWith("sam");
-  expect(installGithub).toHaveBeenCalledWith("sam");
-  expect(shell.connectGithub).not.toHaveBeenCalled();
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  stop = await render({ machines: [machine()], me: { login: "sam-dev" }, installations: 1 });
-  await until("start.project");
-  expect(shell.githubRepos).toHaveBeenCalledWith("sam");
-  expect(host.textContent).toContain("notes-api");
-  stop();
-});
-
-// S5: a second workspace with a bot and no Claude key showed only Open a bot and Connect GitHub.
-it("an owner whose team has a bot but no Claude reaching its agents still has the Claude step; once it does, the team's bots", async () => {
-  billing = { ...BILLING_SAMPLES.plan, providedOn: true };
-  let stop = await render({ projects: [bot("web", "website")] });
-  await until("start.claude");
-  expect([...host.querySelectorAll("[data-step]")].map((x) => x.getAttribute("data-step"))).toEqual(["computer", "claude", "github", "project"]);
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  stop = await render({ machines: [machine()], projects: [bot("web", "website")] });
-  await until("start.project");
-  expect(host.querySelector("h1")?.textContent).toBe("Welcome to sam");
-  stop();
-});
-
-it("Tailscale is a line of fleetd's computers: Connect opens Tailscale's sign-in there, and the steps go on without it", async () => {
-  billing = BILLING_SAMPLES.none;
-  const stop = await render({ tailnet: { status: "off" } });
-  await until("start.computer");
-  expect([...host.querySelectorAll("[data-step]")].map((s) => s.getAttribute("data-step"))).toEqual(["computer", "claude", "github", "project"]);
-  await pick("fleetd's computers");
-  await click("Connect Tailscale");
-  expect(calls.filter((c) => c.tool === "tailnet_connect")).toHaveLength(1);
-  expect(shell.openExternal).toHaveBeenCalledWith("https://login.tailscale.com/a/standin");
-  expect(host.textContent).toContain("Waiting for you to sign in to Tailscale");
-  // Back on its own machine: the join line, and nothing of Tailscale.
-  await pick("Your own machine");
-  expect(host.textContent).toContain("--code 7QK4-M2XD");
-  expect(host.textContent).not.toContain("Tailscale");
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  // A computer that joined: Tailscale asks nothing more of the steps.
-  const again = await render({ machines: [machine()], tailnet: { status: "off" } });
-  expect(screen()).toBe("start.github");
-  again();
-});
-
-// S6: a closed sign-in tab left the wait on show through reloads, with no way out.
-it("Tailscale's sign-in wait has Cancel, which stops connecting and brings Connect back", async () => {
-  // Signing in for fleetd's computers: the step opens on them, the wait in view.
-  billing = BILLING_SAMPLES.none;
-  const stop = await render({ tailnet: { status: "login", loginUrl: "https://login.tailscale.com/a/standin" } });
-  await until("start.computer");
-  expect(host.textContent).toContain("Waiting for you to sign in to Tailscale");
-  await click("Cancel");
-  for (let i = 0; i < 3; i++) await settle();
-  expect(calls.filter((c) => c.tool === "tailnet_disconnect")).toHaveLength(1);
-  expect(host.textContent).not.toContain("Waiting for you to sign in to Tailscale");
-  expect(button("Connect Tailscale")).toBeDefined();
-  stop();
-});
-
-it("a workspace whose agents run only on its own machines offers no Tailscale in step 1", async () => {
-  const stop = await render({ tailnet: { status: "off" } });
-  expect(screen()).toBe("start.computer");
-  expect(host.textContent).toContain("--code 7QK4-M2XD");
-  expect(host.textContent).not.toContain("Tailscale");
-  stop();
-});
-
-it("a hub with no Tailscale device leaves its line out", async () => {
-  const stop = await render({});
-  expect(screen()).toBe("start.computer");
-  expect(host.textContent).not.toContain("Connect Tailscale");
-  stop();
-});
-
-it("the hub's key with a tailnet endpoint: says so while Tailscale is off, with Connect, then seals the key with the endpoint", async () => {
-  const runner = machine({ machineId: "hosted", name: "Hosted sandboxes", runner: true, status: "degraded", degradedCause: "claude_login", degradedReason: "agents in hosted sandboxes run on a Claude account, and none reaches them.", boxPubKey: "Az+6kf/abi0V7SO+sn4h++sIgyPoNDAneLBDFaJf3TA=" });
-  const sandbox = [{ provider: "boat", connected: true, ok: true }];
-  const stop = await render({ machines: [runner], sandbox, tailnet: { status: "off" } });
-  await until("start.claude");
-  const type = async (label: string, value: string) => {
-    const field = host.querySelector<HTMLInputElement>(`input[aria-label='${label}']`);
-    if (field === null) throw new Error(`no field ${label}`);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, value);
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-      await Promise.resolve();
-    });
-  };
-  // Saved with nothing pasted: it says what to paste.
-  await click("Save");
-  expect(host.querySelector("[role=alert]")?.textContent).toBe("Paste the API key from the Claude Console.");
-  await type("Endpoint", "http://100.101.102.103:8317");
-  expect(host.querySelector("[data-tailnet-hint]")?.textContent).toContain("This endpoint is on your tailnet. Hosted agents reach it once Tailscale is connected.");
-  await click("Connect Tailscale");
-  expect(calls.filter((c) => c.tool === "tailnet_connect")).toHaveLength(1);
-  // Signing in waits on the person: Tailscale's sign-in page is a click away, right beside the endpoint.
-  expect(screen()).toBe("start.claude");
-  expect(host.querySelector("[data-tailnet-hint]")?.textContent).toContain("Open the sign-in page");
-  stop();
-  act(() => root.unmount());
-  host.remove();
-  const again = await render({ machines: [runner], sandbox, tailnet: { status: "connected", tailnet: "sam-dev.github" } });
-  await until("start.claude");
-  await type("Endpoint", "http://100.101.102.103:8317/");
-  expect(host.querySelector("[data-tailnet-hint]")).toBeNull();
-  await type("API key", "sk-ant-api03-standin");
-  await click("Save");
-  expect(sealed).toEqual([
-    { account: "hub_api", key: "sk-ant-api03-standin", endpoint: "http://100.101.102.103:8317", boxes: [{ machineId: "hosted", boxPubKey: "Az+6kf/abi0V7SO+sn4h++sIgyPoNDAneLBDFaJf3TA=" }] },
-  ]);
-  // The hub has the key: Claude is done with it, GitHub is next.
   await settle();
-  expect(host.querySelector('[data-step="claude"]')?.textContent).toContain("API key");
-  expect(screen()).toBe("start.github");
+};
+/** The repo picked on step 1, as the page keeps it across GitHub's and Stripe's trips. */
+const keepRepo = (extra: Record<string, unknown> = {}) => window.localStorage.setItem("fleetd.start.sam", JSON.stringify({ repo: "sam-dev/notes-api", ...extra }));
+const provider = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Model"] [role=radio]')].find((b) => b.textContent.startsWith(name));
+const chooseProvider = async (name: string) => {
+  await act(async () => {
+    provider(name)?.click();
+    await Promise.resolve();
+  });
+  await settle();
+};
+const field = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+const type = async (label: string, value: string) => {
+  const input = field(label);
+  if (input === null) throw new Error(`no field ${label} in: ${host.textContent}`);
+  await act(async () => {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    set?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Promise.resolve();
+  });
+};
+const step = (id: string) => host.querySelector(`[data-step="${id}"]`)?.textContent ?? "";
+const settleLong = async () => {
+  for (let i = 0; i < 10; i++) await settle();
+};
+
+it("Connect a model offers Claude and Antigravity side by side as equals, Claude first when neither is connected", async () => {
+  billing = toBuy();
+  keepRepo();
+  const stop = await render({});
+  await until("start.model");
+  expect(step("model")).toContain("Connect a model");
+  expect([...host.querySelectorAll('[aria-label="Model"] [role=radio]')].map((b) => b.textContent)).toEqual(["ClaudeAnthropic · Claude Code", "AntigravityGoogle · Gemini"]);
+  expect(provider("Claude")?.getAttribute("aria-checked")).toBe("true");
+  // Claude: the subscription's token or the workspace's API key; before paying, its own sign-in can come after the checkout.
+  expect(host.textContent).toContain("claude setup-token");
+  expect(button("No terminal? Sign in after you subscribe")).toBeDefined();
+  // Antigravity on the cloud before paying: the Gemini key, and Google's sign-in after the checkout.
+  await chooseProvider("Antigravity");
+  expect(provider("Antigravity")?.getAttribute("aria-checked")).toBe("true");
+  expect(readKept("sam").model).toBe("google");
+  expect(field("Gemini API key")).not.toBeNull();
+  expect(button("No terminal? Sign in after you subscribe")).toBeDefined();
+  expect(host.textContent).not.toContain("Sign in with Google");
+  stop();
+});
+
+it("a Gemini key ticks Antigravity only once Google took it: one refused keeps the step open in Google's words", async () => {
+  billing = toBuy();
+  keepRepo({ model: "google" });
+  geminiWorks = false;
+  const stop = await render({ machines: [runner()] });
+  await until("start.model");
+  await type("Gemini API key", "AIza-bad");
+  await click("Connect");
+  await settleLong();
+  expect(sealed.at(-1)).toMatchObject({ account: "gemini", key: "AIza-bad" });
+  expect(calls.some((c) => c.tool === "gemini_key_test")).toBe(true);
+  expect(screen()).toBe("start.model");
+  expect(host.textContent).toContain("Google refused the key (HTTP 400): API key not valid.");
+  geminiWorks = true;
+  await type("Gemini API key", "AIza-good");
+  await click("Connect");
+  await settleLong();
+  await until("start.start");
+  expect(step("model")).toContain("Antigravity · Gemini API key");
+  stop();
+});
+
+it("a key Claude refuses keeps the model step open with Claude's words, and one that works ticks it", async () => {
+  billing = toBuy();
+  keepRepo();
+  keyWorks = false;
+  const stop = await render({ machines: [runner()] });
+  await until("start.model");
+  await click("API key");
+  await type("API key", "sk-ant-api03-bad");
+  await click("Connect");
+  await settleLong();
+  expect(sealed.at(-1)).toMatchObject({ account: "hub_api", key: "sk-ant-api03-bad" });
+  expect(screen()).toBe("start.model");
+  expect(host.textContent).toContain("Claude refused this key: it isn't a valid API key.");
+  keyWorks = true;
+  await type("API key", "sk-ant-api03-good");
+  await click("Connect");
+  await settleLong();
+  await until("start.start");
+  expect(step("model")).toContain("Claude · API key");
+  stop();
+});
+
+it("with fleetd's computers bought, Claude's own sign-in runs there and is tested as the person's subscription before it ticks", async () => {
+  billing = { ...BILLING_SAMPLES.plan, providedOn: true };
+  keepRepo();
+  const stop = await render({ machines: [runner()] });
+  await until("start.model");
+  expect(host.textContent).toContain("Log in to Claude on fleetd's computers");
+  expect(host.textContent).not.toContain("claude setup-token");
+  await click("Log in to Claude");
+  await settle();
+  expect(calls.find((c) => c.tool === "machine_claude_login")?.input).toEqual({ machineId: "hosted" });
+  expect(shell.openExternal).toHaveBeenCalledWith("https://claude.ai/oauth/authorize?x=1");
+  await type("Code from Claude", "abc#123");
+  await click("Sign in");
+  await settleLong();
+  expect(calls.filter((c) => c.tool === "machine_claude_login").at(-1)?.input).toEqual({ machineId: "hosted", code: "abc#123" });
+  expect(calls.find((c) => c.tool === "claude_account_test")?.input).toEqual({ account: "mine" });
+  await until("start.start");
+  expect(step("model")).toContain("Claude · Subscription");
+  stop();
+});
+
+it("before paying, the sign-in can wait for the checkout: Start opens, and the model step says the sign-in comes after", async () => {
+  billing = toBuy();
+  keepRepo({ model: "google" });
+  const stop = await render({});
+  await until("start.model");
+  await click("No terminal? Sign in after you subscribe");
+  await until("start.start");
+  expect(step("model")).toContain("Antigravity · sign in after you subscribe");
+  expect(button("Subscribe and start")).toBeDefined();
+  // Change opens the step again.
+  await clickIn("model", "Change");
+  await until("start.model");
+  stop();
+});
+
+it("Start says who merges and how to switch, and a business purchase asks Stripe for the VAT number", async () => {
+  billing = toBuy();
+  keepRepo();
+  leadsRunOn = { kind: "account", account: { kind: "person", personId: "p_sam" } };
+  const stop = await render({});
+  await until("start.start");
+  expect(step("start")).toContain("Its lead reads sam-dev/notes-api and tells you what it would do first.");
+  expect(step("start")).toContain("You merge its PRs on GitHub. Let fleetd merge, or switch later in the bot's settings.");
+  await click("Buying for a business? Add your VAT number");
+  expect(step("start")).toContain("Stripe asks for your VAT number, business name and address.");
+  await click("Subscribe and start");
+  expect(shell.billingOpen).toHaveBeenCalledWith("sam", expect.objectContaining({ business: true, return: "/#/start" }));
+  stop();
+});
+
+// ── Self-hosted ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+it("self-hosted: Antigravity already signed in on the workspace's machine is picked first and ticks by itself", async () => {
+  keepRepo();
+  const stop = await render({ cloud: false, machines: [machine({ status: "degraded", degradedReason: "claude is not logged in" })], google: [{ machineId: "devbox", signedIn: "Google AI Pro" }] });
+  await until("start.start");
+  expect(step("model")).toContain("Antigravity · Signed in on devbox");
+  expect(step("start")).toContain("Runs on devbox");
+  stop();
+});
+
+it("self-hosted: Google's sign-in on the workspace's machine opens Google's page, and the code finishes it", async () => {
+  keepRepo({ model: "google" });
+  const stop = await render({ cloud: false, machines: [machine({ status: "degraded", degradedReason: "claude is not logged in" })], google: [{ machineId: "devbox" }] });
+  await until("start.model");
+  expect(host.textContent).toContain("Sign in to Google on devbox, so its agents can run Antigravity.");
+  await click("Sign in with Google");
+  await settle();
+  expect(calls.find((c) => c.tool === "machine_antigravity_login")?.input).toEqual({ machineId: "devbox" });
+  expect(shell.openExternal).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/auth?x=1");
+  await type("Code from Google", "4/0Ab-code");
+  await click("Sign in");
+  await settleLong();
+  expect(calls.filter((c) => c.tool === "machine_antigravity_login").at(-1)?.input).toEqual({ machineId: "devbox", code: "4/0Ab-code" });
+  await until("start.start");
+  expect(step("model")).toContain("Antigravity · Signed in on devbox");
+  stop();
+});
+
+it("self-hosted: Claude logged in on the machine ticks it; Change and Antigravity, signed in too, is used with one press", async () => {
+  keepRepo();
+  const stop = await render({ cloud: false, machines: [machine()], google: [{ machineId: "devbox", signedIn: "Google AI Pro" }] });
+  // Both connected: Claude first.
+  await until("start.start");
+  expect(step("model")).toContain("Claude · Logged in on devbox");
+  await clickIn("model", "Change");
+  await until("start.model");
+  await chooseProvider("Antigravity");
+  expect(host.textContent).toContain("Signed in on devbox");
+  await click("Use Antigravity");
+  await until("start.start");
+  expect(step("model")).toContain("Antigravity · Signed in on devbox");
+  stop();
+});
+
+it("Start on Antigravity makes it the workspace's default profile first, then the bot with its intro", async () => {
+  keepRepo();
+  const stop = await render({ cloud: false, machines: [machine()], google: [{ machineId: "devbox", signedIn: "Google AI Pro" }] });
+  await until("start.start");
+  await clickIn("model", "Change");
+  await chooseProvider("Antigravity");
+  await click("Use Antigravity");
+  await until("start.start");
+  await click("Start");
+  await settleLong();
+  const tools = calls.map((c) => c.tool);
+  expect(calls.find((c) => c.tool === "profile_create")?.input).toEqual({ name: "antigravity", note: expect.any(String), model: "gemini-4-neon", effort: "high", default: true, lead: true });
+  expect(tools.indexOf("profile_create")).toBeLessThan(tools.indexOf("project_add"));
+  expect(calls.find((c) => c.tool === "project_add")?.input).toMatchObject({ machineId: "devbox", intro: true });
+  stop();
+});
+
+it("Start on a provider a profile already runs on makes that one the default; on the one the default runs on, nothing changes", async () => {
+  keepRepo({ model: "google" });
+  const profiles = [
+    { id: 1, name: "high", model: "claude-opus-5-5", default: true },
+    { id: 4, name: "gemini", model: "gemini-4-argon", default: false },
+  ];
+  let stop = await render({ cloud: false, machines: [machine()], google: [{ machineId: "devbox", signedIn: "Google AI Pro" }], profiles });
+  await until("start.start");
+  await click("Start");
+  await settleLong();
+  expect(calls.find((c) => c.tool === "profile_update")?.input).toEqual({ id: 4, default: true, lead: true });
+  expect(calls.some((c) => c.tool === "profile_create")).toBe(false);
+  stop();
+  act(() => root.unmount());
+  host.remove();
+  keepRepo({ model: "claude" });
+  stop = await render({ cloud: false, machines: [machine()], profiles });
+  await until("start.start");
+  await click("Start");
+  await settleLong();
+  expect(calls.some((c) => c.tool === "profile_update" || c.tool === "profile_create")).toBe(false);
+  expect(calls.some((c) => c.tool === "project_add")).toBe(true);
+  stop();
+});
+
+it("an owner whose workspace has a bot but no model reaching its agents still has the model step; once it does, the workspace's bots", async () => {
+  billing = toBuy();
+  keepRepo();
+  const stop = await render({ machines: [runner()], projects: [bot("web", "website")] });
+  await until("start.model");
+  stop();
+  act(() => root.unmount());
+  host.remove();
+  leadsRunOn = { kind: "account", account: { kind: "person", personId: "p_sam" } };
+  billing = { ...BILLING_SAMPLES.plan, providedOn: true };
+  const again = await render({ machines: [runner()], projects: [bot("web", "website")] });
+  await until("start.project");
   again();
-}, 20_000);
+});

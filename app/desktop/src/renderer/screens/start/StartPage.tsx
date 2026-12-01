@@ -315,7 +315,7 @@ function WithoutRepo({ actions }: { actions: StartActions }) {
 // ── 2. Model ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Each provider's card: who makes it, and what it runs in. */
-const PROVIDER_LINES: Record<ModelProvider, string> = { claude: "Anthropic, run in Claude Code", google: "Google's Gemini, run in Antigravity" };
+const PROVIDER_LINES: Record<ModelProvider, string> = { claude: "Anthropic · Claude Code", google: "Google · Gemini" };
 
 /**
  * The model the agents think with: Claude and Antigravity side by side as two equal cards, the picked one's ways in

@@ -355,7 +355,7 @@ const claudeWithoutKey = (f: ClaudeFacts): ClaudeStep =>
   f.ready !== null
     ? { at: "done", what: `Logged in on ${f.ready}` }
     : f.hosted && f.leadsRunOn === "account"
-      ? { at: "done", what: "Claude subscription" }
+      ? { at: "done", what: "Subscription" }
       : f.login !== null && f.joined
         ? f.login
         : f.hosted

@@ -270,15 +270,11 @@ describe("setup", () => {
     expect(calls.some((c) => c.tool === "setup_test")).toBe(false);
   });
 
-  it("makes the empty home setup's welcome while a required step is left, and Get started after", async () => {
+  it("opens a self-hosted workspace's owner on Get started, not setup's checklist, whose steps wait in Settings; a member on the empty home", async () => {
     scenario = scenarios["setup-fresh"] as Scenario;
     await render(<FirstRun onAddProject={() => undefined} />);
-    expect(document.querySelector("[data-screen='setup.welcome']")).not.toBeNull();
-    expect(document.body.textContent).toContain("Needed before agents can run");
-    scenario = scenarios["setup-done"] as Scenario;
-    await render(<FirstRun onAddProject={() => undefined} />);
     expect(document.querySelector("[data-screen='setup.welcome']")).toBeNull();
-    expect(document.body.textContent).toContain("Add a bot to chat with its lead");
+    expect(window.location.hash).toContain("start");
     // A member never sees setup, and the hub isn't asked.
     admin = false;
     scenario = scenarios["setup-fresh"] as Scenario;

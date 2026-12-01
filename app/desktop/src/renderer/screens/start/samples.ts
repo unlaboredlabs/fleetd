@@ -21,7 +21,7 @@ const self = { who: "owner", path: "self", team: "devbox", merges: "people", sta
 const pick = { at: "pick", repos: REPOS, query: "" } as const;
 const picked = { at: "picked", repo: "sam-dev/notes-api" } as const;
 const claudeOpen = { at: "account", provider: FLEETD_COMPUTERS, laterOk: true } as const;
-const claudeDone = { at: "done", what: "Claude subscription" } as const;
+const claudeDone = { at: "done", what: "Subscription" } as const;
 const googleOpen = { at: "open", laterOk: true } as const;
 /** Self-hosted: Google's sign-in on the workspace's own machine. */
 const googleSignIn = { at: "open", signIn: { machine: "devbox", login: "start" } } as const;
@@ -57,7 +57,7 @@ export const SAMPLES = {
   model: { ...owner, repo: picked, model, run: buy },
   "model-claude-testing": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, token: { busy: true, testing: true } } }, run: buy },
   "model-claude-refused": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, token: { error: "Claude refused this token: it expired or was revoked. Run claude setup-token again." } } }, run: buy },
-  "model-claude-key-refused": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, key: { error: "invalid x-api-key" } } }, run: buy },
+  "model-claude-key-refused": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, key: { error: "Claude refused this key: it isn't a valid API key. Copy the key again from the Claude Console." } } }, run: buy },
   // ...Claude's own sign-in on fleetd's computers, once bought.
   "model-claude-signin": { ...owner, repo: picked, model: { ...model, claude: { at: "account", provider: FLEETD_COMPUTERS, signIn: { machine: FLEETD_COMPUTERS, login: "start" } } }, run: { at: "fleetd", what: "Solo plan" } },
   // ...or a computer of their own whose claude is logged out.

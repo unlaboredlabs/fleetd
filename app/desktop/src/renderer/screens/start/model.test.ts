@@ -167,7 +167,7 @@ describe("the Claude step", () => {
 
   it("is done once Claude reaches the agents: the hub's key, a subscription the leads run on, a computer's own login", () => {
     expect(claudeStepOf({ ...facts, hubKey: "works", leadsRunOn: "account" })).toEqual({ at: "done", what: "API key" });
-    expect(claudeStepOf({ ...facts, leadsRunOn: "account" })).toEqual({ at: "done", what: "Claude subscription" });
+    expect(claudeStepOf({ ...facts, leadsRunOn: "account" })).toEqual({ at: "done", what: "Subscription" });
     expect(claudeStepOf({ ...facts, ready: "devbox", hosted: false, joined: true })).toEqual({ at: "done", what: "Logged in on devbox" });
   });
 
@@ -227,7 +227,7 @@ describe("the model step", () => {
     expect(modelWhat(step)).toBe("Antigravity · Signed in on devbox");
     // Claude picked, logged out there: not done though Google is signed in.
     expect(modelDone({ ...step, picked: "claude" })).toBe(false);
-    expect(modelWhat(SAMPLES.start.model)).toBe("Claude · Claude subscription");
+    expect(modelWhat(SAMPLES.start.model)).toBe("Claude · Subscription");
     expect(modelDone(SAMPLES["self-model-connected"].model)).toBe(false);
   });
 });

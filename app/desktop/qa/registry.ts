@@ -3488,72 +3488,54 @@ export const screens: readonly Screen[] = [
       await page.getByText(/^Connecting this computer|^Couldn't open a terminal/u).waitFor({ timeout: 10_000 });
     },
   },
-  // Get started (screens/start), fleetd cloud's first run in the web app, on its sample views (the page itself reads the
-  // team's state, which the dom tests cover): a new team's steps (where agents run, its own machine free beside
-  // fleetd's computers with Tailscale under those, Claude with its key and endpoint or a computer's login, GitHub, a
-  // bot), and a teammate's (the team's bots, their own GitHub). Shot at the narrow size too: a browser can be any width.
+  // Get started (screens/start), the first run on a fleetd cloud team and a self-hosted workspace, on its sample views
+  // (the page itself reads the workspace's state, which the dom tests cover): a repo (GitHub's trip, or the machine's
+  // checkouts), a model (Claude and Antigravity side by side, each way in with its test, its sign-in, or after the
+  // checkout), Start (who merges, the plans, the business checkout, a computer of their own), and a teammate's page.
+  // Shot at the narrow size too: a browser can be any width.
   ...Object.entries({
-    computer: "computer",
-    "computer-own": "computer",
-    "computer-desktop": "computer",
-    "computer-desktop-opened": "computer",
-    unusable: "computer",
-    offline: "computer",
-    "hosted-failed": "computer",
-    "computers-held": "computer",
-    "claude-key": "claude",
-    claude: "claude",
-    "claude-code": "claude",
-    "claude-blocked": "claude",
-    github: "github",
-    "github-waiting": "github",
-    "github-failed": "github",
-    project: "project",
-    "project-skipped": "project",
-    "project-none": "project",
-    "project-truncated": "project",
-    "project-adding": "project",
+    repo: "repo",
+    "repo-waiting": "repo",
+    "repo-declined": "repo",
+    "repo-requested": "repo",
+    "repo-pick": "repo",
+    "repo-truncated": "repo",
+    "repo-none": "repo",
+    "self-repo": "repo",
+    "self-repo-no-github": "repo",
+    model: "model",
+    "model-claude-testing": "model",
+    "model-claude-refused": "model",
+    "model-claude-key-refused": "model",
+    "model-claude-signin": "model",
+    "model-claude-login": "model",
+    "model-claude-code": "model",
+    "model-google": "model",
+    "model-google-testing": "model",
+    "model-google-refused": "model",
+    "self-model-google": "model",
+    "self-model-google-code": "model",
+    "self-model-connected": "model",
+    start: "start",
+    "start-without-repo": "start",
+    "start-fleetd-merges": "start",
+    "start-checkout": "start",
+    "start-business": "start",
+    "start-model-later": "start",
+    "start-paid": "start",
+    "start-cancelled": "start",
+    "start-held": "start",
+    "start-member": "start",
+    "start-paid-already": "start",
+    "start-adding": "start",
+    "start-failed": "start",
+    "start-own": "start",
+    "start-own-ready": "start",
+    "start-own-offline": "start",
+    "self-start": "start",
     teammate: "project",
     "teammate-open": "project",
   }).map(([sample, step]): Screen => ({ id: `start.${step}`, route: `#/start?sample=${sample}`, fixtures: ["cloud-connect"], variant: sample, sizes: [...defaultSizes, "narrow"] })),
-  // Where agents run on fleetd's computers, one click over from the team's own machine: Pick a plan.
-  {
-    id: "start.computer",
-    route: "#/start?sample=computer",
-    fixtures: ["cloud-connect"],
-    variant: "computer-fleetd",
-    sizes: [...defaultSizes, "narrow"],
-    open: async (page) => {
-      await page.getByRole("radio", { name: /^fleetd's computers/u }).click();
-      await page.getByRole("button", { name: "Pick a plan" }).waitFor();
-    },
-  },
-  // Tailscale under fleetd's computers, signing in or connected.
-  ...["computer-tailscale-signin", "computer-tailscale-done"].map(
-    (sample): Screen => ({
-      id: "start.computer",
-      route: `#/start?sample=${sample}`,
-      fixtures: ["cloud-connect"],
-      variant: sample,
-      sizes: [...defaultSizes, "narrow"],
-      open: async (page) => {
-        await page.getByRole("radio", { name: /^fleetd's computers/u }).click();
-        await page.getByText(/Tailscale/u).first().waitFor();
-      },
-    }),
-  ),
-  // Claude's endpoint on the tailnet while Tailscale is off: the line beside it, with Connect Tailscale.
-  {
-    id: "start.claude",
-    route: "#/start?sample=claude-tailnet",
-    fixtures: ["cloud-connect"],
-    variant: "claude-tailnet",
-    sizes: [...defaultSizes, "narrow"],
-    open: async (page) => {
-      await page.getByLabel("Endpoint").fill("http://100.101.102.103:8317");
-      await page.locator("[data-tailnet-hint]").waitFor();
-    },
-  },
   { id: "settings.hubs", route: "#/settings/hubs", fixtures: ["cloud-account", "cloud-account-signed-out"], variant: "fleetd-account" },
   // Delete account: what goes as the cloud reads it (a workspace left, one deleted with its plan stopping), the email
   // to type back; and held back, the only owner of a workspace with others in it, with no field to type in.
