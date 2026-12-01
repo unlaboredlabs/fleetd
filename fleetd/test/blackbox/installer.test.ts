@@ -361,7 +361,7 @@ test("the Mac app goes where a copy already is, else /Applications, else ~/Appli
     const out = await r.sh(`${path} sh "$INSTALLER" --no-init`);
     chmodSync(sys, 0o755);
     expect(out.code, `${c.name}: ${out.stderr}`).toBe(0);
-    expect({ sys: plist(join(sys, "fleetd.app")), home: plist(join(r.home, "Applications/fleetd.app")) }, c.name).toEqual(c.want);
+    expect({ sys: plist(join(sys, "fleetd.app")), home: plist(join(r.home, "Applications/fleetd.app")) }, c.name).toEqual({ sys: c.want.sys, home: c.want.home });
     expect(readdirSync(sys).filter((f) => f !== "fleetd.app"), `${c.name}: nothing half written`).toEqual([]);
     if (c.locked && c.sys) expect(out.stderr, c.name).toContain("only an admin can replace it");
   }
