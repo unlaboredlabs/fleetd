@@ -65,7 +65,7 @@ To open a screen of your own, tap **New Screen** on the bot's page. **End Screen
 
 ## Artifacts {#artifacts}
 
-Reports shared in a chat show as a card; tap it to read. **Artifacts** on the bot's page lists them all, with the
+A report the lead links in a message shows as a card under it; tap it to read. **Artifacts** on the bot's page lists them all, with the
 files sent in the chat. HTML reports open on an iPhone only for now.
 
 ## Share into a chat {#share}

@@ -78,7 +78,7 @@ test("a nudge waits until it is seen, and past the cap replaces the oldest", asy
   done();
 });
 
-test("an artifact keeps its versions, posts a card and lists in the Artifacts tab", async () => {
+test("an artifact keeps its versions, lists in the Artifacts tab and posts nothing in the chat", async () => {
   const { hub, done } = testHub();
   const tools = new Registry();
   registerAll(tools);
@@ -87,9 +87,8 @@ test("an artifact keeps its versions, posts a card and lists in the Artifacts ta
   expect(publish(hub, lead, call("# one"))).toMatchObject({ name: "sweep-report", version: 1 });
   expect(publish(hub, lead, call("# two"))).toMatchObject({ version: 2 });
   expect(() => publish(hub, lead, { op: "artifact_publish", name: "Bad Name", title: "x", content: "y" } as LeadCall)).toThrow();
-  const lines = chat(hub).page(PROJECT, undefined, undefined, 10).messages;
-  expect(lines.map((m) => m.text)).toEqual(["Lead published Sweep", "Lead published Sweep, version 2"]);
-  expect(lines[1]?.artifact).toEqual({ name: "sweep-report", version: 2, title: "Sweep", format: "md", by: "Lead" });
+  // A report shows in the chat only where a message links it: publishing adds no line of its own.
+  expect(chat(hub).page(PROJECT, undefined, undefined, 10).messages).toEqual([]);
   const list = (await tools.call(hub, caller("read"), "artifacts_list", { projectRef: PROJECT })) as { output: Record<string, unknown> };
   expect(list.output).toMatchObject({ artifacts: [{ name: "sweep-report", newest: { version: 2, bytes: 5 } }], files: [] });
   const first = (await tools.call(hub, caller("read"), "artifact_get", { projectRef: PROJECT, name: "sweep-report", version: 1 })) as {

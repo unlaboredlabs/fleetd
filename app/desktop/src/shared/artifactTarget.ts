@@ -16,6 +16,12 @@ export function botSlug(title: string): string {
 /** The link's target in a pattern, without `artifact:`: its bot (group 1), name (2) and version (3). */
 export const ARTIFACT_TARGET = String.raw`(?:([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\/)?([a-z0-9]+(?:-[a-z0-9]+)*)(?:@([1-9]\d{0,8}))?`;
 
+/**
+ * A bare reference in a message's words (`artifact:<name>`, not inside a link, a URL or a word), which the chat links as
+ * a titled one: its bot (group 1), name (2) and version (3).
+ */
+export const BARE_ARTIFACT = String.raw`(?<![\w/:.(<\[-])artifact:` + ARTIFACT_TARGET + String.raw`(?![\w/@-])`;
+
 export type ArtifactTarget = { bot?: string; name: string; version?: number };
 
 const WHOLE = new RegExp(`^artifact:${ARTIFACT_TARGET}$`, "u");

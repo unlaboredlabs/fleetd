@@ -1,14 +1,14 @@
 // Artifacts (W367, D292): the reports a lead or task publishes for the
 // person with `artifact_publish`, a Markdown or HTML document under a name in its project. Each publish keeps a version
-// in `artifact_versions` (the newest ARTIFACT_VERSIONS_KEPT of a name), posts a system line with the artifact as a card
-// in the project's chat, and announces `artifacts.changed`. The content is stored and served as written. A lead or task
+// in `artifact_versions` (the newest ARTIFACT_VERSIONS_KEPT of a name) and announces `artifacts.changed`; it posts nothing
+// in the chat: a report shows there only where a message links it (`[Title](artifact:<name>)`), which the apps draw as its
+// card. The content is stored and served as written. A lead or task
 // reads one back with `artifact_read`, cut at ARTIFACT_READ_CAP: its own project's, or another bot's on this workspace
 // as `<bot>/<name>` (projects/across.ts says which).
 import type { Database } from "bun:sqlite";
 import type { ArtifactFormat, ArtifactSummary, ArtifactVersion, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
-import { chat } from "../chat/index.ts";
 import type { LeadCall, LeadCaller } from "../leads/seams.ts";
 import type { HubDb } from "../store/db.ts";
 import { events } from "../store/events.ts";
@@ -146,11 +146,6 @@ export function publish(hub: Hub, caller: LeadCaller, raw: LeadCall): Record<str
   const content = call.content;
   const version = hub.db.transaction((c) => keep(c, r, call.name, { title: call.title, format, by, content, atMs }));
   const title = call.title;
-  chat(hub).add(r, {
-    author: "system",
-    text: version === 1 ? `${by} published ${title}` : `${by} published ${title}, version ${version}`,
-    artifact: { name: call.name, version, title, format, by: clip(by, 200) },
-  });
   events(hub).append({
     at: isoMs(atMs),
     type: "artifacts.changed",
@@ -162,8 +157,8 @@ export function publish(hub: Hub, caller: LeadCaller, raw: LeadCall): Record<str
   const link = `[${title}](artifact:${call.name})`;
   const next =
     caller.agent.kind === "task"
-      ? `Published as version ${version}: the chat shows a card and its Artifacts tab has it. Put ${link} in your result, so your lead can link to it.`
-      : `Published as version ${version}: the chat shows a card and its Artifacts tab has it. Link to it in any message as ${link} (artifact:${call.name}@${version} for this version). Publish the same name again for a new version; older ones stay.`;
+      ? `Published as version ${version}: the bot's Artifacts tab has it, and the chat shows it only where a message links it. Put ${link} in your result, so your lead can link to it.`
+      : `Published as version ${version}: the bot's Artifacts tab has it, and the chat shows nothing until you link it. Put ${link} in your message (artifact:${call.name}@${version} for this version): the link shows as its card. Publish the same name again for a new version; older ones stay.`;
   return { name: call.name, version, next };
 }
 
