@@ -80,6 +80,30 @@ test("review_verdict records a reviewer's own verdict and review_read reads it b
   expect((other as ToolError).message).toBe("You are T60, so you record only your own verdict, not T61's.");
 });
 
+test("review_verdict takes a findings list, derives its counts, and review_read gives each finding back, secrets hidden", async () => {
+  const { k, hub, task } = lab();
+  registerLeadCalls(hub);
+  const url = k.pr(9, "fleetd/T9-a", { "a.md": "a\n" });
+  task("T70", "review", url);
+  const reviewer: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "task", taskId: "T70" } };
+  const findings = [
+    { severity: "nonBlocking", path: "a.md", line: 3, claim: "A typo." },
+    { severity: "blocking", path: "a.md", line: 1, claim: "Prints GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789", repro: { command: "cat a.md", output: "GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789" } },
+  ];
+  const recorded = (await leadCalls(hub).handler("review_verdict")!(reviewer, { op: "review_verdict", prHeadSha: "e".repeat(40), summary: "Ran nothing.", findings })) as {
+    verdict: { blocking: number; nonBlocking: number };
+  };
+  expect(recorded.verdict).toMatchObject({ blocking: 1, nonBlocking: 1 });
+  const read = (await leadCalls(hub).handler("review_read")!(reviewer, { op: "review_read" })) as {
+    prs: { reviews: { blocking: number; items?: { severity: string; claim: string; repro?: { output: string } }[] }[] }[];
+  };
+  const review = read.prs[0]!.reviews[0]!;
+  expect(review.blocking).toBe(1);
+  expect(review.items?.map((f) => f.severity)).toEqual(["blocking", "nonBlocking"]);
+  expect(review.items?.[0]?.claim).toBe("Prints GH_TOKEN=[secret]");
+  expect(review.items?.[0]?.repro?.output).toBe("GH_TOKEN=[secret]");
+});
+
 test("review_read: an author reads any PR of its bot it names, one it is stacked on, and no other bot's", async () => {
   const { k, hub, task } = lab();
   registerLeadCalls(hub);

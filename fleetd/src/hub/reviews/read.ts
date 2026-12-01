@@ -12,6 +12,8 @@ import { clip, isoMs, task as readTask } from "../train/seams.ts";
 import { openOf } from "./people.ts";
 import { prKey, type ReviewVerdict } from "./verdicts.ts";
 import { at, names, type PeopleFinding, peopleFinding, type ReviewFindings } from "./findings.ts";
+import { findingsText } from "./finding_text.ts";
+import type { ReviewFinding } from "./verdict_input.ts";
 
 export { names, type PeopleFinding, peopleFinding, type ReviewFindings } from "./findings.ts";
 
@@ -101,7 +103,7 @@ export function openBlocking(db: HubDb, pr: string): string {
   };
   const open = latest(db, pr)
     .filter((r) => r.blocking > 0 && !closed(r.taskId))
-    .map((r) => `${r.taskId} at ${short(r.prHeadSha ?? "")} (${r.blocking} blocking, ${r.nonBlocking} non-blocking):\n${r.findings}`);
+    .map((r) => `${r.taskId} at ${short(r.prHeadSha ?? "")} (${r.blocking} blocking, ${r.nonBlocking} non-blocking):\n${r.items ? `${findingsText(r.items)}\n\n` : ""}${r.findings}`);
   for (const f of openOf(db.conn, pr)) {
     const what = f.kind === "changes" ? `@${f.by} requested changes on GitHub` : `@${f.by}'s unresolved thread on GitHub at ${at(f)}`;
     open.push(`${what} (blocking) ${f.url}${f.said.map((s) => `\n@${s.by}: ${s.text}`).join("")}`);
@@ -145,8 +147,23 @@ export function latest(db: HubDb, pr: string): ReviewFindings[] {
       blocking: v.blocking,
       nonBlocking: v.nonBlocking,
       findings: clip(redact(v.summary), 4000),
+      ...(Array.isArray(v.findings) && v.findings.length > 0 ? { items: sorted(v.findings).map(redactFinding) } : {}),
       at: isoMs(r.at_ms),
     });
+  }
+  return out;
+}
+
+/** Blocking findings first, each kind in the reviewer's order. */
+const sorted = (findings: ReviewFinding[]) => [...findings.filter((f) => f.severity === "blocking"), ...findings.filter((f) => f.severity !== "blocking")];
+
+/** A finding with any secret in its text replaced. */
+function redactFinding(f: ReviewFinding): ReviewFinding {
+  const out: ReviewFinding = { ...f, claim: redact(f.claim) };
+  if (f.evidence !== undefined) out.evidence = redact(f.evidence);
+  if (f.repro !== undefined) {
+    out.repro = { command: redact(f.repro.command), output: redact(f.repro.output) };
+    if (f.repro.test !== undefined) out.repro.test = redact(f.repro.test);
   }
   return out;
 }

@@ -2,14 +2,37 @@
 import type { ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 
-/** A review task's verdict (contracts `verification::ReviewVerdict`, Rust-only). */
+/** How a reproduction proves a finding: the command run at the reviewed head, what it printed, and the test it ran. */
+export type Repro = { command: string; output: string; test?: string };
+
+/** One finding of a review (LeadCall.json `ReviewFinding`): where, what breaks, and what shows it. */
+export type ReviewFinding = {
+  severity: "blocking" | "nonBlocking";
+  path?: string;
+  line?: number;
+  endLine?: number;
+  /** What breaks, and the input or state that triggers it. */
+  claim: string;
+  evidence?: string;
+  /** A test or command that fails at the reviewed head, run by the reviewer. */
+  repro?: Repro;
+};
+
+/** A review task's verdict (LeadCall.json `ReviewVerdict`). With `findings`, the counts are the list's. */
 export type ReviewVerdict = {
   taskId?: string;
   prHeadSha?: string;
   blocking: number;
   nonBlocking: number;
   summary: string;
+  findings?: ReviewFinding[];
 };
+
+/** The most findings one verdict lists, and the longest of each text. */
+export const FINDINGS_MAX = 50;
+export const CLAIM_MAX = 1000;
+export const EVIDENCE_MAX = 4000;
+export const TEST_MAX = 8000;
 
 /** Who is recording: the lead's project and its `by`, and the task when the call comes from a task's session. */
 export type VerdictCaller = { projectRef: ProjectRef; by: string; task?: string };
@@ -40,7 +63,11 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
   if (typeof summary !== "string" || [...summary].length < 1 || [...summary].length > 4000) {
     throw new ToolError("invalid", "summary: expected text of 1 to 4000 characters");
   }
-  const out: ReviewVerdict = { blocking: count("blocking"), nonBlocking: count("nonBlocking"), summary };
+  const findings = raw.findings == null ? undefined : readFindings(raw.findings);
+  // A list's counts are its own: a reviewer can't say 0 blocking while it lists one.
+  const out: ReviewVerdict = findings
+    ? { ...countsOf(findings), summary, findings }
+    : { blocking: count("blocking"), nonBlocking: count("nonBlocking"), summary };
   if (raw.taskId != null) {
     if (typeof raw.taskId !== "string" || !/^T[1-9]\d*$/.test(raw.taskId)) throw new ToolError("invalid", "taskId: expected a task id");
     out.taskId = raw.taskId;
@@ -54,7 +81,47 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
   return out;
 }
 
-/** In the Rust struct's field order, its absent fields left out. */
+/** The counts a list of findings makes. */
+export const countsOf = (findings: ReviewFinding[]) => ({
+  blocking: findings.filter((f) => f.severity === "blocking").length,
+  nonBlocking: findings.filter((f) => f.severity !== "blocking").length,
+});
+
+function text(v: unknown, at: string, min: number, max: number): string {
+  if (typeof v !== "string" || [...v].length < min || [...v].length > max) throw new ToolError("invalid", `${at}: expected text of ${min} to ${max} characters`);
+  return v;
+}
+
+function lineNo(v: unknown, at: string): number {
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 1) throw new ToolError("invalid", `${at}: expected a line number from 1`);
+  return v;
+}
+
+/** A verdict's `findings` as the contract checks them; refused as `invalid` otherwise. */
+export function readFindings(raw: unknown): ReviewFinding[] {
+  if (!Array.isArray(raw)) throw new ToolError("invalid", "findings: expected a list");
+  if (raw.length > FINDINGS_MAX) throw new ToolError("invalid", `findings: at most ${FINDINGS_MAX}`, "Merge findings of one cause into one.");
+  return raw.map((item, i) => {
+    const at = `findings[${i}]`;
+    if (item === null || typeof item !== "object" || Array.isArray(item)) throw new ToolError("invalid", `${at}: expected a finding`);
+    const f = item as Record<string, unknown>;
+    if (f.severity !== "blocking" && f.severity !== "nonBlocking") throw new ToolError("invalid", `${at}.severity: expected blocking or nonBlocking`);
+    const out: ReviewFinding = { severity: f.severity, claim: text(f.claim, `${at}.claim`, 1, CLAIM_MAX) };
+    if (f.path != null) out.path = text(f.path, `${at}.path`, 1, 500);
+    if (f.line != null) out.line = lineNo(f.line, `${at}.line`);
+    if (f.endLine != null) out.endLine = lineNo(f.endLine, `${at}.endLine`);
+    if (f.evidence != null) out.evidence = text(f.evidence, `${at}.evidence`, 1, EVIDENCE_MAX);
+    if (f.repro != null) {
+      const r = f.repro as Record<string, unknown>;
+      if (typeof r !== "object" || Array.isArray(r)) throw new ToolError("invalid", `${at}.repro: expected a command and its output`);
+      out.repro = { command: text(r.command, `${at}.repro.command`, 1, 2000), output: text(r.output, `${at}.repro.output`, 1, EVIDENCE_MAX) };
+      if (r.test != null) out.repro.test = text(r.test, `${at}.repro.test`, 1, TEST_MAX);
+    }
+    return out;
+  });
+}
+
+/** In the contract's field order, its absent fields left out. */
 export const encode = (v: ReviewVerdict) =>
   JSON.stringify({
     ...(v.taskId !== undefined ? { taskId: v.taskId } : {}),
@@ -62,4 +129,5 @@ export const encode = (v: ReviewVerdict) =>
     blocking: v.blocking,
     nonBlocking: v.nonBlocking,
     summary: v.summary,
+    ...(v.findings !== undefined ? { findings: v.findings } : {}),
   });

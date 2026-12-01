@@ -7,7 +7,7 @@ import type { Hub } from "../api/hub.ts";
 import { emit, task as readTask } from "../train/seams.ts";
 import { encode, prKey, readVerdict, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
 
-export { prKey, readVerdict, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
+export { prKey, readVerdict, type ReviewFinding, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
 
 /** The head a review task reviewed when it didn't say (checks/hub_ports.rs `reviewed_head`). */
 export type ReviewedHead = (task: Task) => Promise<string | undefined>;

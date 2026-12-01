@@ -3600,6 +3600,56 @@
       ],
       "type": "object"
     },
+    "ReviewFinding": {
+      "description": "One finding of a review: where, what breaks, and what shows it.",
+      "properties": {
+        "claim": {
+          "description": "What breaks, and the input or state that triggers it today.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "endLine": {
+          "description": "The last line of its span, when it spans several.",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "evidence": {
+          "description": "What shows it: the code path, a log, a command and what it printed.",
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "line": {
+          "description": "The line at the reviewed head.",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The file, from the repo's root.",
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        "repro": {
+          "$ref": "#/$defs/ReviewRepro"
+        },
+        "severity": {
+          "enum": [
+            "blocking",
+            "nonBlocking"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "claim",
+        "severity"
+      ],
+      "type": "object"
+    },
     "ReviewReadCall": {
       "description": "`review_read`: every finding of the latest reviews of the caller's PRs, in full. A task reads its own PRs', a review\ntask the PR it reviews, a lead its project's; `pr` (a URL or a number) picks one.",
       "properties": {
@@ -3612,13 +3662,49 @@
       },
       "type": "object"
     },
+    "ReviewRepro": {
+      "description": "A reproduction the reviewer ran: a test or command that fails at the reviewed head.",
+      "properties": {
+        "command": {
+          "description": "The command, as run in the repo's root.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "output": {
+          "description": "What it printed: the failure.",
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "test": {
+          "description": "The test's source, whole, for the writer to commit with the fix.",
+          "maxLength": 8000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "output"
+      ],
+      "type": "object"
+    },
     "ReviewVerdict": {
-      "description": "A review task's verdict (`report`, `fleetd review verdict`), the last step of every review task.",
+      "description": "A review task's verdict (`report`, `fleetd review verdict`), the last step of every review task. With `findings`, the\ncounts are the list's, and may be left out.",
       "properties": {
         "blocking": {
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "findings": {
+          "description": "Each finding, blocking or not. The counts are derived from it.",
+          "items": {
+            "$ref": "#/$defs/ReviewFinding"
+          },
+          "maxItems": 50,
+          "type": "array"
         },
         "nonBlocking": {
           "maximum": 9007199254740991,
@@ -3640,8 +3726,6 @@
         }
       },
       "required": [
-        "blocking",
-        "nonBlocking",
         "summary"
       ],
       "type": "object"

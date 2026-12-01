@@ -25,7 +25,7 @@ test("the train's reviewer judges intent first and blocks only on a reachable de
     "hardening against inputs nothing sends today, speculative edge cases",
     "If you can't name what triggers it today, it is non-blocking.",
     "one that names no trigger reachable today is non-blocking",
-    "each blocking one with its trigger and what breaks",
+    "the claim: its trigger today and what breaks",
   ]) {
     expect(text).toContain(line);
   }

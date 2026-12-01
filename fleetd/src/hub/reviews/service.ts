@@ -51,6 +51,8 @@ import {
   unreportedMessage,
 } from "./rules.ts";
 import { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, toolsWait } from "./carry.ts";
+import { verdictText } from "./finding_text.ts";
+import type { ReviewFinding } from "./verdict_input.ts";
 
 export { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, TOOLS_RETRY_FIRST_MS, TOOLS_RETRY_MAX_MS, toolsWait } from "./carry.ts";
 
@@ -690,14 +692,14 @@ export class Reviews implements ReviewGate {
     return this.posting;
   }
 
-  /** What `taskId` recorded at `sha`, whole. */
+  /** What `taskId` recorded at `sha`, whole: its findings, blocking first, then its summary. */
   private summaryOf(taskId: string, sha: string): string {
     const row = this.db
       .query<{ data: string }, [string, string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 AND sha = ?2 ORDER BY n DESC LIMIT 1")
       .get(taskId, sha);
     try {
-      const v = row ? (JSON.parse(row.data) as { summary?: unknown }) : undefined;
-      if (typeof v?.summary === "string") return v.summary;
+      const v = row ? (JSON.parse(row.data) as { summary?: unknown; findings?: unknown }) : undefined;
+      if (typeof v?.summary === "string") return verdictText({ summary: v.summary, ...(Array.isArray(v.findings) ? { findings: v.findings as ReviewFinding[] } : {}) });
     } catch {}
     return "(the verdict had no summary)";
   }

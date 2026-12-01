@@ -1651,7 +1651,7 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Record your review verdict once, before your final message: the number of blocking and non-blocking findings and a summary of each. A finding is blocking only when it names what triggers it today and what breaks, or a miss against the brief; the rest is non-blocking. fleetd fills in your task and the head you reviewed.",
+   "description": "Record your review verdict once, before your final message: each finding in findings (severity blocking or nonBlocking, path and line at this head, the claim: its trigger today and what breaks, evidence, and repro when you ran a failing test or command) and a summary naming the tests you ran. A finding is blocking only when it names what triggers it today and what breaks, or a miss against the brief; the rest is non-blocking. The counts come from the list. fleetd fills in your task and the head you reviewed.",
    "inputSchema": {
     "properties": {
      "blocking": {
@@ -1668,11 +1668,78 @@
       "maxLength": 4000,
       "minLength": 1,
       "type": "string"
+     },
+     "findings": {
+      "items": {
+       "properties": {
+        "severity": {
+         "enum": [
+          "blocking",
+          "nonBlocking"
+         ],
+         "type": "string"
+        },
+        "path": {
+         "maxLength": 500,
+         "minLength": 1,
+         "type": "string"
+        },
+        "line": {
+         "maximum": 9007199254740991,
+         "minimum": 1,
+         "type": "integer"
+        },
+        "endLine": {
+         "maximum": 9007199254740991,
+         "minimum": 1,
+         "type": "integer"
+        },
+        "claim": {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        "evidence": {
+         "maxLength": 4000,
+         "minLength": 1,
+         "type": "string"
+        },
+        "repro": {
+         "properties": {
+          "command": {
+           "maxLength": 2000,
+           "minLength": 1,
+           "type": "string"
+          },
+          "output": {
+           "maxLength": 4000,
+           "minLength": 1,
+           "type": "string"
+          },
+          "test": {
+           "maxLength": 8000,
+           "minLength": 1,
+           "type": "string"
+          }
+         },
+         "required": [
+          "command",
+          "output"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "severity",
+        "claim"
+       ],
+       "type": "object"
+      },
+      "maxItems": 50,
+      "type": "array"
      }
     },
     "required": [
-     "blocking",
-     "nonBlocking",
      "summary"
     ],
     "type": "object"
@@ -3604,6 +3671,61 @@
     "range": "expected an integer between 0 and 9007199254740991"
    },
    "/summary": {
+    "expected": "a string"
+   },
+   "/findings/*": {
+    "expected": "struct ReviewFinding",
+    "fields": [
+     "severity",
+     "path",
+     "line",
+     "endLine",
+     "claim",
+     "evidence",
+     "repro"
+    ]
+   },
+   "/findings/*/severity": {
+    "variants": [
+     "blocking",
+     "nonBlocking"
+    ],
+    "expected": "string or map"
+   },
+   "/findings/*/path": {
+    "expected": "a string"
+   },
+   "/findings/*/line": {
+    "expected": "a JSON number",
+    "fraction": "expected an integer",
+    "range": "expected an integer between 1 and 9007199254740991"
+   },
+   "/findings/*/endLine": {
+    "expected": "a JSON number",
+    "fraction": "expected an integer",
+    "range": "expected an integer between 1 and 9007199254740991"
+   },
+   "/findings/*/claim": {
+    "expected": "a string"
+   },
+   "/findings/*/evidence": {
+    "expected": "a string"
+   },
+   "/findings/*/repro": {
+    "expected": "struct ReviewRepro",
+    "fields": [
+     "command",
+     "output",
+     "test"
+    ]
+   },
+   "/findings/*/repro/command": {
+    "expected": "a string"
+   },
+   "/findings/*/repro/output": {
+    "expected": "a string"
+   },
+   "/findings/*/repro/test": {
     "expected": "a string"
    }
   },
