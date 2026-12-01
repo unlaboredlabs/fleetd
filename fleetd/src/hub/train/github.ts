@@ -778,6 +778,14 @@ export class TrainGitHub {
     return r.object.sha.toLowerCase();
   }
 
+  /** Whether `sha` has `ancestor` in it: their merge base is `ancestor`, however many commits `sha` adds on it. */
+  async contains(repo: string, ancestor: string, sha: string): Promise<boolean> {
+    const c = await this.json<{ merge_base_commit: { sha: string } }>("GET", `repos/${repo}/compare/${ancestor}...${sha}`, [], (v) =>
+      typeof (v as any)?.merge_base_commit?.sha === "string" ? (v as any) : undefined,
+    );
+    return c.merge_base_commit.sha.toLowerCase() === ancestor.toLowerCase();
+  }
+
   /** Where `branch` points now; undefined when it is gone. */
   async branchTip(repo: string, branch: string): Promise<string | undefined> {
     const path = `repos/${repo}/git/ref/heads/${branch}`;

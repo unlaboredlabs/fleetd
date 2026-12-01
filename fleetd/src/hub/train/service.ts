@@ -22,7 +22,7 @@ import { ciState, GithubSync, type MainCi, mergesOwn, prRunEvents } from "./main
 import { Locks, Mutex } from "./mutex.ts";
 import * as lanes from "./lanes.ts";
 import { readFixes, redFixes } from "./red_fix.ts";
-import { BEHIND, Lanes } from "./lanes.ts";
+import { BASE_MOVED, BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
@@ -1682,6 +1682,7 @@ export class Train {
     for (;;) {
       // Read again right before the merge: a `hold` label, a close or a push since its CI started keeps it out.
       if (await this.leftBeforeMerge(merging)) return;
+      if (!noCi && (await this.baseMovedSinceCi(merging, base))) return;
       const out = await this.github.merge(repo, inCi.prNumber, headSha, [title, body], method);
       if (out.kind === "merged") {
         watchMerge(this, repo, base, out.sha, merging.prUrl);
@@ -1755,6 +1756,22 @@ export class Train {
       console.info(`train: ${change.changeId} got the \`hold\` label during its CI; it waits in line, held`);
       this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: HELD }));
     } else return false;
+    return true;
+  }
+
+  /**
+   * In "Test, then merge": whether `base` moved past the head of `change`, in `merging`, since its CI ran there; then it
+   * goes back in line, its place kept, to be rebased and tested again (take). GitHub refuses such a merge only where the
+   * base requires branches up to date; elsewhere it would squash the head onto the new base, a tree no CI ran on.
+   * "Merge, then verify" lands it as it is, and its base's own CI finds what the two break together. Thrown when GitHub
+   * doesn't answer: no merge unread.
+   */
+  private async baseMovedSinceCi(change: Change, base: string): Promise<boolean> {
+    if (repoVerifying(this, change.repo, change.projectRef)) return false;
+    const baseSha = await this.github.branchSha(change.repo, base);
+    if (await this.github.contains(change.repo, baseSha, change.headSha)) return false;
+    console.info(`train: ${base} of ${change.repo} moved to ${short(baseSha)} after ${change.changeId}'s CI passed; rebasing it again`);
+    this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(`${BASE_MOVED}${base}`) }));
     return true;
   }
 
