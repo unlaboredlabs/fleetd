@@ -7,7 +7,7 @@
 // (EmailInvites.tsx); and once fleetd's computers are on for it, each row says what that person's work spent on them
 // this month, against their spend limit if one is set (Spend limit… in the row's menu, Limits.tsx). A self-hosted
 // hub's page is the one above, with nothing of the cloud on it.
-import { Mail, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useRef, useState } from "react";
 import type { HubRole, Invite, PeopleListOutput, Person } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
@@ -200,10 +200,23 @@ function PersonLine({
   return (
     <SettingsListRow
       label={p.name}
-      icon={row.invited ? <Mail /> : <Avatar name={p.name} size={28} />}
+      icon={<Avatar name={p.name} size={28} />}
       name={p.name}
       hint={row.invited ? undefined : [devices, accounts.line].filter((x) => x !== null && x !== "").join(". ") || undefined}
       meta={row.you ? "you" : undefined}
+      notices={
+        limit?.stopped === true || accounts.pause !== null || error !== undefined ? (
+          <>
+            {limit?.stopped === true ? <Notice tone="warning">{`Reached their spend limit. ${STOPPED_PERSON}`}</Notice> : null}
+            {accounts.pause === null ? null : (
+              <Notice tone="warning">
+                <HubText>{accounts.pause}</HubText>
+              </Notice>
+            )}
+            {error === undefined ? null : <Notice tone="danger">{error}</Notice>}
+          </>
+        ) : undefined
+      }
       controls={
         <>
           {row.roles.length === 0 ? (
@@ -248,13 +261,6 @@ function PersonLine({
           <span data-spend={limit.limitCents === null ? "none" : String(limit.limitCents)}>{` · spent ${limitLine(limit, spend.currency)}`}</span>
         )}
       </Text>
-      {limit?.stopped === true ? <Notice tone="warning">{`Reached their spend limit. ${STOPPED_PERSON}`}</Notice> : null}
-      {accounts.pause === null ? null : (
-        <Notice tone="warning">
-          <HubText>{accounts.pause}</HubText>
-        </Notice>
-      )}
-      {error === undefined ? null : <Notice tone="danger">{error}</Notice>}
       <Dialog
         open={owning}
         onOpenChange={(open) => !open && setOwning(false)}

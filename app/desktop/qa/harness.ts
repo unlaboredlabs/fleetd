@@ -560,6 +560,8 @@ export async function shoot(
   if (process.env.QA_ALIGN_LOG) {
     const pairs = await run<object[]>(page, "measureAlign()");
     appendFileSync(path.join(resultsDir, "align.jsonl"), pairs.map((a) => `${JSON.stringify({ ...meta, ...a })}\n`).join(""));
+    const avatars = await run<object[]>(page, "measureAvatars()");
+    appendFileSync(path.join(resultsDir, "avatars.jsonl"), avatars.map((a) => `${JSON.stringify({ ...meta, ...a })}\n`).join(""));
   }
   const png = path.join("png", `${name}.png`);
   await capture(page, png, []);

@@ -99,3 +99,48 @@ pre, code, .mono { font-family: monospace; }
 .icon-row.end-high {
   align-items: flex-end;
 }
+
+/* Avatars beside words: centred on the block of words, one line or two; one held up to the name's line, as Settings'
+   People rows were. */
+.avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  line-height: 20px;
+}
+.avatar-row .avatar {
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #30b0c7;
+}
+.avatar-row.high {
+  align-items: flex-start;
+}
+/* Pictures side by side, each with its name under it (the sidebar's pins): no words beside a picture. */
+.avatar-tiles {
+  display: flex;
+}
+.avatar-tiles > div {
+  display: flex;
+  justify-content: center;
+}
+.avatar-tiles .tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 2px;
+  border: none;
+  background: transparent;
+  font: inherit;
+}
+.avatar-tiles .avatar {
+  display: block;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: #30b0c7;
+}
