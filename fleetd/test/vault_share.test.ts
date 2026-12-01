@@ -62,6 +62,9 @@ test("Used by from a person's device: picked bots, then all bots, get the variab
 
   const out = await k.call<{ item: { meta: { usedBy?: unknown }; version: number } }>(k.ownerDevice, "vault_save", { itemId: id, usedBy: [OTHER] });
   expect(out.item.meta.usedBy).toEqual([OTHER]);
+  // Who uses it, alone, leaves its value, version and activity as they were: no "update" row.
+  expect(out.item.version).toBe(1);
+  expect(k.hub.db.all("SELECT 1 FROM vault_audit WHERE item_id = ? AND action = 'update'", [id])).toEqual([]);
   await sync();
   expect([file(OTHER), file(DOCS)]).toEqual([{ STRIPE_KEY: VALUE }, {}]);
 

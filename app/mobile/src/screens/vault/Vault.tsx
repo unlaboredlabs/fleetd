@@ -255,7 +255,8 @@ function ItemRow({
 }) {
   const t = useTheme();
   const title = titleOf(item);
-  const line = [rowLine(item), note].filter(Boolean).join(" · ");
+  // Another bot's variable says where it's from in place of its kind, so the line fits.
+  const line = note !== undefined && note !== "" && note.startsWith("From ") ? note : [rowLine(item), note].filter(Boolean).join(" · ");
   const face = (
     <View style={styles.row}>
       <KindTile kind={item.kind} />

@@ -97,6 +97,7 @@ describe("a lead's setup change in the chat", () => {
   it("Open goes to the page of the bot's settings that shows the change", async () => {
     expect(pageOf({ kind: "repo_added" })).toBe("projects");
     expect(pageOf({ kind: "instructions" })).toBe("instructions");
+    expect(pageOf({ kind: "vault_shared" })).toBe("project-vault");
     expect(pageOf({ kind: "env", names: ["API_BASE"] })).toBe("project-vault");
     expect(pageOf({ kind: "a newer workspace's" })).toBe("projects");
     await render(line("Set the variable API_BASE", { kind: "env", names: ["API_BASE"] }));
