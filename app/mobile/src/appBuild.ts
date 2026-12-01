@@ -85,3 +85,11 @@ export const appBuildOf = (b: {
     ...opt("newestRuntime", 128),
   };
 };
+
+/**
+ * Whether the word fits in the list's title between its bar buttons, measured on an iPhone 17 (iOS 27.2): the
+ * avatar's and +'s buttons take 68 pt each side with 8 pt clear of them, and "New Version in TestFlight" is 180 pt at
+ * the default text size (it grows with it) after its 21 pt mark. Narrower (the unfolded iPhone Duo's list pane, a small
+ * phone, a large text size) it goes in the capsule over the list's foot, as on the folded Duo, never under a button.
+ */
+export const titleFits = (listWidth: number, fontScale: number): boolean => listWidth - 2 * (68 + 8) >= 21 + 180 * fontScale;

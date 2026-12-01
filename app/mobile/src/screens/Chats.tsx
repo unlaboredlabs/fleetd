@@ -20,7 +20,7 @@ import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshContr
 import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withTiming, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
-import { listSays, newBuildWords } from "../appBuild";
+import { listSays, newBuildWords, titleFits } from "../appBuild";
 import { openNewBuild, useNewBuild } from "../appBuildDevice";
 import { capsuleKey, filterChoices, filterLabel, meAvatar, meSymbol, stripSays, type FilterChoice } from "../chatsBar";
 import { listTime } from "../chatView";
@@ -33,7 +33,7 @@ import { MAX_PINNED, pinsOf, sectionsOf, togglePin } from "../prefs";
 import { dispatchPrefs, usePrefs } from "../prefsStore";
 import { matchesName, queryOf, searchMessages, type MessageHit } from "../search";
 import { lineBelow, sectionLines, type SectionLine } from "../sections";
-import type { Strip } from "../split";
+import { splitOf, type Strip } from "../split";
 import { lineWords, useRun, type ChatMessage } from "../desktop";
 import type { Key } from "../store";
 import { space, type, useTheme } from "../theme";
@@ -188,7 +188,23 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     if (newBuild.newest !== undefined) dispatchPrefs({ t: "newBuild", runtime: newBuild.newest });
     void openNewBuild(newBuild.store);
   }, [newBuild.newest, newBuild.store]);
-  const buildTitle = strip === undefined && titleWord === undefined ? build : undefined;
+  // In the title where it fits between the bar's buttons; else (the folded Duo, which has no title, the unfolded Duo's
+  // narrow list pane, a small phone, a large text size) in a capsule over the list's foot.
+  const window = useWindowDimensions();
+  const listWidth = beside === null ? window.width : (splitOf(window.width)?.list ?? window.width);
+  const inTitle = strip === undefined && titleFits(listWidth, window.fontScale);
+  const buildTitle = inTitle && titleWord === undefined ? build : undefined;
+  // The capsule stays until tapped, so the list's foot makes room for it: its height and the gaps above and
+  // below it, measured, so every row scrolls clear of it. The room comes only with the capsule, and only past the last
+  // row, so nothing on screen moves as it comes.
+  // The room stays while a passing hub word takes the capsule's place a moment, so the list's foot doesn't jump.
+  const wantsCapsule = !inTitle && build !== undefined;
+  const buildCapsule = wantsCapsule && passing === undefined;
+  const [capsuleHeight, setCapsuleHeight] = useState(0);
+  // Over the safe area, which the list's own inset already leaves: the bar under the capsule (its own inset leaves only
+  // part of it: the last row ended 2 pt into the capsule without this), the capsule and a gap under and over it.
+  const capsuleAbove = strip === undefined && bottomBar ? BOTTOM_BAR : 0;
+  const capsuleRoom = wantsCapsule && capsuleHeight > 0 ? capsuleAbove + capsuleHeight + 2 * space.md : 0;
   // A tap on the word opens Settings, whose Update section says what happened (UpdateFleetd.tsx), as the avatar does.
   useLayoutEffect(() => {
     const text = titleWord?.text;
@@ -400,6 +416,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         data={lines}
         keyExtractor={(l) => l.key}
         contentInsetAdjustmentBehavior="automatic"
+        {...(capsuleRoom === 0 ? {} : { contentContainerStyle: { paddingBottom: capsuleRoom }, scrollIndicatorInsets: { bottom: capsuleRoom } })}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         onScrollBeginDrag={swiped.close}
@@ -466,7 +483,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         <MeRing key={says.ring} strip={strip} reduce={reduce} still={says.ring === "still"} color={wordColor} label={kept.current.text} />
       )}
       {strip === undefined || passing === undefined ? null : <WordCapsule words={passing} color={wordColor} strip={strip} onPress={() => root.settings()} />}
-      {strip === undefined || passing !== undefined || build === undefined ? null : <BuildCapsule words={build} strip={strip} onPress={onBuild} />}
+      {!buildCapsule || build === undefined ? null : <BuildCapsule words={build} left={strip?.left ?? space.lg} right={strip?.right ?? space.lg} above={capsuleAbove} onPress={onBuild} onHeight={setCapsuleHeight} />}
       <Toolbar filters={choices} selected={filter} label={filterLabel(filter)} onSelect={pick} />
       {sectionMenus.asking}
     </>
@@ -573,6 +590,16 @@ function MeRing({ strip, reduce, still = false, color, label }: { strip: Strip; 
   );
 }
 
+/**
+ * How far the iOS 26 bottom bar's top stands over the safe area, where it holds the filter and search (not in the
+ * folded Duo's strip), measured on the unfolded iPhone Duo (iOS 27.2: its glass from 597 pt, the safe area's 34 pt
+ * under a 669 pt screen).
+ */
+const BOTTOM_BAR = 38;
+
+/** The capsule's words grow with the text size up to this: two lines of them stay a capsule, not a panel over the list. */
+const CAPSULE_SCALE_MOST = 1.4;
+
 /** How long the folded Duo's capsule stays: long enough to read two words, and gone before it's in the way. */
 const CAPSULE_MS = 4000;
 
@@ -615,11 +642,27 @@ function WordCapsule({ words, color, strip, onPress }: { words: string; color: s
 }
 
 /**
- * The folded Duo's word for a newer build waiting (appBuild.ts), where its list has no title: the hub word's capsule,
- * its mark and words in the link's tint, there until tapped (which opens TestFlight, or the App Store) rather than
- * passing, and out of the way of a hub word's.
+ * The word for a newer build waiting (appBuild.ts) where the list's title has no room for it (the folded Duo, the
+ * unfolded Duo's list pane, a small phone, a large text size): the hub word's capsule, its mark and words in the
+ * link's tint, there until tapped (which opens TestFlight, or the App Store) rather than passing, and out of the way of
+ * a hub word's. The list makes room under its last row for it (Chats' capsuleRoom).
  */
-function BuildCapsule({ words, strip, onPress }: { words: { readonly title: string; readonly hint: string }; strip: Strip; onPress: () => void }) {
+function BuildCapsule({
+  words,
+  left,
+  right,
+  above,
+  onPress,
+  onHeight,
+}: {
+  words: { readonly title: string; readonly hint: string };
+  left: number;
+  right: number;
+  /** What stands at the screen's foot over the safe area: the bottom bar's filter and search, or nothing. */
+  above: number;
+  onPress: () => void;
+  onHeight: (height: number) => void;
+}) {
   const t = useTheme();
   const { bottom } = useSafeAreaInsets();
   return (
@@ -627,7 +670,7 @@ function BuildCapsule({ words, strip, onPress }: { words: { readonly title: stri
       entering={FadeIn.duration(dur.base).easing(ease.snap)}
       exiting={FadeOut.duration(dur.base).easing(ease.snap)}
       pointerEvents="box-none"
-      style={[styles.capsuleAt, { left: strip.left, right: strip.right, bottom: bottom + space.md }]}
+      style={[styles.capsuleAt, { left, right, bottom: bottom + above + space.md }]}
     >
       <Pressable
         onPress={onPress}
@@ -635,10 +678,13 @@ function BuildCapsule({ words, strip, onPress }: { words: { readonly title: stri
         accessibilityLabel={words.title}
         accessibilityHint={words.hint}
         hitSlop={8}
+        onLayout={(e) => onHeight(Math.ceil(e.nativeEvent.layout.height))}
         style={({ pressed }) => [styles.capsule, { backgroundColor: t.dark ? t.lifted : t.cell, opacity: pressed ? 0.7 : 1 }]}
       >
         <Icon name="newBuild" size={17} color={t.link} />
-        <Text style={[type.subhead, styles.capsuleText, { color: t.link }]}>{words.title}</Text>
+        <Text style={[type.subhead, styles.capsuleText, styles.buildText, { color: t.link }]} numberOfLines={2} maxFontSizeMultiplier={CAPSULE_SCALE_MOST}>
+          {words.title}
+        </Text>
       </Pressable>
     </Animated.View>
   );
@@ -881,6 +927,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
   },
   capsuleText: { fontWeight: "600" },
+  buildText: { flexShrink: 1, textAlign: "center" },
   undoLine: { flexDirection: "row", justifyContent: "center", gap: space.sm, paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.sm },
   slow: { paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.sm, textAlign: "center" },
   section: { paddingLeft: HEADER_INSET, paddingRight: space.lg, paddingTop: space.lg, paddingBottom: space.xs, fontWeight: "600" },
