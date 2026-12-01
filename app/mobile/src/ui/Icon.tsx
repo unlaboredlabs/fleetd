@@ -70,6 +70,8 @@ const SYMBOLS = {
   share: ["square.and.arrow.up", "ios_share"],
   down: ["chevron.down", "keyboard_arrow_down"],
   search: ["magnifyingglass", "search"],
+  filter: ["line.3.horizontal.decrease", "filter_list"],
+  filterOn: ["line.3.horizontal.decrease.circle.fill", "filter_list"],
   done: ["checkmark", "check"],
   sealed: ["checkmark.seal.fill", "verified"],
   bubble: ["bubble.left.fill", "chat_bubble"],

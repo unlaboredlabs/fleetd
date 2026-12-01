@@ -779,7 +779,7 @@ function ChatsBeside() {
   return (
     <NavigationIndependentTree>
       <NavigationContainer theme={theme}>
-        <ChatsHome />
+        <ChatsHome beside />
       </NavigationContainer>
     </NavigationIndependentTree>
   );
@@ -788,8 +788,11 @@ function ChatsBeside() {
 const ChatsStack = createNativeStackNavigator<ChatsParams>();
 const SettingsStack = createNativeStackNavigator<SettingsParams>();
 
-/** The chats list in a stack of its own, whose bar and toolbar (ui/Toolbar.tsx) slide away under a chat. */
-function ChatsHome() {
+/**
+ * The chats list in a stack of its own, whose bar and toolbar (ui/Toolbar.tsx) slide away under a chat. `beside` the
+ * chat on iOS, the list draws its own bars (screens/BesideBars.tsx) and iOS's stays hidden, with nothing in it.
+ */
+function ChatsHome({ beside = false }: { beside?: boolean }) {
   const t = useTheme();
   const swiped = useSwipeGroup();
   return (
@@ -798,7 +801,7 @@ function ChatsHome() {
           +, filters button and search field, which only a view around the navigator hears. */}
       <View style={styles.fill} onTouchStart={swiped.touched}>
         <ChatsStack.Navigator screenLayout={stripRoom} screenOptions={{ headerTintColor: t.label, headerShadowVisible: false, contentStyle: { backgroundColor: t.bg }, ...(Platform.OS === "ios" ? {} : { headerStyle: { backgroundColor: t.bg } }) }}>
-          <ChatsStack.Screen name="Chats" component={Chats} options={{ headerSearchBarOptions: searchBar, ...newChatOptions(t, () => nav.navigate("NewProject")) }} />
+          <ChatsStack.Screen name="Chats" component={Chats} options={beside && Platform.OS === "ios" ? { headerShown: false } : { headerSearchBarOptions: searchBar, ...newChatOptions(t, () => nav.navigate("NewProject")) }} />
         </ChatsStack.Navigator>
       </View>
     </SwipeGroup>
