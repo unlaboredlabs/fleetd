@@ -72,10 +72,14 @@ function holdersOf(hub: Hub, r: ProjectRef): ProjectRef[] {
 export const sharedVars = (v: Vault) =>
   envOf(v, "scope = 'project' AND json_extract(meta, '$.sink') IS NULL AND json_extract(meta, '$.usedBy') IS NOT NULL", []);
 
-/** Each project's variables as its sessions get them: its own, then its repo holders', then those shared to it. */
+/**
+ * Each project's variables as its sessions get them: its own, then its repo holders', then those shared to it, then
+ * those shared to its holders (a bot's agents in its other repos get what is shared to the bot).
+ */
 export function projectSet(hub: Hub, r: ProjectRef, shared: ItemRow[] = sharedVars(vault(hub))): Map<string, ItemRow> {
   const v = vault(hub);
-  return layered(projectVars(v, r), ...holdersOf(hub, r).map((h) => projectVars(v, h)), sharedLayer(shared, r));
+  const holders = holdersOf(hub, r);
+  return layered(projectVars(v, r), ...holders.map((h) => projectVars(v, h)), sharedLayer(shared, r), ...holders.map((h) => sharedLayer(shared, h)));
 }
 
 const orderVars = (v: Vault, r: ProjectRef, order: string) =>

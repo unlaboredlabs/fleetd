@@ -7,6 +7,7 @@ import { registerLeadCalls as registerRequestCalls } from "../src/hub/approvals/
 import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import * as repos from "../src/hub/repos/store.ts";
 import { registerLeadCalls } from "../src/hub/vault/calls.ts";
 import { deliveries } from "../src/hub/vault/deliver.ts";
 import { holders, holdersHint, layered, sharedLayer, usedByOf } from "../src/hub/vault/share.ts";
@@ -152,6 +153,26 @@ test("a lead shares its own variable: both chats say so, the audit has it, the o
   await sync();
   expect(file(OTHER)).toEqual({});
   expect(audit(id).map((r) => r.action)).toEqual(["share", "unshare"]);
+});
+
+test("a bot's agents in its other repos get what is shared to the bot, after the checkout's own and what is shared to it", async () => {
+  // Blog (p2) is the checkout of Shop's (p1) second repo: Shop's agents there read Blog's file.
+  repos.attach(k.hub.db.conn, PROJECT, "cloud", OTHER);
+  await save({ ...DOCS, envName: "SHARED_KEY", sealed: k.sealToHub({ value: VALUE }), usedBy: [PROJECT] });
+  await save({ ...OTHER, envName: "OWN_KEY", sealed: k.sealToHub({ value: "own" }) });
+  await sync();
+  expect(file(OTHER)).toEqual({ OWN_KEY: "own", SHARED_KEY: VALUE });
+  // Shared with all, then unshared from one other bot: Shop stays shared by name, so its checkout keeps it too.
+  const at = new Date(k.clock.now()).toISOString();
+  store(k.hub).projectsUpsertMany(M, [
+    { machineId: M, projectId: "p4", title: "Mail", workspaceRoot: "/srv/p4", lastActivityAt: at, threads: { failed: 0, idle: 0, running: 0, waiting: 0 } } as never,
+  ]);
+  await save({ ...DOCS, envName: "TOKEN", sealed: k.sealToHub({ value: "t" }), usedBy: "all" });
+  expect(await share({ name: "TOKEN", bots: ["Mail"], unshare: true }, lead(DOCS))).toMatchObject({ usedBy: [PROJECT] });
+  await sync();
+  expect(file(PROJECT).TOKEN).toBe("t");
+  expect(file(OTHER).TOKEN).toBe("t");
+  expect(file({ machineId: M, projectId: "p4" }).TOKEN).toBeUndefined();
 });
 
 test("a lead unshares, shares with all, and is refused another bot's variable, its own bot, a task's call and unknown bots", async () => {

@@ -68,7 +68,9 @@ export function vaultShare(hub: Hub, caller: LeadCaller, call: LeadCall): Record
   const nowKeys = new Set(now === "all" ? ["*"] : now.map(refKey));
   const wasKeys = new Set(was === "all" ? ["*"] : was.map(refKey));
   const changed = [...nowKeys].some((k) => !wasKeys.has(k)) || [...wasKeys].some((k) => !nowKeys.has(k));
-  if (!changed) return { name, usedBy: now, next: `${name} was already used by ${now === "all" ? "every bot" : "those bots"}: nothing changed.` };
+  if (!changed) {
+    return { name, usedBy: now, next: unshare ? `${name} wasn't shared with ${all ? "other bots" : "those bots"}: nothing changed.` : `${name} was already shared with ${all ? "every bot" : "those bots"}: nothing changed.` };
+  }
   const me = titleOf(hub, r);
   const others = all ? [] : bots.map(refOf);
   const who = all ? "all bots" : list(bots.map((b) => b.title));
@@ -95,7 +97,7 @@ export function vaultShare(hub: Hub, caller: LeadCaller, call: LeadCall): Record
     name,
     usedBy: now,
     next: unshare
-      ? `${name} is no longer sent to ${who}'s agents. Each chat says so in one line the person can undo.`
+      ? `${name} is no longer sent to ${who}'s agents${was === "all" && now !== "all" && now.length > 0 ? `; it is shared with ${list(now.map((x) => titleOf(hub, x)))} by name now, not with bots added later` : ""}. Each chat says so in one line the person can undo.`
       : `${who}'s agents get ${name} at their next turn, never its value in chat. Each chat says so in one line the person can undo.`,
   };
 }
