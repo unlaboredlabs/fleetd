@@ -140,8 +140,12 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
         throw internal(error);
       }
     }
-    case "task_message":
-      return frame(await t.message(lead, String(c.taskId), String(c.message)));
+    case "task_message": {
+      const task = await t.message(lead, String(c.taskId), String(c.message));
+      // Its reply is the lead's answer: the turn it ends wakes the lead even while the task still waits.
+      t.answered(task.taskId);
+      return frame(task);
+    }
     case "task_cancel":
       return frame(await t.cancel(lead, String(c.taskId), typeof c.reason === "string" ? c.reason : undefined));
     default:

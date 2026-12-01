@@ -253,6 +253,8 @@ export class Tasks {
    * whether a sweep already found it waiting on nothing. A new PR, or its wait ending with no turn after, wakes the lead.
    */
   private readonly quietEnds = new Map<TaskId, { endedAt: string; pr: string | undefined; idle: boolean }>();
+  /** Tasks its lead or a person wrote to (`answered`): the turn that ends next is their answer, and wakes the lead. */
+  private readonly reportsBack = new Set<TaskId>();
   private readonly cursor: number;
   /** The last thread event applied, by the follower or by a retry catching up. */
   private applied: number;
@@ -349,14 +351,16 @@ export class Tasks {
   }
 
   /**
-   * `escalated`: its run died and was not resumed. Its lead is woken with a failure or a final result; a done task that
-   * still waits (its wait_ci, a Monitor) only ended a turn, so its line rides the lead's next wake. `prBefore`: the PR its
+   * `escalated`: its run died and was not resumed. Its lead is woken with a failure, a final result or the answer to its
+   * or a person's message; any other turn a done task ends while it still waits (its wait_ci, a Monitor) rides the
+   * lead's next wake. `prBefore`: the PR its
    * lead knew of before this turn, which a PR found for it now is new against.
    */
   private wakeResult(task: Task, result: TaskResult, escalated: boolean, prBefore?: string): void {
     const waits = this.waitingOn(task.taskId);
     const fold = `task:${task.taskId}`;
-    if (waits === undefined || endWakesLead(result, escalated, waits)) {
+    const asked = this.reportsBack.delete(task.taskId);
+    if (waits === undefined || asked || endWakesLead(result, escalated, waits)) {
       this.quietEnds.delete(task.taskId);
       this.ports.wake(task.projectRef, "task_result", taskResultLines(task.taskId, task.title, result, escalated), fold);
       return;
@@ -2045,6 +2049,7 @@ export class Tasks {
   /** Its lead or a person wrote to it (a steer, whatever its state): that answers its question. */
   answered(taskId: TaskId): void {
     this.asked.delete(taskId);
+    this.reportsBack.add(taskId);
   }
 
   /** Keeps another agent's message for a task that isn't running, without starting it: its next run carries it,
