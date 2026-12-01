@@ -15,7 +15,7 @@ import { deliveries, projectSet, sharedVars } from "./deliver.ts";
 import { FIELDS, hostOf, type VaultKind, type VaultScope } from "./fields.ts";
 import { importItems, search } from "./import.ts";
 import { type ItemRow, vault, type Viewer } from "./index.ts";
-import { deleteItem, moveItem, openToHub, restoreItem, saveItem, summary } from "./items.ts";
+import { deleteItem, moveItem, openToHub, restoreItem, saveItem, setUsedBy, summary } from "./items.ts";
 import { copyTeamVars, migrationStatus } from "./migrate.ts";
 import { shadowed, sharedLayer, type UsedBy } from "./share.ts";
 
@@ -124,6 +124,15 @@ export function register(tools: Registry): void {
     const v = person(hub, caller);
     await vault(hub).load();
     const i = input as Record<string, unknown> & { sealed?: string };
+    // Who uses a variable, alone: its metadata only, so its value, version and activity stay as they are.
+    const only = Object.keys(i).filter((k) => i[k] !== undefined && k !== "itemId" && k !== "kind" && k !== "label");
+    if (i.itemId !== undefined && i.usedBy !== undefined && only.length === 1) {
+      const vt = vault(hub);
+      vt.requireOpen();
+      const row = vt.visible(v, String(i.itemId));
+      if (!vt.canEdit(v, row)) throw new ToolError("forbidden", `You can't change who uses ${row.label}.`, "Ask someone who operates its bot.");
+      return { item: summary(hub, v, setUsedBy(hub, row, i.usedBy as UsedBy, { viewer: v }).row) } as never;
+    }
     const row = saveItem(hub, v, {
       ...(i.itemId !== undefined ? { itemId: String(i.itemId) } : {}),
       ...(i.kind !== undefined ? { kind: i.kind as VaultKind } : {}),

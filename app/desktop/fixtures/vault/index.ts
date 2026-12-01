@@ -7,10 +7,13 @@ import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
 import { at } from "../kit/ids.ts";
 import type { JsonObject } from "../kit/json.ts";
-import { AGENT } from "../agents/route.ts";
+import { AGENT, ELSEWHERE_IDLE } from "../agents/route.ts";
 import { answerHub, bob, sam } from "../admin/index.ts";
 
 const STOREFRONT = { machineId: AGENT.machineId, projectId: AGENT.projectId };
+const CHECKOUT = { machineId: ELSEWHERE_IDLE.machineId, projectId: ELSEWHERE_IDLE.projectId };
+/** typical's billing, on buildbox. */
+const BILLING = { machineId: "buildbox", projectId: "67be1c66-b1dd-446c-a185-33baa907bb5c" };
 const id = (n: number) => `V${n.toString(16).padStart(32, "0")}`;
 
 const item = (f: Fixture, n: number, over: JsonObject): JsonObject => ({
@@ -40,9 +43,13 @@ const setAside = (f: Fixture): JsonObject[] => [
 ];
 
 const variables = (f: Fixture): JsonObject[] => [
-  item(f, 7, { kind: "env", scope: "project", ...STOREFRONT, label: "STRIPE_SECRET_KEY", envName: "STRIPE_SECRET_KEY", meta: { source: typed, secret: true, bytes: 107 } }),
+  // Used by storefront and the two bots it shares it with (W1059).
+  item(f, 7, { kind: "env", scope: "project", ...STOREFRONT, label: "STRIPE_SECRET_KEY", envName: "STRIPE_SECRET_KEY", meta: { source: typed, secret: true, bytes: 107, usedBy: [CHECKOUT, BILLING] } }),
   item(f, 8, { kind: "env", scope: "project", ...STOREFRONT, label: "NODE_ENV", envName: "NODE_ENV", value: "production", meta: { source: typed, secret: false, bytes: 10 } }),
   item(f, 9, { kind: "env", scope: "order", ...STOREFRONT, workstreamId: "W12", label: "SANDBOX_TOKEN", envName: "SANDBOX_TOKEN", meta: { source: typed, secret: true, bytes: 40 } }),
+  // billing shares two with every bot: storefront gets its SENTRY_DSN, but its own NODE_ENV wins over billing's.
+  item(f, 10, { kind: "env", scope: "project", ...BILLING, label: "SENTRY_DSN", envName: "SENTRY_DSN", canEdit: true, meta: { source: typed, secret: true, bytes: 64, usedBy: "all" } }),
+  item(f, 11, { kind: "env", scope: "project", ...BILLING, label: "NODE_ENV", envName: "NODE_ENV", value: "staging", shadowedBy: id(8), meta: { source: typed, secret: false, bytes: 7, usedBy: "all" } }),
 ];
 
 const status = { hubBoxKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", keyMode: "file", keyId: "k1", locked: false, keyMissing: false, recoverySaved: true, migration: { done: true, machines: [] } };

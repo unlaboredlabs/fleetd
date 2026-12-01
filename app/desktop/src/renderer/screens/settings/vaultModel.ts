@@ -3,7 +3,7 @@
 // pasted address, a variable's name by the hub's rule), the one quiet line a row shows ("Visa ••4242", "amazon.com",
 // "Germany", "Secret"), which page lists an item, the filter and search, and an audit row in words. Values never come through here
 // except as the person types them into a form; the lists hold metadata alone.
-import type { VaultAuditEntry, VaultImportCard, VaultItemSummary, VaultKind, VaultListInput } from "../../../shared/contracts";
+import type { ProjectRef, VaultAuditEntry, VaultImportCard, VaultItemSummary, VaultKind, VaultListInput, VaultUsedBy } from "../../../shared/contracts";
 import { byteLength, nameProblem } from "./projectModel";
 
 /** The hub's app feature that serves the vault: an older hub shows no Vault rows rather than a page that fails. */
@@ -470,7 +470,8 @@ const ACTION_WORDS: Readonly<Record<string, string>> = {
   update: "Changed",
   delete: "Deleted",
   restore: "Restored",
-  share: "Sharing changed",
+  share: "Shared",
+  unshare: "No longer shared",
   import: "Imported from 1Password",
   purchase: "Paid",
   rotate: "Key rotated",
@@ -483,7 +484,9 @@ const sentence = (s: string): string => (s === "" ? s : `${s.charAt(0).toUpperCa
 /** One audit row in words: what happened, then where and by whom. Never a value. */
 export const auditLine = (e: VaultAuditEntry, projectName: (machineId: string, projectId: string) => string | undefined): { title: string; detail: string | undefined } => {
   const data = e.data;
-  const what = (e.outcome === "refused" ? ACTION_WORDS[`${e.action}_refused`] : undefined) ?? ACTION_WORDS[e.action] ?? sentence(e.action.replace(/_/gu, " "));
+  const base = (e.outcome === "refused" ? ACTION_WORDS[`${e.action}_refused`] : undefined) ?? ACTION_WORDS[e.action] ?? sentence(e.action.replace(/_/gu, " "));
+  const to = (e.action === "share" || e.action === "unshare") && data.to !== undefined ? targetsWords(data.to, projectName) : undefined;
+  const what = to === undefined ? base : `${base} with ${to}`;
   const title = e.outcome === "failed" ? `${what}: failed` : e.outcome === "pending" ? `${what}…` : what;
   const project = e.machineId === undefined || e.projectId === undefined ? undefined : projectName(e.machineId, e.projectId);
   const by = str(data.by)?.replace(/^human:/u, "");
@@ -513,3 +516,50 @@ export const vaultErrorWords = (e: { readonly reason?: string | undefined }): st
 /** What the Secret switch says it means. A value is shown again only behind Touch ID or Face ID: never in a browser. */
 export const secretLine = (secret: boolean, web: boolean): string =>
   !secret ? "Shown as it is, in lists too." : web ? "Masked in every list and log. Showing it again needs the fleetd desktop or phone app." : "Masked in every list and log. You can show it again behind Touch ID.";
+
+// ——— Used by: which bots get a bot's variable (vault_share, D492's variables shared within the workspace) ———
+
+/** Whether a variable has a Used by: a bot's own variable, not an order's and not a request's file. */
+export const shareable = (item: Pick<VaultItemSummary, "kind" | "scope" | "meta" | "deletedMs">): boolean =>
+  item.kind === "env" && item.scope === "project" && item.meta.sink === undefined && item.deletedMs === undefined;
+
+/** A variable's Used by: its own bot only, every bot, or the bots it names. */
+export type UsedBy = "bot" | "all" | readonly ProjectRef[];
+
+export const usedByOf = (item: Pick<VaultItemSummary, "meta">): UsedBy => {
+  const u = item.meta.usedBy;
+  return u === "all" ? "all" : Array.isArray(u) && u.length > 0 ? u : "bot";
+};
+
+const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
+
+/** Used by in words: "This bot", "All bots", or the bots' names. */
+export const usedByWords = (u: UsedBy, name: (r: ProjectRef) => string): string =>
+  u === "bot" ? "This bot" : u === "all" ? "All bots" : list(u.map(name));
+
+const list = (xs: readonly string[]): string => (xs.length <= 1 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1] ?? ""}`);
+
+/** What vault_save takes after a pick in the Used by menu: one of the three, or a bot ticked or unticked. */
+export const usedByAfter = (now: UsedBy, pick: "bot" | "all" | ProjectRef): VaultUsedBy => {
+  if (pick === "bot") return [];
+  if (pick === "all") return "all";
+  const named = now === "bot" || now === "all" ? [] : now;
+  return named.some((r) => sameRef(r, pick)) ? named.filter((r) => !sameRef(r, pick)) : [...named, pick];
+};
+
+/** On a bot's Vault page, a variable another bot shares with it: that bot. */
+export const sharedFrom = (whose: Whose, item: Pick<VaultItemSummary, "machineId" | "projectId" | "scope">): ProjectRef | undefined =>
+  whose.kind === "project" && item.scope === "project" && item.machineId !== undefined && item.projectId !== undefined && !sameRef(item as ProjectRef, whose)
+    ? { machineId: item.machineId, projectId: item.projectId }
+    : undefined;
+
+/** An audit row's `to` in words: the bots, or all bots for `*`. */
+export const targetsWords = (to: readonly string[], projectName: (machineId: string, projectId: string) => string | undefined): string =>
+  to.includes("*")
+    ? "all bots"
+    : list(
+        to.map((t) => {
+          const [m = "", p = ""] = t.split("/");
+          return projectName(m, p) ?? p;
+        }),
+      );

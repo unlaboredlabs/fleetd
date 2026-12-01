@@ -19,7 +19,7 @@ import { EmptyState } from "../../ui/States";
 import { SwipeGroup, SwipeRow, useSwipeGroup } from "../../ui/SwipeRow";
 import { confirmDestructive, errorWords, Problem, Symbol, useRead } from "../manage/parts";
 import { deleteItem, listItems, moveItem, vaultErrorWords, vaultHub } from "./api";
-import { KIND_WORDS, rowLine, sections, SET_ASIDE_WHY, TEAM_KINDS, teamVault, titleOf } from "./model";
+import { KIND_WORDS, rowLine, sections, SET_ASIDE_WHY, sharedFrom, TEAM_KINDS, teamVault, titleOf } from "./model";
 import { KindTile, useVaultChanged, useVaultNav, useVaultRoute, whoseOf } from "./parts";
 import type { VaultItemSummary, VaultKind } from "./types";
 
@@ -178,19 +178,27 @@ export function Vault() {
         ) : (
           shown.map((s) => (
             <ListSection key={s.kind} header={s.header}>
-              {s.items.map((item) => (
-                <ItemRow
-                  key={item.itemId}
-                  icon
-                  item={item}
-                  {...(item.canEdit && live ? { onDelete: () => remove(item) } : {})}
-                  onPress={() => {
-                    haptics.tap();
-                    navigation.navigate("VaultItem", { itemId: item.itemId, item, ...(key === undefined ? {} : { key }) });
-                  }}
-                  onEdit={item.canEdit && live ? () => navigation.navigate("VaultEdit", { kind: item.kind, item, ...(key === undefined ? {} : { key }) }) : undefined}
-                />
-              ))}
+              {s.items.map((item) => {
+                // Another bot's variable shared with this one: changed in that bot's Vault, not here.
+                const from = sharedFrom(key, item);
+                const fromName = from === undefined ? undefined : (state.projects?.[`${from.machineId}/${from.projectId}`]?.title ?? from.projectId);
+                const notUsed = notUsedLine(item, items, key);
+                const mine = item.canEdit && live && from === undefined;
+                return (
+                  <ItemRow
+                    key={item.itemId}
+                    icon
+                    item={item}
+                    note={[fromName === undefined ? undefined : `From ${fromName}`, notUsed === undefined ? undefined : "Not used here"].filter(Boolean).join(" · ")}
+                    {...(mine ? { onDelete: () => remove(item) } : {})}
+                    onPress={() => {
+                      haptics.tap();
+                      navigation.navigate("VaultItem", { itemId: item.itemId, item, ...(key === undefined ? {} : { key }), ...(notUsed === undefined ? {} : { notUsed }) });
+                    }}
+                    onEdit={mine ? () => navigation.navigate("VaultEdit", { kind: item.kind, item, ...(key === undefined ? {} : { key }) }) : undefined}
+                  />
+                );
+              })}
             </ListSection>
           ))
         )}
@@ -228,10 +236,27 @@ const TRASH = "It stays in the trash for 30 days.";
 const SYMBOL: Readonly<Record<VaultKind, "key" | "creditcard" | "house" | "terminal">> = { login: "key", card: "creditcard", address: "house", env: "terminal" };
 
 /** `icon` is ListSection's sign to inset the separator past the tile. */
-function ItemRow({ item, onPress, onEdit, onDelete, menu: given }: { item: VaultItemSummary; icon: true; onPress: () => void; onEdit?: (() => void) | undefined; onDelete?: () => void; menu?: readonly MenuItem[] }) {
+function ItemRow({
+  item,
+  note,
+  onPress,
+  onEdit,
+  onDelete,
+  menu: given,
+}: {
+  item: VaultItemSummary;
+  icon: true;
+  /** Where it comes from and whether this bot uses it, after its line. */
+  note?: string;
+  onPress: () => void;
+  onEdit?: (() => void) | undefined;
+  onDelete?: () => void;
+  menu?: readonly MenuItem[];
+}) {
   const t = useTheme();
   const title = titleOf(item);
-  const line = rowLine(item);
+  // Another bot's variable says where it's from in place of its kind, so the line fits.
+  const line = note !== undefined && note !== "" && note.startsWith("From ") ? note : [rowLine(item), note].filter(Boolean).join(" · ");
   const face = (
     <View style={styles.row}>
       <KindTile kind={item.kind} />
@@ -267,3 +292,12 @@ const styles = StyleSheet.create({
   grow: { flex: 1, gap: 1 },
   footer: { marginHorizontal: space.lg * 2, marginTop: space.md },
 });
+
+/** Why the bot `key` doesn't get a variable its Vault lists: the item of the same name that wins there, in words. */
+function notUsedLine(item: VaultItemSummary, listed: readonly VaultItemSummary[], key: string | undefined): string | undefined {
+  if (item.shadowedBy === undefined) return undefined;
+  const won = listed.find((i) => i.itemId === item.shadowedBy);
+  return won !== undefined && sharedFrom(key, won) === undefined
+    ? "Not used here: this bot's own variable of this name wins."
+    : "Not used here: another bot's of this name, shared earlier, wins.";
+}

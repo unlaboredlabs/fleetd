@@ -14,7 +14,7 @@ import { InlineText } from "./text";
 import s from "./view.module.css";
 
 /** The project's settings page that shows what a change of this kind changed: its own page for all but these. */
-const PAGES: Record<string, SettingsTab> = { instructions: "instructions", env: "project-vault" };
+const PAGES: Record<string, SettingsTab> = { instructions: "instructions", env: "project-vault", vault_shared: "project-vault" };
 
 export const pageOf = (changed: SetupChanged): SettingsTab => PAGES[changed.kind] ?? "projects";
 

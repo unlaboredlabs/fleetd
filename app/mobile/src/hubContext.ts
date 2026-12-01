@@ -165,7 +165,8 @@ export type ChatInfoParams = {
  */
 export type VaultParams = {
   Vault: { key?: Key } | undefined;
-  VaultItem: { itemId: string; item?: VaultItemSummary; key?: Key };
+  /** `notUsed`: on a bot's Vault, why that bot doesn't get this variable (another of its name wins), in words. */
+  VaultItem: { itemId: string; item?: VaultItemSummary; key?: Key; notUsed?: string };
   /** A new item of `kind`, or `item` changed. */
   VaultEdit: { kind: VaultKind; item?: VaultItemSummary; key?: Key };
   /** Items picked from the person's 1Password, brought into the team vault. */

@@ -495,7 +495,8 @@ const ACTION_WORDS: Readonly<Record<string, string>> = {
   update: "Changed",
   delete: "Deleted",
   restore: "Restored",
-  share: "Changed",
+  share: "Shared",
+  unshare: "No longer shared",
   import: "Imported from 1Password",
   purchase: "Paid",
   rotate: "Key rotated",
@@ -505,7 +506,9 @@ const ACTION_WORDS: Readonly<Record<string, string>> = {
 /** One audit row as the item screen's Activity shows it: what happened, then where and by whom. Never a value. */
 export const auditLine = (e: VaultAuditEntry, projectName: (machineId: string, projectId: string) => string | undefined): { title: string; detail: string | undefined } => {
   const data = e.data as Record<string, unknown>;
-  const title = ACTION_WORDS[e.action] ?? sentence(e.action.replace(/_/gu, " "));
+  const base = ACTION_WORDS[e.action] ?? sentence(e.action.replace(/_/gu, " "));
+  const to = (e.action === "share" || e.action === "unshare") && Array.isArray(data.to) ? targetsWords(data.to as string[], projectName) : undefined;
+  const title = to === undefined ? base : `${base} with ${to}`;
   const where = str(data.site);
   const project = e.machineId === undefined || e.projectId === undefined ? undefined : projectName(e.machineId, e.projectId);
   // A refusal or failure says why, in the hub's words.
@@ -524,3 +527,50 @@ export const importOutcome = (card: Pick<VaultImportCard, "state" | "imported">)
   const n = card.imported;
   return n === undefined ? "Imported into the vault" : `Imported ${String(n)} ${n === 1 ? "item" : "items"} into the vault`;
 };
+
+// ——— Used by: which bots get a bot's variable ———
+
+type Ref = { readonly machineId: string; readonly projectId: string };
+
+/** Whether a variable has a Used by: a bot's own, not an order's or a request's file. */
+export const shareable = (item: Pick<VaultItemSummary, "kind" | "scope" | "meta" | "deletedMs">): boolean =>
+  item.kind === "env" && item.scope === "project" && (item.meta as Record<string, unknown>).sink === undefined && item.deletedMs === undefined;
+
+/** A variable's Used by: its own bot only, every bot, or the bots it names. */
+export type UsedBy = "bot" | "all" | readonly Ref[];
+
+export const usedByOf = (item: Pick<VaultItemSummary, "meta">): UsedBy => {
+  const u = (item.meta as { usedBy?: unknown }).usedBy;
+  return u === "all" ? "all" : Array.isArray(u) && u.length > 0 ? (u as Ref[]) : "bot";
+};
+
+const sameRef = (a: Ref, b: Ref) => a.machineId === b.machineId && a.projectId === b.projectId;
+const listWords = (xs: readonly string[]): string => (xs.length <= 1 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1] ?? ""}`);
+
+/** Whether `r` gets the variable as `u` has it. */
+export const uses = (u: UsedBy, r: Ref): boolean => u === "all" || (u !== "bot" && u.some((x) => sameRef(x, r)));
+
+/** What vault_save takes after a tap: one of the three, or a bot ticked or unticked. */
+export const usedByAfter = (now: UsedBy, pick: "bot" | "all" | Ref): "all" | Ref[] => {
+  if (pick === "bot") return [];
+  if (pick === "all") return "all";
+  const named = now === "bot" || now === "all" ? [] : now;
+  return named.some((r) => sameRef(r, pick)) ? named.filter((r) => !sameRef(r, pick)) : [...named, { machineId: pick.machineId, projectId: pick.projectId }];
+};
+
+/** On a bot's Vault (its key, `machine/project`), a variable another bot shares with it: that bot. */
+export const sharedFrom = (key: string | undefined, item: Pick<VaultItemSummary, "machineId" | "projectId" | "scope">): Ref | undefined =>
+  key !== undefined && item.scope === "project" && item.machineId !== undefined && item.projectId !== undefined && key !== `${item.machineId}/${item.projectId}`
+    ? { machineId: item.machineId, projectId: item.projectId }
+    : undefined;
+
+/** An audit row's `to` in words: the bots, or all bots for `*`. */
+export const targetsWords = (to: readonly string[], projectName: (machineId: string, projectId: string) => string | undefined): string =>
+  to.includes("*")
+    ? "all bots"
+    : listWords(
+        to.map((t) => {
+          const [m = "", p = ""] = t.split("/");
+          return projectName(m, p) ?? p;
+        }),
+      );
