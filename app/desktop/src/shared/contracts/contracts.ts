@@ -9048,8 +9048,11 @@ export type SetupField = {
   secret?: boolean;
 };
 
-/** What a lead's setup call changed. `look` is the icon, picture or color; `env` the plain variables. */
-export type KnownSetupChangeKind = "repo_added" | "repo_removed" | "title" | "look" | "instructions" | "setup" | "env" | "archived";
+/**
+ * What a lead's setup call changed. `look` is the icon, picture or color; `env` the plain variables;
+ * `vault_shared` who uses one of its vault variables (`vault_share`).
+ */
+export type KnownSetupChangeKind = "repo_added" | "repo_removed" | "title" | "look" | "instructions" | "setup" | "env" | "archived" | "vault_shared";
 /** KnownSetupChangeKind, or a value from a newer hub. */
 export type SetupChangeKind = KnownSetupChangeKind | (string & {});
 
@@ -10702,6 +10705,7 @@ export type KnownVaultAuditAction =
   | "delete"
   | "restore"
   | "share"
+  | "unshare"
   | "import"
   | "rotate"
   | "unlock"
@@ -10969,6 +10973,11 @@ export type VaultItemSummary = {
   personId?: PersonId;
   projectId?: ProjectId;
   scope: VaultScope;
+  /**
+   * In a bot's list (`vault_list` with projectId): the bot doesn't get this variable, since that item gives the same
+   * name there (its own, or a variable shared to it earlier).
+   */
+  shadowedBy?: VaultItemId;
   /** Who changed it last: `human:<device>`, or `system` for the migration. */
   updatedBy: string;
   updatedMs: number;
@@ -11033,6 +11042,8 @@ export type VaultMeta = {
   /** The hosts it fills on (that host or a subdomain; shared-hosting suffixes as whole hosts only). */
   sites?: ShopDomain[];
   source: VaultSource;
+  /** An env variable of a bot: the other bots that get it too (`vault_share`, or Used by in the app). */
+  usedBy?: VaultUsedBy;
 };
 
 export type VaultMigration = {
@@ -11134,6 +11145,8 @@ export type VaultSaveInput = {
   secret?: boolean;
   /** A login's or address's sites: hosts, a pasted URL cut to its host by the app. */
   sites?: ShopDomain[];
+  /** A bot's variable: which other bots get it too; [] for its own bot only. Absent: unchanged. */
+  usedBy?: VaultUsedBy;
   workstreamId?: WorkstreamId;
 };
 
@@ -11227,6 +11240,9 @@ export type VaultUnlockOutput = {
   recoverySaved: boolean;
   truncated?: boolean;
 };
+
+/** A bot's variable's other users: "all" bots of the workspace, or the bots it names. Absent: its own bot only. */
+export type VaultUsedBy = "all" | ProjectRef[];
 
 /** `vault.used`: an audit row was written. vault_audit reads it. */
 export type VaultUsedData = {

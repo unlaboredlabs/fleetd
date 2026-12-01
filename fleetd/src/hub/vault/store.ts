@@ -207,6 +207,15 @@ export class VaultStore {
     return this.get(row.itemId)!;
   }
 
+  /** Writes `row`'s metadata alone (who uses a variable): its sealed value, version and AAD stay as they are. */
+  setMeta(row: ItemRow, meta: Meta, by: string, at: number): ItemRow {
+    const changed = this.db
+      .query("UPDATE vault_items SET meta = ?, updated_ms = ?, updated_by = ? WHERE item_id = ? AND version = ? AND deleted_ms IS NULL")
+      .run(JSON.stringify(meta), at, by, row.itemId, row.version);
+    if (changed.changes !== 1) throw new ToolError("failed", "The item changed meanwhile.", "Open it again and retry.");
+    return this.get(row.itemId)!;
+  }
+
   setDeleted(itemId: string, deletedMs: number | null, by: string, at: number): void {
     this.db.query("UPDATE vault_items SET deleted_ms = ?, updated_ms = ?, updated_by = ? WHERE item_id = ?").run(deletedMs, at, by, itemId);
   }

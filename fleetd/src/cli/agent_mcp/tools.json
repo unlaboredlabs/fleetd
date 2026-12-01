@@ -293,6 +293,9 @@
    "description": "Ask the human for a secret: a masked field in the chat; the value is sealed to the sink's machine, written there, and never enters a transcript. Its fingerprint arrives in a later wake. For a variable an agent asked for, sink order:<machine>:<its order>.",
    "inputSchema": {
     "properties": {
+     "anyway": {
+      "type": "boolean"
+     },
      "envName": {
       "description": "Absent: the key's.",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
@@ -2243,6 +2246,38 @@
    }
   },
   {
+   "name": "vault_share",
+   "op": "vault_share",
+   "lead": true,
+   "worker": false,
+   "browser": false,
+   "description": "Share your bot's vault variable with other bots here (titles or ids), or all; unshare stops. Their agents get it next turn, nobody sees it; the chat shows it with Undo.",
+   "inputSchema": {
+    "properties": {
+     "all": {
+      "type": "boolean"
+     },
+     "bots": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "name": {
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+      "type": "string"
+     },
+     "unshare": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "vault_import_search",
    "op": "vault_import_search",
    "lead": true,
@@ -2720,6 +2755,9 @@
    }
   },
   "request_secret": {
+   "/anyway": {
+    "expected": "a boolean"
+   },
    "/envName": {
     "expected": "a string",
     "pattern": "expected a string matching ^[A-Za-z_][A-Za-z0-9_]{0,127}$, got {got}"
@@ -3439,6 +3477,24 @@
    },
    "/note": {
     "expected": "a string"
+   }
+  },
+  "vault_share": {
+   "/all": {
+    "expected": "a boolean"
+   },
+   "/bots": {
+    "expected": "a sequence"
+   },
+   "/bots/*": {
+    "expected": "a string"
+   },
+   "/name": {
+    "expected": "a string",
+    "pattern": "expected a string matching ^[A-Za-z_][A-Za-z0-9_]{0,127}$, got {got}"
+   },
+   "/unshare": {
+    "expected": "a boolean"
    }
   },
   "vault_import_search": {

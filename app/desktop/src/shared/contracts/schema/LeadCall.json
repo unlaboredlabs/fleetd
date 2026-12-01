@@ -2547,6 +2547,20 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/VaultShareCall",
+          "description": "A lead's `vault_share`: its own bot's variable shared with other bots of the workspace, or no longer.",
+          "properties": {
+            "op": {
+              "const": "vault_share",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/VaultImportSearchCall",
           "description": "A lead's search of its person's 1Password for items to import, and its proposal (an import card in the chat).",
           "properties": {
@@ -3541,8 +3555,12 @@
       "type": "object"
     },
     "RequestSecretCall": {
-      "description": "`request_secret`: the human enters a secret in a masked field in the app; it is sealed to the sink's machine and\nwritten there (0600). The lead only ever sees its fingerprint, in a later wake.",
+      "description": "`request_secret`: the human enters a secret in a masked field in the app; it is sealed to the sink's machine and\nwritten there (0600). The lead only ever sees its fingerprint, in a later wake. A variable another\nbot of the workspace has already asks nobody: the answer's `elsewhere` names those bots, whose lead shares it\n(`vault_share`).",
       "properties": {
+        "anyway": {
+          "description": "Ask the person even though another bot has the variable (it couldn't be shared).",
+          "type": "boolean"
+        },
         "envName": {
           "$ref": "#/$defs/EnvName",
           "description": "An env: or order: sink's variable, when not the one the key names."
@@ -4754,6 +4772,36 @@
           "type": "string"
         }
       ]
+    },
+    "VaultShareCall": {
+      "description": "`vault_share` (leads only): which other bots of the workspace use one of its own bot's variables. `bots`\n(titles or bot ids) gain it, or lose it with `unshare`; `all` is every bot. Never a value. Answers `name` and\n`usedBy` (\"all\" or the bots).",
+      "properties": {
+        "all": {
+          "description": "Every bot of the workspace, instead of `bots`.",
+          "type": "boolean"
+        },
+        "bots": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "name": {
+          "$ref": "#/$defs/EnvName"
+        },
+        "unshare": {
+          "description": "Stop sharing it with `bots` (or with every bot, with `all`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
     },
     "VaultStoreCall": {
       "description": "`vault_store`: without `sealed`, the workspace's box key to seal to (nothing is stored); with it, the value\nsealed to that key, saved as a secret variable of the caller's bot. Answers its name and fingerprint, never a value.",

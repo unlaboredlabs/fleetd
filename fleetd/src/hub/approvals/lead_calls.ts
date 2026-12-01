@@ -1,10 +1,14 @@
 // The lead's calls that open and withdraw requests:
 // `gated_run`, `request_secret` and `request_withdraw`, through the lead-call registry.
-import type { HumanRequest } from "../../shared/contracts.ts";
+import type { HumanRequest, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { type LeadCaller, leadCalls } from "../lead_calls/index.ts";
+import { store } from "../store/hub_store.ts";
+import { vault } from "../vault/index.ts";
+import { holders, holdersHint } from "../vault/share.ts";
 import { approvals, GATED_DEFAULT_TIMEOUT_SEC, type GatedRunInput, type RequestSecretCall } from "./index.ts";
+import { secretEnvName } from "./sink.ts";
 
 const resultOf = (r: HumanRequest, next: string) => ({ requestId: r.requestId, state: r.state, next });
 
@@ -48,6 +52,17 @@ export async function gatedRunCall(hub: Hub, caller: LeadCaller, call: Record<st
 }
 
 /** Registers the request calls, checking a named workstream belongs to the caller's project. */
+/** The other bots that hold `name` as a variable of their own that doesn't reach `r` yet, with their titles. */
+function elsewhereFor(hub: Hub, r: ProjectRef, name: string): { machineId: string; projectId: string; title: string }[] {
+  const v = vault(hub);
+  if (v.keys.locked || v.problem !== undefined) return [];
+  const rows = v.store.select("kind = 'env' AND scope = 'project' AND env_name = ?", [name]);
+  return holders(rows, name, r).flatMap((h) => {
+    const p = store(hub).projectGet(h);
+    return p && p.archivedAt === undefined ? [{ ...h, title: p.title }] : [];
+  });
+}
+
 export function registerLeadCalls(hub: Hub): void {
   const calls = leadCalls(hub);
   calls.register("gated_run", async (caller, call) => {
@@ -65,6 +80,12 @@ export function registerLeadCalls(hub: Hub): void {
     };
     if (!(secret.key.length <= 80 && /^[a-z0-9]+(\.[a-z0-9_-]+)*$/.test(secret.key)) || secret.text.length === 0) {
       throw new ToolError("invalid", "request_secret takes a key (a dotted slug), a sink and a text.");
+    }
+    // A variable other bots of the workspace have already: their lead shares it, nobody pastes it again.
+    const name = secret.sink.startsWith("env:") || secret.sink.startsWith("order:") ? (secret.envName ?? secretEnvName(secret.key)) : undefined;
+    if (name !== undefined && call.anyway !== true) {
+      const elsewhere = elsewhereFor(hub, caller.projectRef, name);
+      if (elsewhere.length > 0) return { elsewhere, next: holdersHint(name, elsewhere.map((b) => b.title)) };
     }
     const r = await approvals(hub).requestSecret(caller.projectRef, secret);
     return resultOf(r, "carry on: the person enters it in chat, and only its fingerprint arrives in a wake.");

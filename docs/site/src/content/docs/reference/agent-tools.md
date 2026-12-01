@@ -100,6 +100,7 @@ Each tool below says when only one of them gets it.
 
 - <span id="vault_items"></span>`vault_items`: List the vault items it may use, never their values.
 - <span id="vault_store"></span>`vault_store`: Save a secret it holds as a new variable of its bot, never showing the value.
+- <span id="vault_share"></span>`vault_share`: Share one of its bot's variables with other bots of the workspace, or stop. Lead only.
 - <span id="fill_credential"></span>`fill_credential`: Fill a login field from the vault, without seeing it.
 - <span id="request_sign_in"></span>`request_sign_in`: Sign in to a site: from the vault, else through a secure form you fill in, saved to the vault.
 - <span id="fill_address"></span>`fill_address`: Fill an address form from the vault.

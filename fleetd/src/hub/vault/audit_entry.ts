@@ -10,8 +10,9 @@ export type AuditAction =
   | "update"
   | "delete"
   | "restore"
-  // Rows from before the team vault, when a person's item was shared with projects.
+  // A bot's variable shared with other bots (share.ts); before the team vault, a person's item shared with projects.
   | "share"
+  | "unshare"
   | "import"
   | "rotate"
   | "unlock"

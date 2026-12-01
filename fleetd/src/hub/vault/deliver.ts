@@ -25,6 +25,7 @@ import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { fingerprintOf } from "./fields.ts";
 import { type ItemRow, type Vault, vault } from "./index.ts";
+import { layered, sharedLayer } from "./share.ts";
 
 /** The node operations a delivery uses; tests give their own. */
 export type DeliveryPort = {
@@ -55,12 +56,6 @@ type Delivery = { itemId: string; target: string; version: number; fingerprint: 
 const projectTarget = (projectId: string) => `project:${projectId}`;
 const orderTarget = (projectId: string, order: string) => `order:${projectId}/${order}`;
 
-/** Variables by name, the first given for a name winning. */
-function layered(...layers: ItemRow[][]): Map<string, ItemRow> {
-  const out = new Map<string, ItemRow>();
-  for (const layer of layers) for (const row of layer) if (row.envName && !out.has(row.envName)) out.set(row.envName, row);
-  return out;
-}
 
 const envOf = (v: Vault, where: string, params: (string | null)[]) => v.store.select(`kind = 'env' AND ${where}`, params);
 const projectVars = (v: Vault, r: ProjectRef) => envOf(v, "scope = 'project' AND machine_id = ? AND project_id = ? AND json_extract(meta, '$.sink') IS NULL", [r.machineId, r.projectId]);
@@ -73,10 +68,18 @@ function holdersOf(hub: Hub, r: ProjectRef): ProjectRef[] {
     .filter((h) => h.projectId !== r.projectId && otherCheckouts(hub, h).some((c) => c.projectId === r.projectId));
 }
 
-/** Each project's variables as its sessions get them: its own, then its repo holders'. */
-export function projectSet(hub: Hub, r: ProjectRef): Map<string, ItemRow> {
+/** The project variables some bot shares beyond itself (share.ts): every candidate for a shared layer. */
+export const sharedVars = (v: Vault) =>
+  envOf(v, "scope = 'project' AND json_extract(meta, '$.sink') IS NULL AND json_extract(meta, '$.usedBy') IS NOT NULL", []);
+
+/**
+ * Each project's variables as its sessions get them: its own, then its repo holders', then those shared to it, then
+ * those shared to its holders (a bot's agents in its other repos get what is shared to the bot).
+ */
+export function projectSet(hub: Hub, r: ProjectRef, shared: ItemRow[] = sharedVars(vault(hub))): Map<string, ItemRow> {
   const v = vault(hub);
-  return layered(projectVars(v, r), ...holdersOf(hub, r).map((h) => projectVars(v, h)));
+  const holders = holdersOf(hub, r);
+  return layered(projectVars(v, r), ...holders.map((h) => projectVars(v, h)), sharedLayer(shared, r), ...holders.map((h) => sharedLayer(shared, h)));
 }
 
 const orderVars = (v: Vault, r: ProjectRef, order: string) =>
@@ -159,9 +162,10 @@ export class Deliveries {
         .query<{ n: number }, [string, string]>("SELECT n FROM workstreams WHERE machine_id = ? AND project_id = ? AND state = 'open'")
         .all(r.machineId, r.projectId)
         .map((x) => x.n);
+    const shared = sharedVars(v);
     for (const p of store(hub).projectsList(m)) {
       const r = { machineId: m, projectId: p.projectId };
-      out.set(projectTarget(p.projectId), projectSet(hub, r));
+      out.set(projectTarget(p.projectId), projectSet(hub, r, shared));
       // Its own open orders, and those of the bots it is a repo checkout of: their agents there read the order's file
       // under this checkout.
       const open = new Set([r, ...holdersOf(hub, r)].flatMap(openOf));

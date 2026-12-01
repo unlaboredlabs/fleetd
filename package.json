@@ -317,6 +317,7 @@
     "./hub/vault/fields": "./fleetd/src/hub/vault/fields.ts",
     "./hub/vault/fill": "./fleetd/src/hub/vault/fill.ts",
     "./hub/vault/item": "./fleetd/src/hub/vault/item.ts",
+    "./hub/vault/share": "./fleetd/src/hub/vault/share.ts",
     "./hub/wakes/schedule": "./fleetd/src/hub/wakes/schedule.ts",
     "./hub/watchdog/rules": "./fleetd/src/hub/watchdog/rules.ts",
     "./hub/watchers/checkin": "./fleetd/src/hub/watchers/checkin.ts",

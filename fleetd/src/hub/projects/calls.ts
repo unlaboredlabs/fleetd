@@ -44,6 +44,9 @@ import * as repos from "../repos/store.ts";
 import { store } from "../store/hub_store.ts";
 import { GH_AUTH_FIX, GhError } from "../train/github.ts";
 import { checkEnvName } from "../vault/fields.ts";
+import { vault } from "../vault/index.ts";
+import { setUsedBy } from "../vault/items.ts";
+import type { UsedBy } from "../vault/share.ts";
 import * as avatar from "./avatar.ts";
 import { addingGh, projectAt, requireRepoNode } from "./discover.ts";
 import * as icon from "./icon.ts";
@@ -65,7 +68,9 @@ type Before =
   | { kind: "instructions"; text?: string; base?: string }
   | { kind: "setup"; repo?: RepoName; setup?: WorktreeSetup }
   | { kind: "env"; set: { name: string; value: string }[]; remove: string[] }
-  | { kind: "archived" };
+  | { kind: "archived" }
+  // A lead's `vault_share` (vault/share_call.ts): who used the variable before, and every line the change posted.
+  | { kind: "vault_shared"; itemId: string; owner: ProjectRef; usedBy: UsedBy; lines?: ChatMessageId[] };
 
 type SetupCall = {
   archive?: boolean;
@@ -107,6 +112,27 @@ function post(hub: Hub, r: ProjectRef, text: string, before: Before, names?: str
     .query("INSERT OR REPLACE INTO project_setup_changes (message_id, machine_id, project_id, before, picture, at_ms) VALUES (?, ?, ?, ?, ?, ?)")
     .run(message.messageId, r.machineId, r.projectId, JSON.stringify(before), picture ?? null, hub.clock.now());
 }
+
+/**
+ * One change told in several chats (a variable shared by one bot with others): one line in each, every one keeping
+ * what was there before and the ids of all of them, so Undo on any one takes the change back and marks them all.
+ */
+export function postLines(hub: Hub, lines: { r: ProjectRef; text: string }[], before: Before, names: string[]): ChatMessageId[] {
+  const ids: ChatMessageId[] = [];
+  for (const { r, text } of lines) {
+    const { message } = chat(hub).add(r, { author: "system", text, setupChanged: { kind: before.kind, names } });
+    ids.push(message.messageId);
+  }
+  const kept = JSON.stringify({ ...before, lines: ids });
+  lines.forEach(({ r }, i) =>
+    hub.db.conn
+      .query("INSERT OR REPLACE INTO project_setup_changes (message_id, machine_id, project_id, before, picture, at_ms) VALUES (?, ?, ?, ?, NULL, ?)")
+      .run(ids[i]!, r.machineId, r.projectId, kept, hub.clock.now()),
+  );
+  return ids;
+}
+
+export type { Before as SetupBefore };
 
 function kept(hub: Hub, id: ChatMessageId): { before: Before; picture?: Uint8Array } | undefined {
   const row = hub.db.conn
@@ -637,6 +663,16 @@ async function restore(hub: Hub, caller: Caller, r: ProjectRef, before: Before, 
       if (missed.length > 0) throw new ToolError("failed", `These variables didn't go back: ${missed.join(", ")}.`, "Try again.");
       return undefined;
     }
+    case "vault_shared": {
+      const vt = vault(hub);
+      const row = vt.store.get(before.itemId);
+      if (!row || row.deletedMs !== undefined) return "The variable is gone from the vault.";
+      if (!vt.canEdit(vt.viewer(caller), row)) {
+        throw new ToolError("forbidden", `You can't change who uses ${row.label}.`, "Ask someone who operates its bot.");
+      }
+      setUsedBy(hub, row, before.usedBy, { viewer: vt.viewer(caller), via: "undo" });
+      return undefined;
+    }
     case "archived": {
       setArchived(db, r, undefined);
       const p = projectOf(hub, r);
@@ -672,7 +708,13 @@ export function register(tools: Registry): void {
       const next = await restore(hub, caller, r, was.before, was.picture);
       chat(hub).setSetupChanged(message, { ...item, undone: true });
       hub.db.conn.query("DELETE FROM project_setup_changes WHERE message_id = ?").run(message.messageId);
-      tell(hub, r, "quiet", `${caller.person?.name ?? caller.name} undid a setup change of yours: "${message.text ?? item.kind}". It is as it was before; make it again only if they ask.`);
+      // The same change's lines in other chats are undone with it.
+      for (const id of was.before.kind === "vault_shared" ? (was.before.lines ?? []) : []) {
+        const other = id === message.messageId ? undefined : chat(hub).byId(id);
+        if (other?.setupChanged && other.setupChanged.undone !== true) chat(hub).setSetupChanged(other, { ...other.setupChanged, undone: true });
+        hub.db.conn.query("DELETE FROM project_setup_changes WHERE message_id = ?").run(id);
+      }
+      tell(hub, was.before.kind === "vault_shared" ? was.before.owner : r, "quiet", `${caller.person?.name ?? caller.name} undid a setup change of yours: "${message.text ?? item.kind}". It is as it was before; make it again only if they ask.`);
       return { ok: true, ...(next !== undefined ? { next } : {}) };
     } finally {
       running.delete(message.messageId);

@@ -7,7 +7,8 @@ The vault keeps the logins, cards, addresses and environment variables your agen
 them in their environment, but never read the values. Every use is logged.
 
 - **Workspace vault** (Settings › Vault): logins, cards and addresses. Every bot's agents may use them.
-- **Bot variables** (Settings › Bot › Vault): environment variables for one bot's agents.
+- **Bot variables** (Settings › Bot › Vault): environment variables for one bot's agents, or for the other bots you
+  [share them with](#used-by).
 
 The phone app has the same lists, under Settings › Vault and a bot's Info › Vault.
 
@@ -51,6 +52,30 @@ agent can't use a name that changes what later sessions run, such as `LD_PRELOAD
 
 A variable set for one order wins over the bot's variable of the same name, until the order closes. See
 [Order variables](/docs/approvals-and-secrets#order-variables).
+
+## Share a variable with other bots {#used-by}
+
+A variable belongs to one bot. When other bots need the same key, set its **Used by** instead of pasting it again:
+
+- **This bot**: only its own agents get it (the default).
+- **All bots**: every bot in the workspace, including bots added later.
+- **Pick bots**: only the bots you tick.
+
+Their agents get it at their next turn. Nobody sees the value: sharing changes who receives it, not who can show it.
+
+A bot's lead can share its own bot's variable with another bot when the work needs it (`vault_share`), never beyond
+this workspace. Each share or unshare is in the variable's activity, and both bots' chats show one line with **Undo**.
+When a lead would ask you for a variable another bot has already, it's told which bot has it and asks that bot's lead
+to share it.
+
+When two variables give the same name, an agent gets, in this order:
+
+1. its order's variable,
+2. its own bot's variable,
+3. a variable shared with its bot; between two shared ones, the one added first.
+
+A bot's Vault lists the variables shared with it beside its own, and marks one it doesn't get with **Not used here**
+and the variable that wins.
 
 ## Save a login from a sign-in form {#sign-in-form}
 

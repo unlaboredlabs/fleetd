@@ -11,12 +11,13 @@ import type { Caller, Registry } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
 import { boxKey } from "../auth/box_key.ts";
 import { store as hubStore } from "../store/hub_store.ts";
-import { deliveries } from "./deliver.ts";
+import { deliveries, projectSet, sharedVars } from "./deliver.ts";
 import { FIELDS, hostOf, type VaultKind, type VaultScope } from "./fields.ts";
 import { importItems, search } from "./import.ts";
 import { type ItemRow, vault, type Viewer } from "./index.ts";
 import { deleteItem, moveItem, openToHub, restoreItem, saveItem, summary } from "./items.ts";
 import { copyTeamVars, migrationStatus } from "./migrate.ts";
+import { shadowed, sharedLayer, type UsedBy } from "./share.ts";
 
 /** Reveals one person may make in an hour. */
 export const REVEALS_PER_HOUR = 30;
@@ -68,6 +69,8 @@ export function listFor(
       [r.machineId, r.projectId],
       input.trash === true,
     );
+    // Other bots' variables shared to this one, beside its own, where its Vault tab shows them.
+    if (input.trash !== true) rows.push(...sharedLayer(sharedVars(vt), r));
   } else {
     rows = vt.store.select("scope = 'hub' OR (scope = 'person' AND person_id = ?)", [v.person ?? null], input.trash === true);
   }
@@ -91,7 +94,16 @@ export function register(tools: Registry): void {
   tools.add("vault_list", async (hub, caller, input) => {
     const v = person(hub, caller);
     await vault(hub).load();
-    return { items: listFor(hub, v, input as never).map((row) => summary(hub, v, row)) } as never;
+    const i = input as { machineId?: string; projectId?: string; trash?: boolean };
+    const rows = listFor(hub, v, input as never);
+    // In a bot's list: each variable it doesn't get because another of that name wins there (share.ts's order).
+    const lost =
+      i.machineId !== undefined && i.projectId !== undefined && i.trash !== true
+        ? shadowed(rows, projectSet(hub, { machineId: i.machineId, projectId: i.projectId }))
+        : new Map<string, string>();
+    return {
+      items: rows.map((row) => ({ ...summary(hub, v, row), ...(lost.has(row.itemId) ? { shadowedBy: lost.get(row.itemId) } : {}) })),
+    } as never;
   });
 
   tools.add("vault_get", async (hub, caller, input) => {
@@ -125,6 +137,7 @@ export function register(tools: Registry): void {
       ...(i.secret !== undefined ? { secret: i.secret === true } : {}),
       ...(i.billingAddress !== undefined ? { billingAddress: String(i.billingAddress) } : {}),
       ...(i.sealed !== undefined ? { fields: openToHub(hub, i.sealed) } : {}),
+      ...(i.usedBy !== undefined ? { usedBy: i.usedBy as UsedBy } : {}),
     });
     return { item: summary(hub, v, row) } as never;
   });
