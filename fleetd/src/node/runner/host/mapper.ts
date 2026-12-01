@@ -786,7 +786,7 @@ export class StreamMapper {
       events.push({ Item: item });
     }
     const spanStatus: SpanStatus = outcome === "Interrupted" || "Superseded" in (outcome as object) ? "cancelled" : "Completed" in (outcome as object) ? "ok" : "failed";
-    const spans = this.#spans.runEnded(runId, spanStatus, durations, now.ms);
+    const spans = this.#spans.runEnded(runId, spanStatus, durations, now.ms, usage);
     if (spans.length) events.push({ Spans: spans });
     remove(this.#openRuns, runId);
     remove(this.#steersWaiting, runId);
