@@ -1,0 +1,124 @@
+// When fleetd's sessions compact their context, and what a compaction keeps. Box side (docs/CONTRIBUTING.md "The
+// package"): the node's launch (../../sessions/index.ts) and a hosted service's box launch both take these.
+//
+// - A size: claude compacts by itself once a model call's context passes the role's `compactAt` (its auto-compact
+//   window, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), mid-turn too.
+// - A cold cache: a message that wakes a session whose prompt cache lapsed since its last model call is sent after a
+//   `/compact` (../host/mapper.ts), since the whole context would be written again at full price anyway.
+// - What it keeps: the role's instructions go to claude's summary (a PreCompact hook's output), and an agent's brief,
+//   its first message, comes back whole right after the summary (a SessionStart hook on `compact`). A session's system
+//   prompt (its standing rules and memory) is never summarized.
+import type { SessionRole } from "../../sessions/types.ts";
+
+/** Context tokens at which a role's session compacts; none for a person's own thread, which keeps claude's default. */
+export const COMPACT_AT_WHY: readonly (readonly [readonly [SessionRole, number], string])[] = [
+  [
+    ["worker", 200_000],
+    "Agents' model calls averaged 240k tokens, and 75% of what they re-read was in calls past 200k. A summary there keeps each wake's re-read small.",
+  ],
+  [
+    ["lead", 300_000],
+    "Leads ran at 430–700k tokens a call. Their rules and memory are in the system prompt, which compaction keeps whole.",
+  ],
+  [["assistant", 300_000], "As a lead with repos."],
+];
+
+/** claude compacts a call this far under its auto-compact window: its 20k of output room and its 13k buffer
+ * (claude 2.1.332's `kfo` and `$Ue`). */
+const WINDOW_ABOVE = 33_000;
+
+/** claude's auto-compact window; set, it wins over settings. */
+export const AUTO_COMPACT_WINDOW = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+/** Variables that set when claude compacts: either set in the node's environment or `claude.env` keeps the person's. */
+export const COMPACT_VARS = [AUTO_COMPACT_WINDOW, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"];
+
+export const compactAt = (role: SessionRole): number | undefined => COMPACT_AT_WHY.find(([[r]]) => r === role)?.[0][1];
+
+/** The role's auto-compact window, as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; none when `env` already says when to compact. */
+export function compactEnv(role: SessionRole, env: Record<string, string | undefined>): Record<string, string> {
+  const at = compactAt(role);
+  if (at === undefined || COMPACT_VARS.some((v) => env[v] !== undefined && env[v] !== "")) return {};
+  return { [AUTO_COMPACT_WINDOW]: String(at + WINDOW_ABOVE) };
+}
+
+/** A wake compacts first when its cache lapsed and its context had at least this many tokens: below it, a summary
+ * and the cache it starts cost about what rewriting the context does. */
+export const COLD_COMPACT_MIN_TOKENS = 100_000;
+
+/** claude cuts a hook's output past 10,000 characters; what fleetd's hooks print stays under it. */
+export const HOOK_OUTPUT_MAX = 9_500;
+
+const AGENT_KEEP = `fleetd: how to compact this agent's conversation. The summary is all you keep of it, so it must let you carry on exactly where you are, without re-reading files or redoing work.
+
+Keep word for word, quoted:
+- Your brief: the task, its goal, done-when, constraints and rules (fleetd adds the whole first message back after the summary too).
+- Every message since the brief from your lead, the person, other agents and fleetd: steers, answers to your questions, "Fix your PR", review findings, CI and merge notices. Keep their ids (S…, M…, X…) and order.
+- Decisions: what your lead or the person decided, what you decided and why, and anything you were told not to do.
+
+Keep exactly:
+- Branches and their bases; every commit you pushed (sha and subject); every PR (number, URL, base, state: open, in review, blocked, on the train, merged or closed) and what its CI last said.
+- Review findings still open, each with its path:line and what it asks; the ones you fixed and in which commit.
+- What you wait on: wait_ci URLs, Monitors and background task ids, questions to your lead, messages you expect.
+- Files you changed and why; the commands that test them and how they last ended; numbers you measured and how.
+- Dead ends: what you tried that failed, and why.
+
+Leave out: file contents, long command output and logs you already acted on, and tool results you can get again (name the path or command instead).
+
+End with "Next step:" and the one concrete thing to do next.`;
+
+const LEAD_KEEP = `fleetd: how to compact this lead's conversation. Your standing rules and memory are in your system prompt and stay whole; the summary must keep the rest of what you work from.
+
+Keep word for word, quoted:
+- The person's messages in this conversation (at least the last 20), whole, with who sent each, and a line on how you answered it.
+- Every open question: yours to the person not yet answered, and agents' questions to you (ask_lead) not yet answered.
+- Decisions the person made or you recorded (D…), and every correction they gave you.
+
+Keep exactly, for each open order (W…, its title):
+- Its brief's goal and done-when as written, its checklist and which items are done.
+- Its agents (T…, kind, state, branch, PR numbers and where each is on the train), what you last told each, and what you wait for.
+
+Keep too:
+- Orders closed since the last summary: id, title, outcome and merged PRs, one line each.
+- What you promised the person: what you'd do, report or ask, and when.
+- Automations, schedules and follow-ups you set up, with their ids.
+
+Leave out: whole tool results you can call again (agents, workstreams, artifact_read, decisions_search, automation_list, memory_read): keep only the facts you used. Leave out wake lines you already acted on.
+
+End with "Next:" and what you were doing.`;
+
+/** What claude's summary must keep, by role; none for a person's own thread. */
+export function compactInstructions(role: SessionRole): string | undefined {
+  return role === "worker" ? AGENT_KEEP : role === "lead" || role === "assistant" ? LEAD_KEEP : undefined;
+}
+
+const BRIEF_HEAD = "fleetd: your first message, whole, as you started with it. The summary above may have shortened it: follow this one.\n\n";
+const BRIEF_CUT = "\n\n[fleetd: the rest is cut here; brief_read gives your workstream's brief whole.]";
+
+/** What comes back right after a summary: the agent's first message, cut to fit a hook's output. */
+export function briefAfterCompact(first: string): string {
+  const room = HOOK_OUTPUT_MAX - BRIEF_HEAD.length;
+  const text = first.trim();
+  if (text.length <= room) return BRIEF_HEAD + text;
+  return BRIEF_HEAD + text.slice(0, room - BRIEF_CUT.length).trimEnd() + BRIEF_CUT;
+}
+
+/** The SessionStart hook's answer: the brief as context claude adds to the conversation. */
+export const briefContext = (first: string) =>
+  JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: briefAfterCompact(first) } });
+
+const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+/** A hook command that prints `text`: plain `printf`, so a box with only a shell runs it, with no file to carry. */
+const printing = (text: string) => `printf '%s\\n' ${quote(text)}`;
+
+/**
+ * The settings `hooks` that make a compaction keep the role's state: its instructions before the summary is written,
+ * and for an agent its first message (`brief`) back after it. Empty for a person's own thread.
+ */
+export function compactHooks(role: SessionRole, brief?: string): Record<string, unknown[]> {
+  const keep = compactInstructions(role);
+  if (keep === undefined) return {};
+  const hooks: Record<string, unknown[]> = { PreCompact: [{ hooks: [{ type: "command", command: printing(keep), timeout: 10 }] }] };
+  if (role === "worker" && brief !== undefined && brief.trim() !== "")
+    hooks.SessionStart = [{ matcher: "compact", hooks: [{ type: "command", command: printing(briefContext(brief)), timeout: 10 }] }];
+  return hooks;
+}

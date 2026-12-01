@@ -25,6 +25,7 @@ import { classify } from "./failure.ts";
 import { StreamMapper, systemNow, type Now } from "./mapper.ts";
 import { decodeLine } from "./protocol.ts";
 import { AcpDriver, type AcpSpec } from "./acp.ts";
+import { coldStart } from "./cold.ts";
 import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reaper.ts";
 import { ACP_ENV } from "../antigravity_spec.ts";
 
@@ -109,7 +110,7 @@ export function claudeDriver(mapper: StreamMapper): Driver {
       const decoded = decodeLine(raw);
       return decoded ? mapper.feed(decoded, now) : undefined;
     },
-    send: (runId, text, mode) => only(mapper.send(runId, text, mode)),
+    send: (runId, text, mode) => only(mapper.send(runId, text, mode, systemNow())),
     stop: () => only(mapper.stop()),
     withdraw: (runId) => {
       const input = mapper.withdraw(runId);
@@ -157,7 +158,7 @@ function acpDriver(specFile: string): Driver {
  * Rejects when it didn't start (`code` ENOENT: not there). */
 export async function startSession(program: string, args: string[], sessionId: string, marker: string, onEvent: (event: RunnerEvent) => void, mapper?: StreamMapper): Promise<Session> {
   const { [ACP_ENV]: acpSpec, ...env } = process.env;
-  const driver = acpSpec ? acpDriver(acpSpec) : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn));
+  const driver = acpSpec ? acpDriver(acpSpec) : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd())));
   const child = spawn(program, args, {
     env: { ...env, [SESSION_MARKER]: marker },
     stdio: ["pipe", "pipe", "pipe"],
