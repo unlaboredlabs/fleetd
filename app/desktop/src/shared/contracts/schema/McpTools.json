@@ -385,6 +385,10 @@
     },
     "AgentKeyInfo": {
       "properties": {
+        "app": {
+          "$ref": "#/$defs/AppBuild",
+          "description": "The phone app this device last said it runs (`app_build_report`). Absent for any other device, and from older hubs."
+        },
         "createdAt": {
           "$ref": "#/$defs/Timestamp"
         },
@@ -913,6 +917,89 @@
       "required": [
         "keyIn",
         "machines"
+      ],
+      "type": "object"
+    },
+    "AppBuild": {
+      "description": "The phone app a device runs, as it says each time it links to the workspace (`app_build_report`), so the person, the lead and agents can tell which build and update it has, and whether it still takes updates.",
+      "properties": {
+        "build": {
+          "description": "The build number (CFBundleVersion, versionCode).",
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "channel": {
+          "description": "The update channel it asks for (\"edge\" for TestFlight, \"stable\" for the App Store).",
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "newestRuntime": {
+          "description": "The newest runtime version fleetd.sh serves updates for on its channel, when it isn't this build's: over-the-air updates reach only the runtime they were made for, so this build takes no more until a newer build is installed.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "platform": {
+          "$ref": "#/$defs/PushPlatform"
+        },
+        "reportedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the workspace heard it; set by the workspace, never sent."
+        },
+        "runtime": {
+          "description": "The native runtime version (fingerprint) of the build, which an over-the-air update must match.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "update": {
+          "description": "The over-the-air update it runs, or \"embedded\" for the build's own.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "version": {
+          "description": "The app's version (\"0.9.198\").",
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "build",
+        "platform",
+        "version"
+      ],
+      "type": "object"
+    },
+    "AppBuildReportInput": {
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/AppBuild"
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "type": "object"
+    },
+    "AppBuildReportOutput": {
+      "properties": {
+        "changed": {
+          "description": "Whether it differs from what the workspace last kept for this device.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "changed"
       ],
       "type": "object"
     },
@@ -12244,6 +12331,12 @@
         "antigravity_status.output": {
           "$ref": "#/$defs/AntigravityStatusOutput"
         },
+        "app_build_report.input": {
+          "$ref": "#/$defs/AppBuildReportInput"
+        },
+        "app_build_report.output": {
+          "$ref": "#/$defs/AppBuildReportOutput"
+        },
         "app_error_report.input": {
           "$ref": "#/$defs/AppErrorReportInput"
         },
@@ -13630,6 +13723,8 @@
         "agents_list.output",
         "antigravity_status.input",
         "antigravity_status.output",
+        "app_build_report.input",
+        "app_build_report.output",
         "app_error_report.input",
         "app_error_report.output",
         "approval_answer.input",

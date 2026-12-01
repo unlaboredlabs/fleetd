@@ -198,6 +198,7 @@ import m194 from "../hub/store/migrations/202611261901_share_links.sql" with { t
 import m195 from "../hub/store/migrations/202611261915_chat_status_lines.sql" with { type: "text" };
 import m196 from "../hub/store/migrations/202611262230_memory_lines.sql" with { type: "text" };
 import m197 from "../hub/store/migrations/202611270043_task_steps.sql" with { type: "text" };
+import m198 from "../hub/store/migrations/202612011200_app_builds.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -398,4 +399,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202611261915_chat_status_lines", sql: m195 },
   { name: "202611262230_memory_lines", sql: m196 },
   { name: "202611270043_task_steps", sql: m197 },
+  { name: "202612011200_app_builds", sql: m198 },
 ];

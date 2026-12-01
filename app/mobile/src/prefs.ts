@@ -33,9 +33,11 @@ export interface Prefs {
   readonly unread: readonly Key[];
   /** By hub, the last hub state the folded Duo's capsule said (chatsBar.ts capsuleKey): said once, not at each fold or launch. */
   readonly told: Readonly<Record<HubOrigin, string>>;
+  /** The runtime version of the newer build the chats list said waits (appBuild.ts), once tapped: not said again for it. */
+  readonly newBuild: string;
 }
 
-export const noPrefs: Prefs = { pins: {}, pinsPending: [], legacyPinned: [], sections: {}, sectionsPending: [], folded: [], muted: [], read: {}, unread: [], told: {} };
+export const noPrefs: Prefs = { pins: {}, pinsPending: [], legacyPinned: [], sections: {}, sectionsPending: [], folded: [], muted: [], read: {}, unread: [], told: {}, newBuild: "" };
 
 /** The pins this phone shows for `hub`: its own, else the ones from before the hubs kept them. */
 export const pinsOf = (p: Prefs, hub: HubOrigin): readonly Key[] => p.pins[hub] ?? p.legacyPinned;
@@ -88,7 +90,9 @@ export type PrefsAction =
   /** Chats seen for the first time count as read up to what they hold. */
   | { readonly t: "seen"; readonly lastSeqs: Readonly<Record<Key, number>> }
   /** The folded Duo's capsule said this hub state (`key`). */
-  | { readonly t: "told"; readonly hub: HubOrigin; readonly key: string };
+  | { readonly t: "told"; readonly hub: HubOrigin; readonly key: string }
+  /** The list's word for the newer build of `runtime` was tapped. */
+  | { readonly t: "newBuild"; readonly runtime: string };
 
 export const reducePrefs = (p: Prefs, a: PrefsAction): Prefs => {
   switch (a.t) {
@@ -128,6 +132,8 @@ export const reducePrefs = (p: Prefs, a: PrefsAction): Prefs => {
     }
     case "told":
       return p.told[a.hub] === a.key ? p : { ...p, told: { ...p.told, [a.hub]: a.key } };
+    case "newBuild":
+      return p.newBuild === a.runtime ? p : { ...p, newBuild: a.runtime };
   }
 };
 
@@ -162,6 +168,7 @@ export const parsePrefs = (raw: unknown): Prefs => {
     read: Object.fromEntries(read),
     unread: keys(o.unread),
     told: Object.fromEntries(told),
+    newBuild: typeof o.newBuild === "string" ? o.newBuild : "",
   };
 };
 

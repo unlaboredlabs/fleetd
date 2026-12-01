@@ -20,6 +20,8 @@ import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshContr
 import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withTiming, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
+import { listSays, newBuildWords } from "../appBuild";
+import { openNewBuild, useNewBuild } from "../appBuildDevice";
 import { capsuleKey, filterChoices, filterLabel, meAvatar, meSymbol, stripSays, type FilterChoice } from "../chatsBar";
 import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
@@ -176,6 +178,17 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const [meImage, setMeImage] = useState<{ readonly key: string; readonly uri: string } | undefined>(undefined);
   const onMeImage = useCallback((uri: string) => setMeImage({ key: meKey, uri }), [meKey]);
   const meIcon = meImage?.key === meKey ? meImage.uri : undefined;
+  // This build takes no more updates: a newer one waits in TestFlight (appBuild.ts). The list says so where the hub's
+  // word goes, while the hub has nothing to say, until it is tapped once (then Settings › App version still says it);
+  // on the folded Duo, in a capsule over the list's foot, as its hub words come.
+  const newBuild = useNewBuild();
+  const build = listSays(newBuild.newest, prefs.newBuild) ? newBuildWords(newBuild.store) : undefined;
+  const onBuild = useCallback(() => {
+    haptics.select();
+    if (newBuild.newest !== undefined) dispatchPrefs({ t: "newBuild", runtime: newBuild.newest });
+    void openNewBuild(newBuild.store);
+  }, [newBuild.newest, newBuild.store]);
+  const buildTitle = strip === undefined && titleWord === undefined ? build : undefined;
   // A tap on the word opens Settings, whose Update section says what happened (UpdateFleetd.tsx), as the avatar does.
   useLayoutEffect(() => {
     const text = titleWord?.text;
@@ -187,9 +200,18 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       root.settings();
     };
     navigation.setOptions({
-      title: text ?? "",
+      title: text ?? buildTitle?.title ?? "",
       headerTitle: () =>
-        text === undefined ? null : (
+        text === undefined ? (
+          buildTitle === undefined ? null : (
+            <Pressable onPress={onBuild} accessibilityRole="link" accessibilityLabel={buildTitle.title} accessibilityHint={buildTitle.hint} hitSlop={10} style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}>
+              <Animated.View entering={FadeIn.duration(dur.base).easing(ease.snap)} style={styles.wordRow}>
+                <Icon name="newBuild" size={15} color={t.link} />
+                <Text style={[styles.word, { color: t.link }]}>{buildTitle.title}</Text>
+              </Animated.View>
+            </Pressable>
+          )
+        ) : (
           <Pressable onPress={openSettings} accessibilityRole="button" accessibilityLabel={text} accessibilityHint="Opens Settings" hitSlop={10} style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}>
             <View style={styles.wordRow}>
               {busy ? <ActivityIndicator size="small" color={t.secondary} /> : null}
@@ -198,7 +220,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
           </Pressable>
         ),
     });
-  }, [navigation, root, swiped, titleWord?.text, titleWord?.tone, titleWord?.busy, t.danger, t.secondary]);
+  }, [navigation, root, swiped, titleWord?.text, titleWord?.tone, titleWord?.busy, t.danger, t.secondary, t.link, buildTitle, onBuild]);
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -444,6 +466,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         <MeRing key={says.ring} strip={strip} reduce={reduce} still={says.ring === "still"} color={wordColor} label={kept.current.text} />
       )}
       {strip === undefined || passing === undefined ? null : <WordCapsule words={passing} color={wordColor} strip={strip} onPress={() => root.settings()} />}
+      {strip === undefined || passing !== undefined || build === undefined ? null : <BuildCapsule words={build} strip={strip} onPress={onBuild} />}
       <Toolbar filters={choices} selected={filter} label={filterLabel(filter)} onSelect={pick} />
       {sectionMenus.asking}
     </>
@@ -586,6 +609,36 @@ function WordCapsule({ words, color, strip, onPress }: { words: string; color: s
       >
         {icon === undefined ? null : <Icon name={icon} size={17} color={mark} />}
         <Text style={[type.subhead, styles.capsuleText, { color: t.label }]}>{words}</Text>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+/**
+ * The folded Duo's word for a newer build waiting (appBuild.ts), where its list has no title: the hub word's capsule,
+ * its mark and words in the link's tint, there until tapped (which opens TestFlight, or the App Store) rather than
+ * passing, and out of the way of a hub word's.
+ */
+function BuildCapsule({ words, strip, onPress }: { words: { readonly title: string; readonly hint: string }; strip: Strip; onPress: () => void }) {
+  const t = useTheme();
+  const { bottom } = useSafeAreaInsets();
+  return (
+    <Animated.View
+      entering={FadeIn.duration(dur.base).easing(ease.snap)}
+      exiting={FadeOut.duration(dur.base).easing(ease.snap)}
+      pointerEvents="box-none"
+      style={[styles.capsuleAt, { left: strip.left, right: strip.right, bottom: bottom + space.md }]}
+    >
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="link"
+        accessibilityLabel={words.title}
+        accessibilityHint={words.hint}
+        hitSlop={8}
+        style={({ pressed }) => [styles.capsule, { backgroundColor: t.dark ? t.lifted : t.cell, opacity: pressed ? 0.7 : 1 }]}
+      >
+        <Icon name="newBuild" size={17} color={t.link} />
+        <Text style={[type.subhead, styles.capsuleText, { color: t.link }]}>{words.title}</Text>
       </Pressable>
     </Animated.View>
   );

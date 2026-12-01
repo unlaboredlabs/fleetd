@@ -413,6 +413,8 @@ export type AgentBlock = {
 };
 
 export type AgentKeyInfo = {
+  /** The phone app this device last said it runs (`app_build_report`). Absent for any other device, and from older hubs. */
+  app?: AppBuild;
   createdAt: Timestamp;
   grants: Grant[];
   keyId: string;
@@ -745,6 +747,40 @@ export type AppErrorReportInput = {
 export type AppErrorReportOutput = {
   /** How many went into the workspace's log. */
   kept: number;
+};
+
+/**
+ * The phone app a device runs, as it says each time it links to the workspace (`app_build_report`), so the person,
+ * the lead and agents can tell which build and update it has, and whether it still takes updates.
+ */
+export type AppBuild = {
+  /** The build number (CFBundleVersion, versionCode). */
+  build: string;
+  /** The update channel it asks for ("edge" for TestFlight, "stable" for the App Store). */
+  channel?: string;
+  /**
+   * The newest runtime version fleetd.sh serves updates for on its channel, when it isn't this build's: over-the-air
+   * updates reach only the runtime they were made for, so this build takes no more until a newer build is installed.
+   */
+  newestRuntime?: string;
+  platform: PushPlatform;
+  /** When the workspace heard it; set by the workspace, never sent. */
+  reportedAt?: Timestamp;
+  /** The native runtime version (fingerprint) of the build, which an over-the-air update must match. */
+  runtime?: string;
+  /** The over-the-air update it runs, or "embedded" for the build's own. */
+  update?: string;
+  /** The app's version ("0.9.198"). */
+  version: string;
+};
+
+export type AppBuildReportInput = {
+  app: AppBuild;
+};
+
+export type AppBuildReportOutput = {
+  /** Whether it differs from what the workspace last kept for this device. */
+  changed: boolean;
 };
 
 /**
@@ -11583,6 +11619,7 @@ export interface ToolMap {
   agent_work: { input: AgentWorkInput; output: AgentWorkOutput };
   agents_list: { input: AgentsListInput; output: AgentsListOutput };
   antigravity_status: { input: AntigravityStatusInput; output: AntigravityStatusOutput };
+  app_build_report: { input: AppBuildReportInput; output: AppBuildReportOutput };
   app_error_report: { input: AppErrorReportInput; output: AppErrorReportOutput };
   approval_answer: { input: ApprovalAnswerInput; output: ApprovalAnswerOutput };
   artifact_get: { input: ArtifactGetInput; output: ArtifactGetOutput };

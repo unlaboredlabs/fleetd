@@ -44,9 +44,11 @@ describe("the link's indicator", () => {
 
   it("is the chat list's title, which has none while there is nothing to say (hubWord.ts), with the spinner beside its words while it dials", () => {
     const chats = files.find(([name]) => name === "screens/Chats.tsx")?.[1] ?? "";
-    expect(chats).toContain('title: text ?? ""');
+    // With no word from the hub, a newer build waiting in TestFlight may stand there (appBuild.ts), else nothing.
+    expect(chats).toContain('title: text ?? buildTitle?.title ?? ""');
+    expect(chats).toMatch(/headerTitle: \(\) =>\s+text === undefined \? \(\s+buildTitle === undefined \? null : \(\s+<Pressable onPress=\{onBuild\}/u);
     // A tap on the word opens Settings, where Update says what happened.
-    expect(chats).toMatch(/headerTitle: \(\) =>\s+text === undefined \? null : \(\s+<Pressable onPress=\{openSettings\}/u);
+    expect(chats).toMatch(/\) : \(\s+<Pressable onPress=\{openSettings\}/u);
     expect(chats).toContain('meAvatar(state.meName, paired.hubName, link === undefined ? "live" : state.hub.phase, link?.restart === true ? link.text : undefined)');
     expect(chats).toContain('{busy ? <ActivityIndicator size="small" color={t.secondary} /> : null}');
   });

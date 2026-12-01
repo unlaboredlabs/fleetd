@@ -1,5 +1,7 @@
 // `fleetd invite` and `fleetd people`: the hub's people, from the hub machine. Like
 // `hub key`, they open the hub home's database directly, so the hub need not be running.
+import { appWords } from "../hub/app_builds/tools.ts";
+import type { AppBuild } from "../shared/contracts.ts";
 import { systemClock } from "../shared/clock.ts";
 import { ArgError, parse, type Parsed } from "./args.ts";
 import { resolveHome } from "./common.ts";
@@ -136,12 +138,30 @@ export function peopleCommand(argv: string[], home?: string): CliResult | Promis
 
 function listAll(db: Db): string {
   const keys = listKeys(db);
+  const apps = appLines(db);
   let out = "";
   for (const person of listPeople(db, false)) {
     out += `${person.personId}  ${person.name}  ${person.role}\n`;
     const devices = keys.filter((k) => k.kind === "human" && k.revokedAt === undefined && k.person?.personId === person.personId);
     if (devices.length === 0) out += "    no devices yet\n";
-    for (const k of devices) out += `    ${k.keyId}  ${k.name}  last used ${k.lastUsedAt ?? "never"}\n`;
+    for (const k of devices) {
+      out += `    ${k.keyId}  ${k.name}  last used ${k.lastUsedAt ?? "never"}\n`;
+      const app = apps.get(k.keyId);
+      if (app !== undefined) out += `      ${app}\n`;
+    }
+  }
+  return out;
+}
+
+/** Each device's phone app as it last said (hub/app_builds), as its log line says it; none on a hub from before. */
+function appLines(db: Db): Map<string, string> {
+  const out = new Map<string, string>();
+  try {
+    for (const r of db.conn.query<{ key_id: string; app: string; reported_ms: number }, []>("SELECT key_id, app, reported_ms FROM app_builds").all()) {
+      out.set(r.key_id, `app ${appWords(JSON.parse(r.app) as AppBuild)}, said ${new Date(r.reported_ms).toISOString()}`);
+    }
+  } catch {
+    // No table yet, or a row this fleetd can't read.
   }
   return out;
 }

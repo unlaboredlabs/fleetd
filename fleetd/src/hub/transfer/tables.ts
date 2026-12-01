@@ -180,6 +180,7 @@ export const REBUILT: Record<string, string> = {
 /** The tables that stay behind, each with why. */
 export const LEFT_OUT: Record<string, string> = {
   agent_keys: "keys and device sign-ins: people sign in again, agents get new keys",
+  app_builds: "the phone app each device key last reported: it says so again when it links to the new workspace",
   attachment_uploads: "uploads that hadn't finished; their pieces stay behind too",
   enroll_tokens: "open join codes for machines",
   hosted_removed: "which bots were told, once, that fleetd removed hosted sandboxes and local VMs",

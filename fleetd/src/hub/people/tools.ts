@@ -3,6 +3,7 @@
 // devices, or anyone's for an owner or admin. A person's own picture and name are avatar.ts's and name.ts's.
 import type { AgentKeyInfo, Grant, HubRole, Person, Role } from "../../shared/contracts.ts";
 import { internalError, ToolError } from "../../shared/errors.ts";
+import { withApps } from "../app_builds/tools.ts";
 import { allows } from "../auth/index.ts";
 import { isHuman } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
@@ -60,7 +61,7 @@ export function register(tools: Registry): void {
       (key) => admin || (me !== undefined && key.person?.personId === me),
     );
     return {
-      devices,
+      devices: withApps(hub, devices),
       invites: admin ? pairCodes(hub).invites(false) : [],
       ...(me === undefined ? {} : { me }),
       people: list,
