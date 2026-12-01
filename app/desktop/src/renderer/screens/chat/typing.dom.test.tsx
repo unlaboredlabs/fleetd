@@ -45,10 +45,10 @@ const layout = () => {
   });
 };
 
-/** The chat of a project whose lead is at work, with a few messages either way. */
+/** The chat of a project whose lead is at work on your newest message, with a few messages either way. */
 const mount = async () => {
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
-  const messages = Array.from({ length: 8 }, (_, i) => ({
+  const messages = Array.from({ length: 9 }, (_, i) => ({
     messageId: `m${i + 1}`,
     projectRef: project,
     seq: i + 1,
@@ -112,7 +112,8 @@ it("renders the composer and nothing else while you type", async () => {
   // The screen is all there, so a render of any of it below would count.
   for (const name of EXPENSIVE) expect(renders.counts.get(name), name).toBeGreaterThan(0);
   expect(host.querySelectorAll("[data-index]").length).toBeGreaterThanOrEqual(8);
-  // The lead at work: its bot at the chat's end says its step (WakeRow.tsx), which typing mustn't draw again either.
+  // The lead at work on your message: its bot at the chat's end says its step (WakeRow.tsx), which typing mustn't draw
+  // again either.
   expect(host.querySelector("[data-wake]")).not.toBeNull();
 
   const box = host.querySelector<HTMLTextAreaElement>("textarea[aria-label^='Message']");

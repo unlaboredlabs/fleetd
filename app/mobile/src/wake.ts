@@ -5,7 +5,7 @@
 // Status's blocked reason); whether this turn began with a start and has no reply yet is held
 // here, one record for the app, so the thread's row, the turn line and every list's bot agree. Pure, so it is
 // unit-tested.
-import { askedAt, ColdTurns, endedAt, heldWords, replied, START_STALE_MS, startOf, waitingFor, wakeOf, type Wake } from "./desktop";
+import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, replied, START_STALE_MS, startOf, waitingFor, wakeOf, type Wake, type WakeIn } from "./desktop";
 import type { Key, State } from "./store";
 import { leadActivityOf, leadActivitySinceOf } from "./turn";
 
@@ -16,12 +16,17 @@ const cold = new ColdTurns();
  * a turn of its lead ends after your message (`turnEnded`). `nowMs`, this device's clock: a wait for a start long past
  * shows nothing.
  */
-export const wakeIn = (
-  s: Pick<State, "chatStates" | "leadActivity"> & Partial<Pick<State, "chats" | "sends" | "turnEnded" | "skewMs" | "hub" | "blocked" | "leadActivitySince" | "machines">>,
-  key: Key,
-  writing = false,
-  nowMs = Date.now(),
-): Wake | undefined => {
+export const wakeIn = (s: WaitState, key: Key, writing = false, nowMs = Date.now()): Wake | undefined => wakeOf(waitIn(s, key, writing, nowMs));
+
+/**
+ * The wait as the thread shows it, the bot in the reply's place (shared/wake.ts chatWake): only while your message waits
+ * on a reply, never on the lead's own turns.
+ */
+export const chatWakeIn = (s: WaitState, key: Key, writing = false, nowMs = Date.now()): Wake | undefined => chatWake(waitIn(s, key, writing, nowMs));
+
+type WaitState = Pick<State, "chatStates" | "leadActivity"> & Partial<Pick<State, "chats" | "sends" | "turnEnded" | "skewMs" | "hub" | "blocked" | "leadActivitySince" | "machines">>;
+
+const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn => {
   const chat = s.chatStates[key];
   const working = chat?.leadWorking === true;
   const activity = leadActivityOf(s, key);
@@ -35,7 +40,10 @@ export const wakeIn = (
   const newest = messages?.findLast((m) => m.author === "human" || m.author === "lead");
   const leadWaiting = newest?.author === "human" ? s.chats?.[key]?.leadWaiting?.[newest.messageId] : undefined;
   const stale = asked !== undefined && nowMs + (s.skewMs ?? 0) - asked >= START_STALE_MS;
-  return wakeOf({
+  const ended = endedAt(chat?.leadIdleAt, s.turnEnded?.[key]);
+  // A quiet turn on your message: the hub asks the lead again, due until FOLLOW_UP_MS on the hub's clock.
+  const followUpBy = followUpUntil(messages, asked, ended);
+  return {
     asleep: chat?.leadAsleep === true,
     working,
     activity,
@@ -46,7 +54,8 @@ export const wakeIn = (
     waiting,
     // When the lead last stopped: the hub's word (the chat state's leadIdleAt, which a snapshot and the cache keep), or a
     // stop seen here.
-    endedAt: endedAt(chat?.leadIdleAt, s.turnEnded?.[key]),
+    endedAt: ended,
+    followUp: followUpBy !== undefined && nowMs + (s.skewMs ?? 0) < followUpBy,
     idleKnown: chat?.leadIdleAt !== undefined,
     held: heldWords({ leadWaiting }),
     blocked: heldWords({ blocked: s.blocked?.[key] }),
@@ -54,19 +63,24 @@ export const wakeIn = (
     stale,
     // Its machine offline: "Machine offline" in one line, not dots that keep moving (S9).
     offline: s.machines?.some((m) => m.machineId === key.slice(0, key.indexOf("/")) && m.status === "offline") === true,
-  });
+  };
 };
 
 /**
  * When the wait in `key`'s chat for its lead to start goes stale (this device's epoch ms): the parent that draws the
  * thread draws again then, as nothing else may change. Undefined when no such wait runs.
  */
-export const staleAt = (s: Pick<State, "chatStates"> & Partial<Pick<State, "chats" | "sends" | "skewMs">>, key: Key): number | undefined => {
-  if (s.chatStates[key]?.leadWorking === true || (s.sends?.[key]?.length ?? 0) > 0) return undefined;
+export const staleAt = (s: Pick<State, "chatStates"> & Partial<Pick<State, "chats" | "sends" | "skewMs" | "turnEnded">>, key: Key, nowMs = Date.now()): number | undefined => {
+  const chat = s.chatStates[key];
+  if (chat?.leadWorking === true || (s.sends?.[key]?.length ?? 0) > 0) return undefined;
   const messages = s.chats?.[key]?.messages;
   const asked = askedAt(messages);
   if (asked === undefined || !waitingFor(messages, false)) return undefined;
-  return asked + START_STALE_MS - (s.skewMs ?? 0);
+  const skew = s.skewMs ?? 0;
+  // The hub's ask again after a quiet turn on it stops being due first (FOLLOW_UP_MS): drawn again then too.
+  const followUpBy = followUpUntil(messages, asked, endedAt(chat?.leadIdleAt, s.turnEnded?.[key]));
+  const stale = asked + START_STALE_MS - skew;
+  return followUpBy !== undefined && followUpBy - skew > nowMs ? Math.min(followUpBy - skew, stale) : stale;
 };
 
 /** What a bot in a list shows of it (botStateOf's `asleep` and `start`). */

@@ -11,6 +11,12 @@
 //   failed try that goes again in 9 s.
 // - wake-stale: you asked 3 s ago, and the hub's start says it began 42 min before (W836, a start it kept from long
 //   before your message): the wait counts from your message, never "Still waking up 42m 40s".
+// - wake-quiet: a chat with nothing of yours waiting, and the lead woken four times by background news, each turn
+//   ending quietly (0.3 s to 1.5 s): the chat shows no row for them, and its messages never move.
+// - wake-reply: a chat in use, not a cloud one: send the ask and the lead thinks, reads, and replies 3 s later. The
+//   bot's slot comes with your message, the bot in it 0.4 s on, and the reply takes its place.
+// - wake-writing: you asked, and the lead's reply streams with its words counted ("Writing… 48 words") for 4 s, then
+//   lands: the count changes in place, and the row turns into the reply where it stood.
 import { firstProject, writeChat, type Ref } from "../kit/chat.ts";
 import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
@@ -71,11 +77,12 @@ const scene = (base: Fixture, name: string, note: string) => {
 };
 
 /** The chat as it stands: the earlier talk, then `more`; the chat state asleep, or at work. */
-const chatOf = (f: Fixture, ref: Ref, more: { text: string; author: "human" }[], state: { asleep: boolean; working: boolean }) => {
+const chatOf = (f: Fixture, ref: Ref, more: { text: string; author: "human"; minutesAgo?: number }[], state: { asleep: boolean; working: boolean }, long = false) => {
   const written = writeChat(
     f,
     ref,
     [
+      ...(long ? EARLIER : []),
       { author: "human", text: "Morning. Is the receipts fix out?", minutesAgo: 62 },
       { author: "lead", text: "Yes, #84 merged at 9:12 and receipts show the VAT number under the total.", minutesAgo: 61 },
       ...more,
@@ -88,6 +95,18 @@ const chatOf = (f: Fixture, ref: Ref, more: { text: string; author: "human" }[],
   if (mine !== undefined && state.asleep) mine["leadAsleep"] = true;
   return written;
 };
+
+/** A morning's talk before it, so the chat fills the window and sits at its end, as a chat in use does. */
+const EARLIER: { text: string; author: "human" | "lead"; minutesAgo: number }[] = [
+  { author: "human", text: "What's left before the release?", minutesAgo: 180 },
+  { author: "lead", text: "Two PRs: the receipts' VAT line (#84) and the sign-in page's copy (#86). Both are in review.", minutesAgo: 179 },
+  { author: "human", text: "Can the copy one wait?", minutesAgo: 150 },
+  { author: "lead", text: "Yes. It only changes words on the sign-in page, nothing depends on it. I'll hold it until after the release.", minutesAgo: 149 },
+  { author: "human", text: "And the flaky checkout test?", minutesAgo: 120 },
+  { author: "lead", text: "Fixed in #85: it waited on a fixed 2 s timer for the payment sheet. It now waits for the sheet itself, and passed 50 runs in a row.", minutesAgo: 119 },
+  { author: "human", text: "Great, thanks.", minutesAgo: 90 },
+  { author: "lead", text: "Anytime. I'll tell you when #84 lands.", minutesAgo: 89 },
+];
 
 const starting = (iso: (ms: number) => string, step: Step, startedMs: number, sinceMs: number, failed?: JsonObject): JsonObject => ({
   status: "starting",
@@ -158,6 +177,102 @@ const moment = (base: Fixture, name: string, note: string, lane: (iso: (ms: numb
   return f;
 };
 
+/** The lead's background turns in wake-quiet, ms after the chat opens: when each starts and ends. */
+export const QUIET_TURNS: readonly (readonly [number, number])[] = [
+  [1_500, 2_700],
+  [4_000, 4_300],
+  [5_500, 7_000],
+  [8_500, 9_100],
+];
+
+/** A chat with nothing of yours to answer, and its lead woken by news and back to rest with nothing to say. */
+const quiet = (base: Fixture, name: string, note: string): Fixture => {
+  const { f, ref, frame, iso } = scene(base, name, note);
+  const earlier = chatOf(f, ref, [], { asleep: false, working: false }, true);
+  f.live = [frame(undefined)];
+  let events = 900;
+  const turn = (leadWorking: boolean, ms: number): JsonObject => ({
+    seq: ++events,
+    at: iso(ms),
+    type: "chat.waiting",
+    summary: "The lead's turn",
+    ...ref,
+    data: { projectRef: { ...ref }, needsYou: false, leadWorking, lastSeq: earlier.length, lastMessageAt: iso(-61 * 60_000), ...(leadWorking ? {} : { leadIdleAt: iso(ms) }) },
+  });
+  for (const [from, to] of QUIET_TURNS) {
+    f.later(from, "event", turn(true, from));
+    f.later(from, "live", frame({ status: "working", activity: { activity: { kind: "thinking" }, since: iso(from) } }, from));
+    f.later(to, "event", turn(false, to));
+    f.later(to, "live", frame({ status: "idle" }, to));
+  }
+  return f;
+};
+
+/** When wake-writing's reply lands, ms after the chat opens; its words are counted every WRITING_STEP_MS until then. */
+export const WRITING_ENDS = 4_000;
+const WRITING_STEP_MS = 150;
+
+/** You asked, and the lead's reply streams with its words counted, then lands. */
+const writing = (base: Fixture, name: string, note: string): Fixture => {
+  const { f, ref, frame, iso } = scene(base, name, note);
+  const earlier = chatOf(f, ref, [{ author: "human", text: ASK, minutesAgo: 0.2 }], { asleep: false, working: true }, true);
+  const seq = earlier.length + 1;
+  const reply = (text: string, state: "final" | "streaming"): JsonObject => ({
+    messageId: `m${String(seq)}`,
+    projectRef: { ...ref },
+    seq,
+    author: "lead",
+    text,
+    attachments: [],
+    createdAt: iso(-1_000),
+    state,
+  });
+  let events = 900;
+  const event = (type: string, data: JsonObject, ms: number): JsonObject => ({ seq: ++events, at: iso(ms), type, summary: "In the chat", ...ref, data });
+  const said = (m: JsonObject, ms: number) => event("chat.message", { projectRef: { ...ref }, messageId: m["messageId"] ?? "", seq: m["seq"] ?? 0, author: "lead", state: m["state"] ?? "", message: m }, ms);
+  const writingAt = (words: number, ms: number) => frame({ status: "working", activity: { activity: { kind: "writing", ...(words > 0 ? { words } : {}) }, since: iso(-1_000) } }, ms);
+  f.live = [writingAt(0, 0)];
+  f.later(300, "event", said(reply("", "streaming"), 300));
+  const total = REPLY.split(/\s+/u).length;
+  for (let ms = 600; ms < WRITING_ENDS; ms += WRITING_STEP_MS) f.later(ms, "live", writingAt(Math.round((total * (ms - 300)) / (WRITING_ENDS - 300)), ms));
+  f.later(WRITING_ENDS, "event", said(reply(REPLY, "final"), WRITING_ENDS));
+  f.later(WRITING_ENDS + 100, "event", event("chat.waiting", { projectRef: { ...ref }, needsYou: false, leadWorking: false, lastSeq: seq, lastMessageAt: iso(WRITING_ENDS), leadIdleAt: iso(WRITING_ENDS + 100) }, WRITING_ENDS + 100));
+  f.later(WRITING_ENDS + 100, "live", frame({ status: "idle" }, WRITING_ENDS + 100));
+  return f;
+};
+
+/** When wake-reply's lead starts, reads, and replies, ms after your send. */
+export const REPLY_AT = { think: 200, read: 900, reply: 3_000 } as const;
+
+/** You send the ask in a chat in use, and the lead, awake, replies a few seconds later. */
+const reply = (base: Fixture, name: string, note: string): Fixture => {
+  const { f, ref, frame, iso } = scene(base, name, note);
+  const earlier = chatOf(f, ref, [], { asleep: false, working: false }, true);
+  f.live = [frame(undefined)];
+  const projectRef = { ...ref };
+  const mine = { messageId: `m${String(earlier.length + 1)}`, projectRef: { ...ref }, seq: earlier.length + 1, author: "human", text: ASK, attachments: [], createdAt: iso(0), state: "final", by: "laptop", clientRequestId: "wake-1", delivery: "queued" };
+  const lead = earlier.length + 2;
+  const answer = { messageId: `m${String(lead)}`, projectRef: { ...ref }, seq: lead, author: "lead", text: REPLY, attachments: [], createdAt: iso(REPLY_AT.reply), state: "final" };
+  let events = 900;
+  const event = (type: string, data: JsonObject, ms: number): JsonObject => ({ seq: ++events, at: iso(ms), type, summary: "In the chat", ...ref, data });
+  const turn = (leadWorking: boolean, ms: number) => event("chat.waiting", { projectRef: { ...ref }, needsYou: false, leadWorking, lastSeq: leadWorking ? lead - 1 : lead, lastMessageAt: iso(ms), ...(leadWorking ? {} : { leadIdleAt: iso(ms) }) }, ms);
+  const working = (activity: JsonObject, ms: number) => frame({ status: "working", activity: { activity, since: iso(ms) } }, ms);
+  f.answer("chat_send", { text: ASK }, { message: mine });
+  f.then("chat_send", { text: ASK }, {
+    frames: [
+      { ms: REPLY_AT.think, kind: "event", payload: turn(true, REPLY_AT.think) },
+      { ms: REPLY_AT.think, kind: "live", payload: working({ kind: "thinking" }, REPLY_AT.think) },
+      { ms: REPLY_AT.read, kind: "live", payload: working({ kind: "tool", name: "Read", detail: "src/checkout/Photos.tsx" }, REPLY_AT.read) },
+      { ms: REPLY_AT.reply, kind: "event", payload: event("chat.message", { projectRef: { ...ref }, messageId: answer.messageId, seq: lead, author: "lead", state: "final", message: answer }, REPLY_AT.reply) },
+      { ms: REPLY_AT.reply + 100, kind: "event", payload: turn(false, REPLY_AT.reply + 100) },
+      { ms: REPLY_AT.reply + 100, kind: "live", payload: frame({ status: "idle" }, REPLY_AT.reply + 100) },
+    ],
+  });
+  const state = { projectRef: { ...projectRef }, needsYou: false, leadWorking: false, lastSeq: lead, lastMessageAt: f.now };
+  for (let after = 0; after <= lead; after++) f.answer("chat_history", { projectRef: { ...projectRef }, after }, { messages: [], moreBefore: after > 0, moreAfter: false, state });
+  return f;
+};
+
 export default defineGroup({
   fixtures: (base) => [
     send(base("typical"), "wake-asleep", "A cloud bot asleep with its computer; send the ask and its computer starts in about 15 s, then its lead replies at about 20 s.", "normal"),
@@ -168,6 +283,9 @@ export default defineGroup({
     moment(base("typical"), "wake-failed", "A cloud bot's computer that fleetd's computers refused; the cloud tries again in 9 s by itself.", (iso) =>
       starting(iso, "box", -10_000, -1_000, { reason: REASON, retryAt: iso(9_000) }),
     ),
+    quiet(base("typical"), "wake-quiet", "A chat with nothing of yours waiting, whose lead four background turns wake and end quietly."),
+    reply(base("typical"), "wake-reply", "A chat in use: send the ask and the lead thinks, reads a file, and replies 3 s later."),
+    writing(base("typical"), "wake-writing", "You asked, and the lead's reply streams with its words counted for 4 s, then lands."),
     moment(base("typical"), "wake-stale", "A cloud bot waking for an ask sent 3 s ago, whose workspace says its start began 42 min before.", (iso) => starting(iso, "box", -(42 * 60 + 40) * 1000, -3_000), 0.05),
   ],
 });

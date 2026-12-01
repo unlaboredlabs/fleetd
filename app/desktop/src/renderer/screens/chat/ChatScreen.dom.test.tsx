@@ -182,9 +182,9 @@ it("says only that it is blocked when the hub gave no reason, and nothing when i
   expect(line()).toBeNull();
 });
 
-// W949: the lead's step in plain words beside its bot in the reply's place, for the whole turn, its reply answered or
-// not; never in the island over the composer as well.
-it("says what the lead is doing beside its bot at the chat's end, in plain words, after its reply too", async () => {
+// Once its reply is in, the lead's turn is its own: the bot in the reply's place has gone (the reply took it), and
+// nothing over the composer comes and goes with its turns either; only its avatar by its name in the title says it.
+it("says nothing in the chat of the lead's turn after its reply: no bot at the chat's end, no island", async () => {
   layout();
   const reading = { activity: { kind: "read" as const, path: "src/checkout/summary/rounding/half-cent-edge-cases.ts" }, since: AT };
   const messages = [
@@ -192,13 +192,11 @@ it("says what the lead is doing beside its bot at the chat's end, in plain words
     { messageId: "m2", projectRef: project, seq: 2, author: "lead", state: "final", text: "On it.", createdAt: AT },
   ];
   await mount({ state: "working" }, liveLane(leadLaneId(project), "working", { activity: reading }), { messages });
-  const row = host.querySelector("[data-index] [data-wake]");
-  expect(row?.getAttribute("data-wake")).toBe("working");
-  // The file by its name, never its path; a button that opens the turn's steps.
-  expect(row?.getAttribute("aria-label")).toBe("Reading half-cent-edge-cases.ts");
-  expect(row?.querySelector("button")).not.toBeNull();
-  expect(row?.textContent).not.toContain("src/checkout");
-  expect(host.querySelector("[data-band] > [data-island]")).toBeNull();
+  expect(host.querySelector("[data-wake]")).toBeNull();
+  await act(() => new Promise((done) => setTimeout(done, 1100)));
+  expect(host.querySelector("[data-wake]")).toBeNull();
+  expect(island()).toBeNull();
+  expect(host.textContent).not.toContain("half-cent-edge-cases");
 });
 
 // T6171's find on the cloud (2026-11-27): "Done in 18s · 1 agent" showed on the reply that closed an order, live, and
@@ -231,25 +229,27 @@ const island = () => host.querySelector("[data-band] > [data-island]");
 // The human's screenshot (2026-11-15): "start", then "1-16" sent as a steer while the turn ran, nothing from the lead
 // yet. The composer showed Stop and "It reads this at its next step.", the band over it nothing at all: the island
 // said only a step with more words than "Working", so a turn with none (or only thinking) drew no island.
-it("shows the lead at work whenever the composer shows Stop: its bot at the chat's end, with a word for its step", async () => {
+it("shows the lead at work with Stop: its bot while your message waits, and nothing over the composer on its own turns", async () => {
   layout();
   const human = (seq: number, text: string, delivery: string) => ({ messageId: `m${String(seq)}`, projectRef: project, seq, author: "human", state: "final", text, createdAt: AT, delivery });
-  // The lead answered and works on: the bot stays in the reply's place for the rest of the turn.
+  // The lead answered and works on: its own turn now, which only its avatar in the title says.
   const answered = (seq: number) => ({ messageId: `m${String(seq)}`, projectRef: project, seq, author: "lead", state: "final", text: "On it.", createdAt: AT });
   const steered = [human(1, "start", "turn"), human(2, "1-16", "steer"), answered(3)];
   const asked = [human(1, "Add dark mode", "turn"), answered(2)];
-  const states: readonly [string, Parameters<typeof mount>[1], Parameters<typeof mount>[2], string][] = [
-    ["a turn with no step yet, after a steer", undefined, { working: true, messages: steered }, "Thinking"],
-    ["a turn with no step yet", undefined, { working: true, messages: asked }, "Thinking"],
-    ["a lane at work with no activity", liveLane(leadLaneId(project), "working"), { messages: asked }, "Thinking"],
-    ["thinking", liveLane(leadLaneId(project), "working", { activity: { activity: { kind: "thinking" }, since: AT } }), { messages: asked }, "Thinking"],
-    ["writing", liveLane(leadLaneId(project), "working", { activity: { activity: { kind: "writing" }, since: AT } }), { messages: asked }, "Writing"],
+  const waits = [answered(1), human(2, "Add dark mode", "turn")];
+  const states: readonly [string, Parameters<typeof mount>[1], Parameters<typeof mount>[2], string | undefined][] = [
+    ["a turn with no step yet, after a steer", undefined, { working: true, messages: steered }, undefined],
+    ["a turn with no step yet", undefined, { working: true, messages: asked }, undefined],
+    ["a lane at work with no activity", liveLane(leadLaneId(project), "working"), { messages: asked }, undefined],
+    ["thinking", liveLane(leadLaneId(project), "working", { activity: { activity: { kind: "thinking" }, since: AT } }), { messages: asked }, undefined],
+    ["your message waiting, thinking", liveLane(leadLaneId(project), "working", { activity: { activity: { kind: "thinking" }, since: AT } }), { messages: waits }, "Thinking"],
+    ["your message waiting, writing", liveLane(leadLaneId(project), "working", { activity: { activity: { kind: "writing" }, since: AT } }), { messages: waits }, "Writing"],
   ];
   for (const [state, lead, at, words] of states) {
     await mount({ state: "working" }, lead, at);
     expect(stop(), state).not.toBeNull();
     expect(host.querySelector("[data-index] [data-wake]")?.getAttribute("aria-label"), state).toBe(words);
-    // One sign of it: the island over the composer doesn't say it again.
+    // Never the island over the composer as well, nor instead.
     expect(island(), state).toBeNull();
     act(() => root?.unmount());
   }

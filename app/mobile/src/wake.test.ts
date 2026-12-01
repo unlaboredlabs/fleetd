@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { botOf } from "./botState";
-import { leadLaneId, tryAgainNow } from "./desktop";
+import { FOLLOW_UP_MS, leadLaneId, tryAgainNow } from "./desktop";
 import { initial, reduce, type State } from "./store";
-import { staleAt, wakeIn } from "./wake";
+import { chatWakeIn, staleAt, wakeIn } from "./wake";
 
 const ref = { machineId: "devbox", projectId: "w1" };
 const KEY = "devbox/w1";
@@ -109,10 +109,33 @@ describe("a cloud bot waking on the phone", () => {
       ({ t: "frame", frame: { t: "event", event: { seq: 2, at, type: "chat.waiting", summary: "", data: { projectRef: r, needsYou: false, leadWorking, lastSeq: 1 } } }, nowMs: t0 }) as never;
     s = reduce(s, event(true, "2026-11-22T10:00:01.000Z"));
     expect(wakeIn(s, k, false, t0 + 1_500)).toEqual({ phase: "thinking" });
-    // Its turn ends with no reply (a quiet one): gone, and it stays gone.
+    expect(chatWakeIn(s, k, false, t0 + 1_500)).toEqual({ phase: "thinking" });
+    // Its turn ends with no reply (a quiet one): the hub asks the lead again, so it thinks on through the gap, the thread
+    // drawn again when that stops being due; past FOLLOW_UP_MS with no new turn, gone, and it stays gone.
     s = reduce(s, event(false, "2026-11-22T10:00:04.000Z"));
     expect(s.turnEnded?.[k]).toBe(t0 + 4_000);
-    expect(wakeIn(s, k, false, t0 + 5_000)).toBeUndefined();
+    expect(chatWakeIn(s, k, false, t0 + 5_000)).toEqual({ phase: "thinking" });
+    expect(staleAt(s, k, t0 + 5_000)).toBe(t0 + 4_000 + FOLLOW_UP_MS);
+    expect(wakeIn(s, k, false, t0 + 4_000 + FOLLOW_UP_MS)).toBeUndefined();
+    expect(chatWakeIn(s, k, false, t0 + 4_000 + FOLLOW_UP_MS)).toBeUndefined();
+    // A line of fleetd's in that turn that answers nothing ("Remembered: …"): it thinks on.
+    const saved = { messageId: "m2", author: "system", state: "final", createdAt: "2026-11-22T10:00:03.000Z" };
+    expect(chatWakeIn({ ...s, chats: { [k]: { messages: [ask, saved], leadWaiting: {} } } } as never, k, false, t0 + 5_000)).toEqual({ phase: "thinking" });
+    // The hub says the lead ended without replying: gone at once.
+    const none = { messageId: "m3", author: "system", state: "final", createdAt: "2026-11-22T10:00:04.500Z", endsWait: true };
+    const told = { ...s, chats: { [k]: { messages: [ask, saved, none], leadWaiting: {} } } } as never;
+    expect(chatWakeIn(told, k, false, t0 + 5_000)).toBeUndefined();
+  });
+
+  // "The lead in the chat appears and disappears really fast": the lead's own turns show no bot in the thread.
+  it("draws the bot in the thread only while your message waits, never on the lead's own turns", () => {
+    const k = "devbox/w5";
+    const r = { machineId: "devbox", projectId: "w5" };
+    const answered = [{ messageId: "m1", author: "human", state: "final", createdAt: "2026-11-22T10:00:00.000Z" }, { messageId: "m2", author: "lead", state: "final", createdAt: "2026-11-22T10:00:05.000Z" }];
+    const s = { ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }), chatStates: { [k]: { projectRef: r, needsYou: false, leadWorking: true, lastSeq: 2 } }, chats: { [k]: { messages: answered, leadWaiting: {} } }, leadActivity: { [leadLaneId(r)]: { kind: "thinking" } } } as never;
+    // The bot in lists still says it works; the thread shows nothing.
+    expect(wakeIn(s, k)).toEqual({ phase: "thinking" });
+    expect(chatWakeIn(s, k)).toBeUndefined();
   });
 
   // W868 (F1486): "The lead restarted on neon." under the message, then a server not loaded as it started, and the

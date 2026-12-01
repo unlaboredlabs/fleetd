@@ -64,6 +64,10 @@ export interface WakeIn {
   readonly endedAt?: number | undefined;
   /** The hub says when the lead's turns end (leadIdleAt): a start that never came is one it can name. */
   readonly idleKnown?: boolean | undefined;
+  /** A turn ended quietly on your message (no reply, or only `(quiet)`) under FOLLOW_UP_MS ago, and no line of the hub's
+   * ended the wait since (ChatMessage.endsWait): the hub asks the lead again (its chat/unanswered.ts), so your message
+   * still waits. */
+  readonly followUp?: boolean | undefined;
   /** The hub's word that the lead doesn't have it (`heldWords` of chat_send's leadWaiting): said even while it works. */
   readonly held?: string | undefined;
   /** Why the bot can't start (`heldWords` of Status's blocked reason): said only while its lead isn't at work. */
@@ -75,6 +79,13 @@ export interface WakeIn {
   /** Status's blocked reason as it reads, before `heldWords` (`blocked` is that): a lead mid-turn says it its own way. */
   readonly blockedWhy?: string | undefined;
 }
+
+/**
+ * How long after a quiet turn on your message the hub's ask again is still due (WakeIn.followUp): the hub asks the lead
+ * once more about a message a turn left unanswered (its chat/unanswered.ts), a wake its lead_wakes.ts gathers for up to
+ * WAKE_COALESCE_MS before it starts. Past this with no new turn, the wait is over.
+ */
+export const FOLLOW_UP_MS = 15_000;
 
 /** The bot's words while its machine is offline and the hub gave no reason of its own. */
 export const MACHINE_OFFLINE_LINE = "Machine offline.";
@@ -118,9 +129,7 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
     const since = ms(a.startedAt);
     return { phase: "waking", step: a.step, since: since === undefined || i.asked === undefined ? since : Math.max(since, i.asked) };
   }
-  // Idle after a turn that ended since your message (a quiet one): that turn had it.
-  const ended = !i.working && i.endedAt !== undefined && i.asked !== undefined && i.endedAt >= i.asked;
-  const waiting = i.waiting === true && !ended;
+  const waiting = personWaits(i);
   // The hub said your message hasn't reached the lead: whatever it works on, it isn't this.
   if (waiting && i.held !== undefined) return { phase: "held", reason: i.held };
   // Its machine went offline: the lead's last state ("working") is stale, so no step that keeps counting (S9). Mid-turn,
@@ -139,6 +148,8 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
   }
   if (waiting) {
     if (i.blocked !== undefined) return { phase: "held", reason: i.blocked };
+    // A quiet turn on it ended and the hub asks the lead again: the bot thinks on through the gap.
+    if (i.followUp === true && quietEnd(i)) return { phase: "thinking" };
     // Its computer starts on your message: it stirs at once, before the hub's first step says so.
     if (i.stale !== true) return i.asleep ? { phase: "waking", step: undefined, since: i.asked } : { phase: "received", since: i.asked };
     // An older hub doesn't say when turns end: one that ended while this app was away can't be told from none.
@@ -146,6 +157,31 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
   }
   return i.asleep ? { phase: "asleep" } : undefined;
 };
+
+/** The lead is idle after a turn that ended since your message: a quiet one, as that turn had it. */
+const quietEnd = (i: WakeIn): boolean => !i.working && i.endedAt !== undefined && i.asked !== undefined && i.endedAt >= i.asked;
+
+/** Your newest message waits on a reply: none has come, and no turn has ended quietly on it since, or one did and the
+ * hub's ask again is still due (`followUp`). */
+const personWaits = (i: WakeIn): boolean => i.waiting === true && (!quietEnd(i) || i.followUp === true);
+
+/**
+ * The wait as the chat shows it, the bot in the reply's place: only while your message waits on a reply. The lead's
+ * own turns (an agent's news, an automation), most of which end quietly, show nothing in the chat: drawn, the bot came
+ * and went many times an hour, and moved the messages each time. The bot in lists and the chat's title still say them
+ * (wakeOf), as the island over the composer does.
+ */
+export const chatWake = (i: WakeIn): Wake | undefined => {
+  if (!personWaits(i)) return undefined;
+  const w = wakeOf(i);
+  return wakeShown(w) ? w : undefined;
+};
+
+/**
+ * What the line's words are, for the swap between them (the old rise out as the new rise in): the step it is on, or
+ * "Writing" through the whole reply, whose count of words changes in place many times a second and never swaps.
+ */
+export const lineKey = (w: Wake, words: string): string => (w.phase === "writing" ? "Writing" : words);
 
 /** What the bot shows of its lead's start (botStateOf's `start`): starting, a failed try, or held by the team's billing. */
 export const startOf = (w: Wake | undefined): "waking" | "failed" | "held" | undefined =>
@@ -345,6 +381,27 @@ export const waitingFor = (messages: readonly { readonly author: string; readonl
 export const endedAt = (leadIdleAt: string | undefined, seen: number | undefined): number | undefined => {
   const hub = ms(leadIdleAt);
   return hub === undefined ? seen : seen === undefined ? hub : Math.max(hub, seen);
+};
+
+/**
+ * Until when (hub epoch ms) the hub's ask again after a quiet turn on your message is due (WakeIn.followUp), or
+ * undefined when none is: no turn ended since your message (`asked`), or a line of the hub's after it ended the wait
+ * (`messages`: the lead ended without replying, or you stopped it).
+ */
+export const followUpUntil = (
+  messages: readonly { readonly author: string; readonly endsWait?: true | undefined }[] | undefined,
+  asked: number | undefined,
+  ended: number | undefined,
+): number | undefined => {
+  if (asked === undefined || ended === undefined || ended < asked) return undefined;
+  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
+    const m = messages?.[i];
+    if (m?.author === "human") break;
+    // Only the hub's lines that end the wait (ChatMessage.endsWait): its other lines ("Remembered: …") don't stop it
+    // asking again, which only a lead's line does.
+    if (m?.endsWait === true) return undefined;
+  }
+  return ended + FOLLOW_UP_MS;
 };
 
 /** What holds the lead up, in one short line: the hub's word on why it doesn't have your message (its first sentence),

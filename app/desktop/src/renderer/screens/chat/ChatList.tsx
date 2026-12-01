@@ -13,8 +13,9 @@ import type { ChatItem } from "../../src/data/chat";
 
 import { shortClock } from "./format";
 import { isMineRow, latestLabel, newestKey, type Arrival, type Row, type TopState } from "./model";
-import { wakeShown } from "../../../shared/wake";
-import { useWake } from "./wake";
+import { replied as answeredIn } from "../../../shared/wake";
+import { useWakeHold } from "../../../shared/wakeHold";
+import { useChatWake } from "./wake";
 import { WakeRow } from "./WakeRow";
 import { MessageView, useEnter } from "./Bubble";
 import { ChatShotsContext } from "./viewing";
@@ -164,8 +165,8 @@ function Waited({ id, children }: { id: string; children: ReactNode }) {
 
 /** Every chat's rows' heights as last measured, by key: a chat opened again lays its rows out at their heights at once. */
 const heights = new Map<string | number, number>();
-const WAKE_ROW: Row = { kind: "wake", key: "wake", writing: false };
-const WAKE_WRITING: Row = { kind: "wake", key: "wake", writing: true };
+/** The bot in the reply's place: its slot kept empty, then drawn; each while the reply streams or not. */
+const WAKE: readonly Row[] = [false, true].flatMap((writing) => [false, true].map((shown): Row => ({ kind: "wake", key: "wake", writing, shown })));
 const noop = () => {};
 
 const RowView = memo(function RowView(props: {
@@ -281,7 +282,7 @@ const RowView = memo(function RowView(props: {
     case "message":
       return <MessageView row={r} mineLatest={props.mineLatest} enter={props.enter} />;
     case "wake":
-      return <WakeRow project={project} writing={r.writing} />;
+      return <WakeRow project={project} writing={r.writing} shown={r.shown} />;
     case "screen":
       return (
         <Suspense fallback={null}>
@@ -489,11 +490,21 @@ export function ChatList(props: {
     if (el.scrollHeight - (inset - was) - el.scrollTop - el.clientHeight <= v.options.scrollEndThreshold) v.scrollToOffset(el.scrollHeight - el.clientHeight);
   }, [inset]);
 
-  // A cloud bot waking: the bot in the reply's place after the rows, until its reply is whole.
+  // While your message waits on a reply, the bot in the reply's place after the rows (shared/wakeHold.ts): its slot
+  // comes with your message, the bot in it a moment on, and the reply takes its place, whole or its first streamed
+  // words. A reply begun with no words yet draws nothing: the slot stands for it, and with no slot (a message the lead
+  // writes on its own turn) nothing does, so it comes once, with its words.
   const last = rows.at(-1);
   const writing = last?.kind === "message" && last.item.author === "lead" && last.item.state === "streaming";
-  const waking = wakeShown(useWake(projectKey(props.project), writing));
-  const shown = useMemo((): readonly Row[] => (waking ? [...rows, writing ? WAKE_WRITING : WAKE_ROW] : rows), [rows, waking, writing]);
+  const streamed = writing && (last.item.text !== "" || last.item.attachments.length > 0);
+  const key = projectKey(props.project);
+  const waits = useChatWake(key, writing) !== undefined && !streamed;
+  const answered = useData((st) => answeredIn(st.chats[key]?.messages));
+  const wake = useWakeHold(waits, answered || streamed);
+  const shown = useMemo((): readonly Row[] => {
+    const base = writing && !streamed ? rows.slice(0, -1) : rows;
+    return wake.slot ? [...base, WAKE[Number(writing) * 2 + Number(wake.shown)] as Row] : base;
+  }, [rows, writing, streamed, wake.slot, wake.shown]);
   // The picture viewer steps through the whole chat's pictures, not only the message's: read when it opens, so a
   // streamed word re-renders no other message.
   const pictures = useCallback(() => chatShots(rowsNow.current.flatMap((r) => (r.kind === "message" ? [r.item] : []))), []);

@@ -52,6 +52,8 @@ export type NewMessage = {
   item?: ChatItem;
   history?: ChatHistorySource;
   remembered?: RememberedItem;
+  /** A line that ends the wait on the person's newest message: no reply to it (chat/unanswered.ts), or Stop. */
+  endsWait?: true;
   memoryRefreshed?: MemoryRefreshed;
   worktreesKept?: WorktreesKept;
   skillSaved?: SkillSaved;
@@ -117,6 +119,7 @@ export function serialize(m: ChatMessage): string {
     "parts",
     "answers",
     "remembered",
+    "endsWait",
     "memoryRefreshed",
     "worktreesKept",
     "skills",

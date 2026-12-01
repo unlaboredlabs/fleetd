@@ -41,8 +41,9 @@ export function Island({ project, warning }: { project: ProjectRef; warning: str
   // Held steady through its short tool calls (shared/steady.ts); thinking, or working with nothing more known, is the
   // quiet state between them.
   const doing = useSteady(now, now ?? "", now === undefined || now === "thinking" || now === "working");
-  // The bot in the reply's place (WakeRow.tsx) says the lead is on your message: one sign of it, so nothing here repeats
-  // it, the step in words included.
+  // The lead at its turn: while your message waits the bot in the reply's place says it (WakeRow.tsx), and on its own
+  // turns (an agent's news, an automation) only its avatar by its name in the title does, never anything over the
+  // composer that comes and goes with each. So nothing here says it, the step in words included.
   const waking = wakeShown(useWake(projectKey(project)));
   const step = waking || doing === undefined || BARE.has(doing) ? undefined : sentenceCase(doing);
   // The lead at work, as the composer's Stop has it (live, or last known offline), with no words and no agents' glyphs

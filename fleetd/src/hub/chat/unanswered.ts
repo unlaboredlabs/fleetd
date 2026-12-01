@@ -47,7 +47,7 @@ export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: numb
   }
   if (asked(hub).get(k) === m.messageId) {
     asked(hub).delete(k);
-    c.add(r, { author: "system", text: NO_REPLY_LINE, source: `unanswered:${m.messageId}` });
+    c.add(r, { author: "system", text: NO_REPLY_LINE, source: `unanswered:${m.messageId}`, endsWait: true });
     return;
   }
   const before = endedBefore(hub, r, thread.threadId, seq);

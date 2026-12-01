@@ -2219,6 +2219,11 @@ export type ChatMessage = {
   /** A human message: how it reached the lead. */
   delivery?: ChatDelivery;
   /**
+   * A system line that ends the wait on the person's newest message: the lead ended its turn without replying to it, asked
+   * once more and still silent, or the person stopped the lead.
+   */
+  endsWait?: true;
+  /**
    * A lead message or inline item: the person it is for, whose needs-you and phone it reaches (the order's starter,
    * else the person the lead was answering; an item of an order nobody started, the hub's owner). Absent: nobody in
    * particular.

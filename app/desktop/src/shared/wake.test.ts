@@ -3,8 +3,12 @@ import { botStateOf } from "./bot";
 import type { Activity } from "./contracts";
 import {
   askedAt,
+  chatWake,
   ColdTurns,
+  FOLLOW_UP_MS,
+  followUpUntil,
   heldWords,
+  lineKey,
   replied,
   restartNote,
   RETRY_SAID_MS,
@@ -412,5 +416,51 @@ describe("a start fleetd's computers refused for their own account's limit", () 
     expect(wakeWords(w, T, "Europe/Paris")?.words).toBe("Couldn’t wake up. fleetd's computers can't start more right now; they start again at 12:18.");
     // One that doesn't say when: as before.
     expect(wakeWords({ phase: "failed", reason: "No computer was free", retryAt: undefined }, T)?.words).toBe("Couldn’t wake up. No computer was free.");
+  });
+});
+
+// "The lead in the chat appears and disappears really fast": most of its turns are its own (an agent's news, an
+// automation) and end quietly. The chat draws the bot only while your message waits on a reply.
+describe("the bot in the chat, only while your message waits", () => {
+  test("the lead's own turns show none, though the bot in lists says them", () => {
+    expect(chatWake(at({ working: true, activity: { kind: "thinking" } }))).toBeUndefined();
+    expect(chatWake(at({ working: true, activity: { kind: "read", path: "a.ts" } }))).toBeUndefined();
+    expect(wakeOf(at({ working: true, activity: { kind: "thinking" } }))).toEqual({ phase: "thinking" });
+    // A cloud bot asleep, waking on its own: nothing in the chat either.
+    expect(chatWake(at({ asleep: true }))).toBeUndefined();
+  });
+
+  test("your message waiting shows it, whatever the lead does, until a turn ends on it", () => {
+    const asked = T + 1_000;
+    expect(chatWake(at({ waiting: true, asked, working: true, activity: { kind: "thinking" } }))).toEqual({ phase: "thinking" });
+    expect(chatWake(at({ waiting: true, asked, working: true, activity: { kind: "writing", words: 40 } }))).toEqual({ phase: "writing", words: 40 });
+    expect(chatWake(at({ waiting: true, asked, endedAt: T, idleKnown: true }))).toEqual({ phase: "received", since: asked });
+    expect(chatWake(at({ waiting: true, asked, endedAt: T + 3_000, idleKnown: true }))).toBeUndefined();
+  });
+
+  test("through a quiet turn on it, while the hub's ask again is due, the bot thinks on", () => {
+    const asked = T + 1_000;
+    expect(chatWake(at({ waiting: true, asked, endedAt: T + 3_000, idleKnown: true, followUp: true }))).toEqual({ phase: "thinking" });
+    expect(chatWake(at({ waiting: true, asked, endedAt: T + 3_000, idleKnown: true, followUp: false }))).toBeUndefined();
+  });
+
+  test("the hub's ask again is due FOLLOW_UP_MS after a quiet end on your message, until a line of its ends the wait", () => {
+    const asked = T + 1_000;
+    const human = { author: "human" };
+    expect(followUpUntil([human], asked, T + 3_000)).toBe(T + 3_000 + FOLLOW_UP_MS);
+    // No turn ended since your message: nothing is asked again.
+    expect(followUpUntil([human], asked, T)).toBeUndefined();
+    expect(followUpUntil([human], asked, undefined)).toBeUndefined();
+    // The hub's "ended without replying" line after it, or your Stop's: the wait is over.
+    expect(followUpUntil([human, { author: "system", endsWait: true }], asked, T + 3_000)).toBeUndefined();
+    // Its other lines ("Remembered: …" in that turn) don't stop the hub asking again, so they don't end it.
+    expect(followUpUntil([human, { author: "system" }], asked, T + 3_000)).toBe(T + 3_000 + FOLLOW_UP_MS);
+    // A line that ended an earlier wait, from before your message, doesn't count.
+    expect(followUpUntil([{ author: "system", endsWait: true }, human], asked, T + 3_000)).toBe(T + 3_000 + FOLLOW_UP_MS);
+  });
+
+  test("the line swaps for each step, never for each word written", () => {
+    expect(lineKey({ phase: "writing", words: 5 }, "Writing… 5 words")).toBe(lineKey({ phase: "writing", words: 6 }, "Writing… 6 words"));
+    expect(lineKey({ phase: "working" }, "Reading a.ts")).not.toBe(lineKey({ phase: "working" }, "Editing a.ts"));
   });
 });

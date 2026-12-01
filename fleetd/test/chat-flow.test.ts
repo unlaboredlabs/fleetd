@@ -288,6 +288,8 @@ test("chat_stop stops every open order once per clientRequestId; an agent key ma
   workstreams(hub).intake({ projectRef: PROJECT, text: "one", clientRequestId: "o1", channel: "app", by: "human" });
   const out = await call(human, "chat_stop", { projectRef: PROJECT, clientRequestId: "s1" });
   expect(out).toMatchObject({ stopped: false, message: { author: "system", text: "Nothing was running." } });
+  // It ends the wait on the person's message: the apps' bot in the reply's place goes.
+  expect(out.message.endsWait).toBe(true);
   expect(leads(hub).records.workstreamGet("W1")).toMatchObject({ state: "stopped", headline: "Stopped by you" });
   const stopped = events(hub)
     .page(0)

@@ -244,6 +244,8 @@ export {
   SLOW_MS,
   START_STALE_MS,
   endedAt,
+  followUpUntil,
+  FOLLOW_UP_MS,
   startOf,
   STIR_MS,
   tryAgainLabel,
@@ -253,13 +255,17 @@ export {
   atWork,
   turnClock,
   workingLine,
+  chatWake,
+  lineKey,
   wakeOf,
   wakePose,
   wakeShown,
   wakeWords,
   type Wake,
+  type WakeIn,
 } from "../../desktop/src/shared/wake";
 export { useSteady } from "../../desktop/src/shared/steady";
+export { MIN_SHOWN_MS, SHOW_AFTER_MS, useWakeHold } from "../../desktop/src/shared/wakeHold";
 export { activityLabel, mergeSteps, plainStep, stepLabel, type StepLabel } from "../../desktop/src/shared/steps";
 export {
   adminNames,

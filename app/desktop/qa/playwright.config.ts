@@ -13,7 +13,7 @@ export default defineConfig({
   reporter: process.env.CI ? [["github"], ["list"]] : "list",
   projects: [
     { name: "selftest", testMatch: "selftest/*.spec.ts" },
-    { name: "screens", testMatch: ["screens.spec.ts", "platform.spec.ts", "seeThrough.spec.ts"] },
+    { name: "screens", testMatch: ["screens.spec.ts", "platform.spec.ts", "seeThrough.spec.ts", "wakeShift.spec.ts"] },
     // It posts events at the screen itself, so it runs alone on it (mac.yml's swipe job).
     { name: "swipe", testMatch: "swipe.spec.ts" },
     // Not a check: the swipe's clips and frame timings, recorded on a Mac (swipeClip.spec.ts).

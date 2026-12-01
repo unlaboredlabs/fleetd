@@ -57,7 +57,7 @@ async function rig(o: { unread?: boolean } = {}) {
 }
 
 test("a turn answering a person that ends with only (quiet) asks the lead once; a second silent turn posts a plain line, then nothing more", async () => {
-  const { wakes, person, lead, ends, lines, done } = await rig();
+  const { hub, wakes, person, lead, ends, lines, done } = await rig();
   person("retry");
   lead("(quiet)");
   await ends();
@@ -68,6 +68,8 @@ test("a turn answering a person that ends with only (quiet) asks the lead once; 
   await ends();
   expect(wakes.length).toBe(1);
   expect(lines()).toEqual(["human: retry", `system: ${NO_REPLY_LINE}`]);
+  // Flagged, so the apps' bot in the reply's place knows the wait is over (no other line of fleetd's ends it).
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)?.endsWait).toBe(true);
   // Later turns (wakes) say nothing about it again.
   await ends();
   lead("(quiet)");

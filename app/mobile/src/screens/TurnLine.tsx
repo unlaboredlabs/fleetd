@@ -52,8 +52,8 @@ export function TurnLine({ chatKey, writing, still }: { chatKey: Key; writing: b
     const timer = setTimeout(() => setHeld(seen), HOLD_MS);
     return () => clearTimeout(timer);
   }, [over, seen]);
-  // The bot in the reply's place (WakeRow.tsx) says the lead is on your message: one sign of it, so the line says
-  // nothing then.
+  // The lead at its turn: while your message waits the bot in the reply's place says it (WakeRow.tsx), and on its own
+  // turns (an agent's news, an automation) only the header's "Working…" does. So the line says nothing then.
   const waking = wakeShown(wakeIn(state, chatKey, writing));
   const view = running && !waking ? turnView(writing ? { kind: "writing" } : activity, since, 0) : undefined;
   // A turn under a second says nothing: "Worked for 0s" reads as nothing having happened.
