@@ -11,6 +11,7 @@ import type { ChatInfoParams, RootParams } from "../../hubContext";
 import { useTheme, type Palette } from "../../theme";
 import { haptics } from "../../ui/haptics";
 import { Approvals } from "./Approvals";
+import { Review } from "./Review";
 import { WhoMerges } from "./WhoMerges";
 import { BotMemory } from "./BotMemory";
 import { Computer, ComputerLog } from "./Computer";
@@ -140,6 +141,7 @@ function ChatInfo() {
       <InfoStack.Screen name="Watcher" component={Watcher} options={pushed(t, "")} />
       <InfoStack.Screen name="Approvals" component={Approvals} options={pushed(t, "Approvals")} />
       <InfoStack.Screen name="WhoMerges" component={WhoMerges} options={pushed(t, "Who Merges")} />
+      <InfoStack.Screen name="Review" component={Review} options={pushed(t, "Review")} />
       <InfoStack.Screen name="Memory" component={BotMemory} options={pushed(t, "Memory")} />
       <InfoStack.Screen name="ApprovedLog" component={ApprovedLog} options={pushed(t, "Ran Without Asking")} />
       <InfoStack.Screen name="Payments" component={Payments} options={pushed(t, "Payments")} />

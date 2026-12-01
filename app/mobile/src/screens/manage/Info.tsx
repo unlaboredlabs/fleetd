@@ -17,7 +17,7 @@ import { asks, HAS_ORDER, HAS_WORDS, NO_QUERY, othersOf, toggleHas, WHEN_WORDS, 
 import { findPinsShown } from "../../messagePins";
 import { DaySheet, FindView, useChatFind } from "./ChatFind";
 import { listTime } from "../../chatView";
-import { BOT_ADMIN_ONLY, isArchived, mergesOf, tilde, type ProjectSummary, type TodoItem } from "../../desktop";
+import { BOT_ADMIN_ONLY, isArchived, mergesOf, REVIEW_LEVELS, reviewOf, tilde, type ProjectSummary, type TodoItem } from "../../desktop";
 import { heldForMe, heldValue } from "../../botMemory";
 import { useHub, type ChatInfoProps } from "../../hubContext";
 import { NEW_SCREEN } from "../../screen";
@@ -358,6 +358,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
 
       <ListSection>
         <ListRow title="Who merges" icon="pr" value={mergesOf(p) === "people" ? "You" : "fleetd"} {...(live ? { onPress: () => navigation.navigate("WhoMerges", { key }) } : {})} />
+        <ListRow title="Review" icon="search" value={REVIEW_LEVELS.find((l) => l.value === reviewOf(p))?.label} {...(live ? { onPress: () => navigation.navigate("Review", { key }) } : {})} />
         <ListRow title="Watching" icon="eye" {...(live ? { onPress: () => navigation.navigate("Watching", { key }) } : {})} />
         <ListRow title="Approvals" icon="approvals" {...(live ? { onPress: () => navigation.navigate("Approvals", { key }) } : {})} />
         <ListRow title="Payments" icon="money" {...(live ? { onPress: () => navigation.navigate("Payments", { key }) } : {})} />

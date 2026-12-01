@@ -256,6 +256,8 @@ const adaSettings = (f: Fixture): void => {
           canTurnOff: true,
         },
       ],
+      secondOpinion: { profile: "gemini", picked: false, line: "Picked automatically: the strongest coding profile on another provider." },
+      secondOpinionChoices: ["gemini", "gemini-fast"],
     },
   });
   f.answer("mcp_servers_get", undefined, { global: [], project: [] });
@@ -270,6 +272,7 @@ const settings = (from: Fixture): Fixture => {
     if (p.projectId === ADA.projectId) {
       p.merges = "people";
       p.mergeMode = "verify_after";
+      p.review = "auto";
     }
   }
   projectSections(f, ADA);
@@ -284,6 +287,17 @@ const sharedTrain = (from: Fixture): Fixture => {
     const { upToDate: _upToDate, ...rest } = out["settings"];
     return { ...out, settings: { ...rest, mergeShared: { bots: ["storefront"], mode: "verify_after" } } };
   });
+  return f;
+};
+
+/** Ada's settings with no profile on another provider: Review's Second opinion says so, with Connect Google. */
+const reviewNone = (from: Fixture): Fixture => {
+  const f = Fixture.from(settings(from), "no-repo-review-none", "No repo: Ada's settings, on Auto, with no profile on another provider for the second opinion.");
+  f.update("project_settings_get", (out, input) => {
+    if (!isObject(out) || input?.["projectId"] !== ADA.projectId || !isObject(out["settings"])) return out;
+    return { ...out, settings: { ...out["settings"], secondOpinion: { picked: false, line: "No profile on another provider, so risky PRs get no second opinion." }, secondOpinionChoices: [] } };
+  });
+  f.answer("antigravity_status", undefined, { machines: [], keyIn: [] });
   return f;
 };
 
@@ -353,7 +367,7 @@ const pictures = (from: Fixture): Fixture => {
 export default defineGroup({
   fixtures: (base) => {
     const made = two(base("chat-waiting"));
-    return [made, settings(made), sharedTrain(made), files(made), pictures(made)];
+    return [made, settings(made), sharedTrain(made), reviewNone(made), files(made), pictures(made)];
   },
 });
 

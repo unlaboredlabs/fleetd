@@ -70,6 +70,7 @@ export type {
   ProjectSettings,
   Merger,
   MergeMode,
+  ReviewLevel,
   MergeShared,
   RiskRules,
   UpToDateRule,
@@ -219,6 +220,7 @@ export {
 } from "../../desktop/src/renderer/screens/automations/watchModel";
 export { linesOf, mergesOf, NEW_BOT_MERGES, RULES_WORDS, rulesText, WHO_MERGES, WHO_MERGES_WORDS } from "../../desktop/src/renderer/screens/settings/whoMergesModel";
 export { MERGE_MODE_WORDS, MERGE_MODES, mergeModeOf, sharedText, upToDateText } from "../../desktop/src/renderer/screens/settings/mergeModeModel";
+export { autoLabel, REVIEW_GATE, REVIEW_LEVELS, REVIEW_WORDS, reviewOf, SECOND_AUTO, SECOND_OPINION_WORDS, secondOpinionInput, secondOpinionOf } from "../../desktop/src/renderer/screens/settings/reviewModel";
 export { cardLabel, cardOptions, NO_CARD, PAYMENTS_HELP, purchaseLine, purchaseState } from "../../desktop/src/renderer/screens/projects/payments";
 export { addPage as addApprovedPage, FIRST_PAGE as APPROVED_FIRST_PAGE, fold as foldApproved, hasMore as moreApproved, PAGE as APPROVED_PAGE, SHOWN as APPROVED_SHOWN, showAllWord, timesWord, type LogRow as ApprovedRow, type Pages as ApprovedPages } from "../../desktop/src/renderer/screens/settings/approvedLog";
 export { diffLines, type DiffLine, type Piece as DiffPiece } from "../../desktop/src/renderer/screens/settings/diff";
