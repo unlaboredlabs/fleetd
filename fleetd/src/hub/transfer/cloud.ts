@@ -1,10 +1,12 @@
 // fleetd cloud's owner routes for a hub moving in (fleetd-cloud src/transfer/http.ts), as the moving hub calls them
 // with a device key of an owner of the team:
 //
+//   GET    /transfer/v1/imports/check           opens nothing: whether the team takes a move now, and its room
 //   POST   /transfer/v1/imports                 a new import into the empty team: { runId, pieceBytes, maxBytes?, migrations? }
 //   PUT    /transfer/v1/imports/{run}/{n}       the export's n-th piece; sent again after a cut, it replaces itself
 //   POST   /transfer/v1/imports/{run}/start     its passphrase in a header, never in an address
-//   DELETE /transfer/v1/imports/{run}           an upload given up: the run ends, its pieces go
+//   DELETE /transfer/v1/imports/{run}           an upload given up: the run ends, its pieces go; its body, why
+//                                               ({ reason, message }), which the cloud keeps on the run
 //   GET    /transfer/v1/runs/{run}              the run: state, and its summary or what stopped it
 //   POST   /transfer/v1/imports/{run}/rejoin    a done run's machines, each with a fresh one-time code to enrol by
 //   GET    /transfer/v1/imports/{run}/rejoin    the same, codes left out: which machines have joined
@@ -30,6 +32,8 @@ export class CloudRefusal extends Error {
 /** The cloud wasn't reached, or answered with something that isn't fleetd cloud's: worth trying again. */
 export class CloudUnreached extends Error {}
 
+/** What the team says before anything is packed; an older cloud has no such route. */
+export type Checked = { empty: boolean; why?: string; maxBytes?: number; migrations?: string[] };
 export type Begun = { runId: string; pieceBytes: number; maxBytes?: number; migrations?: string[] };
 export type RunState = "uploading" | "queued" | "running" | "done" | "failed";
 export type RunAnswer = { state: RunState; summary?: Record<string, unknown>; error?: { code: string; message: string; fix?: string; reason?: string } };
@@ -51,13 +55,14 @@ export class CloudTransfer {
     private readonly fetch: Fetch,
   ) {}
 
-  private async call(method: string, path: string, opts: { body?: Uint8Array; headers?: Record<string, string>; ms?: number } = {}): Promise<unknown> {
+  private async call(method: string, path: string, opts: { body?: Uint8Array; json?: unknown; headers?: Record<string, string>; ms?: number } = {}): Promise<unknown> {
     let response: Response;
+    const type = opts.body ? "application/octet-stream" : opts.json !== undefined ? "application/json" : undefined;
     try {
       response = await this.fetch(`${this.origin}${path}`, {
         method,
-        headers: { authorization: `Bearer ${this.key}`, ...(opts.body ? { "content-type": "application/octet-stream" } : {}), ...opts.headers },
-        ...(opts.body ? { body: opts.body } : {}),
+        headers: { authorization: `Bearer ${this.key}`, ...(type ? { "content-type": type } : {}), ...opts.headers },
+        ...(opts.body ? { body: opts.body } : opts.json !== undefined ? { body: JSON.stringify(opts.json) } : {}),
         redirect: "error",
         signal: AbortSignal.timeout(opts.ms ?? CALL_MS),
       });
@@ -79,6 +84,20 @@ export class CloudTransfer {
     throw new CloudRefusal(response.status, str(body.code) ?? "", str(body.reason), message ?? `fleetd cloud answered HTTP ${response.status}.`, str(body.fix));
   }
 
+  /** Whether the team takes a move now; undefined from a cloud too old to say (it says at begin instead). */
+  async check(): Promise<Checked | undefined> {
+    let b: Record<string, unknown>;
+    try {
+      b = record(await this.call("GET", "/transfer/v1/imports/check"));
+    } catch (error) {
+      if (error instanceof CloudRefusal && (error.status === 404 || error.status === 405)) return undefined;
+      throw error;
+    }
+    if (typeof b.empty !== "boolean") return undefined;
+    const migrations = Array.isArray(b.migrations) && b.migrations.every((m) => typeof m === "string") ? (b.migrations as string[]) : undefined;
+    return { empty: b.empty, ...(str(b.why) ? { why: str(b.why)! } : {}), ...(typeof b.maxBytes === "number" ? { maxBytes: b.maxBytes } : {}), ...(migrations ? { migrations } : {}) };
+  }
+
   async begin(): Promise<Begun> {
     const b = record(await this.call("POST", "/transfer/v1/imports"));
     const runId = str(b.runId);
@@ -96,8 +115,9 @@ export class CloudTransfer {
     await this.call("POST", `/transfer/v1/imports/${runId}/start`, { headers: { [PASSPHRASE_HEADER]: passphrase } });
   }
 
-  async drop(runId: string): Promise<void> {
-    await this.call("DELETE", `/transfer/v1/imports/${runId}`);
+  /** Gives the upload up, saying why: the cloud keeps the reason on the run (an older cloud reads no body). */
+  async drop(runId: string, why?: { reason: string; message: string }): Promise<void> {
+    await this.call("DELETE", `/transfer/v1/imports/${runId}`, why ? { json: why } : {});
   }
 
   async run(runId: string): Promise<RunAnswer> {

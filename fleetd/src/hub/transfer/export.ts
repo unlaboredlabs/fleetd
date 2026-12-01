@@ -63,7 +63,17 @@ export type ExportOptions = {
   now: () => number;
   /** Absent: the export leaves the secrets out (`--no-secrets`). */
   secrets?: ExportSecrets;
+  /**
+   * False: the screen recordings' files stay behind (their sessions' rows still go), counted in the summary's
+   * `recordingsLeft`. Move to the cloud sends them on their own once the import is done; a backup keeps them.
+   */
+  recordings?: boolean;
+  /** Told as the export goes: tables written of all, then the files' bytes copied of all. */
+  progress?: (p: ExportProgress) => void;
 };
+
+/** How far an export is: `rows`, tables written of all; `files`, bytes of the files copied of all. */
+export type ExportProgress = { step: "rows" | "files"; done: number; total: number };
 
 export type ExportSummary = {
   tables: number;
@@ -73,6 +83,8 @@ export type ExportSummary = {
   secrets: boolean;
   /** What didn't make it into the file, a line each. */
   skipped: string[];
+  /** With `recordings: false`: the recordings' files left behind, and their bytes. */
+  recordingsLeft?: { files: number; bytes: number };
 };
 
 type Sealing = { key: Uint8Array; box: Uint8Array | undefined; root: (keyId: string) => Uint8Array | undefined };
@@ -223,9 +235,11 @@ export async function exportHub(o: ExportOptions): Promise<ExportSummary> {
     }
     const headerBytes = jsonBytes(header);
     const headerPart = { path: HEADER_PATH, ...(await tar.entry(HEADER_PATH, headerBytes.length, headerBytes)) };
-    for (const name of [...CARRIED, ...Object.keys(RETIRED)]) {
-      if (!present.has(name) || (!sealing && SECRET_TABLES.includes(name))) continue;
+    const names = [...CARRIED, ...Object.keys(RETIRED)].filter((name) => present.has(name) && (sealing || !SECRET_TABLES.includes(name)));
+    o.progress?.({ step: "rows", done: 0, total: names.length });
+    for (const name of names) {
       tables.push(await writeTable(conn, tar, name, sealing, skipped));
+      o.progress?.({ step: "rows", done: tables.length, total: names.length });
     }
     const machines = conn
       .query<{ data: string }, []>("SELECT data FROM machines ORDER BY machine_id")
@@ -254,35 +268,52 @@ export async function exportHub(o: ExportOptions): Promise<ExportSummary> {
     db.close();
   }
 
-  let n = 0;
-  const buffer = new Uint8Array(1024 * 1024);
-  const files: HubExportManifest["files"] = [];
-  const area = async (name: HubExportArea, names: Iterable<string>) => {
+  // The files are listed and sized first, so their progress has a total from the start.
+  type Listed = { rel: string; path: string; size: number; mtimeMs: number };
+  const list = (name: HubExportArea, names: Iterable<string>): { name: HubExportArea; files: Listed[]; missing: number } => {
     const dir = join(o.home, AREAS[name]);
-    const out: HubExportFile[] = [];
+    const files: Listed[] = [];
     let missing = 0;
     for (const rel of names) {
       const stat = lstatSync(join(dir, rel), { throwIfNoEntry: false });
-      if (!stat?.isFile()) {
-        missing++;
-        continue;
-      }
+      if (stat?.isFile()) files.push({ rel, path: join(dir, rel), size: stat.size, mtimeMs: stat.mtimeMs });
+      else missing++;
+    }
+    return { name, files, missing };
+  };
+  const recordingFiles = recordings.flatMap((id) => [...walk(join(o.home, AREAS.recordings, id))].map((f) => `${id}/${f}`));
+  const keepRecordings = o.recordings !== false;
+  const left = keepRecordings ? undefined : list("recordings", recordingFiles);
+  const areas = [
+    list("attachments", attachments),
+    keepRecordings ? list("recordings", recordingFiles) : { name: "recordings" as const, files: [], missing: 0 },
+    list("memory", walk(join(o.home, AREAS.memory))),
+    list("skills", walk(join(o.home, AREAS.skills))),
+    list("prompts", walk(join(o.home, AREAS.prompts))),
+  ];
+  const total = areas.reduce((sum, a) => sum + a.files.reduce((s2, f) => s2 + f.size, 0), 0);
+  let copied = 0;
+  o.progress?.({ step: "files", done: 0, total });
+
+  let n = 0;
+  const buffer = new Uint8Array(1024 * 1024);
+  const files: HubExportManifest["files"] = [];
+  for (const a of areas) {
+    const out: HubExportFile[] = [];
+    for (const f of a.files) {
       const path = filePartPath(++n);
       try {
-        out.push({ name: rel, path, modifiedAt: new Date(Math.floor(stat.mtimeMs)).toISOString(), ...(await tar.entry(path, stat.size, fileChunks(join(dir, rel), buffer))) });
+        out.push({ name: f.rel, path, modifiedAt: new Date(Math.floor(f.mtimeMs)).toISOString(), ...(await tar.entry(path, f.size, fileChunks(f.path, buffer))) });
       } catch (e) {
-        if (e instanceof TarError) throw new TransferError("refused", `${join(AREAS[name], rel)} changed while it was read. Export again.`);
+        if (e instanceof TarError) throw new TransferError("refused", `${join(AREAS[a.name], f.rel)} changed while it was read. Export again.`);
         throw e;
       }
+      copied += f.size;
+      o.progress?.({ step: "files", done: copied, total });
     }
-    if (missing > 0) skipped.push(`${plural(missing, "file")} of the ${name} that the workspace's home no longer has`);
-    files.push({ area: name, files: out });
-  };
-  await area("attachments", attachments);
-  await area("recordings", recordings.flatMap((id) => [...walk(join(o.home, AREAS.recordings, id))].map((f) => `${id}/${f}`)));
-  await area("memory", walk(join(o.home, AREAS.memory)));
-  await area("skills", walk(join(o.home, AREAS.skills)));
-  await area("prompts", walk(join(o.home, AREAS.prompts)));
+    if (a.missing > 0) skipped.push(`${plural(a.missing, "file")} of the ${a.name} that the workspace's home no longer has`);
+    files.push({ area: a.name, files: out });
+  }
 
   const manifestBytes = jsonBytes({ ...manifest, files } satisfies HubExportManifest);
   await tar.entry(MANIFEST_PATH, manifestBytes.length, manifestBytes);
@@ -296,5 +327,6 @@ export async function exportHub(o: ExportOptions): Promise<ExportSummary> {
     machines: manifest.machines,
     secrets: sealing !== undefined,
     skipped,
+    ...(left === undefined ? {} : { recordingsLeft: { files: left.files.length, bytes: left.files.reduce((sum, f) => sum + f.size, 0) } }),
   };
 }

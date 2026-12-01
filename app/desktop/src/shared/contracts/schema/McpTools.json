@@ -9316,6 +9316,9 @@
         "phase": {
           "$ref": "#/$defs/HubMovePhase"
         },
+        "progress": {
+          "$ref": "#/$defs/HubMoveProgress"
+        },
         "skipped": {
           "description": "Done: what fleetd cloud's import left out, a line each.",
           "items": {
@@ -9444,6 +9447,30 @@
       ],
       "type": "string"
     },
+    "HubMoveProgress": {
+      "description": "How far the move's step is: `done` of `total`, in tables, bytes or rows as its step counts.",
+      "properties": {
+        "done": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "$ref": "#/$defs/HubMoveStep"
+        },
+        "total": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "step",
+        "total"
+      ],
+      "type": "object"
+    },
     "HubMoveReason": {
       "enum": [
         "offline",
@@ -9487,6 +9514,20 @@
     },
     "HubMoveStatusInput": {
       "type": "object"
+    },
+    "HubMoveStep": {
+      "description": "rows: packing the tables (done and total count tables); files: packing the files (bytes); upload: sending the pack to fleetd cloud (bytes); checking, staging, loading, finishing: fleetd cloud's import, as it says (loading counts rows, the others bytes).",
+      "enum": [
+        "rows",
+        "files",
+        "upload",
+        "checking",
+        "staging",
+        "loading",
+        "finishing"
+      ],
+      "type": "string",
+      "x-open": true
     },
     "HubRestartInput": {
       "type": "object"

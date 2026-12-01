@@ -4,11 +4,11 @@
 // leaving the hub as it was and its pause lifted, and the machines' hand-off: a code over each linked node's link, a
 // machine offline handed over once it links, a node too old updated first. Never the real cloud.
 import { afterEach, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { start as startMove } from "../src/hub/transfer/loops.ts";
-import { MOVE_FILE, mover, type MoveDeps } from "../src/hub/transfer/move.ts";
+import { FAILED_FILE, MOVE_FILE, Mover, mover, type MoveDeps } from "../src/hub/transfer/move.ts";
 import { checkExport, exportKey } from "../src/hub/transfer/import.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { automations } from "../src/hub/automations/index.ts";
@@ -40,6 +40,12 @@ function fakeCloud() {
     once: [] as [string, Reply | "cut"][],
     /** Every call to a route starting so is cut (no answer) while this is set. */
     cut: undefined as string | undefined,
+    /** The answer to the check before the pack; undefined: a cloud too old to have the route. */
+    check: { empty: true } as Record<string, unknown> | undefined,
+    /** Called as each piece arrives, before it is answered. */
+    onPut: undefined as (() => void) | undefined,
+    /** Each DELETE's body: why the upload was given up. */
+    dropBodies: [] as unknown[],
     begin: { pieceBytes: 4096 } as { pieceBytes: number; maxBytes?: number; migrations?: string[] },
     outcome: { state: "done", summary: { machines: [] as { machineId: string; name: string }[], skipped: [] as string[] } } as Record<string, unknown>,
     joined: new Set<string>(),
@@ -63,6 +69,7 @@ function fakeCloud() {
       if (reply === "cut") throw new TypeError("fetch failed: connection reset");
       return json(reply.status, reply.body);
     }
+    if (route === "GET /transfer/v1/imports/check") return c.check ? json(200, c.check) : json(404, { code: "not_found", message: `no route ${route}` });
     if (route === "POST /transfer/v1/imports") {
       c.runs++;
       c.pieces.clear();
@@ -72,6 +79,7 @@ function fakeCloud() {
     const piece = /^PUT \/transfer\/v1\/imports\/[^/]+\/(\d+)$/.exec(route);
     if (piece) {
       if (c.runState !== "uploading") return json(409, { code: "conflict", message: "This import takes no more pieces: it was started or it ended.", fix: "Read it." });
+      c.onPut?.();
       c.pieces.set(Number(piece[1]), new Uint8Array(init.body as Uint8Array));
       return json(200, { runId: RUN, pieces: c.pieces.size });
     }
@@ -91,6 +99,7 @@ function fakeCloud() {
     }
     if (method === "DELETE") {
       c.dropped.push(path);
+      c.dropBodies.push(typeof init.body === "string" ? JSON.parse(init.body) : undefined);
       c.runState = "failed";
       return json(204);
     }
@@ -261,7 +270,10 @@ async function stops(setup: (k: Kit) => void, reason: string) {
   expect(m.failure?.fix.length).toBeGreaterThan(5);
   expect(m.paused).toBeUndefined();
   expect(mover(k.o.hub).hold()).toBeUndefined();
-  expect(stateOf(k.p)).toEqual(before);
+  // As it was, but for the failure it keeps to say until the next Move or Undo.
+  const after = stateOf(k.p);
+  expect(after.files.some((f) => f.startsWith(`hub/${FAILED_FILE} `))).toBe(true);
+  expect({ ...after, files: after.files.filter((f) => !f.startsWith(`hub/${FAILED_FILE} `)) }).toEqual(before);
   return { k, m };
 }
 
@@ -311,6 +323,102 @@ test("an import the cloud couldn't load lifts the pause and says why", async () 
 test("a cloud that refuses for its own reason is said in its words with its way forward", async () => {
   const { m } = await stops((k) => k.cloud.c.once.push(["POST /transfer/v1/imports", { status: 409, body: { code: "conflict", reason: "busy", message: "Another export or import of this team is running.", fix: "Wait." } }]), "refused");
   expect(m.failure?.message).toBe("Another move into acme is running.");
+});
+
+test("a team the check before the pack says isn't empty is said in seconds: nothing packed, no upload opened", async () => {
+  const { k, m } = await stops((k) => (k.cloud.c.check = { empty: false, why: "not_empty", maxBytes: 1 << 30, migrations: [] }), "not_empty");
+  expect(m.failure?.message).toBe("acme already has bots or data, and a workspace moves only into an empty team.");
+  expect(k.cloud.c.calls).toEqual(["GET /transfer/v1/imports/check"]);
+});
+
+test("the check's other refusals: another move running, and a person who isn't the team's owner", async () => {
+  const busy = await stops((k) => (k.cloud.c.check = { empty: false, why: "busy" }), "refused");
+  expect(busy.m.failure?.message).toBe("Another move into acme is running.");
+  const forbidden = await stops((k) => (k.cloud.c.check = { empty: false, why: "forbidden" }), "signed_out");
+  expect(forbidden.m.failure?.message).toBe("Only an owner of acme can move a workspace into it.");
+  for (const { k } of [busy, forbidden]) expect(k.cloud.c.calls).toEqual(["GET /transfer/v1/imports/check"]);
+});
+
+test("a cloud older than this workspace is said by the check, before the pack", async () => {
+  const { k } = await stops((k) => (k.cloud.c.check = { empty: true, migrations: MIGRATIONS.slice(0, 3).map((x) => x.name) }), "newer");
+  expect(k.cloud.c.calls).toEqual(["GET /transfer/v1/imports/check"]);
+});
+
+test("a packed workspace bigger than the room the check said is refused without opening an upload", async () => {
+  const { k, m } = await stops((k) => (k.cloud.c.check = { empty: true, maxBytes: 1000 }), "too_large");
+  expect(m.failure?.message).toMatch(/^This workspace's data is [\d.]+ kB, and acme has room for 1\.0 kB\.$/);
+  expect(k.cloud.c.calls).toEqual(["GET /transfer/v1/imports/check"]);
+  expect(k.cloud.c.runs).toBe(0);
+});
+
+test("a cloud without the check still moves, sizing the workspace at the upload's start", async () => {
+  const k = await kit();
+  k.cloud.c.check = undefined;
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  expect(k.cloud.c.calls[0]).toBe("GET /transfer/v1/imports/check");
+});
+
+test("an upload given up tells the cloud why, so its record says too", async () => {
+  const { k } = await stops((k) => (k.cloud.c.begin = { pieceBytes: 4096, maxBytes: 1000 }), "too_large");
+  expect(k.cloud.c.dropBodies).toEqual([{ reason: "too_large", message: expect.stringContaining("has room for 1.0 kB") }]);
+});
+
+test("the upload says how far it is, piece by piece, out of the whole file", async () => {
+  const k = await kit();
+  const seen: HubMove[] = [];
+  k.cloud.c.onPut = () => seen.push(mover(k.o.hub).status());
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  expect(seen.length).toBe(k.cloud.c.pieces.size);
+  const total = seen[0]!.progress!.total;
+  expect(seen.map((m) => [m.phase, m.progress?.step, m.progress?.total, m.totalBytes])).toEqual(seen.map(() => ["uploading", "upload", total, total]));
+  expect(seen.map((m) => m.progress!.done)).toEqual(seen.map((_, i) => i * 4096));
+  // Once it ends there is nothing in progress to say.
+  expect(mover(k.o.hub).status().progress).toBeUndefined();
+});
+
+test("a failure is kept across a restart until the next Move or Undo", async () => {
+  const { k, m } = await stops((k) => (k.cloud.c.check = { empty: false, why: "not_empty" }), "not_empty");
+  const deps = k.o.hub.peek<MoveDeps>("hub_move_deps")!;
+  // A new hub process reads it back: the app shows it whenever it looks.
+  const again = new Mover(k.o.hub, deps).status();
+  expect(again.phase).toBe("failed");
+  expect(again.failure).toEqual(m.failure);
+  // Undo clears it.
+  const undone = new Mover(k.o.hub, deps);
+  expect(undone.resume().phase).toBe("idle");
+  expect(new Mover(k.o.hub, deps).status().failure).toBeUndefined();
+  // So does the next Move.
+  k.cloud.c.check = { empty: false, why: "not_empty" };
+  const fresh = new Mover(k.o.hub, deps);
+  fresh.start({ url: TEAM, key: KEY, team: "acme" });
+  for (let i = 0; i < 2000 && fresh.status().phase !== "failed"; i++) await Bun.sleep(1);
+  k.cloud.c.check = { empty: true };
+  const third = new Mover(k.o.hub, deps);
+  expect(third.status().phase).toBe("failed");
+  third.start({ url: TEAM, key: KEY, team: "acme" });
+  expect(third.status().failure).toBeUndefined();
+  for (let i = 0; i < 2000 && !ended(third.status()); i++) await Bun.sleep(1);
+  expect(third.status().phase).toBe("done");
+  expect(new Mover(k.o.hub, deps).status().failure).toBeUndefined();
+});
+
+test("the screen recordings stay on this workspace, and the done move says so under Not moved", async () => {
+  const k = await kit();
+  const id = "B0123456789abcdef0123456789abcdef";
+  k.o.hub.db.conn
+    .query("INSERT INTO browser_sessions (session_id, machine_id, project_id, started_ms, state, bytes, data) VALUES (?, 'devbox', 'p1', 1, 'recorded', 11, ?)")
+    .run(id, JSON.stringify({ sessionId: id, state: "recorded" }));
+  mkdirSync(join(k.p.home, "browser", id), { recursive: true });
+  writeFileSync(join(k.p.home, "browser", id, "video.webm"), "video bytes");
+  writeFileSync(join(k.p.home, "browser", id, "steps.jsonl"), '{"step":1}\n');
+  start(k);
+  const done = await until(k, ended);
+  expect(done.phase).toBe("done");
+  expect(done.skipped).toContain("Screen recordings (2 files, 22 B) stay on this workspace for now.");
+  // They're still here, untouched.
+  expect(readFileSync(join(k.p.home, "browser", id, "video.webm"), "utf8")).toBe("video bytes");
 });
 
 test("a restart mid-upload ends the move plainly at the next start, its upload given up, the pause lifted", async () => {

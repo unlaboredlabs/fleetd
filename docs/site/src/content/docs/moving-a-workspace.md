@@ -47,13 +47,17 @@ You need Admin on every machine.
 
 1. In the app, open **Settings › Workspace › Setup › Move to the cloud**.
 2. Sign in to fleetd cloud. The move goes into an empty workspace of yours, or a new one.
-3. Click **Move**. The workspace pauses its bots and uploads its data. The sheet shows the progress.
+3. Click **Move**. fleetd cloud first checks that the workspace fits. Then the workspace pauses its bots, packs its
+   data and uploads it. The sheet shows how far each step is.
 4. Your machines rejoin the cloud workspace by themselves. An offline machine rejoins when it's next online.
 5. The app opens the cloud workspace. Your bots carry on there, with their history.
 
 The old workspace keeps its data and stays paused. **Undo** on its banner runs the bots there again.
 
-If the move stops, nothing changes on either side, and the sheet says why.
+Screen recordings stay on the old workspace for now: they are often most of its size.
+
+If the move stops, nothing changes on either side, and the sheet says why, after a restart too. Press **Move** to try
+again into the same cloud workspace.
 
 ## Move to another machine {#export}
 
@@ -91,7 +95,7 @@ the secrets out.
 - Automations, with their schedules and webhooks
 - People and their roles
 - The workspace's settings
-- Recordings of screens
+- Recordings of screens (not yet when you [move to the cloud](#cloud))
 - Vault items, the GitHub App and connected accounts (with the passphrase)
 
 ## What stays behind {#not-carried}

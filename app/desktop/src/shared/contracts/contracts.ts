@@ -4044,6 +4044,7 @@ export type HubMove = {
   machines: HubMoveMachine[];
   paused?: HubMovePaused;
   phase: HubMovePhase;
+  progress?: HubMoveProgress;
   /** Done: what fleetd cloud's import left out, a line each. */
   skipped?: string[];
   /** The cloud team it moves or moved into, by name. */
@@ -4094,6 +4095,22 @@ export type HubMovePaused = {
 };
 
 export type HubMovePhase = "idle" | "packing" | "uploading" | "loading" | "done" | "failed";
+
+/** How far the move's step is: `done` of `total`, in tables, bytes or rows as its step counts. */
+export type HubMoveProgress = {
+  done: number;
+  step: HubMoveStep;
+  total: number;
+};
+
+/**
+ * rows: packing the tables (done and total count tables); files: packing the files (bytes); upload: sending the pack to
+ * fleetd cloud (bytes); checking, staging, loading, finishing: fleetd cloud's import, as it says (loading counts rows,
+ * the others bytes).
+ */
+export type KnownHubMoveStep = "rows" | "files" | "upload" | "checking" | "staging" | "loading" | "finishing";
+/** KnownHubMoveStep, or a value from a newer hub. */
+export type HubMoveStep = KnownHubMoveStep | (string & {});
 
 export type KnownHubMoveReason =
   | "offline"
