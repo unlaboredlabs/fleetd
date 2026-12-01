@@ -122,8 +122,8 @@
    area's edge (opaque there) as it slides out. Only transform moves: nothing beside it lays out mid-way. A transition,
    not keyframes, so a toggle mid-way turns it back from where it is. Out sooner than in; with reduced motion the
    durations are 0 and it just comes and goes. The sidebar is quick, on --ease-out; the panel takes its own spring
-   (--ease-panel, no overshoot), the chat beside gliding with it on the same curve (AppFrame's useGlide), so nothing
-   jumps. motion.test.ts pins these. */
+   (--ease-panel, no overshoot). The chat beside glides with the panel, and with the sidebar going out, on the same
+   curve (AppFrame's useGlide), so nothing jumps. motion.test.ts pins these. */
 .side[data-motion] {
   transition: transform var(--dur-base) var(--ease-out);
 }

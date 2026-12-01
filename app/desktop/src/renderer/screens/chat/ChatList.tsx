@@ -72,7 +72,7 @@ function Top({ state, onLoadOlder }: { state: TopState; onLoadOlder: () => void 
     return () => io.disconnect();
   }, [state, onLoadOlder]);
   return (
-    <div ref={ref} className={s.top}>
+    <div ref={ref} className={s.top} data-glide="row">
       {state === "loading" ? (
         <Text size="xs" tone="quiet">
           Loading earlier messages…
@@ -118,7 +118,7 @@ function Bottom({ loading, onLoadNewer }: { loading: boolean; onLoadNewer: () =>
     return () => io.disconnect();
   }, [loading, onLoadNewer]);
   return (
-    <div ref={ref} className={s.top}>
+    <div ref={ref} className={s.top} data-glide="row">
       {loading ? (
         <Text size="xs" tone="quiet">
           Loading later messages…
@@ -136,7 +136,7 @@ function Inline({ item, enter }: { item: ChatItem; enter: Arrival | undefined })
   const asker = project?.title;
   const e = useEnter(enter);
   return (
-    <div className={cx(s.message, e.className)} style={e.style} data-entry="inline">
+    <div className={cx(s.message, e.className)} style={e.style} data-entry="inline" data-glide="row">
       <Waited id={item.id}>
         {inline !== undefined ? (
           <InlineChatItem item={inline} asker={asker} />
@@ -186,7 +186,7 @@ const RowView = memo(function RowView(props: {
       return <Bottom loading={r.loading} onLoadNewer={props.onLoadNewer} />;
     case "history":
       return (
-        <div className={s.day} role="separator">
+        <div className={s.day} role="separator" data-glide="row">
           <Text size="xs" tone="quiet">
             From before this chat
           </Text>
@@ -194,7 +194,7 @@ const RowView = memo(function RowView(props: {
       );
     case "day":
       return (
-        <div className={s.day} role="separator">
+        <div className={s.day} role="separator" data-glide="row">
           <Text size="xs" tone="quiet">
             {r.label}
           </Text>
@@ -202,7 +202,7 @@ const RowView = memo(function RowView(props: {
       );
     case "new":
       return (
-        <div className={s.day} role="separator">
+        <div className={s.day} role="separator" data-glide="row">
           <Text size="xs" tone="accent">
             New
           </Text>
@@ -212,7 +212,7 @@ const RowView = memo(function RowView(props: {
       // The night's memory refresh: its counts with Undo all, opening to each change with Undo.
       if (r.item.message?.memoryRefreshed !== undefined) {
         return (
-          <div className={s.quietRow} data-entry="event">
+          <div className={s.quietRow} data-entry="event" data-glide="row">
             <RefreshedChanges project={project} message={r.item.message} refreshed={r.item.message.memoryRefreshed} at={shortClock(r.item.at)} />
           </div>
         );
@@ -220,7 +220,7 @@ const RowView = memo(function RowView(props: {
       // The lead saved or changed one of its skills: the line names it, linked to it in the panel's Skills.
       if (r.item.message?.skillSaved !== undefined) {
         return (
-          <div className={cx(s.quietRow, s.event)} data-entry="event">
+          <div className={cx(s.quietRow, s.event)} data-entry="event" data-glide="row">
             <SkillSavedLine project={project} saved={r.item.message.skillSaved} />
             <span className={s.eventTime}>{shortClock(r.item.at)}</span>
           </div>
@@ -229,7 +229,7 @@ const RowView = memo(function RowView(props: {
       // The lead changed the project's setup: the line, with Open to where it shows and Undo.
       if (r.item.message?.setupChanged !== undefined) {
         return (
-          <div className={cx(s.quietRow, s.event)} data-entry="event">
+          <div className={cx(s.quietRow, s.event)} data-entry="event" data-glide="row">
             <SetupChangedLine project={project} message={r.item.message} changed={r.item.message.setupChanged} />
             <span className={s.eventTime}>{shortClock(r.item.at)}</span>
           </div>
@@ -238,7 +238,7 @@ const RowView = memo(function RowView(props: {
       // A lead's proposal to import items from the person's 1Password into the vault: Import or Dismiss.
       if (r.item.message?.vaultImport !== undefined) {
         return (
-          <div className={s.quietRow} data-entry="event">
+          <div className={s.quietRow} data-entry="event" data-glide="row">
             <Suspense fallback={<div aria-busy="true" />}>
               <VaultImportCardView card={r.item.message.vaultImport} at={shortClock(r.item.at)} />
             </Suspense>
@@ -248,7 +248,7 @@ const RowView = memo(function RowView(props: {
       // A report published in the chat: its card, which opens it in the panel's Artifacts.
       if (r.item.message?.artifact !== undefined) {
         return (
-          <div className={s.quietRow} data-entry="event">
+          <div className={s.quietRow} data-entry="event" data-glide="row">
             <ArtifactCard project={project} published={r.item.message.artifact} at={shortClock(r.item.at)} />
           </div>
         );
@@ -256,13 +256,13 @@ const RowView = memo(function RowView(props: {
       // The night's cleanup: how many worktrees it kept for unsaved work, opening to each with its path.
       if (r.item.message?.worktreesKept !== undefined) {
         return (
-          <div className={s.quietRow} data-entry="event">
+          <div className={s.quietRow} data-entry="event" data-glide="row">
             <KeptWorktrees message={r.item.message} kept={r.item.message.worktreesKept} at={shortClock(r.item.at)} />
           </div>
         );
       }
       return (
-        <div className={cx(s.quietRow, s.event)} data-entry="event">
+        <div className={cx(s.quietRow, s.event)} data-entry="event" data-glide="row">
           <InlineText size="xs" tone="quiet" text={r.item.text} project={project} />
           {r.item.message ? <RememberedUndo project={project} message={r.item.message} /> : null}
           <span className={s.eventTime}>{shortClock(r.item.at)}</span>
@@ -272,7 +272,7 @@ const RowView = memo(function RowView(props: {
       return <Inline item={r.item} enter={props.enter} />;
     case "time":
       return (
-        <div className={s.clock} role="separator">
+        <div className={s.clock} role="separator" data-glide="row">
           <Text size="xs" tone="quiet" tabular>
             {r.label}
           </Text>

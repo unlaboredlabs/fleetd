@@ -369,6 +369,7 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
         data-entry="message"
         data-author={i.author}
         data-mine={mine ? "" : undefined}
+        data-glide="row"
       >
         {leadText !== undefined ? (
           <button type="button" className={cx(s.disclosure, s.leadText)} aria-expanded={open} onClick={toggle} data-lead-text="">

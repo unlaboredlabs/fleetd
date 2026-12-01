@@ -565,7 +565,7 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
         {data.missing ? null : (
           // The island: the band, where the island and what needs you float, over the pill. Drawn over the
           // conversation by design (data-floats, for the QA checks).
-          <div ref={island} className={s.island} data-floats="">
+          <div ref={island} className={s.island} data-floats="" data-glide="stretch">
             <div className={s.band} data-band="">
               <Boundary part="the island">
                 <Island project={project} warning={warning} />
