@@ -1,7 +1,7 @@
 // What the train and the review gate take from other hub areas: tasks,
 // workstreams, the event log and wakes. One port, so the logic tests run on a fake and the hub provides it from its
 // services (`HubHost`, hub_host.ts).
-import type { Brief, Merger, MergeMode, ProjectRef, RiskRules } from "../../shared/contracts.ts";
+import type { Brief, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules } from "../../shared/contracts.ts";
 
 /** The parts of a Task the train and reviews read. */
 export type TaskView = {
@@ -37,10 +37,11 @@ export type WorkstreamView = {
 export type EventView = { seq: number; eventType: string; data: unknown };
 
 /** A review task as Tasks.spawn takes it (kind "review"), from the caller `by` in `projectRef`. */
-export type ReviewSpawn = { projectRef: ProjectRef; by: string; workstreamId: string; title: string; prompt: string; pr: string };
+/** A review task as Tasks.spawn takes it; `profile`, a review panel's second opinion's, else the default. */
+export type ReviewSpawn = { projectRef: ProjectRef; by: string; workstreamId: string; title: string; prompt: string; pr: string; profile?: string };
 
 /** A write task as Tasks.spawn takes it, pointed at the PR `pr` its prompt hands it, past that PR's own Change. */
-export type WriterSpawn = ReviewSpawn & { profile?: string; notDuplicateOf: string[]; notDuplicateWhy: string };
+export type WriterSpawn = ReviewSpawn & { notDuplicateOf: string[]; notDuplicateWhy: string };
 
 /** How a command the train ran on a node ended: its exit code (undefined when it timed out or could not run). */
 export type NodeRun = { exitCode?: number; outputTail: string };
@@ -97,6 +98,12 @@ export interface TrainHost {
   whoMerges?(projectRef: ProjectRef): { merges: Merger; rules: RiskRules };
   /** How the train merges the project's PRs (verify.ts, lanes.ts): absent, test, then merge. */
   mergeMode?(projectRef: ProjectRef): MergeMode;
+  /** How deeply its PRs are reviewed (D839); absent: standard. */
+  reviewLevel?(projectRef: ProjectRef): ReviewLevel;
+  /** The profile its panel's second opinion runs on, and its line; absent: none. */
+  secondOpinion?(projectRef: ProjectRef): { profile?: string; line: string };
+  /** The workspace's default profile, which reviewers run on. */
+  defaultProfile?(): string | undefined;
   /** LeadWakes.trigger(ref, { kind: "train", line }). */
   wakeLead(projectRef: ProjectRef, line: string): Promise<void>;
   /** One author=system line in the project's chat (Chat.systemLine); never throws. Absent: the chat gets none. */

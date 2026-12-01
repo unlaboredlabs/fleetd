@@ -21,6 +21,11 @@
 // opens while the Change is in the train sends it back to review, and a held Change's re-review never rides the train
 // (`rereview`). The hold lifts when GitHub says it is answered: the person approved, or their review was dismissed, or
 // their threads were resolved. Each verdict is also posted on the PR (post.ts).
+//
+// A bot's Review setting can give a patch a panel beside its reviewer (panel.ts, D839): the reviewer keeps exactly its
+// power, the panel's extra lanes only add blocking findings, and a patch with a panel is ready only once the panel has
+// settled; its writer then gets one merged "Fix your PR". After `CAP_ROUNDS` blocked rounds of one Change, its lead is
+// woken once to step in with the writer; the Change stays blocked until a review is clean.
 import type { Database } from "bun:sqlite";
 import type { Change, ChangeReview } from "../../shared/contracts.ts";
 import { tellWriter } from "../train/back.ts";
@@ -51,7 +56,9 @@ import {
   unreportedMessage,
 } from "./rules.ts";
 import { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, toolsWait } from "./carry.ts";
-import { verdictText } from "./finding_text.ts";
+import { findingsText as listText, verdictText } from "./finding_text.ts";
+import { Panel } from "./panel.ts";
+import { forWriter, type Lane, LANE_WORDS } from "./panel_rules.ts";
 import type { ReviewFinding } from "./verdict_input.ts";
 
 export { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, TOOLS_RETRY_FIRST_MS, TOOLS_RETRY_MAX_MS, toolsWait } from "./carry.ts";
@@ -65,13 +72,16 @@ export const LIMITED = "review limited";
 
 const LANDED_MAX = 100;
 
+/** Blocked rounds of one Change before its lead is woken to step in. */
+export const CAP_ROUNDS = 3;
+
 export const FOLLOWED = ["review.verdict", "task.completed", "task.failed", "task.cancelled"];
 
 /** How a patch's reviewer that ended without a verdict counts: a try, its tools failing, or a usage or rate limit. */
 type Ending = "reviewer" | "tools_failed" | "limited";
 
-/** A review task the gate spawned: its Change, the patch its round was for, and whether it counts no more. */
-type Round = { changeId: string; patchId: string; ignored: boolean };
+/** A review task the gate spawned: its Change, the patch its round was for, its lane, and whether it counts no more. */
+type Round = { changeId: string; patchId: string; lane: Lane; ignored: boolean };
 
 const ended = (state: string) => state === "done" || state === "failed" || state === "cancelled";
 
@@ -87,6 +97,9 @@ export class Reviews implements ReviewGate {
   private readonly toldBroken = new Set<string>();
   private readonly stopped = new AbortController();
   readonly people: People;
+  readonly panel: Panel;
+  /** The patches whose settled panel's verdict was posted, as this hub saw it. */
+  private readonly panelPosted = new Set<string>();
   /** The verdicts being posted on their PRs, one after another. */
   private posting: Promise<void> = Promise.resolve();
 
@@ -95,6 +108,7 @@ export class Reviews implements ReviewGate {
     private readonly train: Train,
   ) {
     this.people = new People(train);
+    this.panel = new Panel({ db: train.records.db.conn, host, train, by: REVIEWS_BY, note: (id, text) => this.note(id, text) });
   }
 
   private get db(): Database {
@@ -220,9 +234,13 @@ export class Reviews implements ReviewGate {
 
   private roundOf(taskId: string): Round | undefined {
     const row = this.db
-      .query<{ change_id: string; patch_id: string; role: string }, [string]>("SELECT change_id, patch_id, role FROM review_tasks WHERE task_id = ?1")
+      .query<{ change_id: string; patch_id: string; role: string; lane: string | null }, [string]>(
+        "SELECT change_id, patch_id, role, lane FROM review_tasks WHERE task_id = ?1",
+      )
       .get(taskId);
-    return row ? { changeId: row.change_id, patchId: row.patch_id, ignored: row.role === "superseded" || row.role === "resolved" } : undefined;
+    if (!row) return undefined;
+    const lane: Lane = row.lane === "breaker" || row.lane === "second" || row.lane === "check" ? row.lane : "reviewer";
+    return { changeId: row.change_id, patchId: row.patch_id, lane, ignored: row.role === "superseded" || row.role === "resolved" || row.role === "dropped" };
   }
 
   /** The reviewers spawned for this patch of the Change, oldest first. */
@@ -300,19 +318,37 @@ export class Reviews implements ReviewGate {
              OR task_id IN (SELECT task_id FROM review_bindings WHERE patch_id = ?2 AND blocking > 0))`,
         ).run(change.changeId, patchId);
         c.query("DELETE FROM review_stalls WHERE change_id = ?1 AND patch_id = ?2").run(change.changeId, patchId);
+        c.query("DELETE FROM review_blocked WHERE change_id = ?1 AND patch_id = ?2").run(change.changeId, patchId);
       });
+      // The panel starts afresh beside the new reviewer.
+      this.panel.reset(change.changeId, patchId);
       await this.spawnReviewer(change, patchId);
       return findings ? RESOLVED : RESTARTED;
     });
   }
 
-  /** The verdicts bound to `patchId`, as the gate and `markReady` take them. */
+  /**
+   * The verdicts bound to `patchId`, as the gate and `markReady` take them: the reviewer's, as before, and the patch's
+   * panel when it has one: ready only once it settled with nothing that counts blocking; a counting finding of the
+   * panel's holds the patch until a new head, as the reviewer's do.
+   */
   private gateFor(change: Change, patchId: string): [Gate, ChangeReview[]] {
+    const [reviewer, reviews] = this.reviewerGate(change, patchId);
+    const panel = this.panel.state(change.changeId, patchId);
+    if (!panel) return [reviewer, reviews];
+    if (reviewer.waitingForHead) return [reviewer, reviews];
+    if (panel.blocks) return [{ ready: false, waitingForHead: true, why: "the review panel's findings block it; waiting for a new head" }, reviews];
+    if (reviewer.ready && !panel.settled) return [{ ready: false, waitingForHead: false, why: "waiting for the review panel" }, reviews];
+    return [reviewer, reviews];
+  }
+
+  /** The reviewer's verdicts bound to `patchId`, without the panel's. */
+  private reviewerGate(change: Change, patchId: string): [Gate, ChangeReview[]] {
     const rows = this.db
       .query<{ task_id: string; pr_head_sha: string; blocking: number; non_blocking: number }, [string, string]>(
         `SELECT b.task_id, b.pr_head_sha, b.blocking, b.non_blocking
            FROM review_bindings b JOIN review_tasks t ON t.task_id = b.task_id
-           WHERE t.change_id = ?1 AND b.patch_id = ?2 AND t.role != 'resolved'`,
+           WHERE t.change_id = ?1 AND b.patch_id = ?2 AND t.role != 'resolved' AND t.lane IS NULL`,
       )
       .all(change.changeId, patchId);
     const bound: BoundReview[] = rows.map((r) => ({ taskId: r.task_id, patchId, blocking: r.blocking }));
@@ -325,7 +361,7 @@ export class Reviews implements ReviewGate {
     const reviewedRow = this.db
       .query<{ pr_head_sha: string }, [string, string]>(
         `SELECT b.pr_head_sha FROM review_bindings b JOIN review_tasks t ON t.task_id = b.task_id
-           WHERE t.change_id = ?1 AND b.patch_id != ?2 ORDER BY b.rowid DESC LIMIT 1`,
+           WHERE t.change_id = ?1 AND b.patch_id != ?2 AND t.lane IS NULL ORDER BY b.rowid DESC LIMIT 1`,
       )
       .get(change.changeId, patchId);
     let pull: { title: string; body?: string | null } | undefined;
@@ -338,10 +374,13 @@ export class Reviews implements ReviewGate {
     const resolved = this.resolvedOn(change.changeId, patchId);
     const reviewed = resolved ? undefined : reviewedRow?.pr_head_sha;
     const rebased = resolved ? undefined : this.rebased(change.changeId, patchId);
+    const conflicts = rebased?.outcome.kind === "conflicts";
+    // The earlier rounds' failing tests run again, so a panel's reproductions become a regression check.
+    const repros = conflicts ? [] : this.panel.reprosBefore(change.changeId, patchId);
     const prompt =
       rebased?.outcome.kind === "conflicts"
         ? conflictsPrompt(set, change, { reviewedSha: rebased.fromHead, reviewedBase: rebased.fromBase, base: rebased.base, files: rebased.outcome.files })
-        : reviewPrompt(set, change, reviewed, pull?.body);
+        : [reviewPrompt(set, change, reviewed, pull?.body), ...(repros.length > 0 ? [Panel.reprosPrompt(set, repros)] : [])].join("\n\n");
     let task;
     try {
       task = await this.host.spawnReview({
@@ -367,6 +406,14 @@ export class Reviews implements ReviewGate {
     this.db
       .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id) VALUES (?1, ?2, 'reviewer', ?3)")
       .run(task.taskId, change.changeId, patchId);
+    // A full review gets the panel beside it when the bot's Review setting says so: never a conflicts review.
+    if (!conflicts) {
+      try {
+        await this.panel.start(change, patchId, pull?.body, reviewed);
+      } catch (error) {
+        this.note(change.changeId, `review panel not started: ${(error as Error).message}; the reviewer reviews it alone`);
+      }
+    }
     return task.taskId;
   }
 
@@ -374,7 +421,7 @@ export class Reviews implements ReviewGate {
   private async supersede(change: Change, patchId: string): Promise<void> {
     const stale = this.db
       .query<{ task_id: string }, [string, string]>(
-        `SELECT task_id FROM review_tasks t WHERE change_id = ?1 AND patch_id != ?2 AND role = 'reviewer'
+        `SELECT task_id FROM review_tasks t WHERE change_id = ?1 AND patch_id != ?2 AND role IN ('reviewer', 'panel')
            AND NOT EXISTS (SELECT 1 FROM review_bindings b WHERE b.task_id = t.task_id)`,
       )
       .all(change.changeId, patchId)
@@ -397,7 +444,7 @@ export class Reviews implements ReviewGate {
       .query<{ task_id: string; pr_head_sha: string; patch_id: string }, [string, string]>(
         `SELECT b.task_id, b.pr_head_sha, b.patch_id FROM review_bindings b
            JOIN review_tasks t ON t.task_id = b.task_id
-           WHERE t.change_id = ?1 AND b.patch_id != ?2 ORDER BY b.rowid DESC LIMIT 1`,
+           WHERE t.change_id = ?1 AND b.patch_id != ?2 AND t.lane IS NULL ORDER BY b.rowid DESC LIMIT 1`,
       )
       .get(change.changeId, patchId);
     if (!approved) return undefined;
@@ -490,7 +537,18 @@ export class Reviews implements ReviewGate {
     await this.supersede(change, patchId);
     const [before, reviews] = this.gateFor(change, patchId);
     if (before.ready) return this.unlessHeld(change, { kind: "ready", reviews });
-    if (before.waitingForHead) return { kind: "blocked" };
+    if (before.waitingForHead) {
+      // Its panel may still owe the writer the merged findings.
+      await this.panel.advance(change, patchId);
+      await this.settle(change, patchId);
+      return { kind: "blocked" };
+    }
+    // The reviewer passed it and the panel still works: it moves the panel on, and waits.
+    if (this.reviewerGate(change, patchId)[0].ready) {
+      await this.panel.advance(change, patchId);
+      await this.settle(change, patchId);
+      return { kind: "pending" };
+    }
     const rounds = this.rounds(change.changeId, patchId);
     // One still at work owes the verdict.
     if (rounds.some(([t]) => this.live(t))) return { kind: "pending" };
@@ -650,6 +708,15 @@ export class Reviews implements ReviewGate {
     this.train.reviewRecorded();
     // Findings on an older patch were already overtaken by a new head, unless its approval carried to this one.
     patchId = carriedTo ?? patchId;
+    // A check's answer upholds or refutes the one finding it checked.
+    if (round.lane === "check") this.panel.answered(taskId, blocking, this.summaryOf(taskId, sha));
+    // A patch with a panel waits for it all, then gets one merged verdict.
+    if (this.panel.row(round.changeId, patchId)) {
+      await this.panel.advance(change, patchId);
+      await this.settle(change, patchId);
+      return;
+    }
+    if (round.lane !== "reviewer") return;
     if (change.patchId === patchId || change.headSha === sha) this.post(change, taskId, sha, blocking, nonBlocking);
     // Sent back mid-review, the Change keeps no patch, but its writer is at work on that very head: they go to it.
     const parked = change.state === "needs_rebase" && change.patchId === undefined && change.headSha === sha;
@@ -659,6 +726,7 @@ export class Reviews implements ReviewGate {
       // A parked Change keeps why it was sent back: the log has it instead.
       const note = (text: string) => (parked ? console.warn(`reviews: findings on parked ${change.changeId}: ${text}`) : this.note(change.changeId, text));
       const author = change.taskId;
+      if (!parked) await this.blockedRound(change, patchId);
       if (author === undefined) return note(`${waiting}; no author task to send them to: ${summary}`);
       if (!parked) this.note(change.changeId, `${waiting}; sent to ${author}`);
       const text = findingsMessage(this.train.prompts.forTask(change.projectRef, author), change, {
@@ -675,14 +743,76 @@ export class Reviews implements ReviewGate {
     await this.evaluate(round.changeId);
   }
 
+  /**
+   * The patch's panel, once settled: its merged verdict is posted on the PR, and its writer gets one "Fix your PR" with
+   * every finding that counts (once per patch), or the Change is marked ready when none does.
+   */
+  private async settle(change: Change, patchId: string): Promise<void> {
+    const state = this.panel.state(change.changeId, patchId);
+    if (!state?.settled) return;
+    const now = this.train.records.get(change.changeId) ?? change;
+    if (now.patchId !== patchId) return;
+    // The reviewer's verdict is part of it: until it comes, the panel waits with it.
+    if (this.reviewerGate(change, patchId)[1].length === 0) return;
+    const row = this.panel.row(change.changeId, patchId);
+    const listed = forWriter(state.merged);
+    const blocking = state.merged.filter((m) => m.counts).length;
+    const lanes = ["the reviewer", ...(row?.lanes ?? []).map((l) => LANE_WORDS[l])].join(", ");
+    const head = `Review panel (${lanes}), as ${row?.why ?? "the bot's Review setting asks"}${row?.note ? `. ${row.note}` : ""}.`;
+    const text = [head, listText(listed.map((l) => l.finding), (f) => listed.find((l) => l.finding === f)?.by)].filter(Boolean).join("\n\n");
+    const key = `${change.changeId}\u0000${patchId}`;
+    if (!this.panelPosted.has(key)) {
+      this.panelPosted.add(key);
+      this.postText(change, now.headSha, blocking, state.merged.length - blocking, text);
+    }
+    if (!state.blocks) return this.evaluate(change.changeId);
+    // One message per blocked patch, across restarts.
+    if (!(await this.blockedRound(change, patchId))) return;
+    const author = now.taskId;
+    const waiting = `${BLOCKED}the review panel found ${blocking} blocking at ${short(now.headSha)}`;
+    if (author === undefined) return this.note(change.changeId, `${waiting}; no author task to send them to`);
+    this.note(change.changeId, `${waiting}; sent to ${author}`);
+    const problem = `its review panel at ${short(now.headSha)} found ${blocking} blocking finding${blocking === 1 ? "" : "s"} (${state.merged.length - blocking} non-blocking)`;
+    const message = fixYourPr(this.train.prompts.forTask(change.projectRef, author), now, problem, `${text}\n\n\`review_read\` reads each reviewer's findings again, whole.`);
+    const failed = await tellWriter(this.train, now, author, message, REVIEWS_BY);
+    if (failed !== undefined) this.note(change.changeId, `${waiting}; sending them to ${author} failed: ${failed}`);
+  }
+
+  /**
+   * Records a blocked round of the Change's patch: false when it was already recorded. At the `CAP_ROUNDS`th, its lead is
+   * woken once to step in with the writer; the Change stays blocked until a review is clean.
+   */
+  private async blockedRound(change: Change, patchId: string): Promise<boolean> {
+    const fresh = this.db.query("INSERT OR IGNORE INTO review_blocked (change_id, patch_id, at_ms) VALUES (?1, ?2, ?3)").run(change.changeId, patchId, this.nowMs()).changes === 1;
+    if (!fresh) return false;
+    const rounds = this.db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM review_blocked WHERE change_id = ?1").get(change.changeId)?.n ?? 0;
+    if (rounds < CAP_ROUNDS) return true;
+    const first = this.db.query("INSERT OR IGNORE INTO review_escalations (change_id, rounds, at_ms) VALUES (?1, ?2, ?3)").run(change.changeId, rounds, this.nowMs()).changes === 1;
+    if (!first) return true;
+    const text =
+      `its review blocked ${rounds} rounds in a row, so the writer and its reviewers aren't converging. Step in with the writer: ` +
+      "read the findings (`review_read`), then re-brief it, split the PR, or resolve findings that are wrong (enqueue it again). " +
+      "It stays blocked and nothing merges until a review is clean.";
+    this.note(change.changeId, `review blocked ${rounds} rounds; the lead was woken to step in`);
+    try {
+      await this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
+    } catch (error) {
+      console.warn(`reviews: the lead of ${change.changeId} not woken after ${rounds} blocked rounds: ${(error as Error).message}`);
+    }
+    return true;
+  }
+
   /** Posts the verdict on the PR, after the ones before it; a refusal is logged and holds nothing. */
   private post(change: Change, taskId: string, sha: string, blocking: number, nonBlocking: number): void {
-    const summary = this.summaryOf(taskId, sha);
+    this.postText(change, sha, blocking, nonBlocking, this.summaryOf(taskId, sha));
+  }
+
+  private postText(change: Change, sha: string, blocking: number, nonBlocking: number, summary: string): void {
     this.posting = this.posting.then(async () => {
       try {
         await postVerdict(this.train.github, this.db, change, { sha, blocking, nonBlocking, summary });
       } catch (error) {
-        console.warn(`reviews: ${taskId}'s verdict not posted on ${change.prUrl}: ${(error as Error).message}`);
+        console.warn(`reviews: the verdict at ${short(sha)} not posted on ${change.prUrl}: ${(error as Error).message}`);
       }
     });
   }
@@ -720,6 +850,7 @@ export class Reviews implements ReviewGate {
     const round = this.roundOf(taskId);
     if (!round) return;
     const bound = this.db.query("SELECT 1 FROM review_bindings WHERE task_id = ?1 LIMIT 1").get(taskId) !== null;
+    if (round.lane !== "reviewer") return this.panelTaskEnded(round, taskId, bound);
     await this.evaluate(round.changeId);
     if (bound || round.ignored) return;
     const how = event.eventType.startsWith("task.") ? event.eventType.slice(5) : event.eventType;
@@ -752,6 +883,15 @@ export class Reviews implements ReviewGate {
       await this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
     }
     if ((await this.round(change, round.patchId)).kind === "ready") await this.evaluate(round.changeId);
+  }
+
+  /** A panel lane's task ended: one with no verdict starts again or is dropped, and a settled panel is acted on. */
+  private async panelTaskEnded(round: Round, taskId: string, bound: boolean): Promise<void> {
+    const change = this.train.records.get(round.changeId);
+    if (!change || change.patchId !== round.patchId) return;
+    if (!bound && !round.ignored) this.panel.ended(change, round.patchId, taskId, round.lane, limitStop(this.finalText(taskId), this.nowMs()) !== undefined);
+    await this.panel.advance(change, round.patchId);
+    await this.settle(change, round.patchId);
   }
 
   async handle(event: EventView): Promise<void> {

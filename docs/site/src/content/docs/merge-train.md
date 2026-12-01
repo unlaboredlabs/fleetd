@@ -117,6 +117,25 @@ The verdict is posted on the PR as one comment, updated on each new review. It n
 
 A new push gets a new review. If only a rebase changed it, the approval carries over.
 
+### The Review setting {#review-level}
+
+Each bot's settings pick how deeply its PRs are reviewed:
+
+- **Standard**: one reviewer on every PR.
+- **Auto** (the default for new bots): risky PRs also get a panel. Risky means one that touches auth, billing,
+  migrations, infra, CI or secrets and changes over 50 lines, changes over 400 lines, names a doubt in its `Unsure:`
+  line, was written on a non-default profile, or touches files reverted in the last 30 days.
+- **Thorough**: the panel on every PR.
+
+The panel runs side by side with the reviewer: a **breaker**, which tries to make the change fail and proves each bug
+with a failing test, and a **second opinion** from another provider's model (the bot's settings pick its profile).
+The reviewer keeps its full say. The others only add blocking findings, and one of theirs blocks only when it is
+reproduced, found by two of them, or upheld by a short check of that one finding. The agent that wrote the PR gets
+one message with every finding.
+
+After three blocked rounds on one PR, the lead steps in with the agent that wrote it. The PR stays blocked until a
+review is clean.
+
 ### People's reviews on GitHub {#people}
 
 Review a fleetd PR on GitHub as you would any PR. Within about a minute:

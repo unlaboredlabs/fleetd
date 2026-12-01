@@ -3,12 +3,14 @@
 // as if there were nothing while it is absent: Tasks' spawn, message and cancel (`tasks`), the order intake (`intake`,
 // the leads area's), the project policy's branch prefix (`policy`), the work ledger's landings (`work`) and machine
 // roles (`machine_roles`).
-import type { Brief, Merger, MergeMode, ProjectRef, RiskRules, Task } from "../../shared/contracts.ts";
+import type { Brief, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules, Task } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes, trainLine } from "../api/leads.ts";
 import { chat } from "../chat/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
-import { archived, mergeModeOf, mergesOf, riskRulesOf } from "../project_lead/store.ts";
+import { archived, mergeModeOf, mergesOf, reviewLevelOf, reviewSecondOf, riskRulesOf } from "../project_lead/store.ts";
+import { profiles } from "../projects/profiles.ts";
+import { secondOpinion } from "../reviews/second.ts";
 import { time as timeArea } from "../time/index.ts";
 import type { EventView, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "./host.ts";
 import { isLabelBrief } from "./label.ts";
@@ -192,7 +194,14 @@ export class HubHost implements TrainHost {
   async spawnReview(spawn: ReviewSpawn): Promise<TaskView> {
     const task = await this.tasks().spawn(
       { projectRef: spawn.projectRef, by: spawn.by },
-      { workstreamId: spawn.workstreamId, title: spawn.title, kind: "review", prompt: spawn.prompt, pr: spawn.pr },
+      {
+        workstreamId: spawn.workstreamId,
+        title: spawn.title,
+        kind: "review",
+        prompt: spawn.prompt,
+        pr: spawn.pr,
+        ...(spawn.profile !== undefined ? { reviewProfile: spawn.profile } : {}),
+      },
     );
     return taskView(task);
   }
@@ -242,6 +251,22 @@ export class HubHost implements TrainHost {
 
   mergeMode(r: ProjectRef): MergeMode {
     return mergeModeOf(this.hub.db.conn, r);
+  }
+
+  reviewLevel(r: ProjectRef): ReviewLevel {
+    return reviewLevelOf(this.hub.db.conn, r);
+  }
+
+  secondOpinion(r: ProjectRef): { profile?: string; line: string } {
+    return secondOpinion(profiles(this.hub).list(), reviewSecondOf(this.hub.db.conn, r));
+  }
+
+  defaultProfile(): string | undefined {
+    try {
+      return profiles(this.hub).defaultProfile().name;
+    } catch {
+      return undefined;
+    }
   }
 
   projectArchived(r: ProjectRef): boolean {

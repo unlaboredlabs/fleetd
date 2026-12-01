@@ -20,6 +20,10 @@ import d13 from "./defaults/review.reviewer.md" with { type: "text" };
 import d14 from "./defaults/review.delta.md" with { type: "text" };
 import dReviewUnsure from "./defaults/review.unsure.md" with { type: "text" };
 import d15 from "./defaults/review.conflicts.md" with { type: "text" };
+import dReviewBreaker from "./defaults/review.breaker.md" with { type: "text" };
+import dReviewSecond from "./defaults/review.second.md" with { type: "text" };
+import dReviewCheck from "./defaults/review.check.md" with { type: "text" };
+import dReviewRepros from "./defaults/review.repros.md" with { type: "text" };
 import d16 from "./defaults/review.unreported.md" with { type: "text" };
 import d17 from "./defaults/pr.fix.md" with { type: "text" };
 import d18 from "./defaults/task.pause.md" with { type: "text" };
@@ -276,6 +280,59 @@ export const ENTRIES: RegistryEntry[] = [
     default: dReviewUnsure,
     placeholders: "unsure!=the author's `Unsure:` line, without the label, on one line",
     rules: [],
+  },
+  {
+    id: "review.repros",
+    kind: "start",
+    group: "reviews_and_checks",
+    audience: "task",
+    title: "Reviewer: run the earlier rounds' failing tests again",
+    sentWhen: "after Reviewer, when a review panel's earlier round proved a blocking bug with a failing test or command",
+    default: dReviewRepros,
+    placeholders: "repros!=each reproduction: its finding, command and test",
+    rules: [],
+  },
+  {
+    id: "review.breaker",
+    kind: "start",
+    group: "reviews_and_checks",
+    audience: "task",
+    title: "Breaker",
+    sentWhen: "beside Reviewer, on a PR its bot's Review setting gives the panel: Thorough, or a risky PR on Auto",
+    default: dReviewBreaker,
+    placeholders: "prUrl!=the PR; repo=owner/name; prNumber!=its number; headSha!=the head reviewed",
+    rules: [
+      { id: "independent-review", label: "does not read the PR description or comments", needle: "do not read the PR description", enforced: "prompt" },
+      { id: "no-push", label: "pushes nothing", needle: "do not commit or push", enforced: "prompt" },
+      { id: "one-verdict", label: "ends with one review verdict (the `report` tool)", needle: "`report` tool", enforced: "code" },
+      { id: "proves-blocking", label: "blocks only with a reproduction", needle: "blocks only when you prove it", enforced: "code" },
+    ],
+  },
+  {
+    id: "review.second",
+    kind: "start",
+    group: "reviews_and_checks",
+    audience: "task",
+    title: "Second opinion",
+    sentWhen: "after Reviewer, to a review panel's second opinion, which runs on another provider's profile",
+    default: dReviewSecond,
+    placeholders: "",
+    rules: [],
+  },
+  {
+    id: "review.check",
+    kind: "start",
+    group: "reviews_and_checks",
+    audience: "task",
+    title: "Check one finding",
+    sentWhen: "for each blocking finding only a second opinion raised, with no reproduction: upheld it blocks, refuted it doesn't",
+    default: dReviewCheck,
+    placeholders: "prUrl!=the PR; repo=owner/name; prNumber!=its number; headSha!=the head reviewed; finding!=the finding, its place, claim and evidence",
+    rules: [
+      { id: "independent-review", label: "does not read the PR description or comments", needle: "do not read the PR description", enforced: "prompt" },
+      { id: "read-only", label: "changes no files", needle: "do not change, commit or push", enforced: "prompt" },
+      { id: "one-verdict", label: "ends with one review verdict (the `report` tool)", needle: "`report` tool", enforced: "code" },
+    ],
   },
   {
     id: "review.conflicts",

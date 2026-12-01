@@ -95,6 +95,8 @@ export type SpawnInput = {
   kind: Task["kind"];
   prompt: string;
   profile?: string;
+  /** The review gate's pick of a review's profile (a panel's second opinion); never from a lead's call. */
+  reviewProfile?: string;
   qa?: boolean;
   pr?: string;
   paths?: string[];
@@ -1775,7 +1777,7 @@ export class Tasks {
       }
       let profile: string;
       try {
-        profile = resolveProfile(input.profile, input.kind, allowed);
+        profile = resolveProfile(input.profile, input.kind, allowed, input.reviewProfile);
       } catch (error) {
         throw leadError("invalid", `Not spawned: ${(error as Error).message}.`, "Leave `profile` out for the default, or name one of those.");
       }
