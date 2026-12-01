@@ -1,9 +1,11 @@
 // The device a phone screen shows, as plain numbers: which body goes around the picture, how it stands (an iPhone Duo
 // shut, half open, open or stood as a laptop; turned on its side or not), and where the picture lies on it. Built from
-// the simulator's own display sizes (its device type's capabilities: pixels at 460 ppi, each display's corner radii)
-// and the body sizes Apple publishes, never from someone's 3D model. The picture is the truth for its shape: a
-// session's fold and orientation come a moment before the frame that shows them, so where the two disagree the
-// picture's size says which panel is lit and which way the device is turned.
+// the simulator's own display sizes (its device type's capabilities: pixels, pixels per inch, each display's corner
+// radii) and the body sizes Apple publishes, never from someone's 3D model. A device goes by its name: an iPad's body is
+// an iPad's, an iPhone's an iPhone's, and one fleetd has no numbers for is a plain slab at its picture's shape, never
+// another device's. The picture is the truth for its shape: a session's fold and orientation come a moment before the
+// frame that shows them, so where the two disagree the picture's size says which panel is lit and which way the
+// device is turned.
 // Pure, so it is unit-tested, and the phone app can read it as it is (app/mobile/src/desktop.ts).
 
 /** Millimetres per pixel of a 3x iPhone display (460 ppi). */
@@ -16,9 +18,14 @@ export interface Panel {
   readonly radii: readonly [number, number, number, number];
 }
 
-/** A body around one display: an iPhone, or a plain phone (an Android's). */
+/** A body around one display: an iPhone, an iPad, a plain phone (an Android's), or a device fleetd has no numbers for. */
 export interface PhoneBody {
   readonly kind: "phone";
+  /**
+   * What is on it besides its display: an iPhone's island, side buttons and camera plateau; an iPad's top button,
+   * volume buttons and camera bump; a plain phone's buttons and camera; nothing at all on a device fleetd doesn't know.
+   */
+  readonly form: "iphone" | "ipad" | "plain" | "neutral";
   /** Its display, standing up. */
   readonly screen: Panel;
   /** The glass's black border around the display, all round. */
@@ -27,6 +34,8 @@ export interface PhoneBody {
   readonly depth: number;
   /** An iPhone's Dynamic Island, from the display's top edge; none on a plain phone. */
   readonly island?: { readonly width: number; readonly height: number; readonly top: number };
+  /** An iPad's front camera, in the bezel at the middle of its right edge (the landscape edge's): its diameter. */
+  readonly lens?: number;
   /** The frame's finish. */
   readonly finish: Finish;
 }
@@ -66,40 +75,100 @@ export const DUO_COVER_PX = { width: 1398, height: 2034 } as const;
 export const DUO_INNER_PX = { width: 2853, height: 2007 } as const;
 
 /**
- * What a model's name says of its body: its display's height in pixels (its device type's), its depth (Apple's
+ * What an iPhone's name says of its body: its display's height in pixels (its device type's), its depth (Apple's
  * published sizes), its display's corners in points, and whether it has an island. The first that matches.
  */
 const IPHONES: readonly { readonly match: RegExp; readonly height: number; readonly depth: number; readonly corner: number; readonly island: boolean }[] = [
+  // The notch's years (X to 14, Pro or not before the 14 Pro): no island.
+  { match: /\biPhone (?:X|Xs|Xʀ|XR|1[1-3]|14(?! Pro))\b/u, height: 2532, depth: 7.8, corner: 47, island: false },
   { match: /\bAir\b/u, height: 2736, depth: 5.64, corner: 62, island: true },
   { match: /\bPro Max\b/u, height: 2868, depth: 8.75, corner: 62, island: true },
   { match: /\bPro\b/u, height: 2622, depth: 8.75, corner: 62, island: true },
   { match: /\b1[6-9]e\b/u, height: 2532, depth: 7.8, corner: 47, island: false },
   { match: /\biPhone\b/u, height: 2622, depth: 7.95, corner: 55, island: true },
 ];
-const GENERIC_IPHONE = { height: 2622, depth: 7.95, corner: 55, island: true } as const;
 
-/** The body of `model` ("iPhone Duo", "iPhone 17 Pro"; absent from older nodes) on a screen of `kind`, around a picture of `size`. */
+/** An iPhone with a Home button (deep bezels above and below its square-cornered display): no numbers here for it. */
+const HOME_BUTTON_IPHONE = /\biPhone (?:[5-8]|6s|SE)\b/u;
+
+/**
+ * What an iPad's name says of its body: its display's height in pixels and its pixels per inch, its display's corners
+ * in points (all three its device type's: main-screen-height, main-screen-pitch, DeviceCornerRadius), its bezel (Apple's
+ * published width and height less the display's, halved: even all round) and its depth. The first that matches; an
+ * iPad with a Home button (square display corners, deep bezels above and below) matches none.
+ */
+const IPADS: readonly { readonly match: RegExp; readonly height: number; readonly ppi: number; readonly corner: number; readonly bezel: number; readonly depth: number }[] = [
+  // 281.6 × 215.5 × 5.1 mm (M4 and M5 alike).
+  { match: /\biPad Pro 13-inch\b/u, height: 2752, ppi: 264, corner: 30, bezel: 8.4, depth: 5.1 },
+  // 249.7 × 177.5 × 5.3 mm.
+  { match: /\biPad Pro 11-inch\b/u, height: 2420, ppi: 264, corner: 30, bezel: 8.5, depth: 5.3 },
+  // 280.6 × 214.9 × 6.4 mm.
+  { match: /\biPad Pro \(12\.9-inch\) \((?:[3-9]th)/u, height: 2732, ppi: 264, corner: 18, bezel: 8.9, depth: 6.4 },
+  // 247.6 × 178.5 × 5.9 mm.
+  { match: /\biPad Pro \(11-inch\)/u, height: 2388, ppi: 264, corner: 18, bezel: 9, depth: 5.9 },
+  // 280.6 × 214.9 × 6.1 mm.
+  { match: /\biPad Air 13-inch\b/u, height: 2732, ppi: 264, corner: 18, bezel: 8.9, depth: 6.1 },
+  // 247.6 × 178.5 × 6.1 mm.
+  { match: /\biPad Air (?:11-inch|\((?:4th|5th) generation\))/u, height: 2360, ppi: 264, corner: 18, bezel: 10.3, depth: 6.1 },
+  // The OLED mini: its device type's display; Apple's body not yet published, the A17 Pro's bezel less the OLED's gain.
+  { match: /\biPad mini \(A20/u, height: 2316, ppi: 326, corner: 47, bezel: 8, depth: 6.3 },
+  // 195.4 × 134.8 × 6.3 mm.
+  { match: /\biPad mini \((?:A17 Pro|6th generation)\)/u, height: 2266, ppi: 326, corner: 21.5, bezel: 9.4, depth: 6.3 },
+  // 248.6 × 179.5 × 7.0 mm.
+  { match: /\biPad \((?:A16|10th generation)\)/u, height: 2360, ppi: 264, corner: 25, bezel: 10.8, depth: 7 },
+];
+
+/** The body of `model` ("iPhone Duo", "iPad Pro 11-inch (M5)"; absent from older nodes) on a screen of `kind`, around a picture of `size`. */
 export function bodyOf(kind: string | undefined, model: string | undefined, size: { width: number; height: number } | undefined): Body | undefined {
   if (kind !== "ios" && kind !== "android") return undefined;
-  if (kind === "ios" && (model === undefined ? looksDuo(size) : /\bDuo\b/u.test(model))) return DUO;
+  if (kind === "ios" && (model === undefined ? isDuoPicture(size) : /\bDuo\b/u.test(model))) return DUO;
   // The display's shape is the picture's (which may come scaled down), standing up; its size the model's.
-  const shape = size === undefined || size.width === 0 || size.height === 0 ? 1206 / 2622 : Math.min(size.width, size.height) / Math.max(size.width, size.height);
+  const shape = size === undefined || size.width === 0 || size.height === 0 ? undefined : Math.min(size.width, size.height) / Math.max(size.width, size.height);
   if (kind === "android") {
     // A plain phone: its display at its own shape, about a phone's size, round corners, a camera dot.
     const height = 150;
-    return { kind: "phone", screen: { width: height * shape, height, radii: round4(6) }, bezel: 2.4, depth: 8.2, finish: GRAPHITE };
+    return { kind: "phone", form: "plain", screen: { width: height * (shape ?? 1206 / 2622), height, radii: round4(6) }, bezel: 2.4, depth: 8.2, finish: GRAPHITE };
   }
-  const known = IPHONES.find((i) => i.match.test(model ?? "iPhone")) ?? GENERIC_IPHONE;
-  // A 3x iPhone's display at 460 ppi.
-  const screen = { width: px(known.height * shape), height: px(known.height), radii: round4(pt(known.corner)) };
-  return {
-    kind: "phone",
-    screen,
-    bezel: 2.6,
-    depth: known.depth,
-    ...(known.island ? { island: { width: pt(125), height: pt(37), top: pt(11) } } : {}),
-    finish: SILVER,
-  };
+  const ipad = model === undefined ? undefined : IPADS.find((i) => i.match.test(model));
+  if (ipad !== undefined) {
+    const mm = 25.4 / ipad.ppi;
+    // At 2x: a point is two pixels.
+    return {
+      kind: "phone",
+      form: "ipad",
+      screen: { width: ipad.height * mm * (shape ?? 1668 / 2420), height: ipad.height * mm, radii: round4(ipad.corner * 2 * mm) },
+      bezel: ipad.bezel,
+      depth: ipad.depth,
+      lens: 2.4,
+      finish: SILVER,
+    };
+  }
+  const iphone = model === undefined || !/\biPhone\b/u.test(model) || HOME_BUTTON_IPHONE.test(model) ? undefined : IPHONES.find((i) => i.match.test(model));
+  if (iphone !== undefined) {
+    // A 3x iPhone's display at 460 ppi.
+    return {
+      kind: "phone",
+      form: "iphone",
+      screen: { width: px(iphone.height * (shape ?? 1206 / 2622)), height: px(iphone.height), radii: round4(pt(iphone.corner)) },
+      bezel: 2.6,
+      depth: iphone.depth,
+      ...(iphone.island ? { island: { width: pt(125), height: pt(37), top: pt(11) } } : {}),
+      finish: SILVER,
+    };
+  }
+  return neutral(shape ?? 1206 / 2622);
+}
+
+/**
+ * A device fleetd has no numbers for (no name, or one it doesn't know): a plain dark slab at its picture's shape, its
+ * bezel even and its corners soft, nothing on it, so it is never taken for another device. Its long side is a phone's
+ * or a tablet's by its shape: a tablet's display is nearer square.
+ */
+function neutral(shape: number): PhoneBody {
+  const tablet = shape > 0.6;
+  const height = tablet ? 240 : 150;
+  const width = height * shape;
+  return { kind: "phone", form: "neutral", screen: { width, height, radii: round4(width * 0.05) }, bezel: width * 0.045, depth: tablet ? 6.5 : 8, finish: GRAPHITE };
 }
 
 const DUO: DuoBody = {
@@ -115,13 +184,18 @@ const DUO: DuoBody = {
 /** How far `a` is from `b` as shapes go (a ratio's distance, either way round). */
 const apart = (a: number, b: number) => Math.abs(Math.log(a / b));
 
-/** Whether a picture of `size` is one of an iPhone Duo's panels (an older node's session says no model). */
-function looksDuo(size: { width: number; height: number } | undefined): boolean {
+/**
+ * Whether a picture of `size` is one of an iPhone Duo's panels, at its own pixels or a whole fraction of them (a half,
+ * a third, a quarter, each side rounded): an older node's session says no model. Its shape alone is not enough: an
+ * iPad Pro 11-inch's display (1668 × 2420) is within a third of a percent of the Duo cover's.
+ */
+export function isDuoPicture(size: { width: number; height: number } | undefined): boolean {
   if (size === undefined || size.width === 0 || size.height === 0) return false;
-  const shape = size.width / size.height;
-  const cover = DUO_COVER_PX.width / DUO_COVER_PX.height;
-  const inner = DUO_INNER_PX.width / DUO_INNER_PX.height;
-  return [cover, 1 / cover, inner, 1 / inner].some((s) => apart(shape, s) < 0.015);
+  const w = Math.min(size.width, size.height);
+  const h = Math.max(size.width, size.height);
+  return [DUO_COVER_PX, { width: DUO_INNER_PX.height, height: DUO_INNER_PX.width }].some((p) =>
+    [1, 2, 3, 4].some((k) => Math.abs(w * k - p.width) <= k + 1 && Math.abs(h * k - p.height) <= k + 1),
+  );
 }
 
 /** How a device stands. */
@@ -245,6 +319,12 @@ export function flatOf(body: Body, pose: Pose) {
       : pose.panel === "cover"
         ? placeShown({ x: (COVER_CAMERA.x - 0.5) * panel.width, y: (0.5 - COVER_CAMERA.y) * panel.height, width: hole, height: hole }, panel, pose.roll)
         : undefined;
+  // An iPad's front camera: in the bezel, at the middle of the display's right edge as the iPad stands upright.
+  const frame = { width: panel.width + bezel * 2, height: panel.height + bezel * 2 };
+  const lens =
+    body.kind === "phone" && body.lens !== undefined
+      ? placeShown({ x: panel.width / 2 + bezel / 2, y: 0, width: body.lens, height: body.lens }, frame, pose.roll)
+      : undefined;
   return {
     /** The frame's width over its height, and the display's. */
     aspect: width / height,
@@ -256,6 +336,8 @@ export function flatOf(body: Body, pose: Pose) {
     outer: screenRadii.map((r) => (r + bezel) / width) as unknown as readonly [number, number, number, number],
     inner: screenRadii.map((r) => r / width) as unknown as readonly [number, number, number, number],
     island,
+    /** An iPad's front camera in its bezel, as fractions of the whole frame as the viewer sees it. */
+    lens,
     /** Front to back as a share of the frame's width (a shut Duo is both halves). */
     depth: (body.kind === "duo" && pose.panel === "cover" ? body.depth * 2 : body.depth) / width,
     /** An open Duo's crease: down the middle, or across it on its side. */

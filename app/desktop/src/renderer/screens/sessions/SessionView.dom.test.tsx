@@ -31,7 +31,7 @@ let pressed: unknown[] = [];
 const SESSIONS = [
   row("bs-live", {}),
   row("bs-yours", { control: "human" }),
-  row("bs-ios-yours", { kind: "ios", control: "human" }),
+  row("bs-ios-yours", { kind: "ios", model: "iPhone 17 Pro", control: "human" }),
   row("bs-ios", { kind: "ios" }),
   // A person's own iPhone Duo, its strip's controls as the Mac reports them; one on its side.
   row("bs-duo", { kind: "ios", control: "human", openedBy: { personId: "p_adaadaad", name: "Ada" }, controls: DUO_CONTROLS, orientation: "portrait", fold: "closed", folds: ["closed", "half-open", "open"], appearance: "light" }),

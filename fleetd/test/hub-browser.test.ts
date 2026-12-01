@@ -49,6 +49,17 @@ test("a node's session report is filed under its bot and task, and tells the app
   );
 });
 
+test("a phone screen keeps which device it is once it ends: its node's last reports name no device", async () => {
+  setup();
+  const who = agent("devbox", "p1");
+  const device = { model: "iPad Pro 11-inch (M5) (16GB)", controls: ["rotate_left"], orientation: "portrait" };
+  await t.calls.call(who, report("live", { kind: "ios", device }));
+  await t.calls.call(who, report("uploading", { kind: "ios", endedAt: "2026-11-08T12:05:00.000Z" }));
+  // The replay draws an iPad by it (deviceModel), never the shape its picture is nearest; the live controls are gone.
+  expect(get(t.hub, S1)).toMatchObject({ state: "uploading", model: "iPad Pro 11-inch (M5) (16GB)" });
+  expect(get(t.hub, S1)?.controls).toBeUndefined();
+});
+
 test("a recording uploads in pieces, records only with every byte, and reads back", async () => {
   setup();
   const who = agent("devbox", "p1");

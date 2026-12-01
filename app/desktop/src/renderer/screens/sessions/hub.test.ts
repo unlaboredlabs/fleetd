@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { BrowserSession as HubSession } from "../../../shared/contracts";
 import type { LiveAgent } from "../../src/data/selectors";
 import { actionLine, type SessionAction } from "./model";
-import { agentOf, browserWords, fromHub, jsonLines, pageFor, shellWords, stepOf, stepsOf, stepWords, viewState, type HubAction, type HubDom } from "./hub";
+import { agentOf, browserWords, fromHub, jsonLines, modelIn, pageFor, shellWords, stepOf, stepsOf, stepWords, viewState, type HubAction, type HubDom } from "./hub";
 
 const ref = { machineId: "devbox", projectId: "storefront" };
 const row = (more: Partial<HubSession> = {}): HubSession => ({
@@ -184,5 +184,14 @@ describe("a recording's steps and pages", () => {
     const steps = stepsOf(jsonLines<HubAction>(lines), [dom(1)]);
     expect(steps.map((x) => x.kind)).toEqual(["start", "click"]);
     expect(steps[1]?.page?.url).toBe("https://x.example.com/1");
+  });
+});
+
+describe("a phone recording's device", () => {
+  const step = (seq: number, tool: string, args: unknown): HubAction => ({ seq, offsetMs: seq, tool, args, ok: true });
+  it("is its first device step's model, else what its simulator started as, else none", () => {
+    expect(modelIn([step(1, "sim_start", { device: "iPad Pro 11-inch (M5) (16GB) on iOS 27.2" }), step(2, "device", { model: "iPad Pro 11-inch (M5) (16GB)" })])).toBe("iPad Pro 11-inch (M5) (16GB)");
+    expect(modelIn([step(1, "sim_start", { device: "iPhone Duo on iOS 27.2" })])).toBe("iPhone Duo");
+    expect(modelIn([step(1, "session_start", { purpose: "x" })])).toBeUndefined();
   });
 });

@@ -313,6 +313,14 @@
   background: #000;
   pointer-events: none;
 }
+/* An iPad's front camera: a dark lens in its bezel, a faint ring of glass around it. */
+.lens {
+  position: absolute;
+  border-radius: 999px;
+  background: radial-gradient(circle at 40% 38%, #2a3040 0 18%, #101216 46%, #050506 100%);
+  box-shadow: 0 0 0 0.5px #ffffff14;
+  pointer-events: none;
+}
 /* An open Duo's crease: a faint line where its halves meet. */
 .crease {
   position: absolute;

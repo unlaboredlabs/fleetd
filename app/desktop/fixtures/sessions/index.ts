@@ -254,6 +254,8 @@ const preview = (base: Fixture): Fixture => {
     threadId: "screen-3c5e7a9b1d3f5a7c9e1b3d5f7a9c1e3d",
     purpose: "iPhone 17 · Ada",
     kind: "ios",
+    // As a node reports a live screen: which device it is.
+    model: "iPhone 17",
     state: "live",
     control: "human",
     startedAt: iso(34_000),
@@ -270,6 +272,7 @@ const preview = (base: Fixture): Fixture => {
     sessionId: SESSION.duo,
     threadId: "screen-8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c",
     purpose: "iPhone Duo · Ada",
+    model: "iPhone Duo",
     startedAt: iso(0),
     controls: [...IOS_CONTROLS, "fold"],
     fold: "closed",

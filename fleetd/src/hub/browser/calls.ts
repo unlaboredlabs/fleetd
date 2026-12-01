@@ -117,6 +117,9 @@ async function session(hub: Hub, caller: LeadCaller, call: BrowserSessionCall) {
     ...(call.note === undefined ? {} : { note: call.note }),
     ...(openedBy === undefined ? {} : { openedBy }),
     ...deviceOf(call.device),
+    // Which device it is holds for the session's life: the node's last reports (ended, uploading) name no device, and
+    // a replay without it drew an iPad Pro in an iPhone Duo's frame (its picture is nearly the Duo cover's shape).
+    ...(call.device === undefined && stored?.model !== undefined ? { model: stored.model } : {}),
   };
   // Read, checked and written in one transaction: the node's reports race (its end report and its upload's), and one
   // that read the row before another made it final must not undo it.

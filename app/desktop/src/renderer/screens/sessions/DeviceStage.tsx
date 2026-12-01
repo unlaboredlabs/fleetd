@@ -129,7 +129,7 @@ export function DeviceStage({
   );
 }
 
-/** The device flat, face on: a CSS frame the picture's shape, its corners the device's, an island, an open Duo's crease. */
+/** The device flat, face on: a CSS frame the picture's shape, its corners the device's, an island, an iPad's camera, an open Duo's crease. */
 function Flat({ body, pose, screen, away }: { body: Body; pose: Pose; screen: (style: CSSProperties) => ReactNode; away: boolean }) {
   const f = flatOf(body, pose);
   const ref = useRef<HTMLDivElement>(null);
@@ -153,6 +153,7 @@ function Flat({ body, pose, screen, away }: { body: Body; pose: Pose; screen: (s
         ref={ref}
         className={s.flat}
         data-kind={body.kind}
+        data-form={body.kind === "phone" ? body.form : undefined}
         data-roll={pose.roll}
         data-panel={pose.panel}
         style={{ borderRadius: radius(f.outer), padding: `calc(var(--w) * ${String(f.bezelX)})`, "--finish": hex(body.finish.frame) } as CSSProperties}
@@ -168,6 +169,13 @@ function Flat({ body, pose, screen, away }: { body: Body; pose: Pose; screen: (s
               width: `calc((100% - 2 * var(--w) * ${String(f.bezelX)}) * ${String(f.island.width)})`,
               height: `calc((100% - 2 * var(--w) * ${String(f.bezelX)}) * ${String(f.island.height)})`,
             }}
+          />
+        )}
+        {f.lens === undefined ? null : (
+          <span
+            className={s.lens}
+            aria-hidden
+            style={{ left: `${String(f.lens.left * 100)}%`, top: `${String(f.lens.top * 100)}%`, width: `${String(f.lens.width * 100)}%`, height: `${String(f.lens.height * 100)}%` }}
           />
         )}
         {f.crease === undefined ? null : <span className={s.crease} data-crease={f.crease} aria-hidden />}
