@@ -5,14 +5,14 @@
 // last 20 uses (vault_get's activity) with All activity, and Edit and Delete for whoever may change it (a team item's
 // creator or an admin); anyone else reads why they're not there. An item in the trash says until when, with Restore
 // and Delete now.
-import { Copy, Eye, EyeOff, X } from "lucide-react";
+import { ChevronDown, Copy, Eye, EyeOff, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { VaultAuditEntry, VaultItemSummary } from "../../../shared/contracts";
-import { Button, Dialog, InlineCode, Text, toast } from "../../ui";
+import type { ProjectRef, VaultAuditEntry, VaultItemSummary } from "../../../shared/contracts";
+import { Button, Dialog, InlineCode, Menu, MenuCheckboxItem, MenuContent, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, Text, toast } from "../../ui";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { when } from "../live/when";
 import { useHubCall, useLive, useRefetch } from "./hub";
-import { DangerButton, GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection } from "./parts";
+import { DangerButton, GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
 import { useProjectName, VAULT_READS, vaultError } from "./vaultParts";
 import { VaultEditor } from "./VaultForms";
 import {
@@ -24,9 +24,13 @@ import {
   REVEAL_MS,
   rowLine,
   sealedFields,
+  shareable,
   shownFields,
   sitesMeta,
   titleOf,
+  usedByAfter,
+  usedByOf,
+  usedByWords,
   vaultErrorWords,
   type FieldSpec,
 } from "./vaultModel";
@@ -51,7 +55,23 @@ function useHideOnBlur(hide: () => void) {
   }, [hide]);
 }
 
-export function VaultItemPanel({ listed, onGone, onClose }: { listed: VaultItemSummary; onGone: () => void; onClose: () => void }) {
+/**
+ * `from`: on a bot's Vault page, the bot that shares this variable with it; `notUsed`: why this bot doesn't get it (an
+ * item of the same name wins), in words.
+ */
+export function VaultItemPanel({
+  listed,
+  onGone,
+  onClose,
+  from,
+  notUsed,
+}: {
+  listed: VaultItemSummary;
+  onGone: () => void;
+  onClose: () => void;
+  from?: string | undefined;
+  notUsed?: string | undefined;
+}) {
   const live = useLive();
   const { hub } = useDataLayer();
   const read = useToolQuery("vault_get", { itemId: listed.itemId }, { enabled: live });
@@ -127,7 +147,7 @@ export function VaultItemPanel({ listed, onGone, onClose }: { listed: VaultItemS
               Hide
             </Button>
           )}
-          {item.canEdit && !trashed ? (
+          {item.canEdit && !trashed && from === undefined ? (
             <Button size="sm" variant="secondary" disabled={!live} onClick={() => (hide(), setEditing(true))}>
               Edit
             </Button>
@@ -167,6 +187,11 @@ export function VaultItemPanel({ listed, onGone, onClose }: { listed: VaultItemS
         </div>
       )}
       {item.kind === "login" || item.kind === "address" ? <SitesRow item={item} /> : null}
+      {from !== undefined ? (
+        <SettingsRow title="Used by" line={[`${from} shares it with this bot.`, notUsed, `Change it in ${from}'s Vault.`].filter(Boolean).join(" ")} />
+      ) : shareable(item) ? (
+        <UsedByRow item={item} notUsed={notUsed} />
+      ) : null}
       {sink === undefined ? null : (
         <SettingsRow
           title="Also written to"
@@ -186,7 +211,7 @@ export function VaultItemPanel({ listed, onGone, onClose }: { listed: VaultItemS
       )}
       <SourceRow item={item} />
       <ActivityRow entries={read.data?.activity} projectName={projectName} onAll={() => setAllActivity(true)} />
-      {item.canEdit && !trashed ? (
+      {from !== undefined ? null : item.canEdit && !trashed ? (
         <SettingsRow
           title="Delete"
           hint={item.kind === "env" ? "Agents stop getting it from their next start. It stays in the trash for 30 days." : "Agents can't use it any more. It stays in the trash for 30 days."}
@@ -204,6 +229,81 @@ export function VaultItemPanel({ listed, onGone, onClose }: { listed: VaultItemS
       {deleting ? <DeleteDialog item={item} onClose={() => setDeleting(false)} onDeleted={onGone} /> : null}
       {allActivity ? <ActivityDialog item={item} onClose={() => setAllActivity(false)} /> : null}
     </SettingsSection>
+  );
+}
+
+/**
+ * Used by: which bots' agents get a bot's own variable. One menu: This bot, All bots, or bots ticked one by one; each
+ * pick is saved at once (vault_save's usedBy) and reaches their agents at their next turn. Nobody sees the value.
+ */
+function UsedByRow({ item, notUsed }: { item: VaultItemSummary; notUsed?: string | undefined }) {
+  const call = useHubCall();
+  const refetch = useRefetch();
+  const live = useLive();
+  const projects = useProjects();
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const now = usedByOf(item);
+  const name = (r: ProjectRef) => projects?.find((p) => p.machineId === r.machineId && p.projectId === r.projectId)?.title ?? r.projectId;
+  const others = (projects ?? []).filter((p) => !(p.machineId === item.machineId && p.projectId === item.projectId) && p.archivedAt === undefined);
+  const picked = (r: ProjectRef) => now === "all" || (now !== "bot" && now.some((x) => x.machineId === r.machineId && x.projectId === r.projectId));
+  const pick = (p: "bot" | "all" | ProjectRef) => {
+    setProblem(null);
+    setBusy(true);
+    call("vault_save", { itemId: item.itemId, usedBy: usedByAfter(now, p) }).then(
+      () => (setBusy(false), refetch([...VAULT_READS])),
+      (e: unknown) => (setBusy(false), setProblem(vaultError(e))),
+    );
+  };
+  const words = usedByWords(now, name);
+  return (
+    <SettingsRow
+      title="Used by"
+      hint="Which bots' agents get it, at their next turn. Nobody sees the value."
+      line={notUsed}
+      data={{ "data-vault-used-by": now === "bot" ? "bot" : now === "all" ? "all" : "picked" }}
+      control={
+        item.canEdit ? (
+          <Menu>
+            <MenuTrigger asChild disabled={!live || busy}>
+              <Button size="sm" variant="secondary" aria-label={`Used by: ${words}`}>
+                {words}
+                <ChevronDown className={v.chevron} size={14} aria-hidden />
+              </Button>
+            </MenuTrigger>
+            <MenuContent align="end">
+              <MenuRadioGroup value={now === "bot" || now === "all" ? now : ""}>
+                <MenuRadioItem value="bot" onSelect={() => pick("bot")}>
+                  This bot
+                </MenuRadioItem>
+                <MenuRadioItem value="all" onSelect={() => pick("all")}>
+                  All bots
+                </MenuRadioItem>
+              </MenuRadioGroup>
+              {others.length === 0 ? null : (
+                <>
+                  <MenuSeparator />
+                  <MenuLabel>Pick bots</MenuLabel>
+                  {others.map((p) => (
+                    <MenuCheckboxItem key={`${p.machineId}/${p.projectId}`} checked={picked(p)} disabled={now === "all"} onSelect={(e) => (e.preventDefault(), pick(p))}>
+                      {p.title}
+                    </MenuCheckboxItem>
+                  ))}
+                </>
+              )}
+            </MenuContent>
+          </Menu>
+        ) : (
+          <Text size="sm">{words}</Text>
+        )
+      }
+    >
+      {problem === null ? null : (
+        <Text size="sm" tone="danger">
+          {problem}
+        </Text>
+      )}
+    </SettingsRow>
   );
 }
 

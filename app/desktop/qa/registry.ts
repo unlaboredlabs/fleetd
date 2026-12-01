@@ -4589,6 +4589,29 @@ export const screens: readonly Screen[] = [
     },
   },
   { id: "settings.project-vault", route: `#/settings/project-vault?for=${AGENT.machineId}/${AGENT.projectId}`, fixtures: ["vault-team"] },
+  // A variable's Used by (W1059): STRIPE_SECRET_KEY opened, used by two other bots, and its menu open; and a variable
+  // billing shares with every bot, which storefront doesn't use since its own NODE_ENV wins.
+  {
+    id: "settings.project-vault",
+    variant: "used-by",
+    route: `#/settings/project-vault?for=${AGENT.machineId}/${AGENT.projectId}`,
+    fixtures: ["vault-team"],
+    open: async (page) => {
+      await page.getByRole("listitem", { name: "STRIPE_SECRET_KEY" }).getByRole("button").click();
+      await page.getByRole("button", { name: "Used by: checkout and billing" }).click();
+      await expect(page.getByRole("menuitemcheckbox", { name: "billing" })).toBeVisible();
+    },
+  },
+  {
+    id: "settings.project-vault",
+    variant: "shared-in",
+    route: `#/settings/project-vault?for=${AGENT.machineId}/${AGENT.projectId}`,
+    fixtures: ["vault-team"],
+    open: async (page) => {
+      await page.locator('[data-vault-row="V0000000000000000000000000000000b"]').getByRole("button").click();
+      await expect(page.getByText("billing shares it with this bot.")).toBeVisible();
+    },
+  },
   { id: "settings.hub.vault", route: "#/settings/hub/vault", fixtures: ["vault-team"] },
   // Hub accounts is a part of Setup: its old link lands on Setup's accounts, each a row. A hub too old to serve its
   // steps says so and still lists its own two accounts.

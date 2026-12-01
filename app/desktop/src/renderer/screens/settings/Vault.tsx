@@ -17,7 +17,7 @@ import { useHubCall, useLive, useRefetch } from "./hub";
 import { AddButton, GroupNote, Notice, PageHead, RowMenu, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
 import { useReveal } from "./reveal";
 import { DeleteDialog, VaultItemPanel } from "./VaultItem";
-import { KIND_ICON, useMoveSetAside, VAULT_READS, vaultError } from "./vaultParts";
+import { KIND_ICON, useMoveSetAside, useProjectName, VAULT_READS, vaultError } from "./vaultParts";
 import { ImportDialog, PasteEnvDialog, VaultEditor } from "./VaultForms";
 import {
   FILTERS,
@@ -28,6 +28,7 @@ import {
   orderTag,
   pageKinds,
   rowLine,
+  sharedFrom,
   shownItems,
   teamServed,
   titleOf,
@@ -80,6 +81,12 @@ function VaultList({ whose }: { whose: Whose }) {
   const setAside = whose.kind === "team" && !trash ? listed.filter((i) => isSetAside(i, team)) : [];
   const opened = items.find((i) => i.itemId === open) ?? null;
   const ref = useReveal<HTMLDivElement>("vault.import");
+  const projectName = useProjectName();
+  // A variable another bot shares with this bot's page: that bot's name.
+  const fromName = (item: VaultItemSummary) => {
+    const r = sharedFrom(whose, item);
+    return r === undefined ? undefined : (projectName(r.machineId, r.projectId) ?? r.projectId);
+  };
 
   // The open item is its own group above the list, brought into view when a row opens it.
   const openRef = useRef<HTMLDivElement>(null);
@@ -99,7 +106,14 @@ function VaultList({ whose }: { whose: Whose }) {
         </div>
         {opened === null ? null : (
           <div ref={openRef}>
-            <VaultItemPanel key={opened.itemId} listed={opened} onGone={() => setOpen(null)} onClose={() => setOpen(null)} />
+            <VaultItemPanel
+              key={opened.itemId}
+              listed={opened}
+              onGone={() => setOpen(null)}
+              onClose={() => setOpen(null)}
+              from={fromName(opened)}
+              notUsed={notUsedLine(opened, listed, fromName)}
+            />
           </div>
         )}
         <SettingsSection title={trash ? "Trash" : undefined}>
@@ -122,7 +136,14 @@ function VaultList({ whose }: { whose: Whose }) {
                 </GroupNote>
               ) : null}
               {items.map((item) => (
-                <Row key={item.itemId} item={item} tag={orderTag(item)} current={item.itemId === open} onOpen={() => setOpen(item.itemId === open ? null : item.itemId)} />
+                <Row
+                  key={item.itemId}
+                  item={item}
+                  tag={orderTag(item) ?? (fromName(item) === undefined ? undefined : `From ${fromName(item) ?? ""}`)}
+                  unused={item.shadowedBy !== undefined}
+                  current={item.itemId === open}
+                  onOpen={() => setOpen(item.itemId === open ? null : item.itemId)}
+                />
               ))}
               <SettingsListRow
                 name={trash ? "Back to the vault" : "Trash"}
@@ -166,7 +187,7 @@ function EmptyAdd({ whose, filter, onPick }: { whose: Whose; filter: Filter; onP
   return <AddMenu whose={whose} live onPick={onPick} label={whose.kind === "project" ? "Add variable" : "Add to the vault"} />;
 }
 
-function Row({ item, tag, current, onOpen }: { item: VaultItemSummary; tag: string | undefined; current: boolean; onOpen: () => void }) {
+function Row({ item, tag, unused, current, onOpen }: { item: VaultItemSummary; tag: string | undefined; unused: boolean; current: boolean; onOpen: () => void }) {
   return (
     <SettingsListRow
       name={item.kind === "env" ? <span className={v.mono}>{titleOf(item)}</span> : titleOf(item)}
@@ -178,7 +199,7 @@ function Row({ item, tag, current, onOpen }: { item: VaultItemSummary; tag: stri
       data={{ "data-vault-row": item.itemId }}
     >
       <Text size="sm" tone="quiet">
-        {rowLine(item) || "Empty"}
+        {[rowLine(item) || "Empty", unused ? "Not used here" : undefined].filter(Boolean).join(" · ")}
       </Text>
     </SettingsListRow>
   );
@@ -570,4 +591,13 @@ export function HubVault() {
       </div>
     </div>
   );
+}
+
+/** Why a bot doesn't get a variable its page lists: the item of the same name that wins there, in words. */
+function notUsedLine(item: VaultItemSummary, listed: readonly VaultItemSummary[], fromName: (i: VaultItemSummary) => string | undefined): string | undefined {
+  if (item.shadowedBy === undefined) return undefined;
+  const won = listed.find((i) => i.itemId === item.shadowedBy);
+  if (won === undefined) return "Not used here: another variable of this name wins.";
+  const who = fromName(won);
+  return who === undefined ? "Not used here: this bot's own variable of this name wins." : `Not used here: ${who}'s, shared earlier, wins.`;
 }
