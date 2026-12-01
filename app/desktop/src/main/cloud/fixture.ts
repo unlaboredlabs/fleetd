@@ -132,8 +132,8 @@ export class FixtureCloud implements Cloud {
     return Promise.resolve({ kept: [] });
   }
 
-  moveTargets(): MoveTarget[] {
-    return [];
+  moveTargets(): Promise<MoveTarget[]> {
+    return Promise.resolve([]);
   }
 
   move(): Promise<MoveOutcome> {

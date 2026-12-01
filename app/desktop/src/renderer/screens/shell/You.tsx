@@ -47,7 +47,7 @@ const useLinkMarks = (): ReadonlyArray<HubMark | null> => {
   const several = hubs.length > 1;
   return hubs.map((h) => {
     const state = h.id === self.id ? here : rows.get(h.id)?.state;
-    return state === undefined ? null : linkMark(state, several ? h.label : null);
+    return state === undefined ? null : linkMark(state, several ? h.label : null, undefined, h.cloud === true && h.codePaired !== true);
   });
 };
 

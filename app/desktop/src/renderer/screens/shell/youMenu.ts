@@ -75,6 +75,8 @@ export interface MenuInput {
   readonly now: number;
   /** The clock's zone, for tests; the person's own otherwise. */
   readonly timeZone?: string;
+  /** A fleetd cloud workspace of the account's (not one paired with a code): a refused key is signed in again. */
+  readonly cloud?: boolean;
 }
 
 const ASK = "Ask an admin";
@@ -82,7 +84,7 @@ const ASK = "Ask an admin";
 const plural = (n: number, one: string, many: string): string => `${String(n)} ${n === 1 ? one : many}`;
 
 /** The hub's own line: its name beside a dot while connected, else what is wrong with the link and what to do. */
-export const hubLine = (hub: HubState, label: string | null, quiet: Quiet | null, now: number, timeZone?: string): MenuLine => {
+export const hubLine = (hub: HubState, label: string | null, quiet: Quiet | null, now: number, timeZone?: string, cloud = false): MenuLine => {
   const line = { key: "hub" } as const;
   if (hub.phase === "unpaired") {
     const pair = { action: "Pair", does: { to: "pair" } } as const;
@@ -93,6 +95,9 @@ export const hubLine = (hub: HubState, label: string | null, quiet: Quiet | null
   // On the web a key comes with the sign-in, so a refused one is signed in again (HubStatus).
   // Its workspace was deleted (fleetd cloud's final close): nothing to sign in to again, only to remove from here.
   if (hub.phase === "refused" && hub.message === WORKSPACE_DELETED) return { ...named, mark: "danger", text: `${name} was deleted`, does: { to: "hubs" } };
+  // A fleetd cloud workspace's key came with the account's sign-in: on the desktop too it is signed in again (Settings ›
+  // fleetd account), never paired with a code.
+  if (hub.phase === "refused" && cloud && !onWeb()) return { ...named, mark: "danger", text: `${name} ended this app's sign-in`, action: "Sign in again", does: { to: "pair" } };
   if (hub.phase === "refused") return { ...named, mark: "danger", text: `${name} refused the key`, action: onWeb() ? "Sign in again" : "Pair again", does: { to: "pair" } };
   const hubs = { does: { to: "hubs" } } as const;
   if (hub.phase === "live") {
@@ -219,8 +224,8 @@ export const startLine = (left: number): MenuLine | null =>
   left > 0 ? { key: "start", mark: "quiet", text: "Finish setting up", aside: `${String(left)} left`, does: { to: "start" } } : null;
 
 /** One hub's lines, its own first. What the hub alone can say (updates, machines, setup) shows only while it answers. */
-export const menuLines = ({ hub, label, quiet, admin, machines, hosted, setupLeft, startLeft = 0, now, timeZone }: MenuInput): readonly MenuLine[] => {
-  const own = hubLine(hub, label, quiet, now, timeZone);
+export const menuLines = ({ hub, label, quiet, admin, machines, hosted, setupLeft, startLeft = 0, now, timeZone, cloud = false }: MenuInput): readonly MenuLine[] => {
+  const own = hubLine(hub, label, quiet, now, timeZone, cloud);
   if (hub.phase !== "live") return [own];
   return [own, updateLine(quiet), hostedLine(machines, hosted, admin), machinesLine(machines, admin), setupLine(setupLeft, admin), startLine(startLeft)].filter((l) => l !== null);
 };
@@ -238,7 +243,7 @@ const marked = (line: MenuLine | undefined, of: string): HubMark | null =>
  * The link's own mark, which anyone sees: a refused key, or a hub really out of reach (not the first dial, and not a
  * planned restart until it runs into an outage). Pure, so the frame reads it for every hub from its published state.
  */
-export const linkMark = (hub: HubState, label: string | null, now = Date.now()): HubMark | null => marked(hubLine(hub, label, null, now), "");
+export const linkMark = (hub: HubState, label: string | null, now = Date.now(), cloud = false): HubMark | null => marked(hubLine(hub, label, null, now, undefined, cloud), "");
 
 /**
  * The mark of what else is off on a hub: its hosted provider, machines, then setup steps. An update says itself in the word under your

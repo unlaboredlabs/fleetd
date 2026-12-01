@@ -209,7 +209,7 @@ export interface FleetdApi {
     signOut(): Promise<SignOutOutcome>;
     /** Connect this computer to `hub`: its join line in a terminal. Never rejects. */
     connectComputer(hub: HubId): Promise<ConnectComputerOutcome>;
-    /** The empty teams the last sign-in with `move` connected, to move a hub into. */
+    /** Every cloud workspace this app holds a key for, each with whether it takes a move now: no new sign-in. Never rejects. */
     moveTargets(): Promise<MoveTarget[]>;
     /** Moves hub `from` into the team `to`: main hands `from` the team's address and this device's key there. Never rejects. */
     move(from: HubId, to: HubId): Promise<MoveOutcome>;

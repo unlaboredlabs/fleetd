@@ -174,17 +174,21 @@ function Lines({ startLeft }: { startLeft: number }) {
   const hub = useHubState();
   const work = useWork();
   const quiet = useQuiet(hub, false);
+  const self = useHub();
+  // One of the account's fleetd cloud workspaces, not one paired with a code: its key came with the sign-in.
+  const account = self.cloud === true && self.codePaired !== true;
   // Small and cheap: read on every render, against the clock.
   // eslint-disable-next-line react-hooks/purity
-  const lines = menuLines({ hub, quiet, ...work, startLeft, now: Date.now() }).filter((l) => !(l.key === "hub" && l.action === undefined && l.aside === undefined));
+  const lines = menuLines({ hub, quiet, ...work, startLeft, now: Date.now(), cloud: account }).filter((l) => !(l.key === "hub" && l.action === undefined && l.aside === undefined));
   const layer = useDataLayer();
-  const self = useHub();
   const several = work.label !== null;
   const update = useUpdateAct();
   const act = (does: LineDoes) => {
     if (does.to === "retry") return layer.retryNow();
     if (does.to === "update") return update(does.act);
     if (does.to === "pair" && onWeb()) window.location.assign("/web/sign-in");
+    // Signed in again where the account is (Settings › fleetd account), never with a pairing code.
+    else if (does.to === "pair" && account) openHubRow("hubs.account.signin");
     else if (does.to === "pair") pair(several ? `#/onboarding?another&at=${self.id}` : "#/onboarding");
     else if (does.to === "setup") navigate({ id: "settings", tab: "hub.setup", at: self.id });
     else if (does.to === "accounts") navigate({ id: "settings", tab: "accounts", at: self.id });

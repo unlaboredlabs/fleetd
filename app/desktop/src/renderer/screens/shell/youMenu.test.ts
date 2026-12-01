@@ -44,6 +44,9 @@ describe("the hub's line", () => {
     expect(menu({ hub: down })[0]).toMatchObject({ mark: "warning", does: { to: "retry" } });
     expect(read({ hub: { phase: "refused", hub: HUB, message: "This key was revoked" }, label: "Acme" })).toEqual(["Acme refused the key · Pair again"]);
     expect(menu({ hub: { phase: "refused", hub: HUB, message: "" } })[0]).toMatchObject({ mark: "danger", does: { to: "pair" } });
+    // The account's fleetd cloud workspace: its key came with the sign-in, so it is signed in again, never paired.
+    expect(read({ hub: { phase: "refused", hub: HUB, message: "" }, label: "Acme", cloud: true })).toEqual(["Acme ended this app's sign-in · Sign in again"]);
+    expect(read({ hub: { phase: "refused", hub: HUB, message: "This workspace was deleted." }, label: "Acme", cloud: true })).toEqual(["Acme was deleted"]);
     // S10: a deleted workspace has nothing to pair or sign in to again: it says so, and opens the workspaces to remove it.
     expect(read({ hub: { phase: "refused", hub: HUB, message: "This workspace was deleted." }, label: "Acme" })).toEqual(["Acme was deleted"]);
     expect(menu({ hub: { phase: "refused", hub: HUB, message: "This workspace was deleted." } })[0]).toMatchObject({ mark: "danger", does: { to: "hubs" } });
@@ -221,6 +224,7 @@ describe("the mark on your picture", () => {
     expect(linkMark({ phase: "unpaired" }, null, NOW)).toBeNull();
     expect(linkMark(down, null, NOW)).toEqual({ tone: "warning", why: "Can't reach devbox" });
     expect(linkMark({ phase: "refused", hub: HUB, message: "" }, "Acme", NOW)).toEqual({ tone: "danger", why: "Acme refused the key" });
+    expect(linkMark({ phase: "refused", hub: HUB, message: "" }, "Acme", NOW, true)).toEqual({ tone: "danger", why: "Acme ended this app's sign-in" });
   });
 
   it("is a machine's before setup's, naming the hub when there are several", () => {

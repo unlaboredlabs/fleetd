@@ -7,16 +7,25 @@
 // session of it: the app then forgets the account's workspaces, as signing out would. The cloud's refusals show as written.
 import { useState } from "react";
 import { Button, Dialog, Text, toast } from "../../ui";
-import { useHubs } from "../../src/data/react";
+import { WORKSPACE_DELETED, type HubState } from "../../../shared/hub";
+import { useHub, useHubs } from "../../src/data/react";
+import { useHubState } from "../shell/hubFeed";
+import { useHubRows } from "../shell/hubRows";
 import { refreshCloud, useCloud } from "../onboarding/cloud";
 import { invitedLine, invitedTitle, missedTeams, useSignIn } from "../onboarding/SignIn";
 import { DeleteAccountDialog } from "./DeleteAccountDialog";
 import { DangerButton, SettingsRow, SettingsSection } from "./parts";
 import { onWeb } from "../../src/web";
 
+/** A link the hub refuses now, its workspace not deleted: what a new sign-in mends. */
+const endedHere = (link: HubState | undefined): boolean => link?.phase === "refused" && link.message !== WORKSPACE_DELETED;
+
 export function CloudAccountSettings() {
   const { state } = useCloud();
   const teams = useHubs().filter((h) => h.cloud === true);
+  const self = useHub();
+  const here = useHubState();
+  const rows = useHubRows();
   const signIn = useSignIn();
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -42,21 +51,37 @@ export function CloudAccountSettings() {
     });
   };
   const names = teams.map((t) => t.label).join(", ");
+  // Signed in, but a workspace of the account refuses this app's key now (revoked, or its session ended): only then
+  // is Sign in asked again, saying which.
+  const ended = state.email === null ? [] : teams.filter((t) => t.codePaired !== true && endedHere(t.id === self.id ? here : rows.get(t.id)?.state));
   return (
     <SettingsSection title="fleetd account" part="hubs.account">
       <SettingsRow
         title={state.email ?? "fleetd cloud"}
         hint={state.email === null ? "fleetd hosts your workspace, and its agents run on fleetd's computers or your own. Signing in adds your workspaces beside these workspaces." : undefined}
-        line={step.at === "finishing" ? "Connecting your workspaces…" : waiting ? "Finish signing in in your browser." : state.email === null ? "Not signed in." : teams.length === 0 ? "Signed in." : `Signed in. fleetd hosts ${names} for this account.`}
+        reveal="hubs.account.signin"
+        line={
+          step.at === "finishing"
+            ? "Connecting your workspaces…"
+            : waiting
+              ? "Finish signing in in your browser."
+              : state.email === null
+                ? "Not signed in."
+                : ended.length > 0
+                  ? `${ended.map((t) => t.label).join(", ")} ended this app's sign-in. Sign in again to reconnect.`
+                  : teams.length === 0
+                    ? "Signed in."
+                    : `Signed in. fleetd hosts ${names} for this account.`
+        }
         control={
           step.at === "waiting" ? (
             <Button variant="quiet" onClick={signIn.cancel}>
               Cancel
             </Button>
-          ) : state.email === null ? (
+          ) : state.email === null || ended.length > 0 ? (
             // Not while a sign-in's teams connect: a second one would start under it.
             <Button variant="primary" disabled={step.at !== "start"} onClick={signIn.start}>
-              Sign in
+              {state.email === null ? "Sign in" : "Sign in again"}
             </Button>
           ) : (
             <Button disabled={busy || step.at !== "start"} onClick={() => setConfirm(true)}>
