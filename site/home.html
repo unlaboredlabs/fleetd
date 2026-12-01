@@ -1269,10 +1269,13 @@ var fleetdMedia={};
       const play = () => {
         const kind = video.canPlayType('video/webm; codecs="vp9"') === "probably" ? "Webm" : "Mp4";
         video.src = video.dataset[fleetdTheme.get() + kind];
-        let late = setTimeout(folded, 4000);
-        video.addEventListener("playing", () => { clearTimeout(late); video.classList.add("on"); }, { once: true });
-        video.addEventListener("waiting", () => { late = setTimeout(folded, 1000); });
-        video.addEventListener("ended", () => { clearTimeout(late); delete win.dataset.at; }, { once: true });
+        // 4 s to start; once it plays, a stall of a second. With nothing loaded yet, play() fires `waiting` at once,
+        // so only a stall after the first frame counts.
+        let playing = false, stall;
+        const late = setTimeout(folded, 4000);
+        video.addEventListener("playing", () => { playing = true; clearTimeout(late); clearTimeout(stall); video.classList.add("on"); });
+        video.addEventListener("waiting", () => { if (playing) { clearTimeout(stall); stall = setTimeout(folded, 1000); } });
+        video.addEventListener("ended", () => { clearTimeout(late); clearTimeout(stall); delete win.dataset.at; }, { once: true });
         video.addEventListener("error", folded, { once: true });
         video.muted = true;
         video.play().catch(folded);
