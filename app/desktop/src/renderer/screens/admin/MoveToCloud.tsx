@@ -127,6 +127,14 @@ const share = (move: HubMove): number | undefined => {
 };
 const pct = (move: HubMove) => Math.round((share(move) ?? 0) * 100);
 
+/** What fleetd cloud is doing at each of its import's steps (checking and staging count bytes, loading rows). */
+const LOADING: Partial<Record<string, string>> = {
+  checking: "is checking the upload",
+  staging: "is unpacking it",
+  loading: "is loading chats, orders and the rest",
+  finishing: "is finishing: people, memory and skills",
+};
+
 /** The sheet's line while the move runs. */
 export const progressLine = (move: HubMove): string => {
   const team = move.team ?? "fleetd cloud";
@@ -138,8 +146,12 @@ export const progressLine = (move: HubMove): string => {
       return "Packing this workspace…";
     case "uploading":
       return `Uploading to ${team}… ${String(pct(move))}%`;
-    case "loading":
-      return share(move) === undefined ? `${team} is loading this workspace…` : `${team} is loading this workspace… ${String(pct(move))}%`;
+    case "loading": {
+      // The cloud's own steps, each named, so its bar starting again at the next step reads as the next step.
+      const doing = LOADING[p?.step ?? ""] ?? "is loading this workspace";
+      if (p?.step === "finishing") return `${team} ${doing}…`;
+      return share(move) === undefined ? `${team} ${doing}…` : `${team} ${doing}… ${String(pct(move))}%`;
+    }
     default:
       return "";
   }
