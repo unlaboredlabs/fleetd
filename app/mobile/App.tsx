@@ -29,6 +29,7 @@ import { appErrors, catchUncaught } from "./src/appErrorsDevice";
 import { diskCache, diskPreviews, forgetCache, forgetPreviews } from "./src/cacheStore";
 import { watchNetwork } from "./src/networkWatch";
 import { watchUpdates } from "./src/appUpdateWatch";
+import { thisBuild, useNewBuild, watchNewBuild } from "./src/appBuildDevice";
 import { webSocketTransport } from "./src/hub/socket";
 import { afterForget, afterSignIn, endSession, makeWorkspace, revokeDropped, revokeOver, shownAfterSignIn, shownHub, signOutAll, type KeptHub, type SavedAccount } from "./src/cloud/account";
 import { cloudDomain, WORKSPACE_DELETED, type PairFailure } from "./src/desktop";
@@ -135,6 +136,8 @@ export default function App() {
   const [note, setNote] = useState<string | undefined>(undefined);
   // A new over-the-air update runs as the app comes back after a while away (src/appUpdate.ts).
   useEffect(watchUpdates, []);
+  // Whether this build still takes updates, or a newer one waits in TestFlight (src/appBuild.ts).
+  useEffect(watchNewBuild, []);
   // Storage that can't be read pairs again, rather than leave a blank screen.
   useEffect(() => {
     void (async () => {
@@ -479,6 +482,15 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onMade, onSig
       appErrors.sendTo(null);
     };
   }, [session]);
+
+  // This phone's build goes to the workspace with each link, and again once fleetd.sh says it takes no more updates, so
+  // the lead and agents see which build and update it runs (people_list). A workspace from before the tool has none.
+  const behind = useNewBuild().newest;
+  useEffect(() => {
+    const report = () => void session.call("app_build_report", { app: thisBuild() }).catch(() => undefined);
+    if (session.state.hub.phase === "live") report();
+    return session.onLive(report);
+  }, [session, behind]);
 
   // Signing out of the hub shown: its key is revoked on purpose, so the hub refusing it is no news to say.
   const leaving = useRef(false);

@@ -81,6 +81,7 @@ const SYMBOLS = {
   fileZip: ["doc.zipper", "folder_zip"],
   fileImage: ["photo.fill", "image"],
   import: ["square.and.arrow.down", "download"],
+  newBuild: ["arrow.down.circle.fill", "system_update"],
   browser: ["safari", "public"],
   device: ["iphone", "smartphone"],
   desktop: ["display", "desktop_windows"],

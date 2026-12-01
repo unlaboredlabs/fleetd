@@ -16,6 +16,8 @@ import * as Notifications from "expo-notifications";
 import * as Updates from "expo-updates";
 import { useCallback, useEffect, useState } from "react";
 import { ActionSheetIOS, Alert, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { newBuildWords } from "../appBuild";
+import { openNewBuild, useNewBuild } from "../appBuildDevice";
 import { linkTone, linkWords as statusOf } from "../chatsBar";
 import { WORKSPACE_DELETED, type HubRole } from "../desktop";
 import { useHub, type RootParams, type SettingsParams } from "../hubContext";
@@ -175,6 +177,9 @@ export function Settings() {
       Alert.alert("Delete Workspace", "Delete the workspace in the desktop app or the web app.");
     }
   };
+  // This build takes no more updates: App version says a newer one waits, and opens TestFlight (appBuild.ts).
+  const newBuild = useNewBuild();
+  const buildLine = newBuild.newest === undefined ? undefined : newBuildWords(newBuild.store);
   const versionShown = hub.phase === "live" && hub.version !== undefined && paired.cloud !== true;
   // Up to date with nothing more to say: the Version row says so, rather than a section holding one row.
   const current = merelyCurrent(useUpdateStatus());
@@ -249,7 +254,22 @@ export function Settings() {
       <ListSection header={`This ${DEVICE}`}>
         <ListRow title="Notifications" detail={`Sealed so only this ${DEVICE} reads them`} value={notifications} onPress={onNotifications} />
         <ListRow title="Name" value={Device.deviceName ?? undefined} />
-        <ListRow title="App version" value={appVersion()} selectable />
+        {buildLine === undefined ? (
+          <ListRow title="App version" value={appVersion()} selectable />
+        ) : (
+          <ListRow
+            title="App version"
+            value={appVersion()}
+            detail={buildLine.line}
+            detailColor={t.link}
+            onPress={() => {
+              haptics.select();
+              void openNewBuild(newBuild.store);
+            }}
+            accessory={<Icon name="newBuild" size={17} color={t.link} />}
+            chevron={false}
+          />
+        )}
         <ListRow title="App update" value={updateWords()} selectable />
       </ListSection>
       <ListSection>

@@ -77,9 +77,17 @@ describe("told", () => {
   });
 });
 
+describe("newBuild", () => {
+  it("keeps the runtime whose newer build's word was tapped, once", () => {
+    const once = reducePrefs(noPrefs, { t: "newBuild", runtime: "9937" });
+    expect(once.newBuild).toBe("9937");
+    expect(reducePrefs(once, { t: "newBuild", runtime: "9937" })).toBe(once);
+  });
+});
+
 describe("parsePrefs", () => {
   it("keeps what has the right shape and drops the rest", () => {
-    expect(parsePrefs({ pins: { h: ["a", 3] }, pinsPending: "h", legacyPinned: [1], muted: "x", read: { a: 4, b: "5" }, unread: ["c"], told: { h: "Updated|hub|r1|t", g: 2 } })).toEqual({
+    expect(parsePrefs({ pins: { h: ["a", 3] }, pinsPending: "h", legacyPinned: [1], muted: "x", read: { a: 4, b: "5" }, unread: ["c"], told: { h: "Updated|hub|r1|t", g: 2 }, newBuild: 3 })).toEqual({
       pins: { h: ["a"] },
       pinsPending: [],
       legacyPinned: [],
@@ -90,8 +98,10 @@ describe("parsePrefs", () => {
       read: { a: 4 },
       unread: ["c"],
       told: { h: "Updated|hub|r1|t" },
+      newBuild: "",
     });
     expect(parsePrefs(null)).toEqual(noPrefs);
+    expect(parsePrefs({ newBuild: "9937" }).newBuild).toBe("9937");
   });
 });
 

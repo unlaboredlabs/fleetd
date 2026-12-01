@@ -156,3 +156,12 @@ test("the cloud's per-update totals pull an update by the workspace's own rule, 
   expect(cloudPulls({ updates }, totals([{ id: "new", caught: 10 }, { id: "old", caught: 10 }]), T0)).toEqual([]);
   expect(cloudPulls({ updates }, { updates: [] }, T0)).toEqual([]);
 });
+
+test("served.txt lists the newest update's runtime version first for each platform, which the phone reads to know it is behind", () => {
+  // The phone app (app/mobile/src/appBuild.ts servedRuntimes) takes a platform's first runtime as the newest: a build of
+  // any later one says a newer build waits in TestFlight.
+  const text = servedText(served({ updates: [u("new", 0, "f2"), u("mid", 2 * HOUR, "f1"), u("old", 10 * HOUR, "f1")] }, T0));
+  const runtimes = (platform: string) => [...new Set(text.split("\n").filter((l) => l.split(" ")[1] === platform).map((l) => l.split(" ")[2]))];
+  expect(runtimes("ios")).toEqual(["f2", "f1"]);
+  expect(runtimes("android")).toEqual(["f2-a", "f1-a"]);
+});
