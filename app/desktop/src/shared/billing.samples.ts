@@ -34,6 +34,7 @@ const base = {
   warnings: { on: true, percents: [50, 80, 100], lowCredits: false },
   warned: null,
   limits: null,
+  recordingsKeptDays: null,
 };
 
 /**
@@ -77,9 +78,10 @@ export const BILLING_SAMPLES = {
     credits: { leftCents: 0, capCents: null, capSpentCents: 0, expiring: null },
     usage: { ...month, seconds: 0, cents: 0, bySize: [] },
     held: "none",
+    recordingsKeptDays: 30,
     notice: { message: "Bots on your own machines are free: this workspace has no plan and no credits for fleetd's computers.", fix: "To run bots on fleetd's computers, pick a plan or buy credits.", action: "buy" },
   },
-  /** The Team plan, renewing, with credits left and $10 of them lapsing within 30 days; two sizes used; a cap; limits. */
+  /** The Team plan, renewing, with credits left and $10 of them lapsing within 30 days; two sizes used; a cap; limits; recordings kept 90 days. */
   plan: {
     ...base,
     plan: team(),
@@ -94,6 +96,7 @@ export const BILLING_SAMPLES = {
       ],
     },
     limits: SAMPLE_LIMITS,
+    recordingsKeptDays: 90,
   },
   /** The Team plan past 80% of its $100 cap this month: the warning's line at the top, with Raise cap. */
   warned: {
@@ -102,6 +105,7 @@ export const BILLING_SAMPLES = {
     credits: { leftCents: 21_60, capCents: 100_00, capSpentCents: 82_40, expiring: null },
     usage: { ...period, seconds: 96 * 3600, cents: 82_40, bySize: [{ cpu: 8, memGb: 16, seconds: 96 * 3600, cents: 82_40 }] },
     warned: { kind: "cap", percent: 80 },
+    recordingsKeptDays: 90,
     notice: { message: "This workspace has used 80% of its $100 spend cap this month.", fix: "Raise the cap, or wait for next month." },
     limits: SAMPLE_LIMITS,
   },
@@ -130,6 +134,7 @@ export const BILLING_SAMPLES = {
       ],
     },
     held: "cap",
+    recordingsKeptDays: 30,
   },
   /** fleetd's computers not switched on for teams yet: nothing is sold. */
   off: {

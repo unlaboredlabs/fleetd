@@ -1,7 +1,7 @@
 // Settings › Billing on a fleetd cloud team, for its owners and admins (billing.ts), as the desktop's Hub › Billing
 // has it: one line at the top when something needs the team (a declined card, no credits, the cap reached) with the
-// one row that fixes it; the plan and when it renews or ends, Choose a Plan or Change Plan; the credits left and the
-// soonest that lapse within 30 days, Add Credits; Manage Payment; the computer time used this period by size; and the
+// one row that fixes it; the plan and when it renews or ends, how long recordings are kept, Choose a Plan or Change
+// Plan; the credits left and the soonest that lapse within 30 days, Add Credits; Manage Payment; the computer time used this period by size; and the
 // monthly spend cap, set in a prompt, and its warnings, on or off; and the spend limits set for a person or a bot,
 // read only (they are set on the desktop and the web app). Stripe's checkout and portal open in the browser sheet, and the screen reads
 // again when it closes. Before fleetd's computers are on for the team there is no Billing (Settings lists no row), and
@@ -35,6 +35,7 @@ import {
   setTeamCap,
   shownTopLine,
   sizeWord,
+  recordingsKept,
   usageRows,
   periodWord,
   percentsWord,
@@ -197,6 +198,7 @@ export function Billing() {
   const paidBefore = portalShown(state);
   const plan = state.plan;
   const ends = plan === null ? null : (plan.periodEnd ?? plan.paidThrough);
+  const kept = recordingsKept(state);
   return scroll(
     <>
       {top === null ? null : (
@@ -208,6 +210,7 @@ export function Billing() {
       <ListSection header="Plan" {...(why === null ? {} : { footer: why })}>
         <ListRow title={state.plan?.name ?? "No Plan"} value={state.plan === null || !selling ? undefined : `${money(state.plan.priceCents, state.currency)} a month`} />
         {plan === null || ends === null ? null : <ListRow title={plan.renews ? "Renews" : "Ends"} value={dayWord(ends, nowMs)} />}
+        {kept === null ? null : <ListRow title="Recordings" value={kept} />}
         {!can ? null : state.plan === null ? (
           <ListRow title={label("Choose a Plan")} {...tap(choosePlan)} chevron={false} />
         ) : (

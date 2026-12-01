@@ -18,6 +18,7 @@ import {
   readCap,
   readPage,
   sizeWord,
+  recordingsKept,
   topLine,
   limitLine,
   limitsSet,
@@ -160,6 +161,27 @@ describe("what the page says in each state", () => {
     // Not read yet is not on either: no entry shows and then goes.
     expect(billingOn(undefined)).toBe(false);
     expect(billingOn(state("plan"))).toBe(true);
+  });
+
+  it("how long recordings are kept, in one line, from the plan; none when the cloud doesn't say", () => {
+    expect(recordingsKept(state("plan"))).toBe("Kept 90 days");
+    expect(recordingsKept(state("cap"))).toBe("Kept 30 days");
+    expect(recordingsKept({ ...state("plan"), recordingsKeptDays: 365 })).toBe("Kept 1 year");
+    expect(recordingsKept({ ...state("plan"), recordingsKeptDays: 730 })).toBe("Kept 2 years");
+    expect(recordingsKept({ ...state("plan"), recordingsKeptDays: 1 })).toBe("Kept 1 day");
+    // With no plan, Solo's.
+    expect(recordingsKept(state("none"))).toBe("Kept 30 days");
+    expect(recordingsKept(state("off"))).toBeNull();
+  });
+
+  it("reads recordings' days absent (an older cloud), null or odd as none, without failing the page", () => {
+    const { recordingsKeptDays: _, ...older } = BILLING_SAMPLES.plan;
+    expect(readBilling(older)?.recordingsKeptDays).toBeNull();
+    for (const odd of [null, 0, -30, 30.5, "30"]) {
+      const read = readBilling({ ...BILLING_SAMPLES.plan, recordingsKeptDays: odd });
+      expect(read, String(odd)).not.toBeNull();
+      expect(read?.recordingsKeptDays, String(odd)).toBeNull();
+    }
   });
 
   it("says why nothing can be bought", () => {
