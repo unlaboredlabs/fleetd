@@ -27,7 +27,7 @@ export class FakePorts implements TaskPorts {
   removed: ThreadRef[] = [];
   /** Ended tasks' agents the node was asked to close when idle. */
   idleStops: ThreadRef[] = [];
-  wakes: { r: ProjectRef; kind: WakeKind; text: string }[] = [];
+  wakes: { r: ProjectRef; kind: WakeKind; text: string; fold?: string }[] = [];
   commands: { machineId: string; cwd: string; argv: string[] }[] = [];
   /** Throws instead of launching, once each. */
   launchErrors: PortError[] = [];
@@ -117,8 +117,8 @@ export class FakePorts implements TaskPorts {
   workstream = (id: string) => this.workstreamOf(id);
   profiles = ["high", "medium"];
   allowedProfiles = () => this.profiles;
-  wake = (r: ProjectRef, kind: WakeKind, text: string) => {
-    this.wakes.push({ r, kind, text });
+  wake = (r: ProjectRef, kind: WakeKind, text: string, fold?: string) => {
+    this.wakes.push({ r, kind, text, ...(fold !== undefined ? { fold } : {}) });
   };
   doneWhenText = (b: { doneWhen: string[] }) => b.doneWhen.map((l, i) => `done:${i} ${l}`).join("; ");
   claudeAccountKey = () => undefined;

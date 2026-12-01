@@ -34,7 +34,9 @@ export type LineKind =
 /** Why a lead wakes: a person's order, or a line the area that raises it renders itself. */
 export type Trigger =
   | { kind: "intent"; workstreamId: WorkstreamId; text: string }
-  | { kind: "line"; line: LineKind; text: string };
+  /** `fold`: lines with the same fold say one thing's newest state (a task's turn end or result), so a later one
+   * replaces any still held or pending for the lead. */
+  | { kind: "line"; line: LineKind; text: string; fold?: string };
 
 export type LeadWakes = {
   /** Wakes the project's lead with `trigger` (a quiet one rides along with the next wake). */

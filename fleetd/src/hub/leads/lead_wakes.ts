@@ -102,6 +102,12 @@ export class Debouncer<T> {
     return undefined;
   }
 
+  /** Takes the items `drop` matches out of the flush pending for `key`, without moving its time. */
+  drop(key: string, drop: (item: T) => boolean): void {
+    const p = this.pending.get(key);
+    if (p) p.items = p.items.filter((i) => !drop(i));
+  }
+
   hasPending(key: string): boolean {
     return this.pending.has(key);
   }
@@ -171,6 +177,14 @@ export class LeadWakes {
    */
   trigger(r: ProjectRef, trigger: Trigger): void {
     const key = keyOf(r);
+    // A newer state of the same thing (a task's turn end or result) stands in for the older one.
+    const fold = trigger.kind === "line" ? trigger.fold : undefined;
+    if (fold !== undefined) {
+      const same = (t: Trigger) => t.kind === "line" && t.fold === fold;
+      this.debouncer.drop(key, same);
+      const held = this.quietHeld.get(key)?.filter((t) => !same(t));
+      if (held !== undefined) this.quietHeld.set(key, held);
+    }
     if (isQuiet(trigger)) {
       const held = this.debouncer.join(key, trigger);
       if (held) this.quietHeld.set(key, [...(this.quietHeld.get(key) ?? []), held]);

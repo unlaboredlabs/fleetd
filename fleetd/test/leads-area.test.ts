@@ -6,7 +6,7 @@ import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { end, notStartedLine, retryWaitMs } from "../src/hub/leads/cut_off.ts";
 import { troubleLine, troubleOf } from "../src/shared/sandbox.ts";
 import { leads } from "../src/hub/leads/index.ts";
-import { Debouncer, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
+import { Debouncer, LeadWakes, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { start as startUsage } from "../src/hub/usage/loops.ts";
 import { usage } from "../src/hub/usage/wire.ts";
@@ -69,6 +69,31 @@ test("coalesces into one flush ten seconds after the last trigger", async () => 
   expect(flushes).toEqual([["1", [1, 2, 3], 24_000]]);
   await advance(60);
   expect(flushes.length).toBe(1);
+});
+
+test("a dropped item leaves its flush, which keeps its time", async () => {
+  const { d, push, advance, flushes } = debouncer();
+  push("1", 1);
+  push("1", 2);
+  d.drop("1", (i) => i === 1);
+  await advance(10);
+  expect(flushes).toEqual([["1", [2], 10_000]]);
+});
+
+test("a task's newer turn end or result stands in for its older line, held or pending", async () => {
+  const { hub } = testHub();
+  const m = manual();
+  const wakes = new LeadWakes(hub, m.sleep);
+  const turn = (task: string, text: string) => ({ kind: "line" as const, line: "quiet" as const, text, fold: `task:${task}` });
+  wakes.trigger(PROJECT, turn("T1", "- T1 ended a turn: first"));
+  wakes.trigger(PROJECT, turn("T2", "- T2 ended a turn"));
+  wakes.trigger(PROJECT, turn("T1", "- T1 ended a turn: second"));
+  wakes.trigger(PROJECT, { kind: "line", line: "quiet", text: "- T1's PR: #3" });
+  expect(wakes.held(PROJECT)).toEqual(["- T2 ended a turn", "- T1 ended a turn: second", "- T1's PR: #3"]);
+  // Its final result takes its turn's place.
+  wakes.trigger(PROJECT, { kind: "line", line: "task_result", text: "- T1 finished", fold: "task:T1" });
+  expect(wakes.held(PROJECT)).toEqual(["- T2 ended a turn", "- T1's PR: #3"]);
+  hub.shutdown.abort();
 });
 
 test("a steady stream flushes sixty seconds after the first trigger, then opens a fresh window", async () => {
