@@ -1,7 +1,8 @@
 // A bot made by onboarding (project_add with `intro`) proves itself before the person types anything: its chat says
 // who merges its PRs and how to switch, and its lead starts with a turn of its own (prompt lead.intro) that reads the
-// repo and says what it found and what it would do first. A lead that can't start now (Claude not set up, a machine
-// offline) says why in the chat.
+// repo and says what it found and what it would do first. A lead that can't start now (Claude not logged in, its
+// machine offline) waits, saying so once in the chat: its bot's `project.added` keeps `intro`, and the intro starts by
+// itself when the machine comes online able to run Claude (`resumeIntros`), unless the person wrote first.
 import type { Merger, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
@@ -15,16 +16,35 @@ export const mergesLine = (merges: Merger | undefined): string =>
     ? "fleetd merges this bot's PRs once they're reviewed and green. To merge them yourself, switch Who merges in the bot's settings."
     : "You merge this bot's PRs on GitHub once they're reviewed and green. To let fleetd merge them, switch Who merges in the bot's settings.";
 
-/** Starts a new bot's lead on its intro turn. Never throws: the bot is made either way. */
-export async function startIntro(hub: Hub, r: ProjectRef): Promise<void> {
+/** The line a held intro leaves, once: what the lead does as soon as it can. */
+export const waitingLine = (title: string): string => `The lead reads ${title} and writes here first as soon as Claude can run on this bot's machine.`;
+
+/** Starts a new bot's lead on its intro turn; `again`, a held one retried. Never throws: the bot is made either way. */
+export async function startIntro(hub: Hub, r: ProjectRef, again = false): Promise<void> {
   try {
     const project = store(hub).projectGet(r);
     if (project === undefined) return;
-    chat(hub).systemLine(r, mergesLine(project.merges));
+    if (!again) chat(hub).systemLine(r, mergesLine(project.merges));
     const text = prompts(hub.db).current(r).render("lead.intro", { project: project.title });
     const out = await leads(hub).autoStart(r, text);
-    if (out.kind === "held") chat(hub).systemLine(r, `The lead couldn't start: ${out.message.replace(/\.+$/, "")}.`);
+    if (out.kind === "held" && !again) chat(hub).systemLine(r, waitingLine(project.title));
   } catch (error) {
     console.warn(`the intro of ${r.machineId}/${r.projectId} was not started:`, error);
   }
+}
+
+/** The bots on `machineId` made with an intro whose lead never started: no lead yet, so nobody wrote either. */
+export function introsWaiting(hub: Hub, machineId: string): ProjectRef[] {
+  const rows = hub.db.all<{ project_id: string }>(
+    `SELECT DISTINCT project_id FROM events WHERE type = 'project.added' AND machine_id = ?1 AND json_extract(data, '$.data.intro') = 1`,
+    [machineId],
+  );
+  return rows
+    .map((row) => ({ machineId, projectId: row.project_id }))
+    .filter((r) => store(hub).projectGet(r) !== undefined && leads(hub).get(r) === undefined);
+}
+
+/** Starts the intros held on `machineId`, now that it is online. */
+export async function resumeIntros(hub: Hub, machineId: string): Promise<void> {
+  for (const r of introsWaiting(hub, machineId)) await startIntro(hub, r, true);
 }

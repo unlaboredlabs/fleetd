@@ -253,6 +253,7 @@ export const addedData = (d: ProjectAddedData): ProjectAddedData => ({
   path: d.path,
   created: d.created,
   inspect: d.inspect,
+  ...(d.intro === true ? { intro: true } : {}),
 });
 
 /** `project.added` data that fits the event log, so its addId always arrives. */

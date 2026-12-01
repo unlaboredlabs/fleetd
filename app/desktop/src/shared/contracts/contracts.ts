@@ -6992,6 +6992,8 @@ export type ProjectAddedData = {
   created: boolean;
   /** Long lists are cut so the event fits the log's 2 KB of data; `project_add` with `dryRun` returns them whole. */
   inspect: ProjectInspect;
+  /** Made with `intro`: its lead's first turn reads the repo, once it can start (a held one starts when its machine can run Claude). */
+  intro?: boolean;
   path: string;
   title: string;
 };

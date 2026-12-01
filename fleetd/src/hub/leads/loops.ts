@@ -2,6 +2,7 @@
 // areas' lead calls, `wakes.start`, `prompts::start`): the real lead wakes behind `leadWakes(hub)`, the `brief_create`
 // and `close` calls, project_get's lead fields, and the loops: project removals, the leads of orders that wait for
 // their machine, and leads whose node cut their turn off.
+import { resumeIntros } from "../projects/intro.ts";
 import type { HubEventType, ProjectRef } from "../../shared/contracts.ts";
 import { leadWakes } from "../api/leads.ts";
 import type { Hub } from "../api/hub.ts";
@@ -195,6 +196,8 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   follow(hub, ["machine.online"], async (e) => {
     if (e.machineId === undefined) return;
     await area.startWaiting(e.machineId).catch((error) => console.warn("waiting orders: leads not started:", error));
+    // A new bot's intro held until its machine could run Claude (projects/intro.ts).
+    await resumeIntros(hub, e.machineId).catch((error) => console.warn("intros: not started:", error));
     await switchLeads(e.machineId);
   });
   // Leads whose start didn't come up are started again by themselves; after a restart, at the time they were due.

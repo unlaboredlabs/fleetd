@@ -146,7 +146,7 @@ async function registerAt(
     }
   }
   // The event log keeps at most 2 KB of data; a dry-run project_add has the whole inspect.
-  const data = fitAdded({ ...(addId !== undefined ? { addId } : {}), title: named, path, created, inspect });
+  const data = fitAdded({ ...(addId !== undefined ? { addId } : {}), title: named, path, created, inspect, ...(created && intro ? { intro: true } : {}) });
   appendAdded(hub, m, projectId, `${named} added on ${m}: ${inspect.leadNeeds}`, data);
   // A new bot's lead starts now: on its intro turn when onboarding made it, else with no turn, so its first message
   // finds it ready.
