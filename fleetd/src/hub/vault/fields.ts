@@ -36,6 +36,8 @@ export type Meta = {
   fingerprint?: string;
   bytes?: number;
   sink?: SinkMeta;
+  /** A bot's variable's other users (share.ts): "all" bots, or the bots it names; absent: its own bot only. */
+  usedBy?: "all" | { machineId: string; projectId: string }[];
   source: Source;
 };
 
@@ -233,6 +235,7 @@ export function metaOf(kind: VaultKind, secret: Secret, given: Partial<Meta>): M
         ...(isSecret ? { fingerprint: fingerprintOf(value) } : {}),
         bytes: size,
         ...(given.sink ? { sink: given.sink } : {}),
+        ...(given.usedBy !== undefined && !given.sink ? { usedBy: given.usedBy } : {}),
         ...source,
       };
     }

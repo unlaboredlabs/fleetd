@@ -15,6 +15,7 @@ import { deliveries, mirrorProjectRow } from "./deliver.ts";
 import { checkEnvName, cleanSecret, cleanSites, LABEL_MAX, merge, type Meta, metaOf, type Secret, type VaultKind } from "./fields.ts";
 import { type ItemRow, type Viewer, vault } from "./index.ts";
 import { type SaveSpec, sinkEnvName, updateApp } from "./item.ts";
+import { cleanUsedBy, refKey, shareable, type UsedBy, usedByOf } from "./share.ts";
 import { type ItemDraft, ITEMS_MAX } from "./store.ts";
 
 export { type SaveSpec, sinkEnvName } from "./item.ts";
@@ -129,8 +130,11 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
   vt.requireOpen();
   const now = hub.clock.now();
   if (s.sites !== undefined) s.sites = cleanSites(s.sites);
+  const sharing = s.usedBy !== undefined && (s.usedBy === "all" || s.usedBy.length > 0);
+  const notShareable = () => new ToolError("invalid", "Only a bot's own variables are shared with other bots.", "Leave Used by at this bot.");
   if (s.itemId !== undefined) {
     const row = vt.visible(v, s.itemId);
+    if (sharing && !shareable(row)) throw notShareable();
     if (!vt.canEdit(v, row)) throw new ToolError("forbidden", `You can't change ${row.label}.`, "Ask its creator or an admin.");
     // Making a secret variable plain shows its value in every list: only who may reveal it does.
     const newValue = typeof s.fields === "object" && s.fields !== null && "value" in s.fields;
@@ -150,6 +154,7 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
       billingAddress: s.billingAddress ?? row.meta.billingAddress,
       source: row.meta.source,
       ...(row.meta.sink ? { sink: row.meta.sink } : {}),
+      ...(row.meta.usedBy !== undefined ? { usedBy: row.meta.usedBy } : {}),
     } as Partial<Meta>);
     const draft: ItemDraft = {
       kind: row.kind,
@@ -166,11 +171,12 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
     const saved = vt.store.update(row, draft, secret, by(v), now);
     if (envName !== row.envName && row.kind === "env") mirrorProjectRow(hub, row, undefined, true);
     after(hub, v, saved, secret, action, s.held, s.agent);
-    return saved;
+    return s.usedBy !== undefined ? setUsedBy(hub, saved, s.usedBy, { viewer: v }).row : saved;
   }
   const kind = s.kind;
   if (kind === undefined) throw new ToolError("invalid", "A new item names its kind.");
   const scope = scopeOf(hub, v, s, kind);
+  if (sharing && (kind !== "env" || scope.scope !== "project" || s.sink !== undefined)) throw notShareable();
   const secret = cleanSecret(kind, s.fields);
   if (kind === "env") {
     if (s.sink) s.envName = sinkEnvName(s.sink);
@@ -195,7 +201,7 @@ export function saveItem(hub: Hub, v: Viewer, s: SaveSpec, action: "create" | "u
   if (cap >= ITEMS_MAX) throw new ToolError("invalid", `At most ${ITEMS_MAX} items fit here.`, "Delete some first.");
   const saved = vt.store.insert(draft, secret, by(v), now);
   after(hub, v, saved, secret, action, s.held, s.agent);
-  return saved;
+  return sharing ? setUsedBy(hub, saved, s.usedBy!, { viewer: v }).row : saved;
 }
 
 /** What every write does after it: the audit row, the event, the Rust mirror and the variables' delivery. */
@@ -234,10 +240,20 @@ function after(
   if (!held) redeliver(hub, row);
 }
 
-/** Sends the variable's machines what changed, in the background: an offline one catches up when it links. */
-export function redeliver(hub: Hub, row: Pick<ItemRow, "machineId" | "meta">): void {
+/**
+ * Sends the variable's machines what changed, in the background: an offline one catches up when it links. A shared
+ * one's are its bots' machines too, those it was shared with before (`was`) as well, and every machine for "all".
+ */
+export function redeliver(hub: Hub, row: Pick<ItemRow, "machineId" | "meta">, was?: Meta["usedBy"]): void {
   const d = deliveries(hub);
-  const run = Promise.all([row.machineId, row.meta.sink?.machineId].filter((m): m is string => m !== undefined).map((m) => d.reconcile(m)));
+  const users = [row.meta.usedBy, was];
+  const run = users.includes("all")
+    ? d.reconcileAll()
+    : Promise.all(
+        [...new Set([row.machineId, row.meta.sink?.machineId, ...users.flatMap((u) => (Array.isArray(u) ? u.map((x) => x.machineId) : []))])]
+          .filter((m): m is string => m !== undefined)
+          .map((m) => d.reconcile(m)),
+      );
   void run.catch((e) => console.warn("vault: a delivery failed:", (e as Error).message));
 }
 
@@ -334,4 +350,52 @@ export function summary(hub: Hub, v: Viewer, row: ItemRow): Record<string, unkno
     canEdit: vt.canEdit(v, row),
     canReveal: vt.canReveal(v, row),
   };
+}
+
+/** Who changes a variable's users, for its audit rows. */
+export type ShareBy = { viewer?: Viewer; by?: string; personId?: string; taskId?: string; via?: string };
+
+const targetsOf = (u: UsedBy) => (u === "all" ? ["*"] : u.map(refKey));
+
+/**
+ * Sets which bots use a bot's own variable (share.ts): `next` "all", the bots it names, or [] for its own bot only.
+ * Checks every named bot is one of the workspace's, writes the metadata alone (the value stays sealed as it was), one
+ * `share` row for the bots it gained and one `unshare` row for those it lost, and delivers to every machine concerned.
+ * Returns the row as saved and what it was before.
+ */
+export function setUsedBy(hub: Hub, row: ItemRow, next: UsedBy, who: ShareBy): { row: ItemRow; was: UsedBy } {
+  const vt = vault(hub);
+  if (!shareable(row)) throw new ToolError("invalid", `${row.label} isn't a bot's own variable: only those are shared with other bots.`);
+  const owner = { machineId: row.machineId!, projectId: row.projectId! };
+  if (next !== "all") for (const r of next) if (!hubStore(hub).projectGet(r)) throw unknownProject(r);
+  const was = usedByOf(row.meta);
+  const usedBy = cleanUsedBy(next, owner);
+  const before = new Set(targetsOf(was));
+  const after_ = new Set(targetsOf(usedBy ?? []));
+  const gained = [...after_].filter((t) => !before.has(t));
+  const lost = [...before].filter((t) => !after_.has(t));
+  if (gained.length === 0 && lost.length === 0) return { row, was };
+  const { usedBy: _, ...rest } = row.meta;
+  const meta = { ...rest, ...(usedBy !== undefined ? { usedBy } : {}) };
+  const now = hub.clock.now();
+  const saved = vt.store.setMeta(row, meta, who.viewer ? by(who.viewer) : (who.by ?? "system"), now);
+  const personId = who.viewer?.person ?? who.personId;
+  for (const [action, to] of [["share", gained], ["unshare", lost]] as const) {
+    if (to.length === 0) continue;
+    vt.used({
+      atMs: now,
+      itemId: row.itemId,
+      action,
+      outcome: "ok",
+      ...(personId !== undefined ? { personId } : {}),
+      ...(who.viewer?.human ? { deviceId: who.viewer.caller.keyId } : {}),
+      machineId: owner.machineId,
+      projectId: owner.projectId,
+      ...(who.taskId !== undefined ? { taskId: who.taskId } : {}),
+      data: { label: row.label, kind: row.kind, names: [row.envName!], to, ...(who.via !== undefined ? { via: who.via } : {}) },
+    });
+  }
+  vt.changed(saved);
+  redeliver(hub, saved, was);
+  return { row: saved, was };
 }

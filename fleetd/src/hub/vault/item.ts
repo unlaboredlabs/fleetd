@@ -133,6 +133,8 @@ export type SaveSpec = {
   sink?: SinkMeta;
   /** The node holds it already (the migration): no delivery now. */
   held?: boolean;
+  /** A bot's variable's users (share.ts): "all", the bots named, or [] for its own bot only. */
+  usedBy?: "all" | ProjectRef[];
   /** An agent stored it (`vault_store`): its task and order for the audit, and its note. */
   agent?: { taskId?: string; workstreamId?: string; note?: string };
 };

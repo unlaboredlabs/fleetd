@@ -22668,7 +22668,7 @@
       "type": "object"
     },
     "SetupChangeKind": {
-      "description": "What a lead's setup call changed. `look` is the icon, picture or color; `env` the plain variables.",
+      "description": "What a lead's setup call changed. `look` is the icon, picture or color; `env` the plain variables;\n`vault_shared` who uses one of its vault variables (`vault_share`).",
       "enum": [
         "repo_added",
         "repo_removed",
@@ -22677,7 +22677,8 @@
         "instructions",
         "setup",
         "env",
-        "archived"
+        "archived",
+        "vault_shared"
       ],
       "type": "string",
       "x-open": true
@@ -27669,6 +27670,7 @@
             "delete",
             "restore",
             "share",
+            "unshare",
             "import",
             "rotate",
             "unlock"
@@ -28307,6 +28309,10 @@
         "scope": {
           "$ref": "#/$defs/VaultScope"
         },
+        "shadowedBy": {
+          "$ref": "#/$defs/VaultItemId",
+          "description": "In a bot's list (`vault_list` with projectId): the bot doesn't get this variable, since that item gives the same\nname there (its own, or a variable shared to it earlier)."
+        },
         "updatedBy": {
           "description": "Who changed it last: `human:<device>`, or `system` for the migration.",
           "type": "string"
@@ -28494,6 +28500,10 @@
         },
         "source": {
           "$ref": "#/$defs/VaultSource"
+        },
+        "usedBy": {
+          "$ref": "#/$defs/VaultUsedBy",
+          "description": "An env variable of a bot: the other bots that get it too (`vault_share`, or Used by in the app)."
         }
       },
       "required": [
@@ -28761,6 +28771,10 @@
           "maxItems": 50,
           "type": "array"
         },
+        "usedBy": {
+          "$ref": "#/$defs/VaultUsedBy",
+          "description": "A bot's variable: which other bots get it too; [] for its own bot only. Absent: unchanged."
+        },
         "workstreamId": {
           "$ref": "#/$defs/WorkstreamId"
         }
@@ -28976,6 +28990,22 @@
         "migration"
       ],
       "type": "object"
+    },
+    "VaultUsedBy": {
+      "description": "A bot's variable's other users: \"all\" bots of the workspace, or the bots it names. Absent: its own bot only.",
+      "oneOf": [
+        {
+          "const": "all",
+          "type": "string"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/ProjectRef"
+          },
+          "maxItems": 200,
+          "type": "array"
+        }
+      ]
     },
     "Wake": {
       "properties": {

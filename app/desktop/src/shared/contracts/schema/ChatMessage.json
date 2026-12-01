@@ -1809,7 +1809,7 @@
       "type": "object"
     },
     "SetupChangeKind": {
-      "description": "What a lead's setup call changed. `look` is the icon, picture or color; `env` the plain variables.",
+      "description": "What a lead's setup call changed. `look` is the icon, picture or color; `env` the plain variables;\n`vault_shared` who uses one of its vault variables (`vault_share`).",
       "enum": [
         "repo_added",
         "repo_removed",
@@ -1818,7 +1818,8 @@
         "instructions",
         "setup",
         "env",
-        "archived"
+        "archived",
+        "vault_shared"
       ],
       "type": "string",
       "x-open": true

@@ -789,6 +789,7 @@ const FLEETD: Readonly<Record<string, Said>> = {
   purchase_request: ["Checking out", "Checked out"],
   vault_items: ["Checking the vault", "Checked the vault"],
   vault_store: ["Saving to the vault", "Saved to the vault"],
+  vault_share: ["Sharing a variable", "Shared a variable"],
   repo_add: ["Adding a repo", "Added a repo"],
   repo_create: ["Creating a repo", "Created a repo"],
   repo_remove: ["Removing a repo", "Removed a repo"],
