@@ -318,6 +318,33 @@ describe("a workspace's export into a fresh workspace", () => {
     expect((await b.call(b.device().caller, "decisions_list", { projectRef: PROJECT })).decisions.map((d: { key: string }) => d.key)).toEqual(["db.engine"]);
     expect((await b.call(b.device().caller, "task_get", { taskId: f.task.taskId })).task.title).toBe("Dark mode: the settings screen");
   });
+
+  test("without the recordings: their files stay behind and are counted, their sessions' rows go, and progress adds up", async () => {
+    const from = newPlace();
+    const a = await start(from);
+    await fill(from, a);
+    const seen: { step: string; done: number; total: number }[] = [];
+    const exported = await exportOf(from, { recordings: false, progress: (p) => seen.push({ ...p }) });
+    expect(exported.recordingsLeft).toEqual({ files: 2, bytes: 22 });
+    expect(exported.files.find((f) => f.area === "recordings")).toEqual({ area: "recordings", files: 0, bytes: 0 });
+    const { manifest } = await checkExport(from.file);
+    expect(manifest.tables.find((t) => t.name === "browser_sessions")?.rows).toBe(1);
+
+    // Tables first, one by one to their count, then the files' bytes to their sum; never past the total, never back.
+    const rows = seen.filter((p) => p.step === "rows");
+    const files = seen.filter((p) => p.step === "files");
+    expect(seen.findIndex((p) => p.step === "files")).toBe(rows.length);
+    expect(rows[0]).toEqual({ step: "rows", done: 0, total: exported.tables });
+    expect(rows.at(-1)).toEqual({ step: "rows", done: exported.tables, total: exported.tables });
+    const bytes = exported.files.reduce((sum, f) => sum + f.bytes, 0);
+    expect(files[0]).toEqual({ step: "files", done: 0, total: bytes });
+    expect(files.at(-1)).toEqual({ step: "files", done: bytes, total: bytes });
+    for (const list of [rows, files]) for (let i = 1; i < list.length; i++) expect(list[i]!.done).toBeGreaterThanOrEqual(list[i - 1]!.done);
+
+    // A backup keeps them, and says nothing was left.
+    rmSync(from.file);
+    expect((await exportOf(from)).recordingsLeft).toBeUndefined();
+  });
 });
 
 test("an export an older fleetd wrote: its rows go through the migrations it hadn't run", async () => {

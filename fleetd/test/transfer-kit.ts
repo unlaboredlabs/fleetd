@@ -9,7 +9,7 @@ import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { people } from "../src/hub/people/store.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { HubDb } from "../src/hub/store/db.ts";
-import { boxKeyAt, exportHub, type ExportSummary } from "../src/hub/transfer/export.ts";
+import { boxKeyAt, exportHub, type ExportProgress, type ExportSummary } from "../src/hub/transfer/export.ts";
 import { jsonBytes, MANIFEST_PATH, MANIFEST_SUM_PATH, HEADER_PATH, sha256Hex } from "../src/hub/transfer/format.ts";
 import { checkExport, exportKey, importHub, type ImportSummary } from "../src/hub/transfer/import.ts";
 import { bodyBytes, tarEntries, TarWriter } from "../src/hub/transfer/tar.ts";
@@ -65,7 +65,10 @@ export async function open(p: Place, at = AT) {
 export type Opened = Awaited<ReturnType<typeof open>>;
 
 /** Exports the hub at `p` to `p.file`, with its secrets under PASS unless `secrets` is false. */
-export async function exportOf(p: Place, opts: { secrets?: boolean; now?: number; file?: string } = {}): Promise<ExportSummary> {
+export async function exportOf(
+  p: Place,
+  opts: { secrets?: boolean; now?: number; file?: string; recordings?: boolean; progress?: (p: ExportProgress) => void } = {},
+): Promise<ExportSummary> {
   const keys = new VaultKeys(p.vaultDir, { scryptN: N });
   await keys.load(false).catch(() => {});
   const fd = openSync(opts.file ?? p.file, "wx", 0o600);
@@ -75,6 +78,8 @@ export async function exportOf(p: Place, opts: { secrets?: boolean; now?: number
       fleetd: "1.2.3",
       now: () => opts.now ?? AT,
       write: (chunk) => void writeSync(fd, chunk),
+      ...(opts.recordings === undefined ? {} : { recordings: opts.recordings }),
+      ...(opts.progress ? { progress: opts.progress } : {}),
       ...(opts.secrets === false ? {} : { secrets: { passphrase: PASS, box: boxKeyAt(p.home), root: (id) => keys.key(id), kdfN: N } }),
     });
   } finally {

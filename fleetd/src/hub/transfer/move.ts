@@ -7,7 +7,9 @@
 //    it sealed to the hub's box key, so a restart keeps it.
 // 2. It writes its export (export.ts) to a file of its home, its secrets under a passphrase it makes and sends only
 //    in the start's header, then uploads it to the team's owner routes (cloud.ts) a piece at a time. A cut is waited
-//    out piece by piece; an upload the cloud dropped starts again from the first piece.
+//    out piece by piece; an upload the cloud dropped starts again from the first piece. The screen recordings' files
+//    stay out of it (often most of a workspace's bytes): they stay on this hub, said under "Not moved". Each step
+//    says how far it is (`progress`): tables, then the files' bytes, then the upload's.
 // 3. It starts the import and follows the run until the cloud says done or failed.
 // 4. Done: the pause stays (hub_move_resume lifts it, the data all kept), and each machine rejoins the team by
 //    itself: the hub asks the cloud for a one-time code per machine and sends it over the machine's own link
@@ -16,12 +18,13 @@
 //
 // Anything that stops it before the cloud has the import (a cut too long, a refusal, a team with data, too big, an
 // older cloud, the sign-in gone) ends the upload there, lifts the pause and says why in plain words with one way
-// forward: both sides are as they were. Nothing here logs the key, a code or the passphrase.
+// forward: both sides are as they were. That failure is kept (`hub-move-failed.json`) until the next Move or Undo, so
+// the app shows it whenever it looks, after a restart too. Nothing here logs the key, a code or the passphrase.
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
-import type { HubMove, HubMoveFailure, HubMoveMachine, HubMoveMachineState, HubMovePhase, HubMoveStartInput } from "../../shared/contracts.ts";
+import type { HubMove, HubMoveFailure, HubMoveMachine, HubMoveMachineState, HubMovePhase, HubMoveProgress, HubMoveStartInput } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { loadOrCreateBoxKey } from "../../shared/sealed_box.ts";
 import { openSealed, publicKeyOf, seal } from "../../shared/sealed_box_core.ts";
@@ -34,12 +37,14 @@ import { isoMs } from "../store/time.ts";
 import { tasks } from "../tasks/index.ts";
 import { updates } from "../update/tools.ts";
 import { vault } from "../vault/index.ts";
-import { CloudRefusal, CloudTransfer, CloudUnreached, type Fetch, type RunAnswer } from "./cloud.ts";
+import { type Checked, CloudRefusal, CloudTransfer, CloudUnreached, type Fetch, type RunAnswer } from "./cloud.ts";
 import { boxKeyAt, exportHub } from "./export.ts";
 import { TransferError } from "./format.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
 export const MOVE_FILE = "hub-moved.json";
+/** The last move's failure, kept until the next Move or Undo. */
+export const FAILED_FILE = "hub-move-failed.json";
 const EXPORT_FILE = join("move", "export.tar");
 /** A machine whose hand-off failed this many times is left with its reason, until the move is resumed and made again. */
 const HANDOFF_TRIES = 5;
@@ -89,6 +94,8 @@ type Kept = {
   started?: boolean;
   done?: boolean;
   skipped?: string[];
+  /** The recordings' files the export left on this hub, said under "Not moved" once done. */
+  left?: { files: number; bytes: number };
   machines?: Record<string, MachineKept>;
 };
 
@@ -101,8 +108,9 @@ class Stopped extends Error {
 
 const stop = (reason: string, message: string, fix: string) => new Stopped({ reason, message, fix });
 const CANCELLED: HubMoveFailure = { reason: "cancelled", message: "The move was stopped. Nothing changed on either side.", fix: "Press Move to start again." };
+const RESTARTED: HubMoveFailure = { reason: "restarted", message: "This workspace restarted during the move, so the move stopped. Nothing changed on either side.", fix: "Press Move again." };
 
-const size = (bytes: number) => {
+export const size = (bytes: number) => {
   const units = ["B", "kB", "MB", "GB", "TB"];
   let n = bytes;
   let u = 0;
@@ -131,7 +139,7 @@ function refusalOf(r: { status?: number; code: string; reason?: string | undefin
     case "not_empty":
       return { reason: "not_empty", message: `${team} already has bots or data, and a workspace moves only into an empty team.`, fix: "Sign in again and move into a new team." };
     case "too_large":
-      return { reason: "too_large", message: `This workspace is too big for ${team}: ${r.message}`, fix: "Remove old recordings and attachments from this workspace, then press Move again." };
+      return { reason: "too_large", message: `This workspace is too big for ${team}: ${r.message}`, fix: `Remove old attachments from this workspace, or give ${team} more storage, then press Move again.` };
     case "newer":
       return { reason: "newer", message: "fleetd cloud runs an older fleetd than this workspace, so it can't take this workspace's data yet.", fix: "Try again later: fleetd cloud updates within a day." };
     case "busy":
@@ -148,11 +156,30 @@ function refusalOf(r: { status?: number; code: string; reason?: string | undefin
   return { reason: "refused", message: `fleetd cloud refused the move: ${r.message}`, fix: r.fix ?? "Press Move again." };
 }
 
+/** Why a team that said it isn't empty takes no move, as its refusal at begin would have said it. */
+function checkRefusal(why: string | undefined, team: string): HubMoveFailure {
+  if (why === "forbidden") return refusalOf({ status: 403, code: "forbidden", message: "" }, team);
+  return refusalOf({ code: "conflict", reason: why === "busy" ? "busy" : "not_empty", message: "" }, team);
+}
+
+/** A file of `total` bytes the team has no room for, or rows at migrations the cloud doesn't know: said before any upload. */
+function refusedBefore(total: number, maxBytes: number | undefined, migrations: string[] | undefined, ours: string[], team: string): Stopped | undefined {
+  if (maxBytes !== undefined && total > maxBytes) {
+    return stop("too_large", `This workspace's data is ${size(total)}, and ${team} has room for ${size(maxBytes)}.`, `Remove old attachments from this workspace, or give ${team} more storage, then press Move again.`);
+  }
+  if (migrations !== undefined) {
+    const theirs = new Set(migrations);
+    if (ours.some((m) => !theirs.has(m))) return stop("newer", "fleetd cloud runs an older fleetd than this workspace, so it can't take this workspace's data yet.", "Try again later: fleetd cloud updates within a day.");
+  }
+  return undefined;
+}
+
 export class Mover {
   private kept: Kept | undefined;
   private phase: HubMovePhase = "idle";
   private bytes: number | undefined;
   private total: number | undefined;
+  private progress: HubMoveProgress | undefined;
   private failure: HubMoveFailure | undefined;
   private job: AbortController | undefined;
   private handing: Promise<void> | undefined;
@@ -164,10 +191,34 @@ export class Mover {
     private readonly deps: MoveDeps,
   ) {
     this.kept = this.read();
+    if (this.kept === undefined) {
+      this.failure = this.readFailure();
+      if (this.failure !== undefined) this.phase = "failed";
+    }
   }
 
   private get file() {
     return join(this.hub.config.home, MOVE_FILE);
+  }
+
+  private get failedFile() {
+    return join(this.hub.config.home, FAILED_FILE);
+  }
+
+  private readFailure(): HubMoveFailure | undefined {
+    try {
+      const f = JSON.parse(readFileSync(this.failedFile, "utf8")) as Partial<HubMoveFailure>;
+      return typeof f.reason === "string" && typeof f.message === "string" && typeof f.fix === "string" ? { reason: f.reason, message: f.message, fix: f.fix } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private keepFailure(failure: HubMoveFailure | undefined): void {
+    try {
+      if (failure === undefined) rmSync(this.failedFile, { force: true });
+      else writeFileSync(this.failedFile, JSON.stringify(failure, null, 2), { mode: 0o600 });
+    } catch {}
   }
 
   private read(): Kept | undefined {
@@ -224,7 +275,8 @@ export class Mover {
       phase,
       machines,
       ...(k ? { team: k.team, url: k.url, paused: { team: k.team, url: k.url, since: k.since } } : {}),
-      ...(this.phase === "uploading" || this.phase === "packing" ? { ...(this.bytes !== undefined ? { bytes: this.bytes } : {}), ...(this.total !== undefined ? { totalBytes: this.total } : {}) } : {}),
+      ...(this.phase === "uploading" ? { ...(this.bytes !== undefined ? { bytes: this.bytes } : {}), ...(this.total !== undefined ? { totalBytes: this.total } : {}) } : {}),
+      ...(this.busy() && this.progress !== undefined ? { progress: { ...this.progress } } : {}),
       ...(this.failure && phase === "failed" ? { failure: this.failure } : {}),
       ...(k?.skipped && k.skipped.length > 0 ? { skipped: k.skipped } : {}),
     };
@@ -260,8 +312,10 @@ export class Mover {
     if (input.key.length < 8 || input.key.length > 500) throw new ToolError("invalid", "That isn't a device key.");
     const team = input.team.trim().slice(0, 63) || url;
     this.failure = undefined;
+    this.keepFailure(undefined);
     this.bytes = undefined;
     this.total = undefined;
+    this.progress = undefined;
     // The pause first, so nothing happens on this hub that the export wouldn't carry.
     this.kept = { team, url, since: isoMs(this.hub.clock.now()), key: this.sealKey(input.key) };
     this.save();
@@ -287,6 +341,7 @@ export class Mover {
     this.save();
     this.phase = "idle";
     this.failure = undefined;
+    this.keepFailure(undefined);
     this.lifted();
     return this.status();
   }
@@ -305,7 +360,7 @@ export class Mover {
       return;
     }
     const c = this.client();
-    const restarted: HubMoveFailure = { reason: "restarted", message: "This workspace restarted during the move, so the move stopped. Nothing changed on either side.", fix: "Press Move again." };
+    const restarted = RESTARTED;
     if (!c || !k.runId) return this.fail(restarted);
     // The restart may have cut its start's answer off: the run says whether the cloud took it.
     const runId = k.runId;
@@ -313,7 +368,7 @@ export class Mover {
     void c.run(runId).then(
       async (run) => {
         if (run.state === "uploading") {
-          await c.drop(runId).catch(() => {});
+          await c.drop(runId, { reason: restarted.reason, message: restarted.message }).catch(() => {});
           this.fail(restarted);
         } else {
           this.kept!.started = true;
@@ -327,6 +382,7 @@ export class Mover {
 
   private fail(failure: HubMoveFailure): void {
     this.failure = failure;
+    this.keepFailure(failure);
     this.phase = "failed";
     this.kept = undefined;
     this.save();
@@ -339,8 +395,15 @@ export class Mover {
     const c = this.client();
     try {
       if (!c) throw stop("failed", "This workspace couldn't keep the team's key for the move.", "Press Move again.");
+      // Asked first, so a team that can't take this workspace is said in seconds, not after the pack.
+      const checked = await this.retrying(() => c.check(), signal);
+      if (checked) {
+        if (!checked.empty) throw new Stopped(checkRefusal(checked.why, team));
+        const refused = refusedBefore(0, undefined, checked.migrations, this.ours(), team);
+        if (refused) throw refused;
+      }
       await this.pack(file, signal);
-      const runId = await this.upload(c, file, signal);
+      const runId = await this.upload(c, file, signal, checked);
       if (signal.aborted) throw stop("cancelled", "The move was stopped. Nothing changed on either side.", "Press Move to start again.");
       this.phase = "loading";
       const started = await this.start_(c, runId, signal);
@@ -355,13 +418,14 @@ export class Mover {
     } catch (error) {
       this.passphrase = undefined;
       const runId = this.kept?.runId;
-      if (runId !== undefined && !this.kept?.started) await c?.drop(runId).catch(() => {});
+      const failure = signal.aborted ? CANCELLED : failureOf(error, team);
+      if (runId !== undefined && !this.kept?.started) await c?.drop(runId, { reason: failure.reason, message: failure.message }).catch(() => {});
       if (runId !== undefined && this.kept?.started) {
         // The start may have reached the cloud even though its answer didn't: the run says.
         await this.finish(signal, runId);
         return;
       }
-      this.fail(signal.aborted ? { reason: "cancelled", message: "The move was stopped. Nothing changed on either side.", fix: "Press Move to start again." } : failureOf(error, team));
+      this.fail(failure);
     } finally {
       rmSync(file, { force: true });
       rmSync(`${file}.part`, { force: true });
@@ -398,8 +462,9 @@ export class Mover {
     }
     if (run === undefined) return this.unsure(team, failureOf(new CloudUnreached("no answer"), team));
     if (run.state === "uploading") {
-      await c.drop(runId).catch(() => {});
-      return this.fail(stopped ?? { reason: "offline", message: "fleetd cloud never got the start of the move. Nothing changed on either side.", fix: "Check this workspace's internet connection, then press Move again." });
+      const failure = stopped ?? { reason: "offline", message: "fleetd cloud never got the start of the move. Nothing changed on either side.", fix: "Check this workspace's internet connection, then press Move again." };
+      await c.drop(runId, { reason: failure.reason, message: failure.message }).catch(() => {});
+      return this.fail(failure);
     }
     this.kept!.started = true;
     this.save();
@@ -423,21 +488,24 @@ export class Mover {
     mkdirSync(join(this.hub.config.home, "move"), { recursive: true, mode: 0o700 });
     const part = `${file}.part`;
     const out = await open(part, "w", 0o600);
-    let written = 0;
     try {
-      await exportHub({
+      const packed = await exportHub({
         home: this.hub.config.home,
         fleetd: this.deps.version,
         now: () => this.hub.clock.now(),
         write: async (chunk) => {
           if (signal.aborted) throw stop("cancelled", "The move was stopped.", "Press Move to start again.");
           for (let at = 0; at < chunk.length; ) at += (await out.write(chunk, at)).bytesWritten;
-          written += chunk.length;
-          this.bytes = 0;
-          this.total = written;
         },
+        // The recordings stay here: often most of a workspace's bytes, and not what its bots need to carry on.
+        recordings: false,
+        progress: (p) => (this.progress = p),
         secrets: { passphrase: this.passphrase, box: boxKeyAt(this.hub.config.home), root: (id) => v.keys.key(id), ...(this.deps.kdfN ? { kdfN: this.deps.kdfN } : {}) },
       });
+      if (packed.recordingsLeft && packed.recordingsLeft.files > 0 && this.kept) {
+        this.kept.left = packed.recordingsLeft;
+        this.save();
+      }
       await out.sync();
     } finally {
       await out.close();
@@ -446,30 +514,29 @@ export class Mover {
   }
 
   /** The export into a new upload run, piece by piece; a run the cloud dropped starts again. Returns the run. */
-  private async upload(c: CloudTransfer, file: string, signal: AbortSignal): Promise<string> {
+  private async upload(c: CloudTransfer, file: string, signal: AbortSignal, checked: Checked | undefined): Promise<string> {
     const team = this.kept!.team;
     const total = statSync(file).size;
+    const ours = this.ours();
+    // What the team said before the pack: a file too big is said here, before an upload is opened.
+    const early = checked && refusedBefore(total, checked.maxBytes, undefined, ours, team);
+    if (early) throw early;
     this.phase = "uploading";
     this.total = total;
     this.bytes = 0;
-    const ours = this.hub.db.conn.query<{ name: string }, []>("SELECT name FROM migrations_applied").all().map((m) => m.name);
+    this.progress = { step: "upload", done: 0, total };
     for (let runs = 1; ; runs++) {
       const begun = await this.retrying(() => c.begin(), signal);
       const runId = begun.runId;
       this.kept!.runId = runId;
       this.save();
       const drop = async (why: Stopped) => {
-        await c.drop(runId).catch(() => {});
+        await c.drop(runId, { reason: why.failure.reason, message: why.failure.message }).catch(() => {});
         delete this.kept!.runId;
         throw why;
       };
-      if (begun.maxBytes !== undefined && total > begun.maxBytes) {
-        await drop(stop("too_large", `This workspace's data is ${size(total)}, and ${team} has room for ${size(begun.maxBytes)}.`, "Remove old recordings and attachments from this workspace, then press Move again."));
-      }
-      if (begun.migrations !== undefined) {
-        const theirs = new Set(begun.migrations);
-        if (ours.some((m) => !theirs.has(m))) await drop(stop("newer", "fleetd cloud runs an older fleetd than this workspace, so it can't take this workspace's data yet.", "Try again later: fleetd cloud updates within a day."));
-      }
+      const refused = refusedBefore(total, begun.maxBytes, begun.migrations, ours, team);
+      if (refused) await drop(refused);
       let gone = false;
       this.bytes = 0;
       for (let n = 1, at = 0; at < total; n++) {
@@ -486,10 +553,15 @@ export class Mover {
         }
         at += bytes.length;
         this.bytes = at;
+        this.progress = { step: "upload", done: at, total };
       }
       if (!gone) return runId;
       if (runs >= UPLOAD_RUNS) throw stop("refused", "fleetd cloud kept dropping this workspace's upload.", "Press Move again in a few minutes.");
     }
+  }
+
+  private ours(): string[] {
+    return this.hub.db.conn.query<{ name: string }, []>("SELECT name FROM migrations_applied").all().map((m) => m.name);
   }
 
   /** `work`, again while the cloud isn't reached, until it has been out for `cutMs`. */
@@ -543,6 +615,8 @@ export class Mover {
     const machines: Record<string, MachineKept> = {};
     for (const m of listed) if (typeof m.machineId === "string") machines[m.machineId] = { name: typeof m.name === "string" && m.name ? m.name : m.machineId, state: "waiting", tries: 0 };
     const skipped = Array.isArray(summary.skipped) ? summary.skipped.filter((s): s is string => typeof s === "string") : [];
+    const left = this.kept?.left;
+    if (left !== undefined) skipped.push(`Screen recordings (${left.files === 1 ? "1 file" : `${left.files} files`}, ${size(left.bytes)}) stay on this workspace for now.`);
     this.kept = { ...this.kept!, done: true, machines, ...(skipped.length > 0 ? { skipped } : {}) };
     this.save();
     this.phase = "done";
