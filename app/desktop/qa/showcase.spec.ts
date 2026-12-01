@@ -762,14 +762,19 @@ for (const theme of ["light", "dark"] as const) {
 // The landing page's first section after the hero (site/home.html): the app in a small window, as on a Mac (traffic
 // lights, ⌘ shortcuts), on storefront's chat (the showcase-simple fixture: a morning of short asks, no screens). The
 // sidebar closes with the app's own slide (⌘B), then the panel with its own (⌥⌘B), the chat gliding to the middle,
-// leaving the conversation alone. The slides are the app's CSS transitions and Web Animations, held still (CDP's
-// Animation.setPlaybackRate 0) and stepped to each 60 fps frame's time, so every frame is the app drawn exactly at that
-// moment, whatever this machine's speed: site/showcase-simple-<theme>.webm (VP9) and .mp4 (H.264) at the window's 2x,
-// its first frame the poster, showcase-simple-open-<theme>.jpg, and its last the still for reduced motion,
-// showcase-simple-folded-<theme>.jpg.
+// leaving the conversation alone. Every frame is the app drawn at that frame's time on one clock: the page's own
+// timeline is held still (CDP's Animation.setPlaybackRate 0) and every animation on it set to the frame's time, and
+// the page's timers (Playwright's clock: the agents' glyphs step on the app's beat) run to the same time, so the
+// glyphs keep their tempo through the slides, whatever this machine's speed. The slides are slowed to SIMPLE_MS on
+// SIMPLE_EASE: the app's take 120 ms and 220 ms on curves that do most of their way in the first frames, quick under
+// a key but, slowed, a jolt and then a crawl:
+// site/showcase-simple-<theme>.webm (VP9) and .mp4 (H.264) at the window's 2x, its first frame the poster,
+// showcase-simple-open-<theme>.jpg, and its last the still for reduced motion, showcase-simple-folded-<theme>.jpg.
 const SIMPLE = { width: 1024, height: 640 } as const;
-/** The clip's beats, in frames at 60 fps: the window as it is, the sidebar's slide, a breath, the panel's, the end. */
-const SIMPLE_BEATS = { open: 18, between: 21, end: 30 } as const;
+/** The clip's beats, in ms: the window as it is, the sidebar's slide, a breath, the panel's, the settled end. */
+const SIMPLE_MS = { open: 400, sidebar: 520, between: 140, panel: 580, end: 360 } as const;
+/** A calm ease in and out for the slowed slides: it sets off gently, travels, and comes to rest. */
+const SIMPLE_EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
 for (const theme of ["light", "dark"] as const) {
   test(`showcase simple ${theme}`, async () => {
     test.setTimeout(300_000);
@@ -803,6 +808,16 @@ for (const theme of ["light", "dark"] as const) {
       // No scroll bar: the chat's shows for a moment as the panel's leaving rewraps it, a stray line in a clip; a Mac's
       // overlay scroll bars hide while nothing scrolls.
       await page.addStyleTag({ content: "*::-webkit-scrollbar { display: none !important; } * { scrollbar-width: none !important; }" });
+      // The sample-data banner is hidden, but the frame still has the top row's glass sheet for it (layout.module.css
+      // .bannered): a band in a lighter tone across the window's top. Without a banner the app has none.
+      await page.evaluate(() => {
+        const row = document.querySelector("main ~ header[data-floats]");
+        const glass = [...(row?.classList ?? [])].map((c) => `.${CSS.escape(c)}`).join("");
+        if (glass === "") throw new Error("no top row to take the banner's glass from");
+        const style = document.createElement("style");
+        style.textContent = `${glass}::before { display: none !important; }`;
+        document.head.append(style);
+      });
       const rest = async () => {
         await page.mouse.move(2, 2);
         await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -811,59 +826,73 @@ for (const theme of ["light", "dark"] as const) {
       await rest();
       const shoot = () => page.screenshot({ type: "jpeg", quality: 95, caret: "hide" });
       const frames: Buffer[] = [];
-      const first = await shoot();
-      for (let i = 0; i < SIMPLE_BEATS.open; i++) frames.push(first);
+      // One clock from here on: the page's timeline held, its timers paused, both moved a frame at a time by `tick`.
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("Animation.enable");
-      const nextFrame = () => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-      // One slide: its shortcut, then every animation it starts stepped from its start to its end, a frame at a time.
-      // The shortcut is one key event with its modifiers on it, not a held modifier: a held ⌘ shows the sidebar's
-      // quick-switch numbers, and the sidebar slides out as it was last drawn.
-      const slide = async (key: string, alt: boolean) => {
-        await cdp.send("Animation.setPlaybackRate", { playbackRate: 0 });
-        await page.evaluate(({ alt, mac }) => {
+      await cdp.send("Animation.setPlaybackRate", { playbackRate: 0 });
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 50);
+      let clock = 0;
+      let ran = 0;
+      const tick = async () => {
+        clock += 1000 / FPS;
+        const due = Math.round(clock) - ran;
+        if (due > 0) await page.clock.runFor(due);
+        ran += due;
+        await page.evaluate((t) => {
+          const w = window as unknown as { __born?: Map<Animation, number> };
+          const born = (w.__born ??= new Map());
+          for (const a of document.getAnimations()) {
+            if (!born.has(a)) born.set(a, t - Number(a.currentTime ?? 0));
+            a.currentTime = Math.max(0, t - (born.get(a) ?? t));
+          }
+        }, clock);
+      };
+      const film = async (ms: number) => {
+        for (const end = clock + ms; clock < end - 0.5; ) {
+          await tick();
+          frames.push(await shoot());
+        }
+      };
+      // One slide: its shortcut as one key event with its modifiers on it (a held ⌘ shows the sidebar's quick-switch
+      // numbers), then what it starts moving (the side's transition, the chat's and the pill's glides) slowed to `ms`
+      // on SIMPLE_EASE. The side's fallback for a missed transitionend (useSlide's 400 ms) waits for the slower end.
+      const slide = async (key: string, alt: boolean, ms: number) => {
+        await page.evaluate(async ({ alt, mac, ms, SIMPLE_EASE }) => {
+          const w = window as unknown as { __born?: Map<Animation, number>; __set?: typeof setTimeout };
+          const set = (w.__set ??= window.setTimeout.bind(window));
+          window.setTimeout = ((f: TimerHandler, wait?: number, ...rest: unknown[]) => set(f, wait === 400 ? ms + 400 : wait, ...rest)) as typeof setTimeout;
           const init = { key: "b", code: "KeyB", ctrlKey: !mac, metaKey: mac, altKey: alt, bubbles: true, cancelable: true };
           const at = document.activeElement ?? document;
           at.dispatchEvent(new KeyboardEvent("keydown", init));
           at.dispatchEvent(new KeyboardEvent("keyup", init));
-        }, { alt, mac: process.platform === "darwin" });
-        await nextFrame();
-        await nextFrame();
-        const longest = await page.evaluate(() => {
-          const w = window as unknown as { __slides: Animation[] };
-          // The slides move transform (the sides' transitions, the chat's glide); anything else the key started (⌘ held
-          // shows the sidebar's quick-switch numbers, which fade as it lifts) ends at once, as it would in a blink.
-          const moves = (a: Animation) =>
-            a instanceof CSSTransition
-              ? a.transitionProperty === "transform"
-              : (a.effect as KeyframeEffect | null)?.getKeyframes().some((k) => "transform" in k) === true;
-          const live = document.getAnimations().filter((a) => a.playState !== "finished");
-          for (const a of live) if (!moves(a)) a.finish();
-          w.__slides = live.filter(moves);
-          for (const a of w.__slides) a.currentTime = 0;
-          return Math.max(0, ...w.__slides.map((a) => Number(a.effect?.getComputedTiming().endTime ?? 0)));
+          // React commits the key's update after the event, in a microtask: a message (not on the paused clock) comes after.
+          await new Promise<void>((done) => {
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = () => done();
+            port2.postMessage(null);
+          });
+          // The sides' slides and the app's own glides with them (the chat's rows, the composer's width), not CSS animations.
+          const moves = (a: Animation) => (a instanceof CSSTransition ? a.transitionProperty === "transform" : !(a instanceof CSSAnimation));
+          const started = document.getAnimations().filter((a) => !w.__born?.has(a) && moves(a));
+          for (const a of started) a.effect?.updateTiming({ duration: ms, easing: SIMPLE_EASE });
+          window.setTimeout = set;
+          return started.length;
+        }, { alt, mac: process.platform === "darwin", ms, SIMPLE_EASE }).then((n) => {
+          if (n === 0) throw new Error(`${key} started no slide`);
+          console.log(`simple ${theme}: ${key} moves ${String(n)} things over ${String(ms)} ms`);
         });
-        if (longest === 0) throw new Error(`${key} started no animation to step`);
-        for (let t = 1000 / FPS; t < longest + 1000 / FPS; t += 1000 / FPS) {
-          await page.evaluate((t) => {
-            for (const a of (window as unknown as { __slides: Animation[] }).__slides) a.currentTime = Math.min(t, Number(a.effect?.getComputedTiming().endTime ?? t));
-          }, t);
-          await nextFrame();
-          frames.push(await shoot());
-        }
-        await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
-        await settle(page);
-        console.log(`simple ${theme}: ${key} slides for ${String(longest)} ms`);
+        await film(ms);
       };
-      await slide("⌘B", false);
-      await page.getByRole("navigation", { name: "Sidebar" }).waitFor({ state: "detached" });
-      const between = await shoot();
-      for (let i = 0; i < SIMPLE_BEATS.between; i++) frames.push(between);
-      await slide("⌥⌘B", true);
-      await page.getByRole("complementary", { name: "Bot panel" }).waitFor({ state: "detached" });
-      await rest();
-      const last = await shoot();
-      for (let i = 0; i < SIMPLE_BEATS.end; i++) frames.push(last);
+      await film(SIMPLE_MS.open);
+      const first = frames[0];
+      if (first === undefined) throw new Error("no first frame");
+      await slide("⌘B", false, SIMPLE_MS.sidebar);
+      await film(SIMPLE_MS.between);
+      if (await page.getByRole("navigation", { name: "Sidebar" }).count()) throw new Error("the sidebar is still there after its slide");
+      await slide("⌥⌘B", true, SIMPLE_MS.panel);
+      await film(SIMPLE_MS.end);
+      if (await page.getByRole("complementary", { name: "Bot panel" }).count()) throw new Error("the panel is still there after its slide");
+      const last = frames.at(-1) ?? first;
       const out = path.join(repo, "site", `showcase-simple-${theme}`);
       const size = { width: SIMPLE.width * 2, height: SIMPLE.height * 2 };
       await poster(page, first, size.width, 0.85, path.join(repo, "site", `showcase-simple-open-${theme}.jpg`));
