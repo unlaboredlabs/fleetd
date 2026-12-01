@@ -162,6 +162,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "hub.profiles", label: "Profiles", tab: "hub.providers", keywords: ["task profiles", "profile", "add profile", "new profile", "model", "effort", "reasoning", "fast mode"] },
   page("hub.billing", ["billing", "payment", "pay", "stripe", "invoice", "card", "subscription"]),
   { key: "hub.billing.plan", label: "Plan", tab: "hub.billing", keywords: ["plan", "solo", "team", "scale", "upgrade", "subscription", "price"] },
+  { key: "hub.billing.recordings", label: "Recordings kept", tab: "hub.billing", keywords: ["recordings", "storage", "kept", "days"] },
   { key: "hub.billing.credits", label: "Credits", tab: "hub.billing", keywords: ["credits", "top up", "add credits", "balance", "buy"] },
   { key: "hub.billing.usage", label: "Computer time", tab: "hub.billing", keywords: ["usage", "hours", "computer time", "spend", "cost"] },
   { key: "hub.billing.cap", label: "Spend cap", tab: "hub.billing", keywords: ["cap", "budget", "spend cap", "monthly"] },

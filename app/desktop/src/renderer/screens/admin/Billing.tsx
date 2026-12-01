@@ -1,6 +1,6 @@
 // Settings › Hub › Billing on a fleetd cloud team (a hub that came with the account), for its owners and admins: the
 // plan and when it renews or ends, the credits left (and the soonest that lapse, within 30 days), the computer time used
-// this period by size, the team's own monthly spend cap and its warnings (on by default: at 50, 80 and 100% of the cap
+// this period by size, how long recordings are kept in one line, the team's own monthly spend cap and its warnings (on by default: at 50, 80 and 100% of the cap
 // and when credits run low), and the spend limits set for a person or a bot (Limits.tsx). Change plan, Add credits and Manage payment open Stripe's
 // checkout or portal in the browser (main: src/main/cloud/billing.ts); no card is ever typed here. A declined card, no
 // credits, a reached cap or a spend warning is one line at the top with its fix (no credits: Pick a plan and Add credits right under it).
@@ -22,6 +22,7 @@ import {
   noBuyWhy,
   periodWord,
   sizeWord,
+  recordingsKept,
   topLine,
   type BillingState,
   billingReturnOf,
@@ -227,6 +228,7 @@ function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: numbe
             : undefined;
   const soon = expiringSoon(state, nowMs);
   const credits = money(state.credits.leftCents, state.currency);
+  const kept = recordingsKept(state);
   return (
     <>
       {top === null ? null : (
@@ -245,6 +247,7 @@ function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: numbe
           control={!can ? undefined : state.plan === null ? <Plans state={state} busy={busy} open={open} /> : portal("Change plan")}
           data={{ "data-plan": state.plan?.key ?? "none" }}
         />
+        {kept === null ? null : <SettingsRow reveal="hub.billing.recordings" title="Recordings" line={kept} />}
         <SettingsRow
           reveal="hub.billing.credits"
           title="Credits"

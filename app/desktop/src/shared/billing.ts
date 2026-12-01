@@ -124,6 +124,11 @@ export interface BillingState {
   readonly warned: BillingWarned | null;
   /** Absent from a cloud before spend limits: no limit is offered. */
   readonly limits: BillingLimits | null;
+  /**
+   * How many days the workspace keeps recordings: its plan's (Solo 30, Team 90, Scale 365, D849; Solo's with no plan),
+   * or fewer if an admin set less. Null from an older cloud that doesn't send it.
+   */
+  readonly recordingsKeptDays: number | null;
 }
 
 /** What a buy asks checkout for: a plan or a top-up, by the answer's own key. */
@@ -273,6 +278,8 @@ export const readBilling = (json: unknown): BillingState | null => {
     warnings: w,
     warned: warned(o.warned),
     limits: l,
+    // A newer field read quietly: absent or not a count of days is none, and the page leaves its row out.
+    recordingsKeptDays: int(o.recordingsKeptDays, 1) ? o.recordingsKeptDays : null,
   };
 };
 
@@ -320,6 +327,14 @@ export const money = (cents: number, currency = "usd"): string => {
   const rest = abs % 100;
   const grouped = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/gu, ",");
   return `${sign}${symbol}${grouped}${rest === 0 ? "" : `.${rest.toString().padStart(2, "0")}`}`;
+};
+
+/** How long recordings are kept, as Billing's one line says it: "Kept 30 days", "Kept 1 year"; null when the cloud doesn't say. */
+export const recordingsKept = (state: BillingState): string | null => {
+  const days = state.recordingsKeptDays;
+  if (days === null) return null;
+  if (days % 365 === 0) return `Kept ${String(days / 365)} ${days === 365 ? "year" : "years"}`;
+  return `Kept ${String(days)} ${days === 1 ? "day" : "days"}`;
 };
 
 /** Seconds as hours: one decimal under 10 h (2.5 h), whole past it (128 h); under a tenth reads "0 h". */
