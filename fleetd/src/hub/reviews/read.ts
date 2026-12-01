@@ -14,6 +14,8 @@ import { prKey, type ReviewVerdict } from "./verdicts.ts";
 import { at, names, type PeopleFinding, peopleFinding, type ReviewFindings } from "./findings.ts";
 import { findingsText } from "./finding_text.ts";
 import type { ReviewFinding } from "./verdict_input.ts";
+import type { ReviewItem } from "./findings.ts";
+import { type CheckAnswer, type Lane, type LaneVerdict, mergeFindings, samePlace } from "./panel_rules.ts";
 
 export { names, type PeopleFinding, peopleFinding, type ReviewFindings } from "./findings.ts";
 
@@ -131,31 +133,65 @@ export function latest(db: HubDb, pr: string): ReviewFindings[] {
   const head = rows[0]?.sha;
   if (head === undefined) return [];
   const seen = new Set<string>();
-  const out: ReviewFindings[] = [];
+  const kept: { r: (typeof rows)[number]; v: ReviewVerdict; lane: Lane }[] = [];
   for (const r of rows) {
     if (r.sha !== head || seen.has(r.task_id)) continue;
     seen.add(r.task_id);
-    let v: ReviewVerdict;
     try {
-      v = JSON.parse(r.data) as ReviewVerdict;
+      kept.push({ r, v: JSON.parse(r.data) as ReviewVerdict, lane: laneOf(db, r.task_id) });
     } catch {
       continue;
     }
-    out.push({
+  }
+  // A panel's lanes on this head, merged as the gate merges them: each extra lane's blocking finding says if it counts.
+  const verdicts: LaneVerdict[] = kept.map(({ r, v, lane }) => ({ taskId: r.task_id, lane, findings: Array.isArray(v.findings) ? v.findings : [] }));
+  const merged = kept.some((k) => k.lane !== "reviewer") ? mergeFindings(verdicts, checksOf(db, kept.map((k) => k.r.task_id))) : [];
+  return kept.map(({ r, v, lane }) => {
+    const items: ReviewItem[] | undefined = Array.isArray(v.findings) && v.findings.length > 0
+      ? v.findings.map((f, i) => {
+          const item: ReviewItem = redactFinding(f);
+          const m = lane !== "reviewer" && f.severity === "blocking" ? (merged.find((x) => x.id === `${r.task_id}#${i + 1}`) ?? merged.find((x) => x.foundBy.includes(lane) && samePlace(x.finding, f))) : undefined;
+          return m ? { ...item, counts: m.counts, why: m.why } : item;
+        })
+      : undefined;
+    return {
       taskId: r.task_id,
+      ...(lane !== "reviewer" ? { lane } : {}),
       ...(v.prHeadSha !== undefined ? { prHeadSha: v.prHeadSha } : {}),
       blocking: v.blocking,
       nonBlocking: v.nonBlocking,
       findings: clip(redact(v.summary), 4000),
-      ...(Array.isArray(v.findings) && v.findings.length > 0 ? { items: sorted(v.findings).map(redactFinding) } : {}),
+      ...(items !== undefined ? { items: sorted(items) } : {}),
       at: isoMs(r.at_ms),
-    });
+    };
+  });
+}
+
+/** A review task's lane: the reviewer's unless the panel's. */
+function laneOf(db: HubDb, taskId: string): Lane {
+  try {
+    const v = db.conn.query<{ lane: string | null }, [string]>("SELECT lane FROM review_tasks WHERE task_id = ?1").get(taskId)?.lane;
+    return v === "breaker" || v === "second" || v === "check" ? v : "reviewer";
+  } catch {
+    return "reviewer";
   }
-  return out;
+}
+
+/** The checks' answers on these tasks' findings. */
+function checksOf(db: HubDb, tasks: string[]): CheckAnswer[] {
+  try {
+    return db.conn
+      .query<{ task_id: string; n: number; outcome: string | null; why: string | null }, []>("SELECT task_id, n, outcome, why FROM review_checks")
+      .all()
+      .filter((c) => tasks.includes(c.task_id))
+      .map((c) => ({ taskId: c.task_id, n: c.n, ...(c.outcome === "upheld" || c.outcome === "refuted" ? { outcome: c.outcome } : {}), ...(c.why !== null ? { why: c.why } : {}) }));
+  } catch {
+    return [];
+  }
 }
 
 /** Blocking findings first, each kind in the reviewer's order. */
-const sorted = (findings: ReviewFinding[]) => [...findings.filter((f) => f.severity === "blocking"), ...findings.filter((f) => f.severity !== "blocking")];
+const sorted = <T extends ReviewFinding>(findings: T[]) => [...findings.filter((f) => f.severity === "blocking"), ...findings.filter((f) => f.severity !== "blocking")];
 
 /** A finding with any secret in its text replaced. */
 function redactFinding(f: ReviewFinding): ReviewFinding {

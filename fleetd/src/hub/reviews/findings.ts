@@ -11,10 +11,15 @@ export type ReviewFindings = {
   nonBlocking: number;
   /** The reviewer's summary. */
   findings: string;
+  /** Its lane on a review panel (breaker, second, check); absent: the PR's reviewer. */
+  lane?: string;
   /** Each finding it listed, blocking first; absent from a verdict that listed none (an older reviewer's). */
-  items?: ReviewFinding[];
+  items?: ReviewItem[];
   at: string;
 };
+
+/** A finding as review_read gives it: a panel lane's blocking one says whether it counts, and why (panel_rules.ts). */
+export type ReviewItem = ReviewFinding & { counts?: boolean; why?: string };
 
 /** A person's review on GitHub still open on the PR, as its last read found it. */
 export type PeopleFinding = { by: string; kind: "changes" | "thread"; where?: string; url: string; said: { by: string; text: string }[] };
