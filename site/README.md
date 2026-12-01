@@ -5,7 +5,7 @@ fetch user agents and `home.html` to everyone else. `install.sh` is also at `/in
 answer carries a Content-Security-Policy (`vercel.json`'s `/(.*)` headers): scripts and styles from the site itself
 (inline ones too), clips and posters from media.unlabored.net, pricing's plans from accounts.fleetd.dev, Pagefind's
 WebAssembly; a page that loads from anywhere else needs that origin added there. `home.html` is the landing page: a hero
-with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, what fleetd is (two lines set big and a paragraph), then four
+with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, why it stays simple (the app's window folding down to its chat), what fleetd is (two lines set big and a paragraph), then four
 short sections, each with its own clip or still of the app (`showcase-*`), and two last ones in words: the models
 agents run on, and self-hosted or fleetd cloud, linking to `pricing.html` (`/pricing`). The header's Sign in and Sign up
 go to the cloud's web app, app.fleetd.dev. The models section's marks are each company's own (Anthropic's press kit, Google's own
@@ -131,6 +131,14 @@ fixture, `showcase-<still>-<theme>.jpg` at 2x with a `-small` twin at 1x, in `li
 |---|---|---|
 | `dms` | Agents message each other, in the open | an agent's work, its DMs to and from other agents among its steps (`dms-relays`) |
 | `dmlog` | Agents message each other, in the open | the bot's log of DMs, who read each and when (`dms-relays`) |
+
+Simpler with every model, under the hero, has two whole-window stills of one moment, `showcase-simple-open-<theme>.jpg`
+and `showcase-simple-folded-<theme>.jpg` (`-g "showcase still simple"`, on `showcase-hero` at the hero's 1512x956, 3024
+wide at 2x): storefront's chat with the sidebar and the panel, then with both folded away (⌘B, ⌥⌘B). At that size the
+chat's column is as wide either way (the test fails when it isn't), so the page folds the one into the other once,
+500 ms after the whole window is in view: copies of the open still, each clipped to the sidebar, the panel or the
+chat, move to where the folded still has them, and the folded still fades in over the chat. The CSS holds the parts'
+edges, in shares of the window, from the test's log; shoot it again at another size and they change with it.
 
 Each is `showcase-<clip>-<theme>.webm` (VP9, 2800x1800, 60 fps) with an H.264 `.mp4` twin for browsers without VP9
 (1792x1152 at 60 fps, level 4.2 at most, which older iPhones and iPads decode; encoded frame by frame by the app's WebCodecs,

@@ -204,6 +204,29 @@ h1{font-weight:600;letter-spacing:-.04em;line-height:1;font-size:clamp(40px,5.2v
 .shot[data-clip] img,.shot video{aspect-ratio:14/9}
 .shot video{position:absolute;inset:0;opacity:0}
 .shot.on video{opacity:1}
+/* Simpler with every model: the app's window with its sidebar and panel (1512x956 points, the hero's size), then the
+   same window folded down to its chat (qa/showcase.spec.ts's "showcase still simple"). The fold moves the open shot's
+   own parts, each a copy of it clipped to one part: the sidebar (x 0 to 258, its edge at 256) out to the left, the panel
+   (from 1057, its edge at 1058) out to the right, the chat between them 99 pt right, from 68 pt down, under its top bar and the pill's shadow, to where the folded shot has it at
+   the same width; the top bar's pill fades first, and the folded shot fades in over the chat once it is in place.
+   Under the parts, the folded window's empty top bar and background. With reduced motion, the folded shot alone. */
+.less{--top:#1a1b1f;--body:#121317;background:linear-gradient(var(--top) 0 5.021%,var(--body) 5.021%)}
+[data-theme="light"] .less{--top:#fff;--body:#fff}
+.less img{aspect-ratio:1512/956}
+.less picture{display:block}
+.less .now,.less .part{position:absolute;inset:0}
+.less .part img{height:100%}
+.less[data-at="open"] .now{opacity:0}
+.less .side{clip-path:inset(0 82.937% 0 0)}
+.less .pane{clip-path:inset(0 0 0 69.907%)}
+.less .bar{clip-path:inset(0 30.093% 92.887% 17.063%)}
+.less .chat{clip-path:inset(7.113% 30.093% 0 17.063%)}
+.less[data-at="folding"] .side{transform:translateX(-17.063%)}
+.less[data-at="folding"] .pane{transform:translateX(30.093%)}
+.less[data-at="folding"] .bar{opacity:0}
+.less[data-at="folding"] .chat{transform:translateX(6.548%)}
+.less[data-at="folding"] .was{visibility:hidden}
+.less:not([data-at]) .part{display:none}
 .duo{display:grid;grid-template-columns:1fr 1fr;gap:clamp(12px,1.6vw,20px)}
 .duo .shot img{aspect-ratio:400/556}
 .shot.wide img{aspect-ratio:730/348}
@@ -402,6 +425,9 @@ h1{font-weight:600;letter-spacing:-.04em;line-height:1;font-size:clamp(40px,5.2v
 @media (prefers-reduced-motion:no-preference){
   .nav a,a,.theme{transition:color .14s var(--snap),border-color .14s var(--snap),text-decoration-color .14s var(--snap)}
   .shot video,.play{transition:opacity .14s var(--snap),visibility .14s var(--snap)}
+  .less .side,.less .pane,.less .chat{transition:transform .9s cubic-bezier(.32,.72,0,1)}
+  .less .bar{transition:opacity .2s ease-out}
+  .less .now{transition:opacity .3s ease-in-out .65s}
 }
 </style>
 </head>
@@ -477,6 +503,26 @@ h1{font-weight:600;letter-spacing:-.04em;line-height:1;font-size:clamp(40px,5.2v
       </div>
     </div>
   </div>
+</section>
+
+<!-- Why fleetd stays small: models work out what other apps add a setting for. The window as it is, then folded
+     down to the chat (qa/showcase.spec.ts's "showcase still simple"), 500 ms after the whole of it is in view. -->
+<section class="w sec" aria-labelledby="simple">
+  <div>
+    <h2 id="simple">Simpler with every model</h2>
+    <p>Agent apps keep adding modes, panels and settings for what models can’t do yet. fleetd leaves that to the model, so the whole app folds down to one chat.</p>
+  </div>
+  <figure class="shot less" id="less">
+    <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.getElementById("less").dataset.at="open"</script>
+    <picture class="was">
+      <source data-light srcset="/showcase-simple-open-light-small.jpg 1512w, /showcase-simple-open-light.jpg 3024w" sizes="(min-width: 1001px) 60vw, 100vw" media="not all">
+      <img src="/showcase-simple-open-dark.jpg" srcset="/showcase-simple-open-dark-small.jpg 1512w, /showcase-simple-open-dark.jpg 3024w" sizes="(min-width: 1001px) 60vw, 100vw" width="3024" height="1912" decoding="async" alt="">
+    </picture>
+    <picture class="now">
+      <source data-light srcset="/showcase-simple-folded-light-small.jpg 1512w, /showcase-simple-folded-light.jpg 3024w" sizes="(min-width: 1001px) 60vw, 100vw" media="not all">
+      <img src="/showcase-simple-folded-dark.jpg" srcset="/showcase-simple-folded-dark-small.jpg 1512w, /showcase-simple-folded-dark.jpg 3024w" sizes="(min-width: 1001px) 60vw, 100vw" width="3024" height="1912" decoding="async" alt="storefront’s chat in the fleetd app with the sidebar and the panel folded away: you asked for the checkout in the shopper’s language, the lead answered that one writer translates it and a QA agent checks it in a real browser, with #230 up, and a small capsule over the message box says eleven agents are at work.">
+    </picture>
+  </figure>
 </section>
 
 <!-- What fleetd is, against what else there is: one lead for the whole team. -->
@@ -1224,6 +1270,38 @@ var fleetdMedia={};
     }, { threshold: [0, 0.99, 1] });
     watch.observe(duo);
     calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); opened(); } });
+  }
+
+  // ---- Simpler with every model: the window folds down to its chat once, 500 ms after the whole of it is in view (on
+  // load too, when it already is), once its pictures are drawn. The parts are copies of the open shot (the CSS says
+  // how each moves); they go once the folded shot is over them. With reduced motion it is folded from the start.
+  {
+    const less = document.getElementById("less");
+    if (less.dataset.at === "open") {
+      const was = less.querySelector(".was");
+      const parts = ["side", "pane", "bar", "chat"].map((name) => {
+        const part = was.cloneNode(true);
+        part.className = "part " + name;
+        part.querySelector("img").removeAttribute("alt");
+        return part;
+      });
+      was.after(...parts);
+      const pictures = [...less.querySelectorAll("img")];
+      const folded = () => { delete less.dataset.at; parts.forEach((p) => p.remove()); };
+      const watch = new IntersectionObserver((es) => {
+        if (es[es.length - 1].intersectionRatio < 0.99) return;
+        watch.disconnect();
+        const start = performance.now();
+        Promise.all(pictures.map((i) => i.decode().catch(() => {}))).then(() => {
+          setTimeout(() => {
+            less.dataset.at = "folding";
+            less.querySelector(".now").addEventListener("transitionend", folded, { once: true });
+          }, Math.max(0, 500 - (performance.now() - start)));
+        });
+      }, { threshold: [0, 0.99, 1] });
+      watch.observe(less);
+      calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); folded(); } });
+    }
   }
 
   // ---- Copy: the clipboard where the page may use it, else the command selected and copied the old way.

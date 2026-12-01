@@ -13,6 +13,12 @@ Pricing:     https://fleetd.sh/pricing
 GitHub:      https://github.com/unlaboredlabs/fleetd
 
 
+SIMPLER WITH EVERY MODEL
+Agent apps keep adding modes, panels and settings for what models can't do
+yet. fleetd leaves that to the model, so the whole app folds down to one chat.
+Stills: showcase-simple-open-dark.jpg (the app with its sidebar and panel),
+showcase-simple-folded-dark.jpg (the same window folded down to its chat).
+
 OTHER TOOLS GIVE DEVELOPERS MORE THREADS. FLEETD GIVES THE WHOLE TEAM ONE LEAD AGENT.
 fleetd puts one lead on each project. It orchestrates thousands of agents,
 can land changes on its own and learns from all requests, retaining all

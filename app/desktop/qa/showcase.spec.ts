@@ -33,7 +33,7 @@ import { DIGIT_MS, REQUEST, STEPS } from "../fixtures/showcase/index.ts";
 import { TEAM_REQUEST, TEAM_STEPS } from "../fixtures/showcase/more.ts";
 import { type Box, type Direction, direct, type Step } from "./camera.ts";
 import { appMain, desktopDir, fixtureMeta, fixturesDir, launch, scale, settle, setView, show } from "./harness.ts";
-import { screens } from "./registry.ts";
+import { screens, sizes } from "./registry.ts";
 
 const repo = path.resolve(desktopDir, "../..");
 const STOREFRONT = "devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
@@ -758,3 +758,61 @@ for (const theme of ["light", "dark"] as const) {
     }
   });
 }
+
+// The landing page's first section after the hero (site/home.html): one window, storefront's chat as it opens, shot
+// twice: with the sidebar and the panel open, then with both folded away (⌘B and ⌥⌘B), the chat alone. At the hero's
+// size the chat's column is as wide either way, so the page folds the one into the other by moving the open shot's
+// parts (the sidebar out left, the panel out right, the chat to the middle) to where the folded shot has them: the run
+// fails when the column's width differs, and logs where each part is for the page's CSS.
+// site/showcase-simple-{open,folded}-<theme>.jpg at 2x, with a -small twin at 1x.
+for (const theme of ["light", "dark"] as const) {
+  test(`showcase still simple ${theme}`, async () => {
+    test.setTimeout(120_000);
+    const { app, page, settled, close } = await launch("showcase-hero", appMain, { realClock: true });
+    try {
+      const { now } = fixtureMeta(path.join(fixturesDir, "showcase-hero.json"));
+      await page.clock.install({ time: new Date(now ?? Date.now()) });
+      await page.reload();
+      await setView(app, page, "hero", theme);
+      await show(page, "chat", `${CHAT}/agents`);
+      await settled();
+      await hideByClass(page, '[role="status"]', "Sample data, not connected", "display: none");
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "no-preference" });
+      // Nothing focused or hovered in either shot, so the two differ only by the fold.
+      const rest = async () => {
+        await page.mouse.move(2, 2);
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await settle(page);
+      };
+      await rest();
+      const shoot = () => page.screenshot({ type: "jpeg", quality: 95, caret: "hide", animations: "disabled" });
+      const column = async () => {
+        const box = await page.locator("[data-composer]").first().boundingBox();
+        if (box === null) throw new Error("no composer");
+        return box;
+      };
+      const sidebar = await where(page.getByRole("navigation", { name: "Sidebar" }));
+      const panel = await where(page.getByRole("complementary", { name: "Bot panel" }));
+      const before = await column();
+      const open = await shoot();
+      await page.keyboard.press("ControlOrMeta+B");
+      await page.getByRole("navigation", { name: "Sidebar" }).waitFor({ state: "detached" });
+      await page.keyboard.press("ControlOrMeta+Alt+B");
+      await page.getByRole("complementary", { name: "Bot panel" }).waitFor({ state: "detached" });
+      await rest();
+      const after = await column();
+      if (Math.abs(after.width - before.width) > 0.5) throw new Error(`the chat's column is ${String(before.width)} px wide open and ${String(after.width)} px folded: the page's fold needs them alike`);
+      console.log(`simple ${theme}: sidebar ${JSON.stringify(sidebar)} panel ${JSON.stringify(panel)} column open ${JSON.stringify(before)} folded ${JSON.stringify(after)}`);
+      const folded = await shoot();
+      const { width } = sizes.hero;
+      for (const [state, shot] of [["open", open], ["folded", folded]] as const) {
+        const out = path.join(repo, "site", `showcase-simple-${state}-${theme}`);
+        await poster(page, shot, width * 2, 0.85, `${out}.jpg`);
+        await poster(page, shot, width, 0.85, `${out}-small.jpg`);
+      }
+    } finally {
+      await close();
+    }
+  });
+}
+
