@@ -285,10 +285,23 @@ export class FillError extends Error {
   }
 }
 
+/** A field's form as the browser itself sees it, read through HTMLFormElement's own getters: a page's element named
+ * `action`, `elements` or `submit` shadows the form's property of that name (Google's Next button is
+ * `<button name="action">`, so `form.action` is that button). Sets `f` (the form or null), `button` (its default
+ * button, the one Enter presses) and `sendsTo` (the address it submits to; '' with no form). */
+const FORM_OF =
+  "const f = this.form; const own = (o, proto, key) => Object.getOwnPropertyDescriptor(proto, key).get.call(o); const button = f ? Array.from(own(f, HTMLFormElement.prototype, 'elements')).find((e) => (e instanceof HTMLButtonElement || e instanceof HTMLInputElement) && (e.type === 'submit' || e.type === 'image')) : undefined; const sendsTo = !f ? '' : button && button.hasAttribute('formaction') ? own(button, button instanceof HTMLButtonElement ? HTMLButtonElement.prototype : HTMLInputElement.prototype, 'formAction') : own(f, HTMLFormElement.prototype, 'action');";
+
+/** The address the field's form submits to ('' when it is in no form). */
+export const FORM_ACTION = `function() { ${FORM_OF} return sendsTo; }`;
+
+/** Submits the field's form as Enter would: its default button clicked, so the page's own handlers run (else
+ * requestSubmit); false when the field is in no form (the caller presses Enter). */
+export const SUBMIT = `function() { ${FORM_OF} if (!f) return false; if (button && !button.disabled) HTMLElement.prototype.click.call(button); else HTMLFormElement.prototype.requestSubmit.call(f); return true; }`;
+
 /** What the node reads of the field before it types: whether it takes text, its type, its document's address and its
  * form's. */
-const FIELD =
-  "function() { const tag = this.tagName.toLowerCase(); const type = (this.type || '').toLowerCase(); const field = tag === 'textarea' || (tag === 'input' && !['hidden','checkbox','radio','submit','button','file','image','reset','color','range'].includes(type)); return { field, type, url: this.ownerDocument.location.href, action: this.form ? this.form.action : '' }; }";
+const FIELD = `function() { const tag = this.tagName.toLowerCase(); const type = (this.type || '').toLowerCase(); const field = tag === 'textarea' || (tag === 'input' && !['hidden','checkbox','radio','submit','button','file','image','reset','color','range'].includes(type)); ${FORM_OF} return { field, type, url: this.ownerDocument.location.href, action: sendsTo }; }`;
 
 /** Hides what is typed in a field that isn't a password field (a one-time code, a username) from the video and the
  * live view: dots, as a password field shows, and blurred. */
@@ -296,8 +309,6 @@ export const HIDE =
   "function() { this.style.setProperty('-webkit-text-security', 'disc', 'important'); this.style.setProperty('filter', 'blur(6px)', 'important'); }";
 
 export const FOCUS = "function() { this.focus(); try { this.select(); } catch (e) {} }";
-
-const SUBMIT = "function() { const f = this.form; if (!f) return false; if (f.requestSubmit) f.requestSubmit(); else f.submit(); return true; }";
 
 const message = (e: unknown) => (e as Error).message;
 

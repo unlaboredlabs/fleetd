@@ -10,7 +10,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { SecretDeliver as LinkDeliver, SecretResult } from "../../shared/node_link.ts";
 import { fingerprintOf, parseSecretSink } from "../secrets/sink.ts";
 import { CardError, docs, FILL_WINDOW_MINUTES, leadSession, notTyped, onDomain, oneLine, WAIT_ON_PERSON_MS } from "./cards.ts";
-import { FOCUS, HIDE, pageUrl, scrubbed, seal } from "./credentials.ts";
+import { FOCUS, FORM_ACTION, HIDE, pageUrl, scrubbed, seal, SUBMIT } from "./credentials.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
 import { hostOf } from "./logins.ts";
 import type { Session } from "./session.ts";
@@ -34,9 +34,12 @@ export async function onSite(session: Session, domain: string): Promise<string |
   return onDomain(host, domain) ? undefined : `the page is on ${host || "no website"}, not ${domain}`;
 }
 
-/** The field `target` matches in the page or one of its frames on `domain`: its document's CDP session, its browser
- * target and the field's object. */
-export async function locate(session: Session, target: string, domain: string): Promise<{ via: string; inTarget: string; object: string } | undefined> {
+/** A field found on the page: its document's CDP session, its browser target and the field's object. */
+export type Found = { via: string; inTarget: string; object: string };
+
+/** Runs `expression` in a world of the node's own in the page and each of its frames on `domain`, in turn, until one
+ * answers an object: that document's answer. */
+async function inDocs(session: Session, domain: string, expression: string): Promise<Found | undefined> {
   const page = session.page();
   if (!page) return undefined;
   const allowed = (url: string) => {
@@ -48,11 +51,7 @@ export async function locate(session: Session, target: string, domain: string): 
       const world = await session.cdp.call(doc.session, "Page.createIsolatedWorld", { frameId: doc.frame, worldName: "fleetd input" });
       const context = world.executionContextId;
       if (typeof context !== "number") continue;
-      const found = await session.cdp.call(doc.session, "Runtime.evaluate", {
-        expression: `document.querySelector(${JSON.stringify(target)})`,
-        contextId: context,
-        returnByValue: false,
-      });
+      const found = await session.cdp.call(doc.session, "Runtime.evaluate", { expression, contextId: context, returnByValue: false });
       const object = (found.result as { objectId?: unknown } | undefined)?.objectId;
       if (typeof object === "string") return { via: doc.session, inTarget: doc.target, object };
     } catch {}
@@ -60,13 +59,82 @@ export async function locate(session: Session, target: string, domain: string): 
   return undefined;
 }
 
+/** The field `target` matches in the page or one of its frames on `domain`. */
+export const locate = (session: Session, target: string, domain: string): Promise<Found | undefined> =>
+  inDocs(session, domain, `document.querySelector(${JSON.stringify(target)})`);
+
+/** A login field's kind, and how to find it on a page when no selector names it: by the standard HTML hints sites give
+ * a browser's password manager (autocomplete, type), then by common names. */
+export type LoginField = "username" | "password" | "otp";
+const notSecret = ':not([type="password" i]):not([type="hidden" i])';
+const named = (words: string[]) => words.flatMap((w) => [`input[name*="${w}" i]${notSecret}`, `input[id*="${w}" i]${notSecret}`]);
+export const HINTS: Record<LoginField, string[]> = {
+  username: [`input[autocomplete~="username" i]${notSecret}`, 'input[type="email" i]', `input[autocomplete~="email" i]${notSecret}`, ...named(["user", "email", "login", "identifier"])],
+  password: ['input[type="password" i][autocomplete~="current-password" i]', 'input[type="password" i]'],
+  otp: ['input[autocomplete~="one-time-code" i]', ...named(["otp", "code", "token"])],
+};
+
+/** Finds a login form's fields shown on a page, in one document: for each wanted field its own selector (`selector`)
+ * first, then its hints. Only a field a person could type in counts: not hidden, not disabled, not aria-hidden or
+ * inert, with a box on the page (Google's sign-in keeps a hidden password field on its email page). Every field found
+ * sits in one form, the first found's, so a hint never lands in another form on the page (a newsletter's email). An
+ * array, a field's element or null at its index. */
+const FIND_FIELDS = `(want) => {
+  const shown = (el) => {
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
+    if (el.disabled || (el.type || '').toLowerCase() === 'hidden') return false;
+    if (el.closest('[aria-hidden="true"], [inert], [hidden]')) return false;
+    if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true })) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 1 && r.height >= 1 && r.right + scrollX > 0 && r.bottom + scrollY > 0;
+  };
+  const first = (selectors) => {
+    for (const s of selectors) {
+      let all;
+      try { all = document.querySelectorAll(s); } catch (e) { continue; }
+      for (const el of all) if (shown(el)) return el;
+    }
+    return null;
+  };
+  const own = want.map((w) => (w.selector ? first([w.selector]) : null));
+  const found = want.map((w, i) => own[i] || first(w.hints));
+  const anchor = own.find(Boolean) || found.find(Boolean);
+  return found.map((el, i) => (el && found.indexOf(el) === i && (own[i] === el || el.form === anchor.form) ? el : null));
+}`;
+
+/** Which of `want` the page shows now, in the page or the first of its frames on `domain` that shows any: each field
+ * found, by its kind. `hints`: whether a field with no selector, or whose selector matches nothing shown, is looked
+ * for by its hints. */
+export async function findFields(
+  session: Session,
+  domain: string,
+  want: { field: LoginField; selector?: string }[],
+  hints = true,
+): Promise<Partial<Record<LoginField, Found>>> {
+  const asked = want.map((w) => ({ selector: w.selector ?? "", hints: hints ? HINTS[w.field] : [] }));
+  // The document checks its own address too: the frame tree can still name the page a navigation is leaving.
+  const site = JSON.stringify(domain.toLowerCase());
+  const array = await inDocs(
+    session,
+    domain,
+    `(() => { const h = location.hostname.toLowerCase(); if (h !== ${site} && !h.endsWith('.' + ${site})) return null; const out = (${FIND_FIELDS})(${JSON.stringify(asked)}); return out.some(Boolean) ? out : null; })()`,
+  );
+  if (!array) return {};
+  const got: Partial<Record<LoginField, Found>> = {};
+  try {
+    const props = await session.cdp.call(array.via, "Runtime.getProperties", { objectId: array.object, ownProperties: true });
+    for (const p of (props.result ?? []) as { name?: unknown; value?: { objectId?: unknown } }[]) {
+      const i = Number(p.name);
+      const object = p.value?.objectId;
+      if (Number.isInteger(i) && want[i] && typeof object === "string") got[want[i]!.field] = { via: array.via, inTarget: array.inTarget, object };
+    }
+  } catch {}
+  return got;
+}
+
 /** What the node reads of the field before it types: whether it takes text and its document's address. */
 const FIELD =
   "function() { const tag = this.tagName.toLowerCase(); const type = (this.type || '').toLowerCase(); const field = tag === 'textarea' || (tag === 'input' && !['hidden','checkbox','radio','submit','button','file','image','reset','color','range'].includes(type)); return { field, url: this.ownerDocument.location.href }; }";
-
-/** The form's address, and its submit (requestSubmit, so its own handlers run); false: the field is in no form. */
-const FORM_ACTION = "function() { return this.form ? (this.form.getAttribute('action') === null ? this.ownerDocument.location.href : this.form.action) : ''; }";
-const SUBMIT = "function() { const f = this.form; if (!f) return false; if (f.requestSubmit) f.requestSubmit(); else f.submit(); return true; }";
 
 /** Types `value` into the field `target` matches on `domain` (the page or one of its frames), over the node's own
  * connection, hidden as it is typed, then submits its form when `submit` (only to `domain`; Enter when it has none).
@@ -74,6 +142,11 @@ const SUBMIT = "function() { const f = this.form; if (!f) return false; if (f.re
 export async function typeInto(session: Session, target: string, domain: string, value: string, submit = false): Promise<void> {
   const found = await locate(session, target, domain);
   if (!found) throw notTyped(`no field on the page matches ${target}`);
+  await typeAt(session, found, target, domain, value, submit);
+}
+
+/** `typeInto` a field found already; `target` names it in an error. */
+export async function typeAt(session: Session, found: Found, target: string, domain: string, value: string, submit = false): Promise<void> {
   const { via, inTarget, object } = found;
   const on = (fn: string) => session.cdp.call(via, "Runtime.callFunctionOn", { objectId: object, functionDeclaration: fn, returnByValue: true });
   let about: { field?: unknown; url?: unknown };

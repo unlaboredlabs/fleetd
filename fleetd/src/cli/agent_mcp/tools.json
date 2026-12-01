@@ -2614,7 +2614,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Sign in on a login page: site, each field's CSS selector (username, password, otp), why. A vault login fills at once; else the person fills a secure form in chat, saved to the vault; you're woken once it's filled, never seeing it. A code asked next: call again with otp.",
+   "description": "Sign in on a login page: site, why, each field's CSS selector (username, password, otp); one shown is enough, later pages' fill as they show. A vault login fills at once; else the person fills a secure form in chat, saved to the vault; you're woken. Code next: call with otp.",
    "inputSchema": {
     "properties": {
      "otp": {

@@ -514,7 +514,7 @@ function SignInForm(props: {
             )}
           </Field>
         ))}
-        {props.code ? null : <Checkbox label="Securely save to Vault" className={s.save} checked={save} disabled={props.busy} onCheckedChange={(c) => setSave(c === true)} />}
+        {props.code ? null : <Checkbox label="Securely save to Vault" checked={save} disabled={props.busy} onCheckedChange={(c) => setSave(c === true)} />}
         {props.failed === undefined ? null : (
           <p role="alert" className={s.outcome}>
             <Text size="sm" tone="danger">

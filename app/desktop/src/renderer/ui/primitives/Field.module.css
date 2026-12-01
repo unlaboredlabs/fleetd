@@ -169,7 +169,13 @@
   border-radius: 999px;
   background: var(--on-accent);
 }
+/* The tick's wrapper (Radix's Indicator, a span) lays the icon out as a block, not on a line of text: on a text line
+   the icon sat on its baseline, 1.5px above the box's centre. */
+.checkbox > span {
+  display: flex;
+}
 .checkbox svg {
+  display: block;
   width: 12px;
   height: 12px;
 }
