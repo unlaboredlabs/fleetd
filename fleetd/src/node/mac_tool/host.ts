@@ -97,11 +97,18 @@ const HOMEBREW_BINS = ["/opt/homebrew/bin", "/usr/local/bin"];
  * A build waits its turn for one of the Mac's build slots (`$FLEETD_MAC_BUILD_SLOT`, `macBuilds`) and uses its share
  * of the Mac's cores (`-jobs $FLEETD_MAC_BUILD_JOBS`, unless the line names its own): on Nov 26 eight builds at once,
  * each on every core, kept 152 compilers running and the Mac's load between 300 and 470.
+ *
+ * A `test-without-building` builds nothing: it runs tests already built, for as long as they run, and agent-device
+ * starts its XCTest runner as one that lives for the agent's whole simulator session. It goes on at once, never in a
+ * slot: on Dec 1 an idle driver's runner held one of the Mac's two build slots for its session, and other agents'
+ * builds (and the driver's own) waited behind it. Its build (`build-for-testing`) waits its turn and lets go as it ends.
  */
 export const XCODEBUILD = `#!/bin/sh
 # fleetd: each agent's builds keep their own DerivedData on the agents' Mac ($FLEETD_MAC_DERIVED_DATA), and wait
 # their turn for one of its build slots.
 builds=
+compiles=
+runs=
 settings=
 own=
 jobs=
@@ -115,7 +122,11 @@ for a in "$@"; do
       own=1 ;;
     -jobs)
       jobs=1 ;;
-    build|build-for-testing|test|test-without-building|analyze|archive|clean|docbuild|-resolvePackageDependencies|-workspace|-project|-scheme|-target|-alltargets)
+    test-without-building)
+      builds=1; runs=1 ;;
+    build|build-for-testing|test|analyze|archive|clean|docbuild|-resolvePackageDependencies)
+      builds=1; compiles=1 ;;
+    -workspace|-project|-scheme|-target|-alltargets)
       builds=1 ;;
   esac
 done
@@ -123,6 +134,8 @@ done
 [ -n "$own" ] || set -- "$@" -derivedDataPath "$FLEETD_MAC_DERIVED_DATA"
 # Its settings, read where its builds go (expo run:ios finds the app by them), never wait for a slot.
 [ -z "$settings" ] || exec /usr/bin/xcodebuild "$@"
+# Tests already built (agent-device's XCTest runner, for its whole session) build nothing: never in a slot.
+[ -z "$runs" ] || [ -n "$compiles" ] || exec /usr/bin/xcodebuild "$@"
 [ -n "$jobs" ] || [ -z "$FLEETD_MAC_BUILD_JOBS" ] || set -- "$@" -jobs "$FLEETD_MAC_BUILD_JOBS"
 [ -z "$FLEETD_MAC_BUILD_SLOT" ] || exec "$FLEETD_MAC_BUILD_SLOT" /usr/bin/xcodebuild "$@"
 exec /usr/bin/xcodebuild "$@"
