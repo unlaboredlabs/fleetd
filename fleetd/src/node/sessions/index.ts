@@ -1750,7 +1750,7 @@ export class SessionService {
     const roleVars: Env = {};
     for (const v of claude.PROMPT_CACHE_TTL_VARS) roleVars[v] = env[v] ?? claude.defaultCacheTtl(role);
     Object.assign(roleVars, claude.roleEnv(role, env), claude.compactEnv(role, env));
-    Object.assign(env, roleVars);
+    Object.assign(env, roleVars, claude.coldCompactEnv(role));
     let systemPrompt: string | undefined;
     if (row.local.systemPrompt) {
       systemPrompt = join(dir, "system-prompt.md");

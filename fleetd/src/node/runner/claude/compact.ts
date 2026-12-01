@@ -45,6 +45,12 @@ export function compactEnv(role: SessionRole, env: Record<string, string | undef
  * and the cache it starts cost about what rewriting the context does. */
 export const COLD_COMPACT_MIN_TOKENS = 100_000;
 
+/** Set for a role that compacts (agents and leads, never a person's own thread): the session's host then compacts a
+ * cold wake first, from this many tokens (../host/cold.ts). */
+export const COLD_COMPACT_ENV = "FLEETD_COLD_COMPACT_MIN_TOKENS";
+export const coldCompactEnv = (role: SessionRole): Record<string, string> =>
+  compactAt(role) === undefined ? {} : { [COLD_COMPACT_ENV]: String(COLD_COMPACT_MIN_TOKENS) };
+
 /** claude cuts a hook's output past 10,000 characters; what fleetd's hooks print stays under it. */
 export const HOOK_OUTPUT_MAX = 9_500;
 

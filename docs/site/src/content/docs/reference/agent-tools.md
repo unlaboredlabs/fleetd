@@ -198,7 +198,7 @@ In the environment of every claude fleetd starts, unless a line says otherwise. 
   - `1h` for leads with repos: A lead often waits more than 5 minutes for reviews and CI. A longer cache saves rewriting its whole context.
   - `1h` for threads you start: Your own thread waits while you read and reply.
   - `5m` for agents: An agent works in one burst and ends, so a 1-hour cache would go unused.
-- `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, unless your environment or `claude.env` sets it (*forced*): When claude compacts the context: once a call's context passes the size below. A message that wakes a session whose prompt cache ran out, with 100k tokens or more, compacts first too, since the whole context would be written again anyway. fleetd's PreCompact hook tells the summary what to keep, and an agent's first message comes back whole after it:
+- `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, unless your environment or `claude.env` sets it (*forced*): When claude compacts the context: once a call's context passes the size below. A message that wakes an agent or lead whose prompt cache ran out, with 100k tokens or more, compacts first too, since the whole context would be written again anyway. fleetd's PreCompact hook tells the summary what to keep, and an agent's first message comes back whole after it:
   - 200k tokens for agents: Agents' model calls averaged 240k tokens, and 75% of what they re-read was in calls past 200k. A summary there keeps each wake's re-read small.
   - 300k tokens for leads with repos: Leads ran at 430–700k tokens a call. Their rules and memory are in the system prompt, which compaction keeps whole.
   - 300k tokens for leads with no repo: As a lead with repos.

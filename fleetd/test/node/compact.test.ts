@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  AUTO_COMPACT_WINDOW, briefAfterCompact, COLD_COMPACT_MIN_TOKENS, compactAt, compactEnv, compactHooks, compactInstructions, HOOK_OUTPUT_MAX,
+  AUTO_COMPACT_WINDOW, briefAfterCompact, COLD_COMPACT_ENV, COLD_COMPACT_MIN_TOKENS, coldCompactEnv, compactAt, compactEnv, compactHooks, compactInstructions, HOOK_OUTPUT_MAX,
 } from "../../src/node/runner/claude/compact.ts";
 import { coldOf, coldStart, lastCallIn, ttlMs } from "../../src/node/runner/host/cold.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
@@ -88,9 +88,16 @@ test("the cache's life comes from the variable fleetd sets, and a resume's last 
   expect(ttlMs("90s")).toBe(90_000);
   expect(ttlMs("soon")).toBeUndefined();
   expect(ttlMs(undefined)).toBeUndefined();
-  expect(coldOf({ CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" })).toEqual({ ttlMs: 300_000, minTokens: COLD_COMPACT_MIN_TOKENS });
+  // Only agents and leads are marked for it: a person's own thread never compacts a wake first, whatever its cache.
+  expect(coldCompactEnv("worker")).toEqual({ [COLD_COMPACT_ENV]: "100000" });
+  expect(coldCompactEnv("lead")).toEqual({ [COLD_COMPACT_ENV]: "100000" });
+  expect(coldCompactEnv("assistant")).toEqual({ [COLD_COMPACT_ENV]: "100000" });
+  expect(coldCompactEnv("plain")).toEqual({});
+  const marked = { CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", ...coldCompactEnv("worker") };
+  expect(coldOf(marked)).toEqual({ ttlMs: 300_000, minTokens: COLD_COMPACT_MIN_TOKENS });
+  expect(coldOf({ CLAUDE_CODE_PROMPT_CACHE_TTL: "1h", ...coldCompactEnv("plain") })).toBeUndefined();
   // Unknown, it never guesses: no send compacts first.
-  expect(coldOf({})).toBeUndefined();
+  expect(coldOf(coldCompactEnv("worker"))).toBeUndefined();
 
   const assistant = (ts: string, usage: Record<string, number>, extra: Record<string, unknown> = {}) =>
     JSON.stringify({ type: "assistant", timestamp: ts, message: { id: ts, model: "claude-opus-5-5", usage }, ...extra });
@@ -115,11 +122,12 @@ test("the cache's life comes from the variable fleetd sets, and a resume's last 
   const dir = join(home.dir, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "sess-1.jsonl"), `${lines.join("\n")}\n`);
-  const env = { HOME: home.dir, CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" };
+  const env = { HOME: home.dir, ...marked };
   expect(coldStart(env, ["-p", "--resume", "sess-1"], cwd)).toEqual([{ ttlMs: 300_000, minTokens: COLD_COMPACT_MIN_TOKENS }, { ms: Date.parse("2026-12-01T10:00:00.000Z"), context: 152_003 }]);
   expect(coldStart(env, ["-p", "--session-id", "sess-1"], cwd)).toEqual([{ ttlMs: 300_000, minTokens: COLD_COMPACT_MIN_TOKENS }, undefined]);
   expect(coldStart(env, ["-p", "--resume", "gone"], cwd)[1]).toBeUndefined();
   expect(coldStart({ HOME: home.dir }, ["-p", "--resume", "sess-1"], cwd)).toEqual([undefined, undefined]);
+  expect(coldStart({ HOME: home.dir, CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" }, ["-p", "--resume", "sess-1"], cwd)).toEqual([undefined, undefined]);
 });
 
 /** A mapper for an agent (5-minute cache) whose last model call sent `context` tokens at T0. */

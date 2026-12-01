@@ -4,7 +4,7 @@
 import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { COLD_COMPACT_MIN_TOKENS } from "../claude/compact.ts";
+import { COLD_COMPACT_ENV } from "../claude/compact.ts";
 import { claudeSessionFile } from "../../sessions/state.ts";
 import type { ColdCompact, ModelCall } from "./mapper.ts";
 
@@ -18,10 +18,12 @@ export function ttlMs(value: string | undefined): number | undefined {
   return Number(m[1]) * { s: 1_000, m: 60_000, h: 3_600_000 }[m[2] as "s" | "m" | "h"];
 }
 
-/** When a send compacts first: only with the cache's life known (fleetd sets it for every session it starts). */
+/** When a send compacts first: only for a role fleetd marks for it (agents and leads, never a person's own thread), and
+ * with the cache's life known. */
 export function coldOf(env: Record<string, string | undefined>): ColdCompact | undefined {
+  const min = Number(env[COLD_COMPACT_ENV] ?? "");
   const ttl = ttlMs(env.CLAUDE_CODE_PROMPT_CACHE_TTL);
-  return ttl === undefined ? undefined : { ttlMs: ttl, minTokens: COLD_COMPACT_MIN_TOKENS };
+  return ttl === undefined || !Number.isInteger(min) || min <= 0 ? undefined : { ttlMs: ttl, minTokens: min };
 }
 
 /** The last model call in a transcript's lines: its time and context, or a compaction after it (a small context). */
