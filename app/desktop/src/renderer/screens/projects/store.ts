@@ -38,6 +38,8 @@ export interface AddUi {
   readonly hostName?: string;
   /** Who merges the bot's PRs, picked on its line: absent, You, a new bot's default. */
   readonly merges?: "fleetd";
+  /** Get started's bot: its lead is asked for its first read once its repos are in (INTRO). */
+  readonly intro?: string;
 }
 
 let ui: AddUi = { add: initialCreate, name: "", repos: [], adding: null, open: false };
@@ -87,6 +89,14 @@ const dispatch = (msg: CreateMsg) => {
   const [next, calls] = createStep(ui.add, msg);
   set({ ...ui, add: next });
   for (const c of calls) run(c);
+  if (before.phase.kind === "creating" && next.phase.kind === "made" && ui.intro !== undefined && layer !== undefined) {
+    introFor = { bot: next.phase.bot, on: layer, text: ui.intro };
+  }
+  // Its repos all in: the lead is asked for its first read (until the workspace starts it on its own, project_add's intro).
+  if (introFor !== undefined && next.phase.kind === "made" && next.jobs.every((j) => j.state.t === "added")) {
+    introduce(introFor);
+    introFor = undefined;
+  }
   if (before.phase.kind === "creating" && next.phase.kind === "made") {
     // Made: its chat opens behind the dialog at once, which stays to show its repos coming in, if it has any.
     if (layer !== undefined) openWhenListed(next.phase.bot.project, layer);
@@ -111,6 +121,17 @@ const letFleetdMerge = (bot: Bot, on: DataLayer) => {
     if (out.ok) return;
     const why = out.error.fix === undefined ? out.error.message : `${out.error.message} ${out.error.fix}`;
     toast({ title: `You still merge ${bot.title}'s PRs`, description: `${why} Change it in the bot's Settings › Who merges.`, tone: "danger" });
+  });
+};
+
+/** Get started's bot waiting for its repos, to ask its lead for its first read. */
+let introFor: { readonly bot: Bot; readonly on: DataLayer; readonly text: string } | undefined;
+
+/** The lead's first read, asked in the bot's chat. A refusal is a toast: the person can ask it themselves. */
+const introduce = ({ bot, on, text }: { readonly bot: Bot; readonly on: DataLayer; readonly text: string }) => {
+  void on.call("chat_send", { projectRef: bot.project, text, clientRequestId: crypto.randomUUID() }).then((out) => {
+    if (out.ok) return;
+    toast({ title: `${bot.title}'s lead wasn't asked to read it`, description: out.error.message, tone: "danger" });
   });
 };
 
@@ -294,9 +315,9 @@ export const create = (machineId: string | undefined, why?: string, typed?: Repo
  * A bot from one repository, made at once without the dialog (Get started's picker): named from the repo, on
  * `machineId`. Its chat opens once the hub lists it, as Create's does; nothing while another is being made.
  */
-export const startBot = (machineId: string, repo: RepoDraft): void => {
+export const startBot = (machineId: string, repo: RepoDraft | null, opts: { readonly intro?: string; readonly merges?: "fleetd"; readonly name?: string } = {}): void => {
   if (busy(ui.add)) return;
-  set({ ...fresh(), repos: [repo] });
+  set({ ...fresh(), repos: repo === null ? [] : [repo], ...(opts.name === undefined ? {} : { name: opts.name }), ...(opts.intro === undefined ? {} : { intro: opts.intro }), ...(opts.merges === undefined ? {} : { merges: opts.merges }) });
   create(machineId);
 };
 

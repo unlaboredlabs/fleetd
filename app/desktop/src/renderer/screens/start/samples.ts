@@ -1,7 +1,6 @@
 // Get started with sample data, each step of both paths, for the QA screens (qa/registry.ts, `#/start?sample=<name>`)
 // and the tests: the page itself reads the hub's own state (state.ts).
 import type { StartRepo, StartView } from "./model";
-import { settingsPath } from "../../../shared/settingsPages";
 import { FLEETD_COMPUTERS } from "../../../shared/providers";
 
 // The code as the cloud mints it: one long token, which the line has to wrap.
@@ -17,93 +16,60 @@ const REPOS: readonly StartRepo[] = [
   { owner: "sam-dev", name: "advent-2025", pushed: "Dec 2025" },
 ];
 
-const owner = { who: "owner", team: "sam" } as const;
-const ready = { at: "ready", machine: "devbox" } as const;
+const owner = { who: "owner", path: "cloud", team: "sam", merges: "people", start: { at: "todo" } } as const;
 const pick = { at: "pick", repos: REPOS, query: "" } as const;
-/** Steps 1 and 2 settled: a computer, Claude logged in there. */
-const set = { ...owner, computer: ready, tailscale: { at: "todo" }, claude: { at: "done", what: "devbox" }, tailnet: false } as const;
-/** A new team: its own computer, free, beside fleetd's computers not bought yet. */
-const choose = { at: "line", line: LINE, computers: { canBuy: true } } as const;
+const picked = { at: "picked", repo: "sam-dev/notes-api" } as const;
+const claudeOpen = { at: "account", provider: FLEETD_COMPUTERS } as const;
+const claudeDone = { at: "done", what: "Claude subscription" } as const;
+const PLANS = [
+  { key: "solo", name: "Solo", priceCents: 2000, creditsCents: 3000, agentsAtOnce: 25 },
+  { key: "team", name: "Team", priceCents: 5000, creditsCents: 7500, agentsAtOnce: 100 },
+  { key: "scale", name: "Scale", priceCents: 20000, creditsCents: 30000, agentsAtOnce: 300 },
+] as const;
+const buy = { at: "buy", plans: PLANS, picked: "solo", canBuy: true } as const;
+/** Steps 1 and 2 done: the Start step open on fleetd's computers, not bought yet. */
+const ready = { ...owner, repo: picked, claude: claudeDone } as const;
 
 export const SAMPLES = {
-  // A new team: 1. where agents run, a computer of its own or fleetd's computers, Tailscale's Connect under those.
-  computer: { ...owner, computer: choose, tailscale: { at: "todo" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
-  // ...signing in to Tailscale for fleetd's computers, or connected.
-  "computer-tailscale-signin": { ...owner, computer: choose, tailscale: { at: "signin", url: "https://login.tailscale.com/a/1a2b3c" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
-  "computer-tailscale-done": { ...owner, computer: choose, tailscale: { at: "done", tailnet: "Sam's tailnet" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
-  // ...in the desktop app: Connect this Mac at one press, the line then for another computer.
-  "computer-desktop": { ...owner, computer: { ...choose, here: { at: "todo", name: "this Mac" } }, tailscale: { at: "todo" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
-  "computer-desktop-opened": { ...owner, computer: { ...choose, here: { at: "opened", name: "this Mac" } }, tailscale: { at: "todo" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
-  // ...before fleetd's computers are on for the workspace: its own computer alone.
-  "computer-own": { ...owner, computer: { at: "line", line: LINE }, tailscale: { at: "todo" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
-  unusable: {
-    ...owner,
-    computer: { at: "unusable", machine: "devbox", reason: "claude is not installed (claude not found). Fix: install Claude Code on devbox, then run claude there once." },
-    tailscale: { at: "todo" },
-    claude: { at: "wait" },
-    github: { at: "todo" },
-    project: pick,
-  },
-  offline: { ...owner, computer: { at: "offline", machine: "devbox" }, tailscale: { at: "todo" }, claude: { at: "wait" }, github: { at: "todo" }, project: pick },
-  // ...or a hosted provider whose sandboxes didn't get ready within the wait: why, the fix and Try again.
-  "hosted-failed": {
-    ...owner,
-    computer: { at: "hosted_failed", provider: FLEETD_COMPUTERS, reason: `${FLEETD_COMPUTERS} didn't get ready.`, fix: `If it keeps failing, check ${FLEETD_COMPUTERS} in ${settingsPath(true, "Machines")}.` },
-    tailscale: { at: "todo" },
-    claude: { at: "wait" },
-    github: { at: "todo" },
-    project: pick,
-  },
-  // ...or fleetd's computers, stopped once their credits ran out: open on them, Billing's line and Pick a plan.
-  "computers-held": {
-    ...owner,
-    computer: { ...choose, computers: { canBuy: true, message: "No credits left, so bots on fleetd's computers are stopped. Add credits or pick a plan." } },
-    tailscale: { at: "todo" },
-    claude: { at: "wait" },
-    github: { at: "todo" },
-    project: pick,
-  },
-  // 2. Claude: the hub's API key and its endpoint, or the place's own way in.
-  "claude-key": {
-    ...owner,
-    computer: { at: "hosted", provider: FLEETD_COMPUTERS },
-    tailscale: { at: "done", tailnet: "Sam's tailnet" },
-    claude: { at: "account", provider: FLEETD_COMPUTERS },
-    tailnet: true,
-    github: { at: "todo" },
-    project: pick,
-  },
-  // Tailscale not connected: an endpoint on the tailnet says so, with Connect (the QA screen types one).
-  "claude-tailnet": {
-    ...owner,
-    computer: { at: "hosted", provider: FLEETD_COMPUTERS },
-    tailscale: { at: "todo" },
-    claude: { at: "account", provider: FLEETD_COMPUTERS },
-    tailnet: false,
-    github: { at: "todo" },
-    project: pick,
-  },
-  claude: { ...owner, computer: ready, tailscale: { at: "todo" }, claude: { at: "login", machine: "devbox", login: "start" }, tailnet: false, github: { at: "todo" }, project: pick },
-  "claude-blocked": {
-    ...owner,
-    computer: ready,
-    tailscale: { at: "todo" },
-    claude: { at: "login", machine: "devbox", login: "code", url: "https://claude.ai/oauth/authorize", opened: false },
-    tailnet: false,
-    github: { at: "todo" },
-    project: pick,
-  },
-  "claude-code": { ...owner, computer: ready, tailscale: { at: "todo" }, claude: { at: "login", machine: "devbox", login: "code" }, tailnet: false, github: { at: "todo" }, project: pick },
-  // 3. GitHub, one trip: sign in and choose the repositories.
-  github: { ...set, github: { at: "todo" }, project: pick },
-  "github-waiting": { ...set, github: { at: "waiting" }, project: pick },
-  "github-failed": { ...set, github: { at: "todo", error: "GitHub said the sign-in was cancelled." }, project: pick },
-  // 4. A bot: a repository, or an empty one; then its chat opens.
-  project: { ...set, github: { at: "done", login: "sam-dev" }, project: pick },
-  "project-skipped": { ...set, github: { at: "skipped" }, project: pick },
-  "project-truncated": { ...set, github: { at: "done", login: "sam-dev" }, project: { ...pick, truncated: true } },
-  "project-none": { ...set, github: { at: "done", login: "sam-dev" }, project: { at: "pick", repos: [], query: "", none: true } },
-  "project-adding": { ...set, github: { at: "done", login: "sam-dev" }, project: { at: "adding", what: "notes-api", machine: "devbox" } },
+  // 1. Pick a repo: one trip to GitHub first.
+  repo: { ...owner, repo: { at: "github", github: { at: "todo" } }, claude: claudeOpen, run: buy },
+  "repo-waiting": { ...owner, repo: { at: "github", github: { at: "waiting" } }, claude: claudeOpen, run: buy },
+  // GitHub's page left without installing (Cancel, or the App's install declined): what GitHub said, and Connect again.
+  "repo-declined": { ...owner, repo: { at: "github", github: { at: "todo", error: "Cancelled on GitHub: nothing was connected." } }, claude: claudeOpen, run: buy },
+  // An organization's member asked its owner on GitHub: on without a repo meanwhile.
+  "repo-requested": { ...owner, repo: { at: "github", github: { at: "requested" } }, claude: claudeOpen, run: buy },
+  // ...then the repositories it reaches, newest push first.
+  "repo-pick": { ...owner, repo: pick, claude: claudeOpen, run: buy },
+  "repo-truncated": { ...owner, repo: { ...pick, truncated: true }, claude: claudeOpen, run: buy },
+  "repo-none": { ...owner, repo: { at: "pick", repos: [], query: "", none: true }, claude: claudeOpen, run: buy },
+  // 2. Claude: a subscription's token (or the workspace's API key), pasted here.
+  claude: { ...owner, repo: picked, claude: claudeOpen, run: buy },
+  "claude-testing": { ...owner, repo: picked, claude: { ...claudeOpen, token: { busy: true, testing: true } }, run: buy },
+  "claude-refused": { ...owner, repo: picked, claude: { ...claudeOpen, token: { error: "Claude refused this token: it expired or was revoked. Run claude setup-token again." } }, run: buy },
+  "claude-key-refused": { ...owner, repo: picked, claude: { ...claudeOpen, key: { error: "invalid x-api-key" } }, run: buy },
+  // ...or a computer of their own whose claude is logged out.
+  "claude-login": { ...owner, repo: picked, claude: { at: "login", machine: "devbox", login: "start" }, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
+  "claude-code": { ...owner, repo: picked, claude: { at: "login", machine: "devbox", login: "code" }, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
+  // 3. Start: what happens, who merges, fleetd's computers' plans (Solo picked), and Subscribe and start.
+  start: { ...ready, run: buy },
+  "start-without-repo": { ...ready, repo: { at: "picked", repo: null }, run: buy },
+  "start-fleetd-merges": { ...ready, merges: "fleetd", run: buy },
+  "start-checkout": { ...ready, run: buy, start: { at: "checkout" } },
+  // Back from Stripe: paid, its word on the way; or cancelled, nothing charged.
+  "start-paid": { ...ready, run: { ...buy, back: "paid" } },
+  "start-cancelled": { ...ready, run: { ...buy, back: "cancelled" } },
+  // fleetd's computers stopped (credits ran out, the cap): why, in Billing's words.
+  "start-held": { ...ready, run: { ...buy, message: "No credits left, so bots on fleetd's computers are stopped. Add credits or pick a plan." } },
+  // A member who isn't an owner or admin can't buy.
+  "start-member": { ...ready, run: { ...buy, canBuy: false } },
+  // fleetd's computers bought already: Start.
+  "start-paid-already": { ...ready, run: { at: "fleetd", what: "Solo plan" } },
+  "start-adding": { ...ready, run: { at: "fleetd", what: "Solo plan" }, start: { at: "adding", what: "notes-api" } },
+  "start-failed": { ...ready, run: { at: "fleetd", what: "Solo plan" }, start: { at: "todo", error: "fleetd's computers can't start right now, and fleetd has been told. Try again in a few minutes." } },
+  // A computer of their own instead, free: its join line, then Start once it joined.
+  "start-own": { ...ready, run: { at: "own", computer: { at: "line", line: LINE }, fleetd: true } },
+  "start-own-ready": { ...ready, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
+  "start-own-offline": { ...ready, run: { at: "own", computer: { at: "offline", machine: "devbox" }, fleetd: true } },
   // A teammate who joined inkwell: the team's bots, then their own GitHub.
   teammate: {
     who: "teammate",

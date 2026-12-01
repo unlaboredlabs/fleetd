@@ -3,12 +3,21 @@
 import { useEffect, useState } from "react";
 import { onWeb } from "../../src/web";
 import { parseHash, type Screen } from "../shell/routes";
+import { billingReturnOf, withoutBillingReturn } from "../../../shared/billing";
 import { githubReturnOf, withoutGithubReturn, type GithubReturn } from "./model";
 
 /** What this browser keeps for a team: GitHub skipped (or asked of an owner), and Skip for now pressed. */
 export interface Kept {
   readonly github?: "skipped" | "requested";
   readonly later?: true;
+  /** The repo picked on Get started (`owner/name`), or "" to start without one: kept across GitHub's and Stripe's trips. */
+  readonly repo?: string;
+  /** A computer of the person's own asked for instead of fleetd's computers. */
+  readonly own?: true;
+  /** The plan picked on Start, by its key. */
+  readonly plan?: string;
+  /** Start was pressed and Stripe's checkout opened: back with `?billing=paid`, the bot starts by itself. */
+  readonly starting?: true;
 }
 
 const keyOf = (hub: string) => `fleetd.start.${hub}`;
@@ -17,10 +26,14 @@ export const readKept = (hub: string): Kept => {
   try {
     const raw: unknown = JSON.parse(window.localStorage.getItem(keyOf(hub)) ?? "{}");
     if (typeof raw !== "object" || raw === null) return {};
-    const { github, later } = raw as Record<string, unknown>;
+    const { github, later, repo, own, plan, starting } = raw as Record<string, unknown>;
     return {
       ...(github === "skipped" || github === "requested" ? { github } : {}),
       ...(later === true ? { later } : {}),
+      ...(typeof repo === "string" && repo.length <= 200 ? { repo } : {}),
+      ...(own === true ? { own } : {}),
+      ...(typeof plan === "string" && plan.length <= 32 ? { plan } : {}),
+      ...(starting === true ? { starting } : {}),
     };
   } catch {
     return {};
@@ -111,4 +124,19 @@ export const sawSetupReturn = (): void => {
 export const resetReturn = (): void => {
   returned = undefined;
   setupSeen = false;
+};
+
+let billingBack: "paid" | "cancelled" | null | undefined;
+
+/**
+ * What Stripe's checkout came back with (`?billing=paid` or `cancelled`), when it came back to Get started: read once
+ * per page load and cleaned from the address at once, so a reload doesn't say it again. Billing's own page reads its
+ * own way back; a checkout opened from here always comes back here.
+ */
+export const takeBillingBack = (): "paid" | "cancelled" | null => {
+  if (billingBack !== undefined) return billingBack;
+  const said = billingReturnOf(window.location.search);
+  billingBack = said !== null && parseHash(window.location.hash).id === "start" ? said : null;
+  if (billingBack !== null) window.history.replaceState(window.history.state, "", `${window.location.pathname}${withoutBillingReturn(window.location.search)}${window.location.hash}`);
+  return billingBack;
 };

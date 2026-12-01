@@ -1,23 +1,26 @@
-// Get started (fleetd cloud's first run, in the web app and the desktop app, #/start): what a team still needs before its first bot's lead
-// can work, told from the hub's own state (state.ts reads it), so leaving and coming back lands on the same step.
-// Nothing here is stored but a skipped GitHub and a Skip for now: a computer that joined, its Claude login, a GitHub
-// connection and a bot are the hub's. Pure, so every state is unit-tested.
+// Get started (#/start): a workspace's first run, on fleetd cloud and on a self-hosted workspace alike, from sign-in to
+// the first time its lead says something useful about the person's own code. Three steps, each asked only when it is
+// needed, in the order a person thinks of them:
 //
-// The real dependencies, in order (fleetd-cloud: accounts, machines, github):
-//   - a team: made at the first sign-in, named from the person (accounts' place); a teammate joins one by its invite;
-//   - where agents run (D558), either one, offered side by side: a computer of the team's own, online, free (the join
-//     line, Add machine's); or fleetd's computers on a plan or credits (or, before those, a hosted sandbox provider on
-//     the team's own key, whose agents the hub's runner starts in its boxes);
-//   - Tailscale (optional, D573), in that same step under fleetd's computers: one device the workspace runs, through
-//     which their agents reach the team's tailnet (a Claude endpoint on it, MCP servers); one click and a sign-in at
-//     Tailscale, nothing pasted. A computer of the team's own dials out to the workspace and needs none of it;
-//   - Claude: the hub's API key with its endpoint (Anthropic's own prefilled; one on the tailnet wants Tailscale), or
-//     the way in each place has of its own: a computer's login (machine_claude_login: its sign-in page, then the code it
-//     shows; until then the hub has the machine degraded, "claude is not logged in"), the hosted sandboxes' the
-//     person's subscription (Settings › Accounts › Claude);
-//   - GitHub, for a bot from a repo: the person's own connection through fleetd's App and the App installed on the
-//     repos (D517), one trip to GitHub; an empty bot needs neither;
-//   - a bot: picking a repository clones it onto the computer and opens its chat with the lead.
+//   1. Repo: what fleetd should work on. On the cloud one trip to GitHub (fleetd's App, its repositories chosen there),
+//      then a pick; "Start without a repo" is the quiet way past it.
+//   2. Claude: what the agents think with. A Claude subscription's token, or an API key, pasted here: no trip to
+//      Settings. Ticked by itself where Claude already reaches the agents (a computer whose claude is logged in).
+//   3. Start: what happens next, in one line (the lead reads the repo and replies with what it would do first), who
+//      merges its PRs (You, and how to switch), and where it runs. On the cloud that is fleetd's computers on a plan,
+//      bought here with Stripe's checkout coming back to this page, which then starts the bot by itself; a computer of
+//      the person's own, free, is the quiet other way. Self-hosted, the workspace's own machine.
+//
+// Everything else waits until it is needed, where it is needed: the workspace's name, invites, the Vault, Tailscale,
+// more machines, connections, profiles, who merges (in the bot's settings). Nothing here is stored but the repo picked
+// and a Skip for now (kept.ts): GitHub, Claude, billing and the bots are the workspace's own state (state.ts).
+//
+// The real dependencies (fleetd-cloud: accounts, github, billing, machines):
+//   - a workspace: made at the first sign-in, named from the person; a teammate joins one by its invite;
+//   - a repo: the person's own GitHub connection through fleetd's App and the App on the repos (D517);
+//   - Claude: the workspace's API key, a person's subscription (hosted computers run on it), or a computer's login;
+//   - where agents run (D558): fleetd's computers on a plan or credits (no trial, no grant), or a computer of their own.
+// Pure, so every state is unit-tested.
 
 /** A repository GitHub lets fleetd's App reach, newest push first. */
 export interface StartRepo {
@@ -48,31 +51,15 @@ export interface HereChoice {
   readonly error?: string;
 }
 
-/** fleetd's computers, beside a computer of the team's own while neither runs agents yet. */
-export interface ComputersChoice {
-  /** Why they stopped, in Billing's words, on a team that had a plan or credits before; none on a new one. */
-  readonly message?: string;
-  /** An owner or admin: Pick a plan opens Billing. */
-  readonly canBuy: boolean;
-}
-
+/** A computer of the person's own: its join line, or one joined. The Start step's other way on the cloud. */
 export type ComputerStep =
-  /**
-   * Nothing runs agents yet: a computer of the team's own, by the join line to paste (renewed when its code runs out;
-   * null while it is made), and, once they are on for the team, fleetd's computers beside it.
-   */
-  | {
-      readonly at: "line";
-      readonly line: string | null;
-      readonly error?: string;
-      readonly computers?: ComputersChoice;
-      readonly here?: HereChoice;
-    }
+  /** Nothing joined yet: the join line to paste (renewed when its code runs out; null while it is made). */
+  | { readonly at: "line"; readonly line: string | null; readonly error?: string; readonly here?: HereChoice }
   /** Joined before, and offline now: agents run there once it is back. */
   | { readonly at: "offline"; readonly machine: string }
   /** Joined, and agents can't run there for another reason (claude not installed, say): the hub's words, its fix in them. */
   | { readonly at: "unusable"; readonly machine: string; readonly reason: string }
-  /** Joined: agents run there once Claude is set up (the next steps). */
+  /** Joined: agents run there. */
   | { readonly at: "ready"; readonly machine: string }
   /** A hosted provider connected, its sandboxes not ready yet (the hub's runner coming up). */
   | { readonly at: "hosted_wait"; readonly provider: string }
@@ -81,16 +68,14 @@ export type ComputerStep =
   /** Agents run in the provider's sandboxes once Claude reaches them; on a cloud team, fleetd's computers. */
   | { readonly at: "hosted"; readonly provider: string };
 
-/** The team's Tailscale, as the hub runs its one device (tailnet_get): a line of Where agents run, optional. */
+/** The team's Tailscale, as the hub runs its one device (tailnet_get). Not part of Get started: Settings has it. */
 export type TailscaleStep =
   | { readonly at: "todo"; readonly busy?: boolean; readonly error?: string }
-  /** Waiting on the person: Tailscale's sign-in page, opened again from a click, or Cancel. */
   | { readonly at: "signin"; readonly url?: string; readonly cancelling?: true }
-  /** Signed in: an admin of the tailnet approves the device in Tailscale's admin console. */
   | { readonly at: "approve"; readonly cancelling?: true }
   | { readonly at: "done"; readonly tailnet: string };
 
-/** The hub's API key being saved from the step: busy, being tested, or why it wasn't, or why Claude refused it. */
+/** A secret being saved from the Claude step: busy, being tested, or why it wasn't, or why Claude refused it. */
 export interface KeyState {
   readonly busy?: boolean;
   /** Saved, and its Test running: the step ticks only once one worked. */
@@ -99,9 +84,9 @@ export interface KeyState {
 }
 
 export type ClaudeStep =
-  /** Nothing runs agents yet: the step waits on the one before it. */
+  /** Nothing to reach yet (self-hosted: the workspace's machine not up): the step waits. */
   | { readonly at: "wait" }
-  /** A computer whose claude isn't logged in: Log in, then the code from the sign-in page; or the hub's API key. */
+  /** A computer whose claude isn't logged in: Log in, then the code from the sign-in page; or the API key. */
   | {
       readonly at: "login";
       readonly machine: string;
@@ -112,8 +97,11 @@ export type ClaudeStep =
       readonly error?: string;
       readonly key?: KeyState;
     }
-  /** Hosted sandboxes with no Claude account reaching them: the hub's API key, or the person's subscription. */
-  | { readonly at: "account"; readonly provider: string; readonly key?: KeyState }
+  /**
+   * fleetd's computers (or hosted sandboxes) with no Claude reaching them: the person's subscription token (`token`,
+   * its save) or the workspace's API key (`key`), pasted here.
+   */
+  | { readonly at: "account"; readonly provider: string; readonly key?: KeyState; readonly token?: KeyState }
   /** A computer logged in to Claude, and the hub's API key, which reaches it first, being tested or refused. */
   | { readonly at: "key"; readonly machine: string; readonly key: KeyState }
   /** Claude reaches the agents: what on, in a word or two. */
@@ -123,12 +111,16 @@ export type GithubStep =
   | { readonly at: "todo"; readonly error?: string }
   /** On the way to GitHub: this tab leaves for its page. */
   | { readonly at: "waiting" }
-  | { readonly at: "skipped" }
   /** A member of an organization asked one of its owners on GitHub to install the App. */
   | { readonly at: "requested" }
+  /** Kept for a teammate's row: they went on without connecting. */
+  | { readonly at: "skipped" }
   | { readonly at: "done"; readonly login: string };
 
-export type ProjectStep =
+/** Step 1: what fleetd works on. */
+export type RepoStep =
+  /** GitHub isn't connected yet (or the App is on no account of the workspace): one trip there. */
+  | { readonly at: "github"; readonly github: GithubStep }
   | {
       readonly at: "pick";
       readonly repos: readonly StartRepo[];
@@ -142,22 +134,62 @@ export type ProjectStep =
       /** The cloud listed only the newest of them: Find searches those alone. */
       readonly truncated?: true;
     }
-  | { readonly at: "adding"; readonly what: string; readonly machine: string }
-  /** The team has a bot: its name. */
+  /** Picked: `owner/name`, or null to start without one (a folder of its own). */
+  | { readonly at: "picked"; readonly repo: string | null };
+
+/** One of the plans fleetd's computers are sold on, as the cloud answers it (GET /billing/v1). */
+export interface PlanChoice {
+  readonly key: string;
+  readonly name: string;
+  readonly priceCents: number;
+  /** The computer time it includes each month, in dollars' cents. */
+  readonly creditsCents: number;
+  readonly agentsAtOnce?: number;
+}
+
+/** Where the bot will run, said in the Start step. */
+export type RunStep =
+  /** fleetd's computers, paid for: a plan or credits. `what`: the plan's name, or the credits left in words. */
+  | { readonly at: "fleetd"; readonly what: string }
+  /**
+   * fleetd's computers, not bought yet: its plans (one picked, the first by default). `canBuy`: an owner or admin.
+   * `message`: why they stopped, on a workspace that had a plan or credits before. `back`: what Stripe's checkout
+   * came back with: `paid` while Stripe's word reaches the workspace, `cancelled` when nothing was charged.
+   */
+  | {
+      readonly at: "buy";
+      readonly plans: readonly PlanChoice[];
+      readonly picked: string;
+      readonly canBuy: boolean;
+      readonly message?: string;
+      readonly back?: "paid" | "cancelled";
+    }
+  /** A computer of the person's own, asked for instead (`computer`: its line or the one joined). */
+  | { readonly at: "own"; readonly computer: ComputerStep; readonly fleetd: boolean }
+  /** Self-hosted: the workspace's own machine. */
+  | { readonly at: "machine"; readonly machine: string };
+
+/** Step 3's button: ready, the bot being made, Stripe's page opening, or why it didn't go. */
+export type StartStep =
+  | { readonly at: "todo"; readonly error?: string }
+  | { readonly at: "checkout" }
+  | { readonly at: "adding"; readonly what: string }
+  /** The workspace has its bot: nothing is left here. */
   | { readonly at: "made"; readonly name: string };
+
+export type StartPath = "cloud" | "self";
 
 export type StartView =
   | {
       readonly who: "owner";
+      readonly path: StartPath;
       readonly team: string;
-      readonly computer: ComputerStep;
-      /** Where agents run's Tailscale line; absent on a hub with no Tailscale device to run (an older one, or one whose OS can't). */
-      readonly tailscale?: TailscaleStep;
+      readonly repo: RepoStep;
       readonly claude: ClaudeStep;
-      /** Whether Tailscale is connected: the Claude step's endpoint on the tailnet says so when it isn't. */
-      readonly tailnet?: boolean;
-      readonly github: GithubStep;
-      readonly project: ProjectStep;
+      readonly run: RunStep;
+      readonly start: StartStep;
+      /** Who merges the new bot's PRs: the person (the default), or fleetd. */
+      readonly merges: "people" | "fleetd";
     }
   | {
       readonly who: "teammate";
@@ -166,7 +198,8 @@ export type StartView =
       readonly projects: readonly TeamProject[];
     };
 
-export type StepId = "computer" | "claude" | "github" | "project";
+export type StepId = "repo" | "claude" | "start" | "github" | "project";
+
 
 /** The Claude step's facts (state.ts reads them from the hub): what reaches the agents, and the steps before it. */
 export interface ClaudeFacts {
@@ -180,12 +213,20 @@ export interface ClaudeFacts {
   readonly leadsRunOn: "account" | "machine_login" | "refused" | undefined;
   /** A computer of the team's own, online with its claude logged in: its name. */
   readonly ready: string | null;
-  readonly computer: ComputerStep;
+  /**
+   * Agents will run on fleetd's computers (or hosted sandboxes): bought or not yet, Claude is asked for now, so the
+   * person isn't sent back to it after paying. False on a computer of the team's own, or self-hosted.
+   */
+  readonly hosted: boolean;
+  /** A computer of the team's own has joined (its claude logged in or not). */
+  readonly joined: boolean;
   /** Where hosted agents run, in words (fleetd's computers on a cloud team). */
   readonly provider: string;
   /** A joined computer whose claude is logged out: its Log in step. */
   readonly login: Extract<ClaudeStep, { at: "login" }> | null;
   readonly key?: KeyState;
+  /** The person's subscription token being saved or tested. */
+  readonly token?: KeyState;
 }
 
 /**
@@ -201,64 +242,77 @@ export const claudeStepOf = (f: ClaudeFacts): ClaudeStep => {
     f.key?.busy === true ? f.key : f.hubKey === "testing" ? { busy: true, testing: true } : { error: f.key?.error ?? f.hubKey.failed };
   const open = claudeWithoutKey({ ...f, key, login: f.login === null ? null : { ...f.login, key } });
   if (open.at !== "done") return open;
-  return f.ready !== null ? { at: "key", machine: f.ready, key } : { at: "account", provider: f.provider, key };
+  return f.ready !== null ? { at: "key", machine: f.ready, key } : { at: "account", provider: f.provider, key, ...(f.token === undefined ? {} : { token: f.token }) };
 };
 
 /** The step as it is with no key of the hub's: each place's own way in. */
 const claudeWithoutKey = (f: ClaudeFacts): ClaudeStep =>
   f.ready !== null
-      ? { at: "done", what: f.ready }
-      : f.computer.at === "hosted" && f.leadsRunOn === "account"
-        ? { at: "done", what: "Claude subscription" }
-        : f.login !== null && f.computer.at === "ready"
-          ? f.login
-          : f.computer.at === "hosted"
-            ? { at: "account", provider: f.provider, ...(f.key === undefined ? {} : { key: f.key }) }
-            : { at: "wait" };
+    ? { at: "done", what: f.ready }
+    : f.hosted && f.leadsRunOn === "account"
+      ? { at: "done", what: "Claude subscription" }
+      : f.login !== null && f.joined
+        ? f.login
+        : f.hosted
+          ? { at: "account", provider: f.provider, ...(f.key === undefined ? {} : { key: f.key }), ...(f.token === undefined ? {} : { token: f.token }) }
+          : { at: "wait" };
 
-/** GitHub needs nothing more for now: connected, skipped, or asked of an organization's owner. */
-const githubSettled = (github: GithubStep): boolean => github.at === "done" || github.at === "skipped" || github.at === "requested";
 
-/** Whether a step needs nothing more. A skipped GitHub counts: it isn't needed to go on. */
+/** The workspace's computers, paid for or chosen: Start can make the bot. */
+export const runReady = (run: RunStep): boolean =>
+  run.at === "fleetd" || run.at === "machine" || (run.at === "own" && (run.computer.at === "ready" || run.computer.at === "hosted"));
+
+/** Whether a step needs nothing more. */
 export const stepDone = (view: StartView, step: StepId): boolean => {
-  if (step === "github") return githubSettled(view.github);
-  if (view.who === "teammate") return false;
-  if (step === "computer") return view.computer.at === "ready" || view.computer.at === "hosted";
+  if (view.who === "teammate") return step === "github" ? view.github.at === "done" || view.github.at === "requested" : false;
+  if (step === "repo") return view.repo.at === "picked";
   if (step === "claude") return view.claude.at === "done";
-  return view.project.at === "made";
+  return view.start.at === "made";
 };
 
 /**
- * The steps the page shows, in order; Tailscale is a line of the first. A teammate's team has its computers and bots
- * already: theirs open first, and their own GitHub is one row under them, its button at its end.
+ * The steps the page shows, in order: the same three on both paths. A teammate's workspace has its bots already:
+ * theirs open first, and their own GitHub is one row under them.
  */
-export const stepsOf = (view: StartView): readonly StepId[] => (view.who === "owner" ? ["computer", "claude", "github", "project"] : ["project", "github"]);
+export const stepsOf = (view: StartView): readonly StepId[] => (view.who === "owner" ? ["repo", "claude", "start"] : ["project", "github"]);
 
-/** The one step open now: the first not done; for a teammate, always the team's bots. */
-export const currentStep = (view: StartView): StepId => (view.who === "teammate" ? "project" : (stepsOf(view).find((s) => !stepDone(view, s)) ?? "project"));
+/** The one step open now: the first not done; for a teammate, always the workspace's bots. */
+export const currentStep = (view: StartView): StepId => (view.who === "teammate" ? "project" : (stepsOf(view).find((s) => !stepDone(view, s)) ?? "start"));
 
-/**
- * How many steps are left, for the quiet Finish setting up row once the person has gone on to the app. A teammate's
- * one is their GitHub: the team's bots are there already. A skipped GitHub lets the steps go on, but it is still left
- * here: once the rest was done, nothing led back to it (S8).
- */
+/** How many steps are left, for the quiet Finish setting up row once the person has gone on to the app. */
 export const stepsLeft = (view: StartView): number => {
-  const github = view.github.at === "done" || view.github.at === "requested" ? 0 : 1;
-  return view.who === "teammate" ? github : stepsOf(view).filter((s) => s !== "github" && !stepDone(view, s)).length + github;
+  if (view.who === "teammate") return view.github.at === "done" || view.github.at === "requested" ? 0 : 1;
+  return stepsOf(view).filter((s) => !stepDone(view, s)).length;
 };
 
-/** Whether the hub's API key is being saved from the Claude step. */
-const keyBusy = (c: ClaudeStep): boolean => (c.at === "login" || c.at === "account" || c.at === "key") && c.key?.busy === true;
+/** Whether a secret is being saved from the Claude step. */
+const keyBusy = (c: ClaudeStep): boolean => (c.at === "login" || c.at === "account" || c.at === "key") && (c.key?.busy === true || (c.at === "account" && c.token?.busy === true));
 
-/** The bot over the page: waiting with you, a hop when the computer joins, at work while a bot is added. */
+/** The bot over the page: waiting with you, thinking while something is checked, at work while the bot is made. */
 export const botOf = (view: StartView): "idle" | "thinking" | "working" | "done" => {
   if (view.who === "owner") {
-    if (view.project.at === "adding") return "working";
-    if (view.computer.at === "line" || (view.claude.at === "login" && view.claude.login === "checking") || keyBusy(view.claude)) return "thinking";
-    if (view.claude.at === "done" && view.github.at === "todo") return "done";
+    if (view.start.at === "adding") return "working";
+    if (view.start.at === "checkout" || (view.run.at === "buy" && view.run.back === "paid")) return "thinking";
+    if ((view.claude.at === "login" && view.claude.login === "checking") || keyBusy(view.claude)) return "thinking";
+    if (view.repo.at === "github" && view.repo.github.at === "waiting") return "thinking";
+    if (view.repo.at === "picked" && view.claude.at === "done") return "done";
+    return "idle";
   }
   return view.github.at === "waiting" ? "thinking" : "idle";
 };
+
+/** A plan's price and what it includes, in a few words: "$20 a month · $30 of computer time". */
+export const planLine = (p: PlanChoice): string => `${dollars(p.priceCents)} a month · ${dollars(p.creditsCents)} of computer time`;
+
+/** Cents as whole dollars where they are whole: "$20", "$12.50". */
+export const dollars = (cents: number): string => `$${cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2)}`;
+
+/** The repo's name for the Start step's line, or the bot's own folder. */
+export const repoWords = (repo: string | null): string => repo ?? "a folder of its own";
+
+/** What the lead does first, said before Start and asked of it after (until the workspace starts it on its own). */
+export const INTRO =
+  "Read this repo and tell me what it is, how healthy it looks (build, tests, CI), and the two or three tasks you would take on first. Don't start any yet.";
 
 /** Repos the field's words match, by name or owner. */
 export const matching = (repos: readonly StartRepo[], query: string): readonly StartRepo[] => {
