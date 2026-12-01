@@ -47,6 +47,7 @@ import { tasks } from "../tasks/index.ts";
 import { updates } from "../update/tools.ts";
 import { vault } from "../vault/index.ts";
 import { type Begun, type Checked, CloudRefusal, CloudTransfer, CloudUnreached, type Fetch, type RunAnswer } from "./cloud.ts";
+import { HubDb } from "../store/db.ts";
 import { boxKeyAt, exportHub } from "./export.ts";
 import { SPLIT_BEFORE_LIST } from "./tables.ts";
 import { TransferError } from "./format.ts";
@@ -214,6 +215,8 @@ export class Mover {
   private handing: Promise<void> | undefined;
   private following = false;
   private historyJob: AbortController | undefined;
+  /** The history being packed from the move file's own snapshot, after it (`packHistory`). */
+  private historyPacking: { stop: AbortController; done: Promise<void> } | undefined;
   private waiters: (() => void)[] = [];
 
   constructor(
@@ -262,6 +265,7 @@ export class Mover {
   private save(): void {
     if (this.kept === undefined) {
       rmSync(this.file, { force: true });
+      rmSync(join(this.hub.config.home, HISTORY_FILE), { force: true });
       return;
     }
     const part = `${this.file}.part`;
@@ -391,7 +395,9 @@ export class Mover {
     const k = this.kept;
     if (k === undefined) return;
     rmSync(join(this.hub.config.home, EXPORT_FILE), { force: true });
-    rmSync(join(this.hub.config.home, HISTORY_FILE), { force: true });
+    rmSync(join(this.hub.config.home, `${HISTORY_FILE}.part`), { force: true });
+    // A history packed whole beside the move file is still the one to send: cut from the same state as it.
+    if (!k.done || k.history?.state === "done" || k.history?.state === "failed") rmSync(join(this.hub.config.home, HISTORY_FILE), { force: true });
     if (k.done) {
       this.follow();
       this.history();
@@ -481,6 +487,7 @@ export class Mover {
     } finally {
       rmSync(file, { force: true });
       rmSync(`${file}.part`, { force: true });
+      if (!this.kept?.done) await this.dropHistory();
       if (this.job?.signal === signal) this.job = undefined;
     }
   }
@@ -538,10 +545,22 @@ export class Mover {
     }
     this.passphrase = this.deps.passphrase();
     mkdirSync(join(this.hub.config.home, "move"), { recursive: true, mode: 0o700 });
+    await this.dropHistory();
     const part = `${file}.part`;
     const out = await open(part, "w", 0o600);
+    // A move in two files reads both in one transaction: a row the core leaves out as settled is in the history even
+    // when it stops being settled meanwhile (an order opened again, a span opened under an old label).
+    const k = this.kept;
+    const split = k?.cutMs !== undefined && (k.historyTables?.length ?? 0) > 0 ? { cutMs: k.cutMs, tables: k.historyTables ?? [] } : undefined;
+    const snapshot = split ? HubDb.openReadonly(this.hub.config.home) : undefined;
+    if (snapshot) {
+      snapshot.conn.run("BEGIN");
+      // A read begins the transaction's view of the database: everything after reads this state.
+      snapshot.conn.query("SELECT count(*) FROM sqlite_master").get();
+    }
+    let packed;
     try {
-      const packed = await exportHub({
+      packed = await exportHub({
         home: this.hub.config.home,
         fleetd: this.deps.version,
         now: () => this.hub.clock.now(),
@@ -552,6 +571,7 @@ export class Mover {
         // The recordings stay here: often most of a workspace's bytes, and not what its bots need to carry on.
         recordings: false,
         ...(this.kept?.cutMs !== undefined ? { part: { kind: "core" as const, cutMs: this.kept.cutMs, tables: this.kept.historyTables ?? [] } } : {}),
+        ...(snapshot ? { snapshot: snapshot.conn } : {}),
         progress: (p) => (this.progress = p),
         secrets: { passphrase: this.passphrase, box: boxKeyAt(this.hub.config.home), root: (id) => v.keys.key(id), ...(this.deps.kdfN ? { kdfN: this.deps.kdfN } : {}) },
       });
@@ -560,10 +580,63 @@ export class Mover {
         this.save();
       }
       await out.sync();
+    } catch (error) {
+      snapshot?.close();
+      throw error;
     } finally {
       await out.close();
     }
     renameSync(part, file);
+    if (snapshot && split) this.packHistory(snapshot, split, signal);
+  }
+
+  /**
+   * The history, packed from the move file's own snapshot while that file goes up and loads, then the snapshot ended:
+   * kept beside it (HISTORY_FILE) until the history arrives. One that fails here is packed again from the workspace as
+   * it then is, when it is sent (`sendHistory`).
+   */
+  private packHistory(snapshot: HubDb, split: { cutMs: number; tables: readonly string[] }, signal: AbortSignal): void {
+    const stop = new AbortController();
+    const stopped = AbortSignal.any([stop.signal, signal]);
+    const file = join(this.hub.config.home, HISTORY_FILE);
+    const done = (async () => {
+      const out = await open(`${file}.part`, "w", 0o600);
+      try {
+        await exportHub({
+          home: this.hub.config.home,
+          fleetd: this.deps.version,
+          now: () => this.hub.clock.now(),
+          write: async (chunk) => {
+            if (stopped.aborted) throw new Error("stopped");
+            for (let at = 0; at < chunk.length; ) at += (await out.write(chunk, at)).bytesWritten;
+          },
+          recordings: false,
+          part: { kind: "history", cutMs: split.cutMs, tables: split.tables },
+          snapshot: snapshot.conn,
+        });
+        await out.sync();
+        await out.close();
+        if (stopped.aborted) throw new Error("stopped");
+        renameSync(`${file}.part`, file);
+      } catch {
+        await out.close().catch(() => {});
+        rmSync(`${file}.part`, { force: true });
+      } finally {
+        snapshot.close();
+      }
+    })();
+    this.historyPacking = { stop, done };
+  }
+
+  /** The packed history goes: a move that didn't end done, or a new pack. */
+  private async dropHistory(): Promise<void> {
+    const packing = this.historyPacking;
+    this.historyPacking = undefined;
+    if (packing) {
+      packing.stop.abort();
+      await packing.done;
+    }
+    rmSync(join(this.hub.config.home, HISTORY_FILE), { force: true });
   }
 
   /** The export into a new upload run, piece by piece; a run the cloud dropped starts again. Returns the run. */
@@ -769,6 +842,30 @@ export class Mover {
     this.save();
   }
 
+  /** The history packed from the workspace as it is now: one whose own pack, beside the move file's, is gone. */
+  private async packLive(file: string, cutMs: number, tables: readonly string[], signal: AbortSignal): Promise<void> {
+    mkdirSync(join(this.hub.config.home, "move"), { recursive: true, mode: 0o700 });
+    const out = await open(`${file}.part`, "w", 0o600);
+    try {
+      // No secrets: they all went with the move.
+      await exportHub({
+        home: this.hub.config.home,
+        fleetd: this.deps.version,
+        now: () => this.hub.clock.now(),
+        write: async (chunk) => {
+          if (signal.aborted) throw stop("cancelled", "The older history's upload was stopped", "Press Move again.");
+          for (let at = 0; at < chunk.length; ) at += (await out.write(chunk, at)).bytesWritten;
+        },
+        recordings: false,
+        part: { kind: "history", cutMs, tables },
+      });
+      await out.sync();
+    } finally {
+      await out.close();
+    }
+    renameSync(`${file}.part`, file);
+  }
+
   /** One go of the older history: true once the cloud loaded it, false when it dropped the upload. */
   private async sendHistory(file: string, signal: AbortSignal): Promise<boolean> {
     const k = this.kept!;
@@ -785,26 +882,8 @@ export class Mover {
       delete h.started;
       this.save();
     }
-    mkdirSync(join(this.hub.config.home, "move"), { recursive: true, mode: 0o700 });
-    const out = await open(`${file}.part`, "w", 0o600);
-    try {
-      // No secrets: they all went with the move.
-      await exportHub({
-        home: this.hub.config.home,
-        fleetd: this.deps.version,
-        now: () => this.hub.clock.now(),
-        write: async (chunk) => {
-          if (signal.aborted) throw stop("cancelled", "The older history's upload was stopped", "Press Move again.");
-          for (let at = 0; at < chunk.length; ) at += (await out.write(chunk, at)).bytesWritten;
-        },
-        recordings: false,
-        part: { kind: "history", cutMs: k.cutMs, tables: k.historyTables ?? SPLIT_BEFORE_LIST },
-      });
-      await out.sync();
-    } finally {
-      await out.close();
-    }
-    renameSync(`${file}.part`, file);
+    await this.historyPacking?.done;
+    if (!existsSync(file)) await this.packLive(file, k.cutMs, k.historyTables ?? SPLIT_BEFORE_LIST, signal);
     const total = statSync(file).size;
     const begun = await this.retrying(() => c.begin(k.runId), signal);
     h.runId = begun.runId;

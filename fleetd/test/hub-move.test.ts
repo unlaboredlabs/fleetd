@@ -790,6 +790,28 @@ test("a cloud that takes the older history after opens the team without it, then
   expect(mover(k.o.hub).status().skipped).toBeUndefined();
 });
 
+test("a row that stops being settled while the move goes is still in one of its files: both are cut from one state", async () => {
+  const k = await kit();
+  k.cloud.c.check = { empty: true, historyTables: [...MOVED_LATER] };
+  withHistory(k);
+  const db = k.o.hub.db.conn;
+  // A done order's agent, ended long ago: settled, so the history's.
+  db.query("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (900, 'devbox', 'p1', 'done', '{}')").run();
+  db.query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, ended_at, data) VALUES (900, 'devbox', 'p1', 'W900', 'done', 'th900', ?, '{}')").run(
+    new Date(k.o.clock.ms - 3 * 24 * 3_600_000).toISOString(),
+  );
+  // The order opens again once the move file is packed, while the cloud loads it: its agent is the core's now.
+  k.cloud.c.onRun = () => void db.query("UPDATE workstreams SET state = 'open' WHERE n = 900").run();
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  for (let i = 0; i < 2000 && k.cloud.c.loaded.length < 2; i++) await Bun.sleep(1);
+  const [move, history] = k.cloud.c.loaded;
+  expect(move?.rows.tasks).toBeUndefined();
+  expect(history?.rows.tasks).toBe(1);
+  await until(k, () => (JSON.parse(readFileSync(join(k.p.home, MOVE_FILE), "utf8")) as { history?: { state: string } }).history?.state === "done", "the history");
+  expect(existsSync(join(k.p.home, "move", "history.tar"))).toBe(false);
+});
+
 test("a cloud that names no history tables takes the move in one file", async () => {
   const k = await kit();
   k.cloud.c.check = { empty: true };
