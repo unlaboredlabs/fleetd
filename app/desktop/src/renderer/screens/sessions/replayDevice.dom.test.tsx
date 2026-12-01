@@ -66,13 +66,13 @@ const until = async (ready: () => boolean) => {
   expect(ready()).toBe(true);
 };
 
-const mount = async () => {
+const mount = async (session: Record<string, unknown> = SESSION, actions: Uint8Array = ACTIONS) => {
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
-      if (tool === "browser_sessions") return Promise.resolve({ ok: true, output: { sessions: [SESSION], retention: { retentionDays: 30, maxGbPerProject: 20 } } });
+      if (tool === "browser_sessions") return Promise.resolve({ ok: true, output: { sessions: [session], retention: { retentionDays: 30, maxGbPerProject: 20 } } });
       if (tool === "browser_recording_get") {
-        const bytes = (input as { file?: string }).file === "video_mp4" ? new Uint8Array([0, 0, 0, 0]) : ACTIONS;
+        const bytes = (input as { file?: string }).file === "video_mp4" ? new Uint8Array([0, 0, 0, 0]) : actions;
         return Promise.resolve({ ok: true, output: { dataB64: btoa(String.fromCharCode(...bytes)), done: true } });
       }
       return Promise.resolve({ ok: true, output: tool === "agents_list" ? { at: AT, agents: [] } : {} });
@@ -87,7 +87,7 @@ const mount = async () => {
     root?.render(
       <DataProvider layer={createDataLayer(hub)}>
         <TooltipProvider>
-          <SessionView project={project} id={SESSION.sessionId} />
+          <SessionView project={project} id={String(session["sessionId"])} />
         </TooltipProvider>
       </DataProvider>,
     );
@@ -137,4 +137,16 @@ it("sets up a replay's picture once, however often the view renders as it plays"
   }
   await settle();
   expect(plays()).toBe(before);
+});
+
+it("draws an iPad's replay in an iPad, its model read from its recording where the row names none (F2172)", async () => {
+  // A recorded row as the workspace kept it before it held the model: none, its picture nearly a Duo cover's shape.
+  const { model: _, ...row } = { ...SESSION, sessionId: "bs-ipad-ended", purpose: "iPad Pro 11-inch (M5) (16GB) · Duo bot list buttons stop covering rows" };
+  const lines = [
+    { seq: 1, offsetMs: 1, tool: "sim_start", args: { device: "iPad Pro 11-inch (M5) (16GB) on iOS 27.2", udid: "U" }, ok: true },
+    { seq: 2, offsetMs: 300, tool: "device", args: { model: "iPad Pro 11-inch (M5) (16GB)", panel: "primary", orientation: "portrait", width: 1668, height: 2420 }, ok: true },
+  ];
+  await mount(row, new TextEncoder().encode(lines.map((l) => JSON.stringify(l)).join("\n")));
+  await until(() => host.querySelector("[data-mode='flat'] [data-form='ipad']") !== null);
+  expect(host.querySelector("[data-kind='duo']")).toBeNull();
 });

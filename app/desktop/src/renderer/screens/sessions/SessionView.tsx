@@ -697,7 +697,9 @@ function Recorded({ session: x }: { session: BrowserSession }) {
     );
   }
   if (data === undefined) return <div className={s.body} aria-busy="true" aria-label="Reading its recording" />;
-  return <Player session={x} actions={data.actions} {...(data.video === undefined ? {} : { video: data.video })} />;
+  // A phone's model as its recording names it where the session's row no longer does.
+  const session = x.model === undefined && data.model !== undefined ? { ...x, model: data.model } : x;
+  return <Player session={session} actions={data.actions} {...(data.video === undefined ? {} : { video: data.video })} />;
 }
 
 /**

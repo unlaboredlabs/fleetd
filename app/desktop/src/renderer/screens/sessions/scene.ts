@@ -128,7 +128,7 @@ interface Built {
   readonly stand: (pose: Pose) => void;
 }
 
-/** An iPhone, or a plain phone: one slab, its display at the front, an island, buttons, a camera plateau. */
+/** An iPhone, an iPad, a plain phone or a device without numbers: one slab, its display at the front, and what its form has on it. */
 function buildPhone(body: PhoneBody, screenMaterial: Material): Built {
   const m = materials(body);
   const { screen, bezel, depth } = body;
@@ -155,13 +155,15 @@ function buildPhone(body: PhoneBody, screenMaterial: Material): Built {
     const island = add(new ShapeGeometry(rounded(iw, ih, [ih / 2, ih / 2, ih / 2, ih / 2]), 16), m.island, 0.08);
     island.position.y = screen.height / 2 - top - ih / 2;
   }
-  // The side button on the right, the action and volume buttons on the left (Apple's places, near enough).
   const side = depth / 2;
-  root.add(button(17, new Vector3(width / 2, height * 0.14, -side), false, m.frame));
-  root.add(button(7, new Vector3(-width / 2, height * 0.26, -side), false, m.frame));
-  root.add(button(11, new Vector3(-width / 2, height * 0.17, -side), false, m.frame));
-  root.add(button(11, new Vector3(-width / 2, height * 0.08, -side), false, m.frame));
-  if (body.island !== undefined) {
+  if (body.form === "iphone" || body.form === "plain") {
+    // The side button on the right, the action and volume buttons on the left (Apple's places, near enough).
+    root.add(button(17, new Vector3(width / 2, height * 0.14, -side), false, m.frame));
+    root.add(button(7, new Vector3(-width / 2, height * 0.26, -side), false, m.frame));
+    root.add(button(11, new Vector3(-width / 2, height * 0.17, -side), false, m.frame));
+    root.add(button(11, new Vector3(-width / 2, height * 0.08, -side), false, m.frame));
+  }
+  if (body.form === "iphone" && body.island !== undefined) {
     // The camera plateau across the back's top (seen from behind, the lenses at its left: the front's right), three
     // lenses on it.
     const plateau = add(slab(width - 3, 32, round(outer[0] - 1.5), 1.3, 0.6), m.back);
@@ -173,7 +175,22 @@ function buildPhone(body: PhoneBody, screenMaterial: Material): Built {
     ] as const) {
       lens(root, x, y, -depth - 1.3, 11, m, geometries);
     }
-  } else {
+  } else if (body.form === "ipad") {
+    // The top button on the top edge near its right corner, the volume buttons high on the right edge (Simulator's
+    // own iPad chrome puts them there), the front camera in the right bezel's middle, and the camera bump at the
+    // back's upper corner (seen from behind its left: the front's right), a wide lens and a small one in it.
+    root.add(button(16, new Vector3(width / 2 - 24, height / 2, -side), true, m.frame));
+    root.add(button(10, new Vector3(width / 2, height / 2 - 21, -side), false, m.frame));
+    root.add(button(10, new Vector3(width / 2, height / 2 - 34, -side), false, m.frame));
+    if (body.lens !== undefined) {
+      const front = add(new ShapeGeometry(rounded(body.lens, body.lens, round(body.lens / 2)), 16), m.lens, 0.06);
+      front.position.x = screen.width / 2 + bezel / 2;
+    }
+    const bump = add(slab(17, 27, round(6.5), 1, 0.5), m.back);
+    bump.position.set(width / 2 - 13.5, height / 2 - 18.5, -depth);
+    lens(root, width / 2 - 13.5, height / 2 - 12.5, -depth - 1, 10, m, geometries);
+    lens(root, width / 2 - 13.5, height / 2 - 24.5, -depth - 1, 6, m, geometries);
+  } else if (body.form === "plain") {
     lens(root, width / 2 - 11, height / 2 - 11, -depth, 10, m, geometries);
   }
   mapUv(display.geometry, (x, y) => uvOf(x, y, screen, 0));

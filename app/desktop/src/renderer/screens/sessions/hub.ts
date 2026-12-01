@@ -398,7 +398,19 @@ export function useScreenWaits(project: ProjectKey): readonly ScreenWaiting[] {
 export interface Recording {
   readonly actions: readonly SessionAction[];
   readonly video?: Blob;
+  /** A phone's device, as its recording names it (modelIn). */
+  readonly model?: string;
 }
+
+/**
+ * The device a phone's recording names ("iPad Pro 11-inch (M5) (16GB)"): its first `device` step's model, else what its
+ * simulator started as ("… on iOS 27.2"). A session row loses its model once the screen ends, so a replay reads it here.
+ */
+export const modelIn = (actions: readonly HubAction[]): string | undefined => {
+  for (const a of actions) if (a.tool === "device" && field(a.args, "model") !== undefined) return field(a.args, "model");
+  const started = actions.find((a) => a.tool === "sim_start");
+  return started === undefined ? undefined : field(started.args, "device")?.split(" on ")[0];
+};
 
 
 /** Reads a recording's file from the hub, a piece at a time, until it is all here. */
@@ -438,7 +450,9 @@ export function useRecording(session: BrowserSession): { readonly data?: Recordi
       const [file, type] = files?.includes("video_mp4") === true ? (["video_mp4", "video/mp4"] as const) : (["video", "video/webm"] as const);
       // Made from the pieces as they are, without joining them into one more copy of the whole video first.
       const video = files?.includes(file) === true ? new Blob(await read(file), { type }) : undefined;
-      return { actions: stepsOf(jsonLines<HubAction>(actions), jsonLines<HubDom>(doms)), ...(video === undefined ? {} : { video }) };
+      const lines = jsonLines<HubAction>(actions);
+      const model = session.kind === "ios" ? modelIn(lines) : undefined;
+      return { actions: stepsOf(lines, jsonLines<HubDom>(doms)), ...(video === undefined ? {} : { video }), ...(model === undefined ? {} : { model }) };
     },
   });
   return { ...(query.data === undefined ? {} : { data: query.data }), error: query.isError };
