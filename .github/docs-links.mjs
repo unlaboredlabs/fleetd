@@ -4,7 +4,7 @@
 //                                            them) and an id on that page
 //                                            Also: each moved section in docs/site/src/old-anchors.mjs leads to a page
 //                                            and an id that exist, and is gone from the page it moved from
-//   node .github/docs-links.mjs --external   external: each http(s) link answers, 10 s per try, two tries
+//   node .github/docs-links.mjs --external   external: each http(s) link answers, 10 s per try, two tries 10 s apart
 // Links into this repository on GitHub (…/fleetd/blob|tree|edit/main/<path>) are checked against the checkout instead,
 // so a PR that adds a page and links to it passes before it merges.
 import fs from "node:fs";
@@ -106,18 +106,22 @@ for (const [from, moved] of Object.entries(OLD_ANCHORS)) {
 
 if (process.argv.includes("--external")) {
   const answer = async (url) => {
+    let last = "no answer";
     for (let attempt = 0; attempt < 2; attempt++) {
+      // A server's brief 5xx or reset (github.com's, Dec 1) lasts longer than an instant retry: wait before the second.
+      if (attempt === 1) await new Promise((done) => setTimeout(done, 10_000));
       try {
         let r = await fetch(url, { method: "HEAD", redirect: "follow", signal: AbortSignal.timeout(10_000) });
         // Some servers refuse HEAD; ask again with GET.
         if (r.status === 405 || r.status === 403) r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(10_000) });
         if (r.ok || r.status === 429) return undefined;
         if (r.status < 500) return `HTTP ${r.status}`;
+        last = `HTTP ${r.status}`;
       } catch (error) {
-        if (attempt === 1) return String(error.cause?.code ?? error.name ?? error);
+        last = String(error.cause?.code ?? error.name ?? error);
       }
     }
-    return "no answer after two tries";
+    return `${last} (second of two tries, 10 s apart)`;
   };
   const results = await Promise.all([...external].map(async ([url, page]) => [url, page, await answer(url)]));
   for (const [url, page, problem] of results) if (problem) errors.push(`${page}: ${url}: ${problem}`);
