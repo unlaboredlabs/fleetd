@@ -18,7 +18,11 @@
 #                          updates can be published (UPDATES=true) and this commit's runtime versions (RUNTIME_IOS,
 #                          RUNTIME_ANDROID: each platform's native fingerprint, app.config.ts) are the ones the newest
 #                          TestFlight build embeds, which its ios job's `Native fingerprint ios <x> android <y>` step
-#                          names; a build that doesn't name them gets a new build. Reads what `due` does but UPLOAD.
+#                          names; a build that doesn't name them gets a new build. Reads what `due` does but UPLOAD,
+#                          and TESTFLIGHT_BUILDS (testflight.ts status): the build numbers App Store Connect lists as
+#                          usable, or none; a build not among them (Apple turned it down, it expired, or it never
+#                          showed up) is no phone's, so the newest usable one decides. Unset or unknown, every upload
+#                          counts.
 set -euo pipefail
 
 paths=(
@@ -38,10 +42,19 @@ paths=(
 # Tests and notes aren't in the app.
 skip=(':!*.test.ts' ':!*.test.tsx' ':!*.md')
 
-# The workflow's successful runs on the branch, newest first, each as "<run id> <commit>".
+# The workflow's successful runs on the branch, newest first, each as "<run id> <commit> <run number>" (the run number
+# is the build's, FLEETD_BUILD_NUMBER).
 runs() {
   gh api "repos/$repo/actions/workflows/mobile-release.yml/runs?branch=$branch&status=success&per_page=100" \
-    --jq '.workflow_runs[] | "\(.id) \(((.display_title // "") | [match("[0-9a-f]{40}").string][0]) // .head_sha)"'
+    --jq '.workflow_runs[] | "\(.id) \(((.display_title // "") | [match("[0-9a-f]{40}").string][0]) // .head_sha) \(.run_number)"'
+}
+
+# Whether TestFlight offers build $1 to phones, as testflight.ts listed them in TESTFLIGHT_BUILDS; any, unknown.
+usable() {
+  case "${TESTFLIGHT_BUILDS:-unknown}" in
+  unknown) return 0 ;;
+  *) [[ " $TESTFLIGHT_BUILDS " == *" $1 "* ]] ;;
+  esac
 }
 
 # What run $1 released: "testflight <fingerprint>", "update" or "none". The fingerprint is empty for a build from
@@ -53,15 +66,19 @@ released() {
     | if passed("ios"; "Upload to TestFlight") then "testflight \($fp)" elif passed("update"; "Publish the update") then "update" else "none" end'
 }
 
-# The commit of the newest run that released anything ($1 any), or that sent a build to TestFlight ($1 testflight),
-# then that build's fingerprint; empty for none.
+# The commit of the newest run that released anything ($1 any), or that sent a build to TestFlight phones can have
+# ($1 testflight), then that build's fingerprint; empty for none.
 newest() {
-  local list id sha got what fp
+  local list id sha number got what fp
   list="$(runs)"
-  while read -r id sha; do
+  while read -r id sha number; do
     [ -n "$id" ] || continue
     got="$(released "$id")"
     read -r what fp <<< "$got"
+    if [ "$1" = testflight ] && [ "$what" = testflight ] && ! usable "$number"; then
+      say "Passing over TestFlight build $number, of ${sha:0:9}: App Store Connect doesn't offer it to testers."
+      continue
+    fi
     if [ "$what" = testflight ] || { [ "$1" = any ] && [ "$what" = update ]; }; then
       echo "$sha ${fp:-}"
       return

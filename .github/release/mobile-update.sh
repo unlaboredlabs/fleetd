@@ -3,6 +3,11 @@
 # fingerprint the newest TestFlight build has, D800) and build-release.yml (stable, each tagged release).
 #
 #   mobile-update.sh sign <export dir> <channel> <tarball> [<served dir>]
+#   mobile-update.sh served <tarball> <channel>
+#                          waits until FLEETD_UPDATES_URL serves each platform's update in <tarball> to the rollout's
+#                          first stage, as a phone with that runtime version asks for it; fails, naming what it served
+#                          instead, when it doesn't within SERVED_WAIT_S seconds (default 900): a published update that
+#                          never reaches a phone is a failed run, never a quiet one.
 #
 # From the repo's root, with Node alone (no npm install, so the key is never near npm's packages). <export dir> is an
 # export job's: `expo export`'s dist/, the public config (expo-config.json) and each platform's runtime version
@@ -33,8 +38,32 @@ sign)
   echo "cert $(printf '%s\n' "${UPDATES_CERT_PEM:?}" | sha256sum | cut -d' ' -f1)" >> "$out/updates.txt"
   tar -czf "$tarball" -C "$out" .
   ;;
+served)
+  tarball="${2:?}"
+  channel="${3:?}"
+  url="${FLEETD_UPDATES_URL:-https://fleetd.sh/updates}"
+  deadline=$((SECONDS + ${SERVED_WAIT_S:-900}))
+  # An install id the first stage (about 10%) serves: site/vercel.json routes 00-1a there.
+  client=00000000-0000-4000-8000-000000000000
+  tar -xzOf "$tarball" ./updates.txt | grep -E '^(ios|android) ' | while read -r platform runtime id; do
+    while :; do
+      got="$(curl -fsS --max-time 30 "$url" -H "expo-channel-name: $channel" -H "eas-client-id: $client" \
+        -H "expo-runtime-version: $runtime" -H "expo-platform: $platform" -H 'expo-protocol-version: 1' 2>/dev/null |
+        grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
+      if [ "$got" = "$id" ]; then
+        echo "$url serves $platform $runtime its update $id."
+        break
+      fi
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        echo "::error::$url still serves ${got:-no update} to $platform runtime $runtime, not the update $id just published: phones won't get it." >&2
+        exit 1
+      fi
+      sleep 20
+    done
+  done
+  ;;
 *)
-  echo "usage: mobile-update.sh sign <export dir> <channel> <tarball> [<served dir>]" >&2
+  echo "usage: mobile-update.sh sign <export dir> <channel> <tarball> [<served dir>] | served <tarball> <channel>" >&2
   exit 2
   ;;
 esac

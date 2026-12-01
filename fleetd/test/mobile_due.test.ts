@@ -52,11 +52,12 @@ test("TestFlight gets only the commit CI passed on: the dispatch names it and ev
   expect(WORKFLOW).toMatch(/^ {6}sha:$/m);
   // Every job builds from that commit, and the gates compare it.
   const checkouts = [...WORKFLOW.matchAll(/- uses: actions\/checkout@[^\n]+\n((?: {8}.*\n)*)/g)].map(([, w]) => w!);
-  expect(checkouts.length).toBe(6);
-  // `signing`, `decide` and `update` run scripts from the workflow's own commit, which this workflow calls (build 36
-  // failed running fb11f5e's older mobile-due.sh); `runtime` (which exports the update), `android` and `ios` build `sha`.
-  const [gate, runtime, decide, android, ios, update] = checkouts;
-  for (const w of [gate, decide, update]) expect(w).not.toContain("ref:");
+  expect(checkouts.length).toBe(7);
+  // `signing`, `decide`, `testflight` and `update` run scripts from the workflow's own commit, which this workflow calls
+  // (build 36 failed running fb11f5e's older mobile-due.sh); `runtime` (which exports the update), `android` and `ios`
+  // build `sha`.
+  const [gate, runtime, decide, android, ios, testflight, update] = checkouts;
+  for (const w of [gate, decide, testflight, update]) expect(w).not.toContain("ref:");
   for (const w of [runtime, android, ios]) expect(w).toContain("ref: ${{ inputs.sha || github.sha }}");
   expect(WORKFLOW).toContain("BUILD_SHA: ${{ inputs.sha || github.sha }}");
   // A commit not on the branch fails the run before anything is built; the run's name says which commit it built.
@@ -100,7 +101,11 @@ function script(command: string, dir: string, build: string, runs: Run[], upload
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
   const title = (r: Run) => (r.built ? `Mobile release of ${r.built}` : "Mobile release");
-  writeFileSync(join(dir, "runs.json"), JSON.stringify({ workflow_runs: runs.map((r) => ({ id: r.id, head_sha: r.sha, display_title: title(r) })) }));
+  // A run's number is its build's (FLEETD_BUILD_NUMBER): here its id plus 100.
+  writeFileSync(
+    join(dir, "runs.json"),
+    JSON.stringify({ workflow_runs: runs.map((r) => ({ id: r.id, head_sha: r.sha, display_title: title(r), run_number: r.id + 100 })) }),
+  );
   for (const r of runs) {
     const steps = (r.steps ?? []).map((name) => ({ name, conclusion: "success" }));
     const update = r.updated ? [{ name: "update", steps: [{ name: "Publish the update", conclusion: "success" }] }] : [];
@@ -219,9 +224,10 @@ test("the commit to build must be a full id on the branch, at or before its head
 });
 
 /** mobile-due.sh release for a commit whose native fingerprint is `ios`/`android`: its output and summary line. */
-function release(runs: Run[], ios = "i1", android = "a1", updates = "true"): [string, string] {
+function release(runs: Run[], ios = "i1", android = "a1", updates = "true", testflightBuilds?: string): [string, string] {
   const [dir, [, head]] = repo([{ "app/mobile/App.tsx": "1" }, { "app/mobile/App.tsx": "2" }]);
-  const [status, out, summary] = script("release", dir, head!, runs, "true", head!, { RUNTIME_IOS: ios, RUNTIME_ANDROID: android, UPDATES: updates });
+  const env = { RUNTIME_IOS: ios, RUNTIME_ANDROID: android, UPDATES: updates, ...(testflightBuilds === undefined ? {} : { TESTFLIGHT_BUILDS: testflightBuilds }) };
+  const [status, out, summary] = script("release", dir, head!, runs, "true", head!, env);
   expect(status).toBe(0);
   return [out, summary];
 }
@@ -261,4 +267,28 @@ test("a new build when the newest one doesn't name its fingerprint, there is non
   const [off, offWhy] = release([testflight(2, B, ["i1", "a1"])], "i1", "a1", "false");
   expect(off).toBe("release=testflight");
   expect(offWhy).toContain("over-the-air updates aren't published here");
+});
+
+test("a TestFlight build App Store Connect doesn't offer testers is no phone's: the newest one it does decides", () => {
+  // Nov 29: build 198 (run 98 here) went up with a new fingerprint, i2. Were Apple to turn it down, phones keep build
+  // 197's i1, so a merge with i2 builds again rather than send an update only 198 would take.
+  const runs = [update(99, C), testflight(98, C, ["i2", "a1"]), testflight(97, B, ["i1", "a1"])];
+  const [out, summary] = release(runs, "i2", "a1", "true", "197 196");
+  expect(out).toBe("release=testflight");
+  expect(summary).toStartWith(`Passing over TestFlight build 198, of ${C.slice(0, 9)}: App Store Connect doesn't offer it to testers.`);
+  expect(summary).toEndWith(`the native fingerprint changed since the build of ${B.slice(0, 9)} (it embeds ios i1 android a1, this is ios i2 android a1).`);
+  // An update with i1 goes to 197, the build phones have.
+  expect(release(runs, "i1", "a1", "true", "197 196")[0]).toBe("release=update");
+  // Listed (processed, or still processing), unknown (App Store Connect unreadable), or not read at all: as before.
+  for (const builds of ["198 197", "unknown", undefined]) expect(release(runs, "i2", "a1", "true", builds)[0]).toBe("release=update");
+  // None usable: a new build.
+  expect(release(runs, "i2", "a1", "true", "none")[0]).toBe("release=testflight");
+});
+
+test("an upload is waited on until testers have it, and a published update until fleetd.sh serves it", () => {
+  expect(WORKFLOW).toContain("run: bun .github/release/testflight.ts status | tee -a \"$GITHUB_OUTPUT\"");
+  expect(WORKFLOW).toContain("TESTFLIGHT_BUILDS: ${{ needs.signing.outputs.testflight_builds }}");
+  expect(WORKFLOW).toContain("if: needs.signing.outputs.upload == 'true' && needs.ios.result == 'success'");
+  expect(WORKFLOW).toContain('run: bun .github/release/testflight.ts wait "$FLEETD_BUILD_NUMBER"');
+  expect(WORKFLOW).toContain('run: .github/release/mobile-update.sh served "$RUNNER_TEMP/phone-update.tar.gz" edge');
 });

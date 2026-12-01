@@ -84,6 +84,7 @@ jobs:
       testflight: ${{ steps.secrets.outputs.testflight }}
       upload: ${{ steps.upload.outputs.upload }}
       updates: ${{ steps.secrets.outputs.updates }}
+      testflight_builds: ${{ steps.testflight.outputs.builds || 'unknown' }}
       due: ${{ steps.due.outputs.due || 'true' }}
     steps:
       # The workflow's own commit, not the one to build: its scripts decide, and an older commit's may lack what this
@@ -131,6 +132,20 @@ jobs:
           upload=false
           if [ "$ASKED" = true ] && [ "$IOS" = true ] && [ "$TESTFLIGHT" = true ]; then upload=true; fi
           echo "upload=$upload" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.secrets.outputs.testflight == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - id: testflight
+        # Which TestFlight builds phones can have: an upload Apple turned down, or not yet listed, isn't one, so the
+        # decide job doesn't publish an update for its fingerprint (testflight.ts).
+        name: TestFlight's builds
+        if: steps.secrets.outputs.testflight == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: bun .github/release/testflight.ts status | tee -a "$GITHUB_OUTPUT"
       - id: due
         if: inputs.only_if_changed
         env:
@@ -210,6 +225,7 @@ jobs:
           BUILD_SHA: ${{ inputs.sha || github.sha }}
           RUNTIME_IOS: ${{ needs.runtime.outputs.ios }}
           RUNTIME_ANDROID: ${{ needs.runtime.outputs.android }}
+          TESTFLIGHT_BUILDS: ${{ needs.signing.outputs.testflight_builds }}
         run: |
           if [ "$ONLY_IF_CHANGED" = true ]; then
             .github/release/mobile-due.sh release | tee -a "$GITHUB_OUTPUT"
@@ -382,6 +398,29 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  testflight:
+    # The upload is a build phones can have only once Apple has processed it and offers it to the testers: waits for
+    # that (testflight.ts wait), and fails, saying why, when Apple turns it down, so it never goes unnoticed. The next
+    # run's decide job passes over a build turned down, and builds again rather than send an update no phone takes.
+    name: testflight
+    needs: [signing, ios]
+    if: needs.signing.outputs.upload == 'true' && needs.ios.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - name: Ready for testers
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: bun .github/release/testflight.ts wait "$FLEETD_BUILD_NUMBER"
+
   update:
     # Signs the runtime job's export (.github/release/mobile-update.sh, with Node alone: no npm install near the key),
     # with the copy of what everyone has now that a pull would serve, and hands it to the phone's staged rollout
@@ -393,7 +432,7 @@ jobs:
     needs: [signing, runtime, decide]
     if: needs.decide.outputs.release == 'update'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: write
       # Starts the rollout's ticker, which moves the update through its stages.
@@ -438,3 +477,6 @@ jobs:
           { echo "Over-the-air update for edge, to about 10% of installs first:"; echo; tar -xzOf "$RUNNER_TEMP/phone-update.tar.gz" ./updates.txt | sed 's/^/    /'; } | tee -a "$GITHUB_STEP_SUMMARY"
           bun .github/release/rollout.ts phone-add "$RUNNER_TEMP/phone-update.tar.gz"
           gh workflow run rollout.yml -f action=tick
+      - name: Served to phones
+        # fleetd.sh deploys it by the hook: until a phone asking with that runtime version gets it, it reached none.
+        run: .github/release/mobile-update.sh served "$RUNNER_TEMP/phone-update.tar.gz" edge
