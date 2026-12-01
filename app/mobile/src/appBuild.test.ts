@@ -2,7 +2,7 @@
 // newest update's says a newer one waits, in TestFlight's words or the App Store's; one that's current, or not listed,
 // says nothing. And what the phone tells the workspace of itself.
 import { describe, expect, it } from "vitest";
-import { appBuildOf, listSays, newBuildWords, newerRuntime, servedRuntimes, storeOf } from "./appBuild";
+import { appBuildOf, listSays, newBuildWords, newerRuntime, servedRuntimes, storeOf, titleFits } from "./appBuild";
 
 // Edge's served.txt on Dec 1 2026 (phone-rollout.ts servedText): build 198's runtime first, as its update is the newest.
 const SERVED = `stage10 ios 993728c792e31594ace176d6f5fcdf7d8773c778 7ae91b99-16a0-fc56-412d-76b531385190
@@ -87,5 +87,15 @@ describe("appBuildOf", () => {
     expect(b.version).toBe("0.9 1");
     expect(b.build).toHaveLength(32);
     expect(b.update).toHaveLength(64);
+  });
+});
+
+describe("titleFits", () => {
+  it("is the title on a phone's list, and the capsule on the unfolded Duo's list pane, a small phone or large text", () => {
+    expect(titleFits(402, 1)).toBe(true); // iPhone 17
+    expect(titleFits(375, 1)).toBe(true); // iPhone mini, SE
+    expect(titleFits(239, 1)).toBe(false); // the unfolded iPhone Duo's list pane
+    expect(titleFits(320, 1)).toBe(false);
+    expect(titleFits(402, 1.35)).toBe(false); // an accessibility text size
   });
 });
