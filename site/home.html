@@ -202,6 +202,8 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 .shot.on video{opacity:1}
 /* Its headline a contrast: the first sentence a step quieter, each on its own line. */
 .sec h2.vs{max-width:none}
+/* Each sentence on one line at desktop widths: a wider text column and a step down in size, so the window keeps most of its width. */
+@media (min-width:1001px){.sec.simple{grid-template-columns:minmax(0,4.8fr) minmax(0,7.2fr)}.sec.simple h2{font-size:clamp(28px,2.55vw,36px)}}
 .sec .vs>span{display:block}
 .sec .vs .then{color:var(--faint)}
 /* Others chase complexity. We chase simplicity: the app in a small window of its own (1024x640 points, a Mac's frame
@@ -489,7 +491,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 
 <!-- Why fleetd stays small: others chase complexity, fleetd chases simplicity. The app in a small window closes its
      sidebar, then its panel, leaving the chat (qa/showcase.spec.ts's "showcase still simple"), 500 ms after the whole of it is in view. -->
-<section class="w sec" aria-labelledby="simple">
+<section class="w sec simple" aria-labelledby="simple">
   <div>
     <h2 id="simple" class="vs"><span class="then">Others chase complexity.</span> <span>We chase simplicity.</span></h2>
     <p>Most agent tools keep adding features until the whole app is bloated, and you spend your time learning it. We believe simplicity ships faster.</p>
