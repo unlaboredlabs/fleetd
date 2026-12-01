@@ -350,6 +350,8 @@ export function SettingsListRow(props: {
   /** In place of `state`: why the row needs someone, as one dot at the row's end; the words are its name and the row's tooltip. */
   needs?: string | undefined;
   children?: ReactNode | undefined;
+  /** Notices under the row's words (Notice): apart from them, so a picture stays centred on the name and its lines. */
+  notices?: ReactNode | undefined;
   controls?: ReactNode | undefined;
   open?: { href: string } | { onClick: () => void } | undefined;
   /** What `open` opens is a page in the browser: an arrow out trails the row in the chevron's place. */
@@ -417,6 +419,8 @@ export function SettingsListRow(props: {
             )}
           </div>
         )}
+        {/* After the controls, so the grid places them on the words' line and the notices on a line of their own. */}
+        {props.notices === undefined || props.notices === null || props.notices === false ? null : <div className={g.rowNotices}>{props.notices}</div>}
       </div>
     </Hinted>
   );

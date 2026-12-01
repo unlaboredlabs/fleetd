@@ -194,7 +194,10 @@
 }
 /* A row's glyph in a small rounded tile of its own (a person's picture fills it): every name in a list starts in one
    line, and the glyphs read as one set. Centred on the name's line: with the row's one line, the row's middle; with
-   lines under the name, held up to the name's (its 20 px line at the row's top, the tile 4 px over it each way). */
+   lines under the name, held up to the name's (its 20 px line at the row's top, the tile 4 px over it each way). A
+   picture (Avatar, [data-avatar]) is no glyph: it centres on the name and the lines under it, one line or several, as
+   everywhere else a picture sits beside words; its row's notices sit apart (.rowNotices), so they never pull it down.
+   The QA screens' `avatar` check holds every picture beside words to the middle of them, within 1 px. */
 .icon {
   align-self: center;
   display: grid;
@@ -205,13 +208,31 @@
   background: var(--settings-field);
   color: var(--text);
 }
-.withIcon:has(> .rowText > :nth-child(2)) > .icon {
+.withIcon:has(> .rowText > :nth-child(2)) > .icon:not(:has(> [data-avatar])) {
   align-self: start;
   margin-top: -4px;
 }
 .icon:has(> [data-avatar]) {
   border-radius: 50%;
   background: none;
+}
+/* A row's notices: under its words in their column, a line of their own in the row's grid, outside the block a
+   picture centres on. Spaced from the words as they were inside it (its 2 px gap, the notice's own margin). */
+.rowNotices {
+  grid-column: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 2px;
+}
+.withIcon > .rowNotices,
+.withMark > .rowNotices {
+  grid-column: 2;
+}
+.opens > .rowNotices {
+  position: relative;
+  z-index: 1;
 }
 .icon > svg {
   width: 15px;
@@ -525,9 +546,10 @@
   margin-top: 0;
 }
 
-/* A row with a notice under its title keeps its control on the title's line. */
+/* A row with a notice under its title keeps its control on the title's line. A list row's notices passed apart
+   (.rowNotices) are under the row's words instead, which its controls centre on as any row's do. */
 .rowHead:has(.notice) > .control,
-.listRow:has(.notice) > .control {
+.listRow:has(> .rowText .notice) > .control {
   align-self: start;
 }
 

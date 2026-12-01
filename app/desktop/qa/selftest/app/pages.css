@@ -99,3 +99,23 @@ pre, code, .mono { font-family: monospace; }
 .icon-row.end-high {
   align-items: flex-end;
 }
+
+/* Avatars beside words: centred on the block of words, one line or two; one held up to the name's line, as Settings'
+   People rows were. */
+.avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  line-height: 20px;
+}
+.avatar-row .avatar {
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #30b0c7;
+}
+.avatar-row.high {
+  align-items: flex-start;
+}

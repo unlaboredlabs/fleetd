@@ -643,7 +643,95 @@ export function runChecks(opts: CheckOptions): Finding[] {
     });
   }
 
+  // 7. A person's or bot's picture off the middle of the words beside it (a People row's avatar held up to its name
+  // while a line of devices sits under it).
+  for (const { el, ...a } of avatarRows()) {
+    if (Math.abs(a.offset) <= AVATAR_SLOP || exempt(el, "avatar")) continue;
+    findings.push({
+      check: "avatar",
+      message: `an avatar sits ${Math.abs(a.offset).toFixed(1)} px ${a.offset < 0 ? "above" : "below"} the middle of the words beside it`,
+      text: a.text,
+      where: a.where,
+      box: a.box,
+    });
+  }
+
   return findings;
+}
+
+// A picture beside words (Avatar's [data-avatar]: a person's letters or photo, a bot) is centred on the block of those
+// words, one line or several: its box's middle on the middle of the block's lines, to within this.
+const AVATAR_SLOP = 1;
+// The words start within this of the picture's right edge: its tile's padding and the row's gap.
+const AVATAR_GAP = 24;
+// How far up from the picture its row may be: Avatar, a tile around it, the row.
+const AVATAR_DEPTH = 3;
+
+export interface AvatarRow {
+  // The picture's middle less the words' middle, in px: below zero, the picture sits high.
+  offset: number;
+  lines: number;
+  text: string;
+  where: string;
+  box: Box;
+}
+
+// Every avatar beside words, with how far its middle is from theirs, centred or not: a sweep's log (QA_ALIGN_LOG).
+export function measureAvatars(): AvatarRow[] {
+  return avatarRows().map(({ el: _, ...a }) => a);
+}
+
+function avatarRows(): (AvatarRow & { el: Element })[] {
+  const out: (AvatarRow & { el: Element })[] = [];
+  const srMemo = new Map<Element, boolean>();
+  const range = document.createRange();
+  const shown = (el: Element) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  // The lines of words in an element: one rect per line of each text node, the font's box (its half-leading off).
+  const linesIn = (root: Element) => {
+    const rects: { rect: Rect; text: string }[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const node = n as Text;
+      const el = node.parentElement;
+      if (!el || !/[\p{L}\p{N}]/u.test(node.data) || el.closest("svg, [data-avatar], #fleetd-qa-overlay") || !shown(el)) continue;
+      if (isScreenReaderOnly(el, getComputedStyle, srMemo)) continue;
+      range.selectNodeContents(node);
+      for (const r of range.getClientRects()) if (!empty(rectOf(r))) rects.push({ rect: rectOf(r), text: node.data });
+    }
+    return rects;
+  };
+  for (const el of document.body.querySelectorAll("[data-avatar]")) {
+    if (el.closest("#fleetd-qa-overlay") || !shown(el)) continue;
+    const a = rectOf(el.getBoundingClientRect());
+    if (a.bottom - a.top < 12) continue;
+    // Its words: the first element beside it in its row, starting just past its right edge, on its height.
+    let words: { rect: Rect; text: string }[] = [];
+    let child: Element = el;
+    for (let up = el.parentElement, depth = 0; up && up !== document.body && depth < AVATAR_DEPTH && words.length === 0; child = up, up = up.parentElement, depth++) {
+      for (const sibling of up.children) {
+        if (sibling === child || sibling.contains(el)) continue;
+        const r = sibling.getBoundingClientRect();
+        if (r.left < a.right - 1 || r.left > a.right + AVATAR_GAP || r.bottom <= a.top || r.top >= a.bottom) continue;
+        words = linesIn(sibling);
+        if (words.length > 0) break;
+      }
+    }
+    if (words.length === 0) continue;
+    const top = Math.min(...words.map((w) => w.rect.top));
+    const bottom = Math.max(...words.map((w) => w.rect.bottom));
+    const middle = (a.top + a.bottom) / 2;
+    // One rect per line: runs whose middles sit within a few px share a line.
+    const rows = new Set(words.map((w) => Math.round((w.rect.top + w.rect.bottom) / 8)));
+    out.push({
+      el,
+      offset: Math.round((middle - (top + bottom) / 2) * 10) / 10,
+      lines: rows.size,
+      text: snippet(words.map((w) => w.text).join(" ")),
+      where: describe(el.parentElement ?? el),
+      box: toBox({ left: a.left, top: Math.min(a.top, top), right: Math.max(...words.map((w) => w.rect.right)), bottom: Math.max(a.bottom, bottom) }),
+    });
+  }
+  return out;
 }
 
 // An icon is centred on the line of words beside it: the icon's box's middle on the line's visual middle, halfway
@@ -914,6 +1002,7 @@ const COLORS: Record<CheckId, string> = {
   "raw-text": "#0090ff",
   drag: "#12a594",
   align: "#e54666",
+  avatar: "#d6409f",
 };
 
 // Draws numbered boxes over the findings for the annotated screenshot. CSSOM writes are not inline style attributes,
