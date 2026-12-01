@@ -7,7 +7,7 @@
 // Merge order (`after`): a Change whose `after` PRs haven't all merged waits in line, held "waiting on" the first of
 // them. A PR stacked on a writer's open PR gets that PR in its `after` by itself (`stack`); one based on a branch that
 // landed goes into that branch's base (restack.ts).
-import type { Change, ProjectRef } from "../../shared/contracts.ts";
+import type { Change, ChangeState, ProjectRef } from "../../shared/contracts.ts";
 import { prNote } from "./events.ts";
 import { type CheckRun, GhError, jobOf, NEXT_LABEL, type Pull, workflowRun } from "./github.ts";
 import { WAITING_FOR_LIMIT } from "./budget.ts";
@@ -323,6 +323,12 @@ export async function upstream(t: Train, url: string): Promise<Waiting | undefin
 export function writerOf(t: Train, url: string): string | undefined {
   const p = parsePrUrl(url);
   return p ? t.records.latestFor(p.repo.toLowerCase(), p.number)?.taskId : undefined;
+}
+
+/** The state of the PR's newest Change on the train; undefined when the train has none. */
+export function stateOf(t: Train, url: string): ChangeState | undefined {
+  const p = parsePrUrl(url);
+  return p ? t.records.latestFor(p.repo.toLowerCase(), p.number)?.state : undefined;
 }
 
 /** The upstream PR as GitHub has it, read at most every `UPSTREAM_TTL_MS`. */
