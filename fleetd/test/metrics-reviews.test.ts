@@ -82,6 +82,19 @@ test("a later PR names a merged PR as buggy by reverting it, by a Fixes a bug fr
     { how: "fix", pr: 41 },
     { how: "fix", sha: "a1b2c3d4e" },
   ]);
+  // Sentences from real fix PRs: a culprit is named next to what it did.
+  const fix = (body: string) => refsOf("fix: the check passes again", body).map((r) => r.pr ?? r.sha);
+  expect(fix("Main went red after #1979: its new timing test failed.")).toEqual([1979]);
+  expect(fix("`desktop-budgets` went red on main at 5b4d3ba86 (#2057), both attempts.")).toEqual([2057, "5b4d3ba86"]);
+  expect(fix("Main's `fleetd` check went red at 16c103ea2 (the merge of #1884), and it failed again.")).toEqual([1884, "16c103ea2"]);
+  expect(fix("Fixes main's red `qa` check, which #857 caused.")).toEqual([857]);
+  expect(fix("The first two failed on main as #2079 left it.")).toEqual([2079]);
+  // …and not when it fixed the bug, didn't cause it, or is only listed beside one.
+  expect(fix("It's a flaky test that was already there, not caused by #1414.")).toEqual([]);
+  expect(fix("The jobs-claim bug that #205 fixed doesn't fit this failure.")).toEqual([]);
+  expect(fix("Skipped, as the order says: the setup loop (#2245), and the file card's bugs.")).toEqual([]);
+  expect(fix("Fixed on main meanwhile by the bug hunt (#1121), so this PR broke nothing.")).toEqual([]);
+  expect(fix("I couldn't read this crash, because remote `logs` arrives in #960.")).toEqual([]);
   // A feature that only builds on PRs names no bug; another repo's PR is not this repo's.
   expect(refsOf("Phone releases on merge", "Builds on #2288. Stacked on #2262.")).toEqual([]);
   expect(refsOf("fix: the cloud's usage row", "The bug came from fleetd-cloud #978 and acme/web#3.")).toEqual([]);

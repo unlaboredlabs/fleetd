@@ -156,24 +156,48 @@ const ELSEWHERE = /(?:cloud|[\w.-]+\/[\w.-]+)\s*$/i;
 
 const isSha = (s: string) => /[a-f]/.test(s) && /\d/.test(s);
 
-function prRefs(text: string): number[] {
-  const out: number[] = [];
+function prRefs(text: string): { pr: number; at: number; end: number }[] {
+  const out: { pr: number; at: number; end: number }[] = [];
   for (const m of text.matchAll(PR_REF)) {
-    const before = text.slice(0, m.index + (m[1] ?? "").length);
-    if (ELSEWHERE.test(before)) continue;
-    out.push(Number(m[2]));
+    const at = m.index + (m[1] ?? "").length;
+    if (ELSEWHERE.test(text.slice(0, at))) continue;
+    out.push({ pr: Number(m[2]), at, end: m.index + m[0].length });
   }
   return out;
 }
 
-const shaRefs = (text: string) => [...text.matchAll(SHA_REF)].map((m) => m[1]!).filter(isSha);
+const shaRefs = (text: string) =>
+  [...text.matchAll(SHA_REF)].filter((m) => isSha(m[1]!)).map((m) => ({ sha: m[1]!, at: m.index, end: m.index + m[0].length }));
 
 /** Sentences, and lines, of a PR's text. */
 const sentences = (text: string) => text.split(/\n|(?<=[.!?])\s+/).filter((s) => s.trim() !== "");
 
 /**
+ * Words that put the bug on the PR or commit right after them: "since #12", "after #12", "the merge of #12", "caused
+ * by #12", "introduced in #12", "reverted #12", "went red at 1a2b3c4 (#12)".
+ */
+const CAUSE_BEFORE =
+  /(?:\b(?:since|after|merge of|reverted|reverts?|revert of|caused by|introduced (?:in|by)|broken (?:in|by)|broke in|regressed (?:in|by|with)|came in with|came from|from|at|on)|\b[0-9a-f]{7,40}\s*\()\s*(?:the merge of\s+|commit\s+|PR\s+)?$/i;
+/** …and words that do after it: "#12 caused", "#12 broke", "#12 left it", "#12 merged" (since). */
+const CAUSE_AFTER = /^(?:'s\s+\w+\s+)?\)?,?\s*(?:caused|introduced|broke|left\b|turned|regressed|made\b|merged\b)/i;
+/** The PR named is the fix, not the bug: "fixed by #12", "#12 fixed", "not caused by #12". */
+const FIXER_BEFORE = /\bfixed\b[^#]{0,40}$/i;
+const FIXER_AFTER = /^[^.]{0,3}\b(?:fixed|fixes|already fixed)\b/i;
+const DENIED = /\bnot\b[^.]{0,30}\b(?:caused|introduced|from|by)\b/i;
+
+/** Whether the reference at [at, end) in sentence `s` names the culprit of the bug the sentence is about. */
+function culprit(s: string, at: number, end: number, bug: boolean): boolean {
+  const before = s.slice(Math.max(0, at - 60), at);
+  const after = s.slice(end, end + 40);
+  if (FIXER_BEFORE.test(before) || FIXER_AFTER.test(after) || DENIED.test(s)) return false;
+  if (CAUSE_BEFORE.test(before) || CAUSE_AFTER.test(after)) return true;
+  // "**Bug:** when …, #12's writer …": a sentence that states the bug names its PR plainly.
+  return bug && /^'s\b/.test(after);
+}
+
+/**
  * The merged PRs a PR's title and body name as buggy: what a revert reverts, what a `Fixes a bug from:` line names,
- * and, in a PR that fixes something, each PR or commit named in a sentence about a bug.
+ * and, in a PR that fixes something, each PR or commit a sentence about a bug names as its cause.
  */
 export function refsOf(title: string, body: string): Ref[] {
   const out: Ref[] = [];
@@ -186,21 +210,23 @@ export function refsOf(title: string, body: string): Ref[] {
   };
   if (REVERT_TITLE.test(title)) {
     for (const s of sentences(body).filter((s) => /\breverts?\b/i.test(s))) {
-      for (const pr of prRefs(s)) add({ how: "revert", pr });
-      for (const sha of shaRefs(s)) add({ how: "revert", sha });
+      for (const r of prRefs(s)) add({ how: "revert", pr: r.pr });
+      for (const r of shaRefs(s)) add({ how: "revert", sha: r.sha });
     }
   }
   for (const m of body.matchAll(EXPLICIT)) {
     const line = m[1] ?? "";
-    for (const pr of prRefs(line)) add({ how: "fix", pr });
-    for (const sha of shaRefs(line)) add({ how: "fix", sha });
+    for (const r of prRefs(line)) add({ how: "fix", pr: r.pr });
+    for (const r of shaRefs(line)) add({ how: "fix", sha: r.sha });
     for (const o of line.matchAll(ORDER_REF)) add({ how: "fix", order: o[1]! });
   }
-  if (!REVERT_TITLE.test(title) && (FIX_TITLE.test(title) || /^[\s*_]*bug\b[*_]*:/im.test(body))) {
+  const statesBug = /^[\s*_]*bug\b[*_]*:/im;
+  if (!REVERT_TITLE.test(title) && (FIX_TITLE.test(title) || statesBug.test(body))) {
     for (const s of sentences(`${title}\n${body}`)) {
       if (!BUG_WORDS.test(s) || /^[\s>*_-]*fixes a bug from\b/i.test(s)) continue;
-      for (const pr of prRefs(s)) add({ how: "fix", pr });
-      for (const sha of shaRefs(s)) add({ how: "fix", sha });
+      const bug = statesBug.test(s);
+      for (const r of prRefs(s)) if (culprit(s, r.at, r.end, bug)) add({ how: "fix", pr: r.pr });
+      for (const r of shaRefs(s)) if (culprit(s, r.at, r.end, bug)) add({ how: "fix", sha: r.sha });
     }
   }
   return out;
