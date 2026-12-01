@@ -201,6 +201,7 @@ import m197 from "../hub/store/migrations/202611270043_task_steps.sql" with { ty
 import m198 from "../hub/store/migrations/202612011200_app_builds.sql" with { type: "text" };
 import m199 from "../hub/store/migrations/202612011300_review_metrics.sql" with { type: "text" };
 import m200 from "../hub/store/migrations/202612011301_review_level.sql" with { type: "text" };
+import m201 from "../hub/store/migrations/202612011302_review_level.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -404,4 +405,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612011200_app_builds", sql: m198 },
   { name: "202612011300_review_metrics", sql: m199 },
   { name: "202612011301_review_level", sql: m200 },
+  { name: "202612011302_review_level", sql: m201 },
 ];
