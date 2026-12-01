@@ -2,7 +2,7 @@
 // made it, when it was archived, its bot's color and shape, who merges its PRs, by which risk rules and how (its merge
 // mode), and the card it pays with. Every project is everyone's on its hub (D491): `only_me` and `owner_person` are no longer read.
 import type { Database } from "bun:sqlite";
-import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type ProjectCreator, type RiskRules, type ProjectRef, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
+import { botLookOf, type BotColor, type BotShape, type Merger, type MergeMode, type ProjectCreator, type ReviewLevel, type RiskRules, type ProjectRef, type ProjectSite, type Timestamp } from "../../shared/contracts.ts";
 import { isoMs } from "../store/time.ts";
 import { DEFAULT_RISK_RULES } from "../train/merge_rules.ts";
 
@@ -22,6 +22,8 @@ export type Kept = {
   merges?: "fleetd";
   /** Its PRs merge, then verify; absent: test, then merge, the default. */
   mergeMode?: "verify_after";
+  /** How deeply the train reviews its PRs; absent from a project with no row of its own: auto. */
+  review?: ReviewLevel;
 };
 
 type KeptRow = {
@@ -34,18 +36,19 @@ type KeptRow = {
   issue_orders: number | null;
   merges: string | null;
   merge_mode: string | null;
+  review_level: string | null;
 };
 
 /** Undefined for a project with no row of its own. */
 export function kept(db: Database, r: ProjectRef): Kept | undefined {
   const row = db
     .query<KeptRow, [string, string]>(
-      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, chat_tags, issue_orders, merges, merge_mode FROM project_settings
+      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, chat_tags, issue_orders, merges, merge_mode, review_level FROM project_settings
          WHERE machine_id = ? AND project_id = ?`,
     )
     .get(r.machineId, r.projectId);
   if (!row) return undefined;
-  const out: Kept = {};
+  const out: Kept = { review: levelOf(row.review_level) };
   if (row.created_by_key !== null) out.createdBy = { keyId: row.created_by_key, name: row.created_by_name ?? "" };
   if (row.archived_ms !== null) out.archivedAt = isoMs(row.archived_ms);
   if (row.avatar_color !== null) out.avatarColor = row.avatar_color;
@@ -109,6 +112,41 @@ export function setMergeMode(db: Database, r: ProjectRef, mode: MergeMode): void
     `INSERT INTO project_settings (machine_id, project_id, merge_mode) VALUES (?1, ?2, ?3)
          ON CONFLICT (machine_id, project_id) DO UPDATE SET merge_mode = excluded.merge_mode`,
   ).run(r.machineId, r.projectId, mode === "verify_after" ? "verify_after" : null);
+}
+
+/** A row's `review_level`: NULL is auto, the default for a bot made since the review level was a setting. */
+const levelOf = (v: string | null | undefined): ReviewLevel => (v === "standard" || v === "thorough" ? v : "auto");
+
+/** How deeply the train reviews the project's PRs: auto for a project with no row of its own, as a new one has none. */
+export function reviewLevelOf(db: Database, r: ProjectRef): ReviewLevel {
+  const row = db
+    .query<{ v: string | null }, [string, string]>("SELECT review_level AS v FROM project_settings WHERE machine_id = ? AND project_id = ?")
+    .get(r.machineId, r.projectId);
+  return levelOf(row?.v);
+}
+
+/** Sets how deeply the train reviews the project's PRs; auto, the default, is kept as none. */
+export function setReviewLevel(db: Database, r: ProjectRef, level: ReviewLevel): void {
+  db.query(
+    `INSERT INTO project_settings (machine_id, project_id, review_level) VALUES (?1, ?2, ?3)
+         ON CONFLICT (machine_id, project_id) DO UPDATE SET review_level = excluded.review_level`,
+  ).run(r.machineId, r.projectId, level === "auto" ? null : level);
+}
+
+/** The profile a person picked for the project's second opinion; undefined: fleetd picks it. */
+export function reviewSecondOf(db: Database, r: ProjectRef): string | undefined {
+  const row = db
+    .query<{ v: string | null }, [string, string]>("SELECT review_second AS v FROM project_settings WHERE machine_id = ? AND project_id = ?")
+    .get(r.machineId, r.projectId);
+  return row?.v ?? undefined;
+}
+
+/** Sets the profile of the project's second opinion; undefined drops the pick, so fleetd picks it again. */
+export function setReviewSecond(db: Database, r: ProjectRef, profile: string | undefined): void {
+  db.query(
+    `INSERT INTO project_settings (machine_id, project_id, review_second) VALUES (?1, ?2, ?3)
+         ON CONFLICT (machine_id, project_id) DO UPDATE SET review_second = excluded.review_second`,
+  ).run(r.machineId, r.projectId, profile ?? null);
 }
 
 /** Sets who merges the project's PRs; people, the default, is kept as none. */

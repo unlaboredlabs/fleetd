@@ -195,6 +195,7 @@ function withRepos(conn: Database, stored: ProjectSummary): ProjectSummary {
     issueOrders: _issueOrders,
     merges: _merges,
     mergeMode: _mergeMode,
+    review: _review,
     icon: _icon,
     ...project
   } = stored;
@@ -212,6 +213,8 @@ function withRepos(conn: Database, stored: ProjectSummary): ProjectSummary {
   // A project with no row of its own is new: people merge its PRs.
   out.merges = kept.merges ?? "people";
   if (kept.mergeMode !== undefined) out.mergeMode = kept.mergeMode;
+  // A project with no row of its own is new: auto.
+  out.review = kept.review ?? "auto";
   const picture = avatar.of(conn, r);
   if (picture !== undefined) out.avatar = picture;
   out.icon = icon.of(conn, r);
@@ -231,6 +234,7 @@ function nodeRow(machineId: MachineId, project: ProjectSummary): ProjectSummary 
     issueOrders: _issueOrders,
     merges: _merges,
     mergeMode: _mergeMode,
+    review: _review,
     icon: _icon,
     ...row
   } = project;

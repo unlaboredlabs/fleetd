@@ -144,7 +144,7 @@ test("bots keep the node's report and wear what the hub keeps of them", () => {
 
   const app = { machineId: "devbox", projectId: "app" };
   // Made since Who merges came, with no settings of its own: people merge its PRs.
-  expect(store.projectGet(app)).toEqual({ ...project("app", "2026-10-17T10:00:00.000Z"), icon: derived(app), merges: "people" });
+  expect(store.projectGet(app)).toEqual({ ...project("app", "2026-10-17T10:00:00.000Z"), icon: derived(app), merges: "people", review: "auto" });
 
   // Its maker, archive, picture and icon come from the hub's rows; a former Only me project's mark and owner are no
   // longer read (D491).
@@ -159,6 +159,7 @@ test("bots keep the node's report and wear what the hub keeps of them", () => {
     avatar: "abc",
     icon: { face: "joy", color: "sun" },
     merges: "people",
+    review: "auto",
   });
 
   // A project bound to a repo gets its own repo row, and a checkout another holds is left out of what people see.

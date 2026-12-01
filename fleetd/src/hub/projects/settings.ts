@@ -26,6 +26,7 @@ import type {
   ProjectSummary,
   ProjectWorktrees,
   RepoId,
+  ReviewLevel,
   RepoName,
   UpToDateRule,
   WorktreeSetup,
@@ -50,6 +51,8 @@ import {
   issueOrdersOn,
   mergeModeOf,
   mergesOf,
+  reviewLevelOf,
+  reviewSecondOf,
   riskRulesOf,
   setAvatarColor,
   setAvatarShape,
@@ -57,8 +60,12 @@ import {
   setIssueOrders,
   setMergeMode,
   setMerges,
+  setReviewLevel,
+  setReviewSecond,
   setRiskRules,
 } from "../project_lead/store.ts";
+import { profiles } from "./profiles.ts";
+import { choices, LEVEL_ORDER, LEVEL_WORDS, secondOpinion } from "../reviews/second.ts";
 import { leadWakes } from "../leads/seams.ts";
 import { FLEETD_MERGES_NOW, PEOPLE_MERGE_NOW } from "../train/notes.ts";
 import { trainArea } from "../train/index.ts";
@@ -282,6 +289,7 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
   if (worktrees) delete worktrees.signinsKept;
   const setup = s.setupIn(r, repo?.repoId) ?? setupOf(undefined);
   const upToDate = upToDateRules(hub, r);
+  const workspaceProfiles = profiles(hub).list();
   const shared = mergeShared(hub, r);
   return {
     machineId: r.machineId,
@@ -293,6 +301,8 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
     mergeRules: riskRulesOf(hub.db.conn, r),
     ...(upToDate.length > 0 ? { upToDate } : {}),
     ...(shared ? { mergeShared: shared } : {}),
+    secondOpinion: secondOpinion(workspaceProfiles, reviewSecondOf(hub.db.conn, r)),
+    secondOpinionChoices: choices(workspaceProfiles).map((p) => p.name),
     setup,
     ...(worktrees ? { worktrees } : {}),
     ...(worktreesUnknown !== undefined ? { worktreesUnknown } : {}),
@@ -513,6 +523,48 @@ async function upToDateOff(hub: Hub, caller: Caller, r: ProjectRef, repo: string
   announce(hub, r, `${repo} no longer requires branches to be up to date`, { upToDateOff: name });
 }
 
+/**
+ * How deeply the train reviews the project's PRs from now on: any level for a person, only a deeper one for a lead.
+ * The train reads it as each PR enters review. Tells every app; false when it already was.
+ */
+export function setReview(hub: Hub, caller: Caller, project: ProjectSummary, level: ReviewLevel): boolean {
+  if (!LEVEL_ORDER.includes(level)) throw new ToolError("invalid", `${level as string} isn't a review level.`, "Give standard, auto or thorough.");
+  const r = { machineId: project.machineId, projectId: project.projectId };
+  const now = reviewLevelOf(hub.db.conn, r);
+  if (now === level) return false;
+  if (!isHuman(caller) && LEVEL_ORDER.indexOf(level) < LEVEL_ORDER.indexOf(now)) {
+    throw new ToolError("forbidden", `Only a person makes a bot's review lighter (${LEVEL_WORDS[now]} to ${LEVEL_WORDS[level]}).`, "Ask the person to pick it in the bot's settings.");
+  }
+  setReviewLevel(hub.db.conn, r, level);
+  announce(hub, r, `${project.title}'s review is ${LEVEL_WORDS[level]} now, by ${whoOf(caller)}`, { review: level, ...(caller.person ? { by: caller.person } : {}) });
+  return true;
+}
+
+/** The profile the project's second opinion runs on from now on, a person's pick only; undefined: fleetd picks it. */
+export function setSecondOpinion(hub: Hub, caller: Caller, project: ProjectSummary, profile: string | undefined): void {
+  if (!isHuman(caller)) throw new ToolError("forbidden", "Only a person picks a bot's second opinion.", "Ask the person to pick it in the bot's settings.");
+  const r = { machineId: project.machineId, projectId: project.projectId };
+  if (profile !== undefined) {
+    const options = choices(profiles(hub).list()).map((p) => p.name);
+    if (!options.includes(profile)) {
+      const fix = options.length > 0 ? `Pick one of ${options.join(", ")}.` : "Add a profile on another provider first.";
+      throw new ToolError("invalid", `${profile} can't give a second opinion: it isn't a usable profile on another provider than the reviewer's.`, fix);
+    }
+  }
+  if (reviewSecondOf(hub.db.conn, r) === profile) return;
+  setReviewSecond(hub.db.conn, r, profile);
+  const said = profile === undefined ? "fleetd picks its second opinion again" : `its second opinion runs on ${profile} now`;
+  announce(hub, r, `${project.title}: ${said}, by ${whoOf(caller)}`, { reviewSecondOpinion: profile ?? null, ...(caller.person ? { by: caller.person } : {}) });
+}
+
+/** What a change of the review level means, as a call's `next`. */
+export const reviewNext = (level: ReviewLevel) =>
+  level === "standard"
+    ? "Each PR gets one reviewer, as before."
+    : level === "auto"
+      ? "Each PR gets its reviewer; the ones the train finds risky also get a breaker and a second opinion side by side."
+      : "Each PR gets its reviewer, a breaker and a second opinion side by side.";
+
 /** What a change of who merges means, as a call's `next`. */
 export const whoMergesNext = (merges: Merger) =>
   merges === "people"
@@ -535,7 +587,15 @@ export function register(tools: Registry): void {
     const project = store(hub).projectGet(r);
     if (!project) throw unknownProject(r);
     const repo = repoNamed(hub, r, input.repo);
-    const merging = input.merges !== undefined || input.mergeRules !== undefined || input.mergeMode !== undefined || input.upToDateOff !== undefined;
+    const merging =
+      input.merges !== undefined ||
+      input.mergeRules !== undefined ||
+      input.mergeMode !== undefined ||
+      input.upToDateOff !== undefined ||
+      // How deeply its PRs are reviewed guards what merges, as who merges does.
+      input.review !== undefined ||
+      input.reviewSecondOpinion !== undefined ||
+      input.reviewSecondOpinionAuto !== undefined;
     // Checked before anything changes, so a refused call changes nothing.
     if (merging) requireBotAdmin(hub, caller, r, "merges");
     if (input.title !== undefined && input.title !== project.title) await rename(hub, project, input.title);
@@ -558,6 +618,9 @@ export function register(tools: Registry): void {
     if (input.mergeRules !== undefined) setRules(hub, caller, project, input.mergeRules);
     if (input.mergeMode !== undefined) setHowItMerges(hub, caller, project, input.mergeMode);
     if (input.upToDateOff !== undefined) await upToDateOff(hub, caller, r, input.upToDateOff);
+    if (input.review !== undefined) setReview(hub, caller, project, input.review);
+    if (input.reviewSecondOpinionAuto === true) setSecondOpinion(hub, caller, project, undefined);
+    else if (input.reviewSecondOpinion !== undefined) setSecondOpinion(hub, caller, project, input.reviewSecondOpinion);
     if (input.setup !== undefined) projectSettings(hub).setSetupIn(r, repo?.repoId, input.setup);
     // A self-hosted hub's bots run on their machine: there is no computer to pick (an app made for fleetd's cloud may
     // still send one).
@@ -572,6 +635,8 @@ export function register(tools: Registry): void {
       next = whoMergesNext(input.merges);
     } else if (input.mergeMode !== undefined && input.setup === undefined && input.title === undefined) {
       next = mergeModeNext(input.mergeMode);
+    } else if (input.review !== undefined && input.setup === undefined && input.title === undefined) {
+      next = reviewNext(input.review);
     } else if (input.mergeRules !== undefined && input.setup === undefined && input.title === undefined) {
       next = "The merge train reads these rules before its next merge of the bot's PRs.";
     } else if (input.setup !== undefined && !isEmptySetup(input.setup) && !link(hub).can(m, CAP_WORKTREE_SETUP)) {

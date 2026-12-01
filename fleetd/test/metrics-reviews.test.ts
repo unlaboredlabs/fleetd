@@ -8,6 +8,7 @@ import { findingsOf, outcomeOf, refsOf, summaryFindings } from "../src/hub/metri
 import type { BlobKey, PrText, ReviewsGitHub } from "../src/hub/metrics/escapes_github.ts";
 import { pass } from "../src/hub/metrics/escapes_store.ts";
 import * as store from "../src/hub/metrics/store.ts";
+import { setReviewLevel } from "../src/hub/project_lead/store.ts";
 import { write } from "../src/hub/time/store.ts";
 import { DAY, HOUR, MIN, NOW, REPO, admin, done, get, hub, ms, sql, type H } from "./metrics-helpers.ts";
 
@@ -154,6 +155,8 @@ const FILE = ["import x", "", "export function go() {", "  return broken();", "}
 test("the fold records each merged PR's reviews and findings, and the escapes later PRs and the train find", async () => {
   const { hub: h } = hub();
   const now = ms(NOW);
+  // A bot from before the Review setting: migrated to Standard (a bot with no settings row is on Auto).
+  setReviewLevel(h.db.conn, { machineId: "devbox", projectId: "web" }, "standard");
   // #11: blocked once on src/a.ts:4, the writer fixed it; reverted by the train later.
   merged(h, 1, 11, now - 3 * DAY, SHA("1"), "Checkout total");
   reviewed(h, 1, 1, 11, SHA("a"), { blocking: 1, nonBlocking: 1, summary: "Blocking\n1. src/a.ts:4 returns broken\n\nNon-blocking\n- src/b.ts:2 naming" }, { tokens: 40_000 });
