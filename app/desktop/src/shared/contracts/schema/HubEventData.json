@@ -2816,6 +2816,10 @@
           "$ref": "#/$defs/ProjectInspect",
           "description": "Long lists are cut so the event fits the log's 2 KB of data; `project_add` with `dryRun` returns them whole."
         },
+        "intro": {
+          "description": "Made with `intro`: its lead's first turn reads the repo, once it can start (a held one starts when its machine can run Claude).",
+          "type": "boolean"
+        },
         "path": {
           "type": "string"
         },

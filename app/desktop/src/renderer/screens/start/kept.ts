@@ -3,12 +3,27 @@
 import { useEffect, useState } from "react";
 import { onWeb } from "../../src/web";
 import { parseHash, type Screen } from "../shell/routes";
+import { billingReturnOf, withoutBillingReturn } from "../../../shared/billing";
 import { githubReturnOf, withoutGithubReturn, type GithubReturn } from "./model";
 
 /** What this browser keeps for a team: GitHub skipped (or asked of an owner), and Skip for now pressed. */
 export interface Kept {
   readonly github?: "skipped" | "requested";
   readonly later?: true;
+  /** The repo picked on Get started (`owner/name`), or "" to start without one: kept across GitHub's and Stripe's trips. */
+  readonly repo?: string;
+  /** A computer of the person's own asked for instead of fleetd's computers. */
+  readonly own?: true;
+  /** The plan picked on Start, by its key. */
+  readonly plan?: string;
+  /** Start was pressed and Stripe's checkout opened: back with `?billing=paid`, the bot starts by itself. */
+  readonly starting?: true;
+  /** The model's provider picked on Get started; none: the one already connected. */
+  readonly model?: "claude" | "google";
+  /** The model step opened again with Change. */
+  readonly modelOpen?: true;
+  /** The cloud's model sign-in left until after Start's checkout. */
+  readonly modelLater?: true;
 }
 
 const keyOf = (hub: string) => `fleetd.start.${hub}`;
@@ -17,10 +32,17 @@ export const readKept = (hub: string): Kept => {
   try {
     const raw: unknown = JSON.parse(window.localStorage.getItem(keyOf(hub)) ?? "{}");
     if (typeof raw !== "object" || raw === null) return {};
-    const { github, later } = raw as Record<string, unknown>;
+    const { github, later, repo, own, plan, starting, model, modelOpen, modelLater } = raw as Record<string, unknown>;
     return {
       ...(github === "skipped" || github === "requested" ? { github } : {}),
       ...(later === true ? { later } : {}),
+      ...(typeof repo === "string" && repo.length <= 200 ? { repo } : {}),
+      ...(own === true ? { own } : {}),
+      ...(typeof plan === "string" && plan.length <= 32 ? { plan } : {}),
+      ...(starting === true ? { starting } : {}),
+      ...(model === "claude" || model === "google" ? { model } : {}),
+      ...(modelOpen === true ? { modelOpen } : {}),
+      ...(modelLater === true ? { modelLater } : {}),
     };
   } catch {
     return {};
@@ -68,6 +90,12 @@ export const forgetSkips = (): void => skippedHere.clear();
  */
 export const hasStart = (hub: { readonly cloud?: boolean | undefined; readonly codePaired?: true | undefined }): boolean => hub.cloud === true && (onWeb() || hub.codePaired !== true);
 
+/**
+ * Whether a workspace opens on Get started for its owners and admins: a cloud team's (hasStart), and a self-hosted
+ * workspace's, whose steps are the same three on its own machine (state.ts's self path).
+ */
+export const startsHere = (hub: { readonly cloud?: boolean | undefined; readonly codePaired?: true | undefined }): boolean => hasStart(hub) || hub.cloud !== true;
+
 /** Where Get started is for this team. */
 export const startScreen = (hub: string): Screen => ({
   id: "start",
@@ -111,4 +139,19 @@ export const sawSetupReturn = (): void => {
 export const resetReturn = (): void => {
   returned = undefined;
   setupSeen = false;
+};
+
+let billingBack: "paid" | "cancelled" | null | undefined;
+
+/**
+ * What Stripe's checkout came back with (`?billing=paid` or `cancelled`), when it came back to Get started: read once
+ * per page load and cleaned from the address at once, so a reload doesn't say it again. Billing's own page reads its
+ * own way back; a checkout opened from here always comes back here.
+ */
+export const takeBillingBack = (): "paid" | "cancelled" | null => {
+  if (billingBack !== undefined) return billingBack;
+  const said = billingReturnOf(window.location.search);
+  billingBack = said !== null && parseHash(window.location.hash).id === "start" ? said : null;
+  if (billingBack !== null) window.history.replaceState(window.history.state, "", `${window.location.pathname}${withoutBillingReturn(window.location.search)}${window.location.hash}`);
+  return billingBack;
 };

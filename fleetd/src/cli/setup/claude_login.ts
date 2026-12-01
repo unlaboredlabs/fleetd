@@ -1,7 +1,7 @@
 // `claude auth login` in `fleetd init`, on a terminal of its own rather than the person's: handed the terminal, its
 // "Paste code here" prompt never ends (each Enter says "Invalid code" again; Ctrl-D, Esc and Ctrl-C are ignored).
 // fleetd prints its link and takes the code at a prompt of its own: an empty Enter says what to do once, a second
-// one or Ctrl-D skips the login, which the Claude step at the end can still do.
+// one or Ctrl-D skips the login, which the app's Get started can still do (Connect a model).
 import { Logins } from "../../node/runner/login.ts";
 import type { Checklist } from "./checklist.ts";
 import type { Ui } from "./wizard.ts";
@@ -48,7 +48,7 @@ export async function claudeLogin(ui: Ui, list: Checklist, argv: string[], here:
         }
         if (told) return false;
         told = true;
-        list.note("No code yet: paste the code the page shows once you've signed in, or press Enter again to skip (the Claude step at the end has other ways).");
+        list.note("No code yet: paste the code the page shows once you've signed in, or press Enter again to skip (the app's Get started has other ways to connect a model).");
         continue;
       }
       try {

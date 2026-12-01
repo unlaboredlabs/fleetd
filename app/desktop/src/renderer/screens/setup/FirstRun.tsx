@@ -11,7 +11,8 @@ import { useHub, useToolQuery } from "../../src/data/react";
 import { useHubRole, useServes } from "../admin/role";
 import { GetStarted } from "../onboarding";
 import { navigate, useRoute } from "../shell/navigation";
-import { hasStart, skipped, startScreen, useKept } from "../start/kept";
+import { parseHash } from "../shell/routes";
+import { hasStart, skipped, startScreen, startsHere, useKept } from "../start/kept";
 import { useRunsNothing } from "../start/runs";
 import { ConnectComputer, whereOpen } from "./ConnectComputer";
 import { useFreshSetup, Welcome } from "./SetupScreen";
@@ -27,7 +28,9 @@ export function FirstRun({ onAddProject }: { onAddProject: () => void }) {
   const setup = useToolQuery("setup_list", noInput, { enabled: steps });
   const hub = useHub();
   // The account's cloud teams have Get started instead, Skip for now included: a team paired with a code, its owner.
-  const started = hasStart(hub);
+  // A self-hosted workspace's owners and admins too: the same three steps on its own machine, not setup's checklist,
+  // whose steps wait in Settings › Workspace › Setup until they're needed.
+  const started = hasStart(hub) || (startsHere(hub) && role.administers);
   const cloud = hub.cloud === true && !started && hub.invited !== true && role.me?.role === "owner";
   const idle = useRunsNothing();
   // Once shown, Where agents run stays until the person moves on, so what joins (a computer, or the hub's runner for
@@ -39,14 +42,21 @@ export function FirstRun({ onAddProject }: { onAddProject: () => void }) {
   const kept = useKept(hub.id).later === true;
   const later = kept && (idle === false || skipped(hub.id));
   // Settings opened by its address (Stripe's way back to Billing, a link) stays open: Get started is behind it.
-  const settings = useRoute().id === "settings";
+  const route = useRoute();
+  const settings = route.id === "settings";
   const starts = started && !settings;
   // Nothing until the team has said which, where it decides what opens.
   const asking = idle === undefined && ((starts && kept && !later) || (cloud && role.administers && !connecting));
   const start = starts && !later && !asking;
   useEffect(() => {
-    if (start) navigate(startScreen(hub.id), { replace: true });
-  }, [start, hub.id]);
+    if (!start) return;
+    // Only from this workspace's own home: an answer that comes late never pulls the person back from another
+    // workspace (or screen) they opened since. Checked again at each move (`route`), so a screen that only reaches
+    // this home after the answer (a stale route sent home) still goes on to Get started.
+    const now = parseHash(window.location.hash);
+    if (now.id !== "home" || (now.at !== undefined && now.at !== hub.id)) return;
+    navigate(startScreen(hub.id), { replace: true });
+  }, [start, hub.id, route]);
   if (start || asking) return null;
   if (!connecting && cloud && role.administers && idle === true) setConnecting(true);
   if (connecting) return <ConnectComputer onAddProject={onAddProject} />;

@@ -13,6 +13,7 @@ import type { Caller, Registry } from "../api/registry.ts";
 import type { RunnerInfo } from "../../shared/sessions.ts";
 import { claudeAccountOverride } from "../doctor/checks.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
+import { resumeAllIntros } from "../projects/intro.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { accountKey, ClaudeAccountStore } from "./index.ts";
@@ -206,6 +207,8 @@ export async function testAccount(hub: Hub, account: ClaudeAccount, held: Claude
     const sub = s.subscription(account.personId);
     if (sub) s.putSubscription(account.personId, { ...sub, lastTest: tried });
   }
+  // A new bot's intro held for want of a working Claude starts now.
+  if (ok) void resumeAllIntros(hub).catch((error) => console.warn("intros: not started:", error));
   return tried;
 }
 

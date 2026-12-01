@@ -4,7 +4,7 @@
 // its own hub, whose calls go to that hub only.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HubFrame } from "../../../shared/hub";
 import type { HubEntry } from "../../../shared/hubs";
 import { createHubSet } from "../../src/data/hubs";
@@ -157,6 +157,20 @@ const mount = async (entries: HubEntry[]) => {
 };
 
 const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
+/**
+ * Settles until `done` holds, at most 2 s: for what the hub's answers decide, which the data layer hands the screens on
+ * its next frame (queries.ts nextFrame, a frame or its 100 ms fallback), so no fixed number of ticks covers it on a busy
+ * machine. The assertions after it say what was expected.
+ */
+const until = async (done: () => boolean) => {
+  const end = performance.now() + 2000;
+  while (!done() && performance.now() < end) await act(() => new Promise((r) => setTimeout(r, 5)));
+};
+// The shell loads the first run as a chunk of its own (Shell.tsx's lazy FirstRun): loaded once here first, so no test
+// depends on how long its cold compile takes (22 ms on an idle devbox, against settle's ticks of about 1 ms).
+beforeAll(async () => {
+  await import("../setup/FirstRun");
+});
 /** The sidebar's bots, by name, in order (each named by one of `names`); not the next hub's, sliding in beside them. */
 const bots = (...names: string[]) =>
   [...host.querySelectorAll<HTMLElement>("nav[aria-label='Sidebar'] [data-reorder-row] button")].filter((b) => b.closest("[inert]") === null).flatMap((b) => names.filter((n) => b.textContent.startsWith(n)).slice(0, 1));
@@ -440,14 +454,17 @@ it("switches to a hub's home when the chat last open on it is gone, and to Get s
   expect(streaming()).toBe("a1b2:ledger");
   pickHub("Studio");
   await settle();
-  expect(currentRoute()).toMatchObject({ id: "home", at: "c3d4" });
-  expect(host.querySelector('[data-screen="home.empty"]')).not.toBeNull();
+  // hub_info's answer (who administers Studio) reaches the screen on the data layer's next frame, not the next tick.
+  await until(() => currentRoute().id !== "home");
+  // Studio, self-hosted with no bot: its owner's home goes on to Get started.
+  expect(currentRoute()).toMatchObject({ id: "start", at: "c3d4" });
+  expect(host.querySelector("[data-screen^='chat']")).toBeNull();
   expect(streaming()).toBeNull();
 });
 
 describe("a bot the workspace doesn't list (W890)", () => {
   const OTHER = "#/project/hosted/9e95bb40-7023-4211-b29d-e790a41455c8";
-  const screenOf = () => host.querySelector<HTMLElement>("[data-screen^='chat'], [data-screen='home.empty']")?.dataset["screen"] ?? null;
+  const screenOf = () => host.querySelector<HTMLElement>("[data-screen^='chat'], [data-screen='home.empty'], [data-screen^='start.']")?.dataset["screen"] ?? null;
 
   it("opens a new, empty workspace on Get started, never another workspace's bot kept in the address", async () => {
     window.location.hash = OTHER;
@@ -457,9 +474,10 @@ describe("a bot the workspace doesn't list (W890)", () => {
       hub("hub").send(empty);
     });
     await settle();
-    await settle();
-    expect(window.location.hash).toBe("#/");
-    expect(screenOf()).toBe("home.empty");
+    await until(() => window.location.hash !== OTHER && window.location.hash !== "#/");
+    // A self-hosted workspace's owner with no bot yet: Get started (screens/start).
+    expect(window.location.hash).toBe("#/start");
+    expect(screenOf() ?? "").not.toMatch(/^chat/u);
     expect(host.textContent).not.toContain("removed");
     // Its chat, asked for before the workspace's list came, is closed, and it was never kept as the workspace's last.
     expect(streaming()).toBeNull();
@@ -500,8 +518,9 @@ describe("a bot the workspace doesn't list (W890)", () => {
     // On Studio, which has no bot: Get started.
     await open("#/project/laptop/billing?at=c3d4");
     await settle();
-    expect(currentRoute()).toMatchObject({ id: "home", at: "c3d4" });
-    expect(screenOf()).toBe("home.empty");
+    await until(() => currentRoute().id === "start");
+    expect(currentRoute()).toMatchObject({ id: "start", at: "c3d4" });
+    expect(screenOf() ?? "").not.toMatch(/^chat/u);
     expect(streaming()).toBeNull();
   });
 
@@ -522,8 +541,9 @@ describe("a bot the workspace doesn't list (W890)", () => {
     await settle();
     await open("#/?at=c3d4");
     await settle();
-    expect(currentRoute()).toMatchObject({ id: "home", at: "c3d4" });
-    expect(screenOf()).toBe("home.empty");
+    await until(() => currentRoute().id === "start");
+    expect(currentRoute()).toMatchObject({ id: "start", at: "c3d4" });
+    expect(screenOf() ?? "").not.toMatch(/^chat/u);
     expect(streaming()).toBeNull();
   });
 
@@ -912,6 +932,8 @@ it("picks a hub with no bot and no machine in Adds to, and keeps it there", asyn
 
 it("opens New bot on the hub on view, from the sidebar's +, the palette and a link, with that hub's machine", async () => {
   window.localStorage.setItem("fleetd.lastProject", "devbox/storefront");
+  // Acme's owner went past Get started (Skip for now), so its home stays on screen with the sidebar's +.
+  window.localStorage.setItem("fleetd.start.a1b2", JSON.stringify({ later: true }));
   fake.of("hub").discover = { machines: [{ machineId: "devbox", online: true, cloneRoot: "/home/d/src", projectsRoot: "/home/d/fleetd/projects", repos: [] }], github: { owners: [], repos: [] }, best: "devbox" };
   fake.of("a1b2").discover = { machines: [{ machineId: "laptop", online: true, cloneRoot: "/home/l/src", projectsRoot: "/home/l/fleetd/projects", repos: [] }], github: { owners: [], repos: [] }, best: "laptop" };
   await mount([

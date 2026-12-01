@@ -2936,8 +2936,8 @@ export const screens: readonly Screen[] = [
     },
   },
   // A link to a bot the hub doesn't have (here, a hub with none) goes to its home (W890; chat~removed has a bot removed
-  // while open, which says so).
-  { id: "home.empty", route: CHAT, fixtures: ["empty"], variant: "missing" },
+  // while open, which says so): on an empty workspace its admin's home is Get started.
+  { id: "start", route: CHAT, fixtures: ["empty"], variant: "missing" },
   // A5 (F5): the two inline items, every state: the masked secret field, the exact command with Approve / Deny, open
   // again after the node was offline; answered ones folded to one line (saved, not needed, ran, ran with an error,
   // not run, denied, running).
@@ -3264,8 +3264,8 @@ export const screens: readonly Screen[] = [
     open: (page) => expect(page.getByText("Pull requests show once you’re connected.")).toBeVisible(),
   },
   { id: "prs", route: PRS, fixtures: ["typical"], variant: "narrow", sizes: ["narrow"] },
-  // ...its PRs too: the hub's home, no panel of a bot it doesn't have (W890).
-  { id: "home.empty", route: PRS, fixtures: ["empty"], variant: "missing-prs" },
+  // ...its PRs too: the hub's home (Get started here), no panel of a bot it doesn't have (W890).
+  { id: "start", route: PRS, fixtures: ["empty"], variant: "missing-prs" },
   {
     id: "prs",
     route: CHAT,
@@ -3319,17 +3319,24 @@ export const screens: readonly Screen[] = [
   },
   { id: "prs.detail", route: PR(13), fixtures: ["prs-heavy"], variant: "changes", open: openChanges },
   // F1: the frame (top bar, sidebar of projects) around #/, which opens the last project's chat (the first one on a
-  // fresh install), and the connection states it shows. With no projects, #/ offers to add one (home.empty).
+  // fresh install), and the connection states it shows. With no projects, #/ opens Get started for an admin.
   {
     id: "shell",
     route: "#/",
     fixtures: ["empty", "typical", "many-agents", "long-text", "hub-unreachable", "pairing-failed", "node-too-old", "offline-held"],
   },
-  { id: "home.empty", route: "#/", fixtures: ["empty"] },
+  // An empty workspace opens Get started for its admin; Skip for now leaves the plain home, which offers to add a bot.
+  { id: "start", route: "#/", fixtures: ["empty"], variant: "first-run" },
+  {
+    id: "home.empty",
+    route: "#/",
+    fixtures: ["empty"],
+    open: (page) => page.getByRole("button", { name: "Skip for now" }).click(),
+  },
   // W890: an address kept from another workspace or account, naming a bot this one doesn't have, never opens it: an
   // empty workspace lands on its own home (Get started, or Where agents run on a new cloud team), one with bots on its
   // home bot, never "This bot was removed".
-  { id: "home.empty", route: STRAY_BOT, fixtures: ["empty"], variant: "stray" },
+  { id: "start", route: STRAY_BOT, fixtures: ["empty"], variant: "stray" },
   { id: "setup.machine", route: STRAY_BOT, fixtures: ["cloud-connect"], variant: "stray" },
   { id: "chat", route: STRAY_BOT, fixtures: ["typical"], variant: "stray" },
   // Settings opened from the sidebar opens as a sheet over it; closing it returns focus to the control that opened it.
@@ -3488,72 +3495,54 @@ export const screens: readonly Screen[] = [
       await page.getByText(/^Connecting this computer|^Couldn't open a terminal/u).waitFor({ timeout: 10_000 });
     },
   },
-  // Get started (screens/start), fleetd cloud's first run in the web app, on its sample views (the page itself reads the
-  // team's state, which the dom tests cover): a new team's steps (where agents run, its own machine free beside
-  // fleetd's computers with Tailscale under those, Claude with its key and endpoint or a computer's login, GitHub, a
-  // bot), and a teammate's (the team's bots, their own GitHub). Shot at the narrow size too: a browser can be any width.
+  // Get started (screens/start), the first run on a fleetd cloud team and a self-hosted workspace, on its sample views
+  // (the page itself reads the workspace's state, which the dom tests cover): a repo (GitHub's trip, or the machine's
+  // checkouts), a model (Claude and Antigravity side by side, each way in with its test, its sign-in, or after the
+  // checkout), Start (who merges, the plans, the business checkout, a computer of their own), and a teammate's page.
+  // Shot at the narrow size too: a browser can be any width.
   ...Object.entries({
-    computer: "computer",
-    "computer-own": "computer",
-    "computer-desktop": "computer",
-    "computer-desktop-opened": "computer",
-    unusable: "computer",
-    offline: "computer",
-    "hosted-failed": "computer",
-    "computers-held": "computer",
-    "claude-key": "claude",
-    claude: "claude",
-    "claude-code": "claude",
-    "claude-blocked": "claude",
-    github: "github",
-    "github-waiting": "github",
-    "github-failed": "github",
-    project: "project",
-    "project-skipped": "project",
-    "project-none": "project",
-    "project-truncated": "project",
-    "project-adding": "project",
+    repo: "repo",
+    "repo-waiting": "repo",
+    "repo-declined": "repo",
+    "repo-requested": "repo",
+    "repo-pick": "repo",
+    "repo-truncated": "repo",
+    "repo-none": "repo",
+    "self-repo": "repo",
+    "self-repo-no-github": "repo",
+    model: "model",
+    "model-claude-testing": "model",
+    "model-claude-refused": "model",
+    "model-claude-key-refused": "model",
+    "model-claude-signin": "model",
+    "model-claude-login": "model",
+    "model-claude-code": "model",
+    "model-google": "model",
+    "model-google-testing": "model",
+    "model-google-refused": "model",
+    "self-model-google": "model",
+    "self-model-google-code": "model",
+    "self-model-connected": "model",
+    start: "start",
+    "start-without-repo": "start",
+    "start-fleetd-merges": "start",
+    "start-checkout": "start",
+    "start-business": "start",
+    "start-model-later": "start",
+    "start-paid": "start",
+    "start-cancelled": "start",
+    "start-held": "start",
+    "start-member": "start",
+    "start-paid-already": "start",
+    "start-adding": "start",
+    "start-failed": "start",
+    "start-own": "start",
+    "start-own-ready": "start",
+    "start-own-offline": "start",
+    "self-start": "start",
     teammate: "project",
     "teammate-open": "project",
   }).map(([sample, step]): Screen => ({ id: `start.${step}`, route: `#/start?sample=${sample}`, fixtures: ["cloud-connect"], variant: sample, sizes: [...defaultSizes, "narrow"] })),
-  // Where agents run on fleetd's computers, one click over from the team's own machine: Pick a plan.
-  {
-    id: "start.computer",
-    route: "#/start?sample=computer",
-    fixtures: ["cloud-connect"],
-    variant: "computer-fleetd",
-    sizes: [...defaultSizes, "narrow"],
-    open: async (page) => {
-      await page.getByRole("radio", { name: /^fleetd's computers/u }).click();
-      await page.getByRole("button", { name: "Pick a plan" }).waitFor();
-    },
-  },
-  // Tailscale under fleetd's computers, signing in or connected.
-  ...["computer-tailscale-signin", "computer-tailscale-done"].map(
-    (sample): Screen => ({
-      id: "start.computer",
-      route: `#/start?sample=${sample}`,
-      fixtures: ["cloud-connect"],
-      variant: sample,
-      sizes: [...defaultSizes, "narrow"],
-      open: async (page) => {
-        await page.getByRole("radio", { name: /^fleetd's computers/u }).click();
-        await page.getByText(/Tailscale/u).first().waitFor();
-      },
-    }),
-  ),
-  // Claude's endpoint on the tailnet while Tailscale is off: the line beside it, with Connect Tailscale.
-  {
-    id: "start.claude",
-    route: "#/start?sample=claude-tailnet",
-    fixtures: ["cloud-connect"],
-    variant: "claude-tailnet",
-    sizes: [...defaultSizes, "narrow"],
-    open: async (page) => {
-      await page.getByLabel("Endpoint").fill("http://100.101.102.103:8317");
-      await page.locator("[data-tailnet-hint]").waitFor();
-    },
-  },
   { id: "settings.hubs", route: "#/settings/hubs", fixtures: ["cloud-account", "cloud-account-signed-out"], variant: "fleetd-account" },
   // Delete account: what goes as the cloud reads it (a workspace left, one deleted with its plan stopping), the email
   // to type back; and held back, the only owner of a workspace with others in it, with no field to type in.

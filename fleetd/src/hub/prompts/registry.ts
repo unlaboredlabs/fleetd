@@ -9,6 +9,7 @@ import d3 from "./defaults/assistant.voice.md" with { type: "text" };
 import d4 from "./defaults/lead.profiles.md" with { type: "text" };
 import d5 from "./defaults/lead.memory.md" with { type: "text" };
 import d6 from "./defaults/lead.wake.md" with { type: "text" };
+import dLeadIntro from "./defaults/lead.intro.md" with { type: "text" };
 import d7 from "./defaults/chat.human.md" with { type: "text" };
 import d8 from "./defaults/chat.agent.md" with { type: "text" };
 import d9 from "./defaults/steer.message.md" with { type: "text" };
@@ -153,6 +154,19 @@ export const ENTRIES: RegistryEntry[] = [
     default: d6,
     placeholders: "state!=the state block: the bot's work, agents, decisions and train; events!=one line per event",
     rules: [],
+  },
+  {
+    id: "lead.intro",
+    kind: "msg",
+    group: "lead",
+    audience: "lead",
+    title: "A new bot's first look",
+    sentWhen: "once, as the first message of a bot made by onboarding (project_add with intro): the lead reads the repo and says what it would do first, before the person writes",
+    default: dLeadIntro,
+    placeholders: "project!=the bot's title",
+    rules: [
+      { id: "read-only-first-look", label: "reads the repo and starts no agent or order before the person answers", needle: "Start no agent and open no order yet", enforced: "prompt" },
+    ],
   },
   {
     id: "chat.human",

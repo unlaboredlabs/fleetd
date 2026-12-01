@@ -34,7 +34,7 @@ import { runLocal } from "./ssh.ts";
 import { isFailure } from "./steps.ts";
 import { q } from "./units.ts";
 import { claudeLogin, hasDisplay } from "./claude_login.ts";
-import { failedWithLog, type InitOptions, nodeLine, notes, splitFix, type Ui, walk, workerClaude } from "./wizard.ts";
+import { failedWithLog, type InitOptions, nodeLine, notes, splitFix, type Ui, workerClaude } from "./wizard.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
 const PORT = 4790;
@@ -155,7 +155,7 @@ export async function offerApp(ui: Ui, list: Checklist): Promise<number | undefi
   return undefined;
 }
 
-type Summary = { hub?: string; workers: string[]; project?: string; pairing?: string };
+type Summary = { hub?: string; workers: string[]; project?: string; pairing?: string; opened?: boolean };
 
 async function reachability(
   opts: InitOptions,
@@ -189,12 +189,16 @@ async function reachability(
     addrs.push([`${ip}:${port}`, url]);
   }
   list.stopSpinner();
-  const picked = await ui.select(list, "Where should the workspace listen?", choices, 0);
-  const [listen, found] = addrs[picked]!;
+  // Asked nothing (onboarding asks only what the first bot needs): a tailnet when this machine is on one, so phones
+  // and machines can join later, else this machine only. fleetd init --listen moves it.
+  const [listen, found] = addrs[0]!;
   const url = opts.url ?? found;
-  list.done("reachable at", url);
+  list.done("reachable at", `${url} · ${choices[0]![1].toLowerCase()}; another: fleetd init --listen <ip>:<port>`);
   return [listen, url];
 }
+
+/** Whether this machine's claude can run the first bot's lead now (logged in, or the workspace has an account). */
+let claudeWorks = false;
 
 /** How this claude updates itself: Homebrew and npm through their package manager, the native installer again,
  * anything else with `claude update`. */
@@ -242,7 +246,8 @@ export function hubClaudeAccount(home: string): string | undefined {
 /**
  * The user's own claude, as fleetd's sessions run it: installed first (offered here, as the machines that run agents
  * need it), then logged in, or not, when the hub has an account of its own (`account`). Logged out with none, the
- * login is offered; turned down, the Claude step at the end has the other ways. Whether claude is installed now.
+ * login is offered; turned down, the app's Get started has the other ways (Connect a model: Claude's token or API key,
+ * or Antigravity). Whether claude is installed now.
  */
 async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): Promise<boolean> {
   let binary = claudeBinary();
@@ -282,9 +287,10 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
     if (setup.loginKind === undefined) {
       if (setup.version !== undefined && account !== undefined) {
         list.done("claude", `${detail.split(",")[0]}; agents sign in with ${account}, so it needs no login here`);
+        claudeWorks = true;
         return true;
       }
-      if (setup.version !== undefined && !logged && (await ui.offerToRun(list, "claude isn't logged in. Log in now? (No: give the workspace an API key at the end instead)"))) {
+      if (setup.version !== undefined && !logged && (await ui.offerToRun(list, "claude isn't logged in. Log in now? (No: connect a model in the app's Get started instead)"))) {
         logged = true;
         await claudeLogin(ui, list, [binary, "auth", "login"], true);
         continue;
@@ -293,8 +299,9 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
         const [why, fix] = splitFix(setup.problem);
         list.failed("claude", why.replace(/^claude /, ""), fix);
       } else {
-        // Not a failure of its own: the Claude step at the end is where it's required, with every way to do it.
-        list.skipped("claude", `${detail}: log in with claude auth login, or give the workspace an API key in the Claude step at the end`);
+        // Not a failure of its own: Get started's Connect a model, in the app, is where a model is required, with every
+        // way to connect one.
+        list.skipped("claude", `${detail}: log in with claude auth login, or connect Claude or Antigravity in the app's Get started`);
       }
       return true;
     }
@@ -305,6 +312,7 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
         "put ANTHROPIC_BASE_URL in the env block of ~/.claude/settings.json",
       );
     } else list.done("claude", detail);
+    claudeWorks = true;
     // A protocol break the probe found (the version and login are shown above).
     if (setup.problem !== undefined && !setup.problem.includes("not logged in")) {
       const [why, fix] = splitFix(setup.problem);
@@ -318,7 +326,7 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
  * right here. */
 async function ghCheck(ui: Ui, list: Checklist): Promise<boolean> {
   if (which("gh") === undefined) {
-    list.failed("gh", "is not installed; the merge train and PR checks need it", ghInstall(install("gh")));
+    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("Setup")} › GitHub, or ${ghInstall(install("gh"))})`);
     return false;
   }
   const version = ghVersion(hubEnvRun("gh", ["--version"])?.stdout ?? "");
@@ -335,16 +343,9 @@ async function ghCheck(ui: Ui, list: Checklist): Promise<boolean> {
       list.done("gh", account === undefined ? "logged in" : `logged in as ${account}`);
       return true;
     }
-    if (!offered && (await ui.offerToRun(list, "gh isn't logged in. Log in now?"))) {
-      offered = true;
-      attached(list, "gh", ["auth", "login"]);
-      continue;
-    }
-    list.failed(
-      "gh",
-      "not logged in; the merge train and PR checks need it until the workspace has its GitHub App",
-      "gh auth login, or the workspace's GitHub App: fleetd init --step github",
-    );
+    // Not asked now: nothing before the first PR needs GitHub, and the app asks for it there.
+    void offered;
+    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("Setup")} › GitHub, or gh auth login)`);
     return false;
   }
 }
@@ -383,16 +384,21 @@ async function commitIdentity(opts: InitOptions, ui: Ui, list: Checklist, ghOk: 
   let identity = opts.identity ?? opts.previous?.gitIdentity;
   let asked = false;
   if (identity === undefined) {
-    asked = ui.interactive;
     const fromGh = ghOk ? noreplyIdentity((await runLocal("gh", ["api", "user"])).stdout) : undefined;
     // No git on this machine yet is no identity from it.
     const git = async (key: string) => (await runLocal("git", ["config", "--global", key])).stdout.trim();
     const [name, email] = [await git("user.name"), await git("user.email")];
     const fromGit = name && email ? `${name} <${email}>` : undefined;
-    const text = await ui.input(list, "Commit author for your agents", fromGh ?? fromGit ?? "", "Name <id+user@users.noreply.github.com>", (s) =>
-      parseGitIdentity(s) ? undefined : "like: Name <id+user@users.noreply.github.com>",
-    );
-    identity = parseGitIdentity(text);
+    // Taken as found, asked nothing; asked only when neither gh nor git has one.
+    const found = fromGh ?? fromGit;
+    if (found !== undefined) identity = parseGitIdentity(found);
+    else {
+      asked = ui.interactive;
+      const text = await ui.input(list, "Commit author for your agents", "", "Name <id+user@users.noreply.github.com>", (s) =>
+        parseGitIdentity(s) ? undefined : "like: Name <id+user@users.noreply.github.com>",
+      );
+      identity = parseGitIdentity(text);
+    }
   }
   const fix = 'fleetd init --git-identity "Name <id+user@users.noreply.github.com>"';
   if (identity && isNoreply(identity)) {
@@ -439,7 +445,9 @@ async function workers(
     if (c.found === "set_up") defaults.push(c.machineId);
     items.push([c.machineId, c.machineId, hint]);
   }
-  const chosen = await ui.multi(list, "Which machines should run agents?", items, defaults);
+  // This machine runs agents, asked nothing (D558: nothing needs another): more join later from Add machine.
+  void items;
+  const chosen = recorded[localId] !== undefined || Object.keys(recorded).length === 0 ? [localId, ...defaults.filter((d) => d !== localId)] : defaults;
   if (chosen.length === 0) {
     list.skipped("workers", "none yet");
     list.note("Add one later: fleetd machine add <ssh-host>, or fleetd pair --worker <name>");
@@ -564,10 +572,10 @@ async function firstProject(opts: InitOptions, ui: Ui, list: Checklist, local: s
   const items: [Pick, string, string][] = repos.slice(0, 30).map((r, i): [Pick, string, string] => [i, tildeOf(r.path), r.remote ? shortRemote(r.remote) : ""]);
   const fallback: Pick = items.length === 0 ? "clone" : 0;
   items.push(["clone", "Clone one from GitHub", "paste its URL"], ["later", "Not now", ""]);
-  const picked = await ui.select(list, "Which repo should be your first bot?", items, fallback);
+  const picked = await ui.select(list, "Which repo should your first bot work on?", items, fallback);
   let path: string;
   if (picked === "later") {
-    list.skipped(title, "none yet; run fleetd init again to add one");
+    list.skipped(title, "none yet; the app opens on Get started to pick one");
     return undefined;
   }
   if (picked === "clone") {
@@ -594,9 +602,9 @@ async function firstProject(opts: InitOptions, ui: Ui, list: Checklist, local: s
   } else path = repos[picked]!.path;
   list.start("Adding the bot");
   try {
-    await addProject(opts.home, local, path);
+    await addProject(opts.home, local, path, true);
     const what = `${tildeOf(path)} on ${local}`;
-    list.done(title, what);
+    list.done(title, claudeWorks ? `${what} · its lead is reading the repo now` : `${what} · its lead reads the repo once Claude is logged in here (claude auth login)`);
     return what;
   } catch (f) {
     if (!isFailure(f)) throw f;
@@ -619,27 +627,32 @@ async function app(opts: InitOptions, ui: Ui, list: Checklist, summary: Summary)
       db.conn.close();
     }
   } catch {}
-  let want: boolean;
-  if (devices.length === 0) want = await ui.confirm(list, "Pair the fleetd app with this workspace?", true);
-  else {
+  // Asked nothing: the app on this machine pairs by itself, and opens now; a phone or another computer pairs later from
+  // Settings, when the person wants it there.
+  if (devices.length > 0) {
     list.done("app", `paired: ${devices.join(", ")}`);
     summary.pairing = `paired: ${devices.join(", ")}`;
-    want = ui.interactive && (await ui.confirm(list, "Pair another device?", false));
-  }
-  if (!want) {
-    if (devices.length === 0) list.skipped("app", "not paired; fleetd pair prints a code any time");
-    return devices.length > 0;
+    return true;
   }
   try {
     const minted = mint(opts.home, undefined, "admin");
     const [installed] = appHint();
-    list.done("pairing code", `${minted.code} · one use, 15 min`);
-    if (installed && hasDisplay()) list.note("The app on this machine pairs by itself when you open it.");
-    else {
-      list.note(`In the fleetd app, enter ${minted.urls[0] ?? ""} and the code, or open:`);
-      list.note(minted.deepLink);
-    }
     summary.pairing = `code ${minted.code}`;
+    if (installed && hasDisplay()) {
+      const opener = process.platform === "darwin" ? "open" : "xdg-open";
+      let opened = false;
+      try {
+        opened = Bun.spawnSync([opener, minted.deepLink], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+      } catch {}
+      if (opened) {
+        list.done("app", "opened; it pairs by itself");
+        summary.opened = true;
+        return true;
+      }
+    }
+    list.done("pairing code", `${minted.code} · one use, 15 min`);
+    list.note(`In the fleetd app, enter ${minted.urls[0] ?? ""} and the code, or open:`);
+    list.note(minted.deepLink);
     return true;
   } catch (error) {
     list.failed("pairing code", (error as Error).message, "fleetd pair");
@@ -680,20 +693,14 @@ async function setupSteps(opts: InitOptions, ui: Ui, list: Checklist, idle: stri
     tally(list, showChecks(list, checks, idle), "checks");
     return;
   }
-  steps.show(list, all);
-  tally(list, showChecks(list, steps.unowned(checks, all), idle), "other checks");
-  const left: [string, string, string][] = all.filter((s) => s.status !== "done").map((s) => [s.id, s.title, steps.needWords(s.need)]);
-  if (left.length === 0 || !ui.interactive) return;
-  const picked = await ui.multi(list, `Set up any of these now? (the app's ${settingsPath()} › Setup has them too)`, left, []);
-  for (const step of all.filter((s) => picked.includes(s.id))) {
-    // The step's last line says where it stands now: its line above and its tries before that (a key that didn't
-    // save) leave the end list. Done, none stays; left untried, its line above does.
-    const from = list.items.length;
-    const status = await walk(opts, ui, list, client, step);
-    const last = list.items.findLastIndex((item, at) => at >= from && item.title === step.title);
-    const stands = status === "done" ? undefined : last >= 0 ? last : list.items.findLastIndex((item, at) => at < from && item.title === step.title);
-    list.settle((item, at) => (at >= from || item.title === step.title) && at !== stands);
-  }
+  // Only what stops the first bot is said here; the rest waits until it's needed, where it's needed (the app asks for
+  // GitHub at the first PR, 1Password at the first login), and fleetd doctor lists every check.
+  const required = all.filter((s) => s.need?.kind === "required" && s.status !== "done");
+  steps.show(list, required);
+  const failing = steps.unowned(checks, all).filter((c) => c.status === "fail");
+  if (failing.length > 0) tally(list, showChecks(list, failing, idle), "other checks");
+  const later = all.filter((s) => s.status !== "done" && s.need?.kind !== "required").map((s) => s.title);
+  if (later.length > 0) list.skipped("later", `${later.join(", ")}: when you need them, ${settingsPath("Setup")}`);
 }
 
 /** The line that makes `fleetd` work in this shell, while the installer's ~/.local/bin isn't on its PATH: every fix
@@ -723,11 +730,14 @@ function finish(list: Checklist, summary: Summary, paired: boolean) {
     for (const l of lines) process.stderr.write(`  ${l}\n`);
   }
   const [installed] = appHint();
-  const next = installed
-    ? paired
-      ? "Next: open the fleetd app; it connects by itself, then send your first order."
-      : "Next: run fleetd pair, then open the fleetd app."
-    : `Next: get the fleetd app (${INSTALLER}) and enter the code.`;
+  const chat = summary.project !== undefined ? "its chat, where the lead writes first" : "Get started, to pick a repo";
+  const next = summary.opened
+    ? `The fleetd app opened on ${chat}.`
+    : installed
+      ? paired
+        ? `Next: open the fleetd app; it connects by itself and opens on ${chat}.`
+        : "Next: run fleetd pair, then open the fleetd app."
+      : `Next: get the fleetd app (${INSTALLER}) and enter the code.`;
   list.outro([], next);
 }
 
@@ -768,20 +778,19 @@ export async function hubSteps(opts: InitOptions, ui: Ui, list: Checklist): Prom
   }
   let added: string[] = [];
   let idle: string[] = [];
-  list.sectionHeader("Workers");
   if (hubUp) {
     const [local, ids, byHand] = await workers(opts, ui, list, net, claudeHere, account);
     summary.workers = [...ids, ...byHand];
     [added, idle] = [ids, byHand];
-    list.sectionHeader("Bot");
+    list.sectionHeader("Your first bot");
     const project = await firstProject(opts, ui, list, local, ghOk);
     if (project !== undefined) summary.project = project;
   } else {
     list.skipped("workers", "need the workspace running");
-    list.sectionHeader("Bot");
+    list.sectionHeader("Your first bot");
     list.skipped("bot", "needs the workspace running");
   }
-  list.sectionHeader("App & setup");
+  list.sectionHeader("App");
   const paired = await app(opts, ui, list, summary);
   if (hubUp) {
     await awaitRunnerChecks(opts, list, added);

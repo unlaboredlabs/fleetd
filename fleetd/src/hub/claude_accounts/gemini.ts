@@ -2,12 +2,15 @@
 // the hub's Claude API key is. The app seals the key to each machine's box key; the hub relays each box to its node
 // (`gemini_key`) and records the fingerprint it answers, never the key. Agents on Google whose bot has no
 // GEMINI_API_KEY of its own run on it (node/sessions `#antigravity`); antigravity_status says where it is.
-import type { ClaudeSealedOn } from "../../shared/contracts.ts";
+// gemini_key_test asks a machine holding it whether Google takes it (one model list), kept as the key's lastTest:
+// Get started's model step ticks a Gemini key only once one worked.
+import type { ClaudeSealedOn, ClaudeTest, GeminiKey } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_GEMINI_KEY } from "../../shared/node_link.ts";
+import { CAP_GEMINI_KEY, CAP_GEMINI_KEY_TEST } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
-import { linked, nodeCan, offline } from "../link/node_port.ts";
+import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
+import { resumeAllIntros } from "../projects/intro.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { administrator, refOf } from "./people.ts";
@@ -55,6 +58,14 @@ export function register(tools: Registry): void {
     };
   });
 
+  tools.add("gemini_key_test", async (hub, caller) => {
+    admin(hub, caller);
+    const key = accounts(hub).geminiKey();
+    if (!key) throw new ToolError("not_found", "The workspace has no Gemini key.", "Paste one from Google AI Studio first.");
+    const test = await testGeminiKey(hub, key);
+    return { test, ...(test.ok ? {} : { next: "Copy the key again from Google AI Studio and save it." }) };
+  });
+
   tools.add("gemini_key_remove", async (hub, caller) => {
     admin(hub, caller);
     const s = accounts(hub);
@@ -81,3 +92,26 @@ const missingOn = (hub: Hub, held: ClaudeSealedOn[]) =>
     .machinesList()
     .map((m) => m.machineId)
     .filter((m) => !held.some((s) => s.machineId === m));
+
+/**
+ * Asks the first machine online that holds `key` whether Google takes it, and keeps the answer as the key's lastTest
+ * (on the key as it is now: one replaced meanwhile keeps its own). Throws a ToolError when no such machine is online.
+ */
+export async function testGeminiKey(hub: Hub, key: GeminiKey): Promise<ClaudeTest> {
+  const on = key.sealedOn.map((x) => x.machineId).filter((m) => linked(hub, m));
+  const machineId = on.find((m) => nodeCan(hub, m, CAP_GEMINI_KEY_TEST));
+  if (machineId === undefined) {
+    throw on.length === 0
+      ? new ToolError("machine_offline", "No machine holding the Gemini key is online to test it on.", "Start a node, then test again.")
+      : new ToolError("invalid", `${on[0]}'s node is too old to test the Gemini key.`, `Update fleetd on ${on[0]} and restart its node.`);
+  }
+  const out = await sessionCall(hub, machineId, { op: "gemini_key_test" });
+  const ok = out.ok === true;
+  const tried: ClaudeTest = { at: isoMs(hub.clock.now()), machineId, ok, ...(!ok && typeof out.error === "string" ? { error: out.error } : {}) };
+  const s = accounts(hub);
+  const now = s.geminiKey();
+  if (now && now.updatedAt === key.updatedAt) s.putGeminiKey({ ...now, lastTest: tried });
+  // A new bot's intro held for want of a working model starts now.
+  if (ok) void resumeAllIntros(hub).catch((error) => console.warn("intros: not started:", error));
+  return tried;
+}

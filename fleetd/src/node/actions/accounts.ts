@@ -352,3 +352,33 @@ export function geminiVars(home: string): Vars {
   if (!file) return [];
   return [[GEMINI_KEY_ENV, file.value], ...(file.endpoint !== undefined ? ([[GEMINI_ENDPOINT_ENV, file.endpoint]] as Vars) : [])];
 }
+
+/** Google's own Gemini API, where a key with no endpoint of its own goes. */
+const GEMINI_API = "https://generativelanguage.googleapis.com";
+/** Under the workspace's wait for the answer (link/node_port.ts). */
+const GEMINI_TRY_MS = 20_000;
+
+/**
+ * Whether Google takes the team's Gemini key this node holds: one model list at its endpoint (Google's own unless the
+ * key was saved with one), which costs nothing and runs no model. Throws in Google's words, the key never in them:
+ * EndpointRefused when the endpoint answered with an error (400 for a key Google doesn't know, 401 or 403).
+ */
+export async function tryGeminiKey(home: string, fetcher: Fetcher = fetch): Promise<void> {
+  const file = readSecret(join(home, GEMINI_FILE), GEMINI_SHOWN);
+  if (!file) throw new Error("this machine holds no Gemini key: save it again while it is online");
+  const base = (file.endpoint ?? GEMINI_API).replace(/\/+$/, "");
+  const mask = (text: string) => text.split(file.value).join("…");
+  let response: Response;
+  try {
+    response = await fetcher(`${base}/v1beta/models?pageSize=1`, { headers: { "x-goog-api-key": file.value }, signal: AbortSignal.timeout(GEMINI_TRY_MS) });
+  } catch (error) {
+    throw new Error(`${base} didn't answer: ${mask((error as Error).message)}`);
+  }
+  if (response.ok) return;
+  const body = await response.text();
+  let said: string | undefined;
+  try {
+    said = (JSON.parse(body) as { error?: { message?: unknown } }).error?.message as string | undefined;
+  } catch {}
+  throw new EndpointRefused(mask(`Google refused the key (HTTP ${response.status}): ${typeof said === "string" ? said : body.slice(0, 300)}`), response.status);
+}

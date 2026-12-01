@@ -123,20 +123,25 @@ export const resetBillingReturn = (): void => {
   returned = undefined;
 };
 
-/** Stripe's page for `what`, in the browser; a refusal is a toast in the team's words. */
+/** What buying for a business changes at Stripe's checkout. */
+export const BUSINESS_HINT = "Stripe's checkout asks for your VAT number, business name and address, for a reverse-charge invoice. Off, it asks only your country and postcode.";
+
+/** Stripe's page for `what`, in the browser; a refusal is a toast in the team's words. A purchase for a business asks
+ * its VAT number, name and address at checkout (`business`); a person's, country and postcode only. */
 function useOpen() {
   const hub = useHub().id;
   const [busy, setBusy] = useState<string | null>(null);
+  const [business, setBusiness] = useState(false);
   const open = (what: BillingOpen, label: string) => {
     setBusy(label);
     void window.fleetd.cloud
-      .billingOpen(hub, what)
+      .billingOpen(hub, what === "portal" || !business ? what : { ...what, business: true })
       .then((out) => {
         if (!out.ok) toast({ title: out.failure.message, description: out.failure.fix, tone: "danger", key: "billing-open" });
       })
       .finally(() => setBusy(null));
   };
-  return { busy, open };
+  return { busy, open, business, setBusiness };
 }
 
 export function Billing() {
@@ -201,7 +206,7 @@ export function Billing() {
 }
 
 function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: number; paid: string | null }) {
-  const { busy, open } = useOpen();
+  const { busy, open, business, setBusiness } = useOpen();
   const capField = useRef<HTMLInputElement>(null);
   // Just back from paying, Stripe's word on its way: that, not "no credits".
   const top = paid !== null ? { tone: "warning" as const, message: paid, fix: null } : topLine(state);
@@ -255,6 +260,15 @@ function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: numbe
           line={soon === null ? `${credits} left` : `${credits} left · ${money(soon.cents, state.currency)} expire ${dayWord(soon.at, nowMs)}`}
           control={can ? <TopUps state={state} busy={busy} open={open} label="Add credits" /> : undefined}
         />
+        {can ? (
+          <SwitchRow
+            title="Buying for a business"
+            hint={BUSINESS_HINT}
+            checked={business}
+            onCheckedChange={setBusiness}
+            data={{ "data-row": "billing-business" }}
+          />
+        ) : null}
         {can && paidBefore ? <SettingsRow title="Payment" hint="Card, invoices and VAT id, on Stripe's page." control={portal("Manage billing")} /> : null}
       </SettingsSection>
       <Usage state={state} nowMs={nowMs} />

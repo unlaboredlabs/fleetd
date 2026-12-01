@@ -216,25 +216,11 @@ async function steps(opts: InitOptions, ui: Ui, list: Checklist): Promise<number
     list.setSections(2);
     return joinHub(opts, ui, list);
   }
-  list.setSections(6);
+  list.setSections(5);
   list.sectionHeader("This machine");
-  if (role === "ask") {
-    const handed = await (await import("./hub_wizard.ts")).offerApp(ui, list);
-    if (handed !== undefined) return handed;
-    const hub = await ui.select(
-      list,
-      "What is this machine?",
-      [
-        [true, "The workspace", "always on; your fleet and the app connect to it"],
-        [false, "A worker for a workspace I already have", "joins it with a one-time code"],
-      ],
-      true,
-    );
-    if (!hub) {
-      list.setSections(3);
-      return joinHub(opts, ui, list);
-    }
-  }
+  // A new machine is the workspace, asked nothing: a worker joins with the line Add machine prints (--join), which
+  // never comes here.
+  if (role === "ask") list.note(`Joining a workspace you already have instead? Use the line from its ${settingsPath("Machines")} › Add machine.`);
   return (await import("./hub_wizard.ts")).hubSteps(opts, ui, list);
 }
 

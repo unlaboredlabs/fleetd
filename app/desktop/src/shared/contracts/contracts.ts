@@ -3481,6 +3481,8 @@ export type KnownGitHost = "github" | "gitlab" | "gitea" | "bitbucket" | "azure_
 export type GeminiKey = {
   /** A gateway of its own (GOOGLE_GEMINI_BASE_URL); absent: Google's own. */
   endpoint?: ClaudeEndpoint;
+  /** Its last gemini_key_test: whether Google took it. */
+  lastTest?: ClaudeTest;
   /** Each machine whose node holds the key. */
   sealedOn: ClaudeSealedOn[];
   updatedAt: Timestamp;
@@ -3492,6 +3494,14 @@ export type GeminiKeyRemoveInput = { [key: string]: unknown };
 export type GeminiKeyRemoveOutput = {
   next?: string;
   ok: true;
+  truncated?: boolean;
+};
+
+export type GeminiKeyTestInput = { [key: string]: unknown };
+
+export type GeminiKeyTestOutput = {
+  next?: string;
+  test: ClaudeTest;
   truncated?: boolean;
 };
 
@@ -6949,6 +6959,17 @@ export type ProjectAddInput = {
   dryRun?: boolean;
   /** With `create`: false keeps the new folder plain, with no git. Absent: a git repo with an empty first commit, so agents can write there. */
   gitInit?: boolean;
+  /**
+   * A new bot's lead starts with a turn of its own: it reads the repo and says in the chat what it found and what it
+   * would do first, so the person sees it work before typing anything (onboarding's first bot). Ignored for a bot that
+   * was there already, and in a dry run.
+   */
+  intro?: boolean;
+  /**
+   * A new bot's lead starts on this profile, any of the workspace's, and its agents may run on it too (`project_set`
+   * leadProfile and profiles), from its first turn. Ignored for a bot that was there already.
+   */
+  leadProfile?: ProfileName;
   /** Absent: the best worker (see `project_discover.best`). */
   machineId?: MachineId;
   path?: string;
@@ -6986,6 +7007,8 @@ export type ProjectAddedData = {
   created: boolean;
   /** Long lists are cut so the event fits the log's 2 KB of data; `project_add` with `dryRun` returns them whole. */
   inspect: ProjectInspect;
+  /** Made with `intro`: its lead's first turn reads the repo, once it can start (a held one starts when its machine can run Claude). */
+  intro?: boolean;
   path: string;
   title: string;
 };
@@ -11835,6 +11858,7 @@ export interface ToolMap {
   fleetd_status: { input: FleetdStatusInput; output: FleetdStatusOutput };
   gemini_key_remove: { input: GeminiKeyRemoveInput; output: GeminiKeyRemoveOutput };
   gemini_key_set: { input: GeminiKeySetInput; output: GeminiKeySetOutput };
+  gemini_key_test: { input: GeminiKeyTestInput; output: GeminiKeyTestOutput };
   github_app_create: { input: GithubAppCreateInput; output: GithubAppCreateOutput };
   github_app_get: { input: GithubAppGetInput; output: GithubAppGetOutput };
   github_app_manifest: { input: GithubAppManifestInput; output: GithubAppManifestOutput };

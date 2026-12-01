@@ -38,6 +38,10 @@ export interface AddUi {
   readonly hostName?: string;
   /** Who merges the bot's PRs, picked on its line: absent, You, a new bot's default. */
   readonly merges?: "fleetd";
+  /** Get started's bot: made with the workspace's intro, so its lead reads the repo and writes first. */
+  readonly intro?: true;
+  /** Get started's bot on a workspace whose default a person set: the profile its own lead runs on. */
+  readonly leadProfile?: string;
 }
 
 let ui: AddUi = { add: initialCreate, name: "", repos: [], adding: null, open: false };
@@ -118,7 +122,15 @@ const letFleetdMerge = (bot: Bot, on: DataLayer) => {
 const run = (c: Call) => {
   const data = layer;
   if (data === undefined) return;
-  const out = c.kind === "create" ? data.call("project_add", c.input, { timeoutMs: CALL_MS }) : data.call("project_repo_add", c.input, { timeoutMs: CALL_MS });
+  // Get started's bot: its lead reads its repo and writes first, once the repo is in (the workspace's intro).
+  const out =
+    c.kind === "create"
+      ? data.call(
+          "project_add",
+          { ...c.input, ...(ui.intro === true ? { intro: true } : {}), ...(ui.leadProfile === undefined ? {} : { leadProfile: ui.leadProfile }) },
+          { timeoutMs: CALL_MS },
+        )
+      : data.call("project_repo_add", c.input, { timeoutMs: CALL_MS });
   void out.then((outcome) => dispatch({ t: "answer", call: c, outcome }));
 };
 
@@ -294,9 +306,9 @@ export const create = (machineId: string | undefined, why?: string, typed?: Repo
  * A bot from one repository, made at once without the dialog (Get started's picker): named from the repo, on
  * `machineId`. Its chat opens once the hub lists it, as Create's does; nothing while another is being made.
  */
-export const startBot = (machineId: string, repo: RepoDraft): void => {
+export const startBot = (machineId: string, repo: RepoDraft | null, opts: { readonly intro?: true; readonly merges?: "fleetd"; readonly name?: string; readonly leadProfile?: string } = {}): void => {
   if (busy(ui.add)) return;
-  set({ ...fresh(), repos: [repo] });
+  set({ ...fresh(), repos: repo === null ? [] : [repo], ...(opts.name === undefined ? {} : { name: opts.name }), ...(opts.intro === undefined ? {} : { intro: opts.intro }), ...(opts.merges === undefined ? {} : { merges: opts.merges }), ...(opts.leadProfile === undefined ? {} : { leadProfile: opts.leadProfile }) });
   create(machineId);
 };
 

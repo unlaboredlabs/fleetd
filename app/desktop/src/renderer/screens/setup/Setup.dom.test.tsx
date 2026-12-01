@@ -270,15 +270,13 @@ describe("setup", () => {
     expect(calls.some((c) => c.tool === "setup_test")).toBe(false);
   });
 
-  it("makes the empty home setup's welcome while a required step is left, and Get started after", async () => {
+  it("opens a self-hosted workspace's owner on Get started, not setup's checklist, whose steps wait in Settings; a member on the empty home", async () => {
     scenario = scenarios["setup-fresh"] as Scenario;
-    await render(<FirstRun onAddProject={() => undefined} />);
-    expect(document.querySelector("[data-screen='setup.welcome']")).not.toBeNull();
-    expect(document.body.textContent).toContain("Needed before agents can run");
-    scenario = scenarios["setup-done"] as Scenario;
+    // On the workspace's home, where the first run shows.
+    window.location.hash = "#/";
     await render(<FirstRun onAddProject={() => undefined} />);
     expect(document.querySelector("[data-screen='setup.welcome']")).toBeNull();
-    expect(document.body.textContent).toContain("Add a bot to chat with its lead");
+    expect(window.location.hash).toContain("start");
     // A member never sees setup, and the hub isn't asked.
     admin = false;
     scenario = scenarios["setup-fresh"] as Scenario;
@@ -286,6 +284,24 @@ describe("setup", () => {
     await render(<FirstRun onAddProject={() => undefined} />);
     expect(document.body.textContent).toContain("Add a bot to chat with its lead");
     expect(calls.some((c) => c.tool === "setup_list")).toBe(false);
+  });
+
+  it("goes on to Get started only from this workspace's home: never from another screen, but once the address reaches home after all", async () => {
+    scenario = scenarios["setup-fresh"] as Scenario;
+    // Another workspace's bot kept in the address while the answer comes: the person stays there.
+    window.location.hash = "#/project/hosted/9e95bb40";
+    await render(<FirstRun onAddProject={() => undefined} />);
+    expect(window.location.hash).toBe("#/project/hosted/9e95bb40");
+    // The shell sends that stale address home only afterwards: Get started opens then, with nothing else changing.
+    await act(async () => {
+      window.location.hash = "#/";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(window.location.hash).toContain("start");
   });
 
   it("walks the first run end to end: the welcome, every step left with its guide and Test, then the end", async () => {

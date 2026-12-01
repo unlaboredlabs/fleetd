@@ -443,7 +443,11 @@ export const REQUESTS = {
   [IPC.cloudBilling]: z.tuple([HubId]),
   [IPC.cloudBillingOpen]: z.tuple([
     HubId,
-    z.union([z.literal("portal"), z.object({ plan: z.string().min(1).max(32) }).strict(), z.object({ topUp: z.string().min(1).max(32) }).strict()]),
+    z.union([
+      z.literal("portal"),
+      z.object({ plan: z.string().min(1).max(32), return: z.string().min(1).max(200).optional(), business: z.literal(true).optional() }).strict(),
+      z.object({ topUp: z.string().min(1).max(32), return: z.string().min(1).max(200).optional(), business: z.literal(true).optional() }).strict(),
+    ]),
   ]),
   [IPC.cloudBillingCap]: z.tuple([HubId, z.number().int().min(0).max(100_000_000).nullable()]),
   [IPC.cloudBillingLimit]: z.tuple([

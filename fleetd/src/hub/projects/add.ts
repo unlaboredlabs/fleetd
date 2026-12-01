@@ -25,6 +25,7 @@ import { ExecutorError, executors, newUuid } from "../executor/index.ts";
 import { projectUpsert } from "../executor/projects.ts";
 import { fromExecutor } from "../executor/tools.ts";
 import { leads } from "../leads/index.ts";
+import { startIntro } from "./intro.ts";
 import { link } from "../link/index.ts";
 import { startNew as startApprovals } from "../project_lead/checker.ts";
 import { startLook } from "../project_lead/store.ts";
@@ -50,6 +51,7 @@ import {
 } from "./discover.ts";
 import { build, cutPath, fitAdded, fitFailed, folder, noAnswers, cloneProblem, repoKeyOf } from "./inspect.ts";
 import { type Last, namesFolder, progressDue, slugOr } from "./adding.ts";
+import { profiles } from "./profiles.ts";
 import { adoptSharedMode } from "./settings.ts";
 
 export { namesFolder, progressDue, slugOr } from "./adding.ts";
@@ -116,7 +118,9 @@ async function registerAt(
   facts: RepoFacts,
   inspect: ProjectInspect,
   addId: string | undefined,
+  start: NewBot = {},
 ): Promise<{ projectId: ProjectId; created: boolean; inspect: ProjectInspect }> {
+  const intro = start.intro === true;
   const path = stripSlash(given);
   const name = lastPart(path);
   const existing = projectAt(hub, m, path);
@@ -135,6 +139,8 @@ async function registerAt(
   // A git checkout is the project's own repo, with a remote or without; a plain folder holds none.
   if (facts.isGit) ensureOwn(hub, project, path, "the bot's own repo");
   if (created) startApprovals(hub.db.conn, project);
+  // Its own lead profile, set before its lead starts so its first turn already runs on it (Get started's pick).
+  if (created && start.leadProfile !== undefined) ownProfile(hub, project, start.leadProfile);
   // A new bot on a repo other bots share takes its train's merge mode (W845).
   if (created && facts.isGit) {
     try {
@@ -144,11 +150,30 @@ async function registerAt(
     }
   }
   // The event log keeps at most 2 KB of data; a dry-run project_add has the whole inspect.
-  const data = fitAdded({ ...(addId !== undefined ? { addId } : {}), title: named, path, created, inspect });
+  const data = fitAdded({ ...(addId !== undefined ? { addId } : {}), title: named, path, created, inspect, ...(created && intro ? { intro: true } : {}) });
   appendAdded(hub, m, projectId, `${named} added on ${m}: ${inspect.leadNeeds}`, data);
-  // A new bot's lead starts now, with no turn, so its first message finds it ready.
-  if (created) void leads(hub).startAhead(project);
+  // A new bot's lead starts now: on its intro turn when onboarding made it, else with no turn, so its first message
+  // finds it ready.
+  if (created) void (intro ? startIntro(hub, project) : leads(hub).startAhead(project));
   return { projectId, created, inspect };
+}
+
+/** How a new bot starts: `intro`, its lead's first turn reading the repo; `leadProfile`, the profile its lead runs on. */
+type NewBot = { intro?: boolean; leadProfile?: string };
+
+/** `project_add`'s new bot: the input's intro and lead profile. */
+const newBot = (input: ProjectAddInput): NewBot => ({
+  ...(input.intro === true ? { intro: true } : {}),
+  ...(input.leadProfile !== undefined ? { leadProfile: input.leadProfile } : {}),
+});
+
+/** A new bot's own lead profile, also one its agents may run on. A profile deleted since the input was checked: the workspace's. */
+function ownProfile(hub: Hub, r: ProjectRef, name: string): void {
+  const store_ = profiles(hub);
+  const picked = store_.byName(name);
+  if (picked === undefined) return;
+  store_.setLeadPick(r, picked.id);
+  if (!picked.default) store_.setAllowed(r, [name]);
 }
 
 /** `project_add` with `dryRun`: what it would add, and for a url where it would clone; nothing is added. */
@@ -182,6 +207,9 @@ export type CloneEnd = { added(projectId: ProjectId, path: string): void; failed
 
 export async function add(hub: Hub, caller: Caller, input: ProjectAddInput, end?: CloneEnd): Promise<ProjectAddOutput> {
   checkInput(input);
+  if (input.leadProfile !== undefined && profiles(hub).byName(input.leadProfile) === undefined) {
+    throw new ToolError("invalid", `No profile is named ${input.leadProfile}.`, `Pick one of: ${profiles(hub).list().map((p) => p.name).join(", ")}.`);
+  }
   if (input.machineId !== undefined) requireRole(caller, "operate", input.machineId);
   const m = targetMachine(hub, input.machineId);
   requireRole(caller, "operate", m);
@@ -194,7 +222,7 @@ export async function add(hub: Hub, caller: Caller, input: ProjectAddInput, end?
     const facts = await checkout(hub, m, path);
     const inspect = await inspectCheckout(hub, facts);
     if (dryRun) return dry(m, path, inspect);
-    const added = await registerAt(hub, m, path, title, facts, inspect, undefined);
+    const added = await registerAt(hub, m, path, title, facts, inspect, undefined, newBot(input));
     return {
       next: `${added.inspect.leadNeeds}. Write to its lead with chat_send; it starts as the bot is made.`,
       machineId: m,
@@ -213,7 +241,7 @@ export async function add(hub: Hub, caller: Caller, input: ProjectAddInput, end?
     if (target.sameRemote && input.useExisting === true) {
       const facts = await checkout(hub, m, target.path);
       const inspect = await inspectCheckout(hub, facts);
-      const added = await registerAt(hub, m, target.path, title, facts, inspect, undefined);
+      const added = await registerAt(hub, m, target.path, title, facts, inspect, undefined, newBot(input));
       return {
         next: added.inspect.leadNeeds,
         machineId: m,
@@ -227,7 +255,7 @@ export async function add(hub: Hub, caller: Caller, input: ProjectAddInput, end?
   }
   const run = clones(hub).start();
   const path = target.path;
-  void cloneAndRegister(hub, m, repo, path, intoProject(hub, m, title, end), run);
+  void cloneAndRegister(hub, m, repo, path, intoProject(hub, m, title, end, newBot(input)), run);
   return {
     next: `Cloning into ${path} on ${m}. Follow events_wait for project.clone_progress, then project.added or project.add_failed with data.addId ${run.addId}.`,
     machineId: m,
@@ -286,7 +314,7 @@ async function create(hub: Hub, m: MachineId, input: ProjectAddInput, dryRun: bo
   path = await folderMake(hub, m, path, gitInit, false).catch(folderRefused(m, path));
   const facts = await checkout(hub, m, path);
   const inspect = await inspectCheckout(hub, facts);
-  const added = await registerAt(hub, m, path, title, facts, inspect, undefined);
+  const added = await registerAt(hub, m, path, title, facts, inspect, undefined, newBot(input));
   return {
     next: `${added.inspect.leadNeeds}. Write to its lead with chat_send; project_repo_add adds a repo later.`,
     machineId: m,
@@ -326,10 +354,10 @@ export type CloneInto = {
   failed?(problem: ProjectProblem): void;
 };
 
-function intoProject(hub: Hub, m: MachineId, title: string | undefined, end?: CloneEnd): (path: string) => CloneInto {
+function intoProject(hub: Hub, m: MachineId, title: string | undefined, end?: CloneEnd, start: NewBot = {}): (path: string) => CloneInto {
   return (path) => ({
     add: async (p, facts, inspect, addId) => {
-      const added = await registerAt(hub, m, p, title, facts, inspect, addId);
+      const added = await registerAt(hub, m, p, title, facts, inspect, addId, start);
       try {
         end?.added(added.projectId, p);
       } catch (error) {

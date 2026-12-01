@@ -11,16 +11,24 @@ The web app is for fleetd cloud only. A workspace you run yourself uses the [des
 
 ## Get started {#get-started}
 
-Sign in with Google, GitHub or a code sent by email. A new workspace opens on **Get started**:
+Sign in with Google, GitHub or a code sent by email. A new workspace opens on **Get started**, three steps:
 
-1. **Where agents run**: a computer of yours, fleetd's computers, or both. For your own computer, paste the line shown
-   into its terminal. fleetd's computers need a plan or credits; see [Billing](/docs/billing).
-2. **Tailscale** (optional): lets agents on fleetd's computers reach your tailnet.
-3. **Claude**: an API key, or a Claude login on your computer. fleetd's computers have no login of their own: they
-   need the API key or your Claude subscription. A bot made before then runs on the key from its next message, and
-   later you add or change the key in Settings › Workspace › Providers › Anthropic.
-4. **GitHub**: sign in and pick the repos fleetd may work on.
-5. **Start a bot**: pick a repo, or start an empty bot.
+1. **Pick a repo**: connect GitHub and pick a repo fleetd may work on, or start without one.
+2. **Connect a model**: **Claude** (your subscription's token from `claude setup-token`, or an API key) or
+   **Antigravity** (a Gemini API key), side by side. Each is tested before the step ticks. No terminal? Pick **Sign in
+   after you subscribe**: Claude's or Google's own sign-in then runs on fleetd's computers. With both connected, the
+   one your workspace's default profile runs on is picked. On a new workspace, the one you pick becomes the default
+   profile, so the lead, its agents and reviews run on it; if you set a default yourself, it stays, and only this
+   bot's lead runs on the one you pick. Change either later in Settings › Workspace › Providers.
+3. **Start**: says who merges the bot's PRs (you, by default) and how to switch, and where it runs: fleetd's computers
+   on a plan (see [Billing](/docs/billing)), or **Use my own computer, free**. Buying for a business? Add your VAT
+   number there, and Stripe asks for it with your address.
+
+The bot's lead then reads the repo and writes first: what it is, how it stands, and two or three first tasks.
+
+On a self-hosted workspace, `fleetd init` asks only for the repo, and the app opens on Get started when there's no bot
+yet: its repos are the machine's checkouts, and the model step ticks by itself when Claude or Antigravity is already
+logged in on the machine.
 
 **Skip for now** takes you to the app. **Finish setting up**, in the workspace's menu at the top of the sidebar, brings you
 back.

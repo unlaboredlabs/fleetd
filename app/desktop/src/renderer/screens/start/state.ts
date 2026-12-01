@@ -1,68 +1,91 @@
-// Get started's view from the team's own state (model.ts says what each step waits on): the hub's machines and
-// whether their claude is logged in, the hub's Tailscale device (tailnet_get) and its Claude API key
-// (claude_accounts_get), the person's GitHub and the App's installations (github_app_get), the team's
-// bots, the repositories the App reaches (the cloud's GITHUB_REPOS_PATH), New bot's flow while it makes one. The two
-// things only this browser knows, a skipped GitHub and Skip for now, are kept in its storage per team. Shown only on a
-// fleetd cloud team (kept.ts hasStart); the self-hosted hub keeps its own first run (setup/FirstRun).
+// Get started's view from the workspace's own state (model.ts says what each step waits on): the person's GitHub and
+// the App's installations (github_app_get), the repositories the App reaches (the cloud's GITHUB_REPOS_PATH), Claude
+// (claude_accounts_get), the workspace's billing (GET /billing/v1) and machines, its bots, New bot's flow while it makes
+// one. What only this browser knows (the repo picked, a computer of their own asked for, the plan picked, a Start that
+// went to Stripe's checkout, Skip for now) is kept in its storage per workspace (kept.ts).
+//
+// Both paths are here, the same three steps. A self-hosted workspace's (`self`) runs on its own machine, Claude is that
+// machine's login (or the workspace's API key), and its repos are the machine's checkouts and what gh lists there
+// (project_discover); a cloud team's are fleetd's App's, on fleetd's computers or one of its own.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClaudeAccountRequest } from "../../../shared/ipc";
 import type { MachineJoinOutput } from "../../../shared/contracts";
 import type { CloudRepo } from "../../../shared/cloud";
+import { topLine } from "../../../shared/billing";
 import { CallError } from "../../src/data/queries";
 import { useData, useHub, useToolQuery } from "../../src/data/react";
 import { selectShownProjects } from "../../src/data/selectors";
 import { onWeb } from "../../src/web";
 import { useHubRole } from "../admin/role";
 import { MACHINE_WAIT_MS } from "../admin/machines";
+import { useBilling } from "../admin/billingQuery";
 import { openAddProject, startBot, type AddUi } from "../projects/store";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
+import { boxesOf } from "../settings/claudeModel";
+import { AGY_SIGN_IN_WAIT_MS } from "../settings/GoogleSignIn";
+import { RUNNER_ID } from "../../../shared/providers";
+import { settingsPath } from "../../../shared/settingsPages";
 import { navigate } from "../shell/navigation";
 import { toHash } from "../shell/routes";
 import {
   claudeLoggedOut,
   claudeStepOf,
+  defaultProvider,
+  profilePlan,
+  runsOnOf,
+  STARTING_NOTE,
+  dollars,
+  googleStepOf,
+  modelDone,
+  pickedStep,
+  PROVIDER_NAMES,
   lineWithIdentity,
   projectLine,
   pushedWords,
+  runReady,
   stepsLeft,
   type ComputerStep,
   type GithubStep,
   type HereChoice,
   type KeyState,
-  type ProjectStep,
+  type ModelProvider,
+  type ModelStep,
+  type PlanChoice,
+  type SignIn,
+  type RepoStep,
+  type RunStep,
+  type StartStep,
   type StartView,
-  type TailscaleStep,
 } from "./model";
-import { hasStart, skipHere, startScreen, takeGithubReturn, useKept, writeKept } from "./kept";
+import { hasStart, skipHere, startScreen, takeBillingBack, takeGithubReturn, useKept, writeKept } from "./kept";
 import type { StartActions } from "./StartPage";
-import { specOf } from "../../../shared/providers";
-import { hostedProblem, runnerNeedsClaude, useWaitedOut } from "../setup/hostedWait";
-import { useBilling } from "../admin/billingQuery";
-import { topLine } from "../../../shared/billing";
 
-/** What Get started calls fleetd's own computers, where a cloud team's agents run once they are on. */
+/** What Get started calls fleetd's own computers, where a cloud team's agents run once they are bought. */
 const COMPUTERS = "fleetd's computers";
+/** A bot made without a repo is named this: the person renames it whenever they like. */
+const NO_REPO_NAME = "first-bot";
+/** How often Stripe's word is looked for once its checkout came back paid. */
+const PAID_POLL_MS = 2_500;
+/** Where Stripe's checkout comes back to: this page, which then starts the bot. */
+const BACK_HERE = "/#/start";
 
 const noInput = {};
 
-type Login =
-  | {
-      readonly machineId: string;
-      readonly login: "starting" | "code" | "checking";
-      readonly url?: string;
-      readonly opened?: boolean;
-      readonly error?: string;
-    }
-  | {
-      readonly machineId: string;
-      readonly login: "start";
-      readonly error?: string;
-    };
+/** A sign-in under way on a computer: Claude's login (a computer's own, or on fleetd's computers) or Google's. */
+interface Signing {
+  readonly flow: ModelProvider;
+  readonly machineId: string;
+  readonly login: SignIn["login"];
+  readonly url?: string;
+  readonly opened?: boolean;
+  readonly error?: string;
+}
+
 
 /**
- * The page's view and what its controls do, or null until the hub has said enough to tell. `page`: the page itself is
- * on show, which makes a join line and reads the repositories; the You menu's row asks without them. `add`: New bot's
- * state (projects/store), while the page waits on the bot it started.
+ * The page's view and what its controls do, or null until the workspace has said enough to tell. `page`: the page
+ * itself is on show, which makes a join line, reads the repositories and starts a bot coming back from Stripe; the You
+ * menu's row asks without them. `add`: New bot's state (projects/store), while the page waits on the bot it started.
  */
 export function useStart(
   page: boolean,
@@ -79,35 +102,37 @@ export function useStart(
   const live = useData((d) => d.fresh);
   const machines = useData((d) => d.machines);
   const projects = useData((d) => d.projects);
-  // Whether each bot's agents are at work, once the hub's work is read; a bot is listed before that.
   const rows = useData(selectShownProjects);
   const kept = useKept(hub.id);
   const cloudTeam = hasStart(hub);
-  const github = useToolQuery("github_app_get", noInput, {
-    enabled: cloudTeam,
-  });
+  // A self-hosted workspace: nothing of fleetd's cloud is asked (no App, no billing), the rest is the same.
+  const self = hub.cloud !== true;
+  const github = useToolQuery("github_app_get", noInput, { enabled: cloudTeam });
   const [now] = useState(() => Date.now());
+  const mounted = useRef(true);
+  /** Whether the page went away while a call was out (a function: a check before an await doesn't hold after it). */
+  const gone = () => !mounted.current;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const bots = useMemo(() => {
     const work = new Map((rows ?? []).map((r) => [r.key, r]));
     return Object.entries(projects)
       .filter(([, p]) => p.archivedAt === undefined)
-      .map(([key, project]) => ({
-        key,
-        project,
-        running: work.get(key)?.running ?? 0,
-        working: work.get(key)?.working ?? false,
-      }))
+      .map(([key, project]) => ({ key, project, running: work.get(key)?.running ?? 0, working: work.get(key)?.working ?? false }))
       .sort((a, b) => a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key));
   }, [projects, rows]);
-  // An owner or admin of the team, who has its steps to take; a bot made doesn't take them (S5): once none is left, they
-  // see the team's bots as a teammate does.
-  const admin = cloudTeam && hub.invited !== true && role.administers && !role.pending;
-  // The team's computers: neither the agents' Mac nor the hub's runner for hosted sandboxes, which is none.
+  // An owner or admin of the workspace, who has its steps to take; once a bot is made they see its bots as a teammate does.
+  const admin = (cloudTeam || self) && hub.invited !== true && role.administers && !role.pending;
+  // The workspace's computers of its own: neither the agents' Mac nor the runner of fleetd's computers.
   const listed = Object.values(machines).filter((m) => m.agentsMac !== true && m.runner !== true);
   const runnerMachine = Object.values(machines).find((m) => m.runner === true);
 
-  // GitHub's trip comes back to this page with what it ended on.
+  // GitHub's trip and Stripe's checkout come back to this page with what they ended on.
   const [back] = useState(() => (page ? takeGithubReturn() : null));
   useEffect(() => {
     if (back === null) return;
@@ -115,34 +140,24 @@ export function useStart(
     else if (back.at !== "failed") writeKept(hub.id, { github: null });
     refetch(["github_app_get"]);
   }, [back, hub.id, refetch]);
+  const [paidBack] = useState(() => (page ? takeBillingBack() : null));
+  useEffect(() => {
+    // Cancelled on Stripe's page: nothing was charged, and Start is pressed again from here.
+    if (paidBack === "cancelled") writeKept(hub.id, { starting: null });
+  }, [paidBack, hub.id]);
 
-  // The join line, made while nothing runs agents, and again each time its code runs out.
-  // fleetd's computers, once the cloud has them on (GET /billing/v1): where agents run, never a key of the team's own.
-  // Read before anything else, so no join line is made for a team whose agents run on them already.
-  const billing = useBilling(admin && live);
+  // ── Where it runs ──────────────────────────────────────────────────────────────────────────────────────────────
+  const billing = useBilling(cloudTeam && admin && live);
   const provided = billing.data?.providedOn === true ? billing.data : undefined;
   const held = provided === undefined ? null : topLine(provided);
   const settled = !billing.isLoading;
-  // Before that, a hosted provider connected in Settings on the team's own key still counts: its connection and last check.
-  const sandboxes = useToolQuery("sandbox_get", noInput, { enabled: admin && live && settled && provided === undefined });
-  const hosted = sandboxes.data?.providers.find((p) => p.connected && p.check?.ok === true);
-  // Held fleetd's computers (no plan or credits yet) leave a computer of the team's own as the free way, side by side.
-  const wantLine = page && admin && live && settled && !sandboxes.isLoading && (provided === undefined ? hosted === undefined : held !== null) && listed.length === 0;
-  const [join, setJoin] = useState<{
-    readonly out: MachineJoinOutput | null;
-    readonly error?: string;
-  }>({ out: null });
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  // A computer of their own: asked for, or fleetd's computers not on for this workspace, or one joined already.
+  const own = self || listed.length > 0 || kept.own === true || (settled && provided === undefined);
+  const wantLine = !self && page && admin && live && settled && own && listed.length === 0;
+  const [join, setJoin] = useState<{ readonly out: MachineJoinOutput | null; readonly error?: string }>({ out: null });
   useEffect(() => {
     if (!wantLine) return undefined;
     let timer: number | undefined;
-    // Off once the computer joins (or the page goes): a line still being made then makes no next one.
     let stopped = false;
     const make = () => {
       call("machine_join", {}).then(
@@ -168,91 +183,90 @@ export function useStart(
   const hereName = (window.fleetd as Partial<Window["fleetd"]> | undefined)?.platform === "darwin" ? "this Mac" : "this computer";
   const hereChoice: HereChoice | undefined = onWeb() ? undefined : typeof here === "string" ? { at: here, name: hereName } : { at: "todo", name: hereName, error: here.error };
 
-  // Claude's login on the machine that joined: Log in, its page, the code.
-  const [login, setLogin] = useState<Login | null>(null);
+  // A sign-in under way (Claude's login on a computer, or Google's): Sign in, its page, the code.
+  const [signing, setSigning] = useState<Signing | null>(null);
   const [loggedIn, setLoggedIn] = useState<ReadonlySet<string>>(() => new Set());
   const loggedOut = listed.find((m) => claudeLoggedOut(m) && !loggedIn.has(m.machineId));
-  // Joined, but degraded for another reason than Claude's login (claude not installed, say): the hub says why and how.
   const unusable = listed.find((m) => m.status === "degraded" && !claudeLoggedOut(m) && !loggedIn.has(m.machineId));
   const ready = listed.find((m) => m.status === "online" && !claudeLoggedOut(m)) ?? listed.find((m) => loggedIn.has(m.machineId) && m.status !== "offline") ?? null;
-  // Joined before, and off now: agents can't run there until it's back.
   const offline = listed.find((m) => m.status === "offline");
-  // The computer agents run on: ready, or joined with its claude logged out (the hub's key may reach it).
   const joined = ready ?? loggedOut ?? null;
-
-  const providerName = provided !== undefined ? COMPUTERS : hosted === undefined ? "" : specOf(hosted.provider).name;
-  // The hosted sandboxes wait on a Claude account (the hub's runner says so): the Claude step's, not this one's.
-  const needsClaude = runnerNeedsClaude(runnerMachine);
-  const hostedWaits = ready === null && hosted !== undefined && listed.length === 0 && runnerMachine?.status !== "online" && !needsClaude;
-  // Not ready within the wait: why, its fix, and Try again (the provider's key tested again).
-  const hostedWait = useWaitedOut(admin && hostedWaits);
-  const [hostedTrying, setHostedTrying] = useState(false);
-  const [hostedTried, setHostedTried] = useState<string | null>(null);
-  const hostedFailed = hostedWait.over && hosted !== undefined ? hostedProblem(hosted, runnerMachine, hub.cloud === true) : undefined;
   const computer: ComputerStep =
     ready !== null
       ? { at: "ready", machine: ready.name }
-      : provided !== undefined && held === null
-        ? { at: "hosted", provider: COMPUTERS }
-      : provided === undefined && hosted !== undefined && listed.length === 0
-        ? !hostedWaits
-          ? { at: "hosted", provider: providerName }
-          : hostedFailed !== undefined
-            ? { at: "hosted_failed", provider: providerName, reason: hostedFailed.reason, fix: hostedTried ?? hostedFailed.fix, ...(hostedTrying ? { trying: true } : {}) }
-            : { at: "hosted_wait", provider: providerName }
-        : loggedOut !== undefined
-          ? { at: "ready", machine: loggedOut.name }
-          : unusable !== undefined
-            ? { at: "unusable", machine: unusable.name, reason: unusable.degradedReason ?? `Agents can't run on ${unusable.name} yet.` }
-            : offline !== undefined
-              ? { at: "offline", machine: offline.name }
-              : {
-                  at: "line",
-                  line: join.out === null ? null : lineWithIdentity(join.out.line, github.data?.me?.lapsed === true ? undefined : github.data?.me, role.me?.name),
-                  ...(join.error === undefined ? {} : { error: join.error }),
-                  ...(hereChoice === undefined ? {} : { here: hereChoice }),
-                  // A new team's are just not bought yet: no warning for that, only for ones that stopped.
-                  ...(provided === undefined || held === null
-                    ? {}
-                    : { computers: { canBuy: provided.canBuy, ...(provided.held === "none" ? {} : { message: held.message }) } }),
-                };
-
-  // Tailscale, a line of Where agents run: the hub's one device, on a hub that runs it. Read here rather than
-  // through Settings' row (settings/Tailscale.tsx), which the You menu's first load would then carry.
-  const tailnetRead = useToolQuery("tailnet_get", noInput, { enabled: admin && live });
-  const tailnetState = tailnetRead.data;
-  const [tailnetBusy, setTailnetBusy] = useState(false);
-  const [tailnetProblem, setTailnetProblem] = useState<string | null>(null);
-  const [tailnetCancelling, setTailnetCancelling] = useState(false);
-  const cancelling = tailnetCancelling ? { cancelling: true as const } : {};
-  // The person signs in on Tailscale's page: the hub's state is read again until it isn't waiting on them.
-  const tailnetWaits = tailnetState?.status === "login" || tailnetState?.status === "approve" || tailnetState?.status === "starting";
-  useEffect(() => {
-    if (!tailnetWaits) return undefined;
-    const timer = window.setInterval(() => refetch(["tailnet_get"]), 2_000);
-    return () => window.clearInterval(timer);
-  }, [tailnetWaits, refetch]);
-  const tailscale: TailscaleStep | undefined =
-    tailnetState === undefined || (tailnetState.status === "off" && tailnetState.problem !== undefined)
-      ? undefined
-      : tailnetState.status === "connected"
-        ? { at: "done", tailnet: tailnetState.tailnet ?? "Connected" }
-        : tailnetState.status === "login" || tailnetState.status === "starting"
-          ? { at: "signin", ...(tailnetState.loginUrl === undefined ? {} : { url: tailnetState.loginUrl }), ...cancelling }
-          : tailnetState.status === "approve"
-            ? { at: "approve", ...cancelling }
+      : loggedOut !== undefined
+        ? { at: "ready", machine: loggedOut.name }
+        : unusable !== undefined
+          ? { at: "unusable", machine: unusable.name, reason: unusable.degradedReason ?? `Agents can't run on ${unusable.name} yet.` }
+          : offline !== undefined
+            ? { at: "offline", machine: offline.name }
             : {
-                at: "todo",
-                ...(tailnetBusy ? { busy: true } : {}),
-                ...(tailnetProblem !== null ? { error: tailnetProblem } : tailnetState.status === "failed" && tailnetState.problem !== undefined ? { error: tailnetState.problem } : {}),
+                at: "line",
+                line: join.out === null ? null : lineWithIdentity(join.out.line, github.data?.me?.lapsed === true ? undefined : github.data?.me, role.me?.name),
+                ...(join.error === undefined ? {} : { error: join.error }),
+                ...(hereChoice === undefined ? {} : { here: hereChoice }),
               };
 
-  // Claude: the hub's API key (with its endpoint) reaches every place; else each place's own way in.
+  // fleetd's computers: their plans while none is bought, Solo first.
+  const plans: readonly PlanChoice[] = (provided?.plans ?? []).map((p) => ({
+    key: p.key,
+    name: p.name,
+    priceCents: p.priceCents,
+    creditsCents: p.creditsCents,
+    ...(p.agentsAtOnce === undefined ? {} : { agentsAtOnce: p.agentsAtOnce }),
+  }));
+  const picked = plans.some((p) => p.key === kept.plan) ? (kept.plan as string) : (plans[0]?.key ?? "");
+  const [business, setBusiness] = useState(false);
+  // Self-hosted: the workspace's own machine, which fleetd init joined (a machine that joined later counts too).
+  const selfMachine = ready ?? joined ?? listed[0] ?? null;
+  const run: RunStep = self
+    ? { at: "machine", machine: selfMachine?.name ?? "this machine" }
+    : own
+    ? { at: "own", computer, fleetd: provided !== undefined && listed.length === 0 }
+    : held === null && provided !== undefined
+      ? { at: "fleetd", what: provided.plan !== null ? `${provided.plan.name} plan` : `${dollars(Math.max(0, provided.credits.leftCents))} of credits` }
+      : {
+          at: "buy",
+          plans,
+          picked,
+          canBuy: provided?.canBuy ?? false,
+          // A new workspace's are just not bought yet: no warning for that, only for ones that stopped.
+          ...(provided === undefined || held === null || provided.held === "none" ? {} : { message: held.message }),
+          ...(paidBack === null ? {} : { back: paidBack }),
+          ...(business ? { business: true as const } : {}),
+        };
+  // Back from Stripe paid: its word reaches the workspace by its webhook, a few seconds later. Looked for until then.
+  const confirming = run.at === "buy" && run.back === "paid";
+  useEffect(() => {
+    if (!confirming) return undefined;
+    const timer = window.setInterval(() => void billing.refetch(), PAID_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [confirming, billing]);
+
+  // ── Model: Claude or Antigravity ──────────────────────────────────────────────────────────────────────────────
+  /** A sign-in's steps as the page shows them, for one flow on one computer. */
+  const signInOf = (flow: ModelProvider, machineId: string, machine: string): SignIn => {
+    const s = signing?.flow === flow && signing.machineId === machineId ? signing : null;
+    if (s === null) return { machine, login: "start" };
+    return {
+      machine,
+      login: s.login,
+      ...(s.login !== "start" && s.url !== undefined ? { url: s.url } : {}),
+      ...(s.login !== "start" && s.opened === false ? { opened: false } : {}),
+      ...(s.error === undefined ? {} : { error: s.error }),
+    };
+  };
+  // On the cloud, a sign-in runs on fleetd's computers, which need a plan or credits first: before that it comes after
+  // Start's checkout (laterOk), so nobody needs a terminal.
+  const bought = !self && !own && run.at === "fleetd";
+  const laterOk = !self && !own && run.at === "buy";
+
+  // Claude.
   const accounts = useToolQuery("claude_accounts_get", noInput, { enabled: admin && live });
   const [keyState, setKeyState] = useState<KeyState | undefined>(undefined);
+  const [tokenState, setTokenState] = useState<KeyState | undefined>(undefined);
   const withKey = keyState === undefined ? {} : { key: keyState };
-  // The key's Test, run here once for each key saved without one (just now, or elsewhere): the hub keeps how it went
-  // as the key's last Test; one that couldn't run at all (no machine holding it online) says why, here only.
+  // The key's Test, run here once for each key saved without one: the hub keeps how it went as the key's last Test.
   const hubApi = accounts.data?.hubApi;
   const [testThrew, setTestThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
   const untested = page && admin && hubApi !== undefined && hubApi.lastTest === undefined ? hubApi.updatedAt : null;
@@ -276,28 +290,73 @@ export function useStart(
               : "testing",
     leadsRunOn: accounts.data?.leadsRunOn.kind,
     ready: ready?.name ?? null,
-    computer,
-    provider: providerName,
-    login:
-      loggedOut === undefined
-        ? null
-        : {
-            at: "login",
-            machine: loggedOut.name,
-            login: login?.machineId === loggedOut.machineId ? login.login : "start",
-            ...(login?.machineId === loggedOut.machineId && login.login !== "start" && login.url !== undefined ? { url: login.url } : {}),
-            ...(login?.machineId === loggedOut.machineId && login.login !== "start" && login.opened === false ? { opened: false } : {}),
-            ...(login?.machineId === loggedOut.machineId && login.error !== undefined ? { error: login.error } : {}),
-            ...withKey,
-          },
+    hosted: !own,
+    joined: joined !== null,
+    provider: COMPUTERS,
+    login: loggedOut === undefined ? null : { at: "login", ...signInOf("claude", loggedOut.machineId, loggedOut.name), ...withKey },
     ...withKey,
+    ...(tokenState === undefined ? {} : { token: tokenState }),
+    ...(bought ? { signIn: signInOf("claude", RUNNER_ID, COMPUTERS) } : {}),
+    ...(laterOk ? { laterOk } : {}),
   });
 
-  // Their bots for a teammate, and for an admin whose team has bots and runs agents with Claude reaching them.
-  const teammate = !admin || (bots.length > 0 && (computer.at === "ready" || computer.at === "hosted") && claude.at === "done");
-  const owner = admin && !teammate;
+  // Antigravity (Google): where it is signed in, and the workspace's Gemini key with its last Test.
+  const google = useToolQuery("antigravity_status", noInput, { enabled: admin && live });
+  const [googleSigned, setGoogleSigned] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [geminiState, setGeminiState] = useState<KeyState | undefined>(undefined);
+  const teamKey = google.data?.teamKey;
+  const [geminiThrew, setGeminiThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
+  const geminiUntested = page && admin && teamKey !== undefined && teamKey.lastTest === undefined && geminiState?.busy !== true ? teamKey.updatedAt : null;
+  useEffect(() => {
+    if (geminiUntested === null) return;
+    call("gemini_key_test", {}, { timeoutMs: 60_000 }).then(
+      () => mounted.current && refetch(["antigravity_status"]),
+      (e: unknown) => mounted.current && setGeminiThrew({ of: geminiUntested, error: errorText(e) }),
+    );
+  }, [geminiUntested, call, refetch]);
+  /** A computer's name as the page says it: fleetd's computers for the cloud's own. */
+  const nameOf = (machineId: string): string => (machineId === RUNNER_ID || machines[machineId]?.runner === true ? COMPUTERS : (machines[machineId]?.name ?? machineId));
+  const googleMachines = google.data?.machines ?? [];
+  const signedOn = [...googleSigned.keys()][0] ?? googleMachines.find((m) => m.signedIn !== undefined)?.machineId;
+  // The computer a Google sign-in goes to: the workspace's own; on the cloud, a computer of the person's own, or
+  // fleetd's computers once bought.
+  const googleTarget = self
+    ? (googleMachines.find((m) => m.machineId === selfMachine?.machineId) ?? googleMachines[0])?.machineId
+    : own
+      ? googleMachines.find((m) => m.machineId === joined?.machineId)?.machineId
+      : bought
+        ? (googleMachines.find((m) => m.machineId === RUNNER_ID || machines[m.machineId]?.runner === true)?.machineId ?? RUNNER_ID)
+        : undefined;
+  const googleStep = googleStepOf({
+    known: google.data !== undefined || google.error !== null,
+    signedIn: signedOn === undefined ? null : nameOf(signedOn),
+    teamKey:
+      teamKey === undefined
+        ? false
+        : teamKey.lastTest?.ok === true
+          ? "works"
+          : teamKey.lastTest !== undefined
+            ? { failed: teamKey.lastTest.error ?? "Google refused this key." }
+            : geminiThrew?.of === teamKey.updatedAt
+              ? { failed: geminiThrew.error }
+              : "testing",
+    signIn: googleTarget === undefined ? null : signInOf("google", googleTarget, nameOf(googleTarget)),
+    ...(geminiState === undefined ? {} : { key: geminiState }),
+    laterOk,
+  });
 
-  // GitHub: the person's own connection, and for an owner the App installed on the team.
+  // Which one: picked here, else the one already connected, else the one the workspace's default runs on.
+  const profilesNow = useToolQuery("profiles_list", noInput, { enabled: admin && live });
+  const provider = kept.model ?? defaultProvider(claude.at === "done", googleStep.at === "done", runsOnOf(profilesNow.data?.profiles));
+  const model: ModelStep = {
+    picked: provider,
+    claude,
+    google: googleStep,
+    ...(kept.modelOpen === true ? { open: true as const } : {}),
+    ...(kept.modelLater === true && laterOk && pickedStep({ picked: provider, claude, google: googleStep }).at !== "done" ? { later: true as const } : {}),
+  };
+
+  // ── Repo ───────────────────────────────────────────────────────────────────────────────────────────────────────
   const [githubBusy, setGithubBusy] = useState<string | null | true>(null);
   const me = github.data?.me;
   const connected = me !== undefined && me.lapsed !== true;
@@ -306,23 +365,13 @@ export function useStart(
   const githubStep: GithubStep =
     githubBusy === true
       ? { at: "waiting" }
-      : connected && (teammate || installed)
+      : connected && (!admin || installed)
         ? { at: "done", login: me.login }
-        : kept.github !== undefined
-          ? { at: kept.github }
-          : {
-              at: "todo",
-              ...(githubError === undefined ? {} : { error: githubError }),
-            };
-
-  // The repositories, once there is something to read them with.
-  const wantRepos = page && owner && githubStep.at === "done";
-  const [repos, setRepos] = useState<{
-    readonly list: readonly CloudRepo[] | null;
-    readonly problem?: string;
-    readonly none?: true;
-    readonly truncated?: true;
-  }>({ list: null });
+        : kept.github === "requested"
+          ? { at: "requested" }
+          : { at: "todo", ...(githubError === undefined ? {} : { error: githubError }) };
+  const wantRepos = page && admin && githubStep.at === "done" && kept.repo === undefined;
+  const [repos, setRepos] = useState<{ readonly list: readonly CloudRepo[] | null; readonly problem?: string; readonly none?: true; readonly truncated?: true }>({ list: null });
   const [query, setQuery] = useState("");
   useEffect(() => {
     if (!wantRepos) return;
@@ -332,21 +381,50 @@ export function useStart(
       else setRepos(out.none === true ? { list: [], none: true } : { list: [], problem: out.failure.message });
     });
   }, [wantRepos, hub.id]);
-
-  // The bot New bot is making from a pick here, until the hub lists it and its chat opens.
-  const creating = add?.add.phase.kind === "creating" ? add.add.phase : null;
-  const project: ProjectStep =
-    bots[0] !== undefined
-      ? { at: "made", name: bots[0].project.title }
-      : creating !== null && joined !== null
-        ? { at: "adding", what: creating.title, machine: joined.name }
+  // Self-hosted: the machines' checkouts first, then what gh lists on the workspace's machine.
+  const discover = useToolQuery("project_discover", noInput, { enabled: self && page && admin && live && kept.repo === undefined });
+  const local = useMemo(() => {
+    const paths = new Map<string, string>();
+    const list: { owner: string; name: string; pushed: string }[] = [];
+    for (const m of discover.data?.machines ?? []) {
+      for (const r of m.repos) {
+        if (r.projectId !== undefined) continue;
+        const [owner, name] = r.repo !== undefined ? r.repo.split("/") : [r.path.split("/").slice(-2, -1)[0] ?? "", r.name];
+        const key = `${owner ?? ""}/${name ?? r.name}`;
+        if (paths.has(key)) continue;
+        paths.set(key, r.path);
+        list.push({ owner: owner ?? "", name: name ?? r.name, pushed: "On this machine" });
+      }
+    }
+    for (const g of discover.data?.github.repos ?? []) {
+      if (paths.has(g.repo) || list.some((r) => `${r.owner}/${r.name}` === g.repo)) continue;
+      const [owner = "", name = g.repo] = g.repo.split("/");
+      list.push({ owner, name, pushed: g.pushedAt === undefined ? "" : pushedWords(g.pushedAt, now) });
+    }
+    return { paths, list };
+  }, [discover.data, now]);
+  const selfRepo: RepoStep =
+    kept.repo !== undefined
+      ? { at: "picked", repo: kept.repo === "" ? null : kept.repo }
+      : {
+          at: "pick",
+          repos: local.list,
+          query,
+          local: true,
+          ...(discover.data !== undefined && discover.data.github.ghOn === undefined ? { noGithub: true as const } : {}),
+          ...(discover.data === undefined && discover.error === null ? { loading: true } : {}),
+          ...(discover.error === null ? {} : { problem: errorText(discover.error) }),
+          ...(discover.data !== undefined && local.list.length === 0 ? { none: true as const } : {}),
+        };
+  const repo: RepoStep = self
+    ? selfRepo
+    : kept.repo !== undefined
+      ? { at: "picked", repo: kept.repo === "" ? null : kept.repo }
+      : githubStep.at !== "done"
+        ? { at: "github", github: githubStep }
         : {
             at: "pick",
-            repos: (repos.list ?? []).map((r) => ({
-              owner: r.owner,
-              name: r.name,
-              pushed: r.pushedAt === undefined ? "" : pushedWords(r.pushedAt, now),
-            })),
+            repos: (repos.list ?? []).map((r) => ({ owner: r.owner, name: r.name, pushed: r.pushedAt === undefined ? "" : pushedWords(r.pushedAt, now) })),
             query,
             ...(wantRepos && repos.list === null ? { loading: true } : {}),
             ...(repos.problem === undefined ? {} : { problem: repos.problem }),
@@ -354,9 +432,100 @@ export function useStart(
             ...(repos.none === true || (repos.list !== null && repos.list.length === 0 && repos.problem === undefined) ? { none: true as const } : {}),
           };
 
-  // An admin's team with bots: the view waits on what says whether a step is left, so it never turns from one to the other.
+  // ── Start ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  const [merges, setMerges] = useState<"people" | "fleetd">("people");
+  const [startError, setStartError] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
+  // The workspace's profiles being put on the picked model, before the bot is made.
+  const [preparing, setPreparing] = useState<string | null>(null);
+  const creating = add?.add.phase.kind === "creating" ? add.add.phase : null;
+  const start: StartStep =
+    bots[0] !== undefined
+      ? { at: "made", name: bots[0].project.title }
+      : creating !== null
+        ? { at: "adding", what: creating.title }
+        : preparing !== null
+          ? { at: "adding", what: preparing }
+        : opening
+          ? { at: "checkout" }
+          : { at: "todo", ...(startError === null ? {} : { error: startError }) };
+
+  /**
+   * The new bot on the model picked (Settings › Providers), as `profilePlan` says: on a workspace still on the default it
+   * started with, a profile on it becomes the default and the lead's, so the lead, its agents and their reviews run on
+   * what was connected; on one whose default a person set, nothing of the workspace's changes and only this bot's lead
+   * runs on it (project_add's leadProfile). Returns that profile's name for the bot, else undefined.
+   */
+  const runOn = async (provider: ModelProvider): Promise<string | undefined> => {
+    const list = await call("profiles_list", {});
+    const plan = profilePlan(list.profiles, list.models, provider);
+    if (plan === null) throw new Error(`The workspace offers no ${PROVIDER_NAMES[provider]} model yet. Add a profile in ${settingsPath(!self, "Providers")}.`);
+    switch (plan.kind) {
+      case "none":
+        return undefined;
+      case "use":
+        await call("profile_update", { id: plan.id, default: true, lead: true });
+        return undefined;
+      case "bot":
+        return plan.name;
+      case "make":
+        await call(
+          "profile_create",
+          plan.forBot
+            ? { name: plan.name, note: `${PROVIDER_NAMES[provider]}, connected in Get started.`, model: plan.model, effort: "high" }
+            : { name: plan.name, note: STARTING_NOTE, model: plan.model, effort: "high", default: true, lead: true },
+        );
+        return plan.forBot ? plan.name : undefined;
+    }
+  };
+
+  /** The bot made, on the computer it runs on (fleetd's runner, or the person's own), on the model picked. */
+  const makeBot = () => {
+    const on = self ? selfMachine?.machineId : run.at === "own" ? joined?.machineId : runnerMachine?.machineId;
+    if (on === undefined) {
+      setStartError(`${COMPUTERS} aren't ready for this workspace yet. Try again in a minute.`);
+      return;
+    }
+    const picked = repo.at === "picked" ? repo.repo : null;
+    writeKept(hub.id, { starting: null });
+    // A checkout already on the machine is added where it is; anything else is cloned.
+    const path = picked === null ? undefined : local.paths.get(picked);
+    setPreparing(picked ?? NO_REPO_NAME);
+    void runOn(model.picked).then(
+      (leadProfile) => {
+        if (!mounted.current) return;
+        setPreparing(null);
+        startBot(on, picked === null ? null : path !== undefined ? { kind: "folder", path } : { kind: "clone", repo: picked }, {
+          ...(picked === null ? {} : { intro: true as const }),
+          ...(leadProfile === undefined ? {} : { leadProfile }),
+          ...(merges === "fleetd" ? { merges: "fleetd" as const } : {}),
+          ...(picked === null ? { name: NO_REPO_NAME } : {}),
+        });
+      },
+      (e: unknown) => {
+        if (!mounted.current) return;
+        setPreparing(null);
+        setStartError(`The workspace's profile wasn't put on ${PROVIDER_NAMES[model.picked]}: ${errorText(e)}`);
+      },
+    );
+  };
+
+  // Back from Stripe with the bot's Start pressed: once fleetd's computers are bought, it starts by itself.
+  const autoStart = page && kept.starting === true && run.at === "fleetd" && repo.at === "picked" && modelDone(model) && start.at === "todo";
+  const started = useRef(false);
+  useEffect(() => {
+    if (!autoStart || started.current) return;
+    started.current = true;
+    makeBot();
+  });
+
+  // ── The view ───────────────────────────────────────────────────────────────────────────────────────────────────
+  // A teammate, or an owner whose workspace has a bot already and runs it: the workspace's bots.
+  const teammate = !admin || (bots.length > 0 && runReady(run) && pickedStep(model).at === "done");
   const told = (q: { readonly data?: unknown; readonly error: unknown }) => q.data !== undefined || q.error !== null;
-  const known = cloudTeam && live && !role.pending && told(github) && (!admin || bots.length === 0 || (settled && told(accounts)));
+  const known = self
+    ? live && !role.pending && (!admin || (told(accounts) && told(google)))
+    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts) && told(google)));
   const view: StartView | null = !known
     ? null
     : teammate
@@ -364,68 +533,97 @@ export function useStart(
           who: "teammate",
           team: hub.label,
           github: githubStep,
-          projects: bots.map((r) => ({
-            key: r.key,
-            name: r.project.title,
-            busy: r.working,
-            line: projectLine(r.running, r.working, r.project.lastActivityAt, now),
-          })),
+          projects: bots.map((r) => ({ key: r.key, name: r.project.title, busy: r.working, line: projectLine(r.running, r.working, r.project.lastActivityAt, now) })),
         }
-      : {
-          who: "owner",
-          team: hub.label,
-          computer,
-          ...(tailscale === undefined ? {} : { tailscale }),
-          claude,
-          ...(tailnetState === undefined ? {} : { tailnet: tailnetState.status === "connected" }),
-          github: githubStep,
-          project,
-        };
+      : { who: "owner", path: self ? "self" : "cloud", team: hub.label, repo, model, run, start, merges };
 
-  const startLogin = () => {
-    if (loggedOut === undefined) return;
-    const machineId = loggedOut.machineId;
-    // The page that opened: opened again from the click itself, which no browser blocks.
-    if (login?.machineId === machineId && login.login === "code" && login.url !== undefined) {
-      const { url } = login;
-      void window.fleetd.openExternal(url).then((o) => o.ok && setLogin({ machineId, login: "code", url }));
+  /** The computer a provider's sign-in goes to now: a joined computer's own Claude, Claude on fleetd's computers, or
+   * Google's on the computer agents run on. */
+  const signTarget = (flow: ModelProvider): string | undefined =>
+    flow === "google" ? googleTarget : claude.at === "login" ? loggedOut?.machineId : claude.at === "account" && claude.signIn !== undefined ? RUNNER_ID : undefined;
+
+  /** Signed in. Claude on fleetd's computers is the person's own subscription, so it is tested before the step ticks. */
+  const signedIn = async (flow: ModelProvider, machineId: string, plan: string | undefined) => {
+    if (flow === "google") {
+      setGoogleSigned((was) => new Map([...was, [machineId, plan ?? "Google"]]));
+      setSigning(null);
+      refetch(["antigravity_status"]);
       return;
     }
-    setLogin({ machineId, login: "starting" });
-    call("machine_claude_login", { machineId }, { timeoutMs: MACHINE_WAIT_MS }).then(
-      (out) => {
-        if (out.loginUrl === undefined) {
-          setLoggedIn((was) => new Set([...was, machineId]));
-          setLogin(null);
+    if (machineId !== RUNNER_ID) {
+      setLoggedIn((was) => new Set([...was, machineId]));
+      setSigning(null);
+      return;
+    }
+    setSigning({ flow, machineId, login: "checking" });
+    const failed = await call("claude_account_test", { account: "mine" }, { timeoutMs: 120_000 }).then(
+      (t) => (t.test.ok ? null : (t.test.error ?? "Claude refused the sign-in.")),
+      (e: unknown) => errorText(e),
+    );
+    if (!mounted.current) return;
+    if (failed === null) setSigning(null);
+    else setSigning({ flow, machineId, login: "start", error: failed });
+    refetch(["claude_accounts_get"]);
+  };
+
+  /** A provider's sign-in: its CLI's login starts on the computer, which answers the page to sign in at. */
+  const startSignIn = (flow: ModelProvider) => {
+    const machineId = signTarget(flow);
+    if (machineId === undefined) return;
+    if (signing?.flow === flow && signing.machineId === machineId && signing.login === "code" && signing.url !== undefined) {
+      const { url } = signing;
+      void window.fleetd.openExternal(url).then((o) => o.ok && setSigning({ flow, machineId, login: "code", url }));
+      return;
+    }
+    setSigning({ flow, machineId, login: "starting" });
+    const asked: Promise<{ readonly url?: string | undefined; readonly plan?: string | undefined }> =
+      flow === "claude"
+        ? call("machine_claude_login", { machineId }, { timeoutMs: MACHINE_WAIT_MS }).then((out) => ({ url: out.loginUrl }))
+        : call("machine_antigravity_login", { machineId }, { timeoutMs: AGY_SIGN_IN_WAIT_MS }).then((out) => ({ url: out.signedIn === undefined ? out.loginUrl : undefined, plan: out.signedIn }));
+    asked.then(
+      ({ url, plan }) => {
+        if (!mounted.current) return;
+        if (url === undefined) {
+          void signedIn(flow, machineId, plan);
           return;
         }
-        const url = out.loginUrl;
-        setLogin({ machineId, login: "code", url });
-        // Opened after the machine's answer, outside the click: a browser may block it, and then the page says so.
-        void window.fleetd.openExternal(url).then(
-          (o) => !o.ok && setLogin((was) => (was?.machineId === machineId && was.login === "code" ? { machineId, login: "code", url, opened: false } : was)),
-          () => setLogin((was) => (was?.machineId === machineId && was.login === "code" ? { machineId, login: "code", url, opened: false } : was)),
-        );
+        setSigning({ flow, machineId, login: "code", url });
+        const blocked = () => setSigning((was) => (was?.flow === flow && was.machineId === machineId && was.login === "code" ? { flow, machineId, login: "code", url, opened: false } : was));
+        void window.fleetd.openExternal(url).then((o) => !o.ok && blocked(), blocked);
       },
-      (e: unknown) => setLogin({ machineId, login: "start", error: errorText(e) }),
+      (e: unknown) => mounted.current && setSigning({ flow, machineId, login: "start", error: errorText(e) }),
     );
   };
 
-  // The desktop app's trip to GitHub's install page ends in the browser: the App is read again when the window gets
-  // focus back from it, and the step stops waiting.
+  /** The code the sign-in page showed, which ends the sign-in on the computer. */
+  const finishSignIn = (flow: ModelProvider, code: string) => {
+    if (signing?.flow !== flow || signing.login !== "code" || code.trim() === "") return;
+    const { machineId, url } = signing;
+    setSigning({ flow, machineId, login: "checking", ...(url === undefined ? {} : { url }) });
+    const asked: Promise<string | undefined> =
+      flow === "claude"
+        ? call("machine_claude_login", { machineId, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then(() => undefined)
+        : call("machine_antigravity_login", { machineId, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then((out) => out.signedIn ?? "Google");
+    asked.then(
+      (plan) => mounted.current && void signedIn(flow, machineId, plan),
+      // A used or wrong code is spent: the sign-in starts again.
+      (e: unknown) => mounted.current && setSigning({ flow, machineId, login: "start", error: errorText(e) }),
+    );
+  };
+
+  // The desktop app's trip to GitHub ends in the browser: the App is read again when the window gets focus back.
   const browsing = githubBusy === true && !onWeb();
   useEffect(() => {
     if (!browsing) return undefined;
-    const back = () => {
+    const backHere = () => {
       setGithubBusy(null);
       refetch(["github_app_get"]);
     };
-    window.addEventListener("focus", back);
-    return () => window.removeEventListener("focus", back);
+    window.addEventListener("focus", backHere);
+    return () => window.removeEventListener("focus", backHere);
   }, [browsing, refetch]);
 
-  /** The desktop app's GitHub: the person's own account through 127.0.0.1 (as Settings › Accounts), then for an owner
-   * fleetd's App's install page in the browser. */
+  /** The desktop app's GitHub: the person's own account through 127.0.0.1, then fleetd's App's install page. */
   const githubHere = async (install: boolean) => {
     setGithubBusy(true);
     writeKept(hub.id, { github: null });
@@ -437,7 +635,7 @@ export function useStart(
         return;
       }
       refetch(["github_app_get"]);
-      if (teammate || installed) {
+      if (!admin || installed) {
         setGithubBusy(null);
         return;
       }
@@ -462,6 +660,68 @@ export function useStart(
     });
   };
 
+  /** A secret sealed to the workspace's computers, then tested: the step ticks once Claude took it. */
+  const saveClaude = (request: ClaudeAccountRequest, set: (s: KeyState | undefined) => void) => {
+    if (request.boxes.length === 0) {
+      set({ error: `${COMPUTERS} aren't ready to take it yet. Try again in a minute.` });
+      return;
+    }
+    set({ busy: true });
+    void window.fleetd.secret.claudeAccount(hub.id, request).then(
+      async (out) => {
+        if (!mounted.current) return;
+        if (!out.ok) {
+          set({ error: errorText(new CallError(out.error)) });
+          return;
+        }
+        if (request.account !== "mine") {
+          set(undefined);
+          refetch(["claude_accounts_get"]);
+          return;
+        }
+        // The person's subscription: tested now, so a token Claude refuses says so here, not at the first message.
+        set({ busy: true, testing: true });
+        const tested = await call("claude_account_test", { account: "mine" }, { timeoutMs: 120_000 }).then(
+          (t) => t,
+          (e: unknown) => ({ error: errorText(e) }),
+        );
+        if (gone()) return;
+        const failed = "error" in tested && typeof tested.error === "string" ? tested.error : "test" in tested && !tested.test.ok ? (tested.test.error ?? "Claude refused this token.") : null;
+        set(failed === null ? undefined : { error: failed });
+        refetch(["claude_accounts_get"]);
+      },
+      (e: unknown) => mounted.current && set({ error: errorText(e) }),
+    );
+  };
+
+  /** The workspace's Gemini key, sealed to its computers, then tested: the step ticks once Google took it. */
+  const saveGemini = (key: string) => {
+    const boxes = boxesOf(machines);
+    if (boxes.length === 0) {
+      setGeminiState({ error: `${self ? "The workspace's computer isn't" : `${COMPUTERS} aren't`} ready to take it yet. Try again in a minute.` });
+      return;
+    }
+    setGeminiState({ busy: true });
+    void window.fleetd.secret.claudeAccount(hub.id, { account: "gemini", key, boxes }).then(
+      async (out) => {
+        if (!mounted.current) return;
+        if (!out.ok) {
+          setGeminiState({ error: errorText(new CallError(out.error)) });
+          return;
+        }
+        setGeminiState({ busy: true, testing: true });
+        const failed = await call("gemini_key_test", {}, { timeoutMs: 60_000 }).then(
+          (t) => (t.test.ok ? null : (t.test.error ?? "Google refused this key.")),
+          (e: unknown) => errorText(e),
+        );
+        if (gone()) return;
+        setGeminiState(failed === null ? undefined : { error: failed });
+        refetch(["antigravity_status"]);
+      },
+      (e: unknown) => mounted.current && setGeminiState({ error: errorText(e) }),
+    );
+  };
+
   const actions: StartActions = {
     onConnectHere: () => {
       setHere("opening");
@@ -470,141 +730,82 @@ export function useStart(
         (e: unknown) => mounted.current && setHere({ error: errorText(e) }),
       );
     },
-    onHostedRetry: () => {
-      if (hosted === undefined) return;
-      setHostedTrying(true);
-      setHostedTried(null);
-      call("sandbox_test", { provider: hosted.provider }).then(
-        () => {
-          setHostedTrying(false);
-          refetch(["sandbox_get"]);
-          hostedWait.again();
-        },
-        (e: unknown) => {
-          setHostedTrying(false);
-          setHostedTried(errorText(e));
-        },
-      );
+    onClaudeLogin: () => startSignIn("claude"),
+    onClaudeCode: (code) => finishSignIn("claude", code),
+    onGoogleSignIn: () => startSignIn("google"),
+    onGoogleCode: (code) => finishSignIn("google", code),
+    onGeminiKey: (key) => {
+      if (key.trim() === "") {
+        setGeminiState({ error: "Paste the API key from Google AI Studio." });
+        return;
+      }
+      saveGemini(key);
     },
-    onClaudeLogin: startLogin,
-    onClaudeCode: (code) => {
-      if (loggedOut === undefined || login === null || login.login !== "code" || code.trim() === "") return;
-      const { machineId, url } = login;
-      setLogin({
-        machineId,
-        login: "checking",
-        ...(url === undefined ? {} : { url }),
-      });
-      call("machine_claude_login", { machineId, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then(
-        () => {
-          setLoggedIn((was) => new Set([...was, machineId]));
-          setLogin(null);
-        },
-        // A used or wrong code is spent: the login starts again.
-        (e: unknown) => setLogin({ machineId, login: "start", error: errorText(e) }),
-      );
+    onModel: (provider) => writeKept(hub.id, { model: provider }),
+    onModelUse: (provider) => writeKept(hub.id, { model: provider, modelOpen: null, modelLater: null }),
+    onModelChange: () => writeKept(hub.id, { modelOpen: true, modelLater: null }),
+    onModelLater: () => writeKept(hub.id, { modelLater: true, modelOpen: null }),
+    onClaudeToken: (token) => {
+      if (token.trim() === "") return;
+      saveClaude({ account: "mine", token: token.trim(), boxes: boxesOf(machines) }, setTokenState);
     },
-    onGithub: () => goGithub(false),
-    onGithubRepos: () => goGithub(true),
-    onGithubSkip: () => writeKept(hub.id, { github: "skipped" }),
-    onQuery: setQuery,
-    onClaudeAccount: () => navigate({ id: "settings", tab: "accounts" }),
-    onBilling: () => navigate({ id: "settings", tab: "hub.billing" }),
     onClaudeKey: (saved, key) => {
       if (key.trim() === "") {
         setKeyState({ error: "Paste the API key from the Claude Console." });
         return;
       }
-      // Sealed in main to every machine that takes secrets (the agents' Mac never), as Settings › Hub › Setup › Claude.
-      const boxes = Object.values(machines)
-        .flatMap((m) => (typeof m.boxPubKey === "string" && m.agentsMac !== true ? [{ machineId: m.machineId, boxPubKey: m.boxPubKey }] : []))
-        .sort((a, b) => a.machineId.localeCompare(b.machineId));
-      const request: ClaudeAccountRequest = { account: "hub_api", key, ...(saved === undefined ? {} : { endpoint: saved }), boxes };
-      setKeyState({ busy: true });
-      void window.fleetd.secret.claudeAccount(hub.id, request).then(
-        (out) => {
-          if (!mounted.current) return;
-          if (!out.ok) {
-            setKeyState({ error: errorText(new CallError(out.error)) });
-            return;
-          }
-          setKeyState(undefined);
-          // Read again with no Test yet, which the page then runs: the step ticks once it worked.
-          refetch(["claude_accounts_get"]);
-        },
-        (e: unknown) => mounted.current && setKeyState({ error: errorText(e) }),
-      );
+      saveClaude({ account: "hub_api", key, ...(saved === undefined ? {} : { endpoint: saved }), boxes: boxesOf(machines) }, setKeyState);
     },
-    onTailscale: () => {
-      setTailnetBusy(true);
-      setTailnetProblem(null);
-      call("tailnet_connect", noInput, { timeoutMs: 180_000 })
-        .then(
-          async (st) => {
-            if (st.loginUrl === undefined) return;
-            const opened = await window.fleetd.openExternal(st.loginUrl);
-            if (!opened.ok && mounted.current) setTailnetProblem(opened.message);
-          },
-          (e: unknown) => mounted.current && setTailnetProblem(`Not connected: ${errorText(e)}`),
-        )
-        .finally(() => {
-          if (mounted.current) setTailnetBusy(false);
-          refetch(["tailnet_get"]);
-        });
-    },
-    onTailscaleCancel: () => {
-      // A closed sign-in tab left the wait on show through reloads, with no way out (S6).
-      setTailnetCancelling(true);
-      call("tailnet_disconnect", noInput)
-        .then(
-          () => undefined,
-          (e: unknown) => mounted.current && setTailnetProblem(errorText(e)),
-        )
-        .finally(() => {
-          if (mounted.current) setTailnetCancelling(false);
-          refetch(["tailnet_get"]);
-        });
-    },
-    onTailscaleOpen: () => {
-      // Approval waits in Tailscale's admin console.
-      const url = tailnetState?.status === "approve" ? "https://login.tailscale.com/admin/machines" : tailnetState?.loginUrl;
-      if (url !== undefined) void window.fleetd.openExternal(url);
-    },
-    onRepo: (owner, name) => {
-      // On the computer, else in the hosted sandboxes (the hub's runner).
-      const on = joined?.machineId ?? (computer.at === "hosted" ? runnerMachine?.machineId : undefined);
-      if (on !== undefined)
-        startBot(on, {
-          kind: "clone",
-          repo: `${owner}/${name}`,
-        });
+    onGithub: () => goGithub(false),
+    onGithubRepos: () => goGithub(true),
+    onQuery: setQuery,
+    onPick: (picked) => writeKept(hub.id, { repo: picked ?? "" }),
+    onRepoChange: () => writeKept(hub.id, { repo: null }),
+    onPlan: (key) => writeKept(hub.id, { plan: key }),
+    onBusiness: setBusiness,
+    onOwn: (mine) => writeKept(hub.id, { own: mine ? true : null }),
+    onMerges: setMerges,
+    onStart: () => {
+      setStartError(null);
+      if (run.at !== "buy") {
+        makeBot();
+        return;
+      }
+      // Nothing bought yet: Stripe's checkout for the plan picked, back to this page, which then starts the bot.
+      setOpening(true);
+      writeKept(hub.id, { starting: true });
+      void window.fleetd.cloud.billingOpen(hub.id, { plan: run.picked, return: BACK_HERE, ...(run.business === true ? { business: true as const } : {}) }).then((out) => {
+        if (!mounted.current) return;
+        setOpening(false);
+        if (!out.ok) {
+          writeKept(hub.id, { starting: null });
+          setStartError(out.failure.fix === undefined ? out.failure.message : `${out.failure.message} ${out.failure.fix}`);
+        }
+      });
     },
     onEmpty: () => {
-      const on = joined?.machineId ?? (computer.at === "hosted" ? runnerMachine?.machineId : undefined);
+      const on = joined?.machineId ?? runnerMachine?.machineId;
       openAddProject(on === undefined ? undefined : { text: "", machine: on });
     },
     onOpen: (key) => {
       const at = key.indexOf("/");
-      navigate({
-        id: "project",
-        project: { machineId: key.slice(0, at), projectId: key.slice(at + 1) },
-        message: null,
-        at: hub.id,
-      });
+      navigate({ id: "project", project: { machineId: key.slice(0, at), projectId: key.slice(at + 1) }, message: null, at: hub.id });
     },
     onSkip: () => {
       skipHere(hub.id);
       writeKept(hub.id, { later: true });
       // Kept with the person too, so another browser or device doesn't open on Get started again.
-      void window.fleetd.cloud.startLater?.(hub.id);
+      if (!self) void window.fleetd.cloud.startLater?.(hub.id);
       navigate({ id: "home", at: hub.id });
     },
   };
   return { view, actions, later: kept.later === true };
 }
 
-/** Get started's steps left for the You menu's quiet row: 0 anywhere but a fleetd cloud team (kept.ts hasStart). */
+/** Get started's steps left for the You menu's quiet row: a cloud team's, or a self-hosted workspace's owner or admin's. */
 export const useStartLeft = (): number => {
   const { view } = useStart(false);
-  return view === null ? 0 : stepsLeft(view);
+  // A member of a self-hosted workspace has no steps of their own: its GitHub is the workspace's, set up by an admin.
+  const self = useHub().cloud !== true;
+  return view === null || (self && view.who === "teammate") ? 0 : stepsLeft(view);
 };

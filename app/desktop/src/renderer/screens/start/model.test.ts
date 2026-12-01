@@ -1,63 +1,109 @@
 // Get started's model: which step is open and how many are left, for both paths; GitHub's way back; a last push and a
 // teammate's bot in words; a machine whose claude is logged out.
 import { describe, expect, it } from "vitest";
-import { botOf, claudeLoggedOut, claudeStepOf, currentStep, lineWithIdentity, stepDone, githubReturnOf, projectLine, pushedWords, stepsLeft, stepsOf, withoutGithubReturn } from "./model";
+import type { Profile } from "../../../shared/contracts";
+import {
+  botOf,
+  claudeLoggedOut,
+  claudeStepOf,
+  currentStep,
+  defaultProvider,
+  profilePlan,
+  runsOnOf,
+  startingDefault,
+  STARTING_NOTE,
+  dollars,
+  googleStepOf,
+  lineWithIdentity,
+  githubReturnOf,
+  modelDone,
+  modelWhat,
+  planLine,
+  projectLine,
+  pushedWords,
+  runReady,
+  stepDone,
+  stepsLeft,
+  stepsOf,
+  withoutGithubReturn,
+} from "./model";
 import { SAMPLES } from "./samples";
 
 const NOW = Date.parse("2026-11-18T12:00:00Z");
 const UTC = "UTC";
 
+
+/** A profile as profiles_list answers it: Claude at high, set when the workspace began, unless said. */
+const profile = (p: Partial<Profile> & Pick<Profile, "id" | "name">): Profile => ({
+  default: false,
+  effort: "high",
+  fast: false,
+  model: "claude-opus-5-5",
+  note: "",
+  updatedAt: "2026-11-18T00:00:00.000Z",
+  ...p,
+});
+
 describe("steps", () => {
-  it("opens the first step not done, a skipped GitHub counting as done", () => {
-    expect(currentStep(SAMPLES.computer)).toBe("computer");
-    expect(currentStep(SAMPLES["computer-tailscale-done"])).toBe("computer");
-    expect(currentStep(SAMPLES["computers-held"])).toBe("computer");
-    expect(currentStep(SAMPLES["claude-key"])).toBe("claude");
-    expect(currentStep(SAMPLES.claude)).toBe("claude");
-    expect(currentStep(SAMPLES.github)).toBe("github");
-    expect(currentStep(SAMPLES["github-failed"])).toBe("github");
-    expect(currentStep(SAMPLES.project)).toBe("project");
-    expect(currentStep(SAMPLES["project-skipped"])).toBe("project");
+  it("are the same three on every path: a repo, a model, Start", () => {
+    expect(stepsOf(SAMPLES.repo)).toEqual(["repo", "model", "start"]);
+    expect(stepsOf(SAMPLES["start-own"])).toEqual(["repo", "model", "start"]);
+    expect(stepsOf(SAMPLES["self-repo"])).toEqual(["repo", "model", "start"]);
+    expect(stepsOf(SAMPLES.teammate)).toEqual(["project", "github"]);
+  });
+
+  it("opens the first step not done", () => {
+    expect(currentStep(SAMPLES.repo)).toBe("repo");
+    expect(currentStep(SAMPLES["repo-declined"])).toBe("repo");
+    expect(currentStep(SAMPLES["repo-pick"])).toBe("repo");
+    expect(currentStep(SAMPLES.model)).toBe("model");
+    expect(currentStep(SAMPLES["model-claude-refused"])).toBe("model");
+    expect(currentStep(SAMPLES["model-claude-login"])).toBe("model");
+    expect(currentStep(SAMPLES["self-model-google"])).toBe("model");
+    // Connected, but opened again with Change: open until a provider is used.
+    expect(currentStep(SAMPLES["self-model-connected"])).toBe("model");
+    // On the cloud, the sign-in left until after the checkout: Start is open meanwhile.
+    expect(currentStep(SAMPLES["start-model-later"])).toBe("start");
+    expect(stepDone(SAMPLES["start-model-later"], "model")).toBe(false);
+    expect(currentStep(SAMPLES.start)).toBe("start");
+    expect(currentStep(SAMPLES["start-without-repo"])).toBe("start");
+    expect(currentStep(SAMPLES["start-paid"])).toBe("start");
     expect(currentStep(SAMPLES.teammate)).toBe("project");
   });
 
-  it("keeps Tailscale in where agents run, never a step of its own: connected or not, the steps are the same", () => {
-    expect(stepsOf(SAMPLES.computer)).toEqual(["computer", "claude", "github", "project"]);
-    expect(stepsOf(SAMPLES["computer-tailscale-done"])).toEqual(["computer", "claude", "github", "project"]);
-    const { tailscale: _, ...none } = SAMPLES["claude-key"];
-    expect(stepsOf(none)).toEqual(["computer", "claude", "github", "project"]);
-    expect(currentStep(none)).toBe("claude");
-  });
-
-  it("is done on either place: a computer of the team's own, or fleetd's computers on a plan", () => {
-    expect(stepDone(SAMPLES.computer, "computer")).toBe(false);
-    expect(stepDone({ ...SAMPLES.computer, computer: { at: "ready", machine: "devbox" } }, "computer")).toBe(true);
-    expect(stepDone({ ...SAMPLES.computer, computer: { at: "hosted", provider: "fleetd's computers" } }, "computer")).toBe(true);
-  });
-
-  it("counts what is left: four for a fresh team, none once its bot is made", () => {
-    expect(stepsLeft(SAMPLES.computer)).toBe(4);
-    expect(stepsLeft(SAMPLES["claude-key"])).toBe(3);
-    expect(stepsLeft(SAMPLES.github)).toBe(2);
-    // S8: a skipped GitHub is still left, so Finish setting up stays to come back to it.
-    expect(stepsLeft(SAMPLES["project-skipped"])).toBe(2);
-    expect(stepsLeft({ ...SAMPLES["project-skipped"], project: { at: "made", name: "notes-api" } })).toBe(1);
-    expect(stepsLeft({ ...SAMPLES.teammate, github: { at: "skipped" } })).toBe(1);
-    expect(
-      stepsLeft({
-        ...SAMPLES.project,
-        project: { at: "made", name: "notes-api" },
-      }),
-    ).toBe(0);
+  it("counts what is left: three for a new workspace, none once its bot is made", () => {
+    expect(stepsLeft(SAMPLES.repo)).toBe(3);
+    expect(stepsLeft(SAMPLES.model)).toBe(2);
+    expect(stepsLeft(SAMPLES["start-model-later"])).toBe(2);
+    expect(stepsLeft(SAMPLES.start)).toBe(1);
+    expect(stepsLeft({ ...SAMPLES.start, start: { at: "made", name: "notes-api" } })).toBe(0);
     expect(stepsLeft(SAMPLES.teammate)).toBe(1);
     expect(stepsLeft(SAMPLES["teammate-open"])).toBe(0);
     expect(stepsLeft({ ...SAMPLES.teammate, github: { at: "requested" } })).toBe(0);
   });
 
-  it("thinks while the hub's key is saved or a computer's login is checked", () => {
-    expect(botOf({ ...SAMPLES["claude-key"], claude: { at: "account", provider: "boat.dev", key: { busy: true } } })).toBe("thinking");
-    expect(botOf({ ...SAMPLES.claude, claude: { at: "login", machine: "devbox", login: "checking" } })).toBe("thinking");
-    expect(botOf(SAMPLES.github)).toBe("done");
+  it("starts only where agents can run: fleetd's computers bought, or a computer of their own joined", () => {
+    expect(runReady(SAMPLES.start.run)).toBe(false);
+    expect(runReady(SAMPLES["start-paid-already"].run)).toBe(true);
+    expect(runReady(SAMPLES["start-own"].run)).toBe(false);
+    expect(runReady(SAMPLES["start-own-ready"].run)).toBe(true);
+    expect(runReady(SAMPLES["start-own-offline"].run)).toBe(false);
+  });
+
+  it("thinks while something is checked, works while the bot is made", () => {
+    expect(botOf(SAMPLES["model-claude-testing"])).toBe("thinking");
+    expect(botOf(SAMPLES["model-google-testing"])).toBe("thinking");
+    expect(botOf(SAMPLES["repo-waiting"])).toBe("thinking");
+    expect(botOf(SAMPLES["start-paid"])).toBe("thinking");
+    expect(botOf(SAMPLES["start-checkout"])).toBe("thinking");
+    expect(botOf(SAMPLES["start-adding"])).toBe("working");
+    expect(botOf(SAMPLES.start)).toBe("done");
+    expect(botOf(SAMPLES.repo)).toBe("idle");
+  });
+
+  it("says a plan as its price and the computer time it includes", () => {
+    expect(planLine(SAMPLES.start.run.plans[0])).toBe("$20 a month · $30 of computer time");
+    expect(dollars(1250)).toBe("$12.50");
   });
 });
 
@@ -128,10 +174,9 @@ describe("words", () => {
 });
 
 describe("the Claude step", () => {
-  const computers = { at: "hosted", provider: "fleetd's computers" } as const;
-  const facts = { hubKey: false, leadsRunOn: "machine_login", ready: null, computer: computers, provider: "fleetd's computers", login: null } as const;
+  const facts = { hubKey: false, leadsRunOn: "machine_login", ready: null, hosted: true, joined: false, provider: "fleetd's computers", login: null } as const;
 
-  it("on fleetd's computers with no Claude account is open, never ticked for the computers alone (G1)", () => {
+  it("on fleetd's computers with no Claude account is open, bought or not yet, never ticked for the computers alone (G1)", () => {
     expect(claudeStepOf(facts)).toEqual({ at: "account", provider: "fleetd's computers" });
     expect(claudeStepOf({ ...facts, leadsRunOn: undefined })).toEqual({ at: "account", provider: "fleetd's computers" });
     expect(claudeStepOf({ ...facts, leadsRunOn: "refused" })).toEqual({ at: "account", provider: "fleetd's computers" });
@@ -139,8 +184,8 @@ describe("the Claude step", () => {
 
   it("is done once Claude reaches the agents: the hub's key, a subscription the leads run on, a computer's own login", () => {
     expect(claudeStepOf({ ...facts, hubKey: "works", leadsRunOn: "account" })).toEqual({ at: "done", what: "API key" });
-    expect(claudeStepOf({ ...facts, leadsRunOn: "account" })).toEqual({ at: "done", what: "Claude subscription" });
-    expect(claudeStepOf({ ...facts, ready: "devbox", computer: { at: "ready", machine: "devbox" } })).toEqual({ at: "done", what: "devbox" });
+    expect(claudeStepOf({ ...facts, leadsRunOn: "account" })).toEqual({ at: "done", what: "Subscription" });
+    expect(claudeStepOf({ ...facts, ready: "devbox", hosted: false, joined: true })).toEqual({ at: "done", what: "Logged in on devbox" });
   });
 
   // S1: a made-up key was saved and ticked "API key"; the first message then met Claude's refusal.
@@ -150,18 +195,81 @@ describe("the Claude step", () => {
     expect(claudeStepOf({ ...facts, hubKey: refused, leadsRunOn: "account" })).toEqual({ at: "account", provider: "fleetd's computers", key: { error: refused.failed } });
     // A computer logged out: its login, opened on the key that didn't work.
     const login = { at: "login", machine: "devbox", login: "start" } as const;
-    expect(claudeStepOf({ ...facts, hubKey: refused, computer: { at: "ready", machine: "devbox" }, login })).toEqual({ ...login, key: { error: refused.failed } });
+    expect(claudeStepOf({ ...facts, hubKey: refused, hosted: false, joined: true, login })).toEqual({ ...login, key: { error: refused.failed } });
     // A computer logged in: the hub's key reaches it first, so the key is what's left.
-    expect(claudeStepOf({ ...facts, hubKey: refused, ready: "devbox", computer: { at: "ready", machine: "devbox" } })).toEqual({ at: "key", machine: "devbox", key: { error: refused.failed } });
+    expect(claudeStepOf({ ...facts, hubKey: refused, ready: "devbox", hosted: false, joined: true })).toEqual({ at: "key", machine: "devbox", key: { error: refused.failed } });
     // Saved again: busy on the new one, not the old one's words.
     expect(claudeStepOf({ ...facts, hubKey: refused, key: { busy: true } })).toEqual({ at: "account", provider: "fleetd's computers", key: { busy: true } });
-    expect(stepsLeft({ ...SAMPLES["claude-key"], claude: claudeStepOf({ ...facts, hubKey: refused }) })).toBe(3);
+    expect(stepsLeft({ ...SAMPLES.model, model: { ...SAMPLES.model.model, claude: claudeStepOf({ ...facts, hubKey: refused }) } })).toBe(2);
+    // The person's subscription token: its save and Test ride along.
+    expect(claudeStepOf({ ...facts, token: { busy: true, testing: true } })).toEqual({ at: "account", provider: "fleetd's computers", token: { busy: true, testing: true } });
   });
 
   it("asks a logged-out computer to log in, and waits while nothing runs agents", () => {
     const login = { at: "login", machine: "devbox", login: "start" } as const;
-    expect(claudeStepOf({ ...facts, computer: { at: "ready", machine: "devbox" }, login })).toBe(login);
-    expect(claudeStepOf({ ...facts, computer: { at: "line", line: null } })).toEqual({ at: "wait" });
+    expect(claudeStepOf({ ...facts, hosted: false, joined: true, login })).toBe(login);
+    expect(claudeStepOf({ ...facts, hosted: false })).toEqual({ at: "wait" });
+  });
+});
+
+describe("the model step", () => {
+  const google = { known: true, signedIn: null, teamKey: false, signIn: null } as const;
+
+  it("ticks Antigravity from a computer's Google sign-in, or a Gemini key only once Google took it", () => {
+    expect(googleStepOf({ ...google, signedIn: "devbox" })).toEqual({ at: "done", what: "Signed in on devbox" });
+    expect(googleStepOf({ ...google, teamKey: "works" })).toEqual({ at: "done", what: "Gemini API key" });
+    expect(googleStepOf({ ...google, teamKey: "testing" })).toEqual({ at: "open", key: { busy: true, testing: true } });
+    expect(googleStepOf({ ...google, teamKey: { failed: "Google refused the key (HTTP 400)." } })).toEqual({ at: "open", key: { error: "Google refused the key (HTTP 400)." } });
+    // A key Google refused, but the machine is signed in: that reaches the agents.
+    expect(googleStepOf({ ...google, signedIn: "devbox", teamKey: { failed: "x" } })).toEqual({ at: "done", what: "Signed in on devbox" });
+    expect(googleStepOf({ ...google, known: false })).toEqual({ at: "wait" });
+  });
+
+  it("offers Google's sign-in where a computer can take it, else the key, with the sign-in after the checkout on the cloud", () => {
+    const signIn = { machine: "devbox", login: "start" } as const;
+    expect(googleStepOf({ ...google, signIn })).toEqual({ at: "open", signIn });
+    expect(googleStepOf({ ...google, laterOk: true })).toEqual({ at: "open", laterOk: true });
+  });
+
+  it("shows first the provider already connected, else the one the workspace runs on, else Claude", () => {
+    expect(defaultProvider(false, true, undefined)).toBe("google");
+    expect(defaultProvider(true, false, "google")).toBe("claude");
+    expect(defaultProvider(true, true, "google")).toBe("google");
+    expect(defaultProvider(false, false, undefined)).toBe("claude");
+    expect(defaultProvider(true, true, runsOnOf([profile({ id: 4, name: "gemini", model: "gemini-4-argon", default: true })]))).toBe("google");
+  });
+
+  it("puts the workspace on the model picked only while its default is the one it started with; else only the new bot", () => {
+    const models = [{ id: "claude-opus-5-5" }, { id: "gemini-4-neon" }];
+    const starting = [profile({ id: 1, name: "high", default: true, note: STARTING_NOTE }), profile({ id: 2, name: "medium" })];
+    expect(startingDefault(starting)).toBe(true);
+    // Already on it: nothing to do.
+    expect(profilePlan(starting, models, "claude")).toEqual({ kind: "none" });
+    // Untouched: the workspace moves, onto a new profile or one there.
+    expect(profilePlan(starting, models, "google")).toEqual({ kind: "make", name: "antigravity", model: "gemini-4-neon", forBot: false });
+    const withGemini = [...starting, profile({ id: 4, name: "gemini", model: "gemini-4-argon" })];
+    expect(profilePlan(withGemini, models, "google")).toEqual({ kind: "use", id: 4 });
+    // Set by a person (another default, `high` edited since, or a lead profile marked): only the bot's lead.
+    const another = [profile({ id: 1, name: "high", note: STARTING_NOTE }), profile({ id: 2, name: "medium" }), profile({ id: 3, name: "opus", default: true })];
+    const edited = [profile({ id: 1, name: "high", default: true, note: STARTING_NOTE, updatedAt: "2026-11-20T00:00:00Z" }), profile({ id: 2, name: "medium" })];
+    const marked = [...starting, profile({ id: 5, name: "sonnet", lead: true })];
+    for (const set of [another, edited, marked]) {
+      expect(startingDefault(set)).toBe(false);
+      expect(profilePlan(set, models, "google")).toEqual({ kind: "make", name: "antigravity", model: "gemini-4-neon", forBot: true });
+      expect(profilePlan([...set, profile({ id: 4, name: "gemini", model: "gemini-4-argon" })], models, "google")).toEqual({ kind: "bot", name: "gemini" });
+    }
+    // No model of it offered: nothing to run on.
+    expect(profilePlan(another, [{ id: "claude-opus-5-5" }], "google")).toBeNull();
+  });
+
+  it("is done only on the provider picked, and says it by name and how", () => {
+    const step = SAMPLES["self-start"].model;
+    expect(modelDone(step)).toBe(true);
+    expect(modelWhat(step)).toBe("Antigravity · Signed in on devbox");
+    // Claude picked, logged out there: not done though Google is signed in.
+    expect(modelDone({ ...step, picked: "claude" })).toBe(false);
+    expect(modelWhat(SAMPLES.start.model)).toBe("Claude · Subscription");
+    expect(modelDone(SAMPLES["self-model-connected"].model)).toBe(false);
   });
 });
 
