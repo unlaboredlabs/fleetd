@@ -228,6 +228,7 @@ test("the fold records each merged PR's reviews and findings, and the escapes la
       disputed: 1,
       ignored: 1,
       fixRatePct: 33.3,
+      blockingFixRatePct: 100,
       outputTokensPerReview: 500,
       tokensPerReview: 40_000,
     },
@@ -281,6 +282,6 @@ test("fleetd metrics lays out the reviews figures under the routes", async () =>
   const out = await get(h, admin(), { since: new Date(now - 6 * DAY).toISOString(), tz: "UTC" });
   const text = render("acme/web", 7, out, "UTC");
   expect(text).toContain("escaped review  1 of 2 (50%) merged PRs found buggy later");
-  expect(text).toMatch(/reviewer\s+reviews\s+escaped\s+findings\s+fixed\s+disputed\s+ignored\s+fix rate\s+tokens\/review/);
-  expect(text).toMatch(/ {2}reviewer \(opus\)\s+2\s+1\s+1\s+0\s+0\s+0\s+—\s+41k/);
+  expect(text).toMatch(/reviewer\s+reviews\s+escaped\s+findings\s+fixed\s+disputed\s+ignored\s+fix rate\s+blocking fixed\s+tokens\/review/);
+  expect(text).toMatch(/ {2}reviewer \(opus\)\s+2\s+1\s+1\s+0\s+0\s+0\s+—\s+—\s+41k/);
 });

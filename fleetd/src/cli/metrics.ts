@@ -232,7 +232,7 @@ function reviewLines(r: any): string[] {
   if (levels.length > 1 || levels.some((l) => l.panel)) {
     for (const l of levels) out.push(`  ${l.level}${l.panel ? " + panel" : ""}: ${per(l.escaped, l.merged)}`);
   }
-  const rows = [["reviewer", "reviews", "escaped", "findings", "fixed", "disputed", "ignored", "fix rate", "tokens/review"]];
+  const rows = [["reviewer", "reviews", "escaped", "findings", "fixed", "disputed", "ignored", "fix rate", "blocking fixed", "tokens/review"]];
   for (const x of (r.byReviewer ?? []) as any[]) {
     rows.push([
       `  ${LANE[x.lane] ?? x.lane}${has(x.profile) ? ` (${x.profile})` : ""}`,
@@ -243,6 +243,7 @@ function reviewLines(r: any): string[] {
       String(x.disputed),
       String(x.ignored),
       has(x.fixRatePct) ? pct(x.fixRatePct) : "—",
+      has(x.blockingFixRatePct) ? pct(x.blockingFixRatePct) : "—",
       has(x.tokensPerReview) ? kTokens(x.tokensPerReview) : has(x.outputTokensPerReview) ? `${kTokens(x.outputTokensPerReview)} out` : "—",
     ]);
   }

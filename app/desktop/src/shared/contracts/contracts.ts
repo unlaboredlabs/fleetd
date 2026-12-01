@@ -5814,6 +5814,8 @@ export type MetricsReviewLevel = {
  */
 export type MetricsReviewer = {
   blocking: number;
+  /** Fixed of the blocking findings checked. */
+  blockingFixRatePct?: number;
   disputed: number;
   escaped: number;
   findings: number;

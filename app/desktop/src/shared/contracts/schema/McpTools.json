@@ -15649,6 +15649,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "blockingFixRatePct": {
+          "description": "Fixed of the blocking findings checked.",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "number"
+        },
         "disputed": {
           "maximum": 9007199254740991,
           "minimum": 0,

@@ -273,7 +273,7 @@ export function reviews(changes: ChangeRow[], rows: ReviewRow[], findings: Findi
     l.merged++;
     if (escaped.has(c.changeId)) l.escaped++;
   }
-  type Acc = MetricsReviewer & { prs_: Set<string>; tokenSum: number; tokenN: number; outSum: number };
+  type Acc = MetricsReviewer & { prs_: Set<string>; tokenSum: number; tokenN: number; outSum: number; bFixed: number; bJudged: number };
   const by = new Map<string, Acc>();
   const acc = (lane: Lane, profile: string | undefined): Acc => {
     const key = `${lane}/${profile ?? ""}`;
@@ -294,6 +294,8 @@ export function reviews(changes: ChangeRow[], rows: ReviewRow[], findings: Findi
         tokenSum: 0,
         tokenN: 0,
         outSum: 0,
+        bFixed: 0,
+        bJudged: 0,
       };
       by.set(key, a);
     }
@@ -316,15 +318,20 @@ export function reviews(changes: ChangeRow[], rows: ReviewRow[], findings: Findi
     a.findings++;
     if (f.blocking) a.blocking++;
     if (f.outcome !== undefined) a[f.outcome]++;
+    if (f.blocking && f.outcome !== undefined) {
+      a.bJudged++;
+      if (f.outcome === "fixed") a.bFixed++;
+    }
   }
   const byReviewer = [...by.values()]
-    .map(({ prs_, tokenSum, tokenN, outSum, ...a }): MetricsReviewer => {
+    .map(({ prs_, tokenSum, tokenN, outSum, bFixed, bJudged, ...a }): MetricsReviewer => {
       const judged = a.fixed + a.disputed + a.ignored;
       return {
         ...a,
         prs: prs_.size,
         escaped: [...prs_].filter((c) => escaped.has(c)).length,
         ...(judged > 0 ? { fixRatePct: Math.round((1000 * a.fixed) / judged) / 10 } : {}),
+        ...(bJudged > 0 ? { blockingFixRatePct: Math.round((1000 * bFixed) / bJudged) / 10 } : {}),
         ...(a.reviews > 0 ? { outputTokensPerReview: Math.round(outSum / a.reviews) } : {}),
         ...(tokenN > 0 ? { tokensPerReview: Math.round(tokenSum / tokenN) } : {}),
       };
