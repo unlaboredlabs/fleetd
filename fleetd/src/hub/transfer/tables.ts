@@ -250,9 +250,16 @@ export const MOVE_HISTORY: Record<string, { recent: string }> = {
   threads: { recent: threadStays("threads") },
   thread_accounts: { recent: `EXISTS (SELECT 1 FROM threads h WHERE h.machine_id = thread_accounts.machine_id AND h.thread_id = thread_accounts.thread_id AND (${threadStays("h")}))` },
   // Most of a workspace's bytes, and rarely read past the last screens: each chat's newest stay (the cloud numbers the
-  // next message past its newest), and the held ones and the nudges still waiting, which the cloud acts on.
+  // next message past its newest), and what the cloud acts on or points at whatever its age: the held messages, the
+  // nudges still waiting, the cards not settled, the memory lines held for an admin, and the pinned messages (a pin
+  // whose message is gone is dropped at the chat's next pin).
   chat_messages: {
-    recent: `chat_messages.created_ms >= ? OR chat_messages.held = 1 OR (json_valid(chat_messages.data) AND json_extract(chat_messages.data, '$.nudge') IS NOT NULL AND json_extract(chat_messages.data, '$.nudge.cleared') IS NULL) OR chat_messages.n IN (SELECT k.n FROM (SELECT c.n, row_number() OVER (PARTITION BY c.machine_id, c.project_id ORDER BY c.seq DESC) AS r FROM chat_messages c) k WHERE k.r <= ${CHAT_KEPT})`,
+    recent: `chat_messages.created_ms >= ? OR chat_messages.held = 1 OR (json_valid(chat_messages.data) AND (
+      (json_extract(chat_messages.data, '$.nudge') IS NOT NULL AND json_extract(chat_messages.data, '$.nudge.cleared') IS NULL)
+      OR json_extract(chat_messages.data, '$.item.state') IN ('open', 'approved')
+      OR json_extract(chat_messages.data, '$.remembered.hold') = 'waiting'))
+      OR chat_messages.n IN (SELECT p.message_n FROM chat_message_pins p)
+      OR chat_messages.n IN (SELECT k.n FROM (SELECT c.n, row_number() OVER (PARTITION BY c.machine_id, c.project_id ORDER BY c.seq DESC) AS r FROM chat_messages c) k WHERE k.r <= ${CHAT_KEPT})`,
   },
   steers: { recent: "steers.stage IN ('queued', 'unacknowledged') OR steers.queued_ms >= ?" },
   // Often a workspace's largest rows (whole pages): the last hour's stay, the rest open once the history is in. The
