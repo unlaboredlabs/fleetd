@@ -3,7 +3,7 @@
 // outside a throwaway HOME. It needs no fleetd build: the join line is the CLI's own (src/cli/pair.ts).
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { joinLine } from "../../src/cli/pair.ts";
 import { tempHome } from "../helpers.ts";
@@ -52,6 +52,8 @@ function release(stub = STUB) {
         INSTALLER,
         HOME: join(dir, "home"),
         FLEETD_BASE_URL: `file://${assets}`,
+        // Never this machine's own /Applications: a test that wants one makes this folder.
+        FLEETD_SYSTEM_APPS: join(dir, "Applications"),
         XDG_DATA_HOME: undefined,
         // Never this machine's own startup files, units or user manager.
         XDG_CONFIG_HOME: undefined,
@@ -312,6 +314,68 @@ test("the agents' Mac join needs a login at the Mac's screen", async () => {
   out = await r.sh(`${fakeMac(r, true)} sh "$INSTALLER" --join http://hub:4790 --code c --mac`);
   expect(out.code, out.stderr).toBe(0);
   expect(r.fleetdArgs(), out.stderr).toContain("--mac");
+});
+
+/** The release's Mac app, and a stand-in `ditto` that unpacks it as a fleetd.app whose Info.plist says "new". */
+function macApp(r: ReturnType<typeof release>): string {
+  const zip = "fleetd-desktop-macos-universal.zip";
+  writeFileSync(join(r.assets, zip), "zip");
+  writeFileSync(join(r.assets, "SHA256SUMS"), `${readFileSync(join(r.assets, "SHA256SUMS"), "utf8")}${sha256("zip")}  ${zip}\n`);
+  const path = fakeMac(r, true);
+  script(join(r.dir, "fake-mac/ditto"), 'mkdir -p "$4/fleetd.app/Contents" && echo new >"$4/fleetd.app/Contents/Info.plist"\n');
+  return path;
+}
+
+/** A fleetd.app in `dir` whose Info.plist says "old". */
+function oldApp(dir: string): string {
+  mkdirSync(join(dir, "fleetd.app/Contents"), { recursive: true });
+  writeFileSync(join(dir, "fleetd.app/Contents/Info.plist"), "old\n");
+  return join(dir, "fleetd.app");
+}
+
+const plist = (app: string): string | undefined => {
+  const file = join(app, "Contents/Info.plist");
+  return existsSync(file) ? readFileSync(file, "utf8").trim() : undefined;
+};
+
+// One fleetd.app on a Mac: the .dmg drags it to /Applications and the app updates itself where it is, so the installer
+// goes where a copy is (/Applications first), else to /Applications, and to ~/Applications only when this user can't
+// write /Applications. It never adds a second copy beside the first.
+test("the Mac app goes where a copy already is, else /Applications, else ~/Applications", async () => {
+  const cases: { name: string; sys?: "old"; home?: "old"; locked?: true; want: { sys?: string; home?: string } }[] = [
+    { name: "fresh, an admin", want: { sys: "new" } },
+    { name: "an earlier install in ~/Applications", home: "old", want: { home: "new" } },
+    { name: "the .dmg's copy in /Applications", sys: "old", want: { sys: "new" } },
+    { name: "both: /Applications wins, the app trashes the other", sys: "old", home: "old", want: { sys: "new", home: "old" } },
+    { name: "fresh, not an admin", locked: true, want: { home: "new" } },
+    { name: "an admin's copy in /Applications, not an admin", sys: "old", locked: true, want: { sys: "old" } },
+  ];
+  for (const c of cases) {
+    const r = release();
+    const path = macApp(r);
+    const sys = join(r.dir, "Applications");
+    mkdirSync(sys);
+    if (c.sys) oldApp(sys);
+    if (c.home) oldApp(join(r.home, "Applications"));
+    if (c.locked) chmodSync(sys, 0o555);
+    const out = await r.sh(`${path} sh "$INSTALLER" --no-init`);
+    chmodSync(sys, 0o755);
+    expect(out.code, `${c.name}: ${out.stderr}`).toBe(0);
+    expect({ sys: plist(join(sys, "fleetd.app")), home: plist(join(r.home, "Applications/fleetd.app")) }, c.name).toEqual(c.want);
+    expect(readdirSync(sys).filter((f) => f !== "fleetd.app"), `${c.name}: nothing half written`).toEqual([]);
+    if (c.locked && c.sys) expect(out.stderr, c.name).toContain("only an admin can replace it");
+  }
+});
+
+test("uninstall removes the app from both Applications folders", async () => {
+  const r = release();
+  const sys = join(r.dir, "Applications");
+  mkdirSync(sys);
+  const apps = [oldApp(sys), oldApp(join(r.home, "Applications"))];
+  const m = setUp(r, true);
+  const out = await r.sh(`${m.path} sh "$INSTALLER" --uninstall`);
+  expect(out.code, out.stderr).toBe(0);
+  expect(apps.filter((a) => existsSync(a))).toEqual([]);
 });
 
 // A release going up replaces its assets before its SHA256SUMS: a mismatch reads the sums again before refusing, so an

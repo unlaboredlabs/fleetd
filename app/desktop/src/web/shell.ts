@@ -550,6 +550,8 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       },
       // A browser tab has no traffic lights to make room for, full screen or not.
       onFullScreen: () => () => undefined,
+      // Main's lines are about the Mac app's own copies: a tab has none.
+      onNote: () => () => undefined,
       notify: (request) => deps.notify(request.title, { body: request.body, tag: request.tag }, () => opened(request.target)),
       setBadge: (count) => Promise.resolve(deps.setTitle(count)),
       sessionWindow: (request) => {

@@ -6,7 +6,8 @@
 #            [--mac] [--version <workspace's version>]
 #
 # Installs the fleetd CLI to ~/.fleetd/bin/fleetd (symlinked from ~/.local/bin/fleetd) and the desktop app to
-# ~/Applications/fleetd.app on macOS, or an AppImage in ~/.local/share/fleetd/app on Linux (only with a display, or
+# /Applications/fleetd.app on macOS (where a copy already is, or ~/Applications when this user can't write
+# /Applications: mac_apps), or an AppImage in ~/.local/share/fleetd/app on Linux (only with a display, or
 # --app); the app then updates itself. The CLI needs macOS 13 (Bun's floor): on an older Mac the installer stops before
 # changing anything. It replaces the earlier GPUI app in the same place; the new app takes over its
 # workspace key when it first opens. Every download is checked against the release's checksums. Safe to run again; it
@@ -447,20 +448,42 @@ ${now}"
   fi
 }
 
+# mac_apps: the one folder fleetd.app goes in on a Mac. The .dmg drags it to /Applications and the app updates itself
+# where it is, so: /Applications when a copy is there already, else ~/Applications when one is there (an earlier
+# install's), else /Applications when this user can write it (an admin can), else ~/Applications. A copy left in the
+# other folder goes to the Trash when the app next opens, if it's older and not running (desktop's duplicateApp.ts).
+# FLEETD_SYSTEM_APPS stands in for /Applications in tests.
+mac_apps() {
+  sys_apps="${FLEETD_SYSTEM_APPS:-/Applications}"
+  if [ -d "${sys_apps}/fleetd.app" ] || { [ ! -d "${HOME}/Applications/fleetd.app" ] && [ -w "${sys_apps}" ]; }; then
+    printf '%s' "${sys_apps}"
+  else
+    printf '%s' "${HOME}/Applications"
+  fi
+}
+
 install_app_macos() {
+  apps="$(mac_apps)"
+  # A copy in /Applications another account put there: it stays, and updates itself; a second one would be a duplicate.
+  if [ -d "${apps}/fleetd.app" ] && [ ! -w "${apps}" ]; then
+    done_step App "$(tilde "${apps}/fleetd.app") is there already, and updates itself"
+    warn "only an admin can replace it: to reinstall, run this as an admin, or drag fleetd from the .dmg to Applications"
+    installed=1
+    return 0
+  fi
   if ! fetch fleetd-desktop-macos-universal.zip "$tmp/app.zip" "the app"; then
     warn "no desktop app on the $channel channel yet; skipping it"
     return 0
   fi
-  mkdir -p "$tmp/app" "$HOME/Applications"
+  mkdir -p "$tmp/app" "${apps}"
   spin Unpack "the app" ditto -x -k "$tmp/app.zip" "$tmp/app"
   [ -d "$tmp/app/fleetd.app" ] || die "the app archive has no fleetd.app"
-  rm -rf "$HOME/Applications/.fleetd.app.new"
-  mv "$tmp/app/fleetd.app" "$HOME/Applications/.fleetd.app.new"
+  rm -rf "${apps}/.fleetd.app.new"
+  mv "$tmp/app/fleetd.app" "${apps}/.fleetd.app.new"
   gpui=0
-  [ -e "$HOME/Applications/fleetd.app/Contents/MacOS/fleetd-app" ] && gpui=1
-  swap "$HOME/Applications/.fleetd.app.new" "$HOME/Applications/fleetd.app"
-  done_step Install "$(tilde "$HOME/Applications/fleetd.app")"
+  [ -e "${apps}/fleetd.app/Contents/MacOS/fleetd-app" ] && gpui=1
+  swap "${apps}/.fleetd.app.new" "${apps}/fleetd.app"
+  done_step Install "$(tilde "${apps}/fleetd.app")"
   [ "$gpui" = 0 ] || replaced_gpui
   installed=1
 }
@@ -673,6 +696,12 @@ Stop what runs (kill -9 <pid> for one that didn't stop), then run the uninstall 
   unpath
   # fleetd.desktop is the GPUI app's menu entry.
   rm -rf "$HOME/Applications/fleetd.app" "$app_dir" "$apps_dir/fleetd.desktop" "$apps_dir/fleetd-desktop.desktop"
+  # The app in /Applications (the .dmg's, or this installer's since it went there): this user can remove it when they
+  # can write the folder; else it's an admin's to remove.
+  sys_apps="${FLEETD_SYSTEM_APPS:-/Applications}"
+  if [ -d "${sys_apps}/fleetd.app" ]; then
+    if [ -w "${sys_apps}" ]; then rm -rf "${sys_apps}/fleetd.app"; else warn "$(tilde "${sys_apps}/fleetd.app") stays: only an admin can remove it, by dragging it to the Trash"; fi
+  fi
   rmdir "$app_dir_parent" "$HOME/.fleetd" 2>/dev/null || true
   if can_look; then
     done_step Remove "the fleetd CLI and app; no fleetd service or process is left"
@@ -1011,7 +1040,7 @@ Install it with this machine's package manager (sudo apt install curl, say), the
   tmp="$(mktemp -d 2>/dev/null || mktemp -d -t fleetd)"
   # A download still running in the background goes with the script, and so does the hidden cursor, and what it left
   # half written (a dropped network, Ctrl-C): a finished step has renamed its .new into place already.
-  trap '[ -z "$job" ] || kill "$job" 2>/dev/null; rm -rf "$tmp" "${bin_dir}/.fleetd.new" "${HOME}/Applications/.fleetd.app.new" "${app_dir}.new"; unlive; [ "$rich" = 0 ] || printf "\033[?25h"' EXIT
+  trap '[ -z "$job" ] || kill "$job" 2>/dev/null; rm -rf "$tmp" "${bin_dir}/.fleetd.new" "${apps:-${HOME}/Applications}/.fleetd.app.new" "${app_dir}.new"; unlive; [ "$rich" = 0 ] || printf "\033[?25h"' EXIT
   trap 'exit 1' INT TERM
   as_root
   # release.json first: it names the channel's build and pins its assets (fetch). A release without one has SHA256SUMS.

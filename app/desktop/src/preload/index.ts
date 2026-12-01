@@ -53,6 +53,14 @@ ipcRenderer.on(IPC.windowFullScreen, (_event: IpcRendererEvent, on: boolean) => 
   for (const listener of fullScreenListeners) listener(on);
 });
 
+// main's one-time lines, kept for a listener that comes after (the page's, as it loads).
+const notes: string[] = [];
+const noteListeners = new Set<(text: string) => void>();
+ipcRenderer.on(IPC.appNote, (_event: IpcRendererEvent, text: string) => {
+  notes.push(text);
+  for (const listener of noteListeners) listener(text);
+});
+
 const macJoinListeners = new Set<(join: MacJoin) => void>();
 ipcRenderer.on(IPC.macSetupJoinChanged, (_event: IpcRendererEvent, join: MacJoin) => {
   for (const listener of macJoinListeners) listener(join);
@@ -266,6 +274,11 @@ const api: FleetdApi = {
       fullScreenListeners.add(listener);
       listener(fullScreen);
       return () => fullScreenListeners.delete(listener);
+    },
+    onNote: (listener) => {
+      noteListeners.add(listener);
+      for (const text of notes) listener(text);
+      return () => noteListeners.delete(listener);
     },
     notify: (request) => ipcRenderer.invoke(IPC.appNotify, request) as Promise<boolean>,
     setBadge: (count) => ipcRenderer.invoke(IPC.appBadge, count) as Promise<void>,
