@@ -228,14 +228,16 @@ const CORE_TASKS = `SELECT 'T' || x.n FROM tasks x WHERE ${taskStays("x")}`;
 /** Whether thread `h` stays: busy since the cut, a lead's (no agent's), or an agent's that stays. */
 const threadStays = (h: string) =>
   `${h}.last_progress_at >= ${ISO_CUT} OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.machine_id = ${h}.machine_id AND t.thread_id = ${h}.thread_id) OR EXISTS (SELECT 1 FROM tasks t WHERE t.machine_id = ${h}.machine_id AND t.thread_id = ${h}.thread_id AND (${taskStays("t")}))`;
+/** How many of each chat's newest messages stay in the core, whatever their age: what the app shows on opening it. */
+export const CHAT_KEPT = 200;
 /** Rows of a change on its way, or of an agent that stays. */
 const changeOrTask = (t: string) => `${t}.change_id IN (${OPEN_CHANGES}) OR ${t}.task_id IN (${CORE_TASKS})`;
 
 /**
  * A move to the cloud in two files (move.ts): the first ("core") opens the workspace there, the second ("history")
  * follows it into the open workspace. The core is what the app needs to open and work: the bots, settings, vault,
- * machines, chat, decisions and memory whole; the orders not done with their agents, steers and reviews; the changes
- * on their way; the open time and what happened since the cut. These tables' other rows, from before the cut and
+ * machines, decisions and memory whole; each chat's newest messages; the orders not done with their agents, steers and
+ * reviews; the changes on their way; the open time and what happened since the cut. These tables' other rows, from before the cut and
  * settled since, go in the history: rows nothing changes once written, which the cloud keeps by their keys (a row in
  * both stays as the cloud has it). `recent` is which rows stay in the core, `?` the cut in ms, each table's rows
  * named by its own name in a subquery. The events the cloud rebuilds a state from, whatever their age (machines'
@@ -247,6 +249,18 @@ export const MOVE_HISTORY: Record<string, { recent: string }> = {
   tasks: { recent: taskStays("tasks") },
   threads: { recent: threadStays("threads") },
   thread_accounts: { recent: `EXISTS (SELECT 1 FROM threads h WHERE h.machine_id = thread_accounts.machine_id AND h.thread_id = thread_accounts.thread_id AND (${threadStays("h")}))` },
+  // Most of a workspace's bytes, and rarely read past the last screens: each chat's newest stay (the cloud numbers the
+  // next message past its newest), and what the cloud acts on or points at whatever its age: the held messages, the
+  // nudges still waiting, the cards not settled, the memory lines held for an admin, and the pinned messages (a pin
+  // whose message is gone is dropped at the chat's next pin).
+  chat_messages: {
+    recent: `chat_messages.created_ms >= ? OR chat_messages.held = 1 OR (json_valid(chat_messages.data) AND (
+      (json_extract(chat_messages.data, '$.nudge') IS NOT NULL AND json_extract(chat_messages.data, '$.nudge.cleared') IS NULL)
+      OR json_extract(chat_messages.data, '$.item.state') IN ('open', 'approved')
+      OR json_extract(chat_messages.data, '$.remembered.hold') = 'waiting'))
+      OR chat_messages.n IN (SELECT p.message_n FROM chat_message_pins p)
+      OR chat_messages.n IN (SELECT k.n FROM (SELECT c.n, row_number() OVER (PARTITION BY c.machine_id, c.project_id ORDER BY c.seq DESC) AS r FROM chat_messages c) k WHERE k.r <= ${CHAT_KEPT})`,
+  },
   steers: { recent: "steers.stage IN ('queued', 'unacknowledged') OR steers.queued_ms >= ?" },
   // Often a workspace's largest rows (whole pages): the last hour's stay, the rest open once the history is in. The
   // cloud numbers a version published meanwhile past the history's (fleetd-cloud src/transfer/import.ts `numberedPast`).
