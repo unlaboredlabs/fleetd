@@ -16,6 +16,7 @@ import { cursor as readCursor } from "../time/store.ts";
 import * as compute from "./compute.ts";
 import * as pipeline from "./pipeline.ts";
 import { pipelineOfValues, pipelineSql, PIPELINE_COLUMN_LIST } from "./pipeline_store.ts";
+import { read as readReviews } from "./escapes_store.ts";
 import { Identities, attributed, REVIEW_MAX_MS } from "./human.ts";
 import * as store from "./store.ts";
 import { sweepArea } from "./sweep.ts";
@@ -198,6 +199,7 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
     return item === undefined ? [] : [pipe?.known === true && r.route === "train" ? { ...item, pipeline: pipeline.item(pipe) } : item];
   });
   const tiles = compute.tiles(curPeriod, prevKnown ? prevPeriod : undefined);
+  const reviews = readReviews(c, since, until, repos);
   const dayList = withPipeline(compute.dayList(curPeriod), days, curPipes);
   const out: MetricsGetOutput = {
     since: isoMs(since),
@@ -208,6 +210,7 @@ export async function metricsGet(hub: Hub, caller: Caller, input: import("../../
     merges: items.slice(0, MAX_MERGES),
     mergesTotal: items.length,
     ...(p ? {} : { repos: compute.repoRows(curPeriod, projects).slice(0, MAX_REPOS) }),
+    ...(reviews ? { reviews } : {}),
     coverage: coverage(hub, repos, stored, knownSince, now, tz),
     ...(input.compare
       ? { compare: { since: isoMs(prevSince), until: isoMs(since), days: withPipeline(compute.dayList(prevPeriod), prevDays, pipeOf(prevRows)) } }

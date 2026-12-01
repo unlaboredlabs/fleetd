@@ -5738,6 +5738,8 @@ export type MetricsGetOutput = {
   next?: string;
   /** Without projectRef: one row per repo. */
   repos?: MetricsRepoRow[];
+  /** Escaped bugs and each reviewer's findings; absent from a hub before it measured them. */
+  reviews?: MetricsReviews;
   since: Timestamp;
   tiles: MetricsTiles;
   truncated?: boolean;
@@ -5783,6 +5785,65 @@ export type MetricsMerge = {
 };
 
 /** One repo's four numbers, for the cross-fleet table under "All projects". */
+/**
+ * How review did on the range's merged PRs the train reviewed: those later found buggy (escaped), by Review level and
+ * by reviewer, and what became of each reviewer's findings.
+ */
+export type MetricsReviews = {
+  byLevel: MetricsReviewLevel[];
+  byReviewer: MetricsReviewer[];
+  /** Of them, PRs found buggy later: reverted, or named by a later fix. */
+  escaped: number;
+  /** The newest escapes, newest first. */
+  escapes: MetricsEscape[];
+  /** Merged PRs the train reviewed in the range. */
+  merged: number;
+};
+
+/** Merged PRs and escapes at one Review level; `panel` when the extra reviewers looked at them too. */
+export type MetricsReviewLevel = {
+  escaped: number;
+  level: "standard" | "auto" | "thorough";
+  merged: number;
+  panel: boolean;
+};
+
+/**
+ * One kind of reviewer on one profile: its reviews, the merged PRs it looked at and how many escaped, and its findings
+ * by what became of them (fixed, disputed, ignored; a finding that couldn't be checked counts in none).
+ */
+export type MetricsReviewer = {
+  blocking: number;
+  disputed: number;
+  escaped: number;
+  findings: number;
+  /** Fixed of the findings checked. */
+  fixRatePct?: number;
+  fixed: number;
+  ignored: number;
+  lane: "reviewer" | "breaker" | "second" | "check";
+  outputTokensPerReview?: number;
+  profile?: string;
+  prs: number;
+  reviews: number;
+  /** Input, cache and output tokens, over the reviews whose runs reported them. */
+  tokensPerReview?: number;
+};
+
+/** A merged PR found buggy later, and how: reverted, named by a later fix, or blamed by a fix order for a red check. */
+export type MetricsEscape = {
+  /** What found it: the reverting or fixing PR (`#12`), or the red check. */
+  by: string;
+  /** Whether a review finding on it had named a file the fix changed. Absent when not known. */
+  flagged?: boolean;
+  foundAt: Timestamp;
+  how: "revert" | "fix" | "fix_order";
+  prNumber: number;
+  repo: RemoteRepo;
+  title?: string;
+  url?: string;
+};
+
 export type MetricsRepoRow = {
   humanPerPrMs?: number;
   mergedPerDay: number;
@@ -9472,6 +9533,10 @@ export type SpanExtra = {
   /** Who answered, e.g. a key's label. Never a secret. */
   answeredBy?: string;
   attempt?: number;
+  /** `run`: the result's cache-read input tokens. */
+  cacheReadTokens?: number;
+  /** `run`: the result's cache-write input tokens. */
+  cacheWriteTokens?: number;
   /** `ci.check`: the check name and its page. */
   check?: string;
   /** `gap`: how many spans were lost. */
@@ -9482,6 +9547,8 @@ export type SpanExtra = {
   durationMs?: number;
   /** `wait.retry.api`: the HTTP status the runner retried on. */
   httpStatus?: number;
+  /** `run`: the result's uncached input tokens. */
+  inputTokens?: number;
   /** `wait.request`: the secret's key. */
   key?: string;
   /** The node's own start stamp, kept when the clock offset was above 100 ms. */
@@ -9491,6 +9558,8 @@ export type SpanExtra = {
   reason?: string;
   /** `wait.permission`: the node's request id, joined to the hub's approval request. */
   requestId?: string;
+  /** `run`: the result's output tokens, the run's messages' together. */
+  runOutputTokens?: number;
   /** `tool.*`: the runner's own figure for the call, when the result carries one. */
   runnerMs?: number;
   /** `wait.retry.*`: the delay the runner or the node announced. The span is the real wait. */

@@ -15359,6 +15359,9 @@
           "maxItems": 200,
           "type": "array"
         },
+        "reviews": {
+          "$ref": "#/$defs/MetricsReviews"
+        },
         "since": {
           "$ref": "#/$defs/Timestamp"
         },
@@ -15555,6 +15558,224 @@
         "mergedPerDay",
         "n",
         "spark"
+      ],
+      "type": "object"
+    },
+    "MetricsReviews": {
+      "description": "How review did on the range's merged PRs the train reviewed: those later found buggy (escaped), by Review level and by reviewer, and what became of each reviewer's findings.",
+      "properties": {
+        "byLevel": {
+          "items": {
+            "$ref": "#/$defs/MetricsReviewLevel"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "byReviewer": {
+          "items": {
+            "$ref": "#/$defs/MetricsReviewer"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "escaped": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Of them, PRs found buggy later: reverted, or named by a later fix."
+        },
+        "escapes": {
+          "description": "The newest escapes, newest first.",
+          "items": {
+            "$ref": "#/$defs/MetricsEscape"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "merged": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Merged PRs the train reviewed in the range."
+        }
+      },
+      "required": [
+        "merged",
+        "escaped",
+        "byLevel",
+        "byReviewer",
+        "escapes"
+      ],
+      "type": "object"
+    },
+    "MetricsReviewLevel": {
+      "description": "Merged PRs and escapes at one Review level; `panel` when the extra reviewers looked at them too.",
+      "properties": {
+        "escaped": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "level": {
+          "enum": [
+            "standard",
+            "auto",
+            "thorough"
+          ],
+          "type": "string"
+        },
+        "merged": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "panel": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "level",
+        "panel",
+        "merged",
+        "escaped"
+      ],
+      "type": "object"
+    },
+    "MetricsReviewer": {
+      "description": "One kind of reviewer on one profile: its reviews, the merged PRs it looked at and how many escaped, and its findings by what became of them (fixed, disputed, ignored; a finding that couldn't be checked counts in none).",
+      "properties": {
+        "blocking": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "disputed": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "escaped": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "findings": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fixRatePct": {
+          "description": "Fixed of the findings checked.",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "number"
+        },
+        "fixed": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ignored": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lane": {
+          "enum": [
+            "reviewer",
+            "breaker",
+            "second",
+            "check"
+          ],
+          "type": "string"
+        },
+        "outputTokensPerReview": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "profile": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "prs": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reviews": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokensPerReview": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Input, cache and output tokens, over the reviews whose runs reported them."
+        }
+      },
+      "required": [
+        "lane",
+        "reviews",
+        "prs",
+        "escaped",
+        "findings",
+        "blocking",
+        "fixed",
+        "disputed",
+        "ignored"
+      ],
+      "type": "object"
+    },
+    "MetricsEscape": {
+      "description": "A merged PR found buggy later, and how: reverted, named by a later fix, or blamed by a fix order for a red check.",
+      "properties": {
+        "by": {
+          "description": "What found it: the reverting or fixing PR (`#12`), or the red check.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "flagged": {
+          "description": "Whether a review finding on it had named a file the fix changed. Absent when not known.",
+          "type": "boolean"
+        },
+        "foundAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "how": {
+          "enum": [
+            "revert",
+            "fix",
+            "fix_order"
+          ],
+          "type": "string"
+        },
+        "prNumber": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "#/$defs/RemoteRepo"
+        },
+        "title": {
+          "maxLength": 300,
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2048,
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "prNumber",
+        "how",
+        "by",
+        "foundAt"
       ],
       "type": "object"
     },
@@ -24230,6 +24451,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "cacheReadTokens": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "description": "`run`: the result's cache-read input tokens."
+        },
+        "cacheWriteTokens": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "description": "`run`: the result's cache-write input tokens."
+        },
         "check": {
           "description": "`ci.check`: the check name and its page.",
           "maxLength": 200,
@@ -24262,6 +24495,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "inputTokens": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "description": "`run`: the result's uncached input tokens."
+        },
         "key": {
           "description": "`wait.request`: the secret's key.",
           "maxLength": 200,
@@ -24289,6 +24528,12 @@
           "maxLength": 120,
           "minLength": 1,
           "type": "string"
+        },
+        "runOutputTokens": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "description": "`run`: the result's output tokens, the run's messages' together."
         },
         "runnerMs": {
           "description": "`tool.*`: the runner's own figure for the call, when the result carries one.",

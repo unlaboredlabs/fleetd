@@ -3,6 +3,7 @@
 // inside the caller's transaction; the same SQL as Rust.
 import type { Database } from "bun:sqlite";
 import { ROLLUP_DAYS } from "../time/store.ts";
+import { prune as pruneReviews } from "./escapes_store.ts";
 import { DAY_MS, type MergeRow, type TouchRow } from "./rows.ts";
 
 export { DAY_MS, githubRemote, type MergeRow, SKIPPED, type TouchRow, trainRepo } from "./rows.ts";
@@ -34,6 +35,7 @@ export function prune(c: Database, nowMs: number): boolean {
   // A Change's stamp is read when it lands; one older than the retention would land outside every range.
   c.query("DELETE FROM metric_changes WHERE review_passed_ms < ?1").run(cutoff);
   c.query("DELETE FROM metric_pipeline WHERE merged_ms < ?1").run(cutoff);
+  pruneReviews(c, cutoff);
   return merges === PRUNE_BATCH || touches === PRUNE_BATCH;
 }
 

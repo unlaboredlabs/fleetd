@@ -6,6 +6,7 @@
 import type { ActorKind } from "../../shared/contracts.ts";
 import { shortRemote } from "../work/repo_key.ts";
 import { isRemoteRepo } from "./compute.ts";
+import type { ReviewsGitHub } from "./escapes_github.ts";
 
 /** A review submitted (approve, request changes or comment), or a review comment or a PR comment. */
 export type HostActKind = "review" | "comment";
@@ -121,7 +122,7 @@ export interface GitHostSource {
  * The git host readers the sweep uses, one per host it can read. The shipped hub reads through the hosts' real CLIs;
  * a test or lab hub reads none (or fakes), so it never reaches the network. The real ones are loops.ts `realSources`.
  */
-export type HostSources = { github?: GitHostSource };
+export type HostSources = { github?: GitHostSource; reviews?: ReviewsGitHub };
 
 export const noSources = (): HostSources => ({});
 

@@ -7,6 +7,7 @@
 // (claude-local work, network, queueing and prefill, which cannot be told apart), its thinking phase ends with its last
 // thinking block, and the rest is output. A tool runs from its `tool_use` block to its `tool_result`.
 import type { SpanExtra, SpanKind, SpanStatus } from "../../../shared/contracts.ts";
+import type { RunUsage } from "../../../shared/sessions.ts";
 import { exclusive, tile, type Claim } from "../../../shared/tiles.ts";
 import { rank } from "../../../hub/time/model.ts";
 import { program } from "../../../hub/time/store.ts";
@@ -79,6 +80,8 @@ const leaf = (key: string, kind: SpanKind, parent: string | undefined, start: nu
 /** A bounded text field: none when empty, as the contract's `Text<1, n>` refuses it. */
 const text = (s: string | undefined, max: number) => (s ? headUtf16(s, max) : undefined);
 const uint = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : undefined);
+
+const count = (n: number | undefined) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined);
 
 function extraOf(fields: SpanExtra): SpanExtra {
   const out: Record<string, unknown> = {};
@@ -265,7 +268,7 @@ export class SpanBuilder {
 
   /** The run ended at `ms`: whatever it left open is cut, every span of the run comes back with its exclusive time, and
    * the uncovered time is `runner.other`. Nothing when the run never started. */
-  runEnded(run: string, status: SpanStatus, durations: [number | undefined, number | undefined], ms: number): SpanWire[] {
+  runEnded(run: string, status: SpanStatus, durations: [number | undefined, number | undefined], ms: number, usage?: RunUsage): SpanWire[] {
     const open = this.#runs.get(run);
     if (!open) return [];
     const isActive = this.#active === run;
@@ -294,12 +297,20 @@ export class SpanBuilder {
     }
     if (isActive) this.#active = undefined;
     this.#runs.delete(run);
-    return finish(this.session, run, open, status, durations, ms);
+    return finish(this.session, run, open, status, durations, ms, usage);
   }
 }
 
 /** Groups overlapping tool calls, tiles the run and turns its leaves into wire spans. */
-function finish(session: string, run: string, open: OpenRun, status: SpanStatus, [durationMs, durationApiMs]: [number | undefined, number | undefined], end: number): SpanWire[] {
+function finish(
+  session: string,
+  run: string,
+  open: OpenRun,
+  status: SpanStatus,
+  [durationMs, durationApiMs]: [number | undefined, number | undefined],
+  end: number,
+  usage?: RunUsage,
+): SpanWire[] {
   const start = Math.min(open.start, end);
   for (const l of open.leaves) {
     l.start = Math.min(Math.max(l.start, start), end);
@@ -325,7 +336,16 @@ function finish(session: string, run: string, open: OpenRun, status: SpanStatus,
     if (l.parent === undefined) l.parent = runKey;
     out.push(wire(session, run, l, excl[i]));
   });
-  const envelope = leaf(runKey, "run", undefined, start, end, undefined, status, extraOf({ durationMs, durationApiMs }), true);
+  // The run's tokens, for what each kind of task costs (a review's tokens: hub/metrics/escapes_store.ts).
+  const tokens = usage
+    ? {
+        inputTokens: count(usage.inputTokens),
+        cacheReadTokens: count(usage.cacheReadInputTokens),
+        cacheWriteTokens: count(usage.cacheCreationInputTokens),
+        runOutputTokens: count(usage.outputTokens),
+      }
+    : {};
+  const envelope = leaf(runKey, "run", undefined, start, end, undefined, status, extraOf({ durationMs, durationApiMs, ...tokens }), true);
   out.push(wire(session, run, envelope, 0));
   // Rust sorts by (start, key) with byte order on the key.
   return out.sort((a, b) => a.startMs - b.startMs || Buffer.compare(Buffer.from(a.key), Buffer.from(b.key)));
