@@ -71,11 +71,11 @@ export type ExportOptions = {
   /** Told as the export goes: tables written of all, then the files' bytes copied of all. */
   progress?: (p: ExportProgress) => void;
   /**
-   * One of a move's two files (MOVE_HISTORY), split at `cutMs`: "core", every table but those rows from before the cut,
-   * and the files but the attachments' from before it; "history", those rows and those attachments, every other table
-   * listed with no rows. Absent: the whole workspace.
+   * One of a move's two files (MOVE_HISTORY), split at `cutMs` for the `tables` the cloud takes in a history: "core",
+   * every table but those rows from before the cut, and the files but the attachments' from before it; "history",
+   * those rows and those attachments, every other table listed with no rows. Absent: the whole workspace.
    */
-  part?: { kind: "core" | "history"; cutMs: number };
+  part?: { kind: "core" | "history"; cutMs: number; tables: readonly string[] };
 };
 
 /** How far an export is: `rows`, tables written of all; `files`, bytes of the files copied of all. */
@@ -154,11 +154,21 @@ function carry(table: string, raw: Raw, s: Sealing | undefined): HubExportRow | 
 /** Which of a table's rows go in `part`: an SQL condition and its values; undefined for all of them. */
 function partRows(name: string, part: ExportOptions["part"]): { where: string; values: (string | number)[] } | undefined {
   if (part === undefined) return undefined;
-  const split = MOVE_HISTORY[name];
+  const split = part.tables.includes(name) ? MOVE_HISTORY[name] : undefined;
   if (split === undefined) return part.kind === "core" ? undefined : { where: "0", values: [] };
-  const cut = split.cut ? split.cut(part.cutMs) : part.cutMs;
-  const values = Array.from(split.recent.match(/\?/g) ?? [], () => cut);
-  return { where: part.kind === "core" ? `(${split.recent})` : `NOT (${split.recent})`, values };
+  const values = Array.from(split.recent.match(/\?/g) ?? [], () => part.cutMs);
+  // A NULL the rule meets is no: the row goes in the history, never in neither file.
+  return { where: part.kind === "core" ? `coalesce((${split.recent}), 0)` : `NOT coalesce((${split.recent}), 0)`, values };
+}
+
+/**
+ * The highest key a table's rows have, all of them, when it is one INTEGER column: a core without the older rows still
+ * gives the cloud's counter the whole table's, so nothing it numbers meets a row its history brings.
+ */
+function topKey(conn: Database, name: string): number | undefined {
+  const keys = conn.query<{ name: string; type: string; pk: number }, []>(`PRAGMA table_info(${quoted(name)})`).all().filter((c) => c.pk > 0);
+  if (keys.length !== 1 || keys[0]?.type.toUpperCase() !== "INTEGER") return undefined;
+  return conn.query<{ n: number | null }, []>(`SELECT max(${quoted(keys[0].name)}) AS n FROM ${quoted(name)}`).get()?.n ?? undefined;
 }
 
 async function writeTable(conn: Database, tar: TarWriter, name: string, s: Sealing | undefined, skipped: string[], part?: ExportOptions["part"]): Promise<HubExportTable> {
@@ -186,7 +196,9 @@ async function writeTable(conn: Database, tar: TarWriter, name: string, s: Seali
   }
   await put(writer.end());
   if (unopened > 0) skipped.push(`${plural(unopened, "row")} of ${name}: this workspace's keys don't open ${unopened === 1 ? "its secret" : "their secrets"}`);
-  const sequence = conn.query<{ seq: number }, [string]>("SELECT seq FROM sqlite_sequence WHERE name = ?").get(name)?.seq;
+  const counted = conn.query<{ seq: number }, [string]>("SELECT seq FROM sqlite_sequence WHERE name = ?").get(name)?.seq;
+  const top = only !== undefined && part?.kind === "core" ? topKey(conn, name) : undefined;
+  const sequence = top === undefined ? counted : Math.max(counted ?? 0, top);
   return { name, columns, rows, parts, ...(sequence === undefined ? {} : { sequence }) };
 }
 

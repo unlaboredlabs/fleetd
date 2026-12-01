@@ -17,9 +17,11 @@
 //    (`node_action` `rejoin`, node/rejoin.ts). A machine offline then gets it the next time it links; one whose fleetd
 //    is too old to take it is updated first. Once every machine has joined, the key is forgotten.
 //
-// 5. A cloud that takes a move in two files (its check says `history`) gets the workspace without its older history
-//    first: events, time, prompts and task steps from more than a day before the move, and attachments named only
-//    before then (export.ts `part`), most of a long-lived workspace's rows. The team opens on the rest; that history
+// 5. A cloud that takes a move in two files (its check names `historyTables`) gets first only what the workspace needs
+//    to open and work: the bots, settings, vault, machines, chat, decisions and memory, the orders not done with their
+//    agents, the changes on their way, the open time and the last day's events (tables.ts MOVE_HISTORY). The rest of
+//    those tables' rows, settled more than a day before the move, and attachments named only before then (export.ts
+//    `part`), are most of a long-lived workspace's rows. The team opens on the core; that history
 //    follows on its own file, into the open team, while the person already works there (`history`). It stays on this
 //    hub too, so one that never arrives is said under "Not moved" and lost nowhere.
 //
@@ -54,8 +56,8 @@ export const MOVE_FILE = "hub-moved.json";
 export const FAILED_FILE = "hub-move-failed.json";
 const EXPORT_FILE = join("move", "export.tar");
 const HISTORY_FILE = join("move", "history.tar");
-/** History older than this goes after the move, into the open team, when the cloud takes it so. */
-const HISTORY_AFTER_MS = 24 * 3_600_000;
+/** History older than this goes after the move, into the open team, when the cloud takes it so: an hour keeps the core small (about 28k rows for a busy workspace), and the rest follows within the minute. */
+const HISTORY_AFTER_MS = 3_600_000;
 /** How many times the older history's upload and load go again before it is left here, said under "Not moved". */
 const HISTORY_RUNS = 3;
 /** A machine whose hand-off failed this many times is left with its reason, until the move is resumed and made again. */
@@ -119,6 +121,8 @@ type Kept = {
   machines?: Record<string, MachineKept>;
   /** The move went in two files, split here: the older history follows the done move (`history`). */
   cutMs?: number;
+  /** The tables split at the cut, as the cloud's check named them. */
+  historyTables?: string[];
   /** Where that history is: its run once begun, `started` once the cloud took it. */
   history?: { state: "sending" | "done" | "failed"; runId?: string; started?: boolean; why?: string };
 };
@@ -311,7 +315,7 @@ export class Mover {
   private skipped(k: Kept | undefined): string[] {
     const lines = [...(k?.skipped ?? [])];
     if (k?.history?.state === "failed" && k.cutMs !== undefined) {
-      lines.push(`Older history (events, time and attachments from before ${new Date(k.cutMs).toISOString().slice(0, 10)}) stays on this workspace: ${k.history.why ?? "fleetd cloud didn't take it"}.`);
+      lines.push(`Older history (done orders, events, time and attachments from before ${new Date(k.cutMs).toISOString().slice(0, 10)}) stays on this workspace: ${k.history.why ?? "fleetd cloud didn't take it"}.`);
     }
     return lines;
   }
@@ -441,8 +445,9 @@ export class Mover {
         if (!checked.empty) throw new Stopped(checkRefusal(checked.why, team));
         const refused = refusedBefore(0, undefined, checked.migrations, this.ours(), team);
         if (refused) throw refused;
-        if (checked.history) {
+        if (checked.historyTables && checked.historyTables.length > 0) {
           this.kept!.cutMs = this.hub.clock.now() - HISTORY_AFTER_MS;
+          this.kept!.historyTables = checked.historyTables;
           this.save();
         }
       }
@@ -545,7 +550,7 @@ export class Mover {
         },
         // The recordings stay here: often most of a workspace's bytes, and not what its bots need to carry on.
         recordings: false,
-        ...(this.kept?.cutMs !== undefined ? { part: { kind: "core" as const, cutMs: this.kept.cutMs } } : {}),
+        ...(this.kept?.cutMs !== undefined ? { part: { kind: "core" as const, cutMs: this.kept.cutMs, tables: this.kept.historyTables ?? [] } } : {}),
         progress: (p) => (this.progress = p),
         secrets: { passphrase: this.passphrase, box: boxKeyAt(this.hub.config.home), root: (id) => v.keys.key(id), ...(this.deps.kdfN ? { kdfN: this.deps.kdfN } : {}) },
       });
@@ -792,7 +797,7 @@ export class Mover {
           for (let at = 0; at < chunk.length; ) at += (await out.write(chunk, at)).bytesWritten;
         },
         recordings: false,
-        part: { kind: "history", cutMs: k.cutMs },
+        part: { kind: "history", cutMs: k.cutMs, tables: k.historyTables ?? [] },
       });
       await out.sync();
     } finally {

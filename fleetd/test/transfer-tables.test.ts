@@ -32,14 +32,15 @@ describe("the export's table mapping", () => {
   });
 
   test("a move's older history splits carried tables only, each by a condition their columns answer", () => {
-    // fleetd cloud loads exactly these into an open team (its import.ts HISTORY_TABLES): a table added here goes there too.
-    expect(Object.keys(MOVE_HISTORY)).toEqual(["events", "time_spans", "session_prompts", "task_steps", "time_paths"]);
+    // fleetd cloud names the tables it loads into an open team (its import.ts HISTORY_TABLES); one it doesn't name
+    // goes whole in the core.
     const db = HubDb.memory();
     try {
       for (const [table, split] of Object.entries(MOVE_HISTORY)) {
         expect(CARRIED.includes(table as never)).toBe(true);
-        const cut = split.cut ? split.cut(0) : 0;
-        const values = Array.from(split.recent.match(/\?/g) ?? [], () => cut);
+        // A history carries no secrets.
+        expect(SECRET_TABLES.includes(table as never)).toBe(false);
+        const values = Array.from(split.recent.match(/\?/g) ?? [], () => 0);
         expect(() => db.all(`SELECT count(*) FROM "${table}" WHERE (${split.recent})`, values)).not.toThrow();
       }
     } finally {

@@ -212,20 +212,83 @@ export const ROWS_LEFT_OUT: Record<string, { where: string; why: string }> = {
   },
 };
 
+/** `?`, the cut in ms, as the ISO text a column of dates holds. */
+const ISO_CUT = "strftime('%Y-%m-%dT%H:%M:%fZ', ? / 1000.0, 'unixepoch')";
+/** The orders not done; a stopped one may go on. */
+const OPEN_ORDERS = "SELECT 'W' || o.n FROM workstreams o WHERE o.state <> 'done'";
+/** The changes still on their way: in review, in the train or in CI. */
+const OPEN_CHANGES = "SELECT 'X' || c.n FROM changes c WHERE c.state NOT IN ('merged', 'abandoned', 'refused')";
+const OPEN_PRS = "SELECT 'github.com/' || c.repo || '/pull/' || c.pr_number FROM changes c WHERE c.state NOT IN ('merged', 'abandoned', 'refused')";
+/** The agents of the changes on their way: each one's writer and its reviewers. */
+const CHANGES_TASKS = `SELECT json_extract(c.data, '$.taskId') FROM changes c WHERE c.state NOT IN ('merged', 'abandoned', 'refused') UNION SELECT r.task_id FROM review_tasks r WHERE r.change_id IN (${OPEN_CHANGES})`;
+/** Whether task `t` stays in the core: not ended, ended after the cut, an agent of an order not done or of a change on its way. */
+const taskStays = (t: string) =>
+  `${t}.state NOT IN ('done', 'cancelled', 'failed') OR ${t}.ended_at IS NULL OR ${t}.ended_at >= ${ISO_CUT} OR ${t}.workstream_id IN (${OPEN_ORDERS}) OR 'T' || ${t}.n IN (${CHANGES_TASKS})`;
+const CORE_TASKS = `SELECT 'T' || x.n FROM tasks x WHERE ${taskStays("x")}`;
+/** Whether thread `h` stays: busy since the cut, a lead's (no agent's), or an agent's that stays. */
+const threadStays = (h: string) =>
+  `${h}.last_progress_at >= ${ISO_CUT} OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.machine_id = ${h}.machine_id AND t.thread_id = ${h}.thread_id) OR EXISTS (SELECT 1 FROM tasks t WHERE t.machine_id = ${h}.machine_id AND t.thread_id = ${h}.thread_id AND (${taskStays("t")}))`;
+/** Rows of a change on its way, or of an agent that stays. */
+const changeOrTask = (t: string) => `${t}.change_id IN (${OPEN_CHANGES}) OR ${t}.task_id IN (${CORE_TASKS})`;
+
 /**
  * A move to the cloud in two files (move.ts): the first ("core") opens the workspace there, the second ("history")
- * follows it into the open workspace. These tables' rows from before the cut go in the history: rows nothing changes
- * once written, which the cloud keeps by their keys (a row in both stays as the cloud has it). `recent` is which rows
- * stay in the core, `?` the cut (`cut` makes it the column's type). The events the cloud rebuilds a state from, whatever
- * their age (machines' outages and breakers, projects added, usage limits), stay in the core too. Every other table
- * goes whole in the core; the attachments' files from before the cut go in the history.
+ * follows it into the open workspace. The core is what the app needs to open and work: the bots, settings, vault,
+ * machines, chat, decisions and memory whole; the orders not done with their agents, steers and reviews; the changes
+ * on their way; the open time and what happened since the cut. These tables' other rows, from before the cut and
+ * settled since, go in the history: rows nothing changes once written, which the cloud keeps by their keys (a row in
+ * both stays as the cloud has it). `recent` is which rows stay in the core, `?` the cut in ms, each table's rows
+ * named by its own name in a subquery. The events the cloud rebuilds a state from, whatever their age (machines'
+ * outages and breakers, projects added, usage limits), stay in the core too. A table splits only when the cloud's
+ * check names it (`historyTables`; a cloud that names none takes the move in one file); every other table goes whole
+ * in the core, and the attachments' files from before the cut go in the history.
  */
-export const MOVE_HISTORY: Record<string, { recent: string; cut?: (ms: number) => string }> = {
-  events: { recent: "created_ms >= ? OR type GLOB 'machine.*' OR type GLOB 'project.*' OR type GLOB 'usage.*' OR type = 'thread.usage_limited'" },
-  time_spans: { recent: "end_ms IS NULL OR end_ms >= ?" },
-  session_prompts: { recent: "started_at >= ?", cut: (ms) => new Date(ms).toISOString() },
-  task_steps: { recent: "ended_ms >= ?" },
-  time_paths: { recent: "computed_ms >= ?" },
+export const MOVE_HISTORY: Record<string, { recent: string }> = {
+  tasks: { recent: taskStays("tasks") },
+  threads: { recent: threadStays("threads") },
+  thread_accounts: { recent: `EXISTS (SELECT 1 FROM threads h WHERE h.machine_id = thread_accounts.machine_id AND h.thread_id = thread_accounts.thread_id AND (${threadStays("h")}))` },
+  steers: { recent: "steers.stage IN ('queued', 'unacknowledged') OR steers.queued_ms >= ?" },
+  // Often a workspace's largest rows (whole pages): the last day's stay, the rest open once the history is in.
+  artifact_versions: { recent: "artifact_versions.at_ms >= ?" },
+  agent_messages: { recent: "agent_messages.sent_ms >= ?" },
+  agent_message_to: { recent: "agent_message_to.message_n IN (SELECT m.n FROM agent_messages m WHERE m.sent_ms >= ?)" },
+  review_verdicts: { recent: `review_verdicts.at_ms >= ? OR review_verdicts.task_id IN (${CORE_TASKS})` },
+  review_bindings: { recent: `review_bindings.task_id IN (${CORE_TASKS})` },
+  review_tasks: { recent: changeOrTask("review_tasks") },
+  review_patch_ids: { recent: `review_patch_ids.change_id IN (${OPEN_CHANGES})` },
+  review_rebases: { recent: `review_rebases.change_id IN (${OPEN_CHANGES})` },
+  review_posts: { recent: `review_posts.pr_key IN (${OPEN_PRS})` },
+  review_people: { recent: `review_people.pr_key IN (${OPEN_PRS})` },
+  landings: { recent: "landings.at_ms >= ?" },
+  task_steps: { recent: "task_steps.ended_ms >= ?" },
+  session_prompts: { recent: `session_prompts.started_at >= ${ISO_CUT}` },
+  events: {
+    recent: "events.created_ms >= ? OR events.type GLOB 'machine.*' OR events.type GLOB 'project.*' OR events.type GLOB 'usage.*' OR events.type = 'thread.usage_limited'",
+  },
+  metric_merges: { recent: "metric_merges.merged_ms IS NULL OR metric_merges.merged_ms >= ?" },
+  metric_pipeline: { recent: `metric_pipeline.merged_ms IS NULL OR metric_pipeline.merged_ms >= ? OR metric_pipeline.change_id IN (${OPEN_CHANGES})` },
+  metric_pr_texts: { recent: "metric_pr_texts.merged_ms IS NULL OR metric_pr_texts.merged_ms >= ?" },
+  metric_changes: { recent: `metric_changes.change_id IN (${OPEN_CHANGES})` },
+  metric_review_changes: { recent: `metric_review_changes.change_id IN (${OPEN_CHANGES})` },
+  metric_reviews: { recent: changeOrTask("metric_reviews") },
+  metric_findings: { recent: changeOrTask("metric_findings") },
+  metric_touches: { recent: "metric_touches.end_ms IS NULL OR metric_touches.at_ms >= ?" },
+  vault_audit: { recent: "vault_audit.at_ms >= ?" },
+  audit_log: { recent: "audit_log.at_ms >= ?" },
+  project_auto_approved: { recent: "project_auto_approved.at_ms >= ?" },
+  train_fix_orders: { recent: "train_fix_orders.at_ms >= ?" },
+  time_orders: { recent: "time_orders.end_ms IS NULL OR time_orders.end_ms >= ?" },
+  time_order_ci: { recent: "time_order_ci.done = 0 OR time_order_ci.computed_ms >= ?" },
+  // The day before the cut's too: a span the cloud closes adds to its day's row, which must be there already.
+  time_rollups: { recent: "time_rollups.day >= ? / 86400000 - 1" },
+  time_digests: { recent: "time_digests.hour >= ? / 3600000" },
+  time_hours: { recent: "time_hours.hour >= ? / 3600000" },
+  time_lead_runs: { recent: "time_lead_runs.at_ms >= ?" },
+  time_wakes: { recent: "time_wakes.at_ms >= ?" },
+  time_paths: { recent: "time_paths.computed_ms >= ?" },
+  // The open spans, which the cloud closes; the rest follow, their labels after them.
+  time_spans: { recent: "time_spans.end_ms IS NULL" },
+  time_labels: { recent: "time_labels.id IN (SELECT s.label_id FROM time_spans s WHERE s.end_ms IS NULL)" },
 };
 
 /**

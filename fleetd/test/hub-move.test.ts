@@ -17,6 +17,7 @@ import type { HubMove, Machine } from "../src/shared/contracts.ts";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { open, place, stateOf, type Opened, type Place } from "./transfer-kit.ts";
 import { PROJECT } from "./hub-helpers.ts";
+import { MOVE_HISTORY } from "../src/hub/transfer/tables.ts";
 import { tempHome } from "./helpers.ts";
 import { loadOrCreateBoxKey } from "../src/shared/sealed_box.ts";
 
@@ -742,11 +743,14 @@ test("a restart after the start finds the cloud took it, and follows the move to
   expect(s.paused).toBeDefined();
 });
 
-/** A workspace with a day's work and older history: events and attachments from three days ago and from an hour ago. */
+/** The tables a cloud of today takes in a history: all those the hub splits. */
+const MOVED_LATER = Object.keys(MOVE_HISTORY);
+
+/** A workspace with a day's work and older history: events and attachments from three days ago and from ten minutes ago. */
 function withHistory(k: Kit): void {
   const now = k.o.clock.ms;
   const old = now - 3 * 24 * 3_600_000;
-  const recent = now - 3_600_000;
+  const recent = now - 600_000;
   const db = k.o.hub.db.conn;
   for (let i = 0; i < 5; i++) db.query("INSERT INTO events (created_ms, type, data) VALUES (?, 'task.step', '{}')").run(old + i);
   // A machine's state is read from its events, however old: it opens the team.
@@ -761,7 +765,7 @@ function withHistory(k: Kit): void {
 
 test("a cloud that takes the older history after opens the team without it, then that history follows into the open team", async () => {
   const k = await kit();
-  k.cloud.c.check = { empty: true, history: true };
+  k.cloud.c.check = { empty: true, historyTables: [...MOVED_LATER] };
   withHistory(k);
   start(k);
   const done = await until(k, ended);
@@ -786,21 +790,34 @@ test("a cloud that takes the older history after opens the team without it, then
   expect(mover(k.o.hub).status().skipped).toBeUndefined();
 });
 
+test("a cloud that names no history tables takes the move in one file", async () => {
+  const k = await kit();
+  k.cloud.c.check = { empty: true };
+  withHistory(k);
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  const [move, ...rest] = k.cloud.c.loaded;
+  expect(move?.rows.events).toBe(8);
+  expect(move?.attachments).toBe(2);
+  expect(rest).toEqual([]);
+  expect(k.cloud.c.history.of).toEqual([]);
+});
+
 test("a history load that keeps failing is tried again, then said under Not moved, and stays on this workspace", async () => {
   const k = await kit();
-  k.cloud.c.check = { empty: true, history: true };
+  k.cloud.c.check = { empty: true, historyTables: [...MOVED_LATER] };
   k.cloud.c.historyOutcomes = ["failed", "failed", "failed"];
   withHistory(k);
   start(k);
   await until(k, (m) => (m.skipped ?? []).some((l) => l.startsWith("Older history")), "the history to be given up");
   expect(k.cloud.c.history.of).toEqual([RUN, RUN, RUN]);
-  expect(mover(k.o.hub).status().skipped?.[0]).toMatch(/^Older history \(events, time and attachments from before \d{4}-\d\d-\d\d\) stays on this workspace: The history's rows didn't load\.$/);
+  expect(mover(k.o.hub).status().skipped?.[0]).toMatch(/^Older history \(done orders, events, time and attachments from before \d{4}-\d\d-\d\d\) stays on this workspace: The history's rows didn't load\.$/);
   expect(k.o.hub.db.conn.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()?.n).toBe(8);
 });
 
 test("a history load that fails once goes again and arrives", async () => {
   const k = await kit();
-  k.cloud.c.check = { empty: true, history: true };
+  k.cloud.c.check = { empty: true, historyTables: [...MOVED_LATER] };
   k.cloud.c.historyOutcomes = ["failed"];
   withHistory(k);
   start(k);
@@ -822,7 +839,7 @@ test("a cloud without the history route gets the whole workspace in the move, an
 
 test("Undo while the history goes ends it: the pause lifts and nothing more is sent", async () => {
   const k = await kit();
-  k.cloud.c.check = { empty: true, history: true };
+  k.cloud.c.check = { empty: true, historyTables: [...MOVED_LATER] };
   withHistory(k);
   // The cloud is slow to take the history's start: the person presses Undo meanwhile.
   let release = () => {};
@@ -842,7 +859,7 @@ test("Undo while the history goes ends it: the pause lifts and nothing more is s
 
 test("a restart while the history loads follows that load to its end, without sending it again", async () => {
   const k = await kit();
-  k.cloud.c.check = { empty: true, history: true };
+  k.cloud.c.check = { empty: true, historyTables: [...MOVED_LATER] };
   withHistory(k);
   let release = () => {};
   k.cloud.c.historyWait = () => new Promise<void>((r) => (release = r));
