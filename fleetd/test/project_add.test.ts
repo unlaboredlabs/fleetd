@@ -12,6 +12,7 @@ import { leadWakes } from "../src/hub/leads/seams.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { start as startLeadArea } from "../src/hub/project_lead/loops.ts";
 import { clones } from "../src/hub/projects/add.ts";
+import { introsWaiting, mergesLine, resumeAllIntros, resumeIntros, waitingLine } from "../src/hub/projects/intro.ts";
 import { removeTiming } from "../src/hub/projects/remove.ts";
 import { KEPT_FOR_MS } from "../src/hub/projects/repos.ts";
 import { ExecutorError } from "../src/hub/executor/error.ts";
@@ -665,4 +666,67 @@ test("a new bot's lead starts as it is made, ahead of its first message; a bot a
   await settle();
   expect(again.created).toBe(false);
   expect(launched.length).toBe(1);
+});
+
+test("a bot made with its intro says who merges, and its lead's first turn reads the repo, before anyone writes", async () => {
+  const k = kit();
+  await node(k, ["repos", "folder_make"]);
+  gh(k, {});
+  const launched: { input: unknown; role: string }[] = [];
+  leadWiring(k.hub).ports.launch = async (_m, input, role) => {
+    launched.push({ input, role });
+    return `lead-${launched.length}`;
+  };
+  const out = await k.ok(operate, "project_add", { machineId: "devbox", create: true, title: "Notes", intro: true });
+  await settle();
+  const r = { machineId: "devbox", projectId: out.projectId };
+  // Not started ahead with no turn: its first turn is the intro's.
+  expect(launched).toHaveLength(1);
+  expect(JSON.stringify(launched[0]!.input)).toContain("Notes was just made, and the person hasn't written to you yet");
+  expect(JSON.stringify(launched[0]!.input)).not.toContain('"ahead":true');
+  const lines = chat(k.hub).page(r, undefined, undefined, 50).messages.map((m) => m.text);
+  expect(lines).toContain(mergesLine(undefined));
+  expect(lines.some((l) => l.startsWith("The lead reads"))).toBe(false);
+  expect(added(k).at(-1)?.data).toMatchObject({ intro: true });
+  // Nothing is held, so nothing resumes.
+  expect(introsWaiting(k.hub, "devbox")).toEqual([]);
+});
+
+test("a held intro says so once, and starts by itself once the machine can run its lead, unless someone wrote first", async () => {
+  const k = kit();
+  await node(k, ["repos", "folder_make"]);
+  gh(k, {});
+  let refuse = true;
+  const launched: string[] = [];
+  leadWiring(k.hub).ports.launch = async (_m, input) => {
+    if (refuse) throw new ExecutorError("failed", "claude is not logged in");
+    launched.push(input.projectId);
+    return `lead-${launched.length}`;
+  };
+  const out = await k.ok(operate, "project_add", { machineId: "devbox", create: true, title: "Notes", intro: true });
+  await settle();
+  const r = { machineId: "devbox", projectId: out.projectId };
+  const lines = () => chat(k.hub).page(r, undefined, undefined, 50).messages.map((m) => m.text);
+  expect(lines()).toEqual([mergesLine(undefined), waitingLine("Notes")]);
+  expect(introsWaiting(k.hub, "devbox")).toEqual([r]);
+  // Still refused when the machine comes back: no second waiting line.
+  await resumeIntros(k.hub, "devbox");
+  expect(lines()).toEqual([mergesLine(undefined), waitingLine("Notes")]);
+  // It can run now (a workspace key just tested well): the intro starts, once.
+  refuse = false;
+  await resumeAllIntros(k.hub);
+  expect(launched).toEqual([out.projectId]);
+  expect(introsWaiting(k.hub, "devbox")).toEqual([]);
+  await resumeIntros(k.hub, "devbox");
+  expect(launched).toHaveLength(1);
+  // A bot whose person wrote first has a lead already: its intro never starts.
+  refuse = true;
+  const other = await k.ok(operate, "project_add", { machineId: "devbox", create: true, title: "Site", intro: true });
+  await settle();
+  refuse = false;
+  await k.ok(person, "chat_send", { projectRef: { machineId: "devbox", projectId: other.projectId }, text: "fix the footer", clientRequestId: "c-1" });
+  await settle();
+  const before = launched.length;
+  await resumeIntros(k.hub, "devbox");
+  expect(launched.length).toBe(before);
 });

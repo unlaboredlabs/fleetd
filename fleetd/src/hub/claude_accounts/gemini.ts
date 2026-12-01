@@ -10,6 +10,7 @@ import { CAP_GEMINI_KEY, CAP_GEMINI_KEY_TEST } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
+import { resumeAllIntros } from "../projects/intro.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { administrator, refOf } from "./people.ts";
@@ -110,5 +111,7 @@ export async function testGeminiKey(hub: Hub, key: GeminiKey): Promise<ClaudeTes
   const s = accounts(hub);
   const now = s.geminiKey();
   if (now && now.updatedAt === key.updatedAt) s.putGeminiKey({ ...now, lastTest: tried });
+  // A new bot's intro held for want of a working model starts now.
+  if (ok) void resumeAllIntros(hub).catch((error) => console.warn("intros: not started:", error));
   return tried;
 }

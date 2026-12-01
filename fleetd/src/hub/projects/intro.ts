@@ -2,8 +2,8 @@
 // who merges its PRs and how to switch, and its lead starts with a turn of its own (prompt lead.intro) that reads the
 // repo and says what it found and what it would do first. A lead that can't start now (Claude not logged in, its
 // machine offline) waits, saying so once in the chat: its bot's `project.added` keeps `intro`, and the intro starts by
-// itself when the machine comes online able to run Claude (`resumeIntros`) or its first repo comes in (`resumeIntro`),
-// unless the person wrote first.
+// itself when the machine comes online able to run it (`resumeIntros`), a workspace key tests well (`resumeAllIntros`),
+// or its first repo comes in (`resumeIntro`), unless the person wrote first.
 import type { Merger, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
@@ -18,7 +18,7 @@ export const mergesLine = (merges: Merger | undefined): string =>
     : "You merge this bot's PRs on GitHub once they're reviewed and green. To let fleetd merge them, switch Who merges in the bot's settings.";
 
 /** The line a held intro leaves, once: what the lead does as soon as it can. */
-export const waitingLine = (title: string): string => `The lead reads ${title} and writes here first as soon as Claude can run on this bot's machine.`;
+export const waitingLine = (title: string): string => `The lead reads ${title} and writes here first as soon as it can start on this bot's machine.`;
 
 /** Starts a new bot's lead on its intro turn; `again`, a held one retried. Never throws: the bot is made either way. */
 export async function startIntro(hub: Hub, r: ProjectRef, again = false): Promise<void> {
@@ -56,4 +56,9 @@ export async function resumeIntro(hub: Hub, r: ProjectRef): Promise<void> {
 /** Starts the intros held on `machineId`, now that it is online. */
 export async function resumeIntros(hub: Hub, machineId: string): Promise<void> {
   for (const r of introsWaiting(hub, machineId)) await startIntro(hub, r, true);
+}
+
+/** Starts the intros held on every machine online: a workspace key (Claude's or Gemini's) just tested well. */
+export async function resumeAllIntros(hub: Hub): Promise<void> {
+  for (const m of store(hub).machinesList()) if (m.status !== "offline") await resumeIntros(hub, m.machineId);
 }
