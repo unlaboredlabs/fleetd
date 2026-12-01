@@ -48,7 +48,9 @@ function fakeCloud() {
     onPut: undefined as (() => void) | undefined,
     /** Each DELETE's body: why the upload was given up. */
     dropBodies: [] as unknown[],
-    begin: { pieceBytes: 4096 } as { pieceBytes: number; maxBytes?: number; migrations?: string[]; direct?: boolean },
+    begin: { pieceBytes: 4096 } as { pieceBytes: number; maxBytes?: number; migrations?: string[]; direct?: boolean; piecesAhead?: number },
+    /** Awaited by the store as each piece arrives, before it is kept: a store that takes its time. */
+    storeWait: undefined as (() => Promise<void>) | undefined,
     /** Pieces in the store, put there by a signed address and not yet said `done`. */
     stored: new Map<number, Uint8Array>(),
     /** Each request to the store: its route and whether it carried the team's key (it must not). */
@@ -80,6 +82,7 @@ function fakeCloud() {
         return new Response(null, { status: 200 });
       }
       if (reply !== undefined) return new Response("<Error/>", { status: reply });
+      await c.storeWait?.();
       c.onPut?.();
       c.stored.set(n, new Uint8Array(init.body as Uint8Array));
       return new Response(null, { status: 200 });
@@ -312,6 +315,37 @@ test("a cloud that offers `direct` takes each piece straight into its store, by 
   expect(k.cloud.c.storeCalls).toEqual(Array.from({ length: n }, (_, i) => `PUT ${i + 1}`));
   expect(k.cloud.c.calls.filter((c) => c.endsWith("/done")).length).toBe(n);
   // The cloud read what was sent: the whole export, its secrets open under the passphrase.
+  expect(k.cloud.c.secretsOpened).toBe(true);
+});
+
+test("a cloud that takes pieces in any order gets several at once, and the whole export arrives", async () => {
+  const k = await kit();
+  k.cloud.c.begin = { pieceBytes: 4096, direct: true, piecesAhead: 16 };
+  let now = 0;
+  let most = 0;
+  k.cloud.c.storeWait = async () => {
+    most = Math.max(most, ++now);
+    await Bun.sleep(2);
+    now--;
+  };
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  const n = k.cloud.c.pieces.size;
+  expect(n).toBeGreaterThan(8);
+  // Eight at once, never more, each piece once.
+  expect(most).toBe(8);
+  expect(k.cloud.c.storeCalls.toSorted()).toEqual(Array.from({ length: n }, (_, i) => `PUT ${i + 1}`).toSorted());
+  expect(k.cloud.c.secretsOpened).toBe(true);
+  expect(mover(k.o.hub).status().progress).toBeUndefined();
+});
+
+test("a run the cloud ended while pieces go up at once stops the others, and the upload goes again from its first piece", async () => {
+  const k = await kit();
+  k.cloud.c.begin = { pieceBytes: 4096, direct: true, piecesAhead: 16 };
+  k.cloud.c.once.push([`POST /transfer/v1/imports/${RUN}/3/url`, { status: 404, body: { code: "not_found", message: "No such run of this team.", fix: "Start the import again." } }]);
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  expect(k.cloud.c.runs).toBe(2);
   expect(k.cloud.c.secretsOpened).toBe(true);
 });
 

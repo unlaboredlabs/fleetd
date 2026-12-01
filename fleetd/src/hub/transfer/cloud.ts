@@ -2,7 +2,8 @@
 // with a device key of an owner of the team:
 //
 //   GET    /transfer/v1/imports/check           opens nothing: whether the team takes a move now, and its room
-//   POST   /transfer/v1/imports                 a new import into the empty team: { runId, pieceBytes, maxBytes?, migrations?, direct? }
+//   POST   /transfer/v1/imports                 a new import into the empty team: { runId, pieceBytes, maxBytes?, migrations?,
+//                                               direct?, piecesAhead? (pieces it takes at once, in any order) }
 //   PUT    /transfer/v1/imports/{run}/{n}       the export's n-th piece; sent again after a cut, it replaces itself
 //   POST   /transfer/v1/imports/{run}/{n}/url   with `direct` at begin, instead: an address to PUT the piece to in the
 //                                               cloud's store, signed for exactly its size
@@ -37,7 +38,8 @@ export class CloudUnreached extends Error {}
 
 /** What the team says before anything is packed; an older cloud has no such route. */
 export type Checked = { empty: boolean; why?: string; maxBytes?: number; migrations?: string[] };
-export type Begun = { runId: string; pieceBytes: number; maxBytes?: number; migrations?: string[]; direct?: boolean };
+/** `ahead`: how many pieces past the highest landed the cloud takes at once, in any order (absent: one after another). */
+export type Begun = { runId: string; pieceBytes: number; maxBytes?: number; migrations?: string[]; direct?: boolean; ahead?: number };
 export type RunState = "uploading" | "queued" | "running" | "done" | "failed";
 export type RunAnswer = {
   state: RunState;
@@ -113,7 +115,14 @@ export class CloudTransfer {
     const pieceBytes = b.pieceBytes;
     if (runId === undefined || typeof pieceBytes !== "number" || pieceBytes < 1) throw new CloudUnreached("fleetd cloud answered the import's start in a way this workspace doesn't understand");
     const migrations = Array.isArray(b.migrations) && b.migrations.every((m) => typeof m === "string") ? (b.migrations as string[]) : undefined;
-    return { runId, pieceBytes, ...(typeof b.maxBytes === "number" ? { maxBytes: b.maxBytes } : {}), ...(migrations ? { migrations } : {}), ...(b.direct === true ? { direct: true } : {}) };
+    return {
+      runId,
+      pieceBytes,
+      ...(typeof b.maxBytes === "number" ? { maxBytes: b.maxBytes } : {}),
+      ...(migrations ? { migrations } : {}),
+      ...(b.direct === true ? { direct: true } : {}),
+      ...(typeof b.piecesAhead === "number" && Number.isSafeInteger(b.piecesAhead) && b.piecesAhead > 1 ? { ahead: b.piecesAhead } : {}),
+    };
   }
 
   async put(runId: string, n: number, bytes: Uint8Array): Promise<void> {

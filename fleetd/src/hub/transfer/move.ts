@@ -6,9 +6,9 @@
 //    twice and nothing said meanwhile is lost (it waits). The pause is `hub-moved.json` in the hub's home, the key in
 //    it sealed to the hub's box key, so a restart keeps it.
 // 2. It writes its export (export.ts) to a file of its home, its secrets under a passphrase it makes and sends only
-//    in the start's header, then uploads it to the team's owner routes (cloud.ts) a piece at a time, each straight to
-//    the cloud's store when it offers that (`direct`). A cut is waited out piece by piece; an upload the cloud dropped
-//    starts again from the first piece. The screen recordings' files
+//    in the start's header, then uploads it to the team's owner routes (cloud.ts) in pieces, each straight to the
+//    cloud's store when it offers that (`direct`), several at once when it takes them in any order (`ahead`). A cut is
+//    waited out piece by piece; an upload the cloud dropped starts again from the first piece. The screen recordings' files
 //    stay out of it (often most of a workspace's bytes): they stay on this hub, said under "Not moved". Each step
 //    says how far it is (`progress`): tables, then the files' bytes, then the upload's, then the cloud's own steps.
 // 3. It starts the import and follows the run until the cloud says done or failed.
@@ -38,7 +38,7 @@ import { isoMs } from "../store/time.ts";
 import { tasks } from "../tasks/index.ts";
 import { updates } from "../update/tools.ts";
 import { vault } from "../vault/index.ts";
-import { type Checked, CloudRefusal, CloudTransfer, CloudUnreached, type Fetch, type RunAnswer } from "./cloud.ts";
+import { type Begun, type Checked, CloudRefusal, CloudTransfer, CloudUnreached, type Fetch, type RunAnswer } from "./cloud.ts";
 import { boxKeyAt, exportHub } from "./export.ts";
 import { TransferError } from "./format.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
@@ -51,6 +51,11 @@ const EXPORT_FILE = join("move", "export.tar");
 const HANDOFF_TRIES = 5;
 /** How many times an upload the cloud dropped starts again. */
 const UPLOAD_RUNS = 3;
+/**
+ * The most pieces sent at once, when the cloud takes them in any order: one after another, a 488 MB export went up at
+ * 13 MB/s on a link that carries 53 MB/s, each piece waiting on its own round trips.
+ */
+const PIECES_AT_ONCE = 8;
 
 export type MoveDeps = {
   fetch: Fetch;
@@ -61,8 +66,10 @@ export type MoveDeps = {
   version: string;
   /** How long one cut may last before the move gives up. */
   cutMs: number;
-  /** How often the run, and the machines' rejoin, are read. */
+  /** How often the machines' rejoin is read. */
   pollMs: number;
+  /** How often a started import's run is read: its end is the person's wait, so often (absent: `pollMs`). */
+  followMs?: number;
   /** scrypt's cost for the export's secrets, for tests. */
   kdfN?: number;
 };
@@ -79,6 +86,7 @@ const realDeps = (): MoveDeps => ({
   version: VERSION,
   cutMs: 10 * 60_000,
   pollMs: 3_000,
+  followMs: 250,
 });
 
 type MachineKept = { name: string; state: HubMoveMachineState; why?: string; tries: number };
@@ -540,27 +548,49 @@ export class Mover {
       };
       const refused = refusedBefore(total, begun.maxBytes, begun.migrations, ours, team);
       if (refused) await drop(refused);
-      let gone = false;
-      this.bytes = 0;
-      for (let n = 1, at = 0; at < total; n++) {
-        const bytes = new Uint8Array(await Bun.file(file).slice(at, Math.min(total, at + begun.pieceBytes)).arrayBuffer());
-        try {
-          await this.retrying(() => (begun.direct ? this.direct(c, runId, n, bytes) : c.put(runId, n, bytes)), signal);
-        } catch (error) {
-          // The cloud dropped this upload (it ended, or another one reaped it): it goes up again from the start.
-          if (error instanceof CloudRefusal && (error.status === 404 || (error.status === 409 && error.reason === undefined && error.code === "conflict"))) {
-            gone = true;
-            break;
-          }
-          throw error;
-        }
-        at += bytes.length;
-        this.bytes = at;
-        this.progress = { step: "upload", done: at, total };
-      }
-      if (!gone) return runId;
+      if (!(await this.pieces(c, begun, file, total, signal))) return runId;
       if (runs >= UPLOAD_RUNS) throw stop("refused", "fleetd cloud kept dropping this workspace's upload.", "Press Move again in a few minutes.");
     }
+  }
+
+  /**
+   * The file's pieces into the run, `begun.ahead` at once at most (one after another without it); false once all are
+   * in, true when the cloud dropped the upload (it ended, or another one reaped it), for it to go up again from the
+   * start. The first piece that fails for another reason stops the rest, and is thrown.
+   */
+  private async pieces(c: CloudTransfer, begun: Begun, file: string, total: number, signal: AbortSignal): Promise<boolean> {
+    const count = Math.ceil(total / begun.pieceBytes);
+    const atOnce = begun.direct && begun.ahead ? Math.min(begun.ahead, PIECES_AT_ONCE) : 1;
+    const stopped = new AbortController();
+    const either = AbortSignal.any([signal, stopped.signal]);
+    let next = 1;
+    let sent = 0;
+    let gone = false;
+    let failed: { error: unknown } | undefined;
+    this.bytes = 0;
+    const worker = async () => {
+      while (next <= count && !either.aborted) {
+        const n = next++;
+        const at = (n - 1) * begun.pieceBytes;
+        try {
+          const bytes = new Uint8Array(await Bun.file(file).slice(at, Math.min(total, at + begun.pieceBytes)).arrayBuffer());
+          await this.retrying(() => (begun.direct ? this.direct(c, begun.runId, n, bytes) : c.put(begun.runId, n, bytes)), either);
+          sent += bytes.length;
+          this.bytes = sent;
+          this.progress = { step: "upload", done: sent, total };
+        } catch (error) {
+          if (!either.aborted) {
+            if (error instanceof CloudRefusal && (error.status === 404 || (error.status === 409 && error.reason === undefined && error.code === "conflict"))) gone = true;
+            else failed = { error };
+          }
+          stopped.abort();
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(atOnce, count) }, worker));
+    if (failed) throw failed.error;
+    if (signal.aborted) throw stop("cancelled", "The move was stopped.", "Press Move to start again.");
+    return gone;
   }
 
   /**
@@ -612,7 +642,7 @@ export class Mover {
         if (run.state === "done" || run.state === "failed" || run.state === "uploading") break;
         // The cloud's own steps (checking, staging, loading, finishing), as far as it says them.
         this.progress = run.progress;
-        await this.deps.sleep(this.deps.pollMs, signal);
+        await this.deps.sleep(this.deps.followMs ?? this.deps.pollMs, signal);
         if (signal.aborted) return;
       }
     } catch (error) {
