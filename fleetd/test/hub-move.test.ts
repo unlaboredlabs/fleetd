@@ -833,7 +833,7 @@ test("a history load that keeps failing is tried again, then said under Not move
   start(k);
   await until(k, (m) => (m.skipped ?? []).some((l) => l.startsWith("Older history")), "the history to be given up");
   expect(k.cloud.c.history.of).toEqual([RUN, RUN, RUN]);
-  expect(mover(k.o.hub).status().skipped?.[0]).toMatch(/^Older history \(done orders, events, time, artifact versions and attachments from before \d{4}-\d\d-\d\d\) stays on this workspace: The history's rows didn't load\.$/);
+  expect(mover(k.o.hub).status().skipped?.[0]).toMatch(/^Older history \(older chat, done orders, events, time, artifact versions and attachments from before \d{4}-\d\d-\d\d\) stays on this workspace: The history's rows didn't load\.$/);
   expect(k.o.hub.db.conn.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()?.n).toBe(8);
 });
 

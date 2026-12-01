@@ -6,7 +6,7 @@ import { closeSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { exportHub } from "../src/hub/transfer/export.ts";
 import { MANIFEST_PATH, readManifest, readPart } from "../src/hub/transfer/format.ts";
-import { MOVE_HISTORY } from "../src/hub/transfer/tables.ts";
+import { CHAT_KEPT, MOVE_HISTORY } from "../src/hub/transfer/tables.ts";
 import { AT, entriesOf, place, type Place } from "./transfer-kit.ts";
 
 const DAY = 86_400_000;
@@ -109,4 +109,29 @@ test("a table the cloud doesn't name goes whole in the core", async () => {
   expect(keys(core.rows.time_labels, "id")).toEqual(["100", "101"]);
   expect(history.rows.tasks).toEqual([]);
   expect(core.sequence.time_labels).toBeUndefined();
+});
+
+test("the core holds each chat's newest messages, its held ones and the nudges still waiting; the history its older ones", async () => {
+  const p = filled();
+  const db = new Database(join(p.home, "hub.sqlite"));
+  const chat = db.query("INSERT INTO chat_messages (machine_id, project_id, seq, created_ms, held, data) VALUES ('devbox', ?, ?, ?, ?, ?)");
+  // A long chat, all of it from before the cut: its oldest held, its second a nudge not yet cleared, its third cleared.
+  const long = CHAT_KEPT + 5;
+  for (let seq = 1; seq <= long; seq++) {
+    const data = seq === 2 ? { text: "", nudge: { at: OLD } } : seq === 3 ? { text: "", nudge: { at: OLD, cleared: OLD } } : { text: `m${seq}` };
+    chat.run("p1", seq, OLD + seq, seq === 1 ? 1 : 0, JSON.stringify(data));
+  }
+  // A short one, as old: all of it stays.
+  for (let seq = 1; seq <= 3; seq++) chat.run("p2", seq, OLD + seq, 0, "{}");
+  db.close();
+  const core = await partOf(p, "core");
+  const history = await partOf(p, "history");
+  const seqs = (rows: Record<string, unknown>[] | undefined, project: string) =>
+    (rows ?? []).filter((r) => r.project_id === project).map((r) => Number(r.seq)).sort((a, b) => a - b);
+  expect(seqs(core.rows.chat_messages, "p1")).toEqual([1, 2, ...Array.from({ length: CHAT_KEPT }, (_, i) => long - CHAT_KEPT + 1 + i)]);
+  expect(seqs(history.rows.chat_messages, "p1")).toEqual([3, 4, 5]);
+  expect(seqs(core.rows.chat_messages, "p2")).toEqual([1, 2, 3]);
+  expect(seqs(history.rows.chat_messages, "p2")).toEqual([]);
+  // The cloud numbers its messages past every one of them.
+  expect(core.sequence.chat_messages).toBe(long + 3);
 });
