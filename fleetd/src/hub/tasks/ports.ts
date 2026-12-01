@@ -168,7 +168,8 @@ export interface TaskPorts {
   workstream(id: WorkstreamId): Workstream | undefined;
   /** The profiles the project's tasks may run on, the hub's default first. Throws why they weren't read. */
   allowedProfiles(r: ProjectRef): string[];
-  wake(r: ProjectRef, kind: WakeKind, text: string): void;
+  /** `fold`: a later wake line with the same fold replaces this one while it is held or pending (`Trigger.fold`). */
+  wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string): void;
   /** The brief's done-when lines as text, for the task prompt's "Done when:". */
   doneWhenText(brief: Brief): string;
   /** The key of the Claude account a task of `order` would run on, on the machine: whose usage pause holds it. */
@@ -393,7 +394,7 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     },
     workstream: (id) => workstreamGet(hub.db.conn, id),
     allowedProfiles: (r) => profiles(hub).allowed(r),
-    wake: (r, kind, text) => leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text }),
+    wake: (r, kind, text, fold) => leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}) }),
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
     claudeAccountKey: (r, order, m) => taskAccountKey(hub.db, r, order, m),
     claudeRefusal: (r, order) => {

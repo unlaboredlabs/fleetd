@@ -72,9 +72,12 @@ import {
   taskDigestLines,
   taskMessageNotSentLines,
   taskPrLines,
+  endWakesLead,
+  newPr,
   taskPrSkippedLines,
   taskRecoveredLines,
   taskResultLines,
+  taskTurnLines,
   taskUnreachableLines,
   taskWaitingLines,
 } from "./render.ts";
@@ -245,6 +248,11 @@ export class Tasks {
   private readonly unowned = new Map<string, [ThreadRef, number, boolean]>();
   /** Tasks whose PR lookup runs now. */
   private readonly lookingUp = new Set<TaskId>();
+  /**
+   * Turn ends its lead was told of only in a quiet line, by task: when it ended, the PR known before that turn, and
+   * whether a sweep already found it waiting on nothing. A new PR, or its wait ending with no turn after, wakes the lead.
+   */
+  private readonly quietEnds = new Map<TaskId, { endedAt: string; pr: string | undefined; idle: boolean }>();
   private readonly cursor: number;
   /** The last thread event applied, by the follower or by a retry catching up. */
   private applied: number;
@@ -289,9 +297,14 @@ export class Tasks {
     for (const taskId of this.tryDb(() => this.db.query<{ id: string }, []>("SELECT DISTINCT task_id AS id FROM steers WHERE held = 1 AND stage = 'queued'").all()) ?? []) {
       if (this.waitingOn(taskId.id) !== undefined) this.wakeHeld(taskId.id);
     }
+    // Ended tasks that still wait ended their last turn quietly: their lead hears when that wait goes with no turn after.
+    for (const task of this.tryDb(() => TaskRecords.waitingDone(this.db, this.nowIso())) ?? []) {
+      if (task.endedAt !== undefined) this.quietEnds.set(task.taskId, { endedAt: task.endedAt, pr: task.result?.prUrl, idle: false });
+    }
     const retry = async () => {
       while (!signal.aborted) {
         this.resumePrLookups(undefined);
+        this.sweepQuietEnds();
         await sleep(PR_LOOKUP_RETRY_MS, signal);
       }
     };
@@ -335,9 +348,41 @@ export class Tasks {
     this.breakers.release(task.taskId);
   }
 
-  /** `escalated`: its run died and was not resumed. */
-  private wakeResult(task: Task, result: TaskResult, escalated: boolean): void {
-    this.ports.wake(task.projectRef, "task_result", taskResultLines(task.taskId, task.title, result, escalated));
+  /**
+   * `escalated`: its run died and was not resumed. Its lead is woken with a failure or a final result; a done task that
+   * still waits (its wait_ci, a Monitor) only ended a turn, so its line rides the lead's next wake. `prBefore`: the PR its
+   * lead knew of before this turn, which a PR found for it now is new against.
+   */
+  private wakeResult(task: Task, result: TaskResult, escalated: boolean, prBefore?: string): void {
+    const waits = this.waitingOn(task.taskId);
+    const fold = `task:${task.taskId}`;
+    if (waits === undefined || endWakesLead(result, escalated, waits)) {
+      this.quietEnds.delete(task.taskId);
+      this.ports.wake(task.projectRef, "task_result", taskResultLines(task.taskId, task.title, result, escalated), fold);
+      return;
+    }
+    this.quietEnds.set(task.taskId, { endedAt: result.at, pr: prBefore, idle: false });
+    this.ports.wake(task.projectRef, "quiet", taskTurnLines(task.taskId, task.title, result, waits), fold);
+  }
+
+  /**
+   * Quiet turn ends whose task stopped waiting with no turn after (its Monitor or wait_ci went without waking it), on
+   * two sweeps in a row so a wake on its way isn't taken for one: their result is final now, and wakes the lead.
+   */
+  sweepQuietEnds(): void {
+    for (const [taskId, q] of [...this.quietEnds]) {
+      const task = this.tryDb(() => TaskRecords.get(this.db, taskId))?.task;
+      if (!task?.result || task.state !== "done" || task.endedAt !== q.endedAt || this.closedOrder(task)) {
+        this.quietEnds.delete(taskId);
+        continue;
+      }
+      if (this.waitingOn(taskId) !== undefined) q.idle = false;
+      else if (!q.idle) q.idle = true;
+      else {
+        this.quietEnds.delete(taskId);
+        this.ports.wake(task.projectRef, "task_result", taskResultLines(taskId, task.title, task.result, false), `task:${taskId}`);
+      }
+    }
   }
 
   private workstream(id: WorkstreamId): Workstream | undefined {
@@ -1023,7 +1068,7 @@ export class Tasks {
     // The PR lookup is marked pending in the same write, so no crash between them loses it.
     TaskRecords.putEnded(this.db, { task: next }, write, fullResult);
     this.releaseAll(task);
-    this.wakeResult(next, result, escalated !== undefined);
+    this.wakeResult(next, result, escalated !== undefined, task.result?.prUrl ?? task.pr);
     if (whole?.text === undefined && this.ports.latestText) {
       const read = whole?.read ?? this.ports.latestText(threadRef);
       spawnInBackground(`${task.taskId}'s whole result`, this.fill(next, text, read, [error, escalation]));
@@ -1463,7 +1508,11 @@ export class Tasks {
     }
     stored.task.result.prUrl = lookup.pr;
     this.put(stored);
-    this.ports.wake(stored.task.projectRef, "quiet", taskPrLines(taskId, lookup.pr));
+    // A turn whose end was a quiet line wakes its lead once it turns out to have opened a PR; a final result already did.
+    const quiet = this.quietEnds.get(taskId);
+    const opened = quiet !== undefined && quiet.endedAt === at && newPr(quiet.pr, lookup.pr);
+    if (opened) quiet.pr = lookup.pr;
+    this.ports.wake(stored.task.projectRef, opened ? "task_result" : "quiet", taskPrLines(taskId, lookup.pr));
     return true;
   }
 

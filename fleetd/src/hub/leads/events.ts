@@ -23,6 +23,8 @@ export type Event =
   | { kind: "order"; workstream: string; text: string }
   | { kind: "order_stopped"; workstream: string; title: string; why: string; cancelled: number }
   | { kind: "agent_ended"; task: string; ended: Ended; title: string; place: string; result: string }
+  /** A turn a task ended while it still waits (`waits`): a quiet line, its result cut to one line. */
+  | { kind: "agent_turn"; task: string; title: string; waits: string; result: string }
   | {
       kind: "agent_recovered";
       task: string;
@@ -95,6 +97,11 @@ export function renderEvent(e: Event): string {
         ];
       case "agent_ended":
         return [`- ${e.task} ${ENDED[e.ended]}: ${oneLine(e.title, 80)}${e.place}`, body(e.result)];
+      case "agent_turn":
+        return [
+          `- ${e.task} ended a turn and still waits on ${e.waits}: ${oneLine(e.title, 80)}`,
+          [`  > ${e.result.trim() === "" ? "(no final message)" : oneLine(e.result, 300)}`],
+        ];
       case "agent_recovered":
         return [
           `- ${e.task} resumed automatically (attempt ${e.attempt}, ${e.used}): ${oneLine(e.title, 80)}${e.place}`,

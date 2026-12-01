@@ -215,6 +215,21 @@ export function taskResultLines(taskId: string, title: string, result: TaskResul
   });
 }
 
+/**
+ * Whether a task's end wakes its lead: a failure, or a done task that waits on nothing (its final result). A done task
+ * that still waits (`waits`: its wait_ci, a Monitor of its own) only ended a turn: `taskTurnLines` rides the lead's next
+ * wake instead, unless the turn opened a PR (`newPr`).
+ */
+export const endWakesLead = (result: TaskResult, escalated: boolean, waits: string | undefined) =>
+  result.status !== "done" || escalated || waits === undefined;
+
+/** Whether a PR found for a task's turn end is new to its lead: none, or another, was known before the turn. */
+export const newPr = (before: string | undefined, found: string) => before?.toLowerCase() !== found.toLowerCase();
+
+/** The lead's quiet line for a turn a task ended while it still waits (`waits`): its result cut to a line. */
+export const taskTurnLines = (taskId: string, title: string, result: TaskResult, waits: string) =>
+  renderEvent({ kind: "agent_turn", task: taskId, title, waits, result: result.tail });
+
 /** A result tail `resultText` cut, or the node's summary cut before its whole reply was read, with a last line on reading it whole. */
 const withWholeHint = (taskId: string, tail: string) =>
   tail.includes("\n…\n") || tail.startsWith("…") ? `${tail}\n(Cut: \`agents\` with taskId ${taskId} has it whole, in fullResult.)` : tail;

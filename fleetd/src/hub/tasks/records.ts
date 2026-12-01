@@ -287,6 +287,20 @@ export const TaskRecords = {
       .map((row) => decode(db, row.data));
   },
 
+  /** Every done task that still waits: on a wait_ci, or on a Monitor of its own (its thread's `watchingUntil` is ahead of `now`). */
+  waitingDone(db: Database, now: string): Task[] {
+    return db
+      .query<{ data: string }, [string]>(
+        `SELECT data FROM tasks t WHERE t.state = 'done'
+           AND ('T' || t.n IN (SELECT task_id FROM ci_waits)
+                OR EXISTS (SELECT 1 FROM threads th
+                  WHERE th.machine_id = json_extract(t.data, '$.threadRef.machineId') AND th.thread_id = t.thread_id
+                    AND json_extract(th.data, '$.watchingUntil') > ?1))`,
+      )
+      .all(now)
+      .map((row) => decode(db, row.data));
+  },
+
   /** `monitorWaits` of one task, by its number: what it watches and until when, or undefined. */
   monitorWait(db: Database, n: number, now: string): MonitorWait | undefined {
     const row = db
