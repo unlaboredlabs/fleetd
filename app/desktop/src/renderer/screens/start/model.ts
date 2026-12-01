@@ -26,6 +26,8 @@
 //     computer's Google sign-in, or the workspace's Gemini key);
 //   - where agents run (D558): fleetd's computers on a plan or credits (no trial, no grant), or a computer of their own.
 // Pure, so every state is unit-tested.
+import type { Profile } from "../../../shared/contracts";
+import { profileNameFor, providerOf } from "../../../shared/agentProviders";
 
 /** A repository GitHub lets fleetd's App reach, newest push first. */
 export interface StartRepo {
@@ -160,9 +162,66 @@ export const modelWhat = (m: ModelStep): string => {
   return step.at === "done" ? `${PROVIDER_NAMES[m.picked]} · ${step.what}` : PROVIDER_NAMES[m.picked];
 };
 
-/** The provider shown first: the one connected when only one is, else the one the workspace runs on (or Claude). */
+/**
+ * The provider shown first: the one connected when only one is, else the one the workspace's default profile runs on,
+ * so Start changes nothing a person set; Claude only while the profiles aren't in yet.
+ */
 export const defaultProvider = (claudeDone: boolean, googleDone: boolean, runsOn: ModelProvider | undefined): ModelProvider =>
   googleDone && !claudeDone ? "google" : claudeDone && !googleDone ? "claude" : (runsOn ?? "claude");
+
+/** The provider a model runs on: Antigravity for Google's, Claude for the rest. */
+export const providerOfModel = (model: string): ModelProvider => (providerOf(model).id === "google" ? "google" : "claude");
+
+/** The workspace's default profile's provider; undefined while there is none. */
+export const runsOnOf = (profiles: readonly Profile[] | undefined): ModelProvider | undefined => {
+  const first = profiles?.find((p) => p.default);
+  return first === undefined ? undefined : providerOfModel(first.model);
+};
+
+/** The note of the default a workspace starts with (the workspace's migration and the cloud's seed). */
+export const STARTING_NOTE = "The default: design, architecture and anything subtle. When in doubt, this one.";
+
+/**
+ * Whether the default is still the one the workspace started with, which no person set: `high`, with its own note,
+ * set within a second of `medium` (both made together, and only people edit profiles), and no lead profile marked.
+ * Anything else, a person set: Start then changes only its own bot.
+ */
+export const startingDefault = (profiles: readonly Profile[]): boolean => {
+  const first = profiles.find((p) => p.default);
+  const medium = profiles.find((p) => p.name === "medium");
+  if (first === undefined || medium === undefined) return false;
+  if (first.name !== "high" || first.note !== STARTING_NOTE || profiles.some((p) => p.lead === true)) return false;
+  const apart = Math.abs(Date.parse(first.updatedAt) - Date.parse(medium.updatedAt));
+  return Number.isFinite(apart) && apart < 1000;
+};
+
+/**
+ * What Start does with the workspace's profiles so the new bot runs on `provider`:
+ * - `none`: its lead already starts on it (the default runs on it, and no lead profile says otherwise);
+ * - the default is the one the workspace started with: a profile on it becomes the default and the lead's (`use`,
+ *   made first when none runs on it: `make`), so the bot's lead, its agents and reviews run on what was connected;
+ * - a person set the default: nothing of the workspace's changes; the bot's own lead runs on a profile on it
+ *   (`bot`, `make` first when none runs on it), which its agents may pick too.
+ */
+export type ProfilePlan =
+  | { readonly kind: "none" }
+  | { readonly kind: "use"; readonly id: number }
+  | { readonly kind: "make"; readonly name: string; readonly model: string; readonly forBot: boolean }
+  | { readonly kind: "bot"; readonly name: string };
+
+export const profilePlan = (profiles: readonly Profile[], models: readonly { readonly id: string }[], provider: ModelProvider): ProfilePlan | null => {
+  const on = (p: Profile) => providerOfModel(p.model) === provider;
+  const first = profiles.find((p) => p.default);
+  const marked = profiles.find((p) => p.lead === true);
+  if (first !== undefined && on(first) && (marked === undefined || on(marked))) return { kind: "none" };
+  const workspace = startingDefault(profiles);
+  // On the bot's own lead: the lead profile when it runs on it, else the first that does.
+  const have = marked !== undefined && on(marked) ? marked : profiles.find(on);
+  if (have !== undefined) return workspace ? { kind: "use", id: have.id } : { kind: "bot", name: have.name };
+  const offered = models.find((m) => providerOfModel(m.id) === provider);
+  if (offered === undefined) return null;
+  return { kind: "make", name: profileNameFor(provider === "google" ? "antigravity" : "claude", profiles), model: offered.id, forBot: !workspace };
+};
 
 /** The facts of Google's step (state.ts reads them from antigravity_status and the page's own calls). */
 export interface GoogleFacts {

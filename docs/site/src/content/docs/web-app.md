@@ -16,8 +16,10 @@ Sign in with Google, GitHub or a code sent by email. A new workspace opens on **
 1. **Pick a repo**: connect GitHub and pick a repo fleetd may work on, or start without one.
 2. **Connect a model**: **Claude** (your subscription's token from `claude setup-token`, or an API key) or
    **Antigravity** (a Gemini API key), side by side. Each is tested before the step ticks. No terminal? Pick **Sign in
-   after you subscribe**: Claude's or Google's own sign-in then runs on fleetd's computers. The bot's lead and agents
-   run on the one you pick; change it later in Settings › Workspace › Providers.
+   after you subscribe**: Claude's or Google's own sign-in then runs on fleetd's computers. With both connected, the
+   one your workspace's default profile runs on is picked. On a new workspace, the one you pick becomes the default
+   profile, so the lead, its agents and reviews run on it; if you set a default yourself, it stays, and only this
+   bot's lead runs on the one you pick. Change either later in Settings › Workspace › Providers.
 3. **Start**: says who merges the bot's PRs (you, by default) and how to switch, and where it runs: fleetd's computers
    on a plan (see [Billing](/docs/billing)), or **Use my own computer, free**. Buying for a business? Add your VAT
    number there, and Stripe asks for it with your address.

@@ -6965,6 +6965,11 @@ export type ProjectAddInput = {
    * was there already, and in a dry run.
    */
   intro?: boolean;
+  /**
+   * A new bot's lead starts on this profile, any of the workspace's, and its agents may run on it too (`project_set`
+   * leadProfile and profiles), from its first turn. Ignored for a bot that was there already.
+   */
+  leadProfile?: ProfileName;
   /** Absent: the best worker (see `project_discover.best`). */
   machineId?: MachineId;
   path?: string;

@@ -18164,6 +18164,10 @@
           "description": "A new bot's lead starts with a turn of its own: it reads the repo and says in the chat what it found and what it\nwould do first, so the person sees it work before typing anything (onboarding's first bot). Ignored for a bot that\nwas there already, and in a dry run.",
           "type": "boolean"
         },
+        "leadProfile": {
+          "$ref": "#/$defs/ProfileName",
+          "description": "A new bot's lead starts on this profile, any of the workspace's, and its agents may run on it too (`project_set`\nleadProfile and profiles), from its first turn. Ignored for a bot that was there already."
+        },
         "machineId": {
           "$ref": "#/$defs/MachineId",
           "description": "Absent: the best worker (see `project_discover.best`)."

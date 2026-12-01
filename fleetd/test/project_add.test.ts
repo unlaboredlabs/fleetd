@@ -12,6 +12,7 @@ import { leadWakes } from "../src/hub/leads/seams.ts";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { start as startLeadArea } from "../src/hub/project_lead/loops.ts";
 import { clones } from "../src/hub/projects/add.ts";
+import { profiles } from "../src/hub/projects/profiles.ts";
 import { introsWaiting, mergesLine, resumeAllIntros, resumeIntros, waitingLine } from "../src/hub/projects/intro.ts";
 import { removeTiming } from "../src/hub/projects/remove.ts";
 import { KEPT_FOR_MS } from "../src/hub/projects/repos.ts";
@@ -690,6 +691,34 @@ test("a bot made with its intro says who merges, and its lead's first turn reads
   expect(added(k).at(-1)?.data).toMatchObject({ intro: true });
   // Nothing is held, so nothing resumes.
   expect(introsWaiting(k.hub, "devbox")).toEqual([]);
+});
+
+test("a bot made with its own lead profile starts its lead on it, lets its agents run on it, and leaves the workspace's as they were", async () => {
+  const k = kit();
+  await node(k, ["repos", "folder_make"]);
+  gh(k, {});
+  const store_ = profiles(k.hub);
+  store_.create({ name: "antigravity", note: "Gemini", model: "gemini-4-neon", effort: "high", default: false }, "2026-12-01T12:00:00.000Z");
+  const launched: string[] = [];
+  leadWiring(k.hub).ports.launch = async (_m, input) => {
+    launched.push(JSON.stringify(input));
+    return `lead-${launched.length}`;
+  };
+  const out = await k.ok(operate, "project_add", { machineId: "devbox", create: true, title: "Notes", intro: true, leadProfile: "antigravity" });
+  await settle();
+  const r = { machineId: "devbox", projectId: out.projectId };
+  expect(store_.leadProfileFor(r).name).toBe("antigravity");
+  expect(store_.allowed(r)).toEqual(["high", "antigravity"]);
+  // Its first turn, the intro, already runs on it.
+  expect(launched).toHaveLength(1);
+  expect(launched[0]).toContain(`"profile":"antigravity"`);
+  // The workspace's default and lead profile, and other bots, are untouched.
+  expect(store_.defaultProfile().name).toBe("high");
+  expect(store_.leadProfile().name).toBe("high");
+  const other = await k.ok(operate, "project_add", { machineId: "devbox", create: true, title: "Site" });
+  expect(store_.leadProfileFor({ machineId: "devbox", projectId: other.projectId }).name).toBe("high");
+  // A name no profile has is refused before anything is made.
+  expect(await k.refused(operate, "project_add", { machineId: "devbox", create: true, title: "Docs", leadProfile: "nope" })).toBe("invalid");
 });
 
 test("a held intro says so once, and starts by itself once the machine can run its lead, unless someone wrote first", async () => {

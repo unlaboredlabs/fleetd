@@ -23,7 +23,6 @@ import { openAddProject, startBot, type AddUi } from "../projects/store";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { boxesOf } from "../settings/claudeModel";
 import { AGY_SIGN_IN_WAIT_MS } from "../settings/GoogleSignIn";
-import { profileNameFor, providerOf } from "../../../shared/agentProviders";
 import { RUNNER_ID } from "../../../shared/providers";
 import { settingsPath } from "../../../shared/settingsPages";
 import { navigate } from "../shell/navigation";
@@ -32,6 +31,9 @@ import {
   claudeLoggedOut,
   claudeStepOf,
   defaultProvider,
+  profilePlan,
+  runsOnOf,
+  STARTING_NOTE,
   dollars,
   googleStepOf,
   modelDone,
@@ -79,8 +81,6 @@ interface Signing {
   readonly error?: string;
 }
 
-/** A profile's note when Get started makes it the workspace's default. */
-const DEFAULT_NOTE = "The default: design, architecture and anything subtle. When in doubt, this one.";
 
 /**
  * The page's view and what its controls do, or null until the workspace has said enough to tell. `page`: the page
@@ -345,8 +345,9 @@ export function useStart(
     laterOk,
   });
 
-  // Which one: picked here, else the one already connected (Claude when both or neither are).
-  const provider = kept.model ?? defaultProvider(claude.at === "done", googleStep.at === "done", undefined);
+  // Which one: picked here, else the one already connected, else the one the workspace's default runs on.
+  const profilesNow = useToolQuery("profiles_list", noInput, { enabled: admin && live });
+  const provider = kept.model ?? defaultProvider(claude.at === "done", googleStep.at === "done", runsOnOf(profilesNow.data?.profiles));
   const model: ModelStep = {
     picked: provider,
     claude,
@@ -450,25 +451,32 @@ export function useStart(
           : { at: "todo", ...(startError === null ? {} : { error: startError }) };
 
   /**
-   * The workspace's default profile on the model picked (Settings › Providers): one of its profiles that runs on it made
-   * the default, or a new one when none does, so the bot's lead, its agents and their reviews run on what was connected.
-   * Leads follow the default from then on (any other lead profile unmarked). Nothing changes when it already runs on it.
+   * The new bot on the model picked (Settings › Providers), as `profilePlan` says: on a workspace still on the default it
+   * started with, a profile on it becomes the default and the lead's, so the lead, its agents and their reviews run on
+   * what was connected; on one whose default a person set, nothing of the workspace's changes and only this bot's lead
+   * runs on it (project_add's leadProfile). Returns that profile's name for the bot, else undefined.
    */
-  const runOn = async (provider: ModelProvider): Promise<void> => {
+  const runOn = async (provider: ModelProvider): Promise<string | undefined> => {
     const list = await call("profiles_list", {});
-    const on = (model: string) => (providerOf(model).id === "google" ? "google" : "claude") === provider;
-    const first = list.profiles.find((p) => p.default);
-    const marked = list.profiles.find((p) => p.lead);
-    if (first !== undefined && on(first.model) && (marked === undefined || on(marked.model))) return;
-    const have = first !== undefined && on(first.model) ? first : list.profiles.find((p) => on(p.model));
-    if (have !== undefined) {
-      await call("profile_update", { id: have.id, default: true, lead: true });
-      return;
+    const plan = profilePlan(list.profiles, list.models, provider);
+    if (plan === null) throw new Error(`The workspace offers no ${PROVIDER_NAMES[provider]} model yet. Add a profile in ${settingsPath(!self, "Providers")}.`);
+    switch (plan.kind) {
+      case "none":
+        return undefined;
+      case "use":
+        await call("profile_update", { id: plan.id, default: true, lead: true });
+        return undefined;
+      case "bot":
+        return plan.name;
+      case "make":
+        await call(
+          "profile_create",
+          plan.forBot
+            ? { name: plan.name, note: `${PROVIDER_NAMES[provider]}, connected in Get started.`, model: plan.model, effort: "high" }
+            : { name: plan.name, note: STARTING_NOTE, model: plan.model, effort: "high", default: true, lead: true },
+        );
+        return plan.forBot ? plan.name : undefined;
     }
-    const offered = list.models.find((m) => on(m.id));
-    if (offered === undefined) throw new Error(`The workspace offers no ${PROVIDER_NAMES[provider]} model yet. Add a profile in ${settingsPath(!self, "Providers")}.`);
-    const name = profileNameFor(provider === "google" ? "antigravity" : "claude", list.profiles);
-    await call("profile_create", { name, note: DEFAULT_NOTE, model: offered.id, effort: "high", default: true, lead: true });
   };
 
   /** The bot made, on the computer it runs on (fleetd's runner, or the person's own), on the model picked. */
@@ -484,11 +492,12 @@ export function useStart(
     const path = picked === null ? undefined : local.paths.get(picked);
     setPreparing(picked ?? NO_REPO_NAME);
     void runOn(model.picked).then(
-      () => {
+      (leadProfile) => {
         if (!mounted.current) return;
         setPreparing(null);
         startBot(on, picked === null ? null : path !== undefined ? { kind: "folder", path } : { kind: "clone", repo: picked }, {
           ...(picked === null ? {} : { intro: true as const }),
+          ...(leadProfile === undefined ? {} : { leadProfile }),
           ...(merges === "fleetd" ? { merges: "fleetd" as const } : {}),
           ...(picked === null ? { name: NO_REPO_NAME } : {}),
         });

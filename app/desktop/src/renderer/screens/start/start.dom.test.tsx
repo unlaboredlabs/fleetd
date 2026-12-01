@@ -16,6 +16,7 @@ import { resetServes } from "../admin/role";
 import { FirstRun } from "../setup/FirstRun";
 import { forgetSkips, readKept, resetReturn, takeGithubReturn } from "./kept";
 import { StartScreen } from "./StartScreen";
+import { STARTING_NOTE } from "./model";
 import { BILLING_SAMPLES } from "../../../shared/billing.samples";
 import type { BillingState } from "../../../shared/billing";
 
@@ -71,8 +72,14 @@ interface Team {
   /** Each computer antigravity_status lists, and the plan it is signed in on. */
   readonly google?: { machineId: string; signedIn?: string }[];
   /** The workspace's profiles, as profiles_list answers. */
-  readonly profiles?: { id: number; name: string; model: string; default: boolean; lead?: boolean }[];
+  readonly profiles?: { id: number; name: string; model: string; default: boolean; lead?: boolean; note?: string; updatedAt?: string }[];
 }
+
+/** The profiles a workspace starts with: `high`, the default no person set, and `medium`, made together. */
+const STARTING = [
+  { id: 1, name: "high", model: "claude-opus-5-5", default: true, note: STARTING_NOTE },
+  { id: 2, name: "medium", model: "claude-opus-5-5", default: false },
+];
 
 /** The workspace's Gemini key, once one was sealed, and whether Google takes it. */
 let geminiSaved = false;
@@ -107,7 +114,7 @@ const modelAnswer = (team: Team, tool: string, input: Record<string, unknown>): 
   }
   if (tool === "profiles_list") {
     return {
-      profiles: (team.profiles ?? [{ id: 1, name: "high", model: "claude-opus-5-5", default: true }]).map((p) => ({ note: "", effort: "high", fast: false, lead: false, updatedAt: "2026-11-18T00:00:00Z", ...p })),
+      profiles: (team.profiles ?? STARTING).map((p) => ({ note: "", effort: "high", fast: false, lead: false, updatedAt: "2026-11-18T00:00:00Z", ...p })),
       models: [
         { id: "claude-opus-5-5", displayName: "Claude Opus 5.5", fast: true },
         { id: "gemini-4-neon", displayName: "Gemini 4 Neon (Antigravity)", fast: false },
@@ -722,7 +729,7 @@ it("self-hosted: Claude logged in on the machine ticks it; Change and Antigravit
   stop();
 });
 
-it("Start on Antigravity makes it the workspace's default profile first, then the bot with its intro", async () => {
+it("Start on Antigravity, on a workspace still on the default it started with, makes it the workspace's default profile first, then the bot with its intro", async () => {
   keepRepo();
   const stop = await render({ cloud: false, machines: [machine()], google: [{ machineId: "devbox", signedIn: "Google AI Pro" }] });
   await until("start.start");
@@ -741,10 +748,7 @@ it("Start on Antigravity makes it the workspace's default profile first, then th
 
 it("Start on a provider a profile already runs on makes that one the default; on the one the default runs on, nothing changes", async () => {
   keepRepo({ model: "google" });
-  const profiles = [
-    { id: 1, name: "high", model: "claude-opus-5-5", default: true },
-    { id: 4, name: "gemini", model: "gemini-4-argon", default: false },
-  ];
+  const profiles = [...STARTING, { id: 4, name: "gemini", model: "gemini-4-argon", default: false }];
   let stop = await render({ cloud: false, machines: [machine()], google: [{ machineId: "devbox", signedIn: "Google AI Pro" }], profiles });
   await until("start.start");
   await click("Start");
@@ -761,6 +765,59 @@ it("Start on a provider a profile already runs on makes that one the default; on
   await settleLong();
   expect(calls.some((c) => c.tool === "profile_update" || c.tool === "profile_create")).toBe(false);
   expect(calls.some((c) => c.tool === "project_add")).toBe(true);
+  stop();
+});
+
+it("Start on Antigravity, on a workspace whose default a person set, changes nothing of the workspace's: only the bot's lead runs on it", async () => {
+  keepRepo({ model: "google" });
+  // A person made `opus` the default in Settings › Providers.
+  const set = [
+    { id: 1, name: "high", model: "claude-opus-5-5", default: false, note: STARTING_NOTE },
+    { id: 2, name: "medium", model: "claude-opus-5-5", default: false },
+    { id: 3, name: "opus", model: "claude-opus-5-5", default: true, note: "Ours", updatedAt: "2026-11-20T00:00:00Z" },
+  ];
+  let stop = await render({ cloud: false, machines: [machine()], google: [{ machineId: "devbox", signedIn: "Google AI Pro" }], profiles: set });
+  await until("start.start");
+  await click("Start");
+  await settleLong();
+  // No Antigravity profile yet: one is made, neither the default nor the lead's, and the bot's lead runs on it.
+  expect(calls.find((c) => c.tool === "profile_create")?.input).toEqual({ name: "antigravity", note: "Antigravity, connected in Get started.", model: "gemini-4-neon", effort: "high" });
+  expect(calls.some((c) => c.tool === "profile_update")).toBe(false);
+  expect(calls.find((c) => c.tool === "project_add")?.input).toMatchObject({ machineId: "devbox", intro: true, leadProfile: "antigravity" });
+  stop();
+  act(() => root.unmount());
+  host.remove();
+  // The default `high` edited by a person (set apart from `medium`), with an Antigravity profile there: that one, untouched.
+  keepRepo({ model: "google" });
+  const edited = [
+    { id: 1, name: "high", model: "claude-sonnet-5-5", default: true, note: STARTING_NOTE, updatedAt: "2026-11-20T00:00:00Z" },
+    { id: 2, name: "medium", model: "claude-opus-5-5", default: false },
+    { id: 4, name: "gemini", model: "gemini-4-argon", default: false },
+  ];
+  stop = await render({ cloud: false, machines: [machine()], google: [{ machineId: "devbox", signedIn: "Google AI Pro" }], profiles: edited });
+  await until("start.start");
+  await click("Start");
+  await settleLong();
+  expect(calls.some((c) => c.tool === "profile_update" || c.tool === "profile_create")).toBe(false);
+  expect(calls.find((c) => c.tool === "project_add")?.input).toMatchObject({ machineId: "devbox", intro: true, leadProfile: "gemini" });
+  stop();
+});
+
+it("with Claude and Antigravity both connected, the step picks the one the workspace's default runs on", async () => {
+  keepRepo();
+  const onGoogle = [
+    { id: 1, name: "high", model: "claude-opus-5-5", default: false, note: STARTING_NOTE },
+    { id: 2, name: "medium", model: "claude-opus-5-5", default: false },
+    { id: 4, name: "gemini", model: "gemini-4-argon", default: true },
+  ];
+  const stop = await render({ cloud: false, machines: [machine()], google: [{ machineId: "devbox", signedIn: "Google AI Pro" }], profiles: onGoogle });
+  await until("start.start");
+  expect(step("model")).toContain("Antigravity · Signed in on devbox");
+  await click("Start");
+  await settleLong();
+  // Already on it: nothing of the profiles changes, and the bot runs on the workspace's.
+  expect(calls.some((c) => c.tool === "profile_update" || c.tool === "profile_create")).toBe(false);
+  expect(calls.find((c) => c.tool === "project_add")?.input).not.toHaveProperty("leadProfile");
   stop();
 });
 
