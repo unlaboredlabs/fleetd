@@ -38,7 +38,11 @@ export function start(hub: Hub): void {
     });
     const task = TaskRecords.get(hub.db.conn, taskId)?.task;
     if (!task) throw new ToolError("not_found", `No task ${taskId}.`, "Call orders_board to see open orders and their agents.");
-    return { task, next: `${steer.id} ${steer.detail ?? "sent"}: its next reply acknowledges it.`, steerId: steer.id };
+    // The task as the lead needs it to follow the steer, not its whole record (its prompt and result are agents' to read).
+    const { taskId: id, title, kind, state, branch, workstreamId } = task;
+    const prUrl = task.result?.prUrl;
+    const slim = { taskId: id, title, kind, state, workstreamId, ...(branch !== undefined ? { branch } : {}), ...(prUrl !== undefined ? { prUrl } : {}) };
+    return { task: slim, next: `${steer.id} ${steer.detail ?? "sent"}: its next reply acknowledges it.`, steerId: steer.id };
   });
   // A task's agent writes to others of its project; a lead reads what they wrote.
   leadCalls(hub).register("agent_message", async (caller, call) => {

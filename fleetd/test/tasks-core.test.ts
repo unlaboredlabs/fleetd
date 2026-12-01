@@ -8,7 +8,7 @@ import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { pollCiWaits, summary, targetOf } from "../src/hub/tasks/ci_wait.ts";
-import { leadCall } from "../src/hub/tasks/calls.ts";
+import { leadCall, LIST_PROMPT_MAX } from "../src/hub/tasks/calls.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { PortError } from "../src/hub/tasks/ports.ts";
 import { ToolError } from "../src/shared/errors.ts";
@@ -525,4 +525,20 @@ test("the lead's digest lists a done task that has waited 10 minutes on its own 
   k.threadRow("s1", "completed", "");
   expect(k.t.digestLines(P, since, 10)).toEqual([]);
   k.hub.shutdown.abort();
+});
+
+test("agents lists cut each long prompt, and one task by taskId has its prompt whole", async () => {
+  const k = tasksKit();
+  const lead = { projectRef: P, by: "lead:lab-a/p1", agent: { kind: "lead" as const } };
+  const long = `Review pull request 7. ${"Judge intent first. ".repeat(100)}`;
+  await leadCall(k.hub, k.t, lead, { op: "task_spawn", workstreamId: "W1", title: "Long", kind: "read", prompt: long });
+  await leadCall(k.hub, k.t, lead, { op: "task_spawn", workstreamId: "W1", title: "Short", kind: "read", prompt: "go" });
+  const listed = await leadCall(k.hub, k.t, lead, { op: "task_list" });
+  const prompts = Object.fromEntries((listed.tasks as Task[]).map((t) => [t.title, t.prompt]));
+  expect(prompts.Short).toBe("go");
+  expect(prompts.Long).toBe(`${long.slice(0, LIST_PROMPT_MAX)}…`);
+  expect(String(listed.next)).toContain(`Prompts past ${LIST_PROMPT_MAX} characters are cut: agents with taskId gives one whole.`);
+  const id = (listed.tasks as Task[]).find((t) => t.title === "Long")!.taskId;
+  const one = await leadCall(k.hub, k.t, lead, { op: "task_list", taskId: id });
+  expect((one.tasks as Task[])[0]!.prompt).toBe(long);
 });

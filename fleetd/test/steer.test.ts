@@ -6,6 +6,7 @@ import { leads } from "../src/hub/leads/index.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { digestLine, onReceipt, RECEIPT_GRACE_MS, steerTasks, sweep } from "../src/hub/steer/index.ts";
 import { start } from "../src/hub/steer/loops.ts";
+import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { taskHooks } from "../src/hub/tasks/ports.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import type { Task } from "../src/shared/contracts.ts";
@@ -133,5 +134,30 @@ test("steer's start gives tasks its held steers: a task's next run takes one, an
   expect(hook?.takeHeld("T1", thread, "run-1")).toBeUndefined();
   hook?.rehold(out.output.id);
   expect(hook?.takeHeld("T1", thread, "run-2")?.id).toBe(out.output.id);
+  done();
+});
+
+test("message_agent answers with the task as the lead follows a steer, not its whole record", async () => {
+  const { hub, w, done } = setup();
+  TaskRecords.create(hub.db.conn, {
+    taskId: "T1",
+    projectRef: PROJECT,
+    workstreamId: w,
+    title: "the toggle",
+    kind: "write",
+    prompt: "do it ".repeat(500),
+    state: "idle",
+    branch: "fleetd/T1-the-toggle",
+    result: { prUrl: "https://github.com/acme/shop/pull/7", tail: "a long result ".repeat(100), status: "done" },
+    threadRef: { machineId: "lab-a", threadId: "t1" },
+    attempt: 1,
+    createdAt: "2026-11-08T10:00:00.000Z",
+  } as unknown as Task);
+  Object.assign(steerTasks(hub), { message: async () => {} });
+  start(hub);
+  const lead = { projectRef: PROJECT, by: "lead:lab-a/p1", agent: { kind: "lead" as const } };
+  const out = (await leadCalls(hub).handler("task_message")!(lead, { op: "task_message", taskId: "T1", message: "use blue" } as never)) as Record<string, unknown>;
+  expect(out.task).toEqual({ taskId: "T1", title: "the toggle", kind: "write", state: "idle", workstreamId: w, branch: "fleetd/T1-the-toggle", prUrl: "https://github.com/acme/shop/pull/7" });
+  expect(String(out.next)).toStartWith(`${String(out.steerId)} `);
   done();
 });

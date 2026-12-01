@@ -7,11 +7,14 @@ import { leadCalls } from "../lead_calls/index.ts";
 import { check } from "../lead_calls/policy.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
 import { notes as botNotes } from "../steer/dm.ts";
+import { jsPrefix } from "../../shared/text.ts";
 import { line as baseLine } from "./base.ts";
 import { openCiWaits, waitCi, waitsNote } from "./ci_wait.ts";
 import { type SpawnInput, type Tasks, tasks as tasksOf } from "./index.ts";
 
 const TASK_LIST_LIMIT = 50;
+/** A task's prompt in a list, at most. */
+export const LIST_PROMPT_MAX = 300;
 
 export const LEAD_CALL_OPS = ["task_spawn", "task_list", "task_message", "task_cancel", "ask_lead", "brief_read", "wait_ci"] as const;
 
@@ -128,7 +131,11 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
         const next = listNext(hub, t, r, shown);
         // The bot's notes go first, where an agent reads them before the list.
         const notes = notesFor(hub, t, agent, r);
-        return { ...(notes.length > 0 ? { notes } : {}), tasks: shown, ...(truncated ? { truncated: true } : {}), ...(next !== undefined ? { next } : {}) };
+        // A list cuts each prompt (reviews' run to thousands of characters): one task by taskId has its prompt whole.
+        const cut = shown.some((task) => task.prompt.length > LIST_PROMPT_MAX);
+        const rows = shown.map((task) => (task.prompt.length > LIST_PROMPT_MAX ? { ...task, prompt: `${jsPrefix(task.prompt, LIST_PROMPT_MAX)}…` } : task));
+        const said = [next, cut ? `Prompts past ${LIST_PROMPT_MAX} characters are cut: agents with taskId gives one whole.` : undefined].filter((p): p is string => p !== undefined);
+        return { ...(notes.length > 0 ? { notes } : {}), tasks: rows, ...(truncated ? { truncated: true } : {}), ...(said.length > 0 ? { next: said.join(" ") } : {}) };
       } catch (error) {
         throw internal(error);
       }
