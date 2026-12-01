@@ -728,7 +728,8 @@ export async function projectStop(hub: Hub, caller: Caller, input: ProjectStopIn
   stopCaller(caller, "project_stop", r);
   const done = await stopAll(hub, caller, r, input.reason);
   await ensure(hub, r);
-  const message = chat(hub).systemLine(r, done.text);
+  // Like chat_stop's line, it ends the wait on the person's message: an interrupted turn is never asked again.
+  const { message } = chat(hub).add(r, { author: "system", text: done.text, endsWait: true });
   state(hub, r);
   return { cancelled: done.agents, message, next: "Tell the lead in the chat what to do next.", stopped: done.orders };
 }

@@ -301,6 +301,7 @@ test("chat_stop stops every open order once per clientRequestId; an agent key ma
   expect(call(human, "chat_stop", {})).rejects.toThrow("missing field");
   const counts = await call(human, "project_stop", { projectRef: PROJECT, reason: "enough" });
   expect(counts).toMatchObject({ stopped: 0, cancelled: 0, next: "Tell the lead in the chat what to do next." });
+  expect(counts.message).toMatchObject({ author: "system", endsWait: true });
   done();
 });
 
