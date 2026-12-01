@@ -214,6 +214,10 @@ export const fixtures = [
   "cloud-people-member",
   "cloud-people-limit",
   "cloud-admin",
+  // ...and Move to the cloud on a self-hosted workspace, the app signed in already: pick where, packing, a kept stop.
+  "cloud-move-pick",
+  "cloud-move-packing",
+  "cloud-move-failed",
   // ...and the team's GitHub step with fleetd's one App: to install, installed, Connect GitHub first, not set up.
   "cloud-github-install",
   "cloud-github-installed",
@@ -3602,6 +3606,19 @@ export const screens: readonly Screen[] = [
     },
   },
   { id: "settings.hub.setup", route: "#/settings/hub/setup", fixtures: ["cloud-admin"], variant: "cloud" },
+  // Move to the cloud's sheet: signed in already, the account's workspaces to pick (no sign-in); packing, how far; and
+  // a stop kept from before the sheet opened, said with its fix, never the start screen.
+  {
+    id: "settings.hub.setup",
+    route: "#/settings/hub/setup",
+    fixtures: ["cloud-move-pick", "cloud-move-packing", "cloud-move-failed"],
+    variant: "move",
+    open: async (page) => {
+      await page.getByRole("button", { name: "Move to the cloud" }).click();
+      const sheet = page.getByRole("dialog");
+      await sheet.getByText("Sam's workspace", { exact: false }).or(sheet.getByText("Packing files…", { exact: false })).first().waitFor({ timeout: 10_000 });
+    },
+  },
   // Its GitHub step: fleetd's one App, with no Create; Install asks the team for GitHub's page, a 409 swaps it for
   // Connect GitHub, and a service without the App says so.
   {

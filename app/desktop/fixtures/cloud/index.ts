@@ -117,6 +117,29 @@ const admin = (base: Fixture, name: string, note: string, cloud: JsonObject = {}
   return f;
 };
 
+/**
+ * Move to the cloud on Sam's self-hosted workspace (devbox), the app signed in to fleetd cloud already: acme has bots,
+ * Sam's workspace is new and empty. `move` is what hub_move_status answers; devbox and buildbox come along.
+ */
+const move = (base: Fixture, name: string, note: string, move: JsonObject): Fixture => {
+  const f = answerHub(Fixture.from(base, `cloud-move-${name}`, note));
+  f.label = "devbox";
+  const at = Date.parse(f.now);
+  f.cloud = {
+    email: EMAIL,
+    moveTargets: [
+      { hub: "h_sams", name: "Sam's workspace", address: "sams.fleetd.dev", bots: 0, people: 1, made: true, joinedMs: at - 12 * 60_000, takes: "yes", maxBytes: 4 * 1024 ** 3 },
+      { hub: "h_acme", name: "acme", address: "acme.fleetd.dev", bots: 3, people: 4, usedMs: at - 2 * 3_600_000, joinedMs: at - 40 * 86_400_000, takes: "has_data" },
+    ],
+  };
+  const machines = [
+    { machineId: "devbox", name: "devbox", state: "waiting" },
+    { machineId: "buildbox", name: "buildbox", state: "waiting" },
+  ];
+  f.answer("hub_move_status", undefined, { move: { machines, ...move } });
+  return f;
+};
+
 /** fleetd's one GitHub App as a cloud team's github_app_get answers it (fleetd-cloud src/github/app.ts getApp). */
 const fleetdApp = (installations: JsonObject[]): JsonObject => ({
   appId: 5736169,
@@ -430,6 +453,13 @@ export default defineGroup({
     })(),
     admin(base("typical"), "cloud-billing-unreachable", "Billing when the workspace doesn't answer: why, and Try again.", {
       billingFailure: { code: "offline", message: "Can't reach acme.", fix: "Check your connection, then try again." },
+    }),
+    move(base("chat-empty"), "pick", "Move to the cloud, signed in already: the account's workspaces to move into, the empty one picked, no sign-in.", { phase: "idle" }),
+    move(base("chat-empty"), "packing", "Move to the cloud packing this workspace's files: how far, in bytes.", { phase: "packing", team: "Sam's workspace", progress: { step: "files", done: 121_000_000, total: 253_000_000 } }),
+    move(base("chat-empty"), "failed", "Move to the cloud stopped before this screen opened (a restart, say): what stopped it and what to do, never Sign in.", {
+      phase: "failed",
+      team: "Sam's workspace",
+      failure: { reason: "too_large", message: "This workspace's data is 18.3 GB, and Sam's workspace has room for 537 MB.", fix: "Remove old attachments from this workspace, or give Sam's workspace more storage, then press Move again." },
     }),
     (() => {
       const f = Fixture.from(base("typical"), "cloud-account-signed-out", "Settings on a build with fleetd cloud, not signed in.");
