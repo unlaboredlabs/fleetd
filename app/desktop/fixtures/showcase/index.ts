@@ -545,7 +545,9 @@ const build = (base: Fixture, other: Fixture, extra: Extra = { agents: [], order
   at(STEPS.pr232, "rows", rows([where(web.saving)], [where(web.ended)]));
   step("pr232", session(web.ended), changeEvent("change.queued", 232, "queued", "reviewing"), task("task.completed", "T62", "T62 completed: opened #232"), task("task.started", "T65", "T65 started: review #232"));
   lead(STEPS.pr232 + 400, "#232 is up: the web cart, with its screen’s recording on the PR as proof: a shopper signs in, adds a shirt, and the cart is saved to their account.");
-  at(STEPS.pr233 - 600, "rows", rows([where(phone.live)], [where(phone.saving)]));
+  // Whichever row the phone shows by then: asking, still yours, or back with its agent, if a run took it over at all.
+  // A hub holds one row per screen; two at once would show its card twice.
+  at(STEPS.pr233 - 600, "rows", rows([phone.asking, phone.yours, phone.handing, phone.live].map(where), [where(phone.saving)]));
   at(STEPS.pr233 - 600, "event", session(phone.saving));
   at(STEPS.pr233, "rows", rows([where(phone.saving)], [where(phone.ended)]));
   step("pr233", session(phone.ended), changeEvent("change.queued", 233, "queued", "reviewing"), task("task.completed", "T63", "T63 completed: opened #233"), task("task.started", "T66", "T66 started: review #233"));

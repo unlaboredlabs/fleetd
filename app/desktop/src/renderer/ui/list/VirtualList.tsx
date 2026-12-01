@@ -228,6 +228,9 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
   // its ResizeObserver, whose re-render lands a frame or more later; until then the list's height and the first
   // row's start count those rows at their estimates. Measuring every rendered row after each commit makes any frame
   // that paints consistent: a size change re-renders synchronously, before paint, and stops once nothing moves.
+  // Each row on screen is measured once, by its first element: two keys alike leave React an element it no longer
+  // tracks, still marked with its old index, and two elements of one row at different heights took turns resizing it,
+  // each re-render undoing the last, until React stopped the pane (maximum update depth).
   useLayoutEffect(() => {
     const list = rowsRef.current;
     if (!list) return;
@@ -235,10 +238,13 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     for (const child of list.children) {
       if (!(child instanceof HTMLElement)) continue;
       const index = Number(child.dataset["index"]);
+      const size = sizes.get(index);
+      if (size === undefined) continue;
+      sizes.delete(index);
       const measured = Math.round(child.getBoundingClientRect().height);
       const item = items[index];
       if (props.heights && item !== undefined) remember(props.heights, getKey(item, index), measured);
-      if (sizes.has(index) && sizes.get(index) !== measured) virtualizer.resizeItem(index, measured);
+      if (size !== measured) virtualizer.resizeItem(index, measured);
     }
   });
 

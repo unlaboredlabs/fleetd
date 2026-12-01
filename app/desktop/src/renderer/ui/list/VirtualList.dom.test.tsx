@@ -78,3 +78,19 @@ it("rows that mount mid-scroll are counted at their measured sizes, without wait
   expect(new Set(mounted.map((r) => r.el.parentElement)).size).toBe(1);
   expect(mounted.every((r) => r.el.style.transform === "")).toBe(true);
 });
+
+it("settles when two rows share a key, rather than resizing one row forever until React stops the pane", async () => {
+  // The chat's rows when a screen was listed twice: React keeps an element it no longer tracks, still marked with an
+  // index a row of another height now has, and the two took turns setting that row's size (maximum update depth).
+  type Row = { key: string; text: string };
+  const show = async (items: Row[]) =>
+    act(async () => {
+      root.render(<VirtualList items={items} getKey={(r) => r.key} estimateSize={20} renderItem={(r) => <span>{r.text}</span>} />);
+      await Promise.resolve();
+    });
+  const phone = { key: "screen:phone", text: "phone tall" };
+  await show([{ key: "a", text: "a" }, { key: "web", text: "web" }, phone, phone]);
+  await show([{ key: "a", text: "a" }, { key: "web", text: "web" }, phone, phone, { key: "merged", text: "merged" }]);
+  await show([{ key: "a", text: "a" }, { key: "m0", text: "m0" }, { key: "web", text: "web" }, phone, phone, { key: "merged", text: "merged" }]);
+  expect(host.querySelector("[role=list]")).not.toBeNull();
+});

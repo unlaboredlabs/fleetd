@@ -46,6 +46,11 @@ describe("a screen's card in the chat", () => {
     expect(keys(out)).not.toContain("screen:s3");
   });
 
+  it("shows a screen listed twice once, so no two rows share a key", () => {
+    const twice = [{ id: "s1", at: at(19, 9, 30), live: true }, { id: "s1", at: at(19, 9, 30), live: false }];
+    expect(keys(withScreens(rows(items), twice, { hasOlder: false, newer: false })).filter((k) => k === "screen:s1")).toHaveLength(1);
+  });
+
   it("keeps the same rows when the bot has no screens", () => {
     const r = rows(items);
     expect(withScreens(r, [], { hasOlder: false, newer: false })).toBe(r);
