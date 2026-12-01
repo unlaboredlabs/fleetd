@@ -78,11 +78,12 @@ import { StateGlyph } from "../ui/StateGlyph";
 import { StatusBarTap } from "../ui/StatusBarTap";
 import { arrivedReplies, bubbleActions, bubbleLabel, spokenText } from "../spoken";
 import { ApprovalCard, ApprovalOutcomeLine } from "./ApprovalCard";
-import { ArtifactCard } from "./artifacts/ArtifactCard";
+import { ArtifactCard, LinkedReports, ReportsList } from "./artifacts/ArtifactCard";
+import { listArtifacts, touchesArtifacts } from "./artifacts/api";
 import { SignInCard } from "./SignIn";
 import { ImportCard } from "./vault/ImportCard";
 import type { VaultImportCard } from "./vault/types";
-import { linkTarget } from "./artifacts/model";
+import { artifactsShown, linkTarget } from "./artifacts/model";
 import { liveNow } from "../screen";
 import { ScreenRow, ScreenStrip } from "./ScreenCards";
 import { PIN_ROOM, PinCapsuleView, PinnedSheet } from "./PinnedMessages";
@@ -770,6 +771,22 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     [chatKey, title, index, lastHuman, showTags, lensId, actions, lit, pinned, entering, reduce, streamAt, measureStream, hitId, measureHit],
   );
 
+  // The chat's reports, read once a lead's message links one, for its cards (LinkedReports), and again as one changes.
+  const linksReports = useMemo(() => items.some((i) => i.author !== "human" && i.text.includes("artifact:")), [items]);
+  const readsReports = linksReports && project !== undefined && artifactsShown(state.hub);
+  const reports = useRead(
+    () => (readsReports ? listArtifacts(session, project) : Promise.resolve(undefined)),
+    [session, readsReports, project?.machineId, project?.projectId],
+  );
+  const reloadReports = reports.reload;
+  useEffect(() => {
+    if (!readsReports) return;
+    const at = { machineId: project.machineId, projectId: project.projectId };
+    return session.onEvent((event) => {
+      if (event.type === "artifacts.changed" && touchesArtifacts(event, at)) reloadReports();
+    });
+  }, [session, readsReports, project?.machineId, project?.projectId, reloadReports]);
+  const reportsList = useMemo(() => (reports.value?.ok === true ? new Map(reports.value.value.artifacts.map((a) => [a.name, a])) : undefined), [reports.value]);
   // An artifact link in a message opens it as its card does.
   const openLink = useCallback(
     (url: string) => {
@@ -787,6 +804,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       <View style={[styles.fill, { marginLeft: stripLeft, marginRight: stripRight }]}>
         <RevealArea margin={metrics.margin}>
           <ArtifactLinks.Provider value={openLink}>
+           <ReportsList.Provider value={reportsList}>
             <Animated.FlatList
               ref={list}
               inverted
@@ -862,6 +880,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               }
               renderItem={renderRow}
             />
+           </ReportsList.Provider>
           </ArtifactLinks.Provider>
         </RevealArea>
         {Platform.OS === "ios" ? (
@@ -1352,17 +1371,21 @@ function ItemView({
     <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={messageId === undefined ? undefined : { id: messageId, part: 0, who }} about={about} />
   ));
   const line = leadLine(item.message);
+  // The reports its words link, each as its card under its bubbles: publishing one posts nothing in the chat by itself.
+  const linked = streaming ? null : <LinkedReports text={item.text} onOpen={(name, version) => actions.openArtifact(name, version)} />;
   return (
     <View style={[styles.them, gap]}>
       {tag !== undefined ? <TagLine tag={tag} mine={false} onLens={lensOn} /> : first && item.author === "agent" && line === undefined ? <Text style={[type.caption, styles.by, { color: t.secondary }]}>{agentName(item.message)}</Text> : null}
       {line === undefined ? (
         <>
           {shown}
+          {linked}
           {media}
         </>
       ) : (
         <LeadFold line={line} preview={leadPreview(item.text)} files={files.length}>
           {shown}
+          {linked}
           {media}
         </LeadFold>
       )}
