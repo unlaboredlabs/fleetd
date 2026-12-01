@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HubEvent, ProjectSummary } from "../../desktop";
 import { touchesArtifacts } from "./api";
-import { ARTIFACT_CSP, ARTIFACT_LINK, artifactPage, cardLine, FENCE, fileLine, first, linkedLine, linkedReports, linkOf, linkTarget, loadsOnly, rowLine } from "./model";
+import { ARTIFACT_CSP, ARTIFACT_LINK, artifactPage, cardLine, FENCE, fileLine, first, linkedCard, linkedLine, linkedReports, linkOf, linkTarget, loadsOnly, rowLine } from "./model";
 
 const K = "devbox/p-shop";
 const BOTS = Object.fromEntries(
@@ -116,10 +116,26 @@ describe("the files sent in the chat", () => {
 
 describe("linked reports", () => {
   it("names each report a message links in its own chat once, in order; another bot's stays a link only", () => {
-    expect(linkedReports(["artifact:sweep", "https://fleetd.sh", "artifact:sweep", "artifact:sweep@1", "artifact:labs/vat-forms", "artifact:Bad"])).toEqual([
-      { name: "sweep", version: undefined },
-      { name: "sweep", version: 1 },
+    const urls = ["artifact:sweep", "https://fleetd.sh", "artifact:sweep", "artifact:sweep@1", "artifact:labs/vat-forms", "artifact:Bad"];
+    expect(linkedReports(urls.map((url) => ({ url, words: "w" })))).toEqual([
+      { name: "sweep", version: undefined, words: "w" },
+      { name: "sweep", version: 1, words: "w" },
     ]);
+  });
+
+  it("draws a card from its link at once and fills it in once the reports are read, never leaving it out", () => {
+    const newest = { version: 2, title: "Dependency sweep", format: "html", by: "Lead", at: "2026-11-03T09:00:00.000Z", bytes: 10 } as const;
+    const read = { kind: "read", list: new Map([["sweep", { name: "sweep", newest }]]) } as const;
+    const titled = { name: "sweep", version: undefined, words: "the sweep" };
+    const bare = { name: "sweep", version: 1, words: "artifact:sweep@1" };
+    // Reading: the link's words (a bare link's name), and no line yet: a bar holds its place.
+    expect(linkedCard(titled, { kind: "reading" })).toEqual({ title: "the sweep", format: "md", line: undefined });
+    expect(linkedCard(bare, { kind: "reading" })).toEqual({ title: "sweep", format: "md", line: undefined });
+    expect(linkedCard(titled, read)).toEqual({ title: "Dependency sweep", format: "html", line: "HTML · Version 2 · Lead" });
+    expect(linkedCard(bare, read)).toEqual({ title: "Dependency sweep", format: "html", line: "HTML · Version 1 · Lead" });
+    // One the bot doesn't have, or a workspace that can't say: the card stays, saying so.
+    expect(linkedCard({ ...titled, name: "gone" }, read).line).toBe("Not in this bot's reports");
+    expect(linkedCard(bare, { kind: "unknown" })).toEqual({ title: "sweep", format: "md", line: "Report · Version 1" });
   });
 
   it("says the version a link named, else the newest past its first", () => {
