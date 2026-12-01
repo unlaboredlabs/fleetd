@@ -57,6 +57,8 @@ const BOT_SETTINGS: Record<string, string> = {
   setup: "worktree setup",
   mergeRules: "merge rules",
   upToDateOff: "up-to-date rule",
+  reviewSecondOpinion: "second opinion",
+  reviewSecondOpinionAuto: "second opinion",
 };
 
 function botSettings(hub: Hub, input: Input): Planned | undefined {
@@ -64,6 +66,7 @@ function botSettings(hub: Hub, input: Input): Planned | undefined {
   const parts: string[] = [];
   if (typeof input.merges === "string") parts.push(`who merges to ${MERGERS[input.merges] ?? input.merges}`);
   if (typeof input.mergeMode === "string") parts.push(`how it merges to ${MERGE_MODES[input.mergeMode] ?? input.mergeMode}`);
+  if (typeof input.review === "string") parts.push(`review to ${input.review}`);
   if (typeof input.leadProfile === "string") parts.push(`the lead's profile to ${input.leadProfile}`);
   if (Array.isArray(input.profiles)) parts.push("its profiles");
   const named = [...new Set(Object.keys(BOT_SETTINGS).filter((k) => input[k] !== undefined).map((k) => BOT_SETTINGS[k]!))];

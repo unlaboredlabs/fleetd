@@ -7462,6 +7462,23 @@ export type Merger = "people" | "fleetd";
 export type MergeMode = "test_first" | "verify_after";
 
 /**
+ * How deeply the train reviews a bot's PRs: standard, one reviewer on every PR; auto, the default for a new bot, which
+ * adds a panel (a breaker and a second opinion from another provider's model) to the PRs the train finds risky; or
+ * thorough, the panel on every PR. Every level keeps the one reviewer's full power.
+ */
+export type ReviewLevel = "standard" | "auto" | "thorough";
+
+/** Which profile gives a bot's panel its second opinion, from the hub, which the train and every app go by. */
+export type SecondOpinion = {
+  /** What it means, in one short plain sentence, to show under the picker. */
+  line: string;
+  /** A person picked it (`project_settings_set` reviewSecondOpinion); false: fleetd picked it. */
+  picked: boolean;
+  /** The profile it runs on; absent: none on another provider, so the panel runs without one. */
+  profile?: ProfileName;
+};
+
+/**
  * How a bot's PRs merge while other bots share one of its GitHub repos: one merge train per repo, so one mode, which
  * a change in any of them changes for all.
  */
@@ -7555,6 +7572,11 @@ export type ProjectSettings = {
   mergeShared?: MergeShared;
   /** The repo `setup` is for; absent when it is the project's own directory's, and from older hubs. */
   repo?: RepoName;
+  /** Its panel's second opinion. Absent from older hubs. */
+  secondOpinion?: SecondOpinion;
+  /** The profiles a person may pick for the second opinion: those on another provider than the reviewer's. Absent from
+   * older hubs. */
+  secondOpinionChoices?: ProfileName[];
   /** What runs in each new worktree before its agent starts; no commands when none are set. */
   setup: WorktreeSetup;
   /**
@@ -7613,6 +7635,12 @@ export type ProjectSettingsSetInput = {
    * project's. Title is the project's either way.
    */
   repo?: RepoName;
+  /** How deeply the train reviews its PRs from now on. A person sets any level; a lead only a deeper one. */
+  review?: ReviewLevel;
+  /** The profile its panel's second opinion runs on from now on: one of `secondOpinionChoices`. A person's key only. */
+  reviewSecondOpinion?: ProfileName;
+  /** Drop the person's pick: fleetd picks the second opinion again. A person's key only. */
+  reviewSecondOpinionAuto?: boolean;
   /** Replaces the setup; no commands turns it off. */
   setup?: WorktreeSetup;
   /** The project's name in fleetd; its folder keeps its own. */
@@ -7785,6 +7813,8 @@ export type ProjectSummary = {
   projectId: ProjectId;
   /** The git repos it holds, from the hub; none for a plain directory, from a node, and from an older hub. */
   repos?: ProjectRepo[];
+  /** How deeply the train reviews its PRs, from the hub. Absent from a node and an older hub: standard. */
+  review?: ReviewLevel;
   threads: ThreadCounts;
   title: string;
   workspaceRoot: string;
