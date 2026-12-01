@@ -18,6 +18,12 @@ export interface Kept {
   readonly plan?: string;
   /** Start was pressed and Stripe's checkout opened: back with `?billing=paid`, the bot starts by itself. */
   readonly starting?: true;
+  /** The model's provider picked on Get started; none: the one already connected. */
+  readonly model?: "claude" | "google";
+  /** The model step opened again with Change. */
+  readonly modelOpen?: true;
+  /** The cloud's model sign-in left until after Start's checkout. */
+  readonly modelLater?: true;
 }
 
 const keyOf = (hub: string) => `fleetd.start.${hub}`;
@@ -26,7 +32,7 @@ export const readKept = (hub: string): Kept => {
   try {
     const raw: unknown = JSON.parse(window.localStorage.getItem(keyOf(hub)) ?? "{}");
     if (typeof raw !== "object" || raw === null) return {};
-    const { github, later, repo, own, plan, starting } = raw as Record<string, unknown>;
+    const { github, later, repo, own, plan, starting, model, modelOpen, modelLater } = raw as Record<string, unknown>;
     return {
       ...(github === "skipped" || github === "requested" ? { github } : {}),
       ...(later === true ? { later } : {}),
@@ -34,6 +40,9 @@ export const readKept = (hub: string): Kept => {
       ...(own === true ? { own } : {}),
       ...(typeof plan === "string" && plan.length <= 32 ? { plan } : {}),
       ...(starting === true ? { starting } : {}),
+      ...(model === "claude" || model === "google" ? { model } : {}),
+      ...(modelOpen === true ? { modelOpen } : {}),
+      ...(modelLater === true ? { modelLater } : {}),
     };
   } catch {
     return {};

@@ -17,10 +17,17 @@ const REPOS: readonly StartRepo[] = [
 ];
 
 const owner = { who: "owner", path: "cloud", team: "sam", merges: "people", start: { at: "todo" } } as const;
+const self = { who: "owner", path: "self", team: "devbox", merges: "people", start: { at: "todo" } } as const;
 const pick = { at: "pick", repos: REPOS, query: "" } as const;
 const picked = { at: "picked", repo: "sam-dev/notes-api" } as const;
-const claudeOpen = { at: "account", provider: FLEETD_COMPUTERS } as const;
+const claudeOpen = { at: "account", provider: FLEETD_COMPUTERS, laterOk: true } as const;
 const claudeDone = { at: "done", what: "Claude subscription" } as const;
+const googleOpen = { at: "open", laterOk: true } as const;
+/** Self-hosted: Google's sign-in on the workspace's own machine. */
+const googleSignIn = { at: "open", signIn: { machine: "devbox", login: "start" } } as const;
+/** The model step, nothing connected yet on the cloud: Claude shown first. */
+const model = { picked: "claude", claude: claudeOpen, google: googleOpen } as const;
+const modelDone = { picked: "claude", claude: claudeDone, google: googleOpen } as const;
 const PLANS = [
   { key: "solo", name: "Solo", priceCents: 2000, creditsCents: 3000, agentsAtOnce: 25 },
   { key: "team", name: "Team", priceCents: 5000, creditsCents: 7500, agentsAtOnce: 100 },
@@ -28,33 +35,50 @@ const PLANS = [
 ] as const;
 const buy = { at: "buy", plans: PLANS, picked: "solo", canBuy: true } as const;
 /** Steps 1 and 2 done: the Start step open on fleetd's computers, not bought yet. */
-const ready = { ...owner, repo: picked, claude: claudeDone } as const;
+const ready = { ...owner, repo: picked, model: modelDone } as const;
+const machine = { at: "machine", machine: "devbox" } as const;
 
 export const SAMPLES = {
   // 1. Pick a repo: one trip to GitHub first.
-  repo: { ...owner, repo: { at: "github", github: { at: "todo" } }, claude: claudeOpen, run: buy },
-  "repo-waiting": { ...owner, repo: { at: "github", github: { at: "waiting" } }, claude: claudeOpen, run: buy },
+  repo: { ...owner, repo: { at: "github", github: { at: "todo" } }, model, run: buy },
+  "repo-waiting": { ...owner, repo: { at: "github", github: { at: "waiting" } }, model, run: buy },
   // GitHub's page left without installing (Cancel, or the App's install declined): what GitHub said, and Connect again.
-  "repo-declined": { ...owner, repo: { at: "github", github: { at: "todo", error: "Cancelled on GitHub: nothing was connected." } }, claude: claudeOpen, run: buy },
+  "repo-declined": { ...owner, repo: { at: "github", github: { at: "todo", error: "Cancelled on GitHub: nothing was connected." } }, model, run: buy },
   // An organization's member asked its owner on GitHub: on without a repo meanwhile.
-  "repo-requested": { ...owner, repo: { at: "github", github: { at: "requested" } }, claude: claudeOpen, run: buy },
+  "repo-requested": { ...owner, repo: { at: "github", github: { at: "requested" } }, model, run: buy },
   // ...then the repositories it reaches, newest push first.
-  "repo-pick": { ...owner, repo: pick, claude: claudeOpen, run: buy },
-  "repo-truncated": { ...owner, repo: { ...pick, truncated: true }, claude: claudeOpen, run: buy },
-  "repo-none": { ...owner, repo: { at: "pick", repos: [], query: "", none: true }, claude: claudeOpen, run: buy },
-  // 2. Claude: a subscription's token (or the workspace's API key), pasted here.
-  claude: { ...owner, repo: picked, claude: claudeOpen, run: buy },
-  "claude-testing": { ...owner, repo: picked, claude: { ...claudeOpen, token: { busy: true, testing: true } }, run: buy },
-  "claude-refused": { ...owner, repo: picked, claude: { ...claudeOpen, token: { error: "Claude refused this token: it expired or was revoked. Run claude setup-token again." } }, run: buy },
-  "claude-key-refused": { ...owner, repo: picked, claude: { ...claudeOpen, key: { error: "invalid x-api-key" } }, run: buy },
+  "repo-pick": { ...owner, repo: pick, model, run: buy },
+  "repo-truncated": { ...owner, repo: { ...pick, truncated: true }, model, run: buy },
+  "repo-none": { ...owner, repo: { at: "pick", repos: [], query: "", none: true }, model, run: buy },
+  // Self-hosted: the machine's checkouts and gh's list; with gh logged out, only the machine's.
+  "self-repo": { ...self, repo: { ...pick, local: true }, model: { picked: "claude", claude: { at: "done", what: "Logged in on devbox" }, google: googleSignIn }, run: machine },
+  "self-repo-no-github": { ...self, repo: { ...pick, repos: REPOS.slice(0, 2), local: true, noGithub: true }, model: { picked: "claude", claude: { at: "done", what: "Logged in on devbox" }, google: googleSignIn }, run: machine },
+  // 2. A model: Claude and Antigravity side by side. Claude: a subscription's token (or the workspace's API key).
+  model: { ...owner, repo: picked, model, run: buy },
+  "model-claude-testing": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, token: { busy: true, testing: true } } }, run: buy },
+  "model-claude-refused": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, token: { error: "Claude refused this token: it expired or was revoked. Run claude setup-token again." } } }, run: buy },
+  "model-claude-key-refused": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, key: { error: "invalid x-api-key" } } }, run: buy },
+  // ...Claude's own sign-in on fleetd's computers, once bought.
+  "model-claude-signin": { ...owner, repo: picked, model: { ...model, claude: { at: "account", provider: FLEETD_COMPUTERS, signIn: { machine: FLEETD_COMPUTERS, login: "start" } } }, run: { at: "fleetd", what: "Solo plan" } },
   // ...or a computer of their own whose claude is logged out.
-  "claude-login": { ...owner, repo: picked, claude: { at: "login", machine: "devbox", login: "start" }, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
-  "claude-code": { ...owner, repo: picked, claude: { at: "login", machine: "devbox", login: "code" }, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
+  "model-claude-login": { ...owner, repo: picked, model: { ...model, claude: { at: "login", machine: "devbox", login: "start" } }, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
+  "model-claude-code": { ...owner, repo: picked, model: { ...model, claude: { at: "login", machine: "devbox", login: "code" } }, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
+  // Antigravity on the cloud before paying: the Gemini key, or Google's sign-in after the checkout.
+  "model-google": { ...owner, repo: picked, model: { ...model, picked: "google" }, run: buy },
+  "model-google-testing": { ...owner, repo: picked, model: { ...model, picked: "google", google: { ...googleOpen, key: { busy: true, testing: true } } }, run: buy },
+  "model-google-refused": { ...owner, repo: picked, model: { ...model, picked: "google", google: { ...googleOpen, key: { error: "Google refused the key (HTTP 400): API key not valid. Please pass a valid API key." } } }, run: buy },
+  // Self-hosted: Google's sign-in on the workspace's machine, then the code its page shows.
+  "self-model-google": { ...self, repo: picked, model: { picked: "google", claude: { at: "login", machine: "devbox", login: "start" }, google: googleSignIn }, run: machine },
+  "self-model-google-code": { ...self, repo: picked, model: { picked: "google", claude: { at: "login", machine: "devbox", login: "start" }, google: { at: "open", signIn: { machine: "devbox", login: "code", url: "https://accounts.google.com/o/oauth2/auth" } } }, run: machine },
+  // Already signed in on the machine: the step opened again shows it, and Use takes it.
+  "self-model-connected": { ...self, repo: picked, model: { picked: "google", open: true, claude: { at: "done", what: "Logged in on devbox" }, google: { at: "done", what: "Signed in on devbox" } }, run: machine },
   // 3. Start: what happens, who merges, fleetd's computers' plans (Solo picked), and Subscribe and start.
   start: { ...ready, run: buy },
   "start-without-repo": { ...ready, repo: { at: "picked", repo: null }, run: buy },
   "start-fleetd-merges": { ...ready, merges: "fleetd", run: buy },
   "start-checkout": { ...ready, run: buy, start: { at: "checkout" } },
+  // The model's sign-in left until after the checkout.
+  "start-model-later": { ...ready, model: { ...model, picked: "google", later: true }, run: buy },
   // Back from Stripe: paid, its word on the way; or cancelled, nothing charged.
   "start-paid": { ...ready, run: { ...buy, back: "paid" } },
   "start-cancelled": { ...ready, run: { ...buy, back: "cancelled" } },
@@ -70,6 +94,8 @@ export const SAMPLES = {
   "start-own": { ...ready, run: { at: "own", computer: { at: "line", line: LINE }, fleetd: true } },
   "start-own-ready": { ...ready, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
   "start-own-offline": { ...ready, run: { at: "own", computer: { at: "offline", machine: "devbox" }, fleetd: true } },
+  // Self-hosted: the workspace's own machine, the lead on Antigravity.
+  "self-start": { ...self, repo: picked, model: { picked: "google", claude: { at: "login", machine: "devbox", login: "start" }, google: { at: "done", what: "Signed in on devbox" } }, run: machine },
   // A teammate who joined inkwell: the team's bots, then their own GitHub.
   teammate: {
     who: "teammate",

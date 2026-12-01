@@ -4,8 +4,12 @@
 //
 //   1. Repo: what fleetd should work on. On the cloud one trip to GitHub (fleetd's App, its repositories chosen there),
 //      then a pick; "Start without a repo" is the quiet way past it.
-//   2. Claude: what the agents think with. A Claude subscription's token, or an API key, pasted here: no trip to
-//      Settings. Ticked by itself where Claude already reaches the agents (a computer whose claude is logged in).
+//   2. Model: what the agents think with, Claude or Antigravity (Google), side by side as equals, the one already
+//      connected picked. Claude is a subscription (its token, or on the cloud once paid its own sign-in) or an API key;
+//      Antigravity is a Google sign-in on the computer agents run on, or a Gemini API key. Each is tested before the step
+//      ticks, and ticks by itself where the machine's own CLI is already logged in. No trip to Settings. Claude runs
+//      only inside Claude Code, Antigravity only in its own CLI; the bot's lead and agents run on the picked one's
+//      profile (Settings › Providers).
 //   3. Start: what happens next, in one line (the lead reads the repo and replies with what it would do first), who
 //      merges its PRs (You, and how to switch), and where it runs. On the cloud that is fleetd's computers on a plan,
 //      bought here with Stripe's checkout coming back to this page, which then starts the bot by itself; a computer of
@@ -18,7 +22,8 @@
 // The real dependencies (fleetd-cloud: accounts, github, billing, machines):
 //   - a workspace: made at the first sign-in, named from the person; a teammate joins one by its invite;
 //   - a repo: the person's own GitHub connection through fleetd's App and the App on the repos (D517);
-//   - Claude: the workspace's API key, a person's subscription (hosted computers run on it), or a computer's login;
+//   - a model: Claude (the workspace's API key, a person's subscription, or a computer's login) or Antigravity (a
+//     computer's Google sign-in, or the workspace's Gemini key);
 //   - where agents run (D558): fleetd's computers on a plan or credits (no trial, no grant), or a computer of their own.
 // Pure, so every state is unit-tested.
 
@@ -83,29 +88,112 @@ export interface KeyState {
   readonly error?: string;
 }
 
+/** A provider's own sign-in on a computer (its CLI's login): Sign in, its page, then the code the page shows. */
+export interface SignIn {
+  /** The computer it signs in on, by name ("devbox", "fleetd's computers"). */
+  readonly machine: string;
+  readonly login: "start" | "starting" | "code" | "checking";
+  readonly url?: string;
+  /** False when the browser kept the sign-in page from opening (a pop-up blocker): the page says to open it. */
+  readonly opened?: boolean;
+  readonly error?: string;
+}
+
 export type ClaudeStep =
   /** Nothing to reach yet (self-hosted: the workspace's machine not up): the step waits. */
   | { readonly at: "wait" }
   /** A computer whose claude isn't logged in: Log in, then the code from the sign-in page; or the API key. */
-  | {
-      readonly at: "login";
-      readonly machine: string;
-      readonly login: "start" | "starting" | "code" | "checking";
-      readonly url?: string;
-      /** False when the browser kept Claude's sign-in page from opening (a pop-up blocker): the page says to open it. */
-      readonly opened?: boolean;
-      readonly error?: string;
-      readonly key?: KeyState;
-    }
+  | ({ readonly at: "login"; readonly key?: KeyState } & SignIn)
   /**
    * fleetd's computers (or hosted sandboxes) with no Claude reaching them: the person's subscription token (`token`,
-   * its save) or the workspace's API key (`key`), pasted here.
+   * its save) or the workspace's API key (`key`), pasted here. `signIn`: Claude's own sign-in on fleetd's computers,
+   * once they are bought, instead of the token. `laterOk`: not bought yet, so that sign-in can come after Start's checkout.
    */
-  | { readonly at: "account"; readonly provider: string; readonly key?: KeyState; readonly token?: KeyState }
+  | {
+      readonly at: "account";
+      readonly provider: string;
+      readonly key?: KeyState;
+      readonly token?: KeyState;
+      readonly signIn?: SignIn;
+      readonly laterOk?: true;
+    }
   /** A computer logged in to Claude, and the hub's API key, which reaches it first, being tested or refused. */
   | { readonly at: "key"; readonly machine: string; readonly key: KeyState }
   /** Claude reaches the agents: what on, in a word or two. */
   | { readonly at: "done"; readonly what: string };
+
+/** Antigravity (Google): a computer's Google sign-in, or the workspace's Gemini API key. */
+export type GoogleStep =
+  /** Not read yet (the workspace's computers asked where Google is signed in). */
+  | { readonly at: "wait" }
+  /** `signIn`: a computer to sign in on (none on the cloud before fleetd's computers are bought: `laterOk` then). */
+  | { readonly at: "open"; readonly signIn?: SignIn; readonly key?: KeyState; readonly laterOk?: true }
+  /** Google reaches the agents: what on, in a few words. */
+  | { readonly at: "done"; readonly what: string };
+
+export type ModelProvider = "claude" | "google";
+
+/** What each provider is called on Get started. */
+export const PROVIDER_NAMES: Record<ModelProvider, string> = { claude: "Claude", google: "Antigravity" };
+
+/** Step 2: the model the agents think with, Claude or Antigravity, each with its own way in. */
+export interface ModelStep {
+  /** The provider on show and used: picked by the person, else the one already connected, else Claude. */
+  readonly picked: ModelProvider;
+  readonly claude: ClaudeStep;
+  readonly google: GoogleStep;
+  /** Opened again with Change after it ticked: it ticks again once a provider is used. */
+  readonly open?: true;
+  /** On the cloud before paying: the sign-in comes after Start's checkout, and Start is open meanwhile. */
+  readonly later?: true;
+}
+
+/** The picked provider's own step. */
+export const pickedStep = (m: ModelStep): ClaudeStep | GoogleStep => (m.picked === "claude" ? m.claude : m.google);
+
+/** Whether the step ticked: the picked provider reaches the agents (and the step wasn't opened again). */
+export const modelDone = (m: ModelStep): boolean => m.open !== true && pickedStep(m).at === "done";
+
+/** What the step ended on: "Claude · Logged in on devbox", "Antigravity · Gemini API key". */
+export const modelWhat = (m: ModelStep): string => {
+  const step = pickedStep(m);
+  return step.at === "done" ? `${PROVIDER_NAMES[m.picked]} · ${step.what}` : PROVIDER_NAMES[m.picked];
+};
+
+/** The provider shown first: the one connected when only one is, else the one the workspace runs on (or Claude). */
+export const defaultProvider = (claudeDone: boolean, googleDone: boolean, runsOn: ModelProvider | undefined): ModelProvider =>
+  googleDone && !claudeDone ? "google" : claudeDone && !googleDone ? "claude" : (runsOn ?? "claude");
+
+/** The facts of Google's step (state.ts reads them from antigravity_status and the page's own calls). */
+export interface GoogleFacts {
+  /** antigravity_status answered (or failed: then only the key is offered). */
+  readonly known: boolean;
+  /** A computer agents run on that is signed in to Google: its name. */
+  readonly signedIn: string | null;
+  /** The workspace's Gemini key: none; its last Test worked; its Test not in yet; refused, in Google's words. */
+  readonly teamKey: false | "works" | "testing" | { readonly failed: string };
+  /** The computer a sign-in goes to, as its steps stand; null: none can take one now. */
+  readonly signIn: SignIn | null;
+  readonly key?: KeyState;
+  /** The cloud before paying: a sign-in comes after Start's checkout. */
+  readonly laterOk?: boolean;
+}
+
+/** Google's step, done only once Google really reaches the agents: a computer's sign-in, or a key Google took. */
+export const googleStepOf = (f: GoogleFacts): GoogleStep => {
+  if (f.teamKey === "works") return { at: "done", what: "Gemini API key" };
+  if (f.signedIn !== null) return { at: "done", what: `Signed in on ${f.signedIn}` };
+  if (!f.known) return { at: "wait" };
+  const key: KeyState | undefined =
+    f.key?.busy === true
+      ? f.key
+      : f.teamKey === "testing"
+        ? { busy: true, testing: true }
+        : typeof f.teamKey === "object"
+          ? { error: f.key?.error ?? f.teamKey.failed }
+          : f.key;
+  return { at: "open", ...(f.signIn === null ? {} : { signIn: f.signIn }), ...(key === undefined ? {} : { key }), ...(f.laterOk === true ? { laterOk: true as const } : {}) };
+};
 
 export type GithubStep =
   | { readonly at: "todo"; readonly error?: string }
@@ -189,7 +277,7 @@ export type StartView =
       readonly path: StartPath;
       readonly team: string;
       readonly repo: RepoStep;
-      readonly claude: ClaudeStep;
+      readonly model: ModelStep;
       readonly run: RunStep;
       readonly start: StartStep;
       /** Who merges the new bot's PRs: the person (the default), or fleetd. */
@@ -202,7 +290,7 @@ export type StartView =
       readonly projects: readonly TeamProject[];
     };
 
-export type StepId = "repo" | "claude" | "start" | "github" | "project";
+export type StepId = "repo" | "model" | "start" | "github" | "project";
 
 
 /** The Claude step's facts (state.ts reads them from the hub): what reaches the agents, and the steps before it. */
@@ -231,6 +319,10 @@ export interface ClaudeFacts {
   readonly key?: KeyState;
   /** The person's subscription token being saved or tested. */
   readonly token?: KeyState;
+  /** Claude's own sign-in on fleetd's computers, once they are bought. */
+  readonly signIn?: SignIn;
+  /** Not bought yet: that sign-in can come after Start's checkout. */
+  readonly laterOk?: boolean;
 }
 
 /**
@@ -246,8 +338,15 @@ export const claudeStepOf = (f: ClaudeFacts): ClaudeStep => {
     f.key?.busy === true ? f.key : f.hubKey === "testing" ? { busy: true, testing: true } : { error: f.key?.error ?? f.hubKey.failed };
   const open = claudeWithoutKey({ ...f, key, login: f.login === null ? null : { ...f.login, key } });
   if (open.at !== "done") return open;
-  return f.ready !== null ? { at: "key", machine: f.ready, key } : { at: "account", provider: f.provider, key, ...(f.token === undefined ? {} : { token: f.token }) };
+  return f.ready !== null ? { at: "key", machine: f.ready, key } : { at: "account", provider: f.provider, key, ...accountWays(f) };
 };
+
+/** The account step's ways in besides the key: the token being saved, and the sign-in now or after paying. */
+const accountWays = (f: ClaudeFacts) => ({
+  ...(f.token === undefined ? {} : { token: f.token }),
+  ...(f.signIn === undefined ? {} : { signIn: f.signIn }),
+  ...(f.laterOk === true ? { laterOk: true as const } : {}),
+});
 
 /** The step as it is with no key of the hub's: each place's own way in. */
 const claudeWithoutKey = (f: ClaudeFacts): ClaudeStep =>
@@ -258,7 +357,7 @@ const claudeWithoutKey = (f: ClaudeFacts): ClaudeStep =>
       : f.login !== null && f.joined
         ? f.login
         : f.hosted
-          ? { at: "account", provider: f.provider, ...(f.key === undefined ? {} : { key: f.key }), ...(f.token === undefined ? {} : { token: f.token }) }
+          ? { at: "account", provider: f.provider, ...(f.key === undefined ? {} : { key: f.key }), ...accountWays(f) }
           : { at: "wait" };
 
 
@@ -270,18 +369,21 @@ export const runReady = (run: RunStep): boolean =>
 export const stepDone = (view: StartView, step: StepId): boolean => {
   if (view.who === "teammate") return step === "github" ? view.github.at === "done" || view.github.at === "requested" : false;
   if (step === "repo") return view.repo.at === "picked";
-  if (step === "claude") return view.claude.at === "done";
+  if (step === "model") return modelDone(view.model);
   return view.start.at === "made";
 };
+
+/** Whether the page goes past a step: done, or the model's sign-in left until after Start's checkout. */
+const stepPassed = (view: StartView, step: StepId): boolean => stepDone(view, step) || (view.who === "owner" && step === "model" && view.model.later === true);
 
 /**
  * The steps the page shows, in order: the same three on both paths. A teammate's workspace has its bots already:
  * theirs open first, and their own GitHub is one row under them.
  */
-export const stepsOf = (view: StartView): readonly StepId[] => (view.who === "owner" ? ["repo", "claude", "start"] : ["project", "github"]);
+export const stepsOf = (view: StartView): readonly StepId[] => (view.who === "owner" ? ["repo", "model", "start"] : ["project", "github"]);
 
 /** The one step open now: the first not done; for a teammate, always the workspace's bots. */
-export const currentStep = (view: StartView): StepId => (view.who === "teammate" ? "project" : (stepsOf(view).find((s) => !stepDone(view, s)) ?? "start"));
+export const currentStep = (view: StartView): StepId => (view.who === "teammate" ? "project" : (stepsOf(view).find((s) => !stepPassed(view, s)) ?? "start"));
 
 /** How many steps are left, for the quiet Finish setting up row once the person has gone on to the app. */
 export const stepsLeft = (view: StartView): number => {
@@ -289,17 +391,24 @@ export const stepsLeft = (view: StartView): number => {
   return stepsOf(view).filter((s) => !stepDone(view, s)).length;
 };
 
-/** Whether a secret is being saved from the Claude step. */
-const keyBusy = (c: ClaudeStep): boolean => (c.at === "login" || c.at === "account" || c.at === "key") && (c.key?.busy === true || (c.at === "account" && c.token?.busy === true));
+/** Whether a secret is being saved or a sign-in checked in the model step. */
+const modelBusy = (m: ModelStep): boolean => {
+  const c = m.claude;
+  const g = m.google;
+  const signing = (s: SignIn | undefined) => s?.login === "checking" || s?.login === "starting";
+  if (m.picked === "google") return g.at === "open" && (g.key?.busy === true || signing(g.signIn));
+  if (c.at === "login") return c.login === "checking" || c.key?.busy === true;
+  return (c.at === "account" || c.at === "key") && (c.key?.busy === true || (c.at === "account" && (c.token?.busy === true || signing(c.signIn))));
+};
 
 /** The bot over the page: waiting with you, thinking while something is checked, at work while the bot is made. */
 export const botOf = (view: StartView): "idle" | "thinking" | "working" | "done" => {
   if (view.who === "owner") {
     if (view.start.at === "adding") return "working";
     if (view.start.at === "checkout" || (view.run.at === "buy" && view.run.back === "paid")) return "thinking";
-    if ((view.claude.at === "login" && view.claude.login === "checking") || keyBusy(view.claude)) return "thinking";
+    if (modelBusy(view.model)) return "thinking";
     if (view.repo.at === "github" && view.repo.github.at === "waiting") return "thinking";
-    if (view.repo.at === "picked" && view.claude.at === "done") return "done";
+    if (view.repo.at === "picked" && modelDone(view.model)) return "done";
     return "idle";
   }
   return view.github.at === "waiting" ? "thinking" : "idle";

@@ -22,12 +22,20 @@ import { useBilling } from "../admin/billingQuery";
 import { openAddProject, startBot, type AddUi } from "../projects/store";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { boxesOf } from "../settings/claudeModel";
+import { AGY_SIGN_IN_WAIT_MS } from "../settings/GoogleSignIn";
+import { profileNameFor, providerOf } from "../../../shared/agentProviders";
+import { RUNNER_ID } from "../../../shared/providers";
 import { navigate } from "../shell/navigation";
 import { toHash } from "../shell/routes";
 import {
   claudeLoggedOut,
   claudeStepOf,
+  defaultProvider,
   dollars,
+  googleStepOf,
+  modelDone,
+  pickedStep,
+  PROVIDER_NAMES,
   lineWithIdentity,
   projectLine,
   pushedWords,
@@ -37,7 +45,10 @@ import {
   type GithubStep,
   type HereChoice,
   type KeyState,
+  type ModelProvider,
+  type ModelStep,
   type PlanChoice,
+  type SignIn,
   type RepoStep,
   type RunStep,
   type StartStep,
@@ -57,19 +68,18 @@ const BACK_HERE = "/#/start";
 
 const noInput = {};
 
-type Login =
-  | {
-      readonly machineId: string;
-      readonly login: "starting" | "code" | "checking";
-      readonly url?: string;
-      readonly opened?: boolean;
-      readonly error?: string;
-    }
-  | {
-      readonly machineId: string;
-      readonly login: "start";
-      readonly error?: string;
-    };
+/** A sign-in under way on a computer: Claude's login (a computer's own, or on fleetd's computers) or Google's. */
+interface Signing {
+  readonly flow: ModelProvider;
+  readonly machineId: string;
+  readonly login: SignIn["login"];
+  readonly url?: string;
+  readonly opened?: boolean;
+  readonly error?: string;
+}
+
+/** A profile's note when Get started makes it the workspace's default. */
+const DEFAULT_NOTE = "The default: design, architecture and anything subtle. When in doubt, this one.";
 
 /**
  * The page's view and what its controls do, or null until the workspace has said enough to tell. `page`: the page
@@ -170,8 +180,8 @@ export function useStart(
   const hereName = (window.fleetd as Partial<Window["fleetd"]> | undefined)?.platform === "darwin" ? "this Mac" : "this computer";
   const hereChoice: HereChoice | undefined = onWeb() ? undefined : typeof here === "string" ? { at: here, name: hereName } : { at: "todo", name: hereName, error: here.error };
 
-  // Claude's login on a computer of their own that joined: Log in, its page, the code.
-  const [login, setLogin] = useState<Login | null>(null);
+  // A sign-in under way (Claude's login on a computer, or Google's): Sign in, its page, the code.
+  const [signing, setSigning] = useState<Signing | null>(null);
   const [loggedIn, setLoggedIn] = useState<ReadonlySet<string>>(() => new Set());
   const loggedOut = listed.find((m) => claudeLoggedOut(m) && !loggedIn.has(m.machineId));
   const unusable = listed.find((m) => m.status === "degraded" && !claudeLoggedOut(m) && !loggedIn.has(m.machineId));
@@ -228,7 +238,25 @@ export function useStart(
     return () => window.clearInterval(timer);
   }, [confirming, billing]);
 
-  // ── Claude ─────────────────────────────────────────────────────────────────────────────────────────────────────
+  // ── Model: Claude or Antigravity ──────────────────────────────────────────────────────────────────────────────
+  /** A sign-in's steps as the page shows them, for one flow on one computer. */
+  const signInOf = (flow: ModelProvider, machineId: string, machine: string): SignIn => {
+    const s = signing?.flow === flow && signing.machineId === machineId ? signing : null;
+    if (s === null) return { machine, login: "start" };
+    return {
+      machine,
+      login: s.login,
+      ...(s.login !== "start" && s.url !== undefined ? { url: s.url } : {}),
+      ...(s.login !== "start" && s.opened === false ? { opened: false } : {}),
+      ...(s.error === undefined ? {} : { error: s.error }),
+    };
+  };
+  // On the cloud, a sign-in runs on fleetd's computers, which need a plan or credits first: before that it comes after
+  // Start's checkout (laterOk), so nobody needs a terminal.
+  const bought = !self && !own && run.at === "fleetd";
+  const laterOk = !self && !own && run.at === "buy";
+
+  // Claude.
   const accounts = useToolQuery("claude_accounts_get", noInput, { enabled: admin && live });
   const [keyState, setKeyState] = useState<KeyState | undefined>(undefined);
   const [tokenState, setTokenState] = useState<KeyState | undefined>(undefined);
@@ -260,21 +288,67 @@ export function useStart(
     hosted: !own,
     joined: joined !== null,
     provider: COMPUTERS,
-    login:
-      loggedOut === undefined
-        ? null
-        : {
-            at: "login",
-            machine: loggedOut.name,
-            login: login?.machineId === loggedOut.machineId ? login.login : "start",
-            ...(login?.machineId === loggedOut.machineId && login.login !== "start" && login.url !== undefined ? { url: login.url } : {}),
-            ...(login?.machineId === loggedOut.machineId && login.login !== "start" && login.opened === false ? { opened: false } : {}),
-            ...(login?.machineId === loggedOut.machineId && login.error !== undefined ? { error: login.error } : {}),
-            ...withKey,
-          },
+    login: loggedOut === undefined ? null : { at: "login", ...signInOf("claude", loggedOut.machineId, loggedOut.name), ...withKey },
     ...withKey,
     ...(tokenState === undefined ? {} : { token: tokenState }),
+    ...(bought ? { signIn: signInOf("claude", RUNNER_ID, COMPUTERS) } : {}),
+    ...(laterOk ? { laterOk } : {}),
   });
+
+  // Antigravity (Google): where it is signed in, and the workspace's Gemini key with its last Test.
+  const google = useToolQuery("antigravity_status", noInput, { enabled: admin && live });
+  const [googleSigned, setGoogleSigned] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [geminiState, setGeminiState] = useState<KeyState | undefined>(undefined);
+  const teamKey = google.data?.teamKey;
+  const [geminiThrew, setGeminiThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
+  const geminiUntested = page && admin && teamKey !== undefined && teamKey.lastTest === undefined && geminiState?.busy !== true ? teamKey.updatedAt : null;
+  useEffect(() => {
+    if (geminiUntested === null) return;
+    call("gemini_key_test", {}, { timeoutMs: 60_000 }).then(
+      () => mounted.current && refetch(["antigravity_status"]),
+      (e: unknown) => mounted.current && setGeminiThrew({ of: geminiUntested, error: errorText(e) }),
+    );
+  }, [geminiUntested, call, refetch]);
+  /** A computer's name as the page says it: fleetd's computers for the cloud's own. */
+  const nameOf = (machineId: string): string => (machineId === RUNNER_ID || machines[machineId]?.runner === true ? COMPUTERS : (machines[machineId]?.name ?? machineId));
+  const googleMachines = google.data?.machines ?? [];
+  const signedOn = [...googleSigned.keys()][0] ?? googleMachines.find((m) => m.signedIn !== undefined)?.machineId;
+  // The computer a Google sign-in goes to: the workspace's own; on the cloud, a computer of the person's own, or
+  // fleetd's computers once bought.
+  const googleTarget = self
+    ? (googleMachines.find((m) => m.machineId === selfMachine?.machineId) ?? googleMachines[0])?.machineId
+    : own
+      ? googleMachines.find((m) => m.machineId === joined?.machineId)?.machineId
+      : bought
+        ? (googleMachines.find((m) => m.machineId === RUNNER_ID || machines[m.machineId]?.runner === true)?.machineId ?? RUNNER_ID)
+        : undefined;
+  const googleStep = googleStepOf({
+    known: google.data !== undefined || google.error !== null,
+    signedIn: signedOn === undefined ? null : nameOf(signedOn),
+    teamKey:
+      teamKey === undefined
+        ? false
+        : teamKey.lastTest?.ok === true
+          ? "works"
+          : teamKey.lastTest !== undefined
+            ? { failed: teamKey.lastTest.error ?? "Google refused this key." }
+            : geminiThrew?.of === teamKey.updatedAt
+              ? { failed: geminiThrew.error }
+              : "testing",
+    signIn: googleTarget === undefined ? null : signInOf("google", googleTarget, nameOf(googleTarget)),
+    ...(geminiState === undefined ? {} : { key: geminiState }),
+    laterOk,
+  });
+
+  // Which one: picked here, else the one already connected (Claude when both or neither are).
+  const provider = kept.model ?? defaultProvider(claude.at === "done", googleStep.at === "done", undefined);
+  const model: ModelStep = {
+    picked: provider,
+    claude,
+    google: googleStep,
+    ...(kept.modelOpen === true ? { open: true as const } : {}),
+    ...(kept.modelLater === true && laterOk && pickedStep({ picked: provider, claude, google: googleStep }).at !== "done" ? { later: true as const } : {}),
+  };
 
   // ── Repo ───────────────────────────────────────────────────────────────────────────────────────────────────────
   const [githubBusy, setGithubBusy] = useState<string | null | true>(null);
@@ -356,17 +430,43 @@ export function useStart(
   const [merges, setMerges] = useState<"people" | "fleetd">("people");
   const [startError, setStartError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
+  // The workspace's profiles being put on the picked model, before the bot is made.
+  const [preparing, setPreparing] = useState<string | null>(null);
   const creating = add?.add.phase.kind === "creating" ? add.add.phase : null;
   const start: StartStep =
     bots[0] !== undefined
       ? { at: "made", name: bots[0].project.title }
       : creating !== null
         ? { at: "adding", what: creating.title }
+        : preparing !== null
+          ? { at: "adding", what: preparing }
         : opening
           ? { at: "checkout" }
           : { at: "todo", ...(startError === null ? {} : { error: startError }) };
 
-  /** The bot made, on the computer it runs on: fleetd's runner, or the person's own. */
+  /**
+   * The workspace's default profile on the model picked (Settings › Providers): one of its profiles that runs on it made
+   * the default, or a new one when none does, so the bot's lead, its agents and their reviews run on what was connected.
+   * Leads follow the default from then on (any other lead profile unmarked). Nothing changes when it already runs on it.
+   */
+  const runOn = async (provider: ModelProvider): Promise<void> => {
+    const list = await call("profiles_list", {});
+    const on = (model: string) => (providerOf(model).id === "google" ? "google" : "claude") === provider;
+    const first = list.profiles.find((p) => p.default);
+    const marked = list.profiles.find((p) => p.lead);
+    if (first !== undefined && on(first.model) && (marked === undefined || on(marked.model))) return;
+    const have = first !== undefined && on(first.model) ? first : list.profiles.find((p) => on(p.model));
+    if (have !== undefined) {
+      await call("profile_update", { id: have.id, default: true, lead: true });
+      return;
+    }
+    const offered = list.models.find((m) => on(m.id));
+    if (offered === undefined) throw new Error(`The workspace offers no ${PROVIDER_NAMES[provider]} model yet. Add a profile in Settings › Providers.`);
+    const name = profileNameFor(provider === "google" ? "antigravity" : "claude", list.profiles);
+    await call("profile_create", { name, note: DEFAULT_NOTE, model: offered.id, effort: "high", default: true, lead: true });
+  };
+
+  /** The bot made, on the computer it runs on (fleetd's runner, or the person's own), on the model picked. */
   const makeBot = () => {
     const on = self ? selfMachine?.machineId : run.at === "own" ? joined?.machineId : runnerMachine?.machineId;
     if (on === undefined) {
@@ -377,15 +477,27 @@ export function useStart(
     writeKept(hub.id, { starting: null });
     // A checkout already on the machine is added where it is; anything else is cloned.
     const path = picked === null ? undefined : local.paths.get(picked);
-    startBot(on, picked === null ? null : path !== undefined ? { kind: "folder", path } : { kind: "clone", repo: picked }, {
-      ...(picked === null ? {} : { intro: true as const }),
-      ...(merges === "fleetd" ? { merges: "fleetd" as const } : {}),
-      ...(picked === null ? { name: NO_REPO_NAME } : {}),
-    });
+    setPreparing(picked ?? NO_REPO_NAME);
+    void runOn(model.picked).then(
+      () => {
+        if (!mounted.current) return;
+        setPreparing(null);
+        startBot(on, picked === null ? null : path !== undefined ? { kind: "folder", path } : { kind: "clone", repo: picked }, {
+          ...(picked === null ? {} : { intro: true as const }),
+          ...(merges === "fleetd" ? { merges: "fleetd" as const } : {}),
+          ...(picked === null ? { name: NO_REPO_NAME } : {}),
+        });
+      },
+      (e: unknown) => {
+        if (!mounted.current) return;
+        setPreparing(null);
+        setStartError(`The workspace's profile wasn't put on ${PROVIDER_NAMES[model.picked]}: ${errorText(e)}`);
+      },
+    );
   };
 
   // Back from Stripe with the bot's Start pressed: once fleetd's computers are bought, it starts by itself.
-  const autoStart = page && kept.starting === true && run.at === "fleetd" && repo.at === "picked" && claude.at === "done" && start.at === "todo";
+  const autoStart = page && kept.starting === true && run.at === "fleetd" && repo.at === "picked" && modelDone(model) && start.at === "todo";
   const started = useRef(false);
   useEffect(() => {
     if (!autoStart || started.current) return;
@@ -395,11 +507,11 @@ export function useStart(
 
   // ── The view ───────────────────────────────────────────────────────────────────────────────────────────────────
   // A teammate, or an owner whose workspace has a bot already and runs it: the workspace's bots.
-  const teammate = !admin || (bots.length > 0 && runReady(run) && claude.at === "done");
+  const teammate = !admin || (bots.length > 0 && runReady(run) && pickedStep(model).at === "done");
   const told = (q: { readonly data?: unknown; readonly error: unknown }) => q.data !== undefined || q.error !== null;
   const known = self
-    ? live && !role.pending && (!admin || told(accounts))
-    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts)));
+    ? live && !role.pending && (!admin || (told(accounts) && told(google)))
+    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts) && told(google)));
   const view: StartView | null = !known
     ? null
     : teammate
@@ -409,32 +521,79 @@ export function useStart(
           github: githubStep,
           projects: bots.map((r) => ({ key: r.key, name: r.project.title, busy: r.working, line: projectLine(r.running, r.working, r.project.lastActivityAt, now) })),
         }
-      : { who: "owner", path: self ? "self" : "cloud", team: hub.label, repo, claude, run, start, merges };
+      : { who: "owner", path: self ? "self" : "cloud", team: hub.label, repo, model, run, start, merges };
 
-  const startLogin = () => {
-    if (loggedOut === undefined) return;
-    const machineId = loggedOut.machineId;
-    if (login?.machineId === machineId && login.login === "code" && login.url !== undefined) {
-      const { url } = login;
-      void window.fleetd.openExternal(url).then((o) => o.ok && setLogin({ machineId, login: "code", url }));
+  /** The computer a provider's sign-in goes to now: a joined computer's own Claude, Claude on fleetd's computers, or
+   * Google's on the computer agents run on. */
+  const signTarget = (flow: ModelProvider): string | undefined =>
+    flow === "google" ? googleTarget : claude.at === "login" ? loggedOut?.machineId : claude.at === "account" && claude.signIn !== undefined ? RUNNER_ID : undefined;
+
+  /** Signed in. Claude on fleetd's computers is the person's own subscription, so it is tested before the step ticks. */
+  const signedIn = async (flow: ModelProvider, machineId: string, plan: string | undefined) => {
+    if (flow === "google") {
+      setGoogleSigned((was) => new Map([...was, [machineId, plan ?? "Google"]]));
+      setSigning(null);
+      refetch(["antigravity_status"]);
       return;
     }
-    setLogin({ machineId, login: "starting" });
-    call("machine_claude_login", { machineId }, { timeoutMs: MACHINE_WAIT_MS }).then(
-      (out) => {
-        if (out.loginUrl === undefined) {
-          setLoggedIn((was) => new Set([...was, machineId]));
-          setLogin(null);
+    if (machineId !== RUNNER_ID) {
+      setLoggedIn((was) => new Set([...was, machineId]));
+      setSigning(null);
+      return;
+    }
+    setSigning({ flow, machineId, login: "checking" });
+    const failed = await call("claude_account_test", { account: "mine" }, { timeoutMs: 120_000 }).then(
+      (t) => (t.test.ok ? null : (t.test.error ?? "Claude refused the sign-in.")),
+      (e: unknown) => errorText(e),
+    );
+    if (!mounted.current) return;
+    if (failed === null) setSigning(null);
+    else setSigning({ flow, machineId, login: "start", error: failed });
+    refetch(["claude_accounts_get"]);
+  };
+
+  /** A provider's sign-in: its CLI's login starts on the computer, which answers the page to sign in at. */
+  const startSignIn = (flow: ModelProvider) => {
+    const machineId = signTarget(flow);
+    if (machineId === undefined) return;
+    if (signing?.flow === flow && signing.machineId === machineId && signing.login === "code" && signing.url !== undefined) {
+      const { url } = signing;
+      void window.fleetd.openExternal(url).then((o) => o.ok && setSigning({ flow, machineId, login: "code", url }));
+      return;
+    }
+    setSigning({ flow, machineId, login: "starting" });
+    const asked: Promise<{ readonly url?: string | undefined; readonly plan?: string | undefined }> =
+      flow === "claude"
+        ? call("machine_claude_login", { machineId }, { timeoutMs: MACHINE_WAIT_MS }).then((out) => ({ url: out.loginUrl }))
+        : call("machine_antigravity_login", { machineId }, { timeoutMs: AGY_SIGN_IN_WAIT_MS }).then((out) => ({ url: out.signedIn === undefined ? out.loginUrl : undefined, plan: out.signedIn }));
+    asked.then(
+      ({ url, plan }) => {
+        if (!mounted.current) return;
+        if (url === undefined) {
+          void signedIn(flow, machineId, plan);
           return;
         }
-        const url = out.loginUrl;
-        setLogin({ machineId, login: "code", url });
-        void window.fleetd.openExternal(url).then(
-          (o) => !o.ok && setLogin((was) => (was?.machineId === machineId && was.login === "code" ? { machineId, login: "code", url, opened: false } : was)),
-          () => setLogin((was) => (was?.machineId === machineId && was.login === "code" ? { machineId, login: "code", url, opened: false } : was)),
-        );
+        setSigning({ flow, machineId, login: "code", url });
+        const blocked = () => setSigning((was) => (was?.flow === flow && was.machineId === machineId && was.login === "code" ? { flow, machineId, login: "code", url, opened: false } : was));
+        void window.fleetd.openExternal(url).then((o) => !o.ok && blocked(), blocked);
       },
-      (e: unknown) => setLogin({ machineId, login: "start", error: errorText(e) }),
+      (e: unknown) => mounted.current && setSigning({ flow, machineId, login: "start", error: errorText(e) }),
+    );
+  };
+
+  /** The code the sign-in page showed, which ends the sign-in on the computer. */
+  const finishSignIn = (flow: ModelProvider, code: string) => {
+    if (signing?.flow !== flow || signing.login !== "code" || code.trim() === "") return;
+    const { machineId, url } = signing;
+    setSigning({ flow, machineId, login: "checking", ...(url === undefined ? {} : { url }) });
+    const asked: Promise<string | undefined> =
+      flow === "claude"
+        ? call("machine_claude_login", { machineId, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then(() => undefined)
+        : call("machine_antigravity_login", { machineId, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then((out) => out.signedIn ?? "Google");
+    asked.then(
+      (plan) => mounted.current && void signedIn(flow, machineId, plan),
+      // A used or wrong code is spent: the sign-in starts again.
+      (e: unknown) => mounted.current && setSigning({ flow, machineId, login: "start", error: errorText(e) }),
     );
   };
 
@@ -521,6 +680,34 @@ export function useStart(
     );
   };
 
+  /** The workspace's Gemini key, sealed to its computers, then tested: the step ticks once Google took it. */
+  const saveGemini = (key: string) => {
+    const boxes = boxesOf(machines);
+    if (boxes.length === 0) {
+      setGeminiState({ error: `${self ? "The workspace's computer isn't" : `${COMPUTERS} aren't`} ready to take it yet. Try again in a minute.` });
+      return;
+    }
+    setGeminiState({ busy: true });
+    void window.fleetd.secret.claudeAccount(hub.id, { account: "gemini", key, boxes }).then(
+      async (out) => {
+        if (!mounted.current) return;
+        if (!out.ok) {
+          setGeminiState({ error: errorText(new CallError(out.error)) });
+          return;
+        }
+        setGeminiState({ busy: true, testing: true });
+        const failed = await call("gemini_key_test", {}, { timeoutMs: 60_000 }).then(
+          (t) => (t.test.ok ? null : (t.test.error ?? "Google refused this key.")),
+          (e: unknown) => errorText(e),
+        );
+        if (!mounted.current) return;
+        setGeminiState(failed === null ? undefined : { error: failed });
+        refetch(["antigravity_status"]);
+      },
+      (e: unknown) => mounted.current && setGeminiState({ error: errorText(e) }),
+    );
+  };
+
   const actions: StartActions = {
     onConnectHere: () => {
       setHere("opening");
@@ -529,19 +716,21 @@ export function useStart(
         (e: unknown) => mounted.current && setHere({ error: errorText(e) }),
       );
     },
-    onClaudeLogin: startLogin,
-    onClaudeCode: (code) => {
-      if (loggedOut === undefined || login === null || login.login !== "code" || code.trim() === "") return;
-      const { machineId, url } = login;
-      setLogin({ machineId, login: "checking", ...(url === undefined ? {} : { url }) });
-      call("machine_claude_login", { machineId, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then(
-        () => {
-          setLoggedIn((was) => new Set([...was, machineId]));
-          setLogin(null);
-        },
-        (e: unknown) => setLogin({ machineId, login: "start", error: errorText(e) }),
-      );
+    onClaudeLogin: () => startSignIn("claude"),
+    onClaudeCode: (code) => finishSignIn("claude", code),
+    onGoogleSignIn: () => startSignIn("google"),
+    onGoogleCode: (code) => finishSignIn("google", code),
+    onGeminiKey: (key) => {
+      if (key.trim() === "") {
+        setGeminiState({ error: "Paste the API key from Google AI Studio." });
+        return;
+      }
+      saveGemini(key);
     },
+    onModel: (provider) => writeKept(hub.id, { model: provider }),
+    onModelUse: (provider) => writeKept(hub.id, { model: provider, modelOpen: null, modelLater: null }),
+    onModelChange: () => writeKept(hub.id, { modelOpen: true, modelLater: null }),
+    onModelLater: () => writeKept(hub.id, { modelLater: true, modelOpen: null }),
     onClaudeToken: (token) => {
       if (token.trim() === "") return;
       saveClaude({ account: "mine", token: token.trim(), boxes: boxesOf(machines) }, setTokenState);
