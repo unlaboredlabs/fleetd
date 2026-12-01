@@ -14,7 +14,7 @@ import type { VaultImportCandidate, VaultImportError } from "../../shared/contra
 import type { VaultImportRead } from "../../shared/sessions.ts";
 import { homeDir, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
-import { API_KEY_ENV, applyAccount, applyGeminiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, hubModels, opened, putOn, resealAccount, resealTo, tryAccount, tryAccountApi } from "./accounts.ts";
+import { API_KEY_ENV, applyAccount, applyGeminiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, hubModels, opened, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey } from "./accounts.ts";
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
 import { applySecrets, MissingSecrets, resolve } from "./mcp.ts";
@@ -65,6 +65,7 @@ export const OPS = [
   "gemini_key",
   "claude_account_reseal",
   "gemini_key_reseal",
+  "gemini_key_test",
   "onepassword_token_reseal",
   "claude_account_test",
   "onepassword_token",
@@ -219,6 +220,15 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     case "onepassword_token_reseal": {
       const sealed = asInvalid(() => resealTo(readToken(home, call.personId), call.to, "the 1Password token"));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
+    }
+    case "gemini_key_test": {
+      try {
+        await tryGeminiKey(home);
+        return { kind: "claude_account_tested", ok: true };
+      } catch (error) {
+        const refused = error instanceof EndpointRefused && [400, 401, 403].includes(error.status);
+        return { kind: "claude_account_tested", ok: false, error: (error as Error).message, ...(refused ? { refused } : {}) };
+      }
     }
     case "claude_account_test": {
       if (call.trial?.sealed !== undefined) return trialKey(call.trial.sealed, call.trial.endpoint, ctx.boxKey);

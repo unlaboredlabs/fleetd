@@ -244,6 +244,28 @@ test("only admins set the team's Gemini key: it reaches the nodes that can keep 
   expect(accounts(hub).geminiKey()).toBeUndefined();
 });
 
+test("gemini_key_test asks a machine holding the key whether Google takes it, and keeps the answer as the key's lastTest", async () => {
+  const { link, call, ann, bob } = setup();
+  await expect(call(ann, "gemini_key_test", {})).rejects.toMatchObject({ code: "not_found" });
+  link.caps.add("gemini_key");
+  await call(ann, "gemini_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  await expect(call(bob, "gemini_key_test", {})).rejects.toMatchObject({ code: "forbidden" });
+  // A node from before the test can't run it, and says so.
+  await expect(call(ann, "gemini_key_test", {})).rejects.toMatchObject({ message: expect.stringContaining("too old to test the Gemini key") });
+  link.caps.add("gemini_key_test");
+  const node = link.answer;
+  link.answer = (m, c) => (c.op === "gemini_key_test" ? { kind: "claude_account_tested", ok: false, error: "Google refused the key (HTTP 400): API key not valid.", refused: true } : node(m, c));
+  const refused = await call(ann, "gemini_key_test", {});
+  expect(refused.test).toEqual({ at: "2026-11-08T10:00:00.000Z", machineId: "lab", ok: false, error: "Google refused the key (HTTP 400): API key not valid." });
+  expect(link.calls.at(-1)).toEqual(["lab", { op: "gemini_key_test" }]);
+  link.answer = (m, c) => (c.op === "gemini_key_test" ? { kind: "claude_account_tested", ok: true } : node(m, c));
+  expect((await call(ann, "gemini_key_test", {})).test).toEqual({ at: "2026-11-08T10:00:00.000Z", machineId: "lab", ok: true });
+  expect(((await call(ann, "antigravity_status", {})).teamKey as { lastTest?: unknown }).lastTest).toEqual({ at: "2026-11-08T10:00:00.000Z", machineId: "lab", ok: true });
+  // Offline, nothing to test it on.
+  link.online.delete("lab");
+  await expect(call(ann, "gemini_key_test", {})).rejects.toMatchObject({ code: "machine_offline" });
+});
+
 test("a removed machine neither holds an account nor stands as its last Test, in Settings or the doctor", async () => {
   const { hub, call, ann } = setup();
   // As on the devbox's hub: saved on Nov 9 to a cloud machine removed since and to lab, and last tested on the former.

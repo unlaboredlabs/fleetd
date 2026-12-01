@@ -205,6 +205,8 @@ export type SessionCall =
   | { op: "claude_account_reseal"; account: ClaudeAccount; to: BoxPublicKey }
   /** The team's Gemini key, and a person's 1Password token, sealed to `to` the same way (hub/claude_accounts/spread.ts). */
   | { op: "gemini_key_reseal"; to: BoxPublicKey }
+  /** The team's Gemini key this node holds, tried once against its endpoint's model list: answers `claude_account_tested`. */
+  | { op: "gemini_key_test" }
   | { op: "onepassword_token_reseal"; personId: PersonId; to: BoxPublicKey }
   /** `trial`: a sealed key (with its endpoint) tried on its own, kept nowhere, rather than the account the node holds. */
   | { op: "claude_account_test"; account: ClaudeAccount; trial?: ClaudeSecretSet }

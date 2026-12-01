@@ -67,6 +67,7 @@ export const SESSION_CALLS = [
   "gemini_key",
   "claude_account_reseal",
   "gemini_key_reseal",
+  "gemini_key_test",
   "onepassword_token_reseal",
   "claude_account_test",
   "one_password_token",

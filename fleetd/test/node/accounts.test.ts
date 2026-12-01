@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { connect } from "node:net";
 import { join } from "node:path";
 import { HELPER, installDir, SDK_VERSION } from "../../src/node/actions/onepassword.ts";
-import { endpointSilent, geminiVars, held, tried } from "../../src/node/actions/accounts.ts";
+import { endpointSilent, geminiVars, held, tried, tryGeminiKey } from "../../src/node/actions/accounts.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { useRunner } from "../../src/node/place/index.ts";
 import { NodeTailnet, setNodeTailnet } from "../../src/node/sandbox/tailnet.ts";
@@ -92,6 +92,27 @@ test("the team's Gemini key is kept sealed with its endpoint, in a file of its o
   expect(await ok("gemini_key", {})).toEqual({ kind: "gemini_key_saved" });
   expect(existsSync(file)).toBe(false);
   expect(geminiVars(nodeHome)).toEqual([]);
+});
+
+test("the Gemini key's test lists Google's models with it, and says Google's refusal without the key", async () => {
+  const dir = join(home.dir, "gemini-test");
+  mkdirSync(dir, { recursive: true });
+  await expect(tryGeminiKey(dir)).rejects.toThrow("holds no Gemini key");
+  writeFileSync(join(dir, "gemini-key.json"), JSON.stringify({ value: "gem-secret" }), { mode: 0o600 });
+  const asked: [string, Record<string, string>][] = [];
+  const answer = (status: number, body: string) => (async (url: string, init?: RequestInit) => {
+    asked.push([url, init?.headers as Record<string, string>]);
+    return new Response(body, { status });
+  }) as never;
+  await tryGeminiKey(dir, answer(200, "{}"));
+  expect(asked[0]).toEqual(["https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", { "x-goog-api-key": "gem-secret" }]);
+  const refused = await tryGeminiKey(dir, answer(400, JSON.stringify({ error: { message: "API key not valid: gem-secret. Please pass a valid API key." } }))).catch((e: unknown) => e as Error & { status: number });
+  expect(refused?.message).toBe("Google refused the key (HTTP 400): API key not valid: …. Please pass a valid API key.");
+  expect(refused?.status).toBe(400);
+  // A gateway of its own is asked instead.
+  writeFileSync(join(dir, "gemini-key.json"), JSON.stringify({ value: "gem-secret", endpoint: "https://gw.devbox.example/" }), { mode: 0o600 });
+  await tryGeminiKey(dir, answer(200, "{}"));
+  expect(asked.at(-1)?.[0]).toBe("https://gw.devbox.example/v1beta/models?pageSize=1");
 });
 
 test("an account's Test runs claude on that account alone, and masks what claude echoes", async () => {
