@@ -166,7 +166,8 @@ if [ -n "$run_fleetd" ]; then
   step fleetd bun_install
   # Fix: cd fleetd && bun run gen, and commit what it wrote.
   step fleetd in_fleetd bun run gen:check
-  # Fix: rename a new migration to the current UTC time (date -u +%Y%m%d%H%M), after main's newest.
+  # Fix: rename a new migration to the current UTC time (date -u +%Y%m%d%H%M), after main's newest; drop one that
+  # repeats another (a copy of a migration main has, or a table or column one already adds).
   head=$(merged) || { echo "check.sh: couldn't merge the worktree onto origin/main; checking HEAD's migrations" >&2; head=HEAD; }
   step fleetd node .github/migrations-check.mjs origin/main "$head"
   # Fix: write the migration it names in SQL the oldest supported SQLite runs (OLDEST_SQLITE, hub/store/migrations.ts).

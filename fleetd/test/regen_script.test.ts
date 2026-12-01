@@ -44,10 +44,10 @@ function repo() {
 }
 
 /** The script on the PR's head, as `regenerate` sends it: its exit code and what the hub reads from its output. */
-async function run(r: ReturnType<typeof repo>) {
+async function run(r: ReturnType<typeof repo>, config = CONFIG) {
   r.sh("git update-ref refs/remotes/origin/main main");
   const head = r.sh("git rev-parse pr");
-  const argv = scriptArgv("acme/widgets", "main", head, "Add c", CONFIG);
+  const argv = scriptArgv("acme/widgets", "main", head, "Add c", config);
   const ran = await runCmdCheck({ id: "regen", cwd: r.dir, argv, timeoutSec: 60 }, [r.home.dir], join(r.home.dir, "node"));
   const said = ran.outputTail.split("\n").filter((l) => l.startsWith("fleetd-regenerate: ")).at(-1)?.slice("fleetd-regenerate: ".length);
   return { exitCode: ran.exitCode, said, output: ran.outputTail };
@@ -89,4 +89,45 @@ test("a PR that conflicts with its base in a source file is refused", async () =
   expect(out.exitCode).toBe(3);
   expect(out.said).toBe("it conflicts with main in src/a.txt, which is not a generated file");
   expect(r.sh("git worktree list --porcelain | grep -c '^worktree '")).toBe("1");
+});
+
+/**
+ * A stacked PR, as on the day the train duplicated a migration: `below` adds `db/0005_level.sql`, `pr` builds on it and
+ * adds its own `db/0006_panel.sql`, and `main` took `below` squashed, its migration renamed by the train to sort after
+ * main's `0007_metrics.sql`. The PR's branch still carries `below`'s commit, so the rebase replays `0005_level.sql`.
+ */
+function stacked(level = "ALTER TABLE bots ADD COLUMN level TEXT;\n") {
+  const r = repo();
+  r.sh("git checkout -q main && mkdir db");
+  r.commit({ "db/0001_init.sql": "CREATE TABLE bots (id TEXT);\n" }, "Init");
+  r.sh("git checkout -q -B below");
+  r.commit({ "db/0005_level.sql": "ALTER TABLE bots ADD COLUMN level TEXT;\n", "src/b.txt": "b\n" }, "Add level");
+  r.sh("git checkout -q -B pr");
+  r.commit({ "db/0006_panel.sql": "ALTER TABLE bots ADD COLUMN panel TEXT;\n", "src/c.txt": "c\n" }, "Add panel");
+  r.sh("git checkout -q main");
+  r.commit({ "db/0007_metrics.sql": "CREATE TABLE metrics (id TEXT);\n" }, "Add metrics");
+  r.commit({ "db/0008_level.sql": level, "src/b.txt": "b\n" }, "Add level (squashed, renamed by the train)");
+  return r;
+}
+const MIGRATING = parseRegenerate(JSON.stringify({ generated: ["gen/", "list.txt"], run: [GENERATE], migrations: "db/" }));
+
+test("a stacked PR's rebase drops the migration its base already took under another name, and renames only its own", async () => {
+  const r = stacked();
+  const out = await run(r, MIGRATING);
+  expect(out.output).toContain("fleetd-regenerate: dropped 0005_level.sql: main already has it as 0008_level.sql");
+  expect(out.exitCode).toBe(0);
+  const sha = out.said!.slice("done ".length);
+  const files = r.sh(`git ls-tree --name-only ${sha} db/`).split("\n");
+  expect(files.filter((f) => f.endsWith("_level.sql"))).toEqual(["db/0008_level.sql"]);
+  const panel = files.filter((f) => f.endsWith("_panel.sql"));
+  expect(panel).toHaveLength(1);
+  expect(Number(panel[0]!.slice(3).split("_")[0])).toBeGreaterThan(8);
+  expect(r.sh(`git diff --name-status main ${sha} -- db/`)).toBe(`A\t${panel[0]}`);
+});
+
+test("a stacked PR whose copy of its base's migration differs from what the base took goes back to the author", async () => {
+  const r = stacked("ALTER TABLE bots ADD COLUMN level TEXT NOT NULL DEFAULT 'standard';\n");
+  const out = await run(r, MIGRATING);
+  expect(out.exitCode).toBe(3);
+  expect(out.said).toStartWith("it adds 0005_level.sql, named as 0008_level.sql, which main took since the branch forked but with other content");
 });
