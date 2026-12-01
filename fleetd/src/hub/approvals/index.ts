@@ -15,6 +15,7 @@ import type { Hub } from "../api/hub.ts";
 import { isoMs } from "../store/time.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
 import { requestAttention } from "./outcome.ts";
+import { SIGN_IN_SESSION_ENDED, signInDismissed } from "./sign_in_rules.ts";
 import { answerPrompt, refusePrompt } from "./permissions.ts";
 import {
   type ApprovalEvents,
@@ -588,6 +589,54 @@ export class Approvals {
     // A waiting tool prompt hears it was refused.
     await answerPrompt(this, done, undefined);
     return done;
+  }
+
+  /**
+   * `sign_in_dismiss`: the person ends an open sign-in form for good, nothing filled. The task that asked hears it at
+   * once; a lead's is woken as any request's.
+   */
+  async dismissSignIn(caller: ApprovalCaller, requestId: string): Promise<HumanRequest> {
+    if (!caller.human) throw refuse("forbidden", "Only a person dismisses a sign-in form.", "Dismiss it in the fleetd app, or with a --human key.");
+    const r = this.get(requestId);
+    if (!r?.secureInput?.signIn) throw notFound(requestId);
+    const machine = r.projectRef.machineId;
+    if (!caller.allowsOperate(machine)) {
+      throw refuse("forbidden", `This key has no operate grant on machine ${machine}.`, "Use a human key with an operate grant there.");
+    }
+    if (r.state !== "open") throw refuse("invalid", `${settled(r.requestId, r.state)}.`, "Nothing to dismiss: it is settled.");
+    const at = this.now();
+    const done = this.changeFrom(r.requestId, "open", (r) => {
+      r.state = "withdrawn";
+      r.evidence = clip(signInDismissed(caller.name), EVIDENCE_MAX);
+      r.answeredAt = at;
+      r.answeredBy = `human:${caller.name}`;
+      if (caller.person) r.answeredByPerson = caller.person;
+      else delete r.answeredByPerson;
+    });
+    if (!(await this.deps.hooks.signInSettled(done))) await this.deps.hub.wakeRequest(done);
+    return done;
+  }
+
+  /**
+   * Withdraws every open sign-in form whose browser session isn't live (`live` says which are), with no wake: nothing
+   * can be filled into a session that ended, and its agent has moved on. Returns how many it closed.
+   */
+  closeEndedSignIns(live: (sessionId: string) => boolean): number {
+    let closed = 0;
+    for (const r of this.listQuiet({ states: ["open"], kind: "secret" })) {
+      if (r.secureInput?.signIn === undefined || live(r.secureInput.sessionId)) continue;
+      const at = this.now();
+      const done = this.quietly(() =>
+        this.changeFrom(r.requestId, "open", (r) => {
+          r.state = "withdrawn";
+          r.evidence = SIGN_IN_SESSION_ENDED;
+          r.answeredAt = at;
+          r.answeredBy = "hub";
+        }),
+      );
+      if (done) closed += 1;
+    }
+    return closed;
   }
 
   /** Closes every open request of a project (or of one of its orders) nobody needs any more. `why` is the evidence. */

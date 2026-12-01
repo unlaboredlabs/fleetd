@@ -13500,6 +13500,12 @@
         "sidebar_order_set.output": {
           "$ref": "#/$defs/SidebarOrderSetOutput"
         },
+        "sign_in_dismiss.input": {
+          "$ref": "#/$defs/SignInDismissInput"
+        },
+        "sign_in_dismiss.output": {
+          "$ref": "#/$defs/SignInDismissOutput"
+        },
         "sign_ins_get.input": {
           "$ref": "#/$defs/SignInsGetInput"
         },
@@ -14160,6 +14166,8 @@
         "sidebar_order_get.output",
         "sidebar_order_set.input",
         "sidebar_order_set.output",
+        "sign_in_dismiss.input",
+        "sign_in_dismiss.output",
         "sign_ins_get.input",
         "sign_ins_get.output",
         "sign_ins_set.input",
@@ -23441,6 +23449,34 @@
       },
       "required": [
         "order"
+      ],
+      "type": "object"
+    },
+    "SignInDismissInput": {
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/ChatRequestId"
+        }
+      },
+      "required": [
+        "requestId"
+      ],
+      "type": "object"
+    },
+    "SignInDismissOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/HumanRequest"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "request"
       ],
       "type": "object"
     },

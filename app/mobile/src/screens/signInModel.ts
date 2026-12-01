@@ -10,3 +10,7 @@ export const signInAsks = (fields: readonly SignInField[]): SignInField[] =>
 
 /** The line a filled form folds to. */
 export const signInOutcome = (fields: readonly SignInField[], saved: boolean): string => (codeOnly(fields) ? "Code filled in" : saved ? "Filled in, saved to Vault" : "Filled in");
+
+/** The line a withdrawn form folds to: dismissed by a person, else closed once nobody needed it. */
+export const withdrawnOutcome = (state: string, by: string | undefined): string | undefined =>
+  state !== "withdrawn" ? undefined : by?.startsWith("human:") === true ? "Dismissed" : "Not needed any more";

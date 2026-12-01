@@ -117,7 +117,7 @@ FLEETD_KEY_FILE=~/.fleetd/agent.key sh mcp.sh status_get '{}'
 - `chat_send`: write to a bot's lead.
 - `agents_list`: every agent, what it's doing and its PR.
 - `pr_list`, `pr_get`: a bot's PRs, with checks and reviews.
-- `approval_answer`, `secret_submit`: answer a request (human key only).
+- `approval_answer`, `secret_submit`, `sign_in_dismiss`: answer a request (human key only).
 - `project_stop`: stop all of a bot's agents (human key only).
 
 Most tools take a `projectRef`, such as `{"machineId": "devbox", "projectId": "<id>"}`. `fleetd project list --ids`

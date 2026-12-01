@@ -6,6 +6,7 @@ import data from "../../../../fixtures/inline/items.json";
 import hidden from "../../../../fixtures/inline/hidden.json";
 import integrations from "../../../../fixtures/inline/integrations.json";
 import propose from "../../../../fixtures/inline/propose.json";
+import signIns from "../../../../fixtures/inline/sign-in.json";
 import type { ChatItem } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame, SecretOutcome } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
@@ -15,7 +16,9 @@ import { InlineChatItem } from "./InlineChatItem";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const items = [...data.items, ...integrations.items, ...hidden.items, ...propose.items] as unknown as ChatItem[];
+// The sign-in forms' ids, Q41 to Q43, are other fixtures' too: here they are Q941 to Q943.
+const forms = signIns.items.map((x) => ({ ...x, requestId: x.requestId.replace(/^Q/, "Q9") }));
+const items = [...data.items, ...integrations.items, ...hidden.items, ...propose.items, ...forms] as unknown as ChatItem[];
 const item = (id: string): ChatItem => {
   const it = items.find((x) => x.requestId === id);
   if (it === undefined) throw new Error(`no item ${id}`);
@@ -33,14 +36,14 @@ const snapshot: HubFrame = {
   },
 };
 
-/** A hub whose approval_answer does what `answer` says; requests_list answers `requests`, every other read empty. */
+/** A hub whose approval_answer and sign_in_dismiss do what `answer` says; requests_list answers `requests`, every other read empty. */
 const mount = (answer: (input: unknown) => Promise<CallOutcome>) => {
   let listener: (frame: HubFrame) => void = () => undefined;
   const answers: unknown[] = [];
   const requests: { current: Record<string, unknown>[] } = { current: [] };
   const hub: HubApi = {
     call: (tool, input) => {
-      if (tool !== "approval_answer") return Promise.resolve({ ok: true, output: tool === "requests_list" ? { requests: requests.current } : {} });
+      if (tool !== "approval_answer" && tool !== "sign_in_dismiss") return Promise.resolve({ ok: true, output: tool === "requests_list" ? { requests: requests.current } : {} });
       answers.push(input);
       return answer(input);
     },
@@ -651,5 +654,27 @@ describe("an approval whose fields hide or reorder text", () => {
     expect(text).toContain("Réunion mardi · 会議 · اجتماع");
     expect(text).toContain("👋🏽 ❤\ufe0f 👩\u200d💻");
     expect(text).toContain("می\u200cخواهم");
+  });
+});
+
+describe("a sign-in form", () => {
+  it("dismisses from its card: the hub hears it once, and the card folds to Dismissed", async () => {
+    const hub = await render("Q943", () => Promise.resolve({ ok: true, output: { request: { requestId: "Q943", state: "withdrawn", answeredBy: "human:ada" } } }));
+    expect(has("Open")).toBe(true);
+    await click(button("Dismiss"));
+    await settle();
+    expect(hub.answers).toEqual([{ requestId: "Q943" }]);
+    expect(host.textContent).toContain("Dismissed");
+    expect(has("Dismiss")).toBe(false);
+    expect(has("Open")).toBe(false);
+  });
+  it("says why a Dismiss failed and retries it, not the form", async () => {
+    const hub = await render("Q943", () => Promise.resolve({ ok: false, error: { code: "offline", message: "offline" } }));
+    await click(button("Dismiss"));
+    await settle();
+    expect(host.textContent).toContain("Not dismissed: you're offline.");
+    await click(button("Retry"));
+    await settle();
+    expect(hub.answers).toEqual([{ requestId: "Q943" }, { requestId: "Q943" }]);
   });
 });

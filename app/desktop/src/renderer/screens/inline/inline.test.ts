@@ -204,4 +204,10 @@ describe("sign-in forms", () => {
     expect(shown.note).toBe("not saved to the vault: the vault is locked");
     expect(failureLine("fill", { code: "invalid" }, "devbox").text).toBe("Not filled in: the sign-in page wasn't showing these fields. Try again in a moment, or tell the agent in the chat.");
   });
+  it("reads Dismissed once a person dismissed it, and Not needed any more once the workspace closed it", () => {
+    const withdrawn = (answeredBy: string) => withRequest(waiting, { requestId: waiting.requestId, state: "withdrawn", answeredBy, secureInput: waiting.secureInput } as unknown as HumanRequest) as SecretRequestItem;
+    expect(secretOutcome(withdrawn("human:ada-laptop"))).toEqual({ tone: "quiet", text: "Dismissed" });
+    expect(secretOutcome(withdrawn("hub"))).toEqual({ tone: "quiet", text: "Not needed any more" });
+    expect(failureLine("dismiss", { code: "offline" }, "devbox")).toEqual({ text: "Not dismissed: you're offline.", retry: true });
+  });
 });

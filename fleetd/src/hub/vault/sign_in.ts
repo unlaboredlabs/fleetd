@@ -6,7 +6,10 @@
 // - the person's box (`secret_submit`, approvals): opened here, checked, sealed again to the node for its fill; once
 //   it filled, "Save to Vault" keeps the login in the team vault for that site, as the person's, through saveItem (its
 //   audit row and event), so the next sign-in there fills with no ask.
-// - settled, a task's form tells the task at once; a lead's wakes it as any request does.
+// - settled, a task's form tells the task at once; a lead's wakes it as any request does. The person may dismiss an
+//   open form (`sign_in_dismiss`), which tells its agent the same way.
+// - a form whose browser session ended (its task or order ended, or its agent closed it) goes by itself: withdrawn
+//   with no wake, as the hub starts and once each session ends, so no card or bot row waits on it for ever.
 import type { HumanRequest, ProjectRef, SignInField } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { seal } from "../../shared/sealed_box.ts";
@@ -37,6 +40,7 @@ import { leadCalls } from "../lead_calls/index.ts";
 import type { LeadCall, LeadCaller } from "../lead_calls/types.ts";
 import { isProject } from "../project_lead/bridge.ts";
 import { steerTasks } from "../steer/index.ts";
+import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { hubSealTo } from "./aliases.ts";
@@ -170,9 +174,33 @@ export async function signInSettled(hub: Hub, r: HumanRequest): Promise<boolean>
   return true;
 }
 
+/** Withdraws the open forms whose browser session is no longer live; how many. */
+export function closeEnded(hub: Hub): number {
+  return approvals(hub).closeEndedSignIns((sessionId) => browserSession(hub, sessionId)?.state === "live");
+}
+
 export function start(hub: Hub): void {
   leadCalls(hub).register("sign_in_open", (caller, call) => openSignIn(hub, caller, call));
   const hooks = approvals(hub).deps.hooks;
   hooks.signIn = (r, sealed, nodeBox, by) => relaySignIn(hub, r, sealed, nodeBox, by);
   hooks.signInSettled = (r) => signInSettled(hub, r);
+  try {
+    const n = closeEnded(hub);
+    if (n > 0) console.info(`${n} sign-in forms of ended browser sessions withdrawn`);
+  } catch (e) {
+    console.warn("sign-in forms of ended browser sessions not withdrawn:", e);
+  }
+  // After the append that announced it, not inside it: withdrawing announces requests in turn.
+  const unsubscribe = events(hub).subscribe((e) => {
+    const state = (e.data as { state?: unknown } | undefined)?.state;
+    if (e.type !== "browser.session" || state === "live") return;
+    queueMicrotask(() => {
+      try {
+        closeEnded(hub);
+      } catch (err) {
+        console.warn("sign-in forms of an ended browser session not withdrawn:", err);
+      }
+    });
+  });
+  hub.shutdown.signal.addEventListener("abort", unsubscribe, { once: true });
 }

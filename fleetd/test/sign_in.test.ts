@@ -1,13 +1,16 @@
 // A sign-in form (request_sign_in; src/hub/vault/sign_in.ts, approvals/sign_in_rules.ts): a vault login for the site
 // answers with no ask; else the form opens as a request sealed to the hub's own key; the person's box goes on to the
 // node sealed to it; "Save to Vault" keeps the login for that site so the next sign-in fills by itself; a code alone is
-// never kept; and no value ever shows in the request, its events or the lead's wake.
+// never kept; no value ever shows in the request, its events or the lead's wake; the person may dismiss a form, and one
+// whose browser session ended goes by itself.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { requestOutcome } from "../src/hub/approvals/outcome.ts";
-import { fieldsOf, loginTarget, signInLabel, signInValues, vaultLogin, vaultTried } from "../src/hub/approvals/sign_in_rules.ts";
+import { fieldsOf, loginTarget, SIGN_IN_SESSION_ENDED, signInLabel, signInValues, vaultLogin, vaultTried } from "../src/hub/approvals/sign_in_rules.ts";
+import { get as storedSession, save as saveSession } from "../src/hub/browser/store.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { start as startVault } from "../src/hub/vault/loops.ts";
+import { closeEnded } from "../src/hub/vault/sign_in.ts";
 import type { ItemRow } from "../src/hub/vault/item.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { seal } from "../src/shared/sealed_box.ts";
@@ -24,6 +27,8 @@ const PASSWORD = "planted-signin-pw-41";
 const CODE = "730214";
 /** What the fake node got for each fill: the opened box. */
 let delivered: { sink: string; requestId: string; plain: Record<string, string> }[];
+/** The requests the hub woke their lead with. */
+let woken: string[];
 
 const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
 
@@ -34,6 +39,10 @@ beforeEach(async () => {
   browserSession(k, S);
   browserSession(k, S2);
   delivered = [];
+  woken = [];
+  approvals(k.hub).deps.hub.wakeRequest = async (r) => {
+    woken.push(r.requestId);
+  };
   approvals(k.hub).deps.nodes.deliverSecret = async (_m, input) => {
     const plain = k.open(String(input.sealed));
     delivered.push({ sink: String(input.sink), requestId: String(input.requestId), plain: JSON.parse(plain) });
@@ -219,4 +228,54 @@ test("the rules: fields in fill order, labels, the box's checks, the vault hit a
   expect(loginTarget([c(rows[0]!, "ada", false)], "shop.example", "ada")).toBeUndefined();
   expect(loginTarget([c(rows[0]!, undefined)], "shop.example", "ada")).toBe("A");
   expect(loginTarget([c(row("E", ["www.shop.example"], ["password"]), "ada")], "shop.example", "ada")).toBeUndefined();
+});
+
+test("the person dismisses a form: it ends for good, nothing filled, and the lead that asked hears it was dismissed", async () => {
+  const opened = await open({ username: "#email", password: "#pw" });
+  const id = opened.requestId!;
+  // An agent's key can't dismiss it, nor can anyone dismiss a request that is no sign-in form.
+  expect((await refused(k.call(k.agent(), "sign_in_dismiss", { requestId: id }))).message).toContain("Only a person");
+  const out = await k.call<{ request: { state: string; answeredBy: string; evidence: string } }>(k.ownerDevice, "sign_in_dismiss", { requestId: id });
+  expect(out.request).toMatchObject({ state: "withdrawn", answeredBy: "human:ada-laptop", evidence: "dismissed by ada-laptop" });
+  const r = approvals(k.hub).get(id)!;
+  expect(requestOutcome(r).outcome).toBe(
+    "dismissed by ada-laptop: nothing was filled. Don't ask for it again; carry on without signing in, or say in the chat what you couldn't do",
+  );
+  expect(woken).toEqual([id]);
+  expect(delivered).toEqual([]);
+  // For good: neither a second Dismiss nor a late fill moves it.
+  expect((await refused(k.call(k.ownerDevice, "sign_in_dismiss", { requestId: id }))).message).toContain("withdrawn");
+  expect((await refused(submit(id, { username: USER, password: PASSWORD }))).message).toContain("withdrawn");
+  expect(approvals(k.hub).list({ projectRef: PROJECT, states: ["open"], limit: 100 })).toEqual([]);
+  // A plain secret request is no sign-in form.
+  const secret = approvals(k.hub).create({
+    projectRef: PROJECT,
+    kind: "secret",
+    text: "The deploy token",
+    secret: { key: "DEPLOY_TOKEN", sink: `env:${M}:DEPLOY_TOKEN` },
+    at: new Date(k.clock.now()).toISOString(),
+    atMs: k.clock.now(),
+  });
+  expect((await refused(k.call(k.ownerDevice, "sign_in_dismiss", { requestId: secret.requestId }))).message).toContain("No request");
+});
+
+test("a form whose browser session ended goes by itself, with no wake, and the open count follows", async () => {
+  const first = await open({ username: "#email" });
+  const second = await open({ password: "#pw" });
+  const other = await open({ username: "#email" }, S2);
+  const openIds = () => approvals(k.hub).list({ projectRef: PROJECT, states: ["open"], limit: 100 }).map((r) => r.requestId);
+  expect(openIds().sort()).toEqual([first.requestId!, second.requestId!, other.requestId!].sort());
+  // Session S ends (the agent closed it, or its task ended): its two forms go; S2's, still live, stays.
+  saveSession(k.hub, { ...storedSession(k.hub, S)!, state: "recorded", endedAt: new Date(k.clock.now()).toISOString() });
+  await Bun.sleep(0);
+  expect(openIds()).toEqual([other.requestId!]);
+  for (const id of [first.requestId!, second.requestId!]) {
+    expect(approvals(k.hub).get(id)).toMatchObject({ state: "withdrawn", answeredBy: "hub", evidence: SIGN_IN_SESSION_ENDED });
+    expect(requestOutcome(approvals(k.hub).get(id)!).outcome).toBe("withdrawn: nothing was filled");
+  }
+  expect(woken).toEqual([]);
+  // As the hub starts: a form whose session is gone from the hub altogether goes too.
+  k.hub.db.conn.query("DELETE FROM browser_sessions WHERE session_id = ?").run(S2);
+  expect(closeEnded(k.hub)).toBe(1);
+  expect(openIds()).toEqual([]);
 });

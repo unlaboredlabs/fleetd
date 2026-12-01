@@ -2976,6 +2976,19 @@ export const screens: readonly Screen[] = [
       await expect(form.getByRole("button", { name: "Submit" })).toBeEnabled();
     },
   },
+  // A sign-in card dismissed: it folds to one line, and nothing on it can be filled any more.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["inline-sign-in"],
+    variant: "sign-in-dismissed",
+    open: async (page) => {
+      const card = page.getByRole("region", { name: "Sign in to Devbox Analytics" });
+      await card.getByRole("button", { name: "Dismiss", exact: true }).click();
+      await expect(page.getByText("Dismissed", { exact: true })).toBeVisible();
+      await expect(card.getByRole("button", { name: "Open", exact: true })).toHaveCount(0);
+    },
+  },
   // The code its site sent, asked in a form of its own: no vault box.
   {
     id: "chat",

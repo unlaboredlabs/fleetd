@@ -110,6 +110,7 @@ export const TOOLS = {
   changes_list: { scope: "read", module: "src/hub/train" },
   secret_submit: { scope: "operate", module: "src/hub/approvals" },
   approval_answer: { scope: "operate", module: "src/hub/approvals" },
+  sign_in_dismiss: { scope: "operate", module: "src/hub/approvals" },
   doctor_list: { scope: "read", module: "src/hub/doctor" },
   doctor_fix: { scope: "operate", module: "src/hub/doctor" },
   setup_list: { scope: "admin", module: "src/hub/setup" },
