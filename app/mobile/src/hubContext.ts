@@ -133,6 +133,8 @@ export type ChatInfoParams = {
   Memory: { key: Key };
   /** Who merges its PRs, and its risk rules (WhoMerges.tsx). */
   WhoMerges: { key: Key };
+  /** How deeply its PRs are reviewed, and the second opinion's profile (Review.tsx). */
+  Review: { key: Key };
   /** All that ran without asking, read in pages as it scrolls (ApprovedLog.tsx). */
   ApprovedLog: { key: Key };
   /** The card it pays with and what it bought (Payments.tsx). */

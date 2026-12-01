@@ -435,6 +435,7 @@ export const fixtures = [
   "no-repo-settings",
   // Ada's settings while storefront shares her repo, so its merge train (fixtures/no-repo, W845).
   "no-repo-shared-train",
+  "no-repo-review-none",
   // Files both ways in a no-repo project's chat (fixtures/no-repo): a lease and a bank export in, a trip PDF and
   // receipts out.
   "no-repo-files",
@@ -1926,6 +1927,30 @@ export const screens: readonly Screen[] = [
       const row = page.getByRole("region", { name: "How it merges", exact: true });
       await row.getByRole("button", { name: "Turn off" }).waitFor();
       await row.scrollIntoViewIfNeeded();
+    },
+  },
+  // Review on Auto, its second opinion on the profile the hub picked, the picker open.
+  {
+    id: "settings.projects",
+    variant: "review",
+    route: `#/settings/projects?for=${ADA.machineId}/${ADA.projectId}`,
+    fixtures: ["no-repo-settings"],
+    open: async (page) => {
+      const row = page.getByRole("region", { name: "Second opinion", exact: true });
+      await row.getByText(/Picked automatically/u).waitFor();
+      await page.getByRole("region", { name: "Review", exact: true }).scrollIntoViewIfNeeded();
+    },
+  },
+  // No profile on another provider: Second opinion says so in one line, with Connect Google for an admin.
+  {
+    id: "settings.projects",
+    variant: "review-none",
+    route: `#/settings/projects?for=${ADA.machineId}/${ADA.projectId}`,
+    fixtures: ["no-repo-review-none"],
+    open: async (page) => {
+      const row = page.getByRole("region", { name: "Second opinion", exact: true });
+      await row.getByRole("button", { name: "Connect Google" }).waitFor();
+      await page.getByRole("region", { name: "Review", exact: true }).scrollIntoViewIfNeeded();
     },
   },
   // W845: storefront shares Ada's repo, so its merge train: How it merges shows that train's mode and says so.
