@@ -39,10 +39,10 @@ export class CloudRefusal extends Error {
 export class CloudUnreached extends Error {}
 
 /**
- * What the team says before anything is packed; an older cloud has no such route. `history`: it takes a move in two
- * files, the older history after the rest (export.ts `part`).
+ * What the team says before anything is packed; an older cloud has no such route. `historyTables`: it takes a move in
+ * two files, these tables' older rows after the rest (export.ts `part`).
  */
-export type Checked = { empty: boolean; why?: string; maxBytes?: number; migrations?: string[]; history?: boolean };
+export type Checked = { empty: boolean; why?: string; maxBytes?: number; migrations?: string[]; historyTables?: string[] };
 /** `ahead`: how many pieces past the highest landed the cloud takes at once, in any order (absent: one after another). */
 export type Begun = { runId: string; pieceBytes: number; maxBytes?: number; migrations?: string[]; direct?: boolean; ahead?: number };
 export type RunState = "uploading" | "queued" | "running" | "done" | "failed";
@@ -110,13 +110,15 @@ export class CloudTransfer {
       throw error;
     }
     if (typeof b.empty !== "boolean") return undefined;
-    const migrations = Array.isArray(b.migrations) && b.migrations.every((m) => typeof m === "string") ? (b.migrations as string[]) : undefined;
+    const strings = (v: unknown) => (Array.isArray(v) && v.every((m) => typeof m === "string") ? (v as string[]) : undefined);
+    const migrations = strings(b.migrations);
+    const historyTables = strings(b.historyTables);
     return {
       empty: b.empty,
       ...(str(b.why) ? { why: str(b.why)! } : {}),
       ...(typeof b.maxBytes === "number" ? { maxBytes: b.maxBytes } : {}),
       ...(migrations ? { migrations } : {}),
-      ...(b.history === true ? { history: true } : {}),
+      ...(historyTables ? { historyTables } : {}),
     };
   }
 
@@ -126,7 +128,9 @@ export class CloudTransfer {
     const runId = str(b.runId);
     const pieceBytes = b.pieceBytes;
     if (runId === undefined || typeof pieceBytes !== "number" || pieceBytes < 1) throw new CloudUnreached("fleetd cloud answered the import's start in a way this workspace doesn't understand");
-    const migrations = Array.isArray(b.migrations) && b.migrations.every((m) => typeof m === "string") ? (b.migrations as string[]) : undefined;
+    const strings = (v: unknown) => (Array.isArray(v) && v.every((m) => typeof m === "string") ? (v as string[]) : undefined);
+    const migrations = strings(b.migrations);
+    const historyTables = strings(b.historyTables);
     return {
       runId,
       pieceBytes,
