@@ -34,7 +34,7 @@ import { runLocal } from "./ssh.ts";
 import { isFailure } from "./steps.ts";
 import { q } from "./units.ts";
 import { claudeLogin, hasDisplay } from "./claude_login.ts";
-import { failedWithLog, type InitOptions, nodeLine, notes, splitFix, type Ui, walk, workerClaude } from "./wizard.ts";
+import { failedWithLog, type InitOptions, nodeLine, notes, splitFix, type Ui, workerClaude } from "./wizard.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
 const PORT = 4790;
@@ -246,7 +246,8 @@ export function hubClaudeAccount(home: string): string | undefined {
 /**
  * The user's own claude, as fleetd's sessions run it: installed first (offered here, as the machines that run agents
  * need it), then logged in, or not, when the hub has an account of its own (`account`). Logged out with none, the
- * login is offered; turned down, the Claude step at the end has the other ways. Whether claude is installed now.
+ * login is offered; turned down, the app's Get started has the other ways (Connect a model: Claude's token or API key,
+ * or Antigravity). Whether claude is installed now.
  */
 async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): Promise<boolean> {
   let binary = claudeBinary();
@@ -289,7 +290,7 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
         claudeWorks = true;
         return true;
       }
-      if (setup.version !== undefined && !logged && (await ui.offerToRun(list, "claude isn't logged in. Log in now? (No: give the workspace an API key at the end instead)"))) {
+      if (setup.version !== undefined && !logged && (await ui.offerToRun(list, "claude isn't logged in. Log in now? (No: connect a model in the app's Get started instead)"))) {
         logged = true;
         await claudeLogin(ui, list, [binary, "auth", "login"], true);
         continue;
@@ -298,8 +299,9 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
         const [why, fix] = splitFix(setup.problem);
         list.failed("claude", why.replace(/^claude /, ""), fix);
       } else {
-        // Not a failure of its own: the Claude step at the end is where it's required, with every way to do it.
-        list.skipped("claude", `${detail}: log in with claude auth login, or give the workspace an API key in the Claude step at the end`);
+        // Not a failure of its own: Get started's Connect a model, in the app, is where a model is required, with every
+        // way to connect one.
+        list.skipped("claude", `${detail}: log in with claude auth login, or connect Claude or Antigravity in the app's Get started`);
       }
       return true;
     }
@@ -699,16 +701,6 @@ async function setupSteps(opts: InitOptions, ui: Ui, list: Checklist, idle: stri
   if (failing.length > 0) tally(list, showChecks(list, failing, idle), "other checks");
   const later = all.filter((s) => s.status !== "done" && s.need?.kind !== "required").map((s) => s.title);
   if (later.length > 0) list.skipped("later", `${later.join(", ")}: when you need them, ${settingsPath("Setup")}`);
-  const picked: string[] = [];
-  for (const step of all.filter((s) => picked.includes(s.id))) {
-    // The step's last line says where it stands now: its line above and its tries before that (a key that didn't
-    // save) leave the end list. Done, none stays; left untried, its line above does.
-    const from = list.items.length;
-    const status = await walk(opts, ui, list, client, step);
-    const last = list.items.findLastIndex((item, at) => at >= from && item.title === step.title);
-    const stands = status === "done" ? undefined : last >= 0 ? last : list.items.findLastIndex((item, at) => at < from && item.title === step.title);
-    list.settle((item, at) => (at >= from || item.title === step.title) && at !== stands);
-  }
 }
 
 /** The line that makes `fleetd` work in this shell, while the installer's ~/.local/bin isn't on its PATH: every fix
