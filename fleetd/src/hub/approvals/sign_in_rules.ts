@@ -122,3 +122,13 @@ export function signInFilledLine(fields: readonly SignInField[], site: SecureInp
   const kept = saved ? ` and saved it to the vault as ${saved.label}: the next sign-in there fills by itself` : notSaved ? `; not saved to the vault: ${notSaved}` : "";
   return `The person entered ${what} for ${site.domain}; fleetd filled it and submitted the form${kept}. You never see it. Look at the page: if it now asks for a code the site emailed, read it from a connected mail server's tools first; else call request_sign_in with otp.`;
 }
+
+/** Why the hub withdrew an open form: its browser session ended, so nothing can be filled there any more. */
+export const SIGN_IN_SESSION_ENDED = "its browser session ended";
+
+/** Why a form ended when the person dismissed it, kept as its evidence. */
+export const signInDismissed = (name: string) => `dismissed by ${name}`;
+
+/** What the agent hears once the person dismissed its form (`evidence` "dismissed by <name>"). */
+export const signInDismissedLine = (evidence: string) =>
+  `${evidence}: nothing was filled. Don't ask for it again; carry on without signing in, or say in the chat what you couldn't do`;

@@ -2,8 +2,9 @@
 // username, the password with a show toggle (or the code the site sent), "Securely save to Vault" on by default, and
 // Submit. What is typed is sealed on the phone to the workspace's own key and goes with secret_submit; the workspace
 // fills it into the agent's page and, saved, keeps the login in the team vault for that site. It never enters the chat.
+// Dismiss ends it for good with nothing filled (sign_in_dismiss), and the agent that asked carries on without it.
 import { type ComponentRef, useRef, useState } from "react";
-import { Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
+import { Alert, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
 import type { SecretRequestItem, SignInField } from "../desktop";
 import { useHub } from "../hubContext";
 import { shape, space, type, useTheme } from "../theme";
@@ -14,7 +15,7 @@ import { PRESSED_OPACITY } from "../ui/motion";
 import { ListSection } from "../ui/List";
 import { SheetRoom } from "../ui/StripRoom";
 import { errorWords } from "./manage/parts";
-import { codeOnly, signInAsks, signInOutcome } from "./signInModel";
+import { codeOnly, signInAsks, signInOutcome, withdrawnOutcome } from "./signInModel";
 import { sealToHub } from "./vault/api";
 
 /** How long the emptied fields stay before the sheet closes, so iOS sees them empty. */
@@ -31,16 +32,18 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
   const listed = state.requests?.find((r) => r.requestId === item.requestId);
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState<string | undefined>(undefined);
+  const [dismissing, setDismissing] = useState(false);
   // Filled, the card folds only once its sheet has gone: unmounted with a typed password in it, the sheet would make
   // iOS offer to save that password to the person's own keychain.
   const filled = useRef<string | undefined>(undefined);
   if (input === undefined || signIn === undefined) return null;
   const code = codeOnly(signIn.fields);
-  const settled = done ?? (item.state === "stored" ? signInOutcome(signIn.fields, signIn.saved !== undefined) : listed === undefined && state.requests !== undefined ? "Answered" : undefined);
+  const settled = done ?? (item.state === "stored" ? signInOutcome(signIn.fields, signIn.saved !== undefined) : withdrawnOutcome(item.state, item.by) ?? (listed === undefined && state.requests !== undefined ? "Answered" : undefined));
   if (settled !== undefined) {
+    const filledIn = item.state === "stored" || filled.current !== undefined;
     return (
       <View style={styles.outcome} accessible accessibilityLabel={`${settled}, ${input.label}`}>
-        <Icon name="check" size={13} color={t.success} />
+        <Icon name={filledIn ? "check" : "close"} size={13} color={filledIn ? t.success : t.secondary} />
         <Text style={[type.footnote, styles.outcomeText, { color: t.secondary }]} numberOfLines={1}>
           {settled} · {input.label}
         </Text>
@@ -59,6 +62,19 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
     // Android's Modal has no onDismiss: it folds as the sheet closes.
     if (Platform.OS !== "ios") setDone(filled.current);
     return undefined;
+  };
+  const dismiss = async () => {
+    if (dismissing) return;
+    haptics.tap();
+    setDismissing(true);
+    const r = await session.call("sign_in_dismiss", { requestId: item.requestId });
+    setDismissing(false);
+    if (!r.ok) {
+      haptics.warning();
+      Alert.alert("The sign-in wasn't dismissed", errorWords(r.error));
+      return;
+    }
+    setDone("Dismissed");
   };
   const openForm = () => {
     haptics.tap();
@@ -91,6 +107,19 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
         <View style={[styles.button, { backgroundColor: t.fillQuiet }]}>
           <Text style={[type.subhead, styles.strong, { color: t.accent }]}>Open</Text>
         </View>
+      </Pressable>
+      {/* Beside the card, not in it: the card is one button, which would hide a second one from VoiceOver. */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Dismiss ${input.label}`}
+        accessibilityHint="Ends it with nothing filled in"
+        accessibilityState={{ disabled: dismissing, busy: dismissing }}
+        disabled={dismissing}
+        hitSlop={8}
+        onPress={() => void dismiss()}
+        style={({ pressed }) => [styles.dismiss, pressed && styles.pressed]}
+      >
+        <Text style={[type.footnote, { color: t.secondary }]}>Dismiss</Text>
       </Pressable>
       <SignInSheet visible={open} title={input.label} domain={input.site.domain} why={input.why} asks={signInAsks(signIn.fields)} code={code} onClose={() => setOpen(false)} onDismissed={() => filled.current !== undefined && setDone(filled.current)} onSubmit={submit} />
     </View>
@@ -225,6 +254,7 @@ const styles = StyleSheet.create({
   grow: { flex: 1, gap: 2 },
   strong: { fontWeight: "600", flexShrink: 1 },
   button: { minHeight: 34, borderRadius: 17, paddingHorizontal: 14, justifyContent: "center" },
+  dismiss: { alignSelf: "flex-end", paddingHorizontal: space.md, paddingVertical: space.sm },
   pressed: { opacity: PRESSED_OPACITY },
   outcome: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, marginVertical: space.sm, paddingHorizontal: space.xl },
   outcomeText: { flexShrink: 1 },

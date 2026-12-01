@@ -104,6 +104,10 @@ const inlineItems = (
   f.answer("requests_list", { limit: 100 }, { requests });
   // As the hub answers: the request, now approved or denied (approval_answer's output is the request).
   for (const r of requests) {
+    // A sign-in form's Dismiss: withdrawn by the person.
+    if (r["kind"] === "secret" && r["state"] === "open" && (r["secureInput"] as { signIn?: unknown } | undefined)?.signIn !== undefined) {
+      f.answer("sign_in_dismiss", { requestId: r["requestId"] ?? "" }, { request: { ...r, state: "withdrawn", answeredBy: "human:ada" } });
+    }
     if (r["kind"] !== "approval" || r["state"] !== "open") continue;
     for (const decision of ["approve", "deny"] as const) {
       f.answer("approval_answer", { requestId: r["requestId"] ?? "", decision }, { request: { ...r, state: decision === "approve" ? "approved" : "denied" } });
@@ -201,6 +205,30 @@ export default defineGroup({
     const sealed = inlineItems(base("typical"), "inline-secure", "A chat with a bot's secure input: a passport number to type in a sealed field.", secure.items);
     const marked = inlineItems(base("typical"), "inline-hidden", "A chat with approvals whose fields hide or reorder text, each shown as its mark, and an email in several languages shown as written.", hidden.items);
     const signedIn = inlineItems(base("typical"), "inline-sign-in", "A chat with a bot's sign-in forms: one filled and saved to the vault, the code its site sent still to enter, and another site's sign-in waiting.", signIn.items, signIn.opening);
+    // Dismissing the other site's sign-in withdraws it, as the hub does: the bot's row then counts only the code.
+    const cursor = typeof signedIn.snapshot?.["cursor"] === "number" ? signedIn.snapshot["cursor"] : 0;
+    const q43 = (signedIn.output("requests_list", { limit: 100 }) as { requests: JsonObject[] }).requests.find((r) => r["requestId"] === "Q43");
+    const where = (q43?.["projectRef"] ?? {}) as JsonObject;
+    const history = signedIn.output("chat_history", { projectRef: where }) as { messages: JsonObject[] } | undefined;
+    const card = history?.messages.find((m) => (m["item"] as JsonObject | undefined)?.["requestId"] === "Q43");
+    if (card === undefined) throw new Error("inline-sign-in: no Q43 card in its chat");
+    // The hub updates the card in place too (chat/flow.ts showRequest), so the line over the composer counts one.
+    const dismissed = { ...card, updatedAt: signedIn.now, item: { ...(card["item"] as JsonObject), state: "withdrawn", by: "human:ada" } };
+    signedIn.then("sign_in_dismiss", { requestId: "Q43" }, {
+      hide: [{ tool: "requests_list", field: "requests", where: { requestId: "Q43" } }],
+      frames: [
+        {
+          ms: 0,
+          kind: "event",
+          payload: { seq: cursor + 1, type: "request.updated", at: signedIn.now, machineId: where["machineId"] ?? "devbox", projectId: where["projectId"] ?? "storefront", summary: "Dismissed: Sign in to Devbox Analytics", data: { requestId: "Q43", kind: "secret", state: "withdrawn", by: "human:ada" } },
+        },
+        {
+          ms: 0,
+          kind: "event",
+          payload: { seq: cursor + 2, type: "chat.message", at: signedIn.now, machineId: where["machineId"] ?? "devbox", projectId: where["projectId"] ?? "storefront", summary: "The lead in the chat", data: { projectRef: where, messageId: card["messageId"] ?? "", seq: card["seq"] ?? 0, author: card["author"] ?? "lead", state: "final", message: dismissed } },
+        },
+      ],
+    });
     const proposed = inlineItems(base("typical"), "inline-propose", "A chat with a lead's proposals for a new bot: two waiting, one approved, one declined and one that could not be made.", propose.items, propose.opening);
     return [items, inlineFailures(base("typical")), inlineReopened(base("typical")), inlineOffline(items, base("hub-unreachable").state), cards, checked, sealed, marked, proposed, signedIn];
   },

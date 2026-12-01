@@ -8420,6 +8420,16 @@ export type SignIns = {
   returnPageUrl: string;
 };
 
+export type SignInDismissInput = {
+  requestId: ChatRequestId;
+};
+
+export type SignInDismissOutput = {
+  next?: string;
+  request: HumanRequest;
+  truncated?: boolean;
+};
+
 export type SignInsGetInput = { [key: string]: unknown };
 
 export type SignInsSetInput = {
@@ -11983,6 +11993,7 @@ export interface ToolMap {
   share_port: { input: SharePortInput; output: SharePortOutput };
   sidebar_order_get: { input: SidebarOrderGetInput; output: SidebarOrderGetOutput };
   sidebar_order_set: { input: SidebarOrderSetInput; output: SidebarOrderSetOutput };
+  sign_in_dismiss: { input: SignInDismissInput; output: SignInDismissOutput };
   sign_ins_get: { input: SignInsGetInput; output: SignIns };
   sign_ins_set: { input: SignInsSetInput; output: SignIns };
   skill_delete: { input: SkillDeleteInput; output: SkillDeleteOutput };

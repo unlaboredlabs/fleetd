@@ -371,6 +371,17 @@ function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; in
       return { ok: true, sent: { state: "stored", fingerprint: out.fingerprint } };
     });
   };
+  // Ends it for good, nothing filled: the agent that asked hears it was dismissed.
+  const dismiss = (): void => {
+    if (!live || busy) return;
+    run("dismiss", async () => {
+      const out = await layer.call("sign_in_dismiss", { requestId: item.requestId });
+      if (!out.ok) return out;
+      setOpen(false);
+      const by = out.output.request.answeredBy;
+      return { ok: true, sent: { state: "withdrawn", ...(by === undefined ? {} : { by }) } };
+    });
+  };
 
   return (
     <Shell ref={section} label={input.label} requestId={item.requestId} outcome={outcome} about={secretTitle(item)} site={input.site.domain} refocus={refocus} onFocused={focused} open={local.open} onToggle={() => patchLocal(key, { open: !local.open })}>
@@ -390,9 +401,14 @@ function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; in
           </Text>
         </div>
         {outcome !== undefined ? null : (
-          <Button variant="secondary" disabled={!live || sealTo === undefined} onClick={() => setOpen(true)}>
-            Open
-          </Button>
+          <span className={s.signInActions}>
+            <Button variant="quiet" disabled={!live || busy} onClick={dismiss}>
+              Dismiss
+            </Button>
+            <Button variant="secondary" disabled={!live || busy || sealTo === undefined} onClick={() => setOpen(true)}>
+              Open
+            </Button>
+          </span>
         )}
       </div>
       <HiddenWarning fields={[input.site.name, input.site.domain, input.label]} lines={[input.why, item.note]} />
@@ -410,7 +426,7 @@ function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; in
           </Text>
         </p>
       ) : (
-        <FailureLine failed={failed} disabled={busy} focus={refocus && !open} onFocused={focused} onRetry={() => setOpen(true)} />
+        <FailureLine failed={failed} disabled={busy} focus={refocus && !open} onFocused={focused} onRetry={() => (failed?.action === "dismiss" ? dismiss() : setOpen(true))} />
       )}
       {open ? (
         <SignInForm

@@ -26,6 +26,8 @@ export const withRequest = (item: ChatItem, request: HumanRequest | undefined): 
       state: request.state,
       ...note,
       ...(fingerprint === undefined ? {} : { fingerprint }),
+      // Who settled it: a person's dismissal reads as theirs.
+      ...(request.answeredBy === undefined ? {} : { by: request.answeredBy }),
       // A sign-in form's vault login, once it was saved.
       ...(request.secureInput === undefined ? {} : { secureInput: request.secureInput }),
     };
@@ -158,7 +160,8 @@ export const secretOutcome = (item: SecretRequestItem): Outcome | undefined => {
     return { tone: "success", text: signIn.saved === undefined ? "Filled in" : "Filled in, saved to Vault" };
   }
   if (item.state === "stored") return { tone: "success", text: item.secureInput === undefined ? "Secret saved" : "Entered and filled in" };
-  if (item.state === "withdrawn") return { tone: "quiet", text: "Not needed any more" };
+  // Withdrawn by a person (sign_in_dismiss), else by its agent or the workspace once nobody needed it.
+  if (item.state === "withdrawn") return { tone: "quiet", text: item.by?.startsWith("human:") === true ? "Dismissed" : "Not needed any more" };
   if (item.state === "open") return undefined;
   return NEWER;
 };
@@ -204,7 +207,7 @@ export const codeOnly = (fields: readonly SignInField[]): boolean => fields.leng
 export const signInAsks = (fields: readonly SignInField[]): SignInField[] =>
   codeOnly(fields) ? ["otp"] : fields.includes("otp") ? ["username", "password", "otp"] : ["username", "password"];
 
-export type Action = "approve" | "deny" | "save" | "fill";
+export type Action = "approve" | "deny" | "save" | "fill" | "dismiss";
 export type Failure = { readonly text: string; readonly retry: boolean };
 
 /**
@@ -212,7 +215,7 @@ export type Failure = { readonly text: string; readonly retry: boolean };
  * ids and tools, and a fixture's or a newer hub's can be anything. Retry only where trying again can help.
  */
 export const failureLine = (action: Action, error: Pick<HubError, "code">, machine: string): Failure => {
-  const not = action === "save" ? "Not saved" : action === "fill" ? "Not filled in" : action === "approve" ? "Not approved" : "Not denied";
+  const not = action === "save" ? "Not saved" : action === "fill" ? "Not filled in" : action === "dismiss" ? "Not dismissed" : action === "approve" ? "Not approved" : "Not denied";
   switch (error.code) {
     case "offline":
     case "disconnected":

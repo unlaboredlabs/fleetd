@@ -1,7 +1,7 @@
 // How a request shows: as its chat item (approvals/mod.rs `chat_item`), and, settled, as the line in its lead's wake
 // (usage/wire_approvals.rs `request_outcome`, leads/events.rs `Event::Request`).
 import type { Attention, ChatItem, HumanRequest } from "../../shared/contracts.ts";
-import { signInFilledLine } from "./sign_in_rules.ts";
+import { signInDismissedLine, signInFilledLine } from "./sign_in_rules.ts";
 import { parseSecretSink } from "./sink.ts";
 import { clip, shownArgv } from "./text.ts";
 
@@ -86,7 +86,7 @@ export function requestOutcome(r: HumanRequest): { what: string; outcome: string
     const notSaved = evidence.startsWith("not saved to the vault: ") ? evidence.slice("not saved to the vault: ".length) : undefined;
     outcome = signInFilledLine(r.secureInput.signIn.fields, r.secureInput.site, r.secureInput.signIn.saved, notSaved);
   } else if (r.state === "withdrawn" && r.secureInput?.signIn) {
-    outcome = "withdrawn: nothing was filled";
+    outcome = r.answeredBy?.startsWith("human:") === true ? signInDismissedLine(evidence) : "withdrawn: nothing was filled";
   } else if (r.state === "stored" && r.secureInput) {
     outcome = "the person entered it and fleetd filled it into that field; you never see it. Carry on with the page";
   } else if (r.state === "approved" && r.secureInput) {

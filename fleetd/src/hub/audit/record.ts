@@ -218,6 +218,16 @@ const PLANS: Partial<Record<ToolName, Plan>> = {
       data: { requestId: input.requestId },
     };
   },
+  sign_in_dismiss: (hub, input) => {
+    const request = typeof input.requestId === "string" ? requestOf(hub, input.requestId) : undefined;
+    return {
+      kind: "approval.answered",
+      bot: botOf(hub, request?.projectRef),
+      target: "secret",
+      summary: request?.text !== undefined ? `Dismissed: ${request.text}` : "Dismissed a sign-in form",
+      data: { requestId: input.requestId },
+    };
+  },
   mcp_server_set: (_hub, input) => connection(true, `${scopeName(input.scope)} tool server ${str(input.name) ?? ""}`.trim()),
   mcp_server_remove: (_hub, input) => connection(false, `${scopeName(input.scope)} tool server ${str(input.name) ?? ""}`.trim()),
   github_connect: () => connection(true, "their GitHub account"),

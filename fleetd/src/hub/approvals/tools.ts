@@ -1,4 +1,4 @@
-// The person's tools on requests: secret_submit, approval_answer,
+// The person's tools on requests: secret_submit, approval_answer, sign_in_dismiss,
 // requests_list. The lead's calls that open and withdraw them are in lead_calls.ts.
 import type { HumanRequest } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -23,6 +23,10 @@ export function register(tools: Registry): void {
     const message = typeof input.message === "string" ? input.message : undefined;
     const request = await approvals(hub).answer(who(caller), input.requestId, input.decision === "approve", message);
     return { request };
+  });
+  tools.add("sign_in_dismiss", async (hub, caller, input) => {
+    if (typeof input.requestId !== "string") throw new ToolError("invalid", "sign_in_dismiss takes requestId.");
+    return { request: await approvals(hub).dismissSignIn(who(caller), input.requestId) };
   });
   tools.add("requests_list", (hub, caller, input) => {
     if (input.projectRef) requireRole(caller, "read", input.projectRef.machineId);
