@@ -406,6 +406,8 @@ export class Mover {
       const runId = await this.upload(c, file, signal, checked);
       if (signal.aborted) throw stop("cancelled", "The move was stopped. Nothing changed on either side.", "Press Move to start again.");
       this.phase = "loading";
+      // The upload's bar is full: what follows is the cloud's to say (`finish`).
+      this.progress = undefined;
       const started = await this.start_(c, runId, signal);
       this.passphrase = undefined;
       if (started === "started") {

@@ -19,6 +19,7 @@ import type { CloudConfig } from "./config";
 import { openBilling, readTeamBilling, setBillingCap, setBillingLimit, setBillingWarnings } from "./billing";
 import { openSigninDomain, readTeamSignin, setTeamSignin } from "./signin";
 import { connectComputer } from "./connect";
+import { moveTargets } from "./destinations";
 import { githubRepos, installGithub } from "./github";
 import { call, deleteTeam, listInvites, makeWorkspace, odd, revokeInvite, sendInvite, renameTeam, teamName, type KeyedTeam, accountPreview, deleteAccount } from "./invites";
 import { cleanLabel } from "../../shared/hubs";
@@ -33,7 +34,8 @@ export interface Cloud {
   link(): string | null;
   signOut(): Promise<SignOutOutcome>;
   connectComputer(hub: HubId): Promise<ConnectComputerOutcome>;
-  moveTargets(): MoveTarget[];
+  /** Every cloud workspace this app holds a key for, read with that key: where Move to the cloud may go. */
+  moveTargets(): Promise<MoveTarget[]>;
   move(from: HubId, to: HubId): Promise<MoveOutcome>;
   invites(hub: HubId): Promise<InvitesOutcome>;
   invite(hub: HubId, request: InviteRequest): Promise<InviteOutcome>;
@@ -174,7 +176,14 @@ export const realCloud = (config: CloudConfig | null, hubs: Hubs, dir: string, l
     reopen: () => account.reopen(),
     link: () => account.link(),
     signOut: () => account.signOut(),
-    moveTargets: () => account.moveTargets().map(({ hub, name }) => ({ hub: hub.id, name })),
+    moveTargets: () => {
+      const empty = new Set(account.moveTargets().map(({ hub }) => hub.id));
+      const teams = hubs.cloudHubs().flatMap((h) => {
+        const t = team(h.id);
+        return t === null ? [] : [{ hub: h.id, team: t, emptyAtSignIn: empty.has(h.id) }];
+      });
+      return moveTargets(fetch, teams);
+    },
     move: async (from, to) => {
       const service = hubs.get(from);
       const t = team(to);

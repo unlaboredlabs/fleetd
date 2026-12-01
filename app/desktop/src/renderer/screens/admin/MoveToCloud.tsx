@@ -1,14 +1,16 @@
 // Move to the cloud (decision hosted.move-hub-to-cloud): a self-hosted hub, whole, into an empty fleetd cloud team.
-// One row on Settings › Hub › Setup opens a short sheet: sign in to fleetd cloud (the app's own sign-in, asking which
-// of the person's teams are empty, a new one made when none is), the team it goes into, then Move. Main hands the
-// hub the team's address and this device's key there (the page never sees it); the hub uploads, the cloud loads it,
-// and the sheet follows hub_move_status: packing, uploading with its share, loading, then each machine rejoining the
-// team by itself. Done, the app opens the team. A move that stops says why and the one way forward; nothing changed.
+// One row on Settings › Hub › Setup opens a short sheet listing the person's cloud workspaces this app is already
+// signed in to, read with the keys it holds (no second sign-in): the empty ones to pick, the others saying why not,
+// and a new one made for the move. Only with none, or with this app's keys there no longer taken, does it ask to sign
+// in, saying which. Then Move: main hands the hub the team's address and this device's key there (the page never sees
+// it); the hub packs, uploads, the cloud loads it, and the sheet follows hub_move_status with how far each step is,
+// then each machine rejoining the team by itself. Done, the app opens the team. A move that stops says why and the
+// one way forward whenever the sheet opens (the hub keeps it until the next Move or Undo); nothing changed.
 // A moved hub shows a banner (MovedBanner) over every screen, with Undo.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import type { HubMove, HubMoveMachine } from "../../../shared/contracts";
-import type { MoveTarget } from "../../../shared/cloud";
+import type { MoveTakes, MoveTarget } from "../../../shared/cloud";
 import { useDataLayer, useHub, useHubs } from "../../src/data/react";
 import { Button, Dialog, Text } from "../../ui";
 import { refreshCloud, useCloud } from "../onboarding/cloud";
@@ -16,6 +18,7 @@ import { SettingsList, SettingsListRow, SettingsSection } from "../settings/part
 import { errorText, useHubCall } from "../settings/hub";
 import { switchHub } from "../shell/hubSwipe";
 import { useAdministers } from "./role";
+import { WorkspaceRow, workspaceFacts } from "../shell/WorkspaceRow";
 import m from "./move.module.css";
 import b from "../onboarding/onboarding.module.css";
 
@@ -35,20 +38,22 @@ export function MoveRow() {
   const { state } = useCloud();
   const [open, setOpen] = useState(false);
   const { move } = useMove(false, state.available && hub.cloud !== true);
-  if (!state.available || hub.cloud === true || move === undefined) return null;
+  const row = state.available && hub.cloud !== true && move !== undefined;
+  // The sheet stays while it's open, even when the row's read blinks (a reconnect resets it): it says how the move ends.
+  if (!row && !open) return null;
   return (
-    <SettingsSection>
-      <SettingsList label="Move">
-        <SettingsListRow name="Move to the cloud" label="Move to the cloud" open={{ onClick: () => setOpen(true) }} data={{ "data-move": move.phase }} />
-      </SettingsList>
+    <>
+      {row ? (
+        <SettingsSection>
+          <SettingsList label="Move">
+            <SettingsListRow name="Move to the cloud" label="Move to the cloud" open={{ onClick: () => setOpen(true) }} data={{ "data-move": move.phase }} />
+          </SettingsList>
+        </SettingsSection>
+      ) : null}
       {open ? <MoveSheet onClose={() => setOpen(false)} /> : null}
-    </SettingsSection>
+    </>
   );
 }
-
-type Local = { at: "start" } | { at: "signing" } | { at: "pick"; targets: MoveTarget[]; chosen: string } | { at: "handing" } | { at: "refused"; message: string };
-
-const pct = (move: HubMove) => (move.totalBytes ? Math.min(100, Math.round(((move.bytes ?? 0) / move.totalBytes) * 100)) : 0);
 
 /** A machine's state in words, as the sheet and the banner say it. */
 export const machineWords = (x: HubMoveMachine): string =>
@@ -89,16 +94,81 @@ function Machines({ move }: { move: HubMove }) {
   );
 }
 
+/** A workspace's hub, or NEW: a workspace made for this move. */
+type Pick = string;
+type Local =
+  | { at: "finding" }
+  | { at: "signin"; why: "none" | "expired" }
+  | { at: "signing" }
+  | { at: "pick"; targets: MoveTarget[]; chosen: Pick | undefined; now: number }
+  | { at: "handing" }
+  | { at: "refused"; message: string };
+
+const NEW: Pick = "new";
+
+/** Bytes as the hub says them: "480 MB". */
+export const sizeText = (bytes: number): string => {
+  const units = ["B", "kB", "MB", "GB", "TB"];
+  let n = bytes;
+  let u = 0;
+  while (n >= 1000 && u < units.length - 1) {
+    n /= 1000;
+    u++;
+  }
+  return `${u === 0 || n >= 100 ? String(Math.round(n)) : n.toFixed(1)} ${units[u] ?? "B"}`;
+};
+
+/** How far the step is, 0 to 1; undefined when the hub doesn't say. */
+const share = (move: HubMove): number | undefined => {
+  const p = move.progress;
+  if (p !== undefined && p.total > 0) return Math.min(1, p.done / p.total);
+  if (move.phase === "uploading" && move.totalBytes) return Math.min(1, (move.bytes ?? 0) / move.totalBytes);
+  return undefined;
+};
+const pct = (move: HubMove) => Math.round((share(move) ?? 0) * 100);
+
+/** The sheet's line while the move runs. */
+export const progressLine = (move: HubMove): string => {
+  const team = move.team ?? "fleetd cloud";
+  const p = move.progress;
+  switch (move.phase) {
+    case "packing":
+      if (p?.step === "rows") return `Packing this workspace… ${String(p.done)} of ${String(p.total)} tables`;
+      if (p?.step === "files") return `Packing files… ${sizeText(p.done)} of ${sizeText(p.total)}`;
+      return "Packing this workspace…";
+    case "uploading":
+      return `Uploading to ${team}… ${String(pct(move))}%`;
+    case "loading":
+      return share(move) === undefined ? `${team} is loading this workspace…` : `${team} is loading this workspace… ${String(pct(move))}%`;
+    default:
+      return "";
+  }
+};
+
+/** Why a workspace can't take this one, said on its row. */
+const OFF: Record<Exclude<MoveTakes, "yes">, string> = {
+  has_data: "Has bots or data",
+  busy: "Another move is going in",
+  not_owner: "Only its owner can move into it",
+  signed_out: "Signed out here",
+  offline: "Can't reach it now",
+};
+
+/** The failures whose way forward is another workspace or a new sign-in, not the same one again. */
+const ELSEWHERE = new Set(["not_empty", "signed_out"]);
+
 export function MoveSheet({ onClose }: { onClose: () => void }) {
   const hub = useHub();
   const call = useHubCall();
-  const [local, setLocal] = useState<Local>({ at: "start" });
+  const [local, setLocal] = useState<Local>({ at: "finding" });
   const [chosen, setChosen] = useState<MoveTarget>();
   const [startedHere, setStartedHere] = useState(false);
+  // A failure read and set aside (Try again): the sheet goes on to the workspaces.
+  const [dismissed, setDismissed] = useState(false);
   const { move, refetch } = useMove(true);
   const team = useTeamHub(move?.team, chosen);
   const busy = move !== undefined && BUSY.includes(move.phase);
-  const shown = move !== undefined && (busy || move.phase === "done" || (move.phase === "failed" && startedHere));
+  const shown = move !== undefined && (busy || move.phase === "done" || (move.phase === "failed" && move.failure !== undefined && !dismissed));
 
   // Done with every machine handed over (or offline, to come later), and nothing left out to read first: the app opens
   // the team. With something left out (fleetd's GitHub App to install there, say), the sheet stays to say it.
@@ -110,11 +180,29 @@ export function MoveSheet({ onClose }: { onClose: () => void }) {
     }
   }, [settled, startedHere, team, onClose]);
 
+  /** The workspaces this app is signed in to, read with its keys; a sign-in asked only with none that works. */
+  const show = (targets: MoveTarget[]) => {
+    if (!targets.some((t) => t.takes !== "signed_out")) return setLocal({ at: "signin", why: targets.length === 0 ? "none" : "expired" });
+    const first = targets.find((t) => t.takes === "yes");
+    if (first !== undefined) setChosen(first);
+    setLocal({ at: "pick", targets, chosen: first?.hub ?? NEW, now: Date.now() });
+  };
+  const find = async () => {
+    setLocal({ at: "finding" });
+    show(await window.fleetd.cloud.moveTargets());
+  };
+
+  // Once, as the sheet opens; later finds are the person's own. A move under way or its end is shown instead.
+  useEffect(() => {
+    if (!shown) void window.fleetd.cloud.moveTargets().then(show);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const signIn = async () => {
     setLocal({ at: "signing" });
     const signed = await window.fleetd.cloud.signIn({ move: true });
     if (!signed.ok) {
-      setLocal(signed.cancelled === true ? { at: "start" } : { at: "refused", message: `${signed.failure.message}${signed.failure.fix ? ` ${signed.failure.fix}` : ""}` });
+      setLocal(signed.cancelled === true ? { at: "signin", why: "none" } : { at: "refused", message: `${signed.failure.message}${signed.failure.fix ? ` ${signed.failure.fix}` : ""}` });
       return;
     }
     // Invitations are another team's: the move goes into the person's own.
@@ -122,16 +210,13 @@ export function MoveSheet({ onClose }: { onClose: () => void }) {
     if (!finished.ok) return setLocal({ at: "refused", message: `${finished.failure.message}${finished.failure.fix ? ` ${finished.failure.fix}` : ""}` });
     // Signed in now: Settings › Hubs & devices and the rest read it, as after the first screen's sign-in.
     void refreshCloud();
-    const targets = await window.fleetd.cloud.moveTargets();
-    const first = targets[0];
-    if (first === undefined) return setLocal({ at: "refused", message: "Every workspace of yours on fleetd cloud already has bots, and a workspace moves only into an empty workspace. Sign in with another account." });
-    setChosen(first);
-    setLocal({ at: "pick", targets, chosen: first.hub });
+    await find();
   };
 
   const go = async (target: MoveTarget) => {
     setLocal({ at: "handing" });
     setStartedHere(true);
+    setDismissed(false);
     const out = await window.fleetd.cloud.move(hub.id, target.hub);
     if (!out.ok) {
       setStartedHere(false);
@@ -141,29 +226,35 @@ export function MoveSheet({ onClose }: { onClose: () => void }) {
     refetch();
   };
 
+  /** Into a workspace made now, asked on one of the person's that still takes this app's key. */
+  const goNew = async (targets: MoveTarget[]) => {
+    const from = targets.find((t) => t.takes !== "signed_out" && t.takes !== "offline") ?? targets.find((t) => t.takes !== "signed_out");
+    if (from === undefined) return setLocal({ at: "signin", why: "expired" });
+    setLocal({ at: "handing" });
+    const name = hub.label.trim() || "Moved workspace";
+    const made = await window.fleetd.cloud.newWorkspace(from.hub, name);
+    if (!made.ok) return setLocal({ at: "refused", message: `${made.failure.message}${made.failure.fix ? ` ${made.failure.fix}` : ""}` });
+    const target: MoveTarget = { hub: made.hub, name, takes: "yes" };
+    setChosen(target);
+    await go(target);
+  };
+
   const stop = () => void call("hub_move_cancel", noInput).then(refetch, (e: unknown) => setLocal({ at: "refused", message: errorText(e) }));
 
   let body: React.ReactNode;
   let footer: React.ReactNode;
   if (shown) {
     const line =
-      move.phase === "packing"
-        ? "Packing this workspace…"
-        : move.phase === "uploading"
-          ? `Uploading to ${move.team ?? "fleetd cloud"}… ${String(pct(move))}%`
-          : move.phase === "loading"
-            ? `${move.team ?? "fleetd cloud"} is loading this workspace…`
-            : move.phase === "done"
-              ? `Moved to ${move.team ?? "fleetd cloud"}.`
-              : (move.failure?.message ?? "The move stopped.");
+      move.phase === "done" ? `Moved to ${move.team ?? "fleetd cloud"}.` : move.phase === "failed" ? (move.failure?.message ?? "The move stopped.") : progressLine(move);
+    const part = share(move);
     body = (
       <div className={m.body} data-move-phase={move.phase}>
         <p role={move.phase === "failed" ? "alert" : "status"} className={m.line}>
           <Text tone={move.phase === "failed" ? "danger" : "default"}>{line}</Text>
         </p>
         {busy ? (
-          <div className={m.bar} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={move.phase === "uploading" ? pct(move) : undefined}>
-            <span data-indeterminate={move.phase !== "uploading" || undefined} style={move.phase === "uploading" ? { width: `${String(pct(move))}%` } : undefined} />
+          <div className={m.bar} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={part === undefined ? undefined : pct(move)}>
+            <span data-indeterminate={part === undefined || undefined} style={part === undefined ? undefined : { width: `${String(pct(move))}%` }} />
           </div>
         ) : null}
         {move.phase === "failed" && move.failure !== undefined ? <Text tone="quiet">{move.failure.fix}</Text> : null}
@@ -184,7 +275,6 @@ export function MoveSheet({ onClose }: { onClose: () => void }) {
         ) : null}
       </div>
     );
-    const again = move.failure?.reason === "signed_out" || move.failure?.reason === "not_empty" ? "Sign in again" : "Try again";
     footer =
       move.phase === "failed" ? (
         <>
@@ -195,11 +285,15 @@ export function MoveSheet({ onClose }: { onClose: () => void }) {
             variant="primary"
             onClick={() => {
               setStartedHere(false);
-              if (again === "Try again" && chosen !== undefined) void go(chosen);
-              else void signIn();
+              // The same workspace again, in one click, when it's still the way forward; else the workspaces again.
+              if (chosen !== undefined && !ELSEWHERE.has(move.failure?.reason ?? "")) void go(chosen);
+              else {
+                setDismissed(true);
+                void find();
+              }
             }}
           >
-            {again}
+            Try again
           </Button>
         </>
       ) : move.phase === "done" ? (
@@ -213,37 +307,40 @@ export function MoveSheet({ onClose }: { onClose: () => void }) {
         </Button>
       );
   } else if (local.at === "pick") {
+    const now = local.now;
+    const recent = local.targets.reduce<MoveTarget | undefined>((a, t) => (t.usedMs !== undefined && (a?.usedMs === undefined || t.usedMs > a.usedMs) ? t : a), undefined);
+    const pick = (to: Pick) => {
+      setChosen(local.targets.find((t) => t.hub === to));
+      setLocal({ ...local, chosen: to });
+    };
     body = (
       <div className={m.body}>
-        {local.targets.length === 1 ? (
-          <Text>{`Into ${local.targets[0]?.name ?? "your workspace"}`}</Text>
-        ) : (
-          <div className={m.targets} role="radiogroup" aria-label="Workspace">
-            {local.targets.map((t) => (
-              <label key={t.hub}>
-                <input
-                  type="radio"
-                  name="team"
-                  checked={local.chosen === t.hub}
-                  onChange={() => {
-                    setChosen(t);
-                    setLocal({ ...local, chosen: t.hub });
-                  }}
-                />
-                <Text>{t.name}</Text>
-              </label>
-            ))}
-          </div>
-        )}
+        <Text tone="quiet">Into</Text>
+        <div className={m.targets} role="radiogroup" aria-label="Workspace">
+          {local.targets.map((t) => (
+            <WorkspaceRow
+              key={t.hub}
+              name={t.name}
+              address={t.address}
+              facts={workspaceFacts(t, now)}
+              tag={t === recent ? "Last used" : undefined}
+              off={t.takes === "yes" ? undefined : OFF[t.takes]}
+              checked={local.chosen === t.hub}
+              onPick={() => pick(t.hub)}
+            />
+          ))}
+          <WorkspaceRow name="A new workspace" facts={`Made now for this move, named ${hub.label.trim() || "Moved workspace"}`} checked={local.chosen === NEW} onPick={() => pick(NEW)} />
+        </div>
         {move !== undefined ? <Machines move={move} /> : null}
       </div>
     );
+    const into = local.targets.find((t) => t.hub === local.chosen);
     footer = (
       <>
         <Button variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        <Button variant="primary" onClick={() => chosen !== undefined && void go(chosen)}>
+        <Button variant="primary" disabled={local.chosen === undefined} onClick={() => (local.chosen === NEW ? void goNew(local.targets) : into !== undefined && void go(into))}>
           Move
         </Button>
       </>
@@ -254,11 +351,19 @@ export function MoveSheet({ onClose }: { onClose: () => void }) {
         <p role="alert" className={m.line}>
           <Text tone="danger">{local.message}</Text>
         </p>
+      ) : local.at === "signin" ? (
+        <Text>
+          {local.why === "expired"
+            ? "This app's sign-in to fleetd cloud has ended. Sign in again to choose the workspace this one moves into."
+            : "Sign in to fleetd cloud to choose the workspace this one moves into."}
+        </Text>
       ) : local.at === "signing" ? (
         <Text tone="quiet">Finish signing in in your browser…</Text>
       ) : local.at === "handing" ? (
         <Text tone="quiet">Starting…</Text>
-      ) : null;
+      ) : (
+        <Text tone="quiet">Looking for your fleetd cloud workspaces…</Text>
+      );
     footer =
       local.at === "signing" ? (
         <Button variant="ghost" onClick={() => void window.fleetd.cloud.cancel()}>
@@ -269,9 +374,15 @@ export function MoveSheet({ onClose }: { onClose: () => void }) {
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={local.at === "handing"} onClick={() => void signIn()}>
-            {local.at === "refused" ? "Sign in again" : "Sign in to fleetd cloud"}
-          </Button>
+          {local.at === "signin" ? (
+            <Button variant="primary" onClick={() => void signIn()}>
+              Sign in to fleetd cloud
+            </Button>
+          ) : local.at === "refused" ? (
+            <Button variant="primary" onClick={() => void find()}>
+              Try again
+            </Button>
+          ) : null}
         </>
       );
   }

@@ -56,6 +56,23 @@ export const CloudSection = z.object({
   deleteAccountFailure: Failure.optional(),
   /** What deleting the account would take, as the cloud's preview answers. Absent: the fixture's hub is left, nothing goes. */
   accountPreview: z.object({ deletes: z.array(z.object({ name: z.string(), plan: z.string().nullable() })), leaves: z.array(z.string()), blocked: z.array(z.string()) }).optional(),
+  /** Move to the cloud's workspaces to move into, as main reads them from the cloud (destinations.ts). Absent: none. */
+  moveTargets: z
+    .array(
+      z.object({
+        hub: z.string(),
+        name: z.string(),
+        address: z.string().optional(),
+        bots: z.number().optional(),
+        people: z.number().optional(),
+        usedMs: z.number().optional(),
+        joinedMs: z.number().optional(),
+        made: z.boolean().optional(),
+        takes: z.enum(["yes", "has_data", "busy", "not_owner", "signed_out", "offline"]),
+        maxBytes: z.number().optional(),
+      }),
+    )
+    .optional(),
 });
 export type CloudSection = z.infer<typeof CloudSection>;
 
@@ -132,8 +149,17 @@ export class FixtureCloud implements Cloud {
     return Promise.resolve({ kept: [] });
   }
 
-  moveTargets(): MoveTarget[] {
-    return [];
+  moveTargets(): Promise<MoveTarget[]> {
+    return Promise.resolve((this.#section?.moveTargets ?? []).map(({ address, bots, people, usedMs, joinedMs, made, maxBytes, ...t }) => ({
+      ...t,
+      ...(address === undefined ? {} : { address }),
+      ...(bots === undefined ? {} : { bots }),
+      ...(people === undefined ? {} : { people }),
+      ...(usedMs === undefined ? {} : { usedMs }),
+      ...(joinedMs === undefined ? {} : { joinedMs }),
+      ...(made === undefined ? {} : { made }),
+      ...(maxBytes === undefined ? {} : { maxBytes }),
+    })));
   }
 
   move(): Promise<MoveOutcome> {

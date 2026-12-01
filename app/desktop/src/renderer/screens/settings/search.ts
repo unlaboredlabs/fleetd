@@ -113,6 +113,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "import-memory", label: "Import memory", tab: "your-memory", keywords: ["import", "chatgpt", "claude", "grok", "other assistant", "export", "bring", "memory"] },
   page("hubs", ["workspace", "workspaces", "hub", "hubs", "pair", "connection", "server", "personal", "work", "team", "company"]),
   { key: "hubs.hub", label: "Workspace", tab: "hubs", keywords: ["pair", "connection", "disconnect", "key", "server", "rename", "name", "label", "colour", "color", "remove", "restart"] },
+  { key: "hubs.account.signin", label: "fleetd account", tab: "hubs", keywords: ["sign in", "sign out", "log in", "login", "logout", "fleetd cloud", "account", "email"] },
   { key: "hubs.account.delete", label: "Delete account", tab: "hubs", keywords: ["delete my account", "remove account", "close account", "erase", "gdpr", "fleetd account"] },
   { key: "hubs.add", label: "Add a workspace", tab: "hubs", keywords: ["pair", "another workspace", "second workspace", "another hub", "connect", "personal", "work"] },
   { key: "devices", label: PAGE_LABEL.devices, tab: "hubs", keywords: ["devices", "phone", "signed in", "keys"] },

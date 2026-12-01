@@ -21,6 +21,7 @@ import { errorText, useHubCall } from "./hub";
 import { restartLine, useHubRestart } from "./hubRestart";
 import { AddButton, GroupNote, Notice, RowMenu, SettingsRow, SettingsSection } from "./parts";
 import { onWeb } from "../../src/web";
+import { revealNext } from "./reveal";
 import s from "./settings.module.css";
 
 /** Settings › You › Hubs & devices: each hub this app is paired with, and Add a hub. */
@@ -243,10 +244,12 @@ function HubSetting({ only }: { only: boolean }) {
             <Button
               variant="primary"
               onClick={() => {
-                window.location.hash = `#/onboarding?another&at=${self.id}`;
+                // The account's workspace: its key came with the sign-in, so it is signed in again there, not paired.
+                if (account && state.phase === "refused") revealNext("hubs.account.signin");
+                else window.location.hash = `#/onboarding?another&at=${self.id}`;
               }}
             >
-              {hub === null ? "Pair with a workspace" : "Pair again"}
+              {account && state.phase === "refused" ? "Sign in again" : hub === null ? "Pair with a workspace" : "Pair again"}
             </Button>
           ) : null}
           {/* Admins of this hub only, and only while it is there to ask. */}

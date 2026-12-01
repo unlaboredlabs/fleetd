@@ -62,9 +62,29 @@ export interface SignOutOutcome {
 }
 
 /** A team a Move to the cloud may go into: one the person owns that holds no data, connected to this app. */
+/**
+ * Whether a workspace takes a move now: `yes` it's empty; `has_data` it has bots or data; `busy` another move into it
+ * runs; `not_owner` this person isn't its owner; `signed_out` this app's key there no longer works; `offline` it
+ * couldn't be reached.
+ */
+export type MoveTakes = "yes" | "has_data" | "busy" | "not_owner" | "signed_out" | "offline";
+
+/** One of the person's cloud workspaces in this app, as Move to the cloud lists it: the picker's row and its answer. */
 export interface MoveTarget {
   readonly hub: HubId;
   readonly name: string;
+  /** Its address, `acme.fleetd.dev`. */
+  readonly address?: string;
+  readonly bots?: number;
+  readonly people?: number;
+  /** When this person last used it; absent, not used yet. */
+  readonly usedMs?: number;
+  /** When this person joined it, or made it (`made`). */
+  readonly joinedMs?: number;
+  readonly made?: boolean;
+  readonly takes: MoveTakes;
+  /** The room it has for a moved workspace, when it says. */
+  readonly maxBytes?: number;
 }
 
 /** The move handed to the hub that moves (it does the rest), or why not. */
