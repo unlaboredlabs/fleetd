@@ -597,6 +597,13 @@ export class TrainGitHub {
     );
   }
 
+  /** Every run of check `name` on `sha`, each attempt of its job too: GitHub's own list holds the newest only. */
+  async checkAttempts(repo: string, sha: string, name: string): Promise<CheckRun[]> {
+    return this.json("GET", `repos/${repo}/commits/${sha}/check-runs?filter=all&check_name=${encodeURIComponent(name)}&per_page=100`, [], (v) =>
+      Array.isArray((v as any)?.check_runs) ? ((v as any).check_runs as CheckRun[]) : undefined,
+    );
+  }
+
   /** The finished runs on `base` that a schedule started, newest first: one page of 50. */
   scheduledRuns(repo: string, base: string): Promise<WorkflowRun[]> {
     return this.json("GET", `repos/${repo}/actions/runs?branch=${base}&event=schedule&status=completed&per_page=50`, [], (v) =>

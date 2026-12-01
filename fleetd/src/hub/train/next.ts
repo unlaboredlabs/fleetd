@@ -191,7 +191,7 @@ export async function rerunJobs(t: Train, repo: string, cancelled: CheckRun[], r
     else {
       try {
         await t.github.rerunJob(repo, job);
-        console.info(`train: re-ran a cancelled job: ${repo} run ${run} job ${job} (${r.name})`);
+        console.info(`train: re-ran a job: ${repo} run ${run} job ${job} (${r.name})`);
         reruns.set(key, { times: rerun.times + 1, seen: r.id, refused: 0, at: 0 });
         busy.add(run);
         out.now = true;

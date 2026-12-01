@@ -1,12 +1,16 @@
-// A check that fails on a PR's own head gets one more try before the train counts it red:
-// the train re-runs that job alone, and the PR goes back to its author only
-// when it fails again. A re-run that passes goes on to the merge, and the author and the lead hear in one line that the
-// check was flaky, with the failing test when its log names one. Except a test the PR itself adds or changes: a flake
-// there is the PR's own, and would turn the base red once merged (#1979's did), so that failure stands at once.
+// A check that fails on a PR's own head gets one more try before the train counts it red: the train re-runs that job
+// alone, and the PR goes back to its author only when it fails again. GitHub's list of the job's attempts on the head
+// counts its failures, not the train's memory alone: a hub restart (each update) wiped that, and #2374's Desktop QA
+// shard went again six times on one head so (2026-12-01). A re-run that passes goes on to the merge, and the author and
+// the lead hear in one line that the check was flaky, with the failing test when its log names one. Except a test the
+// PR itself adds or changes: a flake there is the PR's own, and would turn the base red once merged (#1979's did), so
+// that failure stands at once.
 import type { Change } from "../../shared/contracts.ts";
+import { jobAttempts } from "./checks.ts";
 import { prNote } from "./events.ts";
 import { type CheckRun, jobOf, latest, workflowRun } from "./github.ts";
 import { reran, type Reruns, rerunJobs } from "./next.ts";
+import { rerunKey } from "./next_rules.ts";
 import { short } from "./rules.ts";
 import { TRAIN_BY, type Train } from "./service.ts";
 
@@ -102,9 +106,9 @@ export function ownTests(diff: string, names: string[]): string[] {
 /**
  * A PR's own tests as one wait on its CI reads them: `of`, which of its failing tests its diff adds or changes
  * (`ownTests`, none when its diff can't be read); `tests`, the failing tests each failed run's log named, read once;
- * `own`, the ones of its own that failed.
+ * `own`, the ones of its own that failed; `failures`, how often each failed run's job failed on the head, read once.
  */
-export type Mine = { of: (names: string[]) => Promise<string[]>; tests: Map<number, string[]>; own: Flaky[] };
+export type Mine = { of: (names: string[]) => Promise<string[]>; tests: Map<number, string[]>; own: Flaky[]; failures: Map<number, number> };
 
 /** The text a PR goes back with when its own tests `own` failed: the train doesn't re-run those as flakes. */
 export function ownText(own: Flaky[]): string {
@@ -150,8 +154,9 @@ export function flakyText(sha: string, flaky: Flaky[]): string {
  * Re-runs each job of `red` that failed (not cancelled), and each cancelled job of its workflow run, on its own, once:
  * whether it re-ran one now. Undefined when the failure stands. Each failed job it re-ran goes in `flaky`. A failed job
  * whose log names a test the PR adds or changes (`mine`) is never re-run: the failure stands, those tests in `mine.own`.
+ * Nor is one GitHub lists as failed on `sha` more than `FAILED_RERUNS` times, whoever re-ran it, before a restart too.
  */
-export async function rerunFailed(t: Train, repo: string, red: CheckRun[], runs: CheckRun[], reruns: Reruns, flaky: Flaky[], mine: Mine): Promise<boolean | undefined> {
+export async function rerunFailed(t: Train, repo: string, sha: string, red: CheckRun[], runs: CheckRun[], reruns: Reruns, flaky: Flaky[], mine: Mine): Promise<boolean | undefined> {
   const cancelled = (r: CheckRun) => r.conclusion === "cancelled";
   const failed = red.filter((r) => !cancelled(r));
   if (failed.length === 0) return false;
@@ -164,6 +169,28 @@ export async function rerunFailed(t: Train, repo: string, red: CheckRun[], runs:
     for (const test of await mine.of(names)) mine.own.push({ check: r.name, test });
   }
   if (mine.own.length > 0) return undefined;
+  // A job GitHub lists as failed on this head more than once, re-run or not, fails for real: its failure stands.
+  for (const r of failed) {
+    const w = workflowRun(r);
+    if (w === undefined || (reruns.get(rerunKey(w, r.name))?.times ?? 0) > 0) continue;
+    let n = mine.failures.get(r.id);
+    if (n === undefined) {
+      try {
+        const read = jobAttempts(r, await t.github.checkAttempts(repo, sha, r.name));
+        // A re-run is already under way (one the train asked for before a restart): wait for it.
+        if (read.newer) return false;
+        n = read.failed;
+        mine.failures.set(r.id, n);
+      } catch (error) {
+        t.warnHourly([`train: attempts of a check not read (${repo}@${short(sha)})`], (error as Error).message, `train: attempts of ${r.name} not read (${repo}@${short(sha)}), so it is not re-run yet: ${(error as Error).message}`);
+        return false;
+      }
+    }
+    if (n > FAILED_RERUNS) {
+      console.info(`train: ${r.name} failed ${n} times on ${repo}@${short(sha)}: the failure stands`);
+      return undefined;
+    }
+  }
   // A job that failed because one it needs was cancelled passes only once that one re-runs too.
   const failedRuns = failed.map(workflowRun).filter((w): w is number => w !== undefined);
   const beside = latest(runs)

@@ -513,7 +513,10 @@ export class FakeGh implements GhRunner {
       if (this.runs) {
         // GitHub names the commit each run is on, as main's CI read takes it.
         const head = this.headOf(b!) ?? b!;
-        return ok({ check_runs: this.failingAgain(this.runs(b!) as Record<string, unknown>[]).map((r) => ({ head_sha: head, ...r })) });
+        // `check_name` (with `filter=all`): every run of that check, each attempt of its job.
+        const name = q("check_name");
+        const runs = this.failingAgain(this.runs(b!) as Record<string, unknown>[]).filter((r) => name === undefined || r.name === decodeURIComponent(name));
+        return ok({ check_runs: runs.map((r) => ({ head_sha: head, ...r })) });
       }
       if (this.noCi) return ok({ total_count: 0, check_runs: [] });
       const red = this.red(b!);
