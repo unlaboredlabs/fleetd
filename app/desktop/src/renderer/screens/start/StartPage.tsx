@@ -3,6 +3,7 @@
 // title alone. Nothing to read at rest but the open step's own words; a command only where nothing else can do it
 // (`claude setup-token` for a subscription, a computer of the person's own joining). Skip for now goes to the app; the
 // You menu keeps a quiet Finish setting up until no step is left.
+import { settingsPath } from "../../../shared/settingsPages";
 import { Check, Plus, Search } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { ANTHROPIC_ENDPOINT, endpointToSave } from "../../../shared/claudeEndpoint";
@@ -212,6 +213,11 @@ function Repo({ step, actions }: { step: RepoStep; actions: StartActions }) {
           </button>
         </li>
       </ul>
+      {step.local === true && step.noGithub === true ? (
+        <Text as="p" size="sm" tone="quiet">
+          {`GitHub isn't connected, so only this machine's repos are listed. It's needed before the first PR: ${settingsPath(false, "Setup", "GitHub")}.`}
+        </Text>
+      ) : null}
       {step.truncated === true ? (
         <Text as="p" size="sm" tone="quiet">
           Only your most recently pushed repositories are listed.

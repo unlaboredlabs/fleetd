@@ -331,6 +331,7 @@ export function useStart(
           repos: local.list,
           query,
           local: true,
+          ...(discover.data !== undefined && discover.data.github.ghOn === undefined ? { noGithub: true as const } : {}),
           ...(discover.data === undefined && discover.error === null ? { loading: true } : {}),
           ...(discover.error === null ? {} : { problem: errorText(discover.error) }),
           ...(discover.data !== undefined && local.list.length === 0 ? { none: true as const } : {}),

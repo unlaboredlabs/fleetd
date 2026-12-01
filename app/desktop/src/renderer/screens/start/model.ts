@@ -135,6 +135,8 @@ export type RepoStep =
       readonly truncated?: true;
       /** Self-hosted: the machine's checkouts and gh's list, nothing of fleetd's App to choose more on. */
       readonly local?: true;
+      /** Self-hosted with gh logged in nowhere: only the machines' checkouts are listed. */
+      readonly noGithub?: true;
     }
   /** Picked: `owner/name`, or null to start without one (a folder of its own). */
   | { readonly at: "picked"; readonly repo: string | null };
