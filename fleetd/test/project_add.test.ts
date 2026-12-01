@@ -699,7 +699,7 @@ test("a held intro says so once, and starts by itself once the machine can run i
   let refuse = true;
   const launched: string[] = [];
   leadWiring(k.hub).ports.launch = async (_m, input) => {
-    if (refuse) throw new ExecutorError("failed", "claude is not logged in");
+    if (refuse) throw new ExecutorError("node_failed", "devbox", "claude is not logged in");
     launched.push(input.projectId);
     return `lead-${launched.length}`;
   };

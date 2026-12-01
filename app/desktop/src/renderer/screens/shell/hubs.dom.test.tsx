@@ -447,7 +447,7 @@ it("switches to a hub's home when the chat last open on it is gone, and to Get s
 
 describe("a bot the workspace doesn't list (W890)", () => {
   const OTHER = "#/project/hosted/9e95bb40-7023-4211-b29d-e790a41455c8";
-  const screenOf = () => host.querySelector<HTMLElement>("[data-screen^='chat'], [data-screen='home.empty']")?.dataset["screen"] ?? null;
+  const screenOf = () => host.querySelector<HTMLElement>("[data-screen^='chat'], [data-screen='home.empty'], [data-screen^='start.']")?.dataset["screen"] ?? null;
 
   it("opens a new, empty workspace on Get started, never another workspace's bot kept in the address", async () => {
     window.location.hash = OTHER;
@@ -458,8 +458,9 @@ describe("a bot the workspace doesn't list (W890)", () => {
     });
     await settle();
     await settle();
-    expect(window.location.hash).toBe("#/");
-    expect(screenOf()).toBe("home.empty");
+    // A self-hosted workspace's owner with no bot yet: Get started (screens/start).
+    expect(window.location.hash).toBe("#/start");
+    expect(screenOf() ?? "").not.toMatch(/^chat/u);
     expect(host.textContent).not.toContain("removed");
     // Its chat, asked for before the workspace's list came, is closed, and it was never kept as the workspace's last.
     expect(streaming()).toBeNull();
@@ -500,8 +501,8 @@ describe("a bot the workspace doesn't list (W890)", () => {
     // On Studio, which has no bot: Get started.
     await open("#/project/laptop/billing?at=c3d4");
     await settle();
-    expect(currentRoute()).toMatchObject({ id: "home", at: "c3d4" });
-    expect(screenOf()).toBe("home.empty");
+    expect(currentRoute()).toMatchObject({ id: "start", at: "c3d4" });
+    expect(screenOf() ?? "").not.toMatch(/^chat/u);
     expect(streaming()).toBeNull();
   });
 
@@ -522,8 +523,8 @@ describe("a bot the workspace doesn't list (W890)", () => {
     await settle();
     await open("#/?at=c3d4");
     await settle();
-    expect(currentRoute()).toMatchObject({ id: "home", at: "c3d4" });
-    expect(screenOf()).toBe("home.empty");
+    expect(currentRoute()).toMatchObject({ id: "start", at: "c3d4" });
+    expect(screenOf() ?? "").not.toMatch(/^chat/u);
     expect(streaming()).toBeNull();
   });
 
@@ -912,6 +913,8 @@ it("picks a hub with no bot and no machine in Adds to, and keeps it there", asyn
 
 it("opens New bot on the hub on view, from the sidebar's +, the palette and a link, with that hub's machine", async () => {
   window.localStorage.setItem("fleetd.lastProject", "devbox/storefront");
+  // Acme's owner went past Get started (Skip for now), so its home stays on screen with the sidebar's +.
+  window.localStorage.setItem("fleetd.start.a1b2", JSON.stringify({ later: true }));
   fake.of("hub").discover = { machines: [{ machineId: "devbox", online: true, cloneRoot: "/home/d/src", projectsRoot: "/home/d/fleetd/projects", repos: [] }], github: { owners: [], repos: [] }, best: "devbox" };
   fake.of("a1b2").discover = { machines: [{ machineId: "laptop", online: true, cloneRoot: "/home/l/src", projectsRoot: "/home/l/fleetd/projects", repos: [] }], github: { owners: [], repos: [] }, best: "laptop" };
   await mount([

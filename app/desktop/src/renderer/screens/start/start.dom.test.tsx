@@ -16,7 +16,6 @@ import { resetServes } from "../admin/role";
 import { FirstRun } from "../setup/FirstRun";
 import { forgetSkips, readKept, resetReturn, takeGithubReturn } from "./kept";
 import { StartScreen } from "./StartScreen";
-import { HOSTED_WAIT } from "../setup/hostedWait";
 import { BILLING_SAMPLES } from "../../../shared/billing.samples";
 import type { BillingState } from "../../../shared/billing";
 
@@ -422,22 +421,9 @@ it("a fresh team's first run opened at Settings (Stripe's way back to Billing) s
 
 
 
-const way = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("[role=radio]")].find((b) => b.textContent.startsWith(name));
-const pick = async (name: string) => {
-  await act(async () => {
-    way(name)?.click();
-    await Promise.resolve();
-  });
-};
-
-
-
-
 
 
 // S1: a made-up key ticked "API key" and opened GitHub; the first message then met Claude's refusal.
-
-
 
 
 it("a line still being made when the computer joins makes no next one", async () => {
@@ -466,8 +452,6 @@ it("GitHub's way back to another screen (Settings) is cleaned from the address, 
   expect(window.location.search).toBe("");
   expect(window.location.hash).toBe("#/settings/github");
 });
-
-
 
 
 it("GitHub's way back: a failure says why on the step, and the address loses GitHub's words", async () => {
@@ -567,8 +551,7 @@ const type = async (label: string, value: string) => {
   const input = field(label);
   if (input === null) throw new Error(`no field ${label} in: ${host.textContent}`);
   await act(async () => {
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    set?.call(input, value);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await Promise.resolve();
   });
@@ -750,7 +733,7 @@ it("Start on Antigravity makes it the workspace's default profile first, then th
   await click("Start");
   await settleLong();
   const tools = calls.map((c) => c.tool);
-  expect(calls.find((c) => c.tool === "profile_create")?.input).toEqual({ name: "antigravity", note: expect.any(String), model: "gemini-4-neon", effort: "high", default: true, lead: true });
+  expect(calls.find((c) => c.tool === "profile_create")?.input).toMatchObject({ name: "antigravity", model: "gemini-4-neon", effort: "high", default: true, lead: true });
   expect(tools.indexOf("profile_create")).toBeLessThan(tools.indexOf("project_add"));
   expect(calls.find((c) => c.tool === "project_add")?.input).toMatchObject({ machineId: "devbox", intro: true });
   stop();

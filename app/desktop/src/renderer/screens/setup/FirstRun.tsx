@@ -11,6 +11,7 @@ import { useHub, useToolQuery } from "../../src/data/react";
 import { useHubRole, useServes } from "../admin/role";
 import { GetStarted } from "../onboarding";
 import { navigate, useRoute } from "../shell/navigation";
+import { parseHash } from "../shell/routes";
 import { hasStart, skipped, startScreen, startsHere, useKept } from "../start/kept";
 import { useRunsNothing } from "../start/runs";
 import { ConnectComputer, whereOpen } from "./ConnectComputer";
@@ -47,7 +48,12 @@ export function FirstRun({ onAddProject }: { onAddProject: () => void }) {
   const asking = idle === undefined && ((starts && kept && !later) || (cloud && role.administers && !connecting));
   const start = starts && !later && !asking;
   useEffect(() => {
-    if (start) navigate(startScreen(hub.id), { replace: true });
+    if (!start) return;
+    // Only from this workspace's own home: an answer that comes late never pulls the person back from another
+    // workspace (or screen) they opened since.
+    const now = parseHash(window.location.hash);
+    if (now.id !== "home" || (now.at !== undefined && now.at !== hub.id)) return;
+    navigate(startScreen(hub.id), { replace: true });
   }, [start, hub.id]);
   if (start || asking) return null;
   if (!connecting && cloud && role.administers && idle === true) setConnecting(true);

@@ -153,6 +153,7 @@ Generated from fleetd's code. `fleetd prompts show <id>` prints one.
 | `lead.profiles` | after the lead prompt, while the bot allows more than the default profile (its Allowed profiles) |
 | `lead.memory` | once a night, to a refresh session of its own, followed by the memory, the decisions and the chat since the last refresh |
 | `lead.wake` | each time fleetd brings the lead up to date: the bot's state, then one line per event since the last time |
+| `lead.intro` | once, as the first message of a bot made by onboarding (project\_add with intro): the lead reads the repo and says what it would do first, before the person writes |
 | `chat.human` | with each chat message the human sends the lead |
 | `chat.agent` | with each chat message an agent or integration with its own key sends the lead |
 

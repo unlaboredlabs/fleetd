@@ -25,6 +25,7 @@ import { boxesOf } from "../settings/claudeModel";
 import { AGY_SIGN_IN_WAIT_MS } from "../settings/GoogleSignIn";
 import { profileNameFor, providerOf } from "../../../shared/agentProviders";
 import { RUNNER_ID } from "../../../shared/providers";
+import { settingsPath } from "../../../shared/settingsPages";
 import { navigate } from "../shell/navigation";
 import { toHash } from "../shell/routes";
 import {
@@ -109,6 +110,8 @@ export function useStart(
   const github = useToolQuery("github_app_get", noInput, { enabled: cloudTeam });
   const [now] = useState(() => Date.now());
   const mounted = useRef(true);
+  /** Whether the page went away while a call was out (a function: a check before an await doesn't hold after it). */
+  const gone = () => !mounted.current;
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -463,7 +466,7 @@ export function useStart(
       return;
     }
     const offered = list.models.find((m) => on(m.id));
-    if (offered === undefined) throw new Error(`The workspace offers no ${PROVIDER_NAMES[provider]} model yet. Add a profile in Settings › Providers.`);
+    if (offered === undefined) throw new Error(`The workspace offers no ${PROVIDER_NAMES[provider]} model yet. Add a profile in ${settingsPath(!self, "Providers")}.`);
     const name = profileNameFor(provider === "google" ? "antigravity" : "claude", list.profiles);
     await call("profile_create", { name, note: DEFAULT_NOTE, model: offered.id, effort: "high", default: true, lead: true });
   };
@@ -673,8 +676,8 @@ export function useStart(
           (t) => t,
           (e: unknown) => ({ error: errorText(e) }),
         );
-        if (!mounted.current) return;
-        const failed = "error" in tested && typeof tested.error === "string" ? tested.error : "test" in tested && tested.test.ok !== true ? (tested.test.error ?? "Claude refused this token.") : null;
+        if (gone()) return;
+        const failed = "error" in tested && typeof tested.error === "string" ? tested.error : "test" in tested && !tested.test.ok ? (tested.test.error ?? "Claude refused this token.") : null;
         set(failed === null ? undefined : { error: failed });
         refetch(["claude_accounts_get"]);
       },
@@ -702,7 +705,7 @@ export function useStart(
           (t) => (t.test.ok ? null : (t.test.error ?? "Google refused this key.")),
           (e: unknown) => errorText(e),
         );
-        if (!mounted.current) return;
+        if (gone()) return;
         setGeminiState(failed === null ? undefined : { error: failed });
         refetch(["antigravity_status"]);
       },
@@ -790,8 +793,10 @@ export function useStart(
   return { view, actions, later: kept.later === true };
 }
 
-/** Get started's steps left for the You menu's quiet row: 0 anywhere but a fleetd cloud team (kept.ts hasStart). */
+/** Get started's steps left for the You menu's quiet row: a cloud team's, or a self-hosted workspace's owner or admin's. */
 export const useStartLeft = (): number => {
   const { view } = useStart(false);
-  return view === null ? 0 : stepsLeft(view);
+  // A member of a self-hosted workspace has no steps of their own: its GitHub is the workspace's, set up by an admin.
+  const self = useHub().cloud !== true;
+  return view === null || (self && view.who === "teammate") ? 0 : stepsLeft(view);
 };

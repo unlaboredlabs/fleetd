@@ -272,6 +272,8 @@ describe("setup", () => {
 
   it("opens a self-hosted workspace's owner on Get started, not setup's checklist, whose steps wait in Settings; a member on the empty home", async () => {
     scenario = scenarios["setup-fresh"] as Scenario;
+    // On the workspace's home, where the first run shows.
+    window.location.hash = "#/";
     await render(<FirstRun onAddProject={() => undefined} />);
     expect(document.querySelector("[data-screen='setup.welcome']")).toBeNull();
     expect(window.location.hash).toContain("start");
