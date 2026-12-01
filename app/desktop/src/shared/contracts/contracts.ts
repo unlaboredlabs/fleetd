@@ -6949,6 +6949,12 @@ export type ProjectAddInput = {
   dryRun?: boolean;
   /** With `create`: false keeps the new folder plain, with no git. Absent: a git repo with an empty first commit, so agents can write there. */
   gitInit?: boolean;
+  /**
+   * A new bot's lead starts with a turn of its own: it reads the repo and says in the chat what it found and what it
+   * would do first, so the person sees it work before typing anything (onboarding's first bot). Ignored for a bot that
+   * was there already, and in a dry run.
+   */
+  intro?: boolean;
   /** Absent: the best worker (see `project_discover.best`). */
   machineId?: MachineId;
   path?: string;

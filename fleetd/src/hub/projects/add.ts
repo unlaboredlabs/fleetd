@@ -25,6 +25,7 @@ import { ExecutorError, executors, newUuid } from "../executor/index.ts";
 import { projectUpsert } from "../executor/projects.ts";
 import { fromExecutor } from "../executor/tools.ts";
 import { leads } from "../leads/index.ts";
+import { startIntro } from "./intro.ts";
 import { link } from "../link/index.ts";
 import { startNew as startApprovals } from "../project_lead/checker.ts";
 import { startLook } from "../project_lead/store.ts";
@@ -116,6 +117,7 @@ async function registerAt(
   facts: RepoFacts,
   inspect: ProjectInspect,
   addId: string | undefined,
+  intro = false,
 ): Promise<{ projectId: ProjectId; created: boolean; inspect: ProjectInspect }> {
   const path = stripSlash(given);
   const name = lastPart(path);
@@ -146,8 +148,9 @@ async function registerAt(
   // The event log keeps at most 2 KB of data; a dry-run project_add has the whole inspect.
   const data = fitAdded({ ...(addId !== undefined ? { addId } : {}), title: named, path, created, inspect });
   appendAdded(hub, m, projectId, `${named} added on ${m}: ${inspect.leadNeeds}`, data);
-  // A new bot's lead starts now, with no turn, so its first message finds it ready.
-  if (created) void leads(hub).startAhead(project);
+  // A new bot's lead starts now: on its intro turn when onboarding made it, else with no turn, so its first message
+  // finds it ready.
+  if (created) void (intro ? startIntro(hub, project) : leads(hub).startAhead(project));
   return { projectId, created, inspect };
 }
 
@@ -194,7 +197,7 @@ export async function add(hub: Hub, caller: Caller, input: ProjectAddInput, end?
     const facts = await checkout(hub, m, path);
     const inspect = await inspectCheckout(hub, facts);
     if (dryRun) return dry(m, path, inspect);
-    const added = await registerAt(hub, m, path, title, facts, inspect, undefined);
+    const added = await registerAt(hub, m, path, title, facts, inspect, undefined, input.intro === true);
     return {
       next: `${added.inspect.leadNeeds}. Write to its lead with chat_send; it starts as the bot is made.`,
       machineId: m,
@@ -213,7 +216,7 @@ export async function add(hub: Hub, caller: Caller, input: ProjectAddInput, end?
     if (target.sameRemote && input.useExisting === true) {
       const facts = await checkout(hub, m, target.path);
       const inspect = await inspectCheckout(hub, facts);
-      const added = await registerAt(hub, m, target.path, title, facts, inspect, undefined);
+      const added = await registerAt(hub, m, target.path, title, facts, inspect, undefined, input.intro === true);
       return {
         next: added.inspect.leadNeeds,
         machineId: m,
@@ -227,7 +230,7 @@ export async function add(hub: Hub, caller: Caller, input: ProjectAddInput, end?
   }
   const run = clones(hub).start();
   const path = target.path;
-  void cloneAndRegister(hub, m, repo, path, intoProject(hub, m, title, end), run);
+  void cloneAndRegister(hub, m, repo, path, intoProject(hub, m, title, end, input.intro === true), run);
   return {
     next: `Cloning into ${path} on ${m}. Follow events_wait for project.clone_progress, then project.added or project.add_failed with data.addId ${run.addId}.`,
     machineId: m,
@@ -286,7 +289,7 @@ async function create(hub: Hub, m: MachineId, input: ProjectAddInput, dryRun: bo
   path = await folderMake(hub, m, path, gitInit, false).catch(folderRefused(m, path));
   const facts = await checkout(hub, m, path);
   const inspect = await inspectCheckout(hub, facts);
-  const added = await registerAt(hub, m, path, title, facts, inspect, undefined);
+  const added = await registerAt(hub, m, path, title, facts, inspect, undefined, input.intro === true);
   return {
     next: `${added.inspect.leadNeeds}. Write to its lead with chat_send; project_repo_add adds a repo later.`,
     machineId: m,
@@ -326,10 +329,10 @@ export type CloneInto = {
   failed?(problem: ProjectProblem): void;
 };
 
-function intoProject(hub: Hub, m: MachineId, title: string | undefined, end?: CloneEnd): (path: string) => CloneInto {
+function intoProject(hub: Hub, m: MachineId, title: string | undefined, end?: CloneEnd, intro = false): (path: string) => CloneInto {
   return (path) => ({
     add: async (p, facts, inspect, addId) => {
-      const added = await registerAt(hub, m, p, title, facts, inspect, addId);
+      const added = await registerAt(hub, m, p, title, facts, inspect, addId, intro);
       try {
         end?.added(added.projectId, p);
       } catch (error) {
