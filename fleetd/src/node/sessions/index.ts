@@ -72,6 +72,7 @@ import { Health } from "./health.ts";
 import { ownHomeDir, ownHomeEnv } from "../own_homes.ts";
 import { killOrphans, killRecorded } from "./proc.ts";
 import { briefNote, compileCacheEnv, jobsEnv } from "./share.ts";
+import { hookCommand as paceHook } from "../monitor_pace.ts";
 import {
   FOLDER_NOT_EMPTY,
   FOLDER_TAKEN,
@@ -287,6 +288,7 @@ export function settingsOverlay(
   holdHook: string,
   memoryNote?: string,
   compact: Record<string, unknown[]> = {},
+  paceHook?: string,
 ): string {
   const env: Record<string, string> = { ...claude.subagentsOffSettingsEnv(), ...extraEnv };
   env.DISABLE_AUTOUPDATER = "1";
@@ -297,7 +299,11 @@ export function settingsOverlay(
     permissions: { deny: claude.ALWAYS_DISALLOWED, ...(ask.length ? { ask } : {}) },
     autoMemoryEnabled: false,
     hooks: {
-      PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: holdHook, timeout: 6 * 3600 }] }],
+      PreToolUse: [
+        { matcher: "*", hooks: [{ type: "command", command: holdHook, timeout: 6 * 3600 }] },
+        // A Monitor's lines wake the agent at most once a minute (../monitor_pace.ts).
+        ...(paceHook ? [{ matcher: "Monitor", hooks: [{ type: "command", command: paceHook, timeout: 30 }] }] : []),
+      ],
       // A process the session's memory cap killed: claude reads which and why beside the next tool result.
       ...(memoryNote
         ? Object.fromEntries(
@@ -1763,7 +1769,7 @@ export class SessionService {
     const ask = row.local.allowedOnly ? [] : claude.roleAsk(role, row.summary.runtimeMode);
     // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
     const compact = claude.compactHooks(role, role === "worker" ? this.#firstMessage(id) : undefined);
-    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn(env), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact));
+    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn(env), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd)));
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     env.FLEETD_PROJECT_ID = row.summary.projectId;

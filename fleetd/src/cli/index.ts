@@ -163,6 +163,8 @@ export async function main(argv: string[]): Promise<number> {
     if (command === "mcp-relay") return await (await import("./mcp_relay.ts")).mcpRelay(rest);
     if (command === "mcp-gateway") return await (await import("./mcp_gateway.ts")).mcpGateway(rest);
     if (command === "update-finish" && sub !== undefined) return await (await import("../update/finish.ts")).run(sub);
+    if (command === "monitor-hook") return await (await import("../node/monitor_pace.ts")).runHook(rest);
+    if (command === "monitor-pace") return await (await import("../node/monitor_pace.ts")).runPace();
     if (command === "update-hold" && sub !== undefined) return await (await import("../node/hold.ts")).runHook(sub);
     if (command === "update-claude") return await (await import("./update.ts")).runClaude();
     if (command !== undefined) {
