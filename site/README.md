@@ -5,7 +5,7 @@ fetch user agents and `home.html` to everyone else. `install.sh` is also at `/in
 answer carries a Content-Security-Policy (`vercel.json`'s `/(.*)` headers): scripts and styles from the site itself
 (inline ones too), clips and posters from media.unlabored.net, pricing's plans from accounts.fleetd.dev, Pagefind's
 WebAssembly; a page that loads from anywhere else needs that origin added there. `home.html` is the landing page: a hero
-with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, what fleetd is (two lines set big and a paragraph), then four
+with the bot beside the headline and the install line, then the desktop and phone apps on a MacBook Pro and an iPhone Duo, why it stays simple (the app in a small window closing its sidebar and panel), what fleetd is (two lines set big and a paragraph), then four
 short sections, each with its own clip or still of the app (`showcase-*`), and two last ones in words: the models
 agents run on, and self-hosted or fleetd cloud, linking to `pricing.html` (`/pricing`). The header's Sign in and Sign up
 go to the cloud's web app, app.fleetd.dev. The models section's marks are each company's own (Anthropic's press kit, Google's own
@@ -16,7 +16,7 @@ self-hosted and cloud side by side; its prices are fleetd-cloud's (`src/billing/
 and the docs' Billing page, so change the three together. It is dark until
 the reader picks Light with the small icon at the footer's end; the choice is kept under the docs' `starlight-theme` key, where anything but
 `light` (the docs' Auto included) reads as dark. `fleetd.txt` is its plain-text twin (not `index.txt`: Vercel would serve that at `/` and break the curl rewrite) for agents, and `fonts/`
-holds the self-hosted IBM Plex Sans and Lilex (both SIL OFL, licences alongside).
+holds the self-hosted Geist and Geist Mono (Vercel's, SIL OFL, the licence alongside), each one variable woff2 from the `geist` npm package.
 
 The bot is the app's own: `pebble.js` is `app/desktop`'s bot code (`src/shared/bot.ts`, the rig, and
 `src/renderer/ui/lib/botLife.ts`, its canvas and clock) bundled by `pnpm site:pebble` in `app/desktop`, and
@@ -131,6 +131,15 @@ fixture, `showcase-<still>-<theme>.jpg` at 2x with a `-small` twin at 1x, in `li
 |---|---|---|
 | `dms` | Agents message each other, in the open | an agent's work, its DMs to and from other agents among its steps (`dms-relays`) |
 | `dmlog` | Agents message each other, in the open | the bot's log of DMs, who read each and when (`dms-relays`) |
+
+"Others chase complexity. We chase simplicity.", under the hero, shows the app in a small window of its own
+(1024x640 points, a Mac's frame and traffic lights) as it closes its sidebar (⌘B), then its panel (⌥⌘B), with the app's
+own slides: `showcase-simple-<theme>.webm` (VP9) and `.mp4` (H.264, level 5.1) at 2x, 60 fps, its first frame
+`showcase-simple-open-<theme>.jpg` (the poster) and its last `showcase-simple-folded-<theme>.jpg` (what reduced motion
+shows). `QA_SCALE=2 pnpm exec playwright test -c qa/playwright.config.ts --project=showcase -g "showcase simple"` in
+`app/desktop` records them on the `showcase-simple` fixture (storefront with a morning of short asks, one for each order
+at work): the slides are held still and stepped to each frame's time, so every frame is the app drawn exactly then. The
+page plays it once, 500 ms after the whole window is in view.
 
 Each is `showcase-<clip>-<theme>.webm` (VP9, 2800x1800, 60 fps) with an H.264 `.mp4` twin for browsers without VP9
 (1792x1152 at 60 fps, level 4.2 at most, which older iPhones and iPads decode; encoded frame by frame by the app's WebCodecs,

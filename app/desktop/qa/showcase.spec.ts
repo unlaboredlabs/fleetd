@@ -758,3 +758,164 @@ for (const theme of ["light", "dark"] as const) {
     }
   });
 }
+
+// The landing page's first section after the hero (site/home.html): the app in a small window, as on a Mac (traffic
+// lights, ⌘ shortcuts), on storefront's chat (the showcase-simple fixture: a morning of short asks, no screens). The
+// sidebar closes with the app's own slide (⌘B), then the panel with its own (⌥⌘B), the chat gliding to the middle,
+// leaving the conversation alone. Every frame is the app drawn at that frame's time on one clock: the page's own
+// timeline is held still (CDP's Animation.setPlaybackRate 0) and every animation on it set to the frame's time, and
+// the page's timers (Playwright's clock: the agents' glyphs step on the app's beat) run to the same time, so the
+// glyphs keep their tempo through the slides, whatever this machine's speed. The slides are slowed to SIMPLE_MS on
+// SIMPLE_EASE: the app's take 120 ms and 220 ms on curves that do most of their way in the first frames, quick under
+// a key but, slowed, a jolt and then a crawl:
+// site/showcase-simple-<theme>.webm (VP9) and .mp4 (H.264) at the window's 2x, its first frame the poster,
+// showcase-simple-open-<theme>.jpg, and its last the still for reduced motion, showcase-simple-folded-<theme>.jpg.
+const SIMPLE = { width: 1024, height: 640 } as const;
+/** The clip's beats, in ms: the window as it is, the sidebar's slide, a breath, the panel's, the settled end. */
+const SIMPLE_MS = { open: 400, sidebar: 520, between: 140, panel: 580, end: 360 } as const;
+/** A calm ease in and out for the slowed slides: it sets off gently, travels, and comes to rest. */
+const SIMPLE_EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
+for (const theme of ["light", "dark"] as const) {
+  test(`showcase simple ${theme}`, async () => {
+    test.setTimeout(300_000);
+    if (scale !== 2) throw new Error("record the simple clip at QA_SCALE=2: the page shows it at the window's 2x");
+    const { app, page, settled, close } = await launch("showcase-simple", appMain, { realClock: true });
+    try {
+      const { now } = fixtureMeta(path.join(fixturesDir, "showcase-simple.json"));
+      await page.clock.install({ time: new Date(now ?? Date.now()) });
+      await page.reload();
+      await setView(app, page, "window", theme);
+      await show(page, "chat", `${CHAT}/agents`);
+      await settled();
+      await hideByClass(page, '[role="status"]', "Sample data, not connected", "display: none");
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "no-preference" });
+      // As the hero's shot does: a Mac's frame, its traffic lights where hiddenInset puts them, and its shortcuts.
+      await page.evaluate(() => {
+        document.documentElement.dataset["platform"] = "darwin";
+        const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top-bar-height")) || 52;
+        const lights = document.createElement("div");
+        lights.setAttribute("aria-hidden", "true");
+        lights.style.cssText = `position:fixed;z-index:2147483647;left:21px;top:${(top - 16) / 2 + 1}px;display:flex;gap:9px;pointer-events:none`;
+        for (const [fill, edge] of [["#ff5f57", "#e0443e"], ["#febc2e", "#dea123"], ["#28c840", "#1aab29"]]) {
+          const dot = document.createElement("span");
+          dot.style.cssText = `width:14px;height:14px;border-radius:50%;background:${fill};box-shadow:inset 0 0 0 .5px ${edge}`;
+          lights.append(dot);
+        }
+        document.body.append(lights);
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.textContent?.includes("Ctrl+")) n.textContent = n.textContent.replaceAll("Ctrl+", "⌘");
+      });
+      // No scroll bar: the chat's shows for a moment as the panel's leaving rewraps it, a stray line in a clip; a Mac's
+      // overlay scroll bars hide while nothing scrolls.
+      await page.addStyleTag({ content: "*::-webkit-scrollbar { display: none !important; } * { scrollbar-width: none !important; }" });
+      // The sample-data banner is hidden, but the frame still has the top row's glass sheet for it (layout.module.css
+      // .bannered): a band in a lighter tone across the window's top. Without a banner the app has none.
+      await page.evaluate(() => {
+        const row = document.querySelector("main ~ header[data-floats]");
+        const glass = [...(row?.classList ?? [])].map((c) => `.${CSS.escape(c)}`).join("");
+        if (glass === "") throw new Error("no top row to take the banner's glass from");
+        const style = document.createElement("style");
+        style.textContent = `${glass}::before { display: none !important; }`;
+        document.head.append(style);
+      });
+      const rest = async () => {
+        await page.mouse.move(2, 2);
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await settle(page);
+      };
+      await rest();
+      const shoot = () => page.screenshot({ type: "jpeg", quality: 95, caret: "hide" });
+      const frames: Buffer[] = [];
+      // One clock from here on: the page's timeline held, its timers paused, both moved a frame at a time by `tick`.
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Animation.enable");
+      await cdp.send("Animation.setPlaybackRate", { playbackRate: 0 });
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 50);
+      let clock = 0;
+      let ran = 0;
+      const tick = async () => {
+        clock += 1000 / FPS;
+        const due = Math.round(clock) - ran;
+        if (due > 0) await page.clock.runFor(due);
+        ran += due;
+        await page.evaluate((t) => {
+          const w = window as unknown as { __born?: Map<Animation, number> };
+          const born = (w.__born ??= new Map());
+          for (const a of document.getAnimations()) {
+            if (!born.has(a)) born.set(a, t - Number(a.currentTime ?? 0));
+            a.currentTime = Math.max(0, t - (born.get(a) ?? t));
+          }
+        }, clock);
+      };
+      const film = async (ms: number) => {
+        for (const end = clock + ms; clock < end - 0.5; ) {
+          await tick();
+          frames.push(await shoot());
+        }
+      };
+      // One slide: its shortcut as one key event with its modifiers on it (a held ⌘ shows the sidebar's quick-switch
+      // numbers), then what it starts moving (the side's transition, the chat's and the pill's glides) slowed to `ms`
+      // on SIMPLE_EASE. The side's fallback for a missed transitionend (useSlide's 400 ms) waits for the slower end.
+      const slide = async (key: string, alt: boolean, ms: number) => {
+        await page.evaluate(async ({ alt, mac, ms, SIMPLE_EASE }) => {
+          const w = window as unknown as { __born?: Map<Animation, number>; __set?: typeof setTimeout };
+          const set = (w.__set ??= window.setTimeout.bind(window));
+          window.setTimeout = ((f: TimerHandler, wait?: number, ...rest: unknown[]) => set(f, wait === 400 ? ms + 400 : wait, ...rest)) as typeof setTimeout;
+          const init = { key: "b", code: "KeyB", ctrlKey: !mac, metaKey: mac, altKey: alt, bubbles: true, cancelable: true };
+          const at = document.activeElement ?? document;
+          at.dispatchEvent(new KeyboardEvent("keydown", init));
+          at.dispatchEvent(new KeyboardEvent("keyup", init));
+          // React commits the key's update after the event, in a microtask: a message (not on the paused clock) comes after.
+          await new Promise<void>((done) => {
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = () => done();
+            port2.postMessage(null);
+          });
+          // The sides' slides and the app's own glides with them (the chat's rows, the composer's width), not CSS animations.
+          const moves = (a: Animation) => (a instanceof CSSTransition ? a.transitionProperty === "transform" : !(a instanceof CSSAnimation));
+          const started = document.getAnimations().filter((a) => !w.__born?.has(a) && moves(a));
+          for (const a of started) a.effect?.updateTiming({ duration: ms, easing: SIMPLE_EASE });
+          window.setTimeout = set;
+          return started.length;
+        }, { alt, mac: process.platform === "darwin", ms, SIMPLE_EASE }).then((n) => {
+          if (n === 0) throw new Error(`${key} started no slide`);
+          console.log(`simple ${theme}: ${key} moves ${String(n)} things over ${String(ms)} ms`);
+        });
+        await film(ms);
+      };
+      await film(SIMPLE_MS.open);
+      const first = frames[0];
+      if (first === undefined) throw new Error("no first frame");
+      await slide("⌘B", false, SIMPLE_MS.sidebar);
+      await film(SIMPLE_MS.between);
+      if (await page.getByRole("navigation", { name: "Sidebar" }).count()) throw new Error("the sidebar is still there after its slide");
+      await slide("⌥⌘B", true, SIMPLE_MS.panel);
+      await film(SIMPLE_MS.end);
+      if (await page.getByRole("complementary", { name: "Bot panel" }).count()) throw new Error("the panel is still there after its slide");
+      const last = frames.at(-1) ?? first;
+      const out = path.join(repo, "site", `showcase-simple-${theme}`);
+      const size = { width: SIMPLE.width * 2, height: SIMPLE.height * 2 };
+      await poster(page, first, size.width, 0.85, path.join(repo, "site", `showcase-simple-open-${theme}.jpg`));
+      await poster(page, last, size.width, 0.85, path.join(repo, "site", `showcase-simple-folded-${theme}.jpg`));
+      const mjpeg = test.info().outputPath("frames.mjpeg");
+      mkdirSync(path.dirname(mjpeg), { recursive: true });
+      writeFileSync(mjpeg, "");
+      for (const jpeg of frames) appendFileSync(mjpeg, jpeg);
+      const log = path.join(test.info().outputPath(), "vp9");
+      for (const pass of [1, 2]) {
+        const encode = spawnSync(
+          ffmpeg(),
+          ["-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(FPS), "-c:v", "mjpeg", "-i", mjpeg, "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-crf", "20", "-b:v", "0", "-pass", String(pass), "-passlogfile", log, "-g", String(2 * FPS), "-row-mt", "1", "-tile-columns", "2", "-threads", "4", "-auto-alt-ref", "1", "-lag-in-frames", "25", "-deadline", "good", "-cpu-used", pass === 1 ? "4" : "2", "-an", ...(pass === 1 ? ["-f", "webm", devNull] : [`${out}.webm`])],
+          { maxBuffer: 1 << 26 },
+        );
+        if (encode.status !== 0) throw new Error(`ffmpeg failed: ${String(encode.stderr)}`);
+      }
+      // 2048x1280 is past H.264 level 4.2's frame size: level 5.1, which every Mac and iPhone Safari runs on decodes.
+      await mp4(page, frames, size, "avc1.640033", 51, 20, 12_000_000, `${out}.mp4`);
+      console.log(`simple ${theme}: ${String(frames.length)} frames`);
+    } finally {
+      await close();
+    }
+  });
+}
+

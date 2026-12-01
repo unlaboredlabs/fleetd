@@ -299,7 +299,7 @@ try {
     const { result, exceptionDetails } = await send("Runtime.evaluate", { expression: MEASURE, awaitPromise: true, returnByValue: true });
     if (exceptionDetails) throw new Error(`measuring ${page} at ${width}px: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
     const { viewport, scroll, fonts, wide } = result.value;
-    if (!fonts.some((f) => f.startsWith("Plex"))) throw new Error(`at ${width}px ${page}'s Plex font didn't load, so its text wouldn't wrap as on fleetd.sh`);
+    if (!fonts.some((f) => f.startsWith("Geist"))) throw new Error(`at ${width}px ${page}'s Geist font didn't load, so its text wouldn't wrap as on fleetd.sh`);
     if (scroll > viewport) problems.push(`${page} at ${width}px: the page is ${scroll}px wide, wider than the ${viewport}px viewport; first past the edge: ${wide.join(", ")}`);
   }
   for (const width of STAGE_WIDTHS) problems.push(...(await stray(width)).map((p) => `home.html at ${width}px: ${p}`));

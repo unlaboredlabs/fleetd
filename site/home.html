@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- Type-led and quiet. The bot beside the headline moves, drawn by the app's own code (pebble.js, from app/desktop's
      shared/bot.ts and ui/lib/botLife.ts by `pnpm site:pebble`), and under it the desktop and phone apps sit on a
-     MacBook Pro and an iPhone Duo that opens once. Every other bot is a still pose beside the idea it stands for. IBM Plex Sans for every human sentence and Lilex for machine text, the two faces the app itself
+     MacBook Pro and an iPhone Duo that opens once. Every other bot is a still pose beside the idea it stands for. Geist for every human sentence and Geist Mono for machine text, the two faces the app itself
      renders in, so the page and the recorded app read as one document. Dark unless the reader picks Light. -->
 <html lang="en" data-theme="dark">
 <head>
@@ -55,13 +55,10 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="alternate" type="text/plain" href="/fleetd.txt" title="fleetd.sh as plain text">
-<link rel="preload" href="/fonts/plex-sans-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/fonts/plex-sans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-Regular.woff2) format("woff2");font-weight:400;font-display:swap}
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-Medium.woff2) format("woff2");font-weight:500;font-display:swap}
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-SemiBold.woff2) format("woff2");font-weight:600;font-display:swap}
-@font-face{font-family:"Lilex";src:url(/fonts/lilex-Regular.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:"Geist";src:url(/fonts/geist-sans.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(/fonts/geist-mono.woff2) format("woff2");font-weight:100 900;font-display:swap}
 
 /* Dark: the app's own dark greys, one step darker around it so a clip sits on the page as a window does. */
 :root{
@@ -85,8 +82,8 @@
   --floor:#161616;
   --floor-lit:rgba(255,255,255,.06);
   --floor-ring:rgba(255,255,255,.06);
-  --sans:"Plex",ui-sans-serif,-apple-system,"Segoe UI",sans-serif;
-  --mono:"Lilex",ui-monospace,"SF Mono",Menlo,monospace;
+  --sans:"Geist",ui-sans-serif,-apple-system,"Segoe UI",sans-serif;
+  --mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;
   --pad:clamp(20px,4.4vw,64px);
   --max:1280px;
   --snap:cubic-bezier(.2,0,0,1);
@@ -115,7 +112,7 @@
 }
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
-body{margin:0;background:var(--paper);color:var(--ink);font:400 17px/1.55 var(--sans);font-kerning:normal;-webkit-font-smoothing:antialiased}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 17px/1.5 var(--sans);letter-spacing:-.006em;font-kerning:normal;-webkit-font-smoothing:antialiased}
 a{color:inherit;text-decoration-thickness:1px;text-underline-offset:.22em;text-decoration-color:var(--rule)}
 a:hover{text-decoration-color:currentColor}
 :focus-visible{outline:2px solid var(--ink);outline-offset:3px;border-radius:2px}
@@ -125,7 +122,7 @@ p,h1,h2,figure{margin:0}
 
 /* header */
 .top{display:flex;align-items:center;justify-content:space-between;gap:24px;padding-top:24px;padding-bottom:24px}
-.mark{font-weight:600;font-size:19px;letter-spacing:-.015em;text-decoration:none}
+.mark{font-weight:600;font-size:19px;letter-spacing:-.035em;text-decoration:none}
 .nav{display:flex;align-items:center;gap:22px;font-size:14px;color:var(--grey)}
 .nav a{text-decoration:none}
 .nav a:hover{color:var(--ink)}
@@ -141,19 +138,19 @@ p,h1,h2,figure{margin:0}
 .pb{position:relative;display:block;flex:none}
 .pb canvas{position:absolute;left:-30%;top:-30%;width:160%;height:160%;pointer-events:none}
 #hero-bot{width:var(--av);height:var(--av);transform-origin:50% 92%}
-h1{font-weight:600;letter-spacing:-.04em;line-height:1;font-size:clamp(40px,5.2vw,76px);text-wrap:balance;max-width:12em}
+h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5.1vw,74px);text-wrap:balance;max-width:12em}
 .install{margin-top:clamp(28px,3.2vw,44px);max-width:38em}
 /* Two ways in, side by side as one row (stacked once it doesn't fit): the Mac app's download, then the install command. */
 .get{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 /* Download for Mac: ink on paper like Sign up, the height of the command's well. */
-.dl{display:inline-flex;align-items:center;flex:none;height:42px;padding:0 18px;border-radius:12px;background:var(--ink);color:var(--paper);font-size:15px;font-weight:500;letter-spacing:-.005em;text-decoration:none;white-space:nowrap}
+.dl{display:inline-flex;align-items:center;flex:none;height:42px;padding:0 18px;border-radius:12px;background:var(--ink);color:var(--paper);font-size:15px;font-weight:500;letter-spacing:-.012em;text-decoration:none;white-space:nowrap}
 .dl:hover{opacity:.88}
 /* The install command: one quiet surface sized to it, the prompt dim and left out of a selection, a small copy icon
    inside on the right that turns into a check once copied. */
 .cmd{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:5px 5px 5px 16px;border-radius:12px;background:var(--well);box-shadow:inset 0 0 0 1px var(--well-ring),var(--well-lift);transition:box-shadow .14s var(--snap)}
 .cmd:hover,.cmd:focus-within{box-shadow:inset 0 0 0 1px var(--well-ring-on),var(--well-lift)}
 /* Where the line doesn't fit (a phone), it breaks before "| sh", each half whole, rather than hiding its end. */
-.cmd code{display:flex;min-width:0;font:400 14px/1.5 var(--mono);font-variant-ligatures:none;letter-spacing:-.005em;color:var(--ink);overflow-x:auto;scrollbar-width:none;padding:4px 0}
+.cmd code{display:flex;min-width:0;font:400 14px/1.5 var(--mono);font-variant-ligatures:none;letter-spacing:0;color:var(--ink);overflow-x:auto;scrollbar-width:none;padding:4px 0}
 .cmd code::-webkit-scrollbar{display:none}
 .cmd .ps{color:var(--faint);margin-right:.6em;user-select:none;-webkit-user-select:none}
 .cmd .line{user-select:all;-webkit-user-select:all}
@@ -170,26 +167,25 @@ h1{font-weight:600;letter-spacing:-.04em;line-height:1;font-size:clamp(40px,5.2v
 .facts{margin-top:12px;font-size:13px;color:var(--grey)}
 
 /* sections: one idea each, a heading and up to two sentences beside its clip */
-.sec{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:28px clamp(32px,4.4vw,72px);align-items:start;padding-top:clamp(48px,6vw,88px);padding-bottom:clamp(48px,6vw,88px);background:linear-gradient(var(--rule),var(--rule)) no-repeat center top/calc(100% - 2*var(--pad)) 1px}
+.sec{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:28px clamp(32px,4.4vw,72px);align-items:start;padding-top:clamp(56px,6.5vw,96px);padding-bottom:clamp(56px,6.5vw,96px)}
 .who{display:flex;align-items:center;gap:12px;margin-bottom:22px;height:52px}
 .who .pb{width:48px;height:48px}
 .who .pair{display:flex;gap:10px}
-.sec h2{font-weight:600;font-size:clamp(28px,2.7vw,38px);line-height:1.06;letter-spacing:-.028em;text-wrap:balance;max-width:11em}
+.sec h2{font-weight:600;font-size:clamp(28px,2.7vw,38px);line-height:1.04;letter-spacing:-.034em;text-wrap:balance;max-width:11em}
 .sec p{margin-top:16px;color:var(--grey);max-width:25em;text-wrap:pretty}
 .sec .more{display:inline-block;margin-top:14px;font-size:14px;color:var(--grey)}
 .sec .more:hover{color:var(--ink)}
 /* the last section has words, not a clip: the two ways to run fleetd side by side, each a name, a price and a sentence */
-.ways{display:grid;grid-template-columns:1fr 1fr;margin-top:6px}
-.ways>div{padding:0 24px 4px 0}
-.ways>div+div{padding-left:24px;border-left:1px solid var(--rule)}
-.ways h3{margin:0;font-weight:600;font-size:19px;letter-spacing:-.012em}
+.ways{display:grid;grid-template-columns:1fr 1fr;gap:clamp(32px,4vw,56px);margin-top:6px}
+.ways>div{padding-bottom:4px}
+.ways h3{margin:0;font-weight:600;font-size:19px;letter-spacing:-.025em}
 .ways .cost{margin-top:2px;font-size:15px;color:var(--faint)}
 .ways p:not(.cost){margin-top:12px;max-width:none}
 /* the models: a row per provider, what you connect by subscription and by API key, each with its maker's mark */
 .models{width:100%;border-collapse:collapse;font-size:16px;margin-top:6px}
-.models th,.models td{text-align:left;vertical-align:middle;padding:13px 16px 13px 0;border-bottom:1px solid var(--rule)}
-.models thead th{font-weight:500;font-size:13px;color:var(--grey);padding-top:0;padding-bottom:9px}
-.models tbody th{font-weight:600;width:28%;letter-spacing:-.005em}
+.models th,.models td{text-align:left;vertical-align:middle;padding:11px 16px 11px 0}
+.models thead th{font-weight:500;font-size:13px;color:var(--grey);padding-top:0;padding-bottom:10px}
+.models tbody th{font-weight:600;width:28%;letter-spacing:-.015em}
 .models td{width:36%}
 .models .m{display:inline-flex;align-items:center;gap:10px}
 .models .mk{width:20px;height:20px;flex:none}
@@ -204,6 +200,21 @@ h1{font-weight:600;letter-spacing:-.04em;line-height:1;font-size:clamp(40px,5.2v
 .shot[data-clip] img,.shot video{aspect-ratio:14/9}
 .shot video{position:absolute;inset:0;opacity:0}
 .shot.on video{opacity:1}
+/* Its headline a contrast: the first sentence a step quieter, each on its own line. */
+.sec h2.vs{max-width:none}
+/* Each sentence on one line at desktop widths: a wider text column and a step down in size, so the window keeps most of its width. */
+@media (min-width:1001px){.sec.simple{grid-template-columns:minmax(0,4.8fr) minmax(0,7.2fr)}.sec.simple h2{font-size:clamp(28px,2.55vw,36px)}}
+.sec .vs>span{display:block}
+.sec .vs .then{color:var(--faint)}
+/* Others chase complexity. We chase simplicity: the app in a small window of its own (1024x640 points, a Mac's frame
+   and traffic lights), recorded at 2x as it closes its sidebar, then its panel, with its own slides
+   (qa/showcase.spec.ts's "showcase simple"). The window's first frame is the poster; the video plays over it once and
+   stops on its last, the folded still, which is all reduced motion shows. Rounded and shadowed as a Mac draws a window. */
+.win{position:relative;align-self:center;aspect-ratio:1024/640;border-radius:10px;overflow:hidden;background:var(--tone);box-shadow:0 0 0 1px var(--ring),0 24px 56px -22px rgba(0,0,0,.6),0 8px 18px -10px rgba(0,0,0,.35)}
+[data-theme="light"] .win{box-shadow:0 0 0 1px var(--ring),0 24px 56px -24px rgba(0,0,0,.28),0 8px 18px -10px rgba(0,0,0,.14)}
+.win picture,.win img,.win video{position:absolute;inset:0;display:block;width:100%;height:100%}
+.win .folded,.win video{opacity:0}
+.win:not([data-at]) .folded,.win video.on{opacity:1}
 .duo{display:grid;grid-template-columns:1fr 1fr;gap:clamp(12px,1.6vw,20px)}
 .duo .shot img{aspect-ratio:400/556}
 .shot.wide img{aspect-ratio:730/348}
@@ -211,16 +222,16 @@ h1{font-weight:600;letter-spacing:-.04em;line-height:1;font-size:clamp(40px,5.2v
 .shot.on:hover .play,.shot.ready .play,.play:focus-visible{opacity:1;visibility:visible}
 
 /* the philosophy: three lines set big, then the paragraph at a reading measure */
-.phil{padding-top:clamp(56px,7vw,112px);padding-bottom:clamp(64px,8vw,120px);background:linear-gradient(var(--rule),var(--rule)) no-repeat center top/calc(100% - 2*var(--pad)) 1px}
-.say{font-weight:600;font-size:clamp(30px,4.03vw,58px);line-height:1.02;letter-spacing:-.04em;text-wrap:balance}
+.phil{padding-top:clamp(64px,7.5vw,120px);padding-bottom:clamp(64px,7.5vw,120px)}
+.say{font-weight:600;font-size:clamp(30px,4.03vw,58px);line-height:1;letter-spacing:-.044em;text-wrap:balance}
 .say>span{display:block}
 .say .then{color:var(--faint)}
 /* The paragraph set large: its first sentence a step quieter than the rest. */
-.phil p{margin-top:clamp(22px,2.4vw,34px);max-width:684px;color:var(--soft);font-size:clamp(19px,1.8vw,26px);line-height:1.12;letter-spacing:-.008em;text-wrap:pretty}
+.phil p{margin-top:clamp(22px,2.4vw,34px);max-width:684px;color:var(--soft);font-size:clamp(19px,1.8vw,26px);line-height:1.16;letter-spacing:-.022em;text-wrap:pretty}
 .phil p .then{color:var(--dim)}
 .note{padding-top:8px;padding-bottom:clamp(40px,5vw,72px);font-size:13px;color:var(--faint)}
 
-.foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 24px;padding-top:20px;padding-bottom:40px;background:linear-gradient(var(--rule),var(--rule)) no-repeat center top/calc(100% - 2*var(--pad)) 1px;font-size:13px;color:var(--faint)}
+.foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 24px;padding-top:clamp(40px,5vw,64px);padding-bottom:40px;font-size:13px;color:var(--faint)}
 .foot nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
 .foot .fine{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
 .foot a{text-decoration:none}
@@ -376,12 +387,11 @@ h1{font-weight:600;letter-spacing:-.04em;line-height:1;font-size:clamp(40px,5.2v
   .models thead th:first-child{display:none}
   .models thead tr,.models tbody tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:16px}
   .models thead th{padding-right:0}
-  .models tbody th{grid-column:1/-1;width:auto;padding:14px 0 4px;border-bottom:0}
+  .models tbody th{grid-column:1/-1;width:auto;padding:14px 0 4px}
   .models .soon{display:inline;margin:0 0 0 8px}
   .models td{width:auto;padding:4px 0 14px}
   .ways{grid-template-columns:minmax(0,1fr)}
-  .ways>div,.ways>div+div{padding:0 0 18px;border-left:0}
-  .ways>div+div{padding-top:18px;border-top:1px solid var(--rule)}
+  .ways{gap:28px}
   .lockup{grid-template-columns:minmax(0,1fr);--av:112px;gap:20px;padding-left:0}
   .nav{gap:14px}
   .nav .gh{display:none}
@@ -477,6 +487,27 @@ h1{font-weight:600;letter-spacing:-.04em;line-height:1;font-size:clamp(40px,5.2v
       </div>
     </div>
   </div>
+</section>
+
+<!-- Why fleetd stays small: others chase complexity, fleetd chases simplicity. The app in a small window closes its
+     sidebar, then its panel, leaving the chat (qa/showcase.spec.ts's "showcase still simple"), 500 ms after the whole of it is in view. -->
+<section class="w sec simple" aria-labelledby="simple">
+  <div>
+    <h2 id="simple" class="vs"><span class="then">Others chase complexity.</span> <span>We chase simplicity.</span></h2>
+    <p>Most agent tools keep adding features until the whole app is bloated, and you spend your time learning it. We believe simplicity ships faster.</p>
+  </div>
+  <figure class="win" id="less">
+    <script>if(!matchMedia("(prefers-reduced-motion: reduce)").matches)document.getElementById("less").dataset.at="open"</script>
+    <picture class="open">
+      <source data-light srcset="/showcase-simple-open-light.jpg" media="not all">
+      <img src="/showcase-simple-open-dark.jpg" width="2048" height="1280" decoding="async" alt="">
+    </picture>
+    <picture class="folded">
+      <source data-light srcset="/showcase-simple-folded-light.jpg" media="not all">
+      <img src="/showcase-simple-folded-dark.jpg" width="2048" height="1280" decoding="async" alt="The fleetd app in a small window, on storefront’s chat with the sidebar and the panel closed: you asked to let shoppers filter search by price, and the lead answered that #229 adds the filter, now in review; gift cards should apply before tax, and two writers are on it with a reviewer on the tax; will German orders still go through, and a verifier is placing a test order now. Under it, a capsule says eleven agents are at work, over the box to message the lead.">
+    </picture>
+    <video muted playsinline preload="none" disablepictureinpicture tabindex="-1" aria-hidden="true" data-dark-webm="/showcase-simple-dark.webm" data-dark-mp4="/showcase-simple-dark.mp4" data-light-webm="/showcase-simple-light.webm" data-light-mp4="/showcase-simple-light.mp4"></video>
+  </figure>
 </section>
 
 <!-- What fleetd is, against what else there is: one lead for the whole team. -->
@@ -1224,6 +1255,42 @@ var fleetdMedia={};
     }, { threshold: [0, 0.99, 1] });
     watch.observe(duo);
     calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); opened(); } });
+  }
+
+  // ---- Others chase complexity. We chase simplicity: the window closes its sidebar, then its panel, once, 500 ms after
+  // the whole of it is in view (on load too, when it already is), as a video over its poster: the one for the theme,
+  // VP9 where the browser is sure of it, else H.264. It stops on its last frame, the folded still, which takes over once
+  // it ends, fails or stalls, or the theme changes. With reduced motion it is folded from the start.
+  {
+    const win = document.getElementById("less");
+    if (win.dataset.at === "open") {
+      const video = win.querySelector("video");
+      const folded = () => { delete win.dataset.at; video.classList.remove("on"); video.removeAttribute("src"); video.load(); };
+      const play = () => {
+        const kind = video.canPlayType('video/webm; codecs="vp9"') === "probably" ? "Webm" : "Mp4";
+        video.src = video.dataset[fleetdTheme.get() + kind];
+        // 4 s to start; once it plays, a stall of a second. With nothing loaded yet, play() fires `waiting` at once,
+        // so only a stall after the first frame counts.
+        let playing = false, stall;
+        const late = setTimeout(folded, 4000);
+        video.addEventListener("playing", () => { playing = true; clearTimeout(late); clearTimeout(stall); video.classList.add("on"); });
+        video.addEventListener("waiting", () => { if (playing) { clearTimeout(stall); stall = setTimeout(folded, 1000); } });
+        video.addEventListener("ended", () => { clearTimeout(late); clearTimeout(stall); delete win.dataset.at; }, { once: true });
+        video.addEventListener("error", folded, { once: true });
+        video.muted = true;
+        video.play().catch(folded);
+      };
+      const watch = new IntersectionObserver((es) => {
+        if (es[es.length - 1].intersectionRatio < 0.99) return;
+        watch.disconnect();
+        const start = performance.now();
+        const ready = document.readyState === "complete" ? Promise.resolve() : new Promise((done) => addEventListener("load", done, { once: true }));
+        ready.then(() => setTimeout(play, Math.max(0, 500 - (performance.now() - start))));
+      }, { threshold: [0, 0.99, 1] });
+      watch.observe(win);
+      calm.addEventListener("change", () => { if (calm.matches) { watch.disconnect(); folded(); } });
+      addEventListener("fleetdtheme", folded);
+    }
   }
 
   // ---- Copy: the clipboard where the page may use it, else the command selected and copied the old way.

@@ -13,6 +13,12 @@ Pricing:     https://fleetd.sh/pricing
 GitHub:      https://github.com/unlaboredlabs/fleetd
 
 
+OTHERS CHASE COMPLEXITY. WE CHASE SIMPLICITY.
+Most agent tools keep adding features until the whole app is bloated, and you
+spend your time learning it. We believe simplicity ships faster.
+Clip: showcase-simple-dark.webm, showcase-simple-light.webm (the app in a small
+window closing its sidebar, then its panel). Still: showcase-simple-folded-dark.jpg.
+
 OTHER TOOLS GIVE DEVELOPERS MORE THREADS. FLEETD GIVES THE WHOLE TEAM ONE LEAD AGENT.
 fleetd puts one lead on each project. It orchestrates thousands of agents,
 can land changes on its own and learns from all requests, retaining all
