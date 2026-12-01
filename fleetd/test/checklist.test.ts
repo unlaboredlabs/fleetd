@@ -240,3 +240,26 @@ test("a person takes items off; an agent key may not", async () => {
   expect(last?.data).toMatchObject({ by: "human:Ada's phone", done: 0, total: 1 });
   done();
 });
+
+test("the lead's answer lists what is open and what the call changed; items done before it by id only", () => {
+  const { hub, clock, done } = testHub(Date.parse("2026-10-14T17:46:40Z"));
+  answer(hub, lead, call({ items: [{ text: "Old win", state: "done" }, { text: "Older win", state: "done" }, { text: "Next" }] }));
+  clock.ms += 60_000;
+  const wrote = answer(hub, lead, call({ items: [{ id: 3, state: "done" }, { text: "Then" }] }));
+  // Item 3 just finished: shown; 1 and 2 were done before: by id only.
+  expect(shape(wrote.items)).toEqual([
+    [3, "done", "Next"],
+    [4, "todo", "Then"],
+  ]);
+  expect(wrote.doneIds).toEqual([1, 2]);
+  expect(String(wrote.next)).toBe("The human sees it in the panel's Checklist tab. Items done before this call are in doneIds, by id only.");
+  // A done item can still be changed by its id, and then shows again.
+  clock.ms += 60_000;
+  const reopened = answer(hub, lead, call({ items: [{ id: 1, state: "todo" }] }));
+  expect(shape(reopened.items)).toEqual([
+    [1, "todo", "Old win"],
+    [4, "todo", "Then"],
+  ]);
+  expect(reopened.doneIds).toEqual([2, 3]);
+  done();
+});
