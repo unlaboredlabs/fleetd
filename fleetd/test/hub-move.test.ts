@@ -47,6 +47,8 @@ function fakeCloud() {
     /** Each DELETE's body: why the upload was given up. */
     dropBodies: [] as unknown[],
     begin: { pieceBytes: 4096 } as { pieceBytes: number; maxBytes?: number; migrations?: string[] },
+    /** Called as each poll of a started run is answered, before it is. */
+    onRun: undefined as (() => void) | undefined,
     outcome: { state: "done", summary: { machines: [] as { machineId: string; name: string }[], skipped: [] as string[] } } as Record<string, unknown>,
     joined: new Set<string>(),
     minted: 0,
@@ -103,7 +105,11 @@ function fakeCloud() {
       c.runState = "failed";
       return json(204);
     }
-    if (route.startsWith("GET /transfer/v1/runs/")) return json(200, c.runState === "uploading" ? { runId: RUN, state: "uploading" } : { runId: RUN, ...c.outcome });
+    if (route.startsWith("GET /transfer/v1/runs/")) {
+      if (c.runState === "uploading") return json(200, { runId: RUN, state: "uploading" });
+      c.onRun?.();
+      return json(200, { runId: RUN, ...c.outcome });
+    }
     if (route.endsWith("/rejoin")) {
       const machines = ((c.outcome.summary as { machines?: { machineId: string; name: string }[] })?.machines ?? []).map((m) => ({
         ...m,
@@ -376,6 +382,16 @@ test("the upload says how far it is, piece by piece, out of the whole file", asy
   expect(seen.map((m) => m.progress!.done)).toEqual(seen.map((_, i) => i * 4096));
   // Once it ends there is nothing in progress to say.
   expect(mover(k.o.hub).status().progress).toBeUndefined();
+});
+
+test("once uploaded, the move doesn't keep the upload's full bar while the cloud loads", async () => {
+  const k = await kit();
+  const seen: HubMove[] = [];
+  k.cloud.c.onRun = () => seen.push(mover(k.o.hub).status());
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.map((m) => [m.phase, m.progress])).toEqual(seen.map(() => ["loading", undefined]));
 });
 
 test("a failure is kept across a restart until the next Move or Undo", async () => {
