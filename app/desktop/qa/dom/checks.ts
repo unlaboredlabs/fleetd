@@ -712,7 +712,9 @@ function avatarRows(): (AvatarRow & { el: Element })[] {
         if (sibling === child || sibling.contains(el)) continue;
         const r = sibling.getBoundingClientRect();
         if (r.left < a.right - 1 || r.left > a.right + AVATAR_GAP || r.bottom <= a.top || r.top >= a.bottom) continue;
+        // A line of them beside the picture itself: a neighbour's name under its own picture (pins side by side) isn't.
         words = linesIn(sibling);
+        if (!words.some((w) => w.rect.left >= a.right - 1 && w.rect.top < a.bottom && w.rect.bottom > a.top)) words = [];
         if (words.length > 0) break;
       }
     }

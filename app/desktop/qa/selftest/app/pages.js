@@ -21,6 +21,7 @@ const pages = {
     <div class="case icon-row two"><span class="tile"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor"/></svg></span><div><div>A name</div><div class="quiet">and its line under it</div></div></div>
     <div class="case avatar-row"><span class="avatar" data-avatar="letters"></span><span>A person, one line</span></div>
     <div class="case avatar-row"><span class="avatar" data-avatar="letters"></span><div><div>A person <span class="quiet">you</span></div><div class="quiet">and their devices under it</div></div></div>
+    <div class="case avatar-tiles">${["Ada", "billing", "Grace"].map((n) => `<div><button class="tile"><span class="avatar" data-avatar="letters"></span><span>${n}</span></button></div>`).join("")}</div>
     <div class="case icon-row spread"><span>A label</span><button class="plus" aria-label="Add"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor"/></svg></button></div>
     <div class="case icon-row spread"><div><div>A name</div><div class="quiet">and its line under it</div></div><button class="plus" aria-label="More"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor"/></svg></button></div>
     <p class="case">A dialog title<span class="sr-only">read aloud to screen readers only, far longer than its one pixel box</span></p>

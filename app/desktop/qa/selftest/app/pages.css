@@ -119,3 +119,28 @@ pre, code, .mono { font-family: monospace; }
 .avatar-row.high {
   align-items: flex-start;
 }
+/* Pictures side by side, each with its name under it (the sidebar's pins): no words beside a picture. */
+.avatar-tiles {
+  display: flex;
+}
+.avatar-tiles > div {
+  display: flex;
+  justify-content: center;
+}
+.avatar-tiles .tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 2px;
+  border: none;
+  background: transparent;
+  font: inherit;
+}
+.avatar-tiles .avatar {
+  display: block;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: #30b0c7;
+}
