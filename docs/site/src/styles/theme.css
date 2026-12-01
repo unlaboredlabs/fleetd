@@ -1,12 +1,9 @@
 /* Plain, dense product docs after capy.ai's: neutral greys, a 15 px body, a small heading scale, tight rhythm, a
    compact sidebar, and framed tables, code and callouts. No coloured edges; hairlines and fills do the separating.
-   The faces are the landing page's sans and mono (IBM Plex Sans, Lilex) at fleetd.sh/fonts, outside the docs' base,
-   so `npm run dev` falls back to system faces. */
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-Regular.woff2) format("woff2");font-weight:400;font-display:swap}
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-Medium.woff2) format("woff2");font-weight:500;font-display:swap}
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-SemiBold.woff2) format("woff2");font-weight:600 700;font-display:swap}
-@font-face{font-family:"Lilex";src:url(/fonts/lilex-Regular.woff2) format("woff2");font-weight:400;font-display:swap}
-@font-face{font-family:"Lilex";src:url(/fonts/lilex-Medium.woff2) format("woff2");font-weight:500 700;font-display:swap}
+   The faces are the apps' sans and mono, Geist and Geist Mono (OFL, public/fonts/OFL-Geist.txt): Vercel's variable
+   woff2 files, one per family for every weight, served from the docs' own base so `npm run dev` draws them too. */
+@font-face{font-family:"Geist";src:url(/fonts/Geist-Variable.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(/fonts/GeistMono-Variable.woff2) format("woff2");font-weight:100 900;font-display:swap}
 
 /* Dark. Starlight's scale runs from --sl-color-white (headings) to --sl-color-black (the page). */
 :root {
@@ -37,8 +34,8 @@
   --fd-warn: #f0a050;
   --fd-shade: rgba(255, 255, 255, 0.2);
 
-  --sl-font: "Plex";
-  --sl-font-mono: "Lilex";
+  --sl-font: "Geist", system-ui, sans-serif;
+  --sl-font-mono: "Geist Mono", ui-monospace, monospace;
   --sl-text-body: 0.9375rem;
   --sl-text-h1: 1.5rem;
   --sl-text-h2: 1.125rem;
