@@ -139,7 +139,7 @@ describe("the Claude step", () => {
   it("is done once Claude reaches the agents: the hub's key, a subscription the leads run on, a computer's own login", () => {
     expect(claudeStepOf({ ...facts, hubKey: "works", leadsRunOn: "account" })).toEqual({ at: "done", what: "API key" });
     expect(claudeStepOf({ ...facts, leadsRunOn: "account" })).toEqual({ at: "done", what: "Claude subscription" });
-    expect(claudeStepOf({ ...facts, ready: "devbox", hosted: false, joined: true })).toEqual({ at: "done", what: "devbox" });
+    expect(claudeStepOf({ ...facts, ready: "devbox", hosted: false, joined: true })).toEqual({ at: "done", what: "Logged in on devbox" });
   });
 
   // S1: a made-up key was saved and ticked "API key"; the first message then met Claude's refusal.

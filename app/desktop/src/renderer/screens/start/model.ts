@@ -250,7 +250,7 @@ export const claudeStepOf = (f: ClaudeFacts): ClaudeStep => {
 /** The step as it is with no key of the hub's: each place's own way in. */
 const claudeWithoutKey = (f: ClaudeFacts): ClaudeStep =>
   f.ready !== null
-    ? { at: "done", what: f.ready }
+    ? { at: "done", what: `Logged in on ${f.ready}` }
     : f.hosted && f.leadsRunOn === "account"
       ? { at: "done", what: "Claude subscription" }
       : f.login !== null && f.joined
