@@ -28,6 +28,7 @@ import {
   type AuthResult,
   type KeptHub,
   type SignInPorts,
+  type WorkspaceChoice,
 } from "./account";
 import { billingShown, type BillingState } from "../billing";
 import { deleteTeamShown } from "../team";
@@ -90,6 +91,80 @@ describe("in several teams", () => {
     expect(shownAfterSignIn(hubs, out.picked)?.hubName).toBe("lab");
     // No pick: the first team, as before.
     expect(shownAfterSignIn(hubs, undefined)?.hubName).toBe("acme");
+  });
+});
+
+describe("fleetd's own workspace picker", () => {
+  const picking = (choose: (list: readonly WorkspaceChoice[], picked: string | undefined) => string | undefined) => {
+    const seen: { list: readonly WorkspaceChoice[]; picked: string | undefined; email: string }[] = [];
+    const ask: AfterSignInAsk = {
+      ...answering(),
+      pickWorkspace: (email, list, picked) => {
+        seen.push({ email, list, picked });
+        return Promise.resolve(choose(list, picked));
+      },
+    };
+    return { ask, seen };
+  };
+
+  it("in two workspaces: each told apart, the one used last first and preselected, and the one chosen opens", async () => {
+    const acmeUrl = await fake.team("acme", ["ada@example.com"]);
+    const labUrl = await fake.team("lab", ["ada@example.com"]);
+    fake.titles.set("acme", "Weishang Lu's workspace");
+    fake.about.set("acme", { bots: 0, people: 1, joinedMs: Date.now() - 60 * 60_000, made: true });
+    fake.about.set("lab", { bots: 3, people: 4, usedMs: Date.now() - 5 * 60_000 });
+    fake.pickNext = "lab";
+    const { ask, seen } = picking((list) => list[1]?.hub);
+    const out = await signInAsking(ports("ada@example.com"), ask);
+    if (!out.ok) throw new Error("not signed in");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.email).toBe("ada@example.com");
+    expect(seen[0]!.picked).toBe(labUrl);
+    expect(seen[0]!.list.map((w) => [w.name, w.hub, w.bots, w.people])).toEqual([
+      ["lab", labUrl, 3, 4],
+      ["Weishang Lu's workspace", acmeUrl, 0, 1],
+    ]);
+    // The second chosen: it opens, not the one used last.
+    expect(out.picked).toBe(acmeUrl);
+    const { hubs } = afterSignIn([], out.teams);
+    expect(shownAfterSignIn(hubs, out.picked)?.hubName).toBe("Weishang Lu's workspace");
+  });
+
+  it("closed without choosing: the one used last stays", async () => {
+    await fake.team("acme", ["ada@example.com"]);
+    const labUrl = await fake.team("lab", ["ada@example.com"]);
+    fake.pickNext = "lab";
+    const out = await signInAsking(ports("ada@example.com"), picking(() => undefined).ask);
+    expect(out).toMatchObject({ ok: true, picked: labUrl });
+  });
+
+  it("none used yet: the one with bots first, preselected", async () => {
+    const acmeUrl = await fake.team("acme", ["ada@example.com"]);
+    await fake.team("zed", ["ada@example.com"]);
+    fake.about.set("acme", { bots: 0 });
+    fake.about.set("zed", { bots: 2 });
+    const { ask, seen } = picking(() => undefined);
+    await signInAsking(ports("ada@example.com"), ask);
+    expect(seen[0]!.list.map((w) => w.name)).toEqual(["zed", "acme"]);
+    expect(seen[0]!.picked).toBe(seen[0]!.list[0]!.hub);
+    expect(seen[0]!.list[1]!.hub).toBe(acmeUrl);
+  });
+
+  it("in one workspace: no picker", async () => {
+    await fake.team("acme", ["ada@example.com"]);
+    const { ask, seen } = picking(() => undefined);
+    expect(await signInAsking(ports("ada@example.com"), ask)).toMatchObject({ ok: true });
+    expect(seen).toEqual([]);
+  });
+
+  it("a workspace that can't be read still lists, by its name and address", async () => {
+    await fake.team("acme", ["ada@example.com"]);
+    const labUrl = await fake.team("lab", ["ada@example.com"]);
+    const unread = ports("ada@example.com");
+    const ask = picking(() => undefined);
+    await signInAsking({ ...unread, fetch: (url, init) => (url.endsWith("/accounts/v1/team") && url.startsWith(labUrl) ? Promise.reject(new Error("offline")) : fetch(url, init)) }, ask.ask);
+    const lab = ask.seen[0]!.list.find((w) => w.hub === labUrl);
+    expect(lab).toEqual({ name: "lab", hub: labUrl, address: new URL(labUrl).host });
   });
 });
 

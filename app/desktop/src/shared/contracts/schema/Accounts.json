@@ -289,7 +289,7 @@
           "type": "string"
         },
         "picked": {
-          "description": "The id of the team the person picked on the sign-in page, when they are in several (one of `teams`): the app opens it first.",
+          "description": "The id of the team the person used last (as the cloud last saw them in it, or picked it on fleetd's own workspace picker), when they are in several and have used one (one of `teams`): the app opens it first, and its workspace picker preselects it.",
           "maxLength": 64,
           "minLength": 1,
           "type": "string"
@@ -385,6 +385,58 @@
       },
       "required": [
         "deleted"
+      ],
+      "type": "object"
+    },
+    "AccountsTeamInfoOutput": {
+      "description": "GET /accounts/v1/team on the team's own address, with any person's device key (and as `/t/<team>/accounts/v1/team` with the web app's session): the team as its people see it, and what the workspace picker after sign-in says of it (`bots` and `people` absent from a cloud older than the picker). POST `{ name }` there renames it (an owner's or admin's key).",
+      "properties": {
+        "address": {
+          "description": "Its address: `<name>.<base>`, e.g. `acme.fleetd.dev`.",
+          "maxLength": 253,
+          "type": "string"
+        },
+        "bots": {
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Its bots: 0 is a new, empty workspace."
+        },
+        "canRename": {
+          "description": "Whether the caller may rename it (an owner or admin).",
+          "type": "boolean"
+        },
+        "joinedMs": {
+          "description": "When the caller came into it (made it, or joined), in ms since the epoch.",
+          "minimum": 0,
+          "type": "number"
+        },
+        "made": {
+          "description": "True: the caller made it; false: they joined it.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "What its people call it: its title, else its address's name.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "people": {
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Its people still in it, the caller among them."
+        },
+        "usedMs": {
+          "description": "When the caller last used it (the app in use there, or picked on the workspace picker), in ms since the epoch. Absent: not used since the cloud began keeping it.",
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "address",
+        "canRename",
+        "name"
       ],
       "type": "object"
     },

@@ -341,7 +341,7 @@ export class CloudAccount {
         }),
       );
     }
-    // The team picked on the sign-in page opens first.
+    // The team used last opens first; in several, the workspace picker (shell/WorkspacePicker.tsx) asks which next.
     const pick = answer.picked === undefined ? undefined : answer.teams.find((t) => t.id === answer.picked);
     const pickedAt = pick === undefined ? null : teamOrigin(pick.url, config.accountsUrl, this.#ports.local);
     const picked = pickedAt === null ? undefined : this.#ports.heldAt(pickedAt)?.id;

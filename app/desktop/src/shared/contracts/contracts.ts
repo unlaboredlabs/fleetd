@@ -136,6 +136,9 @@ export const ACCOUNTS_ACCOUNT_DELETE_PATH = "/accounts/v1/account/delete";
 /** What deleting the person's account would take, read before asking, on the same addresses as ACCOUNTS_ACCOUNT_DELETE_PATH: GET answers `{ email, deletes: [{ name, plan }], leaves: [name], blocked: [name] }`; non-empty `blocked` (the only owner of a workspace with other members) means the delete is refused `sole_owner`. */
 export const ACCOUNTS_ACCOUNT_PATH = "/accounts/v1/account";
 
+/** The team as its people see it, on the team's own address with any person's device key: GET answers AccountsTeamInfoOutput, POST `{ name }` renames it. */
+export const ACCOUNTS_TEAM_INFO_PATH = "/accounts/v1/team";
+
 /** A team deleted for good by its owner, on the team's own address with an owner's device key (and as `/t/<team>/accounts/v1/team/delete` with the web app's session): POST `{ name }`, the team's name typed again. */
 export const ACCOUNTS_TEAM_DELETE_PATH = "/accounts/v1/team/delete";
 /** A new empty workspace owned by the person, asked on any team's own address with their device key (and as `/t/<team>/accounts/v1/workspaces` with the web app's session): POST `{ name? }`, answered `{ team }` as POST /v1/app/team answers (the web app's with no pairing code: its session is paired in already). Refused `workspace_cap`, `rate_limited`, `forbidden`, `invalid`. */
@@ -249,7 +252,7 @@ export type AccountsSignInOutput = {
   invitations?: AccountsInvitation[];
   /** Makes a team of the person's own when sent to POST /v1/app/team: offered only to someone in no team of their own (one who came by an invitation), one use, 15 minutes; each sign-in answers a fresh one. */
   make?: string;
-  /** The id of the team the person picked on the sign-in page, when they are in several (one of `teams`): the app opens it first. */
+  /** The id of the team the person used last (as the cloud last saw them in it, or picked it on fleetd's own workspace picker), when they are in several and have used one (one of `teams`): the app opens it first, and its workspace picker preselects it. */
   picked?: string;
   /** WorkOS's session id, which sign-out ends. The app keeps it and the email, nothing else of WorkOS. */
   sessionId: string;
@@ -286,6 +289,26 @@ export type AccountsTeamDeleteInput = {
 /** 200: the team is deleted; the name it went by. */
 export type AccountsTeamDeleteOutput = {
   deleted: string;
+};
+
+/** GET /accounts/v1/team on the team's own address, with any person's device key (and as `/t/<team>/accounts/v1/team` with the web app's session): the team as its people see it, and what the workspace picker after sign-in says of it (`bots` and `people` absent from a cloud older than the picker). POST `{ name }` there renames it (an owner's or admin's key). */
+export type AccountsTeamInfoOutput = {
+  /** Its address: `<name>.<base>`, e.g. `acme.fleetd.dev`. */
+  address: string;
+  /** Its bots: 0 is a new, empty workspace. */
+  bots?: number;
+  /** Whether the caller may rename it (an owner or admin). */
+  canRename: boolean;
+  /** When the caller came into it (made it, or joined), in ms since the epoch. */
+  joinedMs?: number;
+  /** True: the caller made it; false: they joined it. */
+  made?: boolean;
+  /** What its people call it: its title, else its address's name. */
+  name: string;
+  /** Its people still in it, the caller among them. */
+  people?: number;
+  /** When the caller last used it (the app in use there, or picked on the workspace picker), in ms since the epoch. Absent: not used since the cloud began keeping it. */
+  usedMs?: number;
 };
 
 /** POST /v1/app/team: a team of the person's own, by the make value the sign-in answered. No auth header. */

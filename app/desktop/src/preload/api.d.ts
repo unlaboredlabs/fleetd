@@ -5,7 +5,7 @@ import type { CallOutcome, ConnectOutcome, DownloadOutcome, DropInfo, HubError, 
 import type { HubColor, HubEntry, HubId, PairTarget } from "../shared/hubs";
 import type { LimitOf } from "../shared/billing";
 import type { SigninChange } from "../shared/signin";
-import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
+import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
 import type { ChatScope, ClaudeAccountRequest, ErrorReport, FileRequest, GithubAppRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacPane, MacRedeemOutcome, MacRedeemRequest, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
@@ -211,6 +211,8 @@ export interface FleetdApi {
     connectComputer(hub: HubId): Promise<ConnectComputerOutcome>;
     /** Every cloud workspace this app holds a key for, each with whether it takes a move now: no new sign-in. Never rejects. */
     moveTargets(): Promise<MoveTarget[]>;
+    /** The account's workspaces in this app for the picker after sign-in, each read with this app's key there, in the pickers' order. Never rejects. */
+    workspaces(): Promise<WorkspaceChoice[]>;
     /** Moves hub `from` into the team `to`: main hands `from` the team's address and this device's key there. Never rejects. */
     move(from: HubId, to: HubId): Promise<MoveOutcome>;
     /** A cloud team's open invites by email; refused for a hub that didn't come with the account. Never rejects. */

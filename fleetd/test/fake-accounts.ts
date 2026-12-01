@@ -139,7 +139,7 @@ export class FakeAccounts {
   readonly signIns: AccountsSignInInput[] = [];
   /** The next sign-in's answer instead of the real one: a refusal such as a 429. */
   refuseNext: { status: number; failure: AccountsFailure } | null = null;
-  /** The team (by name) the next sign-in says was picked on WorkOS's page, as a person in several picks one. */
+  /** The team (by name) the next sign-in answers as `picked`: the one the person used last. */
   pickNext: string | null = null;
   /** App Review's demo sign-in: its address, code and team (by name); null, off. */
   demo: { email: string; code: string; team: string } | null = null;
@@ -168,6 +168,8 @@ export class FakeAccounts {
   readonly deleted: string[] = [];
   /** Each team's title, as its people named it (GET and POST /accounts/v1/team); none: its name, the address's. */
   readonly titles = new Map<string, string>();
+  /** What else each team's GET /accounts/v1/team answers, by name, as the cloud's picker reads it (bots, usedMs, …). */
+  readonly about = new Map<string, Record<string, unknown>>();
   /** The teams on a plan, by name: deleting an account that takes one stops it. */
   readonly plans = new Set<string>();
   /** People removed from their team since: their next sign-in makes them none. */
@@ -474,7 +476,7 @@ export class FakeAccounts {
       if (title === "" || title.length > 64) return fail(res, 400, { code: "invalid", message: "Name the workspace in 1 to 64 characters." });
       this.titles.set(name, title);
     }
-    send(res, 200, { name: this.titles.get(name) ?? name, address: team.url, canRename });
+    send(res, 200, { name: this.titles.get(name) ?? name, address: team.url, canRename, ...this.about.get(name) });
   }
 
   /** POST ACCOUNTS_TEAM_DELETE_PATH, in fleetd-cloud's words (src/accounts/accounts.ts `deleteTeam`). */

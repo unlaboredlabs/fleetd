@@ -39,6 +39,7 @@ import { pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
 import { HubContext, HubStoreContext, SessionContext, type ChatsParams, type HubContextValue, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
 import { pushDeps, useTappedRoute } from "./src/notifications";
 import { NotifyAsk } from "./src/screens/NotifyAsk";
+import { WorkspacePickerSheet } from "./src/screens/WorkspacePicker";
 import { DEVICE } from "./src/device";
 import { pinStoreFor, sectionStoreFor } from "./src/prefsStore";
 import { sameHub } from "./src/devices";
@@ -306,6 +307,8 @@ export default function App() {
           />
         )}
         </Caught>
+        {/* A sign-in's workspace picker, on the first screen or from Settings alike. */}
+        <WorkspacePickerSheet />
       </View>
     </SafeAreaProvider>
     </KeyboardProvider>

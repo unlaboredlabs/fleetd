@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { readBilling, type BillingState, type LimitOf } from "../../shared/billing";
 import { readSignin, type SigninChange, type SigninState } from "../../shared/signin";
-import type { Arrival, BillingCapOutcome, BillingLimitOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, BillingOpenOutcome, BillingOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
+import type { Arrival, BillingCapOutcome, BillingLimitOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, BillingOpenOutcome, BillingOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
 import type { AccountsInvite } from "../../shared/contracts";
 import type { Cloud } from "./index";
 
@@ -160,6 +160,10 @@ export class FixtureCloud implements Cloud {
       ...(made === undefined ? {} : { made }),
       ...(maxBytes === undefined ? {} : { maxBytes }),
     })));
+  }
+
+  workspaces(): Promise<WorkspaceChoice[]> {
+    return Promise.resolve([]);
   }
 
   move(): Promise<MoveOutcome> {

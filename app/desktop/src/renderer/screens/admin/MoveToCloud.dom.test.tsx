@@ -162,7 +162,7 @@ it("already signed in, the sheet lists the workspaces with the app's own keys an
   const now = Date.now();
   targets = [
     { hub: "h2", name: "Weishang Lu's workspace", address: "weishang-2.fleetd.dev", bots: 0, people: 1, joinedMs: now - 3 * 3600_000, made: true, takes: "yes" },
-    { hub: "h1", name: "weishang", address: "weishang.fleetd.dev", bots: 4, people: 2, usedMs: now - 60_000, takes: "has_data" },
+    { hub: "h1", name: "weishang", address: "weishang.fleetd.dev", bots: 4, people: 2, usedMs: now - 5 * 60_000, takes: "has_data" },
   ];
   await render(<MoveSheet onClose={() => undefined} />);
   expect(button("Sign in to fleetd cloud")).toBeUndefined();
@@ -173,7 +173,7 @@ it("already signed in, the sheet lists the workspaces with the app's own keys an
   // One with bots says why it can't take this one, and can't be picked.
   expect(full?.disabled).toBe(true);
   expect(full?.textContent).toContain("Has bots or data");
-  expect(full?.textContent).toContain("4 bots · 2 people · Used 1 min ago");
+  expect(full?.textContent).toContain("4 bots · 2 people · Used 5 min ago");
   await click("Move");
   expect(signIns).toBe(0);
   expect(moved.map(([, to]) => to)).toEqual(["h2"]);

@@ -13,7 +13,7 @@ export interface SignedIn {
   readonly invitations: AccountsInvitation[];
   /** Makes a team of the person's own (POST /v1/app/team), offered to someone in no team of their own. */
   readonly make?: string;
-  /** The team picked on the sign-in page (one of `teams`, by id): the app opens it first. */
+  /** The team the person used last (one of `teams`, by id): the app opens it first, and its picker preselects it. */
   readonly picked?: string;
 }
 

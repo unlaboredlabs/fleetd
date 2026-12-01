@@ -409,6 +409,8 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       connectComputer: () => Promise.resolve({ ok: false, message: "Run the line below in a terminal on the computer." }),
       // A hub moves to the cloud from the desktop app, which is where a self-hosted hub is.
       moveTargets: () => Promise.resolve([]),
+      // The web picks its workspace on the cloud's own page after sign-in (fleetd-cloud src/web/pick.ts).
+      workspaces: () => Promise.resolve([]),
       move: () => Promise.resolve({ ok: false, message: NEEDS_DESKTOP }),
       invites: (hub): Promise<InvitesOutcome> => {
         const team = keyed(hub);

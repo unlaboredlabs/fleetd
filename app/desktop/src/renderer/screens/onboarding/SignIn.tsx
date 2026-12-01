@@ -11,6 +11,7 @@ import type { PairFailure } from "../../../shared/pairing";
 import { Bot, Button, copyText, Text, toast } from "../../ui";
 import { DeleteAccountDialog } from "../settings/DeleteAccountDialog";
 import { openHub } from "../shell/sidebarLayout";
+import { askWorkspace } from "../shell/WorkspacePicker";
 import { refreshCloud } from "./cloud";
 import s from "./signin.module.css";
 
@@ -101,8 +102,10 @@ export function useSignIn(onSignedIn?: (out: FinishOutcome & { ok: true }) => vo
         void refreshCloud();
         if (out.ok) {
           missed = out.teams.filter((t): t is TeamOutcome & { ok: false } => !t.ok);
-          // The team picked on the sign-in page is the one on screen, not the first listed.
+          // The workspace used last is the one on screen, not the first listed; with more than one connected, fleetd's own
+          // picker asks which (it preselects that one, and closing it leaves it open).
           if (out.picked !== undefined) openHub(out.picked);
+          askWorkspace({ email: out.email, picked: out.picked }, out.teams.filter((t) => t.ok).length);
           onSignedIn?.(out);
         }
         if (!mounted.current) return;

@@ -5,7 +5,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { cloudDomain, readAccepted, teamOrigin } from "../../shared/accounts";
-import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, SigninDomainOutcome, SigninOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
+import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, SigninDomainOutcome, SigninOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
 import type { LimitOf } from "../../shared/billing";
 import type { SigninChange } from "../../shared/signin";
 import type { HubId } from "../../shared/hubs";
@@ -19,7 +19,7 @@ import type { CloudConfig } from "./config";
 import { openBilling, readTeamBilling, setBillingCap, setBillingLimit, setBillingWarnings } from "./billing";
 import { openSigninDomain, readTeamSignin, setTeamSignin } from "./signin";
 import { connectComputer } from "./connect";
-import { moveTargets } from "./destinations";
+import { moveTargets, workspaceChoices } from "./destinations";
 import { githubRepos, installGithub } from "./github";
 import { call, deleteTeam, listInvites, makeWorkspace, odd, revokeInvite, sendInvite, renameTeam, teamName, type KeyedTeam, accountPreview, deleteAccount } from "./invites";
 import { cleanLabel } from "../../shared/hubs";
@@ -36,6 +36,8 @@ export interface Cloud {
   connectComputer(hub: HubId): Promise<ConnectComputerOutcome>;
   /** Every cloud workspace this app holds a key for, read with that key: where Move to the cloud may go. */
   moveTargets(): Promise<MoveTarget[]>;
+  /** The account's workspaces in this app, each read with this app's key there: the picker after sign-in. */
+  workspaces(): Promise<WorkspaceChoice[]>;
   move(from: HubId, to: HubId): Promise<MoveOutcome>;
   invites(hub: HubId): Promise<InvitesOutcome>;
   invite(hub: HubId, request: InviteRequest): Promise<InviteOutcome>;
@@ -184,6 +186,14 @@ export const realCloud = (config: CloudConfig | null, hubs: Hubs, dir: string, l
       });
       return moveTargets(fetch, teams);
     },
+    workspaces: () =>
+      workspaceChoices(
+        fetch,
+        hubs.cloudHubs().flatMap((h) => {
+          const t = team(h.id);
+          return t === null ? [] : [{ hub: h.id, team: t }];
+        }),
+      ),
     move: async (from, to) => {
       const service = hubs.get(from);
       const t = team(to);
