@@ -458,6 +458,7 @@ export const fixtures = [
   "showcase-pins-two",
   // ...and with each bot in its own colour and body: the landing page's hero (W847).
   "showcase-hero",
+  "showcase-simple",
   // The menu under your name (W607): Sam's hub with one thing off in each (fixtures/menu).
   "menu-setup",
   "menu-machine-offline",

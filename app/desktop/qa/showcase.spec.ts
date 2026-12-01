@@ -759,18 +759,19 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
-// The landing page's first section after the hero (site/home.html): one window, storefront's chat as it opens, shot
-// twice: with the sidebar and the panel open, then with both folded away (⌘B and ⌥⌘B), the chat alone. At the hero's
+// The landing page's first section after the hero (site/home.html): one window, storefront's chat on the
+// showcase-simple fixture (a morning of short asks, no screens), shot twice: with the sidebar and the panel open, then with both folded away (⌘B and ⌥⌘B), the chat alone. At the hero's
 // size the chat's column is as wide either way, so the page folds the one into the other by moving the open shot's
 // parts (the sidebar out left, the panel out right, the chat to the middle) to where the folded shot has them: the run
 // fails when the column's width differs, and logs where each part is for the page's CSS.
-// site/showcase-simple-{open,folded}-<theme>.jpg at 2x, with a -small twin at 1x.
+// site/showcase-simple-{open,folded}-<theme>.jpg at 3x (QA_SCALE=3, as site:showcase runs), so the page's push-in onto
+// the conversation stays sharp, with a -small twin at 1x.
 for (const theme of ["light", "dark"] as const) {
   test(`showcase still simple ${theme}`, async () => {
     test.setTimeout(120_000);
-    const { app, page, settled, close } = await launch("showcase-hero", appMain, { realClock: true });
+    const { app, page, settled, close } = await launch("showcase-simple", appMain, { realClock: true });
     try {
-      const { now } = fixtureMeta(path.join(fixturesDir, "showcase-hero.json"));
+      const { now } = fixtureMeta(path.join(fixturesDir, "showcase-simple.json"));
       await page.clock.install({ time: new Date(now ?? Date.now()) });
       await page.reload();
       await setView(app, page, "hero", theme);
@@ -803,11 +804,13 @@ for (const theme of ["light", "dark"] as const) {
       const after = await column();
       if (Math.abs(after.width - before.width) > 0.5) throw new Error(`the chat's column is ${String(before.width)} px wide open and ${String(after.width)} px folded: the page's fold needs them alike`);
       console.log(`simple ${theme}: sidebar ${JSON.stringify(sidebar)} panel ${JSON.stringify(panel)} column open ${JSON.stringify(before)} folded ${JSON.stringify(after)}`);
+      const list = await where(page.getByRole("list", { name: "Conversation with the lead" }));
+      console.log(`simple ${theme}: conversation ${JSON.stringify(list)}`);
       const folded = await shoot();
       const { width } = sizes.hero;
       for (const [state, shot] of [["open", open], ["folded", folded]] as const) {
         const out = path.join(repo, "site", `showcase-simple-${state}-${theme}`);
-        await poster(page, shot, width * 2, 0.85, `${out}.jpg`);
+        await poster(page, shot, width * 3, 0.82, `${out}.jpg`);
         await poster(page, shot, width, 0.85, `${out}-small.jpg`);
       }
     } finally {

@@ -1,9 +1,7 @@
 /* fleetd.sh's legal pages (terms.html, privacy.html, refunds.html, imprint.html) and support.html: pricing.html's type, colour, header
    and footer, then plain prose set like the docs, small headings and a tight rhythm, beside a list of the five pages. security.html
    and subprocessors.html share it, listed after the five, and so does the DPA's draft (dpa.html). */
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-Regular.woff2) format("woff2");font-weight:400;font-display:swap}
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-Medium.woff2) format("woff2");font-weight:500;font-display:swap}
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-SemiBold.woff2) format("woff2");font-weight:600;font-display:swap}
+@font-face{font-family:"Geist";src:url(/fonts/geist-sans.woff2) format("woff2");font-weight:100 900;font-display:swap}
 
 :root{
   color-scheme:dark;
@@ -13,7 +11,7 @@
   --grey:#a2a3a5;
   --faint:#808285;
   --rule:#2c2c2e;
-  --sans:"Plex",ui-sans-serif,-apple-system,"Segoe UI",sans-serif;
+  --sans:"Geist",ui-sans-serif,-apple-system,"Segoe UI",sans-serif;
   --pad:clamp(20px,4.4vw,64px);
   --max:1280px;
   --snap:cubic-bezier(.2,0,0,1);
@@ -38,7 +36,7 @@ p,h1,h2,table,blockquote{margin:0}
 
 /* header, as on home.html */
 .top{display:flex;align-items:center;justify-content:space-between;gap:24px;padding-top:24px;padding-bottom:24px}
-.mark{font-weight:600;font-size:19px;letter-spacing:-.015em;text-decoration:none}
+.mark{font-weight:600;font-size:19px;letter-spacing:-.035em;text-decoration:none}
 .nav{display:flex;align-items:center;gap:22px;font-size:14px;color:var(--grey)}
 .nav a{text-decoration:none}
 .nav a:hover{color:var(--ink)}
@@ -54,7 +52,7 @@ p,h1,h2,table,blockquote{margin:0}
 .pages .gap{margin-top:12px}
 
 .doc{max-width:46em;font-size:15.5px;line-height:1.6}
-.doc h1{font-weight:600;font-size:clamp(26px,2.2vw,30px);line-height:1.15;letter-spacing:-.025em}
+.doc h1{font-weight:600;font-size:clamp(26px,2.2vw,30px);line-height:1.12;letter-spacing:-.03em}
 .doc .when{margin-top:6px;font-size:14px;color:var(--grey)}
 .doc h2{margin-top:34px;font-weight:600;font-size:18px;line-height:1.3;letter-spacing:-.01em;scroll-margin-top:20px}
 .doc h1+p:not(.when),.doc .when+p{margin-top:22px}

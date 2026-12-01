@@ -1,11 +1,11 @@
 // The designs: the profile picture an SVG on a 1024 grid, the banner a 1500×500 page. Colours and type are the landing
-// page's (site/home.html: its paper, IBM Plex Sans SemiBold set tight); Pebble is the app's own (pebble.ts), in the
+// page's (site/home.html: its paper, Geist SemiBold set tight); Pebble is the app's own (pebble.ts), in the
 // app icon's paint (app/icon/ios-dark.svg).
 import { readFileSync } from "node:fs";
 import { pebble } from "./pebble";
 
 /** The landing page's face, inlined, so the banner renders the same anywhere. */
-const FONT = `@font-face{font-family:"Plex";src:url(data:font/woff2;base64,${readFileSync(new URL("../../fonts/plex-sans-SemiBold.woff2", import.meta.url)).toString("base64")}) format("woff2");font-weight:600}`;
+const FONT = `@font-face{font-family:"Geist";src:url(data:font/woff2;base64,${readFileSync(new URL("../../fonts/geist-sans.woff2", import.meta.url)).toString("base64")}) format("woff2");font-weight:600}`;
 
 /** The landing page's dark paper (site/home.html's :root). */
 const PAPER = "#121212";
@@ -43,7 +43,7 @@ const GRAIN = `<svg class="a" width="1500" height="500"><filter id="grain" x="0"
 export const banner = `<!doctype html><meta charset="utf-8"><style>
 ${FONT}
 html,body{margin:0}
-body{width:1500px;height:500px;overflow:hidden;position:relative;background:${GROUND};font-family:"Plex";font-weight:600;font-kerning:normal;-webkit-font-smoothing:antialiased;text-rendering:geometricPrecision}
+body{width:1500px;height:500px;overflow:hidden;position:relative;background:${GROUND};font-family:"Geist";font-weight:600;font-kerning:normal;-webkit-font-smoothing:antialiased;text-rendering:geometricPrecision}
 .a{position:absolute;inset:0}
 .glow{background:radial-gradient(52% 130% at 15% 100%,rgba(116,139,172,.22),rgba(116,139,172,.06) 50%,transparent 75%)}
 .w{inset:auto;left:50%;top:-38px;transform:translateX(-50%);font-size:570px;line-height:1;letter-spacing:-.055em;white-space:nowrap;-webkit-background-clip:text;background-clip:text;color:transparent}

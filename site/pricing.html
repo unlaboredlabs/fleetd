@@ -41,13 +41,10 @@
 <link rel="icon" href="/favicon.ico" sizes="48x48">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="preload" href="/fonts/plex-sans-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/fonts/plex-sans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/geist-sans.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-Regular.woff2) format("woff2");font-weight:400;font-display:swap}
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-Medium.woff2) format("woff2");font-weight:500;font-display:swap}
-@font-face{font-family:"Plex";src:url(/fonts/plex-sans-SemiBold.woff2) format("woff2");font-weight:600;font-display:swap}
-@font-face{font-family:"Lilex";src:url(/fonts/lilex-Regular.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:"Geist";src:url(/fonts/geist-sans.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(/fonts/geist-mono.woff2) format("woff2");font-weight:100 900;font-display:swap}
 
 :root{
   color-scheme:dark;
@@ -57,8 +54,8 @@
   --grey:#a2a3a5;
   --faint:#808285;
   --rule:#2c2c2e;
-  --sans:"Plex",ui-sans-serif,-apple-system,"Segoe UI",sans-serif;
-  --mono:"Lilex",ui-monospace,"SF Mono",Menlo,monospace;
+  --sans:"Geist",ui-sans-serif,-apple-system,"Segoe UI",sans-serif;
+  --mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;
   --pad:clamp(20px,4.4vw,64px);
   --max:1280px;
   --snap:cubic-bezier(.2,0,0,1);
@@ -84,7 +81,7 @@ p,h1,h2,h3,table{margin:0}
 
 /* header, as on home.html */
 .top{display:flex;align-items:center;justify-content:space-between;gap:24px;padding-top:24px;padding-bottom:24px}
-.mark{font-weight:600;font-size:19px;letter-spacing:-.015em;text-decoration:none}
+.mark{font-weight:600;font-size:19px;letter-spacing:-.035em;text-decoration:none}
 .nav{display:flex;align-items:center;gap:22px;font-size:14px;color:var(--grey)}
 .nav a{text-decoration:none}
 .nav a:hover,.nav a[aria-current]{color:var(--ink)}
@@ -93,12 +90,12 @@ p,h1,h2,h3,table{margin:0}
 
 /* the headline: the page's one idea, set big */
 .head{padding-top:clamp(40px,6vw,96px);padding-bottom:clamp(40px,5vw,72px)}
-h1{font-weight:600;letter-spacing:-.04em;line-height:1.23;font-size:clamp(34px,4.24vw,61px);text-wrap:balance;max-width:899px}
+h1{font-weight:600;letter-spacing:-.042em;line-height:1.05;font-size:clamp(34px,4.24vw,61px);text-wrap:balance;max-width:899px}
 .sub{margin-top:clamp(16px,1.8vw,26px);color:var(--grey);font-size:clamp(18px,1.6vw,23px);line-height:1.4;letter-spacing:-.008em;max-width:590px;text-wrap:balance}
 
 /* blocks: a small label on the left, its content on the right, a hairline above each */
 .blk{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,9fr);gap:20px clamp(32px,4.4vw,72px);padding-top:clamp(36px,4vw,56px);padding-bottom:clamp(36px,4vw,56px);background:linear-gradient(var(--rule),var(--rule)) no-repeat center top/calc(100% - 2*var(--pad)) 1px}
-.blk>div:first-child h2{font-weight:600;font-size:clamp(22px,1.9vw,27px);line-height:1.12;letter-spacing:-.022em;text-wrap:balance}
+.blk>div:first-child h2{font-weight:600;font-size:clamp(22px,1.9vw,27px);line-height:1.1;letter-spacing:-.028em;text-wrap:balance}
 .blk>div:first-child p{margin-top:10px;font-size:15px;color:var(--grey);max-width:20em;text-wrap:pretty}
 .after{margin-top:18px;font-size:14px;color:var(--grey);max-width:44em;text-wrap:pretty}
 .after a{color:var(--ink)}
@@ -114,7 +111,7 @@ h1{font-weight:600;letter-spacing:-.04em;line-height:1.23;font-size:clamp(34px,4
 .plan+.plan{padding-left:24px;border-left:1px solid var(--rule)}
 .plan h3{font-weight:500;font-size:15px;color:var(--grey);letter-spacing:0}
 .price{margin-top:10px;display:flex;align-items:baseline;gap:6px}
-.price b{font-weight:600;font-size:clamp(36px,3.4vw,48px);line-height:1;letter-spacing:-.035em}
+.price b{font-weight:600;font-size:clamp(36px,3.4vw,48px);line-height:1;letter-spacing:-.04em}
 .price span{color:var(--grey);font-size:15px}
 .plan ul{list-style:none;margin:20px 0 0;padding:0;font-size:15px}
 .plan li{padding:7px 0;border-top:1px solid var(--rule)}
@@ -159,7 +156,7 @@ code{font:400 .92em/1 var(--mono);font-variant-ligatures:none}
 .calc input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px var(--paper),0 0 0 5px var(--ink)}
 .calc .total{display:flex;align-items:baseline;justify-content:space-between;gap:8px 24px;flex-wrap:wrap;padding-top:22px}
 .calc .total span{color:var(--grey);font-size:15px}
-.calc .total b{font-weight:600;font-size:clamp(44px,4.4vw,64px);line-height:1;letter-spacing:-.035em}
+.calc .total b{font-weight:600;font-size:clamp(44px,4.4vw,64px);line-height:1;letter-spacing:-.04em}
 .calc .how{margin-top:12px;font-size:14px;color:var(--grey);max-width:44em;text-wrap:pretty}
 .calc .how b{font-weight:500;color:var(--ink)}
 

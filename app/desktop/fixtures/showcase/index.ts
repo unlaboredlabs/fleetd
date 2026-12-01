@@ -713,9 +713,36 @@ const hero = (base: (name: SharedName) => Fixture): Fixture => {
   return f;
 };
 
+/**
+ * The hero's storefront as the landing page's "Simpler with every model" shows it (qa/showcase.spec.ts's "showcase
+ * still simple"): its chat a morning of short asks, one for each order at work in its panel, and no screens, so the
+ * window folded down to its chat is the conversation and the box to type in.
+ */
+const simple = (base: (name: SharedName) => Fixture): Fixture => {
+  const f = Fixture.from(hero(base), "showcase-simple", "The hero's storefront with a morning of short asks in its chat, one for each order at work, and no screens: the landing page's Simpler with every model.");
+  const ref = firstProject(f);
+  writeChat(f, ref, [
+    { author: "human", text: "Product pages feel slow on phones.", minutesAgo: 230 },
+    { author: "lead", text: "#226 is merged: product images now load at the phone’s size, and the page draws before they arrive.", minutesAgo: 205 },
+    { author: "human", text: "The checkout should speak the shopper’s language.", minutesAgo: 150 },
+    { author: "lead", text: "On it: one writer translates the checkout, and a QA agent checks the Dutch one in a real browser. #230 is up for the first part.", minutesAgo: 149 },
+    { author: "human", text: "Show prices in their currency too.", minutesAgo: 121 },
+    { author: "lead", text: "Added to the same order: a writer is on prices, next to the translation.", minutesAgo: 120 },
+    { author: "human", text: "Let shoppers filter search results by price.", minutesAgo: 95 },
+    { author: "lead", text: "On it. #229 adds the price filter and is in review; two more writers make search instant, so results show as you type.", minutesAgo: 94 },
+    { author: "human", text: "Gift cards should apply before tax. Customers keep asking.", minutesAgo: 41 },
+    { author: "lead", text: "On it: one writer moves gift cards before tax, another shows the card’s balance at checkout. A reviewer is on the tax change.", minutesAgo: 40 },
+    { author: "human", text: "Will German orders still go through?", minutesAgo: 4 },
+    { author: "lead", text: "A verifier is placing a German order end to end now. I’ll tell you what it finds.", minutesAgo: 3 },
+  ]);
+  f.drop("browser_sessions");
+  f.answer("browser_sessions", { projectRef: { ...ref } }, { sessions: [], retention: { retentionDays: 30, maxGbPerProject: 20 } });
+  return f;
+};
+
 export default defineGroup({
   fixtures: (base) => {
     const order = build(base("typical"), base("chat-empty"));
-    return [order, pinned(order), pinnedOne(order), pinnedTwo(order), hero(base)];
+    return [order, pinned(order), pinnedOne(order), pinnedTwo(order), hero(base), simple(base)];
   },
 });
