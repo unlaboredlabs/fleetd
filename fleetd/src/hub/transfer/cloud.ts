@@ -3,7 +3,9 @@
 //
 //   GET    /transfer/v1/imports/check           opens nothing: whether the team takes a move now, and its room
 //   POST   /transfer/v1/imports                 a new import into the empty team: { runId, pieceBytes, maxBytes?, migrations?,
-//                                               direct?, piecesAhead? (pieces it takes at once, in any order) }
+//                                               direct?, piecesAhead? (pieces it takes at once, in any order) }; with
+//                                               { historyOf: <run> }, the workspace's older history after that import
+//                                               ended, into the team open by then (a cloud whose check says `history`)
 //   PUT    /transfer/v1/imports/{run}/{n}       the export's n-th piece; sent again after a cut, it replaces itself
 //   POST   /transfer/v1/imports/{run}/{n}/url   with `direct` at begin, instead: an address to PUT the piece to in the
 //                                               cloud's store, signed for exactly its size
@@ -36,8 +38,11 @@ export class CloudRefusal extends Error {
 /** The cloud wasn't reached, or answered with something that isn't fleetd cloud's: worth trying again. */
 export class CloudUnreached extends Error {}
 
-/** What the team says before anything is packed; an older cloud has no such route. */
-export type Checked = { empty: boolean; why?: string; maxBytes?: number; migrations?: string[] };
+/**
+ * What the team says before anything is packed; an older cloud has no such route. `history`: it takes a move in two
+ * files, the older history after the rest (export.ts `part`).
+ */
+export type Checked = { empty: boolean; why?: string; maxBytes?: number; migrations?: string[]; history?: boolean };
 /** `ahead`: how many pieces past the highest landed the cloud takes at once, in any order (absent: one after another). */
 export type Begun = { runId: string; pieceBytes: number; maxBytes?: number; migrations?: string[]; direct?: boolean; ahead?: number };
 export type RunState = "uploading" | "queued" | "running" | "done" | "failed";
@@ -106,11 +111,18 @@ export class CloudTransfer {
     }
     if (typeof b.empty !== "boolean") return undefined;
     const migrations = Array.isArray(b.migrations) && b.migrations.every((m) => typeof m === "string") ? (b.migrations as string[]) : undefined;
-    return { empty: b.empty, ...(str(b.why) ? { why: str(b.why)! } : {}), ...(typeof b.maxBytes === "number" ? { maxBytes: b.maxBytes } : {}), ...(migrations ? { migrations } : {}) };
+    return {
+      empty: b.empty,
+      ...(str(b.why) ? { why: str(b.why)! } : {}),
+      ...(typeof b.maxBytes === "number" ? { maxBytes: b.maxBytes } : {}),
+      ...(migrations ? { migrations } : {}),
+      ...(b.history === true ? { history: true } : {}),
+    };
   }
 
-  async begin(): Promise<Begun> {
-    const b = record(await this.call("POST", "/transfer/v1/imports"));
+  /** A new upload: the workspace's, or with `historyOf` its older history after that import. */
+  async begin(historyOf?: string): Promise<Begun> {
+    const b = record(await this.call("POST", "/transfer/v1/imports", historyOf === undefined ? {} : { json: { historyOf } }));
     const runId = str(b.runId);
     const pieceBytes = b.pieceBytes;
     if (runId === undefined || typeof pieceBytes !== "number" || pieceBytes < 1) throw new CloudUnreached("fleetd cloud answered the import's start in a way this workspace doesn't understand");
@@ -159,8 +171,9 @@ export class CloudTransfer {
     await this.call("POST", `/transfer/v1/imports/${runId}/${n}/done`, { json: { bytes } });
   }
 
-  async start(runId: string, passphrase: string): Promise<void> {
-    await this.call("POST", `/transfer/v1/imports/${runId}/start`, { headers: { [PASSPHRASE_HEADER]: passphrase } });
+  /** Starts the import; a file without secrets (a move's history) goes without a passphrase. */
+  async start(runId: string, passphrase?: string): Promise<void> {
+    await this.call("POST", `/transfer/v1/imports/${runId}/start`, passphrase === undefined ? {} : { headers: { [PASSPHRASE_HEADER]: passphrase } });
   }
 
   /** Gives the upload up, saying why: the cloud keeps the reason on the run (an older cloud reads no body). */

@@ -213,6 +213,22 @@ export const ROWS_LEFT_OUT: Record<string, { where: string; why: string }> = {
 };
 
 /**
+ * A move to the cloud in two files (move.ts): the first ("core") opens the workspace there, the second ("history")
+ * follows it into the open workspace. These tables' rows from before the cut go in the history: rows nothing changes
+ * once written, which the cloud keeps by their keys (a row in both stays as the cloud has it). `recent` is which rows
+ * stay in the core, `?` the cut (`cut` makes it the column's type). The events the cloud rebuilds a state from, whatever
+ * their age (machines' outages and breakers, projects added, usage limits), stay in the core too. Every other table
+ * goes whole in the core; the attachments' files from before the cut go in the history.
+ */
+export const MOVE_HISTORY: Record<string, { recent: string; cut?: (ms: number) => string }> = {
+  events: { recent: "created_ms >= ? OR type GLOB 'machine.*' OR type GLOB 'project.*' OR type GLOB 'usage.*' OR type = 'thread.usage_limited'" },
+  time_spans: { recent: "end_ms IS NULL OR end_ms >= ?" },
+  session_prompts: { recent: "started_at >= ?", cut: (ms) => new Date(ms).toISOString() },
+  task_steps: { recent: "ended_ms >= ?" },
+  time_paths: { recent: "computed_ms >= ?" },
+};
+
+/**
  * The tables a row in which means a hub has been used, with what the person calls those rows. Import loads into a
  * fresh hub only: it refuses one with a row in any of these, or with more people than the owner a hub makes itself.
  */

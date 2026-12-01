@@ -3,7 +3,7 @@
 // table is given a place.
 import { describe, expect, test } from "bun:test";
 import { HubDb } from "../src/hub/store/db.ts";
-import { CARRIED, fateOf, LEFT_OUT, MARKS_USE, REBUILT, ROWS_LEFT_OUT, SEALED, SECRET_TABLES, VAULT_ITEMS } from "../src/hub/transfer/tables.ts";
+import { CARRIED, fateOf, LEFT_OUT, MARKS_USE, MOVE_HISTORY, REBUILT, ROWS_LEFT_OUT, SEALED, SECRET_TABLES, VAULT_ITEMS } from "../src/hub/transfer/tables.ts";
 
 function schema() {
   const db = HubDb.memory();
@@ -29,6 +29,22 @@ describe("the export's table mapping", () => {
   test("the lists name no table the hub doesn't have", () => {
     expect(lists.filter((t) => !tables.includes(t))).toEqual([]);
     expect([...Object.keys(ROWS_LEFT_OUT), ...Object.keys(MARKS_USE), ...SECRET_TABLES].filter((t) => !CARRIED.includes(t as never))).toEqual([]);
+  });
+
+  test("a move's older history splits carried tables only, each by a condition their columns answer", () => {
+    // fleetd cloud loads exactly these into an open team (its import.ts HISTORY_TABLES): a table added here goes there too.
+    expect(Object.keys(MOVE_HISTORY)).toEqual(["events", "time_spans", "session_prompts", "task_steps", "time_paths"]);
+    const db = HubDb.memory();
+    try {
+      for (const [table, split] of Object.entries(MOVE_HISTORY)) {
+        expect(CARRIED.includes(table as never)).toBe(true);
+        const cut = split.cut ? split.cut(0) : 0;
+        const values = Array.from(split.recent.match(/\?/g) ?? [], () => cut);
+        expect(() => db.all(`SELECT count(*) FROM "${table}" WHERE (${split.recent})`, values)).not.toThrow();
+      }
+    } finally {
+      db.close();
+    }
   });
 
   test("the carried tables are in order, so a diff shows what a change adds", () => {
