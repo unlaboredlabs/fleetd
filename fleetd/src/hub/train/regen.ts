@@ -2,9 +2,10 @@
 // `.fleetd/regenerate.json` names its generated files, the commands that make them and its migrations directory. A PR
 // that conflicts with its base, or adds a migration that sorts before the base's newest, is then rebased by the train
 // onto `origin/<base>` in a scratch worktree of the repo's checkout, on its node, with a timeout: conflicts in generated
-// files take the base's side, an early migration gets a fresh UTC stamp, every command runs, and the result is pushed
-// to the PR as the train's own commit when it changed nothing else and running the commands twice gives the same files.
-// A conflict anywhere else, a command that fails or a tree that comes out different each time goes back to the author.
+// files take the base's side, a migration the base already has is dropped, an early one gets a fresh UTC stamp, every
+// command runs, and the result is pushed to the PR as the train's own commit when it changed nothing else and running
+// the commands twice gives the same files. A conflict anywhere else, a command that fails or a tree that comes out
+// different each time goes back to the author.
 // It runs in the background: the PR keeps its place in line meanwhile.
 import type { Change } from "../../shared/contracts.ts";
 import type { Pull } from "./github.ts";
@@ -90,7 +91,7 @@ export function earlyMigrations(c: Regenerate, added: string[], onBase: string[]
     });
 }
 
-/** The script a regeneration runs on the node (regen.rs `SCRIPT`, verbatim). */
+/** The script a regeneration runs on the node. */
 const SCRIPT = `set -u
 repo=$1 base=$2 head=$3 title=$4 migrations=$5 n=$6
 shift 6
@@ -189,6 +190,34 @@ if [ -n "$migrations" ]; then
   dir=\${migrations%/}
   last=$(git ls-tree --name-only "$onto" -- "$dir/" | sed 's|.*/||' | cut -d_ -f1 | grep -E '^[0-9]+$' | sort -n | tail -n 1)
   added=$(git diff --name-only --no-renames --diff-filter=A "$onto" HEAD -- "$dir/" | grep -E '/[0-9]+_[^/]*\\.sql$' | sort)
+  # A migration the base already has is never added a second time. A stacked PR's branch still carries the commits of
+  # the PR below it, which the base took squashed, often under a name the train gave it to sort late, so the rebase
+  # replays its migration as a new file: one with the same content as the base's goes, and one named as a migration the
+  # base took since the branch forked, but different, is the author's to sort out. Only what is left is renamed.
+  fork=$(git merge-base "$onto" "$head" 2>/dev/null) || fork=
+  landed=
+  [ -z "$fork" ] || landed=$(git diff --name-only --no-renames --diff-filter=A "$fork" "$onto" -- "$dir/" | sed 's|.*/||')
+  kept= dropped=
+  for f in $added; do
+    name=\${f##*/}
+    blob=$(git rev-parse "HEAD:$f") || refuse "$name could not be read"
+    same=$(git ls-tree "$onto" -- "$dir/" | awk -v b="$blob" '$3 == b { sub(/.*\\//, "", $4); print $4; exit }')
+    if [ -n "$same" ]; then
+      g rm -q -- "$f" || refuse "$name could not be removed"
+      say "dropped $name: $base already has it as $same"
+      dropped=1
+      continue
+    fi
+    for l in $landed; do
+      [ "\${l#*_}" = "\${name#*_}" ] && refuse "it adds $name, named as $l, which $base took since the branch forked but with other content: drop the copy from the branch, or give a new migration a name of its own"
+    done
+    kept="$kept$f
+"
+  done
+  if [ -n "$dropped" ]; then
+    g commit -q -m "Drop the migrations $base already has (fleetd merge train)" || refuse "the drop could not be committed"
+  fi
+  added=$kept
   early=
   for f in $added; do
     s=\${f##*/}

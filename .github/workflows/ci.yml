@@ -71,7 +71,7 @@ jobs:
       # tsc-rs comes from npm, pinned in bun.lock (its native binary is the @tsc-rs/<platform> package).
       - run: bun install --frozen-lockfile
         if: steps.scope.outputs.run == 'true'
-      - name: Hub migrations only add new files, after the base's
+      - name: Hub migrations only add new files, after the base's, none repeating another
         if: steps.scope.outputs.run == 'true' && github.event_name == 'pull_request'
         working-directory: ${{ github.workspace }}
         # Against the merge commit's own first parent, the base it was built on (the train's batch PR's too): a fresh
