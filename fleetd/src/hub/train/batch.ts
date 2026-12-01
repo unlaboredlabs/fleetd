@@ -19,7 +19,7 @@ import { watchMerge } from "./watch.ts";
 
 const BATCH_MAX = 8;
 
-import { HELD, LEFT_OUT, PASSED_WAITING, PEOPLE, passedWaiting } from "./notes.ts";
+import { BASE_MOVED, HELD, LEFT_OUT, PASSED_WAITING, PEOPLE, passedWaiting } from "./notes.ts";
 
 export { HELD, LEFT_OUT, PEOPLE } from "./notes.ts";
 
@@ -103,7 +103,8 @@ type Unlanded =
   | { kind: "members"; ids: string[]; why: string }
   | { kind: "refused"; why: string }
   | { kind: "failed"; why: string }
-  | { kind: "unknown"; why: string };
+  | { kind: "unknown"; why: string }
+  | { kind: "moved"; why: string };
 
 const followerName = (k: number) => `${k}/train/batch`;
 
@@ -780,6 +781,18 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
     }
   }
   if (why !== undefined) return { kind: "members", ids: moved, why };
+  // Batches form only in "Test, then merge": a base moved outside the train since the batch was built on it would get
+  // the batch squashed onto it, a tree no CI ran on, where the base doesn't require branches up to date. Every stage of
+  // the chain was built on that base, so none lands: its PRs go back in line and form again on the base as it is now.
+  try {
+    const baseSha = await t.github.branchSha(repo, base);
+    if (!(await t.github.contains(repo, baseSha, sha))) {
+      console.info(`train: ${base} of ${repo} moved to ${short(baseSha)} after batch #${pr}'s CI passed; its PRs form again on it`);
+      return { kind: "moved", why: `${BASE_MOVED}${base}` };
+    }
+  } catch (error) {
+    return { kind: "failed", why: githubWhy(error) };
+  }
   const merging = advance(t, inCi, "ci", "merging");
   const back = (u: Unlanded) => {
     advance(t, merging, "merging", "ci");
