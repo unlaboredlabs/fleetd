@@ -4,7 +4,8 @@
 // Sign In or Sign Out.
 // Only a build given the cloud's two values (cloud/config.ts) shows any of it; any other is the self-hosted app alone.
 // Back from the sign-in page, iOS's own alerts name the account ("Signed in as <email>", Sign Out or Continue), then
-// ask about each invitation, Join or Not Now, before anything pairs (decision hosted.invites-need-accept). Under the two
+// ask about each invitation, Join or Not Now, before anything pairs (decision hosted.invites-need-accept). Paired into
+// more than one workspace, fleetd's own picker sheet asks which to open (WorkspacePicker.tsx), the one used last checked. Under the two
 // ways, a quiet Review code, last on the Terms · Privacy line, opens App Review's way in (D737): the demo address and its fixed code, sent
 // in place of the page, then the same questions and pairing. Signed in, Delete Account (App Store 5.1.1(v)) says what
 // goes (as the cloud reads it first: the workspaces that go and any plan that stops, those left) and asks for the
@@ -31,6 +32,7 @@ import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
 import { ListRow, ListSection } from "../ui/List";
 import { EmptyState } from "../ui/States";
+import { pickWorkspace } from "./WorkspacePicker";
 
 /** This bundle's cloud values, read once: null on a build without them, which shows nothing of fleetd cloud. */
 export const cloud: CloudConfig | null = builtCloudConfig();
@@ -78,6 +80,8 @@ const alertAsk: AfterSignInAsk = {
         { text: "Make a Workspace", isPreferred: true, onPress: () => resolve(true) },
       ], { cancelable: false }),
     ),
+  // In more than one workspace: fleetd's own picker, a sheet (WorkspacePicker.tsx), never AuthKit's list.
+  pickWorkspace,
 };
 
 /**

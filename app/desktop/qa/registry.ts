@@ -196,6 +196,8 @@ export const fixtures = [
   "cloud-sign-in-refused",
   "cloud-sign-in-timeout",
   "cloud-signed-in",
+  // ...in two workspaces, one new and empty: fleetd's own workspace picker after the sign-in.
+  "cloud-workspaces",
   "cloud-invited",
   "cloud-no-team",
   "cloud-connect",
@@ -3383,6 +3385,19 @@ export const screens: readonly Screen[] = [
     open: async (page) => {
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
       await page.getByRole("button", { name: "Sign in again" }).waitFor({ timeout: 10_000 });
+    },
+  },
+  // In two workspaces, one used an hour ago and one new and empty: fleetd's own picker asks which to open, the one
+  // used last checked (never AuthKit's list of organizations).
+  {
+    id: "onboarding",
+    route: "#/onboarding",
+    fixtures: ["cloud-workspaces"],
+    variant: "workspace-picker",
+    open: async (page) => {
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByRole("dialog", { name: "Pick a workspace" }).waitFor({ timeout: 10_000 });
     },
   },
   // Back from the browser: the account named first ("Signed in as", Not you? Sign out), then each invitation asked

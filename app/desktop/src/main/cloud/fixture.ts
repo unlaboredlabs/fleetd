@@ -6,11 +6,14 @@
 // answers them; Join and Not now then connect nothing, a fixture's hubs being fixed. Its `billing` is the team's
 // `GET /billing/v1` answer as the service sends it: Change plan, Add credits and Manage payment open nothing, and a cap,
 // a limit or the warnings set are kept here. Its `signin` is the team's `GET /accounts/v1/signin` answer, changes kept too.
+// Its `workspaces` are the account's own, each as its `GET /accounts/v1/team` answers it: a sign-in connects them all,
+// so with two or more fleetd's own workspace picker asks which to open.
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { readBilling, type BillingState, type LimitOf } from "../../shared/billing";
 import { readSignin, type SigninChange, type SigninState } from "../../shared/signin";
-import type { Arrival, BillingCapOutcome, BillingLimitOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, BillingOpenOutcome, BillingOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
+import { orderedWorkspaces } from "../../shared/workspaces";
+import type { Arrival, BillingCapOutcome, BillingLimitOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, BillingOpenOutcome, BillingOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
 import type { AccountsInvite } from "../../shared/contracts";
 import type { Cloud } from "./index";
 
@@ -35,6 +38,23 @@ export const CloudSection = z.object({
         arrival: z.object({ email: z.string(), invitations: z.array(z.object({ name: z.string(), invitedBy: z.string(), role: z.string() })), canMake: z.literal(true).optional() }),
       }),
     ])
+    .optional(),
+  /**
+   * The account's own workspaces, which a sign-in connects beside any invitation joined, as each one's
+   * `GET /accounts/v1/team` answers (its times as ISO strings, on the fixture's clock).
+   */
+  workspaces: z
+    .array(
+      z.object({
+        name: z.string(),
+        address: z.string(),
+        bots: z.number().optional(),
+        people: z.number().optional(),
+        usedAt: z.string().optional(),
+        joinedAt: z.string().optional(),
+        made: z.boolean().optional(),
+      }),
+    )
     .optional(),
   /** The terminal Connect this computer opens; absent: none could be opened. Nothing is ever run. */
   terminal: z.string().optional(),
@@ -123,7 +143,8 @@ export class FixtureCloud implements Cloud {
     this.#arrival = null;
     if (arrival === null) return Promise.resolve(failed({ code: "", message: "That sign-in isn't waiting any more.", fix: "Sign in again." }));
     this.#email = arrival.email;
-    return Promise.resolve({ ok: true, email: arrival.email, teams: join.flatMap((at) => (arrival.invitations[at] === undefined ? [] : [{ name: arrival.invitations[at].name, ok: true as const }])) });
+    const own = (this.#section?.workspaces ?? []).map((w) => ({ name: w.name, ok: true as const }));
+    return Promise.resolve({ ok: true, email: arrival.email, teams: [...own, ...join.flatMap((at) => (arrival.invitations[at] === undefined ? [] : [{ name: arrival.invitations[at].name, ok: true as const }]))] });
   }
 
   notMe(): Promise<void> {
@@ -160,6 +181,22 @@ export class FixtureCloud implements Cloud {
       ...(made === undefined ? {} : { made }),
       ...(maxBytes === undefined ? {} : { maxBytes }),
     })));
+  }
+
+  workspaces(): Promise<WorkspaceChoice[]> {
+    return Promise.resolve(
+      orderedWorkspaces(
+        (this.#section?.workspaces ?? []).map(({ usedAt, joinedAt, bots, people, made, ...w }) => ({
+          ...w,
+          hub: `fixture:${w.address}`,
+          ...(bots === undefined ? {} : { bots }),
+          ...(people === undefined ? {} : { people }),
+          ...(made === undefined ? {} : { made }),
+          ...(usedAt === undefined ? {} : { usedMs: Date.parse(usedAt) }),
+          ...(joinedAt === undefined ? {} : { joinedMs: Date.parse(joinedAt) }),
+        })),
+      ),
+    );
   }
 
   move(): Promise<MoveOutcome> {

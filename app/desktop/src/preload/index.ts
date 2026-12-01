@@ -4,7 +4,7 @@ import { IPC } from "../shared/channels";
 import type { CallOutcome, ConnectOutcome, DownloadOutcome, DropInfo, HubError, HubFrame, OpenOutcome, SecretOutcome } from "../shared/hub";
 import type { VaultRevealOutcome } from "../shared/ipc";
 import type { HubEntry, HubId } from "../shared/hubs";
-import type { BillingCapOutcome, BillingLimitOutcome, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InvitesOutcome, MoveOutcome, MoveTarget, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
+import type { BillingCapOutcome, BillingLimitOutcome, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacRedeemOutcome, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
@@ -171,6 +171,7 @@ const api: FleetdApi = {
     signOut: () => ipcRenderer.invoke(IPC.cloudSignOut) as Promise<SignOutOutcome>,
     connectComputer: (hub) => ipcRenderer.invoke(IPC.cloudConnectComputer, hub) as Promise<ConnectComputerOutcome>,
     moveTargets: () => ipcRenderer.invoke(IPC.cloudMoveTargets) as Promise<MoveTarget[]>,
+    workspaces: () => ipcRenderer.invoke(IPC.cloudWorkspaces) as Promise<WorkspaceChoice[]>,
     move: (from, to) => ipcRenderer.invoke(IPC.cloudMove, from, to) as Promise<MoveOutcome>,
     invites: (hub) => ipcRenderer.invoke(IPC.cloudInvites, hub) as Promise<InvitesOutcome>,
     invite: (hub, request) => ipcRenderer.invoke(IPC.cloudInvite, hub, request) as Promise<InviteOutcome>,

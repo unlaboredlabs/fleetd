@@ -71,6 +71,7 @@ export const IPC = {
   cloudConnectComputer: "cloud:connect-computer",
   /** invoke() → MoveTarget[]. The empty teams the last sign-in for a move connected. */
   cloudMoveTargets: "cloud:move-targets",
+  cloudWorkspaces: "cloud:workspaces",
   /** invoke(from, to) → MoveOutcome. Hands hub `from` the team `to`'s address and this device's key on it (hub_move_start). */
   cloudMove: "cloud:move",
   /** invoke(hub) → InvitesOutcome. A cloud team's open invites by email (GET ACCOUNTS_INVITES_PATH with its key). */

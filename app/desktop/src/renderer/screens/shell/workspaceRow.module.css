@@ -48,3 +48,15 @@
   border-radius: 999px;
   background: var(--hover);
 }
+
+/* The picker after sign-in (WorkspacePicker.tsx): its rows, then the rename line. */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}

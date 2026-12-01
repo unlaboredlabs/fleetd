@@ -12,6 +12,8 @@
 // WorkOS's page (D737): its address and fixed code go to ACCOUNTS_DEMO_SIGN_IN_PATH, which answers as the sign-in does,
 // and everything after is the same. New Workspace (Settings' Workspaces) asks one of the account's workspaces, with this
 // phone's key there, for a new empty one of the person's own (ACCOUNTS_WORKSPACES_PATH), and pairs it as a sign-in's.
+// Paired into more than one workspace, fleetd's own picker asks which to open (the web's, decision hosted.web-app),
+// each read with this phone's new key there (ACCOUNTS_TEAM_INFO_PATH), the one used last preselected.
 //
 // The phone's own code, not the desktop's: that one listens on a loopback port with node:http and checks with zod,
 // neither of which the phone has. The contract's paths and shapes are shared (desktop.ts).
@@ -24,11 +26,15 @@ import {
   ACCOUNTS_DEMO_SIGN_IN_PATH,
   ACCOUNTS_SIGN_IN_PATH,
   ACCOUNTS_SIGN_OUT_PATH,
+  ACCOUNTS_TEAM_INFO_PATH,
   ACCOUNTS_TEAM_PATH,
   ACCOUNTS_WORKSPACES_PATH,
   madeTeam,
+  orderedWorkspaces,
+  preselected,
   readAccepted,
   readSignIn,
+  readTeamInfo,
   teamOrigin,
   type AccountsDemoSignInInput,
   type AccountsInvitation,
@@ -36,7 +42,9 @@ import {
   type AccountsTeam,
   type PairFailure,
   type SignedIn,
+  type TeamInfo,
 } from "../desktop";
+import { call as teamCall } from "../billing";
 import { pair, type Fetch, type Paired } from "../hub/pair";
 import { signOut, withHub, type HubLink } from "../push";
 import { toBase64, utf8Encode } from "../seal";
@@ -179,7 +187,47 @@ export interface AfterSignInAsk {
    * Delete Account through `account`; true makes one, "deleted" once the account is gone.
    */
   readonly makeTeam?: (email: string, account: HeldAccount) => Promise<boolean | "deleted">;
+  /**
+   * Paired into more than one workspace: fleetd's own picker, `list` in the pickers' order and `picked` the one
+   * preselected (the one used last); the hub to open, or undefined to keep `picked`.
+   */
+  readonly pickWorkspace?: (email: string, list: readonly WorkspaceChoice[], picked: string | undefined) => Promise<string | undefined>;
 }
+
+/** One of the account's workspaces as the picker after sign-in lists it: the hub it's paired as, and what it is. */
+export type WorkspaceChoice = TeamInfo & { readonly hub: string };
+
+const hostOf = (origin: string): string => {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+};
+
+/**
+ * Each workspace read with this phone's key there (GET ACCOUNTS_TEAM_INFO_PATH), in the pickers' order; one that
+ * can't be read still lists, by the name and address the phone has.
+ */
+export const workspaceChoices = async (fetch: Fetch, hubs: readonly KeptHub[]): Promise<WorkspaceChoice[]> =>
+  orderedWorkspaces(
+    await Promise.all(
+      hubs.map(async (h): Promise<WorkspaceChoice> => {
+        const got = await teamCall(fetch, h, "GET", ACCOUNTS_TEAM_INFO_PATH);
+        const info = got.ok ? readTeamInfo(got.value) : null;
+        return { ...(info ?? { name: h.hubName }), hub: h.hub, address: info?.address ?? hostOf(h.hub) };
+      }),
+    ),
+  );
+
+/** The picker, asked once more than one workspace paired: the sign-in's outcome with the one chosen to open. */
+export const pickAfterSignIn = async (fetch: Fetch, ask: AfterSignInAsk, out: SignInOutcome & { ok: true }): Promise<SignInOutcome & { ok: true }> => {
+  const paired = out.teams.flatMap((t) => (t.ok ? [t.hub] : []));
+  if (ask.pickWorkspace === undefined || paired.length < 2) return out;
+  const list = await workspaceChoices(fetch, paired);
+  const chosen = await ask.pickWorkspace(out.account.email, list, preselected(list, (w) => w.hub === out.picked)?.hub).catch(() => undefined);
+  return chosen === undefined || !list.some((w) => w.hub === chosen) ? out : { ...out, picked: chosen };
+};
 
 /** Delete Account for one signed in with no workspace: asked with the sign-in's make value, as no workspace key can. */
 export interface HeldAccount {
@@ -238,7 +286,8 @@ export const signInAsking = async (ports: SignInPorts, ask: AfterSignInAsk, revi
     void endSession(ports.fetch, ports.config, arrived.answer.sessionId);
     return { ok: false, cancelled: true };
   }
-  return finish(ports, arrived.answer, join, make);
+  const out = await finish(ports, arrived.answer, join, make);
+  return out.ok ? pickAfterSignIn(ports.fetch, ask, out) : out;
 };
 
 /** The browser's part and the service's answer, held for the questions: nothing is paired yet. */
@@ -312,7 +361,7 @@ export const finish = async (ports: SignInPorts, answer: SignedIn, join: readonl
     if (first === undefined) return failed("none_joined", "You didn't join a workspace, so you aren't signed in.", "Sign in again when you want to join it.");
     return first.ok ? failed("", "No workspace of this account could be connected.") : { ok: false, failure: first.failure };
   }
-  // The team picked on the sign-in page, by its hub's address: the app shows it first.
+  // The team used last (AccountsSignInOutput.picked), by its hub's address: the app shows it first.
   const pick = answer.picked === undefined ? undefined : answer.teams.find((t) => t.id === answer.picked);
   const picked = pick === undefined ? null : teamOrigin(pick.url, ports.config.accountsUrl, ports.local);
   return { ok: true, account: { email: answer.email, sessionId: answer.sessionId }, teams, ...(picked === null ? {} : { picked }) };
@@ -382,7 +431,7 @@ export const endSession = async (fetch: Fetch, config: CloudConfig, sessionId: s
   await post(fetch, `${config.accountsUrl}${ACCOUNTS_SIGN_OUT_PATH}`, { sessionId }).catch(() => undefined);
 };
 
-/** The hub to show after a sign-in: the team picked on the sign-in page, else the first team. */
+/** The hub to show after a sign-in: the one chosen on the picker, else the team used last, else the first team. */
 export const shownAfterSignIn = (hubs: readonly KeptHub[], picked: string | undefined): KeptHub | null =>
   (picked === undefined ? undefined : hubs.find((h) => h.cloud === true && h.hub === picked)) ?? hubs.find((h) => h.cloud === true) ?? null;
 

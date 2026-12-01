@@ -254,6 +254,13 @@ export default defineGroup({
     unpaired("signed-in", "Back from the browser: who signed in, before anything connects.", {
       signIn: { arrival: { email: EMAIL, invitations: [] } },
     }),
+    unpaired("workspaces", "Back from the browser in two workspaces, one used an hour ago and one made today and still empty: fleetd's own picker asks which to open.", {
+      signIn: { arrival: { email: EMAIL, invitations: [] } },
+      workspaces: [
+        { name: "weishang", address: "weishang.fleetd.dev", bots: 3, people: 2, usedAt: "2026-10-19T09:30:00.000Z" },
+        { name: "Weishang Lu's workspace", address: "weishang-lu.fleetd.dev", bots: 0, people: 1, joinedAt: "2026-10-19T08:30:00.000Z", made: true },
+      ],
+    }),
     unpaired("invited", "Back from the browser with an invitation from someone else's workspace: asked before it connects.", {
       signIn: { arrival: { email: EMAIL, invitations: [{ name: "security", invitedBy: "eve@example.com", role: "admin" }] } },
     }),

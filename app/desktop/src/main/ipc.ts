@@ -261,6 +261,7 @@ export const registerIpc = (
   handle(IPC.cloudSignOut, () => cloud.signOut());
   handle(IPC.cloudConnectComputer, (_event, id) => cloud.connectComputer(id));
   handle(IPC.cloudMoveTargets, () => cloud.moveTargets());
+  handle(IPC.cloudWorkspaces, () => cloud.workspaces());
   handle(IPC.cloudMove, (_event, from, to) => cloud.move(from, to));
   handle(IPC.cloudInvites, (_event, id) => cloud.invites(id));
   handle(IPC.cloudInvite, (_event, id, request) => cloud.invite(id, request));

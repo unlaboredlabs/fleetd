@@ -1,4 +1,4 @@
-// The workspace picker's words (WorkspaceRow.tsx), the same as the cloud's web picker.
+// The workspace picker's words (WorkspaceRow.tsx, from shared/workspaces.ts), the same as the cloud's web picker.
 import { expect, it } from "vitest";
 import { ago, workspaceFacts } from "./WorkspaceRow";
 
@@ -6,14 +6,14 @@ const NOW = Date.parse("2026-12-01T12:00:00Z");
 const MIN = 60_000;
 
 it("ago: minutes, hours, yesterday, days, weeks, months", () => {
-  expect([0, 5 * MIN, 60 * MIN, 3 * 60 * MIN, 30 * 60 * MIN, 3 * 1440 * MIN, 8 * 1440 * MIN, 65 * 1440 * MIN].map((d) => ago(NOW - d, NOW))).toEqual([
+  expect([0, 5 * MIN, 60 * MIN, 3 * 60 * MIN, 30 * 60 * MIN, 3 * 1440 * MIN, 15 * 1440 * MIN, 65 * 1440 * MIN].map((d) => ago(NOW - d, NOW))).toEqual([
     "just now",
     "5 min ago",
     "1 hour ago",
     "3 hours ago",
     "yesterday",
     "3 days ago",
-    "1 week ago",
+    "2 weeks ago",
     "2 months ago",
   ]);
 });

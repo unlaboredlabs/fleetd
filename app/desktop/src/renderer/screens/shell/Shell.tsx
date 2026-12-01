@@ -36,6 +36,7 @@ import { useSidebarWidth } from "./sidebarWidth";
 import { switchHubBy } from "./hubSwipe";
 import { SidebarEdge } from "./ResizeEdge";
 import { arranged } from "./pins";
+import { WorkspacePicker } from "./WorkspacePicker";
 import { useAdministers } from "../admin/role";
 import { display } from "../../../shared/shortcuts";
 import s from "./shell.module.css";
@@ -141,6 +142,7 @@ export function Shell() {
       <Suspense fallback={null}>
         <NewBot on={viewedHub(view, hubs, hub.id)} />
       </Suspense>
+      <WorkspacePicker />
     </>
   );
 }

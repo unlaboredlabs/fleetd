@@ -428,6 +428,7 @@ export const REQUESTS = {
   [IPC.cloudSignOut]: none,
   [IPC.cloudConnectComputer]: z.tuple([HubId]),
   [IPC.cloudMoveTargets]: none,
+  [IPC.cloudWorkspaces]: none,
   [IPC.cloudMove]: z.tuple([HubId, HubId]),
   [IPC.cloudInvites]: z.tuple([HubId]),
   [IPC.cloudInvite]: z.tuple([HubId, z.object({ email: z.string().max(320), role: z.enum(["member", "admin"]) }).strict()]),

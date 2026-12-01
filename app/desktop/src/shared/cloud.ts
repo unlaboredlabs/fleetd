@@ -6,6 +6,7 @@ import type { BillingBuy, BillingState, SpendLimit } from "./billing";
 import type { SigninState } from "./signin";
 import type { HubId } from "./hubs";
 import type { PairFailure } from "./pairing";
+import type { TeamInfo } from "./workspaces";
 
 export interface CloudState {
   /** This build was given the cloud's two values: the first screen offers Sign in beside Use your own hub. */
@@ -49,7 +50,7 @@ export type FinishOutcome =
       readonly ok: true;
       readonly email: string;
       readonly teams: ReadonlyArray<TeamOutcome>;
-      /** The hub of the team picked on the sign-in page, which the app shows first. */
+      /** The hub of the team the person used last (AccountsSignInOutput.picked), which the app shows first and its workspace picker preselects. */
       readonly picked?: HubId | undefined;
     }
   | { readonly ok: false; readonly failure: PairFailure };
@@ -61,7 +62,6 @@ export interface SignOutOutcome {
   readonly failure?: PairFailure;
 }
 
-/** A team a Move to the cloud may go into: one the person owns that holds no data, connected to this app. */
 /**
  * Whether a workspace takes a move now: `yes` it's empty; `has_data` it has bots or data; `busy` another move into it
  * runs; `not_owner` this person isn't its owner; `signed_out` this app's key there no longer works; `offline` it
@@ -70,21 +70,16 @@ export interface SignOutOutcome {
 export type MoveTakes = "yes" | "has_data" | "busy" | "not_owner" | "signed_out" | "offline";
 
 /** One of the person's cloud workspaces in this app, as Move to the cloud lists it: the picker's row and its answer. */
-export interface MoveTarget {
+export interface MoveTarget extends TeamInfo {
   readonly hub: HubId;
-  readonly name: string;
-  /** Its address, `acme.fleetd.dev`. */
-  readonly address?: string;
-  readonly bots?: number;
-  readonly people?: number;
-  /** When this person last used it; absent, not used yet. */
-  readonly usedMs?: number;
-  /** When this person joined it, or made it (`made`). */
-  readonly joinedMs?: number;
-  readonly made?: boolean;
   readonly takes: MoveTakes;
   /** The room it has for a moved workspace, when it says. */
   readonly maxBytes?: number;
+}
+
+/** One of the account's workspaces as the picker after sign-in lists it: its hub here and what it is. */
+export interface WorkspaceChoice extends TeamInfo {
+  readonly hub: HubId;
 }
 
 /** The move handed to the hub that moves (it does the rest), or why not. */
