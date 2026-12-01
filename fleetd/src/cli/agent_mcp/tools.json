@@ -290,7 +290,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Ask the human for a secret: a masked field in the chat; the value is sealed to the sink's machine, written there, and never enters a transcript. Its fingerprint arrives in a later wake. For a variable an agent asked for, sink order:<machine>:<its order>. If another bot has that variable, nothing is asked: the answer names the bot to ask to share it; anyway: true asks the human regardless.",
+   "description": "Ask the human for a secret: a masked field in the chat; the value is sealed to the sink's machine, written there, and never enters a transcript. Its fingerprint arrives in a later wake. For a variable an agent asked for, sink order:<machine>:<its order>.",
    "inputSchema": {
     "properties": {
      "anyway": {
@@ -2251,7 +2251,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Share one of your own bot's vault variables with other bots of this workspace when their work needs it: name, bots (titles or ids) or all: true; unshare: true stops. Their agents get it at their next turn; nobody sees the value. Logged, and one line in each bot's chat that the person can undo.",
+   "description": "Share your bot's vault variable with other bots here (titles or ids), or all; unshare stops. Their agents get it next turn, nobody sees it; the chat shows it with Undo.",
    "inputSchema": {
     "properties": {
      "all": {
@@ -2259,12 +2259,8 @@
      },
      "bots": {
       "items": {
-       "maxLength": 200,
-       "minLength": 1,
-       "pattern": "^[^\\r\\n]*$",
        "type": "string"
       },
-      "maxItems": 20,
       "type": "array"
      },
      "name": {

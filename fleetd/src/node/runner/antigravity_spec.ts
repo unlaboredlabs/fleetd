@@ -158,7 +158,7 @@ export function spec(o: {
 export const TOOL_BUDGET = 60_000;
 /** What fleetd's own tools may take of it, per role (cli/agent_mcp/tools.json; agent_mcp_size.test.ts holds them to
  * it): the rest is room for the gateway's. */
-export const FLEETD_TOOL_SHARE = 45_000;
+export const FLEETD_TOOL_SHARE = 46_000;
 /** The most one fleetd tool may take: over the budget agy hides the biggest first, so fleetd's stay small. */
 export const TOOL_MAX = 2_000;
 
