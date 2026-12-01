@@ -286,6 +286,24 @@ describe("setup", () => {
     expect(calls.some((c) => c.tool === "setup_list")).toBe(false);
   });
 
+  it("goes on to Get started only from this workspace's home: never from another screen, but once the address reaches home after all", async () => {
+    scenario = scenarios["setup-fresh"] as Scenario;
+    // Another workspace's bot kept in the address while the answer comes: the person stays there.
+    window.location.hash = "#/project/hosted/9e95bb40";
+    await render(<FirstRun onAddProject={() => undefined} />);
+    expect(window.location.hash).toBe("#/project/hosted/9e95bb40");
+    // The shell sends that stale address home only afterwards: Get started opens then, with nothing else changing.
+    await act(async () => {
+      window.location.hash = "#/";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(window.location.hash).toContain("start");
+  });
+
   it("walks the first run end to end: the welcome, every step left with its guide and Test, then the end", async () => {
     scenario = scenarios["setup-github"] as Scenario;
     window.location.hash = "#/setup/welcome";

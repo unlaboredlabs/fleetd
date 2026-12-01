@@ -42,7 +42,8 @@ export function FirstRun({ onAddProject }: { onAddProject: () => void }) {
   const kept = useKept(hub.id).later === true;
   const later = kept && (idle === false || skipped(hub.id));
   // Settings opened by its address (Stripe's way back to Billing, a link) stays open: Get started is behind it.
-  const settings = useRoute().id === "settings";
+  const route = useRoute();
+  const settings = route.id === "settings";
   const starts = started && !settings;
   // Nothing until the team has said which, where it decides what opens.
   const asking = idle === undefined && ((starts && kept && !later) || (cloud && role.administers && !connecting));
@@ -50,11 +51,12 @@ export function FirstRun({ onAddProject }: { onAddProject: () => void }) {
   useEffect(() => {
     if (!start) return;
     // Only from this workspace's own home: an answer that comes late never pulls the person back from another
-    // workspace (or screen) they opened since.
+    // workspace (or screen) they opened since. Checked again at each move (`route`), so a screen that only reaches
+    // this home after the answer (a stale route sent home) still goes on to Get started.
     const now = parseHash(window.location.hash);
     if (now.id !== "home" || (now.at !== undefined && now.at !== hub.id)) return;
     navigate(startScreen(hub.id), { replace: true });
-  }, [start, hub.id]);
+  }, [start, hub.id, route]);
   if (start || asking) return null;
   if (!connecting && cloud && role.administers && idle === true) setConnecting(true);
   if (connecting) return <ConnectComputer onAddProject={onAddProject} />;
