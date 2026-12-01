@@ -16,7 +16,7 @@ self-hosted and cloud side by side; its prices are fleetd-cloud's (`src/billing/
 and the docs' Billing page, so change the three together. It is dark until
 the reader picks Light with the small icon at the footer's end; the choice is kept under the docs' `starlight-theme` key, where anything but
 `light` (the docs' Auto included) reads as dark. `fleetd.txt` is its plain-text twin (not `index.txt`: Vercel would serve that at `/` and break the curl rewrite) for agents, and `fonts/`
-holds the self-hosted Geist and Geist Mono (Vercel's, SIL OFL, the licence alongside), each one variable woff2 from the `geist` npm package. IBM Plex Sans and Lilex stay beside them only while the docs still load them from here; they go once the docs carry their own Geist.
+holds the self-hosted Geist and Geist Mono (Vercel's, SIL OFL, the licence alongside), each one variable woff2 from the `geist` npm package.
 
 The bot is the app's own: `pebble.js` is `app/desktop`'s bot code (`src/shared/bot.ts`, the rig, and
 `src/renderer/ui/lib/botLife.ts`, its canvas and clock) bundled by `pnpm site:pebble` in `app/desktop`, and
