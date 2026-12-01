@@ -67,7 +67,7 @@ function Woken({ project, wake }: { project: ProjectRef; wake: Wake }) {
     );
   // A live status for what it does, never its clock: a ticking count read out every second drowns everything else.
   return (
-    <div className={s.row} data-wake={wake.phase} role="status" aria-label={said === undefined ? (wake.phase === "working" || wake.phase === "writing" ? "Working" : "Thinking") : plainWords(said.words)}>
+    <div className={s.row} data-wake={wake.phase} data-glide="row" role="status" aria-label={said === undefined ? (wake.phase === "working" || wake.phase === "writing" ? "Working" : "Thinking") : plainWords(said.words)}>
       <span className={s.bot}>
         <Avatar name={summary?.title ?? ""} size={BOT_SIZE} src={picture} bot={wakePose(wake, stirred)} color={summary?.avatarColor} shape={summary?.avatarShape} />
       </span>

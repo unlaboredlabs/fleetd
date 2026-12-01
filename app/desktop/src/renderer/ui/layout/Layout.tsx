@@ -67,7 +67,7 @@ export function AppFrame(props: {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const side = useSlide(props.sidebarOpen, props.sidebar, props.sidebarTop);
   const aside = useSlide(props.asideOpen, props.aside);
-  const mainRef = useGlide(aside.attrs["data-motion"]);
+  const mainRef = useGlide(side.attrs["data-motion"], aside.attrs["data-motion"]);
   return (
     <SetTitleSlot.Provider value={setSlot}>
       <TitleSlot.Provider value={slot}>
@@ -113,48 +113,129 @@ function SidebarToggle(props: { onPress: () => void; shortcut: string; shown: bo
 }
 
 /**
- * The main area's glide as the panel comes or goes: the frame lays the main area out once, at its new width, and its
- * content (centred, as the chat's is) would jump sideways by half the change. Instead it starts where it was and
- * glides to its place on the panel's own curve: a transform only, so it rewraps once, at the click, and nothing lays out
- * mid-way. The pill stays put: it sits at the main area's leading edge, which the panel never moves.
+ * The main area's glide as the sidebar or the panel comes or goes. The frame lays the main area out once, at its new
+ * width, and what is in it would jump: centred content sideways by half the change and, as the sidebar goes, the top
+ * row's pill at the main area's leading edge by all its width. Instead each starts where it was and glides to its
+ * place on the curve of the side that moves: a transform only, so text rewraps once, at the toggle, and nothing else
+ * lays out mid-way. The panel never moves the pill.
+ *
+ * Marked with `data-glide`, it glides by its own edges instead. In a `row` (the chat's rows), each thing in it keeps to
+ * the edge it keeps in the row: as the column widens, the left-hand bubbles move with its left edge and your own with
+ * its right one. What spans its row, and a `stretch` mark (the composer), grows from its old width as it glides, so
+ * neither of its ends jumps. With nothing marked, the main area's children glide by its middle.
  */
-function useGlide(motion: "in" | "out" | undefined) {
+function useGlide(sideMotion: "in" | "out" | undefined, asideMotion: "in" | "out" | undefined) {
   const main = useRef<HTMLElement>(null);
-  const width = useRef(0);
-  // Its width as last laid out: a window resize keeps it current, and the effect below reads it before the observer
-  // has seen the panel's change.
+  // Where everything stood, read in the render a side starts to move: the last moment the DOM shows the old places
+  // (a class's getSnapshotBeforeUpdate). Nothing drawn depends on it.
+  const seen = useRef({ sideMotion, asideMotion });
+  const first = useRef<Places | null>(null);
+  /* eslint-disable react-hooks/refs */
+  if (seen.current.sideMotion !== sideMotion || seen.current.asideMotion !== asideMotion) {
+    seen.current = { sideMotion, asideMotion };
+    if (main.current !== null) first.current = places(main.current);
+  }
+  /* eslint-enable react-hooks/refs */
   useLayoutEffect(() => {
     const el = main.current;
-    if (el === null || typeof ResizeObserver === "undefined") return;
-    const watch = new ResizeObserver(() => (width.current = el.getBoundingClientRect().width));
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, []);
-  useLayoutEffect(() => {
-    const el = main.current;
-    if (el === null) return;
-    const now = el.getBoundingClientRect().width;
-    const was = width.current;
-    width.current = now;
-    if (motion === undefined || was === 0 || was === now || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const then = first.current;
+    first.current = null;
+    // A sidebar coming in leaves the content where it lands: gliding there it would start under the sidebar coming
+    // over it, and the main area clips at its new edge. Going out, where it was lies inside the main area's new box.
+    const motion = asideMotion ?? (sideMotion === "out" ? sideMotion : undefined);
+    if (el === null || then === null || motion === undefined || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const box = el.getBoundingClientRect();
+    if (then.main.width === 0 || then.main.width === box.width) return;
     const style = getComputedStyle(el);
-    const duration = parseFloat(style.getPropertyValue(motion === "in" ? "--dur-panel-in" : "--dur-panel-out")) || 0;
-    const easing = style.getPropertyValue("--ease-panel").trim() || "ease-out";
-    const shift = (was - now) / 2;
+    const panel = asideMotion !== undefined;
+    const duration = parseFloat(style.getPropertyValue(panel ? (motion === "in" ? "--dur-panel-in" : "--dur-panel-out") : "--dur-fast")) || 0;
+    const easing = style.getPropertyValue(panel ? "--ease-panel" : "--ease-out").trim() || "ease-out";
+    // Added to what else moves it (a list's own row places, the conversation riding up as it rewraps).
+    const glide = (m: Element, shift: number) =>
+      m instanceof HTMLElement && Math.abs(shift) >= 0.5
+        ? m.animate([{ transform: `translateX(${String(shift)}px)` }, { transform: "translateX(0px)" }], { duration, easing, composite: "add" })
+        : undefined;
     const runs: Animation[] = [];
-    for (const m of el.children) {
-      if (m instanceof HTMLElement) runs.push(m.animate([{ transform: `translateX(${String(shift)}px)` }, { transform: "none" }], { duration, easing }));
+    const add = (r: Animation | undefined) => r && runs.push(r);
+    if (then.items.length === 0) {
+      for (const m of el.children) add(glide(m, mid(then.main) - mid(box)));
     }
+    const items = then.items.filter((i) => i.el.isConnected);
+    const rowsNow = new Map(items.flatMap((i) => (i.row ? [[i.row.el, i.row.el.getBoundingClientRect()] as const] : [])));
+    const edges = items.map((i) => ({ ...i, now: i.el.getBoundingClientRect(), edge: edgeOf(i, rowsNow) }));
+    // What stretches grows from its old width: where it would stand at that width, read in one go, is where it starts.
+    // One that narrows (the panel coming in) can't stand wider than its new box, so it only glides.
+    const grows = edges.filter((i) => i.edge === "stretch" && i.now.width - i.was.width >= 0.5);
+    for (const i of grows) i.el.style.maxWidth = `${String(i.was.width)}px`;
+    const narrow = new Map(grows.map((i) => [i.el, i.el.getBoundingClientRect()]));
+    for (const i of grows) i.el.style.maxWidth = "";
+    for (const { el: m, was, now, edge } of edges) {
+      const at = narrow.get(m) ?? now;
+      add(glide(m, edge === "end" ? was.right - at.right : edge === "centre" ? mid(was) - mid(at) : was.left - at.left));
+      if (narrow.has(m)) add(m.animate([{ maxWidth: `${String(was.width)}px` }, { maxWidth: `${String(now.width)}px` }], { duration, easing }));
+    }
+    // The pill leads the top row's title slot, so it moves as far as the slot's start; what the slot ends with stays.
+    const pill = topRow(el)?.firstElementChild;
+    if (!panel && pill && then.row !== null) glide(pill, then.row - (topRow(el)?.getBoundingClientRect().left ?? then.row));
     // While it glides the main area draws past its new edge (layout.module.css): the chat starts where it was, and its
     // right-hand bubbles show over the panel's column until the panel, drawn after it, slides over them, rather than
     // being cut at the edge for the frames before the panel reaches them.
-    if (motion === "in" && runs.length > 0) {
+    if (panel && motion === "in" && runs.length > 0) {
       el.dataset["gliding"] = "";
       void Promise.allSettled(runs.map((r) => r.finished)).then(() => delete el.dataset["gliding"]);
     }
-  }, [motion]);
+  }, [sideMotion, asideMotion]);
   return main;
 }
+
+interface Places {
+  readonly main: DOMRect;
+  /** The top row's title slot's start. */
+  readonly row: number | null;
+  /** What glides by its own edge, as far as it shows. */
+  readonly items: readonly Item[];
+}
+
+/** One thing that glides by its own edge: a `stretch` mark, or what is in a `row` one, with where the row stood. */
+interface Item {
+  readonly el: HTMLElement;
+  readonly was: DOMRect;
+  readonly row?: { readonly el: HTMLElement; readonly was: DOMRect };
+}
+
+const places = (main: HTMLElement): Places => {
+  const box = main.getBoundingClientRect();
+  const items: Item[] = [];
+  for (const m of main.querySelectorAll<HTMLElement>("[data-glide]")) {
+    const was = m.getBoundingClientRect();
+    // Only what shows: a long conversation's rows out of view would cost a glide each and show none.
+    if (was.bottom < box.top || was.top > box.bottom) continue;
+    if (m.dataset["glide"] !== "row") items.push({ el: m, was });
+    else for (const c of m.children) if (c instanceof HTMLElement) items.push({ el: c, was: c.getBoundingClientRect(), row: { el: m, was } });
+  }
+  return { main: box, row: topRow(main)?.getBoundingClientRect().left ?? null, items };
+};
+
+/**
+ * The edge something in a row keeps to, by where it stood in it before and after: its start, its end, both (it spans
+ * the row, so it stretches with it) or neither (centred). Whatever keeps its width moves the same by any of them.
+ */
+const edgeOf = (i: Item, rows: ReadonlyMap<HTMLElement, DOMRect>): "start" | "end" | "centre" | "stretch" => {
+  const row = i.row && rows.get(i.row.el);
+  if (!i.row || !row) return i.el.dataset["glide"] === "stretch" ? "stretch" : "centre";
+  const now = i.el.getBoundingClientRect();
+  const start = Math.abs(i.was.left - i.row.was.left - (now.left - row.left)) < 0.5;
+  const end = Math.abs(i.row.was.right - i.was.right - (row.right - now.right)) < 0.5;
+  return start && end ? "stretch" : start ? "start" : end ? "end" : "centre";
+};
+
+const mid = (r: DOMRect) => r.left + r.width / 2;
+
+/** The top row's title slot: the pill at its start sits at the main area's leading edge, after the sidebar. */
+const topRow = (main: HTMLElement): HTMLElement | null => {
+  const row = main.parentElement?.querySelector(`:scope > .${CSS.escape(s.topBar ?? "")}`)?.firstElementChild;
+  return row instanceof HTMLElement ? row : null;
+};
 
 /** Whether the element's transform moves now; without a transition (reduced motion, no styles) its end never comes. */
 const moves = (el: HTMLElement): boolean => {
