@@ -217,7 +217,7 @@ const writing = (base: Fixture, name: string, note: string): Fixture => {
   const { f, ref, frame, iso } = scene(base, name, note);
   const earlier = chatOf(f, ref, [{ author: "human", text: ASK, minutesAgo: 0.2 }], { asleep: false, working: true }, true);
   const seq = earlier.length + 1;
-  const reply = (text: string, state: "final" | "streaming", ms: number): JsonObject => ({
+  const reply = (text: string, state: "final" | "streaming"): JsonObject => ({
     messageId: `m${String(seq)}`,
     projectRef: { ...ref },
     seq,
@@ -232,10 +232,10 @@ const writing = (base: Fixture, name: string, note: string): Fixture => {
   const said = (m: JsonObject, ms: number) => event("chat.message", { projectRef: { ...ref }, messageId: m["messageId"] ?? "", seq: m["seq"] ?? 0, author: "lead", state: m["state"] ?? "", message: m }, ms);
   const writingAt = (words: number, ms: number) => frame({ status: "working", activity: { activity: { kind: "writing", ...(words > 0 ? { words } : {}) }, since: iso(-1_000) } }, ms);
   f.live = [writingAt(0, 0)];
-  f.later(300, "event", said(reply("", "streaming", 300), 300));
+  f.later(300, "event", said(reply("", "streaming"), 300));
   const total = REPLY.split(/\s+/u).length;
   for (let ms = 600; ms < WRITING_ENDS; ms += WRITING_STEP_MS) f.later(ms, "live", writingAt(Math.round((total * (ms - 300)) / (WRITING_ENDS - 300)), ms));
-  f.later(WRITING_ENDS, "event", said(reply(REPLY, "final", WRITING_ENDS), WRITING_ENDS));
+  f.later(WRITING_ENDS, "event", said(reply(REPLY, "final"), WRITING_ENDS));
   f.later(WRITING_ENDS + 100, "event", event("chat.waiting", { projectRef: { ...ref }, needsYou: false, leadWorking: false, lastSeq: seq, lastMessageAt: iso(WRITING_ENDS), leadIdleAt: iso(WRITING_ENDS + 100) }, WRITING_ENDS + 100));
   f.later(WRITING_ENDS + 100, "live", frame({ status: "idle" }, WRITING_ENDS + 100));
   return f;
