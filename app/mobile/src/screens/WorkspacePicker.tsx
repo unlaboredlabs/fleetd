@@ -68,7 +68,9 @@ export function WorkspacePickerSheet() {
 }
 
 /** The sheet's content, as the root shows it. */
-export function Picker({ ask, now = Date.now() }: { ask: Pick<Asked, "email" | "list" | "picked" | "answer">; now?: number }) {
+export function Picker({ ask, now }: { ask: Pick<Asked, "email" | "list" | "picked" | "answer">; now?: number }) {
+  // When it opened: its "Used 5 min ago" lines hold still while it shows.
+  const [at] = useState(() => now ?? Date.now());
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const [chosen, setChosen] = useState(ask.picked ?? ask.list[0]?.hub);
@@ -87,7 +89,7 @@ export function Picker({ ask, now = Date.now() }: { ask: Pick<Asked, "email" | "
                 {i === 0 ? null : <View style={[styles.separator, { backgroundColor: t.separator }]} />}
                 <Row
                   w={w}
-                  facts={workspaceFacts(w, now)}
+                  facts={workspaceFacts(w, at)}
                   tag={w === top && w.usedMs !== undefined ? "Last used" : undefined}
                   checked={chosen === w.hub}
                   onPick={() => {

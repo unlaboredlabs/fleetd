@@ -75,7 +75,9 @@ export function WorkspacePicker() {
 }
 
 /** The dialog itself, as the shell shows it (and its tests and screenshots, with a list given). */
-export function Picker({ ask, list, now = Date.now() }: { ask: PickAsk; list: ReadonlyArray<WorkspaceChoice>; now?: number }) {
+export function Picker({ ask, list, now }: { ask: PickAsk; list: ReadonlyArray<WorkspaceChoice>; now?: number }) {
+  // When it opened: its "Used 5 min ago" lines hold still while it shows.
+  const [at] = useState(() => now ?? Date.now());
   const first = preselected(list, (w) => w.hub === ask.picked);
   const [chosen, setChosen] = useState<HubId | undefined>(first?.hub);
   const open = useCallback(() => {
@@ -108,7 +110,7 @@ export function Picker({ ask, list, now = Date.now() }: { ask: PickAsk; list: Re
               key={w.hub}
               name={w.name}
               address={w.address}
-              facts={workspaceFacts(w, now)}
+              facts={workspaceFacts(w, at)}
               tag={w === top && w.usedMs !== undefined ? "Last used" : undefined}
               checked={chosen === w.hub}
               onPick={() => setChosen(w.hub)}
