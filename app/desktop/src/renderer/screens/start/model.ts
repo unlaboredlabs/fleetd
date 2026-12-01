@@ -255,6 +255,8 @@ export type RunStep =
       readonly canBuy: boolean;
       readonly message?: string;
       readonly back?: "paid" | "cancelled";
+      /** Bought for a business: Stripe asks its VAT number, name and address. Else a person's: country and postcode. */
+      readonly business?: true;
     }
   /** A computer of the person's own, asked for instead (`computer`: its line or the one joined). */
   | { readonly at: "own"; readonly computer: ComputerStep; readonly fleetd: boolean }

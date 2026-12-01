@@ -213,6 +213,7 @@ export function useStart(
     ...(p.agentsAtOnce === undefined ? {} : { agentsAtOnce: p.agentsAtOnce }),
   }));
   const picked = plans.some((p) => p.key === kept.plan) ? (kept.plan as string) : (plans[0]?.key ?? "");
+  const [business, setBusiness] = useState(false);
   // Self-hosted: the workspace's own machine, which fleetd init joined (a machine that joined later counts too).
   const selfMachine = ready ?? joined ?? listed[0] ?? null;
   const run: RunStep = self
@@ -229,6 +230,7 @@ export function useStart(
           // A new workspace's are just not bought yet: no warning for that, only for ones that stopped.
           ...(provided === undefined || held === null || provided.held === "none" ? {} : { message: held.message }),
           ...(paidBack === null ? {} : { back: paidBack }),
+          ...(business ? { business: true as const } : {}),
         };
   // Back from Stripe paid: its word reaches the workspace by its webhook, a few seconds later. Looked for until then.
   const confirming = run.at === "buy" && run.back === "paid";
@@ -748,6 +750,7 @@ export function useStart(
     onPick: (picked) => writeKept(hub.id, { repo: picked ?? "" }),
     onRepoChange: () => writeKept(hub.id, { repo: null }),
     onPlan: (key) => writeKept(hub.id, { plan: key }),
+    onBusiness: setBusiness,
     onOwn: (mine) => writeKept(hub.id, { own: mine ? true : null }),
     onMerges: setMerges,
     onStart: () => {
@@ -759,7 +762,7 @@ export function useStart(
       // Nothing bought yet: Stripe's checkout for the plan picked, back to this page, which then starts the bot.
       setOpening(true);
       writeKept(hub.id, { starting: true });
-      void window.fleetd.cloud.billingOpen(hub.id, { plan: run.picked, return: BACK_HERE }).then((out) => {
+      void window.fleetd.cloud.billingOpen(hub.id, { plan: run.picked, return: BACK_HERE, ...(run.business === true ? { business: true as const } : {}) }).then((out) => {
         if (!mounted.current) return;
         setOpening(false);
         if (!out.ok) {

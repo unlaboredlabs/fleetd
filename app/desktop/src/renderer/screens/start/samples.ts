@@ -77,6 +77,8 @@ export const SAMPLES = {
   "start-without-repo": { ...ready, repo: { at: "picked", repo: null }, run: buy },
   "start-fleetd-merges": { ...ready, merges: "fleetd", run: buy },
   "start-checkout": { ...ready, run: buy, start: { at: "checkout" } },
+  // Bought for a business: Stripe asks its VAT number, name and address.
+  "start-business": { ...ready, run: { ...buy, business: true } },
   // The model's sign-in left until after the checkout.
   "start-model-later": { ...ready, model: { ...model, picked: "google", later: true }, run: buy },
   // Back from Stripe: paid, its word on the way; or cancelled, nothing charged.

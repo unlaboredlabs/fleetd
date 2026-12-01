@@ -75,6 +75,8 @@ export interface StartActions {
   readonly onRepoChange?: () => void;
   /** A plan picked in the Start step (its key). */
   readonly onPlan?: (key: string) => void;
+  /** Bought for a business (Stripe asks its VAT number and address), or as a person. */
+  readonly onBusiness?: (business: boolean) => void;
   /** A computer of the person's own instead of fleetd's computers, or back. */
   readonly onOwn?: (own: boolean) => void;
   /** Who merges the new bot's PRs, flipped on the Start step's line. */
@@ -694,6 +696,14 @@ function Run({ run, actions }: { run: RunStep; actions: StartActions }) {
       {chosen === undefined ? null : (
         <Text size="sm" tone="quiet">{`Includes ${dollars(chosen.creditsCents)} of computer time a month. Cancel any time.`}</Text>
       )}
+      {run.canBuy ? (
+        <Text size="sm" tone="quiet">
+          {run.business === true ? "Stripe asks for your VAT number, business name and address. " : null}
+          <Button variant="link" onClick={() => actions.onBusiness?.(run.business !== true)}>
+            {run.business === true ? "Buying as a person" : "Buying for a business? Add your VAT number"}
+          </Button>
+        </Text>
+      ) : null}
       {run.back === "cancelled" ? (
         <span role="status">
           <Text size="sm" tone="quiet">
