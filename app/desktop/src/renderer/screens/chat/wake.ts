@@ -6,7 +6,7 @@
 // island and the bot in every list agree.
 import { useEffect, useMemo, useState } from "react";
 import { leadLaneId } from "../../../shared/turnWords";
-import { askedAt, chatWake, ColdTurns, endedAt, heldWords, replied, START_STALE_MS, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
+import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, replied, START_STALE_MS, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
 import { useData, useToolQuery } from "../../src/data/react";
 import type { DataState, ProjectKey } from "../../src/data/store";
 
@@ -78,11 +78,20 @@ function useWakeIn(key: ProjectKey, writing: boolean): WakeIn {
     const timer = setTimeout(() => setStaleAt(asked), Math.max(0, asked + START_STALE_MS - (Date.now() + skew)));
     return () => clearTimeout(timer);
   }, [waiting, working, asked, skew]);
+  // A quiet turn on your message: the hub asks the lead again, due until FOLLOW_UP_MS on the hub's clock.
+  const followUpBy = useData((s) => followUpUntil(s.chats[key]?.messages, asked, ended));
+  const [followUpOver, setFollowUpOver] = useState<number>();
+  useEffect(() => {
+    if (followUpBy === undefined || working) return;
+    const timer = setTimeout(() => setFollowUpOver(followUpBy), Math.max(0, followUpBy - (Date.now() + skew)));
+    return () => clearTimeout(timer);
+  }, [followUpBy, working, skew]);
+  const followUp = followUpBy !== undefined && followUpOver !== followUpBy;
   const isCold = cold.see(key, working, activity, landed);
   const stale = asked !== undefined && staleAt === asked;
   return useMemo(
-    (): WakeIn => ({ asleep, working, activity, activitySince, cold: isCold, writing, asked, waiting, endedAt: ended, idleKnown: idleAt !== undefined, held, blocked, blockedWhy, stale, offline }),
-    [asleep, working, activity, activitySince, isCold, writing, asked, waiting, ended, idleAt, held, blocked, blockedWhy, stale, offline],
+    (): WakeIn => ({ asleep, working, activity, activitySince, cold: isCold, writing, asked, waiting, endedAt: ended, followUp, idleKnown: idleAt !== undefined, held, blocked, blockedWhy, stale, offline }),
+    [asleep, working, activity, activitySince, isCold, writing, asked, waiting, ended, followUp, idleAt, held, blocked, blockedWhy, stale, offline],
   );
 }
 

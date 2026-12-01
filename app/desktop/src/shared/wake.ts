@@ -64,6 +64,9 @@ export interface WakeIn {
   readonly endedAt?: number | undefined;
   /** The hub says when the lead's turns end (leadIdleAt): a start that never came is one it can name. */
   readonly idleKnown?: boolean | undefined;
+  /** A turn ended quietly on your message (no reply, or only `(quiet)`) under FOLLOW_UP_MS ago, and the hub hasn't said
+   * the lead ended without replying: the hub asks the lead again (its chat/unanswered.ts), so your message still waits. */
+  readonly followUp?: boolean | undefined;
   /** The hub's word that the lead doesn't have it (`heldWords` of chat_send's leadWaiting): said even while it works. */
   readonly held?: string | undefined;
   /** Why the bot can't start (`heldWords` of Status's blocked reason): said only while its lead isn't at work. */
@@ -75,6 +78,13 @@ export interface WakeIn {
   /** Status's blocked reason as it reads, before `heldWords` (`blocked` is that): a lead mid-turn says it its own way. */
   readonly blockedWhy?: string | undefined;
 }
+
+/**
+ * How long after a quiet turn on your message the hub's ask again is still due (WakeIn.followUp): the hub asks the lead
+ * once more about a message a turn left unanswered (its chat/unanswered.ts), a wake its lead_wakes.ts gathers for up to
+ * WAKE_COALESCE_MS before it starts. Past this with no new turn, the wait is over.
+ */
+export const FOLLOW_UP_MS = 15_000;
 
 /** The bot's words while its machine is offline and the hub gave no reason of its own. */
 export const MACHINE_OFFLINE_LINE = "Machine offline.";
@@ -137,6 +147,8 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
   }
   if (waiting) {
     if (i.blocked !== undefined) return { phase: "held", reason: i.blocked };
+    // A quiet turn on it ended and the hub asks the lead again: the bot thinks on through the gap.
+    if (i.followUp === true && quietEnd(i)) return { phase: "thinking" };
     // Its computer starts on your message: it stirs at once, before the hub's first step says so.
     if (i.stale !== true) return i.asleep ? { phase: "waking", step: undefined, since: i.asked } : { phase: "received", since: i.asked };
     // An older hub doesn't say when turns end: one that ended while this app was away can't be told from none.
@@ -145,9 +157,12 @@ export const wakeOf = (i: WakeIn): Wake | undefined => {
   return i.asleep ? { phase: "asleep" } : undefined;
 };
 
-/** Your newest message waits on a reply: none has come, and no turn has ended on it since (idle after a turn that
- * ended since your message, a quiet one, that turn had it). */
-const personWaits = (i: WakeIn): boolean => i.waiting === true && !(!i.working && i.endedAt !== undefined && i.asked !== undefined && i.endedAt >= i.asked);
+/** The lead is idle after a turn that ended since your message: a quiet one, as that turn had it. */
+const quietEnd = (i: WakeIn): boolean => !i.working && i.endedAt !== undefined && i.asked !== undefined && i.endedAt >= i.asked;
+
+/** Your newest message waits on a reply: none has come, and no turn has ended quietly on it since, or one did and the
+ * hub's ask again is still due (`followUp`). */
+const personWaits = (i: WakeIn): boolean => i.waiting === true && (!quietEnd(i) || i.followUp === true);
 
 /**
  * The wait as the chat shows it, the bot in the reply's place: only while your message waits on a reply. The lead's
@@ -365,6 +380,25 @@ export const waitingFor = (messages: readonly { readonly author: string; readonl
 export const endedAt = (leadIdleAt: string | undefined, seen: number | undefined): number | undefined => {
   const hub = ms(leadIdleAt);
   return hub === undefined ? seen : seen === undefined ? hub : Math.max(hub, seen);
+};
+
+/**
+ * Until when (hub epoch ms) the hub's ask again after a quiet turn on your message is due (WakeIn.followUp), or
+ * undefined when none is: no turn ended since your message (`asked`), or the hub already said in the chat that the lead
+ * ended without replying (`messages`: a line of its own after your newest message).
+ */
+export const followUpUntil = (
+  messages: readonly { readonly author: string }[] | undefined,
+  asked: number | undefined,
+  ended: number | undefined,
+): number | undefined => {
+  if (asked === undefined || ended === undefined || ended < asked) return undefined;
+  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
+    const author = messages?.[i]?.author;
+    if (author === "human") break;
+    if (author === "system") return undefined;
+  }
+  return ended + FOLLOW_UP_MS;
 };
 
 /** What holds the lead up, in one short line: the hub's word on why it doesn't have your message (its first sentence),

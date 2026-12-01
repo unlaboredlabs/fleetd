@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Activity } from "../../../shared/contracts";
 import { HOLD_MS } from "../../../shared/steady";
+import { MIN_SHOWN_MS } from "../../../shared/wakeHold";
 import type { HubApi } from "../../src/data/queries";
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
@@ -119,15 +120,16 @@ it("the bot stands in the reply's place while its computer starts, and the islan
   expect(wake()?.dataset["wake"]).toBe("writing");
   expect(wake()?.getAttribute("aria-label")).toBe("Writing");
   expect(host.querySelector("[data-typing]")).toBeNull();
-  // The reply lands, and the lead works on after it: the reply takes the bot's place, and what the lead does on its own
-  // turn is the island's to say, not a bot in the chat.
+  // The reply lands, and the lead works on after it: the reply takes the bot's place, and the lead's own turn shows
+  // nothing in the chat, neither a bot nor the island over the composer.
   const reply = { ...ASK, messageId: "m2", seq: 2, author: "lead", state: "final", text: "The photos load at full size on phones." };
   act(() => n.send(event(3, "chat.message", { projectRef: project, messageId: "m2", seq: 2, author: "lead", state: "final", message: reply })));
   await n.lead({ kind: "read", path: "src/checkout/photos.ts" });
   expect(host.textContent).toContain("The photos load at full size on phones.");
   expect(wake()).toBeNull();
   await act(() => new Promise((done) => setTimeout(done, HOLD_MS + 100)));
-  expect(host.querySelector("[data-island]")?.textContent).toMatch(/^Reading\s*photos\.ts/u);
+  expect(wake()).toBeNull();
+  expect(host.querySelector("[data-island]")).toBeNull();
   expect(host.textContent).not.toContain("Starting its computer");
 });
 
@@ -198,7 +200,9 @@ it("opened after a quiet turn ended while the app was away: the hub's leadIdleAt
   expect(wake()).toBeNull();
 });
 
-it("goes when the lead's turn ends without a reply, a quiet one, and stays gone", async () => {
+// A quiet turn on your message: the hub asks the lead again (hub chat/unanswered.ts), so the bot holds its place, and
+// goes once the hub says the lead ended without replying.
+it("holds through the lead's turn ending without a reply, a quiet one, and goes when the hub says there's none", async () => {
   layout();
   const n = await mount();
   await n.lead({ kind: "thinking" });
@@ -206,6 +210,10 @@ it("goes when the lead's turn ends without a reply, a quiet one, and stays gone"
   act(() => n.send(event(2, "chat.waiting", { projectRef: project, needsYou: false, leadWorking: false, lastSeq: 1 })));
   act(() => n.send({ t: "live", frame: { at: later(2), full: true, lanes: [liveLane(leadLaneId(project), "idle")] } }));
   await flush();
+  expect(wake()?.dataset["wake"]).toBe("thinking");
+  const none = { ...ASK, messageId: "m2", seq: 2, author: "system", text: "The lead ended its turn without replying to your message." };
+  act(() => n.send(event(3, "chat.message", { projectRef: project, messageId: "m2", seq: 2, author: "system", state: "final", message: none })));
+  await act(() => new Promise((done) => setTimeout(done, MIN_SHOWN_MS + 100)));
   expect(wake()).toBeNull();
   expect(host.querySelector("[data-typing]")).toBeNull();
 });

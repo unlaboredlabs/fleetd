@@ -763,10 +763,11 @@ const atTheEnd = async (page: Page) => {
 };
 
 /** The island says the lead works by its glyph alone (W669): no words, nothing to open. */
-/** The lead at work after its reply, nothing of yours waiting: the island over the composer says it, and no bot in the
- * chat does (shared/wakeHold.ts: the bot stands only in a reply's place). */
-const leadInTheIsland = async (page: Page) => {
-  await expect(page.locator("[data-band] > [data-island]")).toHaveCount(1);
+/** The lead at work after its reply, nothing of yours waiting: its own turn, which nothing in the chat says, neither a
+ * bot (shared/wake.ts chatWake: the bot stands only in a reply's place) nor the island over the composer; its avatar
+ * by its name in the title does. */
+const leadOnItsOwn = async (page: Page) => {
+  await expect(page.locator("[data-band] > [data-island]")).toHaveCount(0);
   await expect(page.locator("[data-wake]")).toHaveCount(0);
 };
 
@@ -1077,8 +1078,8 @@ export const screens: readonly Screen[] = [
   // long it took.
   { id: "chat", route: CHAT, fixtures: ["lead-planning", "lead-long", "lead-counting"], variant: "activity", check: islandHolds },
   { id: "chat", route: CHAT, fixtures: ["lead-worked"], variant: "activity" },
-  // The lead thinking with no agents at work, after a reply ending in two pictures that load late: the island over the
-  // composer says so, and no bot in the chat does, at the end and scrolled up over the pictures.
+  // The lead thinking with no agents at work, after a reply ending in two pictures that load late: its own turn, which
+  // nothing in the chat says, at the end and scrolled up over the pictures.
   {
     id: "chat",
     route: CHAT,
@@ -1087,7 +1088,7 @@ export const screens: readonly Screen[] = [
     open: async (page) => {
       await page.locator('[data-screen="chat"]').waitFor({ timeout: 30_000 });
       await atTheEnd(page);
-      await leadInTheIsland(page);
+      await leadOnItsOwn(page);
     },
   },
   // The human's screenshot (W669): "start", then "1-16" as a steer, nothing from the lead yet. The composer shows Stop
@@ -1119,7 +1120,7 @@ export const screens: readonly Screen[] = [
       await page.getByRole("list", { name: "Conversation with the lead" }).hover();
       await page.mouse.wheel(0, -200);
       await expect(page.getByRole("button", { name: /Latest/u })).toBeVisible();
-      await leadInTheIsland(page);
+      await leadOnItsOwn(page);
     },
   },
   // The night's memory refresh: one summary line with Undo all, and opened, a row per change, one of them opened to

@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 // The bot in the reply's place never blinks and never moves the chat (shared/wakeHold.ts): the lead's own turns show
 // no bot; your message brings its slot at once and the bot in it SHOW_AFTER_MS on; once shown it stays MIN_SHOWN_MS;
-// the reply takes its place; and "Writing… N words" counts on in place, never rising in again for each word.
+// it holds its place through a quiet turn until the hub asks the lead again; the reply takes its place; and
+// "Writing… N words" counts on in place, never rising in again for each word.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -44,7 +45,7 @@ const layout = () => {
 
 const T0 = Date.now() - 60_000;
 const ago = (ms: number) => new Date(T0 + ms).toISOString();
-const message = (seq: number, author: "human" | "lead", text: string, state = "final", createdAt = ago(seq * 1000)) => ({ messageId: `m${String(seq)}`, projectRef: project, seq, author, state, text, createdAt });
+const message = (seq: number, author: "human" | "lead" | "system", text: string, state = "final", createdAt = ago(seq * 1000)) => ({ messageId: `m${String(seq)}`, projectRef: project, seq, author, state, text, createdAt });
 const ANSWERED = [message(1, "human", "Is the receipts fix out?"), message(2, "lead", "Yes, #84 merged at 9:12.")];
 const flush = async () => {
   for (let i = 0; i < 5; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
@@ -156,7 +157,37 @@ it("a reply quicker than the delay lands with no bot before it", async () => {
   expect(wake()).toBeNull();
 });
 
-it("once shown, the bot stays its least time through a turn that ends quietly, then goes", async () => {
+// A turn that ends quietly on your message (no reply, or only `(quiet)`): the hub asks the lead again a few seconds on
+// (hub chat/unanswered.ts). The bot holds your message's place through the gap: it never goes, giving its slot back,
+// only to come again alone with the next turn.
+it("through a quiet turn on your message the bot holds its place until the hub's ask again, and its reply takes it", async () => {
+  layout();
+  const n = await mount(ANSWERED);
+  await n.say(message(3, "human", "Why is checkout slow on phones?", "final", new Date().toISOString()));
+  await n.working(true);
+  await n.lead({ kind: "thinking" });
+  await pass(SHOW_AFTER_MS + MIN_SHOWN_MS + 100);
+  const bot = wake();
+  expect(bot?.dataset["wake"]).toBe("thinking");
+  // The turn ends with no reply.
+  await n.working(false);
+  await n.lead(undefined);
+  for (const ms of [50, MIN_SHOWN_MS + 200]) {
+    await pass(ms);
+    expect(wake(), `${String(ms)} ms after the quiet end`).toBe(bot);
+    expect(wake()?.dataset["wake"]).toBe("thinking");
+  }
+  // The hub's ask again: the same bot, never a slot of its own coming back.
+  await n.working(true);
+  await n.lead({ kind: "thinking" });
+  expect(wake()).toBe(bot);
+  await pass(SHOW_AFTER_MS + 100);
+  expect(wake()).toBe(bot);
+  await n.say(message(4, "lead", "The photos load at full size on phones.", "final", new Date().toISOString()));
+  expect(wake()).toBeNull();
+});
+
+it("once shown, the bot stays its least time after the hub says the lead ended without replying, then goes", async () => {
   layout();
   const n = await mount(ANSWERED);
   await n.say(message(3, "human", "Stop that writer.", "final", new Date().toISOString()));
@@ -164,9 +195,11 @@ it("once shown, the bot stays its least time through a turn that ends quietly, t
   await n.lead({ kind: "thinking" });
   await pass(SHOW_AFTER_MS + 50);
   expect(wake()?.dataset["wake"]).toBe("thinking");
-  // The turn ends with no reply a moment after the bot showed: it stays, as it last was.
+  // The turn ends with no reply a moment after the bot showed, and the hub says so in the chat at once: it stays, as
+  // it last was, its least time.
   await n.working(false);
   await n.lead(undefined);
+  await n.say(message(4, "system", "The lead ended its turn without replying to your message. Write again if you still need an answer.", "final", new Date().toISOString()));
   expect(wake()?.dataset["wake"]).toBe("thinking");
   await pass(MIN_SHOWN_MS / 2);
   expect(wake()?.dataset["wake"]).toBe("thinking");

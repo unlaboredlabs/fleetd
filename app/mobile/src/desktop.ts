@@ -244,6 +244,8 @@ export {
   SLOW_MS,
   START_STALE_MS,
   endedAt,
+  followUpUntil,
+  FOLLOW_UP_MS,
   startOf,
   STIR_MS,
   tryAgainLabel,

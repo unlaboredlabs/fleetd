@@ -8,6 +8,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { launch, setView, show } from "./harness.ts";
 import type { FixtureName } from "./registry.ts";
+import { QUIET_TURNS } from "../fixtures/wake/index.ts";
 
 const CHAT = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
 
@@ -20,6 +21,8 @@ interface Sample {
   readonly row?: { readonly phase: string; readonly top: number; readonly height: number } | undefined;
   /** A line of the bot's rising out beside the new one, its words. */
   readonly leaving?: string | undefined;
+  /** The island over the composer is drawn. */
+  readonly island: boolean;
 }
 
 /** The app on `fixture`'s chat, its timeline started again from now, sampled every frame. */
@@ -47,6 +50,7 @@ async function sampled(fixture: FixtureName, run: (page: Page) => Promise<void>)
           texts: parts.map((p) => p.textContent),
           row: row === null || r === undefined ? undefined : { phase: row.dataset["wake"] ?? "", top: Math.round((r.top - top) * 10) / 10, height: Math.round(r.height) },
           leaving: row?.querySelector("[data-leaving]")?.textContent ?? undefined,
+          island: document.querySelector("[data-band] > [data-island]") !== null,
         });
         requestAnimationFrame(tick);
       };
@@ -61,10 +65,13 @@ async function sampled(fixture: FixtureName, run: (page: Page) => Promise<void>)
 
 const moved = (a: Sample, b: Sample) => a.tops.length !== b.tops.length || a.tops.some((top, i) => Math.abs(top - (b.tops[i] ?? 0)) > 0.5);
 
-test("the lead's quiet turns of its own show no bot, and the messages never move", async () => {
-  const samples = await sampled("wake-quiet", (page) => page.waitForTimeout(5_000));
-  expect(samples.length).toBeGreaterThan(100);
+test("the lead's quiet turns of its own show nothing in the chat, and the messages never move", async () => {
+  // All of QUIET_TURNS, the last ended.
+  const samples = await sampled("wake-quiet", (page) => page.waitForTimeout((QUIET_TURNS.at(-1)?.[1] ?? 0) + 500));
+  expect(samples.length).toBeGreaterThan(200);
   expect(samples.filter((s) => s.row !== undefined).map((s) => s.row?.phase)).toEqual([]);
+  // Nor over the composer: no island coming and going with each turn.
+  expect(samples.filter((s) => s.island).map((s) => `${s.t.toFixed(0)} ms`)).toEqual([]);
   const first = samples[0] as Sample;
   expect(samples.filter((s) => moved(first, s)).map((s) => `${s.t.toFixed(0)} ms: ${s.tops.join(", ")}`)).toEqual([]);
 });

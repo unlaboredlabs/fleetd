@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { botOf } from "./botState";
-import { leadLaneId, tryAgainNow } from "./desktop";
+import { FOLLOW_UP_MS, leadLaneId, tryAgainNow } from "./desktop";
 import { initial, reduce, type State } from "./store";
 import { chatWakeIn, staleAt, wakeIn } from "./wake";
 
@@ -110,11 +110,18 @@ describe("a cloud bot waking on the phone", () => {
     s = reduce(s, event(true, "2026-11-22T10:00:01.000Z"));
     expect(wakeIn(s, k, false, t0 + 1_500)).toEqual({ phase: "thinking" });
     expect(chatWakeIn(s, k, false, t0 + 1_500)).toEqual({ phase: "thinking" });
-    // Its turn ends with no reply (a quiet one): gone, and it stays gone.
+    // Its turn ends with no reply (a quiet one): the hub asks the lead again, so it thinks on through the gap, the thread
+    // drawn again when that stops being due; past FOLLOW_UP_MS with no new turn, gone, and it stays gone.
     s = reduce(s, event(false, "2026-11-22T10:00:04.000Z"));
     expect(s.turnEnded?.[k]).toBe(t0 + 4_000);
-    expect(wakeIn(s, k, false, t0 + 5_000)).toBeUndefined();
-    expect(chatWakeIn(s, k, false, t0 + 5_000)).toBeUndefined();
+    expect(chatWakeIn(s, k, false, t0 + 5_000)).toEqual({ phase: "thinking" });
+    expect(staleAt(s, k, t0 + 5_000)).toBe(t0 + 4_000 + FOLLOW_UP_MS);
+    expect(wakeIn(s, k, false, t0 + 4_000 + FOLLOW_UP_MS)).toBeUndefined();
+    expect(chatWakeIn(s, k, false, t0 + 4_000 + FOLLOW_UP_MS)).toBeUndefined();
+    // The hub says the lead ended without replying: gone at once.
+    const none = { messageId: "m2", author: "system", state: "final", createdAt: "2026-11-22T10:00:04.500Z" };
+    const told = { ...s, chats: { [k]: { messages: [ask, none], leadWaiting: {} } } } as never;
+    expect(chatWakeIn(told, k, false, t0 + 5_000)).toBeUndefined();
   });
 
   // "The lead in the chat appears and disappears really fast": the lead's own turns show no bot in the thread.

@@ -5,6 +5,8 @@ import {
   askedAt,
   chatWake,
   ColdTurns,
+  FOLLOW_UP_MS,
+  followUpUntil,
   heldWords,
   lineKey,
   replied,
@@ -434,6 +436,25 @@ describe("the bot in the chat, only while your message waits", () => {
     expect(chatWake(at({ waiting: true, asked, working: true, activity: { kind: "writing", words: 40 } }))).toEqual({ phase: "writing", words: 40 });
     expect(chatWake(at({ waiting: true, asked, endedAt: T, idleKnown: true }))).toEqual({ phase: "received", since: asked });
     expect(chatWake(at({ waiting: true, asked, endedAt: T + 3_000, idleKnown: true }))).toBeUndefined();
+  });
+
+  test("through a quiet turn on it, while the hub's ask again is due, the bot thinks on", () => {
+    const asked = T + 1_000;
+    expect(chatWake(at({ waiting: true, asked, endedAt: T + 3_000, idleKnown: true, followUp: true }))).toEqual({ phase: "thinking" });
+    expect(chatWake(at({ waiting: true, asked, endedAt: T + 3_000, idleKnown: true, followUp: false }))).toBeUndefined();
+  });
+
+  test("the hub's ask again is due FOLLOW_UP_MS after a quiet end on your message, until it says the lead didn't reply", () => {
+    const asked = T + 1_000;
+    const human = { author: "human" };
+    expect(followUpUntil([human], asked, T + 3_000)).toBe(T + 3_000 + FOLLOW_UP_MS);
+    // No turn ended since your message: nothing is asked again.
+    expect(followUpUntil([human], asked, T)).toBeUndefined();
+    expect(followUpUntil([human], asked, undefined)).toBeUndefined();
+    // The hub's "ended without replying" line after it: the wait is over.
+    expect(followUpUntil([human, { author: "system" }], asked, T + 3_000)).toBeUndefined();
+    // A line of the hub's from before your message doesn't count.
+    expect(followUpUntil([{ author: "system" }, human], asked, T + 3_000)).toBe(T + 3_000 + FOLLOW_UP_MS);
   });
 
   test("the line swaps for each step, never for each word written", () => {
