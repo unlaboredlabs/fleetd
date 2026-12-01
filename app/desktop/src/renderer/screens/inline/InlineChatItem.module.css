@@ -205,7 +205,3 @@
 .signInNote {
   margin-inline-end: auto;
 }
-/* Its box on the middle of the words' line: the line is the controls' 20 px, the box 16 px, its tick set 2 px high in it. */
-.save > button {
-  margin-top: 4px;
-}
