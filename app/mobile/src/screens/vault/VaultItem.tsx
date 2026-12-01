@@ -9,6 +9,7 @@
 import { useFocusEffect } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { VaultItemSummary } from "./types";
 import { ActivityIndicator, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { listTime } from "../../chatView";
 import { useHub } from "../../hubContext";
@@ -17,9 +18,30 @@ import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
 import { ListRow, ListSection } from "../../ui/List";
 import { useNow } from "../time";
-import { confirmDestructive, errorWords, Problem, Symbol, useRead } from "../manage/parts";
-import { deleteItem, readItem, reveal, vaultErrorWords, vaultHub } from "./api";
-import { auditLine, KIND_WORDS, CLIPBOARD_MS, copyText, isSecretEnv, offWhy, presentFields, REVEAL_MS, rowLine, sealedFields, shownFields, sitesMeta, titleOf, type FieldSpec } from "./model";
+import { CheckRow, confirmDestructive, errorWords, Problem, Symbol, useRead } from "../manage/parts";
+import { isArchived } from "../../desktop";
+import { deleteItem, readItem, reveal, setUsedBy, vaultErrorWords, vaultHub } from "./api";
+import {
+  auditLine,
+  KIND_WORDS,
+  CLIPBOARD_MS,
+  copyText,
+  isSecretEnv,
+  offWhy,
+  presentFields,
+  REVEAL_MS,
+  rowLine,
+  sealedFields,
+  shareable,
+  sharedFrom,
+  shownFields,
+  sitesMeta,
+  titleOf,
+  usedByAfter,
+  usedByOf,
+  uses,
+  type FieldSpec,
+} from "./model";
 import { KindTile, useVaultChanged, useVaultNav, useVaultRoute } from "./parts";
 import { groupCode, totpNow } from "./totp";
 import { unlock } from "./unlock";
@@ -30,7 +52,7 @@ export function VaultItem() {
   const t = useTheme();
   const now = useNow();
   const navigation = useVaultNav();
-  const { itemId, item: passed, key } = useVaultRoute<"VaultItem">().params;
+  const { itemId, item: passed, key, notUsed } = useVaultRoute<"VaultItem">().params;
   const { state, session } = useHub();
   const hub = useMemo(() => vaultHub(session), [session]);
   const read = useRead(() => readItem(hub, itemId), [hub, itemId]);
@@ -139,7 +161,9 @@ export function VaultItem() {
     hide();
     navigation.navigate("VaultEdit", { kind: item.kind, item, ...(key === undefined ? {} : { key }) });
   };
-  const canEdit = item?.canEdit === true && live;
+  // A variable another bot shares with this bot's Vault is changed in that bot's.
+  const from = item === undefined ? undefined : sharedFrom(key, item);
+  const canEdit = item?.canEdit === true && live && from === undefined;
   useLayoutEffect(() => {
     navigation.setOptions({
       title: "",
@@ -210,6 +234,14 @@ export function VaultItem() {
         </ListSection>
       )}
 
+      {from !== undefined ? (
+        <ListSection header="Used By" footer={[notUsed, `Change it in ${projectName(from.machineId, from.projectId) ?? "that bot"}'s Vault.`].filter(Boolean).join(" ")}>
+          <ListRow title={`Shared by ${projectName(from.machineId, from.projectId) ?? from.projectId}`} />
+        </ListSection>
+      ) : shareable(item) ? (
+        <UsedBySection item={item} live={live} notUsed={notUsed} onSaved={read.reload} onProblem={setProblem} />
+      ) : null}
+
       {got === undefined ? null : (
         <ListSection header="Activity" {...(got.activity.length === 0 ? {} : { footer: "Every use is logged, never a value." })}>
           {got.activity.length === 0 ? (
@@ -223,12 +255,58 @@ export function VaultItem() {
         </ListSection>
       )}
 
-      {item.deletedMs !== undefined ? null : (
+      {item.deletedMs !== undefined || from !== undefined ? null : (
         <ListSection {...(off.change === undefined ? {} : { footer: off.change })}>
           <ListRow title={`Delete ${KIND_WORDS[item.kind].one}`} destructive={item.canEdit} chevron={false} {...(item.canEdit && live ? { onPress: remove } : {})} />
         </ListSection>
       )}
     </ScrollView>
+  );
+}
+
+/**
+ * Used by: which bots' agents get a bot's own variable, as iOS's selection lists pick: This bot, All bots, or each other
+ * bot ticked. A tap saves at once (vault_save's usedBy); their agents get it at their next turn. Nobody sees the value.
+ */
+function UsedBySection({
+  item,
+  live,
+  notUsed,
+  onSaved,
+  onProblem,
+}: {
+  item: VaultItemSummary;
+  live: boolean;
+  notUsed: string | undefined;
+  onSaved: () => void;
+  onProblem: (why: string | undefined) => void;
+}) {
+  const { state, session } = useHub();
+  const hub = useMemo(() => vaultHub(session), [session]);
+  const [now, setNow] = useState(() => usedByOf(item));
+  useEffect(() => setNow(usedByOf(item)), [item]);
+  const others = Object.values(state.projects ?? {}).filter((p) => !(p.machineId === item.machineId && p.projectId === item.projectId) && !isArchived(p));
+  const editable = item.canEdit && live;
+  const pick = (p: Parameters<typeof usedByAfter>[1]) => {
+    haptics.tap();
+    const next = usedByAfter(now, p);
+    const was = now;
+    setNow(next === "all" ? "all" : next.length === 0 ? "bot" : next);
+    onProblem(undefined);
+    void setUsedBy(hub, item.itemId, next).then((r) => {
+      if (r.ok) return onSaved();
+      setNow(was);
+      onProblem(`Couldn't change who uses it: ${vaultErrorWords(r.error) ?? errorWords(r.error)}`);
+    });
+  };
+  return (
+    <ListSection header="Used By" footer={notUsed ?? (editable ? "Their agents get it at their next turn. Nobody sees the value." : "Changing it needs operate on the bot.")}>
+      <CheckRow title="This bot" checked={now === "bot"} disabled={!editable} onPress={() => pick("bot")} />
+      <CheckRow title="All bots" checked={now === "all"} disabled={!editable} onPress={() => pick("all")} />
+      {others.map((p) => (
+        <CheckRow key={`${p.machineId}/${p.projectId}`} title={p.title} checked={uses(now, p)} disabled={!editable || now === "all"} onPress={() => pick(p)} />
+      ))}
+    </ListSection>
   );
 }
 

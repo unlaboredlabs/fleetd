@@ -130,6 +130,12 @@ export const saveItem = async (hub: VaultHub, s: SaveItem): Promise<Result<Vault
   return r.ok ? { ok: true, value: (r.output as { item: VaultItemSummary }).item } : r;
 };
 
+/** Which bots get a bot's variable: "all", the bots named, or [] for its own bot only. Never touches its value. */
+export const setUsedBy = async (hub: VaultHub, itemId: string, usedBy: "all" | readonly ProjectRef[]): Promise<Result<VaultItemSummary>> => {
+  const r = await hub.call("vault_save", { itemId, usedBy: usedBy === "all" ? "all" : usedBy.map(cleanRef) });
+  return r.ok ? { ok: true, value: (r.output as { item: VaultItemSummary }).item } : r;
+};
+
 /** To the trash, kept 30 days; Restore brings it back. */
 export const deleteItem = async (hub: VaultHub, itemId: string): Promise<Result<null>> => {
   const r = await hub.call("vault_delete", { itemId });

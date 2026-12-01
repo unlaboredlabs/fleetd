@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { auditLine, brandOf, check, copyText, cvcOk, emptyDraft, envNameProblem, expired, groupNumber, hostOf, luhn, importOutcome, moveTargets, NOT_CHANGED, NOT_SHOWN, offWhy, parseDotenv, parseExpiry, presentFields, rowLine, sections, titleOf, shownFields, sitesOf, teamVault, toggleCleared, typeExpiry, utf8Bytes, vaultShown, type Draft } from "./model";
+import { auditLine, sharedFrom, shareable, usedByAfter, usedByOf, uses, brandOf, check, copyText, cvcOk, emptyDraft, envNameProblem, expired, groupNumber, hostOf, luhn, importOutcome, moveTargets, NOT_CHANGED, NOT_SHOWN, offWhy, parseDotenv, parseExpiry, presentFields, rowLine, sections, titleOf, shownFields, sitesOf, teamVault, toggleCleared, typeExpiry, utf8Bytes, vaultShown, type Draft } from "./model";
 import type { VaultAuditEntry, VaultItemSummary } from "./types";
 
 /** An item's metadata as the hub sends it: what it holds, and where it came from. */
@@ -313,5 +313,42 @@ describe("where a set-aside variable may go", () => {
       { key: "devbox/b", title: "Nova" },
     ]);
     expect(moveTargets(undefined)).toEqual([]);
+  });
+});
+
+describe("Used by", () => {
+  const shop = { machineId: "devbox", projectId: "shop" };
+  const blog = { machineId: "devbox", projectId: "blog" };
+  const env = (meta: Record<string, unknown> = {}, over: Partial<VaultItemSummary> = {}): VaultItemSummary =>
+    item({ kind: "env", scope: "project", ...shop, label: "STRIPE_KEY", envName: "STRIPE_KEY", meta: m({ secret: true, ...meta } as never), ...over });
+
+  it("reads the three choices and who they reach", () => {
+    expect(usedByOf(env())).toBe("bot");
+    expect(usedByOf(env({ usedBy: "all" }))).toBe("all");
+    expect(usedByOf(env({ usedBy: [blog] }))).toEqual([blog]);
+    expect(uses("all", blog)).toBe(true);
+    expect(uses([blog], shop)).toBe(false);
+  });
+
+  it("a tap: this bot, all bots, or a bot ticked and unticked", () => {
+    expect(usedByAfter("all", "bot")).toEqual([]);
+    expect(usedByAfter("bot", "all")).toBe("all");
+    expect(usedByAfter("bot", blog)).toEqual([blog]);
+    expect(usedByAfter([blog], blog)).toEqual([]);
+  });
+
+  it("only a bot's own variable has one; another bot's on this bot's Vault is shared from it", () => {
+    expect(shareable(env())).toBe(true);
+    expect(shareable(env({}, { scope: "order", workstreamId: "W1" }))).toBe(false);
+    expect(sharedFrom("devbox/shop", env())).toBeUndefined();
+    expect(sharedFrom("devbox/blog", env())).toEqual(shop);
+    expect(sharedFrom(undefined, env())).toBeUndefined();
+  });
+
+  it("words a share in the activity", () => {
+    const row = (action: string, to: string[]): VaultAuditEntry => ({ n: 1, atMs: 0, itemId: "V1", action, outcome: "ok", data: { to } });
+    const names = (_m: string, p: string) => ({ blog: "Blog" })[p];
+    expect(auditLine(row("share", ["devbox/blog"]), names).title).toBe("Shared with Blog");
+    expect(auditLine(row("unshare", ["*"]), names).title).toBe("No longer shared with all bots");
   });
 });
