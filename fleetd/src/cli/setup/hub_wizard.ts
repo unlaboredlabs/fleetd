@@ -573,7 +573,7 @@ async function firstProject(opts: InitOptions, ui: Ui, list: Checklist, local: s
   const picked = await ui.select(list, "Which repo should your first bot work on?", items, fallback);
   let path: string;
   if (picked === "later") {
-    list.skipped(title, "none yet; run fleetd init again to add one");
+    list.skipped(title, "none yet; the app opens on Get started to pick one");
     return undefined;
   }
   if (picked === "clone") {

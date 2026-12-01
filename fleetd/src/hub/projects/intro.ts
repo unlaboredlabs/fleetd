@@ -39,7 +39,8 @@ export async function startIntro(hub: Hub, r: ProjectRef, again = false): Promis
 /** The bots on `machineId` made with an intro whose lead never started: no lead yet, so nobody wrote either. */
 export function introsWaiting(hub: Hub, machineId: string): ProjectRef[] {
   const rows = hub.db.all<{ project_id: string }>(
-    `SELECT DISTINCT project_id FROM events WHERE type = 'project.added' AND machine_id = ?1 AND json_extract(data, '$.data.intro') = 1`,
+    `SELECT DISTINCT json_extract(data, '$.projectId') AS project_id FROM events
+     WHERE type = 'project.added' AND machine_id = ?1 AND json_extract(data, '$.data.intro') = 1`,
     [machineId],
   );
   return rows
