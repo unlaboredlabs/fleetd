@@ -148,6 +148,13 @@ export class Panel {
     return mergeFindings(this.verdicts(changeId, patchId), this.checks());
   }
 
+  /** Whether each lane of the patch's panel bound a verdict to it or was dropped. */
+  private reported(changeId: string, patchId: string): boolean {
+    const row = this.row(changeId, patchId);
+    if (!row) return false;
+    return row.lanes.every((lane) => this.tasks(changeId, patchId, lane).some((t) => t.role === "dropped" || (t.role === "panel" && this.bound(t.taskId, patchId))));
+  }
+
   /** Where the patch's panel stands; undefined for a patch with none. */
   state(changeId: string, patchId: string): PanelState | undefined {
     const row = this.row(changeId, patchId);
@@ -173,7 +180,10 @@ export class Panel {
     let lanes: ExtraLane[];
     let why: string | undefined;
     const resolvedHere = this.db.query("SELECT 1 FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND role = 'resolved' LIMIT 1").get(change.changeId, patchId) !== null;
-    if (earlier && !resolvedHere) {
+    // An earlier head's panel counts only once each of its lanes reported or was dropped: one the writer's push
+    // overtook (its lanes superseded before they reported) never reviewed anything, so this head is decided afresh.
+    const later = earlier !== undefined && earlier !== null && !resolvedHere && this.reported(change.changeId, earlier.patch_id);
+    if (later) {
       // A later head: only the lanes whose own finding blocked look again, at what changed.
       const merged = this.merged(change.changeId, earlier.patch_id);
       lanes = EXTRA_LANES.filter((lane) => merged.some((m) => m.counts && m.why !== "reviewer" && m.foundBy.includes(lane)));
@@ -183,6 +193,8 @@ export class Panel {
       const risky = level === "auto" ? await this.risk(change, body) : undefined;
       why = panelWhy(level, () => risky);
       lanes = [...EXTRA_LANES];
+      // A fresh panel reviews the whole PR, not what changed since the reviewer's last head.
+      reviewedSha = undefined;
     }
     if (why === undefined || lanes.length === 0) return;
     const second = this.g.host.secondOpinion?.(change.projectRef);

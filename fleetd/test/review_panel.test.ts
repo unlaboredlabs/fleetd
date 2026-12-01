@@ -190,3 +190,22 @@ test("Standard: the reviewer alone; and after three blocked rounds the lead is w
   expect(woken[0]).toContain("Step in with the writer");
   expect(k.change(10).state).toBe("reviewing");
 });
+
+test("a push before the panel reported starts the whole panel afresh on the new head; it never merges on the reviewer alone", async () => {
+  const { k, verdict } = lab("thorough");
+  k.pr(11, "fleetd/T11-a", { "a.md": "a\n" });
+  await k.enqueue(11);
+  expect(k.host.spawns.map((s) => s.title)).toEqual(["Checking: PR 11", "Breaking: PR 11", "Second opinion on: PR 11"]);
+  // The writer pushes a CI fix before any lane reported: those lanes are overtaken.
+  k.pr(11, "fleetd/T11-a", { "b.md": "b\n" });
+  await k.settle();
+  expect(k.host.spawns.slice(3).map((s) => s.title)).toEqual(["Checking: PR 11", "Breaking: PR 11", "Second opinion on: PR 11"]);
+  // The fresh breaker reviews the whole PR, not a delta from a head it never saw.
+  expect(k.host.spawns[4]!.prompt).not.toContain("This PR was reviewed before");
+  const head = k.change(11).headSha;
+  await verdict("T53", head, []);
+  expect(k.change(11).state).toBe("reviewing");
+  await verdict("T54", head, []);
+  await verdict("T55", head, []);
+  expect(k.change(11).state).toBe("ready");
+});
