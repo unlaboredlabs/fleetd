@@ -46,11 +46,15 @@ describe("the link's indicator", () => {
     const chats = files.find(([name]) => name === "screens/Chats.tsx")?.[1] ?? "";
     // With no word from the hub, a newer build waiting in TestFlight may stand there (appBuild.ts), else nothing.
     expect(chats).toContain('title: text ?? buildTitle?.title ?? ""');
-    expect(chats).toMatch(/headerTitle: \(\) =>\s+text === undefined \? \(\s+buildTitle === undefined \? null : \(\s+<Pressable onPress=\{onBuild\}/u);
+    expect(chats).toMatch(/headerTitle: \(\) =>\s+text === undefined \? \(\s+buildTitle === undefined \? null : <BuildButton words=\{buildTitle\} onPress=\{onBuild\} \/>/u);
+    expect(chats).toMatch(/function BuildButton[\s\S]*?<Pressable onPress=\{onPress\} accessibilityRole="link"/u);
     // A tap on the word opens Settings, where Update says what happened.
-    expect(chats).toMatch(/\) : \(\s+<Pressable onPress=\{openSettings\}/u);
+    expect(chats).toMatch(/\) : \(\s+<WordButton text=\{text\} busy=\{busy\} color=\{color\} spinner=\{t\.secondary\} onPress=\{openSettings\} \/>/u);
+    expect(chats).toMatch(/function WordButton[\s\S]*?<Pressable onPress=\{onPress\}[\s\S]*?accessibilityHint="Opens Settings"/u);
+    // Beside the chat on iOS, the list's own top bar holds the same word, or the build's (BesideBars.tsx).
+    expect(chats).toMatch(/titleWord !== undefined \? \(\s+<WordButton [\s\S]*?\) : buildTitle !== undefined \? \(\s+<BuildButton words=\{buildTitle\} onPress=\{onBuild\} \/>/u);
     expect(chats).toContain('meAvatar(state.meName, paired.hubName, link === undefined ? "live" : state.hub.phase, link?.restart === true ? link.text : undefined)');
-    expect(chats).toContain('{busy ? <ActivityIndicator size="small" color={t.secondary} /> : null}');
+    expect(chats).toContain('{busy ? <ActivityIndicator size="small" color={spinner} /> : null}');
   });
 
   it("is a ring round the avatar on the folded iPhone Duo, never the title there: a title brings back the hidden bar and pushes the list down", () => {

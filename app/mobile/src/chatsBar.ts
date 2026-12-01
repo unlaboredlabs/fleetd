@@ -30,6 +30,16 @@ export const filterChoices = (counts: { readonly unread: number; readonly needsY
     return n > 0 ? { ...c, subtitle: n === 1 ? "1 chat" : `${String(n)} chats` } : c;
   });
 
+/** A filter's symbol in the list's own menu beside the chat (screens/BesideBars.tsx), the one that's on a checkmark. */
+const FILTER_ICON = { all: "chats", unread: "unread", needsYou: "hand", pinned: "pin", archived: "archive" } as const satisfies Record<Filter, string>;
+
+/**
+ * The filters as the menu of the list's own bar beside the chat: iOS's menu there takes a title and a symbol, so the
+ * count rides in the title ("Unread · 3 chats") and the filter that's on has a checkmark for its symbol.
+ */
+export const filterItems = (choices: readonly FilterChoice[], selected: Filter): ReadonlyArray<{ readonly id: Filter; readonly label: string; readonly icon: (typeof FILTER_ICON)[Filter] | "done" }> =>
+  choices.map((c) => ({ id: c.id, label: c.subtitle === undefined ? c.title : `${c.title} · ${c.subtitle}`, icon: c.id === selected ? "done" : FILTER_ICON[c.id] }));
+
 /** The filter button's name for VoiceOver, with the filter that's on once it isn't All. */
 export const filterLabel = (filter: Filter): string => (filter === "all" ? "Filter Chats" : `Filter Chats, ${CHOICES.find((c) => c.id === filter)?.title ?? ""}`);
 
@@ -85,3 +95,19 @@ export const capsuleKey = (words: string, { update, run, restart }: { readonly u
   if (restart?.t === "updated") return `${words}|restart|${restart.to}|${String(restart.at)}`;
   return words;
 };
+
+/** The gap between the list's own bars beside the chat (screens/BesideBars.tsx) and the rows. */
+export const BAR_GAP = 8;
+/** The gap between those bars and the window's edge where nothing is there (the Duo's status sits in its side strip). */
+const BAR_EDGE = 24;
+
+/** How far the list's own top bar sits from the window's top: under the status where it runs across the top, else BAR_EDGE. */
+export const topPad = (insetTop: number): number => (insetTop > 0 ? insetTop + BAR_GAP : BAR_EDGE);
+/** How far its bottom bar sits from the window's bottom: over the home indicator, never closer than BAR_EDGE. */
+export const bottomPad = (insetBottom: number): number => Math.max(insetBottom, BAR_EDGE);
+
+/** The side of the list's own bars' buttons and the search field's height, as iOS 26's glass bar buttons. */
+export const BAR_BUTTON = 48;
+
+/** How tall the list's own bottom bar is, from the window's bottom: its gap over the buttons, the buttons, and bottomPad. */
+export const besideBottomBar = (insetBottom: number): number => BAR_GAP + BAR_BUTTON + bottomPad(insetBottom);

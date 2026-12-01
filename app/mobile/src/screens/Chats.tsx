@@ -22,7 +22,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
 import { listSays, newBuildWords, titleFits } from "../appBuild";
 import { openNewBuild, useNewBuild } from "../appBuildDevice";
-import { capsuleKey, filterChoices, filterLabel, meAvatar, meSymbol, stripSays, type FilterChoice } from "../chatsBar";
+import { besideBottomBar, capsuleKey, filterChoices, filterItems, filterLabel, meAvatar, meSymbol, stripSays, type FilterChoice } from "../chatsBar";
 import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
 import { firstRunShown } from "../firstRun";
@@ -55,6 +55,7 @@ import { Badge, EmptyState } from "../ui/States";
 import { SwipeRow, useSwipes, type SwipeAction } from "../ui/SwipeRow";
 import { Toolbar, bottomBar } from "../ui/Toolbar";
 import { unreachable } from "../link";
+import { BesideBottom, BesideTop } from "./BesideBars";
 import { ConnectComputer } from "./Cloud";
 import { FirstRun } from "./FirstRun";
 import { useHubWord, useLinkDown } from "./linkHeader";
@@ -123,6 +124,8 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     }),
     [beside, own],
   );
+  // Beside the chat on iOS the list draws its own bars (BesideBars.tsx), and iOS's bar over it stays empty and hidden.
+  const ownBars = Platform.OS === "ios" && beside !== null;
   const [typed, setTyped] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   // A link's filter (Open Approvals: Needs You), each time it's opened.
@@ -147,7 +150,9 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   // title would bring the bar back and push the list down by its height: there a ring round the avatar says it instead
   // (MeRing), turning while it dials, still while something stays wrong, and the words come for a moment in a capsule
   // over the list (WordCapsule), chatsBar.ts stripSays.
-  const strip = useStrip();
+  // Its own bars beside the chat have room for the word, and no button of iOS's in a strip to ring.
+  const sideStrip = useStrip();
+  const strip = ownBars ? undefined : sideStrip;
   const titleWord = strip === undefined ? word : undefined;
   // A blip (the link down for less than its grace) keeps what the strip said, so a still ring doesn't drop out and
   // fade back, nor its capsule come again; live with nothing to say clears it.
@@ -203,10 +208,13 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const [capsuleHeight, setCapsuleHeight] = useState(0);
   // Over the safe area, which the list's own inset already leaves: the bar under the capsule (its own inset leaves only
   // part of it: the last row ended 2 pt into the capsule without this), the capsule and a gap under and over it.
-  const capsuleAbove = strip === undefined && bottomBar ? BOTTOM_BAR : 0;
-  const capsuleRoom = wantsCapsule && capsuleHeight > 0 ? capsuleAbove + capsuleHeight + 2 * space.md : 0;
+  // Beside the chat on iOS, its own bottom bar (BesideBars.tsx) stands under it, and the list already ends over that bar.
+  const insetBottom = useSafeAreaInsets().bottom;
+  const capsuleAbove = ownBars ? besideBottomBar(insetBottom) - insetBottom : strip === undefined && bottomBar ? BOTTOM_BAR : 0;
+  const capsuleRoom = wantsCapsule && capsuleHeight > 0 ? (ownBars ? 0 : capsuleAbove) + capsuleHeight + 2 * space.md : 0;
   // A tap on the word opens Settings, whose Update section says what happened (UpdateFleetd.tsx), as the avatar does.
   useLayoutEffect(() => {
+    if (ownBars) return;
     const text = titleWord?.text;
     // While it dials, iOS's small spinner before the words, as Mail and Messages say they're connecting.
     const busy = titleWord?.busy === true;
@@ -219,26 +227,15 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       title: text ?? buildTitle?.title ?? "",
       headerTitle: () =>
         text === undefined ? (
-          buildTitle === undefined ? null : (
-            <Pressable onPress={onBuild} accessibilityRole="link" accessibilityLabel={buildTitle.title} accessibilityHint={buildTitle.hint} hitSlop={10} style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}>
-              <Animated.View entering={FadeIn.duration(dur.base).easing(ease.snap)} style={styles.wordRow}>
-                <Icon name="newBuild" size={15} color={t.link} />
-                <Text style={[styles.word, { color: t.link }]}>{buildTitle.title}</Text>
-              </Animated.View>
-            </Pressable>
-          )
+          buildTitle === undefined ? null : <BuildButton words={buildTitle} onPress={onBuild} />
         ) : (
-          <Pressable onPress={openSettings} accessibilityRole="button" accessibilityLabel={text} accessibilityHint="Opens Settings" hitSlop={10} style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}>
-            <View style={styles.wordRow}>
-              {busy ? <ActivityIndicator size="small" color={t.secondary} /> : null}
-              <Text style={[styles.word, { color }]}>{text}</Text>
-            </View>
-          </Pressable>
+          <WordButton text={text} busy={busy} color={color} spinner={t.secondary} onPress={openSettings} />
         ),
     });
-  }, [navigation, root, swiped, titleWord?.text, titleWord?.tone, titleWord?.busy, t.danger, t.secondary, t.link, buildTitle, onBuild]);
+  }, [navigation, root, swiped, titleWord?.text, titleWord?.tone, titleWord?.busy, t.danger, t.secondary, buildTitle, onBuild, ownBars]);
 
   useLayoutEffect(() => {
+    if (ownBars) return;
     navigation.setOptions({
       headerSearchBarOptions: {
         ...searchBar,
@@ -251,7 +248,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         tintColor: t.accent,
       },
     });
-  }, [navigation, t.accent, session, swiped]);
+  }, [navigation, t.accent, session, swiped, ownBars]);
 
   // Chats seen for the first time count as read up to what they hold: a new phone doesn't open on a wall of counts.
   const lastSeqs = useMemo(() => Object.fromEntries(Object.entries(state.chatStates).map(([k, c]) => [k, c.lastSeq])), [state.chatStates]);
@@ -347,6 +344,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   // left one on top, under the status, and the list starts at the top.
   const choicesKey = JSON.stringify(choices);
   useLayoutEffect(() => {
+    if (ownBars) return;
     const openSettings = () => {
       swiped.close();
       root.settings();
@@ -367,7 +365,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         : { headerLeft: () => avatar };
     navigation.setOptions(options);
     // The choices by their value, as they're made again each render; `pick` changes with the filter.
-  }, [navigation, root, swiped, me.initial, me.label, state.me, state.meAvatar, meIcon, filter, choicesKey, t]);
+  }, [navigation, root, swiped, me.initial, me.label, state.me, state.meAvatar, meIcon, filter, choicesKey, t, ownBars]);
 
   const empty =
     // A planned restart's first seconds hold off can't-reach: the hub is back in a moment.
@@ -409,84 +407,153 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       <EmptyState icon="bubble" title="No Chats Yet" body="Tap + to start a bot, and its chat shows up here." />
     );
 
+  const openSettings = () => {
+    swiped.close();
+    root.settings();
+  };
+  const list = (
+    <Animated.FlatList
+      data={lines}
+      keyExtractor={(l) => l.key}
+      contentInsetAdjustmentBehavior="automatic"
+      // Its own bars beside the chat lay it out between them: nothing of the window's edge is over it to make room for.
+      {...(ownBars ? { contentInsetAdjustmentBehavior: "never" as const } : {})}
+      {...(capsuleRoom === 0 ? {} : { contentContainerStyle: { paddingBottom: capsuleRoom }, scrollIndicatorInsets: { bottom: capsuleRoom } })}
+      keyboardDismissMode="on-drag"
+      keyboardShouldPersistTaps="handled"
+      onScrollBeginDrag={swiped.close}
+      {...(reduce ? {} : { itemLayoutAnimation: rowMove })}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing.on}
+          onRefresh={() => {
+            haptics.tap();
+            refreshing.start(() => session.refresh());
+          }}
+          tintColor={t.secondary}
+        />
+      }
+      ListHeaderComponent={
+        <>
+          {hubSays.line === undefined ? null : (
+            <Text style={[type.footnote, styles.slow, { color: hubSays.line.tone === "warning" ? t.warning : t.secondary }]} accessibilityLiveRegion="polite">
+              {hubSays.line.text}
+            </Text>
+          )}
+          {archivedLine === undefined ? null : (
+            <View style={styles.undoLine}>
+              <Text style={[type.footnote, { color: t.secondary }]} accessibilityLiveRegion="polite">
+                {archivedLine.text}
+              </Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Undo" hitSlop={12} onPress={() => archive(archivedLine.row, true)}>
+                <Text style={[type.footnote, { color: t.link }]}>Undo</Text>
+              </Pressable>
+            </View>
+          )}
+          {refused === undefined ? null : (
+            <Text style={[type.footnote, styles.slow, { color: t.secondary }]} accessibilityLiveRegion="polite">
+              {refused}
+            </Text>
+          )}
+          {Platform.OS === "android" && query === "" && all !== undefined && all.length > 0 ? <Filters choices={choices} value={filter} onChange={pick} counts={counts} /> : null}
+          {split.grid.length === 0 ? null : <PinnedGrid rows={split.grid} arrived={pinArrived} onOpen={(row) => open(row.key)} menu={holdActions} label={rowLabel} />}
+        </>
+      }
+      // Every chat pinned: the grid is the list, with nothing under it.
+      ListEmptyComponent={split.grid.length > 0 ? undefined : empty}
+      renderItem={({ item: line, index }) => {
+        const separator = lineBelow(lines, index, beside?.openKey);
+        return (
+          <Animated.View {...(arrived.has(line.key) ? { entering: rowIn(reduce) } : {})} exiting={rowOut}>
+            {line.t === "head" ? (
+              <Text style={[type.subhead, styles.section, { color: t.secondary }]} accessibilityRole="header">
+                {line.title}
+              </Text>
+            ) : line.t === "section" ? (
+              <SectionLabel line={line} items={sectionMenus.labelItems(line.section, sectionsShown)} />
+            ) : line.t === "hit" ? (
+              <HitRow hit={line.hit} picture={state.projects?.[line.hit.key]} title={state.projects?.[line.hit.key]?.title ?? ""} separator={separator} onPress={() => open(line.hit.key, line.hit.messageId)} />
+            ) : (
+              <SwipingChat row={line.row} separator={separator} open={beside?.openKey === line.row.key} acts={rowActs} />
+            )}
+          </Animated.View>
+        );
+      }}
+    />
+  );
   return (
     <>
-      {Platform.OS === "ios" ? <MeImage initial={me.initial} photo={photo} dark={t.dark} onImage={onMeImage} /> : null}
-      <Animated.FlatList
-        data={lines}
-        keyExtractor={(l) => l.key}
-        contentInsetAdjustmentBehavior="automatic"
-        {...(capsuleRoom === 0 ? {} : { contentContainerStyle: { paddingBottom: capsuleRoom }, scrollIndicatorInsets: { bottom: capsuleRoom } })}
-        keyboardDismissMode="on-drag"
-        keyboardShouldPersistTaps="handled"
-        onScrollBeginDrag={swiped.close}
-        {...(reduce ? {} : { itemLayoutAnimation: rowMove })}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing.on}
-            onRefresh={() => {
-              haptics.tap();
-              refreshing.start(() => session.refresh());
-            }}
-            tintColor={t.secondary}
+      {Platform.OS === "ios" && !ownBars ? <MeImage initial={me.initial} photo={photo} dark={t.dark} onImage={onMeImage} /> : null}
+      {ownBars ? (
+        <View style={styles.fill}>
+          <BesideTop
+            initial={me.initial}
+            label={me.label}
+            picture={mePicture}
+            word={
+              titleWord !== undefined ? (
+                <WordButton text={titleWord.text} busy={titleWord.busy === true} color={titleWord.tone === "danger" ? t.danger : t.secondary} spinner={t.secondary} onPress={openSettings} />
+              ) : buildTitle !== undefined ? (
+                <BuildButton words={buildTitle} onPress={onBuild} />
+              ) : null
+            }
+            onMe={openSettings}
+            onNew={root.newChat}
           />
-        }
-        ListHeaderComponent={
-          <>
-            {hubSays.line === undefined ? null : (
-              <Text style={[type.footnote, styles.slow, { color: hubSays.line.tone === "warning" ? t.warning : t.secondary }]} accessibilityLiveRegion="polite">
-                {hubSays.line.text}
-              </Text>
-            )}
-            {archivedLine === undefined ? null : (
-              <View style={styles.undoLine}>
-                <Text style={[type.footnote, { color: t.secondary }]} accessibilityLiveRegion="polite">
-                  {archivedLine.text}
-                </Text>
-                <Pressable accessibilityRole="button" accessibilityLabel="Undo" hitSlop={12} onPress={() => archive(archivedLine.row, true)}>
-                  <Text style={[type.footnote, { color: t.link }]}>Undo</Text>
-                </Pressable>
-              </View>
-            )}
-            {refused === undefined ? null : (
-              <Text style={[type.footnote, styles.slow, { color: t.secondary }]} accessibilityLiveRegion="polite">
-                {refused}
-              </Text>
-            )}
-            {Platform.OS === "android" && query === "" && all !== undefined && all.length > 0 ? <Filters choices={choices} value={filter} onChange={pick} counts={counts} /> : null}
-            {split.grid.length === 0 ? null : <PinnedGrid rows={split.grid} arrived={pinArrived} onOpen={(row) => open(row.key)} menu={holdActions} label={rowLabel} />}
-          </>
-        }
-        // Every chat pinned: the grid is the list, with nothing under it.
-        ListEmptyComponent={split.grid.length > 0 ? undefined : empty}
-        renderItem={({ item: line, index }) => {
-          const separator = lineBelow(lines, index, beside?.openKey);
-          return (
-            <Animated.View {...(arrived.has(line.key) ? { entering: rowIn(reduce) } : {})} exiting={rowOut}>
-              {line.t === "head" ? (
-                <Text style={[type.subhead, styles.section, { color: t.secondary }]} accessibilityRole="header">
-                  {line.title}
-                </Text>
-              ) : line.t === "section" ? (
-                <SectionLabel line={line} items={sectionMenus.labelItems(line.section, sectionsShown)} />
-              ) : line.t === "hit" ? (
-                <HitRow hit={line.hit} picture={state.projects?.[line.hit.key]} title={state.projects?.[line.hit.key]?.title ?? ""} separator={separator} onPress={() => open(line.hit.key, line.hit.messageId)} />
-              ) : (
-                <SwipingChat row={line.row} separator={separator} open={beside?.openKey === line.row.key} acts={rowActs} />
-              )}
-            </Animated.View>
-          );
-        }}
-      />
+          {list}
+          <BesideBottom
+            filters={filterItems(choices, filter)}
+            filtered={filter !== "all"}
+            filterLabel={filterLabel(filter)}
+            onPick={pick}
+            onSearch={setTyped}
+            onFocus={() => {
+              swiped.close();
+              void session.readCorpus();
+            }}
+          />
+        </View>
+      ) : (
+        list
+      )}
       {/* After the list: the screen's first view is the scroll view the bars follow. */}
       {strip === undefined || says.ring === undefined || kept.current === undefined ? null : (
         <MeRing key={says.ring} strip={strip} reduce={reduce} still={says.ring === "still"} color={wordColor} label={kept.current.text} />
       )}
       {strip === undefined || passing === undefined ? null : <WordCapsule words={passing} color={wordColor} strip={strip} onPress={() => root.settings()} />}
       {!buildCapsule || build === undefined ? null : <BuildCapsule words={build} left={strip?.left ?? space.lg} right={strip?.right ?? space.lg} above={capsuleAbove} onPress={onBuild} onHeight={setCapsuleHeight} />}
-      <Toolbar filters={choices} selected={filter} label={filterLabel(filter)} onSelect={pick} />
+      {ownBars ? null : <Toolbar filters={choices} selected={filter} label={filterLabel(filter)} onSelect={pick} />}
       {sectionMenus.asking}
     </>
+  );
+}
+
+/** The hub's word in the list's bar, with iOS's small spinner before it while it dials: a tap opens Settings. */
+function WordButton({ text, busy, color, spinner, onPress }: { text: string; busy: boolean; color: string; spinner: string; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={text} accessibilityHint="Opens Settings" hitSlop={10} style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}>
+      <View style={styles.wordRow}>
+        {busy ? <ActivityIndicator size="small" color={spinner} /> : null}
+        <Text style={[styles.word, { color }]} numberOfLines={1}>
+          {text}
+        </Text>
+      </View>
+    </Pressable>
+  );
+}
+
+/** A newer build waiting in TestFlight, in the list's bar where the hub's word goes (appBuild.ts): a tap opens it. */
+function BuildButton({ words, onPress }: { words: { readonly title: string; readonly hint: string }; onPress: () => void }) {
+  const t = useTheme();
+  return (
+    <Pressable onPress={onPress} accessibilityRole="link" accessibilityLabel={words.title} accessibilityHint={words.hint} hitSlop={10} style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}>
+      <Animated.View entering={FadeIn.duration(dur.base).easing(ease.snap)} style={styles.wordRow}>
+        <Icon name="newBuild" size={15} color={t.link} />
+        <Text style={[styles.word, { color: t.link }]} numberOfLines={1}>
+          {words.title}
+        </Text>
+      </Animated.View>
+    </Pressable>
   );
 }
 
@@ -908,6 +975,7 @@ function HitRow({ hit, picture, title, separator, onPress }: { hit: MessageHit; 
 const ROW_RADIUS = 16;
 
 const styles = StyleSheet.create({
+  fill: { flex: 1 },
   word: { fontSize: type.subhead.fontSize, fontWeight: "600" },
   wordRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   ring: { position: "absolute", width: RING, height: RING },
