@@ -93,3 +93,34 @@ test("with both of the Mac's build slots in use, a third build waits, saying so,
   // The third started only once one of the first two ended.
   expect(at("start 3")).toBeGreaterThanOrEqual(Math.min(at("end 1"), at("end 2")));
 }, 60_000);
+
+test("an idle simulator driver holds no build slot: its runner's test-without-building runs at once, and a build starts beside it", async () => {
+  // One slot, so a runner holding it would keep every build waiting.
+  const { shim, env, ran, go } = mac(1);
+  // agent-device's XCTest runner, as it starts it: a test-without-building that runs for the driver's whole session.
+  const runner = Bun.spawn(
+    [shim, "test-without-building", "-only-testing", "AgentDeviceRunnerUITests/RunnerTests/testCommand", "-destination", "id=U1", "-xctestrun", "/r/AgentDeviceRunner.xctestrun", "-derivedDataPath", "/r"],
+    { env: env({ FLEETD_BUILD: "runner", FLEETD_HOLD: go }), stdout: "pipe", stderr: "pipe" },
+  );
+  cleanups.push(() => runner.kill());
+  for (const end = Date.now() + 20_000; !ran().some((l) => l.startsWith("start runner ")); await Bun.sleep(50)) {
+    if (Date.now() > end) throw new Error(`the runner didn't start: ${ran().join(" | ")}`);
+  }
+  // The driver sits idle; an agent's build starts beside it, without waiting.
+  const build = Bun.spawn([shim, "build", "-scheme", "App"], { env: env({ FLEETD_BUILD: "build" }), stdout: "pipe", stderr: "pipe" });
+  cleanups.push(() => build.kill());
+  const timer = setTimeout(() => build.kill(), 20_000);
+  const code = await build.exited;
+  clearTimeout(timer);
+  const said = await new Response(build.stderr).text();
+  expect(said).not.toContain("waiting for a heavy-run slot");
+  expect(code).toBe(0);
+  expect(ran().some((l) => l.startsWith("end build "))).toBe(true);
+  expect(ran().some((l) => l.startsWith("end runner "))).toBe(false);
+  writeFileSync(go, "");
+  expect(await runner.exited).toBe(0);
+  // It runs the tests where it said, as they are: nothing appended, no slot.
+  expect((await new Response(runner.stdout).text()).trim()).toBe(
+    "test-without-building -only-testing AgentDeviceRunnerUITests/RunnerTests/testCommand -destination id=U1 -xctestrun /r/AgentDeviceRunner.xctestrun -derivedDataPath /r",
+  );
+}, 60_000);
