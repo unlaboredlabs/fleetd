@@ -70,6 +70,12 @@ export const PEOPLE_MERGE_NOW =
 
 /** A ready Change's `lastError` while people merge its bot's PRs (its Who merges). */
 export const PEOPLE = "held: it waits for a person to merge it on GitHub, by its bot's Who merges and risk rules; a merge there is recorded";
+/**
+ * In "Test, then merge", a PR or batch whose base moved after its CI passed (a person's merge, a push): its tested tree
+ * isn't what would land, so it goes again, rebased or rebuilt and tested, as no failed try, whatever the base's rules
+ * require.
+ */
+export const BASE_MOVED = "its base moved after its CI passed, so it is rebased and tested again before it merges, on ";
 /** A ready Change's `lastError` while its PR has the `hold` label. */
 export const HELD = "held: the PR has the `hold` label; the train takes it once the label is gone";
 /** The start of a ready Change's `lastError` while the batch forming left it out, followed by why. */

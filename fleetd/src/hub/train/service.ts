@@ -22,7 +22,7 @@ import { ciState, GithubSync, type MainCi, mergesOwn, prRunEvents } from "./main
 import { Locks, Mutex } from "./mutex.ts";
 import * as lanes from "./lanes.ts";
 import { readFixes, redFixes } from "./red_fix.ts";
-import { BASE_MOVED, BEHIND, Lanes } from "./lanes.ts";
+import { BEHIND, Lanes } from "./lanes.ts";
 import * as next from "./next.ts";
 import * as person from "./person.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
@@ -77,6 +77,7 @@ import {
   CI_WATCHED,
   NEVER_RAN_WAIT_MS,
   NO_CI_REQUEUED,
+  BASE_MOVED,
   HELD,
   heldFor,
   PEOPLE,

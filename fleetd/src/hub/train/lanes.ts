@@ -15,11 +15,6 @@ import { ciAtOnce } from "./settings.ts";
 const FULL = "waiting for a free place in CI: ";
 /** A PR GitHub refused to merge for being behind its base: it goes again, rebased, as no failed try. */
 export const BEHIND = "another PR merged during its CI and its base requires it up to date, so it is rebased and tested again on ";
-/**
- * In "Test, then merge", a PR whose base moved after its CI passed (a person's merge, a push): its tested tree isn't
- * what would land, so it goes again, rebased and tested, as no failed try, whatever the base's rules require.
- */
-export const BASE_MOVED = "its base moved after its CI passed, so it is rebased and tested again before it merges, on ";
 /** The line's own note on a ready PR it leaves waiting. */
 export const lanesFull = (n: number) => `${FULL}${n === 1 ? "1 PR is" : `${n} PRs are`} in CI at once here, the most this repo allows`;
 

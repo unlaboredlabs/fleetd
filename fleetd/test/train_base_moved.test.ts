@@ -1,8 +1,9 @@
 // "Test, then merge" lands only a tree its CI ran on, on a repo whose base requires no up-to-date branches: a base that
-// moved after a PR's CI passed sends it back to be rebased and tested again. "Merge, then verify" and batches as before.
+// moved after a PR's or a batch's CI passed sends its PRs back to be rebased or rebuilt and tested again. "Merge, then
+// verify" as before.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { git, gitOut, Kit } from "./train_kit.ts";
-import { BASE_MOVED } from "../src/hub/train/lanes.ts";
+import { BASE_MOVED } from "../src/hub/train/notes.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -13,9 +14,10 @@ setDefaultTimeout(30_000);
 
 /**
  * A kit whose base takes a PR behind it (no up-to-date rule) and whose CI is green everywhere, the trees it ran on kept.
- * `moveOn`: the first CI read of PR `moveOn`'s head while it is in `ci` pushes to main, as a person's merge during its CI.
+ * `moveOn`: the first CI read of PR `moveOn`'s head (or of `branch`'s, a batch it is in) while it is in `ci` pushes to
+ * main, as a person's merge during its CI.
  */
-function kit(moveOn?: number): [Kit, Set<string>] {
+function kit(moveOn?: number, branch?: string): [Kit, Set<string>] {
   const k = new Kit();
   kits.push(k);
   k.gh.upToDate = false;
@@ -23,9 +25,11 @@ function kit(moveOn?: number): [Kit, Set<string>] {
   let moved = false;
   k.gh.runs = (ref) => {
     const sha = gitOut(k.origin, ["rev-parse", ref]) ?? ref;
-    if (ref !== "main") tested.add(git(k.origin, ["rev-parse", `${sha}^{tree}`]));
+    // Only a tree CI ran on before it reached main: main's own CI after a merge proves nothing of what was tested first.
+    const onMain = gitOut(k.origin, ["merge-base", "--is-ancestor", sha, "main"]) !== undefined;
+    if (!onMain) tested.add(git(k.origin, ["rev-parse", `${sha}^{tree}`]));
     const inCi = moveOn !== undefined && k.train.records.latestFor("acme/storefront", moveOn)?.state === "ci";
-    if (inCi && !moved && sha === k.gh.headOf(k.gh.pulls.get(moveOn!)!.branch)) {
+    if (inCi && !moved && sha === k.gh.headOf(branch ?? k.gh.pulls.get(moveOn!)!.branch)) {
       moved = true;
       k.commitMain({ "other.md": "a person's merge\n" });
     }
@@ -100,7 +104,7 @@ test("Merge, then verify is unchanged: a PR lands on a moved main as it is, for 
   expect(git(k.origin, ["show", "main:other.md"])).toBe("a person's merge");
 });
 
-test("batches are unaffected: two ready PRs still land as one batch on a repo with no up-to-date rule", async () => {
+test("main unchanged since a batch's CI: two ready PRs land as one batch at once", async () => {
   const [k, tested] = kit();
   k.pr(11, "fleetd/T11-one", { "one.md": "1\n" });
   k.pr(12, "fleetd/T12-two", { "two.md": "2\n" });
@@ -112,4 +116,28 @@ test("batches are unaffected: two ready PRs still land as one batch on a repo wi
   expect(batch).toBeDefined();
   expect(merges(k)).toEqual([`merge #${batch![0]}`]);
   expect(tested.has(tree(k, k.change(11).mergedSha!))).toBe(true);
+});
+
+test("main moves after a batch's CI passed, with no up-to-date rule: its PRs form again on the new main and land only a tree CI ran on", async () => {
+  const [k, tested] = kit(11, "fleetd/train/batch");
+  k.pr(11, "fleetd/T11-one", { "one.md": "1\n" });
+  k.pr(12, "fleetd/T12-two", { "two.md": "2\n" });
+  await k.enqueue(11);
+  await k.enqueue(12);
+  // One pass: the batch's CI green, main moved meanwhile, its PRs back in line before any merge, as no failed try.
+  k.clock.ms += 61_000;
+  await k.train.step("acme/storefront");
+  for (const n of [11, 12]) {
+    expect(k.change(n).state).toBe("ready");
+    expect(k.change(n).lastError).toBe(`${BASE_MOVED}main`);
+  }
+  expect(merges(k)).toEqual([]);
+  await k.settle();
+  expect([k.change(11).state, k.change(12).state]).toEqual(["merged", "merged"]);
+  // Rebuilt on the moved main and tested there: one merge, of a tree CI ran on, with the person's merge in it.
+  expect(merges(k)).toHaveLength(1);
+  expect(git(k.origin, ["show", "main:other.md"])).toBe("a person's merge");
+  expect(tested.has(tree(k, k.change(11).mergedSha!))).toBe(true);
+  expect(k.host.wakes.filter((w) => w.includes("gave up") || w.includes("not merged"))).toEqual([]);
+  expect(k.host.sends).toEqual([]);
 });
