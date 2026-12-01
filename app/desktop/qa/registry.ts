@@ -2936,8 +2936,8 @@ export const screens: readonly Screen[] = [
     },
   },
   // A link to a bot the hub doesn't have (here, a hub with none) goes to its home (W890; chat~removed has a bot removed
-  // while open, which says so).
-  { id: "home.empty", route: CHAT, fixtures: ["empty"], variant: "missing" },
+  // while open, which says so): on an empty workspace its admin's home is Get started.
+  { id: "start", route: CHAT, fixtures: ["empty"], variant: "missing" },
   // A5 (F5): the two inline items, every state: the masked secret field, the exact command with Approve / Deny, open
   // again after the node was offline; answered ones folded to one line (saved, not needed, ran, ran with an error,
   // not run, denied, running).
@@ -3264,8 +3264,8 @@ export const screens: readonly Screen[] = [
     open: (page) => expect(page.getByText("Pull requests show once you’re connected.")).toBeVisible(),
   },
   { id: "prs", route: PRS, fixtures: ["typical"], variant: "narrow", sizes: ["narrow"] },
-  // ...its PRs too: the hub's home, no panel of a bot it doesn't have (W890).
-  { id: "home.empty", route: PRS, fixtures: ["empty"], variant: "missing-prs" },
+  // ...its PRs too: the hub's home (Get started here), no panel of a bot it doesn't have (W890).
+  { id: "start", route: PRS, fixtures: ["empty"], variant: "missing-prs" },
   {
     id: "prs",
     route: CHAT,
@@ -3319,17 +3319,24 @@ export const screens: readonly Screen[] = [
   },
   { id: "prs.detail", route: PR(13), fixtures: ["prs-heavy"], variant: "changes", open: openChanges },
   // F1: the frame (top bar, sidebar of projects) around #/, which opens the last project's chat (the first one on a
-  // fresh install), and the connection states it shows. With no projects, #/ offers to add one (home.empty).
+  // fresh install), and the connection states it shows. With no projects, #/ opens Get started for an admin.
   {
     id: "shell",
     route: "#/",
     fixtures: ["empty", "typical", "many-agents", "long-text", "hub-unreachable", "pairing-failed", "node-too-old", "offline-held"],
   },
-  { id: "home.empty", route: "#/", fixtures: ["empty"] },
+  // An empty workspace opens Get started for its admin; Skip for now leaves the plain home, which offers to add a bot.
+  { id: "start", route: "#/", fixtures: ["empty"], variant: "first-run" },
+  {
+    id: "home.empty",
+    route: "#/",
+    fixtures: ["empty"],
+    open: (page) => page.getByRole("button", { name: "Skip for now" }).click(),
+  },
   // W890: an address kept from another workspace or account, naming a bot this one doesn't have, never opens it: an
   // empty workspace lands on its own home (Get started, or Where agents run on a new cloud team), one with bots on its
   // home bot, never "This bot was removed".
-  { id: "home.empty", route: STRAY_BOT, fixtures: ["empty"], variant: "stray" },
+  { id: "start", route: STRAY_BOT, fixtures: ["empty"], variant: "stray" },
   { id: "setup.machine", route: STRAY_BOT, fixtures: ["cloud-connect"], variant: "stray" },
   { id: "chat", route: STRAY_BOT, fixtures: ["typical"], variant: "stray" },
   // Settings opened from the sidebar opens as a sheet over it; closing it returns focus to the control that opened it.

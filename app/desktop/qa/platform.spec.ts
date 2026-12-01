@@ -488,6 +488,8 @@ test("a modal's backdrop blurs and dims the see-through sidebar as it does the m
   let failures = test.info().errors.length;
   try {
     await settled();
+    // An empty workspace opens Get started for its admin: Skip for now, once, leaves the plain home under the modals.
+    await show(page, "home", "#/", (p) => p.getByRole("button", { name: "Skip for now" }).click());
     const dir = path.join(resultsDir, "png");
     mkdirSync(dir, { recursive: true });
     for (const theme of themes) {
