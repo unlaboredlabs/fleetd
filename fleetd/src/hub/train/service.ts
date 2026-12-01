@@ -991,6 +991,7 @@ export class Train {
       },
       tests: new Map(),
       own: [],
+      failures: new Map(),
     };
     const cancelRead = { n: 0 };
     // Each workflow run's event on the head, once read: a red run a person or a schedule started is left out (prOwn).
@@ -1060,7 +1061,7 @@ export class Train {
         if ((await this.rerunCancelled(repo, judged.runs, all, reruns)) === true) restart(this.nowMs());
         noteReruns(all);
       } else if (judged.kind === "red" && alone) {
-        const now = await rerunFailed(this, repo, judged.runs, all, failedReruns, flaky, mine);
+        const now = await rerunFailed(this, repo, sha, judged.runs, all, failedReruns, flaky, mine);
         noteReruns(all);
         if (now === undefined) {
           this.checkSpans(change, sha, runs);

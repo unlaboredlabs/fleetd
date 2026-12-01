@@ -35,3 +35,16 @@ export function jobOf(run: CheckRun): number | undefined {
 
 /** A commit status on a head, as GitHub's combined status lists it. */
 export type CommitStatus = { context: string; state: string; target_url?: string | null };
+
+/**
+ * What GitHub's every run of `run`'s check on its head (`attempts`, `filter=all`) says of its job: `failed`, how many of
+ * its attempts in `run`'s workflow run failed (`run` too when it did; cancelled ones don't count); `newer`, whether an
+ * attempt newer than `run` is listed, a re-run already under way.
+ */
+export function jobAttempts(run: CheckRun, attempts: CheckRun[]): { failed: number; newer: boolean } {
+  const w = workflowRun(run);
+  const mine = attempts.filter((a) => a.name === run.name && w !== undefined && workflowRun(a) === w);
+  if (!mine.some((a) => a.id === run.id)) mine.push(run);
+  const failed = mine.filter((a) => a.status === "completed" && !["success", "neutral", "skipped", "cancelled"].includes(a.conclusion ?? "")).length;
+  return { failed, newer: mine.some((a) => a.id > run.id) };
+}
