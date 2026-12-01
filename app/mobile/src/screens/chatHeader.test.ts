@@ -70,7 +70,8 @@ describe("the chat's top bar", () => {
     // In the bar over the thread, in the side strip's iOS bar, and Android's.
     expect((chat.match(/<ChatTitle [^>]*onPress=\{openInfo\} \/>/gu) ?? []).length).toBe(3);
     const title = fn(chat, "ChatTitle");
-    expect(title).toMatch(/^\s*<Pressable onPress=\{onPress\} accessibilityRole="button"/mu);
+    // A tap opens Info; a long press offers Stop while the lead works (its HoldMenu has no items otherwise).
+    expect(title).toMatch(/^\s*<HoldMenu items=\{items\} radius=\{22\} onPress=\{onPress\} accessibilityRole="button"/mu);
     expect(title).toContain("<Avatar ");
   });
 });

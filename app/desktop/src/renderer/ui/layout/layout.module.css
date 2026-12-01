@@ -569,3 +569,8 @@ button[aria-pressed="true"] > .pressChevron {
   gap: var(--space-2);
   margin-top: var(--space-3);
 }
+
+/* FrameTitle's right-click menu around the pressable title: no box of its own. */
+.titleMenu {
+  display: contents;
+}

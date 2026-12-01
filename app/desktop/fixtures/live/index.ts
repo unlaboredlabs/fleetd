@@ -256,7 +256,7 @@ const withTurns = (f: Fixture): Fixture => {
  * live-band-quiet, live-band-crowded, live-band-long (W651, the island over the composer): the lead writing with two
  * agents at work (the island says only the agents); the lead reading with twenty agents while main is red with a long
  * reason; and the same reading a file whose name is too long for any band, cut in the middle. live-band-dms (W685): the
- * lead writing with no agent at work and the agents' DMs counted, so the island's card holds the DMs alone.
+ * lead writing on its own turn with no agent at work and the agents' DMs counted: nothing over the composer (D855).
  */
 const LONG_RED = "`staple`, `rust (darwin)` are red on main, fix in progress for `staple` in acme/storefront#231, `rust (darwin)` re-running once";
 const forBand = (f: Fixture, name: string, warning: string | undefined, activity: JsonObject): Fixture => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { holdNow, holdTimer, MIN_SHOWN_MS, SHOW_AFTER_MS, type Hold } from "./wakeHold";
+import { holdNow, holdTimer, MIN_SHOWN_MS, ownTurn, SHOW_AFTER_MS, type Hold } from "./wakeHold";
 
 const pending: Hold = { phase: "pending" };
 const shown = (at: number): Hold => ({ phase: "shown", at });
@@ -23,5 +23,19 @@ describe("the bot's hold in the reply's place", () => {
     expect(holdTimer(shown(1_000), false, 5_000)).toBe(0);
     expect(holdNow(shown(1_000), false, true)).toBeUndefined();
     expect(holdNow(undefined, false, false)).toBeUndefined();
+  });
+});
+
+describe("whose turn the lead's is", () => {
+  test("a turn of the lead's own, with nothing of yours waiting, is never yours", () => {
+    expect(ownTurn(false, false, true)).toBe(false);
+  });
+
+  test("your message waiting makes it yours, and it stays so after the reply until the turn ends", () => {
+    expect(ownTurn(false, true, true)).toBe(true);
+    expect(ownTurn(true, false, true)).toBe(true);
+    expect(ownTurn(true, false, false)).toBe(false);
+    // The next turn, the lead's own, starts not yours.
+    expect(ownTurn(false, false, true)).toBe(false);
   });
 });

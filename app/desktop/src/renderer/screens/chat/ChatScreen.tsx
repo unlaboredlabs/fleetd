@@ -9,11 +9,12 @@
 // an empty chat asks what to do. It opens where you stopped reading, under a "New" divider.
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BubbleActionsContext, type BubbleActions, type ReplyTarget, type TagActions } from "./actions";
-import { Button, FrameTitle, IdChip, markShown, StatusChip, Text, toast } from "../../ui";
+import { Square } from "lucide-react";
+import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, StatusChip, Text, toast } from "../../ui";
 import type { ChatAbout } from "../../../shared/contracts";
 import { LensCapsule } from "./lens/Lens";
 import { hubKey, useData, useDataLayer } from "../../src/data/react";
-import { selectNeedsYou } from "../../src/data/selectors";
+import { selectCanStop, selectLeadAtWork, selectNeedsYou } from "../../src/data/selectors";
 import { seenOf } from "../../src/data/seen";
 import { projectKey } from "../../src/data/store";
 import { Boundary } from "../../src/Boundary";
@@ -29,6 +30,7 @@ import { useChatData } from "./data";
 import { EmptyChat } from "./EmptyChat";
 import { arrivalsOf, chatRows, heldLabel, isMine, keepRows, rowIndexOf, type Arrivals, type Row } from "./model";
 import { ChatComposer } from "./Composer";
+import { stopFailed } from "./composerModel";
 import { PinCapsule, useFindPins, useGoTo, usePinActions, usePins } from "./pins/pins";
 import { listView, panelRoute } from "../shell/routes";
 import type { ProjectRef } from "./slots";
@@ -213,6 +215,16 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const justDone = useJustDone(turnUntil, skew);
   const held = view?.held === true;
   const bot = { needs: barWaiting !== undefined, blocked: !held && data.blocked !== undefined, done: justDone };
+  // The lead's own turns (an agent's news, an automation) change nothing over the composer, Stop included (D855): any
+  // turn stops from here, the title's right-click menu, as from the palette's lead.stop.
+  const leadAtWork = useData(selectLeadAtWork(key));
+  const canStop = useData(selectCanStop);
+  const stoppable = leadAtWork === "live" && canStop;
+  const stopLead = () => {
+    void layerOf.chat.stop(key).then((o) => {
+      if (o.t === "failed") toast({ title: "The lead wasn’t stopped", description: stopFailed(o.error.code), tone: "warning", key: `stop:${key}` });
+    });
+  };
   const [replyTo, setReplyTo] = useState<ReplyTarget>();
   const onSent = useCallback(
     (reply = false) => {
@@ -478,6 +490,14 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
         glass={!data.missing && (title !== "" || summary !== undefined)}
         title={title || undefined}
         lead={summary === undefined || data.missing ? undefined : <ProjectAvatar project={summary} size={20} own={bot} />}
+        menu={{
+          disabled: !stoppable,
+          items: () => (
+            <ContextMenuItem icon={<Square />} onSelect={stopLead}>
+              Stop the lead and its agents
+            </ContextMenuItem>
+          ),
+        }}
         press={
           summary === undefined || data.missing || panel === null
             ? undefined
@@ -485,7 +505,7 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
                 onPress: panel.toggle,
                 pressed: panel.shown,
                 label: `${title}: ${panel.shown ? "hide" : "show"} its agents, PRs and checklist`,
-                tip: `${panel.shown ? "Hide" : "Show"} agents, PRs and checklist · ${display("panel.toggle", window.fleetd.platform)}`,
+                tip: `${panel.shown ? "Hide" : "Show"} agents, PRs and checklist · ${display("panel.toggle", window.fleetd.platform)}${stoppable ? " · Right-click to stop the lead" : ""}`,
                 opens: "panel",
                 controls: "project-panel",
               }

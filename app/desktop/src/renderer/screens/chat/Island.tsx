@@ -1,7 +1,8 @@
 // The island over the composer (W651): one small glass capsule, centred in the band, as wide as what it says. What the
 // lead does now, in words only when they say more than its avatar's motion does ("Reading `rounding.ts`", never a bare
-// "Thinking"), else its glyph alone while nothing else in it says work, so it is drawn whenever the composer shows Stop
-// (W669; while the bot stands in the reply's place, WakeRow.tsx, neither: the bot says it); a glyph per agent at work (three at most, those waiting on you first, in the attention color) and how many;
+// "Thinking"), but never while the bot stands in the reply's place (WakeRow.tsx) or on the lead's own turns: those
+// leave the band as it is; its glyph alone, still, only offline beside the composer's held Stop; a glyph per agent at
+// work (three at most, those waiting on you first, in the attention color) and how many;
 // a red dot while main is red. Nothing to say, nothing drawn. A click (or Enter) opens a card above it: main's
 // reason in full, a row per agent (live/Lanes), and the count of the agents' DMs, a way to Activity's log of them; a
 // second click, a press outside or Escape closes it. With none of those (the lead's step alone), it is no button. A file name too long for the room is cut once, in the middle.
@@ -20,7 +21,7 @@ import { leadDoing, sentenceCase } from "./activity";
 import type { ProjectRef } from "./slots";
 import s from "./island.module.css";
 import { wakeShown } from "../../../shared/wake";
-import { useWake } from "./wake";
+import { useOwnTurnIn, useWake } from "./wake";
 
 /** Steps the lead's avatar already says by its motion: the island says nothing for them. */
 const BARE = new Set(["working", "thinking", "writing"]);
@@ -46,13 +47,14 @@ export function Island({ project, warning }: { project: ProjectRef; warning: str
   // composer that comes and goes with each. So nothing here says it, the step in words included.
   const waking = wakeShown(useWake(projectKey(project)));
   const step = waking || doing === undefined || BARE.has(doing) ? undefined : sentenceCase(doing);
-  // The lead at work, as the composer's Stop has it (live, or last known offline), with no words and no agents' glyphs
-  // to say so: its glyph, still while offline.
+  // The lead's glyph only offline, with the composer's Stop held on your turn: its last known work, still. Live, the
+  // bot in the reply's place says your turn and the title's avatar the lead's own, so no glyph comes and goes here with
+  // each turn, nor moves what needs you beside it. The agents' DMs are in the card whenever it opens (agents at work, a
+  // red main) and always in Activity's DMs.
   const atWork = useData(selectLeadAtWork(projectKey(project)));
+  const own = useOwnTurnIn(projectKey(project));
   const dms = countWords(useDmTotal(project));
-  // While the bot says it in the reply's place, the glyph only gives the island a face for the agents' DMs, which it
-  // alone would open, so they stay in reach.
-  const lead = (waking && dms === undefined) || atWork === undefined || step !== undefined || strip !== undefined ? undefined : atWork;
+  const lead = atWork === "held" && own && step === undefined && strip === undefined;
   // The card has something to show: the agents, main's reason or the agents' DMs. Without, the island is no button.
   const opens = strip !== undefined || warning !== undefined || dms !== undefined;
   const box = useRef<HTMLDivElement>(null);
@@ -67,16 +69,16 @@ export function Island({ project, warning }: { project: ProjectRef; warning: str
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
   }, [open]);
-  if (strip === undefined && step === undefined && lead === undefined && warning === undefined) return null;
-  const leadLabel = lead === undefined ? undefined : sentenceCase(doing ?? "working");
+  if (strip === undefined && step === undefined && !lead && warning === undefined) return null;
+  const leadLabel = lead ? sentenceCase(doing ?? "working") : undefined;
   const label = [step ?? leadLabel, strip === undefined ? undefined : stripHeadline(strip), warning === undefined ? undefined : "main is red"].filter(Boolean).join(" · ");
   const close = () => setOpen(false);
   const says = (
     <>
       {step === undefined ? null : <Step words={step} />}
-      {lead === undefined ? null : (
+      {!lead ? null : (
         <span className={s.glyph}>
-          <StateGlyph state={doing === "thinking" ? "thinking" : "working"} size="sm" still={lead === "held"} />
+          <StateGlyph state={doing === "thinking" ? "thinking" : "working"} size="sm" still />
         </span>
       )}
       {strip === undefined ? null : <Fleet strip={strip} />}

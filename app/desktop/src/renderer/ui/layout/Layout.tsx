@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { ChevronRight, PanelLeft } from "lucide-react";
 import { cx } from "../lib/cx";
 import { tabPlace } from "../lib/tabTitle";
+import { ContextMenu } from "../primitives/ContextMenu";
 import { StateGlyph } from "../primitives/StateGlyph";
 import { Tooltip } from "../primitives/Tooltip";
 import { Text } from "../text/Text";
@@ -336,7 +337,16 @@ export interface TitlePress {
  * edge and a chevron towards where what it opens comes from, brightens under the pointer, gives a little as it is
  * pressed, and stays pressed, its chevron turned back, while what it opens shows.
  */
-export function FrameTitle(props: { title?: string | undefined; detail?: ReactNode; lead?: ReactNode; glass?: boolean; press?: TitlePress | undefined; children?: ReactNode }) {
+export function FrameTitle(props: {
+  title?: string | undefined;
+  detail?: ReactNode;
+  lead?: ReactNode;
+  glass?: boolean;
+  press?: TitlePress | undefined;
+  /** The title's right-click menu (ContextMenu's items); `disabled`, none now. */
+  menu?: { readonly items: () => ReactNode; readonly disabled: boolean } | undefined;
+  children?: ReactNode;
+}) {
   const slot = useContext(TitleSlot);
   // The web's tab says the same place (ui/lib/tabTitle).
   useEffect(() => (props.title === undefined || props.title === "" ? undefined : tabPlace(props.title)), [props.title]);
@@ -362,33 +372,49 @@ export function FrameTitle(props: { title?: string | undefined; detail?: ReactNo
   return createPortal(
     <>
       {press === undefined ? (
-        <span className={s.frameTitle} data-glass={props.glass === true ? "" : undefined}>
-          {props.lead}
-          {title}
-          {detail}
-        </span>
-      ) : (
-        <Tooltip content={press.tip} side="bottom">
-          <button
-            type="button"
-            className={s.frameTitle}
-            data-glass=""
-            data-opens={press.opens}
-            aria-pressed={press.pressed}
-            aria-label={press.label}
-            aria-controls={press.pressed ? press.controls : undefined}
-            onClick={press.onPress}
-          >
+        <TitleMenu menu={props.menu}>
+          <span className={s.frameTitle} data-glass={props.glass === true ? "" : undefined}>
             {props.lead}
             {title}
             {detail}
-            <ChevronRight className={s.pressChevron} aria-hidden />
-          </button>
-        </Tooltip>
+          </span>
+        </TitleMenu>
+      ) : (
+        <TitleMenu menu={props.menu}>
+          <Tooltip content={press.tip} side="bottom">
+            <button
+              type="button"
+              className={s.frameTitle}
+              data-glass=""
+              data-opens={press.opens}
+              aria-pressed={press.pressed}
+              aria-label={press.label}
+              aria-controls={press.pressed ? press.controls : undefined}
+              onClick={press.onPress}
+            >
+              {props.lead}
+              {title}
+              {detail}
+              <ChevronRight className={s.pressChevron} aria-hidden />
+            </button>
+          </Tooltip>
+        </TitleMenu>
       )}
       {props.children}
     </>,
     slot,
+  );
+}
+
+/** The title's right-click menu, when it has one: around the title (a button's tooltip too), taking no room of its own. */
+function TitleMenu({ menu, children }: { menu: { readonly items: () => ReactNode; readonly disabled: boolean } | undefined; children: ReactNode }) {
+  if (menu === undefined) return <>{children}</>;
+  return (
+    <ContextMenu menu={menu.items} disabled={menu.disabled}>
+      <span className={s.titleMenu} data-title-menu="">
+        {children}
+      </span>
+    </ContextMenu>
   );
 }
 

@@ -34,7 +34,7 @@ import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { aboutChoices, aboutOf, agentName, lensHides, openOrdersOf, sendAbout, tagOf, taggedItems, type ChatAbout, type OpenOrder, type Tag } from "../chatTags";
 import { answersOf, leadLine, leadPreview, farFailure, farOpening, farStep, shownWindow, windowChat, aimOf, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, dayLine, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { chatItems, holds, replied, useWakeHold, type AttachmentRef, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { chatItems, holds, replied, useOwnTurn, useWakeHold, type AttachmentRef, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { useHub, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview } from "../preview";
@@ -214,6 +214,27 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   if (waking !== undefined) lastWake.current = waking;
   const wake = slot.shown ? (waking ?? lastWake.current) : undefined;
   const live = state.hub.phase === "live";
+  // Stop while the lead works, as the desktop's: chat_stop stops its running step and the project's agents, and its
+  // line in the chat says what stopped. One press at a time, each its own request: the hub answers a request sent
+  // again (the link dropped) with the line it already wrote, stopping nothing twice. The composer has it only on your
+  // turn (one your message waited on, until it ends); the lead's own turns (an agent's news, an automation) change
+  // nothing over the composer (D855), and any turn stops from the title's hold menu.
+  const canStop = useCanStop(session, working);
+  const own = useOwnTurn(waking !== undefined, working);
+  const stopping = useRef(false);
+  const stop = useCallback(() => {
+    if (stopping.current) return;
+    stopping.current = true;
+    haptics.tap();
+    void session.call("chat_stop", { projectRef: refOf(chatKey), clientRequestId: stopId() }).then((r) => {
+      stopping.current = false;
+      if (r.ok) return;
+      haptics.warning();
+      Alert.alert("The lead wasn't stopped", r.error.message);
+    });
+  }, [session, chatKey]);
+  const stoppable = working && live && canStop;
+  const titleStop = stoppable ? stop : undefined;
   // What was read when the chat opened: the unread bar stays there while it's open, as chat apps' does.
   // What was unread is what had come by then: a reply that comes while you look isn't.
   const [readAtOpen] = useState(() => prefs.read[chatKey]);
@@ -324,17 +345,17 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // with Messages' chevron, as Messages' does there.
   useLayoutEffect(() => {
     if (Platform.OS !== "ios") return;
-    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} strip={strip} more={wide} onPress={openInfo} />, wide ? undefined : openInfo) : { headerShown: false });
-  }, [navigation, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide]);
+    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} strip={strip} more={wide} onPress={openInfo} />, wide ? undefined : openInfo) : { headerShown: false });
+  }, [navigation, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide, titleStop]);
   // Android's stack draws the bar.
   useEffect(() => {
     if (Platform.OS === "ios") return;
     navigation.setOptions({
-      headerTitle: () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onPress={openInfo} />,
+      headerTitle: () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} onPress={openInfo} />,
       title,
     });
     // A picture set or removed (here or on another device) draws the header again: its id is all that changes.
-  }, [navigation, title, status, busy, project?.avatar, bot, openInfo]);
+  }, [navigation, title, status, busy, project?.avatar, bot, openInfo, titleStop]);
 
   const list = useRef<FlatList<ThreadRow>>(null);
   // The list's native tag, for the bars' scroll edge effect: it is mounted once the screen is.
@@ -343,7 +364,6 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const [composerHeight, setComposerHeight] = useState(60);
   // What you're writing here is the composer's (its draft, drafts.ts), so a letter typed draws the composer, not the
   // thread; a bubble's Reply sets the draft's quote, and a send brings it.
-  const canStop = useCanStop(session, working);
   const [selecting, setSelecting] = useState<string | null>(null);
   const [image, setImage] = useState<OpenedImage | null>(null);
   const [lit, setLit] = useState<string | null>(null);
@@ -633,22 +653,6 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     });
   };
 
-  // Stop while the lead works, as the desktop's: chat_stop stops its running step and the project's agents, and its
-  // line in the chat says what stopped. One press at a time, each its own request: the hub answers a request sent
-  // again (the link dropped) with the line it already wrote, stopping nothing twice.
-  const stopping = useRef(false);
-  const stop = () => {
-    if (stopping.current) return;
-    stopping.current = true;
-    haptics.tap();
-    void session.call("chat_stop", { projectRef: refOf(chatKey), clientRequestId: stopId() }).then((r) => {
-      stopping.current = false;
-      if (r.ok) return;
-      haptics.warning();
-      Alert.alert("The lead wasn't stopped", r.error.message);
-    });
-  };
-
   // What the actions read, as of the last draw.
   const now = useRef({ items, title, send, scrollToRow, chatKey, openOrders, showHidden, closeWindow });
   now.current = { items, title, send, scrollToRow, chatKey, openOrders, showHidden, closeWindow };
@@ -908,7 +912,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           >
             {inStrip ? null : (
               <ChatBar top={barTop} onBack={goBack} onInfo={openInfo}>
-                <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onPress={openInfo} />
+                <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} onPress={openInfo} />
               </ChatBar>
             )}
           </EdgeEffect>
@@ -975,7 +979,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               {...(lens === null ? {} : { placeholder: `Message about ${lens.title}` })}
               upload={(bytes, name, mime, progress) => upload((tool, input, timeoutMs) => session.call(tool, input, timeoutMs), bytes, name, mime, progress)}
               bottomInset={insets.bottom}
-              onStop={working && live && canStop ? stop : undefined}
+              onStop={own && stoppable ? stop : undefined}
               onHeight={setComposerHeight}
             />
           </EdgeEffect>
@@ -1098,11 +1102,34 @@ function BarButton({ label, symbol, onPress }: { label: string; symbol: "chevron
  * thread's middle, the capsule keeps twice that clear on the strip's side, so it centres over the thread under it.
  * `more`: where no Info button stands beside it, a chevron after the name says it opens Info, as Messages' capsule's.
  */
-function ChatTitle({ picture, bot, title, status, busy, onPress, strip, more }: { picture: Pictured | undefined; bot: BotState | undefined; title: string; status: string | undefined; busy: boolean; onPress: () => void; strip?: Strip | undefined; more?: boolean }) {
+/** The chat's title: a tap opens its info; while its lead works, a hold (or VoiceOver's actions) stops it (`onStop`). */
+function ChatTitle({
+  picture,
+  bot,
+  title,
+  status,
+  busy,
+  onPress,
+  onStop,
+  strip,
+  more,
+}: {
+  picture: Pictured | undefined;
+  bot: BotState | undefined;
+  title: string;
+  status: string | undefined;
+  busy: boolean;
+  onPress: () => void;
+  onStop?: (() => void) | undefined;
+  strip?: Strip | undefined;
+  more?: boolean;
+}) {
   const t = useTheme();
+  const items = useMemo((): readonly MenuItem[] => (onStop === undefined ? [] : [{ label: "Stop the lead", icon: "stop", destructive: true, onPress: onStop }]), [onStop]);
   const face = (
-    // The glass gives the press its own response: no dimming, which glass doesn't draw under.
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={status === undefined ? title : `${title}, ${status}`} accessibilityHint="Shows the chat's info">
+    // The glass gives the press its own response: no dimming, which glass doesn't draw under. With nothing to stop, a
+    // hold opens no menu.
+    <HoldMenu items={items} radius={22} onPress={onPress} accessibilityRole="button" accessibilityLabel={status === undefined ? title : `${title}, ${status}`} accessibilityHint="Shows the chat's info">
       <Glass interactive style={styles.titleGlass}>
         <View style={styles.title}>
           <Avatar name={title} size={30} picture={picture} bot={bot} />
@@ -1121,7 +1148,7 @@ function ChatTitle({ picture, bot, title, status, busy, onPress, strip, more }: 
           </View>
         </View>
       </Glass>
-    </Pressable>
+    </HoldMenu>
   );
   if (strip === undefined) return face;
   const room = 2 * STRIP_TITLE_DRIFT;

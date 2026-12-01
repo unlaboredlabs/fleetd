@@ -2,6 +2,8 @@
 // with motion on and the fixtures' timelines played on the real clock (fixtures/wake): every animation frame, where the
 // newest messages stand and what the bot's row is.
 // - wake-quiet: the lead's own turns, which end quietly, show no bot, and the messages never move.
+// - wake-quiet-asks: the same turns while its question waits on you and its agents have DMed each other: nothing over
+//   the composer comes and goes (no glyph, no Stop), and neither "Waiting on you" nor the composer moves.
 // - wake-reply: your send brings the bot's slot; the bot showing in it a moment on moves nothing; the reply takes its
 //   place, and nothing jumps back down after it.
 // - wake-writing: "Writing… N words" counts on in place: no old count rises out beside the new.
@@ -23,6 +25,11 @@ interface Sample {
   readonly leaving?: string | undefined;
   /** The island over the composer is drawn. */
   readonly island: boolean;
+  /** The composer shows Stop. */
+  readonly stop: boolean;
+  /** "Waiting on you" in the top bar and the composer's pill: left, top, width, height. */
+  readonly attention?: readonly number[] | undefined;
+  readonly composer?: readonly number[] | undefined;
 }
 
 /** The app on `fixture`'s chat, its timeline started again from now, sampled every frame. */
@@ -38,6 +45,10 @@ async function sampled(fixture: FixtureName, run: (page: Page) => Promise<void>)
       const w = window as unknown as { samples: unknown[] };
       w.samples = [];
       const t0 = performance.now();
+      const rect = (e: Element | null) => {
+        const r = e?.getBoundingClientRect();
+        return r === undefined ? undefined : [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 10) / 10);
+      };
       const tick = () => {
         const list = document.querySelector('[aria-label="Conversation with the lead"]');
         const top = list?.getBoundingClientRect().top ?? 0;
@@ -51,6 +62,9 @@ async function sampled(fixture: FixtureName, run: (page: Page) => Promise<void>)
           row: row === null || r === undefined ? undefined : { phase: row.dataset["wake"] ?? "", top: Math.round((r.top - top) * 10) / 10, height: Math.round(r.height) },
           leaving: row?.querySelector("[data-leaving]")?.textContent ?? undefined,
           island: document.querySelector("[data-band] > [data-island]") !== null,
+          stop: document.querySelector('[data-composer] button[aria-label^="Stop"]') !== null,
+          attention: rect(document.querySelector("[data-attention]")),
+          composer: rect(document.querySelector("[data-composer] > div")),
         });
         requestAnimationFrame(tick);
       };
@@ -73,6 +87,21 @@ test("the lead's quiet turns of its own show nothing in the chat, and the messag
   // Nor over the composer: no island coming and going with each turn.
   expect(samples.filter((s) => s.island).map((s) => `${s.t.toFixed(0)} ms`)).toEqual([]);
   const first = samples[0] as Sample;
+  expect(samples.filter((s) => moved(first, s)).map((s) => `${s.t.toFixed(0)} ms: ${s.tops.join(", ")}`)).toEqual([]);
+});
+
+test("the lead's own turns while you're asked show nothing over the composer, and neither it nor 'Waiting on you' moves", async () => {
+  const samples = await sampled("wake-quiet-asks", (page) => page.waitForTimeout((QUIET_TURNS.at(-1)?.[1] ?? 0) + 500));
+  expect(samples.length).toBeGreaterThan(200);
+  const first = samples[0] as Sample;
+  expect(first.attention, "Waiting on you shows").toBeDefined();
+  expect(first.composer, "the composer shows").toBeDefined();
+  expect(samples.filter((s) => s.row !== undefined).map((s) => s.row?.phase)).toEqual([]);
+  expect(samples.filter((s) => s.island).map((s) => `${s.t.toFixed(0)} ms`)).toEqual([]);
+  expect(samples.filter((s) => s.stop).map((s) => `${s.t.toFixed(0)} ms`)).toEqual([]);
+  const box = (b: readonly number[] | undefined) => (b ?? []).join(", ");
+  expect(samples.filter((s) => box(s.attention) !== box(first.attention)).map((s) => `${s.t.toFixed(0)} ms: ${box(s.attention)}`)).toEqual([]);
+  expect(samples.filter((s) => box(s.composer) !== box(first.composer)).map((s) => `${s.t.toFixed(0)} ms: ${box(s.composer)}`)).toEqual([]);
   expect(samples.filter((s) => moved(first, s)).map((s) => `${s.t.toFixed(0)} ms: ${s.tops.join(", ")}`)).toEqual([]);
 });
 

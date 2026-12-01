@@ -13,11 +13,14 @@
 //   before your message): the wait counts from your message, never "Still waking up 42m 40s".
 // - wake-quiet: a chat with nothing of yours waiting, and the lead woken four times by background news, each turn
 //   ending quietly (0.3 s to 1.5 s): the chat shows no row for them, and its messages never move.
+// - wake-quiet-asks: the same turns while the lead's question waits on you ("Waiting on you" in the top bar) and its
+//   agents have DMed each other: nothing over the composer comes and goes with them, and the top bar holds still.
 // - wake-reply: a chat in use, not a cloud one: send the ask and the lead thinks, reads, and replies 3 s later. The
 //   bot's slot comes with your message, the bot in it 0.4 s on, and the reply takes its place.
 // - wake-writing: you asked, and the lead's reply streams with its words counted ("Writing… 48 words") for 4 s, then
 //   lands: the count changes in place, and the row turns into the reply where it stood.
-import { firstProject, writeChat, type Ref } from "../kit/chat.ts";
+import { firstProject, fromLines, writeChat, type Ref } from "../kit/chat.ts";
+import { QUESTION } from "../kit/chatText.ts";
 import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
 import { at } from "../kit/ids.ts";
@@ -185,10 +188,17 @@ export const QUIET_TURNS: readonly (readonly [number, number])[] = [
   [8_500, 9_100],
 ];
 
-/** A chat with nothing of yours to answer, and its lead woken by news and back to rest with nothing to say. */
-const quiet = (base: Fixture, name: string, note: string): Fixture => {
+/** A chat with nothing of yours to answer, and its lead woken by news and back to rest with nothing to say; with `asks`,
+ * its last message a question that waits on you, and its agents' DMs to read. */
+const quiet = (base: Fixture, name: string, note: string, asks = false): Fixture => {
   const { f, ref, frame, iso } = scene(base, name, note);
-  const earlier = chatOf(f, ref, [], { asleep: false, working: false }, true);
+  const earlier = asks ? writeChat(f, ref, [...EARLIER, ...fromLines(QUESTION).slice(0, 1)], { needsYou: true }) : chatOf(f, ref, [], { asleep: false, working: false }, true);
+  if (asks && f.state.phase === "live") {
+    f.state = { ...f.state, features: [...(f.state.features ?? []), "agent_messages"] };
+    f.answer("agent_messages", { projectRef: { ...ref }, limit: 1 }, { messages: [], more: true, total: 132 });
+    // This hub can stop a lead: the app's empty-input check is refused as invalid.
+    f.fail("chat_stop", undefined, { code: "invalid", message: "chat_stop: missing field `projectRef`." });
+  }
   f.live = [frame(undefined)];
   let events = 900;
   const turn = (leadWorking: boolean, ms: number): JsonObject => ({
@@ -197,7 +207,7 @@ const quiet = (base: Fixture, name: string, note: string): Fixture => {
     type: "chat.waiting",
     summary: "The lead's turn",
     ...ref,
-    data: { projectRef: { ...ref }, needsYou: false, leadWorking, lastSeq: earlier.length, lastMessageAt: iso(-61 * 60_000), ...(leadWorking ? {} : { leadIdleAt: iso(ms) }) },
+    data: { projectRef: { ...ref }, needsYou: asks, leadWorking, lastSeq: earlier.length, lastMessageAt: iso(-61 * 60_000), ...(leadWorking ? {} : { leadIdleAt: iso(ms) }) },
   });
   for (const [from, to] of QUIET_TURNS) {
     f.later(from, "event", turn(true, from));
@@ -284,6 +294,7 @@ export default defineGroup({
       starting(iso, "box", -10_000, -1_000, { reason: REASON, retryAt: iso(9_000) }),
     ),
     quiet(base("typical"), "wake-quiet", "A chat with nothing of yours waiting, whose lead four background turns wake and end quietly."),
+    quiet(base("typical"), "wake-quiet-asks", "The lead's question waits on you, its agents have DMed each other, and four background turns wake it and end quietly.", true),
     reply(base("typical"), "wake-reply", "A chat in use: send the ask and the lead thinks, reads a file, and replies 3 s later."),
     writing(base("typical"), "wake-writing", "You asked, and the lead's reply streams with its words counted for 4 s, then lands."),
     moment(base("typical"), "wake-stale", "A cloud bot waking for an ask sent 3 s ago, whose workspace says its start began 42 min before.", (iso) => starting(iso, "box", -(42 * 60 + 40) * 1000, -3_000), 0.05),

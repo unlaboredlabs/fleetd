@@ -485,6 +485,7 @@ export const fixtures = [
   // The bot in the reply's place, timed (wakeShift.spec.ts, fixtures/wake): the lead's quiet background turns, a send
   // and its reply, a reply's words counted as it streams.
   "wake-quiet",
+  "wake-quiet-asks",
   "wake-reply",
   "wake-writing",
 ] as const;
@@ -838,7 +839,7 @@ export const screens: readonly Screen[] = [
   {
     id: "chat",
     route: CHAT,
-    fixtures: ["live-1", "live-3", "live-20", "live-1-lead", "live-20-lead", "live-band-quiet", "live-band-starting", "live-band-crowded", "live-band-long", "live-band-dms"],
+    fixtures: ["live-1", "live-3", "live-20", "live-1-lead", "live-20-lead", "live-band-quiet", "live-band-starting", "live-band-crowded", "live-band-long"],
     sizes: [...defaultSizes, "narrow"],
     variant: "island",
     check: islandHolds,
@@ -913,41 +914,18 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("list", { name: "Agents at work" })).toBeVisible();
     },
   },
-  // W685: ...and with no agent and no red main, the DMs alone: a capsule like the island, centred over it, as far above
-  // it as it is above the composer, not a card as wide as the composer around one line.
+  // ...and with no agent and no red main, the lead at its own turn in a bot whose agents have DMed each other: nothing
+  // over the composer comes and goes with the turn (D855), no lead glyph to give the DMs a face and no Stop; the DMs
+  // are in the island's card while agents work or main is red, and always in Activity's DMs.
   {
     id: "chat",
     route: CHAT,
     fixtures: ["live-band-dms"],
-    sizes: [...defaultSizes, "narrow"],
     variant: "island-dms",
     open: async (page) => {
-      await page.locator("[data-island] > button").click();
-      await expect(page.getByRole("link", { name: "1,071 DMs between agents" })).toBeVisible();
-    },
-    check: async (page) => {
-      const seen = await page.locator("[data-band]").evaluate((band) => {
-        const box = (e: Element | Range | null) => {
-          const r = e?.getBoundingClientRect();
-          return r === undefined ? undefined : { left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height };
-        };
-        const words = document.createRange();
-        words.selectNodeContents(band.querySelector("[data-island-card] a") ?? band);
-        return {
-          words: box(words),
-          card: box(band.querySelector("[data-island-card]")),
-          island: box(band.querySelector("[data-island] > :first-child")),
-          pill: box(document.querySelector("[data-composer] > div")),
-          capsuleH: parseFloat(getComputedStyle(band).getPropertyValue("--island-capsule-h")),
-        };
-      });
-      const said = JSON.stringify(seen, null, 1);
-      const { card, island, pill, words } = seen;
-      if (card === undefined || island === undefined || pill === undefined || words === undefined) throw new Error(`no DMs capsule over the island: ${said}`);
-      expect(card.height, `as tall as the island: ${said}`).toBe(seen.capsuleH);
-      expect(Math.abs(words.top - card.top - (card.bottom - words.bottom)), `its words in its middle: ${said}`).toBeLessThanOrEqual(1);
-      expect(Math.abs(card.left - pill.left - (pill.right - card.right)), `centred over the pill: ${said}`).toBeLessThanOrEqual(1);
-      expect(Math.abs(island.top - card.bottom - (pill.top - island.bottom)), `the island's gap over the composer: ${said}`).toBeLessThanOrEqual(0.5);
+      await page.locator('[data-screen="chat"]').waitFor({ timeout: 30_000 });
+      await expect(page.locator("[data-band] > [data-island]")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Stop the lead and its agents" })).toHaveCount(0);
     },
   },
   // F4 (A3): the composer under storefront's chat while the lead works. Sent from the box: refused (Resend, Edit,
@@ -1007,7 +985,8 @@ export const screens: readonly Screen[] = [
       await box.press("ArrowDown");
     },
   },
-  // Stop beside Send while the lead works, pressed: the hub's answer is still on its way.
+  // Stop beside Send while the lead works on your message, pressed: the hub's answer is still on its way. Before your
+  // message the turn is the lead's own, and the composer has no Stop (its Stop is in the title's menu).
   {
     id: "chat.composer",
     route: CHAT,
@@ -1015,7 +994,12 @@ export const screens: readonly Screen[] = [
     variant: "stopping",
     open: async (page) => {
       await page.locator('[data-screen="chat"]').waitFor({ timeout: 30_000 });
-      await page.getByRole("button", { name: "Stop the lead and its agents" }).click();
+      const stop = page.getByRole("button", { name: "Stop the lead and its agents" });
+      await expect(stop).toHaveCount(0);
+      const box = page.getByRole("textbox", { name: "Message the lead" });
+      await box.fill(CHAT_SENDS.queued);
+      await box.press("Enter");
+      await stop.click();
       await expect(page.getByRole("button", { name: "Stopping the lead and its agents" })).toBeDisabled();
       await expect(page.getByText("Stopping the lead and its agents…")).toBeVisible();
     },
