@@ -56,6 +56,24 @@ export const linkTarget = (
   return { key: bot === undefined ? key : `${bot.machineId}/${bot.projectId}`, name: to.name, version: to.version };
 };
 
+/**
+ * The reports `urls` (a message's links) name in its own chat, each name and version once, in order: a lead's message
+ * shows each as its card. Another bot's (`artifact:<bot>/<name>`) stays a link only.
+ */
+export const linkedReports = (urls: readonly string[]): Array<{ name: string; version: number | undefined }> => {
+  const out: Array<{ name: string; version: number | undefined }> = [];
+  for (const url of urls) {
+    const to = artifactTarget(url);
+    if (to === undefined || to.bot !== undefined || out.some((o) => o.name === to.name && o.version === to.version)) continue;
+    out.push({ name: to.name, version: to.version });
+  }
+  return out;
+};
+
+/** A linked report's card line: its format, the version the link named (else the newest past its first), and who. */
+export const linkedLine = (v: ArtifactVersion, named: number | undefined): string =>
+  [formatWord(v.format), ...(named !== undefined ? [`Version ${String(named)}`] : v.version > 1 ? [`Version ${String(v.version)}`] : []), v.by].join(" · ");
+
 /** What an artifact's page may do: run its own inline scripts and styles; load nothing. */
 export const ARTIFACT_CSP = [
   "default-src 'none'",

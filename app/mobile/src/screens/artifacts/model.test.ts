@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HubEvent, ProjectSummary } from "../../desktop";
 import { touchesArtifacts } from "./api";
-import { ARTIFACT_CSP, ARTIFACT_LINK, artifactPage, cardLine, FENCE, fileLine, first, linkOf, linkTarget, loadsOnly, rowLine } from "./model";
+import { ARTIFACT_CSP, ARTIFACT_LINK, artifactPage, cardLine, FENCE, fileLine, first, linkedLine, linkedReports, linkOf, linkTarget, loadsOnly, rowLine } from "./model";
 
 const K = "devbox/p-shop";
 const BOTS = Object.fromEntries(
@@ -111,5 +111,21 @@ describe("the files sent in the chat", () => {
     expect(touchesArtifacts(event("chat.message", { machineId: "devbox", projectId: "shop" }), p)).toBe(false);
     expect(touchesArtifacts(event("artifacts.changed", { data: { projectRef: p } }), p)).toBe(true);
     expect(touchesArtifacts(event("task.started", p), p)).toBe(false);
+  });
+});
+
+describe("linked reports", () => {
+  it("names each report a message links in its own chat once, in order; another bot's stays a link only", () => {
+    expect(linkedReports(["artifact:sweep", "https://fleetd.sh", "artifact:sweep", "artifact:sweep@1", "artifact:labs/vat-forms", "artifact:Bad"])).toEqual([
+      { name: "sweep", version: undefined },
+      { name: "sweep", version: 1 },
+    ]);
+  });
+
+  it("says the version a link named, else the newest past its first", () => {
+    const v = { version: 2, title: "Sweep", format: "md", by: "Lead", at: "2026-11-03T09:00:00.000Z", bytes: 10 } as const;
+    expect(linkedLine(v, undefined)).toBe("Markdown · Version 2 · Lead");
+    expect(linkedLine(v, 1)).toBe("Markdown · Version 1 · Lead");
+    expect(linkedLine({ ...v, version: 1 }, undefined)).toBe("Markdown · Lead");
   });
 });

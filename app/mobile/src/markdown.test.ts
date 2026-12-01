@@ -1,7 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { fenceView, parseInline, parseMarkdown, plainText, previewText } from "./markdown";
+import { fenceView, linkUrls, parseInline, parseMarkdown, plainText, previewText } from "./markdown";
 
 describe("parseInline", () => {
+  it("links a bare report reference in the code voice, but not one inside a word, a path or code", () => {
+    expect(parseInline("see artifact:dependency-sweep@1, xartifact:no /artifact:no `artifact:no`")).toEqual([
+      { t: "text", text: "see " },
+      { t: "link", url: "artifact:dependency-sweep@1", children: [{ t: "code", text: "artifact:dependency-sweep@1" }] },
+      { t: "text", text: ", xartifact:no /artifact:no " },
+      { t: "code", text: "artifact:no" },
+    ]);
+  });
+
+  it("lists a message's links once each, in order, outside its code", () => {
+    expect(linkUrls("[Sweep](artifact:sweep) and artifact:sweep\n\n- artifact:notes@2\n\n```\nartifact:no\n```\n\n[docs](https://fleetd.sh)")).toEqual([
+      "artifact:sweep",
+      "artifact:notes@2",
+      "https://fleetd.sh",
+    ]);
+  });
+
   it("reads code, strong, emphasis and strikes", () => {
     expect(parseInline("a `x*y` **b** *c* _d_ ~~e~~")).toEqual([
       { t: "text", text: "a " },

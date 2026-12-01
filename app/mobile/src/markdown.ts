@@ -1,8 +1,9 @@
 // The markdown a chat bubble shows, parsed to a small tree the Markdown component draws: paragraphs (their line breaks
 // kept, as a chat writes them), headings, fenced code, quotes, lists, rules and tables; in a line, `code`, **strong**,
-// *emphasis*, ~~strikes~~ and links, written or bare. A link opens only on the web or in mail: any other scheme stays
+// *emphasis*, ~~strikes~~ and links, written or bare (a report's `artifact:<name>` too). A link opens only on the web or in mail: any other scheme stays
 // text. Anything else is text as written. Pure, so it is unit-tested.
 
+import { ARTIFACT_TARGET } from "../../desktop/src/shared/artifactTarget";
 import { mentionAt } from "../../desktop/src/shared/refs";
 
 export type Inline =
@@ -121,6 +122,10 @@ const SAFE_URL = /^(https?:\/\/|mailto:)/iu;
 // An artifact link (`[Title](artifact:<name>)`) opens it in the chat's Artifacts (ui/Markdown's ArtifactLinks).
 const ARTIFACT_URL = /^artifact:[a-z0-9]/u;
 const BARE_URL = /^https?:\/\/[^\s<>]+/iu;
+// A bare report reference (`artifact:<name>[@<version>]`, not inside a word, a path or a link): a link too, its words
+// in the code voice, as on the desktop (shared/artifactTarget.ts BARE_ARTIFACT).
+const BARE_ARTIFACT = new RegExp(`^artifact:${ARTIFACT_TARGET}(?![\\w/@-])`, "u");
+const NOT_BEFORE_ARTIFACT = /[\w/:.(<[-]/u;
 /** Trailing punctuation that ends a sentence, not the URL; a ")" stays when the URL opened one. */
 const trimUrl = (url: string): string => {
   let u = url.replace(/[.,;:!?'"]+$/u, "");
@@ -204,6 +209,15 @@ export const parseInline = (source: string): Inline[] => {
         continue;
       }
     }
+    if (c === "a" && !NOT_BEFORE_ARTIFACT.test(source[i - 1] ?? " ")) {
+      const bare = BARE_ARTIFACT.exec(rest);
+      if (bare !== null) {
+        flush();
+        out.push({ t: "link", url: bare[0], children: [{ t: "code", text: bare[0] }] });
+        i += bare[0].length;
+        continue;
+      }
+    }
     if ((c === "h" || c === "H") && !wordChar(source[i - 1])) {
       const bare = BARE_URL.exec(rest);
       if (bare !== null) {
@@ -263,3 +277,23 @@ export const previewText = (source: string, fences: { streaming?: boolean; block
     .join(" ")
     .replace(/\s+/gu, " ")
     .trim();
+
+/** The links in a message's markdown, in order, outside its code: each `url` once. */
+export const linkUrls = (source: string): string[] => {
+  const urls: string[] = [];
+  const inline = (nodes: readonly Inline[]): void => {
+    for (const n of nodes) {
+      if (n.t === "link") {
+        if (!urls.includes(n.url)) urls.push(n.url);
+      } else if (n.t === "strong" || n.t === "em" || n.t === "del") inline(n.children);
+    }
+  };
+  const block = (b: Block): void => {
+    if (b.t === "p" || b.t === "h") inline(b.inline);
+    else if (b.t === "quote") b.blocks.forEach(block);
+    else if (b.t === "list") b.items.forEach(inline);
+    else if (b.t === "table") [b.header, ...b.rows].forEach((row) => row.forEach(inline));
+  };
+  parseMarkdown(source).forEach(block);
+  return urls;
+};
