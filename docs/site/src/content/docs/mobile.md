@@ -165,7 +165,9 @@ Add these secrets, and one variable, `FLEETD_APP_ID`:
 
 Tick **Send the iOS build to TestFlight** to upload it. With the key set, **Mobile release** also runs by itself after
 each merge to `main` whose CI passed. When the phone app changed, it uploads a new build only if the app's native
-code changed since the last one that went to TestFlight; otherwise it sends the change as an over-the-air update. A build you sign yourself needs
+code changed since the last build TestFlight offers your testers; otherwise it sends the change as an over-the-air
+update. After an upload it waits until Apple has processed the build and fails, saying why, if Apple turns it down;
+after an update it waits until your update address serves it. A build you sign yourself needs
 [its own notification relay](/docs/phone-notifications#own).
 
 ## Over-the-air updates {#updates}
