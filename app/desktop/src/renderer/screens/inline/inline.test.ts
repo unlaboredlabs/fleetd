@@ -202,6 +202,6 @@ describe("sign-in forms", () => {
     const shown = withRequest(waiting, request) as SecretRequestItem;
     expect(shown.state).toBe("stored");
     expect(shown.note).toBe("not saved to the vault: the vault is locked");
-    expect(failureLine("fill", { code: "invalid" }, "devbox").text).toBe("Not filled in: the page may have moved on. Try again, or tell the agent in the chat.");
+    expect(failureLine("fill", { code: "invalid" }, "devbox").text).toBe("Not filled in: the sign-in page wasn't showing these fields. Try again in a moment, or tell the agent in the chat.");
   });
 });

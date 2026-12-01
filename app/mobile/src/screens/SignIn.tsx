@@ -53,7 +53,7 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
     const sealed = sealToHub(values, sealTo);
     if (sealed === null) return "The workspace's key didn't come through. Try again.";
     const r = await session.call("secret_submit", { requestId: item.requestId, sealed, save: save && !code });
-    if (!r.ok) return r.error.code === "invalid" ? "Not filled in: the page may have moved on. Try again, or tell the agent in the chat." : errorWords(r.error);
+    if (!r.ok) return r.error.code === "invalid" ? "Not filled in: the sign-in page wasn't showing these fields. Try again in a moment, or tell the agent in the chat." : errorWords(r.error);
     const next = (r.output as { next?: unknown }).next;
     filled.current = signInOutcome(signIn.fields, typeof next === "string" && next.includes("saved to the vault as"));
     // Android's Modal has no onDismiss: it folds as the sheet closes.

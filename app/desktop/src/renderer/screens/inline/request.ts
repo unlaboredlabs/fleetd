@@ -226,7 +226,7 @@ export const failureLine = (action: Action, error: Pick<HubError, "code">, machi
     case "not_found":
       return { text: `${not}: it's no longer open.`, retry: false };
     case "invalid":
-      if (action === "fill") return { text: "Not filled in: the page may have moved on. Try again, or tell the agent in the chat.", retry: true };
+      if (action === "fill") return { text: "Not filled in: the sign-in page wasn't showing these fields. Try again in a moment, or tell the agent in the chat.", retry: true };
       return action === "save" ? { text: "Not saved: check the value and try again.", retry: true } : { text: `${not}: it was already answered.`, retry: false };
     default:
       return { text: `${not}: something went wrong.`, retry: true };
