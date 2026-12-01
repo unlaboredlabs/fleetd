@@ -122,7 +122,9 @@ async function main(argv: string[]): Promise<number> {
     try {
       list = await builds();
     } catch (e) {
-      console.log(`::warning::TestFlight's builds couldn't be read, so every upload counts as usable: ${(e as Error).message}`);
+      // stderr: the workflow pipes stdout into $GITHUB_OUTPUT, which takes only name=value lines (a stray one fails the
+      // job, and every release after it). The runner reads workflow commands from stderr too.
+      console.error(`::warning::TestFlight's builds couldn't be read, so every upload counts as usable: ${(e as Error).message}`);
       console.log("builds=unknown");
       return 0;
     }

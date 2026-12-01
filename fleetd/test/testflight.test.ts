@@ -92,3 +92,12 @@ test("a published update passes once fleetd.sh serves it to its runtime version,
   expect(stale.out).toContain("still serves u0 to ios runtime r1, not the update u1 just published");
   expect((await served(published, { "android r2": "u2" })).out).toContain("still serves no update to ios runtime r1");
 });
+
+test("App Store Connect unreadable: stdout, which goes to $GITHUB_OUTPUT, holds builds=unknown alone; the warning goes to stderr", () => {
+  const env: Record<string, string | undefined> = { ...process.env, ASC_KEY_ID: "", ASC_ISSUER_ID: "", ASC_KEY_P8_BASE64: "" };
+  const out = spawnSync("bun", [join(ROOT, ".github/release/testflight.ts"), "status"], { encoding: "utf8", env: env as NodeJS.ProcessEnv });
+  expect(out.status).toBe(0);
+  // Every stdout line is an output the runner accepts: name=value.
+  expect(out.stdout.trim().split("\n")).toEqual(["builds=unknown"]);
+  expect(out.stderr).toContain("::warning::TestFlight's builds couldn't be read");
+});
