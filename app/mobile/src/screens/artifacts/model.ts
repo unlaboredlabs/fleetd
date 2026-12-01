@@ -56,18 +56,45 @@ export const linkTarget = (
   return { key: bot === undefined ? key : `${bot.machineId}/${bot.projectId}`, name: to.name, version: to.version };
 };
 
+/** A report a message links: its name, the version the link named, and the link's words. */
+export interface LinkedReport {
+  readonly name: string;
+  readonly version: number | undefined;
+  readonly words: string;
+}
+
 /**
- * The reports `urls` (a message's links) name in its own chat, each name and version once, in order: a lead's message
+ * The reports `links` (a message's links) name in its own chat, each name and version once, in order: a lead's message
  * shows each as its card. Another bot's (`artifact:<bot>/<name>`) stays a link only.
  */
-export const linkedReports = (urls: readonly string[]): Array<{ name: string; version: number | undefined }> => {
-  const out: Array<{ name: string; version: number | undefined }> = [];
-  for (const url of urls) {
+export const linkedReports = (links: ReadonlyArray<{ url: string; words: string }>): LinkedReport[] => {
+  const out: LinkedReport[] = [];
+  for (const { url, words } of links) {
     const to = artifactTarget(url);
     if (to === undefined || to.bot !== undefined || out.some((o) => o.name === to.name && o.version === to.version)) continue;
-    out.push({ name: to.name, version: to.version });
+    out.push({ name: to.name, version: to.version, words });
   }
   return out;
+};
+
+/**
+ * The chat's reports as its cards read them: still `reading`; `read`, by name; or `unknown`, a workspace that can't
+ * list them (or didn't answer).
+ */
+export type ReportsState = { readonly kind: "reading" } | { readonly kind: "read"; readonly list: ReadonlyMap<string, ArtifactSummary> } | { readonly kind: "unknown" };
+
+/**
+ * What a linked report's card shows, the same size whatever the chat's reports say, so it never moves: drawn at once
+ * from the link (its title the link's words, or the report's name for a bare `artifact:<name>`), and filled in once
+ * the list is read. `line` is undefined while it reads: the card holds a quiet bar in its place.
+ */
+export const linkedCard = (l: LinkedReport, reports: ReportsState): { title: string; format: ArtifactFormat; line: string | undefined } => {
+  const fromLink = l.words === "" || l.words.startsWith("artifact:") ? l.name : l.words;
+  if (reports.kind === "reading") return { title: fromLink, format: "md", line: undefined };
+  if (reports.kind === "unknown") return { title: fromLink, format: "md", line: l.version === undefined ? "Report" : `Report · Version ${String(l.version)}` };
+  const newest = reports.list.get(l.name)?.newest;
+  if (newest === undefined) return { title: fromLink, format: "md", line: "Not in this bot's reports" };
+  return { title: newest.title, format: newest.format, line: linkedLine(newest, l.version) };
 };
 
 /** A linked report's card line: its format, the version the link named (else the newest past its first), and who. */

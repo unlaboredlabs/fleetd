@@ -83,7 +83,7 @@ import { listArtifacts, touchesArtifacts } from "./artifacts/api";
 import { SignInCard } from "./SignIn";
 import { ImportCard } from "./vault/ImportCard";
 import type { VaultImportCard } from "./vault/types";
-import { artifactsShown, linkTarget } from "./artifacts/model";
+import { artifactsShown, linkTarget, type ReportsState } from "./artifacts/model";
 import { liveNow } from "../screen";
 import { ScreenRow, ScreenStrip } from "./ScreenCards";
 import { PIN_ROOM, PinCapsuleView, PinnedSheet } from "./PinnedMessages";
@@ -786,7 +786,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       if (event.type === "artifacts.changed" && touchesArtifacts(event, at)) reloadReports();
     });
   }, [session, readsReports, project?.machineId, project?.projectId, reloadReports]);
-  const reportsList = useMemo(() => (reports.value?.ok === true ? new Map(reports.value.value.artifacts.map((a) => [a.name, a])) : undefined), [reports.value]);
+  // Until the list comes, each card is drawn from its link and holds its place; it fills in when it does.
+  const reportsList = useMemo((): ReportsState => {
+    if (!readsReports) return { kind: "unknown" };
+    const read = reports.value;
+    if (read === undefined) return { kind: "reading" };
+    return read.ok ? { kind: "read", list: new Map(read.value.artifacts.map((a) => [a.name, a])) } : { kind: "unknown" };
+  }, [readsReports, reports.value]);
   // An artifact link in a message opens it as its card does.
   const openLink = useCallback(
     (url: string) => {

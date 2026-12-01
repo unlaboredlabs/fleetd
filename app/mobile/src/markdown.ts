@@ -278,13 +278,13 @@ export const previewText = (source: string, fences: { streaming?: boolean; block
     .replace(/\s+/gu, " ")
     .trim();
 
-/** The links in a message's markdown, in order, outside its code: each `url` once. */
-export const linkUrls = (source: string): string[] => {
-  const urls: string[] = [];
+/** The links in a message's markdown, in order, outside its code: each `url` once, with its words as plain text. */
+export const linkUrls = (source: string): Array<{ url: string; words: string }> => {
+  const urls: Array<{ url: string; words: string }> = [];
   const inline = (nodes: readonly Inline[]): void => {
     for (const n of nodes) {
       if (n.t === "link") {
-        if (!urls.includes(n.url)) urls.push(n.url);
+        if (!urls.some((u) => u.url === n.url)) urls.push({ url: n.url, words: plainText(n.children) });
       } else if (n.t === "strong" || n.t === "em" || n.t === "del") inline(n.children);
     }
   };

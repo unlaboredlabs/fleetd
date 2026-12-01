@@ -11,11 +11,11 @@ describe("parseInline", () => {
     ]);
   });
 
-  it("lists a message's links once each, in order, outside its code", () => {
-    expect(linkUrls("[Sweep](artifact:sweep) and artifact:sweep\n\n- artifact:notes@2\n\n```\nartifact:no\n```\n\n[docs](https://fleetd.sh)")).toEqual([
-      "artifact:sweep",
-      "artifact:notes@2",
-      "https://fleetd.sh",
+  it("lists a message's links once each, in order, outside its code, with their words", () => {
+    expect(linkUrls("[**Sweep**](artifact:sweep) and artifact:sweep\n\n- artifact:notes@2\n\n```\nartifact:no\n```\n\n[docs](https://fleetd.sh)")).toEqual([
+      { url: "artifact:sweep", words: "Sweep" },
+      { url: "artifact:notes@2", words: "artifact:notes@2" },
+      { url: "https://fleetd.sh", words: "docs" },
     ]);
   });
 
