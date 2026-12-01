@@ -147,6 +147,7 @@ export function render(scope: string, days: number, out: any, zone: string): str
     }
     lines.push("", ...table(r2));
   }
+  lines.push(...reviewLines(out.reviews));
   lines.push("");
   const merges: any[] = out.merges ?? [];
   if (merges.length === 0) lines.push("No merges in this range.");
@@ -219,3 +220,34 @@ export async function metricsCommand(argv: string[]): Promise<number> {
     throw error;
   }
 }
+
+const LANE: Record<string, string> = { reviewer: "reviewer", breaker: "breaker", second: "second opinion", check: "check step" };
+
+/** The reviews block: PRs that escaped review, by level, and each reviewer's findings, fix rate and tokens. */
+function reviewLines(r: any): string[] {
+  if (!r || typeof r.merged !== "number" || r.merged === 0) return [];
+  const per = (escaped: number, merged: number) => (merged === 0 ? "—" : `${escaped} of ${merged} (${pct((100 * escaped) / merged)})`);
+  const out = ["", `escaped review  ${per(r.escaped, r.merged)} merged PRs found buggy later`];
+  const levels = (r.byLevel ?? []) as any[];
+  if (levels.length > 1 || levels.some((l) => l.panel)) {
+    for (const l of levels) out.push(`  ${l.level}${l.panel ? " + panel" : ""}: ${per(l.escaped, l.merged)}`);
+  }
+  const rows = [["reviewer", "reviews", "escaped", "findings", "fixed", "disputed", "ignored", "fix rate", "tokens/review"]];
+  for (const x of (r.byReviewer ?? []) as any[]) {
+    rows.push([
+      `  ${LANE[x.lane] ?? x.lane}${has(x.profile) ? ` (${x.profile})` : ""}`,
+      String(x.reviews),
+      String(x.escaped),
+      String(x.findings),
+      String(x.fixed),
+      String(x.disputed),
+      String(x.ignored),
+      has(x.fixRatePct) ? pct(x.fixRatePct) : "—",
+      has(x.tokensPerReview) ? kTokens(x.tokensPerReview) : has(x.outputTokensPerReview) ? `${kTokens(x.outputTokensPerReview)} out` : "—",
+    ]);
+  }
+  if (rows.length > 1) out.push("", ...table(rows));
+  return out;
+}
+
+const kTokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));

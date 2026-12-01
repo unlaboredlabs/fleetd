@@ -254,3 +254,20 @@ test("the prune drops the review figures with their merges", async () => {
     expect(h.db.conn.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${t}`).get()!.n).toBe(0);
   }
 });
+
+test("fleetd metrics lays out the reviews figures under the routes", async () => {
+  const { render } = await import("../src/cli/metrics.ts");
+  const { hub: h } = hub();
+  const now = ms(NOW);
+  merged(h, 1, 11, now - 3 * DAY, SHA("1"), "Checkout total");
+  reviewed(h, 1, 1, 11, SHA("a"), { blocking: 1, nonBlocking: 0, summary: "Blocking\n- src/a.ts:4 broken" }, { tokens: 41_000 });
+  merged(h, 2, 12, now - 2 * DAY, SHA("2"), "Search box");
+  reviewed(h, 2, 2, 12, SHA("b"), { blocking: 0, nonBlocking: 0, summary: "Clean." });
+  sql(h, "INSERT INTO train_reverts (repo, culprit_sha, check_name, red_sha, revert_pr, at_ms) VALUES ('acme/web', ?1, 'test', ?1, 16, ?2)", SHA("1"), now - DAY);
+  await pass(h, undefined);
+  const out = await get(h, admin(), { since: new Date(now - 6 * DAY).toISOString(), tz: "UTC" });
+  const text = render("acme/web", 7, out, "UTC");
+  expect(text).toContain("escaped review  1 of 2 (50%) merged PRs found buggy later");
+  expect(text).toMatch(/reviewer\s+reviews\s+escaped\s+findings\s+fixed\s+disputed\s+ignored\s+fix rate\s+tokens\/review/);
+  expect(text).toMatch(/ {2}reviewer \(opus\)\s+2\s+1\s+1\s+0\s+0\s+0\s+—\s+41k/);
+});
