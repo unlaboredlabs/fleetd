@@ -37,7 +37,8 @@ const filesOf = (item: ChatItem): string[] => [
  */
 export const withScreens = (rows: readonly Row[], screens: readonly ScreenTime[], at: { readonly hasOlder: boolean; readonly newer: boolean }): readonly Row[] => {
   if (screens.length === 0) return rows;
-  const byTime = screens.toSorted((a, b) => msOf(a.at) - msOf(b.at));
+  // One card per screen, each row's key its own: a screen listed twice would give two rows one key.
+  const byTime = screens.filter((s, i) => screens.findIndex((x) => x.id === s.id) === i).toSorted((a, b) => msOf(a.at) - msOf(b.at));
   // Each row's next message: its own, or the one a day line or the unread bar stands over.
   const ahead: (ChatItem | undefined)[] = [];
   let after: ChatItem | undefined;
