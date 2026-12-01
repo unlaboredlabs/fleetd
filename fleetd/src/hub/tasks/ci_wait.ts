@@ -6,9 +6,12 @@
 // them, so GitHub alone can't say): a writer whose next step needs another PR in waits on it so. It wakes its task too
 // when the PR fails on the train (and goes on, as its writer fixes it) or is closed unmerged (and ends). On its own
 // PR, a writer's merge wait wakes it too when the PR's own CI finishes red while the PR waits in the train's line: the
-// train sends back only what fails in its own CI, so nothing else would tell the writer (2026-11-23).
+// train sends back only what fails in its own CI, so nothing else would tell the writer (2026-11-23). A writer's CI
+// wait on its own PR ends without waking it once the PR passed review and is on the train and its checks passed, or it
+// merged: the train sends red CI, conflicts and blocking findings back to it as a new turn, so the writer stays ended
+// (2026-12-01, `quietOwnWake`).
 import type { Database } from "bun:sqlite";
-import type { ProjectRef, TaskId } from "../../shared/contracts.ts";
+import type { ChangeState, ProjectRef, TaskId } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { parseMs } from "../store/time.ts";
@@ -29,6 +32,7 @@ import {
   ownPr,
   passed,
   PER_TASK,
+  quietOwnWake,
   POLL_EVERY_MS,
   type Read,
   READ_TRIES,
@@ -72,6 +76,8 @@ export type CiReads = {
   merge(by: ProjectRef, target: Target): Promise<Merge>;
   /** The task whose PR it is, as the train has it (its Change's writer); undefined when the train doesn't say. */
   writer?(target: Target): string | undefined;
+  /** The state of the PR's newest Change on the train; undefined when it has none or doesn't say. */
+  state?(target: Target): ChangeState | undefined;
   /** The checks red on the repo's base now, as the train last read its CI. */
   mainFailing?(repo: string): string[];
 };
@@ -95,7 +101,8 @@ export function waitCi(tasks: Tasks, db: Database, now: number, taskId: TaskId, 
        created_ms = CASE WHEN (excluded.merged IS NULL) = (merged IS NULL) THEN created_ms ELSE excluded.created_ms END,
        merged = CASE WHEN excluded.merged IS NULL THEN NULL ELSE COALESCE(merged, '') END`,
   ).run(taskId, canonical, now, merged ? "" : null);
-  return { url: canonical, next: waitNext(merged) };
+  const own = target.kind === "pr" && task.kind === "write" && [task.pr, task.result?.prUrl].some((p) => p !== undefined && p.toLowerCase() === canonical.toLowerCase());
+  return { url: canonical, next: waitNext(merged, own) };
 }
 
 /** A wait with `merged` keeps the failure it last woke its task for ('' none); NULL for a CI wait. */
@@ -185,6 +192,12 @@ export async function pollCiWaits(
       try {
         const read = await reads.read(target);
         if (errors > 0) setErrors(db, taskId, url, 0);
+        // Its own PR passed review and is on the train, green or merged: no news, so its writer stays ended.
+        if (target.kind === "pr" && ownPrWait(task, target, reads) && quietOwnWake(read, reads.state?.(target))) {
+          console.info(`ci wait: ${taskId}'s own PR passed review and is on the train; its wait ends without a wake (${url})`);
+          done(db, taskId, url);
+          continue;
+        }
         line = summary(target, read);
         if (line !== undefined && target.kind === "pr") line += sameAsMain(reads, target, read);
       } catch (error) {
@@ -291,6 +304,8 @@ export type MergeReads = {
   upstream(url: string): Promise<Waiting | undefined>;
   /** The task id of the PR's writer on the train. */
   writer?(url: string): string | undefined;
+  /** The state of the PR's newest Change on the train. */
+  state?(url: string): ChangeState | undefined;
   /** The checks red on the repo's base now. */
   mainFailing?(repo: string): string[];
 };
@@ -307,6 +322,7 @@ export function hubReads(hub: Hub, gh: CiGitHub, train?: MergeReads): CiReads {
   return {
     merge: (by, target) => mergeOf(train, by, target),
     writer: (target) => train?.writer?.(targetUrl(target)),
+    state: (target) => train?.state?.(targetUrl(target)),
     mainFailing: (repo) => train?.mainFailing?.(repo) ?? [],
     async read(target) {
       if (target.kind === "run") {

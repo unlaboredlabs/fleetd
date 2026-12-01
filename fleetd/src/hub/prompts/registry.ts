@@ -208,6 +208,7 @@ export const ENTRIES: RegistryEntry[] = [
     rules: [
       { id: "train-only-merges", label: "never merges; the train does", needle: "never merge", enforced: "prompt" },
       { id: "refused-token-retries", label: "a refused GitHub token: keeps its work committed and tries again before asking its lead", needle: "read again at each command", enforced: "prompt" },
+      { id: "ends-on-the-train", label: "ends once its PR is open: the train sends red CI, findings and conflicts back as a new turn", needle: "leave its review, CI and merge to the train", enforced: "prompt" },
     ],
   },
   {

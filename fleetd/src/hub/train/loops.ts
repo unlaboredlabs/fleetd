@@ -11,7 +11,7 @@ import { prsGithub } from "../prs/index.ts";
 import { openBlocking } from "../reviews/read.ts";
 import { statusInputs } from "../status/rows.ts";
 import { type TaskHooks, taskHooks } from "../tasks/ports.ts";
-import { upstream, writerOf } from "./next.ts";
+import { stateOf, upstream, writerOf } from "./next.ts";
 
 /** Trains in a project_get outcome (api limits `TRAINS`). */
 const TRAINS = 10;
@@ -31,6 +31,7 @@ export function start(hub: Hub): void {
       merges: {
         upstream: (url) => upstream(train, url),
         writer: (url) => writerOf(train, url),
+        state: (url) => stateOf(train, url),
         mainFailing: (repo) => {
           const ci = train.mainCi(repo);
           return ci?.state === "red" ? ci.failing : [];

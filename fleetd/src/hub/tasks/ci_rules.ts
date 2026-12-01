@@ -1,6 +1,6 @@
 // wait_ci's rules and words, with no database behind them: what a wait names, how GitHub's answer reads, the task's
 // line once it ends, and the refusals (ci_wait.ts keeps the waits and runs the passes).
-import type { Task } from "../../shared/contracts.ts";
+import type { ChangeState, Task } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 
 export const POLL_EVERY_MS = 60_000;
@@ -159,11 +159,30 @@ export const notProjectRepo = (target: Target) =>
 export const tooManyWaits = (taskId: string, open: number) =>
   new ToolError("invalid", `${taskId} already waits on ${open} CI runs or PRs.`, "Wait on fewer at once: each wakes you when it ends.");
 
-/** wait_ci's `next`. */
-export const waitNext = (merged: boolean) =>
+/** What a writer reads when it waits on its own PR: the train sends back all it must act on. */
+const OWN_PR =
+  " It is your own PR: the merge train sends red CI, conflicts and blocking findings back to you as a new turn even once you've ended, so you needn't wait on it";
+
+/** wait_ci's `next`; `own` when the PR is the task's own. */
+export const waitNext = (merged: boolean, own = false) =>
   merged
-    ? "Waiting. End your turn now if you have nothing else to do: this thread continues when the PR merges, or if it fails on the merge train or is closed unmerged."
-    : "Waiting. End your turn now if you have nothing else to do: when it finishes, this thread continues with the outcome and the failing jobs.";
+    ? `Waiting. End your turn now if you have nothing else to do: this thread continues when the PR merges, or if it fails on the merge train or is closed unmerged.${own ? `${OWN_PR} unless your brief checks something live after it lands or a PR of yours builds on it.` : ""}`
+    : `Waiting. End your turn now if you have nothing else to do: when it finishes, this thread continues with the outcome and the failing jobs.${own ? `${OWN_PR}, and this wait ends without waking you once it has passed review and its checks pass.` : ""}`;
+
+/** A PR's train states once it passed review: in the train's line, being merged, or merged. */
+export const PASSED_REVIEW: readonly ChangeState[] = ["ready", "rebasing", "ci", "merging", "merged"];
+
+/**
+ * Whether a writer's CI wait (not `merged`) on its own PR ends without waking it: the PR passed review and is on the
+ * train (`state`, its newest Change's), and its checks all passed, or it merged. That is no news for its writer, which
+ * then has ended: the train sends red CI, conflicts and blocking findings back to it as a new turn, and a writer whose
+ * next step needs the merge (a live check after it lands, a stacked PR) waits with `merged`.
+ */
+export function quietOwnWake(read: Read, state: ChangeState | undefined): boolean {
+  if (state === undefined || !PASSED_REVIEW.includes(state)) return false;
+  if (read.kind === "finished") return read.failing.length === 0;
+  return read.kind === "over" && state === "merged";
+}
 
 /** The task's line once GitHub failed READ_TRIES times in a row for `url`. */
 export const unreadLine = (url: string, why: string) =>
