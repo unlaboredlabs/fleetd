@@ -64,7 +64,23 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
     throw new ToolError("invalid", "summary: expected text of 1 to 4000 characters");
   }
   const findings = raw.findings == null ? undefined : readFindings(raw.findings);
-  // A list's counts are its own: a reviewer can't say 0 blocking while it lists one.
+  if (findings === undefined && (raw.blocking == null || raw.nonBlocking == null)) {
+    throw new ToolError("invalid", "findings: expected the list of findings (or the blocking and nonBlocking counts)", "List each finding in findings, an empty list when there are none.");
+  }
+  // A list's counts are its own, and counts given with it must be the list's: a verdict that says it blocks while its
+  // list holds no blocking finding (an empty placeholder list, say) is refused, never recorded as clean.
+  if (findings) {
+    const listed = countsOf(findings);
+    for (const k of ["blocking", "nonBlocking"] as const) {
+      if (raw[k] != null && count(k) !== listed[k]) {
+        throw new ToolError(
+          "invalid",
+          `${k}: ${count(k)}, but findings lists ${listed[k]}`,
+          "List every finding in findings, each with its severity; leave the counts out, as they come from the list.",
+        );
+      }
+    }
+  }
   const out: ReviewVerdict = findings
     ? { ...countsOf(findings), summary, findings }
     : { blocking: count("blocking"), nonBlocking: count("nonBlocking"), summary };

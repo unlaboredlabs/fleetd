@@ -14,12 +14,16 @@ const blocking: ReviewFinding = {
 };
 const minor: ReviewFinding = { severity: "nonBlocking", path: "src/cart.ts", line: 7, endLine: 9, claim: "The name `x` says little." };
 
-test("a verdict with findings takes its counts from the list, whatever counts it said", () => {
-  const v = readVerdict({ blocking: 0, nonBlocking: 0, summary: "Ran test/cart.test.ts: 1 failed.", findings: [blocking, minor] });
+test("a verdict with findings takes its counts from the list; counts that disagree with it are refused", () => {
+  const v = readVerdict({ blocking: 1, nonBlocking: 1, summary: "Ran test/cart.test.ts: 1 failed.", findings: [blocking, minor] });
+  // A blocking verdict whose list is an empty placeholder never records as clean, nor one listing fewer blockers.
+  expect(() => readVerdict({ blocking: 1, nonBlocking: 0, summary: "1 blocking: x.ts:3 crashes", findings: [] })).toThrow("blocking: 1, but findings lists 0");
+  expect(() => readVerdict({ blocking: 2, nonBlocking: 1, summary: "s", findings: [minor] })).toThrow("blocking: 2, but findings lists 0");
+  expect(() => readVerdict({ blocking: 0, nonBlocking: 0, summary: "s", findings: [blocking] })).toThrow("blocking: 0, but findings lists 1");
   expect(v).toEqual({ blocking: 1, nonBlocking: 1, summary: "Ran test/cart.test.ts: 1 failed.", findings: [blocking, minor] });
   // The counts may be left out with a list, never without one.
   expect(readVerdict({ summary: "clean", findings: [] })).toEqual({ blocking: 0, nonBlocking: 0, summary: "clean", findings: [] });
-  expect(() => readVerdict({ summary: "clean" })).toThrow("blocking: expected a count");
+  expect(() => readVerdict({ summary: "clean" })).toThrow("findings: expected the list of findings");
   // An older reviewer's counts and summary still record as before.
   expect(readVerdict({ blocking: 2, nonBlocking: 0, summary: "two" })).toEqual({ blocking: 2, nonBlocking: 0, summary: "two" });
   expect(JSON.parse(encode(v)).findings).toEqual([blocking, minor]);
