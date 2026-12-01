@@ -6,10 +6,11 @@
 //    twice and nothing said meanwhile is lost (it waits). The pause is `hub-moved.json` in the hub's home, the key in
 //    it sealed to the hub's box key, so a restart keeps it.
 // 2. It writes its export (export.ts) to a file of its home, its secrets under a passphrase it makes and sends only
-//    in the start's header, then uploads it to the team's owner routes (cloud.ts) a piece at a time. A cut is waited
-//    out piece by piece; an upload the cloud dropped starts again from the first piece. The screen recordings' files
+//    in the start's header, then uploads it to the team's owner routes (cloud.ts) a piece at a time, each straight to
+//    the cloud's store when it offers that (`direct`). A cut is waited out piece by piece; an upload the cloud dropped
+//    starts again from the first piece. The screen recordings' files
 //    stay out of it (often most of a workspace's bytes): they stay on this hub, said under "Not moved". Each step
-//    says how far it is (`progress`): tables, then the files' bytes, then the upload's.
+//    says how far it is (`progress`): tables, then the files' bytes, then the upload's, then the cloud's own steps.
 // 3. It starts the import and follows the run until the cloud says done or failed.
 // 4. Done: the pause stays (hub_move_resume lifts it, the data all kept), and each machine rejoins the team by
 //    itself: the hub asks the cloud for a one-time code per machine and sends it over the machine's own link
@@ -544,7 +545,7 @@ export class Mover {
       for (let n = 1, at = 0; at < total; n++) {
         const bytes = new Uint8Array(await Bun.file(file).slice(at, Math.min(total, at + begun.pieceBytes)).arrayBuffer());
         try {
-          await this.retrying(() => c.put(runId, n, bytes), signal);
+          await this.retrying(() => (begun.direct ? this.direct(c, runId, n, bytes) : c.put(runId, n, bytes)), signal);
         } catch (error) {
           // The cloud dropped this upload (it ended, or another one reaped it): it goes up again from the start.
           if (error instanceof CloudRefusal && (error.status === 404 || (error.status === 409 && error.reason === undefined && error.code === "conflict"))) {
@@ -559,6 +560,22 @@ export class Mover {
       }
       if (!gone) return runId;
       if (runs >= UPLOAD_RUNS) throw stop("refused", "fleetd cloud kept dropping this workspace's upload.", "Press Move again in a few minutes.");
+    }
+  }
+
+  /**
+   * One piece straight to the cloud's store: its address, the bytes, then `done`. A store that missed it, or a `done`
+   * that doesn't find it whole, sends the whole piece again with a fresh address; a run the cloud ended answers the
+   * address itself with its refusal, which the upload reads as before.
+   */
+  private async direct(c: CloudTransfer, runId: string, n: number, bytes: Uint8Array): Promise<void> {
+    const url = await c.pieceUrl(runId, n, bytes.length);
+    await c.store(url, bytes);
+    try {
+      await c.pieceDone(runId, n, bytes.length);
+    } catch (error) {
+      if (error instanceof CloudRefusal && error.status === 409) throw new CloudUnreached(`piece ${n} didn't land whole: ${error.message}`);
+      throw error;
     }
   }
 
@@ -593,6 +610,8 @@ export class Mover {
       for (;;) {
         run = await this.retrying(() => c.run(runId), signal);
         if (run.state === "done" || run.state === "failed" || run.state === "uploading") break;
+        // The cloud's own steps (checking, staging, loading, finishing), as far as it says them.
+        this.progress = run.progress;
         await this.deps.sleep(this.deps.pollMs, signal);
         if (signal.aborted) return;
       }
