@@ -208,6 +208,27 @@ it("packing says how far it is: tables, then the files' bytes", async () => {
   expect(document.querySelector("[role='status']")?.textContent).toBe("Packing files… 120 MB of 480 MB");
 });
 
+it("while the cloud loads, each of its steps is named, so its bar starting again reads as the next step", async () => {
+  move = { phase: "loading", machines: [], team: "acme", progress: { step: "checking", done: 400, total: 1000 } };
+  await render(<MoveSheet onClose={() => undefined} />);
+  const line = () => document.querySelector("[role='status']")?.textContent;
+  const next = async (progress: NonNullable<HubMove["progress"]>) => {
+    move = { ...move, progress };
+    await act(async () => new Promise((r) => setTimeout(r, 1100)));
+    await settle();
+  };
+  expect(line()).toBe("acme is checking the upload… 40%");
+  await next({ step: "staging", done: 100, total: 1000 });
+  expect(line()).toBe("acme is unpacking it… 10%");
+  await next({ step: "loading", done: 1_044_185, total: 2_610_463 });
+  expect(line()).toBe("acme is loading chats, orders and the rest… 40%");
+  expect(document.querySelector("[role='progressbar']")?.getAttribute("aria-valuenow")).toBe("40");
+  await next({ step: "finishing", done: 1000, total: 1000 });
+  expect(line()).toBe("acme is finishing: people, memory and skills…");
+  await next({ step: "settling", done: 1, total: 4 });
+  expect(line()).toBe("acme is loading this workspace… 25%");
+});
+
 it("a moved hub's banner says its bots are paused here, and Undo runs them here again", async () => {
   move = { phase: "done", machines: [], team: "acme", paused: { team: "acme", url: "https://acme.fleetd.dev", since: AT } };
   await render(<MovedBanner />);

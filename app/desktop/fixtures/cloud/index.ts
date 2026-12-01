@@ -456,6 +456,7 @@ export default defineGroup({
     }),
     move(base("chat-empty"), "pick", "Move to the cloud, signed in already: the account's workspaces to move into, the empty one picked, no sign-in.", { phase: "idle" }),
     move(base("chat-empty"), "packing", "Move to the cloud packing this workspace's files: how far, in bytes.", { phase: "packing", team: "Sam's workspace", progress: { step: "files", done: 121_000_000, total: 253_000_000 } }),
+    move(base("chat-empty"), "loading", "Move to the cloud uploaded, fleetd cloud loading it: its step named, and how far.", { phase: "loading", team: "Sam's workspace", progress: { step: "loading", done: 1_044_185, total: 2_610_463 } }),
     move(base("chat-empty"), "failed", "Move to the cloud stopped before this screen opened (a restart, say): what stopped it and what to do, never Sign in.", {
       phase: "failed",
       team: "Sam's workspace",
