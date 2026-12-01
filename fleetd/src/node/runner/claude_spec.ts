@@ -10,6 +10,10 @@ import {
 } from "./claude/explained.ts";
 import type { RuntimeMode, SessionRole } from "../sessions/types.ts";
 
+export {
+  AUTO_COMPACT_WINDOW, briefAfterCompact, COLD_COMPACT_ENV, COLD_COMPACT_MIN_TOKENS, coldCompactEnv, COMPACT_VARS, compactAt, compactEnv, compactHooks, compactInstructions,
+} from "./claude/compact.ts";
+
 type Env = Record<string, string>;
 
 /** Every profile's own model (guide.rs MODEL). */

@@ -286,6 +286,7 @@ export function settingsOverlay(
   heavyLsp: boolean,
   holdHook: string,
   memoryNote?: string,
+  compact: Record<string, unknown[]> = {},
 ): string {
   const env: Record<string, string> = { ...claude.subagentsOffSettingsEnv(), ...extraEnv };
   env.DISABLE_AUTOUPDATER = "1";
@@ -303,6 +304,8 @@ export function settingsOverlay(
             (["PostToolUse", "PostToolUseFailure"] as const).map((event) => [event, [{ matcher: "*", hooks: [{ type: "command", command: memoryHook(memoryNote, event), timeout: 10 }] }]]),
           )
         : {}),
+      // claude's summary keeps what the role works from (../runner/claude/compact.ts).
+      ...compact,
     },
   };
   if (Object.keys(skillOverrides).length) overlay.skillOverrides = skillOverrides;
@@ -1680,6 +1683,12 @@ export class SessionService {
     return { program, args: antigravity.args(auth, join(dir, "agy")), env };
   }
 
+  /** The text of the session's first run: an agent's brief. */
+  #firstMessage(id: string): string | undefined {
+    const first = this.store.runs(id)[0];
+    return first ? this.store.message(id, first.id)?.text : undefined;
+  }
+
   /** Writes the session's files and builds its spec (sessions/mod.rs `spec`): MCP config, settings overlay, system
    * prompt, and the environment. */
   async #spec(row: SessionRow, resume: boolean, base: Env): Promise<claude.SessionSpec> {
@@ -1740,8 +1749,8 @@ export class SessionService {
     for (const [k, v] of [...project, ...order]) if (!(k in env) && k !== "OP_SERVICE_ACCOUNT_TOKEN") env[k] = v;
     const roleVars: Env = {};
     for (const v of claude.PROMPT_CACHE_TTL_VARS) roleVars[v] = env[v] ?? claude.defaultCacheTtl(role);
-    Object.assign(roleVars, claude.roleEnv(role, env));
-    Object.assign(env, roleVars);
+    Object.assign(roleVars, claude.roleEnv(role, env), claude.compactEnv(role, env));
+    Object.assign(env, roleVars, claude.coldCompactEnv(role));
     let systemPrompt: string | undefined;
     if (row.local.systemPrompt) {
       systemPrompt = join(dir, "system-prompt.md");
@@ -1752,7 +1761,9 @@ export class SessionService {
     const settings = join(dir, "settings.json");
     const helperModel = row.local.helperModel ?? claude.MODEL;
     const ask = row.local.allowedOnly ? [] : claude.roleAsk(role, row.summary.runtimeMode);
-    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn(env), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id))));
+    // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
+    const compact = claude.compactHooks(role, role === "worker" ? this.#firstMessage(id) : undefined);
+    writeAtomic(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn(env), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact));
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     env.FLEETD_PROJECT_ID = row.summary.projectId;

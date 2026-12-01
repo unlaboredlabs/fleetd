@@ -18,6 +18,7 @@ import { settingsOverlay } from "../src/node/sessions/index.ts";
 import {
   AUTO_MEMORY_OFF_ENV, HELPER_MODEL_ENV, MODEL, LEAD_ENV, PROMPT_CACHE_TTL_VARS, RECORDED, TESTED, WORKER_ENV,
 } from "../src/node/runner/claude.ts";
+import { AUTO_COMPACT_WINDOW, COLD_COMPACT_MIN_TOKENS, COMPACT_AT_WHY } from "../src/node/runner/claude/compact.ts";
 import {
   AGENT_DISALLOWED_WHY, AUTO_MEMORY_OFF_WHY, DEFAULT_ENV_WHY, DISALLOWED_WHY, HELPER_MODEL_WHY, LEAD_ALLOWED_WHY,
   LEAD_ASK_WHY, LEAD_DISALLOWED_WHY, LEAD_ENV_WHY, NESTING_VARS_WHY, PROMPT_CACHE_TTL_WHY, SESSION_ENV_WHY, SUBAGENTS_OFF_ENV_WHY,
@@ -637,7 +638,7 @@ const CACHE_WHO: Record<SessionRole, string> = {
 const DEFAULT = ", unless your environment or `claude.env` sets it";
 
 function switches(): string {
-  const cacheEnv = Object.fromEntries([...PROMPT_CACHE_TTL_VARS, ...[...WORKER_ENV, ...LEAD_ENV].map(([k]) => k)].map((k) => [k, ""]));
+  const cacheEnv = Object.fromEntries([...PROMPT_CACHE_TTL_VARS, AUTO_COMPACT_WINDOW, ...[...WORKER_ENV, ...LEAD_ENV].map(([k]) => k)].map((k) => [k, ""]));
   const overlayEnv: Record<string, string> = JSON.parse(settingsOverlay(cacheEnv, {}, MODEL, [], false, false, "")).env;
   let md =
     "\n## Settings fleetd sets\n\nIn the environment of every claude fleetd starts, unless a line says otherwise. Those " +
@@ -655,6 +656,12 @@ function switches(): string {
   for (const [[name, value], why] of DEFAULT_ENV_WHY) line([name], ` = \`${value}\`${DEFAULT}`, why);
   line([...PROMPT_CACHE_TTL_VARS], DEFAULT, "How long the prompt cache lasts:");
   for (const [[role, ttl], why] of PROMPT_CACHE_TTL_WHY) md += `  - \`${ttl}\` for ${CACHE_WHO[role]}: ${sourceText(why)}\n`;
+  line(
+    [AUTO_COMPACT_WINDOW],
+    DEFAULT,
+    `When claude compacts the context: once a call's context passes the size below. A message that wakes an agent or lead whose prompt cache ran out, with ${COLD_COMPACT_MIN_TOKENS / 1000}k tokens or more, compacts first too, since the whole context would be written again anyway. fleetd's PreCompact hook tells the summary what to keep, and an agent's first message comes back whole after it:`,
+  );
+  for (const [[role, at], why] of COMPACT_AT_WHY) md += `  - ${at / 1000}k tokens for ${CACHE_WHO[role]}: ${sourceText(why)}\n`;
   for (const [[name, value], why] of WORKER_ENV_WHY) line([name], ` = \`${value}\` for agents${DEFAULT}`, why);
   for (const [[name, value], why] of LEAD_ENV_WHY) line([name], ` = \`${value}\` for leads`, why);
   for (const [names, why] of grouped(NESTING_VARS_WHY.map(([n, w]) => [n, w]))) line(names, " removed", why);

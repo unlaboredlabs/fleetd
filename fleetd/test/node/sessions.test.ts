@@ -172,6 +172,26 @@ test("a writer works in a worktree of its own, and its stop removes it once noth
   expect(summary("s2")?.worktreePath).toBeUndefined();
 });
 
+test("an agent's claude compacts at its window, told what to keep, with its brief back whole after it", async () => {
+  await ok("launch", {
+    sessionId: "s20",
+    projectId: "p1",
+    runtimeMode: "full-access",
+    workspace: { type: "worktree", baseRef: "main", branch: "fleetd/t20" },
+    prompt: "You are fleetd agent T20. Ship it.",
+    runId: "c20",
+    role: "worker",
+  });
+  await until("the agent's run", () => summary("s20")?.latestRun?.status === "completed");
+  const settings = JSON.parse(readFileSync(join(home.dir, "node", "sessions", "s20", "settings.json"), "utf8"));
+  expect(settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("233000");
+  expect(settings.env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe("5m");
+  expect(settings.hooks.PreCompact[0].hooks[0].command).toContain("Next step:");
+  expect(settings.hooks.SessionStart[0].matcher).toBe("compact");
+  expect(settings.hooks.SessionStart[0].hooks[0].command).toContain("You are fleetd agent T20. Ship it.");
+  await ok("stop", { sessionId: "s20", removeWorktree: true });
+});
+
 test("a worktree's setup runs before its agent starts, and the brief says what it did", async () => {
   const launch = (sessionId: string, runId: string, branch: string, plan: Record<string, unknown>) =>
     ok("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "worktree", baseRef: "main", branch }, prompt: "brief", runId, role: "worker", setup: plan });
