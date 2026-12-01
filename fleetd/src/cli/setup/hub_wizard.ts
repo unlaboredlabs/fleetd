@@ -107,7 +107,7 @@ const tildeOf = (path: string) => {
 function appHint(): [boolean, string] {
   const home = homeDir();
   if (process.platform === "darwin") {
-    for (const app of [join(home, "Applications/fleetd.app"), "/Applications/fleetd.app"]) {
+    for (const app of ["/Applications/fleetd.app", join(home, "Applications/fleetd.app")]) {
       if (isDir(app)) return [true, `open ${tildeOf(app)}`];
     }
     return [false, INSTALLER];

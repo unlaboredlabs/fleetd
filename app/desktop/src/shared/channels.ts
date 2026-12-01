@@ -249,6 +249,8 @@ export const IPC = {
   appOpen: "app:open",
   /** main → renderer: boolean, whether the window is full screen now, on each change and each load of the page. */
   windowFullScreen: "window:fullScreen",
+  /** main → renderer: string, one line for the window to show once (an older fleetd moved to the Trash). */
+  appNote: "app:note",
 } as const;
 
 type PushChannel =
@@ -257,6 +259,7 @@ type PushChannel =
   | typeof IPC.menuCommand
   | typeof IPC.appOpen
   | typeof IPC.windowFullScreen
+  | typeof IPC.appNote
   | typeof IPC.updatesChanged
   | typeof IPC.machinesJoinHereChanged
   | typeof IPC.macSetupJoinChanged;

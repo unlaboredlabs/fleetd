@@ -339,6 +339,8 @@ export interface FleetdApi {
     onOpen(listener: (target: OpenTarget) => void): () => void;
     /** Whether the window is full screen (macOS then hides the traffic lights): now, then on each change. Returns the unsubscribe. */
     onFullScreen(listener: (on: boolean) => void): () => void;
+    /** One-time lines from main (an older fleetd moved to the Trash): those said already, then each new one. Returns the unsubscribe. */
+    onNote(listener: (text: string) => void): () => void;
     /** False when this system shows no notifications. */
     notify(request: NotifyRequest): Promise<boolean>;
     /** The Dock (or launcher) badge count; 0 clears it. */

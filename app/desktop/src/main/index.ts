@@ -9,6 +9,7 @@ import { asError } from "../shared/scrub";
 import { AppLog, diagnostics } from "./applog";
 import { REPORT_DETAILS_MAX, reportMail } from "../shared/support";
 import { offerMoveToApplications } from "./moveToApplications";
+import { macDeps, tidyDuplicate } from "./duplicateApp";
 import { RELEASE_BUILD } from "./build";
 import { fixtureRequest, loadFixture } from "./hub/fixture";
 import { fromEnv } from "./hub/credentials";
@@ -172,6 +173,15 @@ const pagePreferences = (mode: HubsMode) => {
   };
 };
 
+const tidyDuplicateApp = async (win: BrowserWindow): Promise<void> => {
+  const log = (what: string, error?: unknown) => void appLog.write({ source: "main", what, ...(error === undefined ? {} : { error: asError(error) }) });
+  const line = await tidyDuplicate(macDeps({ version: app.getVersion(), trash: (path) => shell.trashItem(path), log })).catch((error: unknown) => {
+    log("Looking for another copy of fleetd failed", error);
+    return null;
+  });
+  if (line !== null && !win.isDestroyed()) win.webContents.send(IPC.appNote, line);
+};
+
 /** Move to Applications was asked this run: once, on the first window shown. */
 let moveAsked = false;
 const createWindow = (mode: HubsMode): BrowserWindow => {
@@ -207,6 +217,9 @@ const createWindow = (mode: HubsMode): BrowserWindow => {
     if (!moveAsked) {
       moveAsked = true;
       void offerMoveToApplications(win, { release: RELEASE_BUILD, fixture: process.env["FLEETD_FIXTURE"] !== undefined });
+      // A second fleetd in the other Applications folder (an earlier install's, or the .dmg's): an older one that isn't
+      // running goes to the Trash, and the window says so in one line (duplicateApp.ts).
+      if (mac && RELEASE_BUILD && process.env["FLEETD_FIXTURE"] === undefined) void tidyDuplicateApp(win);
     }
   });
   // With no window the page can't keep the count current; a stale one would lie.

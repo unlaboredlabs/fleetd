@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { addLaterFonts, afterShown, applySeeThrough, applyTheme, followScrolling, preloadMarkdown, storedMode, UiProvider, type ThemeMode } from "../ui";
+import { addLaterFonts, afterShown, applySeeThrough, applyTheme, followScrolling, preloadMarkdown, storedMode, toast, UiProvider, type ThemeMode } from "../ui";
 import { onWeb } from "./web";
 import { App } from "./App";
 import { Boundary, reportError } from "./Boundary";
@@ -16,6 +16,8 @@ window.fleetd.app.onFullScreen((on) => {
   if (on) document.documentElement.dataset["fullScreen"] = "";
   else delete document.documentElement.dataset["fullScreen"];
 });
+// Main's one-time lines (an older copy of fleetd it moved to the Trash) show once, as a toast that stays a while.
+window.fleetd.app.onNote((text) => void toast({ title: text, duration: 12_000, key: "app-note" }));
 // The person's choice of a solid sidebar over the see-through one, before the first paint. It changes nothing where the
 // sidebar is solid anyway.
 applySeeThrough();
