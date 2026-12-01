@@ -81,6 +81,12 @@ export const forgetSkips = (): void => skippedHere.clear();
  */
 export const hasStart = (hub: { readonly cloud?: boolean | undefined; readonly codePaired?: true | undefined }): boolean => hub.cloud === true && (onWeb() || hub.codePaired !== true);
 
+/**
+ * Whether a workspace opens on Get started for its owners and admins: a cloud team's (hasStart), and a self-hosted
+ * workspace's, whose steps are the same three on its own machine (state.ts's self path).
+ */
+export const startsHere = (hub: { readonly cloud?: boolean | undefined; readonly codePaired?: true | undefined }): boolean => hasStart(hub) || hub.cloud !== true;
+
 /** Where Get started is for this team. */
 export const startScreen = (hub: string): Screen => ({
   id: "start",

@@ -11,7 +11,7 @@ import { useHub, useToolQuery } from "../../src/data/react";
 import { useHubRole, useServes } from "../admin/role";
 import { GetStarted } from "../onboarding";
 import { navigate, useRoute } from "../shell/navigation";
-import { hasStart, skipped, startScreen, useKept } from "../start/kept";
+import { hasStart, skipped, startScreen, startsHere, useKept } from "../start/kept";
 import { useRunsNothing } from "../start/runs";
 import { ConnectComputer, whereOpen } from "./ConnectComputer";
 import { useFreshSetup, Welcome } from "./SetupScreen";
@@ -27,7 +27,9 @@ export function FirstRun({ onAddProject }: { onAddProject: () => void }) {
   const setup = useToolQuery("setup_list", noInput, { enabled: steps });
   const hub = useHub();
   // The account's cloud teams have Get started instead, Skip for now included: a team paired with a code, its owner.
-  const started = hasStart(hub);
+  // A self-hosted workspace's owners and admins too: the same three steps on its own machine, not setup's checklist,
+  // whose steps wait in Settings › Workspace › Setup until they're needed.
+  const started = hasStart(hub) || (startsHere(hub) && role.administers);
   const cloud = hub.cloud === true && !started && hub.invited !== true && role.me?.role === "owner";
   const idle = useRunsNothing();
   // Once shown, Where agents run stays until the person moves on, so what joins (a computer, or the hub's runner for

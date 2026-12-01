@@ -134,7 +134,7 @@ export interface BillingState {
 /** What a buy asks checkout for: a plan or a top-up, by the answer's own key. */
 export type BillingBuy = ({ readonly plan: string } | { readonly topUp: string }) & {
   /** The web app's page Stripe's checkout comes back to (`/#/start`); absent, Billing. */
-  readonly return?: string;
+  readonly return?: string | undefined;
 };
 
 const record = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);

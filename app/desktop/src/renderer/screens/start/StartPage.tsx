@@ -177,6 +177,10 @@ function Repo({ step, actions }: { step: RepoStep; actions: StartActions }) {
             {step.problem}
           </Text>
         </span>
+      ) : step.none === true && step.local === true ? (
+        <Text as="p" tone="quiet">
+          No repositories on this machine yet, and gh lists none. Clone one into ~/src, or start without one.
+        </Text>
       ) : step.none === true ? (
         <div className={s.none}>
           <Text tone="quiet">fleetd&apos;s GitHub App reaches no repositories yet.</Text>
@@ -212,7 +216,7 @@ function Repo({ step, actions }: { step: RepoStep; actions: StartActions }) {
         <Text as="p" size="sm" tone="quiet">
           Only your most recently pushed repositories are listed.
         </Text>
-      ) : step.none === true || step.loading === true ? null : (
+      ) : step.none === true || step.loading === true || step.local === true ? null : (
         <div>
           <Button variant="link" onClick={actions.onGithubRepos}>
             Not listed? Choose more on GitHub

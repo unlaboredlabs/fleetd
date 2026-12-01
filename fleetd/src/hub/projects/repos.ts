@@ -5,6 +5,7 @@
 // folder that is another bot's is never taken (W845): its repo is cloned as a separate copy beside it. A project held
 // as another's repo before then stays archived read-only (`holder`): its lead refused every start, wake and spawn. Its
 // tasks end when the repo is removed (the leads area's removals); nothing on disk is deleted.
+import { resumeIntro } from "./intro.ts";
 import type {
   CloneTarget,
   GitHubRepo,
@@ -435,6 +436,8 @@ export async function attachCheckout(
   const title = store(hub).projectGet(r)?.title ?? r.projectId;
   const data = fitAdded({ ...(addId !== undefined ? { addId } : {}), title, path, created: there === undefined, inspect });
   appendAdded(hub, m, r.projectId, `${repo.name} added to ${title} on ${m}: ${inspect.leadNeeds}`, data);
+  // A new bot's intro waited for its first repo (intro.ts).
+  void resumeIntro(hub, r);
   return repo;
 }
 

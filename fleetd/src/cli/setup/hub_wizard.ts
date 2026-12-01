@@ -197,6 +197,9 @@ async function reachability(
   return [listen, url];
 }
 
+/** Whether this machine's claude can run the first bot's lead now (logged in, or the workspace has an account). */
+let claudeWorks = false;
+
 /** How this claude updates itself: Homebrew and npm through their package manager, the native installer again,
  * anything else with `claude update`. */
 export function updateCommandFor(path: string): string {
@@ -283,6 +286,7 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
     if (setup.loginKind === undefined) {
       if (setup.version !== undefined && account !== undefined) {
         list.done("claude", `${detail.split(",")[0]}; agents sign in with ${account}, so it needs no login here`);
+        claudeWorks = true;
         return true;
       }
       if (setup.version !== undefined && !logged && (await ui.offerToRun(list, "claude isn't logged in. Log in now? (No: give the workspace an API key at the end instead)"))) {
@@ -306,6 +310,7 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
         "put ANTHROPIC_BASE_URL in the env block of ~/.claude/settings.json",
       );
     } else list.done("claude", detail);
+    claudeWorks = true;
     // A protocol break the probe found (the version and login are shown above).
     if (setup.problem !== undefined && !setup.problem.includes("not logged in")) {
       const [why, fix] = splitFix(setup.problem);
@@ -597,7 +602,7 @@ async function firstProject(opts: InitOptions, ui: Ui, list: Checklist, local: s
   try {
     await addProject(opts.home, local, path, true);
     const what = `${tildeOf(path)} on ${local}`;
-    list.done(title, `${what} · its lead is reading the repo now`);
+    list.done(title, claudeWorks ? `${what} · its lead is reading the repo now` : `${what} · its lead reads the repo once Claude is logged in here (claude auth login)`);
     return what;
   } catch (f) {
     if (!isFailure(f)) throw f;
@@ -690,7 +695,8 @@ async function setupSteps(opts: InitOptions, ui: Ui, list: Checklist, idle: stri
   // GitHub at the first PR, 1Password at the first login), and fleetd doctor lists every check.
   const required = all.filter((s) => s.need?.kind === "required" && s.status !== "done");
   steps.show(list, required);
-  tally(list, showChecks(list, steps.unowned(checks, all).filter((c) => c.status === "fail"), idle), "other checks");
+  const failing = steps.unowned(checks, all).filter((c) => c.status === "fail");
+  if (failing.length > 0) tally(list, showChecks(list, failing, idle), "other checks");
   const later = all.filter((s) => s.status !== "done" && s.need?.kind !== "required").map((s) => s.title);
   if (later.length > 0) list.skipped("later", `${later.join(", ")}: when you need them, ${settingsPath("Setup")}`);
   const picked: string[] = [];

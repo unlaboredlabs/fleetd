@@ -2,7 +2,8 @@
 // who merges its PRs and how to switch, and its lead starts with a turn of its own (prompt lead.intro) that reads the
 // repo and says what it found and what it would do first. A lead that can't start now (Claude not logged in, its
 // machine offline) waits, saying so once in the chat: its bot's `project.added` keeps `intro`, and the intro starts by
-// itself when the machine comes online able to run Claude (`resumeIntros`), unless the person wrote first.
+// itself when the machine comes online able to run Claude (`resumeIntros`) or its first repo comes in (`resumeIntro`),
+// unless the person wrote first.
 import type { Merger, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
@@ -25,6 +26,8 @@ export async function startIntro(hub: Hub, r: ProjectRef, again = false): Promis
     const project = store(hub).projectGet(r);
     if (project === undefined) return;
     if (!again) chat(hub).systemLine(r, mergesLine(project.merges));
+    // A bot whose repo is still being cloned in (New bot and Get started make the bot first): it reads it once it's in.
+    if ((project.repos ?? []).length === 0) return;
     const text = prompts(hub.db).current(r).render("lead.intro", { project: project.title });
     const out = await leads(hub).autoStart(r, text);
     if (out.kind === "held" && !again) chat(hub).systemLine(r, waitingLine(project.title));
@@ -42,6 +45,11 @@ export function introsWaiting(hub: Hub, machineId: string): ProjectRef[] {
   return rows
     .map((row) => ({ machineId, projectId: row.project_id }))
     .filter((r) => store(hub).projectGet(r) !== undefined && leads(hub).get(r) === undefined);
+}
+
+/** Starts `r`'s intro if it waits: its first repo just came in. */
+export async function resumeIntro(hub: Hub, r: ProjectRef): Promise<void> {
+  if (introsWaiting(hub, r.machineId).some((w) => w.projectId === r.projectId)) await startIntro(hub, r, true);
 }
 
 /** Starts the intros held on `machineId`, now that it is online. */

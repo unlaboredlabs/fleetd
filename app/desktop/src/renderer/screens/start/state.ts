@@ -4,8 +4,9 @@
 // one. What only this browser knows (the repo picked, a computer of their own asked for, the plan picked, a Start that
 // went to Stripe's checkout, Skip for now) is kept in its storage per workspace (kept.ts).
 //
-// The cloud path is here. A self-hosted workspace's (its own machine, its claude login, gh for the repos) is
-// `selfView`'s, which the self-hosted first run fills in; until then a self-hosted workspace keeps setup/FirstRun.
+// Both paths are here, the same three steps. A self-hosted workspace's (`self`) runs on its own machine, Claude is that
+// machine's login (or the workspace's API key), and its repos are the machine's checkouts and what gh lists there
+// (project_discover); a cloud team's are fleetd's App's, on fleetd's computers or one of its own.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClaudeAccountRequest } from "../../../shared/ipc";
 import type { MachineJoinOutput } from "../../../shared/contracts";
@@ -27,7 +28,6 @@ import {
   claudeLoggedOut,
   claudeStepOf,
   dollars,
-  INTRO,
   lineWithIdentity,
   projectLine,
   pushedWords,
@@ -94,6 +94,8 @@ export function useStart(
   const rows = useData(selectShownProjects);
   const kept = useKept(hub.id);
   const cloudTeam = hasStart(hub);
+  // A self-hosted workspace: nothing of fleetd's cloud is asked (no App, no billing), the rest is the same.
+  const self = hub.cloud !== true;
   const github = useToolQuery("github_app_get", noInput, { enabled: cloudTeam });
   const [now] = useState(() => Date.now());
   const mounted = useRef(true);
@@ -112,7 +114,7 @@ export function useStart(
       .sort((a, b) => a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key));
   }, [projects, rows]);
   // An owner or admin of the workspace, who has its steps to take; once a bot is made they see its bots as a teammate does.
-  const admin = cloudTeam && hub.invited !== true && role.administers && !role.pending;
+  const admin = (cloudTeam || self) && hub.invited !== true && role.administers && !role.pending;
   // The workspace's computers of its own: neither the agents' Mac nor the runner of fleetd's computers.
   const listed = Object.values(machines).filter((m) => m.agentsMac !== true && m.runner !== true);
   const runnerMachine = Object.values(machines).find((m) => m.runner === true);
@@ -132,13 +134,13 @@ export function useStart(
   }, [paidBack, hub.id]);
 
   // ── Where it runs ──────────────────────────────────────────────────────────────────────────────────────────────
-  const billing = useBilling(admin && live);
+  const billing = useBilling(cloudTeam && admin && live);
   const provided = billing.data?.providedOn === true ? billing.data : undefined;
   const held = provided === undefined ? null : topLine(provided);
   const settled = !billing.isLoading;
   // A computer of their own: asked for, or fleetd's computers not on for this workspace, or one joined already.
-  const own = listed.length > 0 || kept.own === true || (settled && provided === undefined);
-  const wantLine = page && admin && live && settled && own && listed.length === 0;
+  const own = self || listed.length > 0 || kept.own === true || (settled && provided === undefined);
+  const wantLine = !self && page && admin && live && settled && own && listed.length === 0;
   const [join, setJoin] = useState<{ readonly out: MachineJoinOutput | null; readonly error?: string }>({ out: null });
   useEffect(() => {
     if (!wantLine) return undefined;
@@ -201,7 +203,11 @@ export function useStart(
     ...(p.agentsAtOnce === undefined ? {} : { agentsAtOnce: p.agentsAtOnce }),
   }));
   const picked = plans.some((p) => p.key === kept.plan) ? (kept.plan as string) : (plans[0]?.key ?? "");
-  const run: RunStep = own
+  // Self-hosted: the workspace's own machine, which fleetd init joined (a machine that joined later counts too).
+  const selfMachine = ready ?? joined ?? listed[0] ?? null;
+  const run: RunStep = self
+    ? { at: "machine", machine: selfMachine?.name ?? "this machine" }
+    : own
     ? { at: "own", computer, fleetd: provided !== undefined && listed.length === 0 }
     : held === null && provided !== undefined
       ? { at: "fleetd", what: provided.plan !== null ? `${provided.plan.name} plan` : `${dollars(Math.max(0, provided.credits.leftCents))} of credits` }
@@ -295,8 +301,43 @@ export function useStart(
       else setRepos(out.none === true ? { list: [], none: true } : { list: [], problem: out.failure.message });
     });
   }, [wantRepos, hub.id]);
-  const repo: RepoStep =
+  // Self-hosted: the machines' checkouts first, then what gh lists on the workspace's machine.
+  const discover = useToolQuery("project_discover", noInput, { enabled: self && page && admin && live && kept.repo === undefined });
+  const local = useMemo(() => {
+    const paths = new Map<string, string>();
+    const list: { owner: string; name: string; pushed: string }[] = [];
+    for (const m of discover.data?.machines ?? []) {
+      for (const r of m.repos) {
+        if (r.projectId !== undefined) continue;
+        const [owner, name] = r.repo !== undefined ? r.repo.split("/") : [r.path.split("/").slice(-2, -1)[0] ?? "", r.name];
+        const key = `${owner ?? ""}/${name ?? r.name}`;
+        if (paths.has(key)) continue;
+        paths.set(key, r.path);
+        list.push({ owner: owner ?? "", name: name ?? r.name, pushed: "On this machine" });
+      }
+    }
+    for (const g of discover.data?.github.repos ?? []) {
+      if (paths.has(g.repo) || list.some((r) => `${r.owner}/${r.name}` === g.repo)) continue;
+      const [owner = "", name = g.repo] = g.repo.split("/");
+      list.push({ owner, name, pushed: g.pushedAt === undefined ? "" : pushedWords(g.pushedAt, now) });
+    }
+    return { paths, list };
+  }, [discover.data, now]);
+  const selfRepo: RepoStep =
     kept.repo !== undefined
+      ? { at: "picked", repo: kept.repo === "" ? null : kept.repo }
+      : {
+          at: "pick",
+          repos: local.list,
+          query,
+          local: true,
+          ...(discover.data === undefined && discover.error === null ? { loading: true } : {}),
+          ...(discover.error === null ? {} : { problem: errorText(discover.error) }),
+          ...(discover.data !== undefined && local.list.length === 0 ? { none: true as const } : {}),
+        };
+  const repo: RepoStep = self
+    ? selfRepo
+    : kept.repo !== undefined
       ? { at: "picked", repo: kept.repo === "" ? null : kept.repo }
       : githubStep.at !== "done"
         ? { at: "github", github: githubStep }
@@ -326,15 +367,17 @@ export function useStart(
 
   /** The bot made, on the computer it runs on: fleetd's runner, or the person's own. */
   const makeBot = () => {
-    const on = run.at === "own" ? joined?.machineId : runnerMachine?.machineId;
+    const on = self ? selfMachine?.machineId : run.at === "own" ? joined?.machineId : runnerMachine?.machineId;
     if (on === undefined) {
       setStartError(`${COMPUTERS} aren't ready for this workspace yet. Try again in a minute.`);
       return;
     }
     const picked = repo.at === "picked" ? repo.repo : null;
     writeKept(hub.id, { starting: null });
-    startBot(on, picked === null ? null : { kind: "clone", repo: picked }, {
-      intro: picked === null ? "Say hello, and ask me what I'd like to build." : INTRO,
+    // A checkout already on the machine is added where it is; anything else is cloned.
+    const path = picked === null ? undefined : local.paths.get(picked);
+    startBot(on, picked === null ? null : path !== undefined ? { kind: "folder", path } : { kind: "clone", repo: picked }, {
+      ...(picked === null ? {} : { intro: true as const }),
       ...(merges === "fleetd" ? { merges: "fleetd" as const } : {}),
       ...(picked === null ? { name: NO_REPO_NAME } : {}),
     });
@@ -353,7 +396,9 @@ export function useStart(
   // A teammate, or an owner whose workspace has a bot already and runs it: the workspace's bots.
   const teammate = !admin || (bots.length > 0 && runReady(run) && claude.at === "done");
   const told = (q: { readonly data?: unknown; readonly error: unknown }) => q.data !== undefined || q.error !== null;
-  const known = cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts)));
+  const known = self
+    ? live && !role.pending && (!admin || told(accounts))
+    : cloudTeam && live && !role.pending && told(github) && (!admin || (settled && told(accounts)));
   const view: StartView | null = !known
     ? null
     : teammate
@@ -363,7 +408,7 @@ export function useStart(
           github: githubStep,
           projects: bots.map((r) => ({ key: r.key, name: r.project.title, busy: r.working, line: projectLine(r.running, r.working, r.project.lastActivityAt, now) })),
         }
-      : { who: "owner", path: "cloud", team: hub.label, repo, claude, run, start, merges };
+      : { who: "owner", path: self ? "self" : "cloud", team: hub.label, repo, claude, run, start, merges };
 
   const startLogin = () => {
     if (loggedOut === undefined) return;
@@ -545,7 +590,7 @@ export function useStart(
       skipHere(hub.id);
       writeKept(hub.id, { later: true });
       // Kept with the person too, so another browser or device doesn't open on Get started again.
-      void window.fleetd.cloud.startLater?.(hub.id);
+      if (!self) void window.fleetd.cloud.startLater?.(hub.id);
       navigate({ id: "home", at: hub.id });
     },
   };

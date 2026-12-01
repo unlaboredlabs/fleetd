@@ -133,6 +133,8 @@ export type RepoStep =
       readonly none?: true;
       /** The cloud listed only the newest of them: Find searches those alone. */
       readonly truncated?: true;
+      /** Self-hosted: the machine's checkouts and gh's list, nothing of fleetd's App to choose more on. */
+      readonly local?: true;
     }
   /** Picked: `owner/name`, or null to start without one (a folder of its own). */
   | { readonly at: "picked"; readonly repo: string | null };
@@ -309,10 +311,6 @@ export const dollars = (cents: number): string => `$${cents % 100 === 0 ? String
 
 /** The repo's name for the Start step's line, or the bot's own folder. */
 export const repoWords = (repo: string | null): string => repo ?? "a folder of its own";
-
-/** What the lead does first, said before Start and asked of it after (until the workspace starts it on its own). */
-export const INTRO =
-  "Read this repo and tell me what it is, how healthy it looks (build, tests, CI), and the two or three tasks you would take on first. Don't start any yet.";
 
 /** Repos the field's words match, by name or owner. */
 export const matching = (repos: readonly StartRepo[], query: string): readonly StartRepo[] => {
