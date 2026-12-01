@@ -1,7 +1,7 @@
 // A PR's reviews as review_read shows them, without the database (read.ts reads them): a review task's newest verdict,
 // a person's open finding as shown, and whether a PR's URL or number names a PR.
 import type { PersonFinding } from "./people_rules.ts";
-import { prKey } from "./verdict_input.ts";
+import { prKey, type ReviewFinding } from "./verdict_input.ts";
 
 /** One review task's newest verdict on the newest head reviewed (contracts `ReviewFindings`). */
 export type ReviewFindings = {
@@ -9,7 +9,10 @@ export type ReviewFindings = {
   prHeadSha?: string;
   blocking: number;
   nonBlocking: number;
+  /** The reviewer's summary. */
   findings: string;
+  /** Each finding it listed, blocking first; absent from a verdict that listed none (an older reviewer's). */
+  items?: ReviewFinding[];
   at: string;
 };
 
