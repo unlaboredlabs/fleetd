@@ -248,7 +248,8 @@ export const MOVE_HISTORY: Record<string, { recent: string }> = {
   threads: { recent: threadStays("threads") },
   thread_accounts: { recent: `EXISTS (SELECT 1 FROM threads h WHERE h.machine_id = thread_accounts.machine_id AND h.thread_id = thread_accounts.thread_id AND (${threadStays("h")}))` },
   steers: { recent: "steers.stage IN ('queued', 'unacknowledged') OR steers.queued_ms >= ?" },
-  // Often a workspace's largest rows (whole pages): the last day's stay, the rest open once the history is in.
+  // Often a workspace's largest rows (whole pages): the last hour's stay, the rest open once the history is in. The
+  // cloud numbers a version published meanwhile past the history's (fleetd-cloud src/transfer/import.ts `numberedPast`).
   artifact_versions: { recent: "artifact_versions.at_ms >= ?" },
   agent_messages: { recent: "agent_messages.sent_ms >= ?" },
   agent_message_to: { recent: "agent_message_to.message_n IN (SELECT m.n FROM agent_messages m WHERE m.sent_ms >= ?)" },
@@ -290,6 +291,13 @@ export const MOVE_HISTORY: Record<string, { recent: string }> = {
   time_spans: { recent: "time_spans.end_ms IS NULL" },
   time_labels: { recent: "time_labels.id IN (SELECT s.label_id FROM time_spans s WHERE s.end_ms IS NULL)" },
 };
+
+/**
+ * The tables a move begun before the cloud named `historyTables` split (0.9.113 to 0.9.115), which kept no list: its
+ * history, taken up by this build, holds their older rows. Each rule here puts no more of them in the core than that
+ * build's did, so none is left in neither file.
+ */
+export const SPLIT_BEFORE_LIST: readonly string[] = ["events", "time_spans", "session_prompts", "task_steps", "time_paths"];
 
 /**
  * The tables a row in which means a hub has been used, with what the person calls those rows. Import loads into a

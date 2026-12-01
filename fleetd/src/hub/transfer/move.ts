@@ -19,8 +19,8 @@
 //
 // 5. A cloud that takes a move in two files (its check names `historyTables`) gets first only what the workspace needs
 //    to open and work: the bots, settings, vault, machines, chat, decisions and memory, the orders not done with their
-//    agents, the changes on their way, the open time and the last day's events (tables.ts MOVE_HISTORY). The rest of
-//    those tables' rows, settled more than a day before the move, and attachments named only before then (export.ts
+//    agents, the changes on their way, the open time and the last hour's rows (tables.ts MOVE_HISTORY). The rest of
+//    those tables' rows, settled more than an hour before the move, and attachments named only before then (export.ts
 //    `part`), are most of a long-lived workspace's rows. The team opens on the core; that history
 //    follows on its own file, into the open team, while the person already works there (`history`). It stays on this
 //    hub too, so one that never arrives is said under "Not moved" and lost nowhere.
@@ -48,6 +48,7 @@ import { updates } from "../update/tools.ts";
 import { vault } from "../vault/index.ts";
 import { type Begun, type Checked, CloudRefusal, CloudTransfer, CloudUnreached, type Fetch, type RunAnswer } from "./cloud.ts";
 import { boxKeyAt, exportHub } from "./export.ts";
+import { SPLIT_BEFORE_LIST } from "./tables.ts";
 import { TransferError } from "./format.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
@@ -315,7 +316,7 @@ export class Mover {
   private skipped(k: Kept | undefined): string[] {
     const lines = [...(k?.skipped ?? [])];
     if (k?.history?.state === "failed" && k.cutMs !== undefined) {
-      lines.push(`Older history (done orders, events, time and attachments from before ${new Date(k.cutMs).toISOString().slice(0, 10)}) stays on this workspace: ${k.history.why ?? "fleetd cloud didn't take it"}.`);
+      lines.push(`Older history (done orders, events, time, artifact versions and attachments from before ${new Date(k.cutMs).toISOString().slice(0, 10)}) stays on this workspace: ${k.history.why ?? "fleetd cloud didn't take it"}.`);
     }
     return lines;
   }
@@ -797,7 +798,7 @@ export class Mover {
           for (let at = 0; at < chunk.length; ) at += (await out.write(chunk, at)).bytesWritten;
         },
         recordings: false,
-        part: { kind: "history", cutMs: k.cutMs, tables: k.historyTables ?? [] },
+        part: { kind: "history", cutMs: k.cutMs, tables: k.historyTables ?? SPLIT_BEFORE_LIST },
       });
       await out.sync();
     } finally {

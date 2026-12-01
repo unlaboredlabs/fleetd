@@ -17,7 +17,7 @@ import type { HubMove, Machine } from "../src/shared/contracts.ts";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { open, place, stateOf, type Opened, type Place } from "./transfer-kit.ts";
 import { PROJECT } from "./hub-helpers.ts";
-import { MOVE_HISTORY } from "../src/hub/transfer/tables.ts";
+import { MOVE_HISTORY, SPLIT_BEFORE_LIST } from "../src/hub/transfer/tables.ts";
 import { tempHome } from "./helpers.ts";
 import { loadOrCreateBoxKey } from "../src/shared/sealed_box.ts";
 
@@ -811,7 +811,7 @@ test("a history load that keeps failing is tried again, then said under Not move
   start(k);
   await until(k, (m) => (m.skipped ?? []).some((l) => l.startsWith("Older history")), "the history to be given up");
   expect(k.cloud.c.history.of).toEqual([RUN, RUN, RUN]);
-  expect(mover(k.o.hub).status().skipped?.[0]).toMatch(/^Older history \(done orders, events, time and attachments from before \d{4}-\d\d-\d\d\) stays on this workspace: The history's rows didn't load\.$/);
+  expect(mover(k.o.hub).status().skipped?.[0]).toMatch(/^Older history \(done orders, events, time, artifact versions and attachments from before \d{4}-\d\d-\d\d\) stays on this workspace: The history's rows didn't load\.$/);
   expect(k.o.hub.db.conn.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()?.n).toBe(8);
 });
 
@@ -877,4 +877,28 @@ test("a restart while the history loads follows that load to its end, without se
   m.recover();
   await until(k, () => (m.kept.history as { state: string }).state === "done", "the history again");
   expect(k.cloud.c.history.of).toEqual([RUN]);
+});
+
+test("a move begun on a build that kept no table list, taken up here, still sends the older rows that build left out", async () => {
+  const k = await kit();
+  // That build split these, and its kept move names none.
+  k.cloud.c.check = { empty: true, historyTables: [...SPLIT_BEFORE_LIST] };
+  withHistory(k);
+  let release = () => {};
+  k.cloud.c.historyWait = () => new Promise<void>((r) => (release = r));
+  start(k);
+  await until(k, ended);
+  await until(k, () => k.cloud.c.history.starting, "the history's start");
+  const m = mover(k.o.hub) as unknown as { kept: Record<string, unknown>; recover(): void };
+  const { historyTables: _, ...older } = m.kept;
+  release();
+  await until(k, () => (JSON.parse(readFileSync(join(k.p.home, MOVE_FILE), "utf8")) as { history?: { state: string } }).history?.state === "done", "the history");
+  // As a restart on this build finds that build's move: done, its history not yet sent.
+  const sent = k.cloud.c.loaded.length;
+  k.cloud.c.historyWait = () => Promise.resolve();
+  m.kept = { ...older, history: { state: "sending" } };
+  m.recover();
+  await until(k, () => (m.kept.history as { state: string }).state === "done", "the history again");
+  expect(k.cloud.c.loaded.length).toBe(sent + 1);
+  expect(k.cloud.c.loaded.at(-1)?.rows).toEqual({ events: 5 });
 });
