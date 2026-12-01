@@ -1,7 +1,7 @@
 // The chat's Artifacts (W367). artifacts-published: storefront's chat, where its sweep agent published a dependency
 // sweep twice (Markdown; version 2 is the newest) and the lead a chart of build times (HTML, drawn by its own script);
-// each left a card in the chat, and the lead's last message links to both; the tab lists two files sent in the chat
-// under them. artifacts-none: a hub that serves
+// the lead's messages link them, bare and titled, each showing its card in the bubble; the tab lists two files sent in
+// the chat under them. artifacts-none: a hub that serves
 // Artifacts, none published yet.
 import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
@@ -62,21 +62,19 @@ const version = (n: number, title: string, format: "md" | "html", by: string, mi
 });
 
 const published = (base: Fixture): Fixture => {
-  const f = Fixture.from(base, "artifacts-published", "Artifacts: an agent's Markdown sweep in two versions and the lead's HTML chart, their cards in the chat and a message linking to them.");
+  const f = Fixture.from(base, "artifacts-published", "Artifacts: an agent's Markdown sweep in two versions and the lead's HTML chart, linked in the lead's messages, each as its card.");
   if (f.state.phase === "live") f.state = { ...f.state, features: [...(f.state.features ?? []), "artifacts"] };
   const sweep = [version(2, "Dependency sweep", "md", SWEEPER, 6, SWEEP_V2, f.now), version(1, "Dependency sweep", "md", SWEEPER, 42, SWEEP_V1, f.now)];
   const chart = version(1, "Build times", "html", "Lead", 24, BUILD_TIMES_HTML, f.now);
-  const card = (name: string, v: { version: number; title: string; format: string; by: string }) => ({ artifact: { name, version: v.version, title: v.title, format: v.format, by: v.by } });
-  const [v2, v1] = sweep as [ReturnType<typeof version>, ReturnType<typeof version>];
+  const [v2] = sweep as [ReturnType<typeof version>];
+  // Publishing posts nothing in the chat: each report shows where a lead message links it, as its card in that bubble.
   const drafts: Draft[] = [
     { author: "human", text: "can you sweep the deps and show me where the build time goes?", minutesAgo: 50 },
     { author: "lead", text: "on it: one agent sweeps the packages, I'll chart the builds", minutesAgo: 49 },
-    { author: "system", text: `${SWEEPER} published Dependency sweep`, extra: card("dependency-sweep", v1), minutesAgo: 42 },
-    { author: "system", text: "Lead published Build times", extra: card("build-times", chart), minutesAgo: 24 },
-    { author: "system", text: `${SWEEPER} published Dependency sweep, version 2`, extra: card("dependency-sweep", v2), minutesAgo: 6 },
+    { author: "lead", text: "first pass of the sweep is in, artifact:dependency-sweep@1: 12 packages behind, 2 with advisories. fixing those two first", minutesAgo: 41 },
     {
       author: "lead",
-      text: "sweep's done, every package is current and both advisories are fixed: [Dependency sweep](artifact:dependency-sweep). The first pass is still there as [version 1](artifact:dependency-sweep@1).\n\nmost of the build is the release link step, see [Build times](artifact:build-times)",
+      text: "sweep's done, every package is current and both advisories are fixed: [Dependency sweep](artifact:dependency-sweep)\n\nmost of the build is the release link step, see [Build times](artifact:build-times)",
       minutesAgo: 5,
     },
   ];

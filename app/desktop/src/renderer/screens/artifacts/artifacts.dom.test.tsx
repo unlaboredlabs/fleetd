@@ -14,7 +14,7 @@ import { UiProvider } from "../../ui";
 import { Message } from "../chat/text";
 import { ProjectPanel } from "../panel/ProjectPanel";
 import { forgetViews } from "../panel/Sections";
-import { ArtifactCard } from "./ArtifactCard";
+import { ArtifactCard, LinkedReports } from "./ArtifactCard";
 import { ArtifactsTabView } from "./ArtifactsPane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -227,7 +227,7 @@ it("frames an HTML report at main's sandboxed address: scripts only, never same-
   expect(host.querySelector("svg#c")).toBeNull();
 });
 
-it("puts a card in the chat that opens the version it published", async () => {
+it("still shows a card an older hub put in the chat on publishing, opening the version it published", async () => {
   await mount(<ArtifactCard project={SHOP} published={{ name: "dependency-sweep", version: 2, title: "Dependency sweep", format: "md", by: "Sweep the dependencies" }} at="16:02" />);
   const card = host.querySelector("[data-artifact-card]");
   expect(card?.textContent).toBe("Dependency sweepMarkdown · version 2 · Sweep the dependencies16:02");
@@ -242,4 +242,26 @@ it("turns an artifact link in a later message into a link that opens that artifa
     ["build times", "#/project/devbox/shop/artifacts/build-times"],
     ["v1", "#/project/devbox/shop/artifacts/dependency-sweep/1"],
   ]);
+});
+
+it("shows a card for each report a lead's words link, titled or bare, each once, and none for one the bot doesn't have", async () => {
+  const text = "The sweep: [Dependency sweep](artifact:dependency-sweep). Charts in artifact:build-times, the old sweep in artifact:dependency-sweep@1; [gone](artifact:nope), `artifact:code`, [again](artifact:dependency-sweep).";
+  await mount(
+    <>
+      <Message project={SHOP} text={text} />
+      <LinkedReports project={SHOP} text={text} />
+    </>,
+  );
+  // A bare reference is a link too, by its words.
+  expect([...host.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")])).toContainEqual(["artifact:build-times", "#/project/devbox/shop/artifacts/build-times"]);
+  const cards = [...host.querySelectorAll("[data-artifact-card]")];
+  expect(cards.map((c) => c.textContent)).toEqual([
+    "Dependency sweepMarkdown · version 2 · Sweep the dependencies",
+    "Build timesHTML · Lead",
+    "Dependency sweepMarkdown · version 1 · Sweep the dependencies",
+  ]);
+  await click(cards[2]);
+  expect(window.location.hash).toBe("#/project/devbox/shop/artifacts/dependency-sweep/1");
+  await click(cards[1]);
+  expect(window.location.hash).toBe("#/project/devbox/shop/artifacts/build-times");
 });

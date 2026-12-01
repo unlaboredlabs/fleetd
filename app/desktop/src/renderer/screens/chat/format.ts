@@ -1,5 +1,6 @@
 // Small formatters the chat shares. Times are shown in the viewer's zone; tests pin the zone.
 import type { PrKey } from "../shell/routes";
+import { BARE_ARTIFACT } from "../../../shared/artifactTarget";
 import { clock } from "../../../shared/clock";
 
 /** "40s", "1m12s", "1h05m". */
@@ -33,8 +34,9 @@ export function codeRuns(line: string): Array<{ readonly code: boolean; readonly
 }
 
 // Machine tokens in agent text (ids, hashes, keys): set as code, the machine voice, so they never read as prose.
-// Mirrors the QA gate's raw-text detectors (qa/dom/text-rules.ts). A person's name in a mention is never one.
-const PROTECT = new RegExp(`${MENTION.source}|${/```[\s\S]*?(?:```|$)|`[^`\n]*`|\]\([^)\n]*\)|<[^>\s]+>|https?:\/\/[^\s)]+|(?:^|\n)(?: {4}|\t)[^\n]*/.source}`, "g");
+// Mirrors the QA gate's raw-text detectors (qa/dom/text-rules.ts). A person's name in a mention is never one, nor a bare
+// report reference (`artifact:<name>`), which the chat links whole.
+const PROTECT = new RegExp(`${MENTION.source}|${BARE_ARTIFACT}|${/```[\s\S]*?(?:```|$)|`[^`\n]*`|\]\([^)\n]*\)|<[^>\s]+>|https?:\/\/[^\s)]+|(?:^|\n)(?: {4}|\t)[^\n]*/.source}`, "g");
 // Ids and hashes count anywhere (as the gate's \\b rules do); keys only as whole tokens.
 const TOKEN =
   /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{7,}\b|(?<![\w./`-])(?:[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9_-]+)+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[a-z0-9]+(?:-[a-z0-9]+){2,})(?![\w/`-])/gi;

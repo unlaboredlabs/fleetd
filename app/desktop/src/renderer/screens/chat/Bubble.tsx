@@ -42,6 +42,7 @@ import { shotsOf, viewerShots } from "./shots";
 import { markOf, useShown } from "./shown";
 import type { ProjectRef } from "./slots";
 import { Message } from "./text";
+import { LinkedReports } from "../artifacts/ArtifactCard";
 import { TagLine } from "./lens/Lens";
 import { aboutOf, partAbout } from "./lens/tags";
 import s from "./view.module.css";
@@ -243,6 +244,8 @@ function BubbleLine(props: {
           data-part={bubble.key}
         >
           {block ? <Block block={bubble.block} answer={props.answer} skip={props.skip} /> : jumbo ? bubble.text.trim() : <Message text={bubble.text} project={actions?.project} blocks={blocks} />}
+          {/* The reports its words link, each as its card: publishing one posts nothing in the chat by itself. */}
+          {!block && !jumbo && !mine && actions !== undefined ? <LinkedReports project={actions.project} text={bubble.text} /> : null}
         </div>
       </ContextMenu>
       {props.receipt !== undefined ? <ReceiptMarkView item={item} latest={props.receipt} /> : null}
