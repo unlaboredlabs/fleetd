@@ -4,7 +4,7 @@
 // leaving the hub as it was and its pause lifted, and the machines' hand-off: a code over each linked node's link, a
 // machine offline handed over once it links, a node too old updated first. Never the real cloud.
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { leadWiring } from "../src/hub/leads/ports.ts";
 import { start as startMove } from "../src/hub/transfer/loops.ts";
@@ -23,6 +23,8 @@ import { loadOrCreateBoxKey } from "../src/shared/sealed_box.ts";
 const TEAM = "https://acme.fleetd.test";
 const KEY = "fld_ownerkeyofthetestteam0000";
 const RUN = "11111111-2222-4333-8444-555555555555";
+/** A move's older history's run, after the move's own (`historyOf`). */
+const HIST = "66666666-7777-4888-8999-aaaaaaaaaaaa";
 /** The cloud's store, where a `direct` piece is PUT by the address the team signed. */
 const STORE = "https://store.fleetd.test";
 
@@ -68,6 +70,14 @@ function fakeCloud() {
     secretsOpened: false,
     /** The start lands, then its answer is cut off. */
     startLost: false,
+    /** The older history's upload, once begun with `historyOf`: its pieces, and each file a start loaded (its tables' rows). */
+    history: { of: [] as string[], starting: false, pieces: new Map<number, Uint8Array>(), state: "none" as "none" | "uploading" | "done" | "failed", passphrase: [] as (string | undefined)[] },
+    /** Awaited by the history's start before it loads: a cloud slow to take it. */
+    historyWait: undefined as (() => Promise<void>) | undefined,
+    /** How each history load ends, one per start: absent, done. */
+    historyOutcomes: [] as ("done" | "failed")[],
+    /** Each started file's tables, with their rows, and its attachments' files: the move's, then its history's. */
+    loaded: [] as { runId: string; rows: Record<string, number>; attachments: number }[],
   };
   const json = (status: number, body?: unknown) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
@@ -98,8 +108,16 @@ function fakeCloud() {
       if (reply === "cut") throw new TypeError("fetch failed: connection reset");
       return json(reply.status, reply.body);
     }
+    if (path.includes(HIST)) return history(route, init);
     if (route === "GET /transfer/v1/imports/check") return c.check ? json(200, c.check) : json(404, { code: "not_found", message: `no route ${route}` });
     if (route === "POST /transfer/v1/imports") {
+      const of = typeof init.body === "string" ? (JSON.parse(init.body) as { historyOf?: string }).historyOf : undefined;
+      if (of !== undefined) {
+        c.history.of.push(of);
+        c.history.pieces.clear();
+        c.history.state = "uploading";
+        return json(201, { runId: HIST, ...c.begin });
+      }
       c.runs++;
       c.pieces.clear();
       c.runState = "uploading";
@@ -130,6 +148,7 @@ function fakeCloud() {
       const file = join(dir, "uploaded.tar");
       writeFileSync(file, Buffer.concat(parts));
       const checked = await checkExport(file);
+      c.loaded.push(loadedOf(RUN, checked));
       c.secretsOpened = c.passphrase !== undefined && exportKey(checked, c.passphrase) !== null;
       c.runState = c.outcome.state === "done" ? "done" : "failed";
       if (c.startLost) {
@@ -157,6 +176,39 @@ function fakeCloud() {
         ...(method === "POST" && !c.joined.has(m.machineId) ? { code: `fle_code${++c.minted}` } : {}),
       }));
       return json(200, { hubUrl: TEAM, machines });
+    }
+    return json(404, { code: "not_found", message: `no route ${route}` });
+  };
+  const loadedOf = (runId: string, checked: Awaited<ReturnType<typeof checkExport>>) => ({
+    runId,
+    rows: Object.fromEntries(checked.manifest.tables.filter((t) => t.rows > 0).map((t) => [t.name, t.rows])),
+    attachments: checked.manifest.files.find((a) => a.area === "attachments")?.files.length ?? 0,
+  });
+  /** The history run's routes: pieces as the move's, its start loading the file. */
+  const history = async (route: string, init: RequestInit): Promise<Response> => {
+    const h = c.history;
+    const piece = /^PUT \/transfer\/v1\/imports\/[^/]+\/(\d+)$/.exec(route);
+    if (piece) {
+      if (h.state !== "uploading") return json(409, { code: "conflict", message: "This import takes no more pieces.", fix: "Read it." });
+      h.pieces.set(Number(piece[1]), new Uint8Array(init.body as Uint8Array));
+      return json(200, { runId: HIST, pieces: h.pieces.size });
+    }
+    if (route.endsWith("/start")) {
+      h.starting = true;
+      await c.historyWait?.();
+      h.passphrase.push((init.headers as Record<string, string> | undefined)?.["fleetd-export-passphrase"]);
+      const file = join(dir, "history.tar");
+      writeFileSync(file, Buffer.concat([...h.pieces.entries()].sort(([a], [b]) => a - b).map(([, b]) => b)));
+      c.loaded.push(loadedOf(HIST, await checkExport(file)));
+      h.state = c.historyOutcomes.shift() ?? "done";
+      return json(202, { runId: HIST, state: "queued" });
+    }
+    if (route.startsWith("DELETE")) {
+      h.state = "failed";
+      return json(204);
+    }
+    if (route.startsWith("GET /transfer/v1/runs/")) {
+      return json(200, h.state === "failed" ? { runId: HIST, state: "failed", error: { code: "failed", message: "The history's rows didn't load." } } : { runId: HIST, state: h.state });
     }
     return json(404, { code: "not_found", message: `no route ${route}` });
   };
@@ -688,4 +740,124 @@ test("a restart after the start finds the cloud took it, and follows the move to
   m.recover();
   const s = await until(k, (x) => x.phase === "done", "done again");
   expect(s.paused).toBeDefined();
+});
+
+/** A workspace with a day's work and older history: events and attachments from three days ago and from an hour ago. */
+function withHistory(k: Kit): void {
+  const now = k.o.clock.ms;
+  const old = now - 3 * 24 * 3_600_000;
+  const recent = now - 3_600_000;
+  const db = k.o.hub.db.conn;
+  for (let i = 0; i < 5; i++) db.query("INSERT INTO events (created_ms, type, data) VALUES (?, 'task.step', '{}')").run(old + i);
+  // A machine's state is read from its events, however old: it opens the team.
+  db.query("INSERT INTO events (created_ms, type, data) VALUES (?, 'machine.online', '{}')").run(old);
+  for (let i = 0; i < 2; i++) db.query("INSERT INTO events (created_ms, type, data) VALUES (?, 'task.step', '{}')").run(recent + i);
+  mkdirSync(join(k.p.home, "attachments"), { recursive: true });
+  for (const [sha, at] of [["a".repeat(64), old], ["b".repeat(64), recent]] as const) {
+    writeFileSync(join(k.p.home, "attachments", sha), `bytes of ${sha[0]}`);
+    db.query("INSERT INTO attachments (sha256, name, mime, bytes, by, created_ms) VALUES (?, 'x.png', 'image/png', 10, 'p', ?)").run(sha, at);
+  }
+}
+
+test("a cloud that takes the older history after opens the team without it, then that history follows into the open team", async () => {
+  const k = await kit();
+  k.cloud.c.check = { empty: true, history: true };
+  withHistory(k);
+  start(k);
+  const done = await until(k, ended);
+  expect(done.phase).toBe("done");
+  // The move: every table, the day's events and the machine's state; the recent attachment's file alone.
+  const [move, history] = await (async () => {
+    for (let i = 0; i < 2000 && k.cloud.c.loaded.length < 2; i++) await Bun.sleep(1);
+    return k.cloud.c.loaded;
+  })();
+  expect(move?.runId).toBe(RUN);
+  expect(move?.rows.events).toBe(3);
+  expect(move?.rows.attachments).toBe(2);
+  expect(move?.attachments).toBe(1);
+  // Then the rest, into the team the move opened: the older events and the older attachment's file, nothing else.
+  expect(k.cloud.c.history.of).toEqual([RUN]);
+  expect(history?.runId).toBe(HIST);
+  expect(history?.rows).toEqual({ events: 5 });
+  expect(history?.attachments).toBe(1);
+  // It carries no secrets, so it goes with no passphrase.
+  expect(k.cloud.c.history.passphrase).toEqual([undefined]);
+  await until(k, () => (JSON.parse(readFileSync(join(k.p.home, MOVE_FILE), "utf8")) as { history?: { state: string } }).history?.state === "done", "the history");
+  expect(mover(k.o.hub).status().skipped).toBeUndefined();
+});
+
+test("a history load that keeps failing is tried again, then said under Not moved, and stays on this workspace", async () => {
+  const k = await kit();
+  k.cloud.c.check = { empty: true, history: true };
+  k.cloud.c.historyOutcomes = ["failed", "failed", "failed"];
+  withHistory(k);
+  start(k);
+  await until(k, (m) => (m.skipped ?? []).some((l) => l.startsWith("Older history")), "the history to be given up");
+  expect(k.cloud.c.history.of).toEqual([RUN, RUN, RUN]);
+  expect(mover(k.o.hub).status().skipped?.[0]).toMatch(/^Older history \(events, time and attachments from before \d{4}-\d\d-\d\d\) stays on this workspace: The history's rows didn't load\.$/);
+  expect(k.o.hub.db.conn.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()?.n).toBe(8);
+});
+
+test("a history load that fails once goes again and arrives", async () => {
+  const k = await kit();
+  k.cloud.c.check = { empty: true, history: true };
+  k.cloud.c.historyOutcomes = ["failed"];
+  withHistory(k);
+  start(k);
+  await until(k, ended);
+  await until(k, () => (JSON.parse(readFileSync(join(k.p.home, MOVE_FILE), "utf8")) as { history?: { state: string } }).history?.state === "done", "the history");
+  expect(k.cloud.c.history.of).toEqual([RUN, RUN]);
+});
+
+test("a cloud without the history route gets the whole workspace in the move, and nothing follows", async () => {
+  const k = await kit();
+  withHistory(k);
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  expect(k.cloud.c.loaded).toHaveLength(1);
+  expect(k.cloud.c.loaded[0]?.rows.events).toBe(8);
+  expect(k.cloud.c.loaded[0]?.attachments).toBe(2);
+  expect(k.cloud.c.history.of).toEqual([]);
+});
+
+test("Undo while the history goes ends it: the pause lifts and nothing more is sent", async () => {
+  const k = await kit();
+  k.cloud.c.check = { empty: true, history: true };
+  withHistory(k);
+  // The cloud is slow to take the history's start: the person presses Undo meanwhile.
+  let release = () => {};
+  k.cloud.c.historyWait = () => new Promise<void>((r) => (release = r));
+  start(k);
+  await until(k, ended);
+  await until(k, () => k.cloud.c.history.starting, "the history's start");
+  mover(k.o.hub).resume();
+  release();
+  await Bun.sleep(20);
+  expect(mover(k.o.hub).status().phase).toBe("idle");
+  expect(existsSync(join(k.p.home, MOVE_FILE))).toBe(false);
+  expect(existsSync(join(k.p.home, "move", "history.tar"))).toBe(false);
+  expect(k.cloud.c.history.of).toEqual([RUN]);
+  expect(k.cloud.c.calls.filter((c) => c.startsWith(`GET /transfer/v1/runs/${HIST}`))).toEqual([]);
+});
+
+test("a restart while the history loads follows that load to its end, without sending it again", async () => {
+  const k = await kit();
+  k.cloud.c.check = { empty: true, history: true };
+  withHistory(k);
+  let release = () => {};
+  k.cloud.c.historyWait = () => new Promise<void>((r) => (release = r));
+  start(k);
+  await until(k, ended);
+  await until(k, () => k.cloud.c.history.starting, "the history's start");
+  const m = mover(k.o.hub) as unknown as { kept: Record<string, unknown>; recover(): void };
+  // The key, as it was kept while the history went (it is forgotten once that ends, every machine joined).
+  const kept = { ...m.kept };
+  release();
+  await until(k, () => (JSON.parse(readFileSync(join(k.p.home, MOVE_FILE), "utf8")) as { history?: { state: string } }).history?.state === "done", "the history");
+  expect(m.kept.key).toBeUndefined();
+  // As a restart finds it: the history's load started, its end not yet seen.
+  m.kept = { ...kept, history: { state: "sending", runId: HIST, started: true } };
+  m.recover();
+  await until(k, () => (m.kept.history as { state: string }).state === "done", "the history again");
+  expect(k.cloud.c.history.of).toEqual([RUN]);
 });

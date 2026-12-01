@@ -34,7 +34,7 @@ import {
   TransferError,
 } from "./format.ts";
 import { EXPORT_KEY_ID, itemToExport, newSecrets, sealValue } from "./seal.ts";
-import { AREAS, CARRIED, fateOf, machineRow, RETIRED, ROWS_LEFT_OUT, SEALED, type SealedColumns, SECRET_TABLES, VAULT_ITEMS } from "./tables.ts";
+import { AREAS, CARRIED, fateOf, machineRow, MOVE_HISTORY, RETIRED, ROWS_LEFT_OUT, SEALED, type SealedColumns, SECRET_TABLES, VAULT_ITEMS } from "./tables.ts";
 import { TarError, TarWriter } from "./tar.ts";
 
 /** The hub's box key as its home keeps it; undefined when the home has none. Never made here. */
@@ -70,6 +70,12 @@ export type ExportOptions = {
   recordings?: boolean;
   /** Told as the export goes: tables written of all, then the files' bytes copied of all. */
   progress?: (p: ExportProgress) => void;
+  /**
+   * One of a move's two files (MOVE_HISTORY), split at `cutMs`: "core", every table but those rows from before the cut,
+   * and the files but the attachments' from before it; "history", those rows and those attachments, every other table
+   * listed with no rows. Absent: the whole workspace.
+   */
+  part?: { kind: "core" | "history"; cutMs: number };
 };
 
 /** How far an export is: `rows`, tables written of all; `files`, bytes of the files copied of all. */
@@ -145,7 +151,17 @@ function carry(table: string, raw: Raw, s: Sealing | undefined): HubExportRow | 
   return row;
 }
 
-async function writeTable(conn: Database, tar: TarWriter, name: string, s: Sealing | undefined, skipped: string[]): Promise<HubExportTable> {
+/** Which of a table's rows go in `part`: an SQL condition and its values; undefined for all of them. */
+function partRows(name: string, part: ExportOptions["part"]): { where: string; values: (string | number)[] } | undefined {
+  if (part === undefined) return undefined;
+  const split = MOVE_HISTORY[name];
+  if (split === undefined) return part.kind === "core" ? undefined : { where: "0", values: [] };
+  const cut = split.cut ? split.cut(part.cutMs) : part.cutMs;
+  const values = Array.from(split.recent.match(/\?/g) ?? [], () => cut);
+  return { where: part.kind === "core" ? `(${split.recent})` : `NOT (${split.recent})`, values };
+}
+
+async function writeTable(conn: Database, tar: TarWriter, name: string, s: Sealing | undefined, skipped: string[], part?: ExportOptions["part"]): Promise<HubExportTable> {
   const columns = conn.query<{ name: string }, []>(`PRAGMA table_info(${quoted(name)})`).all().map((c) => c.name);
   const writer = new PartWriter();
   const parts: HubExportTablePart[] = [];
@@ -157,7 +173,9 @@ async function writeTable(conn: Database, tar: TarWriter, name: string, s: Seali
     parts.push({ path, rows: part.rows, ...(await tar.entry(path, part.gz.length, part.gz)) });
   };
   const left = ROWS_LEFT_OUT[name];
-  for (const raw of conn.query<Raw, []>(`SELECT * FROM ${quoted(name)}${left ? ` WHERE NOT (${left.where})` : ""}`).iterate()) {
+  const only = partRows(name, part);
+  const where = [...(left ? [`NOT (${left.where})`] : []), ...(only ? [only.where] : [])];
+  for (const raw of conn.query<Raw, (string | number)[]>(`SELECT * FROM ${quoted(name)}${where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""}`).iterate(...(only?.values ?? []))) {
     const row = carry(name, raw, s);
     if (!row) {
       unopened++;
@@ -238,7 +256,7 @@ export async function exportHub(o: ExportOptions): Promise<ExportSummary> {
     const names = [...CARRIED, ...Object.keys(RETIRED)].filter((name) => present.has(name) && (sealing || !SECRET_TABLES.includes(name)));
     o.progress?.({ step: "rows", done: 0, total: names.length });
     for (const name of names) {
-      tables.push(await writeTable(conn, tar, name, sealing, skipped));
+      tables.push(await writeTable(conn, tar, name, sealing, skipped, o.part));
       o.progress?.({ step: "rows", done: tables.length, total: names.length });
     }
     const machines = conn
@@ -246,7 +264,13 @@ export async function exportHub(o: ExportOptions): Promise<ExportSummary> {
       .all()
       .map((m) => JSON.parse(m.data) as HubExportMachine)
       .map((m) => ({ machineId: m.machineId, name: m.name }));
-    attachments = conn.query<{ sha256: string }, []>("SELECT DISTINCT sha256 FROM attachments ORDER BY sha256").all().map((a) => a.sha256);
+    // A move's core carries the attachments' files from the cut on (a file named again since is a recent one), its
+    // history the older ones.
+    const named = o.part === undefined ? "" : o.part.kind === "core" ? " HAVING max(created_ms) >= ?" : " HAVING max(created_ms) < ?";
+    attachments = conn
+      .query<{ sha256: string }, number[]>(`SELECT sha256 FROM attachments GROUP BY sha256${named} ORDER BY sha256`)
+      .all(...(o.part ? [o.part.cutMs] : []))
+      .map((a) => a.sha256);
     recordings = conn.query<{ session_id: string }, []>("SELECT session_id FROM browser_sessions WHERE state = 'recorded' ORDER BY session_id").all().map((r) => r.session_id);
     manifest = {
       createdAt,
@@ -282,14 +306,17 @@ export async function exportHub(o: ExportOptions): Promise<ExportSummary> {
     return { name, files, missing };
   };
   const recordingFiles = recordings.flatMap((id) => [...walk(join(o.home, AREAS.recordings, id))].map((f) => `${id}/${f}`));
-  const keepRecordings = o.recordings !== false;
-  const left = keepRecordings ? undefined : list("recordings", recordingFiles);
+  const keepRecordings = o.recordings !== false && o.part?.kind !== "history";
+  const left = keepRecordings || o.part?.kind === "history" ? undefined : list("recordings", recordingFiles);
+  // A move's history holds the older attachments alone: the rest went with its core.
+  const others = o.part?.kind !== "history";
+  const none = (name: HubExportArea) => ({ name, files: [], missing: 0 });
   const areas = [
     list("attachments", attachments),
-    keepRecordings ? list("recordings", recordingFiles) : { name: "recordings" as const, files: [], missing: 0 },
-    list("memory", walk(join(o.home, AREAS.memory))),
-    list("skills", walk(join(o.home, AREAS.skills))),
-    list("prompts", walk(join(o.home, AREAS.prompts))),
+    keepRecordings ? list("recordings", recordingFiles) : none("recordings"),
+    others ? list("memory", walk(join(o.home, AREAS.memory))) : none("memory"),
+    others ? list("skills", walk(join(o.home, AREAS.skills))) : none("skills"),
+    others ? list("prompts", walk(join(o.home, AREAS.prompts))) : none("prompts"),
   ];
   const total = areas.reduce((sum, a) => sum + a.files.reduce((s2, f) => s2 + f.size, 0), 0);
   let copied = 0;

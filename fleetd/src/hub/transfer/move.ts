@@ -17,6 +17,12 @@
 //    (`node_action` `rejoin`, node/rejoin.ts). A machine offline then gets it the next time it links; one whose fleetd
 //    is too old to take it is updated first. Once every machine has joined, the key is forgotten.
 //
+// 5. A cloud that takes a move in two files (its check says `history`) gets the workspace without its older history
+//    first: events, time, prompts and task steps from more than a day before the move, and attachments named only
+//    before then (export.ts `part`), most of a long-lived workspace's rows. The team opens on the rest; that history
+//    follows on its own file, into the open team, while the person already works there (`history`). It stays on this
+//    hub too, so one that never arrives is said under "Not moved" and lost nowhere.
+//
 // Anything that stops it before the cloud has the import (a cut too long, a refusal, a team with data, too big, an
 // older cloud, the sign-in gone) ends the upload there, lifts the pause and says why in plain words with one way
 // forward: both sides are as they were. That failure is kept (`hub-move-failed.json`) until the next Move or Undo, so
@@ -47,6 +53,11 @@ export const MOVE_FILE = "hub-moved.json";
 /** The last move's failure, kept until the next Move or Undo. */
 export const FAILED_FILE = "hub-move-failed.json";
 const EXPORT_FILE = join("move", "export.tar");
+const HISTORY_FILE = join("move", "history.tar");
+/** History older than this goes after the move, into the open team, when the cloud takes it so. */
+const HISTORY_AFTER_MS = 24 * 3_600_000;
+/** How many times the older history's upload and load go again before it is left here, said under "Not moved". */
+const HISTORY_RUNS = 3;
 /** A machine whose hand-off failed this many times is left with its reason, until the move is resumed and made again. */
 const HANDOFF_TRIES = 5;
 /** How many times an upload the cloud dropped starts again. */
@@ -106,6 +117,10 @@ type Kept = {
   /** The recordings' files the export left on this hub, said under "Not moved" once done. */
   left?: { files: number; bytes: number };
   machines?: Record<string, MachineKept>;
+  /** The move went in two files, split here: the older history follows the done move (`history`). */
+  cutMs?: number;
+  /** Where that history is: its run once begun, `started` once the cloud took it. */
+  history?: { state: "sending" | "done" | "failed"; runId?: string; started?: boolean; why?: string };
 };
 
 /** A move stopped: the line the person reads, the way forward, and what to key on. */
@@ -193,6 +208,7 @@ export class Mover {
   private job: AbortController | undefined;
   private handing: Promise<void> | undefined;
   private following = false;
+  private historyJob: AbortController | undefined;
   private waiters: (() => void)[] = [];
 
   constructor(
@@ -287,8 +303,17 @@ export class Mover {
       ...(this.phase === "uploading" ? { ...(this.bytes !== undefined ? { bytes: this.bytes } : {}), ...(this.total !== undefined ? { totalBytes: this.total } : {}) } : {}),
       ...(this.busy() && this.progress !== undefined ? { progress: { ...this.progress } } : {}),
       ...(this.failure && phase === "failed" ? { failure: this.failure } : {}),
-      ...(k?.skipped && k.skipped.length > 0 ? { skipped: k.skipped } : {}),
+      ...(this.skipped(k).length > 0 ? { skipped: this.skipped(k) } : {}),
     };
+  }
+
+  /** What stays here, said under "Not moved": the cloud's lines, the recordings, and an older history that never went. */
+  private skipped(k: Kept | undefined): string[] {
+    const lines = [...(k?.skipped ?? [])];
+    if (k?.history?.state === "failed" && k.cutMs !== undefined) {
+      lines.push(`Older history (events, time and attachments from before ${new Date(k.cutMs).toISOString().slice(0, 10)}) stays on this workspace: ${k.history.why ?? "fleetd cloud didn't take it"}.`);
+    }
+    return lines;
   }
 
   private busy(): boolean {
@@ -346,6 +371,7 @@ export class Mover {
   /** Undo: the pause lifts and this hub runs as before; its data was never changed. */
   resume(): HubMove {
     if (this.busy()) throw new ToolError("failed", "This workspace is moving now.", this.kept?.started ? "Wait for it to end." : "Stop the move first.");
+    this.historyJob?.abort();
     this.kept = undefined;
     this.save();
     this.phase = "idle";
@@ -360,7 +386,12 @@ export class Mover {
     const k = this.kept;
     if (k === undefined) return;
     rmSync(join(this.hub.config.home, EXPORT_FILE), { force: true });
-    if (k.done) return void this.follow();
+    rmSync(join(this.hub.config.home, HISTORY_FILE), { force: true });
+    if (k.done) {
+      this.follow();
+      this.history();
+      return;
+    }
     if (k.started && k.runId) {
       this.phase = "loading";
       const job = new AbortController();
@@ -410,6 +441,10 @@ export class Mover {
         if (!checked.empty) throw new Stopped(checkRefusal(checked.why, team));
         const refused = refusedBefore(0, undefined, checked.migrations, this.ours(), team);
         if (refused) throw refused;
+        if (checked.history) {
+          this.kept!.cutMs = this.hub.clock.now() - HISTORY_AFTER_MS;
+          this.save();
+        }
       }
       await this.pack(file, signal);
       const runId = await this.upload(c, file, signal, checked);
@@ -510,6 +545,7 @@ export class Mover {
         },
         // The recordings stay here: often most of a workspace's bytes, and not what its bots need to carry on.
         recordings: false,
+        ...(this.kept?.cutMs !== undefined ? { part: { kind: "core" as const, cutMs: this.kept.cutMs } } : {}),
         progress: (p) => (this.progress = p),
         secrets: { passphrase: this.passphrase, box: boxKeyAt(this.hub.config.home), root: (id) => v.keys.key(id), ...(this.deps.kdfN ? { kdfN: this.deps.kdfN } : {}) },
       });
@@ -558,7 +594,7 @@ export class Mover {
    * in, true when the cloud dropped the upload (it ended, or another one reaped it), for it to go up again from the
    * start. The first piece that fails for another reason stops the rest, and is thrown.
    */
-  private async pieces(c: CloudTransfer, begun: Begun, file: string, total: number, signal: AbortSignal): Promise<boolean> {
+  private async pieces(c: CloudTransfer, begun: Begun, file: string, total: number, signal: AbortSignal, report = true): Promise<boolean> {
     const count = Math.ceil(total / begun.pieceBytes);
     const atOnce = begun.direct && begun.ahead ? Math.min(begun.ahead, PIECES_AT_ONCE) : 1;
     const stopped = new AbortController();
@@ -567,7 +603,7 @@ export class Mover {
     let sent = 0;
     let gone = false;
     let failed: { error: unknown } | undefined;
-    this.bytes = 0;
+    if (report) this.bytes = 0;
     const worker = async () => {
       while (next <= count && !either.aborted) {
         const n = next++;
@@ -576,8 +612,10 @@ export class Mover {
           const bytes = new Uint8Array(await Bun.file(file).slice(at, Math.min(total, at + begun.pieceBytes)).arrayBuffer());
           await this.retrying(() => (begun.direct ? this.direct(c, begun.runId, n, bytes) : c.put(begun.runId, n, bytes)), either);
           sent += bytes.length;
-          this.bytes = sent;
-          this.progress = { step: "upload", done: sent, total };
+          if (report) {
+            this.bytes = sent;
+            this.progress = { step: "upload", done: sent, total };
+          }
         } catch (error) {
           if (!either.aborted) {
             if (error instanceof CloudRefusal && (error.status === 404 || (error.status === 409 && error.reason === undefined && error.code === "conflict"))) gone = true;
@@ -672,6 +710,131 @@ export class Mover {
     this.save();
     this.phase = "done";
     this.follow();
+    this.history();
+  }
+
+  /**
+   * The older history, after a done move that left it out: packed into its own file, uploaded, loaded into the open
+   * team, followed to its end, in the background. A drop, a failure or a cut goes again, HISTORY_RUNS times in all;
+   * then it is left here and said. Undo and the hub's stop end it; a restart takes it up again (`recover`).
+   */
+  private history(): void {
+    const k = this.kept;
+    if (!k?.done || k.cutMs === undefined || this.historyJob !== undefined) return;
+    if (k.history?.state === "done" || k.history?.state === "failed") return;
+    const job = new AbortController();
+    this.historyJob = job;
+    const signal = AbortSignal.any([job.signal, this.hub.shutdown.signal]);
+    k.history ??= { state: "sending" };
+    this.save();
+    const file = join(this.hub.config.home, HISTORY_FILE);
+    void (async () => {
+      let why = "fleetd cloud didn't take it";
+      try {
+        for (let runs = 1; runs <= HISTORY_RUNS && !signal.aborted; runs++) {
+          try {
+            if (await this.sendHistory(file, signal)) return this.historyEnded({ state: "done" });
+          } catch (error) {
+            if (signal.aborted) return;
+            why = error instanceof Stopped ? error.failure.message.replace(/\.$/, "") : error instanceof Error ? error.message.replace(/\.$/, "") : String(error);
+            const h = this.kept?.history;
+            if (h?.runId !== undefined && !h.started) await this.client()?.drop(h.runId).catch(() => {});
+            if (h) {
+              delete h.runId;
+              delete h.started;
+              this.save();
+            }
+          }
+        }
+        if (!signal.aborted) this.historyEnded({ state: "failed", why });
+      } finally {
+        rmSync(file, { force: true });
+        rmSync(`${file}.part`, { force: true });
+        if (this.historyJob === job) this.historyJob = undefined;
+      }
+    })();
+  }
+
+  private historyEnded(h: NonNullable<Kept["history"]>): void {
+    if (!this.kept?.done) return;
+    this.kept.history = h;
+    // The key went on with the history: forgotten now, when every machine has joined already.
+    if (Object.values(this.kept.machines ?? {}).every((m) => m.state === "joined")) delete this.kept.key;
+    this.save();
+  }
+
+  /** One go of the older history: true once the cloud loaded it, false when it dropped the upload. */
+  private async sendHistory(file: string, signal: AbortSignal): Promise<boolean> {
+    const k = this.kept!;
+    const c = this.client();
+    if (!c || !k.runId || k.cutMs === undefined) throw stop("failed", "This workspace lost the team's key", "Press Undo, then Move again.");
+    const h = k.history!;
+    if (h.runId !== undefined) {
+      // A restart cut it off: the run says where it got to.
+      const run = await this.retrying(() => c.run(h.runId!), signal);
+      if (run.state === "done") return true;
+      if (run.state === "queued" || run.state === "running") return this.followHistory(c, h.runId, signal);
+      if (run.state === "uploading") await c.drop(h.runId).catch(() => {});
+      delete h.runId;
+      delete h.started;
+      this.save();
+    }
+    mkdirSync(join(this.hub.config.home, "move"), { recursive: true, mode: 0o700 });
+    const out = await open(`${file}.part`, "w", 0o600);
+    try {
+      // No secrets: they all went with the move.
+      await exportHub({
+        home: this.hub.config.home,
+        fleetd: this.deps.version,
+        now: () => this.hub.clock.now(),
+        write: async (chunk) => {
+          if (signal.aborted) throw stop("cancelled", "The older history's upload was stopped", "Press Move again.");
+          for (let at = 0; at < chunk.length; ) at += (await out.write(chunk, at)).bytesWritten;
+        },
+        recordings: false,
+        part: { kind: "history", cutMs: k.cutMs },
+      });
+      await out.sync();
+    } finally {
+      await out.close();
+    }
+    renameSync(`${file}.part`, file);
+    const total = statSync(file).size;
+    const begun = await this.retrying(() => c.begin(k.runId), signal);
+    h.runId = begun.runId;
+    this.save();
+    const refused = refusedBefore(total, begun.maxBytes, begun.migrations, this.ours(), k.team);
+    if (refused) throw refused;
+    if (await this.pieces(c, begun, file, total, signal, false)) return false;
+    try {
+      await this.retrying(() => c.start(begun.runId), signal);
+    } catch (error) {
+      // Started already: its answer was cut off, and the start sent again found it so.
+      if (!(error instanceof CloudRefusal && error.status === 409 && error.reason === undefined)) throw error;
+    }
+    h.started = true;
+    this.save();
+    return this.followHistory(c, begun.runId, signal);
+  }
+
+  /** A started history load, followed to its end: true once done; a failure is thrown, for the next go. */
+  private async followHistory(c: CloudTransfer, runId: string, signal: AbortSignal): Promise<boolean> {
+    for (;;) {
+      const run = await this.retrying(() => c.run(runId), signal);
+      if (run.state === "done") return true;
+      if (run.state === "failed") {
+        const h = this.kept?.history;
+        if (h) {
+          // That run ended: the next go begins its own.
+          delete h.runId;
+          delete h.started;
+        }
+        throw new Error(run.error?.message ?? "fleetd cloud couldn't load it");
+      }
+      if (run.state === "uploading") return false;
+      await this.deps.sleep(this.deps.pollMs, signal);
+      if (signal.aborted) throw stop("cancelled", "The older history's upload was stopped", "Press Move again.");
+    }
   }
 
   /** The machines' hand-off, round after round, until every one has joined or the pause is lifted. */
@@ -765,7 +928,9 @@ export class Mover {
         }),
       );
     }
-    if (Object.values(machines).every((m) => m.state === "joined")) delete k.key;
+    // The older history, still on its way, needs the key: it is forgotten once that ends (`historyEnded`).
+    const sending = k.cutMs !== undefined && k.history?.state !== "done" && k.history?.state !== "failed";
+    if (Object.values(machines).every((m) => m.state === "joined") && !sending) delete k.key;
     this.save();
   }
 }
