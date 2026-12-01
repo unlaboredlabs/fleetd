@@ -23,6 +23,8 @@ import { loadOrCreateBoxKey } from "../src/shared/sealed_box.ts";
 const TEAM = "https://acme.fleetd.test";
 const KEY = "fld_ownerkeyofthetestteam0000";
 const RUN = "11111111-2222-4333-8444-555555555555";
+/** The cloud's store, where a `direct` piece is PUT by the address the team signed. */
+const STORE = "https://store.fleetd.test";
 
 type Reply = { status: number; body?: unknown };
 
@@ -46,7 +48,15 @@ function fakeCloud() {
     onPut: undefined as (() => void) | undefined,
     /** Each DELETE's body: why the upload was given up. */
     dropBodies: [] as unknown[],
-    begin: { pieceBytes: 4096 } as { pieceBytes: number; maxBytes?: number; migrations?: string[] },
+    begin: { pieceBytes: 4096 } as { pieceBytes: number; maxBytes?: number; migrations?: string[]; direct?: boolean },
+    /** Pieces in the store, put there by a signed address and not yet said `done`. */
+    stored: new Map<number, Uint8Array>(),
+    /** Each request to the store: its route and whether it carried the team's key (it must not). */
+    storeCalls: [] as string[],
+    /** The store's answers to give first, one per PUT: a status, a cut, or a 200 that holds one byte of it. */
+    storeOnce: [] as (number | "cut" | "short")[],
+    /** Where the import is, one per poll of its run once started, before it says its outcome. */
+    loading: [] as Record<string, unknown>[],
     /** Called as each poll of a started run is answered, before it is. */
     onRun: undefined as (() => void) | undefined,
     outcome: { state: "done", summary: { machines: [] as { machineId: string; name: string }[], skipped: [] as string[] } } as Record<string, unknown>,
@@ -60,6 +70,20 @@ function fakeCloud() {
   const json = (status: number, body?: unknown) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
     const method = init.method ?? "GET";
+    if (url.startsWith(STORE)) {
+      const n = Number(/\/piece\/(\d+)\?/.exec(url)?.[1]);
+      c.storeCalls.push(`${method} ${n}${(init.headers as Record<string, string> | undefined)?.authorization ? " with the key" : ""}`);
+      const reply = c.storeOnce.shift();
+      if (reply === "cut") throw new TypeError("fetch failed: connection reset");
+      if (reply === "short") {
+        c.stored.set(n, new Uint8Array(1));
+        return new Response(null, { status: 200 });
+      }
+      if (reply !== undefined) return new Response("<Error/>", { status: reply });
+      c.onPut?.();
+      c.stored.set(n, new Uint8Array(init.body as Uint8Array));
+      return new Response(null, { status: 200 });
+    }
     const path = url.slice(TEAM.length);
     const route = `${method} ${path}`;
     c.calls.push(route);
@@ -85,6 +109,18 @@ function fakeCloud() {
       c.pieces.set(Number(piece[1]), new Uint8Array(init.body as Uint8Array));
       return json(200, { runId: RUN, pieces: c.pieces.size });
     }
+    const signing = /^POST \/transfer\/v1\/imports\/[^/]+\/(\d+)\/(url|done)$/.exec(route);
+    if (signing) {
+      if (c.runState !== "uploading") return json(409, { code: "conflict", message: "This import takes no more pieces: it was started or it ended.", fix: "Read it." });
+      const n = Number(signing[1]);
+      const bytes = (JSON.parse(String(init.body)) as { bytes: number }).bytes;
+      if (signing[2] === "url") return json(200, { url: `${STORE}/piece/${n}?X-Amz-Signature=abc`, expiresAt: "2026-10-17T10:10:00Z" });
+      const held = c.stored.get(n);
+      if (held?.length !== bytes) return json(409, { code: "conflict", reason: "damaged", message: `Piece ${n} isn't in the store as ${bytes} bytes.`, fix: "PUT it again." });
+      c.pieces.set(n, held);
+      c.stored.delete(n);
+      return json(200, { runId: RUN, pieces: c.pieces.size });
+    }
     if (route.endsWith("/start") && method === "POST") {
       c.passphrase = (init.headers as Record<string, string>)["fleetd-export-passphrase"];
       const parts = [...c.pieces.entries()].sort(([a], [b]) => a - b).map(([, b]) => b);
@@ -108,7 +144,8 @@ function fakeCloud() {
     if (route.startsWith("GET /transfer/v1/runs/")) {
       if (c.runState === "uploading") return json(200, { runId: RUN, state: "uploading" });
       c.onRun?.();
-      return json(200, { runId: RUN, ...c.outcome });
+      const progress = c.loading.shift();
+      return json(200, progress ? { runId: RUN, state: "running", progress } : { runId: RUN, ...c.outcome });
     }
     if (route.endsWith("/rejoin")) {
       const machines = ((c.outcome.summary as { machines?: { machineId: string; name: string }[] })?.machines ?? []).map((m) => ({
@@ -263,6 +300,59 @@ test("an upload the cloud dropped goes up again from its first piece", async () 
   expect(k.cloud.c.runs).toBe(2);
 });
 
+test("a cloud that offers `direct` takes each piece straight into its store, by an address it signs, without the team's key", async () => {
+  const k = await kit();
+  k.cloud.c.begin = { pieceBytes: 4096, direct: true };
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  const n = k.cloud.c.pieces.size;
+  expect(n).toBeGreaterThan(1);
+  // Never through the service: each piece is an address, a PUT to the store, then done.
+  expect(k.cloud.c.calls.some((c) => /^PUT \/transfer/.test(c))).toBe(false);
+  expect(k.cloud.c.storeCalls).toEqual(Array.from({ length: n }, (_, i) => `PUT ${i + 1}`));
+  expect(k.cloud.c.calls.filter((c) => c.endsWith("/done")).length).toBe(n);
+  // The cloud read what was sent: the whole export, its secrets open under the passphrase.
+  expect(k.cloud.c.secretsOpened).toBe(true);
+});
+
+test("a piece the store missed, or didn't take whole, goes again with a fresh address", async () => {
+  const k = await kit();
+  k.cloud.c.begin = { pieceBytes: 4096, direct: true };
+  // A cut, an address the store refused, then one that lands short (done finds it isn't whole): the fourth lands.
+  k.cloud.c.storeOnce.push("cut", 403, "short");
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  expect(k.cloud.c.runs).toBe(1);
+  expect(k.cloud.c.storeCalls.slice(0, 4)).toEqual(["PUT 1", "PUT 1", "PUT 1", "PUT 1"]);
+  expect(k.cloud.c.calls.filter((c) => c === `POST /transfer/v1/imports/${RUN}/1/url`).length).toBe(4);
+  expect(k.cloud.c.secretsOpened).toBe(true);
+});
+
+test("a run the cloud ended answers the piece's address, and the upload goes again from its first piece", async () => {
+  const k = await kit();
+  k.cloud.c.begin = { pieceBytes: 4096, direct: true };
+  k.cloud.c.once.push([`POST /transfer/v1/imports/${RUN}/2/url`, { status: 404, body: { code: "not_found", message: "No such run of this team.", fix: "Start the import again." } }]);
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  expect(k.cloud.c.runs).toBe(2);
+});
+
+test("while the cloud loads, the move says the cloud's own step and how far it is, not a full upload bar", async () => {
+  const k = await kit();
+  k.cloud.c.loading.push({ step: "staging", done: 2, total: 9 }, { step: "loading", done: 4100, total: 12000 });
+  const seen: HubMove[] = [];
+  k.cloud.c.onRun = () => seen.push(mover(k.o.hub).status());
+  start(k);
+  expect((await until(k, ended)).phase).toBe("done");
+  // The first poll: the upload's bar is gone and the cloud hasn't said yet; then each step as the cloud said it.
+  expect(seen.slice(0, 3).map((m) => [m.phase, m.progress])).toEqual([
+    ["loading", undefined],
+    ["loading", { step: "staging", done: 2, total: 9 }],
+    ["loading", { step: "loading", done: 4100, total: 12000 }],
+  ]);
+  expect(mover(k.o.hub).status().progress).toBeUndefined();
+});
+
 /** A move that stops: the line and way forward it says, and the hub as it was with its pause lifted. */
 async function stops(setup: (k: Kit) => void, reason: string) {
   const k = await kit();
@@ -382,16 +472,6 @@ test("the upload says how far it is, piece by piece, out of the whole file", asy
   expect(seen.map((m) => m.progress!.done)).toEqual(seen.map((_, i) => i * 4096));
   // Once it ends there is nothing in progress to say.
   expect(mover(k.o.hub).status().progress).toBeUndefined();
-});
-
-test("once uploaded, the move doesn't keep the upload's full bar while the cloud loads", async () => {
-  const k = await kit();
-  const seen: HubMove[] = [];
-  k.cloud.c.onRun = () => seen.push(mover(k.o.hub).status());
-  start(k);
-  expect((await until(k, ended)).phase).toBe("done");
-  expect(seen.length).toBeGreaterThan(0);
-  expect(seen.map((m) => [m.phase, m.progress])).toEqual(seen.map(() => ["loading", undefined]));
 });
 
 test("a failure is kept across a restart until the next Move or Undo", async () => {

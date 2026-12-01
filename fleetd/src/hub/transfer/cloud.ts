@@ -2,8 +2,11 @@
 // with a device key of an owner of the team:
 //
 //   GET    /transfer/v1/imports/check           opens nothing: whether the team takes a move now, and its room
-//   POST   /transfer/v1/imports                 a new import into the empty team: { runId, pieceBytes, maxBytes?, migrations? }
+//   POST   /transfer/v1/imports                 a new import into the empty team: { runId, pieceBytes, maxBytes?, migrations?, direct? }
 //   PUT    /transfer/v1/imports/{run}/{n}       the export's n-th piece; sent again after a cut, it replaces itself
+//   POST   /transfer/v1/imports/{run}/{n}/url   with `direct` at begin, instead: an address to PUT the piece to in the
+//                                               cloud's store, signed for exactly its size
+//   POST   /transfer/v1/imports/{run}/{n}/done  that piece landed in the store: the cloud checks its size and counts it
 //   POST   /transfer/v1/imports/{run}/start     its passphrase in a header, never in an address
 //   DELETE /transfer/v1/imports/{run}           an upload given up: the run ends, its pieces go; its body, why
 //                                               ({ reason, message }), which the cloud keeps on the run
@@ -34,9 +37,15 @@ export class CloudUnreached extends Error {}
 
 /** What the team says before anything is packed; an older cloud has no such route. */
 export type Checked = { empty: boolean; why?: string; maxBytes?: number; migrations?: string[] };
-export type Begun = { runId: string; pieceBytes: number; maxBytes?: number; migrations?: string[] };
+export type Begun = { runId: string; pieceBytes: number; maxBytes?: number; migrations?: string[]; direct?: boolean };
 export type RunState = "uploading" | "queued" | "running" | "done" | "failed";
-export type RunAnswer = { state: RunState; summary?: Record<string, unknown>; error?: { code: string; message: string; fix?: string; reason?: string } };
+export type RunAnswer = {
+  state: RunState;
+  summary?: Record<string, unknown>;
+  error?: { code: string; message: string; fix?: string; reason?: string };
+  /** Where the cloud's import is: its step, and how far into it. */
+  progress?: { step: string; done: number; total: number };
+};
 export type RejoinMachine = { machineId: string; name: string; code?: string; joined: boolean };
 export type Rejoin = { hubUrl?: string; machines: RejoinMachine[] };
 
@@ -104,11 +113,41 @@ export class CloudTransfer {
     const pieceBytes = b.pieceBytes;
     if (runId === undefined || typeof pieceBytes !== "number" || pieceBytes < 1) throw new CloudUnreached("fleetd cloud answered the import's start in a way this workspace doesn't understand");
     const migrations = Array.isArray(b.migrations) && b.migrations.every((m) => typeof m === "string") ? (b.migrations as string[]) : undefined;
-    return { runId, pieceBytes, ...(typeof b.maxBytes === "number" ? { maxBytes: b.maxBytes } : {}), ...(migrations ? { migrations } : {}) };
+    return { runId, pieceBytes, ...(typeof b.maxBytes === "number" ? { maxBytes: b.maxBytes } : {}), ...(migrations ? { migrations } : {}), ...(b.direct === true ? { direct: true } : {}) };
   }
 
   async put(runId: string, n: number, bytes: Uint8Array): Promise<void> {
     await this.call("PUT", `/transfer/v1/imports/${runId}/${n}`, { body: bytes, ms: PIECE_MS });
+  }
+
+  /** The address the n-th piece is PUT to in the cloud's store, for exactly `bytes` bytes. */
+  async pieceUrl(runId: string, n: number, bytes: number): Promise<string> {
+    const url = str(record(await this.call("POST", `/transfer/v1/imports/${runId}/${n}/url`, { json: { bytes } })).url);
+    let parsed: URL | undefined;
+    try {
+      parsed = url === undefined ? undefined : new URL(url);
+    } catch {
+      parsed = undefined;
+    }
+    if (parsed === undefined || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) throw new CloudUnreached("fleetd cloud answered a piece's address in a way this workspace doesn't understand");
+    return parsed.href;
+  }
+
+  /** The piece's bytes, to the address `pieceUrl` gave: the store's own answer, so any miss is one to try again. */
+  async store(url: string, bytes: Uint8Array): Promise<void> {
+    let response: Response;
+    try {
+      response = await this.fetch(url, { method: "PUT", body: bytes, redirect: "error", signal: AbortSignal.timeout(PIECE_MS) });
+    } catch (error) {
+      throw new CloudUnreached((error as Error).message);
+    }
+    await response.body?.cancel().catch(() => {});
+    if (!response.ok) throw new CloudUnreached(`the cloud's store answered HTTP ${response.status}`);
+  }
+
+  /** The piece is in the store whole: the cloud checks its size there, then counts it. */
+  async pieceDone(runId: string, n: number, bytes: number): Promise<void> {
+    await this.call("POST", `/transfer/v1/imports/${runId}/${n}/done`, { json: { bytes } });
   }
 
   async start(runId: string, passphrase: string): Promise<void> {
@@ -126,7 +165,9 @@ export class CloudTransfer {
     if (state === undefined) throw new CloudUnreached("fleetd cloud answered the import's state in a way this workspace doesn't understand");
     const e = record(b.error);
     const error = str(e.message) === undefined ? undefined : { code: str(e.code) ?? "", message: str(e.message)!, ...(str(e.fix) ? { fix: str(e.fix)! } : {}), ...(str(e.reason) ? { reason: str(e.reason)! } : {}) };
-    return { state, ...(b.summary !== undefined ? { summary: record(b.summary) } : {}), ...(error ? { error } : {}) };
+    const p = record(b.progress);
+    const progress = typeof p.step === "string" && typeof p.done === "number" && typeof p.total === "number" ? { step: p.step, done: p.done, total: p.total } : undefined;
+    return { state, ...(b.summary !== undefined ? { summary: record(b.summary) } : {}), ...(error ? { error } : {}), ...(progress ? { progress } : {}) };
   }
 
   private rejoinOf(json: unknown): Rejoin {
