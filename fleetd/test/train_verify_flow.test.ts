@@ -150,25 +150,31 @@ test("a check red on the base that passes its one re-run is a flake: nothing is 
 
 /**
  * A kit whose `ci` is red on main's merged commit, its job's log naming the failing tests `first`, and red again on the
- * train's re-run of that job, naming `again` (its log's whole text when a string). Green before it. With `gate`, a job
- * `check` of the same workflow run reports `ci`'s result, listed first, its log naming no test.
+ * train's re-run of that job, naming `again` (its log's whole text when a string; green on it for `pass`). Green before
+ * it. With `other`, a second job of the same workflow run is red on both runs, its log naming no test, listed first:
+ * `gate` reports `ci`'s result, so it starts once `ci` finished; `lint` fails on its own, beside `ci`.
  */
-function rerunKit(first: string[], again: string[] | string, gate = false): Kit {
+function rerunKit(first: string[], again: string[] | string, other?: "gate" | "lint"): Kit {
   const k = kit(() => false);
   const runs = k.gh.runs!;
   const bun = (tests: string[]) => tests.map((n) => `(fail) ${n} [5132.00ms]`).join("\n");
+  const name = other === "gate" ? "check" : "lint";
+  const [ciDone, gateStarts] = ["2026-10-17T09:06:00Z", "2026-10-17T09:06:04Z"];
   k.gh.runs = (sha) => {
     const [r] = runs(sha) as Record<string, unknown>[];
     const id = r!.id as number;
     const job = (j: number, name = "ci", conclusion = "failure") => ({ ...r, id: j, name, conclusion, html_url: `https://github.com/${REPO}/actions/runs/${id}/job/${j}` });
+    const ci = (j: number, conclusion = "failure") => ({ ...job(j, "ci", conclusion), completed_at: ciDone });
+    const others = (j: number, conclusion = "failure") => (other === undefined ? [] : [{ ...job(j, name, conclusion), started_at: other === "gate" ? gateStarts : BEFORE }]);
     const onMain = gitOut(k.origin, ["rev-parse", "main"]) === gitOut(k.origin, ["rev-parse", sha]);
-    if (!onMain || !has(k, sha, "a.txt")) return gate ? [job(id + 300, "check", "success"), r!] : [r!];
+    if (!onMain || !has(k, sha, "a.txt")) return [...others(id + 300, "success"), r!];
     k.gh.jobLogs.set(id, `##[group]Run bun test\n${bun(first)}\n##[error]Process completed with exit code 1.`);
-    k.gh.jobLogs.set(id + 700, typeof again === "string" ? again : `${bun(again)}\n##[error]Process completed with exit code 1.`);
-    for (const g of [id + 300, id + 800]) k.gh.jobLogs.set(g, "##[error]a part of ci failed\n##[error]Process completed with exit code 1.");
-    const reran = k.gh.failedReruns.includes(id);
-    const gates = !gate ? [] : reran ? [job(id + 300, "check"), job(id + 800, "check")] : [job(id + 300, "check")];
-    return [...gates, ...(reran ? [job(id), job(id + 700)] : [job(id)])];
+    if (again !== "pass") k.gh.jobLogs.set(id + 700, typeof again === "string" ? again : `${bun(again)}\n##[error]Process completed with exit code 1.`);
+    const own = other === "gate" ? "##[error]a part of ci failed" : "src/a.ts(3,1): error TS2304: Cannot find name 'x'.";
+    for (const g of [id + 300, id + 800]) k.gh.jobLogs.set(g, `${own}\n##[error]Process completed with exit code 1.`);
+    if (!k.gh.failedReruns.includes(id)) return [...others(id + 300), ci(id)];
+    const green = again === "pass" ? "success" : "failure";
+    return [...others(id + 300), ...others(id + 800, other === "gate" ? green : "failure"), ci(id), ci(id + 700, green)];
   };
   return k;
 }
@@ -190,16 +196,21 @@ async function mergeOne(k: Kit): Promise<string[]> {
   return logged;
 }
 
-test("a test that fails once on the base, its re-run red with no test failing again, is flaky: nothing reverted, no order", async () => {
-  // A slow runner: a timeout first, then a runner lost on the re-run, the test itself passing.
-  const k = rerunKit(["breaker_follow > three agents dying on a machine"], "##[error]The runner has received a shutdown signal.");
-  const logged = await mergeOne(k);
+test("a test that fails once under a gate job, green on the re-run of the run's failed jobs, is a flake: nothing reverted, no order", async () => {
+  // The gate `check` reports `ci`; both go again as one, so the gate never re-runs alone, red with no test run again.
+  const k = rerunKit(["breaker_follow > three agents dying on a machine"], "pass", "gate");
+  await mergeOne(k);
+  expect(k.gh.reruns).toEqual([]);
   expect(k.gh.reverted).toEqual([]);
   expect(k.host.orders).toEqual([]);
   expect(k.host.wakes.filter((w) => w.includes("reverted:"))).toEqual([]);
-  const flaky = logged.filter((l) => l.includes("is flaky, not reverted"));
-  expect(flaky).toHaveLength(1);
-  expect(flaky[0]).toContain("three agents dying on a machine failed, then no named test on its re-run");
+});
+
+test("a test that fails once, its re-run red naming no test (a lost runner), counts as repeated: reverted", async () => {
+  const k = rerunKit(["breaker_follow > three agents dying on a machine"], "##[error]The runner has received a shutdown signal.");
+  const logged = await mergeOne(k);
+  expect(k.gh.reverted).toEqual([1]);
+  expect(logged.some((l) => l.includes("flaky"))).toBe(false);
 });
 
 test("the same test failing on the base and on its re-run, green before the merge, is reverted as before", async () => {
@@ -223,7 +234,7 @@ test("a different test failing on each run of the base is flaky: nothing reverte
 
 test("a gate job red on the base with its shard, a different test failing on each run, is flaky: nothing reverted", async () => {
   // The gate `check` names no test; the shard it reports names breaker_follow, then cap_pause. Both re-run as one.
-  const k = rerunKit(["breaker_follow > three agents dying on a machine"], ["cap_pause > pauses at the cap"], true);
+  const k = rerunKit(["breaker_follow > three agents dying on a machine"], ["cap_pause > pauses at the cap"], "gate");
   const logged = await mergeOne(k);
   expect(k.gh.reruns).toEqual([]);
   expect(k.gh.reverted).toEqual([]);
@@ -232,10 +243,25 @@ test("a gate job red on the base with its shard, a different test failing on eac
 });
 
 test("a gate job red on the base with its shard, the same test failing again, is reverted as before", async () => {
-  const k = rerunKit(["cap_pause > pauses at the cap"], ["cap_pause > pauses at the cap"], true);
+  const k = rerunKit(["cap_pause > pauses at the cap"], ["cap_pause > pauses at the cap"], "gate");
   await mergeOne(k);
   expect(k.gh.reverted).toEqual([1]);
   expect(k.host.wakes.filter((w) => w.includes("reverted:"))).toHaveLength(1);
+});
+
+test("a lint job red on both runs beside a test job that flaked once is a real failure: reverted", async () => {
+  const k = rerunKit(["breaker_follow > three agents dying on a machine"], "pass", "lint");
+  const logged = await mergeOne(k);
+  expect(k.gh.reverted).toEqual([1]);
+  expect(logged.some((l) => l.includes("lint on") && l.includes("flaky"))).toBe(false);
+});
+
+test("a lint job red on both runs beside a test job failing a different test each run: lint is no gate of it, so reverted", async () => {
+  // Lint ran beside the tests, not after them: their flake doesn't explain it.
+  const k = rerunKit(["breaker_follow > three agents dying on a machine"], ["cap_pause > pauses at the cap"], "lint");
+  const logged = await mergeOne(k);
+  expect(k.gh.reverted).toEqual([1]);
+  expect(logged.some((l) => l.includes("lint on") && l.includes("flaky"))).toBe(false);
 });
 
 test("a base that requires branches up to date: a PR behind it goes again, rebased, and never counts as failed", async () => {

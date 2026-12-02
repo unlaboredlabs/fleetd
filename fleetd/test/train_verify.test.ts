@@ -82,7 +82,8 @@ test("a flaky failure is one line naming its tests", () => {
   const line = flakyLine("test", "acme/storefront", "c".repeat(40), ["a > times out"], ["b > no such frame"]);
   expect(line.split("\n")).toHaveLength(1);
   expect(line).toContain("a > times out failed, then b > no such frame on its re-run");
-  expect(flakyLine("test", "acme/storefront", "c".repeat(40), ["a > times out"], [])).toContain("then no named test");
+  // A gate job's shard green on its re-run: nothing failed again.
+  expect(flakyLine("check", "acme/storefront", "c".repeat(40), ["a > times out"], [])).toContain("a > times out failed, then none on its re-run");
 });
 
 test("a check's newest run reads as green, red, pending, cancelled or none", () => {
