@@ -152,29 +152,36 @@ test("a check red on the base that passes its one re-run is a flake: nothing is 
  * A kit whose `ci` is red on main's merged commit, its job's log naming the failing tests `first`, and red again on the
  * train's re-run of that job, naming `again` (its log's whole text when a string; green on it for `pass`). Green before
  * it. With `other`, a second job of the same workflow run is red on both runs, its log naming no test, listed first:
- * `gate` reports `ci`'s result, so it starts once `ci` finished; `lint` fails on its own, beside `ci`.
+ * `gate` (`check`) reports `ci`'s result, its job `needs: ci` in the workflow file (unless `noFile`); `lint` fails on
+ * its own, beside `ci`.
  */
-function rerunKit(first: string[], again: string[] | string, other?: "gate" | "lint"): Kit {
+function rerunKit(first: string[], again: string[] | string, other?: "gate" | "lint", noFile = false): Kit {
   const k = kit(() => false);
   const runs = k.gh.runs!;
   const bun = (tests: string[]) => tests.map((n) => `(fail) ${n} [5132.00ms]`).join("\n");
   const name = other === "gate" ? "check" : "lint";
-  const [ciDone, gateStarts] = ["2026-10-17T09:06:00Z", "2026-10-17T09:06:04Z"];
+  const path = ".github/workflows/ci.yml";
+  if (!noFile) {
+    const needs = other === "gate" ? "\n    needs: ci" : "";
+    const steps = "\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun test";
+    k.commitMain({ [path]: `on: [push, pull_request]\njobs:\n  ci:${steps}\n  ${name}:${needs}${steps}\n` });
+  }
   k.gh.runs = (sha) => {
     const [r] = runs(sha) as Record<string, unknown>[];
     const id = r!.id as number;
     const job = (j: number, name = "ci", conclusion = "failure") => ({ ...r, id: j, name, conclusion, html_url: `https://github.com/${REPO}/actions/runs/${id}/job/${j}` });
-    const ci = (j: number, conclusion = "failure") => ({ ...job(j, "ci", conclusion), completed_at: ciDone });
-    const others = (j: number, conclusion = "failure") => (other === undefined ? [] : [{ ...job(j, name, conclusion), started_at: other === "gate" ? gateStarts : BEFORE }]);
-    const onMain = gitOut(k.origin, ["rev-parse", "main"]) === gitOut(k.origin, ["rev-parse", sha]);
+    const others = (j: number, conclusion = "failure") => (other === undefined ? [] : [job(j, name, conclusion)]);
+    const head = gitOut(k.origin, ["rev-parse", sha])!;
+    k.gh.workflowRuns.set(id, { id, workflow_id: 1, path, head_sha: head, html_url: `https://github.com/${REPO}/actions/runs/${id}` });
+    const onMain = gitOut(k.origin, ["rev-parse", "main"]) === head;
     if (!onMain || !has(k, sha, "a.txt")) return [...others(id + 300, "success"), r!];
     k.gh.jobLogs.set(id, `##[group]Run bun test\n${bun(first)}\n##[error]Process completed with exit code 1.`);
     if (again !== "pass") k.gh.jobLogs.set(id + 700, typeof again === "string" ? again : `${bun(again)}\n##[error]Process completed with exit code 1.`);
     const own = other === "gate" ? "##[error]a part of ci failed" : "src/a.ts(3,1): error TS2304: Cannot find name 'x'.";
     for (const g of [id + 300, id + 800]) k.gh.jobLogs.set(g, `${own}\n##[error]Process completed with exit code 1.`);
-    if (!k.gh.failedReruns.includes(id)) return [...others(id + 300), ci(id)];
+    if (!k.gh.failedReruns.includes(id)) return [...others(id + 300), job(id)];
     const green = again === "pass" ? "success" : "failure";
-    return [...others(id + 300), ...others(id + 800, other === "gate" ? green : "failure"), ci(id), ci(id + 700, green)];
+    return [...others(id + 300), ...others(id + 800, other === "gate" ? green : "failure"), job(id), job(id + 700, "ci", green)];
   };
   return k;
 }
@@ -242,6 +249,13 @@ test("a gate job red on the base with its shard, a different test failing on eac
   expect(logged.some((l) => l.includes("check on") && l.includes("is flaky, not reverted"))).toBe(true);
 });
 
+test("a gate job whose workflow file can't be read stands on its own: red twice, reverted", async () => {
+  const k = rerunKit(["breaker_follow > three agents dying on a machine"], ["cap_pause > pauses at the cap"], "gate", true);
+  const logged = await mergeOne(k);
+  expect(k.gh.reverted).toEqual([1]);
+  expect(logged.some((l) => l.includes("check on") && l.includes("flaky"))).toBe(false);
+});
+
 test("a gate job red on the base with its shard, the same test failing again, is reverted as before", async () => {
   const k = rerunKit(["cap_pause > pauses at the cap"], ["cap_pause > pauses at the cap"], "gate");
   await mergeOne(k);
@@ -257,7 +271,7 @@ test("a lint job red on both runs beside a test job that flaked once is a real f
 });
 
 test("a lint job red on both runs beside a test job failing a different test each run: lint is no gate of it, so reverted", async () => {
-  // Lint ran beside the tests, not after them: their flake doesn't explain it.
+  // Lint needs no job in its workflow file: the tests' flake doesn't explain it.
   const k = rerunKit(["breaker_follow > three agents dying on a machine"], ["cap_pause > pauses at the cap"], "lint");
   const logged = await mergeOne(k);
   expect(k.gh.reverted).toEqual([1]);

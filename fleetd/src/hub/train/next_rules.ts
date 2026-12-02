@@ -231,15 +231,34 @@ export function jobFiles(files: [string, string][]): [string, string[]][] {
     if (!jobs) continue;
     const names: string[] = [];
     for (const [id, raw] of Object.entries(jobs)) {
-      const job = obj(raw) ?? {};
-      const base = str(job.name) ?? id;
-      const matrix = obj(job.strategy)?.matrix !== undefined;
-      const name = job.uses !== undefined ? `${base} / \${{ job }}` : matrix && !base.includes("${{") ? `${base} (\${{ matrix }})` : base;
+      const name = jobCheck(id, raw);
       if (!names.includes(name)) names.push(name);
     }
     out.push([path, names]);
   }
   return out;
+}
+
+/** The check job `id` (its YAML `raw`) reports, as a pattern `gatedName` reads. */
+function jobCheck(id: string, raw: unknown): string {
+  const job = obj(raw) ?? {};
+  const base = str(job.name) ?? id;
+  const matrix = obj(job.strategy)?.matrix !== undefined;
+  return job.uses !== undefined ? `${base} / \${{ job }}` : matrix && !base.includes("${{") ? `${base} (\${{ matrix }})` : base;
+}
+
+/**
+ * The checks of the jobs that the job reporting check `name` in workflow file `text` `needs`, as patterns `gatedName`
+ * reads; undefined when the file can't be read or no job of it reports `name`.
+ */
+export function neededBy(text: string, name: string): string[] | undefined {
+  const jobs = obj(obj(parseYaml(text))?.jobs);
+  if (!jobs) return undefined;
+  const found = Object.entries(jobs).find(([id, raw]) => gatedName(jobCheck(id, raw), name));
+  if (!found) return undefined;
+  const raw = obj(found[1])?.needs;
+  const needs = typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw.filter((n): n is string => typeof n === "string") : [];
+  return needs.filter((n) => n in jobs).map((n) => jobCheck(n, jobs[n]));
 }
 
 /** How a job's `if:` skips it on the train's batch PR, spaces left out. */

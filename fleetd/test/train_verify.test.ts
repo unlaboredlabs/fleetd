@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import type { CheckRun } from "../src/hub/train/github.ts";
 import { CI_AT_ONCE, ciAtOnce, parse } from "../src/hub/train/settings.ts";
 import { bisect, type Culprit, flakyLine, leadLine, repeated, revertBody, type Seen, seenOf, writerText } from "../src/hub/train/verify.ts";
+import { gatedName, neededBy } from "../src/hub/train/next_rules.ts";
 import { deliberate } from "../src/hub/train/reverts.ts";
 import { behind, NONE, required, upToDateFrom, upToDateLine, withoutUpToDate } from "../src/hub/train/up_to_date.ts";
 
@@ -76,6 +77,27 @@ test("a failure repeats when a test the first red run named fails again on the r
   // The first run named none (a build or lint failure): only its failing again is there to confirm, as before.
   expect(repeated([], ["a > times out"])).toBeUndefined();
   expect(repeated([], [])).toBeUndefined();
+});
+
+test("a gate job's needs come from its workflow file, as the checks they report", () => {
+  const yml = [
+    "on: [push]",
+    "jobs:",
+    "  part:",
+    "    name: ci (tests ${{ matrix.shard }}/6)",
+    "    strategy: { matrix: { shard: [1, 2, 3, 4, 5, 6] } }",
+    "    runs-on: ubuntu-latest",
+    "    steps: [{ run: bun test }]",
+    "  lint: { runs-on: ubuntu-latest, steps: [{ run: bun run lint }] }",
+    "  check: { needs: [part, missing], runs-on: ubuntu-latest, steps: [{ run: exit 1 }] }",
+  ].join("\n");
+  const needs = neededBy(yml, "check")!;
+  expect(needs.some((n) => gatedName(n, "ci (tests 6/6)"))).toBe(true);
+  expect(needs.some((n) => gatedName(n, "lint"))).toBe(false);
+  expect(neededBy(yml, "lint")).toEqual([]);
+  // No job reports it, or the file isn't YAML: unknown, and the check stands on its own.
+  expect(neededBy(yml, "deploy")).toBeUndefined();
+  expect(neededBy("jobs: [", "check")).toBeUndefined();
 });
 
 test("a flaky failure is one line naming its tests", () => {
