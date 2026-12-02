@@ -15,9 +15,7 @@ export interface ReplyTarget {
 
 export interface BubbleActions {
   readonly project: ProjectRef;
-  /** The lead's message whose questions you may skip (Not needed), when it waits on questions. */
-  readonly skips?: string | undefined;
-  /** Sends words to the lead as you (an ask's button, Not needed). */
+  /** Sends words to the lead as you (an ask's button). */
   readonly send: (text: string) => void;
   /** Puts the bubble over the box: what you write next answers it. */
   readonly reply: (target: ReplyTarget) => void;

@@ -686,11 +686,6 @@ span.changeUndo {
   outline-offset: 2px;
   border-radius: var(--radius-sm);
 }
-/* Not needed, under the questions the lead waits on: a small secondary button, a step under the bubbles, on their edge. */
-.skip {
-  display: flex;
-  padding-top: var(--space-1);
-}
 .attachments {
   display: flex;
   flex-wrap: wrap;

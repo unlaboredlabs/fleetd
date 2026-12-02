@@ -2,7 +2,7 @@
 // What there is to look at, in the top bar after the chat's title: a message the lead nudged you about. "1 to look
 // at" with its reason, below what the lead waits on you for; Show goes to it, marks it and clears it as seen; Dismiss
 // clears it; kept in view for a moment while the window has focus, it is seen too. Questions the lead waits on hide
-// with the bar's × until it asks again, and Not needed under them skips them.
+// with the bar's × until it asks again.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -83,13 +83,10 @@ const settle = async () => {
 
 /** What the chat asked the hub to clear: message id, and whether dismissed. */
 let clears: { messageId: string; dismissed?: boolean }[] = [];
-/** The words the chat sent. */
-let sends: string[] = [];
 
 /** The chat with `messages` and chat state `state`, the project's Status row `row`; `say` tells it a new chat state. */
 const mount = async (messages: ChatMessage[], state: Partial<ProjectChatState>, row: Record<string, unknown> = {}) => {
   clears = [];
-  sends = [];
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const base = { projectRef: project, needsYou: false, leadWorking: false, lastSeq: messages.at(-1)?.seq ?? 0 };
   const page = { messages, moreBefore: false, moreAfter: false, state: { ...base, ...state } };
@@ -97,7 +94,6 @@ const mount = async (messages: ChatMessage[], state: Partial<ProjectChatState>, 
   const hub: HubApi = {
     call: (tool, input) => {
       if (tool === "chat_nudge_clear") clears.push(input as (typeof clears)[number]);
-      if (tool === "chat_send") sends.push((input as { text: string }).text);
       const sent = tool === "chat_send" ? { message: msg(99, { author: "human", text: (input as { text: string }).text }) } : undefined;
       const output = tool === "chat_history" ? page : tool === "status_get" ? rows : tool === "requests_list" ? { requests: [] } : (sent ?? { ok: true });
       return Promise.resolve({ ok: true, output });
@@ -254,8 +250,6 @@ it("hides the questions it waits on with its ×, across a restart, until the lea
   act(() => hide()?.click());
   await settle();
   expect(host.querySelector("[data-attention]")).toBeNull();
-  // Not needed stays under the questions themselves.
-  expect(host.textContent).toContain("Not needed, skip it");
 
   // Opened again (a restart), the bar still says nothing about them.
   act(() => root?.unmount());
@@ -274,22 +268,18 @@ it("has no × for an approval, which the lead can't go on without", async () => 
   await mount([gated], { needsYou: true });
   expect(line()).toContain("1 command to approve");
   expect(hide()).toBeNull();
-  expect(host.textContent).not.toContain("Not needed, skip it");
 });
 
-it("skips the questions with Not needed, which tells the lead in plain words", async () => {
+it("offers no Not needed under the questions it waits on", async () => {
   await mount([msg(1, { text: "1. Ship it today?" })], { needsYou: true });
-  const skip = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Not needed, skip it");
-  expect(skip).toBeDefined();
-  act(() => skip?.click());
-  await settle();
-  expect(sends).toEqual(["Not needed: skip that and go on without an answer."]);
+  expect(host.textContent).toContain("Ship it today?");
+  expect(host.textContent).not.toContain("Not needed");
 });
 
-it("puts Not needed inside an ask card, beside its own buttons, and nowhere under it", async () => {
+it("gives an ask card it waits on just its own buttons", async () => {
   const text = "Ready?\n\nX";
   await mount([msg(1, { text, parts: [{ start: 0, end: 6 }, { start: 8, end: 9, block: { v: 1, kind: "ask", question: "Merge both?" } }] })], { needsYou: true });
   const card = host.querySelector("[data-block=ask]");
-  expect([...(card?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Approve", "Deny", "Not needed, skip it"]);
-  expect([...host.querySelectorAll("button")].filter((b) => b.textContent === "Not needed, skip it")).toHaveLength(1);
+  expect([...(card?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Approve", "Deny"]);
+  expect(host.textContent).not.toContain("Not needed");
 });

@@ -10,7 +10,6 @@ import type { AttachmentRef, ChatAnswers, ChatClosed } from "../../../shared/con
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";
 import { useToolQuery } from "../../src/data/react";
-import { SKIP, SkipButton } from "./SkipButton";
 import { useSeen } from "../live";
 import {
   Button,
@@ -155,8 +154,6 @@ function BubbleLine(props: {
   worked?: string | undefined;
   /** And the order its run closed, which the stamp opens with the run. */
   closed?: ChatClosed | undefined;
-  /** An ask the lead waits on: Not needed goes in its card, beside its own buttons. */
-  skip?: (() => void) | undefined;
 }) {
   const { item, bubble, first, last, lead, mine } = props;
   const time = <span className={s.time}>{shortClock(item.at)}</span>;
@@ -243,7 +240,7 @@ function BubbleLine(props: {
           data-bubble={block ? bubble.block.kind : "text"}
           data-part={bubble.key}
         >
-          {block ? <Block block={bubble.block} answer={props.answer} skip={props.skip} /> : jumbo ? bubble.text.trim() : <Message text={bubble.text} project={actions?.project} blocks={blocks} />}
+          {block ? <Block block={bubble.block} answer={props.answer} /> : jumbo ? bubble.text.trim() : <Message text={bubble.text} project={actions?.project} blocks={blocks} />}
           {/* The reports its words link, each as its card: publishing one posts nothing in the chat by itself. */}
           {!block && !jumbo && !mine && actions !== undefined ? <LinkedReports project={actions.project} text={bubble.text} /> : null}
         </div>
@@ -286,8 +283,6 @@ function BubbleLine(props: {
     </div>
   );
 }
-
-export { SKIP } from "./SkipButton";
 
 /**
  * The lead texts opened in this window, by message id: a row the list drops and mounts again stays as it was. Nothing
@@ -352,10 +347,6 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
   // The chat's pictures, where the chat gives them, so the viewer steps on past this message's: read only while open.
   const chatPictures = useContext(ChatShotsContext);
   const via = viaOf(i);
-  // Not needed, for the questions the lead waits on: inside its last open ask card, else a quiet button under them.
-  const skippable = lead && !typing && actions !== undefined && actions.skips === i.id;
-  const skip = skippable ? () => actions.send(SKIP) : undefined;
-  const askAt = skippable ? bubbles.findLastIndex((b) => b.kind === "block" && b.block.kind === "ask" && r.answered?.[b.key] === undefined) : -1;
   const [viewing, setViewing] = useState<string | undefined>(undefined);
   // A text between this bot's lead and another's: one row until opened.
   const leadText = r.history ? undefined : leadTextLabel(i.message);
@@ -427,16 +418,10 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
                 receipt={mine && n === bubbles.length - 1 ? mineLatest : undefined}
                 worked={n === bubbles.length - 1 ? r.worked : undefined}
                 closed={n === bubbles.length - 1 ? i.message?.closed : undefined}
-                skip={n === askAt ? skip : undefined}
               />,
             ];
           })
         )}
-        {skip !== undefined && askAt === -1 && !folded ? (
-          <div className={cx(s.skip, tail.className)} style={tail.style}>
-            <SkipButton skip={skip} size="sm" />
-          </div>
-        ) : null}
         {files && actions !== undefined && !folded ? (
           <div className={cx(s.attachments, tail.className)} style={tail.style}>
             {i.attachments.map((a) => (

@@ -4,11 +4,9 @@
 import type { AskBlock } from "../../../../shared/contracts";
 import { Button, Text } from "../../../ui";
 import { useBubbleActions } from "../actions";
-import { SkipButton } from "../SkipButton";
 import b from "./blocks.module.css";
 
-/** `skip`: the lead waits on it, so Not needed sits at the end of its buttons (Bubble.tsx SkipButton). */
-export function Ask({ ask, answer, skip }: { ask: AskBlock; answer: string | undefined; skip?: (() => void) | undefined }) {
+export function Ask({ ask, answer }: { ask: AskBlock; answer: string | undefined }) {
   const actions = useBubbleActions();
   const options = ask.options ?? ["Approve", "Deny"];
   return (
@@ -23,7 +21,6 @@ export function Ask({ ask, answer, skip }: { ask: AskBlock; answer: string | und
               {o}
             </Button>
           ))}
-          {skip !== undefined ? <SkipButton skip={skip} /> : null}
         </div>
       )}
     </div>
