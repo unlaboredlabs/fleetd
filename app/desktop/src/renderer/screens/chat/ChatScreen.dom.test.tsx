@@ -6,7 +6,7 @@ import type { MachineStatus, ProjectStatusRow } from "../../../shared/contracts"
 import { parseHash } from "../shell/routes";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
-import { AT, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
+import { AT, event, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { AppFrame, TopBar } from "../../ui/layout/Layout";
 import { leadLaneId } from "../../src/data/selectors";
@@ -109,6 +109,8 @@ const mount = async (
     if (lead !== undefined) send({ t: "live", frame: { at: AT, full: true, lanes: [lead] } });
   });
   for (let i = 0; i < 5; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
+  // What the hub says next.
+  return (frame: Parameters<typeof send>[0]) => act(() => send(frame));
 };
 
 const line = () => host.querySelector("[data-attention]")?.textContent ?? null;
@@ -269,6 +271,23 @@ it("shows Stop and the bot while your message waits; on the lead's own turns not
   expect(host.querySelector("[data-wake]")).toBeNull();
   expect(island()).toBeNull();
   expect(titleMenu()?.hasAttribute("data-disabled")).toBe(true);
+});
+
+// Seen on the cloud (2026-12-02): as a background turn ended, its last step ("Checking with fleetd"), held steady a
+// second past its end, showed over the composer alone and slid "Waiting on you" 78 px aside and back.
+it("draws nothing over the composer as the lead's own turn ends: its last step isn't held there", async () => {
+  layout();
+  const messages = [{ messageId: "m1", projectRef: project, seq: 1, author: "lead", state: "final", text: "Merged.", createdAt: AT }];
+  const reading = { activity: { kind: "read" as const, path: "src/checkout/summary.ts" }, since: AT };
+  const send = await mount({ state: "working" }, liveLane(leadLaneId(project), "working", { activity: reading }), { messages });
+  expect(island()).toBeNull();
+  send(event(2, "chat.waiting", { projectRef: project, needsYou: false, leadWorking: false, lastSeq: 1 }));
+  send({ t: "live", frame: { at: AT, full: true, lanes: [liveLane(leadLaneId(project), "idle")] } });
+  for (const ms of [0, 300, 1200]) {
+    await act(() => new Promise((done) => setTimeout(done, ms)));
+    expect(island(), `${String(ms)} ms after`).toBeNull();
+    expect(host.textContent, `${String(ms)} ms after`).not.toContain("summary.ts");
+  }
 });
 
 // The lead's report (2026-12-01): on a background turn in a bot whose agents had messaged each other, a lead glyph
