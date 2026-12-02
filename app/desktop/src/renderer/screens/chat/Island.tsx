@@ -44,15 +44,16 @@ export function Island({ project, warning }: { project: ProjectRef; warning: str
   const doing = useSteady(now, now ?? "", now === undefined || now === "thinking" || now === "working");
   // The lead at its turn: while your message waits the bot in the reply's place says it (WakeRow.tsx), and on its own
   // turns (an agent's news, an automation) only its avatar by its name in the title does, never anything over the
-  // composer that comes and goes with each. So nothing here says it, the step in words included.
+  // composer that comes and goes with each. So nothing here says it, the step in words included, nor the last step held
+  // steady a second past a turn's end (seen on the cloud: "Checking with fleetd" over the composer as a turn ended).
   const waking = wakeShown(useWake(projectKey(project)));
-  const step = waking || doing === undefined || BARE.has(doing) ? undefined : sentenceCase(doing);
+  const own = useOwnTurnIn(projectKey(project));
+  const step = !own || waking || doing === undefined || BARE.has(doing) ? undefined : sentenceCase(doing);
   // The lead's glyph only offline, with the composer's Stop held on your turn: its last known work, still. Live, the
   // bot in the reply's place says your turn and the title's avatar the lead's own, so no glyph comes and goes here with
   // each turn, nor moves what needs you beside it. The agents' DMs are in the card whenever it opens (agents at work, a
   // red main) and always in Activity's DMs.
   const atWork = useData(selectLeadAtWork(projectKey(project)));
-  const own = useOwnTurnIn(projectKey(project));
   const dms = countWords(useDmTotal(project));
   const lead = atWork === "held" && own && step === undefined && strip === undefined;
   // The card has something to show: the agents, main's reason or the agents' DMs. Without, the island is no button.

@@ -180,7 +180,7 @@ const moment = (base: Fixture, name: string, note: string, lane: (iso: (ms: numb
   return f;
 };
 
-/** The lead's background turns in wake-quiet, ms after the chat opens: when each starts and ends. */
+/** The lead's background turns in wake-quiet, ms after the chat opens: when each starts and ends, a step read midway. */
 export const QUIET_TURNS: readonly (readonly [number, number])[] = [
   [1_500, 2_700],
   [4_000, 4_300],
@@ -212,6 +212,10 @@ const quiet = (base: Fixture, name: string, note: string, asks = false): Fixture
   for (const [from, to] of QUIET_TURNS) {
     f.later(from, "event", turn(true, from));
     f.later(from, "live", frame({ status: "working", activity: { activity: { kind: "thinking" }, since: iso(from) } }, from));
+    // A step in words before it ends, as most turns have (the cloud's "Checking with fleetd"): never held over the
+    // composer past the turn's end.
+    const step = Math.round((from + to) / 2);
+    f.later(step, "live", frame({ status: "working", activity: { activity: { kind: "read", path: "src/checkout/summary.ts" }, since: iso(step) } }, step));
     f.later(to, "event", turn(false, to));
     f.later(to, "live", frame({ status: "idle" }, to));
   }
