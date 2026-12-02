@@ -10,6 +10,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { CloudUpload } from "lucide-react";
 import { useEffect, useState } from "react";
+import { closeMove, openMove, useMoveOpen } from "./moveOpen";
 import type { HubMove, HubMoveMachine } from "../../../shared/contracts";
 import type { MoveTakes, MoveTarget } from "../../../shared/cloud";
 import { HUB_PAGES } from "../../../shared/settingsPages";
@@ -34,28 +35,40 @@ function useMove(fast: boolean, enabled = true): { move: HubMove | undefined; re
 }
 
 /**
- * The last row of Settings' Workspace group, where a cloud team's Delete workspace is: only on a self-hosted hub this
- * build can move to fleetd cloud. It opens the sheet, which stays while it's open, even when the row's read blinks (a
- * reconnect resets it): it says how the move ends.
+ * Whether Move to the cloud is offered here: on a self-hosted hub this build can move to fleetd cloud, which serves
+ * the move, to an owner or admin (`administers`; the row is in their Workspace group alone). Its row and Settings
+ * search's option show only then.
  */
-export function MoveItem({ className, iconClassName, labelClassName }: { className: string | undefined; iconClassName: string | undefined; labelClassName: string | undefined }) {
+export function useMoveShown(administers = true): HubMove | undefined {
   const hub = useHub();
   const { state } = useCloud();
-  const [open, setOpen] = useState(false);
-  const { move } = useMove(false, state.available && hub.cloud !== true);
-  const row = state.available && hub.cloud !== true && move !== undefined;
-  if (!row && !open) return null;
+  const offered = administers && state.available && hub.cloud !== true;
+  const { move } = useMove(false, offered);
+  return offered ? move : undefined;
+}
+
+/**
+ * The last row of Settings' Workspace group, where a cloud team's Delete workspace is, while the move is offered
+ * (useMoveShown). It opens the sheet, as Settings search's Move to the cloud does (moveOpen.ts), which stays while it's
+ * open, even when the row's read blinks (a reconnect resets it): it says how the move ends.
+ */
+export function MoveItem({ className, iconClassName, labelClassName }: { className: string | undefined; iconClassName: string | undefined; labelClassName: string | undefined }) {
+  const open = useMoveOpen();
+  const move = useMoveShown();
+  // Settings closed, or the index gone for a search's results, takes the sheet with it.
+  useEffect(() => closeMove, []);
+  if (move === undefined && !open) return null;
   return (
     <>
-      {row ? (
-        <button type="button" className={className} data-move={move.phase} onClick={() => setOpen(true)}>
+      {move !== undefined ? (
+        <button type="button" className={className} data-move={move.phase} onClick={openMove}>
           <span className={iconClassName} aria-hidden>
             <CloudUpload />
           </span>
           <span className={labelClassName}>{HUB_PAGES.move}</span>
         </button>
       ) : null}
-      {open ? <MoveSheet onClose={() => setOpen(false)} /> : null}
+      {open ? <MoveSheet onClose={closeMove} /> : null}
     </>
   );
 }

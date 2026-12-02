@@ -96,10 +96,11 @@ export const hasStart = (hub: { readonly cloud?: boolean | undefined; readonly c
  */
 export const startsHere = (hub: { readonly cloud?: boolean | undefined; readonly codePaired?: true | undefined }): boolean => hasStart(hub) || hub.cloud !== true;
 
-/** Where Get started is for this team. */
-export const startScreen = (hub: string): Screen => ({
+/** Where Get started is for this team; `again`, opened again from Settings' Setup guide, so it stays once done. */
+export const startScreen = (hub: string, again = false): Screen => ({
   id: "start",
   sample: null,
+  ...(again ? { again: true as const } : {}),
   at: hub,
 });
 

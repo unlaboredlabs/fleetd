@@ -171,8 +171,11 @@ type ScreenOf =
   | { readonly id: "onboarding"; readonly hub: string | null; readonly code: string | null }
   /** The hub admin's setup: the welcome, one step open, or the end. */
   | { readonly id: "setup"; readonly view: string | null }
-  /** Get started, fleetd cloud's first run (screens/start); `sample` shows one of its sample views. */
-  | { readonly id: "start"; readonly sample: string | null }
+  /**
+   * Get started, fleetd cloud's first run (screens/start); `sample` shows one of its sample views. `again`: opened
+   * again from Settings' Setup guide, so it stays (every step done) once nothing is left, where it would go home.
+   */
+  | { readonly id: "start"; readonly sample: string | null; readonly again?: true }
   /** One session in a window of its own (the pop-out, for taking over); the main window shows it in the panel. */
   | { readonly id: "session"; readonly project: ProjectKey; readonly session: string };
 
@@ -294,7 +297,7 @@ const screenOf = (parts: ReadonlyArray<string>, query: URLSearchParams): ScreenO
     case "setup":
       return { id: "setup", view: a ?? null };
     case "start":
-      return { id: "start", sample: query.get("sample") || null };
+      return { id: "start", sample: query.get("sample") || null, ...(query.get("again") === "1" ? { again: true as const } : {}) };
     default:
       // The removed surfaces (#/board, #/order, #/inbox, #/agents, #/prs, #/status) and anything unknown land on the home project.
       return HOME;
@@ -365,6 +368,7 @@ export const toHash = (screen: Screen): string => {
     if (screen.code !== null) query.set("code", screen.code);
   }
   if (screen.id === "start" && screen.sample !== null) query.set("sample", screen.sample);
+  if (screen.id === "start" && screen.again === true) query.set("again", "1");
   if (screen.id === "factory" && screen.project !== null) query.set("project", `${screen.project.machineId}/${screen.project.projectId}`);
   if (screen.id === "settings") {
     if (screen.prompt !== undefined) query.set("prompt", screen.prompt);

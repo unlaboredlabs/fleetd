@@ -152,7 +152,7 @@ export const useWorkMark = (): HubMark | null => {
  * all well or connecting, its name above says enough.
  */
 export function HubLines() {
-  const lines = (startLeft: number) => <Lines startLeft={startLeft} />;
+  const lines = (startLeft: number | null) => <Lines startLeft={startLeft ?? 0} />;
   return (
     <Suspense fallback={lines(0)}>
       <StartLeft>{lines}</StartLeft>

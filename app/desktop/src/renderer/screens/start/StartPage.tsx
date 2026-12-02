@@ -2,7 +2,8 @@
 // one open at a time: a repo, a model (Claude or Antigravity, side by side), Start. A step done is its title and what it ended on, one still to come its
 // title alone. Nothing to read at rest but the open step's own words; a command only where nothing else can do it
 // (`claude setup-token` for a subscription, a computer of the person's own joining). Skip for now goes to the app; the
-// You menu keeps a quiet Finish setting up until no step is left.
+// You menu keeps a quiet Finish setting up until no step is left. Opened again with every step done, it says Back to
+// the app.
 import { settingsPath } from "../../../shared/settingsPages";
 import { Check, Plus, Search } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -19,6 +20,7 @@ import {
   repoWords,
   runReady,
   stepDone,
+  stepsLeft,
   stepsOf,
   type ClaudeStep,
   type ComputerStep,
@@ -115,7 +117,7 @@ export function StartPage({ view, actions = {} }: { view: StartView; actions?: S
         {/* Either way on is the app as it is, set up later: the You menu's Finish setting up comes back here. */}
         <div className={s.foot}>
           <Button variant="quiet" onClick={actions.onSkip}>
-            Skip for now
+            {stepsLeft(view) === 0 ? "Back to the app" : "Skip for now"}
           </Button>
         </div>
       </div>

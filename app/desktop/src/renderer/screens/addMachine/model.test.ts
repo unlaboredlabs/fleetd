@@ -19,6 +19,9 @@ describe("Add machine's model", () => {
     for (const url of ["http://127.0.0.1:4797", "http://localhost:4790", "http://[::1]:4790", "http://0.0.0.0:4790"]) {
       expect(onlyHereLine(url)).toContain(`only at ${url}`);
     }
+    // Only `fleetd init --listen` changes the address: Machines shows it, read-only; Setup holds no settings.
+    expect(onlyHereLine("http://127.0.0.1:4797")).toContain("fleetd init --listen on the workspace's computer (Settings › Workspace › Machines shows where it listens)");
+    expect(onlyHereLine("http://127.0.0.1:4797")).not.toContain("Setup");
     expect(onlyHereLine("http://devbox.tailnet.ts.net:4790")).toBeUndefined();
     expect(onlyHereLine("http://100.101.102.103:4790")).toBeUndefined();
     expect(onlyHereLine("not a url")).toBeUndefined();

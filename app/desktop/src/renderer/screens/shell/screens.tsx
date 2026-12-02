@@ -93,6 +93,6 @@ function screenFor(screen: Screen): ReactNode {
     case "setup":
       return <SetupScreen view={screen.view} />;
     case "start":
-      return <StartScreen sample={screen.sample} />;
+      return <StartScreen sample={screen.sample} again={screen.again === true} />;
   }
 }

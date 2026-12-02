@@ -8,6 +8,7 @@ import {
   claudeStepOf,
   currentStep,
   defaultProvider,
+  goesHome,
   profilePlan,
   runsOnOf,
   startingDefault,
@@ -80,6 +81,15 @@ describe("steps", () => {
     expect(stepsLeft(SAMPLES.teammate)).toBe(1);
     expect(stepsLeft(SAMPLES["teammate-open"])).toBe(0);
     expect(stepsLeft({ ...SAMPLES.teammate, github: { at: "requested" } })).toBe(0);
+  });
+
+  it("goes home once an owner's steps are done, unless Settings' Setup guide opened it again", () => {
+    const done = { ...SAMPLES.start, start: { at: "made", name: "notes-api" } } as const;
+    expect(goesHome(done, false)).toBe(true);
+    expect(goesHome(done, true)).toBe(false);
+    expect(goesHome(SAMPLES.start, false)).toBe(false);
+    expect(goesHome(SAMPLES["teammate-open"], false)).toBe(false);
+    expect(goesHome(null, false)).toBe(false);
   });
 
   it("starts only where agents can run: fleetd's computers bought, or a computer of their own joined", () => {
