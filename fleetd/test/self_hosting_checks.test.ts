@@ -143,6 +143,37 @@ test("the daily copy: checked first, copied whole for this user only, the newest
   hub.db.close();
 });
 
+test("a sound database with a chat search index written to since the last check is not called damaged", async () => {
+  // The read workers' connections live as long as the workspace. On one that had read the chats' search index, FTS5's
+  // part of the check said "checksum mismatch" once the chat had written a message since, and no copy was made.
+  const home = scratch();
+  const now = { ms: Date.now() };
+  const hub = fileHub(home, now);
+  const dir = backupDir(hub.db.path!);
+  const day = (ms: number) => join(dir, `hub-${new Date(ms).toISOString().slice(0, 10)}.sqlite`);
+  // Today's copy is made: the check at start checks, and copies nothing.
+  mkdirSync(dir);
+  writeFileSync(day(now.ms), "today's copy");
+  const say = hub.db.conn.query("INSERT INTO chat_find (rowid, text, tags) VALUES (?1, ?2, 'bot:b1')");
+  say.run(1, "the first message");
+  const b = new Backups(hub);
+  await b.run();
+  expect(b.state.checked).toMatchObject({ ok: true, detail: "ok" });
+  say.run(2, "a message written after the check");
+  // A day on, the next copy is due.
+  now.ms += 25 * 3_600_000;
+  await b.runIfDue();
+  expect(b.state.checked).toMatchObject({ at: now.ms, ok: true, detail: "ok" });
+  expect(b.state.problem).toBeUndefined();
+  expect(copies(dir).map((x) => x.file)).toEqual([day(now.ms), day(now.ms - 25 * 3_600_000)]);
+  // The copy holds both messages, and is sound itself.
+  const copy = new Database(day(now.ms), { readonly: true });
+  expect(copy.query("SELECT rowid AS n FROM chat_find ORDER BY rowid").all()).toEqual([{ n: 1 }, { n: 2 }]);
+  expect(copy.query("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
+  copy.close();
+  hub.db.close();
+});
+
 test("a damaged database is never copied over the good copies", async () => {
   const home = scratch();
   const path = join(home, "hub.sqlite");

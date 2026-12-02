@@ -12,7 +12,8 @@ export type WireToolError = { code: ToolError["code"]; message: string; fix?: st
 
 export type ReadRequest =
   | { id: -1; path: string }
-  | { id: number; sql: string; params: SQLQueryBindings[] | Record<string, SQLQueryBindings> }
+  /** `fresh`: on a connection opened for this query alone, closed after it (HubDb.read). */
+  | { id: number; sql: string; params: SQLQueryBindings[] | Record<string, SQLQueryBindings>; fresh?: boolean }
   | { id: number; time: TimeJob }
   | { id: number; upkeep: UpkeepJob };
 export type ReadReply = { id: number; rows: unknown[] } | { id: number; output: unknown } | { id: number; error: string; tool?: WireToolError };
@@ -20,12 +21,19 @@ export type ReadReply = { id: number; rows: unknown[] } | { id: number; output: 
 declare const self: Worker;
 
 let conn: Database | undefined;
+let path: string | undefined;
+
+const open = (file: string) => {
+  const c = new Database(file, { readonly: true, strict: true });
+  c.run("PRAGMA busy_timeout = 5000");
+  return c;
+};
 
 self.onmessage = (event: MessageEvent<ReadRequest>) => {
   const request = event.data;
   if ("path" in request) {
-    conn = new Database(request.path, { readonly: true, strict: true });
-    conn.run("PRAGMA busy_timeout = 5000");
+    path = request.path;
+    conn = open(path);
     return;
   }
   try {
@@ -38,9 +46,14 @@ self.onmessage = (event: MessageEvent<ReadRequest>) => {
       postMessage({ id: request.id, output: upkeep(conn, request.upkeep) } satisfies ReadReply);
       return;
     }
-    const query = conn.query<unknown, SQLQueryBindings[]>(request.sql);
-    const rows = Array.isArray(request.params) ? query.all(...request.params) : query.all(request.params as never);
-    postMessage({ id: request.id, rows } satisfies ReadReply);
+    const c = request.fresh && path !== undefined ? open(path) : conn;
+    try {
+      const query = c.query<unknown, SQLQueryBindings[]>(request.sql);
+      const rows = Array.isArray(request.params) ? query.all(...request.params) : query.all(request.params as never);
+      postMessage({ id: request.id, rows } satisfies ReadReply);
+    } finally {
+      if (c !== conn) c.close();
+    }
   } catch (error) {
     const tool =
       error instanceof ToolError

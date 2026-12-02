@@ -48,8 +48,8 @@ export class Reader {
     }
   }
 
-  all<T>(sql: string, params: Params): Promise<T[]> {
-    return this.send((id) => ({ id, sql, params })) as Promise<T[]>;
+  all<T>(sql: string, params: Params, fresh = false): Promise<T[]> {
+    return this.send((id) => ({ id, sql, params, ...(fresh ? { fresh } : {}) })) as Promise<T[]>;
   }
 
   /** A Time read answered whole on a worker (time/reads.ts); a refusal comes back as its ToolError. */

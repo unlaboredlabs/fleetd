@@ -57,11 +57,13 @@ export class HubDb {
 
   /**
    * A long read on a read-only connection of its own, off the event loop. It sees what was committed when it starts
-   * (WAL). An in-memory database has no second connection, so it reads on the main one.
+   * (WAL). An in-memory database has no second connection, so it reads on the main one. `fresh` reads on a connection
+   * opened for this read alone, so nothing a long-lived connection keeps between reads sways it: the backup's check,
+   * whose FTS5 part says a sound search index is damaged on a connection that read it before it was written to.
    */
-  async read<T = Record<string, unknown>>(sql: string, params: Params = []): Promise<T[]> {
+  async read<T = Record<string, unknown>>(sql: string, params: Params = [], o: { fresh?: boolean } = {}): Promise<T[]> {
     const reader = this.readers();
-    return reader ? reader.all<T>(sql, params) : this.all<T>(sql, params);
+    return reader ? reader.all<T>(sql, params, o.fresh) : this.all<T>(sql, params);
   }
 
   /** The read workers, started on first use; none for an in-memory database, whose long reads run on the main one. */
