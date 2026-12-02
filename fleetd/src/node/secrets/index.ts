@@ -8,7 +8,7 @@ import { confine, runConfined } from "../cmd/index.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { headUtf16, scrubbedEnv } from "../util.ts";
 import type { GatedResult, GatedRun, SecretDeliver, SecretResult } from "../wire.ts";
-import { deliverOrderVar, orderVar, orderVarNames, ordersHolding } from "./env.ts";
+import { deliverOrderVar, orderVar, orderVarNames, ordersHolding, projectVar } from "./env.ts";
 import { fingerprintOf, writeAtomic } from "./files.ts";
 import { parseSecretSink } from "./sink.ts";
 
@@ -135,12 +135,17 @@ export function deliverSecret(frame: SecretDeliver, ctx: SecretsContext): Secret
 /** Whose approved command reads a secret: its bot and order, which may read that order's variables. */
 export type SecretReader = { projectId?: string; orderId?: string; envName?: string };
 
-/** A secret delivered to an `order:` sink: the reader's own order's variable, else why it can't have it. */
+/** A secret delivered to an `order:` sink, the reader's own order's variable, else its bot's variable of that name (a
+ * vault variable, already in the bot's agents' env); else why it can't have it. The order's comes first. */
 function orderSecret(secretKey: string, ctx: SecretsContext, reader: SecretReader): string {
   const name = reader.envName ?? secretEnvName(secretKey);
   const { projectId, orderId } = reader;
   if (name && projectId && orderId) {
     const value = orderVar(ctx.home, projectId, orderId, name);
+    if (value !== undefined) return value;
+  }
+  if (name && projectId) {
+    const value = projectVar(ctx.home, projectId, name, ctx.boxKey);
     if (value !== undefined) return value;
   }
   const holders = name && projectId ? ordersHolding(ctx.home, projectId, name).filter((o) => o !== orderId) : [];
@@ -166,8 +171,8 @@ function orderSecret(secretKey: string, ctx: SecretsContext, reader: SecretReade
   );
 }
 
-/** A delivered secret's value, read back from its sink, or for `reader` from its order's variables; throws why it
- * cannot be read. */
+/** A delivered secret's value, read back from its sink, or for `reader` from its order's or its bot's variables;
+ * throws why it cannot be read. */
 export function readSecret(secretKey: string, ctx: SecretsContext, reader: SecretReader = {}): string {
   let index: Record<string, SinkRecord>;
   try {
@@ -194,7 +199,7 @@ export function readSecret(secretKey: string, ctx: SecretsContext, reader: Secre
 export const APPROVED_RUN_ENV = "FLEETD_APPROVED_RUN";
 
 /** Runs one approved command like a `cmd_check`, each `secretEnv` value read from this node's sinks (or its own
- * order's variables) and injected into its environment, then scrubbed from the output. Always answers. */
+ * order's or bot's variables) and injected into its environment, then scrubbed from the output. Always answers. */
 export async function runGated(frame: GatedRun, ctx: SecretsContext): Promise<GatedResult> {
   const notRun = (error: string): GatedResult => ({ id: frame.id, exitCode: null, outputTail: "", timedOut: false, error: head(error) });
   const env = scrubbedEnv();

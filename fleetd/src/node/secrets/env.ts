@@ -102,6 +102,18 @@ export function projectVars(home: string, projectId: string): Vars {
   return projectEntries(home, projectId).map((e) => [e.name, e.value]);
 }
 
+/** The project's variable `name` (a bot's vault variable, in every one of its agents' env), for one of its approved
+ * commands; undefined when it holds none or its file can't be read. */
+export function projectVar(home: string, projectId: string, name: string, box?: NodeBoxKey): string | undefined {
+  if (!plain(projectId)) return undefined;
+  try {
+    const value = readProject(home, projectId, box).vars[name]?.value;
+    return value !== undefined && value !== "" ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The project's secret variables' values, for masking. */
 export function projectSecrets(home: string, projectId: string): string[] {
   return projectEntries(home, projectId)

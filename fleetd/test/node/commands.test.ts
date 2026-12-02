@@ -10,8 +10,8 @@ import { GatedRuns } from "../../src/node/gated/index.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { HUB_UNREACHABLE, LeadRelay, answerLine, attribute, serveLeadSocket } from "../../src/node/lead/index.ts";
 import { Masker } from "../../src/node/mask.ts";
-import { deliverSecret, envFileWith, parseSecretSink, secretEnvName, type SecretsContext } from "../../src/node/secrets/index.ts";
-import { orderEnvFile, orderVarsForSpawn } from "../../src/node/secrets/env.ts";
+import { deliverSecret, envFileWith, parseSecretSink, runGated, secretEnvName, type SecretsContext } from "../../src/node/secrets/index.ts";
+import { applyProjectEnv, orderEnvFile, orderVarsForSpawn } from "../../src/node/secrets/env.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
 
@@ -129,6 +129,41 @@ test("an approved command of order W reads a secret delivered to order:<machine>
     // Another bot's order of the same id holds nothing of p1's.
     const otherBot = await gated.run({ ...run, id: "g4", requestId: "Q4", projectId: "p2" }, "hub-1", ctx);
     expect(otherBot.error).toStartWith("secret stripe.live_key was never delivered to devbox or to order W21's variables: ask the person for it once");
+  } finally {
+    home.done();
+  }
+});
+
+test("an approved command reads its bot's vault variable by name; the order's own variable comes first", async () => {
+  const home = tempHome();
+  try {
+    const box = loadOrCreateBoxKey(home.dir);
+    const ctx: SecretsContext = { machineId: "devbox", roots: [home.dir], home: home.dir, boxKey: box };
+    const seal = (v: string) => Buffer.from(box.seal(new TextEncoder().encode(v))).toString("base64");
+    applyProjectEnv(home.dir, "p1", [{ name: "DATABENTO_API_KEY", sealed: seal("dummy-vault-value"), kind: "secret" }], [], box);
+    const frame = {
+      id: "g1",
+      argv: ["sh", "-c", 'test "$DATABENTO_API_KEY" = dummy-vault-value && echo "set $DATABENTO_API_KEY"'],
+      cwd: home.dir,
+      timeoutSec: 10,
+      secretEnv: [{ name: "DATABENTO_API_KEY", secretKey: "databento.api_key" }],
+      projectId: "p1",
+    };
+    // By the variable its key names, with or without an order, and by an envName given for another key.
+    expect(await runGated(frame, ctx)).toMatchObject({ exitCode: 0, outputTail: "set [secret]\n" });
+    expect(await runGated({ ...frame, id: "g2", orderId: "W31" }, ctx)).toMatchObject({ exitCode: 0, outputTail: "set [secret]\n" });
+    const named = { ...frame, id: "g3", secretEnv: [{ name: "DATABENTO_API_KEY", secretKey: "vault.env", envName: "DATABENTO_API_KEY" }] };
+    expect(await runGated(named, ctx)).toMatchObject({ exitCode: 0, outputTail: "set [secret]\n" });
+    // The order's variable of the same name is ahead of the bot's.
+    deliverSecret({ id: "o1", sink: "order:devbox:W31", sealed: seal("dummy-order-value"), secretKey: "databento.api_key", projectId: "p1" }, ctx);
+    const ordered = { ...frame, id: "g4", orderId: "W31", argv: ["sh", "-c", 'test "$DATABENTO_API_KEY" = dummy-order-value && echo ok'] };
+    expect(await runGated(ordered, ctx)).toMatchObject({ exitCode: 0, outputTail: "ok\n" });
+    // Another bot's command, or one naming no bot, still gets today's refusal, without the value.
+    const otherBot = await runGated({ ...frame, id: "g5", projectId: "p2" }, ctx);
+    expect(otherBot.error).toStartWith("secret databento.api_key was never delivered to devbox: ask the person for it once");
+    const noBot = await runGated({ ...frame, id: "g6", projectId: undefined }, ctx);
+    expect(noBot.error).toStartWith("secret databento.api_key was never delivered to devbox: ask the person for it once");
+    expect(`${otherBot.error}${noBot.error}`).not.toContain("dummy");
   } finally {
     home.done();
   }
