@@ -20,7 +20,7 @@ export interface Waiting {
   readonly what: string;
   /** Where Show goes, a press each, in the chat's order; none when it isn't loaded (paged away). */
   readonly targets: readonly WaitTarget[];
-  /** The lead message whose questions these are: ones you may hide from the bar, or skip. Absent for an approval or a secret, which the lead can't go on without. */
+  /** The lead message whose questions these are: ones you may hide from the bar. Absent for an approval or a secret, which the lead can't go on without. */
   readonly question?: string | undefined;
 }
 

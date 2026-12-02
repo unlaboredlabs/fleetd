@@ -35,7 +35,6 @@ You:   1 go, 2 rec
 - Reply in your own words, or tersely: `do it`, `nvm`, `2: keep it for two releases`.
 - Click **Approve**, **Deny** or a choice button when the lead offers them.
 - Hover a message and click **Reply** to quote it.
-- **Not needed, skip it** under the questions tells the lead to go on without you.
 
 The lead records each answer as a decision, so it doesn't ask the same thing twice.
 

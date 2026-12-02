@@ -426,7 +426,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const actions = useMemo(
     (): BubbleActions => ({
       project,
-      skips: question,
       send: (text) => {
         onSent();
         void layer.chat.send(key, { text });
@@ -439,7 +438,7 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
       tags: tagActions,
       pins: pinActions,
     }),
-    [project, question, onSent, layer, key, mark, lookAt, seen, tagActions, pinActions],
+    [project, onSent, layer, key, mark, lookAt, seen, tagActions, pinActions],
   );
 
   const panel = usePanelHandle();
