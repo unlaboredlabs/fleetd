@@ -4,10 +4,14 @@
 // one commit: the first one red since the check was last green, bisecting the commits between. A commit the check has
 // no run on counts as its parent (a check scoped to some paths skips it); a cancelled run there is re-run, the one in
 // the middle first, until the first red commit's parent is green. The culprit's PR gets a revert PR from GitHub, which
-// the train lands before any other PR; its writer hears it was reverted, and the lead hears once. What it can't pin
-// down (no green run within `WALK` commits, a commit with no PR, a revert GitHub refuses) opens the usual fix order.
+// the train lands before any other PR; its writer hears it was reverted, and the lead hears once. Before it reverts, the
+// failure must repeat: a test main's first red runs named fails again on the train's re-run of them (`confirm`). One
+// that doesn't, or a different test failing each time, is flaky: a line in the log, and nothing opens. What it can't pin
+// down or confirm (no green run within `WALK` commits, no re-run to compare, a commit with no PR, a revert GitHub
+// refuses) opens the usual fix order.
 import type { Change, ProjectRef } from "../../shared/contracts.ts";
 import { prNote } from "./events.ts";
+import { failedTests, testLeaf } from "./flaky.ts";
 import { type CheckRun, jobOf } from "./github.ts";
 import type { Watch } from "./records.ts";
 import { isRed, short } from "./rules.ts";
@@ -54,8 +58,29 @@ export function seenOf(runs: CheckRun[], name: string): [Seen, CheckRun | undefi
   return [isRed(run) ? "red" : "green", run];
 }
 
-/** What the watch does about a check red again on a merged commit: blamed and reverted (or already), still bisecting, or a fix order. */
-export type Blame = "taken" | "waiting" | "order";
+/**
+ * What the watch does about a check red again on a merged commit: blamed and reverted (or already), still bisecting, a
+ * fix order, or flaky: its failure didn't repeat on the re-run, so nothing.
+ */
+export type Blame = "taken" | "waiting" | "order" | "flaky";
+
+/**
+ * The tests main's first red run named (`first`) that failed again on the train's re-run of it (`again`), compared by
+ * their own names (`testLeaf`): the failure repeats when any does. Undefined when the first run named none (a build or
+ * lint failure, a check with no log): its failing again is all there is to confirm, as before.
+ */
+export function repeated(first: string[], again: string[]): string[] | undefined {
+  if (first.length === 0) return undefined;
+  const key = (n: string) => testLeaf(n) || n;
+  const seen = new Set(again.map(key));
+  return first.filter((n) => seen.has(key(n)));
+}
+
+/** The one line a flaky failure gets in the log, naming its tests. */
+export function flakyLine(check: string, repo: string, sha: string, first: string[], again: string[]): string {
+  const then = again.length > 0 ? again.join(", ") : "no named test";
+  return `train: ${check} on ${repo}@${short(sha)} is flaky, not reverted: ${first.join(", ")} failed, then ${then} on its re-run`;
+}
 
 /** The text the culprit's writer gets. */
 export function writerText(culprit: Culprit, check: CheckRun, base: string, revertUrl: string): string {
@@ -96,10 +121,11 @@ export function revertBody(culprit: Culprit, check: CheckRun, w: Watch): string 
 
 /**
  * In "Merge, then verify": what the watch does instead of opening a fix order for `check`, red on `w`'s commit again
- * after its re-run. Bisects, re-running a cancelled run on the way (`waiting` until it shows); blames a commit and
- * reverts its PR (`taken`, as when its revert is already open); else `order`.
+ * after its re-run (`reran`, the checks the watch re-ran there). Bisects, re-running a cancelled run on
+ * the way (`waiting` until it shows); blames a commit and, once the failure is confirmed (`confirm`), reverts its PR
+ * (`taken`, as when its revert is already open); `flaky` when it isn't; else `order`.
  */
-export async function blame(t: Train, w: Watch, check: CheckRun): Promise<Blame> {
+export async function blame(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Promise<Blame> {
   const { repo } = w;
   const name = check.name;
   let commits: string[];
@@ -144,8 +170,64 @@ export async function blame(t: Train, w: Watch, check: CheckRun): Promise<Blame>
     t.records.putWatchCheck(repo, w.sha, name, run!.id, `${PROBE}${sha}`, t.nowMs());
     return "waiting";
   }
-  const sha = oldest[step.at]![0];
-  return revert(t, w, check, sha);
+  return revert(t, w, check, oldest[step.at]![0], reran);
+}
+
+/** A check the watch re-ran on the merged commit, by the run of it that failed first (an Actions check run's id is its job's). */
+export type Reran = { name: string; runId: number };
+
+/**
+ * Whether the failure on `w`'s commit repeats on the train's re-run (`reran`, the checks it re-ran there): undefined
+ * when it does. Over every check it re-ran, the tests their first red runs named (T1) against those their newer red
+ * runs name (T2), so a gate job reporting a shard counts that shard's tests: it repeats when any test is in both, or
+ * when T1 names none (two red runs are all there is to confirm, as before). `flaky`, logged, when it doesn't; `order`
+ * when `check` has no newer run to compare; `waiting` while a re-run is still going. A log not read confirms it: it
+ * never makes a real failure look flaky.
+ */
+async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Promise<Blame | undefined> {
+  const { repo, sha } = w;
+  const own = reran.find((r) => r.name === check.name);
+  if (own === undefined || own.runId === check.id) {
+    console.info(`train: ${check.name} red on ${repo}@${short(sha)}: no re-run of it to confirm the failure; a fix order instead`);
+    return "order";
+  }
+  let runs: CheckRun[];
+  try {
+    runs = await t.github.checkRuns(repo, sha);
+  } catch (error) {
+    console.warn(`train: checks of ${repo}@${short(sha)} not read to confirm ${check.name}'s failure: ${(error as Error).message}`);
+    return "waiting";
+  }
+  const before: string[] = [];
+  const again: string[] = [];
+  let unread = false;
+  const add = (to: string[], tests: string[] | undefined) => {
+    if (tests === undefined) unread = true;
+    for (const n of tests ?? []) if (!to.includes(n)) to.push(n);
+  };
+  for (const r of reran) {
+    const now = runs.find((x) => x.name === r.name);
+    const newer = now !== undefined && now.id !== r.runId ? now : undefined;
+    if (newer && newer.status !== "completed") return "waiting";
+    add(before, await testsOf(t, repo, r.runId));
+    if (newer && isRed(newer) && newer.conclusion !== "cancelled") add(again, await testsOf(t, repo, jobOf(newer)));
+  }
+  if (unread) return undefined;
+  const same = repeated(before, again);
+  if (same === undefined || same.length > 0) return undefined;
+  console.info(flakyLine(check.name, repo, sha, before, again));
+  return "flaky";
+}
+
+/** The failing tests Actions job `job`'s log names: none without a job, undefined when its log can't be read. */
+async function testsOf(t: Train, repo: string, job: number | undefined): Promise<string[] | undefined> {
+  if (job === undefined) return [];
+  try {
+    return failedTests(await t.github.jobLog(repo, job));
+  } catch (error) {
+    console.warn(`train: the log of job ${job} on ${repo} not read to confirm a failure; it counts as repeated: ${(error as Error).message}`);
+    return undefined;
+  }
 }
 
 /** Whether the train re-ran `run`, the cancelled run of `name` on `sha`, to bisect, and the re-run hasn't shown yet. */
@@ -155,14 +237,19 @@ function probing(t: Train, w: Watch, name: string, sha: string, seen: Seen, run:
   return asked !== undefined && t.nowMs() - asked.atMs < PROBE_SHOW_MS;
 }
 
-/** Reverts the PR that merged as `sha`, the culprit of `check` red on `w`'s commit; tells its writer and the lead. */
-async function revert(t: Train, w: Watch, check: CheckRun, sha: string): Promise<Blame> {
+/**
+ * Reverts the PR that merged as `sha`, the culprit of `check` red on `w`'s commit, once its failure is confirmed
+ * (`confirm`); tells its writer and the lead.
+ */
+async function revert(t: Train, w: Watch, check: CheckRun, sha: string, reran: Reran[]): Promise<Blame> {
   const { repo } = w;
   const known = t.records.revertOf(repo, sha);
   if (known !== undefined) {
     console.info(`train: ${check.name} red on ${repo}@${short(w.sha)} is ${short(sha)}'s, whose revert is #${known}`);
     return "taken";
   }
+  const unconfirmed = await confirm(t, w, check, reran);
+  if (unconfirmed !== undefined) return unconfirmed;
   let pulls;
   try {
     pulls = await t.github.mergedPullsOf(repo, sha);

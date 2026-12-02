@@ -2,7 +2,8 @@
 // other checks finish after it merged: it watches them on the commit it put on the base, and the checks a batch skips,
 // which never ran on the merged tree before. Its fast checks too: they passed on the batch, but the base's own run of
 // them can still fail (a check scoped to some paths runs there on a change it skipped on the batch). A check there that
-// fails is re-run once, its own job only: a flake or a GitHub blip passes then, and opens nothing. One that fails again
+// fails is re-run once, with the other failed jobs of its workflow run and the jobs that need them: a flake or a GitHub
+// blip passes then, and opens nothing. One that fails again
 // opens a fix order for the project's lead, once per failure: the same check failing on later merges, while its order
 // is still open, is that order's, not a new one, and isn't re-run. Runs a person or a schedule started on the commit
 // aren't the merge's: the watch leaves them. Nor does it open one for a failure a fix is already under way for: an open
@@ -32,6 +33,8 @@ const RECOVERED = "recovered";
 const MANUAL = "manual";
 /** A fix already under way named its failure: kept once per check and commit, as run 0. */
 const FIXING = "fixing";
+/** In "Merge, then verify", its failure didn't repeat on the re-run (verify.ts `confirm`): kept as run 0, and left. */
+const FLAKY = "flaky";
 /** A test name shorter than this names nothing reliably in a PR's or a task's words. */
 const NAME_MIN = 8;
 
@@ -131,8 +134,8 @@ function recovered(t: Train, w: Watch, runs: CheckRun[]): void {
  * What the watch does about `check` failing on `w`'s commit (`runs`, its checks; `onBatch`, whether it passed on the
  * batch): nothing more once its failure there has a fix order, or it is a manual or scheduled run. Otherwise the open
  * fix order of the same check takes it; failed again after the train re-ran it, it opens one; failed the first time,
- * its job is re-run once, when its workflow run is done (GitHub re-runs none before, so a run with a job re-run this
- * pass, `reranNow`, waits for the next). True while the watch still has to see that re-run.
+ * its workflow run's failed jobs are re-run once (its own job, outside a workflow run), when that run is done (GitHub
+ * re-runs none before, so a run re-run this pass, `reranNow`, waits for the next), each of its red checks recorded. True while the watch still has to see that re-run.
  */
 async function failedCheck(t: Train, w: Watch, check: CheckRun, onBatch: boolean, runs: CheckRun[], events: Events, reranNow: Set<number>): Promise<boolean> {
   const { repo, sha } = w;
@@ -140,7 +143,7 @@ async function failedCheck(t: Train, w: Watch, check: CheckRun, onBatch: boolean
   const now = t.nowMs();
   if (t.records.fixOrderAt(repo, name, sha) !== undefined) return false;
   const seen = t.records.watchChecks(repo, sha).filter((s) => s.name === name);
-  if (seen.some((s) => s.did === FIXING)) return false;
+  if (seen.some((s) => s.did === FIXING || s.did === FLAKY)) return false;
   const mine = seen.find((s) => s.runId === check.id);
   if (mine) {
     if (mine.did !== RERAN) return false;
@@ -177,14 +180,20 @@ async function failedCheck(t: Train, w: Watch, check: CheckRun, onBatch: boolean
   // A check no Actions job reports: nothing re-runs it.
   const job = jobOf(check);
   if (job === undefined) return fixOrder(t, w, check, false, onBatch);
+  // Every failed job of its workflow run goes again at once, with the jobs that need them: a gate job that only reports a
+  // shard's result never re-runs alone, red again with no test run again (W1096).
   try {
-    await t.github.rerunJob(repo, job);
+    if (run !== undefined) await t.github.rerunFailedJobs(repo, run);
+    else await t.github.rerunJob(repo, job);
   } catch (error) {
     console.warn(`train: ${name} failed after the merge of ${repo}@${sha} and GitHub refused its re-run; opening its fix order: ${(error as Error).message}`);
     return fixOrder(t, w, check, false, onBatch);
   }
-  console.info(`train: ${name} failed after the merge of ${repo}@${sha}; re-ran job ${job} once`);
-  t.records.putWatchCheck(repo, sha, name, check.id, RERAN, now);
+  const again = run === undefined ? [check] : runs.filter((r) => workflowRun(r) === run && isRed(r) && r.conclusion !== "cancelled");
+  console.info(`train: ${name} failed after the merge of ${repo}@${sha}; re-ran ${run !== undefined ? `the failed jobs of workflow run ${run}` : `job ${job}`} once`);
+  for (const r of again) {
+    if (!t.records.watchChecks(repo, sha).some((s) => s.name === r.name && s.did === RERAN)) t.records.putWatchCheck(repo, sha, r.name, r.id, RERAN, now);
+  }
   if (run !== undefined) reranNow.add(run);
   return true;
 }
@@ -201,7 +210,7 @@ export function rerunning(t: Train, repo: string, rawSha: string): string[] {
   const seen = t.records.watchChecks(repo, sha);
   const names: string[] = [];
   for (const { name, did } of seen) {
-    const settled = seen.some((s) => s.name === name && [RECOVERED, FIXING].includes(s.did)) || t.records.fixOrderAt(repo, name, sha) !== undefined;
+    const settled = seen.some((s) => s.name === name && [RECOVERED, FIXING, FLAKY].includes(s.did)) || t.records.fixOrderAt(repo, name, sha) !== undefined;
     if (did === RERAN && !settled && !names.includes(name)) names.push(name);
   }
   return names;
@@ -248,7 +257,8 @@ export async function fixUnderWay(t: Train, w: Watch, check: CheckRun): Promise<
 
 /**
  * Opens the fix order for `check` failing on `w`'s commit (`reran`: again, after its re-run; `onBatch`: it passed on the
- * batch), and records it; in "Merge, then verify", reverts the merge that broke it instead where it can (verify.ts).
+ * batch), and records it; in "Merge, then verify", reverts the merge that broke it instead where it can, and leaves a
+ * failure that didn't repeat on the re-run as flaky (verify.ts).
  * True while the watch must stay for it: a bisect still waits on a run.
  */
 async function fixOrder(t: Train, w: Watch, check: CheckRun, reran: boolean, onBatch: boolean): Promise<boolean> {
@@ -261,8 +271,13 @@ async function fixOrder(t: Train, w: Watch, check: CheckRun, reran: boolean, onB
   }
   // "Merge, then verify": the merge that broke it is found and reverted instead, where it can be.
   if (repoVerifying(t, repo, w.projectRef)) {
-    const blamed = await blame(t, w, check);
+    const reran = t.records.watchChecks(repo, w.sha).filter((s) => s.did === RERAN);
+    const blamed = await blame(t, w, check, reran);
     if (blamed === "waiting") return true;
+    if (blamed === "flaky") {
+      t.records.putWatchCheck(repo, w.sha, check.name, 0, FLAKY, t.nowMs());
+      return false;
+    }
     if (blamed === "taken") {
       t.records.putWatchCheck(repo, w.sha, check.name, 0, FIXING, t.nowMs());
       return false;

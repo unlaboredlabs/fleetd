@@ -656,6 +656,11 @@ export class TrainGitHub {
     await this.json("POST", `repos/${repo}/actions/jobs/${job}/rerun`, [], (v) => v ?? null);
   }
 
+  /** Re-runs the failed jobs of finished workflow run `run` and the jobs that need them, as a new attempt. */
+  async rerunFailedJobs(repo: string, run: number): Promise<void> {
+    await this.json("POST", `repos/${repo}/actions/runs/${run}/rerun-failed-jobs`, [], (v) => v ?? null);
+  }
+
   /** Workflow run `run`, at its latest attempt. */
   workflowRun(repo: string, run: number): Promise<WorkflowRun> {
     return this.json("GET", `repos/${repo}/actions/runs/${run}`, [], (v) => (typeof (v as any)?.id === "number" ? (v as WorkflowRun) : undefined));

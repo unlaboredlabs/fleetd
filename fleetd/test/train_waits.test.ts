@@ -154,7 +154,7 @@ for (const oldGh of [false, true]) {
 
 /**
  * A kit whose `unit` gates merges and whose `ios sessions` runs only after them, as job 50 of workflow run `wfRun`:
- * `ios` says how it is done from the jobs the train re-ran so far.
+ * `ios` says how it is done from the workflow runs whose failed jobs the train re-ran so far.
  */
 function kitWithLateIos(wfRun: number, ios: (reruns: number[]) => Record<string, unknown>[]): Kit {
   const k = kit();
@@ -162,7 +162,7 @@ function kitWithLateIos(wfRun: number, ios: (reruns: number[]) => Record<string,
   k.trainFile([]);
   k.gh.runs = () => [
     job(1, 1, "unit", "success"),
-    ...ios(k.gh.reruns).map((r) => ({ ...r, html_url: `https://github.com/${REPO}/actions/runs/${wfRun}/job/${r.id === 50 ? 50 : 51}` })),
+    ...ios(k.gh.failedReruns).map((r) => ({ ...r, html_url: `https://github.com/${REPO}/actions/runs/${wfRun}/job/${r.id === 50 ? 50 : 51}` })),
   ];
   return k;
 }
@@ -187,7 +187,7 @@ test("a check that fails on main and passes its one re-run opens nothing, and th
 
   failed = true;
   await step(k);
-  expect(k.gh.reruns).toEqual([50]);
+  expect(k.gh.failedReruns).toEqual([40]);
   // The re-run goes: main waits for it, and the status says why.
   await step(k);
   expect(k.train.mainCiNote(REPO)).toBe("`ios sessions` failed on main after the merge, re-running once");
@@ -197,7 +197,7 @@ test("a check that fails on main and passes its one re-run opens nothing, and th
   expect(k.train.mainCiNote(REPO)).toBeUndefined();
   await step(k, k.train, 6 * MINUTE);
   expect(k.host.orders).toEqual([]);
-  expect(k.gh.reruns.length).toBe(1);
+  expect(k.gh.failedReruns.length).toBe(1);
   expect(k.train.records.watches(REPO)).toEqual([]);
 });
 
@@ -209,17 +209,17 @@ test("a check that fails on main and on its re-run opens one fix order, and is n
 
   failed = true;
   await step(k);
-  expect(k.gh.reruns).toEqual([50]);
+  expect(k.gh.failedReruns).toEqual([40]);
   expect(k.host.orders).toEqual([]);
   expect(k.train.mainCiNote(REPO)).toBe("`ios sessions` is red on main, re-running once");
   for (let i = 0; i < 3; i++) await step(k);
   expect(k.host.orders.length).toBe(1);
   expect(k.host.orders[0]![1]).toContain("and again when the train re-ran it once.");
-  expect(k.gh.reruns).toEqual([50]);
+  expect(k.gh.failedReruns).toEqual([40]);
   expect(k.train.mainCiNote(REPO)).toBe("`ios sessions` is red on main, fix in progress");
 });
 
-test("two jobs failing in one run on main are each re-run once, one at a time", async () => {
+test("two jobs failing in one run on main are re-run together, once", async () => {
   let done = false;
   const k = kit();
   k.gh.required = ["unit"];
@@ -230,15 +230,16 @@ test("two jobs failing in one run on main are each re-run once, one at a time", 
 
   done = true;
   await step(k);
-  expect(k.gh.reruns).toEqual([50]);
+  // The run's failed jobs go again as one, with the jobs that need them: no job of it re-runs alone.
+  expect(k.gh.failedReruns).toEqual([40]);
+  expect(k.gh.reruns).toEqual([]);
   expect(k.host.orders).toEqual([]);
   // Both fail again on their re-runs: each opens its one order, after its re-run.
   await step(k);
-  expect(k.gh.reruns).toEqual([50, 51]);
   await step(k);
   expect(k.host.orders.length).toBe(2);
   for (const [, text] of k.host.orders) expect(text).toContain("and again when the train re-ran it once.");
-  expect(k.gh.reruns.length).toBe(2);
+  expect(k.gh.failedReruns).toEqual([40]);
 });
 
 test("a failed manual or scheduled run on main opens nothing and isn't re-run", async () => {
@@ -252,6 +253,7 @@ test("a failed manual or scheduled run on main opens nothing and isn't re-run", 
     for (let i = 0; i < 3; i++) await step(k);
     expect(k.host.orders).toEqual([]);
     expect(k.gh.reruns).toEqual([]);
+    expect(k.gh.failedReruns).toEqual([]);
     // Nor is it main's CI: main stays green, with no red check in the status or for a PR's wait to blame on main.
     expect(k.train.mainCi(REPO)?.state).toBe("green");
     expect(k.train.mainCiNote(REPO)).toBeUndefined();
@@ -273,7 +275,7 @@ test("a fast check red on main after the merge is re-run once, then opens one fi
 
   failed = true;
   await step(k);
-  expect(k.gh.reruns).toEqual([50]);
+  expect(k.gh.failedReruns).toEqual([40]);
   expect(k.host.orders).toEqual([]);
   // It fails again on its re-run (`failingAgain`).
   await step(k);
@@ -285,7 +287,7 @@ test("a fast check red on main after the merge is re-run once, then opens one fi
   // The train waited for it and it passed on the batch: the order says so, not that it ran only after the merge.
   expect(text).toContain("It passed on the merge train's batch, but failed on main's own run: look at what that run does differently");
   expect(text).not.toContain("doesn't wait for this check");
-  expect(k.gh.reruns).toEqual([50]);
+  expect(k.gh.failedReruns).toEqual([40]);
 });
 
 // --- #1345: the train's waits survive a hub restart ---

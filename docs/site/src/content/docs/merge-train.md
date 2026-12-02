@@ -79,12 +79,15 @@ changes it for all of them. Who merges stays each bot's own, and a `hold` label 
 2. It merges the moment CI passes.
 3. It then watches main's own CI.
 
-When a check fails on main, the train re-runs it once. If it passes, it was flaky and nothing happens. If it fails
-again:
+When a check fails on main, the train re-runs the failed jobs of its run once. If it passes, it was flaky and nothing
+happens. If it fails again:
 
 1. The train finds the first merge where it went red, looking up to 30 merges back.
 2. It opens a revert PR and puts it first in line.
 3. The agent that wrote the change hears it was reverted, and brings it back with a fix.
+
+Before it opens a revert, the train checks that the same test fails again on its re-run of main; a failure that doesn't
+repeat, or a different test failing each time, is logged as flaky and reverts nothing.
 
 If it can't pin the failure on one merge, it opens a fix request for the bot's lead instead.
 
