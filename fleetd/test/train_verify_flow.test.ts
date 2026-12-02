@@ -172,7 +172,7 @@ function rerunKit(first: string[], again: string[] | string, other?: "gate" | "l
     const job = (j: number, name = "ci", conclusion = "failure") => ({ ...r, id: j, name, conclusion, html_url: `https://github.com/${REPO}/actions/runs/${id}/job/${j}` });
     const others = (j: number, conclusion = "failure") => (other === undefined ? [] : [job(j, name, conclusion)]);
     const head = gitOut(k.origin, ["rev-parse", sha])!;
-    k.gh.workflowRuns.set(id, { id, workflow_id: 1, path, head_sha: head, html_url: `https://github.com/${REPO}/actions/runs/${id}` });
+    k.gh.workflowRuns.set(id, { id, workflow_id: 1, path: `${path}@refs/heads/main`, head_sha: head, html_url: `https://github.com/${REPO}/actions/runs/${id}` });
     const onMain = gitOut(k.origin, ["rev-parse", "main"]) === head;
     if (!onMain || !has(k, sha, "a.txt")) return [...others(id + 300, "success"), r!];
     k.gh.jobLogs.set(id, `##[group]Run bun test\n${bun(first)}\n##[error]Process completed with exit code 1.`);

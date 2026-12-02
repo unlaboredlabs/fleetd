@@ -237,8 +237,10 @@ async function needsOf(t: Train, repo: string, check: CheckRun): Promise<string[
   if (id === undefined) return undefined;
   try {
     const run = await t.github.workflowRun(repo, id);
-    if (!run.path) return undefined;
-    const text = await t.github.file(repo, run.path, run.head_sha);
+    // GitHub's path can carry the ref it was read at: `.github/workflows/ci.yml@refs/heads/main`.
+    const path = run.path?.split("@")[0];
+    if (!path) return undefined;
+    const text = await t.github.file(repo, path, run.head_sha);
     return text === undefined ? undefined : neededBy(text, check.name);
   } catch (error) {
     console.warn(`train: the workflow of ${check.name}'s run ${id} on ${repo} not read; it stands on its own: ${(error as Error).message}`);
