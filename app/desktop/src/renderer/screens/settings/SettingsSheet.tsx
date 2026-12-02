@@ -45,8 +45,8 @@ import { HubScope, useData, useHub, useToolQuery } from "../../src/data/react";
 import { useBillingShown } from "../admin/billingQuery";
 import { HUB_PAGES as HUB_PAGES_SHOWN, YOU_PAGES } from "../../../shared/settingsPages";
 import { DeleteTeamItem, useDeletesTeam } from "../admin/DeleteTeam";
-import { MoveItem } from "../admin/MoveToCloud";
-import { guideScreen } from "../setup/reopen";
+import { MoveItem, useMoveShown } from "../admin/MoveToCloud";
+import { guideBadge, guideScreen } from "../setup/reopen";
 import { hasStart } from "../start/kept";
 import { StartLeft } from "../start/startLeft";
 import { useServes, useSettledAdministers } from "../admin/role";
@@ -208,30 +208,29 @@ type Entry = {
 };
 
 /**
- * The Setup guide row, first in the Workspace group: the first run's guide, opened again. On a self-hosted workspace
- * always, saying how many required steps are left; on a fleetd cloud team, whose guide is Get started, while Get
- * started has steps left (`startLeft`), as the You menu's Finish setting up does: once none is, Get started is done
- * and opens the bot's chat instead.
+ * The Setup guide row, first in the Workspace group: the first run's guide, opened again, even once it's done. On a
+ * self-hosted workspace its required steps (setup_list); on a fleetd cloud team with Get started (hasStart), Get
+ * started's steps (`startLeft`). It says how many are left, or Done once none is (guideBadge).
  */
-function useGuideEntry(administers: boolean, startLeft: number): Entry | null {
+function useGuideEntry(administers: boolean, startLeft: number | null): Entry | null {
   const hub = useHub();
   const served = useServes("setup_list") && hub.cloud !== true;
   const setup = useToolQuery("setup_list", noInput, { enabled: served && administers });
   if (!administers) return null;
-  const left = served ? (setup.data?.requiredLeft ?? 0) : startLeft;
-  if (!served && !(hasStart(hub) && startLeft > 0)) return null;
+  if (!served && !hasStart(hub)) return null;
+  const left = served ? (setup.data?.requiredLeft ?? null) : startLeft;
   return {
     key: "hub.setup",
     label: HUB_PAGES_SHOWN.setup,
     icon: <ListChecks />,
     current: false,
-    badge: left > 0 ? `${String(left)} left` : undefined,
+    badge: guideBadge(left),
     go: () => navigate(guideScreen(hub)),
   };
 }
 
 /** Where each entry goes, and whether it is the page on show. */
-function useEntries(startLeft: number) {
+function useEntries(startLeft: number | null) {
   const route = useSettingsRoute();
   const administers = useSettledAdministers();
   const vault = useData((st) => vaultServed(st.features));
@@ -338,21 +337,22 @@ function Group({
  */
 function Index() {
   const cloud = useHub().cloud === true;
-  if (!cloud) return <IndexOf startLeft={0} />;
+  if (!cloud) return <IndexOf startLeft={null} />;
   return (
-    <Suspense fallback={<IndexOf startLeft={0} />}>
+    <Suspense fallback={<IndexOf startLeft={null} />}>
       <StartLeft>{(left) => <IndexOf startLeft={left} />}</StartLeft>
     </Suspense>
   );
 }
 
 /** The sheet's index: its title on the page title's line, a search, then the three groups. */
-function IndexOf({ startLeft }: { startLeft: number }) {
+function IndexOf({ startLeft }: { startLeft: number | null }) {
   const { you, bots, hub, administers, vault, billing, signin } = useEntries(startLeft);
   const deletes = useDeletesTeam();
+  const moves = useMoveShown(administers) !== undefined && !deletes;
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
-  const results = searchSettings(query, optionsFor(administers, vault, billing, signin));
+  const results = searchSettings(query, optionsFor(administers, vault, billing, signin, moves));
   return (
     <nav className={n.index} aria-label="Settings" onKeyDown={walkIndex}>
       <div className={n.indexHead}>

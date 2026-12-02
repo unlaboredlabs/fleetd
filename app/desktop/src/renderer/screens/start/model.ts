@@ -452,6 +452,12 @@ export const stepsLeft = (view: StartView): number => {
   return stepsOf(view).filter((s) => !stepDone(view, s)).length;
 };
 
+/**
+ * Whether Get started goes home: an owner's, once nothing is left (their first bot's chat is home), unless it was
+ * opened `again` from Settings' Setup guide, which shows it done.
+ */
+export const goesHome = (view: StartView | null, again: boolean): boolean => !again && view !== null && view.who === "owner" && stepsLeft(view) === 0;
+
 /** Whether a secret is being saved or a sign-in checked in the model step. */
 const modelBusy = (m: ModelStep): boolean => {
   const c = m.claude;

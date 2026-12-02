@@ -49,6 +49,9 @@ describe("routes", () => {
       { id: "settings", tab: "hub.setup" },
       { id: "onboarding", hub: "http://100.64.0.1:4790", code: "ABCD-2345" },
       { id: "onboarding", hub: null, code: null },
+      { id: "start", sample: null },
+      // Get started opened again from Settings' Setup guide: it stays once every step is done.
+      { id: "start", sample: null, again: true },
     ];
     for (const screen of screens) expect(parseHash(toHash(screen))).toEqual(screen);
   });

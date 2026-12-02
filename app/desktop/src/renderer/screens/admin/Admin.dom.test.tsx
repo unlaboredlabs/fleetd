@@ -201,7 +201,7 @@ it("shows Settings' Hub group to an owner or admin, and to nobody else; the main
   }
 });
 
-it("lists the Hub group's pages flat, and the Setup guide first, always, saying how many required steps are left", async () => {
+it("lists the Hub group's pages flat, and the Setup guide first, always, saying how many required steps are left or Done", async () => {
   setupLeft = 2;
   await render({ me: sam, admin: true }, "settings");
   const rows = () => [...(hubGroup()?.querySelectorAll("button") ?? [])].map((b) => b.textContent);
@@ -210,8 +210,8 @@ it("lists the Hub group's pages flat, and the Setup guide first, always, saying 
   root = createRoot(host);
   setupLeft = 0;
   await render({ me: sam, admin: true }, "settings");
-  // Done: still listed, as a quiet row, to walk the guide again.
-  expect(rows()[0]).toBe("Setup guide");
+  // Done: still listed, saying so, to walk the guide again.
+  expect(rows()[0]).toBe("Setup guideDone");
 });
 
 it("marks the hub switcher for an admin while required setup steps are left, and opens the setup guide from its menu", async () => {

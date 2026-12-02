@@ -192,7 +192,7 @@ export const lineWords = (state: LineState, machineId: string): string =>
  */
 export const onlyHereLine = (hubUrl: string): string | undefined =>
   onlyHere(hubUrl)
-    ? `The workspace is only at ${hubUrl}, which no other machine reaches, so this line works only on the workspace's own computer. For another machine, give the workspace its tailnet or LAN address in ${settingsPath(false, "Setup")} › Where the workspace listens, then make the line again.`
+    ? `The workspace is only at ${hubUrl}, which no other machine reaches, so this line works only on the workspace's own computer. For another machine, give the workspace its tailnet or LAN address with fleetd init --listen on the workspace's computer (${settingsPath(false, "Machines")} shows where it listens), then make the line again.`
     : undefined;
 
 /** Whether `hubUrl` is on this computer only (127.0.0.1, localhost, every interface), out of every other one's reach. */

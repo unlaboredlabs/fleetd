@@ -1,6 +1,8 @@
 // Settings search: every page and option by its own name, plus the words people use for it ("dark", "theme"), so
 // typing in the sidebar's field narrows to the option and opening one lands on it. Matching is pure and tested; the
 // reveal is a one-shot "focus this option" that the page showing it takes up when it renders.
+import { HUB_PAGES } from "../../../shared/settingsPages";
+import { openMove } from "../admin/moveOpen";
 import { openConnections } from "../connections/state";
 import { revealNext } from "./reveal";
 import { isEveryProject, isHubTab, pageOf, tabHref, type Tab } from "./route";
@@ -13,8 +15,11 @@ export interface SettingsOption {
   readonly label: string;
   readonly tab: Tab;
   readonly keywords?: ReadonlyArray<string>;
-  /** It isn't in Settings: Connections (D653) holds it, and opening it opens that sheet. */
-  readonly opens?: "connections";
+  /**
+   * It isn't a page's: Connections (D653) holds it, and opening it opens that sheet; or it's Move to the cloud, the
+   * Workspace group's last row, and opening it opens the move's sheet.
+   */
+  readonly opens?: "connections" | "move";
 }
 
 export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
@@ -204,6 +209,8 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "admin.github", label: "GitHub App", tab: "hub.github", keywords: ["github", "app", "manifest", "installation", "webhook", "workspace accounts"] },
   // The workspace's Claude key lives in Providers' Anthropic row, which these open.
   { key: "admin.claude", label: "Workspace Claude API key", tab: "hub.providers", keywords: ["claude", "api key", "anthropic", "endpoint", "test", "leads", "automations", "runs on", "members may use"] },
+  // The Workspace group's last row, a sheet of its own (admin/MoveToCloud.tsx); `tab` only keeps it the admins'.
+  { key: "hub.move", label: HUB_PAGES.move, tab: "hub.machines", opens: "move", keywords: ["move", "cloud", "fleetd cloud", "migrate", "migration", "upload", "hosted"] },
   { key: "admin.claude.members", label: "Members may use the workspace's key", tab: "hub.providers", keywords: ["claude", "api key", "members", "allow"] },
 ];
 
@@ -213,12 +220,14 @@ const VAULT_TABS: ReadonlyArray<Tab> = ["vault", "project-vault", "hub.vault"];
  * What `administers` may find: everyone gets You and Projects; only an owner or admin, the Hub group too. The Vault's
  * pages only on a hub that serves it (`vault`); Sign-in only on a fleetd cloud workspace (`signin`), and where the
  * workspace listens only on a self-hosted one; Billing, and a bot's spend limit, only on a fleetd cloud team (`billing`), where Machines holds
- * fleetd's computers in place of the providers a team connects with its own key (admin/Provided.tsx).
+ * fleetd's computers in place of the providers a team connects with its own key (admin/Provided.tsx). Move to the
+ * cloud only where its row shows (`move`, MoveToCloud.tsx's useMoveShown).
  */
-export const optionsFor = (administers: boolean, vault = true, billing = false, signin = false): ReadonlyArray<SettingsOption> =>
+export const optionsFor = (administers: boolean, vault = true, billing = false, signin = false, move = false): ReadonlyArray<SettingsOption> =>
   OPTIONS.filter(
     (o) =>
       (administers || !isHubTab(o.tab)) &&
+      (move || o.opens !== "move") &&
       (vault || !VAULT_TABS.includes(o.tab)) &&
       (billing || (o.tab !== "hub.billing" && o.key !== "projects.limit")) &&
       (signin ? o.key !== "hub.listen" : o.tab !== "hub.signin") &&
@@ -249,13 +258,18 @@ export function searchSettings(query: string, options: ReadonlyArray<SettingsOpt
     .map((x) => x.o);
 }
 
-/** Where a result is, beside its name: Connections, or the page that holds it; none for a page itself. */
-export const whereOf = (o: SettingsOption): string | null => (o.opens === "connections" ? (o.key === "connections" ? null : "Connections") : o.key === o.tab ? null : pagePath(o.tab));
+/** Where a result is, beside its name: Connections, or the page that holds it; none for a page itself or Move to the cloud. */
+export const whereOf = (o: SettingsOption): string | null =>
+  o.opens === "connections" ? (o.key === "connections" ? null : "Connections") : o.opens === "move" || o.key === o.tab ? null : pagePath(o.tab);
 
-/** Opens an option: its page, then focus on the option itself; one of Connections', that sheet. */
+/** Opens an option: its page, then focus on the option itself; one of Connections', that sheet; Move to the cloud, its sheet. */
 export function openOption(o: SettingsOption) {
   if (o.opens === "connections") {
     openConnections();
+    return;
+  }
+  if (o.opens === "move") {
+    openMove();
     return;
   }
   revealNext(o.key !== o.tab ? o.key : null);

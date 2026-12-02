@@ -802,10 +802,10 @@ export function useStart(
   return { view, actions, later: kept.later === true };
 }
 
-/** Get started's steps left for the You menu's quiet row: a cloud team's, or a self-hosted workspace's owner or admin's. */
-export const useStartLeft = (): number => {
+/** Get started's steps left for the You menu's quiet row and Settings' Setup guide row: a cloud team's, or a self-hosted workspace's owner or admin's; null until its state is read. */
+export const useStartLeft = (): number | null => {
   const { view } = useStart(false);
   // A member of a self-hosted workspace has no steps of their own: its GitHub is the workspace's, set up by an admin.
   const self = useHub().cloud !== true;
-  return view === null || (self && view.who === "teammate") ? 0 : stepsLeft(view);
+  return view === null ? null : self && view.who === "teammate" ? 0 : stepsLeft(view);
 };

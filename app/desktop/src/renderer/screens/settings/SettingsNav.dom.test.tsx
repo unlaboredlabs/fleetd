@@ -130,6 +130,8 @@ const render = async (hash: string, admin: boolean, live = true, features: Reado
 
 const nav = () => host.querySelector<HTMLElement>("nav[aria-label='Settings']");
 const rows = () => [...(nav()?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim()).filter((t) => t !== "");
+/** The rows by name alone: the Setup guide's badge (how many steps are left, or Done) comes once setup_list is read. */
+const names = () => rows().map((t) => (t.startsWith("Setup guide") ? "Setup guide" : t));
 /** The index's groups, by their labels. */
 const groups = () => [...(nav()?.querySelectorAll("[role='group']") ?? [])].map((g) => document.getElementById(g.getAttribute("aria-labelledby") ?? "")?.textContent);
 const button = (text: string, within: ParentNode = document) => {
@@ -274,12 +276,12 @@ const current = () => [...(nav()?.querySelectorAll("button[aria-current='page']"
 it("has the Hub group for an admin only, and Vault only on a hub with the vault", async () => {
   const bots = ["All bots", "docs", "storefront"];
   await render("#/settings/general", true);
-  expect(rows()).toEqual(["General", "Accounts", "Memory", "Workspaces & devices", ...bots, "Setup guide", "People", "Usage", "Machines", "Providers", "GitHub", "Audit log", "Share links", "Bot defaults"]);
+  expect(names()).toEqual(["General", "Accounts", "Memory", "Workspaces & devices", ...bots, "Setup guide", "People", "Usage", "Machines", "Providers", "GitHub", "Audit log", "Share links", "Bot defaults"]);
   expect(groups()).toEqual(["You", "Bots", "Workspace"]);
   act(() => root.unmount());
   root = createRoot(host);
   await render("#/settings/general", true, true, ["vault"]);
-  expect(rows()).toEqual(["General", "Accounts", "Vault", "Memory", "Workspaces & devices", ...bots, "Setup guide", "People", "Usage", "Machines", "Providers", "GitHub", "Audit log", "Share links", "Bot defaults"]);
+  expect(names()).toEqual(["General", "Accounts", "Vault", "Memory", "Workspaces & devices", ...bots, "Setup guide", "People", "Usage", "Machines", "Providers", "GitHub", "Audit log", "Share links", "Bot defaults"]);
   act(() => root.unmount());
   root = createRoot(host);
   await render("#/settings/general", false, true, ["vault"]);
@@ -289,6 +291,15 @@ it("has the Hub group for an admin only, and Vault only on a hub with the vault"
 it("names the admin group Team on a fleetd cloud team, never Hub", async () => {
   await render("#/settings/general", true, true, ["vault"], true);
   expect(groups()).toEqual(["You", "Bots", "Workspace"]);
+});
+
+it("keeps a fleetd cloud team's Setup guide row, done or not, opening Get started again to stay", async () => {
+  (window.fleetd as unknown as { cloud: unknown }).cloud = { billing: () => new Promise(() => undefined) };
+  await render("#/settings/general", true, true, [], true);
+  const guide = [...(nav()?.querySelectorAll("button") ?? [])].find((b) => b.textContent.startsWith("Setup guide"));
+  expect(guide).toBeDefined();
+  await click(guide as HTMLElement);
+  expect(window.location.hash).toBe("#/start?again=1");
 });
 
 it("ends a fleetd cloud team's Team group with its owner's Delete team: one confirm, the name typed, the team's refusal shown", async () => {

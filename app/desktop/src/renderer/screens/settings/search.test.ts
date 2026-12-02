@@ -2,7 +2,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { pageOf } from "./route";
-import { OPTIONS, optionsFor, pagePath, searchSettings } from "./search";
+import { closeMove, isMoveOpen } from "../admin/moveOpen";
+import { OPTIONS, openOption, optionsFor, pagePath, searchSettings, whereOf } from "./search";
 
 /** What a member finds; an admin finds the Hub group's too. */
 const labels = (q: string, admin = false) => searchSettings(q, optionsFor(admin)).map((o) => o.label);
@@ -154,6 +155,21 @@ describe("settings search", () => {
     // Where the workspace listens shows on Machines, read-only, on a self-hosted workspace alone.
     expect(first("listen")).toEqual(["hub.listen", "hub.machines", "Workspace › Machines"]);
     expect(optionsFor(true, true, false, true).some((o) => o.key === "hub.listen")).toBe(false);
+  });
+
+  it("finds Move to the cloud, the Workspace group's last row, where that row shows, and opens its sheet", () => {
+    const moves = optionsFor(true, true, false, false, true);
+    const move = searchSettings("move", moves)[0];
+    expect(move?.key).toBe("hub.move");
+    expect(searchSettings("cloud", moves).map((o) => o.key)).toContain("hub.move");
+    // A row of its own, not a page's part: nothing beside its name.
+    expect(move === undefined ? undefined : whereOf(move)).toBeNull();
+    // Only where the row is: a self-hosted workspace this build can move, for an owner or admin.
+    expect(optionsFor(true, true).some((o) => o.key === "hub.move")).toBe(false);
+    expect(optionsFor(false, true, false, false, true).some((o) => o.key === "hub.move")).toBe(false);
+    if (move !== undefined) openOption(move);
+    expect(isMoveOpen()).toBe(true);
+    closeMove();
   });
 
   it("finds Version for everyone: General shows the version numbers everywhere, the web app on fleetd cloud too", () => {
