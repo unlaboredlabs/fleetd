@@ -283,6 +283,10 @@
   gap: 2px;
   min-width: 0;
 }
+/* Its lines kept, but a space where a line wraps collapses rather than hanging past the box's edge as pre-wrap's does. */
+.summaryState .reason {
+  white-space: pre-line;
+}
 .facts {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
