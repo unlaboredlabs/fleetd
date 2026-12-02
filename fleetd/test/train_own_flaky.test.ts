@@ -153,7 +153,7 @@ async function redOnMain(k: Kit): Promise<void> {
   expect(k.change(7).state).toBe("merged");
   failed = true;
   await step(k);
-  expect(k.gh.reruns).toEqual([50]);
+  expect(k.gh.failedReruns).toEqual([MAIN_RUN]);
   for (let i = 0; i < 3; i++) await step(k);
 }
 
@@ -166,7 +166,7 @@ test("a check red on main opens no fix order while a task under way names its fa
   // Later passes don't look again, nor open one.
   await step(k, k.train, 6 * MINUTE);
   expect(k.host.orders).toEqual([]);
-  expect(k.gh.reruns).toEqual([50]);
+  expect(k.gh.failedReruns).toEqual([MAIN_RUN]);
 });
 
 test("a check red on main opens no fix order while an open PR names its run", async () => {

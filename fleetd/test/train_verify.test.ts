@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import type { CheckRun } from "../src/hub/train/github.ts";
 import { CI_AT_ONCE, ciAtOnce, parse } from "../src/hub/train/settings.ts";
-import { bisect, type Culprit, leadLine, revertBody, type Seen, seenOf, writerText } from "../src/hub/train/verify.ts";
+import { bisect, type Culprit, flakyLine, leadLine, repeated, revertBody, type Seen, seenOf, writerText } from "../src/hub/train/verify.ts";
 import { deliberate } from "../src/hub/train/reverts.ts";
 import { behind, NONE, required, upToDateFrom, upToDateLine, withoutUpToDate } from "../src/hub/train/up_to_date.ts";
 
@@ -63,6 +63,27 @@ test("the number of re-runs grows with the log of the merges between, not with t
   // Seven times the merges costs at most three more re-runs: a ratio, not a count of merges.
   expect(large / small).toBeLessThan(28 / 4);
   expect(large - small).toBeLessThanOrEqual(3);
+});
+
+test("a failure repeats when a test the first red run named fails again on the re-run, compared by its own name", () => {
+  expect(repeated(["a > times out"], ["a > times out"])).toEqual(["a > times out"]);
+  // Its timing, file or describe blocks spelled differently: the same test.
+  expect(repeated(["test/a.test.ts > times out 5132ms"], ["a > times out (5029ms)"])).toEqual(["test/a.test.ts > times out 5132ms"]);
+  expect(repeated(["a > one", "b > two"], ["c > three", "b > two"])).toEqual(["b > two"]);
+  // A different test, or none, failing on the re-run: it didn't repeat.
+  expect(repeated(["a > times out"], ["b > no such frame"])).toEqual([]);
+  expect(repeated(["a > times out"], [])).toEqual([]);
+  // The first run named none (a build or lint failure): only its failing again is there to confirm, as before.
+  expect(repeated([], ["a > times out"])).toBeUndefined();
+  expect(repeated([], [])).toBeUndefined();
+});
+
+test("a flaky failure is one line naming its tests", () => {
+  const line = flakyLine("test", "acme/storefront", "c".repeat(40), ["a > times out"], ["b > no such frame"]);
+  expect(line.split("\n")).toHaveLength(1);
+  expect(line).toContain("a > times out failed, then b > no such frame on its re-run");
+  // A gate job's shard green on its re-run: nothing failed again.
+  expect(flakyLine("check", "acme/storefront", "c".repeat(40), ["a > times out"], [])).toContain("a > times out failed, then none on its re-run");
 });
 
 test("a check's newest run reads as green, red, pending, cancelled or none", () => {

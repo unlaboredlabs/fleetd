@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HubDb } from "../src/hub/store/db.ts";
 import type { GhOut, GhRunner } from "../src/hub/train/gh.ts";
-import { ALLOW_ESCAPES } from "../src/hub/train/github.ts";
+import { ALLOW_ESCAPES, workflowRun } from "../src/hub/train/github.ts";
 import type { EventView, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "../src/hub/train/host.ts";
 import { isLabelBrief } from "../src/hub/train/label.ts";
 import { type ReviewGate, Train, type TrainOptions, type Verdict } from "../src/hub/train/service.ts";
@@ -67,6 +67,8 @@ export type FakePull = {
 export type FakeApprovals = { classic?: boolean; dismissStale?: boolean; codeOwners?: boolean; count?: number };
 const needsApproval = (a: FakeApprovals | undefined): a is FakeApprovals => a !== undefined && ((a.count ?? 1) > 0 || a.codeOwners === true);
 
+/** The workflow run of a fake check run, by its page; -1 for none. */
+const runOf = (r: Record<string, unknown>): number => workflowRun({ html_url: r.html_url as string | undefined } as never) ?? -1;
 const ok = (body: unknown): GhOut => ({ exitCode: 0, stdout: JSON.stringify(body), stderr: "" });
 export const httpError = (status: number, message: string): GhOut => ({
   exitCode: 1,
@@ -110,6 +112,8 @@ export class FakeGh implements GhRunner {
   readonly workflowRuns = new Map<number, unknown>();
   /** The workflow runs the train asked GitHub to re-run whole, in order. */
   readonly runReruns: number[] = [];
+  /** The workflow runs whose failed jobs the train asked GitHub to re-run, in order. */
+  readonly failedReruns: number[] = [];
   /**
    * The workflow runs a person or a schedule started, [run id, event, its workflow's id]: on every commit. Every other
    * run is a push.
@@ -158,7 +162,7 @@ export class FakeGh implements GhRunner {
   /** A failed job the train re-ran fails again: a newer run of it (its id + 1000), unless a newer one is there. */
   private failingAgain(runs: Record<string, unknown>[]): Record<string, unknown>[] {
     const again = runs
-      .filter((r) => r.conclusion === "failure" && this.reruns.includes(r.id as number))
+      .filter((r) => r.conclusion === "failure" && (this.reruns.includes(r.id as number) || this.failedReruns.includes(runOf(r))))
       .filter((r) => !runs.some((o) => o.name === r.name && (o.id as number) > (r.id as number)))
       .map((r) => ({ ...r, id: (r.id as number) + 1000 }));
     return [...runs, ...again];
@@ -551,6 +555,11 @@ export class FakeGh implements GhRunner {
     if (a === "actions" && b === "runs" && parts.length === 3) {
       const run = this.workflowRuns.get(Number(c));
       return run === undefined ? httpError(404, "Not Found") : ok(run);
+    }
+    if (a === "actions" && b === "runs" && parts[3] === "rerun-failed-jobs" && method === "POST") {
+      this.failedReruns.push(Number(c));
+      this.log.push(`rerun failed jobs of run ${c}`);
+      return ok({});
     }
     if (a === "actions" && b === "runs" && parts[3] === "rerun" && method === "POST") {
       this.runReruns.push(Number(c));
