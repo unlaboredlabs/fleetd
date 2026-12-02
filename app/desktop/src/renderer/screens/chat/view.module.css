@@ -250,13 +250,14 @@
   max-width: 100%;
 }
 /*
- * Bubble type is a step above the app's body, 14 on 22, in the same face: a bubble keeps its soft corners
- * (--radius-bubble, the scale's one exception), so a one-line bubble is near a capsule; a code card's are a card's.
+ * Bubble type is the app's reading size (--text-body on --leading-body), in the same face: a bubble keeps its soft
+ * corners (--radius-bubble, the scale's one exception), so a one-line bubble is near a capsule; a code card's are a
+ * card's. Its code blocks keep their own 13 px (--code-size).
  */
 .bubble {
   --tight: 6px;
-  --prose-size: 14px;
-  --prose-leading: 22px;
+  --prose-size: var(--text-body);
+  --prose-leading: var(--leading-body);
   --prose-gap: 10px;
   --prose-head-gap: 16px;
   --prose-indent: 22px;

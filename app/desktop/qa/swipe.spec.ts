@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium, expect, test } from "@playwright/test";
 import { fingers, momentum, scrollDown, swipe, swipeFingers, type Scroll } from "../src/renderer/screens/shell/hubSwipe.samples.ts";
-import { launch, resultsDir, setNativeView, settle, show } from "./harness.ts";
+import { launch, type Listed, onShow, pickHub, resultsDir, setNativeView, settle, show } from "./harness.ts";
 
 type Recorded = Window & { __hubs?: number[]; __wheels?: number[][] };
 
@@ -38,10 +38,11 @@ test("a Mac trackpad's swipes over the sidebar switch one hub each, back and on 
       electron.focus({ steal: true });
       BrowserWindow.getAllWindows()[0]?.moveTop();
     });
-    // Every hub the sidebar shows, in turn, by its place among the marks.
-    await page.evaluate(() => {
+    // Every hub the sidebar shows, in turn, by its place among the hubs, as the switcher names the one on show.
+    await page.evaluate(async () => {
       const w = window as Recorded;
-      const on = () => [...document.querySelectorAll("[role='group'][aria-label='Workspaces'] button")].findIndex((b) => b.hasAttribute("aria-current"));
+      const names = (await (window as unknown as Listed).fleetd.hubs.list()).map((h) => h.label);
+      const on = () => names.indexOf(document.querySelector("[data-opens='hubs'] [class*='switcherName']")?.textContent ?? "");
       let last = on();
       w.__hubs = [last];
       new MutationObserver(() => {
@@ -49,7 +50,7 @@ test("a Mac trackpad's swipes over the sidebar switch one hub each, back and on 
         if (now === last) return;
         last = now;
         w.__hubs?.push(now);
-      }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-current"] });
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
       // And every wheel event the page gets (when it came, deltas, cancelable, its own time), for a failure's message:
       // replayed through hubSwipe.ts wheel, they say what the gesture made of them.
       w.__wheels = [];
@@ -107,7 +108,7 @@ test("a Mac trackpad's swipes over the sidebar switch one hub each, back and on 
       const got = await post(scrolls);
       expect.soft(got.hubs, `the workspaces shown; the page's wheel events [ms, dx, dy, cancelable, its own ms]: ${got.wheels}`).toEqual(hubs);
     };
-    const at = () => page.evaluate(() => [...document.querySelectorAll("[role='group'][aria-label='Workspaces'] button")].findIndex((b) => b.hasAttribute("aria-current")));
+    const at = () => page.evaluate(onShow);
 
     expect(await at()).toBe(0);
     await test.step("a swipe switches one hub", async () => {
@@ -144,7 +145,7 @@ test("a Mac trackpad's swipes over the sidebar switch one hub each, back and on 
     await test.step("a press while a slide settles lands it, and goes to the row under it", async () => {
       await list.evaluate((el) => (el.scrollTop = 0));
       const before = await page.evaluate(() => window.location.hash);
-      await page.locator("[role='group'][aria-label='Workspaces'] button").nth(1).click();
+      await pickHub(page, 1);
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
       await expect.poll(() => page.evaluate(() => window.location.hash), { timeout: 5_000 }).not.toBe(before);
       expect(await at()).toBe(1);

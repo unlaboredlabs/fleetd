@@ -397,6 +397,24 @@ export async function assertExpectedState(page: Page, screen: Pick<Screen, "id" 
 // font or resize, more often on the slower macOS runners; a fixed two frames shot them mid-fit. `fonts.ready` waits
 // for the faces the current layout asked for; `fonts.status` alone is "loaded" before any face has been requested.
 // A page that never holds still (a running animation) is shot after 3 s rather than hanging the run.
+/** The app's hubs, by name, as the page reads them. */
+export type Listed = { readonly fleetd: { readonly hubs: { list(): Promise<ReadonlyArray<{ readonly label: string }>> } } };
+
+/** The place of the hub on show among the hubs, as the hub row's switcher names it: a page function (page.evaluate(onShow)). */
+export const onShow = async (): Promise<number> => {
+  const names = (await (window as unknown as Listed).fleetd.hubs.list()).map((h) => h.label);
+  return names.indexOf(document.querySelector("[data-opens='hubs'] [class*='switcherName']")?.textContent ?? "");
+};
+
+/** Picks the hub at `index` among the hubs from the hub row's switcher, as a person does (W1105: the foot has no marks). */
+export async function pickHub(page: Page, index: number) {
+  const names = await page.evaluate(async () => (await (window as unknown as Listed).fleetd.hubs.list()).map((h) => h.label));
+  const name = names[index];
+  if (name === undefined) throw new Error(`no hub ${String(index)} among ${names.join(", ")}`);
+  await page.locator("[data-opens='hubs']").first().click();
+  await page.getByRole("menu", { name: "Workspaces" }).getByRole("menuitem").filter({ hasText: name }).first().click();
+}
+
 export async function settle(page: Page) {
   await loaded(page);
   await page.evaluate(async () => {

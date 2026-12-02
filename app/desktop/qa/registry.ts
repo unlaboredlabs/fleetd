@@ -1426,7 +1426,7 @@ export const screens: readonly Screen[] = [
   { id: "shell", route: "#/", fixtures: ["sidebar-hubs", "sidebar-hubs-offline"], variant: "hubs" },
   // W772: two fingers across the sidebar switch hubs (screens/shell/hubSwipe.ts), as wheel events with a horizontal
   // delta. A scroll up and down the list never does; a swipe left goes to the next hub, once however far it goes, and
-  // the marks at the foot follow. QA runs with reduced motion, so the hub switches without the slide. The screen goes
+  // the switcher follows. QA runs with reduced motion, so the hub switches without the slide. The screen goes
   // with it (W794): Acme's own chat, never Personal's left open beside Acme's list.
   {
     id: "shell",
@@ -1436,16 +1436,15 @@ export const screens: readonly Screen[] = [
     open: async (page) => {
       const box = await page.getByRole("navigation", { name: "Sidebar" }).boundingBox();
       if (box === null) throw new Error("no sidebar");
-      const on = page.locator("[role='group'][aria-label='Workspaces'] button[aria-current]");
-      await expect(on).toHaveAttribute("aria-label", "Personal");
+      const on = page.locator("[data-opens='hubs'] [class*='switcherName']").first();
+      await expect(on).toHaveText("Personal");
       await page.mouse.move(box.x + box.width / 2, box.y + 160);
       for (const dy of [12, 24, 30, 24, 12]) await page.mouse.wheel(dy / 4, dy);
       await page.waitForTimeout(250);
-      await expect(on).toHaveAttribute("aria-label", "Personal");
+      await expect(on).toHaveText("Personal");
       // One long event, a gesture on its own however slow the runner is between two.
       await page.mouse.wheel(90, 0);
-      await expect(on).toHaveAttribute("aria-label", "Acme");
-      await expect(page.locator("[data-opens='hubs']")).toContainText("Acme");
+      await expect(on).toHaveText("Acme");
       await expect.poll(() => page.evaluate(() => window.location.hash)).toMatch(/^#\/project\/.*\?at=h2$/);
       await page.mouse.move(600, 400);
     },
@@ -2419,7 +2418,7 @@ export const screens: readonly Screen[] = [
       await page.mouse.move(600, 400);
     },
   },
-  // W714: the sidebar's ⋯, open: Sort by (Recent, which puts the ones that want you first, or Name), Compact rows and Archived bots; and the list
+  // W714, W1105: the Sidebar's view options in your menu (they were the hub row's ⋯), open: Sort by (Recent, which puts the ones that want you first, or Name), Compact rows and Archived bots; and the list
   // drawn compact, one line a bot, on one hub with a few bots and on three hubs with sections and nineteen bots.
   {
     id: "shell",
@@ -2427,7 +2426,8 @@ export const screens: readonly Screen[] = [
     fixtures: ["typical", "sidebar-many-hubs"],
     variant: "view-menu",
     open: async (page) => {
-      await page.locator('[data-opens="list-menu"]').click();
+      await page.locator('[data-opens="you"]').click();
+      await page.getByRole("menuitem", { name: "Sidebar" }).click();
       await expect(page.getByRole("menuitemradio")).toHaveText(["Recent", "Name"]);
       await expect(page.getByRole("menuitemradio", { name: "Recent" })).toBeChecked();
       await expect(page.getByRole("menuitemcheckbox", { name: "Compact rows" })).not.toBeChecked();
@@ -2439,7 +2439,8 @@ export const screens: readonly Screen[] = [
     fixtures: ["typical", "sidebar-many-hubs"],
     variant: "compact",
     open: async (page) => {
-      await page.locator('[data-opens="list-menu"]').click();
+      await page.locator('[data-opens="you"]').click();
+      await page.getByRole("menuitem", { name: "Sidebar" }).click();
       await page.getByRole("menuitemcheckbox", { name: "Compact rows" }).click();
       await page.keyboard.press("Escape");
       const nav = page.getByRole("navigation", { name: "Sidebar" });
@@ -5647,7 +5648,7 @@ export const screens: readonly Screen[] = [
       await api.scrollIntoViewIfNeeded();
     },
   },
-  // Connections (D653), from the sidebar's icon: nothing connected, some connected, and as a member.
+  // Connections (D653), from your menu at the sidebar's foot: nothing connected, some connected, and as a member.
   { id: "connections", route: "#/connections", fixtures: ["connections-empty", "connections-some", "connections-member"] },
   {
     id: "connections",
@@ -5655,7 +5656,8 @@ export const screens: readonly Screen[] = [
     route: "#/",
     fixtures: ["connections-some"],
     open: async (page) => {
-      await page.getByRole("button", { name: "Connections", exact: true }).click();
+      await page.locator('[data-opens="you"]').click();
+      await page.getByRole("menuitem", { name: "Connections", exact: true }).click();
       await expect(page.getByRole("list", { name: "Custom MCP" }).getByRole("listitem")).toHaveCount(4);
       await expect(page.getByRole("switch", { name: "sentry on" })).not.toBeChecked();
     },

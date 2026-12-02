@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-// The sidebar's foot (W530, W714, W870): your picture alone, your name in its label, and your menu: who you are,
-// Settings, Appearance, Keyboard shortcuts and Help. What is off with a hub (W607) is the hub switcher's: a quiet mark
+// The sidebar's foot (W530, W714, W870, W1105): your picture alone, your name in its label, and your menu: who you are,
+// the places (Screens, the Factory, Connections), then Settings, Appearance, the Sidebar's view options, Keyboard
+// shortcuts and Help. What is off with a hub (W607) is the hub switcher's: a quiet mark
 // while a hub is really unreachable or refused your key (for an admin, also while a machine is offline or setup steps
 // are left), and, in its menu, one row under the hub for each thing off with the one thing to do (HubLines).
 import { act } from "react";
@@ -10,7 +11,7 @@ import type { HubFrame, HubState } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { parseHash, type Screen } from "./routes";
-import { PlaceIcons, useHubsMark, You } from "./You";
+import { useHubsMark, You } from "./You";
 import { HubLines } from "./HubStatus";
 import { Menu, MenuContent, MenuTrigger, UiProvider } from "../../ui";
 
@@ -75,8 +76,7 @@ const mount = async (state: HubState, { me, machines = [], setupLeft = 0 }: { me
     root.render(
       <DataProvider key={String(Math.random())} layer={createDataLayer(hub)}>
         <UiProvider>
-          <PlaceIcons screen={{ id: "home" }} factory go={(s) => went.push(s)} />
-          <You go={(s) => went.push(s)} />
+          <You screen={{ id: "home" }} factory go={(s) => went.push(s)} />
           <Marked />
           <Menu>
             <MenuTrigger data-opens="hub-lines">Hub</MenuTrigger>
@@ -120,7 +120,7 @@ const lines = (): string[] => {
   return found;
 };
 const line = (key: string) => menuOf("Workspace lines")?.querySelector<HTMLElement>(`[data-line='${key}']`);
-const MENU = ["Settings · Ctrl+,", "Appearance · Match system", "Keyboard shortcuts · Ctrl+/", "Help & docs", "Report a problem"];
+const MENU = ["Screens", "Factory · Ctrl+;", "Connections", "Settings · Ctrl+,", "Appearance · Match system", "Sidebar", "Keyboard shortcuts · Ctrl+/", "Help & docs", "Report a problem"];
 
 it("is your picture alone, your name its label, and no mark while all is well", async () => {
   await mount({ phase: "live", hub: HUB, protocol: 1 }, { me: { name: "Sam", role: "owner" }, machines: [machine("devbox", "online")] });
@@ -130,13 +130,26 @@ it("is your picture alone, your name its label, and no mark while all is well", 
   expect(mark()?.dataset["mark"]).toBeUndefined();
 });
 
-it("opens on who you are, then Settings, Appearance, Keyboard shortcuts and Help, and no hub", async () => {
+it("opens on who you are, the places, then Settings, Appearance, Sidebar, Keyboard shortcuts and Help, and no hub", async () => {
   await mount({ phase: "live", hub: HUB, protocol: 1, version: "0.9.2" }, { me: { name: "Sam", role: "owner" }, machines: [machine("devbox", "online")] });
   expect(open()).toEqual(MENU);
   expect(menuOf("You")?.textContent).toMatch(/^SamOwner/u);
   expect(menuOf("You")?.textContent).not.toContain("devbox");
   act(() => menuOf("You")?.querySelector<HTMLElement>("[data-opens='settings']")?.click());
   expect(went).toEqual([{ id: "settings", tab: "general" }]);
+  expect(menuOf("You")).toBeNull();
+});
+
+it("holds the places that were the foot's icons: Screens, the Factory and Connections", async () => {
+  await mount({ phase: "live", hub: HUB, protocol: 1 }, { me: { name: "Sam", role: "owner" }, machines: [machine("devbox", "online")] });
+  const pick = (words: string) => {
+    open();
+    const row = [...(menuOf("You")?.querySelectorAll<HTMLElement>("[role='menuitem']") ?? [])].find((r) => r.querySelector("[data-text]")?.textContent === words);
+    act(() => row?.click());
+  };
+  pick("Screens");
+  pick("Factory");
+  expect(went).toEqual([{ id: "screens", open: null }, { id: "factory", project: null }]);
   expect(menuOf("You")).toBeNull();
 });
 

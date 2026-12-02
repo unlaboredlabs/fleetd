@@ -5,6 +5,9 @@ breaks a rule changes this page in the same PR and says why.
 
 ## Layout and separation
 
+- **Type is one scale** (`--text-*` in `tokens.css`): 13 px for times, counts and labels, 14 px for controls and
+  lists, 15 px for reading (the chat's words, the sidebar's names). Size a thing by its role's token, never a px of
+  its own, so a step of the scale moves the whole app together and the hierarchy keeps its proportions.
 - **Spacing and type come first.** A list's rows (the sidebar's, the panel's) are separated by space, never a line
   between them; groups by a quiet label with room above it. The title is the row's one line in full voice. Everything
   under it is smaller and `--quiet`. Rows that have ended (merged, closed, done) step back to `--quiet`. A line between
@@ -54,14 +57,17 @@ breaks a rule changes this page in the same PR and says why.
 - **Flush, not floating:** the window is three columns, sidebar, chat and panel, meeting at hairlines. No grey frame
   with rounded sheets set into it, no card around a column. What floats over the app (a dialog, the Settings sheet,
   the palette, the composer island, the top row's glass capsules) is the only thing with lift.
-- **One sidebar** (`shell/Sidebar.tsx`, 256 px by default): one hub at a time, its name on a line of its own under the
-  traffic lights (the web's first line, as tall as the top row beside it), then search and New bot, the pins, the
-  bots, your sections under quiet labels. A section's label folds it (no chevron at rest, a count and a dot when
-  folded); hubs never fold, so folds never stack. The open row is a faint tint a step off the
-  sidebar's own tone (`--row-on`), the hovered one half that (`--row-hover`), no edge or shadow. Screens and the
-  Factory are two small icons beside you at the foot, never at the top; you are your picture and name, no second
-  line. Rows that glide stay transparent: on macOS the sidebar is the window's see-through material, and a solid fill
-  shows as a black box.
+- **One sidebar** (`shell/Sidebar.tsx`, 256 px by default): one hub at a time, its switcher on a line of its own under
+  the traffic lights (the web's first line, as tall as the top row beside it) with Search and New bot at its end, two
+  round icon buttons in the faint row tint (never a search field: ⌘K opens the same search), then the pins, the bots,
+  your sections under quiet labels. A section's label folds it (no chevron at rest, a count and a dot when folded);
+  hubs never fold, so folds never stack. A row is its picture, its name in `--text-body` medium and one plain
+  `--quiet` line under it, whatever the line says: what waits on you is the dot alone, never a coloured line. The open
+  row is a faint tint a step off the sidebar's own tone (`--row-on`), the hovered one half that (`--row-hover`), no
+  edge or shadow. The foot is your picture alone, compact; its menu holds the places (Screens, the Factory,
+  Connections), Settings and the sidebar's own view options, and a screen that needs you marks your picture. Hubs
+  switch from the switcher, a swipe across the list or ⇧⌘[ / ⇧⌘], so the foot has no marks for them. Rows that glide
+  stay transparent: on macOS the sidebar is the window's see-through material, and a solid fill shows as a black box.
 - **Menus are one kind** (`Menu`, `ContextMenu`, a `Select`'s list): a hairline and a soft close shadow, compact
   rows with a muted icon, a rounded box under the pointer or the keys, a quiet label over a group, thin separators, a
   shortcut or a tick at a row's end; keys and typeahead move through them.

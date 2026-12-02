@@ -23,8 +23,8 @@
 //
 // Past the first or the last hub the list stretches as macOS's own lists do and springs back from there, at the speed it
 // was going; with one hub nothing happens at all. With
-// reduced motion the list stays still and the hub switches once the swipe has gone far enough. The marks at the
-// sidebar's foot and ⇧⌘[ / ⇧⌘] switch on the same slide (switchHub); the hub switcher's pick shows the hub at once, as
+// reduced motion the list stays still and the hub switches once the swipe has gone far enough. ⇧⌘[ / ⇧⌘] switch on
+// the same slide (switchHub); the hub switcher's pick shows the hub at once, as
 // it always has, a slide on its way included. Whichever way, landing on a hub opens it (sidebarLayout.ts openHub): the
 // screen changes with the list, to that hub's last chat.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type MouseEvent, type RefObject } from "react";
@@ -650,7 +650,7 @@ export function useHubSwipe({ area, pane, frame: list, hubs, at, paint, drawn }:
   // The hub beside it has come or gone: drawn where the swipe has it.
   useLayoutEffect(draw, [beside, draw]);
 
-  // The marks and the shortcut slide too, while the sidebar shows.
+  // The shortcut slides too, while the sidebar shows.
   useEffect(() => {
     const go = (to: number) => {
       if (to < 0 || (to === here.current && settling.current === null)) return;
