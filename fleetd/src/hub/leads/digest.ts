@@ -60,7 +60,7 @@ export function idleLine(agents: AgentsLine, workstreams: Workstream[], openRequ
   const [free, minutes] = [agentsFree(agents), agents.idleMinutes];
   const waiting = (w: Workstream) => openRequests.some((r) => r.workstreamId === w.workstreamId);
   const approved = workstreams.filter((w) => w.brief !== undefined && !waiting(w)).length;
-  if (paused || free === 0 || minutes < IDLE_SLOTS_MINUTES || approved === 0) return undefined;
+  if (paused || agents.queued > 0 || free === 0 || minutes < IDLE_SLOTS_MINUTES || approved === 0) return undefined;
   const slots = free === 1 ? "slot has" : "slots have";
   const orders = approved === 1 ? "1 approved order is" : `${approved} approved orders are`;
   return `Idle: ${free} ${slots} sat free for ${minutes} min while ${orders} open. Split the work into parts that touch different files and spawn them now; sequence only parts that share code.`;
