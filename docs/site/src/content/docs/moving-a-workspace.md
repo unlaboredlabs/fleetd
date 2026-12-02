@@ -52,7 +52,9 @@ You need Admin on every machine.
 4. Your machines rejoin the cloud workspace by themselves. An offline machine rejoins when it's next online.
 5. The app opens the cloud workspace. Your bots carry on there, with their history.
 
-The old workspace keeps its data and stays paused. **Undo** on its banner runs the bots there again.
+The cloud workspace is the live one from then on. The old workspace keeps its data and stays paused, only for
+**Undo** on its banner, which runs the bots there again, and for the screen recordings. Once you're sure, **Remove** on
+its banner takes it out of the app; Undo goes with it, until you pair the app with it again.
 
 Screen recordings stay on the old workspace for now: they are often most of its size.
 

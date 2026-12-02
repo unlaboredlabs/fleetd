@@ -103,7 +103,8 @@ const OneHub = z.object({
 
 /** One hub, and any more the app is paired with beside it, each a fixture of its own. */
 const FixtureFile = OneHub.extend({
-  hubs: z.array(z.object({ label: z.string().min(1).max(LABEL_MAX), color: z.enum(FIXTURE_HUB_COLORS).optional(), fixture: OneHub })).optional(),
+  /** `cloud`: a fleetd cloud team the account brought, as the first hub is with the fixture's `cloud`. */
+  hubs: z.array(z.object({ label: z.string().min(1).max(LABEL_MAX), color: z.enum(FIXTURE_HUB_COLORS).optional(), cloud: z.literal(true).optional(), fixture: OneHub })).optional(),
 });
 export type FixtureFile = z.infer<typeof FixtureFile>;
 

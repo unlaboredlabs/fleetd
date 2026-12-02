@@ -216,11 +216,12 @@ export const fixtures = [
   "cloud-people-member",
   "cloud-people-limit",
   "cloud-admin",
-  // ...and Move to the cloud on a self-hosted workspace, the app signed in already: pick where, packing, a kept stop.
+  // ...and Move to the cloud on a self-hosted workspace, the app signed in already: pick where, packing, a kept stop, done.
   "cloud-move-pick",
   "cloud-move-packing",
   "cloud-move-loading",
   "cloud-move-failed",
+  "cloud-move-done",
   // ...and the team's GitHub step with fleetd's one App: to install, installed, Connect GitHub first, not set up.
   "cloud-github-install",
   "cloud-github-installed",
@@ -3625,6 +3626,20 @@ export const screens: readonly Screen[] = [
       await page.getByRole("button", { name: "Move to the cloud" }).click();
       const sheet = page.getByRole("dialog");
       await sheet.getByText("Sam's workspace", { exact: false }).or(sheet.getByText("Packing files…", { exact: false })).or(sheet.getByText("is loading chats", { exact: false })).first().waitFor({ timeout: 10_000 });
+    },
+  },
+  // A moved workspace afterwards, the app holding its cloud workspace too: the banner says the cloud one is live and
+  // this copy only keeps Undo and the recordings; Remove warns that Undo goes with it.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["cloud-move-done"],
+    variant: "moved",
+    open: async (page) => {
+      const banner = page.locator('[data-banner="moved"]');
+      await expect(banner).toContainText("Sam's workspace is the live one now", { timeout: 30_000 });
+      await banner.getByRole("button", { name: "Remove…" }).click();
+      await expect(page.getByRole("dialog")).toContainText("Undo goes with it");
     },
   },
   // Its GitHub step: fleetd's one App, with no Create; Install asks the team for GitHub's page, a 409 swaps it for

@@ -145,7 +145,7 @@ export class Fixture {
   label: string | undefined;
   color: FixtureFile["color"];
   /** More hubs the app is paired with beside this one, each a fixture of its own. */
-  hubs: Array<{ label: string; color?: FixtureFile["color"]; fixture: Fixture }> = [];
+  hubs: Array<{ label: string; color?: FixtureFile["color"]; cloud?: true; fixture: Fixture }> = [];
 
   constructor(name: string, note: string) {
     this.name = name;
@@ -337,7 +337,7 @@ export class Fixture {
             hubs: this.hubs.map((h) => {
               // One hub each: what only the app's first hub (or the QA harness) reads stays with the file's own.
               const { settleMs: _settle, pair: _pair, cloud: _cloud, update: _update, hubs: _hubs, label: _label, color: _color, ...fixture } = h.fixture.toFile();
-              return { label: h.label, ...(h.color === undefined ? {} : { color: h.color }), fixture };
+              return { label: h.label, ...(h.color === undefined ? {} : { color: h.color }), ...(h.cloud === true ? { cloud: true as const } : {}), fixture };
             }),
           }),
     };

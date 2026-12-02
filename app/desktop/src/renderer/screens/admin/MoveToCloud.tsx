@@ -411,20 +411,28 @@ export function MoveSheet({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Over every screen of a hub that moved (or is moving): its bots are paused here; Undo runs them here again. */
+/**
+ * Over every screen of a hub that moved (or is moving): its bots are paused here; Undo runs them here again. Moved,
+ * it says the cloud workspace is the live one and this copy only keeps Undo (and the recordings the move left), and
+ * Remove takes this copy out of the app once the person is sure: Undo goes with it.
+ */
 export function MovedBanner() {
   const hub = useHub();
+  const hubs = useHubs();
   const administers = useAdministers();
   const call = useHubCall();
   const { move, refetch } = useMove(false, hub.cloud !== true);
   const team = useTeamHub(move?.paused?.team);
   const [error, setError] = useState<string>();
+  const [removing, setRemoving] = useState(false);
   if (move?.paused === undefined) return null;
   const done = move.phase === "done" || move.phase === "failed";
+  const recordings = (move.skipped ?? []).some((s) => /recording/i.test(s));
+  const kept = recordings ? "Undo and its screen recordings" : "Undo";
   // Failed while the pause stays: this hub lost track of the move, so whether the team has its bots is for the person to see.
   const text =
     move.phase === "done"
-      ? `This workspace moved to fleetd cloud (${move.paused.team}). Its bots are paused here.`
+      ? `This workspace moved to fleetd cloud: ${move.paused.team} is the live one now. This copy is paused and only keeps ${kept}.`
       : move.phase === "failed"
         ? `This workspace's move to fleetd cloud (${move.paused.team}) may not have finished. Its bots are paused here until you check the workspace.`
         : `Moving this workspace to fleetd cloud (${move.paused.team})… Its bots are paused until it's done.`;
@@ -443,8 +451,34 @@ export function MovedBanner() {
               Undo
             </Button>
           ) : null}
+          {move.phase === "done" && team !== undefined && hubs.length > 1 ? (
+            <Button variant="ghost" onClick={() => setRemoving(true)}>
+              Remove…
+            </Button>
+          ) : null}
         </span>
       </div>
+      <Dialog
+        open={removing}
+        onOpenChange={setRemoving}
+        title="Remove this copy from the app?"
+        description={`Your bots run in ${team?.label ?? move.paused.team} now, and nothing there changes. This app stops showing this paused copy, and Undo goes with it: to undo the move later, pair this app with it again.${recordings ? " Its screen recordings stay on its machine." : ""}`}
+        footer={
+          <>
+            <Button onClick={() => setRemoving(false)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setRemoving(false);
+                if (team !== undefined) switchHub(team.id);
+                void window.fleetd.hub.forget(hub.id);
+              }}
+            >
+              Remove
+            </Button>
+          </>
+        }
+      />
     </div>
   );
 }
