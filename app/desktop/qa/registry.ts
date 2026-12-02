@@ -287,9 +287,13 @@ export const fixtures = [
   "bubbles-ask",
   "bubbles-sources",
   "bubbles-preview",
-  // Texts with another bot's lead, each folded to one row, and a reply whose bubbles quote the asks they answer.
+  // Texts with another bot's lead, folded to a centred label, and a reply whose bubbles quote the asks they answer.
   "bubbles-leads",
   "bubbles-leads-people",
+  // The chat's lines that aren't messages among bubbles (fixtures/system): runs of them folded to one label each, and
+  // one of each kind alone.
+  "system-lines",
+  "system-lines-single",
   // F5 (A5): a chat with every state of the two inline items (fixtures/inline), with every answer failing, and with
   // two approvals the hub reopens after Approve.
   "inline-items",
@@ -592,6 +596,33 @@ const hoverStrip = async (page: Page, side: "theirs" | "mine") => {
     expect.soft(tip.y, "Reply's tooltip whole in the window").toBeGreaterThanOrEqual(0);
     expect.soft(tip.x + tip.width, "Reply's tooltip whole in the window").toBeLessThanOrEqual(width);
   }
+};
+
+/**
+ * Each system line's label (screens/chat/SystemLine.tsx) sits centred in the gap between turns: as far under what is
+ * over it (a bubble, a card, a day, another line) as over what is under it, to the pixel.
+ */
+const labelsCentred = async (page: Page) => {
+  await expect(page.locator("[data-system-line] button[aria-expanded]").first()).toBeVisible();
+  const gaps = await page.evaluate(() => {
+    const boxes = (selector: string) => [...document.querySelectorAll(selector)].map((e) => ({ e, r: e.getBoundingClientRect() })).filter((b) => b.r.height > 0);
+    const ink = boxes('[data-line], [role="separator"] > *, [data-entry="event"] > *, [data-entry="inline"]:not(:has([data-system-line])), [data-system-line] button[aria-expanded]');
+    return boxes("[data-system-line] button[aria-expanded]").flatMap(({ e, r }) => {
+      const over = ink.filter((b) => b.r.bottom <= r.top + 0.5).map((b) => b.r.bottom);
+      const under = ink.filter((b) => b.r.top >= r.bottom - 0.5).map((b) => b.r.top);
+      if (over.length === 0 || under.length === 0) return [];
+      return [{ label: e.textContent, above: r.top - Math.max(...over), below: Math.min(...under) - r.bottom }];
+    });
+  });
+  expect(gaps.length, "labels between two items").toBeGreaterThan(0);
+  for (const g of gaps) expect.soft(Math.abs(g.above - g.below), `"${g.label}": ${String(g.above)} px above it, ${String(g.below)} px below`).toBeLessThanOrEqual(1);
+};
+
+/** Opens every system line's label in the chat (screens/chat/SystemLine.tsx), runs and the lines in them. */
+const openSystemLines = async (page: Page) => {
+  const closed = page.locator('[data-system-line] button[aria-expanded="false"]');
+  await closed.first().waitFor();
+  for (let n = 0; n < 40 && (await closed.count()) > 0; n++) await closed.first().click();
 };
 
 /** Makes a part throw while rendering, in the QA build (src/renderer/src/Boundary.tsx), so its error card shows. */
@@ -1119,13 +1150,13 @@ export const screens: readonly Screen[] = [
     variant: "memory-refreshed-open",
     open: async (page) => {
       await page.locator('[data-screen="chat"]').waitFor({ timeout: 30_000 });
-      await page.getByRole("button", { name: "Memory tidied: 3 added, 1 updated, 2 removed" }).click();
+      await page.getByRole("button", { name: /^Memory tidied/u }).click();
       const changes = page.getByRole("list", { name: "Memory changes" });
       await changes.getByRole("button", { name: /^PR screenshots live/u }).click();
       await expect(changes.getByText(/^Was: /u)).toBeVisible();
     },
   },
-  // The nightly cleanup's kept worktrees: one summary line, and opened, each with what is unsaved and its path.
+  // The nightly cleanup's kept worktrees: one label, and opened, each with what is unsaved and its path.
   { id: "chat", route: CHAT, fixtures: ["lead-worktrees"], variant: "worktrees-kept" },
   {
     id: "chat",
@@ -1134,11 +1165,11 @@ export const screens: readonly Screen[] = [
     variant: "worktrees-kept-open",
     open: async (page) => {
       await page.locator('[data-screen="chat"]').waitFor({ timeout: 30_000 });
-      await page.getByRole("button", { name: "Cleanup kept 6 worktrees with unsaved work" }).click();
+      await page.getByRole("button", { name: /^Kept 6 worktrees/u }).click();
       await expect(page.getByRole("list", { name: "Worktrees kept" }).getByRole("listitem")).toHaveCount(6);
     },
   },
-  // A lead's setup changes: one quiet line each with Open and Undo, an undone one saying so.
+  // A lead's setup changes, opened from their labels: each with Open and Undo, an undone one saying so.
   {
     id: "chat",
     route: CHAT,
@@ -1146,6 +1177,7 @@ export const screens: readonly Screen[] = [
     variant: "setup-changed",
     open: async (page) => {
       await page.locator('[data-screen="chat"]').waitFor({ timeout: 30_000 });
+      await openSystemLines(page);
       await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(2);
       await expect(page.getByRole("button", { name: "Open" })).toHaveCount(3);
     },
@@ -2640,23 +2672,26 @@ export const screens: readonly Screen[] = [
   // The chat as bubbles: a casual exchange the hub split into bubbles with your reply to one, charts and a table, a
   // PR card with its diff, and an ask waiting on you.
   { id: "chat", route: CHAT, fixtures: ["bubbles-casual", "bubbles-charts", "bubbles-pr", "bubbles-agent", "bubbles-ask", "bubbles-sources", "bubbles-preview"], variant: "bubbles" },
-  // Texts between this bot's lead and another's, folded to a row each, and opened; a reply quoting the asks it answers.
+  // Texts between this bot's lead and another's, folded to a centred label, and opened; a reply quoting the asks it answers.
   { id: "chat", route: CHAT, fixtures: ["bubbles-leads-people"], variant: "lead-quotes", open: (page) => expect(page.locator("[data-answers]").first()).toBeVisible() },
-  { id: "chat", route: CHAT, fixtures: ["bubbles-leads"], variant: "lead-texts", open: (page) => expect(page.locator("[data-lead-text]").first()).toBeVisible() },
+  { id: "chat", route: CHAT, fixtures: ["bubbles-leads"], variant: "lead-texts", open: (page) => expect(page.locator("[data-system-line] button[aria-expanded]").first()).toBeVisible() },
   {
     id: "chat",
     route: CHAT,
     fixtures: ["bubbles-leads"],
     variant: "lead-texts-open",
     open: async (page) => {
-      await page.locator("[data-lead-text]").first().click();
+      const label = page.locator("[data-system-line] button[aria-expanded]").filter({ hasText: /texts? (with|from)|Sent to/u }).first();
+      await label.click();
       await expect(page.getByText("VAT PATH (official sources):")).toBeVisible();
-      // Its row at the top, with the whole text under it.
-      await page.locator("[data-lead-text]").first().evaluate((el) => el.scrollIntoView({ block: "start" }));
-      await expect(page.locator("[data-lead-text]").first()).toHaveAttribute("aria-expanded", "true");
+      // Its label at the top, with the texts under it.
+      await label.evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await expect(label).toHaveAttribute("aria-expanded", "true");
       await page.mouse.move(0, 0);
     },
   },
+  // The chat's lines that aren't messages, folded to centred labels, each centred in the gap between turns.
+  { id: "chat", route: CHAT, fixtures: ["system-lines", "system-lines-single"], variant: "system-lines", open: labelsCentred },
   // The tagged chat (a project's trial): a quiet line over each run names its order and, over the lead's, whom it is
   // for; the closed order's messages stay as bubbles where they were. With one order open no tag names it; with the
   // trial off the chat is today's.

@@ -24,10 +24,8 @@ import { useGlide } from "./glide";
 import type * as Keys from "./keys";
 import { useBubbleActions } from "./actions";
 import { markOf, useShown } from "./shown";
-import { RefreshedChanges, RememberedUndo } from "./Remembered";
-import { KeptWorktrees } from "./KeptWorktrees";
-import { SetupChangedLine } from "./SetupChanged";
-import { SkillSavedLine } from "./SkillSaved";
+import { EventBody, FoldLine, SystemLine } from "./SystemLine";
+import { eventLabel, foldRuns, textLabel } from "./systemLines";
 // The vault's import card draws from Settings' vault parts: a chunk of its own, asked for at once on the desktop and
 // once the chat has shown on the web (a card is rare; its place is busy the moment it takes to come).
 const VaultImportCardView = preloadable(() => import("./VaultImportCard").then((m) => m.VaultImportCardView));
@@ -168,6 +166,8 @@ const heights = new Map<string | number, number>();
 /** The bot in the reply's place: its slot kept empty, then drawn; each while the reply streams or not. */
 const WAKE: readonly Row[] = [false, true].flatMap((writing) => [false, true].map((shown): Row => ({ kind: "wake", key: "wake", writing, shown })));
 const noop = () => {};
+/** A lead text, opened: its bubbles, with no name over them (the label says whose). */
+const LeadText = ({ row }: { row: Extract<Row, { kind: "message" }> }) => <MessageView row={{ ...row, head: false, run: false }} mineLatest={false} />;
 
 const RowView = memo(function RowView(props: {
   row: Row;
@@ -209,31 +209,16 @@ const RowView = memo(function RowView(props: {
           </Text>
         </div>
       );
-    case "event":
-      // The night's memory refresh: its counts with Undo all, opening to each change with Undo.
-      if (r.item.message?.memoryRefreshed !== undefined) {
+    case "event": {
+      // A line that isn't a message (a memory line, a setup change, a skill saved, the night's tidy or cleanup): its
+      // label, opening to what it says.
+      const m = r.item.message;
+      const label = eventLabel(m);
+      if (label !== undefined && m !== undefined) {
         return (
-          <div className={s.quietRow} data-entry="event" data-glide="row">
-            <RefreshedChanges project={project} message={r.item.message} refreshed={r.item.message.memoryRefreshed} at={shortClock(r.item.at)} />
-          </div>
-        );
-      }
-      // The lead saved or changed one of its skills: the line names it, linked to it in the panel's Skills.
-      if (r.item.message?.skillSaved !== undefined) {
-        return (
-          <div className={cx(s.quietRow, s.event)} data-entry="event" data-glide="row">
-            <SkillSavedLine project={project} saved={r.item.message.skillSaved} />
-            <span className={s.eventTime}>{shortClock(r.item.at)}</span>
-          </div>
-        );
-      }
-      // The lead changed the project's setup: the line, with Open to where it shows and Undo.
-      if (r.item.message?.setupChanged !== undefined) {
-        return (
-          <div className={cx(s.quietRow, s.event)} data-entry="event" data-glide="row">
-            <SetupChangedLine project={project} message={r.item.message} changed={r.item.message.setupChanged} />
-            <span className={s.eventTime}>{shortClock(r.item.at)}</span>
-          </div>
+          <SystemLine id={r.key} label={label.label} at={shortClock(r.item.at)} entry="event">
+            <EventBody project={project} message={m} />
+          </SystemLine>
         );
       }
       // A lead's proposal to import items from the person's 1Password into the vault: Import or Dismiss.
@@ -254,21 +239,13 @@ const RowView = memo(function RowView(props: {
           </div>
         );
       }
-      // The night's cleanup: how many worktrees it kept for unsaved work, opening to each with its path.
-      if (r.item.message?.worktreesKept !== undefined) {
-        return (
-          <div className={s.quietRow} data-entry="event" data-glide="row">
-            <KeptWorktrees message={r.item.message} kept={r.item.message.worktreesKept} at={shortClock(r.item.at)} />
-          </div>
-        );
-      }
       return (
         <div className={cx(s.quietRow, s.event)} data-entry="event" data-glide="row">
           <InlineText size="xs" tone="quiet" text={r.item.text} project={project} />
-          {r.item.message ? <RememberedUndo project={project} message={r.item.message} /> : null}
           <span className={s.eventTime}>{shortClock(r.item.at)}</span>
         </div>
       );
+    }
     case "inline":
       return <Inline item={r.item} enter={props.enter} />;
     case "time":
@@ -279,8 +256,20 @@ const RowView = memo(function RowView(props: {
           </Text>
         </div>
       );
-    case "message":
+    case "message": {
+      // A text between this bot's lead and another's: its label, opening to the text.
+      const text = r.history ? undefined : textLabel(r.item.message);
+      if (text !== undefined) {
+        return (
+          <SystemLine id={r.key} label={text.label} at={shortClock(r.item.at)} entry="lead-text" wide>
+            <LeadText row={r} />
+          </SystemLine>
+        );
+      }
       return <MessageView row={r} mineLatest={props.mineLatest} enter={props.enter} />;
+    }
+    case "fold":
+      return <FoldLine row={r} project={project} render={(m) => (m.kind === "message" ? <LeadText row={m} /> : m.kind === "inline" ? <Inline item={m.item} enter={undefined} /> : null)} />;
     case "wake":
       return <WakeRow project={project} writing={r.writing} shown={r.shown} />;
     case "screen":
@@ -502,7 +491,8 @@ export function ChatList(props: {
   const answered = useData((st) => answeredIn(st.chats[key]?.messages));
   const wake = useWakeHold(waits, answered || streamed);
   const shown = useMemo((): readonly Row[] => {
-    const base = writing && !streamed ? rows.slice(0, -1) : rows;
+    const cut = writing && !streamed ? rows.slice(0, -1) : rows;
+    const base = foldRuns(cut);
     return wake.slot ? [...base, WAKE[Number(writing) * 2 + Number(wake.shown)] as Row] : base;
   }, [rows, writing, streamed, wake.slot, wake.shown]);
   // The picture viewer steps through the whole chat's pictures, not only the message's: read when it opens, so a

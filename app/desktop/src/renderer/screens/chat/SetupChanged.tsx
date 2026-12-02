@@ -1,5 +1,5 @@
 // A project's chat line when its lead changes the project's setup (repo_add, repo_remove, project_setup, W614): one
-// quiet line with Open, to where the person reads and edits what changed, and Undo, which puts back what was there
+// line, opened from its label (SystemLine.tsx), with Open, to where the person reads and edits what changed, and Undo, which puts back what was there
 // before. Nothing to approve. The hub re-sends the line marked undone, which replaces the button with a word; only a
 // failed Undo is kept here.
 import { useState } from "react";
@@ -32,24 +32,26 @@ export function SetupChangedLine({ project, message, changed }: { project: Proje
   };
   return (
     <>
-      <InlineText size="xs" tone="quiet" text={message.text} project={project} />
-      <Button size="sm" variant="link" onClick={() => navigate({ id: "settings", tab: pageOf(changed), for: projectKey(project) })}>
-        Open
-      </Button>
-      {changed.undone ? (
-        <Text size="xs" tone="quiet" className={s.undone}>
-          Undone
-        </Text>
-      ) : (
-        <Button size="sm" variant="link" disabled={busy} onClick={undo}>
-          Undo
+      <InlineText size="sm" tone="inherit" text={message.text} project={project} />
+      <div className={s.sysActions}>
+        <Button size="sm" variant="link" onClick={() => navigate({ id: "settings", tab: pageOf(changed), for: projectKey(project) })}>
+          Open
         </Button>
-      )}
-      {failed ? (
-        <Text size="xs" tone="danger">
-          {failed}
-        </Text>
-      ) : null}
+        {changed.undone ? (
+          <Text size="xs" tone="quiet" className={s.undone}>
+            Undone
+          </Text>
+        ) : (
+          <Button size="sm" variant="link" disabled={busy} onClick={undo}>
+            Undo
+          </Button>
+        )}
+        {failed ? (
+          <Text size="xs" tone="danger">
+            {failed}
+          </Text>
+        ) : null}
+      </div>
     </>
   );
 }

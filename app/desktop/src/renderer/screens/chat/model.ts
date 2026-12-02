@@ -67,7 +67,9 @@ export type Row =
   /** Above the first message you hadn't seen when the chat opened. */
   | { readonly kind: "new"; readonly key: "new" }
   /** A window opened far back (a search hit, a pin) with more after it: reaching it reads the next page. */
-  | { readonly kind: "bottom"; readonly key: "bottom"; readonly loading: boolean };
+  | { readonly kind: "bottom"; readonly key: "bottom"; readonly loading: boolean }
+  /** A run of lines that aren't messages, folded into one line of labels (systemLines.ts foldRuns). */
+  | { readonly kind: "fold"; readonly key: string; readonly rows: readonly Row[] };
 
 export type TopState = "more" | "loading" | "start" | "held" | "reread";
 
@@ -106,13 +108,6 @@ export const isMineRow = (r: Row): boolean => r.kind === "message" && r.item.aut
  */
 export const agentLabel = (m: ChatMessage | undefined): string =>
   m?.lead === undefined ? `Agent · ${m?.by ?? "unnamed"}` : m.lead.to !== undefined ? `Lead to ${m.lead.to}` : `Lead of ${m.by ?? "another bot"}`;
-
-/**
- * A text between this bot's lead and another's, as its collapsed row names it: "To Shop" for one this lead sent, "From
- * Shop" for one it got. Undefined for any other message.
- */
-export const leadTextLabel = (m: ChatMessage | undefined): string | undefined =>
-  m?.lead === undefined ? undefined : m.lead.to !== undefined ? `To ${m.lead.to}` : `From ${m.by ?? "another bot"}`;
 
 /** Who a message's header names: another person by their name, an agent by the key that wrote it. */
 export const authorLabel = (item: ChatItem, me?: string, names?: PersonNames): string =>
@@ -291,6 +286,8 @@ export function chatRows(i: RowsInput): Row[] {
       const run =
         prev === undefined ||
         prev.kind !== "message" ||
+        // After a text with another bot (a label, SystemLine.tsx), a new turn: the label sits in the gap between turns.
+        prev.message?.lead !== undefined ||
         authorLabel(prev, i.me, i.names) !== label ||
         Date.parse(item.at) - Date.parse(prev.at) > GROUP_MS ||
         (tags?.named === true && tagKey(prev) !== tagKey(item));

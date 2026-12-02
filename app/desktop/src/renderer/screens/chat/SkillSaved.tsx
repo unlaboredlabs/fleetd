@@ -10,7 +10,7 @@ import s from "./view.module.css";
 export function SkillSavedLine({ project, saved }: { project: ProjectRef; saved: SkillSaved }) {
   const href = toHash(panelRoute({ machineId: project.machineId, projectId: project.projectId }, { tab: "skills", skill: saved.name }));
   return (
-    <Text size="xs" tone="quiet" data-skill-saved={saved.name}>
+    <Text size="sm" tone="inherit" data-skill-saved={saved.name}>
       {saved.installed !== undefined ? "Installed the skill " : saved.created ? "Saved a new skill, " : "Updated the skill "}
       <a className={s.link} href={href}>
         {saved.name}

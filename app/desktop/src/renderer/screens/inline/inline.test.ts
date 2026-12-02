@@ -69,7 +69,7 @@ describe("a secret request", () => {
   it("afterwards folds to saved or not needed, and never the value or its fingerprint", () => {
     expect(secretOutcome(secret("Q1"))).toBeUndefined();
     expect(secretOutcome(secret("Q2"))).toEqual({ tone: "success", text: "Secret saved" });
-    expect(secretOutcome(secret("Q3"))?.text).toBe("Not needed any more");
+    expect(secretOutcome(secret("Q3"))?.text).toBe("Request withdrawn");
     // The folded row names it in the lead's words, not by its key.
     expect(secretTitle(secret("Q2"))).toBe("The deploy token for the CDN");
   });
@@ -204,10 +204,10 @@ describe("sign-in forms", () => {
     expect(shown.note).toBe("not saved to the vault: the vault is locked");
     expect(failureLine("fill", { code: "invalid" }, "devbox").text).toBe("Not filled in: the sign-in page wasn't showing these fields. Try again in a moment, or tell the agent in the chat.");
   });
-  it("reads Dismissed once a person dismissed it, and Not needed any more once the workspace closed it", () => {
+  it("reads Dismissed once a person dismissed it, and Request withdrawn once the workspace closed it", () => {
     const withdrawn = (answeredBy: string) => withRequest(waiting, { requestId: waiting.requestId, state: "withdrawn", answeredBy, secureInput: waiting.secureInput } as unknown as HumanRequest) as SecretRequestItem;
     expect(secretOutcome(withdrawn("human:ada-laptop"))).toEqual({ tone: "quiet", text: "Dismissed" });
-    expect(secretOutcome(withdrawn("hub"))).toEqual({ tone: "quiet", text: "Not needed any more" });
+    expect(secretOutcome(withdrawn("hub"))).toEqual({ tone: "quiet", text: "Request withdrawn" });
     expect(failureLine("dismiss", { code: "offline" }, "devbox")).toEqual({ text: "Not dismissed: you're offline.", retry: true });
   });
 });

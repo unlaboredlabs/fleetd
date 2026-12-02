@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-// A text between this bot's lead and another's shows folded, as one row ("To Company", its first words) that opens to
-// the whole text and folds again; and a lead bubble quotes the message of yours it answers, where the hub set one, the
+// A text between this bot's lead and another's shows folded, as a centred label ("Sent to Company") with nothing of the
+// text, that opens to the whole text and folds again; and a lead bubble quotes the message of yours it answers, where the hub set one, the
 // quote going to that message when pressed.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -14,7 +14,8 @@ import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { BubbleActionsContext, type BubbleActions } from "./actions";
 import { MessageView } from "./Bubble";
 import { answersOf } from "./bubbles";
-import { leadTextLabel } from "./model";
+import { SystemLine } from "./SystemLine";
+import { textLabel } from "./systemLines";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -43,18 +44,29 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const mount = (i: ChatItem) =>
+const mount = (i: ChatItem) => {
+  const row = { kind: "message", key: i.id, item: i, run: true, end: true, head: true, history: false } as const;
+  const label = textLabel(i.message);
+  // As the chat draws it (ChatList.tsx): a lead text as its label, opening to its bubbles.
+  const view = <MessageView row={label === undefined ? row : { ...row, head: false, run: false }} mineLatest={false} />;
   act(() =>
     root.render(
       <DataProvider layer={createDataLayer(HUB)}>
         <TooltipProvider>
           <BubbleActionsContext.Provider value={actions}>
-            <MessageView row={{ kind: "message", key: i.id, item: i, run: true, end: true, head: true, history: false }} mineLatest={false} />
+            {label === undefined ? (
+              view
+            ) : (
+              <SystemLine id={i.id} label={label.label} at="9:00 AM" entry="lead-text" wide>
+                {view}
+              </SystemLine>
+            )}
           </BubbleActionsContext.Provider>
         </TooltipProvider>
       </DataProvider>,
     ),
   );
+};
 
 const AT = "2026-11-29T09:00:00.000Z";
 const TEXT = "Hand-off 1 of 2: the company work is now yours.\n\nFACTS. Registered in Delaware.";
@@ -71,18 +83,18 @@ const sent: ChatItem = {
 };
 
 it("names whom a lead text went to or came from, and nothing else", () => {
-  expect(leadTextLabel(SENT)).toBe("To Company");
-  expect(leadTextLabel({ ...SENT, by: "Company", lead: { handle: "N5" } })).toBe("From Company");
+  expect(textLabel(SENT)?.label).toBe("Sent to Company");
+  expect(textLabel({ ...SENT, by: "Company", lead: { handle: "N5" } })?.label).toBe("Text from Company");
   const { lead: _, ...plain } = SENT;
-  expect(leadTextLabel(plain)).toBeUndefined();
+  expect(textLabel(plain)).toBeUndefined();
 });
 
-it("folds a lead text to one row of its first words, which opens to the whole text and folds again", () => {
+it("folds a lead text to a label with none of its words, which opens to the whole text and folds again", () => {
   mount(sent);
-  const row = host.querySelector<HTMLButtonElement>("[data-lead-text]");
+  const row = host.querySelector<HTMLButtonElement>("[data-system-line] button[aria-expanded]");
   expect(row?.getAttribute("aria-expanded")).toBe("false");
-  expect(row?.textContent).toContain("To Company");
-  expect(row?.textContent).toContain("Hand-off 1 of 2: the company work is now yours.");
+  expect(row?.textContent).toBe("Sent to Company9:00 AM");
+  expect(host.textContent).not.toContain("Hand-off");
   expect(host.querySelector("[data-bubble]")).toBeNull();
   expect(host.textContent).not.toContain("FACTS");
   act(() => row?.click());
