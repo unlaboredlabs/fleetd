@@ -117,7 +117,7 @@ const readReturn = () => {
 
 /**
  * What GitHub's trip ended on, read once per page load from the address it came back to, which is cleaned of it at
- * once whatever screen that is (Get started, or Settings › Hub › Setup's Connect GitHub): the web app's boot calls
+ * once whatever screen that is (Get started, or Settings › Workspace › GitHub's Connect GitHub): the web app's boot calls
  * this before the app starts. Only a trip that came back to Get started is Get started's to show.
  */
 export const takeGithubReturn = (): GithubReturn | null => {
@@ -125,10 +125,13 @@ export const takeGithubReturn = (): GithubReturn | null => {
   return back !== null && back.to.id === "start" ? back.said : null;
 };
 
-/** A trip that came back to Settings › Hub › Setup, until its GitHub page has shown it (sawSetupReturn). */
+/** Where GitHub's trip comes back to Settings: its GitHub page, and the addresses it had before (Setup, Hub accounts). */
+const GITHUB_TABS: ReadonlySet<string> = new Set(["hub.github", "hub.setup", "hub.accounts"]);
+
+/** A trip that came back to Settings › Workspace › GitHub, until that page has shown it (sawSetupReturn). */
 export const setupGithubReturn = (): GithubReturn | null => {
   const back = readReturn();
-  return back !== null && !setupSeen && back.to.id === "settings" && back.to.tab === "hub.setup" ? back.said : null;
+  return back !== null && !setupSeen && back.to.id === "settings" && GITHUB_TABS.has(back.to.tab) ? back.said : null;
 };
 
 export const sawSetupReturn = (): void => {

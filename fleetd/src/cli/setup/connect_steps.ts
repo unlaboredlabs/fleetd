@@ -109,7 +109,7 @@ export async function claudeKey(ui: Ui, list: Checklist, client: McpClient, admi
   const endpoint = await ui.input(list, "Claude endpoint", ANTHROPIC_ENDPOINT, "", endpointProblem);
   const key = keyOf(await ui.secret(list, "Claude API key (hidden): "));
   if (key === undefined) {
-    list.skipped("workspace API key", `none typed; paste one in ${settingsPath()} › Setup › Claude, or fleetd init --step claude`);
+    list.skipped("workspace API key", `none typed; paste one in ${settingsPath()} › Providers › Anthropic, or fleetd init --step claude`);
     return false;
   }
   list.start("Sealing the key to each machine");

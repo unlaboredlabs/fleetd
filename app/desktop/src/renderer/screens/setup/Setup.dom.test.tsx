@@ -2,8 +2,8 @@
 // The setup screens on the hub's own answers (fixtures/setup/steps.json, written from hub/setup's catalog): only an
 // admin sees them, Test goes to the hub and the step updates in place, each step opens where its result is
 // saved, the empty home is the welcome while a required step is left, the first run walks every step left to its end,
-// and Settings › Hub › Setup shows the hub's accounts, every one a row that is its state and opens its controls over
-// the step's guide, then the other steps left, the done ones folded into one line.
+// and the Claude and GitHub steps hold the very controls of their own pages in Settings (Providers › Anthropic, GitHub)
+// over the step's guide, with no second form.
 import { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,14 +12,12 @@ import type { GithubApp } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
-import { AppFrame, TopBar, UiProvider } from "../../ui";
-import { SetupPage } from "../admin/SetupPage";
+import { UiProvider } from "../../ui";
 import { parseHash } from "../shell/routes";
 import { FirstRun } from "./FirstRun";
 import { SetupScreen } from "./SetupScreen";
 import type { SetupStep } from "./steps";
 import { resetServes } from "../admin/role";
-import { resetReturn } from "../start/kept";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -104,7 +102,7 @@ const answer = (tool: string, input: unknown): CallOutcome => {
       // GitHub's Test runs the App's own, as the hub does.
       if (asked.step === "github" && app !== undefined) app = installed;
       return { ok: true, output: { step: step(asked.step ?? "", scenario.tests[asked.step ?? ""]) } };
-    // The hub's own accounts, whose controls Settings › Hub › Setup holds: a key sealed on devbox, and no GitHub App.
+    // The hub's own accounts, whose controls their steps hold: a key sealed on devbox, and no GitHub App.
     case "claude_accounts_get":
       return {
         ok: true,
@@ -200,21 +198,9 @@ const go = async (el: HTMLElement) => {
   });
   await settle();
 };
-/** Settings › Hub › Setup in the window's frame, whose top row holds a step's name and the way back. */
-const page = (
-  <AppFrame topBar={<TopBar />} sidebar={null}>
-    <SetupPage me={undefined} />
-  </AppFrame>
-);
-const settings = () => document.querySelector("[data-screen='settings.hub.setup']");
-const rows = (label: string) => [...document.querySelectorAll(`[role='list'][aria-label='${label}'] [data-step]`)].map((r) => `${r.getAttribute("data-step") ?? ""}:${r.textContent}`);
 const pane = () => document.querySelector("article[data-step]");
-/** A step page's way back to the list, in the window's top row. */
-const back = () => {
-  const b = [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === "Setup" && x.closest("nav") === null);
-  if (b === undefined) throw new Error("no way back");
-  return b;
-};
+/** The step's links to where its result lives. */
+const opens = () => [...(pane()?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim()).filter((t) => t.startsWith("Open "));
 const rail = (id: string) => document.querySelector(`nav [data-step="${id}"]`)?.textContent ?? "";
 
 describe("setup", () => {
@@ -254,9 +240,8 @@ describe("setup", () => {
 
   it("holds the hub's Claude key and endpoint on its step, and opens Your accounts for a subscription", async () => {
     await render(<SetupScreen view="claude" />);
-    // The key's own controls, as Settings › Hub › Setup › Claude has them: nothing to open for it.
+    // The key's own controls, as Providers › Anthropic has them.
     expect(pane()?.textContent).toContain("Workspace API key");
-    expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Open Workspace › Setup › Claude")).toBe(false);
     // Done, so its guide folds under the controls.
     await click(button("Show the guide"));
     await click(button("Open Accounts"));
@@ -335,134 +320,56 @@ describe("setup", () => {
   });
 });
 
-describe("Settings › Hub › Setup", () => {
-  it("lists only the team's own accounts on fleetd cloud, which has no setup steps: nothing asked, nothing said to update", async () => {
+describe("the guide's account steps: the controls of their own pages in Settings", () => {
+  it("on fleetd cloud, which has no setup steps, asks nothing and goes on to Get started", async () => {
     leftOut = ["setup_list", "setup_test"];
-    // The app knows the hub's answer before it opens the page (Settings' Hub group waits for hub_info): a first mount
-    // learns it, and the page that opens next asks nothing left out.
-    await render(page);
+    // The app knows the hub's answer before the first run opens (hub_info): a first mount learns it.
+    await render(<FirstRun onAddProject={() => undefined} />);
     calls = [];
-    await render(page);
-    expect(rows("Steps")).toEqual(["claude:Claude", "github:GitHub"]);
-    expect(settings()?.textContent).toBe("SetupClaudeGitHub");
-    // Nothing says where they stand, so neither is marked done (a fresh team has neither set up).
-    expect(settings()?.querySelector("[data-step-glyph]")).toBeNull();
-    expect(calls.some((c) => c.tool === "setup_list")).toBe(false);
-    // The first run goes on to Get started, with no welcome to steps it has none of.
     await render(<FirstRun onAddProject={() => undefined} />);
     expect(document.querySelector("[data-screen='setup.welcome']")).toBeNull();
     expect(document.body.textContent).toContain("Add a bot to chat with its lead");
     expect(calls.some((c) => c.tool === "setup_list")).toBe(false);
   });
 
-  it("lists the hub's accounts, every one a row saying where it stands, then the other steps left, and the done ones as one line", async () => {
-    await render(page);
-    // One checklist: the accounts first, Claude done and saying what it uses, the others when they are needed; then
-    // the other steps left; then the done ones, each still a row to change a value or test one.
-    expect(rows("Steps")).toEqual([
-      "claude:ClaudeUses the workspace's API key",
-      "github:GitHubBefore the first PR",
-      "onepassword:1PasswordBefore the first login",
-      "people:Invite peopleOptional",
-      "mac:A Mac for agentsOptional",
-      "address:Where the workspace listensDone",
-      "machines:Where agents runDone",
-    ]);
-    // Nothing required is left: no line says so. Titles and rows only: no rail, no guide, no control of an account.
-    expect(settings()?.textContent).not.toContain("required");
-    expect(settings()?.textContent).toContain("3 of 7 done");
-    expect(document.querySelector("nav [data-step]")).toBeNull();
-    expect(pane()).toBeNull();
-    expect(settings()?.querySelector("input, [role='switch']")).toBeNull();
-  });
-
-  it("says how many required steps are left, and puts the account that needs a look first", async () => {
-    scenario = scenarios["setup-fresh"] as Scenario;
-    await render(page);
-    expect(settings()?.textContent).toContain("1 required before agents can run.");
-    expect(rows("Steps").slice(0, 3)).toEqual(["claude:ClaudeNeeds a look", "github:GitHubBefore the first PR", "onepassword:1PasswordBefore the first login"]);
-  });
-
-  it("puts another step that needs someone before the accounts, when no account does", async () => {
-    const done = scenarios["setup-done"] as Scenario;
-    scenario = { ...done, requiredLeft: 1, list: { ...done.list, machines: { status: "look", failing: true, said: "devbox is offline." } } };
-    await render(page);
-    expect(rows("Steps")[0]).toBe("machines:Where agents runNeeds a look");
-  });
-
-  it("keeps every account a row once every step is done, and the rest one quiet line", async () => {
-    scenario = scenarios["setup-all"] as Scenario;
-    await render(page);
-    expect(settings()?.textContent).toContain("All set up");
-    expect([...document.querySelectorAll("[role='list']")].map((l) => l.getAttribute("aria-label"))).toEqual(["Steps"]);
-    expect(rows("Steps").slice(0, 3)).toEqual(["claude:ClaudeUses the workspace's API key", "github:GitHubUses the workspace's GitHub App", "onepassword:1PasswordDone"]);
-    expect(rows("Steps").slice(3).map((r) => r.slice(0, r.indexOf(":")))).toEqual(["address", "machines", "people", "mac"]);
-  });
-
-  it("opens GitHub's page when GitHub's trip came back to it, once", async () => {
-    window.history.replaceState(null, "", "/?github=failed&why=Cancelled.#/settings/hub/setup");
-    resetReturn();
-    try {
-      await render(page);
-      expect(pane()?.getAttribute("data-step")).toBe("github");
-      expect(window.location.search).toBe("");
-      // Seen: the page opened again is the list.
-      await render(page);
-      expect(settings()).not.toBeNull();
-    } finally {
-      window.history.replaceState(null, "", "/");
-      resetReturn();
-    }
-  });
-
-  it("opens an account in place: its controls, then its guide with its paste values and Test, and the way back", async () => {
-    await render(page);
-    await click(button("GitHub"));
-    expect(document.querySelector("[data-screen='settings.hub.setup.step']")).not.toBeNull();
-    expect(settings()).toBeNull();
+  it("holds GitHub's App on its step, with its guide, its Test and the links to GitHub's page and yours", async () => {
+    await render(<SetupScreen view="github" />);
     expect(pane()?.getAttribute("data-step")).toBe("github");
-    // The hub's GitHub App, here and nowhere else: its state, and Create.
+    // The workspace's GitHub App, the same control as Settings › Workspace › GitHub: its state, and Create.
     expect(pane()?.querySelector("[data-part='admin.github']")?.textContent).toContain("No App yet");
     expect(pane()?.textContent).toContain("Create the App");
-    // Not done yet, so its guide is open under them; the hub's side is this page, so only yours is a button.
+    // Not done yet, so its guide is open under them, with where it lives.
     expect(pane()?.textContent).toContain("fleetd github-app create");
-    expect([...(pane()?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim()).filter((t) => t.startsWith("Open "))).toEqual(["Open Accounts"]);
+    expect(opens()).toEqual(["Open Workspace › GitHub", "Open Accounts"]);
     await click(button("Test"));
     expect(calls.filter((c) => c.tool === "setup_test")).toEqual([{ tool: "setup_test", input: { step: "github" } }]);
     expect(pane()?.textContent).toContain("is installed on acme (2 repositories), and its tokens work.");
     // Done now, and the guide it was done from stays open, with what the Test said.
     expect(pane()?.textContent).toContain("fleetd github-app create");
     expect(button("Hide the guide")).not.toBeNull();
-    // Back: GitHub is done, and still a row, in its place.
-    await click(back());
-    expect(rows("Steps").slice(0, 2)).toEqual(["claude:ClaudeUses the workspace's API key", "github:GitHubUses the workspace's GitHub App"]);
-    expect(settings()?.textContent).toContain("4 of 7 done");
+    expect(rail("github")).toContain("Done");
+    await click(button("Open Workspace › GitHub"));
+    expect(parseHash(window.location.hash)).toMatchObject({ id: "settings", tab: "hub.github" });
   });
 
-  it("keeps GitHub's row, its step and the App's controls saying the same after the App's Test, the step's Test, Remove and Create", async () => {
+  it("keeps GitHub's step and the App's controls saying the same after the App's Test, the step's Test, Remove and Create", async () => {
     const card = () => pane()?.querySelector("[data-part='admin.github']");
     const tests = () => [...(pane()?.querySelectorAll("button") ?? [])].filter((b) => b.textContent.trim() === "Test");
     const asked = (tool: string) => calls.filter((c) => c.tool === tool).length;
-    const github = () => rows("Steps").find((r) => r.startsWith("github:"));
     // An App made and installed nowhere: the step is still to do.
     app = made;
-    await render(page);
-    expect(github()).toBe("github:GitHubBefore the first PR");
-    await click(button("GitHub"));
+    await render(<SetupScreen view="github" />);
+    expect(rail("github")).toContain("Before the first PR");
     expect(card()?.textContent).toContain("Not installed yet");
     expect(tests()).toHaveLength(2);
-    // The App's own Test: the step under it reads the hub again, and so does its row.
+    // The App's own Test: the step under it reads the hub again, and so does its row in the rail.
     let lists = asked("setup_list");
     await click(tests()[0] as HTMLElement);
     expect(asked("github_app_test")).toBe(1);
     expect(asked("setup_list")).toBe(lists + 1);
     expect(card()?.textContent).toContain("acme: acme/web and acme/api");
-    // Done now: only a done account's guide can be hidden.
-    expect(button("Hide the guide")).not.toBeNull();
-    await click(back());
-    expect(github()).toBe("github:GitHubUses the workspace's GitHub App");
-    // Remove: the row stops saying the hub uses it.
-    await click(button("GitHub"));
+    expect(rail("github")).toContain("Done");
+    // Remove: the step stops saying the hub uses it.
     lists = asked("setup_list");
     await click(button("Remove"));
     const confirm = [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'] button")].find((b) => b.textContent.trim() === "Remove");
@@ -471,10 +378,8 @@ describe("Settings › Hub › Setup", () => {
     expect(asked("github_app_remove")).toBe(1);
     expect(asked("setup_list")).toBe(lists + 1);
     expect(card()?.textContent).toContain("No App yet");
-    await click(back());
-    expect(github()).toBe("github:GitHubBefore the first PR");
+    expect(rail("github")).toContain("Before the first PR");
     // Create: the step is read again with the App made.
-    await click(button("GitHub"));
     lists = asked("setup_list");
     await click(button("Create GitHub App"));
     expect(card()?.textContent).toContain("Not installed yet");
@@ -489,9 +394,8 @@ describe("Settings › Hub › Setup", () => {
     expect(card()?.textContent).not.toContain("Not installed yet");
   });
 
-  it("holds every control of the hub's Claude on its page, its guide and the step's Test folded once it is done", async () => {
-    await render(page);
-    await click(button("Claude"));
+  it("holds every control of the hub's Claude on its step, its guide and the step's Test folded once it is done", async () => {
+    await render(<SetupScreen view="claude" />);
     expect(pane()?.getAttribute("data-step")).toBe("claude");
     const key = pane()?.querySelector<HTMLElement>("section[aria-label='Workspace API key']");
     expect(key?.textContent).toContain("Sealed on devbox.");
@@ -504,22 +408,24 @@ describe("Settings › Hub › Setup", () => {
     await click(tests()[0] as HTMLElement);
     expect(calls.filter((c) => c.tool === "claude_account_test").map((c) => c.input)).toEqual([{ account: "hub_api" }]);
     expect(calls.some((c) => c.tool === "setup_test")).toBe(false);
-    // Shown, the guide is the first run's, less the button back to this page, and its Test reads all of the hub's
-    // checks for Claude.
+    // Shown, the guide, where the key lives (Providers › Anthropic, the only other place it is set), and its Test,
+    // which reads all of the hub's checks for Claude.
     await click(button("Show the guide"));
     expect(pane()?.textContent).toContain("Give the workspace an API key");
-    expect([...(pane()?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim()).filter((t) => t.startsWith("Open "))).toEqual(["Open Accounts"]);
+    expect(opens()).toEqual(["Open Workspace › Providers › Anthropic", "Open Accounts"]);
     expect(tests()).toHaveLength(2);
     await click(tests()[1] as HTMLElement);
     expect(calls.filter((c) => c.tool === "setup_test").map((c) => c.input)).toEqual([{ step: "claude" }]);
     await click(button("Hide the guide"));
     expect(pane()?.textContent).not.toContain("Give the workspace an API key");
     expect(tests()).toHaveLength(1);
+    await click(button("Show the guide"));
+    await click(button("Open Workspace › Providers › Anthropic"));
+    expect(parseHash(window.location.hash)).toMatchObject({ id: "settings", tab: "hub.providers" });
   });
 
   it("opens a step that is no account as before: its guide, and where its result is saved", async () => {
-    await render(page);
-    await click(button("Invite people"));
+    await render(<SetupScreen view="people" />);
     expect(pane()?.getAttribute("data-step")).toBe("people");
     expect(pane()?.querySelector("[data-part]")).toBeNull();
     expect(pane()?.textContent).not.toContain("Show the guide");

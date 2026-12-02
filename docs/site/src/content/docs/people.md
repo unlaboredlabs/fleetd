@@ -98,7 +98,7 @@ Under **Runs on**, pick your subscription or the workspace's key.
 
 ### The workspace's API key {#workspace-key}
 
-Owners and admins add it under **Settings › Workspace › Setup › Claude**. It can use a custom endpoint.
+Owners and admins add it under **Settings › Workspace › Providers › Anthropic**. It can use a custom endpoint.
 
 **Members may use the workspace's API key** is on by default. Turn it off to make each member connect their own subscription.
 

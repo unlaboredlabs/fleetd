@@ -18,7 +18,10 @@ const sources = (dir: string): string[] =>
 describe("Settings paths", () => {
   it("reads a path's pages as Settings names them", () => {
     expect(settingsPathProblems("reconnect it in Settings › Accounts › Claude.")).toEqual([]);
-    expect(settingsPathProblems("in Settings › Workspace › Setup › Claude, or Settings › Workspace › Billing")).toEqual([]);
+    expect(settingsPathProblems("in Settings › Workspace › Providers › Anthropic, Settings › Workspace › GitHub, or Settings › Workspace › Billing")).toEqual([]);
+    expect(settingsPathProblems("run it again from Settings › Workspace › Setup guide")).toEqual([]);
+    // Setup was a page once, the home of the workspace's Claude key and GitHub App: they have their own now.
+    expect(settingsPathProblems("in Settings › Workspace › Setup › Claude")).toEqual(["Settings › Workspace › Setup › Claude"]);
     expect(settingsPathProblems("in Settings › Your accounts › Claude")).toEqual(["Settings › Your accounts › Claude"]);
     expect(settingsPathProblems("Settings › Workspace › Workspace accounts")).toEqual(["Settings › Workspace › Workspace accounts"]);
     // Somewhere else's settings: macOS's, a bot's own pages, a GitHub organisation's.
@@ -45,7 +48,7 @@ describe("the admins' Settings group", () => {
 
   it("reads Workspace on a cloud team and on a self-hosted hub", () => {
     expect(settingsPath(true, "Machines")).toBe("Settings › Workspace › Machines");
-    expect(settingsPath(false, "Setup", "GitHub")).toBe("Settings › Workspace › Setup › GitHub");
+    expect(settingsPath(false, "Providers", "Anthropic")).toBe("Settings › Workspace › Providers › Anthropic");
   });
 });
 

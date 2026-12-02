@@ -103,7 +103,7 @@ export function ghAuth(outcome: CmdOutcome, version?: CmdOutcome, installGh = "s
       "fail",
       "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
       manual(
-        `Log gh in on the workspace's machine, or create the workspace's GitHub App in ${settingsPath()} › Setup › GitHub`,
+        `Log gh in on the workspace's machine, or create the workspace's GitHub App in ${settingsPath()} › GitHub`,
         "gh auth login",
       ),
     );
@@ -287,11 +287,11 @@ export function githubApp(app: GithubApp): DoctorCheck {
       "github_app",
       "warn",
       `The workspace's GitHub App "${app.name}" isn't installed on any repository yet.`,
-      fix(`Install it on ${settingsPath()} › Setup › GitHub, then Test`),
+      fix(`Install it on ${settingsPath()} › GitHub, then Test`),
     );
   }
   const t = app.lastTest;
-  if (t && !t.ok) return hubEntry("github_app", "fail", t.said, fix(`Check it on ${settingsPath()} › Setup › GitHub, then Test`));
+  if (t && !t.ok) return hubEntry("github_app", "fail", t.said, fix(`Check it on ${settingsPath()} › GitHub, then Test`));
   if (t) return hubEntry("github_app", "ok", t.said);
   const places = installations.map((i) => i.account);
   return hubEntry("github_app", "ok", `The workspace's GitHub App "${app.name}" is installed on ${places.join(", ")}.`);
@@ -582,7 +582,7 @@ function accountEntry(
 export function claudeKey(setup: ClaudeSetupView): DoctorCheck {
   const api = setup.hubApi;
   if (!api) {
-    return hubEntry("claude_key", "unknown", "The workspace has no Claude API key.", manual(`Add one on ${settingsPath()} › Setup › Claude`));
+    return hubEntry("claude_key", "unknown", "The workspace has no Claude API key.", manual(`Add one on ${settingsPath()} › Providers › Anthropic`));
   }
   const what = api.endpoint ? `The workspace's Claude API key (through ${api.endpoint})` : "The workspace's Claude API key";
   return accountEntry(
@@ -591,7 +591,7 @@ export function claudeKey(setup: ClaudeSetupView): DoctorCheck {
     api.sealedOn,
     api.lastTest ?? undefined,
     setup.machines,
-    `Check the key and endpoint on ${settingsPath()} › Setup › Claude, then save them again`,
+    `Check the key and endpoint on ${settingsPath()} › Providers › Anthropic, then save them again`,
   );
 }
 

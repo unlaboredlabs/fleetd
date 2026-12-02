@@ -114,7 +114,7 @@
             {
               "label": "Where",
               "plain": true,
-              "value": "Paste it on Settings › Workspace › Setup › Claude, the app sealing it on your device, or give it to fleetd init --step claude on the workspace's machine. The endpoint is Anthropic's own unless you type a gateway's."
+              "value": "Paste it on Settings › Workspace › Providers › Anthropic, the app sealing it on your device, or give it to fleetd init --step claude on the workspace's machine. The endpoint is Anthropic's own unless you type a gateway's."
             }
           ]
         },
@@ -180,7 +180,7 @@
       "parts": [
         {
           "links": [],
-          "note": "On Settings › Workspace › Setup › GitHub: one button, nothing to paste. GitHub hands the App's keys straight to the workspace.",
+          "note": "On Settings › Workspace › GitHub: one button, nothing to paste. GitHub hands the App's keys straight to the workspace.",
           "title": "Create the workspace's GitHub App",
           "values": [
             {
@@ -514,7 +514,7 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Setup › GitHub",
+            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › GitHub",
             "on": "hub"
           },
           "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
@@ -549,7 +549,7 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Setup › GitHub",
+            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › GitHub",
             "on": "hub"
           },
           "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
@@ -647,7 +647,7 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Setup › GitHub",
+            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › GitHub",
             "on": "hub"
           },
           "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
@@ -683,7 +683,7 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Setup › GitHub",
+            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › GitHub",
             "on": "hub"
           },
           "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
@@ -719,7 +719,7 @@
           "fix": {
             "command": "gh auth login",
             "kind": "manual",
-            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › Setup › GitHub",
+            "label": "Log gh in on the workspace's machine, or create the workspace's GitHub App in Settings › Workspace › GitHub",
             "on": "hub"
           },
           "said": "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",

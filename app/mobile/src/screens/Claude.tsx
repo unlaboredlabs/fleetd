@@ -1,4 +1,4 @@
-// Settings › Claude, for admins (claude.ts), as the desktop's Settings › Hub › Setup › Claude has it: the hub's API key,
+// Settings › Claude, for admins (claude.ts), as the desktop's Settings › Hub › Providers › Anthropic has it: the hub's API key,
 // in a secure field, sealed here to each machine's box key before it leaves the phone, and its endpoint, Anthropic's
 // own prefilled. One on the tailnet says so while Tailscale isn't connected, and Connect Tailscale is right under it
 // (the hub answers with Tailscale's sign-in page, which opens). Save tests it at once; Test and Remove once it is set.

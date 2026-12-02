@@ -2,8 +2,8 @@
 // agentProviders.ts), each with how it is connected beside its name, its one action and Add profile at its end, and
 // under it the task profiles that run on it (Profiles.tsx), each opening its editor in its place, or No profiles yet;
 // one whose provider isn't connected says it can't be used until it is. The models a provider offers
-// show only in a profile's editor, its Model picker. A row opens its setup under it: Anthropic's is the hub's Claude API key (admin/Claude.tsx, the same
-// controls Setup's Claude step holds); Google's is a sign-in on each machine agents run on (GoogleSignIn.tsx), the team's
+// show only in a profile's editor, its Model picker. A row opens its setup under it: Anthropic's is the hub's Claude API key (admin/Claude.tsx, the only
+// place it is set: the setup guide's Claude step holds these same controls, and a link to them opens this row); Google's is a sign-in on each machine agents run on (GoogleSignIn.tsx), the team's
 // Gemini API key, and the bots whose Vault holds a key of their own, which wins there. A link to Google's setup (a model
 // picker's Sign in with Google, a search) lands with Google's row open. Every row reads the same way: a provider fleetd
 // adds is one more entry in AGENT_PROVIDERS and its setup here.
@@ -25,13 +25,17 @@ const noInput = {};
 /** The reveal key of each provider's row: a link or a search for it opens it. */
 const revealOf = (id: AgentProviderId): string => `hub.providers.${id}`;
 
+/** The reveal keys of the controls inside a row (a search for the workspace's Claude key): they open that row too. */
+const INSIDE: Readonly<Record<string, AgentProviderId>> = { "admin.claude": "anthropic", "admin.claude.members": "anthropic" };
+
 /** One provider's row at rest: how it is connected, its state as a dot, and its one action. */
 type RowView = { words: string; mark: Mark; action?: ReactNode };
 
 export function ProvidersPage({ me }: { me: Person | undefined }) {
   const live = useLive();
   const wanted = useWanted();
-  const asked = (key: string | null) => AGENT_PROVIDERS.find((p) => revealOf(p.id) === key)?.id;
+  const asked = (key: string | null) =>
+    (key === null ? undefined : INSIDE[key]) ?? AGENT_PROVIDERS.find((p) => revealOf(p.id) === key)?.id;
   const [open, setOpen] = useState<AgentProviderId | undefined>(() => asked(wanted));
   // A link that arrives while the page is up opens its row too.
   const [seen, setSeen] = useState(wanted);

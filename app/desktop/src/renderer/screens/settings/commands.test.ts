@@ -41,15 +41,15 @@ it("opens each Settings command on the page that holds it now", () => {
   expect(lands("go:hub.profiles")).toEqual(["hub.profiles", "hub.providers"]);
   expect(lands("go:hub.tools")).toEqual(["hub.tools", "hub.agents"]);
   expect(lands("go:hub.instructions")).toEqual(["hub.instructions", "hub.instructions"]);
-  // Hub accounts is a part of Hub › Setup: its command still opens it, by its old name, and Setup has one of its own.
-  expect(lands("go:hub.accounts")).toEqual(["hub.accounts", "hub.setup"]);
-  expect(commandFor("go:hub.accounts")?.title).toBe("Workspace accounts");
+  // GitHub is a page of its own, and the Setup guide's link opens the guide itself (admin/HubPages.tsx).
+  expect(lands("go:hub.github")).toEqual(["hub.github", "hub.github"]);
+  expect(commandFor("go:hub.setup")?.title).toBe("Setup guide");
   expect(lands("go:hub.setup")).toEqual(["hub.setup", "hub.setup"]);
   expect(commandFor("go:settings.hubs")?.title).toBe("Workspaces & devices");
 });
 
 it("offers a member no Hub page", () => {
   off = registerSettingsCommands(layer(false));
-  for (const id of ["go:hub.machines", "go:hub.agents", "go:hub.profiles", "go:hub.tools", "go:hub.instructions", "go:hub.accounts", "go:hub.setup"]) expect(commandFor(id), id).toBeUndefined();
+  for (const id of ["go:hub.machines", "go:hub.agents", "go:hub.profiles", "go:hub.tools", "go:hub.instructions", "go:hub.github", "go:hub.setup"]) expect(commandFor(id), id).toBeUndefined();
   expect(lands("go:settings.devices")).toEqual(["devices", "hubs"]);
 });

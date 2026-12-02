@@ -1,4 +1,4 @@
-// Settings › Hub › Setup › GitHub (the GitHub step's own page, admin/SetupPage.tsx): the hub's own GitHub App (D190),
+// Settings › Hub › GitHub (#/settings/hub/github, GithubPage.tsx; the setup guide's GitHub step holds it too): the hub's own GitHub App (D190),
 // which does the hub's work on GitHub (the train's reads, rebases, statuses and merges, and the PR pages) on the
 // repositories it is installed on. Create GitHub App goes through main (window.fleetd.github.createApp): it posts the
 // hub's manifest to GitHub from a page on 127.0.0.1 and hands GitHub's code to github_app_create, so the App's keys go
@@ -130,7 +130,7 @@ export const testWords = (test: NonNullable<GithubApp["lastTest"]>, nowMs: numbe
   return test.ok ? { ok: true, text: `${said} Checked ${at}.` } : { ok: false, text: `Failed ${at}: ${said}` };
 };
 
-/** What a change to the App changes: the App itself, and the GitHub step of Hub › Setup, whose row and page show it. */
+/** What a change to the App changes: the App itself, and the setup guide's GitHub step, which shows it. */
 const APP_READS = ["github_app_get", "setup_list"] as const;
 
 /** The App as the hub keeps it: where it is installed, Install, Test and Remove. */

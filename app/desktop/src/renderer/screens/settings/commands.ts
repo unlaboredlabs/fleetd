@@ -3,7 +3,7 @@
 // to its owners and admins only. main.tsx registers them once, with the app's data layer.
 import { registerCommands, type Command } from "../palette";
 import type { DataLayer } from "../../src/data/queries";
-import type { HubInfoOutput, SetupListOutput } from "../../../shared/contracts";
+import type { HubInfoOutput } from "../../../shared/contracts";
 import { administers } from "../admin/model";
 import { toHash, type HubTab } from "../shell/routes";
 import { tabHref } from "./route";
@@ -122,9 +122,6 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
   // are its alone.
   const cloud = () => (layer.queryClient.getQueryData<HubInfoOutput>(info.queryKey)?.leftOut?.length ?? 0) > 0;
   const vault = () => vaultServed(layer.store.getState().features);
-  const setup = layer.toolQuery("setup_list", {});
-  // Settings opens on Hub › Setup while a required step is left, for those who can take it.
-  const left = () => (admin() ? (layer.queryClient.getQueryData<SetupListOutput>(setup.queryKey)?.requiredLeft ?? 0) : 0);
   const offPages = registerCommands([
     {
       id: "settings.open",
@@ -132,7 +129,7 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
       detail: "You, your bots, and the workspace",
       group: "settings",
       keywords: ["preferences", "administration"],
-      run: () => go(left() > 0 ? toHash({ id: "settings", tab: "hub.setup" }) : tabHref("general")),
+      run: () => go(tabHref("general")),
     },
     ...pages,
     {
@@ -166,8 +163,9 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
     hubPage("go:hub.profiles", "Profiles", "Providers: each provider's task profiles, their models and effort", "hub.profiles", ["profiles", "task profiles", "model", "effort"]),
     hubPage("go:hub.tools", "Tools & skills", "Bot defaults › Agents: global MCP servers and workspace-wide skills", "hub.tools", ["mcp", "skills", "global", "every bot"]),
     hubPage("go:hub.instructions", "Instructions for every bot", "Bot defaults: instructions and shared memory", "hub.instructions", ["instructions", "memory caps", "global"]),
-    hubPage("go:hub.accounts", "Workspace accounts", "Setup: the Claude API key and GitHub App", "hub.accounts", ["claude", "api key", "github app", "connections"]),
-    hubPage("go:hub.setup", "Setup", "Its accounts and its other setup steps", "hub.setup", ["setup", "guided setup", "accounts", "steps"]),
+    hubPage("go:hub.github", "GitHub", "The workspace's GitHub App and the repositories it reaches", "hub.github", ["github", "github app", "install", "repositories", "repos"]),
+    // Its page opens the setup guide itself: #/setup, or Get started on a fleetd cloud team.
+    hubPage("go:hub.setup", "Setup guide", "Walk through setting up the workspace again", "hub.setup", ["setup", "guided setup", "first run", "steps", "fleetd init"]),
   ]);
   return () => {
     offAdmin();

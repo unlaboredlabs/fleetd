@@ -5,7 +5,7 @@
 // in who to ask instead of an action. An update's line is the update status's own title and button (updates/quiet.ts),
 // the words Settings › Hub › Machines › Updates says. This app's own update is one app's and one restart's, so it is a
 // row of its own below the hubs (appLine), never one under each hub. The hub's address, Disconnect, versions and the setup steps themselves are
-// in Settings (You › Hubs & devices, Hub › Machines › Updates, Hub › Setup), never here. Pure, so every state is unit-tested.
+// in Settings (You › Hubs & devices, Hub › Machines › Updates, Hub › Setup guide), never here. Pure, so every state is unit-tested.
 import type { DegradedCause, MachineStatus, SlotHosted } from "../../../shared/contracts";
 import { hostedRow } from "../../../shared/hostedRow";
 import { specOf } from "../../../shared/providers";

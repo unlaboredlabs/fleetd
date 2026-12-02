@@ -1,5 +1,5 @@
 // Move to the cloud (decision hosted.move-hub-to-cloud): this hub, whole, into an empty fleetd cloud team, from the
-// app (Settings › Hub › Setup). The app signs in to the cloud and hands the hub the team's address and a device key of
+// app (Settings › Workspace › Move to the cloud). The app signs in to the cloud and hands the hub the team's address and a device key of
 // the team's owner (hub_move_start); the hub does the rest:
 //
 // 1. It pauses itself: leads take no turns, agents don't start, automations don't fire (`moveHold`), so nothing runs

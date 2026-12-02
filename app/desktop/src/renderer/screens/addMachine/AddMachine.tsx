@@ -784,14 +784,14 @@ function Line(props: { machineId: string | undefined; rejoin: boolean; mac?: boo
         <>
           <Text size="sm" tone="quiet">
             {guided
-              ? "Agents act as this Mac account. To keep them out of yours, give them their own user (see Setup › A Mac for agents)."
+              ? "Agents act as this Mac account. To keep them out of yours, give them their own user (see the setup guide's A Mac for agents step)."
               : "Agents act as this Mac account. To keep them out of yours, give them their own user."}
           </Text>
-          {/* fleetd cloud has no Setup step for the Mac to point at. */}
+          {/* fleetd cloud has no setup step for the Mac to point at. */}
           {guided ? (
             <span>
-              <Button size="sm" variant="link" onClick={() => (window.location.hash = toHash({ id: "settings", tab: "hub.setup" }))}>
-                Open Setup
+              <Button size="sm" variant="link" onClick={() => (window.location.hash = toHash({ id: "setup", view: "mac" }))}>
+                Open the setup guide
               </Button>
             </span>
           ) : null}

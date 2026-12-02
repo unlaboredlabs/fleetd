@@ -186,7 +186,7 @@ export function noSetupFix(home: string): string {
   if (running !== undefined) return `a workspace you started yourself answers there: fleetd init --no-service --listen ${running}`;
   const worker = workerOf();
   if (worker !== undefined) {
-    return `this machine is ${worker.machineId}, a worker of the workspace at ${worker.hub}: run this on the workspace's machine, or open ${settingsPath("Setup")} in the app; here, fleetd init checks and repairs the worker`;
+    return `this machine is ${worker.machineId}, a worker of the workspace at ${worker.hub}: run this on the workspace's machine, or open ${settingsPath("Setup guide")} in the app; here, fleetd init checks and repairs the worker`;
   }
   return "fleetd init (it starts the workspace and repairs its setup)";
 }

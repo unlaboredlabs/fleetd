@@ -245,7 +245,7 @@ function Repo({ step, actions }: { step: RepoStep; actions: StartActions }) {
       </ul>
       {step.local === true && step.noGithub === true ? (
         <Text as="p" size="sm" tone="quiet">
-          {`GitHub isn't connected, so only this machine's repos are listed. It's needed before the first PR: ${settingsPath(false, "Setup", "GitHub")}.`}
+          {`GitHub isn't connected, so only this machine's repos are listed. It's needed before the first PR: ${settingsPath(false, "GitHub")}.`}
         </Text>
       ) : null}
       {step.truncated === true ? (

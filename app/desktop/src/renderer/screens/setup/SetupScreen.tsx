@@ -1,10 +1,9 @@
-// The hub admin's setup: the steps the hub serves (setup_list), the same ones `fleetd init`
-// walks. #/setup is the first run: the welcome, the steps with one open beside them, and the end. Settings › Hub ›
-// Setup lists the hub's accounts and the steps left, and opens one at a time (StepGuide). The first run's Tailscale and
-// Claude steps hold their controls too (./accounts.tsx): Connect, and the key with its endpoint. Each step's status is the
-// hub's, read from its checks; Test runs that step's checks now (setup_test), and a step's result is saved
-// where it lives already (Settings › Hub › Setup › Claude, › GitHub, Hub › Machines, …), which its place opens. Only
-// owners and admins see any of it.
+// The hub admin's setup guide: the steps the hub serves (setup_list), the same ones `fleetd init`
+// walks. #/setup is the first run, and Settings › Workspace › Setup guide opens it again any time: the welcome, the
+// steps with one open beside them, and the end. Settings has no second form of any step: the Claude and GitHub steps
+// hold the very controls of their own pages (./accounts.tsx: Providers › Anthropic's key, GitHub's App), and every step
+// links to where its result lives (Workspace › Machines, › People, …). Each step's status is the hub's, read from its
+// checks; Test runs that step's checks now (setup_test). Only owners and admins see any of it.
 
 import { Check } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
@@ -20,7 +19,7 @@ import { revealNext } from "../settings/search";
 import { navigate } from "../shell/navigation";
 import { GuideParts, Part } from "./Guide";
 import { groupWords, isRequiredLeft, needWords, placesOf, requiredLeft, statusWords, testMs, type SetupStep } from "./steps";
-import { INLINE, stepControls } from "./accounts";
+import { stepControls } from "./accounts";
 import s from "./setup.module.css";
 
 const noInput = {};
@@ -197,7 +196,7 @@ function useTest(step: SetupStep) {
     setBusy(true);
     const out = await data.call("setup_test", { step: step.id }, { timeoutMs: testMs(step) });
     setBusy(false);
-    // GitHub's Test runs the App's own on the hub, so the App's controls over this guide (Hub › Setup) ask again.
+    // GitHub's Test runs the App's own on the hub, so the App's controls in this step ask again.
     if (step.id === "github") refetch(["github_app_get"]);
     if (!out.ok) {
       setTested({ ok: false, text: out.error.message });
@@ -210,14 +209,14 @@ function useTest(step: SetupStep) {
 }
 
 /**
- * What a step asks for: what its checks say, its numbered parts, where its result is saved, and its Test. `account`,
- * on the step's own page in Settings: the hub's account itself, its controls, which come first; once the step is done
- * its guide and its Test fold into one line under them, so the account's own Test is the one in sight.
+ * What a step asks for: what its checks say, its numbered parts, where its result is saved, and its Test. `account`:
+ * the hub's account the step sets up, the same controls as on its own page in Settings, which come first; once the
+ * step is done its guide and its Test fold into one line under them, so the account's own Test is the one in sight.
  */
 function StepBody({ step, test, account }: { step: SetupStep; test: ReturnType<typeof useTest>; account?: ReactNode }) {
   const hub = useHub();
   const here = account !== undefined;
-  const places = placesOf(step, here, hub.cloud === true);
+  const places = placesOf(step, hub.cloud === true);
   // Open while the step is being done, and it stays so when its Test finds it done.
   const [shown, setShown] = useState(step.status !== "done");
   const folded = here && step.status === "done" && !shown;
@@ -281,19 +280,6 @@ function StepBody({ step, test, account }: { step: SetupStep; test: ReturnType<t
   );
 }
 
-/**
- * One step by itself, as Settings › Hub › Setup opens it: the page names it, so this is the rest. `account`: the
- * controls of the hub's account the step sets up (Claude's key, the GitHub App), which this page holds.
- */
-export function StepGuide({ step, account }: { step: SetupStep; account?: ReactNode }) {
-  const test = useTest(step);
-  return (
-    <article className={cx(s.pane, s.guide)} aria-label={step.title} data-step={step.id}>
-      <StepBody step={step} test={test} account={account} />
-    </article>
-  );
-}
-
 function StepPane({
   step,
   steps,
@@ -311,8 +297,8 @@ function StepPane({
   const next = steps.slice(index + 1).find((st) => st.status !== "done");
   const onward = () => (next !== undefined ? onOpen(next.id) : onEnd());
   const left = isRequiredLeft(step);
-  // Tailscale and Claude are done right here, with the controls Settings › Hub › Setup holds for them.
-  const account = INLINE.has(step.id) ? stepControls(step.id, me) : undefined;
+  // Claude and GitHub are done right here, with the same controls as their pages in Settings.
+  const account = stepControls(step.id, me);
   // An optional step not done yet is skipped, one obvious control.
   const skip = step.need.kind === "optional" && step.status !== "done";
   return (
@@ -415,7 +401,7 @@ function StepSummary({ title, steps, brief = false }: { title: string; steps: Re
   );
 }
 
-/** The end: what is ready, and what waits in Settings › Hub › Setup for when it is needed. */
+/** The end: what is ready, and what waits in Settings › Workspace › Setup guide for when it is needed. */
 function Done({ steps }: { steps: ReadonlyArray<SetupStep> }) {
   const cloud = useCloudTeam();
   const ready = steps.filter((st) => st.status === "done");
@@ -430,7 +416,7 @@ function Done({ steps }: { steps: ReadonlyArray<SetupStep> }) {
         <Text as="p" tone="quiet">
           {left === 0
             ? <>
-                Add a bot and say hi to its lead. What you left for later waits in {settingsPath(cloud, "Setup")}, and fleetd asks for it the first time it is needed.
+                Add a bot and say hi to its lead. What you left for later waits in {settingsPath(cloud, "Setup guide")}, and fleetd asks for it the first time it is needed.
               </>
             : `${left} required ${left === 1 ? "step is" : "steps are"} left before agents can run.`}
         </Text>

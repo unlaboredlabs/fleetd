@@ -13,7 +13,7 @@ import type { HubSet, HubSetStore } from "../../src/data/hubs";
 import { DataProvider, HubScope, HubsProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { resetCloud } from "../onboarding/cloud";
-import { MovedBanner, MoveRow, MoveSheet } from "./MoveToCloud";
+import { MovedBanner, MoveItem, MoveSheet } from "./MoveToCloud";
 import { resetServes } from "./role";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -135,15 +135,20 @@ const click = async (label: string) => {
   for (let i = 0; i < 4; i++) await settle();
 };
 
-it("the row shows on a self-hosted hub this build can move, and only there", async () => {
-  await render(<MoveRow />);
-  expect(host.querySelector("[aria-label='Move to the cloud']")).not.toBeNull();
+it("the Workspace group's last row shows on a self-hosted hub this build can move, and only there, and opens the sheet", async () => {
+  const item = <MoveItem className="item" iconClassName={undefined} labelClassName={undefined} />;
+  await render(item);
+  const row = host.querySelector<HTMLButtonElement>("button[data-move]");
+  expect(row?.textContent).toBe("Move to the cloud");
+  act(() => row?.click());
+  await settle();
+  expect(document.querySelector("[role='dialog']")).not.toBeNull();
   act(() => root.unmount());
   root = createRoot(host);
   resetCloud();
   available = false;
-  await render(<MoveRow />);
-  expect(host.querySelector("[aria-label='Move to the cloud']")).toBeNull();
+  await render(item);
+  expect(host.querySelector("button[data-move]")).toBeNull();
 });
 
 it("signed in nowhere, the sheet signs in, names the team and its machines, moves, and a move that stops says why and the one way forward", async () => {

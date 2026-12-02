@@ -21,7 +21,7 @@ function requireAdmin(caller: Caller): void {
   throw new ToolError(
     "forbidden",
     "The workspace's setup is for its owners and admins: a key with admin on every machine.",
-    `Open ${settingsPath()} › Setup in the app, or run fleetd init on the workspace's machine.`,
+    `Open ${settingsPath()} › Setup guide in the app, or run fleetd init on the workspace's machine.`,
   );
 }
 

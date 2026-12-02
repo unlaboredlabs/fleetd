@@ -86,10 +86,11 @@ export const backView = (view: PanelView): PanelView | null => (hasItem(view) ? 
 /**
  * Settings' pages, in one window (D211): You (General, Your accounts, Vault, Your memory, Hubs & devices); a project's (Project, Agents,
  * Instructions & memory, Automations and Vault), all of the one project picked under Projects (`for`); and the Hub group, for the
- * hub's owners and admins only: People, Machines, Providers, Every project's Agents, Instructions and Vault, and Setup. A Hub
+ * hub's owners and admins only: People, Machines, Providers, GitHub, Every project's Agents, Instructions and Vault. A Hub
  * page's tab is `hub.<page>`, its path `#/settings/hub/<page>`. Five tabs are parts of another's page now, and still open there
  * (settings/route.ts's PART_OF): `devices` on Hubs & devices, `hub.updates` on Machines, `hub.profiles` (the task profiles) on
- * Providers, `hub.tools` on Every project's Agents, `hub.accounts` (Hub accounts) on Setup.
+ * Providers, `hub.tools` on Every project's Agents, `hub.accounts` (Hub accounts once) on GitHub. `hub.setup` is no page: a
+ * link to it opens the setup guide (#/setup), or GitHub's page when GitHub's trip came back to it.
  * The built-in prompts (`prompts`, `hub.prompts`) are no tab: each opens from the foot of its Instructions page.
  */
 export const SETTINGS_TABS = [
@@ -109,6 +110,7 @@ export const SETTINGS_TABS = [
   "hub.usage",
   "hub.machines",
   "hub.providers",
+  "hub.github",
   "hub.billing",
   "hub.signin",
   "hub.audit",

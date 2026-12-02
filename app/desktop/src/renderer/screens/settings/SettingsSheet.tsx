@@ -2,13 +2,18 @@
 // it, and closing it (its ×, Esc) returns to them. In the sheet, an index of pages on a quiet surface of its own, and
 // the page beside it: its head in the sheet's header zone, on the index title's line, the page scrolling under it.
 // The index is three groups, each under its label. You: General, Accounts, Vault, Memory, Hubs & devices. Bots: All
-// bots, then each bot by its picture and name, opening its pages under tabs (Frames.tsx). Hub, for the hub's owners
-// and admins only: People, Machines, Providers (what agents run on), Billing (a fleetd cloud team's, once fleetd's computers are on for it), Bot defaults and Setup, which says how many required steps are left; on a fleetd cloud team, called Team, its owner's Delete team last, in red. Vault shows
+// bots, then each bot by its picture and name, opening its pages under tabs (Frames.tsx). Workspace, for the hub's
+// owners and admins only: first Setup guide, no page but the first run's guide opened again (setup/reopen.ts), saying
+// how many required steps are left; then People, Usage, Machines, Providers (what agents run on, the workspace's
+// Claude key among them), GitHub (the workspace's GitHub App), Billing (a fleetd cloud team's, once fleetd's computers
+// are on for it), Sign-in, Audit log, Share links and Bot defaults; last, Move to the cloud on a self-hosted workspace
+// this app can move, or on a fleetd cloud team its owner's Delete workspace, in red. Vault shows
 // only on a hub that serves it. A search at the index's head narrows to an option by name. A page that became a part
 // of another (route.ts) has no entry: its links open the page that holds it.
 import {
   Brain,
   ChartColumn,
+  GitPullRequest,
   CreditCard,
   KeyRound,
   Layers,
@@ -27,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -39,6 +45,10 @@ import { HubScope, useData, useHub, useToolQuery } from "../../src/data/react";
 import { useBillingShown } from "../admin/billingQuery";
 import { HUB_PAGES as HUB_PAGES_SHOWN, YOU_PAGES } from "../../../shared/settingsPages";
 import { DeleteTeamItem, useDeletesTeam } from "../admin/DeleteTeam";
+import { MoveItem } from "../admin/MoveToCloud";
+import { guideScreen } from "../setup/reopen";
+import { hasStart } from "../start/kept";
+import { StartLeft } from "../start/startLeft";
 import { useServes, useSettledAdministers } from "../admin/role";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { isArchived } from "../projects/model";
@@ -79,12 +89,12 @@ const HUB_PAGES: ReadonlyArray<{
   { tab: "hub.usage", label: HUB_PAGES_SHOWN.usage, icon: <ChartColumn /> },
   { tab: "hub.machines", label: HUB_PAGES_SHOWN.machines, icon: <Server /> },
   { tab: "hub.providers", label: HUB_PAGES_SHOWN.providers, icon: <KeyRound /> },
+  { tab: "hub.github", label: HUB_PAGES_SHOWN.github, icon: <GitPullRequest /> },
   { tab: "hub.billing", label: HUB_PAGES_SHOWN.billing, icon: <CreditCard /> },
   { tab: "hub.signin", label: HUB_PAGES_SHOWN.signin, icon: <ShieldCheck /> },
   { tab: "hub.audit", label: HUB_PAGES_SHOWN.audit, icon: <ScrollText /> },
   { tab: "hub.share", label: HUB_PAGES_SHOWN.share, icon: <Link2 /> },
   { tab: "hub.agents", label: HUB_PAGES_SHOWN.botDefaults, icon: <Layers /> },
-  { tab: "hub.setup", label: HUB_PAGES_SHOWN.setup, icon: <ListChecks /> },
 ];
 
 /** The bots the index lists by name; past them, All bots has the rest. */
@@ -197,8 +207,31 @@ type Entry = {
   go: () => void;
 };
 
+/**
+ * The Setup guide row, first in the Workspace group: the first run's guide, opened again. On a self-hosted workspace
+ * always, saying how many required steps are left; on a fleetd cloud team, whose guide is Get started, while Get
+ * started has steps left (`startLeft`), as the You menu's Finish setting up does: once none is, Get started is done
+ * and opens the bot's chat instead.
+ */
+function useGuideEntry(administers: boolean, startLeft: number): Entry | null {
+  const hub = useHub();
+  const served = useServes("setup_list") && hub.cloud !== true;
+  const setup = useToolQuery("setup_list", noInput, { enabled: served && administers });
+  if (!administers) return null;
+  const left = served ? (setup.data?.requiredLeft ?? 0) : startLeft;
+  if (!served && !(hasStart(hub) && startLeft > 0)) return null;
+  return {
+    key: "hub.setup",
+    label: HUB_PAGES_SHOWN.setup,
+    icon: <ListChecks />,
+    current: false,
+    badge: left > 0 ? `${String(left)} left` : undefined,
+    go: () => navigate(guideScreen(hub)),
+  };
+}
+
 /** Where each entry goes, and whether it is the page on show. */
-function useEntries() {
+function useEntries(startLeft: number) {
   const route = useSettingsRoute();
   const administers = useSettledAdministers();
   const vault = useData((st) => vaultServed(st.features));
@@ -208,11 +241,7 @@ function useEntries() {
   const billing = useBillingShown(administers);
   // Sign-in is a fleetd cloud workspace's alone: its sign-in is the cloud's.
   const signin = cloud === true;
-  const steps = useServes("setup_list");
-  const setup = useToolQuery("setup_list", noInput, {
-    enabled: steps && administers,
-  });
-  const left = steps ? (setup.data?.requiredLeft ?? 0) : 0;
+  const guide = useGuideEntry(administers, startLeft);
   const projects = useProjects();
   const on = pageOf(route.tab);
   const you: Entry[] = YOU.filter((p) => vault || p.tab !== "vault").map(
@@ -249,19 +278,14 @@ function useEntries() {
       };
     }),
   ];
-  const hub: Entry[] | null = administers
-    ? HUB_PAGES.filter((p) => (billing || p.tab !== "hub.billing") && (signin || p.tab !== "hub.signin")).map((p) => ({
-        key: p.tab,
-        label: p.label,
-        icon: p.icon,
-        current: p.tab === "hub.agents" ? isEveryProject(on) : on === p.tab,
-        badge:
-          p.tab === "hub.setup" && left > 0
-            ? `${String(left)} left`
-            : undefined,
-        go: () => navigate({ id: "settings", tab: p.tab, at: id }),
-      }))
-    : null;
+  const pages: Entry[] = HUB_PAGES.filter((p) => (billing || p.tab !== "hub.billing") && (signin || p.tab !== "hub.signin")).map((p) => ({
+    key: p.tab,
+    label: p.label,
+    icon: p.icon,
+    current: p.tab === "hub.agents" ? isEveryProject(on) : on === p.tab,
+    go: () => navigate({ id: "settings", tab: p.tab, at: id }),
+  }));
+  const hub: Entry[] | null = administers ? (guide === null ? pages : [guide, ...pages]) : null;
   return { you, bots, hub, administers, vault, billing, signin };
 }
 
@@ -308,9 +332,23 @@ function Group({
   );
 }
 
-/** The sheet's index: its title on the page title's line, a search, then the three groups. */
+/**
+ * The sheet's index. On a fleetd cloud team, with Get started's steps left (its own chunk, as the You menu reads it):
+ * until it comes, none.
+ */
 function Index() {
-  const { you, bots, hub, administers, vault, billing, signin } = useEntries();
+  const cloud = useHub().cloud === true;
+  if (!cloud) return <IndexOf startLeft={0} />;
+  return (
+    <Suspense fallback={<IndexOf startLeft={0} />}>
+      <StartLeft>{(left) => <IndexOf startLeft={left} />}</StartLeft>
+    </Suspense>
+  );
+}
+
+/** The sheet's index: its title on the page title's line, a search, then the three groups. */
+function IndexOf({ startLeft }: { startLeft: number }) {
+  const { you, bots, hub, administers, vault, billing, signin } = useEntries(startLeft);
   const deletes = useDeletesTeam();
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
@@ -349,7 +387,7 @@ function Index() {
           <Group id="settings-bots" label="Bots" entries={bots} />
           {hub === null ? null : (
             <Group id="settings-hub" label="Workspace" entries={hub}>
-              {deletes ? <DeleteTeamItem className={cx(n.item, n.danger)} iconClassName={n.itemIcon} labelClassName={n.itemLabel} /> : null}
+              {deletes ? <DeleteTeamItem className={cx(n.item, n.danger)} iconClassName={n.itemIcon} labelClassName={n.itemLabel} /> : <MoveItem className={n.item} iconClassName={n.itemIcon} labelClassName={n.itemLabel} />}
             </Group>
           )}
         </>

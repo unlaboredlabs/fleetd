@@ -656,7 +656,7 @@ export async function openStep(opts: InitOptions, id: string, interactive: boole
   try {
     const status = await walk(opts, ui, list, client, found);
     if (status === "done") {
-      list.outro([], `Next: fleetd init lists what's left; the app's ${settingsPath()} › Setup has the same steps.`);
+      list.outro([], `Next: fleetd init lists what's left; the app's ${settingsPath()} › Setup guide has the same steps.`);
       return 0;
     }
     list.outro([], `Run fleetd init --step ${id} again when you've done it; it keeps what's done.`);

@@ -63,7 +63,7 @@ describe("settings search", () => {
     // Nothing hub-wide for a member past Connections, which everyone opens (the hub says what each may change).
     expect(labels("global")).toEqual(["Connections"]);
     expect([tabOf("people", true), tabOf("invite", true), tabOf("machine roles", true)]).toEqual(["hub.people", "hub.people", "hub.machines"]);
-    expect([tabOf("github app", true), tabOf("guided setup", true)]).toEqual(["hub.setup", "hub.setup"]);
+    expect([tabOf("github app", true), tabOf("guided setup", true)]).toEqual(["hub.github", "hub.setup"]);
   });
 
   it("finds every option a page marks for search, and marks every option it finds", () => {
@@ -139,16 +139,21 @@ describe("settings search", () => {
     expect(first("workspace card")).toEqual(["vault", "vault", "Vault"]);
     expect(first("bot variables")).toEqual(["project-vault", "project-vault", "Bot › Vault"]);
     expect(first("recovery code")).toEqual(["vault.key", "hub.vault", "Bot defaults › Vault"]);
-    // Hub accounts is a part of Hub › Setup: its name finds the accounts there, and each of its options its account.
-    expect(first("workspace accounts")).toEqual(["hub.accounts", "hub.setup", "Workspace › Setup"]);
+    // Hub accounts was a page once: its name finds GitHub's page, the account it still holds. The workspace's Claude
+    // key lives in Providers' Anthropic row, the GitHub App on GitHub's own page.
+    expect(first("workspace accounts")).toEqual(["admin.github", "hub.github", "Workspace › GitHub"]);
     expect(first("connections")?.[0]).toBe("connections");
-    expect(first("workspace claude api key")).toEqual(["admin.claude", "hub.setup", "Workspace › Setup"]);
-    expect(first("members may use the workspace's key")).toEqual(["admin.claude.members", "hub.setup", "Workspace › Setup"]);
-    expect(first("github app")).toEqual(["admin.github", "hub.setup", "Workspace › Setup"]);
-    expect(first("installation")).toEqual(["admin.github", "hub.setup", "Workspace › Setup"]);
+    expect(first("workspace claude api key")).toEqual(["admin.claude", "hub.providers", "Workspace › Providers"]);
+    expect(first("members may use the workspace's key")).toEqual(["admin.claude.members", "hub.providers", "Workspace › Providers"]);
+    expect(first("github app")).toEqual(["admin.github", "hub.github", "Workspace › GitHub"]);
+    expect(first("installation")).toEqual(["admin.github", "hub.github", "Workspace › GitHub"]);
+    // The Setup guide, by its name and the first run's words, opens the guide.
     expect(searchSettings("setup", optionsFor(true, true)).map((o) => o.key)).toContain("hub.setup");
-    expect(first("guided setup")).toEqual(["hub.setup", "hub.setup", "Workspace › Setup"]);
-    expect(first("fleetd init")).toEqual(["hub.setup", "hub.setup", "Workspace › Setup"]);
+    expect(first("guided setup")).toEqual(["hub.setup", "hub.setup", "Workspace › Setup guide"]);
+    expect(first("fleetd init")).toEqual(["hub.setup", "hub.setup", "Workspace › Setup guide"]);
+    // Where the workspace listens shows on Machines, read-only, on a self-hosted workspace alone.
+    expect(first("listen")).toEqual(["hub.listen", "hub.machines", "Workspace › Machines"]);
+    expect(optionsFor(true, true, false, true).some((o) => o.key === "hub.listen")).toBe(false);
   });
 
   it("finds Version for everyone: General shows the version numbers everywhere, the web app on fleetd cloud too", () => {

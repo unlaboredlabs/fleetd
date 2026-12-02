@@ -274,12 +274,12 @@ const current = () => [...(nav()?.querySelectorAll("button[aria-current='page']"
 it("has the Hub group for an admin only, and Vault only on a hub with the vault", async () => {
   const bots = ["All bots", "docs", "storefront"];
   await render("#/settings/general", true);
-  expect(rows()).toEqual(["General", "Accounts", "Memory", "Workspaces & devices", ...bots, "People", "Usage", "Machines", "Providers", "Audit log", "Share links", "Bot defaults", "Setup"]);
+  expect(rows()).toEqual(["General", "Accounts", "Memory", "Workspaces & devices", ...bots, "Setup guide", "People", "Usage", "Machines", "Providers", "GitHub", "Audit log", "Share links", "Bot defaults"]);
   expect(groups()).toEqual(["You", "Bots", "Workspace"]);
   act(() => root.unmount());
   root = createRoot(host);
   await render("#/settings/general", true, true, ["vault"]);
-  expect(rows()).toEqual(["General", "Accounts", "Vault", "Memory", "Workspaces & devices", ...bots, "People", "Usage", "Machines", "Providers", "Audit log", "Share links", "Bot defaults", "Setup"]);
+  expect(rows()).toEqual(["General", "Accounts", "Vault", "Memory", "Workspaces & devices", ...bots, "Setup guide", "People", "Usage", "Machines", "Providers", "GitHub", "Audit log", "Share links", "Bot defaults"]);
   act(() => root.unmount());
   root = createRoot(host);
   await render("#/settings/general", false, true, ["vault"]);
@@ -301,7 +301,7 @@ it("ends a fleetd cloud team's Team group with its owner's Delete team: one conf
   );
   (window.fleetd as unknown as { cloud: unknown }).cloud = { deleteTeam, billing: () => new Promise(() => undefined) };
   await render("#/settings/general", true, true, [], true);
-  expect(rows().slice(-2)).toEqual(["Setup", "Delete workspace"]);
+  expect(rows().slice(-2)).toEqual(["Bot defaults", "Delete workspace"]);
   await click(button("Delete workspace", nav() as HTMLElement));
   // The confirm opens over the sheet, itself a dialog.
   const dialog = () => [...document.querySelectorAll<HTMLElement>("[role='dialog']")].find((d) => d.textContent.includes("Type acme to confirm")) ?? null;
@@ -370,8 +370,8 @@ const OLD_LINKS: ReadonlyArray<readonly [hash: string, page: string, part: strin
   ["#/settings/hub/instructions", "settings.hub.instructions", null, "Bot defaults"],
   ["#/settings/hub/vault", "settings.hub.vault", null, "Bot defaults"],
   ["#/settings/hub/prompts", "settings.hub.prompts", null, "Bot defaults"],
-  ["#/settings/hub/accounts", "settings.hub.setup", "settings.hub.accounts", "Setup"],
-  ["#/settings/hub/setup", "settings.hub.setup", null, "Setup"],
+  ["#/settings/hub/github", "settings.hub.github", null, "GitHub"],
+  ["#/settings/hub/accounts", "settings.hub.github", null, "GitHub"],
 ];
 
 it.each(OLD_LINKS)("opens %s on %s, at %s, with %s current in the sidebar", async (hash, page, part, row) => {
@@ -395,9 +395,15 @@ it("lands a Billing link on a self-hosted hub on People, and lists no Billing ro
   expect([...host.querySelectorAll("nav button")].some((b) => b.textContent === "Billing")).toBe(false);
 });
 
+// Setup was a page once: its link (a bookmark, an old line) opens the setup guide itself, as the Setup guide row does.
+it("opens #/settings/hub/setup on the setup guide, the first run's steps", async () => {
+  await render("#/settings/hub/setup", true, true, ["vault"]);
+  expect(window.location.hash).toBe("#/setup");
+});
+
 it("covers every tab the routes know with a link that still opens", () => {
   const path = (tab: string) => `#/settings/${tab.startsWith("hub.") ? `hub/${tab.slice(4)}` : tab}`;
-  const covered = new Set([...OLD_LINKS.map(([hash]) => hash.split("?")[0]), "#/settings/hub/billing", "#/settings/hub/signin"]);
+  const covered = new Set([...OLD_LINKS.map(([hash]) => hash.split("?")[0]), "#/settings/hub/billing", "#/settings/hub/signin", "#/settings/hub/setup"]);
   expect(SETTINGS_TABS.map(path).filter((h) => !covered.has(h))).toEqual([]);
 });
 

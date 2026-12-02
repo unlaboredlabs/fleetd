@@ -326,7 +326,7 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
  * right here. */
 async function ghCheck(ui: Ui, list: Checklist): Promise<boolean> {
   if (which("gh") === undefined) {
-    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("Setup")} › GitHub, or ${ghInstall(install("gh"))})`);
+    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("GitHub")}, or ${ghInstall(install("gh"))})`);
     return false;
   }
   const version = ghVersion(hubEnvRun("gh", ["--version"])?.stdout ?? "");
@@ -345,7 +345,7 @@ async function ghCheck(ui: Ui, list: Checklist): Promise<boolean> {
     }
     // Not asked now: nothing before the first PR needs GitHub, and the app asks for it there.
     void offered;
-    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("Setup")} › GitHub, or gh auth login)`);
+    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("GitHub")}, or gh auth login)`);
     return false;
   }
 }
@@ -700,7 +700,7 @@ async function setupSteps(opts: InitOptions, ui: Ui, list: Checklist, idle: stri
   const failing = steps.unowned(checks, all).filter((c) => c.status === "fail");
   if (failing.length > 0) tally(list, showChecks(list, failing, idle), "other checks");
   const later = all.filter((s) => s.status !== "done" && s.need?.kind !== "required").map((s) => s.title);
-  if (later.length > 0) list.skipped("later", `${later.join(", ")}: when you need them, ${settingsPath("Setup")}`);
+  if (later.length > 0) list.skipped("later", `${later.join(", ")}: when you need them, ${settingsPath("Setup guide")}`);
 }
 
 /** The line that makes `fleetd` work in this shell, while the installer's ~/.local/bin isn't on its PATH: every fix

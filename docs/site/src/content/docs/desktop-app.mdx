@@ -89,8 +89,8 @@ Press ⌘, to open Settings. Type in **Search settings** to find any option. Set
 - **You**: General (name, appearance, notifications), Accounts (your Claude and GitHub), Vault, Your memory, Workspaces &
   devices.
 - **Bots**: each bot's settings: repos, agents, instructions, automations, vault variables.
-- **Workspace** (owners and admins only): People, Usage, Machines, Providers, Bot defaults, Setup, and Billing and Sign-in
-  on a cloud workspace.
+- **Workspace** (owners and admins only): Setup guide, People, Usage, Machines, Providers, GitHub, Bot defaults, Billing
+  and Sign-in on a cloud workspace, and Move to the cloud on a workspace you run yourself.
 
 What changes a teammate's work outside your bot is in Workspace.
 
@@ -98,10 +98,17 @@ What changes a teammate's work outside your bot is in Workspace.
 
 - **People**: who's on the workspace, their roles, and invites.
 - **Usage**: who uses the workspace, what it ships and what it costs. See [Usage](#usage).
-- **Machines**: the machines, what runs where, and updates. See [Machines](/docs/machines#page).
-- **Providers**: what agents run on (Anthropic, Google), how each is connected, and the profiles under each.
+- **Setup guide**: shows how many steps are left and opens the first-run guide again. Each step has the same control
+  as the page it belongs to, and a link to that page. `fleetd init` has the same steps.
+- **Machines**: the machines, where the workspace listens, what runs where, and updates. See
+  [Machines](/docs/machines#page).
+- **Providers**: what agents run on (Anthropic, Google), how each is connected, and the profiles under each. The
+  workspace's Claude API key is under **Anthropic**.
+- **GitHub**: the workspace's GitHub App: create or connect it, install it on repositories, and remove it. See
+  [GitHub](/docs/github).
 - **Bot defaults**: the default profile, the lead's profile, skills and instructions for every bot.
-- **Setup**: what the workspace is connected to and the steps still left.
+- **Move to the cloud**: moves a workspace you run yourself to fleetd cloud. It is last in the group. See
+  [Moving a workspace](/docs/moving-a-workspace#cloud).
 
 ### Usage {#usage}
 

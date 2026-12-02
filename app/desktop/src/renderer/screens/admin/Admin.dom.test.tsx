@@ -201,20 +201,20 @@ it("shows Settings' Hub group to an owner or admin, and to nobody else; the main
   }
 });
 
-it("lists the Hub group's pages flat, and Setup always, saying how many required steps are left", async () => {
+it("lists the Hub group's pages flat, and the Setup guide first, always, saying how many required steps are left", async () => {
   setupLeft = 2;
   await render({ me: sam, admin: true }, "settings");
   const rows = () => [...(hubGroup()?.querySelectorAll("button") ?? [])].map((b) => b.textContent);
-  expect(rows()).toEqual(["People", "Usage", "Machines", "Providers", "Audit log", "Share links", "Bot defaults", "Setup2 left"]);
+  expect(rows()).toEqual(["Setup guide2 left", "People", "Usage", "Machines", "Providers", "GitHub", "Audit log", "Share links", "Bot defaults"]);
   act(() => root.unmount());
   root = createRoot(host);
   setupLeft = 0;
   await render({ me: sam, admin: true }, "settings");
-  // Done: still listed, as a quiet row, since setup's own texts send people there.
-  expect(rows().at(-1)).toBe("Setup");
+  // Done: still listed, as a quiet row, to walk the guide again.
+  expect(rows()[0]).toBe("Setup guide");
 });
 
-it("marks the hub switcher for an admin while required setup steps are left, and opens Hub › Setup from its menu", async () => {
+it("marks the hub switcher for an admin while required setup steps are left, and opens the setup guide from its menu", async () => {
   setupLeft = 2;
   const went: unknown[] = [];
   const go = (s: unknown) => went.push(s);
@@ -261,7 +261,7 @@ it("marks the hub switcher for an admin while required setup steps are left, and
   expect(setup?.textContent).toBe("2 setup steps leftFinish");
   if (setup === null) throw new Error("no Setup line");
   await click(setup);
-  expect(parseHash(window.location.hash)).toMatchObject({ id: "settings", tab: "hub.setup" });
+  expect(parseHash(window.location.hash)).toMatchObject({ id: "setup", view: null });
 });
 
 it("never counts setup left for a member", async () => {
