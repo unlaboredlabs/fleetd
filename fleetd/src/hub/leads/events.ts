@@ -14,7 +14,8 @@ export type AgentsLine = {
   idleMinutes: number;
 };
 
-export const agentsFree = (a: AgentsLine) => (a.queued > 0 ? 0 : Math.max(a.cap - a.running, 0));
+/** The slots neither running nor promised to a queued agent. */
+export const agentsFree = (a: AgentsLine) => Math.max(a.cap - a.running - a.queued, 0);
 
 export const agentsLineText = (a: AgentsLine) =>
   `agents: ${a.running} running of ${a.cap} (${a.source}), ${a.queued} queued, ${agentsFree(a)} free`;

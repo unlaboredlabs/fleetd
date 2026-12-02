@@ -57,7 +57,7 @@ export type CapInput = {
   maxAgents?: { projectRef: ProjectRef; maxAgents: number | undefined };
 };
 
-/** A project's agents as its lead is told them: "agents: 7 running of 12 (auto: memory 32 GB), 2 queued, 0 free". */
+/** A project's agents as its lead is told them: "agents: 7 running of 12 (auto: memory 32 GB), 2 queued, 3 free". */
 export type Agents = {
   running: number;
   maxAgents: number;
