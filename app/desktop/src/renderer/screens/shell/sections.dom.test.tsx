@@ -70,6 +70,11 @@ beforeEach(() => {
   seq = 10;
   const hub: HubApi = {
     call: (tool, input) => {
+      // A row pressed reads its chat ahead (screens/chat/prefetch.ts): an empty chat, as a hub answers one.
+      if (tool === "chat_history") {
+        const { projectRef } = input as { projectRef: ProjectRef };
+        return Promise.resolve({ ok: true, output: { messages: [], moreBefore: false, moreAfter: false, state: { projectRef, needsYou: false, leadWorking: false, lastSeq: 0 } } });
+      }
       if (tool === "chat_pins_get") return Promise.resolve({ ok: true, output: { pins, set: true } });
       if (tool === "chat_sections_get") return reading.then(() => (unread === undefined ? { ok: true, output: { sections: stored } } : { ok: false, error: unread }));
       if (tool === "chat_sections_set") {

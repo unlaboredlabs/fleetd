@@ -40,6 +40,11 @@ export interface ChatActions {
    * a time). Idempotent; call it on entering a project's chat.
    */
   open(key: ProjectKey): void;
+  /**
+   * The chat is about to open (its sidebar row is pointed at or pressed): reads its latest page now, once per
+   * connection, so the chat has its messages when it opens. Nothing when it is read or being read.
+   */
+  prefetch(key: ProjectKey): void;
   /** No chat on screen: the streamed text stops. */
   close(): void;
   /** The page before the oldest message held; nothing while one is loading or when there is none. */
@@ -155,15 +160,19 @@ export const createChatActions = (
     });
   };
 
-  const open: ChatActions["open"] = (key) => {
+  /** Reads the latest page of a chat not read on this connection; not while a restart's held view waits for the link. */
+  const readIfStale = (key: ProjectKey) => {
     opened.add(key);
+    const s = store.getState();
+    if (s.fresh && s.hub.phase === "live" && !chatOf(s, key).loaded) void readLatest(key);
+  };
+
+  const open: ChatActions["open"] = (key) => {
     if (focused !== key) {
       focused = key;
       subscribe(key);
     }
-    const s = store.getState();
-    // Not while a restart's held view waits for the link: the next snapshot reads it.
-    if (s.fresh && s.hub.phase === "live" && !chatOf(s, key).loaded) void readLatest(key);
+    readIfStale(key);
   };
 
   const close: ChatActions["close"] = () => {
@@ -273,8 +282,9 @@ export const createChatActions = (
   };
 
   // Every snapshot sends the queued rows; after a real loss (a phase other than live), the cut-off ones too, all
-  // under their own ids. Every snapshot reads the opened chats again (what they hold is the last connection's), but a
-// resumed one, whose chats stay loaded.
+  // under their own ids. Every snapshot reads the chat on screen again (what it holds is the last connection's), but a
+  // resumed one, whose chats stay loaded. The others opened before keep what they held, shown as last known, and read
+  // again as they open: a reconnect is one read, not one per chat opened since the app started.
   // Gaps and messages too big for their event are read as they show up.
   let lost = false;
   const onState = (prev: DataState, next: DataState) => {
@@ -283,7 +293,7 @@ export const createChatActions = (
       // Forget, or another hub paired: nothing held is left, and nothing is read or sent until its snapshot.
       if (!next.fresh) return;
       // A resumed reconnect kept the chats loaded: the replayed events bring what they missed.
-      for (const key of opened) if (next.chats[key]?.loaded !== true) void readLatest(key);
+      if (focused !== null && next.chats[focused]?.loaded !== true) void readLatest(focused);
       const resend = lost ? toResend : queued;
       lost = false;
       for (const [key, rows] of Object.entries(next.chatSends)) for (const row of resend(rows)) void sendRow(key, row);
@@ -400,6 +410,7 @@ export const createChatActions = (
 
   const actions: ChatActions = {
     open,
+    prefetch: readIfStale,
     close,
     loadOlder,
     send,

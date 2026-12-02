@@ -34,9 +34,12 @@ export interface HubCache {
   readonly me?: string;
 }
 
-/** How many chats, and how much of each, the cache keeps. */
-export const CACHE_CHATS = 6;
-const CHAT_CHARS = 200_000;
+/**
+ * How many chats, and how much of each, the cache keeps: enough chats that a bot you go back to opens from disk at
+ * once, each small enough that all of them still fit HUB_CACHE_MAX_BYTES (16 × 100,000 characters).
+ */
+export const CACHE_CHATS = 16;
+const CHAT_CHARS = 100_000;
 
 const newestAt = (chat: Chat): string => chat.messages.at(-1)?.createdAt ?? "";
 

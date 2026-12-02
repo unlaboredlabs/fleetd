@@ -41,6 +41,7 @@ import type { HubView } from "../../src/data/hubs";
 import type { ProjectTarget } from "../projects/actions";
 import { ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, isCut, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
+import { useChatPrefetch } from "../chat/prefetch";
 import type { BotIn } from "../../../shared/bot";
 import { lineWords } from "../../../shared/rowLine";
 import { useHubState } from "./hubFeed";
@@ -709,6 +710,8 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
     pin(layer, rows, (keys) => pinnedAt(keys, key, before));
   };
   const openRow = (p: SidebarProject) => go({ id: "project", project: routeOf(p), message: null, ...at });
+  // A row pointed at or pressed reads its chat's latest page, so the chat has its messages as it opens.
+  const prefetch = useChatPrefetch();
   const menu = (p: Placed) => () => {
     const { machineId, projectId, title, workspaceRoot } = p.project;
     return (
@@ -744,7 +747,7 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
       />
     </Suspense>
   );
-  return { layer, sections, change, pinned, pinOn, openRow, menu, setNaming, dialogs };
+  return { layer, sections, change, pinned, pinOn, openRow, prefetch, menu, setNaming, dialogs };
 }
 
 /**
@@ -768,7 +771,7 @@ function ProjectGroup(props: {
   // The hub's own rows, which pins change among.
   const all = props.all;
   const bot = useBotMenu(all, at, go);
-  const { layer, sections, change, pinned, pinOn, openRow, menu } = bot;
+  const { layer, sections, change, pinned, pinOn, openRow, prefetch, menu } = bot;
   // Under the pins: the chats in none of your sections under Bots, then each section's label and its chats.
   const { sort, compact } = props.view;
   const folded = useFolded();
@@ -888,7 +891,7 @@ function ProjectGroup(props: {
                 return (
                   <div key={key} className={s.pinSlot} {...pins.row(key)}>
                     <ContextMenu menu={menu(p)}>
-                      <PinCell p={p} current={sameProject(open, p.project)} jump={props.jumpOf(p)} asOf={asOf} onClick={() => openRow(p)} />
+                      <PinCell p={p} current={sameProject(open, p.project)} jump={props.jumpOf(p)} asOf={asOf} onClick={() => openRow(p)} {...prefetch(projectId(routeOf(p)))} />
                     </ContextMenu>
                   </div>
                 );
@@ -931,7 +934,7 @@ function ProjectGroup(props: {
               return (
                 <div key={p.key} {...row} data-section={p.section}>
                   <ContextMenu menu={menu(p)}>
-                    <Row p={p} current={sameProject(open, p.project)} jump={props.jumpOf(p)} asOf={asOf} into={into} dense={compact} onClick={() => openRow(p)} />
+                    <Row p={p} current={sameProject(open, p.project)} jump={props.jumpOf(p)} asOf={asOf} into={into} dense={compact} onClick={() => openRow(p)} {...prefetch(projectId(routeOf(p)))} />
                   </ContextMenu>
                 </div>
               );
