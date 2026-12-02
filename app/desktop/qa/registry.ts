@@ -3613,13 +3613,13 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("button", { name: "Choose…" })).toHaveCount(0);
     },
   },
-  { id: "settings.hub.setup", route: "#/settings/hub/setup", fixtures: ["cloud-admin"], variant: "cloud" },
-  // Move to the cloud's sheet: signed in already, the account's workspaces to pick (no sign-in); packing, how far; the
-  // cloud loading it, its step named; and a stop kept from before the sheet opened, said with its fix, never the start
-  // screen.
+  { id: "settings.hub.github", route: "#/settings/hub/github", fixtures: ["cloud-admin"], variant: "cloud" },
+  // Move to the cloud's sheet, from the Workspace group's last row: signed in already, the account's workspaces to
+  // pick (no sign-in); packing, how far; the cloud loading it, its step named; and a stop kept from before the sheet
+  // opened, said with its fix, never the start screen.
   {
-    id: "settings.hub.setup",
-    route: "#/settings/hub/setup",
+    id: "settings.hub.people",
+    route: "#/settings/hub/people",
     fixtures: ["cloud-move-pick", "cloud-move-packing", "cloud-move-loading", "cloud-move-failed"],
     variant: "move",
     open: async (page) => {
@@ -3642,26 +3642,24 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("dialog")).toContainText("Undo goes with it");
     },
   },
-  // Its GitHub step: fleetd's one App, with no Create; Install asks the team for GitHub's page, a 409 swaps it for
-  // Connect GitHub, and a service without the App says so.
+  // GitHub on a cloud team: fleetd's one App, with no Create; Install asks the team for GitHub's page, a 409 swaps it
+  // for Connect GitHub, and a service without the App says so.
   {
-    id: "settings.hub.setup.step",
-    route: "#/settings/hub/setup",
+    id: "settings.hub.github",
+    route: "#/settings/hub/github",
     fixtures: ["cloud-github-install", "cloud-github-installed", "cloud-github-not-set-up"],
     variant: "cloud-github",
     open: async (page) => {
-      await page.getByRole("list", { name: "Steps" }).getByRole("button", { name: "GitHub" }).click();
-      await page.locator('[data-screen="settings.hub.setup.step"]').waitFor();
+      await page.locator('[data-screen="settings.hub.github"] [data-part="admin.github"]').waitFor();
       await expect(page.getByRole("button", { name: "Create GitHub App" })).toHaveCount(0);
     },
   },
   {
-    id: "settings.hub.setup.step",
-    route: "#/settings/hub/setup",
+    id: "settings.hub.github",
+    route: "#/settings/hub/github",
     fixtures: ["cloud-github-connect-first"],
     variant: "cloud-github-connect-first",
     open: async (page) => {
-      await page.getByRole("list", { name: "Steps" }).getByRole("button", { name: "GitHub" }).click();
       await page.getByRole("button", { name: "Install it on repositories" }).click();
       await page.getByRole("button", { name: "Connect GitHub" }).waitFor();
     },
@@ -4653,10 +4651,8 @@ export const screens: readonly Screen[] = [
     },
   },
   { id: "settings.hub.vault", route: "#/settings/hub/vault", fixtures: ["vault-team"] },
-  // Hub accounts is a part of Setup: its old link lands on Setup's accounts, each a row. A hub too old to serve its
-  // steps says so and still lists its own two accounts.
-  { id: "settings.hub.accounts", route: "#/settings/hub/accounts", fixtures: ["admin-owner", "admin-admin"] },
-  { id: "settings.hub.accounts", route: "#/settings/hub/accounts", fixtures: ["admin-old-hub"], expect: "error" },
+  // Hub accounts' old link lands on GitHub's page, the account it still holds.
+  { id: "settings.hub.github", route: "#/settings/hub/accounts", fixtures: ["admin-owner", "admin-admin", "admin-old-hub"], variant: "old-link" },
   // Your accounts › Claude: the owner on their own subscription, Alice on the hub's key by choice, Bob on it by default,
   // and Bob with nothing to run on, told to connect.
   { id: "settings.accounts", route: "#/settings/accounts", fixtures: ["admin-owner", "admin-admin", "admin-member", "admin-claude-member", "admin-old-hub", "hub-unreachable"] },
@@ -5084,52 +5080,52 @@ export const screens: readonly Screen[] = [
       await page.getByText(/^Installed pr-review, pinned/u).waitFor();
     },
   },
-  // Hub › Setup reads the hub's steps (setup_list), a row each: its accounts always, each saying what it uses or
-  // what it needs, then the other steps left. A fresh hub with a required step left, one with only later steps left,
-  // one with every step done, and a hub in use whose 1Password asks for a look. The done steps shown again. A row
-  // opens its step in place: an account's page is its controls over its guide (Claude, teams step 8: the hub's key
-  // sealed and tested and the members switch, Change opening the key's form, which never shows the key; GitHub's App,
-  // and GitHub on a fresh hub, its guide open); any other step is its guide.
-  { id: "settings.hub.setup", route: "#/settings/hub/setup", fixtures: ["setup-fresh", "setup-done", "setup-all", "admin-owner"] },
+  // GitHub, a page of its own: the workspace's App (none yet on a fresh hub, Create; made and installed), the same
+  // control the setup guide's GitHub step holds.
+  { id: "settings.hub.github", route: "#/settings/hub/github", fixtures: ["admin-owner", "setup-fresh", "setup-done"] },
+  // The workspace's Claude key, at home in Providers' Anthropic row (teams step 8: the key sealed and tested and the
+  // members switch), the row opened by a link to the key as the setup guide's Claude step has it; Change opens the
+  // key's form, which never shows the key.
   {
-    id: "settings.hub.setup.step",
-    route: "#/settings/hub/setup",
+    id: "settings.hub.providers",
+    route: "#/settings/hub/providers",
     fixtures: ["admin-owner", "setup-fresh"],
-    variant: "claude",
+    variant: "anthropic",
     open: async (page) => {
-      await page.getByRole("list", { name: "Steps" }).getByRole("button", { name: "Claude" }).click();
-      await page.getByRole("article", { name: "Claude" }).waitFor();
+      await page.locator("[data-provider='anthropic'] button").first().click();
+      await page.locator('[data-part="admin.claude"]').waitFor();
     },
   },
   {
-    id: "settings.hub.setup.step",
-    route: "#/settings/hub/setup",
+    id: "settings.hub.providers",
+    route: "#/settings/hub/providers",
     fixtures: ["admin-owner"],
     variant: "claude-change",
     open: async (page) => {
-      await page.getByRole("list", { name: "Steps" }).getByRole("button", { name: "Claude" }).click();
+      await page.locator("[data-provider='anthropic'] button").first().click();
       await page.getByRole("button", { name: "Change" }).click();
       await page.getByRole("textbox", { name: "API key" }).waitFor();
     },
   },
+  // Where the workspace listens, read-only on Machines, from the workspace's own address step: as set up, and with
+  // a warning its checks found.
   {
-    id: "settings.hub.setup.step",
-    route: "#/settings/hub/setup",
-    fixtures: ["admin-owner", "setup-done", "setup-fresh"],
-    variant: "github",
+    id: "settings.hub.machines",
+    route: "#/settings/hub/machines",
+    fixtures: ["setup-fresh", "setup-done"],
+    variant: "listen",
     open: async (page) => {
-      await page.getByRole("list", { name: "Steps" }).getByRole("button", { name: "GitHub" }).click();
-      await page.getByRole("article", { name: "GitHub" }).waitFor();
+      await page.locator("[data-row='listen']").scrollIntoViewIfNeeded();
     },
   },
+  // Setup's old address opens the setup guide itself, the first run's steps.
   {
-    id: "settings.hub.setup.step",
+    id: "setup",
     route: "#/settings/hub/setup",
     fixtures: ["setup-fresh"],
-    variant: "people",
+    variant: "old-settings-link",
     open: async (page) => {
-      await page.getByRole("list", { name: "Steps" }).getByRole("button", { name: "People" }).click();
-      await page.getByRole("article", { name: "People" }).waitFor();
+      await page.locator('[data-screen="setup"]').waitFor();
     },
   },
   { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },

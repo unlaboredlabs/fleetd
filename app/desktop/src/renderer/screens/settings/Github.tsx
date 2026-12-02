@@ -2,7 +2,7 @@
 // for the orders they start open as them; until they connect, a writer for their order on a repository the App reaches
 // is refused with "Connect your GitHub to open this order's PRs", never run as anyone else. Connect goes through main
 // (window.fleetd.github.connect): GitHub's sign-in with PKCE and a loopback redirect, the code to github_connect. The
-// token stays on the hub; Disconnect (github_disconnect) revokes it at GitHub. The App itself is Hub › Setup › GitHub's.
+// token stays on the hub; Disconnect (github_disconnect) revokes it at GitHub. The App itself is Hub › GitHub's.
 import { useState } from "react";
 import type { GithubAccount, GithubAppGetOutput } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
@@ -30,7 +30,7 @@ export function GithubSettings() {
   if (read.error instanceof CallError && lacksTool(read.error.error)) return note("This workspace opens PRs with each machine's own gh login. Update fleetd on the workspace to connect your own GitHub.");
   if (read.isLoadingError) return note(errorText(read.error), "danger");
   if (read.data === undefined) return note("Loading…");
-  if (read.data.app === undefined) return note(cloud ? "GitHub isn't set up on this service." : `This workspace has no GitHub App yet. An admin creates it in ${settingsPath(false, "Setup")}.`);
+  if (read.data.app === undefined) return note(cloud ? "GitHub isn't set up on this service." : `This workspace has no GitHub App yet. An admin creates it in ${settingsPath(false, "GitHub")}.`);
   return <Account info={read.data} />;
 }
 

@@ -1,4 +1,4 @@
-// Settings › Claude on the phone (admins only), as the desktop's Settings › Hub › Setup › Claude has it: the hub's API
+// Settings › Claude on the phone (admins only), as the desktop's Settings › Hub › Providers › Anthropic has it: the hub's API
 // key, sealed here to each machine's box key before it leaves the phone (as the desktop seals it on its own device),
 // and its endpoint, Anthropic's own prefilled; one on the tailnet says so while Tailscale isn't connected, with Connect.
 // In words the screen shows; pure, so it is tested on its own (the random one-time key comes from the screen).

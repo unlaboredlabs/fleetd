@@ -100,10 +100,10 @@ export function unowned(checks: any[], steps: any[]): any[] {
 
 function placeWords(place: string): string {
   if (place === "claude") {
-    return `${settingsPath()} › Setup › Claude for the workspace's API key; Settings › Accounts › Claude for your own subscription`;
+    return `${settingsPath()} › Providers › Anthropic for the workspace's API key; Settings › Accounts › Claude for your own subscription`;
   }
   const names: Record<string, string> = {
-    github: "Workspace › Setup › GitHub",
+    github: "Workspace › GitHub",
     invites: "Workspace › People",
     people: "Workspace › People",
     machines: "Workspace › Machines",

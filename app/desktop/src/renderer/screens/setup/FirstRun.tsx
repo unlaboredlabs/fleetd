@@ -29,7 +29,7 @@ export function FirstRun({ onAddProject }: { onAddProject: () => void }) {
   const hub = useHub();
   // The account's cloud teams have Get started instead, Skip for now included: a team paired with a code, its owner.
   // A self-hosted workspace's owners and admins too: the same three steps on its own machine, not setup's checklist,
-  // whose steps wait in Settings › Workspace › Setup until they're needed.
+  // whose steps wait in Settings › Workspace › Setup guide until they're needed.
   const started = hasStart(hub) || (startsHere(hub) && role.administers);
   const cloud = hub.cloud === true && !started && hub.invited !== true && role.me?.role === "owner";
   const idle = useRunsNothing();

@@ -32,8 +32,8 @@ export const SETUP_USAGE = `  init [--yes] [--listen <host:port>] [--url <url>]
              --no-service enrols the node but leaves running it to you, and prints how
   init --step <address|machines|claude|github|onepassword|people|mac>
              open one of the workspace's setup steps: why, the values to paste and the pages to
-             open, then Test it, or put it off for later. The app's ${settingsPath()} › Setup has the same
-             steps
+             open, then Test it, or put it off for later. The app's ${settingsPath()} › Setup guide has the
+             same steps
   doctor
              run every setup check on the workspace now: the setup steps first, then each other
              problem with its fix

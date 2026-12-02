@@ -5,8 +5,24 @@
 /** You: each person's own pages. */
 export const YOU_PAGES = { general: "General", accounts: "Accounts", vault: "Vault", memory: "Memory", hubs: "Workspaces & devices" } as const;
 
-/** The admins' group: Workspace, on a self-hosted hub and a fleetd cloud team alike. */
-export const HUB_PAGES = { people: "People", usage: "Usage", machines: "Machines", providers: "Providers", billing: "Billing", signin: "Sign-in", audit: "Audit log", share: "Share links", botDefaults: "Bot defaults", setup: "Setup" } as const;
+/**
+ * The admins' group: Workspace, on a self-hosted hub and a fleetd cloud team alike. Setup guide is no page: its row
+ * opens the first run's guide again. Move to the cloud (self-hosted) is the group's last row, opening its sheet.
+ */
+export const HUB_PAGES = {
+  setup: "Setup guide",
+  people: "People",
+  usage: "Usage",
+  machines: "Machines",
+  providers: "Providers",
+  github: "GitHub",
+  billing: "Billing",
+  signin: "Sign-in",
+  audit: "Audit log",
+  share: "Share links",
+  botDefaults: "Bot defaults",
+  move: "Move to the cloud",
+} as const;
 
 /** The rows of Accounts. */
 export const ACCOUNT_ROWS = ["Claude", "GitHub", "1Password"] as const;

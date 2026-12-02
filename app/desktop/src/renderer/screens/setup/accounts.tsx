@@ -1,13 +1,10 @@
-// The controls a setup step's page holds, by the step's id: the hub's own accounts (its Claude API key and endpoint,
-// its GitHub App), the same on Settings › Hub › Setup's step page and, for Claude, on the first run's step, so it is
-// done right there.
+// The controls a setup step holds, by the step's id: the hub's own accounts (its Claude API key and endpoint, its
+// GitHub App), the very ones on their own pages in Settings (Workspace › Providers › Anthropic, Workspace › GitHub), so a
+// step is done right there and there is no second form of it.
 import type { ReactNode } from "react";
 import type { Person } from "../../../shared/contracts";
 import { ClaudeAdmin } from "../admin/Claude";
 import { AdminGithub } from "../github/AdminGithub";
-
-/** The steps whose controls the first run holds too. */
-export const INLINE: ReadonlySet<string> = new Set(["claude"]);
 
 export function stepControls(id: string, me: Person | undefined): ReactNode {
   if (id === "claude") return <ClaudeAdmin me={me} />;

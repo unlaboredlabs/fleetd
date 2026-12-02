@@ -113,7 +113,7 @@ export function healthFrom(
   // A Mac that runs agents without Xcode has no simulators to offer, and nothing wrong: only `mac sim start` says why.
   if ("err" in x) return optedIn(config) && !lazy ? of("unavailable", `No iOS simulators: ${x.err}.`, x.fix, false) : undefined;
   if (!optedIn(config)) {
-    return of("wanted", `Xcode with ${x.ok}; iOS simulators are the agents' Mac's: ${settingsPath()} › Setup › A Mac for agents joins one.`, undefined, false);
+    return of("wanted", `Xcode with ${x.ok}; iOS simulators are the agents' Mac's: ${settingsPath()} › Machines › Add machine › A Mac for agents joins one.`, undefined, false);
   }
   if (!lazy && !node()) return of("unavailable", "No iOS simulators: agent-device needs Node.js 22.12 or later on the node's PATH.", "brew install node", false);
   if (state.failed) {

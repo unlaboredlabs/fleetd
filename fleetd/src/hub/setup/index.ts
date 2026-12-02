@@ -1,5 +1,5 @@
 // The hub admin's setup: one list of steps that `fleetd init`, the app's first
-// run and Settings › Hub › Setup all render. Each step's guide (why, the values to paste computed for this hub, the
+// run and the relaunched Setup guide all render. Each step's guide (why, the values to paste computed for this hub, the
 // provider's pages) is here; its status is read from the doctor's checks, never from how far a wizard got.
 import { isIP } from "node:net";
 import type {
@@ -179,7 +179,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
             value("Key name", name),
             plain(
               "Where",
-              `Paste it on ${settingsPath()} › Setup › Claude, the app sealing it on your device, or give it to fleetd init ` +
+              `Paste it on ${settingsPath()} › Providers › Anthropic, the app sealing it on your device, or give it to fleetd init ` +
                 "--step claude on the workspace's machine. The endpoint is Anthropic's own unless you type a gateway's.",
             ),
           ],
@@ -211,7 +211,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
       parts: [
         part(
           "Create the workspace's GitHub App",
-          `On ${settingsPath()} › Setup › GitHub: one button, nothing to paste. GitHub hands the App's keys straight to the workspace.`,
+          `On ${settingsPath()} › GitHub: one button, nothing to paste. GitHub hands the App's keys straight to the workspace.`,
           [],
           [command("Or on the workspace's machine, from a terminal", "fleetd github-app create")],
         ),

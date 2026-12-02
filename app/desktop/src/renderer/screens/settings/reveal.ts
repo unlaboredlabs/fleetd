@@ -18,8 +18,8 @@ export function revealNext(key: string | null) {
 }
 
 /**
- * The option waiting for its page, for a page that must open something first to show it (Hub › Setup opens the
- * account that holds it). Reading it leaves it for the element marked with it.
+ * The option waiting for its page, for a page that must open something first to show it (Providers opens the
+ * row that holds it). Reading it leaves it for the element marked with it.
  */
 export const useWanted = (): string | null => useSyncExternalStore(subscribe, () => wanted);
 

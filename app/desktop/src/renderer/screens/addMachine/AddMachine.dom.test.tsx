@@ -669,8 +669,8 @@ it("sends a Mac that joined fleetd cloud, which has no Setup step for it, to its
   await click("Use Terminal instead");
   // No hub's guide, and no Setup step to point at: the user of its own is only said.
   expect(host.textContent).toContain("give them their own user.");
-  expect(host.textContent).not.toContain("see Setup");
-  expect(button("Open Setup")).toBeUndefined();
+  expect(host.textContent).not.toContain("setup guide");
+  expect(button("Open the setup guide")).toBeUndefined();
   await click("Make the line");
   await snapshot([DEVBOX, { ...DEVBOX, machineId: "mac", name: "mac" }]);
   expect(button("Open the Mac's checks")).toBeUndefined();
@@ -727,7 +727,8 @@ it("sets up a Mac for agents in Terminal between the hub's own guide, and replac
   // The Xcode block first, from the hub's guide; the name defaults to mac. A user of its own is only pointed to.
   expect(host.textContent).toContain("sudo xcodebuild -license accept");
   expect(host.textContent).not.toContain("sudo sysadminctl -addUser agents");
-  expect(host.textContent).toContain("give them their own user (see Setup › A Mac for agents)");
+  expect(host.textContent).toContain("give them their own user (see the setup guide's A Mac for agents step)");
+  expect(button("Open the setup guide")).not.toBeUndefined();
   expect(host.textContent).not.toContain("open Privacy_Accessibility");
   expect(host.querySelector<HTMLInputElement>("form[aria-label='Name the machine'] input")?.value).toBe("mac");
   await click("Make the line");

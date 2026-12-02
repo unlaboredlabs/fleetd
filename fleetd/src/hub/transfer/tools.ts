@@ -1,5 +1,5 @@
 // hub_move_status, hub_move_start, hub_move_cancel and hub_move_resume: Move to the cloud (move.ts), from the app's
-// Settings › Hub › Setup and the banner a moved hub shows. Anyone on the hub reads where it stands; a person with
+// Settings › Workspace › Move to the cloud and the banner a moved hub shows. Anyone on the hub reads where it stands; a person with
 // Admin on every machine moves it, stops the move or lifts its pause.
 import { ToolError } from "../../shared/errors.ts";
 import { REPAIR_FIX } from "../api/grants.ts";

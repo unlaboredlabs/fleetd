@@ -2848,7 +2848,7 @@ export type ClaudeSealedOn = {
   machineId: MachineId;
 };
 
-/** Hub-wide Claude settings (Settings › Hub › Setup › Claude). */
+/** Hub-wide Claude settings (Settings › Hub › Providers › Anthropic). */
 export type ClaudeSettings = {
   /**
    * Members may run their work on the hub's API configuration (on by default). Off, each member connects their

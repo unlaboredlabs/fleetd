@@ -267,7 +267,7 @@ test("a lead on the workspace's API key whose key stopped working is told where 
   const lines = async () =>
     (await call(caller("read"), "chat_history", { projectRef: PROJECT })).messages.filter((m: { author: string }) => m.author === "system").map((m: { text: string }) => m.text);
   for (let i = 0; i < 200 && (await lines()).length === 0; i++) await Bun.sleep(10);
-  expect(await lines()).toEqual(["The workspace's Claude API key stopped working for this bot: an admin replaces it in Settings › Workspace › Setup › Claude. The lead carries on by itself once it is."]);
+  expect(await lines()).toEqual(["The workspace's Claude API key stopped working for this bot: an admin replaces it in Settings › Workspace › Providers › Anthropic. The lead carries on by itself once it is."]);
   done();
 }, 30_000);
 

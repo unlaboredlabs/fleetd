@@ -126,7 +126,7 @@ function CreatedLink({ created }: { created: InviteCreateOutput }) {
       </Text>
       {onlyHere(created.hubUrl) ? (
         <Text size="sm" tone="danger">
-          {`${name} can't open it yet: the workspace is only at ${created.hubUrl}, which no other computer reaches. Give it its tailnet or LAN address in ${settingsPath(false, "Setup")} › Where the workspace listens, then make the invite again.`}
+          {`${name} can't open it yet: the workspace is only at ${created.hubUrl}, which no other computer reaches. Give it its tailnet or LAN address with fleetd init --listen on the workspace's computer (${settingsPath(false, "Machines")} shows where it listens), then make the invite again.`}
         </Text>
       ) : null}
       {copied === false ? (

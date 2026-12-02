@@ -1,5 +1,5 @@
 // Move to the cloud (decision hosted.move-hub-to-cloud): a self-hosted hub, whole, into an empty fleetd cloud team.
-// One row on Settings › Hub › Setup opens a short sheet listing the person's cloud workspaces this app is already
+// The last row of Settings' Workspace group opens a short sheet listing the person's cloud workspaces this app is already
 // signed in to, read with the keys it holds (no second sign-in): the empty ones to pick, the others saying why not,
 // and a new one made for the move. Only with none, or with this app's keys there no longer taken, does it ask to sign
 // in, saying which. Then Move: main hands the hub the team's address and this device's key there (the page never sees
@@ -8,13 +8,14 @@
 // one way forward whenever the sheet opens (the hub keeps it until the next Move or Undo); nothing changed.
 // A moved hub shows a banner (MovedBanner) over every screen, with Undo.
 import { useQuery } from "@tanstack/react-query";
+import { CloudUpload } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { HubMove, HubMoveMachine } from "../../../shared/contracts";
 import type { MoveTakes, MoveTarget } from "../../../shared/cloud";
+import { HUB_PAGES } from "../../../shared/settingsPages";
 import { useDataLayer, useHub, useHubs } from "../../src/data/react";
 import { Button, Dialog, Text } from "../../ui";
 import { refreshCloud, useCloud } from "../onboarding/cloud";
-import { SettingsList, SettingsListRow, SettingsSection } from "../settings/parts";
 import { errorText, useHubCall } from "../settings/hub";
 import { switchHub } from "../shell/hubSwipe";
 import { useAdministers } from "./role";
@@ -32,23 +33,27 @@ function useMove(fast: boolean, enabled = true): { move: HubMove | undefined; re
   return { move: q.data?.move, refetch: () => void q.refetch() };
 }
 
-/** The row on Setup: only on a self-hosted hub this build can move to fleetd cloud. */
-export function MoveRow() {
+/**
+ * The last row of Settings' Workspace group, where a cloud team's Delete workspace is: only on a self-hosted hub this
+ * build can move to fleetd cloud. It opens the sheet, which stays while it's open, even when the row's read blinks (a
+ * reconnect resets it): it says how the move ends.
+ */
+export function MoveItem({ className, iconClassName, labelClassName }: { className: string | undefined; iconClassName: string | undefined; labelClassName: string | undefined }) {
   const hub = useHub();
   const { state } = useCloud();
   const [open, setOpen] = useState(false);
   const { move } = useMove(false, state.available && hub.cloud !== true);
   const row = state.available && hub.cloud !== true && move !== undefined;
-  // The sheet stays while it's open, even when the row's read blinks (a reconnect resets it): it says how the move ends.
   if (!row && !open) return null;
   return (
     <>
       {row ? (
-        <SettingsSection>
-          <SettingsList label="Move">
-            <SettingsListRow name="Move to the cloud" label="Move to the cloud" open={{ onClick: () => setOpen(true) }} data={{ "data-move": move.phase }} />
-          </SettingsList>
-        </SettingsSection>
+        <button type="button" className={className} data-move={move.phase} onClick={() => setOpen(true)}>
+          <span className={iconClassName} aria-hidden>
+            <CloudUpload />
+          </span>
+          <span className={labelClassName}>{HUB_PAGES.move}</span>
+        </button>
       ) : null}
       {open ? <MoveSheet onClose={() => setOpen(false)} /> : null}
     </>

@@ -34,6 +34,7 @@ export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
   "hub.usage": "Usage",
   "hub.machines": "Machines",
   "hub.providers": "Providers",
+  "hub.github": "GitHub",
   "hub.billing": "Billing",
   "hub.signin": "Sign-in",
   "hub.audit": "Audit log",
@@ -46,7 +47,7 @@ export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
   "hub.prompts": "Built-in prompts",
   "hub.accounts": "Workspace accounts",
   "hub.vault": "Vault",
-  "hub.setup": "Setup",
+  "hub.setup": "Setup guide",
 };
 
 /**
@@ -184,6 +185,8 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
     keywords: ["fleetd's computers", "computers", "computer time", "hosted", "cloud", "size", "asleep", "awake", "at once", "plan", "vm", "sandbox"],
   },
   { key: "hub.where", label: "What runs where", tab: "hub.machines", keywords: ["what runs where", "where agents run", "where screens run", "route", "routing", "browser", "linux desktop", "android", "ios simulator", "mac", "your machines"] },
+  // Read-only: only `fleetd init --listen` on the workspace's computer changes it. A fleetd cloud workspace has none.
+  { key: "hub.listen", label: "Where the workspace listens", tab: "hub.machines", keywords: ["address", "listen", "url", "tailnet", "lan", "reach", "--listen"] },
   { key: "hub.recordings", label: "Screen recordings", tab: "hub.machines", keywords: ["recordings", "retention", "keep", "days", "screens"] },
   { key: "hub.update_speed", label: "Update speed", tab: "hub.machines", keywords: ["update speed", "fast", "steady", "stable", "edge", "channel", "rollout"] },
   { key: "hub.updates", label: PAGE_LABEL["hub.updates"], tab: "hub.machines", keywords: ["update", "upgrade", "update automatically", "automatic updates", "auto update", "update now", "fleetd update", "release", "version", "build"] },
@@ -194,19 +197,22 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "hub.skills", label: "Workspace-wide skills", tab: "hub.agents", keywords: ["skill", "skills", "SKILL.md", "skills.sh", "global", "every bot"] },
   { key: "hub.instructions", label: "Instructions for every bot", tab: "hub.instructions", keywords: ["custom instructions", "rules", "global", "workspace-wide", "hub-wide"] },
   { key: "vault.key", label: "Vault key", tab: "hub.vault", keywords: ["vault key", "recovery code", "rotate", "unlock", "passphrase", "locked"] },
+  // Its page opens the setup guide itself (admin/HubPages.tsx).
   page("hub.setup", ["setup", "guided setup", "first run", "fleetd init", "steps"]),
-  // Hub accounts was a page once: its name still finds the accounts, on Setup, and each of its options the account that holds it.
-  { key: "hub.accounts", label: PAGE_LABEL["hub.accounts"], tab: "hub.setup", keywords: ["accounts", "connections", "claude api key", "api key", "github app", "guided setup"] },
-  { key: "admin.claude", label: "Workspace Claude API key", tab: "hub.setup", keywords: ["claude", "api key", "anthropic", "endpoint", "test", "leads", "automations", "runs on", "members may use"] },
-  { key: "admin.claude.members", label: "Members may use the workspace's key", tab: "hub.setup", keywords: ["claude", "api key", "members", "allow"] },
-  { key: "admin.github", label: "GitHub App", tab: "hub.setup", keywords: ["github", "app", "manifest", "installation", "webhook"] },
+  page("hub.github", ["github", "github app", "repositories", "repos", "install"]),
+  // Workspace accounts was a page once, then a part of Setup: its name finds the GitHub App, the account it still holds.
+  { key: "admin.github", label: "GitHub App", tab: "hub.github", keywords: ["github", "app", "manifest", "installation", "webhook", "workspace accounts"] },
+  // The workspace's Claude key lives in Providers' Anthropic row, which these open.
+  { key: "admin.claude", label: "Workspace Claude API key", tab: "hub.providers", keywords: ["claude", "api key", "anthropic", "endpoint", "test", "leads", "automations", "runs on", "members may use"] },
+  { key: "admin.claude.members", label: "Members may use the workspace's key", tab: "hub.providers", keywords: ["claude", "api key", "members", "allow"] },
 ];
 
 const VAULT_TABS: ReadonlyArray<Tab> = ["vault", "project-vault", "hub.vault"];
 
 /**
  * What `administers` may find: everyone gets You and Projects; only an owner or admin, the Hub group too. The Vault's
- * pages only on a hub that serves it (`vault`); Sign-in only on a fleetd cloud workspace (`signin`); Billing, and a bot's spend limit, only on a fleetd cloud team (`billing`), where Machines holds
+ * pages only on a hub that serves it (`vault`); Sign-in only on a fleetd cloud workspace (`signin`), and where the
+ * workspace listens only on a self-hosted one; Billing, and a bot's spend limit, only on a fleetd cloud team (`billing`), where Machines holds
  * fleetd's computers in place of the providers a team connects with its own key (admin/Provided.tsx).
  */
 export const optionsFor = (administers: boolean, vault = true, billing = false, signin = false): ReadonlyArray<SettingsOption> =>
@@ -215,7 +221,7 @@ export const optionsFor = (administers: boolean, vault = true, billing = false, 
       (administers || !isHubTab(o.tab)) &&
       (vault || !VAULT_TABS.includes(o.tab)) &&
       (billing || (o.tab !== "hub.billing" && o.key !== "projects.limit")) &&
-      (signin || o.tab !== "hub.signin") &&
+      (signin ? o.key !== "hub.listen" : o.tab !== "hub.signin") &&
       o.key !== (billing ? "hub.sandboxes" : "hub.provided"),
   );
 

@@ -6,9 +6,9 @@
 // run on, Anthropic and Google, each with how it is connected, its setup and the task profiles that run on it:
 // settings/AgentProviders.tsx); Every project, laid out as a project's own pages are: Agents (the default profile, what
 // leads run on, and the skills), Instructions (and the hub-wide
-// built-in prompts from its foot) and Vault (the vault key, settings/Vault.tsx), each reaching every project on the hub; and Setup (SetupPage.tsx): the hub's accounts (its
-// Claude API key and its GitHub App among them, Hub accounts once) and its other setup steps still left, always listed,
-// with how many required ones are left. With several hubs the group manages one hub at a time, named above every
+// built-in prompts from its foot) and Vault (the vault key, settings/Vault.tsx), each reaching every project on the hub; and
+// GitHub (github/GithubPage.tsx), the workspace's GitHub App. Setup is no page any more: its address opens the setup
+// guide (setup/reopen.ts), whose steps embed these pages' own controls. With several hubs the group manages one hub at a time, named above every
 // page, and switches between the hubs this person administers: nothing here acts on a hub the page doesn't name.
 import { useEffect, useState, type ReactNode } from "react";
 import { Text } from "../../ui";
@@ -39,7 +39,10 @@ import { MachinePage } from "./MachinePage";
 import { ProvidedComputers } from "./Provided";
 import { People } from "./People";
 import { Usage } from "./Usage";
-import { SetupPage } from "./SetupPage";
+import { GithubPage } from "../github/GithubPage";
+import { guideScreen } from "../setup/reopen";
+import { setupGithubReturn } from "../start/kept";
+import { ListenRow } from "./Listen";
 import { SigninPage } from "./Signin";
 import { Updates } from "./Updates";
 import { useAdministers, useHubRole, type HubRoleView } from "./role";
@@ -126,6 +129,23 @@ function ToProviders() {
   return <Machines />;
 }
 
+/**
+ * `#/settings/hub/setup`, Setup's address once (a link, a bookmark): the setup guide, in its place. GitHub's trip that
+ * came back to it (the cloud sent the web app's install back there) opens GitHub's page instead, which says how it ended.
+ */
+function ToGuide() {
+  const { id, cloud } = useHub();
+  useEffect(() => {
+    if (setupGithubReturn() !== null) {
+      const here = parseHash(window.location.hash);
+      if (here.id === "settings") replaceHash(toHash({ ...here, tab: "hub.github" }));
+      return;
+    }
+    navigate(guideScreen({ id, cloud }), { replace: true });
+  }, [id, cloud]);
+  return null;
+}
+
 function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, offline }: HubRoleView): ReactNode {
   if (!administers) {
     // A member who follows a link here sees why, and nothing else; with no hub, there is no one to ask yet.
@@ -174,10 +194,12 @@ function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, off
       return <Prompts where="hub" route={{ tab: "hub.prompts", prompt: route.prompt, for: null }} />;
     case "hub.vault":
       return <HubVault />;
-    // Hub accounts is a part of Setup (settings/route.ts).
+    // Hub accounts was Setup's, then a part of it; its GitHub App is GitHub's now (settings/route.ts).
+    case "hub.github":
     case "hub.accounts":
+      return <GithubPage />;
     case "hub.setup":
-      return <SetupPage me={me} />;
+      return <ToGuide />;
   }
 }
 
@@ -212,6 +234,7 @@ function Machines() {
         />
         <AddMachine open={open} closed={open === undefined} onClose={() => setOpen(undefined)} />
         <MachineList onAdd={add} />
+        <ListenRow />
         <ProvidersGroup />
         <WhatRunsWhere />
         <ProvidedComputers />

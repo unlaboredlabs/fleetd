@@ -44,7 +44,7 @@ test("the lines fleetd builds name Settings › Workspace, on fleetd cloud too",
   const selfHosted = lines();
   setSettingsFlavour("team");
   expect(lines()).toEqual(selfHosted);
-  expect(signedOutLine({ kind: "hub" })).toContain("an admin replaces it in Settings › Workspace › Setup › Claude.");
+  expect(signedOutLine({ kind: "hub" })).toContain("an admin replaces it in Settings › Workspace › Providers › Anthropic.");
   // A bot on fleetd's computers with no account has no machine to run `claude auth login` on: where an admin adds the key.
   expect(signedOutLine(undefined, RUNNER_ID)).toBe(
     "This bot has no Claude account to run on yet: an admin adds a Claude API key in Settings › Workspace › Providers › Anthropic. The lead carries on by itself once it is.",
@@ -60,6 +60,6 @@ test("fleetd cloud still sets the flavour through the package's export, and flee
   expect(exported).toBe("./fleetd/src/shared/settings_path.ts");
   const pkg = (await import(join(root, exported ?? ""))) as typeof import("../src/shared/settings_path.ts");
   pkg.setSettingsFlavour("team");
-  expect(signedOutLine({ kind: "hub" })).toContain("Settings › Workspace › Setup › Claude");
+  expect(signedOutLine({ kind: "hub" })).toContain("Settings › Workspace › Providers › Anthropic");
   expect(settingsPath("Machines")).toBe("Settings › Workspace › Machines");
 });

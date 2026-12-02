@@ -1,4 +1,4 @@
-// Settings › Hub › Setup › Claude (teams step 8, D200; the Claude step's own page, SetupPage.tsx): the hub's API
+// Settings › Hub › Providers › Anthropic (teams step 8, D200; the setup guide's Claude step holds it too): the hub's API
 // configuration (its Claude API key, sealed in main to every machine and never shown back, and its endpoint, Anthropic's
 // own prefilled; one on the tailnet says beside it when Tailscale isn't connected, with Connect),
 // with Test, and a line under it on what leads and automations run on (the key, else the hub owner's own

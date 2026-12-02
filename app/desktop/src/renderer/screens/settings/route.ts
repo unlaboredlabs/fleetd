@@ -43,10 +43,11 @@ export const EVERY_PROJECT: ReadonlyArray<HubTab> = ["hub.agents", "hub.instruct
 /**
  * The tabs that were pages of their own and are now a part of another: Your devices on Hubs & devices, Updates on
  * Machines, the task profiles (Every project › Agents once) on Providers, under each provider, Tools & skills on Every
- * project › Agents, Hub accounts on Setup. Every link to one still works: it opens
+ * project › Agents, Hub accounts (Setup's once, then the workspace's Claude key and GitHub App) on GitHub, the Claude
+ * key being Providers' now. Every link to one still works: it opens
  * the page at that part, which is marked for reveal by the tab's own name.
  */
-const PART_OF: Partial<Record<Tab, Tab>> = { devices: "hubs", "hub.updates": "hub.machines", "hub.profiles": "hub.providers", "hub.tools": "hub.agents", "hub.accounts": "hub.setup" };
+const PART_OF: Partial<Record<Tab, Tab>> = { devices: "hubs", "hub.updates": "hub.machines", "hub.profiles": "hub.providers", "hub.tools": "hub.agents", "hub.accounts": "hub.github" };
 /** The page a tab is on: itself, unless it is a part of another. */
 export const pageOf = (tab: Tab): Tab => PART_OF[tab] ?? tab;
 

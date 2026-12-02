@@ -97,7 +97,7 @@ export type End =
  * account it is told where an admin adds the key, which its next turn then runs on (leads/index.ts `accountMoved`). A
  * machine whose key is set in a file (`loginFile`, its runner says: `~/.fleetd/claude.env`) is told to replace it there. */
 export function signedOutLine(account: ClaudeAccount | undefined, machineId?: string, loginFile?: string): string {
-  if (account?.kind === "hub") return `The workspace's Claude API key stopped working for this bot: an admin replaces it in ${settingsPath()} › Setup › Claude. The lead carries on by itself once it is.`;
+  if (account?.kind === "hub") return `The workspace's Claude API key stopped working for this bot: an admin replaces it in ${settingsPath()} › Providers › Anthropic. The lead carries on by itself once it is.`;
   if (account) return "Your Claude sign-in for this bot stopped working: reconnect it in Settings › Accounts › Claude. The lead carries on by itself once it is.";
   if (machineId === RUNNER_ID) {
     return `This bot has no Claude account to run on yet: an admin adds a Claude API key in ${settingsPath("Providers", "Anthropic")}. The lead carries on by itself once it is.`;

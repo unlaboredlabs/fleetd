@@ -223,13 +223,13 @@ it("counts several machines, and opens Machines", async () => {
   expect(parseHash(window.location.hash)).toEqual({ id: "settings", tab: "hub.machines" });
 });
 
-it("tells an admin of setup steps left, and Finish opens Hub › Setup", async () => {
+it("tells an admin of setup steps left, and Finish opens the setup guide", async () => {
   await mount({ phase: "live", hub: HUB, protocol: 1 }, { me: { name: "Sam", role: "owner" }, machines: [machine("devbox", "online")], setupLeft: 2 });
   expect(mark()?.dataset["mark"]).toBe("warning");
   expect(mark()?.getAttribute("aria-label")).toBe("2 setup steps left");
   expect(lines()).toEqual(["2 setup steps left · Finish"]);
   act(() => line("setup")?.click());
-  expect(parseHash(window.location.hash)).toEqual({ id: "settings", tab: "hub.setup" });
+  expect(parseHash(window.location.hash)).toEqual({ id: "setup", view: null });
 });
 
 it("tells a member who to ask when no machine is online, a line that does nothing: Machines is for admins", async () => {

@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-// Settings' Hub group (D211): People, Machines (Updates under them), Every project (Agents, Instructions, Vault)
-// and Setup, always; Machines a list with Add machine and recordings, each machine's role, screens and caps on its
-// own page; Claude and GitHub each one row of Setup's accounts, opening its controls (Hub accounts, a page once, is
-// that part of Setup); and the hub-wide instructions, MCP
+// Settings' Hub group (D211): the Setup guide first, always, which opens the first run's guide again, then People,
+// Machines (Updates under them), Providers, GitHub, Every project (Agents, Instructions, Vault); Machines a list with
+// Add machine and recordings, each machine's role, screens and caps on its own page; the GitHub App on GitHub's own
+// page (Hub accounts, a page once, opens there); and the hub-wide instructions, MCP
 // servers and skills on Every project's pages, the hub-wide built-in prompts a page opened from the foot of its
 // Instructions and saved hub-wide. A project's pages keep its own: its built-in prompts never offer a hub-wide save,
 // and its Instructions are a project's.
@@ -16,6 +16,8 @@ import { AppFrame, TopBar, UiProvider } from "../../ui";
 import { Instructions } from "../settings/Instructions";
 import { Prompts } from "../settings/Prompts";
 import { SettingsSheet } from "../settings/SettingsSheet";
+import { resetReturn } from "../start/kept";
+import fixtures from "../../../../fixtures/setup/steps.json" with { type: "json" };
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -48,6 +50,8 @@ let edited: Record<string, "global" | "project">;
 let stale: ReadonlySet<string>;
 /** sandbox_get's answer; undefined: not faked (no provider shown). */
 let sandbox: unknown;
+/** setup_list's steps: none unless a test names some. */
+let setupSteps: unknown[];
 
 const version = (id: string, text: string) => ({ ref: `${id}@1`, text });
 
@@ -84,6 +88,7 @@ function promptAnswer(tool: string, input: Record<string, unknown>) {
 }
 
 beforeEach(() => {
+  setupSteps = [];
   calls = [];
   prompts = { "lead.start": true, "task.brief.write": true, instructions: true };
   edited = {};
@@ -120,7 +125,9 @@ const render = async (node: React.ReactNode) => {
         tool === "hub_info"
           ? { version: "0.0.0", protocol: 1, busy: [], me: owner, admin: true }
           : tool === "setup_list"
-            ? { steps: [], requiredLeft: 2 }
+            ? { steps: setupSteps, requiredLeft: 2 }
+            : tool === "github_app_get"
+              ? { permissions: [], authorizeUrl: "https://github.com/login/oauth/authorize", people: [] }
             : tool === "mcp_servers_get"
               ? { global: [] }
               : tool === "skills_list"
@@ -199,11 +206,11 @@ const type = async (el: HTMLTextAreaElement, text: string) => {
 const sent = (tool: string) => calls.filter((c) => c.tool === tool && c.input["dryRun"] !== true).map((c) => c.input);
 const parts = () => [...host.querySelectorAll<HTMLElement>("[data-part]")].map((p) => p.dataset["part"]);
 
-it("lists the Hub group's pages flat, Setup last saying how many required steps are left, and Every bot's three under tabs on its page", async () => {
+it("lists the Hub group's pages flat, the Setup guide first saying how many required steps are left, and Every bot's three under tabs on its page", async () => {
   window.location.hash = "#/settings/hub/people";
   await render(admin);
   const rows = [...(nav()?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim());
-  expect(rows).toEqual(["People", "Usage", "Machines", "Providers", "Audit log", "Share links", "Bot defaults", "Setup2 left"]);
+  expect(rows).toEqual(["Setup guide2 left", "People", "Usage", "Machines", "Providers", "GitHub", "Audit log", "Share links", "Bot defaults"]);
   // Nothing nested and nothing to pick in the sidebar.
   expect(nav()?.querySelector("[role='group']")).toBeNull();
   expect(host.querySelector("nav[aria-label='Settings'] [role='combobox']")).toBeNull();
@@ -219,7 +226,7 @@ it("lists the Hub group's pages flat, Setup last saying how many required steps 
   expect(button("Bot defaults", nav() ?? document).getAttribute("aria-current")).toBe("page");
 });
 
-it("keeps Machines a list (each machine's role, screens and caps on its own page), and the hub's Claude and GitHub each a row of Setup that opens its controls", async () => {
+it("keeps Machines a list (each machine's role, screens and caps on its own page), GitHub a page of its own, and the Setup guide a way back into the guide", async () => {
   window.location.hash = "#/settings/hub/machines";
   await render(framed);
   expect(host.querySelector("[data-screen='settings.hub.machines']")).not.toBeNull();
@@ -238,32 +245,71 @@ it("keeps Machines a list (each machine's role, screens and caps on its own page
   expect(host.querySelector("[data-screen='settings.hub.machines'] [data-screen='settings.hub.updates'] [data-update-status]")).not.toBeNull();
   expect(parts()).toEqual(["hub.where"]);
 
-  const setup = () => [...(nav()?.querySelectorAll("button") ?? [])].find((b) => b.textContent.startsWith("Setup")) as HTMLElement;
-  await click(setup());
-  expect(window.location.hash).toBe("#/settings/hub/setup");
-  // Each account once, as one row: no control of it on the list, all of them on its own page.
-  const accounts = () => host.querySelector<HTMLElement>("[data-screen='settings.hub.setup'] [data-screen='settings.hub.accounts']");
-  expect([...(accounts()?.querySelectorAll("[data-step]") ?? [])].map((r) => r.textContent)).toEqual(["Claude", "GitHub"]);
-  expect(parts()).toEqual([]);
-  await click(button("Claude", accounts() ?? document));
-  expect(host.querySelector("[data-screen='settings.hub.setup.step']")).not.toBeNull();
-  expect(parts()).toEqual(["admin.claude"]);
-  expect(setup().getAttribute("aria-current")).toBe("page");
-  // The way back is the page's own, in the sheet's top row: not the index's Setup.
-  const back = [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Setup" && b.closest("nav") === null);
-  if (back === undefined) throw new Error("no way back");
-  await click(back);
-  await click(button("GitHub", accounts() ?? document));
+  // GitHub is a page of its own: the workspace's App, and nothing else.
+  const github = () => [...(nav()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "GitHub") as HTMLElement;
+  await click(github());
+  expect(window.location.hash).toBe("#/settings/hub/github");
+  expect(host.querySelector("[data-screen='settings.hub.github']")).not.toBeNull();
   expect(parts()).toEqual(["admin.github"]);
-  // Hub accounts' old link opens Setup, at its accounts, whatever was open on it.
+  expect(github().getAttribute("aria-current")).toBe("page");
+  // Hub accounts' old link opens GitHub's page too.
+  await click(button("Machines", nav() ?? document));
   await act(async () => {
     window.location.hash = "#/settings/hub/accounts";
     await Promise.resolve();
   });
   for (let i = 0; i < 3; i++) await settle();
-  expect(document.activeElement).toBe(accounts());
-  expect(parts()).toEqual([]);
-  expect(setup().getAttribute("aria-current")).toBe("page");
+  expect(parts()).toEqual(["admin.github"]);
+  expect(github().getAttribute("aria-current")).toBe("page");
+  // The Setup guide is no page: it opens the first run's guide again, the steps `fleetd init` walks.
+  const guide = () => [...(nav()?.querySelectorAll("button") ?? [])].find((b) => b.textContent.startsWith("Setup guide")) as HTMLElement;
+  expect(guide().textContent).toBe("Setup guide2 left");
+  // Away from Settings, this frame falls back to General, which asks the app for its presence.
+  vi.stubGlobal("fleetd", { ...(globalThis as { fleetd?: object }).fleetd, app: { presence: () => Promise.resolve(true), notify: () => Promise.resolve(true) } });
+  await click(guide());
+  expect(window.location.hash).toMatch(/^#\/setup/);
+});
+
+it("shows where the workspace listens on Machines, read-only, with the one command that changes it", async () => {
+  const address = fixtures.guides.find((g) => g.id === "address");
+  setupSteps = [{ ...address, status: "done", said: "The workspace answers at http://127.0.0.1:4790/healthz." }];
+  window.location.hash = "#/settings/hub/machines";
+  await render(admin);
+  const row = host.querySelector<HTMLElement>("[data-screen='settings.hub.machines'] [data-row='listen']");
+  expect(row?.textContent).toContain("Where the workspace listens");
+  expect(row?.textContent).toContain("http://devbox:4790");
+  expect(row?.textContent).toContain("fleetd init --listen");
+  // Nothing to change it with here.
+  expect(row?.querySelector("input, button, [role='switch']")).toBeNull();
+  // A warning the workspace's checks found shows in its place, the address under it.
+  act(() => root.unmount());
+  root = createRoot(host);
+  setupSteps = [{ ...address, status: "look", said: "Plain HTTP on a network others share." }];
+  await render(admin);
+  const look = host.querySelector<HTMLElement>("[data-row='listen']");
+  expect(look?.dataset["status"]).toBe("look");
+  expect(look?.textContent).toContain("Plain HTTP on a network others share.");
+  expect(look?.textContent).toContain("http://devbox:4790");
+});
+
+it("opens GitHub's page when GitHub's trip came back to Setup's old address, and the setup guide otherwise", async () => {
+  window.history.replaceState(null, "", "/?github=failed&why=Cancelled.#/settings/hub/setup");
+  resetReturn();
+  try {
+    await render(admin);
+    expect(window.location.hash).toBe("#/settings/hub/github");
+    expect(host.querySelector("[data-screen='settings.hub.github'] [data-part='admin.github']")).not.toBeNull();
+    expect(window.location.search).toBe("");
+  } finally {
+    window.history.replaceState(null, "", "/");
+    resetReturn();
+  }
+  act(() => root.unmount());
+  root = createRoot(host);
+  vi.stubGlobal("fleetd", { ...(globalThis as { fleetd?: object }).fleetd, app: { presence: () => Promise.resolve(true), notify: () => Promise.resolve(true) } });
+  window.location.hash = "#/settings/hub/setup";
+  await render(admin);
+  expect(window.location.hash).toBe("#/setup");
 });
 
 it("gathers what reaches every bot on Every bot's pages, and saves its instructions hub-wide", async () => {

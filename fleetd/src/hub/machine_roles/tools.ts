@@ -64,7 +64,7 @@ function machineRolesSet(
     throw new ToolError(
       "invalid",
       `${m} isn't the agents' Mac, so it has no Mac tool to turn on or off.`,
-      `${settingsPath()} › Setup › A Mac for agents joins one.`,
+      `${settingsPath()} › Machines › Add machine › A Mac for agents joins one.`,
     );
   }
   if (agentsMac && input.roles?.includes("agents")) {

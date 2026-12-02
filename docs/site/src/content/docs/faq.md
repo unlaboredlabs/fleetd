@@ -36,8 +36,8 @@ In **Settings › Workspace › Billing › Manage billing**, on Stripe's page. 
 
 ### Where do I get an API key? {#api-key}
 
-In Anthropic's Console, under **API keys**. Then an owner or admin adds it in **Settings › Workspace › Setup ›
-Claude**. Make a key for fleetd alone, and set a spend limit on it at Anthropic. See
+In Anthropic's Console, under **API keys**. Then an owner or admin adds it in **Settings › Workspace › Providers ›
+Anthropic**. Make a key for fleetd alone, and set a spend limit on it at Anthropic. See
 [Claude accounts](/docs/people#claude).
 
 ### Can I use my Claude subscription instead? {#subscription}
@@ -50,7 +50,7 @@ Yes, for your own work. Run `claude setup-token` on a computer signed in to Clau
 
 ### How do I connect GitHub? {#connect-github}
 
-- **fleetd cloud:** an owner or admin opens **Settings › Workspace › Setup › GitHub**, connects their own GitHub, then
+- **fleetd cloud:** an owner or admin opens **Settings › Workspace › GitHub**, connects their own GitHub, then
   presses **Install it on repositories** and picks the repositories fleetd works on.
 - **A workspace you run yourself:** create the workspace's own GitHub App in the same place. See [GitHub](/docs/github).
 
