@@ -223,6 +223,13 @@ describe("hubs", () => {
       ["h2", "retrying"],
     ]);
     hubs.stop();
+    // A later hub may be a fleetd cloud team, as a moved workspace's is beside it.
+    const moved = new Hubs({ kind: "fixture", fixture: { ...one("devbox", "live"), label: "devbox", hubs: [{ label: "Sam's workspace", cloud: true, fixture: one("sams", "live") }] } });
+    expect(moved.list()).toEqual([
+      { id: "hub", label: "devbox" },
+      { id: "h2", label: "Sam's workspace", cloud: true },
+    ]);
+    moved.stop();
   });
 });
 

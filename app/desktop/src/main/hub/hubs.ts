@@ -146,15 +146,15 @@ export class Hubs {
     if (mode.kind === "fixture") {
       this.#ephemeral = true;
       const { hubs = [], label, color, ...first } = mode.fixture;
-      const files: Array<{ id: HubId; label?: string | undefined; color?: HubColor | undefined; fixture: FixtureFile }> = [
-        { id: FIRST_HUB, label, color, fixture: { ...first, hubs: [] } },
-        ...hubs.map((h, i) => ({ id: `h${String(i + 2)}`, label: h.label, color: h.color, fixture: h.fixture })),
+      const files: Array<{ id: HubId; label?: string | undefined; color?: HubColor | undefined; cloud?: boolean | undefined; fixture: FixtureFile }> = [
+        { id: FIRST_HUB, label, color, cloud: mode.cloud === true, fixture: { ...first, hubs: [] } },
+        ...hubs.map((h, i) => ({ id: `h${String(i + 2)}`, label: h.label, color: h.color, cloud: h.cloud === true, fixture: h.fixture })),
       ];
-      this.#entries = files.map(({ id, label: l, color: c }) => ({
+      this.#entries = files.map(({ id, label: l, color: c, cloud }) => ({
         id,
         ...(l === undefined ? {} : { label: l }),
         ...(c === undefined ? {} : { color: c }),
-        ...(id === FIRST_HUB && mode.cloud === true ? { cloud: true as const } : {}),
+        ...(cloud === true ? { cloud: true as const } : {}),
       }));
       for (const f of files) this.#services.set(f.id, new HubService({ kind: "fixture", id: f.id, fixture: f.fixture }));
       return;

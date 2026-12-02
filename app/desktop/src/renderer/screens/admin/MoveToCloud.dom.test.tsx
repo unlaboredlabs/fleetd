@@ -8,7 +8,9 @@ import type { HubMove } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import type { MoveTarget } from "../../../shared/cloud";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
+import { createStore } from "zustand/vanilla";
+import type { HubSet, HubSetStore } from "../../src/data/hubs";
+import { DataProvider, HubScope, HubsProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { resetCloud } from "../onboarding/cloud";
 import { MovedBanner, MoveRow, MoveSheet } from "./MoveToCloud";
@@ -80,7 +82,8 @@ afterEach(() => {
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
-const render = async (node: React.ReactNode) => {
+/** `team`: the app holds the cloud workspace too (a second hub, `acme`), as after a move. */
+const render = async (node: React.ReactNode, team = false) => {
   let listener: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
     call: (tool) => {
@@ -99,10 +102,19 @@ const render = async (node: React.ReactNode) => {
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
+  const layer = createDataLayer(hub);
+  const here = { id: layer.hub, label: "devbox", layer };
+  const set: HubSetStore = Object.assign(createStore<HubSet>()(() => ({ hubs: [here, { id: "h2", label: "acme", cloud: true, layer }] })), { start: () => () => undefined });
   await act(async () => {
     root.render(
       <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>{node}</DataProvider>
+        {team ? (
+          <HubsProvider hubs={set}>
+            <HubScope hub={here}>{node}</HubScope>
+          </HubsProvider>
+        ) : (
+          <DataProvider layer={layer}>{node}</DataProvider>
+        )}
       </UiProvider>,
     );
     await Promise.resolve();
@@ -232,11 +244,41 @@ it("while the cloud loads, each of its steps is named, so its bar starting again
 it("a moved hub's banner says its bots are paused here, and Undo runs them here again", async () => {
   move = { phase: "done", machines: [], team: "acme", paused: { team: "acme", url: "https://acme.fleetd.dev", since: AT } };
   await render(<MovedBanner />);
-  expect(host.querySelector("[data-banner='moved']")?.textContent).toContain("This workspace moved to fleetd cloud (acme). Its bots are paused here.");
+  expect(host.querySelector("[data-banner='moved']")?.textContent).toContain("This workspace moved to fleetd cloud: acme is the live one now. This copy is paused");
   await click("Undo");
   expect(calls).toContain("hub_move_resume");
   for (let i = 0; i < 4; i++) await settle();
   expect(host.querySelector("[data-banner='moved']")).toBeNull();
+});
+
+it("a moved hub's banner says the cloud workspace is the live one, and Remove takes this copy out of the app once warned that Undo goes", async () => {
+  move = {
+    phase: "done",
+    team: "acme",
+    machines: [],
+    skipped: ["Screen recordings (3 files, 1.2 GB) stay on this workspace for now."],
+    paused: { team: "acme", url: "https://acme.fleetd.dev", since: AT },
+  };
+  const forgot: string[] = [];
+  (window.fleetd as unknown as { hub: unknown }).hub = { forget: (id: string) => (forgot.push(id), Promise.resolve()) };
+  await render(<MovedBanner />, true);
+  expect(host.querySelector("[data-banner='moved']")?.textContent).toContain(
+    "This workspace moved to fleetd cloud: acme is the live one now. This copy is paused and only keeps Undo and its screen recordings.",
+  );
+  expect(button("Open acme")).toBeDefined();
+  await click("Remove…");
+  expect(document.body.textContent).toContain("Remove this copy from the app?");
+  expect(document.body.textContent).toContain("Undo goes with it");
+  expect(forgot).toEqual([]);
+  await click("Remove");
+  expect(forgot).toHaveLength(1);
+});
+
+it("no Remove while the move isn't done, or with no cloud workspace in the app to go to", async () => {
+  move = { phase: "done", team: "acme", machines: [], paused: { team: "acme", url: "https://acme.fleetd.dev", since: AT } };
+  await render(<MovedBanner />);
+  expect(host.querySelector("[data-banner='moved']")?.textContent).toContain("only keeps Undo.");
+  expect(button("Remove…")).toBeUndefined();
 });
 
 it("no banner while the hub is where it was", async () => {

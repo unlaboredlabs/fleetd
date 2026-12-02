@@ -470,6 +470,16 @@ export default defineGroup({
       failure: { reason: "too_large", message: "This workspace's data is 18.3 GB, and Sam's workspace has room for 537 MB.", fix: "Remove old attachments from this workspace, or give Sam's workspace more storage, then press Move again." },
     }),
     (() => {
+      const f = move(base("chat-empty"), "done", "A moved workspace afterwards, the app holding the cloud one too: the banner says which is live, Open, Undo and Remove.", {
+        phase: "done",
+        team: "Sam's workspace",
+        skipped: ["Screen recordings (1757 files, 18.3 GB) stay on this workspace for now."],
+        paused: { team: "Sam's workspace", url: "https://sams.fleetd.dev", since: "2026-10-19T10:12:00.000Z" },
+      });
+      f.hubs = [{ label: "Sam's workspace", cloud: true, fixture: Fixture.from(base("typical"), "cloud-move-done-team", "Sam's workspace in fleetd cloud, live.") }];
+      return f;
+    })(),
+    (() => {
       const f = Fixture.from(base("typical"), "cloud-account-signed-out", "Settings on a build with fleetd cloud, not signed in.");
       f.cloud = { signIn: { arrival: { email: EMAIL, invitations: [{ name: "security", invitedBy: "eve@example.com", role: "admin" }] } } };
       f.answer("people_list", undefined, { people: [], devices: [], invites: [] });
