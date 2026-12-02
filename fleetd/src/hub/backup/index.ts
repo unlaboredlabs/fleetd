@@ -1,8 +1,8 @@
 // The workspace's own daily copy of hub.sqlite: `PRAGMA quick_check` first, then `VACUUM INTO` a file of its own in
-// <home>/backups, the newest KEEP kept. Both run on the read worker's read-only connection (store/reader.ts), so the
-// seconds they take on a big database never stall the event loop, and writes go on meanwhile (WAL). A damaged database
-// is never copied over a good copy; a disk without room for one more copy keeps the ones it has. The doctor reads the
-// last outcome (`backups(hub).state`).
+// <home>/backups, the newest KEEP kept. Both run on a read worker (store/reader.ts), the check on a read-only
+// connection opened for it and the copy on the worker's own, so the seconds they take on a big database never stall
+// the event loop, and writes go on meanwhile (WAL). A damaged database is never copied over a good copy; a disk
+// without room for one more copy keeps the ones it has. The doctor reads the last outcome (`backups(hub).state`).
 import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, statfsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Hub } from "../api/hub.ts";
@@ -111,7 +111,10 @@ export class Backups {
     };
     let rows: { quick_check?: unknown }[];
     try {
-      rows = await this.hub.db.read<{ quick_check?: unknown }>("PRAGMA quick_check(5)");
+      // On a connection of its own: on the read worker's long-lived one, FTS5's part of the check said "fts5: checksum
+      // mismatch for table chat_find" of a sound database once the chat had written a message since that connection
+      // first read the search index, so no copy was made until the workspace restarted.
+      rows = await this.hub.db.read<{ quick_check?: unknown }>("PRAGMA quick_check(5)", [], { fresh: true });
     } catch (error) {
       // SQLite refuses a file it can't read as a database at all.
       const why = (error as Error).message;
