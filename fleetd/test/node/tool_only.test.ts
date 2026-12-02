@@ -38,3 +38,11 @@ test("the agents' Mac refuses a secret, an approved command, a session's work an
   expect(refusedOnMac(frame({ t: "node_action", id: "a2", action: "update" }))).toBeUndefined();
   expect(refusedOnMac(frame({ t: "cmd_check", id: "k1" }))).toBeUndefined();
 });
+
+test("the agents' Mac lists and takes a move's rejoin, so it follows its workspace into the cloud", () => {
+  // Without `rejoin` in its hello the old hub takes the Mac for an older fleetd (hub/transfer/move.ts), finds it
+  // current when it updates it, and leaves it linked to the old workspace: offline in the new one.
+  for (const tool of [true, false]) expect(helloCapabilities(CAPABILITIES, [], { tool })).toContain("rejoin");
+  const ask = { t: "node_action", id: "r1", action: "rejoin", rejoin: { hub: "https://team.fleetd.dev", code: "code-123456" } } as HubFrame;
+  expect(refusedOnMac(ask)).toBeUndefined();
+});

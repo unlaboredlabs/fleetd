@@ -25,6 +25,7 @@ import {
   CAP_LINK_DEFLATE,
   CAP_MAC_TOOL,
   CAP_PROJECT_SETTINGS,
+  CAP_REJOIN,
   CAP_SELF_UPDATE,
   CAP_SESSION_END,
   CAP_SESSION_HOST,
@@ -83,11 +84,14 @@ const KEPT = new Set([
   // A person's iPhone and its device controls (../mac_tool start): without it the hub refuses both as "an older fleetd".
   CAP_SCREEN_CONTROL,
   CAP_LINK_DEFLATE,
+  // Move to the cloud (hub/transfer/move.ts): without it the old hub takes the Mac for an older fleetd, asks it to
+  // update, finds it current, and leaves it on the old workspace, offline in the new one.
+  CAP_REJOIN,
 ]);
 
 /** The calls the agents' Mac lists at its hello (mod.rs `capabilities`): `agents_mac` first, then of `caps` only
- * updates, screens it hosts for agents elsewhere, a project's removal and compressed link frames; nothing that carries
- * a secret, a claude or a project. `tool`: the Mac's tool is on (macOS), so `mac_tool` too, once. */
+ * updates, screens it hosts for agents elsewhere, a project's removal, compressed link frames and a move's rejoin;
+ * nothing that carries a secret, a claude or a project. `tool`: the Mac's tool is on (macOS), so `mac_tool` too, once. */
 export function toolOnly(caps: Iterable<string>, tool: boolean): string[] {
   const out = [CAP_AGENTS_MAC, ...[...caps].filter((c) => KEPT.has(c) && c !== CAP_MAC_TOOL)];
   if (tool) out.push(CAP_MAC_TOOL);
