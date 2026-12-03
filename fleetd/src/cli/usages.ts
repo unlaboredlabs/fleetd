@@ -377,7 +377,10 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
                                    Instruments profiles its app with any template (Time Profiler, Allocations): xcrun
                                    xctrace record --template Allocations --device "$FLEETD_MAC_SIM" --attach <pid>
                                    --time-limit 10s --output app.trace (simctl launch prints the pid), then
-                                   xcrun xctrace export --input app.trace --toc
+                                   xcrun xctrace export --input app.trace --toc. Start Instruments' service in it
+                                   first, or the first attach may say "Cannot find process": xcrun simctl --set
+                                   "$FLEETD_MAC_SIM_SET" spawn "$FLEETD_MAC_SIM" launchctl start
+                                   com.apple.instruments.deviceservice
   mac sim rotate left|right        turns it a quarter, its screenshots with it
   mac sim shake | home | lock      shakes it (an app's shake-to-undo), presses Home, presses the side button
   mac sim appearance [light|dark]  sets light or dark (no word: the other one)

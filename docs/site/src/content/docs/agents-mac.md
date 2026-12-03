@@ -154,7 +154,9 @@ after 30 minutes.
 - Instruments profiles the app in the agent's simulator, with any template (Time Profiler, Allocations…):
   `mac run -- 'xcrun xctrace record --template "Time Profiler" --device "$FLEETD_MAC_SIM" --attach <pid> --time-limit 10s --output app.trace'`,
   where `xcrun simctl --set "$FLEETD_MAC_SIM_SET" launch "$FLEETD_MAC_SIM" <bundle id>` prints the pid. Then
-  `xcrun xctrace export --input app.trace --toc` reads it.
+  `xcrun xctrace export --input app.trace --toc` reads it. Start Instruments' service in the simulator first, or the
+  first attach may say "Cannot find process":
+  `xcrun simctl --set "$FLEETD_MAC_SIM_SET" spawn "$FLEETD_MAC_SIM" launchctl start com.apple.instruments.deviceservice`.
 
 ### Watch or take over a simulator {#sim-screens}
 
