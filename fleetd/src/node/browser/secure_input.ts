@@ -167,6 +167,7 @@ export async function typeAt(session: Session, found: Found, target: string, dom
   try {
     await on(HIDE);
     await on(FOCUS);
+    if (submit) await on(WATCH);
   } catch (e) {
     throw notTyped((e as Error).message);
   }
@@ -185,6 +186,11 @@ export async function typeAt(session: Session, found: Found, target: string, dom
     }
   }
   if (!submit) return;
+  // A page that sends its form by itself once the value is in (GitHub's code field, on its sixth digit) has it: the
+  // node never presses submit on a page already on its way out, which would send the code a second time.
+  if (await movedOn(session, on)) return;
+  await Bun.sleep(AUTO_SUBMIT_MS);
+  if (await movedOn(session, on)) return;
   try {
     const action = String(((await on(FORM_ACTION)).result as { value?: unknown } | undefined)?.value ?? "");
     const to = hostOf(action);
@@ -196,7 +202,37 @@ export async function typeAt(session: Session, found: Found, target: string, dom
       }
     }
   } catch (e) {
-    throw e instanceof CardError ? e : new CardError((e as Error).message, true);
+    if (e instanceof CardError) throw e;
+    // The page moved on as it was submitted: the value went with it.
+    if (await movedOn(session, on)) return;
+    throw new CardError((e as Error).message, true);
+  }
+}
+
+/** How long, after typing a value it then submits, the node gives the page's own script to send its form first. */
+const AUTO_SUBMIT_MS = 250;
+
+/** Set on the field, in the node's own world, just before the value goes in: notes the page submitting a form,
+ * navigating or leaving from then on. */
+const WATCH = `function() {
+  const w = globalThis;
+  if (w.__fleetdMoved === undefined) {
+    const moved = () => { w.__fleetdMoved = true; };
+    addEventListener('submit', moved, true);
+    addEventListener('pagehide', moved, true);
+    if (w.navigation) w.navigation.addEventListener('navigate', moved);
+  }
+  w.__fleetdMoved = false;
+}`;
+const MOVED = "function() { return !this.isConnected || globalThis.__fleetdMoved === true; }";
+
+/** Whether the field's page moved on by itself since WATCH: it submitted a form or navigated, the field left the page,
+ * or its document is gone while the browser still answers for the page. */
+async function movedOn(session: Session, on: (fn: string) => Promise<Record<string, unknown>>): Promise<boolean> {
+  try {
+    return ((await on(MOVED)).result as { value?: unknown } | undefined)?.value === true;
+  } catch {
+    return (await pageUrl(session)) !== undefined;
   }
 }
 

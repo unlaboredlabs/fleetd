@@ -74,6 +74,13 @@ function sites() {
     "GET /x": page("Sign in", "<form method=post action=/x/user><input type=email name=email><button>Next</button></form>"),
     "GET /x/pwd": page("Password", "<form method=post action=/x/pwd><input type=password name=pw><button>Sign in</button></form>"),
     "POST /x/pwd": SIGNED_IN,
+    // GitHub's two-factor page: its code field submits the form by itself once the sixth digit is in.
+    "GET /a": page(
+      "Two-factor",
+      `<form method=post action=/a/code><input id=app_totp name=app_otp autocomplete=one-time-code inputmode=numeric maxlength=6><button type=submit>Verify</button></form>
+      <script>app_totp.addEventListener('input', () => { if (app_totp.value.length === 6) app_totp.form.requestSubmit(); });</script>`,
+    ),
+    "POST /a/code": SIGNED_IN,
     // A page of the site with no sign-in field.
     "GET /none": page("Help", "<h1>Help</h1><p>No fields here.</p>"),
   };
@@ -85,6 +92,8 @@ function sites() {
       const key = `${req.method} ${url.pathname}`;
       const body = req.method === "POST" ? await req.text() : "";
       if (req.method === "POST") bodies.push({ host: url.hostname, path: url.pathname, body });
+      // GitHub's code check takes a moment: the page's own submit is still on its way while the node looks.
+      if (key === "POST /a/code") await Bun.sleep(800);
       if (key === "POST /x/user") return Response.redirect(`http://localhost:${url.port}/x/pwd`, 303);
       // A form that sends off the site, its address hidden behind a button named `action`.
       if (key === "GET /shadow") {
@@ -234,6 +243,28 @@ test.skipIf(!chrome)("a page with no sign-in field: nothing is typed, the person
   await d.until(tab, "document.title", "Signed in");
   expect(s.posted("/one").map((b) => [formValue(b, "email"), formValue(b, "pw")])).toEqual([[USER, PASSWORD]]);
   unheard();
+});
+
+test.skipIf(!chrome)("a code field that submits itself on the sixth digit: filled, posted once, and the person's form hears it worked", async () => {
+  const { d, tab, s, asked, deliver, unheard } = await signIn("/a", { otp: "#app_totp" }, "Two-factor");
+  expect(asked.error).toBeUndefined();
+  const out = await deliver({ otp: CODE });
+  expect(out.error).toBeUndefined();
+  await d.until(tab, "document.title", "Signed in");
+  await Bun.sleep(300);
+  // The page's own submit only: the node never pressed Verify on a page already on its way out.
+  expect(s.posted("/a/code")).toEqual([`app_otp=${CODE}`]);
+  unheard();
+});
+
+test.skipIf(!chrome)("a code asked for on a page that no longer shows its field: not filled, and the person is told", async () => {
+  const { d, tab, s, asked, deliver } = await signIn("/a", { otp: "#app_totp" }, "Two-factor");
+  expect(asked.error).toBeUndefined();
+  await d.ok("Page.navigate", { url: `${s.site}/none` }, tab);
+  await d.until(tab, "document.title", "Help");
+  const out = await deliver({ otp: CODE });
+  expect(out.error).toBe("not filled: nothing was typed: the page shows no field for the one-time code");
+  expect(s.posted("/a/code")).toEqual([]);
 });
 
 test.skipIf(!chrome)("asking: one named field shown is enough (the rest may come on a later page); none shown is refused", async () => {
