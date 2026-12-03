@@ -26,4 +26,9 @@ export const allowlist: readonly Allowance[] = [
     selector: "[data-text='code']",
     why: "Code scrolls sideways rather than wrapping.",
   },
+  {
+    check: "avatar",
+    selector: "[data-line='held']",
+    why: "A sidebar row whose chat isn't read yet holds its line's place, empty, so the name doesn't jump when the line comes; the picture is centred on the row's two lines, not on the name alone.",
+  },
 ];
