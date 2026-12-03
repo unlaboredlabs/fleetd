@@ -301,6 +301,28 @@ function hubs(base: (name: "chat-empty") => Fixture): Fixture {
   return f;
 }
 
+/**
+ * Five workspaces Sam administers, with long names, as a team that rehearses moves keeps them: the Managing line holds
+ * them on one line, each long name ending in an ellipsis, and "Managing" stays whole beside them.
+ */
+function manyHubs(base: (name: "chat-empty") => Fixture): Fixture {
+  const f = hub(base("chat-empty"), "admin-hubs-many", "Sam administers five workspaces with long names; the Managing line keeps them on one line", sam, true);
+  f.label = "QA Sweep fleetd's workspace";
+  f.color = "green";
+  const others = [
+    { label: "qa-sweep", color: "amber" as const },
+    { label: "Move rehearsal, a long workspace name" },
+    { label: "move-rehearsal-2 for the second region" },
+    { label: "move-rehearsal-3 for the third region" },
+  ];
+  f.hubs = others.map(({ label, ...rest }, i) => {
+    const other = hub(base("chat-empty"), `admin-hubs-many-${i + 1}`, `${label}, where Sam is an admin`, { ...sam, role: "admin" }, true);
+    other.state = { phase: "live", hub: `https://hub-${i + 1}.example`, protocol: f.state.phase === "live" ? f.state.protocol : 1 };
+    return { label, ...rest, fixture: other };
+  });
+  return f;
+}
+
 /** The same workspace on this computer's loopback only (127.0.0.1, no tailnet): the invite made there names that address. */
 function ownerHere(f: Fixture): Fixture {
   const eve = person("p_eeeeeeee", "Eve Park", "member", f.now);
@@ -316,6 +338,7 @@ function ownerHere(f: Fixture): Fixture {
 export default defineGroup({
   fixtures: (base) => [
     hubs(base),
+    manyHubs(base),
     oldHub(base("chat-empty")),
     hub(base("chat-empty"), "admin-owner", "Sam owns the workspace: Alice is an admin, Bob a member, and Dana's invite waits", sam, true),
     hub(base("chat-empty"), "admin-admin", "The same workspace as Alice, an admin: Sam the owner is out of her reach", alice, true),

@@ -11,7 +11,7 @@
 // guide (setup/reopen.ts), whose steps embed these pages' own controls. With several hubs the group manages one hub at a time, named above every
 // page, and switches between the hubs this person administers: nothing here acts on a hub the page doesn't name.
 import { useEffect, useState, type ReactNode } from "react";
-import { Text } from "../../ui";
+import { Text, Truncate } from "../../ui";
 import type { HubView } from "../../src/data/hubs";
 import { HubScope, useHub, useHubs, useSeveralHubs } from "../../src/data/react";
 import { HUB_COLOR } from "../shell/hubColor";
@@ -65,7 +65,9 @@ function HubChoice({ hub, tab, current, onPick }: { hub: HubView; tab: HubTab; c
   return (
     <button type="button" className={a.hubChoice} aria-current={current ? "page" : undefined} data-admin-hub={hub.id} onClick={onPick}>
       <HubMark hub={hub} />
-      {hub.label}
+      <Truncate size="xs" tone="inherit" strong={current} expand="none">
+        {hub.label}
+      </Truncate>
     </button>
   );
 }
@@ -98,7 +100,7 @@ function Managing({ tab }: { tab: HubTab }) {
   return (
     <div className={a.managing}>
       <div className={a.managingLine} role="note" aria-label={`Managing ${hub.label}`} data-managing={hub.id}>
-        <Text size="sm" tone="quiet">
+        <Text size="sm" tone="quiet" className={a.managingLabel}>
           Managing
         </Text>
         <div className={a.hubChoices} role="group" aria-label="Workspace to manage">

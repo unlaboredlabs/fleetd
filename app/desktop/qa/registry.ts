@@ -75,6 +75,7 @@ export const fixtures = [
   "admin-old-hub",
   // ...and with several hubs: the Hub group names the one it manages, and switches among those Sam administers.
   "admin-hubs",
+  "admin-hubs-many",
   // Teams step 8 (fixtures/admin): Bob on a hub that keeps its Claude API key for leads, with no subscription of his own.
   "admin-claude-member",
   "admin-google",
@@ -4666,6 +4667,34 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("note", { name: "Managing Acme" })).toBeVisible();
       await page.getByRole("button", { name: "Invite someone" }).click();
       await expect(page.getByRole("button", { name: "Create invite link to Acme" })).toBeVisible();
+    },
+  },
+  // Five workspaces with long names: "Managing" stays one word on one line, the workspaces hold one line beside it,
+  // and a name too long for its place ends in an ellipsis.
+  {
+    id: "settings.hub.github",
+    route: "#/settings/hub/github",
+    fixtures: ["admin-hubs-many"],
+    variant: "many-hubs",
+    open: async (page) => {
+      await expect(page.getByRole("note", { name: "Managing QA Sweep fleetd's workspace" })).toBeVisible();
+    },
+    check: async (page) => {
+      const line = page.getByRole("note", { name: "Managing QA Sweep fleetd's workspace" });
+      const layout = await line.evaluate((el) => {
+        const label = el.firstElementChild as HTMLElement;
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const lines = new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
+        const choices = [...el.querySelectorAll<HTMLElement>("[data-admin-hub]")];
+        const rows = new Set(choices.map((c) => Math.round(c.getBoundingClientRect().top))).size;
+        const cut = choices.filter((c) => {
+          const name = c.querySelector<HTMLElement>('[data-text="truncate"]');
+          return name !== null && name.scrollWidth > name.clientWidth;
+        }).length;
+        return { lines, fits: label.scrollWidth <= label.clientWidth, choices: choices.length, rows, cut };
+      });
+      expect({ ...layout, cut: layout.cut > 0 }).toEqual({ lines: 1, fits: true, choices: 5, rows: 1, cut: true });
     },
   },
   {
