@@ -1413,9 +1413,14 @@ export class SessionService {
       this.#setUpThenSend(id, runId, text, mode, due);
       return recorded.queued;
     }
+    const row = this.store.session(id);
+    // Handed over at a tool boundary of the running turn, claude skips the batch's calls not yet started with a person's
+    // stop in their place: claude reads a note that it was fleetd's. Antigravity's turn skips nothing.
+    const handed = mode === "boundary" && recorded.queued && antigravity.agyModel(row?.summary.model ?? "") === undefined;
+    const sent = handed ? claude.handedOver(text) : text;
     const send = async () => {
       try {
-        await this.#dispatch(id, { Send: { run_id: runId, text, mode } });
+        await this.#dispatch(id, { Send: { run_id: runId, text: sent, mode } });
       } catch (error) {
         const message = error instanceof Refusal ? error.message : (error as Error).message;
         this.#failRun(id, runId, failureOf(error), message);
@@ -1426,7 +1431,6 @@ export class SessionService {
     // A hosted session with no claude running makes its box first (a template's first build takes minutes): the
     // launch or send answers now, and the run fails with the provider's words if no box comes up. A send while its
     // start ahead still makes the box shows that start's steps, from the one it is at.
-    const row = this.store.session(id);
     const provider = hostedOf(row?.local.hosted);
     const joining = this.#ahead.has(id);
     if (!this.#live.has(id) && provider !== undefined && (joining || !hasBox(id))) {

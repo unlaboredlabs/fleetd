@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { BrowserInput, BrowserSession } from "./desktop";
+import { withScreens, threadRows } from "./chatView";
+import type { BrowserInput, BrowserSession, ChatItem } from "./desktop";
 import {
   addressable,
   addressOf,
   BACKSPACE,
+  cardOf,
   cardTitle,
   characters,
+  chatScreens,
+  endedSessions,
   clampView,
   controlLine,
   controlOf,
@@ -29,6 +33,7 @@ import {
   SEARCH,
   SLOP,
   liveOf,
+  thumbColumns,
   toFrame,
   waitLine,
   waitOutcome,
@@ -92,18 +97,67 @@ describe("which screens a chat counts live", () => {
   });
 });
 
-describe("what a chat's bar says of its live screens", () => {
-  it("is nothing with none, the one screen with one, and a count with its kinds with several", () => {
-    expect(liveOf([], "Nova")).toBeUndefined();
-    const one = liveOf(screenCards([screen("B1")]), "Nova");
-    expect(one).toEqual({ count: 1, title: "Nova's browser", line: "Book the hotel", asking: false, opens: "B1" });
-    const many = liveOf(screenCards([screen("B1"), screen("B2", { kind: "ios" }), screen("B3"), screen("B4"), screen("B5"), screen("B6")]), "Nova");
-    expect(many).toEqual({ count: 6, title: "6 screens live", line: "5 browsers, iOS simulator", asking: false, opens: undefined });
+describe("which screens a chat's thread shows", () => {
+  /** A newer hub's screen that asked for the person (contracts BrowserSession `asked`), kept for its life. */
+  const asked = (sessionId: string, at: string, extra: Partial<BrowserSession> = {}): BrowserSession => ({ ...screen(sessionId, extra), asked: { at, reason: "Solve the captcha" } }) as BrowserSession;
+  const message = (id: string, at: string): ChatItem => ({ id, author: "lead", kind: "message", text: id, at, attachments: [], state: "sent" });
+  const rows = threadRows([message("a", "2026-10-31T09:00:00.000Z"), message("b", "2026-10-31T11:00:00.000Z")], undefined, undefined, { timeZone: "UTC" });
+  const names = (sessions: BrowserSession[]) => withScreens(rows, chatScreens(sessions), false).map((r) => (r.t === "item" ? r.id : r.t === "screen" ? r.sessionId : r.t));
+
+  it("has no card for an agent's screen, live, its task finished, or ended, old ones too", () => {
+    const sessions = [
+      screen("B1", { kind: "ios" }),
+      screen("B2", { closesAt: "2026-10-31T12:00:00.000Z", taskId: "T1" }),
+      screen("B3", { state: "recorded", endedAt: "2026-10-31T10:30:00.000Z" }),
+      screen("B4", { control: "human" }),
+    ];
+    expect(chatScreens(sessions)).toEqual([]);
+    expect(names(sessions)).toEqual(["day", "a", "b"]);
   });
 
-  it("says the one asking for you first, and opens it", () => {
-    const live = liveOf(screenCards([screen("B1"), screen("B2", { takeoverReason: "Solve the captcha" }), screen("B3")]), "Nova");
-    expect(live).toEqual({ count: 3, title: "Nova needs you", line: "Solve the captcha · 2 more", asking: true, opens: "B2" });
+  it("has one card for a screen asking for you now, between the messages where it asked", () => {
+    const sessions = [screen("B1"), asked("B2", "2026-10-31T10:30:00.000Z", { takeoverReason: "Solve the captcha" }), screen("B3", { state: "recorded" })];
+    expect(names(sessions)).toEqual(["day", "a", "B2", "b"]);
+  });
+
+  it("drops the card once the person took it over, it was handed back, or it ended", () => {
+    const at = "2026-10-31T10:30:00.000Z";
+    for (const extra of [{ control: "human" }, { control: "handing_back" }, { state: "recorded" }, { state: "lost" }] as const) {
+      expect(names([asked("B2", at, { takeoverReason: "Solve the captcha", ...extra })])).toEqual(["day", "a", "b"]);
+    }
+    // Asked once, back at work: no card either.
+    expect(names([asked("B2", at)])).toEqual(["day", "a", "b"]);
+  });
+
+  it("on an older hub, which keeps no ask, stands the card where the screen opened", () => {
+    expect(chatScreens([screen("B1", { takeoverReason: "Sign in to booking.com" })])).toEqual([{ id: "B1", at: AT }]);
+    expect(chatScreens([screen("B1", { takeoverReason: "Sign in to booking.com", state: "recorded" })])).toEqual([]);
+  });
+});
+
+describe("the sheet of a chat's screens", () => {
+  it("lists the ended ones newest first", () => {
+    const sessions = [screen("B1", { state: "recorded", endedAt: "2026-10-31T10:10:00.000Z" }), screen("B2"), screen("B3", { state: "lost", endedAt: "2026-10-31T10:20:00.000Z" })];
+    expect(endedSessions(sessions).map((s) => s.sessionId)).toEqual(["B3", "B1"]);
+  });
+
+  it("shows two pictures a row on a narrow phone, more on a wide one", () => {
+    expect(thumbColumns(0)).toBe(0);
+    expect(thumbColumns(358)).toBe(2);
+    expect(thumbColumns(780)).toBe(4);
+  });
+});
+
+describe("what a chat's bar says of its live screens", () => {
+  it("is nothing with none, else how many are live", () => {
+    expect(liveOf([])).toBeUndefined();
+    expect(liveOf(screenCards([screen("B1")]))).toEqual({ count: 1, asking: 0, label: "1 live screen" });
+    expect(liveOf(screenCards([screen("B1"), screen("B2", { kind: "ios" }), screen("B3"), screen("B4")]))).toEqual({ count: 4, asking: 0, label: "4 live screens" });
+  });
+
+  it("says how many ask for you, not who or why: their cards in the thread say that", () => {
+    const live = liveOf(screenCards([screen("B1"), screen("B2", { takeoverReason: "Solve the captcha" }), screen("B3"), screen("B4", { takeoverReason: "Sign in", control: "human" })]));
+    expect(live).toEqual({ count: 4, asking: 1, label: "4 live screens, 1 asking for you" });
   });
 });
 

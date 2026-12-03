@@ -1,5 +1,5 @@
 // An ended screen's poster for its card: the first picture of its recording, decoded from the recording's first piece
-// alone (stream.ts) and made small: an MP4's first keyframe by WebCodecs, a WebM's first picture by a <video> of that
+// alone (stream.ts) and made small: an MP4's first keyframe by WebCodecs, a WebM's picture half a second in by a <video> of that
 // piece (its index is at its end, so its start plays alone). The same piece starts its replay, so a Replay opened from the card draws at once.
 // Made once per recording and kept for as long as the app runs (a recording never changes).
 import { useEffect, useState } from "react";
@@ -69,20 +69,35 @@ const playsWebm = (): boolean => (webm ??= typeof document !== "undefined" && do
 /** How long a WebM's first picture may take to decode before its card goes without. */
 const WEBM_MS = 5_000;
 
-/** The first picture of a WebM's start, as `firstPicture` makes an MP4's; undefined for one this app doesn't play. */
+/** Where in a WebM its poster is taken, in seconds: past a desktop's first dark frames as it starts, well inside a first piece. */
+export const WEBM_POSTER_AT = 0.5;
+
+/** One of `video`'s events, true once it fires, false on an error or after `ms`. */
+const once = (video: HTMLVideoElement, name: string, ms: number): Promise<boolean> =>
+  new Promise<boolean>((resolve) => {
+    const timer = window.setTimeout(() => resolve(false), ms);
+    video.addEventListener(name, () => (window.clearTimeout(timer), resolve(true)), { once: true });
+    video.addEventListener("error", () => (window.clearTimeout(timer), resolve(false)), { once: true });
+  });
+
+/**
+ * A picture of a WebM's start, as `firstPicture` makes an MP4's; undefined for one this app doesn't play. Drawn once a
+ * seek into it lands: at `loadeddata` Chrome has no frame to draw yet, and the canvas comes out black.
+ */
 export async function firstWebmPicture(file: Uint8Array, side = POSTER_SIDE): Promise<string | undefined> {
   const url = URL.createObjectURL(new Blob([file as Uint8Array<ArrayBuffer>], { type: "video/webm" }));
   const video = document.createElement("video");
   video.muted = true;
   video.preload = "auto";
   try {
-    const ready = await new Promise<boolean>((resolve) => {
-      const timer = window.setTimeout(() => resolve(false), WEBM_MS);
-      video.addEventListener("loadeddata", () => (window.clearTimeout(timer), resolve(true)), { once: true });
-      video.addEventListener("error", () => (window.clearTimeout(timer), resolve(false)), { once: true });
-      video.src = url;
-    });
-    if (!ready || video.videoWidth === 0) return undefined;
+    const loaded = once(video, "loadeddata", WEBM_MS);
+    video.src = url;
+    if (!(await loaded) || video.videoWidth === 0) return undefined;
+    const ranges = video.buffered;
+    const end = ranges.length > 0 ? ranges.end(ranges.length - 1) : WEBM_POSTER_AT * 2;
+    const seeked = once(video, "seeked", WEBM_MS);
+    video.currentTime = Math.min(WEBM_POSTER_AT, end / 2);
+    if (!(await seeked)) return undefined;
     return small(video.videoWidth, video.videoHeight, side, (c, w, h) => c.drawImage(video, 0, 0, w, h));
   } finally {
     video.removeAttribute("src");

@@ -91,6 +91,7 @@ export type {
   McpTestResult,
   SignIns,
   BrowserFrame,
+  ScreenThumb,
   BrowserInput,
   BrowserSession,
   BrowserSessionEventData,

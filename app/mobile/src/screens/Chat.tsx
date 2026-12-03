@@ -2,8 +2,9 @@
 // floating glass composer, with soft edges where it meets them. Newest at the bottom, older pages as you scroll up;
 // the person's bubbles on the right and the lead's on the left, grouped by burst with time chips between; pictures
 // and files inline; the lead's text as it streams and the desktop's turn line while it works; blocks and approvals as
-// cards; a skill its lead saved as one quiet line that opens it; a screen as a card where it opened, scrolling away with
-// the thread, and a mark beside the title while any is live (ScreenCards.tsx), which opens a live view or their list.
+// cards; a skill its lead saved as one quiet line that opens it; no screen of its agents', but one asking for you now
+// (a captcha, a sign-in) as one card where it asked, and a mark beside the title while any is live (ScreenCards.tsx),
+// which opens a sheet of their pictures.
 //
 // Opening it lands on the first message you haven't read, under an "Unread Messages" bar; what you scroll past is read,
 // as is everything once you're at the bottom. Scrolled up, the thread holds still while replies come, and a glass
@@ -48,6 +49,7 @@ import { useCanStop } from "../stopProbe";
 import { dispatchPrefs, usePrefs } from "../prefsStore";
 import type { DraftReply } from "../drafts";
 import { changeDraft } from "../draftsStore";
+import { chatScreens } from "../screen";
 import { openingChat, refOf, type Key, type TurnWorked } from "../store";
 import { waitsOnMe } from "../lists";
 import { parseInline } from "../markdown";
@@ -254,9 +256,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Lines show only while two or more orders are open.
   const showTags = tagsOn && openOrders.length >= 2;
   const tagFor = useMemo(() => (showTags ? (i: ChatItem) => tagOf(i, { show: true, me, lens: lensId }) : undefined), [showTags, me, lensId]);
-  // Each screen's card where it opened; not in a window far back, which doesn't reach the newest.
+  // A screen has a card only while it asks for you, where it asked (screen.ts inChat); not in a window far back, which doesn't reach the newest.
   const screens = state.screens[chatKey];
-  const screenTimes = useMemo(() => (win !== undefined || lens !== null ? [] : (screens ?? []).map((s) => ({ id: s.sessionId, at: s.startedAt }))), [screens, win, lens]);
+  const screenTimes = useMemo(() => (win !== undefined || lens !== null ? [] : chatScreens(screens)), [screens, win, lens]);
   const rows = useMemo(() => withScreens(threadRows(shown, worked, unreadFrom, undefined, tagFor), screenTimes, chat.hasOlder), [shown, worked, unreadFrom, tagFor, screenTimes, chat.hasOlder]);
   const newestFirst = useMemo(() => [...rows].reverse(), [rows]);
   // An ask's buttons answer only while nothing of yours came after it.
@@ -895,8 +897,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               onEndReached={() => void (win === undefined ? session.loadOlder(chatKey) : session.pageWindow(chatKey, "older"))}
               // A window far back reads on towards the newest as it is scrolled down.
               {...(win === undefined ? {} : { onStartReached: () => void session.pageWindow(chatKey, "newer"), onStartReachedThreshold: 1 })}
-              // Upside down too: the newest end, over the composer. No screen is pinned here: each one's card is in the
-              // thread where it opened, and the bar's mark says which are live (ScreenCards.tsx).
+              // Upside down too: the newest end, over the composer. No screen is pinned here: the bar's mark says which
+              // are live and opens their pictures (ScreenCards.tsx).
               ListHeaderComponent={
                 <View>
                   {win?.hasNewer === true ? <ActivityIndicator style={styles.older} color={t.secondary} /> : null}

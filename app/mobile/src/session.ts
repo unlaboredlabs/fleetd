@@ -4,7 +4,7 @@
 // person's pinned chats and their sections sync with the hub on each snapshot (pins.ts, sections.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { loadRun, mergeMessages, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatReplyTo, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { loadRun, mergeMessages, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatReplyTo, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import type { LensSend } from "./chatTags";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
@@ -102,6 +102,8 @@ const LEAVE_TIMEOUT_MS = 5_000;
 
 /** A transfer's read as the call outcome the screens take: the file, or the hub's or the link's error. */
 const typed = (r: Read): Typed<"attachment_get"> => (r.ok ? { ok: true, output: r.file } : { ok: false, error: { code: r.code, message: r.message } });
+/** The most screens' pictures kept. */
+const MAX_THUMBS = 40;
 const randomId = (): string => `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
 export class Session {
@@ -111,6 +113,10 @@ export class Session {
   readonly #eventListeners = new Set<(event: HubEvent) => void>();
   readonly #frameListeners = new Set<(frame: BrowserFrame) => void>();
   readonly #inputErrorListeners = new Set<(error: HubError) => void>();
+  /** Live screens' newest small pictures, by session: kept outside the state, as a frame is, for the sheet that shows them. */
+  readonly #thumbs = new Map<string, ScreenThumb>();
+  readonly #thumbListeners = new Set<() => void>();
+  #thumbHolders = 0;
   readonly #liveListeners = new Set<() => void>();
   /** Chats read as far back as a row's line looks (store.ts LOOK) since this launch: not read again for that alone. */
   readonly #lookedBack = new Set<Key>();
@@ -528,6 +534,33 @@ export class Session {
     this.#client.watch(sessionId);
   }
 
+  /**
+   * Asks the hub for the live screens' small pictures until the returned release: the first holder starts them, the
+   * last one's release stops them.
+   */
+  holdThumbs(): () => void {
+    this.#thumbHolders += 1;
+    if (this.#thumbHolders === 1) this.#client.thumbs(true);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.#thumbHolders -= 1;
+      if (this.#thumbHolders === 0) this.#client.thumbs(false);
+    };
+  }
+
+  /** A screen's newest small picture, once the hub sent one. */
+  thumbOf(sessionId: string): ScreenThumb | undefined {
+    return this.#thumbs.get(sessionId);
+  }
+
+  /** Called as each new picture comes. */
+  onThumbs(listener: () => void): () => void {
+    this.#thumbListeners.add(listener);
+    return () => this.#thumbListeners.delete(listener);
+  }
+
   /** The watched screen's frames as they come, for its live view alone. */
   onFrame(listener: (frame: BrowserFrame) => void): () => void {
     this.#frameListeners.add(listener);
@@ -762,6 +795,17 @@ export class Session {
   #onFrame(frame: HubFrame): void {
     if (frame.t === "browser_frame") {
       for (const listener of this.#frameListeners) listener(frame.frame);
+      return;
+    }
+    if (frame.t === "screen_thumb") {
+      this.#thumbs.delete(frame.thumb.sessionId);
+      this.#thumbs.set(frame.thumb.sessionId, frame.thumb);
+      // The oldest pictures go past a few dozen: those screens ended long ago.
+      for (const old of this.#thumbs.keys()) {
+        if (this.#thumbs.size <= MAX_THUMBS) break;
+        this.#thumbs.delete(old);
+      }
+      for (const listener of this.#thumbListeners) listener();
       return;
     }
     if (frame.t === "browser_error") {
