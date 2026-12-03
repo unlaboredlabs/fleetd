@@ -85,7 +85,7 @@ import { Caught, caught } from "./src/ui/Caught";
 import { coveredRoom as covered } from "./src/ui/Covered";
 import { sheetRoom, stripRoom, useStripBars } from "./src/ui/StripRoom";
 import { SwipeGroup, useSwipeGroup } from "./src/ui/SwipeRow";
-import { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, pairWith, saveAccount, saveHubs } from "./src/vault";
+import { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, pairWith, saveAccount, saveHubs, withShown } from "./src/vault";
 
 const nav = createNavigationContainerRef<RootParams>();
 // An error nothing caught is kept before the app goes on (or ends): it reaches the workspace with the next link.
@@ -148,9 +148,10 @@ export default function App() {
   // Storage that can't be read pairs again, rather than leave a blank screen.
   useEffect(() => {
     void (async () => {
-      const shown = await loadPaired().catch(() => null);
-      const list = await loadHubs(shown).catch(() => (shown === null ? [] : [shown]));
-      setAccount(await loadAccount().catch(() => null));
+      // Side by side: each is a read of its own from secure storage, and the chats wait on all three.
+      const [shown, kept, saved] = await Promise.all([loadPaired().catch(() => null), loadHubs(null).catch(() => null), loadAccount().catch(() => null)]);
+      const list = kept === null ? (shown === null ? [] : [shown]) : withShown(kept, shown);
+      setAccount(saved);
       perfMark("vault");
       setHubs(list);
       setPaired(shown === null ? null : (list.find((h) => h.hub === shown.hub) ?? shown));

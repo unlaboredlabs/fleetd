@@ -280,6 +280,9 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
 
   const open = (key: Key, messageId?: string) => {
     perfMark("tap", { key });
+    // Its newest page asked for now, as the tap lands, rather than once the chat's screen has drawn: the read and the
+    // drawing go side by side (the screen finds it open and asks nothing more).
+    if (session.openKey !== key) session.openChat(key);
     if (beside === null) own.navigate("Chat", messageId === undefined ? { key } : { key, messageId });
     else beside.open(key, messageId);
   };

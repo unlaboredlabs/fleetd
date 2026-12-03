@@ -14,23 +14,30 @@ const KEY = "fleetd.hub";
 // Share Extension and the Shortcuts actions read it.
 const HUB = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 
+/**
+ * Marks an item written under HUB's class, which an older version's item lacks: only that one is written again as it
+ * is read, rather than a keychain write on every launch, which held up the chats each time.
+ */
+const MOVED = { afterFirstUnlock: true } as const;
+
 export const loadPaired = async (): Promise<Paired | null> => {
   const text = await SecureStore.getItemAsync(KEY);
   if (text === null) return null;
   try {
-    const { hub, key, hubName } = JSON.parse(text) as Partial<Paired>;
+    const { hub, key, hubName, afterFirstUnlock } = JSON.parse(text) as Partial<Paired> & { afterFirstUnlock?: unknown };
     if (typeof hub !== "string" || typeof key !== "string") return null;
+    const paired = { hub, key, hubName: typeof hubName === "string" ? hubName : hub };
     // An older version kept it under the default, which a backup carries and only an unlocked phone reads: written
     // again, it stays here from now on.
     // Awaited, so a Disconnect that follows can't be undone by this write landing after it.
-    await SecureStore.setItemAsync(KEY, text, HUB).catch(() => undefined);
-    return { hub, key, hubName: typeof hubName === "string" ? hubName : hub };
+    if (afterFirstUnlock !== true) await savePaired(paired).catch(() => undefined);
+    return paired;
   } catch {
     return null;
   }
 };
 
-const savePaired = (paired: Paired): Promise<void> => SecureStore.setItemAsync(KEY, JSON.stringify(paired), HUB);
+const savePaired = (paired: Paired): Promise<void> => SecureStore.setItemAsync(KEY, JSON.stringify({ ...paired, ...MOVED }), HUB);
 
 export const forgetPaired = (): Promise<void> => SecureStore.deleteItemAsync(KEY);
 
@@ -61,8 +68,11 @@ export const loadHubs = async (shown: Paired | null): Promise<KeptHub[]> => {
   } catch {
     list = [];
   }
-  return shown === null || list.some((h) => h.hub === shown.hub) ? list : [...list, shown];
+  return withShown(list, shown);
 };
+
+/** The hubs kept, with `shown` among them: one paired before the list was kept is its only hub. */
+export const withShown = (list: readonly KeptHub[], shown: Paired | null): KeptHub[] => (shown === null || list.some((h) => h.hub === shown.hub) ? [...list] : [...list, shown]);
 
 export const saveHubs = (hubs: readonly KeptHub[]): Promise<void> =>
   hubs.length === 0 ? SecureStore.deleteItemAsync(HUBS, HUB) : SecureStore.setItemAsync(HUBS, JSON.stringify(hubs), HUB);
