@@ -43,7 +43,10 @@ type Fake = {
   refuseRefresh: boolean;
   liveRefresh: string[];
   down: boolean;
+  /** Tokens revoked one at a time (`DELETE /applications/{client_id}/token`). */
   revoked: number;
+  /** Grants deleted (`DELETE /applications/{client_id}/grant`): each ends every token of the account, refresh tokens too. */
+  grantsDeleted: number;
   /** The user tokens GitHub still takes: a refresh ends the one issued with the refresh token it used. */
   liveAccess: string[];
 };
@@ -63,7 +66,7 @@ const bearer = (req: Request) => (req.headers.get("authorization") ?? "").replac
 const refused = (status: number, message: string) => Response.json({ message }, { status });
 
 function fakeGithub(clock: ManualClock) {
-  const fake: Fake = { minted: [], badJwts: 0, issued: 0, refuseRefresh: false, liveRefresh: [], down: false, revoked: 0, liveAccess: [] };
+  const fake: Fake = { minted: [], badJwts: 0, issued: 0, refuseRefresh: false, liveRefresh: [], down: false, revoked: 0, grantsDeleted: 0, liveAccess: [] };
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -151,8 +154,18 @@ function fakeGithub(clock: ManualClock) {
         if (!bearer(req).startsWith("ghu_")) return refused(401, "Bad credentials");
         return Response.json({ login: "sam-rivera", id: 583231 });
       }
-      if (/^\/applications\/[^/]+\/grant$/.test(p) && req.method === "DELETE") {
+      if (/^\/applications\/[^/]+\/token$/.test(p) && req.method === "DELETE") {
+        const { access_token } = (await req.json()) as { access_token: string };
+        if (!fake.liveAccess.includes(access_token)) return refused(404, "Not Found");
+        fake.liveAccess = fake.liveAccess.filter((a) => a !== access_token);
         fake.revoked++;
+        return new Response(null, { status: 204 });
+      }
+      if (/^\/applications\/[^/]+\/grant$/.test(p) && req.method === "DELETE") {
+        // As GitHub: every token of the account for the App ends, refresh tokens too, whoever holds them.
+        fake.grantsDeleted++;
+        fake.liveAccess = [];
+        fake.liveRefresh = [];
         return new Response(null, { status: 204 });
       }
       return refused(404, "Not Found");
@@ -381,6 +394,27 @@ test("a person connects their GitHub, kept sealed and refreshed; a refused refre
   expect(gone.revoked).toBe(true);
   expect(l.fake.revoked).toBe(1);
   expect((await call(l, sam, "github_app_get")).me).toBeUndefined();
+});
+
+test("a disconnect revokes that person's token alone: another person here linking the same GitHub account keeps theirs", async () => {
+  const l = lab();
+  await created(l);
+  const sam = device(l.hub, person(l.hub, "Sam", "member"), "operate");
+  const kim = device(l.hub, person(l.hub, "Kim", "member"), "operate");
+  // Both link the same GitHub account (a test person on someone's own login).
+  expect((await call(l, sam, "github_connect", connectInput())).me.login).toBe("sam-rivera");
+  expect((await call(l, kim, "github_connect", connectInput())).me.login).toBe("sam-rivera");
+  expect(l.fake.liveAccess).toEqual(["ghu_1", "ghu_2"]);
+  expect((await call(l, kim, "github_disconnect")).revoked).toBe(true);
+  expect(l.fake.grantsDeleted).toBe(0);
+  expect(l.fake.liveAccess).toEqual(["ghu_1"]);
+  // Sam's connection still works, and still refreshes.
+  const { userToken } = await import("../src/hub/github_app/people.ts");
+  const apps = githubApps(l.hub);
+  expect((await userToken(apps, sam.person!.personId, async () => {}))!.token).toBe("ghu_1");
+  l.clock.advance(7 * 60 * 60_000);
+  expect((await userToken(apps, sam.person!.personId, async () => {}))!.token).toBe("ghu_3");
+  expect((await call(l, sam, "github_app_get")).me.lapsed).toBeUndefined();
 });
 
 const connectInput = () => ({ code: "good-user-code", codeVerifier: "v".repeat(43), redirectUri: "http://127.0.0.1:5123/github/callback" });
