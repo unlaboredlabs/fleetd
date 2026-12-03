@@ -2,8 +2,8 @@
 // floating glass composer, with soft edges where it meets them. Newest at the bottom, older pages as you scroll up;
 // the person's bubbles on the right and the lead's on the left, grouped by burst with time chips between; pictures
 // and files inline; the lead's text as it streams and the desktop's turn line while it works; blocks and approvals as
-// cards; a skill its lead saved as one quiet line that opens it; a screen as a card where it opened, and the ones live
-// now as one strip at the newest end (ScreenCards.tsx), which opens a live view or their list.
+// cards; a skill its lead saved as one quiet line that opens it; a screen as a card where it opened, scrolling away with
+// the thread, and a mark beside the title while any is live (ScreenCards.tsx), which opens a live view or their list.
 //
 // Opening it lands on the first message you haven't read, under an "Unread Messages" bar; what you scroll past is read,
 // as is everything once you're at the bottom. Scrolled up, the thread holds still while replies come, and a glass
@@ -84,8 +84,7 @@ import { SignInCard } from "./SignIn";
 import { ImportCard } from "./vault/ImportCard";
 import type { VaultImportCard } from "./vault/types";
 import { artifactsShown, linkTarget, type ReportsState } from "./artifacts/model";
-import { liveNow } from "../screen";
-import { ScreenRow, ScreenStrip } from "./ScreenCards";
+import { ScreenRow, ScreensLive } from "./ScreenCards";
 import { PIN_ROOM, PinCapsuleView, PinnedSheet } from "./PinnedMessages";
 import { Symbol, useRead } from "./manage/parts";
 import { machineName } from "./manage/model";
@@ -256,7 +255,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const tagFor = useMemo(() => (showTags ? (i: ChatItem) => tagOf(i, { show: true, me, lens: lensId }) : undefined), [showTags, me, lensId]);
   // Each screen's card where it opened; not in a window far back, which doesn't reach the newest.
   const screens = state.screens[chatKey];
-  const screenTimes = useMemo(() => (win !== undefined || lens !== null ? [] : (screens ?? []).map((s) => ({ id: s.sessionId, at: s.startedAt, live: liveNow(s) }))), [screens, win, lens]);
+  const screenTimes = useMemo(() => (win !== undefined || lens !== null ? [] : (screens ?? []).map((s) => ({ id: s.sessionId, at: s.startedAt }))), [screens, win, lens]);
   const rows = useMemo(() => withScreens(threadRows(shown, worked, unreadFrom, undefined, tagFor), screenTimes, chat.hasOlder), [shown, worked, unreadFrom, tagFor, screenTimes, chat.hasOlder]);
   const newestFirst = useMemo(() => [...rows].reverse(), [rows]);
   // An ask's buttons answer only while nothing of yours came after it.
@@ -345,17 +344,17 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // with Messages' chevron, as Messages' does there.
   useLayoutEffect(() => {
     if (Platform.OS !== "ios") return;
-    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} strip={strip} more={wide} onPress={openInfo} />, wide ? undefined : openInfo) : { headerShown: false });
-  }, [navigation, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide, titleStop]);
+    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} strip={strip} more={wide} onPress={openInfo} />, wide ? undefined : openInfo) : { headerShown: false });
+  }, [navigation, chatKey, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide, titleStop]);
   // Android's stack draws the bar.
   useEffect(() => {
     if (Platform.OS === "ios") return;
     navigation.setOptions({
-      headerTitle: () => <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} onPress={openInfo} />,
+      headerTitle: () => <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} onPress={openInfo} />,
       title,
     });
     // A picture set or removed (here or on another device) draws the header again: its id is all that changes.
-  }, [navigation, title, status, busy, project?.avatar, bot, openInfo, titleStop]);
+  }, [navigation, chatKey, title, status, busy, project?.avatar, bot, openInfo, titleStop]);
 
   const list = useRef<FlatList<ThreadRow>>(null);
   // The list's native tag, for the bars' scroll edge effect: it is mounted once the screen is.
@@ -866,13 +865,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               onEndReached={() => void (win === undefined ? session.loadOlder(chatKey) : session.pageWindow(chatKey, "older"))}
               // A window far back reads on towards the newest as it is scrolled down.
               {...(win === undefined ? {} : { onStartReached: () => void session.pageWindow(chatKey, "newer"), onStartReachedThreshold: 1 })}
-              // Upside down too: the newest end, where the strip of its live screens sits over the composer.
+              // Upside down too: the newest end, over the composer. No screen is pinned here: each one's card is in the
+              // thread where it opened, and the bar's mark says which are live (ScreenCards.tsx).
               ListHeaderComponent={
                 <View>
                   {win?.hasNewer === true ? <ActivityIndicator style={styles.older} color={t.secondary} /> : null}
                   {/* A cloud bot waking: its bot in the reply's place, under the newest message, until its words show. */}
                   {wake !== undefined ? <WakeRow chatKey={chatKey} wake={wake} title={title} picture={project} /> : slot.slot ? <WakeSlot /> : null}
-                  <ScreenStrip chatKey={chatKey} />
                   {/* The composer's room and the turn line's over it, always: the thread never moves for the line. */}
                   <View style={{ height: composerHeight + TURN_BAND }} />
                 </View>
@@ -912,7 +911,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           >
             {inStrip ? null : (
               <ChatBar top={barTop} onBack={goBack} onInfo={openInfo}>
-                <ChatTitle picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} onPress={openInfo} />
+                <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} onPress={openInfo} />
               </ChatBar>
             )}
           </EdgeEffect>
@@ -1104,6 +1103,7 @@ function BarButton({ label, symbol, onPress }: { label: string; symbol: "chevron
  */
 /** The chat's title: a tap opens its info; while its lead works, a hold (or VoiceOver's actions) stops it (`onStop`). */
 function ChatTitle({
+  chatKey,
   picture,
   bot,
   title,
@@ -1114,6 +1114,7 @@ function ChatTitle({
   strip,
   more,
 }: {
+  chatKey: Key;
   picture: Pictured | undefined;
   bot: BotState | undefined;
   title: string;
@@ -1126,10 +1127,10 @@ function ChatTitle({
 }) {
   const t = useTheme();
   const items = useMemo((): readonly MenuItem[] => (onStop === undefined ? [] : [{ label: "Stop the lead", icon: "stop", destructive: true, onPress: onStop }]), [onStop]);
-  const face = (
+  const capsule = (
     // The glass gives the press its own response: no dimming, which glass doesn't draw under. With nothing to stop, a
     // hold opens no menu.
-    <HoldMenu items={items} radius={22} onPress={onPress} accessibilityRole="button" accessibilityLabel={status === undefined ? title : `${title}, ${status}`} accessibilityHint="Shows the chat's info">
+    <HoldMenu items={items} radius={22} onPress={onPress} style={styles.titleShrink} accessibilityRole="button" accessibilityLabel={status === undefined ? title : `${title}, ${status}`} accessibilityHint="Shows the chat's info">
       <Glass interactive style={styles.titleGlass}>
         <View style={styles.title}>
           <Avatar name={title} size={30} picture={picture} bot={bot} />
@@ -1149,6 +1150,13 @@ function ChatTitle({
         </View>
       </Glass>
     </HoldMenu>
+  );
+  // Its live screens' mark beside it, as tall: the title gives it room, so the two fit where the capsule did.
+  const face = (
+    <View style={styles.titleRow}>
+      {capsule}
+      <ScreensLive chatKey={chatKey} />
+    </View>
   );
   if (strip === undefined) return face;
   const room = 2 * STRIP_TITLE_DRIFT;
@@ -2031,6 +2039,8 @@ const styles = StyleSheet.create({
   bar: { position: "absolute", left: 12, right: 12, height: BAR_BUTTON, flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 22 - BAR_BUTTON / 2 },
   barButton: { width: BAR_BUTTON, height: BAR_BUTTON, borderRadius: BAR_BUTTON / 2 },
   barHit: { flex: 1, alignItems: "center", justifyContent: "center" },
+  titleRow: { flexDirection: "row", alignItems: "stretch", gap: 6, flexShrink: 1 },
+  titleShrink: { flexShrink: 1 },
   titleGlass: { borderRadius: 22, borderCurve: "continuous" },
   title: { flexDirection: "row", alignItems: "center", gap: space.sm, maxWidth: 240, paddingLeft: 6, paddingRight: space.lg, paddingVertical: 5 },
   titleText: { flexShrink: 1 },

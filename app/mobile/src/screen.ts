@@ -75,31 +75,31 @@ export const screenCards = (sessions: readonly BrowserSession[] | undefined): re
 export const finishedCards = (sessions: readonly BrowserSession[] | undefined): readonly ScreenCard[] =>
   (sessions ?? []).filter((s) => s.state === "live" && !liveNow(s)).map(cardOf);
 
-/** What a chat's strip over its composer says of its live screens; undefined with none. */
-export interface Strip {
+/**
+ * What a chat's bar says of its live screens (screens/ScreenCards.tsx ScreensLive), beside its title: how many, and
+ * what a tap opens. Undefined with none. Nothing of them is pinned in the thread: each one's card is where it opened.
+ */
+export interface Live {
+  readonly count: number;
+  /** For VoiceOver: "Nova's browser", "3 screens live", "Nova needs you". */
   readonly title: string;
   readonly line: string;
-  /** One asks for you: the strip says so, warm, and opens it. */
+  /** One asks for you: the bar's mark says so, warm, and opens it. */
   readonly asking: boolean;
   /** The one it opens; undefined with several, where it opens their list. */
   readonly opens: string | undefined;
-  /** The kinds of the first few, for their tiles. */
-  readonly kinds: readonly ScreenCard["kind"][];
 }
 
-/** How many tiles the strip stacks. */
-export const STRIP_TILES = 3;
-
-export const stripOf = (cards: readonly ScreenCard[], who: string): Strip | undefined => {
+export const liveOf = (cards: readonly ScreenCard[], who: string): Live | undefined => {
   const first = cards[0];
   if (first === undefined) return undefined;
-  const kinds = cards.slice(0, STRIP_TILES).map((c) => c.kind);
-  if (first.reason !== undefined || cards.length === 1) {
-    const more = cards.length - 1;
+  const count = cards.length;
+  if (first.reason !== undefined || count === 1) {
+    const more = count - 1;
     const line = first.reason ?? first.purpose;
-    return { title: cardTitle(first, who), line: more === 0 ? line : `${line} · ${String(more)} more`, asking: first.reason !== undefined, opens: first.id, kinds };
+    return { count, title: cardTitle(first, who), line: more === 0 ? line : `${line} · ${String(more)} more`, asking: first.reason !== undefined, opens: first.id };
   }
-  return { title: `${String(cards.length)} screens live`, line: kindsLine(cards), asking: false, opens: undefined, kinds };
+  return { count, title: `${String(count)} screens live`, line: kindsLine(cards), asking: false, opens: undefined };
 };
 
 /** "4 browsers, iOS simulator": what the live screens are, the most first. */

@@ -28,7 +28,7 @@ import {
   screenCards,
   SEARCH,
   SLOP,
-  stripOf,
+  liveOf,
   toFrame,
   waitLine,
   waitOutcome,
@@ -92,18 +92,18 @@ describe("which screens a chat counts live", () => {
   });
 });
 
-describe("a chat's strip of live screens", () => {
+describe("what a chat's bar says of its live screens", () => {
   it("is nothing with none, the one screen with one, and a count with its kinds with several", () => {
-    expect(stripOf([], "Nova")).toBeUndefined();
-    const one = stripOf(screenCards([screen("B1")]), "Nova");
-    expect(one).toEqual({ title: "Nova's browser", line: "Book the hotel", asking: false, opens: "B1", kinds: ["browser"] });
-    const many = stripOf(screenCards([screen("B1"), screen("B2", { kind: "ios" }), screen("B3"), screen("B4"), screen("B5"), screen("B6")]), "Nova");
-    expect(many).toEqual({ title: "6 screens live", line: "5 browsers, iOS simulator", asking: false, opens: undefined, kinds: ["browser", "ios", "browser"] });
+    expect(liveOf([], "Nova")).toBeUndefined();
+    const one = liveOf(screenCards([screen("B1")]), "Nova");
+    expect(one).toEqual({ count: 1, title: "Nova's browser", line: "Book the hotel", asking: false, opens: "B1" });
+    const many = liveOf(screenCards([screen("B1"), screen("B2", { kind: "ios" }), screen("B3"), screen("B4"), screen("B5"), screen("B6")]), "Nova");
+    expect(many).toEqual({ count: 6, title: "6 screens live", line: "5 browsers, iOS simulator", asking: false, opens: undefined });
   });
 
   it("says the one asking for you first, and opens it", () => {
-    const strip = stripOf(screenCards([screen("B1"), screen("B2", { takeoverReason: "Solve the captcha" }), screen("B3")]), "Nova");
-    expect(strip).toEqual({ title: "Nova needs you", line: "Solve the captcha · 2 more", asking: true, opens: "B2", kinds: ["browser", "browser", "browser"] });
+    const live = liveOf(screenCards([screen("B1"), screen("B2", { takeoverReason: "Solve the captcha" }), screen("B3")]), "Nova");
+    expect(live).toEqual({ count: 3, title: "Nova needs you", line: "Solve the captcha · 2 more", asking: true, opens: "B2" });
   });
 });
 
