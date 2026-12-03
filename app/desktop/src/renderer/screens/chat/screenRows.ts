@@ -1,7 +1,9 @@
-// Where each of the bot's screens stands in its chat (screens.ts says what its card says): its card's row where it
-// opened, after the last message before it, and whether one asks for you now, for the strip over the composer. Read
-// from the hub's own rows (browser_sessions), so the first chat loads none of the screens' views: the card and the
-// strip come as they are needed (ScreenCard.tsx).
+// Where a screen waiting on you stands in the bot's chat (screens.ts says what its card says): one card each, while it
+// is live and its agent asks for you, where it first asked, after the last message before it. Only those: a screen at
+// work is no news for the chat, nor one that no longer needs you (taken over, handed back, ended); the live ones are in
+// the pill over the composer (ScreensPill.tsx), and all of them on their agent and the Screens page (decision
+// chat.screens-out-of-chat), old chats' too, as the rows are drawn from the hub's screens, not the chat's history. Read from the hub's own rows (browser_sessions), so the first chat loads none of the screens' views: the
+// card and the pill come as they are needed (ScreenCard.tsx, ScreensPill.tsx).
 import { useMemo } from "react";
 import type { BrowserSession as HubSession } from "../../../shared/contracts";
 import type { ChatItem } from "../../src/data/chat";
@@ -9,11 +11,10 @@ import { useData, useToolQuery } from "../../src/data/react";
 import type { ProjectKey } from "../shell/routes";
 import type { Row } from "./model";
 
-/** A screen as the rows need it: when it opened, and whether it is still open. */
+/** A screen as the rows need it: when it asked for you. */
 export interface ScreenTime {
   readonly id: string;
   readonly at: string;
-  readonly live: boolean;
 }
 
 const msOf = (iso: string): number => {
@@ -23,17 +24,11 @@ const msOf = (iso: string): number => {
 
 const itemOf = (r: Row): ChatItem | undefined => (r.kind === "message" || r.kind === "event" || r.kind === "inline" ? r.item : undefined);
 
-/** The files a message holds, by name: what a person attached, and a lead's file and image cards. */
-const filesOf = (item: ChatItem): string[] => [
-  ...item.attachments.map((a) => a.name),
-  ...(item.message?.parts ?? []).flatMap((p) => (p.block !== undefined && "name" in p.block && typeof p.block.name === "string" ? [p.block.name] : [])),
-];
-
 /**
- * The rows with each screen's card where it opened: before the lines (a day, a pause's time, "New") over the first
- * message after it. One that opened before the oldest message loaded waits for its page, unless there are no older
- * ones. One that opened after the newest message stands at the end, where the reply will come: while the lead browses,
- * the chat shows its screen, not only its dots. A window far back (`newer`) has no end of its own: those wait.
+ * The rows with each screen's card where it asked (`at`): before the lines (a day, a pause's time, "New") over the first
+ * message after it. One that asked before the oldest message loaded waits for its page, unless there are no older
+ * ones. One that asked after the newest message stands at the end, where the reply will come: the screen waiting on you
+ * shows there, not only the lead's dots. A window far back (`newer`) has no end of its own: those wait.
  */
 export const withScreens = (rows: readonly Row[], screens: readonly ScreenTime[], at: { readonly hasOlder: boolean; readonly newer: boolean }): readonly Row[] => {
   if (screens.length === 0) return rows;
@@ -48,16 +43,7 @@ export const withScreens = (rows: readonly Row[], screens: readonly ScreenTime[]
   }
   ahead.reverse();
   const first = rows.map(itemOf).find((item) => item !== undefined);
-  const files = rows.flatMap((r) => {
-    const item = itemOf(r);
-    return item === undefined ? [] : filesOf(item).map((name) => ({ name, at: msOf(item.at) }));
-  });
-  const screenRow = (s: ScreenTime): Row => ({
-    kind: "screen",
-    key: `screen:${s.id}`,
-    sessionId: s.id,
-    inChat: files.filter((f) => f.at >= msOf(s.at)).map((f) => f.name),
-  });
+  const screenRow = (s: ScreenTime): Row => ({ kind: "screen", key: `screen:${s.id}`, sessionId: s.id });
   const out: Row[] = [];
   let next = 0;
   rows.forEach((row, i) => {
@@ -82,12 +68,17 @@ const NONE: readonly ScreenTime[] = [];
 /** A row asks for you while it is live, its agent drives it and the agent asked (sessions/hub.ts viewState). */
 const asks = (row: HubSession): boolean => row.state === "live" && row.control !== "human" && row.control !== "handing_back" && row.takeoverReason !== undefined;
 
-/** The bot's screens for the rows, and whether one asks for you now. */
-export function useScreenTimes(project: ProjectKey): { readonly times: readonly ScreenTime[]; readonly asking: boolean } {
+/**
+ * The screens with a card in the chat: those asking for you now, where they first asked (contracts `asked`); from a hub
+ * that doesn't say when, where they opened.
+ */
+export const chatScreens = (rows: readonly HubSession[]): readonly ScreenTime[] => rows.flatMap((r) => (asks(r) ? [{ id: r.sessionId, at: r.asked?.at ?? r.startedAt }] : []));
+
+const QUIET = { times: NONE, live: 0 } as const;
+
+/** The bot's screens with a card in the chat, and how many are live, for the pill over the composer. */
+export function useScreenTimes(project: ProjectKey): { readonly times: readonly ScreenTime[]; readonly live: number } {
   const on = useData((st) => st.features.includes(SESSIONS));
   const rows = useToolQuery(SESSIONS, { projectRef: { machineId: project.machineId, projectId: project.projectId } }, { enabled: on }).data?.sessions;
-  return useMemo(
-    () => (rows === undefined ? { times: NONE, asking: false } : { times: rows.map((r) => ({ id: r.sessionId, at: r.startedAt, live: r.state === "live" })), asking: rows.some(asks) }),
-    [rows],
-  );
+  return useMemo(() => (rows === undefined ? QUIET : { times: chatScreens(rows), live: rows.filter((r) => r.state === "live").length }), [rows]);
 }

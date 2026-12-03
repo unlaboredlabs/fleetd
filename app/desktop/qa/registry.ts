@@ -910,6 +910,31 @@ export const screens: readonly Screen[] = [
       await expect(page.locator("[data-island]")).toHaveCount(0);
     },
   },
+  // Decision chat.screens-out-of-chat: the bot's screens aren't in its chat, live or ended. Its live ones are a capsule
+  // in the band, "4 live", with a dot while one asks for you; that one is a card where it asked, with Take over (one
+  // that asked and ended has none).
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["sessions-preview"],
+    variant: "screens",
+    open: async (page) => {
+      await expect(page.locator("[data-screens-pill]").getByRole("button", { name: "4 live screens, 1 asking for you" })).toBeVisible();
+      await expect(page.locator("[data-screen-card]")).toHaveCount(1);
+    },
+  },
+  // ...the capsule opened: a strip of their pictures over the conversation, which keeps its place; the one asking first.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["sessions-preview"],
+    variant: "screens-strip",
+    open: async (page) => {
+      await page.locator("[data-screens-pill]").getByRole("button", { name: "4 live screens, 1 asking for you" }).click();
+      await expect(page.locator("[data-screens-strip] [data-screen-tile]")).toHaveCount(4);
+      await expect(page.locator("[data-screens-strip] img")).toHaveCount(4);
+    },
+  },
   // W533: the agents' DMs to each other, in the lead chat: their count in the island's card, a way to Activity's log.
   {
     id: "chat",

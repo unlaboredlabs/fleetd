@@ -1,16 +1,12 @@
-// A screen of the bot's in its chat, where it opened (the phone's screen card, on the desktop and the web): its small
-// picture, a few a minute while it is live (sessions/feed.ts) and its recording's first once it ended (sessions/
-// poster.ts), whose it is and its state, and one line under them, what it does now. While its agent asks for you the card says why in the warning's colour, with Take over, which takes it
-// and opens it in the panel already yours. Once it ended it says how long it ran, with Replay. The picture and words
-// open it in the panel (Watch). Once it ended, what its browser downloaded that the chat doesn't have yet is listed under
-// it, each with Send to chat, for the day its machine keeps them. And the strip over the composer while one asks: who
-// needs you, and Take over.
-import { FileText, Globe, Hand, Laptop, Monitor, Play, Smartphone } from "lucide-react";
+// A screen asking for you, in the chat where it asked (the phone's screen card, on the desktop and the web; only while
+// it asks, screenRows.ts: the rest are in the pill over the composer, ScreensPill.tsx, and on the Screens page): its
+// small picture, a few a minute (sessions/feed.ts), whose it is, and why it asks in the warning's colour, with Take
+// over, which takes it and opens it in the panel already yours. The picture and words open it in the panel. Once you
+// have it, or it ended, it is gone from the chat; the words for those states stay for a render between (screens.ts).
+import { Globe, Hand, Laptop, Monitor, Play, Smartphone } from "lucide-react";
 import { useState } from "react";
-import type { ScreenDownload } from "../../../shared/contracts";
-import { Button, StateGlyph, Text, Tooltip, Truncate, cx, toast } from "../../ui";
-import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
-import { fmtBytes } from "./attachments";
+import { Button, StateGlyph, Text, Truncate, cx } from "../../ui";
+import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { useNow } from "../live";
 import { setControl } from "../sessions/live";
@@ -20,17 +16,17 @@ import { useScreenFeed, useThumb } from "../sessions/feed";
 import { usePoster } from "../sessions/poster";
 import { navigate } from "../shell/navigation";
 import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
-import { askStrip, cardView, unsent } from "./screens";
+import { cardView } from "./screens";
 import s from "./screenCard.module.css";
 import v from "./view.module.css";
 
-const sessionRoute = (x: BrowserSession) => panelRoute(x.projectRef, { tab: "sessions", session: x.id });
+export const sessionRoute = (x: BrowserSession) => panelRoute(x.projectRef, { tab: "sessions", session: x.id });
 
 /** The bot's name, for whose screen it is: "grokdemo’s browser". */
-const useBotTitle = (project: ProjectKey): string => useData((d) => d.projects[projectKey(project)]?.title ?? "The lead");
+export const useBotTitle = (project: ProjectKey): string => useData((d) => d.projects[projectKey(project)]?.title ?? "The lead");
 
 /** Takes the screen, then opens it in the panel, yours. */
-function useTakeOver(x: BrowserSession | undefined): { readonly busy: boolean; readonly run: () => void } {
+export function useTakeOver(x: BrowserSession | undefined): { readonly busy: boolean; readonly run: () => void } {
   const layer = useDataLayer();
   const [busy, setBusy] = useState(false);
   const run = () => {
@@ -44,17 +40,8 @@ function useTakeOver(x: BrowserSession | undefined): { readonly busy: boolean; r
   return { busy, run };
 }
 
-const NO_DOWNLOADS: readonly ScreenDownload[] = [];
-
-/** What its browser downloaded, as the hub lists it with the session. */
-const useDownloads = (project: ProjectKey, sessionId: string): readonly ScreenDownload[] =>
-  useToolQuery("browser_sessions", { projectRef: { machineId: project.machineId, projectId: project.projectId } }).data?.sessions.find((r) => r.sessionId === sessionId)?.downloads ??
-  NO_DOWNLOADS;
-
-/** `inChat`: the files the chat has had since the screen opened, by name. */
-export function ScreenCard({ project, sessionId, inChat = [] }: { project: ProjectKey; sessionId: string; inChat?: readonly string[] }) {
+export function ScreenCard({ project, sessionId }: { project: ProjectKey; sessionId: string }) {
   const x = useSessions(project).find((one) => one.id === sessionId);
-  const downloads = useDownloads(project, sessionId);
   const live = x !== undefined && isLive(x);
   useScreenFeed(live);
   const bot = useBotTitle(project);
@@ -67,7 +54,6 @@ export function ScreenCard({ project, sessionId, inChat = [] }: { project: Proje
   const thumb = kept ?? poster;
   if (x === undefined) return null;
   const card = cardView(x, bot, now);
-  const offered = card.live ? [] : unsent(downloads, inChat, x, now);
   const href = toHash(sessionRoute(x));
   const phone = x.kind === "ios" || x.kind === "android";
   return (
@@ -112,76 +98,12 @@ export function ScreenCard({ project, sessionId, inChat = [] }: { project: Proje
             </Button>
           ) : null}
         </div>
-        {offered.length === 0 ? null : (
-          <ul className={s.downloads} aria-label="Downloaded on this screen">
-            {offered.map((d) => (
-              <DownloadRow key={d.name} sessionId={x.id} download={d} />
-            ))}
-          </ul>
-        )}
       </div>
     </div>
   );
 }
 
-/** A file the screen's browser downloaded: its name and size, and Send to chat, which posts it as the lead's file card. */
-function DownloadRow({ sessionId, download: d }: { sessionId: string; download: ScreenDownload }) {
-  const layer = useDataLayer();
-  const [step, setStep] = useState<"send" | "sending" | "sent">("send");
-  const send = () => {
-    setStep("sending");
-    void layer.call("browser_download_send", { sessionId, name: d.name }).then((out) => {
-      // Sent, it leaves the list as its message comes in; until then it says it went.
-      setStep(out.ok ? "sent" : "send");
-      if (!out.ok) toast({ title: `Couldn’t send ${d.name}`, description: out.error.message, key: `download:${sessionId}:${d.name}` });
-    });
-  };
-  return (
-    <li className={s.download}>
-      <FileText aria-hidden className={s.fileIcon} />
-      <span className={s.fileName}>{d.name}</span>
-      <Text size="xs" tone="quiet" tabular>
-        {fmtBytes(d.bytes)}
-      </Text>
-      <Button variant="link" disabled={step !== "send"} onClick={send} aria-label={`Send ${d.name} to the chat`}>
-        {step === "sending" ? "Sending…" : step === "sent" ? "Sent" : "Send to chat"}
-      </Button>
-    </li>
-  );
-}
-
-function KindIcon({ kind }: { kind: BrowserSession["kind"] }) {
+export function KindIcon({ kind }: { kind: BrowserSession["kind"] }) {
   const Icon = kind === undefined ? Globe : kind === "ios" || kind === "android" ? Smartphone : kind === "mac" ? Laptop : Monitor;
   return <Icon aria-hidden className={s.kindIcon} />;
-}
-
-/**
- * Over the composer while one of the bot's screens asks for you, whatever the chat shows: who needs you, on what, and
- * Take over; a glass capsule beside the island, as what the lead waits on is.
- */
-export function ScreenAsk({ project }: { project: ProjectKey }) {
-  const sessions = useSessions(project);
-  const bot = useBotTitle(project);
-  const strip = askStrip(sessions, bot);
-  const take = useTakeOver(strip?.session);
-  if (strip === undefined) return null;
-  return (
-    <span className={cx(v.say, s.ask)} data-screen-ask={strip.session.id}>
-      <Tooltip content={strip.session.handoff?.reason ?? strip.session.purpose}>
-        <span className={s.askWords}>
-          <Text size="xs" tone="warning" strong>
-            {strip.title}
-          </Text>
-          {strip.more > 0 ? (
-            <Text size="xs" tone="quiet" tabular>
-              {` · ${String(strip.more)} more`}
-            </Text>
-          ) : null}
-        </span>
-      </Tooltip>
-      <Button variant="link" disabled={take.busy} onClick={take.run}>
-        Take over
-      </Button>
-    </span>
-  );
 }

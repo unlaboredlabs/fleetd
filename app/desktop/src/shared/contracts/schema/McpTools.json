@@ -3077,12 +3077,35 @@
       ],
       "type": "object"
     },
+    "BrowserAsk": {
+      "description": "When a screen's agent first asked the person to take it over, and why it asked last.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "reason"
+      ],
+      "type": "object"
+    },
     "BrowserSession": {
       "description": "One session as the hub keeps it.",
       "properties": {
         "appearance": {
           "$ref": "#/$defs/ScreenAppearance",
           "description": "Light or dark, on a phone screen whose device has the setting (an iOS simulator's); absent where it can't."
+        },
+        "asked": {
+          "$ref": "#/$defs/BrowserAsk",
+          "description": "The person was asked to take it over (`request_takeover`): when first, and why (the latest reason). Kept for the\nscreen's life, through a takeover and its end: while it asks, the chat shows its card where it first asked.\nAbsent while it never asked, and from older hubs."
         },
         "closesAt": {
           "$ref": "#/$defs/Timestamp",

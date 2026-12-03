@@ -57,7 +57,7 @@ const layout = () => {
 const mount = async (
   row: Partial<ProjectStatusRow>,
   lead?: ReturnType<typeof liveLane>,
-  at: { working?: boolean; open?: boolean; messages?: readonly unknown[]; machine?: MachineStatus; hubInfo?: unknown; features?: readonly string[]; dms?: number } = {},
+  at: { working?: boolean; open?: boolean; messages?: readonly unknown[]; machine?: MachineStatus; hubInfo?: unknown; features?: readonly string[]; dms?: number; screens?: readonly unknown[] } = {},
 ) => {
   const working = at.working ?? lead !== undefined;
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
@@ -66,6 +66,7 @@ const mount = async (
     orders_board: { orders: [] },
     ...(at.hubInfo === undefined ? {} : { hub_info: at.hubInfo }),
     ...(at.dms === undefined ? {} : { agent_messages: { messages: [], total: at.dms, more: false } }),
+    ...(at.screens === undefined ? {} : { browser_sessions: { sessions: at.screens, retention: { retentionDays: 30, maxGbPerProject: 20 } }, agents_list: { at: AT, agents: [] } }),
     chat_stop: { stopped: true, message: { messageId: "m90", projectRef: project, seq: 90, author: "system", state: "final", text: "Stopped the lead.", createdAt: AT } },
     usage_resume: { resumed: 2, status: { machineId: project.machineId, breaker: { state: "closed" } } },
     chat_history: {
@@ -328,4 +329,49 @@ it("floats the composer as an island over the conversation, which runs on behind
   const band = island?.querySelector("[data-band]");
   expect(band?.nextElementSibling?.hasAttribute("data-composer")).toBe(true);
   expect(island?.querySelector("[data-composer] [data-band]")).toBeNull();
+});
+
+it("shows no card for the bot's screens at work, taken over or ended, live ones only in the pill; one asking for you is a card", async () => {
+  const screen = (sessionId: string, more: Record<string, unknown> = {}) => ({
+    sessionId,
+    projectRef: project,
+    threadId: "s-lead",
+    purpose: "Ran gesture pan 200 165 0 165 900 2 ; sleep 2",
+    state: "live",
+    control: "agent",
+    startedAt: "2026-10-19T09:30:00.000Z",
+    ...more,
+  });
+  const ended = { state: "recorded", endedAt: "2026-10-19T09:40:00.000Z", files: [{ file: "actions", bytes: 1 }] };
+  const messages = [
+    { messageId: "m1", projectRef: project, seq: 1, author: "human", state: "final", text: "Check the calendar", createdAt: "2026-10-19T09:00:00.000Z" },
+    { messageId: "m2", projectRef: project, seq: 2, author: "lead", state: "final", text: "On it.", createdAt: "2026-10-19T09:10:00.000Z" },
+  ];
+  layout();
+  await mount({ state: "idle" }, undefined, {
+    working: false,
+    open: true,
+    messages,
+    features: ["browser_sessions"],
+    screens: [
+      screen("bs-sim-1", { kind: "ios" }),
+      screen("bs-sim-2", { kind: "ios" }),
+      screen("bs-review", { purpose: "review #43" }),
+      screen("bs-old-1", ended),
+      screen("bs-old-2", ended),
+      // It asked for a sign-in, the person took it and it ended: it needs no one now.
+      screen("bs-signin", { ...ended, control: "human", asked: { at: "2026-10-19T09:35:00.000Z", reason: "Sign in with the emailed code" } }),
+      // It asks for a captcha now: its card, where it asked.
+      screen("bs-captcha", { takeoverReason: "Solve the captcha, then hand back", asked: { at: "2026-10-19T09:05:00.000Z", reason: "Solve the captcha, then hand back" } }),
+    ],
+  });
+  // The card comes with its lazily loaded part (ChatList.tsx), which may take a few more ticks.
+  const cards = () => [...host.querySelectorAll("[data-screen-card]")].map((c) => c.getAttribute("data-screen-card"));
+  await vi.waitFor(() => expect(cards()).toEqual(["bs-captcha"]));
+  expect(host.textContent).not.toContain("Ran gesture pan");
+  // Between the two messages, where it asked.
+  const words = (e: Element) => (e.getAttribute("data-entry") === "screen" ? "card" : e.textContent);
+  expect([...host.querySelectorAll("[data-entry='message'], [data-entry='screen']")].map(words)).toEqual([expect.stringContaining("Check the calendar"), "card", expect.stringContaining("On it.")]);
+  // The pill is its own lazily loaded part (ChatScreen.tsx): on a busy machine it comes a few ticks after the card.
+  await vi.waitFor(() => expect(host.querySelector("[data-screens-pill]")?.textContent).toContain("4 live"));
 });

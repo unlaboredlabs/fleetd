@@ -111,6 +111,27 @@ test("takeover goes to the node and changes only once it reports", async () => {
   });
 });
 
+test("a screen keeps that it asked for the person through its takeover and its end; one that never asked has no ask", async () => {
+  setup();
+  const who = agent("devbox", "p1");
+  // A screen at work is no news for the chat: nothing marks it.
+  await t.calls.call(who, report("live"));
+  expect(get(t.hub, S1)?.asked).toBeUndefined();
+  await t.calls.call(who, { op: "browser_takeover", sessionId: S1, reason: "a captcha" });
+  const asked = get(t.hub, S1)?.asked;
+  expect(asked).toEqual({ at: expect.any(String), reason: "a captcha" });
+  const at = asked?.at ?? "";
+  // Asking again says why anew, but it first asked when it did: its card in the chat stays where it was.
+  await t.calls.call(who, { op: "browser_takeover", sessionId: S1, reason: "a second captcha" });
+  expect(get(t.hub, S1)?.asked).toEqual({ at, reason: "a second captcha" });
+  // The node's reports name no ask: the person takes it, it ends, its recording lands, and the ask stays.
+  await t.calls.call(who, report("live", { control: "human" }));
+  expect(get(t.hub, S1)?.takeoverReason).toBeUndefined();
+  await t.calls.call(who, report("uploading", { control: "human", endedAt: "2026-11-08T12:05:00.000Z" }));
+  await t.calls.call(who, report("recorded", { control: "human", endedAt: "2026-11-08T12:05:00.000Z" }));
+  expect(get(t.hub, S1)).toMatchObject({ state: "recorded", asked: { at, reason: "a second captcha" } });
+});
+
 test("handing back tells the agent at once, rather than leaving the screen to its next command", async () => {
   setup();
   // The agent asked for the person, then ended its turn: only the hand-back can bring it back.

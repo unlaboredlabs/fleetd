@@ -109,6 +109,8 @@ export interface BrowserSession {
   readonly endedAt?: string;
   /** Why the agent asks you to take over, while it does. */
   readonly handoff?: { readonly reason: string; readonly at: number };
+  /** It asked you to take it over (`request_takeover`), kept for its life: when first and why. Only these are in the chat. */
+  readonly asked?: { readonly reason: string; readonly at: string };
   /** What the agent is doing now, while it drives. */
   readonly now?: string;
   readonly actions: readonly SessionAction[];
