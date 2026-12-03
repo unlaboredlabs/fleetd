@@ -33,7 +33,7 @@
 import { Archive, ArrowRight, Check, ChevronDown, Ellipsis, Pin, Plus, Rows3, Search, Server } from "lucide-react";
 import { display } from "../../../shared/shortcuts";
 import { openPalette } from "../palette";
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
+import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import type { ChatSection } from "../../../shared/contracts";
 import type { DataLayer } from "../../src/data/queries";
 import { HubScope, useDataLayer, useHub, useHubs } from "../../src/data/react";
@@ -462,7 +462,11 @@ function PinCell({ p, current, jump, asOf, ...rest }: RowProps) {
   );
 }
 
-export function Sidebar({ projects, screen, jumpHints, factory, go, ...given }: SidebarProps) {
+/**
+ * Memoized: the frame draws again on every move, and the sidebar only needs to when its rows, the chat or place open,
+ * or its view change (Shell passes them as the same objects while they hold).
+ */
+export const Sidebar = memo(function Sidebar({ projects, screen, jumpHints, factory, go, ...given }: SidebarProps) {
   const hubs = useHubs();
   const windowView = useSidebarView();
   const view = given.view ?? windowView;
@@ -571,7 +575,7 @@ export function Sidebar({ projects, screen, jumpHints, factory, go, ...given }: 
       </div>
     </nav>
   );
-}
+});
 
 /** The system asks for reduced motion, as it changes. */
 const useReducedMotion = (): boolean =>
@@ -747,6 +751,20 @@ function useBotMenu(rows: ReadonlyArray<Placed>, at: { at?: string }, go: (scree
   return { layer, sections, change, pinned, pinOn, openRow, menu, setNaming, dialogs };
 }
 
+/** A row's menu and Open, the group's newest (ProjectGroup), read when the row is clicked or its menu opens. */
+type RowActions = { readonly current: Pick<ReturnType<typeof useBotMenu>, "menu" | "openRow"> };
+
+/**
+ * One chat in the list, a row or a pin, with its menu: memoized, so a move to another chat draws the two rows whose
+ * open mark changed, and an event the rows that show it (hubRows.ts keeps an unchanged row's object as it was).
+ */
+const ChatRow = memo(function ChatRow({ p, actions, pin = false, ...shown }: Omit<RowProps, "p" | keyof ComponentProps<"button">> & { readonly p: Placed; readonly actions: RowActions; readonly pin?: boolean }) {
+  // Read as they run, so the row needn't be drawn again when they change (Row and PinCell aren't memoized themselves).
+  const menu = () => actions.current.menu(p)();
+  const onClick = () => actions.current.openRow(p);
+  return <ContextMenu menu={menu}>{pin ? <PinCell p={p} {...shown} onClick={onClick} /> : <Row p={p} {...shown} onClick={onClick} />}</ContextMenu>;
+});
+
 /**
  * One hub's chats: its pins, then the chats in none of your sections under a quiet Bots label, then each section under
  * its label, unless folded, each in the list's order (sidebarLayout.ts sortRows).
@@ -768,7 +786,12 @@ function ProjectGroup(props: {
   // The hub's own rows, which pins change among.
   const all = props.all;
   const bot = useBotMenu(all, at, go);
-  const { layer, sections, change, pinned, pinOn, openRow, menu } = bot;
+  const { layer, sections, change, pinned, pinOn } = bot;
+  // The rows read the menu and Open as they are now when used, so a row draws again only when what it shows changes.
+  const actions = useRef(bot);
+  useLayoutEffect(() => {
+    actions.current = bot;
+  });
   // Under the pins: the chats in none of your sections under Bots, then each section's label and its chats.
   const { sort, compact } = props.view;
   const folded = useFolded();
@@ -887,9 +910,7 @@ function ProjectGroup(props: {
                 if (p === undefined) return null;
                 return (
                   <div key={key} className={s.pinSlot} {...pins.row(key)}>
-                    <ContextMenu menu={menu(p)}>
-                      <PinCell p={p} current={sameProject(open, p.project)} jump={props.jumpOf(p)} asOf={asOf} onClick={() => openRow(p)} />
-                    </ContextMenu>
+                    <ChatRow p={p} pin actions={actions} current={sameProject(open, p.project)} jump={props.jumpOf(p)} asOf={asOf} />
                   </div>
                 );
               })}
@@ -930,9 +951,7 @@ function ProjectGroup(props: {
               const into = to === null ? undefined : to === NO_SECTION ? "No section" : sections.find((x) => x.id === to)?.name;
               return (
                 <div key={p.key} {...row} data-section={p.section}>
-                  <ContextMenu menu={menu(p)}>
-                    <Row p={p} current={sameProject(open, p.project)} jump={props.jumpOf(p)} asOf={asOf} into={into} dense={compact} onClick={() => openRow(p)} />
-                  </ContextMenu>
+                  <ChatRow p={p} actions={actions} current={sameProject(open, p.project)} jump={props.jumpOf(p)} asOf={asOf} into={into} dense={compact} />
                 </div>
               );
             })}

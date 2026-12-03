@@ -5,7 +5,7 @@
 // out as it closes it (AppFrame), only by transform, so the chat beside it never lays out again mid-way; leaving the
 // project's chat takes it away at once. Its contents load with its first opening, and once it has gone nothing in it
 // reads from the hub. Its way in is the chat's pill at the top row's start (no panel icon), ⌥⌘B and the View menu.
-import { createContext, lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { createContext, lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { Boundary } from "../../src/Boundary";
 import { onWeb } from "../../src/web";
 import { useShownYet } from "../../ui";
@@ -66,7 +66,12 @@ export function useProjectPanel(screen: Screen): ProjectPanelState {
     if (closed && screen.id === "project" && screen.panel !== undefined) navigate({ id: "project", project: screen.project, message: screen.message }, { replace: true });
   }, [shown, screen]);
 
-  return { project, shown, open: !panel.hidden, view: routed ?? listView(panel.tab), toggle: panel.toggle };
+  // The same objects while nothing in them changed, so the frame drawing again for something else (a row's new line)
+  // doesn't draw the panel again (PanelSlot and ProjectPanel are memoized).
+  const view = useMemo(() => routed ?? listView(panel.tab), [routed, panel.tab]);
+  const open = !panel.hidden;
+  const { toggle } = panel;
+  return useMemo(() => ({ project, shown, open, view, toggle }), [project, shown, open, view, toggle]);
 }
 
 /**
@@ -74,7 +79,7 @@ export function useProjectPanel(screen: Screen): ProjectPanelState {
  * Esc inside it goes back from an agent, a PR or the decisions to the list they opened from, then closes it and
  * returns focus to the chat's pill; menus and dialogs in it take their own Esc first.
  */
-export function PanelSlot({ panel, sidebarPx }: { panel: ProjectPanelState; sidebarPx: number }) {
+export const PanelSlot = memo(function PanelSlot({ panel, sidebarPx }: { panel: ProjectPanelState; sidebarPx: number }) {
   const { project, view, shown } = panel;
   const aside = useRef<HTMLElement>(null);
   const [wide, setWide] = useState(false);
@@ -132,4 +137,4 @@ export function PanelSlot({ panel, sidebarPx }: { panel: ProjectPanelState; side
       />
     </aside>
   );
-}
+});

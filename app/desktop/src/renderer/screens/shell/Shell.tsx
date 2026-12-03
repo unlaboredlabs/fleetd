@@ -7,7 +7,7 @@
 // (HubWatch) always mounted: its sidebar rows, its notifications and its share of the Dock badge. The sidebar and the
 // panel have no toggle icon: ⌘B, ⌥⌘B, the View menu and the palette show and hide them, and the chat's pill opens
 // the panel too. ⌘K, not a button, opens the palette.
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { HubId } from "../../../shared/hubs";
 import { AppFrame, preloadable, preloadWhenIdle, toast, TopBar, useShownYet } from "../../ui";
 import { PaletteHost, useCommands, type Command } from "../palette";
@@ -151,7 +151,7 @@ export function Shell() {
  * One hub's always-on work, inside its scope: its sidebar rows and needs-you count for the frame (hubRows.ts), and its
  * notifications. The chat on screen is the frame's to open.
  */
-function HubWatch({ open }: { open: ProjectKey | null }) {
+const HubWatch = memo(function HubWatch({ open }: { open: ProjectKey | null }) {
   const { id } = useHub();
   const state = useHubState();
   const projects = useSidebarProjects(open);
@@ -160,7 +160,7 @@ function HubWatch({ open }: { open: ProjectKey | null }) {
   useEffect(() => () => dropRows(id), [id]);
   useNotifications(state.phase === "live");
   return null;
-}
+});
 
 /**
  * Every hub's rows in sidebar order, undefined while the screen's own hub's are loading: each hub's projects, hub after
@@ -173,13 +173,26 @@ const usePlaced = (hubs: readonly HubView[], on: HubId): ReadonlyArray<Placed> |
   return useMemo(() => {
     if (rows.get(on)?.projects === undefined) return undefined;
     return hubs.flatMap((h) => {
-      const placed = (rows.get(h.id)?.projects ?? []).map((p): Placed => ({ ...p, key: hubKey(h.id, p.key), hub: h.id }));
+      const placed = (rows.get(h.id)?.projects ?? []).map((p) => placedRow(p, h.id));
       if (held === null) return placed;
       // Each hub's rows come in their order: the pins, the chats in none of your sections, then section by section.
       const sections = [...new Set(placed.flatMap((p) => (p.pinned || p.section === undefined ? [] : [p.section])))];
       return arranged(placed, placed.filter((p) => p.pinned).map((p) => p.key), held, sections);
     });
   }, [rows, hubs, on, held]);
+};
+
+/**
+ * Each hub's row as the sidebar places it, the same object for the same row: a hub's rows keep their objects while
+ * they don't change (hubRows.ts sharedRows), so their memoized sidebar rows aren't drawn again.
+ */
+const placedRows = new WeakMap<SidebarProject, Placed>();
+const placedRow = (p: SidebarProject, hub: HubId): Placed => {
+  const was = placedRows.get(p);
+  if (was?.hub === hub) return was;
+  const placed: Placed = { ...p, key: hubKey(hub, p.key), hub };
+  placedRows.set(p, placed);
+  return placed;
 };
 
 function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: Screen; hubs: readonly HubView[]; sidebar: ReturnType<typeof useSidebar>; sheetHub: HubView }) {
@@ -315,7 +328,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   // Settings opens over Get started too, which links to it (Connect Claude): it has the window to itself, not the sheet.
   const settings = sheet && (chrome || screen.id === "start");
 
-  const go = (next: Screen) => navigate(next);
+  const go = useCallback((next: Screen) => navigate(next), []);
   const goTo = (p: Placed) => go({ id: "project", project: routeOf(p), message: null, at: p.hub });
   const step = (by: 1 | -1) => {
     const next = projects === undefined ? null : stepProject(projects, openKey, by);
@@ -404,11 +417,16 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
 
   // The chat's conversation scrolls under the top row; every other screen starts below it.
   const under = chrome && shown.id === "project";
-  const top = <TopBar />;
+  const top = useMemo(() => <TopBar />, []);
   // The chat's pill opens and closes the panel.
   const handle = useMemo(() => ({ shown: panel.shown, toggle: panel.toggle }), [panel.shown, panel.toggle]);
   // The sidebar's own button, beside the traffic lights: the way back to a closed sidebar without the shortcut.
   const toggle = useMemo(() => ({ onPress: sidebar.toggle, shortcut: display("sidebar.toggle", window.fleetd.platform) }), [sidebar.toggle]);
+  // What the sidebar draws by the screen: which chat is open, or which place. The same object while that holds, so
+  // the panel's tab or a message link changing never draws the sidebar again.
+  const placeKey = screen.id === "project" ? `project:${projectId(screen.project)}` : toHash(screen);
+  const place = useMemo(() => ({ ...screen, at: route.at }), [placeKey, route.at]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sidebarTop = useMemo(() => <SidebarTop go={go} hub={viewHub} />, [go, viewHub]);
 
   return (
     <div ref={root} className={s.root} data-screen="shell" style={{ "--sidebar-w": `${String(sidebarPx)}px` } as CSSProperties}>
@@ -418,14 +436,14 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
         topBar={top}
         under={under}
         bannered={bannered}
-        sidebarTop={<SidebarTop go={go} hub={viewHub} />}
+        sidebarTop={sidebarTop}
         sidebarOpen={!sidebar.hidden}
         sidebarToggle={chrome ? toggle : undefined}
         sidebarEdge={<SidebarEdge root={root} width={sidebarPx} onSet={setSidebarPx} />}
         sidebar={
           !chrome ? undefined : showSidebar ? (
             <Boundary key="sidebar" part="the sidebar">
-              <Sidebar projects={projects} shown={onShow} screen={{ ...screen, at: route.at }} jumpHints={modHeld} view={view} hub={viewHub} factory={factory} go={go} />
+              <Sidebar projects={projects} shown={onShow} screen={place} jumpHints={modHeld} view={view} hub={viewHub} factory={factory} go={go} />
             </Boundary>
           ) : undefined
         }
@@ -481,20 +499,24 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
           </Suspense>
         </Boundary>
       ) : null}
+      <Hosts hubs={hubs} on={route.at} />
+    </div>
+  );
+}
+
+/**
+ * What the frame hosts over every screen, the palette, New bot's and Connections' modals, and every hub's updates, each
+ * followed on its own so its row says its own (the commands are the screen's hub's): drawn again only when the hubs or
+ * the screen's hub change, never by a move within the hub.
+ */
+const Hosts = memo(function Hosts({ hubs, on }: { hubs: readonly HubView[]; on: HubId }) {
+  return (
+    <>
       <PaletteHost />
       <Suspense fallback={null}>
         <ProjectsHost />
       </Suspense>
       <ConnectionsHost />
-      <UpdatesOf hubs={hubs} on={route.at} />
-    </div>
-  );
-}
-
-/** Every hub's updates, each followed on its own so its row says its own; the commands are the screen's hub's. */
-function UpdatesOf({ hubs, on }: { hubs: readonly HubView[]; on: HubId }) {
-  return (
-    <>
       {hubs.map((hub) => (
         <HubScope key={hub.id} hub={hub}>
           <UpdatesHost commands={hub.id === on} />
@@ -502,7 +524,7 @@ function UpdatesOf({ hubs, on }: { hubs: readonly HubView[]; on: HubId }) {
       ))}
     </>
   );
-}
+});
 
 /**
  * Whether the element the ref is on shows anything (a banner: each decides for itself whether to render), watched with

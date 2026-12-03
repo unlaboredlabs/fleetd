@@ -6,7 +6,7 @@
 // your name and its row in the menu (AppItem). Hubs, and what is off with them, a hub's update among it, are the hub
 // row's (Sidebar.tsx HubSwitcher), which useHubsMark and useHubUpdate mark.
 import { ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, MessageSquareWarning, Monitor, MonitorSmartphone, Moon, Settings, Sun, SunMoon } from "lucide-react";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { display } from "../../../shared/shortcuts";
 import { useData, useHub, useHubs, useToolQuery } from "../../src/data/react";
 import { Avatar, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, THEME_MODES, Tooltip, useTheme, type ThemeMode } from "../../ui";
@@ -63,7 +63,7 @@ const useScreensCount = () => {
  * Connections, Screens and the Factory as three small icons beside you, Screens marked while one needs you.
  * Connections (D653) is a plain mark, its name only in its tooltip.
  */
-export function PlaceIcons({ screen, factory, go }: YouProps) {
+export const PlaceIcons = memo(function PlaceIcons({ screen, factory, go }: YouProps) {
   const { asking, live } = useScreensCount();
   const connections = useConnectionsOpen();
   const mark = asking > 0 ? (asking === 1 ? "one needs you" : `${String(asking)} need you`) : undefined;
@@ -100,7 +100,7 @@ export function PlaceIcons({ screen, factory, go }: YouProps) {
       </Tooltip>
     </div>
   );
-}
+});
 
 export interface YouProps {
   readonly screen: Screen;
@@ -121,7 +121,7 @@ export const useHubsMark = (): HubMark | null => worst([...useLinkMarks(), useWo
  * at its row's end; on the web, Sign out. Hubs aren't here: they are the hub row's (Sidebar.tsx HubSwitcher), with
  * what is off with each.
  */
-export function You({ go }: Pick<YouProps, "go">) {
+export const You = memo(function You({ go }: Pick<YouProps, "go">) {
   const role = useHubRole();
   const me = role.me;
   const picture = usePersonPicture(me?.personId, me?.avatar);
@@ -181,7 +181,7 @@ export function You({ go }: Pick<YouProps, "go">) {
       </Menu>
     </div>
   );
-}
+});
 
 /** Appearance, a row that opens Light, Dark and Match system beside it, the one in use ticked and named at its end. */
 function AppearanceSub() {
