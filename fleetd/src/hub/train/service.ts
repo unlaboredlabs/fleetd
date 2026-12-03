@@ -28,7 +28,7 @@ import * as person from "./person.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
 import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_OWN_RED, WAIT_PERSON, WAIT_REGEN, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate } from "./regen.ts";
-import { restack, waitsBelow } from "./restack.ts";
+import { landedBase, restack, waitsBelow } from "./restack.ts";
 import { repoChecks, type Cached as RepoChecksCached } from "./repo_checks.ts";
 import * as reverts from "./reverts.ts";
 import {
@@ -1756,7 +1756,14 @@ export class Train {
     else if (isHeld(pull)) {
       console.info(`train: ${change.changeId} got the \`hold\` label during its CI; it waits in line, held`);
       this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: HELD }));
-    } else return false;
+    } else {
+      // Its base landed while it was in CI (the PR under a stacked one merged): nothing merges into it. Back in line,
+      // where it is pointed at where that branch went, and tested there (restack.ts).
+      const landed = await landedBase(this, change, pull);
+      if (landed === undefined) return false;
+      console.info(`train: ${change.changeId}'s base ${landed.base} landed during its CI; it goes back in line, onto ${landed.onto}`);
+      this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(`${landed.why}; it merges into no landed branch`) }));
+    }
     return true;
   }
 

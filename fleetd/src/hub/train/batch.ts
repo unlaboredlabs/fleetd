@@ -11,7 +11,7 @@ import * as person from "./person.ts";
 import { fixesFirst, fixesRed } from "./red_fix.ts";
 import { DRAFT, errorText, WAIT_OWN_RED } from "./records.ts";
 import { conflicted, earlyMigration, REGENERATING } from "./regen.ts";
-import { restack } from "./restack.ts";
+import { landedBase, restack } from "./restack.ts";
 import { type Fast, isRed, short } from "./rules.ts";
 import type { Between, Train } from "./service.ts";
 import { rerunStale } from "./stale.ts";
@@ -778,6 +778,22 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
     } catch (error) {
       moved.push(m.change.changeId);
       why ??= githubWhy(error);
+    }
+  }
+  // A base that landed while the batch was in CI (the PR under its stacked members merged): nothing merges into it.
+  // Its members go back in line, where each is pointed at where that branch went (restack.ts).
+  for (const m of why === undefined ? inCi : []) {
+    try {
+      const p = await t.github.pull(repo, m.change.prNumber);
+      const landed = await landedBase(t, m.change, p);
+      if (landed === undefined) continue;
+      moved.push(...inCi.map((c) => c.change.changeId));
+      why = `${landed.why} while batch #${pr} was in CI; it merges into no landed branch`;
+      break;
+    } catch (error) {
+      moved.push(m.change.changeId);
+      why = githubWhy(error);
+      break;
     }
   }
   if (why !== undefined) return { kind: "members", ids: moved, why };

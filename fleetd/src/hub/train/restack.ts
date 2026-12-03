@@ -56,10 +56,21 @@ say "done $(git rev-parse HEAD)"
  */
 export async function restack(t: Train, change: Change, pull: Pull): Promise<boolean> {
   if (!STATES.includes(change.state) || pull.head.sha.toLowerCase() !== change.headSha) return false;
+  let moved: Moved | undefined;
   try {
-    const moved = await landedBase(t, change, pull);
+    moved = await landedBase(t, change, pull);
     if (!moved) return false;
     await t.github.editPull(change.repo, change.prNumber, [["base", moved.onto]]);
+  } catch (error) {
+    if (!(error instanceof GhError)) throw error;
+    // Not pointed elsewhere: held with a line saying why, and merged into no landed branch; the next pass tries again.
+    const said = githubWhy(error);
+    const why = errorText(moved ? `held: ${moved.why}, and GitHub refused to point it at ${moved.onto}: ${said}. It merges into no landed branch: point it at ${moved.onto} by hand, or close it` : said);
+    t.update(change.changeId, STATES, (c) => ({ ...c, lastError: why }));
+    t.kick(change.repo);
+    return true;
+  }
+  try {
     console.info(`train: ${change.changeId}'s PR on ${moved.base} pointed at ${moved.onto}: ${moved.why}`);
     await rebaseOnto(t, change, pull, moved);
   } catch (error) {
