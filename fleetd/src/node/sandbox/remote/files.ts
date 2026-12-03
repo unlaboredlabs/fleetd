@@ -390,8 +390,11 @@ export async function readChatFile(box: BoxFs, root: string, path: string, offse
   const [realRoot, real] = out.outputTail.trim().split("\n");
   if (out.exitCode !== 0 || !realRoot || !real) throw new Error(`${path} is not readable here: there is no such file in the agent's box`);
   const inside = (dir: string) => real === dir || real.startsWith(dir + sep);
-  // The scratch dir as the box resolves it; one not made there holds nothing.
-  const own = scratch === undefined || inside(realRoot) ? undefined : await box.run({ argv: ["realpath", "-e", "--", scratch], cwd: "/", env, timeoutSec: 30 });
+  // The scratch dir as the box resolves it; one not made there holds nothing, nor one the agent swapped for a link.
+  const own =
+    scratch === undefined || inside(realRoot)
+      ? undefined
+      : await box.run({ argv: ["sh", "-c", '[ -d "$1" ] && [ ! -L "$1" ] && realpath -e -- "$1"', "sh", scratch], cwd: "/", env, timeoutSec: 30 });
   const realScratch = own?.exitCode === 0 ? own.outputTail.trim() : undefined;
   if (!inside(realRoot) && !(realScratch && inside(realScratch))) throw new Error(refused.outside(path, realRoot, file));
   const bytes = await box.read(real, ATTACHMENT_MAX_BYTES).catch((e: Error) => {
