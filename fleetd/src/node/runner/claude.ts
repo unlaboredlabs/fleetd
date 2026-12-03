@@ -50,6 +50,16 @@ export function claudeBinary(): string {
 export const sessionInUse = (text: string) => text.includes("is already in use");
 export const promptFileUnknown = (text: string) => text.includes("unknown option") && text.includes("--append-system-prompt-file");
 
+/** What claude answers for a tool call it skips when a message sent with `priority: "now"` ends the turn at a tool
+ * boundary: the calls of the batch not yet started. To the model it reads as a person's stop. */
+export const SKIPPED_CALL = "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed.";
+
+/** A message fleetd hands over mid-turn (an agent's message, a lead's steer), as claude gets it: with a note that a call
+ * skipped for it was fleetd's doing. Without it, an agent obeys the skipped call's words, ends its turn "waiting for
+ * you", and wakes its lead. The chat keeps the message as it was sent. */
+export const handedOver = (text: string) =>
+  `${text}\n\n(fleetd handed you this message between your tool calls. If a call of yours answered "${SKIPPED_CALL}", fleetd skipped it to hand this over: no person asked you to stop. Run that call again if you still need it, and carry on.)`;
+
 const PROBE_ARGS = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--strict-mcp-config", "--setting-sources", "user", "--settings", AUTO_MEMORY_OFF_SETTINGS];
 const PROBE_TIMEOUT_MS = 30_000;
 const REQUEST_ID = "fleetd-probe-1";

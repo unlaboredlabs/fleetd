@@ -151,6 +151,28 @@ test("a prompt under full access is answered by the node; one under approval wai
   expect(summary("s3")?.pendingPermission).toBeUndefined();
 });
 
+test("a message fleetd hands over mid-turn tells claude that the call it skipped was fleetd's, not a person's stop", async () => {
+  // Seen live: a peer's agent_message reached a writer between two tool calls of one batch; claude skipped the second
+  // with "The user doesn't want to take this action right now. STOP …" and the writer stopped to wait for a person.
+  await ok("launch", { sessionId: "sb", projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" }, prompt: "ask: busy", runId: "b1" });
+  const pending = await until("the prompt", () => summary("sb")?.pendingPermission);
+  const note = "M1 · T2 writes to you: rebased, carry on";
+  expect((await ok("send", { sessionId: "sb", runId: "b2", text: note, mode: "boundary" })).queued).toBe(true);
+  await ok("answer", { sessionId: "sb", requestId: pending.requestId, decision: { behavior: "allow" } });
+  await until("the handed-over run", () => summary("sb")?.latestRun?.id === "b2" && summary("sb")?.latestRun?.status === "completed");
+  // The fake claude answers with the text it was sent.
+  const said = service.store.message("sb", "msg-b2")?.text ?? "";
+  expect(said.startsWith(`ok: ${note}`)).toBe(true);
+  expect(said).toContain("The user doesn't want to take this action right now");
+  expect(said).toContain("no person asked you to stop");
+  // The chat keeps the message as it was sent; only claude reads the note.
+  expect(service.store.message("sb", "b2")?.text).toBe(note);
+  // A message that starts a turn of its own skipped nothing: it goes as it is.
+  await ok("send", { sessionId: "sb", runId: "b3", text: note, mode: "boundary" });
+  await until("the next turn", () => summary("sb")?.latestRun?.id === "b3" && summary("sb")?.latestRun?.status === "completed");
+  expect(service.store.message("sb", "msg-b3")?.text).toBe(`ok: ${note}`);
+});
+
 test("a writer works in a worktree of its own, and its stop removes it once nothing would be lost", async () => {
   const launched = await ok("launch", {
     sessionId: "s2",
