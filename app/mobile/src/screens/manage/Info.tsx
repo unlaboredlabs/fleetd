@@ -352,6 +352,8 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
         <ListRow title="Machine" value={machine} />
         <ListRow title="Folder" value={tilde(p.workspaceRoot)} selectable />
         <ListRow title="Computer" onPress={() => navigation.navigate("Computer", { key })} />
+        {/* Its agents' screens: the live ones' pictures, the finished and ended ones (ScreenList.tsx); none is in the chat. */}
+        <ListRow title="Screens" onPress={() => navigation.navigate("ScreenList", { key })} />
       </ListSection>
 
       <CheckIn chatKey={key} live={live} />

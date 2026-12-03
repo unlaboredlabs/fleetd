@@ -1,5 +1,5 @@
-// A project's or agent's live screen on the phone, as plain logic: which screens a chat counts live (its strip over the
-// composer) and which it shows as cards in its thread, and what each says, who has control, where a touch on the shown frame lands in the frame's own pixels (through the pinch zoom),
+// A project's or agent's live screen on the phone, as plain logic: which screens a chat counts live (the mark in its
+// bar, and the sheet of their pictures it opens) and which few it shows as a card in its thread (one asking for the person now), and what each says, who has control, where a touch on the shown frame lands in the frame's own pixels (through the pinch zoom),
 // what a finger does to the page (a tap clicks, a drag scrolls, a touch held first presses and drags, as for a slider
 // or a press-and-hold captcha), what typing sends, and how often a frame is drawn. The hub's browser_watch,
 // browser_input and browser_control carry it (contracts browser.rs), as the desktop's live view does; nothing here
@@ -18,12 +18,12 @@ export const controlOf = (session: Pick<BrowserSession, "control"> | undefined, 
   return c === "human" ? "human" : c === "handing_back" ? "handing_back" : "agent";
 };
 
-/** A screen's card in its chat: one asking for the person first, then the rest, newest first. */
+/** A screen as the phone shows it: in the bar's sheet, and in its chat while it asks for the person. */
 export interface ScreenCard {
   readonly id: string;
-  /** When it opened: where its card stands in the thread. */
+  /** When it opened. */
   readonly at: string;
-  /** It has ended: its card stays in the thread, saying so. */
+  /** It has ended. */
   readonly ended: boolean;
   /** Its task finished: when the hub ends it, unless the task is woken again. */
   readonly closesAt?: string;
@@ -58,6 +58,24 @@ export const cardOf = (s: BrowserSession): ScreenCard => ({
 export const liveNow = (s: BrowserSession): boolean =>
   s.state === "live" && (s.closesAt === undefined || s.openedBy !== undefined || s.takeoverReason !== undefined || controlOf(s, undefined) !== "agent");
 
+/**
+ * Whether a screen has a card in its chat: only while its agent asks the person to take over (a captcha, a sign-in)
+ * and waits. Once the person took it, it was handed back or it ended, the card is gone, as every other screen's, old
+ * ones too: the live ones are in the bar's mark and its sheet (screens/ScreenCards.tsx), the rest on its agent's page
+ * and in the sheet.
+ */
+export const inChat = (s: BrowserSession): boolean => s.state === "live" && s.control === "agent" && s.takeoverReason !== undefined;
+
+/** A screen as a hub that keeps its ask sends it: `asked` (contracts BrowserSession) from its first request_takeover on. */
+type MaybeAsked = BrowserSession & { readonly asked?: { readonly at: string; readonly reason: string } };
+
+/** Where a screen's card stands in its thread: when it first asked (an older hub keeps no `asked`: when it opened). */
+const chatAt = (s: BrowserSession): string => (s as MaybeAsked).asked?.at ?? s.startedAt;
+
+/** The cards a chat's thread shows, where each stands (chatView.ts withScreens). */
+export const chatScreens = (sessions: readonly BrowserSession[] | undefined): { readonly id: string; readonly at: string }[] =>
+  (sessions ?? []).filter(inChat).map((s) => ({ id: s.sessionId, at: chatAt(s) }));
+
 /** The chats whose open screens include an agent's: read again as agents finish or are woken. */
 export const screensOfAgents = (screens: Readonly<Record<string, readonly BrowserSession[]>>): string[] =>
   Object.keys(screens).filter((key) => screens[key]!.some((s) => s.state === "live" && s.taskId !== undefined));
@@ -75,41 +93,35 @@ export const screenCards = (sessions: readonly BrowserSession[] | undefined): re
 export const finishedCards = (sessions: readonly BrowserSession[] | undefined): readonly ScreenCard[] =>
   (sessions ?? []).filter((s) => s.state === "live" && !liveNow(s)).map(cardOf);
 
+/** The screens that ended, the newest first: the sheet's last section, each one's agent's page has them too. */
+export const endedSessions = (sessions: readonly BrowserSession[] | undefined): BrowserSession[] =>
+  (sessions ?? []).filter((s) => s.state !== "live").sort((a, b) => Date.parse(b.endedAt ?? b.startedAt) - Date.parse(a.endedAt ?? a.startedAt));
+
+/** The widest a live screen's picture in the sheet grows: a narrow phone shows two a row, the iPhone Duo unfolded more. */
+export const THUMB_MAX = 240;
+
+/** How many pictures a row of the sheet holds at `width` points: at least two, more as they fit. */
+export const thumbColumns = (width: number): number => (width <= 0 ? 0 : Math.max(2, Math.ceil(width / THUMB_MAX)));
+
 /**
- * What a chat's bar says of its live screens (screens/ScreenCards.tsx ScreensLive), beside its title: how many, and
- * what a tap opens. Undefined with none. Nothing of them is pinned in the thread: each one's card is where it opened.
+ * What a chat's bar says of its live screens (screens/ScreenCards.tsx ScreensLive), beside its title: "4 live", with a
+ * warm dot while one asks for you (its card in the thread says why); a tap opens the sheet of their pictures. Undefined
+ * with none.
  */
 export interface Live {
   readonly count: number;
-  /** For VoiceOver: "Nova's browser", "3 screens live", "Nova needs you". */
-  readonly title: string;
-  readonly line: string;
-  /** One asks for you: the bar's mark says so, warm, and opens it. */
-  readonly asking: boolean;
-  /** The one it opens; undefined with several, where it opens their list. */
-  readonly opens: string | undefined;
+  /** How many ask for you now. */
+  readonly asking: number;
+  /** For VoiceOver: "4 live screens, 1 asking for you". */
+  readonly label: string;
 }
 
-export const liveOf = (cards: readonly ScreenCard[], who: string): Live | undefined => {
-  const first = cards[0];
-  if (first === undefined) return undefined;
+export const liveOf = (cards: readonly ScreenCard[]): Live | undefined => {
   const count = cards.length;
-  if (first.reason !== undefined || count === 1) {
-    const more = count - 1;
-    const line = first.reason ?? first.purpose;
-    return { count, title: cardTitle(first, who), line: more === 0 ? line : `${line} · ${String(more)} more`, asking: first.reason !== undefined, opens: first.id };
-  }
-  return { count, title: `${String(count)} screens live`, line: kindsLine(cards), asking: false, opens: undefined };
-};
-
-/** "4 browsers, iOS simulator": what the live screens are, the most first. */
-const kindsLine = (cards: readonly ScreenCard[]): string => {
-  const counts = new Map<ScreenCard["kind"], number>();
-  for (const c of cards) counts.set(c.kind, (counts.get(c.kind) ?? 0) + 1);
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([kind, n]) => (n === 1 ? KIND_WORD[kind] : `${String(n)} ${KIND_WORD[kind]}s`))
-    .join(", ");
+  if (count === 0) return undefined;
+  const asking = cards.filter((c) => c.reason !== undefined).length;
+  const live = `${String(count)} live ${count === 1 ? "screen" : "screens"}`;
+  return { count, asking, label: asking === 0 ? live : `${live}, ${String(asking)} asking for you` };
 };
 
 /** What a screen is, in a word: "browser", "Android emulator"… */

@@ -1,19 +1,25 @@
-// A chat's open screens, a sheet from its strip over the composer (ScreenCards.tsx): the ones live now, one asking for
-// you first, then those whose task finished and that stay open a while in case it's woken again. A row opens its live
-// view (Screen.tsx) once the sheet has gone.
+// A chat's screens, a sheet from the live mark beside its title (ScreenCards.tsx) or its Info: the ones live now as
+// pictures, a few a minute while the sheet shows (the hub's `screen_thumbs`), one asking for you first; then those
+// whose task finished and that stay open a while in case it's woken again; then the ended ones. A picture or a row
+// opens its live view (Screen.tsx), watching, with Take Over there, once the sheet has gone.
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { ScrollView, StyleSheet } from "react-native";
-import { bubbleTime } from "../chatView";
-import { useHub, type RootParams } from "../hubContext";
-import { cardTitle, finishedCards, screenCards, type ScreenCard } from "../screen";
-import { space, useTheme } from "../theme";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { bubbleTime, listTime } from "../chatView";
+import { useHub, useSession, type RootParams } from "../hubContext";
+import { cardOf, cardTitle, endedSessions, finishedCards, screenCards, thumbColumns, type ScreenCard } from "../screen";
+import { space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
+import { Icon } from "../ui/Icon";
 import { ListRow, ListSection } from "../ui/List";
+import { PRESSED_OPACITY } from "../ui/motion";
 import { SHEET_GONE_MS } from "./manage/arrival";
 import { sheetOptions } from "./manage/parts";
 import { ICON } from "./ScreenCards";
 import { useNow } from "./time";
+
+/** The most ended screens the sheet lists: the rest are on their agents' pages. */
+const ENDED_SHOWN = 8;
 
 export function ScreenList({ navigation, route }: NativeStackScreenProps<RootParams, "ScreenList">) {
   const t = useTheme();
@@ -21,18 +27,32 @@ export function ScreenList({ navigation, route }: NativeStackScreenProps<RootPar
   const { state, session } = useHub();
   const key = route.params.key;
   const who = state.projects?.[key]?.title ?? "Its agent";
-  const live = screenCards(state.screens[key]);
-  const finished = finishedCards(state.screens[key]);
+  const sessions = state.screens[key];
+  const live = screenCards(sessions);
+  const finished = finishedCards(sessions);
+  const ended = endedSessions(sessions).slice(0, ENDED_SHOWN);
+  const [width, setWidth] = useState(0);
+  const columns = thumbColumns(width);
 
   useLayoutEffect(() => navigation.setOptions(sheetOptions(t, () => navigation.goBack(), undefined)), [navigation, t]);
   useEffect(() => {
     void session.readScreens(key);
   }, [session, key]);
-  // The last one gone (ended, or its task finished with none left live), the list has nothing to say.
-  const any = live.length + finished.length > 0;
+  // The pictures come while the sheet shows and the app is in front.
   useEffect(() => {
-    if (!any && state.screens[key] !== undefined) navigation.goBack();
-  }, [any, key, navigation, state.screens]);
+    let release = AppState.currentState === "active" ? session.holdThumbs() : undefined;
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") release ??= session.holdThumbs();
+      else {
+        release?.();
+        release = undefined;
+      }
+    });
+    return () => {
+      sub.remove();
+      release?.();
+    };
+  }, [session]);
 
   // The sheet goes, then the live view comes (dismissing and presenting in one step crashes UIKit).
   const opened = useRef(false);
@@ -44,30 +64,102 @@ export function ScreenList({ navigation, route }: NativeStackScreenProps<RootPar
     setTimeout(() => navigation.navigate("Screen", { key, sessionId }), SHEET_GONE_MS);
   };
 
-  const row = (c: ScreenCard, finishedTask: boolean) => (
-    <ListRow
-      key={c.id}
-      icon={c.reason !== undefined ? "hand" : ICON[c.kind]}
-      title={cardTitle(c, who)}
-      detail={c.reason ?? c.purpose}
-      value={finishedTask ? (c.closesAt === undefined ? "Done" : `Until ${bubbleTime(c.closesAt, now)}`) : c.reason !== undefined ? "Asks you" : c.control === "human" ? "Yours" : "Live"}
-      valueDot={finishedTask ? t.tertiary : c.reason !== undefined ? t.warning : c.control === "human" ? t.accent : t.success}
-      onPress={() => open(c.id)}
-    />
-  );
+  const gap = space.md;
+  const tileWidth = columns === 0 ? 0 : (width - gap * (columns - 1)) / columns;
 
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: t.grouped }} contentContainerStyle={styles.list}>
-      {live.length === 0 ? null : <ListSection header="Live now">{live.map((c) => row(c, false))}</ListSection>}
+      <View style={styles.grid} onLayout={(e) => setWidth(Math.floor(e.nativeEvent.layout.width))}>
+        {live.length === 0 ? null : (
+          <>
+            <Text style={[type.footnote, styles.header, { color: t.secondary }]} accessibilityRole="header">
+              Live now
+            </Text>
+            <View style={[styles.tiles, { gap }]}>
+              {tileWidth > 0 ? live.map((c) => <Tile key={c.id} card={c} who={who} width={tileWidth} onOpen={() => open(c.id)} />) : null}
+            </View>
+          </>
+        )}
+      </View>
       {finished.length === 0 ? null : (
         <ListSection header="Task finished" footer="Their agents are done. Each stays open until the time it shows, in case its agent is woken again.">
-          {finished.map((c) => row(c, true))}
+          {finished.map((c) => (
+            <ListRow key={c.id} icon={ICON[c.kind]} title={cardTitle(c, who)} detail={c.purpose} value={c.closesAt === undefined ? "Done" : `Until ${bubbleTime(c.closesAt, now)}`} valueDot={t.tertiary} onPress={() => open(c.id)} />
+          ))}
         </ListSection>
       )}
+      {ended.length === 0 ? null : (
+        <ListSection header="Ended" footer="Each agent's page lists its screens; their recordings play in the desktop app, under Screens.">
+          {ended.map((s) => {
+            const c = cardOf(s);
+            return <ListRow key={c.id} icon={ICON[c.kind]} title={c.purpose} detail={cardTitle(c, who)} value={listTime(s.endedAt ?? s.startedAt, now)} onPress={() => open(c.id)} />;
+          })}
+        </ListSection>
+      )}
+      {live.length + finished.length + ended.length === 0 && sessions !== undefined ? <Text style={[type.subhead, styles.none, { color: t.secondary }]}>No screens yet</Text> : null}
     </ScrollView>
+  );
+}
+
+/** A live screen's picture, its title and what it's for; warm while it asks for you. */
+const Tile = memo(function Tile({ card, who, width, onOpen }: { card: ScreenCard; who: string; width: number; onOpen: () => void }) {
+  const t = useTheme();
+  const thumb = useThumb(card.id);
+  const asking = card.reason !== undefined;
+  const yours = card.control === "human";
+  const state = asking ? "Needs you" : yours ? "Yours" : card.control === "handing_back" ? "Handed back" : "Live";
+  const title = cardTitle(card, who);
+  const line = card.reason ?? card.purpose;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${title}. ${line}. ${state}`}
+      accessibilityHint={asking ? "Opens the screen to take it over" : "Opens the screen to watch it"}
+      onPress={onOpen}
+      style={({ pressed }) => [{ width }, pressed && styles.pressed]}
+    >
+      <View style={[styles.picture, { height: Math.round(width * PICTURE_ASPECT), backgroundColor: t.fillQuiet, borderColor: asking ? t.warning : t.separator }, asking && styles.asking]}>
+        {thumb === undefined ? (
+          <Icon name={asking ? "hand" : ICON[card.kind]} size={24} color={asking ? t.warning : t.secondary} />
+        ) : (
+          <Image source={{ uri: `data:image/jpeg;base64,${thumb}` }} style={StyleSheet.absoluteFill} resizeMode="contain" accessibilityIgnoresInvertColors />
+        )}
+      </View>
+      <View style={styles.tileTitle}>
+        {asking ? <Icon name="hand" size={12} color={t.warning} weight="semibold" /> : <View style={[styles.dot, { backgroundColor: yours ? t.accent : t.success }]} />}
+        <Text style={[type.footnote, styles.strong, { color: t.label }]} numberOfLines={1}>
+          {title}
+        </Text>
+      </View>
+      <Text style={[type.caption, { color: asking ? t.label : t.secondary }]} numberOfLines={2}>
+        {line}
+      </Text>
+    </Pressable>
+  );
+});
+
+/** A picture's box, height to width: a page's, with a phone's shown whole inside it. */
+const PICTURE_ASPECT = 0.75;
+
+/** A screen's newest picture (base64 JPEG), once the hub sent one; drawn again as each new one comes. */
+function useThumb(sessionId: string): string | undefined {
+  const session = useSession();
+  return useSyncExternalStore(
+    (change) => session.onThumbs(change),
+    () => session.thumbOf(sessionId)?.jpegB64,
   );
 }
 
 const styles = StyleSheet.create({
   list: { paddingBottom: space.xl },
+  grid: { marginHorizontal: space.lg, marginTop: space.lg },
+  header: { paddingHorizontal: space.lg, paddingBottom: 7 },
+  tiles: { flexDirection: "row", flexWrap: "wrap", rowGap: space.lg, marginBottom: space.lg },
+  picture: { borderRadius: 12, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", alignItems: "center", justifyContent: "center" },
+  asking: { borderWidth: 2 },
+  tileTitle: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: space.sm, marginBottom: 2 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  strong: { fontWeight: "600", flexShrink: 1 },
+  none: { textAlign: "center", marginTop: space.xl },
+  pressed: { opacity: PRESSED_OPACITY },
 });
