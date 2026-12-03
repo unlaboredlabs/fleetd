@@ -1724,7 +1724,7 @@ export type ScreenDownload = {
   name: string;
 };
 
-/** When a screen's agent first asked the person to take it over, and why it asked last. */
+/** When a screen's agent began its latest ask for the person to take it over, and why it asked last. */
 export type BrowserAsk = {
   at: Timestamp;
   reason: string;
@@ -1735,9 +1735,10 @@ export type BrowserSession = {
   /** Light or dark, on a phone screen whose device has the setting (an iOS simulator's); absent where it can't. */
   appearance?: ScreenAppearance;
   /**
-   * The person was asked to take it over (`request_takeover`): when first, and why (the latest reason). Kept for the
-   * screen's life, through a takeover and its end: while it asks, the chat shows its card where it first asked.
-   * Absent while it never asked, and from older hubs.
+   * The person was asked to take it over (`request_takeover`): when this ask began, and why (the latest reason). Asking
+   * again while it still asks keeps the time; a new ask, after the person took it and handed it back, starts it anew.
+   * Kept for the screen's life, through a takeover and its end: while it asks, the chat shows its card where this ask
+   * began. Absent while it never asked, and from older hubs.
    */
   asked?: BrowserAsk;
   /**

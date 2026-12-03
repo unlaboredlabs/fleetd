@@ -230,9 +230,11 @@ function takeover(hub: Hub, caller: LeadCaller, call: BrowserTakeoverCall) {
   const session = own(hub, caller, id);
   if (!session) throw new ToolError("not_found", `No browser session ${id}.`);
   if (session.state !== "live") throw invalid(`Browser session ${id} is ${session.state}: nobody can take it over.`);
-  // Kept past the takeover and the screen's end (contracts `asked`): while it asks, its card in the chat stands where
-  // it first asked.
-  const asked = { at: session.asked?.at ?? isoMs(hub.clock.now()), reason: call.reason };
+  // Kept past the takeover and the screen's end (contracts `asked`). Asking again while it still asks keeps when that
+  // ask began, so its card in the chat stays put; a new ask (the first, or after the person took it and handed it
+  // back) begins now, so its card comes under the latest messages, where the person reads.
+  const at = session.takeoverReason !== undefined && session.asked !== undefined ? session.asked.at : isoMs(hub.clock.now());
+  const asked = { at, reason: call.reason };
   if (session.control === "agent") saveAsking(hub, { ...session, takeoverReason: call.reason, asked });
   return { sessionId: session.sessionId, state: session.state };
 }
