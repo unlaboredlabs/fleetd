@@ -4,8 +4,12 @@
 // JPEG, or as a PNG where any pixel is clear. One already that small, one whose shrunk copy isn't smaller than the
 // file, one that won't decode, and anything else (a GIF, which may move) come as themselves. Bun.Image does the decode,
 // resize and encode on a worker thread (libjpeg-turbo, libspng, libwebp), so no Rust helper is needed for it.
+// Each preview is made once and kept beside the file (attachments.ts `keptPreview`), so a chat shown again reads it from disk; an image's
+// size is read from its header as it is stored (`sizeOf`), so the apps keep its box before the preview has come.
+import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import type { AttachmentMime, KnownAttachmentMime } from "../../shared/contracts.ts";
+import { isImage } from "./mime.ts";
 
 /** A picture wider or taller than this isn't decoded for a preview. */
 const SOURCE_MAX_PX = 12_000;
@@ -39,6 +43,23 @@ export class Turns {
  * rest wait their turn rather than hold gigabytes on a small hub.
  */
 export const TURNS = new Turns(2);
+
+/** How much of a file `sizeOf` reads: past a JPEG's EXIF (64 KiB at most) and any other segments before its frame. */
+export const SIZE_HEAD = 256 * 1024;
+
+/** An image's width and height in pixels, upright as its EXIF says, from its first bytes; undefined for anything else or a header that won't read. */
+export async function sizeOf(head: Uint8Array, mime: AttachmentMime): Promise<{ width: number; height: number } | undefined> {
+  if (!isImage(mime)) return undefined;
+  try {
+    const { width, height } = await new Bun.Image(head, { autoOrient: true }).metadata();
+    return Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 ? { width, height } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Where file `sha256`'s previews are kept, one per side asked: `<attachments>/previews/<sha256>/<side>`. */
+export const previewsOf = (root: string, sha256: string) => join(root, "previews", sha256);
 
 /** The picture in `bytes` shrunk to at most `side` pixels a side, and its type; undefined when the file itself is the better answer. */
 export async function shrink(

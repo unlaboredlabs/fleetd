@@ -203,6 +203,11 @@ import m199 from "../hub/store/migrations/202612011300_review_metrics.sql" with 
 import m200 from "../hub/store/migrations/202612011301_review_level.sql" with { type: "text" };
 import m201 from "../hub/store/migrations/202612011310_review_panel.sql" with { type: "text" };
 import m202 from "../hub/store/migrations/202612030234_mcp_failed_tests.sql" with { type: "text" };
+import m203 from "../hub/store/migrations/202612030530_events_thread_runs.sql" with { type: "text" };
+import m204 from "../hub/store/migrations/202612030531_chat_memory_lines.sql" with { type: "text" };
+import m205 from "../hub/store/migrations/202612030532_list_indexes.sql" with { type: "text" };
+import m206 from "../hub/store/migrations/202612030533_changes_in_train.sql" with { type: "text" };
+import m207 from "../hub/store/migrations/202612031000_attachment_sizes.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -408,4 +413,9 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612011301_review_level", sql: m200 },
   { name: "202612011310_review_panel", sql: m201 },
   { name: "202612030234_mcp_failed_tests", sql: m202 },
+  { name: "202612030530_events_thread_runs", sql: m203 },
+  { name: "202612030531_chat_memory_lines", sql: m204 },
+  { name: "202612030532_list_indexes", sql: m205 },
+  { name: "202612030533_changes_in_train", sql: m206 },
+  { name: "202612031000_attachment_sizes", sql: m207 },
 ];

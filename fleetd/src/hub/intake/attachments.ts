@@ -46,7 +46,34 @@ import { store as hubStore } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { type Chunks, concat, DOCX, fits, isImage, kind, mimeOf, named, PPTX, reencode, TEXT_HEAD, textPlan, XLSX } from "./mime.ts";
 import { officeText } from "./office.ts";
-import { shrink, TURNS } from "./preview.ts";
+import { previewsOf, shrink, SIZE_HEAD, sizeOf, TURNS } from "./preview.ts";
+
+/** The preview of file `sha256` at `side` made before, if any; its type is in its first bytes. */
+async function keptPreview(root: string, sha256: string, side: number): Promise<{ bytes: Uint8Array; mime: KnownAttachmentMime } | undefined> {
+  const file = Bun.file(join(previewsOf(root, sha256), String(side)));
+  let bytes: Uint8Array;
+  try {
+    bytes = await file.bytes();
+  } catch {
+    return undefined;
+  }
+  const mime = bytes[0] === 0x89 && bytes[1] === 0x50 ? "image/png" : bytes[0] === 0xff && bytes[1] === 0xd8 ? "image/jpeg" : undefined;
+  return mime ? { bytes, mime } : undefined;
+}
+
+/** Keeps a preview just made for `keptPreview`; one that can't be written is made again next time. */
+async function keepPreview(root: string, sha256: string, side: number, bytes: Uint8Array): Promise<void> {
+  const at = previewsOf(root, sha256);
+  const tmp = join(at, `.${String(side)}.${crypto.randomUUID()}.part`);
+  try {
+    mkdirSync(at, { recursive: true });
+    await Bun.write(tmp, bytes);
+    renameSync(tmp, join(at, String(side)));
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    console.error(`preview not kept: ${error}`);
+  }
+}
 
 /** Unreferenced uploads older than this are deleted. */
 const UNUSED_TTL_MS = 24 * 3600 * 1000;
@@ -55,7 +82,16 @@ export const PIECES_TTL_MS = 3600 * 1000;
 /** How many files the chat's Artifacts tab lists (fleetd-contracts artifacts.rs `CHAT_FILES_LISTED`). */
 const CHAT_FILES_LISTED = 200;
 
-type Row = { sha256: string; name: string; mime: string; bytes: number; by: string };
+type Row = { sha256: string; name: string; mime: string; bytes: number; by: string; width: number | null; height: number | null };
+
+/** An image's width and height as its row keeps them, when it does. */
+const sizeIn = (r: { width: number | null; height: number | null }) => (r.width !== null && r.height !== null ? { width: r.width, height: r.height } : {});
+
+/** A file's bytes and the previews made of it, gone once no row names it. */
+function forget(root: string, sha256: string): void {
+  rmSync(join(root, sha256), { force: true });
+  rmSync(previewsOf(root, sha256), { recursive: true, force: true });
+}
 
 export const dir = (hub: Hub) => dirIn(hub.config.home);
 /** `dir` under the hub home `home`. */
@@ -398,12 +434,13 @@ export async function store(
     )
     .all(now - UNUSED_TTL_MS);
   const used = c.query<{ one: number }, [string]>("SELECT 1 AS one FROM attachments WHERE sha256 = ? LIMIT 1");
-  for (const { sha256 } of stale) if (!used.get(sha256)) rmSync(join(root, sha256), { force: true });
+  for (const { sha256 } of stale) if (!used.get(sha256)) forget(root, sha256);
+  const size = isImage(mime) ? await sizeOf(await Bun.file(path).slice(0, SIZE_HEAD).bytes(), mime) : undefined;
   const row = c
-    .query<{ n: number }, [string, string, string, number, string, number]>(
-      "INSERT INTO attachments (sha256, name, mime, bytes, by, created_ms) VALUES (?, ?, ?, ?, ?, ?) RETURNING n",
+    .query<{ n: number }, [string, string, string, number, string, number, number | null, number | null]>(
+      "INSERT INTO attachments (sha256, name, mime, bytes, by, created_ms, width, height) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING n",
     )
-    .get(sha, named(mime, name), mime, len, by, now);
+    .get(sha, named(mime, name), mime, len, by, now, size?.width ?? null, size?.height ?? null);
   return { attachmentId: `F${row?.n}`, bytes: len, sha256: sha };
 }
 
@@ -449,6 +486,7 @@ export async function get(hub: Hub, caller: Caller, input: AttachmentGetInput): 
     offset = at;
   } else {
     const side = input.maxSide;
+    const made = side === undefined ? undefined : await keptPreview(dir(hub), r.sha256, side);
     const read = async () => {
       let whole: Uint8Array;
       try {
@@ -458,13 +496,20 @@ export async function get(hub: Hub, caller: Caller, input: AttachmentGetInput): 
       }
       return { whole, shrunk: side === undefined ? undefined : await shrink(whole, mime, side) };
     };
-    const { whole, shrunk } = side === undefined ? await read() : await TURNS.run(read);
-    if (whole.length > ATTACHMENT_MAX_BYTES) throw gone();
-    if (shrunk) {
-      bytes = shrunk.bytes;
-      as = shrunk.mime;
+    if (made) {
+      bytes = made.bytes;
+      as = made.mime;
       preview = true;
-    } else bytes = whole;
+    } else {
+      const { whole, shrunk } = side === undefined ? await read() : await TURNS.run(read);
+      if (whole.length > ATTACHMENT_MAX_BYTES) throw gone();
+      if (shrunk && side !== undefined) {
+        bytes = shrunk.bytes;
+        as = shrunk.mime;
+        preview = true;
+        await keepPreview(dir(hub), r.sha256, side, shrunk.bytes);
+      } else bytes = whole;
+    }
   }
   return {
     attachmentId: id,
@@ -558,13 +603,13 @@ export function refs(hub: Hub, ids: readonly AttachmentId[]): AttachmentRef[] {
   return ids.flatMap((id) => {
     const r = row(hub, id);
     const mime = r && mimeOf(r.mime);
-    return r && mime ? [{ attachmentId: id, name: line(r.name), mime, bytes: r.bytes }] : [];
+    return r && mime ? [{ attachmentId: id, name: line(r.name), mime, bytes: r.bytes, ...sizeIn(r) }] : [];
   });
 }
 
 function row(hub: Hub, id: AttachmentId): Row | undefined {
   return (
-    hub.db.conn.query<Row, [number]>("SELECT sha256, name, mime, bytes, by FROM attachments WHERE n = ?").get(numberOf(id)) ?? undefined
+    hub.db.conn.query<Row, [number]>("SELECT sha256, name, mime, bytes, by, width, height FROM attachments WHERE n = ?").get(numberOf(id)) ?? undefined
   );
 }
 
@@ -596,7 +641,7 @@ export async function take(hub: Hub, caller: Caller, id: AttachmentId): Promise<
   const c = hub.db.conn;
   const gone = c.query("DELETE FROM attachments WHERE n = ? AND workstream_id IS NULL AND project IS NULL").run(numberOf(id)).changes;
   const used = c.query("SELECT 1 FROM attachments WHERE sha256 = ? LIMIT 1").get(r.sha256);
-  if (gone > 0 && !used) rmSync(path, { force: true });
+  if (gone > 0 && !used) forget(dir(hub), r.sha256);
   return { bytes, mime: r.mime };
 }
 
@@ -647,8 +692,8 @@ export function show(c: Database, r: ProjectRef, parts: ChatPart[] | undefined):
   if (!parts) return undefined;
   const key = projectKey(r);
   const lead = leadBy(r);
-  const lookup = c.query<{ name: string; mime: string; bytes: number }, [number, string, string, string, string]>(
-    `SELECT a.name, a.mime, a.bytes FROM attachments a
+  const lookup = c.query<{ name: string; mime: string; bytes: number; width: number | null; height: number | null }, [number, string, string, string, string]>(
+    `SELECT a.name, a.mime, a.bytes, a.width, a.height FROM attachments a
      LEFT JOIN workstreams w ON w.n = CAST(substr(a.workstream_id, 2) AS INTEGER)
      WHERE a.n = ?1 AND (a.project = ?2 OR (a.project IS NULL AND a.by = ?3)
        OR (w.machine_id = ?4 AND w.project_id = ?5))`,
@@ -667,9 +712,10 @@ export function show(c: Database, r: ProjectRef, parts: ChatPart[] | undefined):
       }
       mark.run(key, n);
       const mime = mimeOf(found.mime);
-      const { mime: _was, ...media } = block;
+      const { mime: _was, width: _w, height: _h, ...media } = block;
       const kindNow = block.kind === "image" && !(mime && isImage(mime)) ? "file" : block.kind;
-      out.push({ ...part, block: { ...media, kind: kindNow, name: line(found.name), ...(mime ? { mime } : {}), bytes: found.bytes } });
+      const size = kindNow === "image" ? sizeIn(found) : {};
+      out.push({ ...part, block: { ...media, kind: kindNow, name: line(found.name), ...(mime ? { mime } : {}), bytes: found.bytes, ...size } });
       continue;
     }
     out.push(part);

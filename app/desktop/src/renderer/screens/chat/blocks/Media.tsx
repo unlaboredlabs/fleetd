@@ -8,6 +8,7 @@ import { useToolQuery } from "../../../src/data/react";
 import { useSeen } from "../../live";
 import { cx, Text } from "../../../ui";
 import { useBlockProject } from "../actions";
+import { imageFit } from "../attachments";
 import { useOpenImage } from "../viewing";
 import { Picture } from "../picture";
 import b from "./blocks.module.css";
@@ -36,6 +37,19 @@ export function Checklist({ list }: { list: ChecklistBlock }) {
   );
 }
 
+/** The box an image block fits in: blocks.module.css .media's widest and .mediaItem's tallest. */
+const MEDIA_MAX = { width: 420, height: 320 } as const;
+
+/**
+ * An image block's box before its preview comes, when the hub says the picture's size: the size the picture will
+ * take, narrowed with the chat and keeping its shape, so nothing below it moves as it comes.
+ */
+const waitBox = (media: AttachmentBlock) => {
+  if (media.width === undefined || media.height === undefined) return undefined;
+  const fit = imageFit(media.width, media.height, 1, MEDIA_MAX);
+  return { width: fit.width, height: "auto", maxWidth: "100%", aspectRatio: `${String(fit.width)} / ${String(fit.height)}` };
+};
+
 export function Media({ media, clip }: { media: AttachmentBlock; clip: boolean }) {
   const project = useBlockProject();
   const open = useOpenImage();
@@ -48,7 +62,7 @@ export function Media({ media, clip }: { media: AttachmentBlock; clip: boolean }
   return (
     <figure className={b.media} data-block={clip ? "clip" : "image"}>
       {src === undefined ? (
-        <div ref={box} className={b.mediaWait} aria-busy={!got.isError} aria-label={got.isError ? undefined : "Loading the picture"}>
+        <div ref={box} className={b.mediaWait} style={clip ? undefined : waitBox(media)} aria-busy={!got.isError} aria-label={got.isError ? undefined : "Loading the picture"}>
           {got.isError ? (
             <Text size="xs" tone="quiet">
               Couldn’t load this.

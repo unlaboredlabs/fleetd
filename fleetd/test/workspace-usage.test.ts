@@ -230,6 +230,16 @@ test("what is new counts at the next read, and an approval waiting since long ag
   const last = await call(kit, 7);
   expect(last.total.approvals).toBe(first.total.approvals + 4);
   expect(last.now.waiting).toBe(first.now.waiting);
+  // An agent failing counts at the next read; retried, it counts no more; failing again, it counts once.
+  const task = c.query<{ n: number }, []>("SELECT n FROM tasks WHERE state != 'failed' ORDER BY n DESC LIMIT 1").get()!.n;
+  const fail = () =>
+    c.query("UPDATE tasks SET state = 'failed', data = json_set(data, '$.endedAt', ?2) WHERE n = ?1").run(task, new Date(kit.now - 100).toISOString());
+  fail();
+  expect((await call(kit, 7)).total.failed).toBe(last.total.failed + 1);
+  c.query("UPDATE tasks SET state = 'running' WHERE n = ?1").run(task);
+  expect((await call(kit, 7)).total.failed).toBe(last.total.failed);
+  fail();
+  expect((await call(kit, 7)).total.failed).toBe(last.total.failed + 1);
 });
 
 test("only the workspace's owners and admins may read it", async () => {
@@ -252,8 +262,13 @@ test("a year of a busy workspace's history folds once, and each period then read
   while (kit.hub.db.transaction((c) => fold(c))) {}
   // Folded: a fold now has nothing left to read.
   const facts = kit.hub.db.all<{ n: number }>("SELECT COUNT(*) AS n FROM usage_facts")[0]!.n;
+  const written = () => kit.hub.db.conn.query<{ n: number }, []>("SELECT total_changes() AS n").get()!.n;
+  const before = written();
   expect(kit.hub.db.transaction((c) => fold(c))).toBe(false);
   expect(kit.hub.db.all<{ n: number }>("SELECT COUNT(*) AS n FROM usage_facts")[0]!.n).toBe(facts);
+  // Nor writes more than its two request cursors: the failed agents and stopped orders, read whole each time, are
+  // written only as they change, not again at every read of the page.
+  expect(written() - before).toBeLessThanOrEqual(2);
   // Fast however long the history: each of the read's queries finds its rows through an index (on time, or the
   // period's days), and none reads a whole table.
   const plans: string[] = [];

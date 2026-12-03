@@ -35,7 +35,7 @@ import { prompts } from "../prompts/store.ts";
 import * as repos from "../repos/store.ts";
 import { type Grant, priorityOf, type SlotRequest, slots } from "../slots/index.ts";
 import { unreadLines } from "../steer/dm.ts";
-import { events, type NewEvent } from "../store/events.ts";
+import { events, type NewEvent, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { OUTPUT_TAIL_MAX } from "../work/landing_rules.ts";
@@ -83,7 +83,7 @@ import {
   taskWaitingLines,
 } from "./render.ts";
 import { resolveProfile } from "./resolve.ts";
-import { clockTime, END_EVENTS, list, ORPHAN_MS, pausedLines, RUN_EVENTS, renderSummary, storedEvent, syntheticEnd, type Unowned } from "./sweep.ts";
+import { clockTime, list, ORPHAN_MS, pausedLines, RUN_EVENTS, renderSummary, storedEvent, syntheticEnd, type Unowned } from "./sweep.ts";
 import { requestId, StartError, withPending } from "./launch.ts";
 
 /** Who asks: the project's lead, as the lead-call handler attributes it. */
@@ -2684,13 +2684,13 @@ export class Tasks {
   private endEvent(thread: ThreadRef, run: string | undefined): HubEvent | undefined {
     if (run === undefined) return undefined;
     const row = this.db
-      .query<{ seq: number; data: string }, [string, string, string, string]>(
+      .query<{ seq: number; data: string }, [string, string, string]>(
         `SELECT seq, data FROM events
-         WHERE type IN (SELECT value FROM json_each(?1)) AND machine_id = ?2
-           AND json_extract(data, '$.threadId') = ?3 AND json_extract(data, '$.data.runId') = ?4
+         WHERE ${THREAD_END_TYPES_SQL} AND machine_id = ?1
+           AND json_extract(data, '$.threadId') = ?2 AND json_extract(data, '$.data.runId') = ?3
          ORDER BY seq LIMIT 1`,
       )
-      .get(JSON.stringify(END_EVENTS), thread.machineId, thread.threadId, run);
+      .get(thread.machineId, thread.threadId, run);
     return row ? storedEvent(row.seq, row.data) : undefined;
   }
 

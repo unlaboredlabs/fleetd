@@ -1,7 +1,7 @@
 // The screen host: which component each route shows, so the router stays the one place routes meet screens.
-import { lazy, Suspense, type ReactNode } from "react";
+import { lazy, memo, Suspense, type ReactNode } from "react";
 import { preloadable, preloadWhenIdle } from "../../ui";
-import type { Screen } from "./routes";
+import { toHash, type Screen } from "./routes";
 import { ChatScreen } from "../chat";
 // Small, and in the title row of both its tabs: not a chunk of its own.
 import { FactoryTabs } from "../factory/FactoryTabs";
@@ -56,9 +56,22 @@ export const screenPart = (screen: Screen): { key: string; words: string } => {
   }
 };
 
-export function ScreenHost({ screen }: { screen: Screen }) {
-  return <Loading>{screenFor(screen)}</Loading>;
-}
+/**
+ * The screen the route names. Drawn again only when the screen changes, not the panel's view beside it (a project's
+ * `panel`, which only the panel reads): a tab or an agent opened in the panel never draws the chat again.
+ */
+export const ScreenHost = memo(
+  function ScreenHost({ screen }: { screen: Screen }) {
+    return <Loading>{screenFor(screen)}</Loading>;
+  },
+  (a, b) => a.screen === b.screen || toHash(withoutPanel(a.screen)) === toHash(withoutPanel(b.screen)),
+);
+
+const withoutPanel = (screen: Screen): Screen => {
+  if (screen.id !== "project" || screen.panel === undefined) return screen;
+  const { panel: _panel, ...chat } = screen;
+  return chat;
+};
 
 function screenFor(screen: Screen): ReactNode {
   switch (screen.id) {

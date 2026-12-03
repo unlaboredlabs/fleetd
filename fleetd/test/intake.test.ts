@@ -2,7 +2,7 @@
 // previews, Office text, and the chat_file lead call against a fake node (crates/fleetd/src/hub/intake's tests and
 // chat_image_tests.rs).
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import type { Hub } from "../src/hub/api/hub.ts";
@@ -237,6 +237,32 @@ test("an image comes as its preview when asked; a small one, a PDF and a read wi
   expect([pdf.preview, pdf.mime]).toEqual([undefined, "application/pdf"]);
 });
 
+test("an image's upright size is kept as it is stored and comes on its ref; a preview is made once and read from disk after", async () => {
+  const { hub } = rig();
+  const upload = async (bytes: Uint8Array | string, name: string, mime: string) =>
+    (await put(hub, me, { name, mime, dataB64: b64(bytes) })).attachmentId;
+  const shot = await upload(png(1600, 1000, noisy), "shot.png", "image/png");
+  // A photo whose EXIF says it was turned 90°: it stands as shown.
+  const jpeg = await new Bun.Image(png(1200, 400, noisy)).jpeg({ quality: 80 }).bytes();
+  const tiff = [0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0];
+  const exif = [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff];
+  const app1 = [0xff, 0xe1, ((exif.length + 2) >> 8) & 0xff, (exif.length + 2) & 0xff, ...exif];
+  const photo = await upload(Buffer.concat([jpeg.subarray(0, 2), Buffer.from(app1), jpeg.subarray(2)]), "photo.jpg", "image/jpeg");
+  const doc = await upload("%PDF-1.7 a page", "doc.pdf", "application/pdf");
+  const junk = await upload(Buffer.from("\x89PNG\r\n\x1a\nnot really", "latin1"), "junk.png", "image/png");
+  const sizes = refs(hub, [shot, photo, doc, junk]).map((r) => [r.attachmentId, r.width, r.height]);
+  expect(sizes).toEqual([[shot, 1600, 1000], [photo, 400, 1200], [doc, undefined, undefined], [junk, undefined, undefined]]);
+
+  const first = await get(hub, me, { projectRef: app, attachmentId: shot, maxSide: 720 });
+  expect([first.preview, first.mime]).toEqual([true, "image/jpeg"]);
+  const sha = hub.db.conn.query<{ sha256: string }, [number]>("SELECT sha256 FROM attachments WHERE n = ?").get(Number(shot.slice(1)))!.sha256;
+  expect(existsSync(join(dir(hub), "previews", sha, "720"))).toBe(true);
+  // Kept: the next read is the same bytes, with no decode of the file (gone here, so a decode would fail).
+  rmSync(join(dir(hub), sha));
+  const again = await get(hub, me, { projectRef: app, attachmentId: shot, maxSide: 720 });
+  expect([again.preview, again.mime, again.dataB64 === first.dataB64]).toEqual([true, "image/jpeg", true]);
+});
+
 test("previews: a picture with clear pixels stays a PNG; small, GIF and junk come as themselves; EXIF turns a photo upright", async () => {
   const clear = png(2000, 400, (x, y) => [...noisy(x, y).slice(0, 3), x < 100 ? 0 : 255], true);
   const c = await shrink(clear, "image/png", 500);
@@ -355,7 +381,7 @@ test("a lead and a task put a PNG in the chat; a lead message's block shows it, 
   expect(node.reads).toContain("task-1:out/ui.png");
   // Shown in a lead message: its name, type and size filled in, and the file the project's.
   const parts = show(hub.db.conn, app, [imageBlock(mine.attachmentId), { start: 10, end: 12 }]);
-  expect(parts?.[0]?.block).toEqual({ v: 1, kind: "image", attachmentId: mine.attachmentId, caption: "the new header", name: "shot.png", mime: "image/png", bytes: shot.length });
+  expect(parts?.[0]?.block).toEqual({ v: 1, kind: "image", attachmentId: mine.attachmentId, caption: "the new header", name: "shot.png", mime: "image/png", bytes: shot.length, width: 40, height: 30 });
   const read = await get(hub, them, { projectRef: app, attachmentId: mine.attachmentId });
   expect(Buffer.compare(unb64(read.dataB64), shot)).toBe(0);
   expect(ofChat(hub, app).map((f) => f.attachmentId)).toEqual([mine.attachmentId]);

@@ -1,6 +1,8 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ATTACHMENT_GC_MS, createDataLayer, type HubApi } from "./queries";
+import { ATTACHMENT_GC_MS, createDataLayer, PREVIEW_GC_MS, SCREEN_GC_MS, type HubApi } from "./queries";
+import { createPreviews } from "./previews";
+import { mapDisk } from "./previews.test-util";
 import { card, event, live, snapshot } from "./fixtures.test-util";
 import type { HubFrame } from "../../../shared/hub";
 
@@ -175,6 +177,107 @@ describe("data layer", () => {
     await vi.advanceTimersByTimeAsync(ATTACHMENT_GC_MS + 1);
     expect(layer.queryClient.getQueryData(file)).toBeUndefined();
     expect(layer.queryClient.getQueryData(status)).toBeDefined();
+  });
+
+  it("shows a picture's preview kept on disk without asking the hub, keeps a new one, and never a file itself", async () => {
+    const fake = fakeHub();
+    const { disk, rows } = mapDisk();
+    const layer = createDataLayer({ ...fake.hub, previews: createPreviews(disk) });
+    layer.start();
+    fake.send(live());
+    fake.send(snapshot(1));
+    layer.store.setState({ me: "p1" });
+    const projectRef = { machineId: "devbox", projectId: "p1" };
+    const preview = { attachmentId: "F1", name: "shot.png", mime: "image/jpeg", bytes: 900_000, dataB64: "AAAA", preview: true };
+    const first = layer.queryClient.query(layer.toolQuery("attachment_get", { projectRef, attachmentId: "F1", maxSide: 720 }));
+    await vi.waitFor(() => expect(fake.answers).toHaveLength(1));
+    fake.answers[0]?.(preview);
+    await first;
+    await vi.waitFor(() => expect(rows.size).toBe(1));
+    // The file itself, whole or in pieces, stays off the disk.
+    const whole = layer.queryClient.query(layer.toolQuery("attachment_get", { projectRef, attachmentId: "F1" }));
+    await vi.waitFor(() => expect(fake.answers).toHaveLength(2));
+    fake.answers[1]?.({ attachmentId: "F1", name: "shot.png", mime: "image/png", bytes: 3, dataB64: "AAAA" });
+    await whole;
+    expect(rows.size).toBe(1);
+    // The app opened again: the same preview comes from the disk, with no call.
+    const next = fakeHub();
+    const reopened = createDataLayer({ ...next.hub, previews: createPreviews(disk) });
+    reopened.start();
+    next.send(live());
+    next.send(snapshot(1));
+    reopened.store.setState({ me: "p1" });
+    expect(await reopened.queryClient.query(reopened.toolQuery("attachment_get", { projectRef, attachmentId: "F1", maxSide: 720 }))).toEqual(preview);
+    expect(next.calls).toEqual([]);
+    // Another person on the same hub reads their own.
+    reopened.store.setState({ me: "p2" });
+    void reopened.queryClient.query(reopened.toolQuery("attachment_get", { projectRef, attachmentId: "F1", maxSide: 1024 }));
+    await vi.waitFor(() => expect(next.calls).toEqual(["attachment_get"]));
+    // Forget: every kept preview goes.
+    next.send({ t: "state", state: { phase: "unpaired" } });
+    await vi.waitFor(() => expect(rows.size).toBe(0));
+  });
+
+  it("keeps a preview in memory long after it leaves the screen, while the file itself goes soon", async () => {
+    vi.useFakeTimers();
+    const fake = fakeHub();
+    const layer = createDataLayer(fake.hub);
+    layer.start();
+    fake.send(live());
+    fake.send(snapshot(1));
+    const projectRef = { machineId: "devbox", projectId: "p1" };
+    const shown = [
+      new QueryObserver(layer.queryClient, layer.toolQuery("attachment_get", { projectRef, attachmentId: "F1", maxSide: 720 })),
+      new QueryObserver(layer.queryClient, layer.toolQuery("attachment_get", { projectRef, attachmentId: "F1" })),
+    ];
+    const stop = shown.map((o) => o.subscribe(() => undefined));
+    await vi.advanceTimersByTimeAsync(0);
+    fake.answers[0]?.({ dataB64: "AAAA", preview: true });
+    fake.answers[1]?.({ dataB64: "AAAAAAAA" });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const s of stop) s();
+    await vi.advanceTimersByTimeAsync(ATTACHMENT_GC_MS + 1);
+    expect(layer.queryClient.getQueryData(["call", "attachment_get", { projectRef, attachmentId: "F1", maxSide: 720 }])).toBeDefined();
+    expect(layer.queryClient.getQueryData(["call", "attachment_get", { projectRef, attachmentId: "F1" }])).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(PREVIEW_GC_MS);
+    expect(layer.queryClient.getQueryData(["call", "attachment_get", { projectRef, attachmentId: "F1", maxSide: 720 }])).toBeUndefined();
+  });
+
+  it("shows Usage's and the Factory's last answer when their screen opens again, Usage read again behind it", async () => {
+    vi.useFakeTimers();
+    const fake = fakeHub();
+    const layer = createDataLayer(fake.hub);
+    layer.start();
+    fake.send(live());
+    fake.send(snapshot(1));
+    const usage = { days: 30, tz: "UTC" } as const;
+    const factory = { since: "2026-11-04T00:00:00.000Z", tz: "UTC" };
+    const open = () => [
+      new QueryObserver(layer.queryClient, layer.toolQuery("workspace_usage", usage)),
+      new QueryObserver(layer.queryClient, layer.toolQuery("metrics_get", factory)),
+    ];
+    const first = open();
+    const stop = first.map((o) => o.subscribe(() => undefined));
+    await vi.advanceTimersByTimeAsync(0);
+    fake.answers[0]?.({ total: 1 });
+    fake.answers[1]?.({ tiles: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const s of stop) s();
+    // Past the browser's default five minutes, which sent a screen's answer back to the hub; within SCREEN_GC_MS.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    const again = open();
+    expect(again.map((o) => o.getCurrentResult().data)).toEqual([{ total: 1 }, { tiles: 1 }]);
+    const stopAgain = again.map((o) => o.subscribe(() => undefined));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.calls).toEqual(["workspace_usage", "metrics_get", "workspace_usage"]);
+    fake.answers[2]?.({ total: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(again[0]?.getCurrentResult().data).toEqual({ total: 2 });
+    for (const s of stopAgain) s();
+    // Not kept for ever either (Node's default, as tests run): gone SCREEN_GC_MS after the screen closed.
+    await vi.advanceTimersByTimeAsync(SCREEN_GC_MS + 1);
+    expect(layer.queryClient.getQueryData(["call", "workspace_usage", usage])).toBeUndefined();
+    expect(layer.queryClient.getQueryData(["call", "metrics_get", factory])).toBeUndefined();
   });
 
   it("coalesces a burst of events into one refetch, and refetches nothing for a repeat", async () => {

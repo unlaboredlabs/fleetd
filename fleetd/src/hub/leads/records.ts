@@ -2,6 +2,7 @@
 // `lead_mcp`, `workstreams`).
 import type { Database } from "bun:sqlite";
 import type { ProjectRef, Workstream } from "../../shared/contracts.ts";
+import { workstreamsList } from "../orders/workstreams.ts";
 import type { HubDb } from "../store/db.ts";
 import { encodeWorkstream, type NewWorkstream, type StoredLead, type WorkstreamFilter } from "./stored.ts";
 
@@ -184,20 +185,7 @@ export class LeadRecords {
 
   /** Newest first. */
   workstreamsList(filter: WorkstreamFilter): Workstream[] {
-    return this.db
-      .all<{ data: string }>(
-        `SELECT data FROM workstreams
-         WHERE ($machine IS NULL OR machine_id = $machine) AND ($project IS NULL OR project_id = $project)
-           AND ($state IS NULL OR state = $state)
-         ORDER BY n DESC LIMIT $limit`,
-        {
-          machine: filter.projectRef?.machineId ?? null,
-          project: filter.projectRef?.projectId ?? null,
-          state: filter.state ?? null,
-          limit: filter.limit,
-        },
-      )
-      .map((row) => JSON.parse(row.data) as Workstream);
+    return workstreamsList(this.db.conn, filter);
   }
 
   /** Which project a workstream belongs to. */

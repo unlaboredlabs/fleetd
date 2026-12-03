@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONNECT_QUIET_MS, type HubError, type HubFrame } from "../../../shared/hub";
+import { HUB_CACHE_MAX_BYTES } from "../../../shared/cache";
 import { CACHE_CHATS, decodeCache, encodeCache, restoreCache, toCache, type HubCache } from "./cache";
 import { emptyChat, type ChatSend } from "./chat";
 import type { ChatMessage } from "./chat-contract";
@@ -58,14 +59,17 @@ describe("the disk cache", () => {
           {
             ...emptyChat,
             loaded: true,
-            // p0 is the oldest; p7 the newest.
+            // p0 is the oldest; the last the newest.
             messages: Array.from({ length: 80 }, (_, n) => msg(n, { createdAt: new Date(Date.parse(AT) + i * 60_000 + n).toISOString() })),
           },
         ]),
       ),
     };
     const out = toCache(s, HUB, Date.parse(AT), "devbox/p0");
-    expect(out?.chats.map((c) => c.key)).toEqual(["devbox/p0", "devbox/p7", "devbox/p6", "devbox/p5", "devbox/p4", "devbox/p3"]);
+    const newest = keys.slice(-(CACHE_CHATS - 1)).reverse();
+    expect(out?.chats.map((c) => c.key)).toEqual(["devbox/p0", ...newest.map((k) => `devbox/${k}`)]);
+    // Every chat kept fits the cache at once: none is dropped for size.
+    expect(CACHE_CHATS * 100_000).toBeLessThanOrEqual(HUB_CACHE_MAX_BYTES);
     expect(out?.chats[0]?.messages).toHaveLength(50);
     expect(out?.chats[0]?.messages.at(-1)?.seq).toBe(79);
     expect(out?.chats[0]?.hasOlder).toBe(true);

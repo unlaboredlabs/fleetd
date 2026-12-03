@@ -726,6 +726,15 @@ span.changeUndo {
   border-radius: var(--radius-sm);
   object-fit: contain;
 }
+/* An image's box while its preview comes, at the size the image will take. */
+.attachmentWait {
+  display: block;
+  min-width: 48px;
+  min-height: 48px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bubble);
+}
 /* An image you can open large: the image itself is the button. */
 .attachmentOpen {
   display: block;

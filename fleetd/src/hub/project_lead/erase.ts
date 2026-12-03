@@ -12,6 +12,7 @@ import { lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { HubEventType, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
+import { previewsOf } from "../intake/preview.ts";
 import { projectDirName } from "../memory/index.ts";
 import type { HubDb } from "../store/db.ts";
 import { events } from "../store/events.ts";
@@ -163,7 +164,10 @@ export function eraseIn(db: HubDb, home: string, r: ProjectRef, removed?: string
     const attachments = join(home, "attachments");
     for (const sha of blobs) {
       // A file another chat or order holds too stays.
-      if (db.conn.query("SELECT 1 FROM attachments WHERE sha256 = ? LIMIT 1").get(sha) === null) gone(join(attachments, sha));
+      if (db.conn.query("SELECT 1 FROM attachments WHERE sha256 = ? LIMIT 1").get(sha) === null) {
+        gone(join(attachments, sha));
+        gone(previewsOf(attachments, sha));
+      }
     }
     gone(join(home, "memory", r.machineId, projectDirName(r)));
     gone(join(home, "skills", "projects", r.machineId, projectDirName(r)));

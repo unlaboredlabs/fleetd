@@ -5,6 +5,8 @@
 // and when another account signs in here. Several tabs share it, so each read and write first checks that the index
 // still names this page's account: a tab whose account was signed out in another, or replaced by another account,
 // keeps nothing from then on.
+import { clearPreviews } from "../renderer/src/data/previews";
+
 const PREFIX = "fleetd.web.cache";
 const INDEX_KEY = PREFIX;
 const itemKey = (teamId: string) => `${PREFIX}.${teamId}`;
@@ -28,8 +30,12 @@ const readIndex = (storage: CacheStorage): Index | null => {
   }
 };
 
-/** Every team's cache in this browser, whoever it was kept for: each key of the cache's, listed or not. */
+/**
+ * Every team's cache in this browser, whoever it was kept for: each key of the cache's, listed or not, and the chat
+ * pictures' previews kept beside it (renderer/src/data/previews.ts).
+ */
 export const clearWebCache = (storage: CacheStorage): void => {
+  clearPreviews();
   const keys: string[] = [];
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i);

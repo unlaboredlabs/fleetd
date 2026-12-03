@@ -21,8 +21,10 @@ type Marks = { linked: number; down: number; back: number; linkedMs?: number };
 
 function marks(hub: Hub, machine: string): Marks {
   const rows = new Map<string, { seq: number; at: number }>();
+  // `+machine_id` reads the few machine.* events through events_by_type: on machine_id, SQLite walks every event the
+  // machine ever logged (440 ms on a busy hub, every SWEEP_EVERY_MS, with the hub stalled meanwhile).
   for (const r of hub.db.all<{ type: string; seq: number; at: number }>(
-    `SELECT type, MAX(seq) AS seq, MAX(created_ms) AS at FROM events WHERE machine_id = ?
+    `SELECT type, MAX(seq) AS seq, MAX(created_ms) AS at FROM events WHERE +machine_id = ?
        AND type IN ('machine.online', 'machine.degraded', 'machine.offline', 'machine.down', 'machine.back')
      GROUP BY type`,
     [machine],

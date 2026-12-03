@@ -3,7 +3,9 @@
 // in <userData>/hub-cache.json, for the hub it came from only (main/hub/cache.ts); Forget deletes it.
 //
 // Never secrets or file contents: chat messages carry attachment references (name, type, size), a secret's value
-// never reaches the renderer, and the person's own messages are kept only while they wait to go.
+// never reaches the renderer, and the person's own messages are kept only while they wait to go. The one exception
+// is the chat pictures' previews (previews.ts): small copies of the pictures this person saw, never a file itself,
+// kept apart from this file and gone with it at Forget and at sign-out.
 import type { ChatMessage, ProjectChatState, ProjectSummary } from "../../../shared/contracts";
 import { HUB_CACHE_MAX_BYTES, HUB_CACHE_VERSION } from "../../../shared/cache";
 import { CHAT_PAGE, emptyChat, type Chat, type ChatSend } from "./chat";
@@ -34,9 +36,12 @@ export interface HubCache {
   readonly me?: string;
 }
 
-/** How many chats, and how much of each, the cache keeps. */
-export const CACHE_CHATS = 6;
-const CHAT_CHARS = 200_000;
+/**
+ * How many chats, and how much of each, the cache keeps: enough chats that a bot you go back to opens from disk at
+ * once, each small enough that all of them still fit HUB_CACHE_MAX_BYTES (16 × 100,000 characters).
+ */
+export const CACHE_CHATS = 16;
+const CHAT_CHARS = 100_000;
 
 const newestAt = (chat: Chat): string => chat.messages.at(-1)?.createdAt ?? "";
 

@@ -1443,6 +1443,12 @@
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
         },
+        "height": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The picture's height in pixels, upright, when the file is an image whose header read: the app keeps its box before\nits preview has come. Absent otherwise."
+        },
         "mime": {
           "$ref": "#/$defs/AttachmentMime"
         },
@@ -1452,6 +1458,12 @@
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
+        },
+        "width": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The picture's width in pixels, upright, as `height`."
         }
       },
       "required": [
@@ -1677,6 +1689,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "height": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The picture's height in pixels, upright, when the file is an image whose header read: the app keeps its box before\nits preview has come. Absent otherwise."
+        },
         "mime": {
           "$ref": "#/$defs/AttachmentMime"
         },
@@ -1685,6 +1703,12 @@
           "minLength": 1,
           "pattern": "^[^\\r\\n]*$",
           "type": "string"
+        },
+        "width": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The picture's width in pixels, upright, as `height`."
         }
       },
       "required": [

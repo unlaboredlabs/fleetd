@@ -7,7 +7,7 @@
 // a screen that needs you, in the warning's colour. Hubs, and what is off with them, a hub's update among it, are the hub
 // row's (Sidebar.tsx HubSwitcher), which useHubsMark and useHubUpdate mark.
 import { Archive, ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, MessageSquareWarning, Monitor, MonitorSmartphone, Moon, PanelLeft, Rows3, Settings, Sun, SunMoon } from "lucide-react";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { display } from "../../../shared/shortcuts";
 import { useData, useHub, useHubs, useToolQuery } from "../../src/data/react";
 import { Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, THEME_MODES, Tooltip, useTheme, type ThemeMode } from "../../ui";
@@ -86,7 +86,7 @@ export const useHubsMark = (): HubMark | null => worst([...useLinkMarks(), useWo
  * Appearance, Sidebar, Keyboard shortcuts and Help, each shortcut at its row's end; on the web, Sign out. Hubs aren't
  * here: they are the hub row's (Sidebar.tsx HubSwitcher), with what is off with each.
  */
-export function You({ screen, factory, go }: YouProps) {
+export const You = memo(function You({ screen, factory, go }: YouProps) {
   const role = useHubRole();
   const { asking, live } = useScreensCount();
   const screens = screensWords(live, asking);
@@ -170,7 +170,7 @@ export function You({ screen, factory, go }: YouProps) {
       </Menu>
     </div>
   );
-}
+});
 
 /**
  * Sidebar, a row that opens how the list is drawn (sidebarLayout.ts), kept on this computer: Sort by's two, Compact

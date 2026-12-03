@@ -22,12 +22,13 @@ import * as SystemUI from "expo-system-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActionSheetIOS, Alert, AppState, Linking, Platform, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { KeyboardProvider } from "react-native-keyboard-controller";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { KeyboardController, KeyboardProvider } from "react-native-keyboard-controller";
+import { initialWindowMetrics, SafeAreaProvider } from "react-native-safe-area-context";
 import { sendAgain } from "./src/appErrors";
 import { appErrors, catchUncaught } from "./src/appErrorsDevice";
 import { diskCache, diskPreviews, forgetCache, forgetPreviews } from "./src/cacheStore";
 import { watchNetwork } from "./src/networkWatch";
+import { perfMark } from "./src/openPerf";
 import { watchUpdates } from "./src/appUpdateWatch";
 import { thisBuild, useNewBuild, watchNewBuild } from "./src/appBuildDevice";
 import { webSocketTransport } from "./src/hub/socket";
@@ -84,7 +85,7 @@ import { Caught, caught } from "./src/ui/Caught";
 import { coveredRoom as covered } from "./src/ui/Covered";
 import { sheetRoom, stripRoom, useStripBars } from "./src/ui/StripRoom";
 import { SwipeGroup, useSwipeGroup } from "./src/ui/SwipeRow";
-import { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, pairWith, saveAccount, saveHubs } from "./src/vault";
+import { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, pairWith, saveAccount, saveHubs, withShown } from "./src/vault";
 
 const nav = createNavigationContainerRef<RootParams>();
 // An error nothing caught is kept before the app goes on (or ends): it reaches the workspace with the next link.
@@ -99,7 +100,16 @@ const pairNav = createNavigationContainerRef<PairParams>();
 // and the app opened on a blank screen for a moment. It never stays longer than SPLASH_MOST_MS.
 const SPLASH_MOST_MS = 3000;
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
-const firstScreen = (): void => SplashScreen.hide();
+let splashUp = true;
+const firstScreen = (): void => {
+  if (!splashUp) return;
+  perfMark("splash");
+  splashUp = false;
+  SplashScreen.hide();
+  // The keyboard readied for the first field a person taps, now that the chats show: as the app started it held up iOS's
+  // main thread a third of a second, and the chats with it (KeyboardProvider's preload, off below).
+  KeyboardController.preload();
+};
 setTimeout(firstScreen, SPLASH_MOST_MS);
 
 /** Where a Shortcuts action opens the app, left by it (modules/shortcut-link): iOS opens no scheme of ours for one. */
@@ -142,9 +152,11 @@ export default function App() {
   // Storage that can't be read pairs again, rather than leave a blank screen.
   useEffect(() => {
     void (async () => {
-      const shown = await loadPaired().catch(() => null);
-      const list = await loadHubs(shown).catch(() => (shown === null ? [] : [shown]));
-      setAccount(await loadAccount().catch(() => null));
+      // Side by side: each is a read of its own from secure storage, and the chats wait on all three.
+      const [shown, kept, saved] = await Promise.all([loadPaired().catch(() => null), loadHubs(null).catch(() => null), loadAccount().catch(() => null)]);
+      const list = kept === null ? (shown === null ? [] : [shown]) : withShown(kept, shown);
+      setAccount(saved);
+      perfMark("vault");
       setHubs(list);
       setPaired(shown === null ? null : (list.find((h) => h.hub === shown.hub) ?? shown));
     })();
@@ -282,8 +294,10 @@ export default function App() {
   }, [t.bg]);
   return (
     <GestureHandlerRootView style={styles.fill}>
-    <KeyboardProvider>
-    <SafeAreaProvider>
+    <KeyboardProvider preload={false}>
+    {/* The window's insets as the app starts, from the native side at once: without them the provider drew nothing until
+        its view's first layout reported them, a third of a second and more before the chats could show. */}
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <StatusBar style="auto" />
       <View style={[styles.fill, { backgroundColor: t.bg }]}>
         {/* What fails outside a screen (the navigator, a provider) shows Something went wrong too, the app as a whole reloaded. */}
@@ -424,7 +438,11 @@ interface HubProps {
 }
 
 function Hub({ paired, hubs, account, onForget, onRefused, onShow, onMade, onSignedIn, onSignedOut, opened, onOpened }: HubProps) {
-  const session = useMemo(() => new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), cache: diskCache, previews: diskPreviews }), [paired]);
+  const session = useMemo(() => {
+    const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), cache: diskCache, previews: diskPreviews });
+    perfMark("session");
+    return made;
+  }, [paired]);
   const state = useSyncExternalStore(session.subscribe, session.getState);
   const store = useMemo((): HubStore => ({ subscribe: session.subscribe, getState: session.getState }), [session]);
   const t = useTheme();

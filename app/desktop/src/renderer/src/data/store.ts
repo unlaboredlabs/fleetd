@@ -235,7 +235,7 @@ const tail = (text: string, max: number): string => {
 };
 
 /** The app was unpaired, or now dials another hub; the window's first state (no hub yet) changes nothing. */
-const pairingChanged = (before: HubState, after: HubState): boolean =>
+export const pairingChanged = (before: HubState, after: HubState): boolean =>
   after.phase === "unpaired" || (before.phase !== "unpaired" && before.hub !== "" && before.hub !== after.hub);
 
 export const applyFrame = (s: DataState, frame: HubFrame, nowMs: number): [DataState, Effects] => {

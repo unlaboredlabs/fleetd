@@ -6,7 +6,7 @@
 //
 // Asked from the sign-in (onboarding/SignIn.tsx), whose screen goes as soon as a workspace connects: the question is
 // kept here and the dialog lives in the shell (Shell.tsx), which stays.
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { WorkspaceChoice } from "../../../shared/cloud";
 import type { HubId } from "../../../shared/hubs";
 import { preselected } from "../../../shared/workspaces";
@@ -68,11 +68,11 @@ function useChoices(ask: PickAsk | null): ReadonlyArray<WorkspaceChoice> | null 
   return read !== null && read.ask === ask ? read.list : null;
 }
 
-export function WorkspacePicker() {
+export const WorkspacePicker = memo(function WorkspacePicker() {
   const ask = usePickAsk();
   const list = useChoices(ask);
   return ask === null || list === null ? null : <Picker key={ask.email + String(list.length)} ask={ask} list={list} />;
-}
+});
 
 /** The dialog itself, as the shell shows it (and its tests and screenshots, with a list given). */
 export function Picker({ ask, list, now }: { ask: PickAsk; list: ReadonlyArray<WorkspaceChoice>; now?: number }) {

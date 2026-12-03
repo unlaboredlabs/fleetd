@@ -84,14 +84,13 @@ export const leadWiring = (hub: Hub) =>
 
 /** The project's open secret and approval requests, newest first (approvals/store.rs `list`). */
 export function openRequests(hub: Hub, r: ProjectRef | undefined, limit: number): HumanRequest[] {
+  // Through `requests_by_project`, or `requests_by_state` for every project's.
   return hub.db
     .all<{ data: string }>(
-      `SELECT data FROM requests
-       WHERE (?1 IS NULL OR project_key = ?1)
-         AND (?2 IS NULL OR state IN (SELECT value FROM json_each(?2)))
-         AND (?3 IS NULL OR kind = ?3)
-       ORDER BY n DESC LIMIT ?4`,
-      [r ? `${r.machineId}/${r.projectId}` : null, JSON.stringify(["open"]), null, Math.max(limit, 1)],
+      r
+        ? "SELECT data FROM requests WHERE project_key = ?1 AND state = 'open' ORDER BY n DESC LIMIT ?2"
+        : "SELECT data FROM requests WHERE state = 'open' ORDER BY n DESC LIMIT ?2",
+      [r ? `${r.machineId}/${r.projectId}` : null, Math.max(limit, 1)],
     )
     .map((row) => JSON.parse(row.data) as HumanRequest);
 }

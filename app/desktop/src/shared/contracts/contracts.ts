@@ -974,12 +974,19 @@ export type AttachmentBlock = {
   attachmentId: AttachmentId;
   bytes?: number;
   caption?: string;
+  /**
+   * The picture's height in pixels, upright, when the file is an image whose header read: the app keeps its box before
+   * its preview has come. Absent otherwise.
+   */
+  height?: number;
   mime?: AttachmentMime;
   /**
    * The file's name, type and size, filled in by the hub from the file itself when the message is final, so a
    * client shows its card without reading it; whatever the lead wrote there is replaced.
    */
   name?: string;
+  /** The picture's width in pixels, upright, as `height`. */
+  width?: number;
 };
 
 export type AttachmentGetInput = {
@@ -1069,8 +1076,15 @@ export type AttachmentPutOutput = {
 export type AttachmentRef = {
   attachmentId: AttachmentId;
   bytes: number;
+  /**
+   * The picture's height in pixels, upright, when the file is an image whose header read: the app keeps its box before
+   * its preview has come. Absent otherwise.
+   */
+  height?: number;
   mime: AttachmentMime;
   name: string;
+  /** The picture's width in pixels, upright, as `height`. */
+  width?: number;
 };
 
 /**

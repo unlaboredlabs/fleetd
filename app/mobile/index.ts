@@ -1,3 +1,5 @@
+import { perfMark } from './src/openPerf';
+perfMark('start');
 import { registerRootComponent } from 'expo';
 
 // First: Android starts the app headless for a notification and runs the task this defines (notifications.ts).
