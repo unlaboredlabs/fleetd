@@ -404,7 +404,7 @@ export default defineGroup({
       const storefront = projects.find((p) => p["title"] === "storefront");
       const projectId = typeof storefront?.["projectId"] === "string" ? storefront["projectId"] : "storefront";
       const own = { repoId: "R1", name: "storefront", checkout: { machineId: "hosted", projectId }, repoKey: "github.com/acme/storefront", base: "main", path: storefront?.["workspaceRoot"] ?? "" };
-      if (storefront !== undefined) storefront["repos"] = [own] as unknown as JsonValue;
+      if (storefront !== undefined) storefront["repos"] = [own];
       g.answer("project_repo_remove", { machineId: "hosted", projectId, name: "storefront" }, {
         removed: own,
         cancelled: [],
