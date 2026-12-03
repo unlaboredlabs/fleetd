@@ -22,7 +22,7 @@ import * as SystemUI from "expo-system-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActionSheetIOS, Alert, AppState, Linking, Platform, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { KeyboardProvider } from "react-native-keyboard-controller";
+import { KeyboardController, KeyboardProvider } from "react-native-keyboard-controller";
 import { initialWindowMetrics, SafeAreaProvider } from "react-native-safe-area-context";
 import { sendAgain } from "./src/appErrors";
 import { appErrors, catchUncaught } from "./src/appErrorsDevice";
@@ -102,9 +102,13 @@ const SPLASH_MOST_MS = 3000;
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 let splashUp = true;
 const firstScreen = (): void => {
-  if (splashUp) perfMark("splash");
+  if (!splashUp) return;
+  perfMark("splash");
   splashUp = false;
   SplashScreen.hide();
+  // The keyboard readied for the first field a person taps, now that the chats show: as the app started it held up iOS's
+  // main thread a third of a second, and the chats with it (KeyboardProvider's preload, off below).
+  KeyboardController.preload();
 };
 setTimeout(firstScreen, SPLASH_MOST_MS);
 
@@ -281,7 +285,7 @@ export default function App() {
   }, [t.bg]);
   return (
     <GestureHandlerRootView style={styles.fill}>
-    <KeyboardProvider>
+    <KeyboardProvider preload={false}>
     {/* The window's insets as the app starts, from the native side at once: without them the provider drew nothing until
         its view's first layout reported them, a third of a second and more before the chats could show. */}
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
