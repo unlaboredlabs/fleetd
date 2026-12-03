@@ -4,7 +4,7 @@
 // the record of what it did stays after it ends. Nothing to steer or stop.
 import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { DiffLine, Task, TaskFile, WorkStep } from "../../../shared/contracts";
+import type { DiffLine, Task, TaskFile, TaskResult, WorkStep } from "../../../shared/contracts";
 import { changeStat, changeTotals, endedWord, fileParts, ranFor } from "../../../shared/finished";
 import { actionLabel } from "../../../shared/steps";
 import { CallError } from "../../src/data/queries";
@@ -14,6 +14,9 @@ import { Button, cx, EmptyState, Markdown, ROLE_WORD, Text, Truncate } from "../
 import { prOfUrl } from "../activity/model";
 import { roleWords } from "../chat/told";
 import { ToldPanel } from "../chat/ToldPanel";
+import { BlockProjectContext } from "../chat/actions";
+import { Block } from "../chat/blocks/Block";
+import { readable } from "../chat/bubbles";
 import { Message } from "../chat/text";
 import { MiddleCut } from "../live/parts";
 import { FEATURE } from "../sessions/hub";
@@ -142,7 +145,7 @@ function Record({ project, task }: { project: ProjectKey; task: Task }) {
             </Text>
           ) : (
             <div className={f.report}>
-              <Message text={result.tail} project={project} />
+              <Report result={result} project={project} />
             </div>
           )}
         </Group>
@@ -171,6 +174,26 @@ function Record({ project, task }: { project: ProjectKey; task: Task }) {
         onClose={() => setTold(false)}
       />
     </section>
+  );
+}
+
+/**
+ * Its report: its words as markdown and each block in it that showed as the chat draws it, a file it put in the chat
+ * with chat_file as its card. The hub split it (`result.parts`); a block it couldn't show stays its fence, a chip.
+ */
+function Report({ result, project }: { result: TaskResult; project: ProjectKey }) {
+  const parts = result.parts;
+  if (parts === undefined || parts.length === 0) return <Message text={result.tail} project={project} />;
+  return (
+    <BlockProjectContext.Provider value={project}>
+      <div className={f.reportParts}>
+        {parts.map((p, n) => {
+          const text = result.tail.slice(p.start, p.end).trim();
+          if (p.block !== undefined && readable(p.block)) return <Block key={n} block={p.block} />;
+          return text === "" ? null : <Message key={n} text={text} project={project} />;
+        })}
+      </div>
+    </BlockProjectContext.Provider>
   );
 }
 

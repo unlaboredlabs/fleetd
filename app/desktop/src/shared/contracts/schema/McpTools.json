@@ -26314,6 +26314,15 @@
           "maxItems": 200,
           "type": "array"
         },
+        "parts": {
+          "description": "Its report's bubbles, as a lead message's `parts` (offsets into `tail`), when the report holds a block that\nshows (a file it put in the chat with `chat_file`, its name, type and size filled in); absent when it holds none.",
+          "items": {
+            "$ref": "#/$defs/ChatPart"
+          },
+          "maxItems": 24,
+          "minItems": 1,
+          "type": "array"
+        },
         "prUrl": {
           "type": "string"
         },

@@ -55,6 +55,7 @@ import {
 } from "./ports.ts";
 import { commitsArgv, commitsOf, filesArgv, filesOf, pathBatches } from "./kept_rules.ts";
 import { numberOf, type StoredTask, type TaskFilter, TaskRecords } from "./records.ts";
+import { withParts } from "./report.ts";
 import { KeptSteps } from "./steps_kept.ts";
 import * as recovery from "./recovery.ts";
 import {
@@ -1058,14 +1059,14 @@ export class Tasks {
         : "";
     const tail = [text.trim(), error, escalation].filter((s) => s !== "").join("\n\n");
     const fullResult = fullResultText(tail);
-    const result: TaskResult = {
+    const result = withParts(this.db, task.projectRef, {
       status,
       tail: resultText(tail, TAIL_MAX),
       ...(branch !== undefined ? { branch } : {}),
       ...(prUrl !== undefined ? { prUrl } : {}),
       ...(endCause !== undefined ? { endCause } : {}),
       at,
-    };
+    });
     let next: Task = { ...task, state: status === "done" ? "done" : "failed", result, endedAt: at };
     if (branch !== undefined) next.branch = branch;
     if (changes?.worktreePath !== undefined) next.worktreePath = changes.worktreePath;
@@ -1102,7 +1103,8 @@ export class Tasks {
       const result = stored?.task.result;
       if (!stored || !result || stored.task.endedAt !== ended.endedAt) return;
       const tail = [whole.trim(), ...after].filter((s) => s !== "").join("\n\n");
-      TaskRecords.putResult(this.db, { ...stored, task: { ...stored.task, result: { ...result, tail: resultText(tail, TAIL_MAX) } } }, fullResultText(tail));
+      const made = withParts(this.db, stored.task.projectRef, { ...result, tail: resultText(tail, TAIL_MAX) });
+      TaskRecords.putResult(this.db, { ...stored, task: { ...stored.task, result: made } }, fullResultText(tail));
     });
   }
 

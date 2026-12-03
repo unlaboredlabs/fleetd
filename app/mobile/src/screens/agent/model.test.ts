@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRow, Task, WorkStep } from "../../desktop";
-import { endedLine, fileRow, hasEnded, nowWords, recentlyEnded, stepRow } from "./model";
+import { endedLine, fileRow, hasEnded, nowWords, recentlyEnded, reportPieces, stepRow } from "./model";
 
 const AT = "2026-11-26T18:00:00.000Z";
 const row = (laneId: string, patch: Partial<AgentRow>): AgentRow =>
@@ -12,6 +12,28 @@ describe("an agent's page on the phone", () => {
     expect(endedLine(task)).toBe("Finished · ran 12m 40s");
     expect(endedLine({ ...task, state: "cancelled", endedAt: undefined } as unknown as Task)).toBe("Stopped");
     expect(endedLine({ ...task, state: "running" })).toBeUndefined();
+  });
+
+  it("lays its report out as words and a card for each file it put in the chat, not \"Couldn't show this\"", () => {
+    const words = "Made the invoice.";
+    const tail = `${words}\n\n\`\`\`fleetd-block\n{"v":1,"kind":"file","attachmentId":"F66"}\n\`\`\``;
+    const result = {
+      at: AT,
+      status: "done",
+      tail,
+      parts: [
+        { start: 0, end: words.length },
+        { start: tail.indexOf("```"), end: tail.length, block: { v: 1, kind: "file", attachmentId: "F66", name: "invoice.pdf", mime: "application/pdf", bytes: 2048 } },
+      ],
+    } as NonNullable<Task["result"]>;
+    expect(reportPieces(result)).toEqual([
+      { kind: "text", text: words },
+      { kind: "file", attachmentId: "F66", name: "invoice.pdf", mime: "application/pdf", bytes: 2048 },
+    ]);
+    // A report with no block that showed is its words whole; none, nothing.
+    const { parts: _, ...plain } = result;
+    expect(reportPieces(plain)).toEqual([{ kind: "text", text: tail }]);
+    expect(reportPieces({ ...plain, tail: " " })).toEqual([]);
   });
 
   it("says what it does now in a sentence, file names without code marks", () => {

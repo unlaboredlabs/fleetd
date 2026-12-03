@@ -66,6 +66,30 @@ const ENDED = {
   },
 };
 
+/** T8, a reader whose report shows the file it put in the chat (chat_file), split by the hub as a lead message is. */
+const FILE_WORDS = "Made the invoice.";
+const FILE_FENCE = '```fleetd-block\n{"v":1,"kind":"file","attachmentId":"F66"}\n```';
+const FILE_TAIL = `${FILE_WORDS}\n\n${FILE_FENCE}`;
+const WITH_FILE = {
+  ...ENDED,
+  kind: "read",
+  taskId: "T8",
+  title: "Make the invoice",
+  result: {
+    at: "2026-10-17T10:12:40.000Z",
+    status: "done",
+    tail: FILE_TAIL,
+    parts: [
+      { start: 0, end: FILE_WORDS.length },
+      {
+        start: FILE_TAIL.indexOf("```"),
+        end: FILE_TAIL.length,
+        block: { v: 1, kind: "file", attachmentId: "F66", name: "invoice.pdf", mime: "application/pdf", bytes: 2048 },
+      },
+    ],
+  },
+};
+
 /** Live work on the same repo from another project, for Also on this repo; none unless a test sets it. */
 let elsewhere: unknown[] = [];
 
@@ -90,9 +114,11 @@ const answer = (tool: string, input?: unknown): unknown => {
         thread: { machineId: "devbox", threadId: "s-T1" },
         workstreamId: "W1",
       };
-    case "task_get":
-      // T9 has ended; the others are still at work, as a stop's first read finds them.
-      return { task: (input as { taskId?: string } | undefined)?.taskId === "T9" ? ENDED : { ...ENDED, taskId: "T1", state: "running", result: undefined } };
+    case "task_get": {
+      // T9 and T8 have ended; the others are still at work, as a stop's first read finds them.
+      const id = (input as { taskId?: string } | undefined)?.taskId;
+      return { task: id === "T9" ? ENDED : id === "T8" ? WITH_FILE : { ...ENDED, taskId: "T1", state: "running", result: undefined } };
+    }
     case "order_get":
       return { order: card("W1", { title: "Dark mode" }), doneLanes: [], requests: [] };
     case "agent_work":
@@ -394,6 +420,19 @@ it("holds an agent's line through a burst of tool calls under 100 ms each, then 
   act(() => frame());
   step(2000);
   expect(shown()).toBe("thinking | thinking");
+});
+
+it("shows a file an agent put in its report as its card, not \"Couldn't show this\"", async () => {
+  const go = await mount();
+  await go(toHash(panelRoute(project, { tab: "agents", agent: "T8" })));
+  const report = host.querySelector("[data-screen='agents.work.finished'] [aria-label='Report']");
+  if (report === null) throw new Error("no report");
+  expect(report.textContent).toContain(FILE_WORDS);
+  const card = report.querySelector("[data-block='file']");
+  expect(card?.textContent ?? "no file card").toContain("invoice.pdf");
+  expect(report.querySelector("[data-unshown]")).toBeNull();
+  expect(report.textContent).not.toContain("Couldn't show this");
+  expect(report.textContent).not.toContain("attachmentId");
 });
 
 it("keeps an agent's page after it ends: how it ended and ran, its report, files, commits and steps, read-only", async () => {

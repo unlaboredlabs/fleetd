@@ -3,6 +3,29 @@
 // words are the desktop's (shared/finished.ts).
 import { changeStat, doingWords, endedWord, fileParts, ranFor, sentenceCase, type AgentRow, type Task, type WorkStep } from "../../desktop";
 
+/** Its report as its page lays it out: its words, and each file or picture it put in the chat (chat_file) as a card. */
+export type ReportPiece =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "file"; readonly attachmentId: string; readonly name: string; readonly mime: string; readonly bytes: number };
+
+/**
+ * The pieces of its report, from the parts the workspace split it into (`result.parts`, absent when no block in it
+ * shows): a file or picture as a card the phone opens in iOS's previewer; any other block as the fence it was, which
+ * the page's markdown shows as its chip.
+ */
+export const reportPieces = (result: NonNullable<Task["result"]>): readonly ReportPiece[] => {
+  const parts = result.parts;
+  if (parts === undefined || parts.length === 0) return result.tail.trim() === "" ? [] : [{ kind: "text", text: result.tail }];
+  return parts.flatMap((p): ReportPiece[] => {
+    const b = p.block;
+    if (b !== undefined && (b.kind === "file" || b.kind === "image" || b.kind === "clip")) {
+      return [{ kind: "file", attachmentId: b.attachmentId, name: b.name ?? b.caption ?? "File", mime: b.mime ?? "", bytes: b.bytes ?? 0 }];
+    }
+    const text = result.tail.slice(p.start, p.end).trim();
+    return text === "" ? [] : [{ kind: "text", text }];
+  });
+};
+
 const ROLE: Record<AgentRow["role"], string> = { lead: "Lead", implementer: "Writer", reader: "Reader", reviewer: "Reviewer", verifier: "Verifier", qa: "QA" };
 const KIND_ROLE: Record<Task["kind"], AgentRow["role"]> = { write: "implementer", read: "reader", review: "reviewer" };
 

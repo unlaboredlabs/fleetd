@@ -49,3 +49,15 @@ export interface TagActions {
 export const BubbleActionsContext = createContext<BubbleActions | undefined>(undefined);
 
 export const useBubbleActions = (): BubbleActions | undefined => useContext(BubbleActionsContext);
+
+/**
+ * The project a block is drawn for outside a chat (an agent's report on its page), where no bubble actions are: its
+ * files and pictures read from that project. In a chat, the chat's own project.
+ */
+export const BlockProjectContext = createContext<ProjectRef | undefined>(undefined);
+
+export const useBlockProject = (): ProjectRef | undefined => {
+  const own = useContext(BlockProjectContext);
+  const chat = useBubbleActions()?.project;
+  return own ?? chat;
+};

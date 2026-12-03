@@ -9,11 +9,10 @@ import { openExternal } from "../../prs/PrDetail";
 import { checksWord, reviewsShort, stat, stateLine } from "../../prs/words";
 import { navigate } from "../../shell/navigation";
 import { panelRoute } from "../../shell/routes";
-import { useBubbleActions } from "../actions";
+import { useBlockProject } from "../actions";
 import b from "./blocks.module.css";
 
 export function PrCard({ pr, changes = false }: { pr: PrBlock; changes?: boolean }) {
-  const actions = useBubbleActions();
   const got = useToolQuery("pr_get", { repo: pr.repo, number: pr.number });
   const row = got.data?.pr;
   const state = row === undefined ? undefined : stateLine(row);
@@ -21,7 +20,7 @@ export function PrCard({ pr, changes = false }: { pr: PrBlock; changes?: boolean
   const review = row === undefined ? undefined : reviewsShort(row);
   const title = row?.title ?? pr.title ?? `Pull request ${String(pr.number)}`;
   const size = got.data?.additions !== undefined && got.data.deletions !== undefined ? got.data : undefined;
-  const project = actions?.project;
+  const project = useBlockProject();
   return (
     <div className={b.card} data-block="pr">
       <div className={b.prTop}>

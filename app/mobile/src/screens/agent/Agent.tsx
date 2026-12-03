@@ -13,10 +13,11 @@ import { Button } from "../../ui/Button";
 import { haptics } from "../../ui/haptics";
 import { ListRow, ListSection } from "../../ui/List";
 import { Markdown } from "../../ui/Markdown";
+import { FileBubble } from "../../ui/Media";
 import { Names } from "../../ui/Names";
 import { errorWords, FieldRow, Problem } from "../manage/parts";
 import { readRow, readScreens, readSteps, readTask, steerAgent, stopAgent } from "./api";
-import { endedLine, fileRow, hasEnded, kindRole, nowWords, roleWord, stepRow } from "./model";
+import { endedLine, fileRow, hasEnded, kindRole, nowWords, reportPieces, roleWord, stepRow } from "./model";
 
 const newId = (): string => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
@@ -157,7 +158,13 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
               {ended.result === undefined || ended.result.tail.trim() === "" ? (
                 <Text style={[type.body, { color: t.secondary }]}>It left no report.</Text>
               ) : (
-                <Markdown text={ended.result.tail} ink={t.label} ground={t.cell} />
+                reportPieces(ended.result).map((piece, n) =>
+                  piece.kind === "file" ? (
+                    <FileBubble key={n} chatKey={key} attachmentId={piece.attachmentId} name={piece.name} mime={piece.mime} bytes={piece.bytes} mine={false} />
+                  ) : (
+                    <Markdown key={n} text={piece.text} ink={t.label} ground={t.cell} />
+                  ),
+                )
               )}
             </View>
           </ListSection>
@@ -255,6 +262,6 @@ function Steer({ taskId }: { taskId: string }) {
 const styles = StyleSheet.create({
   head: { gap: 2, paddingHorizontal: space.lg + space.xs, paddingTop: space.md, paddingBottom: space.sm },
   caps: { textTransform: "uppercase", letterSpacing: 0.4 },
-  text: { paddingHorizontal: space.lg, paddingVertical: 12 },
+  text: { paddingHorizontal: space.lg, paddingVertical: 12, gap: space.sm },
   stop: { paddingHorizontal: space.lg, marginTop: space.sm },
 });

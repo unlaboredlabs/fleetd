@@ -12,7 +12,7 @@ import { FileCard } from "./FileCard";
 import { Checklist, Media } from "./Media";
 import { PreviewCard } from "./PreviewCard";
 import { Table } from "./Table";
-import { useBubbleActions } from "../actions";
+import { useBlockProject } from "../actions";
 
 const AgentCard = preloadable(() => import("./AgentCard").then((m) => m.AgentCard));
 const PrCard = preloadable(() => import("./PrCard").then((m) => m.PrCard));
@@ -49,7 +49,7 @@ function Body({ block, answer }: { block: ChatBlock; answer: string | undefined 
 }
 
 function BlockFile({ block }: { block: AttachmentBlock }) {
-  const project = useBubbleActions()?.project;
+  const project = useBlockProject();
   const file = { attachmentId: block.attachmentId, name: block.name ?? "file", mime: block.mime ?? "", bytes: block.bytes };
   return <FileCard project={project} file={file} caption={block.caption} />;
 }
