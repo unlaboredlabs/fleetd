@@ -8,7 +8,7 @@ import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { leadMoved } from "../claude_accounts/index.ts";
 import { Memory, youForLead } from "../memory/index.ts";
-import { type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
+import { connectedLine, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
 import { leadPeople } from "../people/store.ts";
 import { profiles, runsOnLabel } from "../projects/profiles.ts";
 import { prompts } from "../prompts/store.ts";
@@ -475,7 +475,8 @@ export class Leads {
       const lead = await this.launch(r, project, existing.sessionGeneration + 1, text);
       if (changed) {
         const names = newSince(changed.now, changed.before);
-        const line = connectedLine(names);
+        // One whose last Test failed is said to be not working, never connected.
+        const line = connectedLine(names, mcpServers(this.hub).failedFor(r));
         if (line !== undefined) {
           try {
             chat(this.hub).systemLine(r, line);
@@ -720,14 +721,6 @@ function runsOn(launched: string): string {
   } catch {
     return launched;
   }
-}
-
-/** The chat's line for the MCP servers a fresh lead session gets that its last one didn't. */
-function connectedLine(names: string[]): string | undefined {
-  const last = names[names.length - 1];
-  if (last === undefined) return undefined;
-  const rest = names.slice(0, -1);
-  return rest.length === 0 ? `${last} is connected: I can use it now.` : `${rest.join(", ")} and ${last} are connected: I can use them now.`;
 }
 
 /** The hub's leads area: `leads(hub).get(r)`, `leads(hub).list()`. */

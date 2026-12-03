@@ -89,6 +89,7 @@ export const fixtures = [
   "connections-empty",
   "connections-some",
   "connections-failing",
+  "connections-kept-failure",
   "connections-oauth",
   "connections-tailnet",
   "connections-tailnet-off",
@@ -5693,6 +5694,21 @@ export const screens: readonly Screen[] = [
       await row.getByRole("button", { name: "github: more" }).click();
       await page.getByRole("menuitem", { name: "Test" }).click();
       await expect(row.getByRole("alert")).toContainText("401 Bad credentials");
+    },
+  },
+  // ...a server whose last Test failed, as the hub keeps it: Not working, where and why, Test again; never in the
+  // Connected strip.
+  {
+    id: "connections",
+    variant: "test-failed-kept",
+    route: "#/connections",
+    fixtures: ["connections-kept-failure"],
+    open: async (page) => {
+      const row = page.getByRole("listitem", { name: "localonly" });
+      await expect(row).toContainText("Not working");
+      await expect(row).toContainText("Last Test failed on devbox: connect ECONNREFUSED 127.0.0.1:9917.");
+      await expect(row.getByRole("button", { name: "Test again" })).toBeVisible();
+      await expect(page.getByText("2 connected")).toBeVisible();
     },
   },
   // ...Bots, a list to tick in a row's menu.

@@ -29,9 +29,9 @@ export const whereOf = (server: McpServer): string => {
   }
 };
 
-/** Whether a server can be used now: on, and signed in when it signs in. */
+/** Whether a server can be used now: on, signed in when it signs in, and its last Test didn't fail. */
 export const usable = (server: McpServer): boolean =>
-  server.enabled && (server.oauth === undefined || (server.oauth.status === "connected" && server.oauth.problem === undefined));
+  server.enabled && server.testFailed === undefined && (server.oauth === undefined || (server.oauth.status === "connected" && server.oauth.problem === undefined));
 
 /** The custom MCPs, the team's first, then each bot's own, each by name. */
 export const customOf = (team: ReadonlyArray<McpServer>, own: ReadonlyArray<McpServer>): McpServer[] => {
@@ -132,7 +132,8 @@ export const testLine = (t: Tested, machine: string, server?: McpServer): { text
   return { text: tools === 0 ? `Reached on ${machine}${via}, but it lists no tools.` : `Works on ${machine}${via}: ${count(tools, "tool", "tools")}${open}.`, tone: tools === 0 ? "warning" : "success" };
 };
 
-/** Where a custom MCP stands, beside its name: off, mid sign-in, wanting one, or a sign-in fleetd can't renew. Nothing when it simply works. */
+/** Where a custom MCP stands, beside its name: off, mid sign-in, wanting one, a sign-in fleetd can't renew, a vault item
+ * gone, or a last Test that failed. Nothing when it simply works. */
 export const stateOf = (server: McpServer): { text: string; tone: "quiet" | "warning" | "danger" } | null => {
   if (!server.enabled) return { text: "Off", tone: "quiet" };
   const o = server.oauth;
@@ -143,7 +144,16 @@ export const stateOf = (server: McpServer): { text: string; tone: "quiet" | "war
   }
   const gone = [...(server.headers ?? []), ...(server.env ?? [])].find((v) => v.kind === "vault" && v.problem !== undefined);
   if (gone !== undefined) return { text: `${gone.name} missing`, tone: "danger" };
+  if (server.testFailed !== undefined) return { text: "Not working", tone: "danger" };
   return null;
+};
+
+/** A server's last Test that failed, as the hub keeps it, in one plain line: where and why. Null while none stands. */
+export const failedLine = (server: McpServer, machine: string): { text: string; tone: "danger" } | null => {
+  const f = server.testFailed;
+  if (f === undefined) return null;
+  const stop = /[.!?]$/u.test(f.error) ? "" : ".";
+  return { text: `Last Test failed on ${machine}: ${f.error}${stop}`, tone: "danger" };
 };
 
 /** Whether a server signs in with OAuth and needs it now (first time, or again). */

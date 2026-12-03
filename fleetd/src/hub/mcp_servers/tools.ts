@@ -45,9 +45,10 @@ export function register(tools: Registry): void {
       requireRole(caller, "read", input.project.machineId);
       const scope: McpScope = { kind: "project", machineId: input.project.machineId, projectId: input.project.projectId };
       projectOf(hub, scope);
-      project = s.list(scope);
+      project = s.withTests(s.list(scope));
     }
-    return { global: s.list({ kind: "global" }), project };
+    // Each with its last Test's failure while it stands: the apps show it as not working.
+    return { global: s.withTests(s.list({ kind: "global" })), project };
   });
   tools.add("mcp_server_set", (hub, caller, input) => set(hub, caller, input));
   tools.add("mcp_server_remove", async (hub, caller, input) => {
@@ -59,6 +60,7 @@ export function register(tools: Registry): void {
     else mayChange(caller, scope);
     if (!before) throw notFound(scope, input.name);
     s.remove(scope, input.name);
+    s.untested(scope, input.name);
     if (before.oauth) await oauth.forget(hub, scope, input.name);
     oauth.removed(hub, scope, input.name);
     // Each node holding its secrets forgets them; one offline keeps them unused until the server is saved again.
@@ -73,7 +75,13 @@ export function register(tools: Registry): void {
     }
     return { ok: true, next: "Agents started from now on go without it; a running agent keeps it until its next start." };
   });
-  tools.add("mcp_server_test", (hub, caller, input) => test(hub, caller, input.scope, input.name, input.machineId));
+  tools.add("mcp_server_test", async (hub, caller, input) => {
+    const { server, ...out } = await test(hub, caller, input.scope, input.name, input.machineId);
+    // What it found is kept, against the server as it was tested: one that failed shows as not working until it passes
+    // or is saved again, and its lead is never told it is connected.
+    mcpServers(hub).tested(server, out.machineId, out.result, isoMs(hub.clock.now()));
+    return out;
+  });
 }
 
 /** A save of a bot's server that went to the team as it signed in (D592), from an app that still shows it as the
@@ -280,6 +288,8 @@ async function set(hub: Hub, caller: Caller, given: McpServerSetInput) {
     updatedAt: isoMs(hub.clock.now()),
   };
   s.put(server);
+  // Saved again, it is untested, as a new server is: a Test that failed before no longer stands.
+  s.untested(scope, input.name);
   // As the sync left it: a vault value it just sealed is on its machines.
   const saved = await syncVault(hub, server);
   if (hadSignIn && !signsIn) await oauth.forget(hub, scope, input.name);
@@ -361,6 +371,7 @@ async function test(hub: Hub, caller: Caller, scopeIn: McpScope, name: string, a
   requireRole(caller, "operate", machineId);
   if (server.oauth && !signedIn(server)) {
     return {
+      server,
       machineId,
       result: { tools: [], error: server.oauth.problem ?? `${server.name} asks you to sign in: sign in with your own account.`, signIn: true },
       next: "mcp_oauth_start opens its sign-in.",
@@ -373,15 +384,15 @@ async function test(hub: Hub, caller: Caller, scopeIn: McpScope, name: string, a
     // Why no agent gets it: a vault item that can't be used, a secret the machine doesn't hold, a sign-in with no
     // token yet, or a keyless team server a member added before fleetd asked whether it signs in (`plainKeyless`).
     const problem = valuesOf(server).find(([, v]) => v.kind === "vault" && v.problem !== undefined)?.[1];
-    if (problem !== undefined) return { machineId, result: { tools: [], error: `${problem.name}: ${problem.problem}` } };
+    if (problem !== undefined) return { server, machineId, result: { tools: [], error: `${problem.name}: ${problem.problem}` } };
     if (missing.length > 0) {
-      return { machineId, result: { tools: [], error: `${missing.join(", ")} isn't on ${machineId}: save the server again while ${machineId} is online.` } };
+      return { server, machineId, result: { tools: [], error: `${missing.join(", ")} isn't on ${machineId}: save the server again while ${machineId} is online.` } };
     }
     if (server.oauth !== undefined) {
-      return { machineId, result: { tools: [], error: `${server.name} asks you to sign in: sign in with your own account.`, signIn: true } };
+      return { server, machineId, result: { tools: [], error: `${server.name} asks you to sign in: sign in with your own account.`, signIn: true } };
     }
     const error = `${server.name} asks no one to sign in, and only an owner or admin gives every bot a server with no key: ask one to save it again in Connections.`;
-    return { machineId, result: { tools: [], error } };
+    return { server, machineId, result: { tools: [], error } };
   }
   const projectId = project?.projectId;
   let result = await mcpTest(hub, machineId, projectId, session);
@@ -390,7 +401,7 @@ async function test(hub: Hub, caller: Caller, scopeIn: McpScope, name: string, a
   if (onTailnet(server, tailnetSuffix(hub))) {
     result = result.error === undefined ? { ...result, via: "tailnet" } : { ...result, error: tailnetHint(result.error, machineId, server.scope.kind === "global") };
   }
-  return { machineId, result };
+  return { server, machineId, result };
 }
 
 /** A tailnet server the machine couldn't reach: the fix, when the words don't name one already. */

@@ -75,7 +75,11 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
   const test = (server: McpServer) => {
     setPhase({ kind: "testing", server });
     hubCall("mcp_server_test", { scope: server.scope, name: server.name }).then(
-      (out) => setPhase({ kind: "tested", server, tested: { machineId: out.machineId, result: out.result } }),
+      (out) => {
+        setPhase({ kind: "tested", server, tested: { machineId: out.machineId, result: out.result } });
+        // The hub keeps a Test that failed: the list shows the server as not working.
+        refetch(["mcp_servers_get"]);
+      },
       (e: unknown) => setPhase({ kind: "tested", server, tested: { error: errorText(e) } }),
     );
   };

@@ -1,7 +1,7 @@
 // An MCP server as a session and a lead get it, without the database (index.ts keeps the rows): its scope and secret
 // scope, its values, whether it is signed in, the role switch, the session's config, a row's canonical form, and what a
 // lead's set gained.
-import type { McpRoles, McpScope, McpServer, McpValue, ProjectRef } from "../../shared/contracts.ts";
+import type { McpRoles, McpScope, McpServer, McpTestResult, McpValue, ProjectRef } from "../../shared/contracts.ts";
 import { isTailnetHost } from "../../shared/tailnet.ts";
 
 export type McpField = "env" | "header";
@@ -43,6 +43,12 @@ export const secretsMissingOn = (s: McpServer, machineId: string) =>
   valuesOf(s)
     .filter(([, v]) => v.kind !== "plain" && !(v.sealedOn ?? []).some((x) => x.machineId === machineId))
     .map(([, v]) => v.name);
+
+/**
+ * Whether a Test's result is a failure kept for the server (`testFailed`): an error, other than an OAuth server asking
+ * for its sign-in, which its sign-in's state (`oauth`) shows already.
+ */
+export const failedTest = (server: McpServer, result: McpTestResult) => result.error !== undefined && !(result.signIn === true && server.oauth !== undefined);
 
 /** A server that signs in with OAuth has a token; one that doesn't sign in always counts. */
 export const signedIn = (s: McpServer) => !s.oauth || s.oauth.status === "connected";
@@ -193,3 +199,23 @@ export const newSince = (now: LeadMcpSet, before: LeadMcpSet) =>
   Object.keys(now.servers)
     .sort()
     .filter((name) => before.servers[name] !== now.servers[name]);
+
+/**
+ * The chat's line for the MCP servers a fresh lead session gets that its last one didn't (`newSince`). One whose last
+ * Test failed (`failed`, by name: why) is never said to be connected: the line says it isn't working, why, and where to
+ * fix it. Undefined with no names.
+ */
+export function connectedLine(names: string[], failed: ReadonlyMap<string, string> = new Map()): string | undefined {
+  const working = names.filter((n) => !failed.has(n));
+  const last = working[working.length - 1];
+  const rest = working.slice(0, -1);
+  const ok = last === undefined ? [] : [rest.length === 0 ? `${last} is connected: I can use it now.` : `${rest.join(", ")} and ${last} are connected: I can use them now.`];
+  const broken = names
+    .filter((n) => failed.has(n))
+    .map((n) => {
+      const why = (failed.get(n) ?? "").trim().replace(/[.!?]+$/u, "");
+      return `${n} isn't working: its last Test failed (${why}). I can't use it until it's fixed in Connections and passes Test again.`;
+    });
+  const all = [...ok, ...broken];
+  return all.length === 0 ? undefined : all.join(" ");
+}

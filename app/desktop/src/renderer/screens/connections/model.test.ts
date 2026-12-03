@@ -6,6 +6,7 @@ import {
   countText,
   customOf,
   draftOf,
+  failedLine,
   emptyDraft,
   initialOf,
   isTailnetHost,
@@ -159,6 +160,18 @@ describe("Connections", () => {
     );
     expect(needsSignIn(server("a", "https://a.example"), { machineId: "devbox", result: { signIn: true } })).toBe(true);
     expect(needsSignIn(server("a", "https://a.example", { oauth: { status: "signed_out", issuer: "x", signingIn: true } }))).toBe(false);
+  });
+
+  it("never counts a server whose last Test failed as connected: it says Not working, where and why", () => {
+    const testFailed = { error: "fleetd cloud doesn't call localhost:9917 from its servers", machineId: "fleetd-cloud", at: "2026-12-03T02:00:00.000Z" };
+    const local = server("localonly", "http://localhost:9917/mcp", { testFailed });
+    expect(connectedOf([local, server("wiki", "https://wiki.example")], [], undefined).map((i) => i.label)).toEqual(["wiki"]);
+    expect(stateOf(local)).toEqual({ text: "Not working", tone: "danger" });
+    expect(failedLine(local, "fleetd's computers")).toEqual({ text: "Last Test failed on fleetd's computers: fleetd cloud doesn't call localhost:9917 from its servers.", tone: "danger" });
+    expect(failedLine(server("wiki", "https://wiki.example"), "devbox")).toBeNull();
+    // Off says Off first; a sign-in it waits on says that first.
+    expect(stateOf({ ...local, enabled: false })?.text).toBe("Off");
+    expect(stateOf({ ...local, oauth: { status: "signed_out", issuer: "x" } })?.text).toBe("Sign in needed");
   });
 
   it("shows a custom MCP's switch off for bots while it waits on a sign-in (F1868)", () => {

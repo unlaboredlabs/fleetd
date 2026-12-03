@@ -243,6 +243,32 @@ test("a bot's server keeps only its secrets' fingerprints, and its sessions get 
   expect((await call("mcp_servers_get", { project: { machineId: "lab", projectId: "p1" } })).project).toEqual([]);
 });
 
+test("a server whose Test failed shows it failed until it passes, is saved again or removed", async () => {
+  const { link, call, tick } = lab();
+  const input = { scope, name: "local", enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: "https://wiki.example.com/mcp" } };
+  const shown = async () => ((await call("mcp_servers_get", { project: { machineId: "lab", projectId: "p1" } })).project as McpServer[]).find((s) => s.name === "local");
+  await call("mcp_server_set", input);
+  expect((await shown())?.testFailed).toBeUndefined();
+  link.tested = { tools: [], error: "connection refused" };
+  tick(1000);
+  await call("mcp_server_test", { scope, name: "local" });
+  expect((await shown())?.testFailed).toEqual({ error: "connection refused", machineId: "lab", at: "2026-11-08T10:00:01.000Z" });
+  // Saved again, it is untested, as a new server is.
+  tick(1000);
+  await call("mcp_server_set", input);
+  expect((await shown())?.testFailed).toBeUndefined();
+  await call("mcp_server_test", { scope, name: "local" });
+  expect((await shown())?.testFailed?.error).toBe("connection refused");
+  link.tested = { tools: [{ name: "ask" }] };
+  await call("mcp_server_test", { scope, name: "local" });
+  expect((await shown())?.testFailed).toBeUndefined();
+  link.tested = { tools: [], error: "connection refused" };
+  await call("mcp_server_test", { scope, name: "local" });
+  await call("mcp_server_remove", { scope, name: "local" });
+  await call("mcp_server_set", input);
+  expect((await shown())?.testFailed).toBeUndefined();
+});
+
 test("signs in with a registered client and PKCE, hands the token to the machine, renews and revokes it", async () => {
   const { hub, link, call, tick } = lab();
   await call("mcp_server_set", {

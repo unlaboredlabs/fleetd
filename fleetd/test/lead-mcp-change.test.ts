@@ -134,3 +134,33 @@ test("a connection changed right after a restart reaches the restarted lead's ne
   expect(t.launches.length).toBe(3);
   expect(t.sessionHas()).toEqual(["deepwiki"]);
 });
+
+test("a connection whose Test failed is never said to be connected: the lead is told it isn't working and why", async () => {
+  const t = withLead();
+  await t.say("hello");
+  t.idle();
+  await t.server(true);
+  const why = "connect ECONNREFUSED 127.0.0.1:9917";
+  const server = mcpServers(t.hub).get(SCOPE, "deepwiki")!;
+  mcpServers(t.hub).tested(server, PROJECT.machineId, { tools: [], error: why }, isoMs(t.hub.clock.now()));
+  await t.say("use the wiki");
+  expect(t.launches.length).toBe(2);
+  expect(t.lines().some((l) => l.includes("is connected"))).toBe(false);
+  expect(t.lines()).toContain(`deepwiki isn't working: its last Test failed (${why}). I can't use it until it's fixed in Connections and passes Test again.`);
+});
+
+test("a team connection whose Test failed on another machine is still said to be connected on this one", async () => {
+  const t = withLead();
+  await t.say("hello");
+  t.idle();
+  const scope = { kind: "global" } as const;
+  await t.call("mcp_server_set", { scope, name: "deepwiki", enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "stdio", command: "deepwiki-mcp" }, env: [], headers: [] });
+  const server = mcpServers(t.hub).get(scope, "deepwiki")!;
+  // Connections tests a team server on the first ready machine: one that can't reach it says nothing of this one.
+  mcpServers(t.hub).tested(server, "alpha", { tools: [], error: "connect ECONNREFUSED 127.0.0.1:9917" }, isoMs(t.hub.clock.now()));
+  expect(mcpServers(t.hub).withTests([server])[0]?.testFailed?.machineId).toBe("alpha");
+  await t.say("use the wiki");
+  expect(t.sessionHas()).toEqual(["deepwiki"]);
+  expect(t.lines()).toContain("deepwiki is connected: I can use it now.");
+  expect(t.lines().some((l) => l.includes("isn't working"))).toBe(false);
+});

@@ -80,6 +80,7 @@ export const MACHINE_TABLES = [
   "mcp_servers",
   "mcp_oauth",
   "mcp_secret_forgets",
+  "mcp_failed_tests",
   "memory_imports",
   "memory_refreshes",
   "memory_refresh_lines",

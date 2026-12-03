@@ -28,6 +28,7 @@ import {
   connectedOf,
   countText,
   customOf,
+  failedLine,
   isTailnetHost,
   serverNameProblem,
   needsSignIn,
@@ -97,6 +98,7 @@ function useSave() {
 /** Tests a saved server, its outcome kept by name for its row. */
 function useTests() {
   const hubCall = useHubCall();
+  const refetch = useRefetch();
   const [tests, setTests] = useState<Readonly<Record<string, Tested | "testing">>>({});
   const key = (s: McpServer) => `${s.scope.kind === "global" ? "" : s.scope.projectId}:${s.name}`;
   const run = async (server: McpServer): Promise<Tested> => {
@@ -106,6 +108,8 @@ function useTests() {
       (e: unknown): Tested => ({ error: errorText(e) }),
     );
     setTests((t) => ({ ...t, [key(server)]: tested }));
+    // The hub keeps a Test that failed, and drops it once one passes: the list reads the server as it is now.
+    refetch(["mcp_servers_get"]);
     return tested;
   };
   return { of: (s: McpServer) => tests[key(s)], run };
@@ -467,6 +471,8 @@ function CustomRow(props: { server: McpServer; bots: ReadonlyArray<Bot>; tests: 
           ? testLine(result, machine("machineId" in result ? result.machineId : ""), server)
           : signIn && server.oauth?.problem !== undefined
             ? { text: server.oauth.problem, tone: "danger" as const }
+            : !signIn && server.testFailed !== undefined
+            ? failedLine(server, machine(server.testFailed.machineId))
             : signIn && server.enabled
             ? { text: "Off for bots until you sign in.", tone: "quiet" as const }
             : unreached
@@ -497,6 +503,10 @@ function CustomRow(props: { server: McpServer; bots: ReadonlyArray<Bot>; tests: 
           {signIn ? (
             <Button size="sm" onClick={() => props.onDialog({ kind: "signin", server })}>
               Sign in
+            </Button>
+          ) : server.testFailed !== undefined && tested !== "testing" ? (
+            <Button size="sm" onClick={() => void props.tests.run(server)}>
+              Test again
             </Button>
           ) : null}
           <Switch

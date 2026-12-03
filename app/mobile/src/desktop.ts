@@ -189,6 +189,7 @@ export {
   connectedOf,
   countText,
   customOf,
+  failedLine as connectionFailedLine,
   initialOf,
   isTailnetHost,
   serverNameProblem,

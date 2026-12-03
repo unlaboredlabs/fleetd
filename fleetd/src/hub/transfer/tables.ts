@@ -46,6 +46,7 @@ export const CARRIED = [
   "machine_roles_settings",
   // Each machine as machineRow leaves it: its id and name, offline, without its box key.
   "machines",
+  "mcp_failed_tests",
   "mcp_oauth",
   "mcp_secret_forgets",
   "mcp_servers",
