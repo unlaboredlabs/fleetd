@@ -280,6 +280,9 @@ function Line({ p }: { readonly p: SidebarProject }) {
   );
 }
 
+/** Its chat not read yet: the line holds its place, empty, so the name sits where it will once the line comes. */
+const held = (p: SidebarProject): boolean => p.say.text === "" && p.say.lead === undefined;
+
 /** The row's time: when its line was written; none for a row with nothing to show yet (a chat not read yet, offline). */
 const whenOf = (p: SidebarProject): string => (p.line === "" && !p.working && p.want === undefined && p.status === undefined ? "" : whenShort(p.at));
 
@@ -334,6 +337,7 @@ function Row({ p, current, jump, asOf, into, avatar = AVATAR, dense = false, ...
       {...(current ? { "aria-current": "page" as const } : {})}
       data-unread={p.unread || undefined}
       data-pinned={p.pinned || undefined}
+      data-line={held(p) ? "held" : undefined}
       aria-description={tip}
       {...rest}
     >

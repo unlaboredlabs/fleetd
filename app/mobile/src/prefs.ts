@@ -24,7 +24,8 @@ export interface Prefs {
   readonly sections: Readonly<Record<HubOrigin, readonly Section[]>>;
   /** Hubs whose sections changed here and haven't been taken by the hub yet: sent on its next live link. */
   readonly sectionsPending: readonly HubOrigin[];
-  /** The sections folded to their label on this phone, by id. */
+  /** The sections folded to their label on this phone, each by its hub and id (foldKey), as the desktop keeps them:
+   * every hub has a Bots. A bare id is one folded before folds were kept by hub, and holds for each hub. */
   readonly folded: readonly string[];
   readonly muted: readonly Key[];
   /** The newest seq read, by chat. A chat with none yet counts as read up to what it held when first seen. */
@@ -38,6 +39,15 @@ export interface Prefs {
 }
 
 export const noPrefs: Prefs = { pins: {}, pinsPending: [], legacyPinned: [], sections: {}, sectionsPending: [], folded: [], muted: [], read: {}, unread: [], told: {}, newBuild: "" };
+
+/** A folded section's key in `folded`: its hub's, then its id. A hub is an origin, with no "#" in it. */
+export const foldKey = (hub: HubOrigin, id: string): string => `${hub}#${id}`;
+
+/** The ids of `hub`'s sections folded on this phone: its own, and those folded before folds were kept by hub. */
+export const foldedOn = (folded: Prefs["folded"], hub: HubOrigin): readonly string[] => {
+  const mine = `${hub}#`;
+  return folded.flatMap((k) => (k.startsWith(mine) ? [k.slice(mine.length)] : k.includes("#") ? [] : [k]));
+};
 
 /** The pins this phone shows for `hub`: its own, else the ones from before the hubs kept them. */
 export const pinsOf = (p: Prefs, hub: HubOrigin): readonly Key[] => p.pins[hub] ?? p.legacyPinned;
@@ -82,7 +92,7 @@ export type PrefsAction =
   /** A hub's sections changed here and wait to be sent (on), or the hub took them (off). */
   | { readonly t: "sectionsPending"; readonly hub: HubOrigin; readonly on: boolean }
   /** A section folded to its label (on) or opened again, on this phone. */
-  | { readonly t: "fold"; readonly id: string; readonly on: boolean }
+  | { readonly t: "fold"; readonly hub: HubOrigin; readonly id: string; readonly on: boolean }
   | { readonly t: "mute"; readonly key: Key; readonly on: boolean }
   /** Read up to `seq`: the chat was open with it on screen. */
   | { readonly t: "read"; readonly key: Key; readonly seq: number }
@@ -114,7 +124,8 @@ export const reducePrefs = (p: Prefs, a: PrefsAction): Prefs => {
       return pending === p.sectionsPending ? p : { ...p, sectionsPending: pending };
     }
     case "fold": {
-      const folded = toggle(p.folded, a.id, a.on);
+      // Kept by hub from now on; one folded before then, by its id alone, goes as it opens.
+      const folded = toggle(a.on ? p.folded : toggle(p.folded, a.id, false), foldKey(a.hub, a.id), a.on);
       return folded === p.folded ? p : { ...p, folded };
     }
     case "mute":

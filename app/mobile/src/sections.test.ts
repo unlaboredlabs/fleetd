@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HubError } from "./desktop";
 import type { ChatRow } from "./lists";
-import { hubSectionStore, noPrefs, parsePrefs, reducePrefs, sectionsOf, type PrefsAction } from "./prefs";
+import { foldedOn, foldKey, hubSectionStore, noPrefs, parsePrefs, reducePrefs, sectionsOf, type PrefsAction } from "./prefs";
 import {
   addSection,
   BOTS,
@@ -32,6 +32,7 @@ const row = (id: string, extra: Partial<ChatRow> = {}): ChatRow => ({
   working: false,
   approvals: 0,
   preview: "Done.",
+  running: 0,
   empty: false,
   at: "2026-11-09T10:00:00Z",
   pinned: false,
@@ -431,16 +432,28 @@ describe("Sections in the phone's prefs", () => {
     expect(prefs.sectionsPending).toEqual([]);
   });
 
-  it("remembers the sections folded on this phone", () => {
-    const folded = reducePrefs(noPrefs, { t: "fold", id: "s1", on: true });
-    expect(folded.folded).toEqual(["s1"]);
-    expect(reducePrefs(folded, { t: "fold", id: "s1", on: true })).toBe(folded);
-    expect(reducePrefs(folded, { t: "fold", id: "s1", on: false }).folded).toEqual([]);
+  it("remembers the sections folded on this phone, by hub", () => {
+    const folded = reducePrefs(noPrefs, { t: "fold", hub: HUB, id: "s1", on: true });
+    expect(foldedOn(folded.folded, HUB)).toEqual(["s1"]);
+    expect(reducePrefs(folded, { t: "fold", hub: HUB, id: "s1", on: true })).toBe(folded);
+    expect(reducePrefs(folded, { t: "fold", hub: HUB, id: "s1", on: false }).folded).toEqual([]);
+  });
+
+  it("folds one hub's Bots, not every hub's", () => {
+    const folded = reducePrefs(noPrefs, { t: "fold", hub: HUB, id: BOTS.id, on: true });
+    expect(foldedOn(folded.folded, HUB)).toEqual([BOTS.id]);
+    expect(foldedOn(folded.folded, "http://other:4790")).toEqual([]);
+  });
+
+  it("keeps a section folded before folds were kept by hub folded, until it opens", () => {
+    const before = { ...noPrefs, folded: ["s1"] };
+    expect(foldedOn(before.folded, HUB)).toEqual(["s1"]);
+    expect(reducePrefs(before, { t: "fold", hub: HUB, id: "s1", on: false }).folded).toEqual([]);
   });
 
   it("reads them back from disk, dropping what has the wrong shape", () => {
-    const disk = JSON.parse(JSON.stringify(reducePrefs(reducePrefs(reducePrefs(noPrefs, { t: "sections", hub: HUB, sections: [work, home] }), { t: "sectionsPending", hub: HUB, on: true }), { t: "fold", id: "s2", on: true }))) as unknown;
-    expect(parsePrefs(disk)).toMatchObject({ sections: { [HUB]: [work, home] }, sectionsPending: [HUB], folded: ["s2"] });
+    const disk = JSON.parse(JSON.stringify(reducePrefs(reducePrefs(reducePrefs(noPrefs, { t: "sections", hub: HUB, sections: [work, home] }), { t: "sectionsPending", hub: HUB, on: true }), { t: "fold", hub: HUB, id: "s2", on: true }))) as unknown;
+    expect(parsePrefs(disk)).toMatchObject({ sections: { [HUB]: [work, home] }, sectionsPending: [HUB], folded: [foldKey(HUB, "s2")] });
     expect(parsePrefs({ sections: { [HUB]: [{ id: "s1", name: "Work", chats: ["m1/api", 3] }, { id: 4, name: "x" }, "y"], other: "z" }, sectionsPending: "h", folded: [1, "s1"] })).toMatchObject({
       sections: { [HUB]: [{ id: "s1", name: "Work", chats: ["m1/api"] }], other: [] },
       sectionsPending: [],

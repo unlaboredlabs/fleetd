@@ -12,6 +12,7 @@ const row = (id: string, extra: Partial<ChatRow> = {}): ChatRow => ({
   working: false,
   approvals: 0,
   preview: "Done.",
+  running: 0,
   empty: false,
   at: "2026-10-31T10:00:00Z",
   pinned: false,

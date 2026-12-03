@@ -212,6 +212,8 @@
   color: var(--row-line);
   font-size: var(--text-md);
   line-height: var(--leading-sm);
+  /* An empty line (its chat not read yet) keeps its place: the row doesn't grow as it is read. */
+  min-height: var(--leading-sm);
   white-space: nowrap;
   text-overflow: ellipsis;
 }

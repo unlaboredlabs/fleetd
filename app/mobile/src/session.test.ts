@@ -158,27 +158,39 @@ describe("Session", () => {
     expect(lists(session.state)?.chats.find((r) => r.key === KEY)?.preview).toEqual("Proxy is up.");
   });
 
-  it("reads again a chat kept with only fleetd's own lines, as an earlier build kept it, when the link comes back", async () => {
-    const { hub, session } = setup();
-    const reads = () => hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef: { projectId: string } }).projectRef.projectId === "inbox");
+  it("reads again a chat kept with only fleetd's own lines, as an earlier build kept it, once a launch", async () => {
+    const saved: unknown[] = [];
+    const disk = { load: () => saved.at(-1) ?? null, save: (c: unknown) => void saved.push(JSON.parse(JSON.stringify(c))) };
+    const { hub, session } = setup({ cache: disk });
+    const readsOf = (h: typeof hub) => h.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef: { projectId: string } }).projectRef.projectId === "inbox");
     const fleetd = (seq: number) => message(seq, `Agent ${String(seq)} finished`, { author: "system" });
-    hub.link.frame({ t: "result", id: reads()[0]?.id, output: page([fleetd(5), fleetd(6), fleetd(7)]) });
+    hub.link.frame({ t: "result", id: readsOf(hub)[0]?.id, output: page([fleetd(5), fleetd(6), fleetd(7)]) });
     await flush();
-    hub.link.frame({ t: "result", id: reads()[1]?.id, output: page([fleetd(5), fleetd(6), fleetd(7)]) });
+    hub.link.frame({ t: "result", id: readsOf(hub)[1]?.id, output: page([fleetd(5), fleetd(6), fleetd(7)]) });
     await flush();
+    // Nothing to say as far back as it looks: the link coming back doesn't read it again for that.
     hub.link.close(1006);
     vi.advanceTimersByTime(1000);
     hub.ready();
     hub.link.frame({ ...snapshot, chats: [{ ...snapshot.chats[0], lastSeq: 7 }] });
     await flush();
-    // The new link's calls: the chat is read again, and further back.
-    expect(reads()).toHaveLength(1);
-    hub.link.frame({ t: "result", id: reads()[0]?.id, output: page([fleetd(5), fleetd(6), fleetd(7)]) });
+    expect(readsOf(hub)).toHaveLength(0);
+    session.sleep();
+    session.stop();
+    // Launched again on what it kept, as an earlier build kept it: read again, and further back.
+    const again = fakeHub();
+    const next = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: again.transport, cache: disk });
+    next.start();
+    again.ready();
+    again.link.frame({ ...snapshot, chats: [{ ...snapshot.chats[0], lastSeq: 7 }] });
     await flush();
-    expect(reads().map((c) => (c.input as { limit: number }).limit)).toEqual([3, 10]);
-    hub.link.frame({ t: "result", id: reads()[1]?.id, output: page([message(4, "Proxy is up."), fleetd(5), fleetd(6), fleetd(7)]) });
+    expect(readsOf(again)).toHaveLength(1);
+    again.link.frame({ t: "result", id: readsOf(again)[0]?.id, output: page([fleetd(5), fleetd(6), fleetd(7)]) });
     await flush();
-    expect(lists(session.state)?.chats.find((r) => r.key === KEY)?.preview).toEqual("Proxy is up.");
+    expect(readsOf(again).map((c) => (c.input as { limit: number }).limit)).toEqual([3, 10]);
+    again.link.frame({ t: "result", id: readsOf(again)[1]?.id, output: page([message(4, "Proxy is up."), fleetd(5), fleetd(6), fleetd(7)]) });
+    await flush();
+    expect(lists(next.state)?.chats.find((r) => r.key === KEY)?.preview).toEqual("Proxy is up.");
   });
 
   it("keeps the preview and count of a chat opened earlier true after the link comes back", async () => {

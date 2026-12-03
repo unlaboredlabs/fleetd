@@ -109,6 +109,8 @@ export class Session {
   readonly #frameListeners = new Set<(frame: BrowserFrame) => void>();
   readonly #inputErrorListeners = new Set<(error: HubError) => void>();
   readonly #liveListeners = new Set<() => void>();
+  /** Chats read as far back as a row's line looks (store.ts LOOK) since this launch: not read again for that alone. */
+  readonly #lookedBack = new Set<Key>();
   readonly #now: () => number;
   readonly #newId: () => string;
   /** The chat on screen, which gets streamed text and is reloaded on each connection. */
@@ -619,6 +621,7 @@ export class Session {
         failed = true;
         return;
       }
+      this.#lookedBack.add(key);
       this.#dispatch({ t: "latest", key, messages: r.output.messages });
       return next();
     };
@@ -635,7 +638,8 @@ export class Session {
     const lastSeq = this.#state.chatStates[key]?.lastSeq;
     if (lastSeq === undefined || lastSeq > (latest.at(-1)?.seq ?? 0) || latest.some((m) => m.state === "streaming")) return true;
     // Kept from a build that looked no further than its newest few: only fleetd's own lines, with older ones before them.
-    return !latest.some(sayable) && (latest[0]?.seq ?? 0) > 1;
+    // Read once a launch: one with nothing to say as far as LOOK keeps the same few, and would be read at every snapshot.
+    return !this.#lookedBack.has(key) && !latest.some(sayable) && (latest[0]?.seq ?? 0) > 1;
   }
 
   /**

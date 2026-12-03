@@ -174,7 +174,8 @@ describe("lists' order and previews", () => {
     const rows = chatList({ projects, chatStates: {}, requests: [asked("r1"), asked("r2")] }, noPrefs) ?? [];
     expect(rows.map((r) => [r.project.title, rowLine(r)])).toEqual([
       ["shop", { lead: "2 to approve:", text: "Deploy the fix", tone: "want" }],
-      ["Ada", { text: "Idle" }],
+      // Its messages not read yet: its line's place, held.
+      ["Ada", { text: "" }],
     ]);
   });
 
@@ -219,6 +220,25 @@ describe("lists' order and previews", () => {
     // An agent's moved-in note isn't.
     expect(said([{ ...message("a", 1, "agent", "A note"), history: "note" } as ChatMessage, fleetd(2), fleetd(3), fleetd(4)])).toBe("Idle");
     expect(said([])).toBe("No messages yet");
+  });
+
+  it("holds a row's line empty until its newest messages are read, rather than flash Idle", () => {
+    const projects = { "m1/a": project("a", "cliproxyui") };
+    const fleetd = (seq: number) => message("a", seq, "system", `Agent ${String(seq)} finished`);
+    const line = (latest?: Record<string, ChatMessage[]>) => lists({ projects, chatStates: {}, requests: [], ...(latest === undefined ? {} : { latest }) })?.chats.map((r) => rowLine(r).text);
+    expect(line()).toEqual([""]);
+    expect(line({ "m1/a": [fleetd(5), fleetd(6), fleetd(7)] })).toEqual(["Idle"]);
+  });
+
+  it("says how many of its agents work, not Idle, when its newest messages are only fleetd's own", () => {
+    const projects = { "m1/a": project("a", "cliproxyui") };
+    const latest = { "m1/a": [message("a", 5, "system", "Agent started"), message("a", 6, "system", "Agent started")] };
+    const line = (running: Record<string, number>) => lists({ projects, chatStates: {}, requests: [], latest, running })?.chats.map((r) => rowLine(r));
+    expect(line({ "m1/a": 2 })).toEqual([{ text: "2 agents working", tone: "working" }]);
+    expect(line({ "m1/a": 1 })).toEqual([{ text: "1 agent working", tone: "working" }]);
+    expect(line({})).toEqual([{ text: "Idle" }]);
+    // Something said is still its line while they work.
+    expect(lists({ projects, chatStates: {}, requests: [], latest: { "m1/a": [message("a", 4, "lead", "Two on it.")] }, running: { "m1/a": 2 } })?.chats.map((r) => rowLine(r).text)).toEqual(["Two on it."]);
   });
 });
 

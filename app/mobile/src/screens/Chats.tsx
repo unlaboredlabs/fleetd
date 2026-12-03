@@ -29,7 +29,7 @@ import { firstRunShown } from "../firstRun";
 import { useHub, type ChatsParams, type RootParams } from "../hubContext";
 import { chatList, rowLine, sameChatRow, type ChatRow, type Filter } from "../lists";
 import { pinnedSplit } from "../pinnedGrid";
-import { MAX_PINNED, pinsOf, sectionsOf, togglePin } from "../prefs";
+import { foldedOn, MAX_PINNED, pinsOf, sectionsOf, togglePin } from "../prefs";
 import { dispatchPrefs, usePrefs } from "../prefsStore";
 import { matchesName, queryOf, searchMessages, type MessageHit } from "../search";
 import { ownSection, sectionLines, type SectionLine } from "../sections";
@@ -260,10 +260,11 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const shown = chatList(state, prefs, filter, pins);
   const split = useMemo(() => pinnedSplit(shown ?? [], pins, filter, query), [shown, pins, filter, query]);
   const sections = sectionsOf(prefs, paired.hub);
+  const folded = useMemo(() => foldedOn(prefs.folded, paired.hub), [prefs.folded, paired.hub]);
   const lines = useMemo((): readonly Line[] => {
     if (shown === undefined || all === undefined) return [];
     // Sections are the whole list's: a filter's is flat. A chat keeps its key in or out of a section, so a move slides it.
-    if (query === "" && filter === "all") return sectionLines(split.rows, sections, prefs.folded).map((l) => (l.t === "chat" ? { t: "chat", key: l.row.key, row: l.row } : { ...l, key: `s:${l.section.id}` }));
+    if (query === "" && filter === "all") return sectionLines(split.rows, sections, folded).map((l) => (l.t === "chat" ? { t: "chat", key: l.row.key, row: l.row } : { ...l, key: `s:${l.section.id}` }));
     if (query === "") return split.rows.map((row) => ({ t: "chat", key: row.key, row }));
     const chats = all.filter((r) => matchesName(r.project.title, query));
     const sources: Record<Key, ChatMessage[]> = {};
@@ -273,7 +274,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       ...(chats.length === 0 ? [] : [{ t: "head" as const, key: "h:chats", title: "Chats" }, ...chats.map((row) => ({ t: "chat" as const, key: `c:${row.key}`, row }))]),
       ...(hits.length === 0 ? [] : [{ t: "head" as const, key: "h:messages", title: "Messages" }, ...hits.map((hit) => ({ t: "hit" as const, key: `m:${hit.messageId}`, hit }))]),
     ];
-  }, [shown, all, split, query, filter, sections, prefs.folded, state.corpus, state.latest, state.chats, state.projects]);
+  }, [shown, all, split, query, filter, sections, folded, state.corpus, state.latest, state.chats, state.projects]);
   const arrived = useArrived(lines.map((l) => l.key));
   const pinArrived = useArrived(split.grid.map((r) => r.key));
 
@@ -285,7 +286,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     haptics.warning();
     Alert.alert(`You can pin up to ${String(MAX_PINNED)} chats`, "Unpin one to pin this one.");
   };
-  const sectionMenus = useSectionMenus(session, sections);
+  const sectionMenus = useSectionMenus(session, sections, paired.hub);
   // The person's own sections on show, in order: what a label's Move Up and Move Down pass (Bots is none of them).
   const sectionsShown = lines.flatMap((l) => (l.t === "section" && ownSection(l.section) ? [l.section.id] : []));
   // Archived at once, with a quiet line over the list that takes it back.
@@ -470,7 +471,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
                 {line.title}
               </Text>
             ) : line.t === "section" ? (
-              <SectionLabel line={line} items={sectionMenus.labelItems(line.section, sectionsShown)} />
+              <SectionLabel line={line} items={sectionMenus.labelItems(line.section, sectionsShown)} hub={paired.hub} />
             ) : line.t === "hit" ? (
               <HitRow hit={line.hit} picture={state.projects?.[line.hit.key]} title={state.projects?.[line.hit.key]?.title ?? ""} onPress={() => open(line.hit.key, line.hit.messageId)} />
             ) : (
@@ -884,7 +885,8 @@ const rowLabel = (row: ChatRow): string => {
 function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
   const t = useTheme();
   const now = useNow();
-  // Never blank (shared/rowLine.ts): what waits, "Working…", the status line, the newest message, else Idle.
+  // What waits, "Working…", the status line, the newest message, its agents at work, else Idle (shared/rowLine.ts);
+  // empty, its place held by `bottom`'s height, only until its newest messages are read.
   const said = rowLine(row);
   const text = said.text;
   const unread = row.unread > 0;
