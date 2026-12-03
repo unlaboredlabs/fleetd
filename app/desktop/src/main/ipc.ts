@@ -258,7 +258,14 @@ export const registerIpc = (
   handle(IPC.cloudCancel, () => cloud.cancel());
   handle(IPC.cloudReopen, () => cloud.reopen());
   handle(IPC.cloudLink, () => cloud.link());
-  handle(IPC.cloudSignOut, () => cloud.signOut());
+  // Signed out here at once; a workspace its revoke couldn't reach is named afterwards, as Settings used to name it.
+  handle(IPC.cloudSignOut, () =>
+    cloud.signOut((kept) => {
+      const options = { type: "warning" as const, message: "Some workspaces weren't reached", detail: `${kept.join(", ")} couldn't be reached, so this device stays in its Devices until someone signs it out there.` };
+      const win = BrowserWindow.getFocusedWindow();
+      void (win === null ? dialog.showMessageBox(options) : dialog.showMessageBox(win, options));
+    }),
+  );
   handle(IPC.cloudConnectComputer, (_event, id) => cloud.connectComputer(id));
   handle(IPC.cloudMoveTargets, () => cloud.moveTargets());
   handle(IPC.cloudWorkspaces, () => cloud.workspaces());

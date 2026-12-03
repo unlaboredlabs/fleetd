@@ -275,6 +275,18 @@ export class HubService {
     return { ok: true };
   }
 
+  /**
+   * Forgets the key and cache on this computer, and tells the windows it shows in that it's gone, but keeps the link
+   * open: a sign-out's last calls go on it (Hubs.detach). forget() and stop() end it.
+   */
+  leave(): void {
+    if (this.#mode.kind !== "hub") return;
+    if (!this.#ephemeral) clearCredentials(this.#mode.credentials, this.id);
+    this.#mode.cache.clear();
+    this.#broadcast({ t: "state", state: { phase: "unpaired" } });
+    this.#subscribers.clear();
+  }
+
   forget(): void {
     if (this.#mode.kind !== "hub") return;
     this.#source?.stop();

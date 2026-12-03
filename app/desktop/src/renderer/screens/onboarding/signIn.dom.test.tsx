@@ -30,7 +30,7 @@ const { cloud } = vi.hoisted(() => {
     }),
     reopen: vi.fn(() => Promise.resolve()),
     link: vi.fn(() => Promise.resolve(null)),
-    signOut: vi.fn(() => Promise.resolve({ kept: [] })),
+    signOut: vi.fn(() => Promise.resolve({})),
     connectComputer: vi.fn(() => Promise.resolve({ ok: true, terminal: "a terminal" })),
   };
   vi.stubGlobal("fleetd", {

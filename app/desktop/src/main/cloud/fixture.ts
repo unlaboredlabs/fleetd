@@ -167,7 +167,7 @@ export class FixtureCloud implements Cloud {
 
   signOut(): Promise<SignOutOutcome> {
     this.#email = null;
-    return Promise.resolve({ kept: [] });
+    return Promise.resolve({});
   }
 
   moveTargets(): Promise<MoveTarget[]> {

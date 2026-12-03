@@ -7,7 +7,8 @@ import { FakeAccounts } from "../../../../../fleetd/test/fake-accounts.ts";
 import { IPC } from "../../shared/channels";
 import type { CallOutcome } from "../../shared/hub";
 import { parseRequest } from "../../shared/ipc";
-import { authorizeUrl, CloudAccount, type CloudPorts, type SavedAccount } from "./account";
+import { ACCOUNTS_SIGN_OUT_PATH } from "../../shared/contracts";
+import { authorizeUrl, CloudAccount, SIGN_OUT_TRY_MS, type CloudPorts, type SavedAccount } from "./account";
 import { cloudConfig } from "./config";
 
 /** The app's side of each team: its key and label, and what each hub was asked at sign-out. */
@@ -23,6 +24,10 @@ interface Hub {
   forbids?: boolean;
   /** The hub has refused this app's key since. */
   refused?: boolean;
+  /** Never answers: each call waits until its timeout, which it records. */
+  silent?: boolean;
+  /** Its link was ended (a detached hub's, after its revoke). */
+  ended?: boolean;
 }
 
 let made = 0;
@@ -33,6 +38,8 @@ let made = 0;
  */
 const setup = (fake: FakeAccounts, over: Partial<CloudPorts> & { email?: string; deny?: boolean; hubs?: Hub[] } = {}) => {
   const hubs: Hub[] = over.hubs ?? [];
+  /** The pauses between a sign-out's tries, taken at once. */
+  const pauses: number[] = [];
   let saved: SavedAccount | null = null;
   const pages: string[] = [];
   const opened: string[] = [];
@@ -41,8 +48,9 @@ const setup = (fake: FakeAccounts, over: Partial<CloudPorts> & { email?: string;
     id: h.id,
     label: h.label,
     url: h.url,
-    call: (tool: string, input: unknown): Promise<CallOutcome> => {
+    call: (tool: string, input: unknown, timeoutMs?: number): Promise<CallOutcome> => {
       h.calls.push(`${tool} ${JSON.stringify(input)}`);
+      if (h.silent === true) return new Promise<CallOutcome>(() => h.calls.push(`waits ${String(timeoutMs)}`));
       if (h.offline === true) return Promise.resolve({ ok: false, error: { code: "offline", message: "Not connected." } });
       if (tool === "people_list") return Promise.resolve({ ok: true, output: { people: [], devices: [], invites: [], thisDevice: `K-${h.key}` } });
       if (h.forbids === true) return Promise.resolve({ ok: false, error: { code: "forbidden", message: "Only an admin may." } });
@@ -77,11 +85,21 @@ const setup = (fake: FakeAccounts, over: Partial<CloudPorts> & { email?: string;
       return at === undefined ? null : cloudHub(at);
     },
     forget: (id) => hubs.splice(hubs.findIndex((h) => h.id === id), 1),
+    detach: (id) => {
+      const [h] = hubs.splice(hubs.findIndex((x) => x.id === id), 1);
+      return () => {
+        if (h !== undefined) h.ended = true;
+      };
+    },
+    wait: (ms) => {
+      pauses.push(ms);
+      return Promise.resolve();
+    },
     load: () => saved,
     save: (a) => (saved = a),
     ...over,
   };
-  return { account: new CloudAccount(ports), ports, hubs, pages, opened, saved: () => saved };
+  return { account: new CloudAccount(ports), ports, hubs, pages, opened, pauses, saved: () => saved };
 };
 
 /** Signs in and says it's them, joining the invitations at `join`. */
@@ -228,25 +246,58 @@ describe("signing in to fleetd cloud", () => {
     expect(await slow.account.signIn()).toMatchObject({ ok: false, failure: { code: "timeout" } });
   });
 
-  it("sign out: this device's key revoked on each team, the hubs dropped, then the session ended", async () => {
+  it("sign out: the account and its hubs gone here at once, then this device's key revoked on each team and the session ended", async () => {
     await fake.team("acme", ["sam@acme.example"]);
     await fake.team("side", ["sam@acme.example"]);
     await fake.team("ops", ["sam@acme.example"]);
-    const { account, hubs, saved } = setup(fake);
+    const { account, hubs, pauses, saved } = setup(fake);
     await signInAll(account);
     const [acme, side, ops] = hubs;
     if (acme === undefined || side === undefined || ops === undefined) throw new Error("every workspace should have connected");
     side.offline = true;
     ops.forbids = true;
     const session = [...fake.sessions][0];
-    const out = await account.signOut();
-    // acme never answered its revoke, the hub closed the socket on the key it revoked: that is the revoke done.
-    expect(acme.calls).toEqual(["people_list {}", `device_revoke {"keyId":"K-${acme.key}"}`]);
-    expect(out).toEqual({ kept: ["ops", "side"] });
+    const { cleanup } = account.signOut();
     expect(hubs).toEqual([]);
     expect(saved()).toBeNull();
-    expect(fake.ended).toEqual([session]);
     expect(account.state()).toEqual({ available: true, email: null });
+    expect(await cleanup).toEqual({ kept: ["ops", "side"] });
+    // acme never answered its revoke, the hub closed the socket on the key it revoked: that is the revoke done.
+    expect(acme.calls).toEqual(["people_list {}", `device_revoke {"keyId":"K-${acme.key}"}`]);
+    // One that can't be reached, or refuses, is tried twice more, after a second and after four.
+    expect(side.calls).toEqual(Array(3).fill("people_list {}"));
+    expect(ops.calls.filter((c) => c.startsWith("device_revoke"))).toHaveLength(3);
+    expect(pauses.sort((a, b) => a - b)).toEqual([1000, 1000, 4000, 4000]);
+    expect([acme.ended, side.ended, ops.ended]).toEqual([true, true, true]);
+    expect(fake.ended).toEqual([session]);
+  });
+
+  it("sign out never waits on the network: hubs and fleetd cloud that don't answer leave it signed out here, each try bounded", async () => {
+    await fake.team("acme", ["sam@acme.example"]);
+    let asked = 0;
+    const { account, hubs, saved } = setup(fake, {
+      // The sign-out's POST never answers; it gives up when its signal does.
+      fetch: (url, init) => {
+        if (!url.endsWith(ACCOUNTS_SIGN_OUT_PATH)) return fetch(url, init);
+        asked++;
+        return new Promise<Response>((_, reject) => init.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+      },
+      wait: () => new Promise<void>(() => undefined),
+    });
+    await signInAll(account);
+    const [acme] = hubs;
+    if (acme === undefined) throw new Error("the workspace should have connected");
+    acme.silent = true;
+    const out = account.signOut();
+    // Nothing awaited: signed out here, every hub of it gone, before any answer.
+    expect(saved()).toBeNull();
+    expect(hubs).toEqual([]);
+    expect(account.state()).toEqual({ available: true, email: null });
+    expect(out.cleanup).toBeInstanceOf(Promise);
+    // Behind it, the hub was asked, with a try's own short timeout, and the session's end sent; neither has answered.
+    await expect.poll(() => asked).toBe(1);
+    expect(acme.calls).toEqual(["people_list {}", `waits ${String(SIGN_OUT_TRY_MS)}`]);
+    expect(acme.ended).toBeUndefined();
   });
 
   it("a build without both values has no Sign in", () => {

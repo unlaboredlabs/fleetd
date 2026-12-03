@@ -8,7 +8,8 @@
 // a typed one does (hub/pair.ts), joins each invitation chosen (POST ACCOUNTS_ACCEPT_PATH) and pairs it the same way,
 // and each key is kept as any hub's (vault.ts); a key it replaces, and a previous account's teams, are revoked there
 // as Sign out does. The app keeps the email and WorkOS's session id, never a WorkOS token, and never the verifier.
-// Sign out drops this phone's key on each of the account's hubs, then ends the session. App Review signs in without
+// Sign out forgets the account on the phone at once, then drops this phone's key on each of the account's hubs and
+// ends the session in the background, each a few short tries, so a slow or lost link never holds the person up. App Review signs in without
 // WorkOS's page (D737): its address and fixed code go to ACCOUNTS_DEMO_SIGN_IN_PATH, which answers as the sign-in does,
 // and everything after is the same. New Workspace (Settings' Workspaces) asks one of the account's workspaces, with this
 // phone's key there, for a new empty one of the person's own (ACCOUNTS_WORKSPACES_PATH), and pairs it as a sign-in's.
@@ -145,9 +146,9 @@ export const queryOf = (url: string): ReadonlyMap<string, string> => {
 };
 
 /** A POST of JSON with a timeout: React Native has no AbortSignal.timeout. Throws when it gets no answer. */
-const post = async (fetch: Fetch, url: string, body: unknown, key?: string): Promise<Response> => {
+const post = async (fetch: Fetch, url: string, body: unknown, key?: string, timeoutMs = CALL_TIMEOUT_MS): Promise<Response> => {
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), CALL_TIMEOUT_MS);
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
   try {
     const headers = { "content-type": "application/json", ...(key === undefined ? {} : { authorization: `Bearer ${key}` }) };
     return await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: abort.signal, redirect: "error" });
@@ -468,27 +469,62 @@ export const revokeDropped = async (revoke: (hub: KeptHub) => Promise<boolean>, 
 export interface SignOutPorts {
   readonly config: CloudConfig | null;
   readonly fetch: Fetch;
-  /** Drops this phone's key on `hub`: true once the hub no longer takes it. */
+  /** Drops this phone's key on `hub`, within SIGN_OUT_TRY_MS: true once the hub no longer takes it. */
   readonly revoke: (hub: KeptHub) => Promise<boolean>;
+  /** Waits between tries; setTimeout's unless a test plays the clock. */
+  readonly wait?: (ms: number) => Promise<void>;
 }
 
+/** How long one try of sign-out's cleanup may take on the network: a link up and its calls, or the session's end. */
+export const SIGN_OUT_TRY_MS = 5_000;
+/** The pauses between a cleanup's tries: three tries in all, over about half a minute at the most. */
+export const SIGN_OUT_RETRY_MS: readonly number[] = [1_000, 4_000];
+
+/** `attempt` again after each pause until it says it's done; false when the last try didn't, never a throw. */
+const tries = async (attempt: () => Promise<boolean>, wait: (ms: number) => Promise<void>): Promise<boolean> => {
+  for (let i = 0; ; i++) {
+    if (await attempt().catch(() => false)) return true;
+    const pause = SIGN_OUT_RETRY_MS[i];
+    if (pause === undefined) return false;
+    await wait(pause);
+  }
+};
+
+/** WorkOS's session ended by the accounts service: true once it answered (any answer but a server's error). */
+const endSessionOnce = async (fetch: Fetch, config: CloudConfig, sessionId: string): Promise<boolean> =>
+  (await post(fetch, `${config.accountsUrl}${ACCOUNTS_SIGN_OUT_PATH}`, { sessionId }, undefined, SIGN_OUT_TRY_MS)).status < 500;
+
 /**
- * Drops this phone's key on each of the account's hubs, every one kept, not only the one shown, then ends the session.
- * `kept` names each team whose hub couldn't be told (it was offline), which keeps this phone in its Devices.
+ * Sign out, the account's part: answers at once with the hubs this phone keeps (the person's own), so the app forgets
+ * the account and its teams before anything goes on the network. `cleanup` then drops this phone's key on each of the
+ * account's hubs, every one kept, not only the one shown, and ends WorkOS's session, all at once, each a few short tries
+ * (tries' pauses SIGN_OUT_RETRY_MS). It only ever uses what it was handed, never what the phone keeps, so a sign-in
+ * meanwhile is untouched. It resolves with each team whose hub couldn't be told (`kept`, sorted), which keeps this phone
+ * in its Devices, and never rejects.
  */
-export const signOutAll = async (ports: SignOutPorts, account: SavedAccount | null, hubs: readonly KeptHub[]): Promise<{ readonly hubs: KeptHub[]; readonly kept: string[] }> => {
+export const signOutAll = (
+  ports: SignOutPorts,
+  account: SavedAccount | null,
+  hubs: readonly KeptHub[],
+): { readonly hubs: KeptHub[]; readonly cleanup: Promise<{ readonly kept: string[] }> } => {
   const teams = hubs.filter((h) => h.cloud === true);
-  const revoked = await Promise.all(teams.map((h) => ports.revoke(h).catch(() => false)));
-  if (account !== null && ports.config !== null) await endSession(ports.fetch, ports.config, account.sessionId);
-  return { hubs: hubs.filter((h) => h.cloud !== true), kept: teams.filter((_, i) => revoked[i] !== true).map((h) => h.hubName).sort() };
+  const wait = ports.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const { config } = ports;
+  const cleanup = Promise.all([
+    Promise.all(teams.map((h) => tries(() => ports.revoke(h), wait))),
+    account === null || config === null ? Promise.resolve(true) : tries(() => endSessionOnce(ports.fetch, config, account.sessionId), wait),
+  ]).then(([revoked]) => ({ kept: teams.filter((_, i) => !revoked[i]).map((h) => h.hubName).sort() }));
+  return { hubs: hubs.filter((h) => h.cloud !== true), cleanup };
 };
 
 /**
- * This phone's key on a hub, revoked over a link of its own (Disconnect's call, with no push registration: only the hub
- * shown has one). True once the hub refuses the key: it closed the link on the revoke, or it no longer took the key.
+ * This phone's key on a hub, revoked over a link of its own (Disconnect's call and sign-out's, with no push
+ * registration: a revoked key's phone gets no more notifications, and a registration removed late could be a new
+ * sign-in's, the same token's). True once the hub refuses the key: it closed the link on the revoke, or it no longer
+ * took the key. `timeoutMs` bounds the link coming up and each call on it.
  */
-export const revokeOver = async (link: HubLink): Promise<boolean> => {
-  const r = await withHub(link, (client) => signOut(client, { loadDevice: () => Promise.resolve(null) }, link.key));
+export const revokeOver = async (link: HubLink, timeoutMs?: number): Promise<boolean> => {
+  const r = await withHub(link, (client) => signOut(client, { loadDevice: () => Promise.resolve(null) }, link.key, timeoutMs), timeoutMs);
   return r.ok ? r.value.ok : r.error.code === "unauthorized";
 };
 

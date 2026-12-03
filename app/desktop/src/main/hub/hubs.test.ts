@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HubFrame } from "../../shared/hub";
-import { saveCredentials, type CredentialEnv } from "./credentials";
+import { loadCredentials, saveCredentials, type CredentialEnv } from "./credentials";
 import type { FixtureFile } from "./fixture";
 import { HUB_LIST, HUB_LIST_BAD, Hubs, RECOVERED_NOTE, revokeOwnKey } from "./hubs";
 import type { Transport } from "./transport";
@@ -133,6 +133,34 @@ describe("hubs", () => {
     expect([acme, "hub"]).not.toContain(left?.id);
     expect(hubs.get(left?.id ?? "")?.state().phase).toBe("unpaired");
     expect(hubs.firstRun()).toBe(true);
+    hubs.stop();
+  });
+
+  it("detaches a hub: gone from the list and its key gone at once, its link open until it's ended (a sign-out's last revoke)", () => {
+    const { credentials, home, make } = setup();
+    let dialed = 0;
+    let closed = 0;
+    const counting: Transport = () => {
+      dialed++;
+      const close = () => {
+        closed++;
+      };
+      return { send: () => undefined, ping: () => undefined, close };
+    };
+    const hubs = new Hubs({ kind: "hub", dir: home, credentials, vars: {}, transport: counting, cacheDir: dir() });
+    hubs.start();
+    expect(hubs.connectCloud({ url: "https://acme.fleetd.dev", key: "k1" }, "acme")).toEqual({ ok: true });
+    expect(dialed).toBe(1);
+    const end = hubs.detach("hub");
+    const [left] = hubs.list();
+    expect(left?.id).not.toBe("hub");
+    expect(hubs.cloudHubs()).toEqual([]);
+    expect(loadCredentials(credentials, "hub").saved).toBeNull();
+    // A fresh launch finds nothing of it.
+    expect(make().list().map((h) => h.cloud)).toEqual([undefined]);
+    expect(closed).toBe(0);
+    end();
+    expect(closed).toBe(1);
     hubs.stop();
   });
 
