@@ -1,9 +1,10 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ATTACHMENT_GC_MS, createDataLayer, PREVIEW_GC_MS, SCREEN_GC_MS, type HubApi } from "./queries";
+import { atOnce, ATTACHMENT_GC_MS, createDataLayer, PREVIEW_GC_MS, SCREEN_GC_MS, type HubApi } from "./queries";
 import { createPreviews } from "./previews";
 import { mapDisk } from "./previews.test-util";
-import { card, event, live, snapshot } from "./fixtures.test-util";
+import { card, event, live, project, snapshot } from "./fixtures.test-util";
+import { FIRST_HUB } from "../../../shared/hubs";
 import type { HubFrame } from "../../../shared/hub";
 
 const fakeHub = () => {
@@ -331,6 +332,64 @@ describe("data layer", () => {
     expect(fake.calls.filter((t) => t === "work_list")).toHaveLength(2);
     expect(fake.inputs.at(-1)).toEqual(input);
     stop();
+  });
+});
+
+// The open chat's first page ahead of every other read of a cold start: fleetd cloud answers a person's calls first
+// come first served on a few connections, so a chat read asked a frame after the screens' reads waited for them all
+// (190 ms of a cold start on app.fleetd.dev, perf/cloud-start.ts).
+describe("the first connect's reads", () => {
+  const KEY = `${project.machineId}/${project.projectId}`;
+  const cold = () => {
+    const fake = fakeHub();
+    const layer = createDataLayer(fake.hub, Date.now, FIRST_HUB, atOnce, true);
+    layer.start();
+    return { fake, layer };
+  };
+
+  it("go after the open chat's first page: asked at the snapshot, sent once the screen opens its chat, in order", async () => {
+    const { fake, layer } = cold();
+    fake.send(live());
+    fake.send(snapshot(1));
+    // What a cold start's screens ask the moment the snapshot lands, a frame before the chat opens.
+    const read = layer.queryClient.query(layer.toolQuery("orders_board", {}));
+    const people = layer.call("people_list", {});
+    await Promise.resolve();
+    expect(fake.calls).toEqual([]);
+    layer.chat.open(KEY);
+    expect(fake.calls).toEqual(["chat_history"]);
+    await vi.waitFor(() => expect(fake.calls).toEqual(["chat_history", "orders_board", "people_list"]));
+    fake.answers[1]?.(board);
+    fake.answers[2]?.({ people: [] });
+    await Promise.all([read, people]);
+  });
+
+  it("go at the next task on a screen with no chat: its render has committed by then without opening one", async () => {
+    vi.useFakeTimers();
+    const { fake, layer } = cold();
+    fake.send(live());
+    fake.send(snapshot(1));
+    void layer.call("people_list", {});
+    await Promise.resolve();
+    expect(fake.calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.calls).toEqual(["people_list"]);
+    // Only the first connect's: a later snapshot holds nothing.
+    fake.send(snapshot(2));
+    void layer.call("hub_info", {});
+    await Promise.resolve();
+    expect(fake.calls).toEqual(["people_list", "hub_info"]);
+  });
+
+  it("never wait with a chat already open at the snapshot (a start from the cache): its read goes first by itself", async () => {
+    const { fake, layer } = cold();
+    fake.send(live());
+    layer.chat.open(KEY);
+    fake.send(snapshot(1));
+    expect(fake.calls).toEqual(["chat_history"]);
+    void layer.call("people_list", {});
+    await Promise.resolve();
+    expect(fake.calls).toEqual(["chat_history", "people_list"]);
   });
 });
 

@@ -7,6 +7,7 @@
 // Sign in, or the first chat shows its words. Prints a line per run and the medians.
 //   node perf/web.ts [--runs 5] [--net fast3g,slow4g,fast] [--case signin,chat] [--fixture chat-waiting] [--settle ms]
 //     [--waterfall] [--shot <path prefix>] [--serve [chat]] [--port <n>] [--dir <out/web of another build>]
+//     [--calls] [--queue <workers>:<ms>]
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import type http from "node:http";
@@ -29,6 +30,10 @@ const RUNS = Number(arg("runs", "5"));
 const NETS = arg("net", "fast3g,slow4g,fast").split(",");
 const CASES = arg("case", "signin,chat").split(",");
 const FIXTURE = arg("fixture", "chat-waiting");
+/** --calls: each call on the socket, when asked and answered (from the upgrade). */
+const CALLS = args.includes("--calls");
+/** --queue <workers>:<ms>: calls answered as the cloud's kept connections do (FRONT_MAX of them), not at once. */
+const QUEUE = ((q) => (q === "" ? null : { workers: Number(q.split(":")[0]), ms: Number(q.split(":")[1]) }))(arg("queue", ""));
 
 /** DevTools' presets as the launch sweep set them: 1.44 Mbit/s down, 675 kbit/s up. */
 const THROUGHPUT = { downloadThroughput: ((1.6 * 1024 * 1024) / 8) * 0.9, uploadThroughput: ((750 * 1024) / 8) * 0.9 };
@@ -120,6 +125,21 @@ server.on("upgrade", (req: http.IncomingMessage, socket: Duplex, head: Buffer) =
     return;
   }
   sockets.handleUpgrade(req, socket, head, (ws) => {
+    const opened = Date.now();
+    // --queue: the cloud's calls take a connection each from the few kept for a person's requests, first come first
+    // served, and hold it for their round trips: `workers` at once, `ms` each.
+    let busy = 0;
+    const waiting: Array<() => void> = [];
+    const queued = (reply: () => void): void => {
+      if (QUEUE === null) return reply();
+      if (busy >= QUEUE.workers) return void waiting.push(() => queued(reply));
+      busy++;
+      setTimeout(() => {
+        busy--;
+        reply();
+        waiting.shift()?.();
+      }, QUEUE.ms);
+    };
     const send = (frame: object) => ws.send(JSON.stringify(frame));
     const replay = () => {
       let at = 0;
@@ -151,9 +171,15 @@ server.on("upgrade", (req: http.IncomingMessage, socket: Duplex, head: Buffer) =
       else if (frame.t === "ping") send({ t: "pong" });
       else if (frame.t === "call") {
         const answer = fixture.calls.find((c) => c.tool === frame.tool && (c.input === undefined || matches(c.input, frame.input)));
-        if (answer === undefined) send({ t: "error", id: frame.id, code: "not_found", message: `no answer for ${frame.tool ?? ""}` });
-        else if (answer.outcome.ok) send({ t: "result", id: frame.id, output: answer.outcome.output });
-        else send({ t: "error", id: frame.id, ...answer.outcome.error });
+        const reply = () => {
+          if (CALLS) console.log(`  ${String(Date.now() - opened).padStart(5)} ms answered ${frame.tool ?? ""}`);
+          if (answer === undefined) send({ t: "error", id: frame.id, code: "not_found", message: `no answer for ${frame.tool ?? ""}` });
+          else if (answer.outcome.ok) send({ t: "result", id: frame.id, output: answer.outcome.output });
+          else send({ t: "error", id: frame.id, ...answer.outcome.error });
+        };
+        if (CALLS) console.log(`  ${String(Date.now() - opened).padStart(5)} ms asked ${frame.tool ?? ""} ${JSON.stringify(frame.input ?? {}).slice(0, 80)}`);
+        if (QUEUE === null) reply();
+        else queued(reply);
       }
     });
   });

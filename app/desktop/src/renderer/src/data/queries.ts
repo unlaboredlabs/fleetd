@@ -162,10 +162,44 @@ export const createDataLayer = (
   now: () => number = Date.now,
   id: HubId = FIRST_HUB,
   batch: Batch = atOnce,
+  /** Whether the first connect's reads wait for the open chat's (the app's layers: hubs.ts). */
+  chatFirst = false,
 ): DataLayer => {
   const store = createDataStore();
   const typed = typedCall(hub.call);
-  const chat = createChatActions(store, typed, (key) => void hub.chat(key === null ? null : refOf(key)), now);
+  // The open chat's first page goes out ahead of every other read of the first connect. A cold start (no chat open
+  // yet: an empty cache) starts the screens' reads the moment the snapshot lands (the sidebar's lines, the board,
+  // people, status, …), a render before the screen opens the chat `#/` names; fleetd cloud answers a person's calls
+  // first come first served on a few connections (FRONT_MAX), so the read the chat waits on queued behind them all,
+  // about 190 ms of a cold start (perf/cloud-start.ts). So they wait here until the chat's read is asked, or until the
+  // snapshot's render has committed without opening one (Settings, Usage): the store's change renders in a microtask
+  // (useSyncExternalStore) and the Shell opens its chat at that commit (a layout effect), so the next task finds it
+  // done either way. Then they go in the order asked. With a chat already open at the snapshot (a start from the
+  // cache, a reconnect), its read goes first by itself (onState, before the refetches).
+  let held: (() => void)[] | null = null;
+  let holdTimer: ReturnType<typeof setTimeout> | undefined;
+  const release = () => {
+    if (held === null) return;
+    clearTimeout(holdTimer);
+    const go = held;
+    held = null;
+    for (const send of go) send();
+  };
+  const chatCall: Call = (tool, input, options) => {
+    const out = typed(tool, input, options);
+    release();
+    return out;
+  };
+  const chat = createChatActions(store, chatCall, (key) => void hub.chat(key === null ? null : refOf(key)), now);
+  let heldOnce = false;
+  /** At the first snapshot, before anything watching the store hears of it: whether reads wait for the chat's. */
+  const holdForChat = (prev: DataState, next: DataState) => {
+    if (heldOnce || prev.fresh || !next.fresh) return;
+    heldOnce = true;
+    if (!chatFirst || chat.focus() !== null) return;
+    held = [];
+    holdTimer = setTimeout(release, 0);
+  };
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
@@ -299,6 +333,8 @@ export const createDataLayer = (
   };
 
   const call: Call = async (tool, input, options) => {
+    const wait = held;
+    if (wait !== null) await new Promise<void>((resolve) => wait.push(resolve));
     const outcome = await typed(tool, input, options);
     if (outcome.ok) afterWrite(tool, outcome.output);
     return outcome;
@@ -353,6 +389,7 @@ export const createDataLayer = (
       s = next;
     }
     if (s === first) return;
+    holdForChat(first, s);
     store.setState(s, true);
     for (const [frame, prev, next, effects] of changed) afterFrame(frame, prev, next, effects);
   };
