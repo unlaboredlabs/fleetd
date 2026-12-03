@@ -12089,6 +12089,10 @@
         "scope": {
           "$ref": "#/$defs/McpScope"
         },
+        "testFailed": {
+          "$ref": "#/$defs/McpTestFailed",
+          "description": "Its last Test failed: why, where and when. None once a Test passes, or while it was never tested since it was\nlast saved. The apps show it as not working, never connected."
+        },
         "transport": {
           "$ref": "#/$defs/McpTransport"
         },
@@ -12311,6 +12315,27 @@
       },
       "required": [
         "global"
+      ],
+      "type": "object"
+    },
+    "McpTestFailed": {
+      "description": "A server's last Test, which failed: why, the machine it ran on, and when.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "error": {
+          "description": "Why, in the Test's own words: what went wrong, the server's stderr tail for a command.",
+          "type": "string"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        }
+      },
+      "required": [
+        "error",
+        "machineId",
+        "at"
       ],
       "type": "object"
     },

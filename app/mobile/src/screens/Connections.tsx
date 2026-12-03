@@ -12,6 +12,7 @@ import Svg, { Circle, Path } from "react-native-svg";
 import type { SignIns, TailnetState } from "../../../desktop/src/shared/contracts";
 import {
   connectedOf,
+  connectionFailedLine,
   connectionTestLine,
   countText,
   customOf,
@@ -263,7 +264,8 @@ export function TailscaleRow({ state, admin, reload }: { state: TailnetState; ad
   );
 }
 
-/** A custom MCP: where it stands, a tap offering Test, Sign In when it wants one, and Disconnect. */
+/** A custom MCP: where it stands (a last Test that failed with where and why), a tap offering Test (Test Again after a
+ * failed one), Sign In when it wants one, and Disconnect. */
 type Line = { readonly text: string; readonly tone: "success" | "warning" | "danger" };
 
 function CustomRow({ server, line, tell, reload }: { server: McpServer; line: Line | null; tell: (line: Line | null) => void; reload: () => void }) {
@@ -318,10 +320,11 @@ function CustomRow({ server, line, tell, reload }: { server: McpServer; line: Li
   const press = () => {
     haptics.tap();
     const toggle = server.enabled ? "Turn Off" : "Turn On";
-    const labels = [...(signIn ? ["Sign In"] : []), "Test", toggle, "Disconnect"];
+    const testLabel = server.testFailed !== undefined ? "Test Again" : "Test";
+    const labels = [...(signIn ? ["Sign In"] : []), testLabel, toggle, "Disconnect"];
     const act = (label: string | undefined) => {
       if (label === "Sign In") signInNow();
-      else if (label === "Test") go(runTest);
+      else if (label === testLabel) go(runTest);
       else if (label === toggle)
         go(async () => {
           const out = await setOn(session, server, !server.enabled);
@@ -339,14 +342,17 @@ function CustomRow({ server, line, tell, reload }: { server: McpServer; line: Li
     }
     pick(server.name, labels, (i) => act(labels[i]));
   };
-  const detail = line?.text ?? (signIn ? server.oauth?.problem?.replace(/`/gu, "") : undefined) ?? whereOf(server);
+  // The hub's last Test that failed, while no Test here says otherwise: where it ran and why.
+  const failed = line === null && !signIn && server.testFailed !== undefined ? connectionFailedLine(server, machineName(hub.machines, server.testFailed.machineId)) : null;
+  const shown = line ?? failed;
+  const detail = shown?.text ?? (signIn ? server.oauth?.problem?.replace(/`/gu, "") : undefined) ?? whereOf(server);
   const tone = said === null ? t.secondary : said.tone === "danger" ? t.danger : said.tone === "warning" ? t.warning : t.secondary;
   return (
     <ListRow
       title={server.name}
       mark={<Text style={[styles.initial, { color: t.secondary }]}>{initialOf(server.name)}</Text>}
       detail={detail}
-      {...(line === null ? {} : { detailColor: line.tone === "success" ? t.success : line.tone === "warning" ? t.warning : t.danger })}
+      {...(shown === null ? {} : { detailColor: shown.tone === "success" ? t.success : shown.tone === "warning" ? t.warning : t.danger })}
       {...(said === null ? {} : { value: said.text, valueColor: tone })}
       chevron={false}
       onPress={press}

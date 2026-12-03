@@ -3,15 +3,17 @@
 // the desktop app to each machine's box key; the hub relays each box to its node and keeps only the fingerprint that
 // node computed, per machine. A session's launch carries its project's servers with each secret by name only.
 import { createHash } from "node:crypto";
-import type { McpScope, McpServer, ProjectRef } from "../../shared/contracts.ts";
+import type { McpScope, McpServer, McpTestFailed, McpTestResult, ProjectRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { sortedValue } from "../integrations/policy.ts";
 import { holders } from "../repos/store.ts";
 import { suffix as tailnetSuffix } from "../tailnet/index.ts";
 import type { HubDb } from "../store/db.ts";
-import { anyRole, canonical, forBot, forSession, isOauthToken, type LeadMcpSet, type McpSecretScope, type McpSessionConfig, type McpSessionServer, parse, scopeKey, value, valuesOf } from "./model.ts";
+import { anyRole, canonical, failedTest, forBot, forSession, isOauthToken, type LeadMcpSet, type McpSecretScope, type McpSessionConfig, type McpSessionServer, parse, scopeKey, value, valuesOf } from "./model.ts";
 
 export {
+  connectedLine,
+  failedTest,
   forBot,
   forSession,
   hostOf,
@@ -34,6 +36,9 @@ export {
   transportOf,
   valuesOf,
 } from "./model.ts";
+
+/** The most of a failed Test's words kept: a command's stderr tail can be long. */
+const TEST_ERROR_MAX = 500;
 
 // The node link's MCP types (fleetd-contracts mcp_servers.rs), which only Rust renders.
 export class McpServerStore {
@@ -86,6 +91,52 @@ export class McpServerStore {
         r.project_id === "" ? { kind: "global" } : { kind: "project", projectId: r.project_id },
         r.name,
       ]);
+  }
+
+  /**
+   * Keeps what a Test of `server` (as it was read for the Test) found on `machineId` at `at`: a failure (`failedTest`)
+   * against the server as it was then, while it wasn't saved again meanwhile; a pass takes it away.
+   */
+  tested(server: McpServer, machineId: string, result: McpTestResult, at: string): void {
+    const [m, p] = scopeKey(server.scope);
+    if (!failedTest(server, result)) {
+      this.db.conn.query("DELETE FROM mcp_failed_tests WHERE machine_id = ? AND project_id = ? AND name = ? AND updated_at = ?").run(m, p, server.name, server.updatedAt);
+      return;
+    }
+    if (this.get(server.scope, server.name)?.updatedAt !== server.updatedAt) return;
+    this.db.conn
+      .query(
+        `INSERT INTO mcp_failed_tests (machine_id, project_id, name, updated_at, tested_on, failed_at, error) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (machine_id, project_id, name) DO UPDATE SET
+           updated_at = excluded.updated_at, tested_on = excluded.tested_on, failed_at = excluded.failed_at, error = excluded.error`,
+      )
+      .run(m, p, server.name, server.updatedAt, machineId, at, (result.error ?? "").slice(0, TEST_ERROR_MAX));
+  }
+
+  /** The server was saved again, or removed: its last Test no longer stands. */
+  untested(scope: McpScope, name: string): void {
+    const [m, p] = scopeKey(scope);
+    this.db.conn.query("DELETE FROM mcp_failed_tests WHERE machine_id = ? AND project_id = ? AND name = ?").run(m, p, name);
+  }
+
+  /** Each server with its last Test's failure while it stands (`testFailed`), as the apps read them. */
+  withTests(servers: McpServer[]): McpServer[] {
+    if (servers.length === 0) return [];
+    type Row = { machine_id: string; project_id: string; name: string; updated_at: string; tested_on: string; failed_at: string; error: string };
+    const rows = this.db.conn.query<Row, []>("SELECT machine_id, project_id, name, updated_at, tested_on, failed_at, error FROM mcp_failed_tests").all();
+    const key = (m: string, p: string, n: string) => JSON.stringify([m, p, n]);
+    const by = new Map(rows.map((r) => [key(r.machine_id, r.project_id, r.name), r]));
+    return servers.map((s) => {
+      const row = by.get(key(...scopeKey(s.scope), s.name));
+      if (!row || row.updated_at !== s.updatedAt) return s;
+      const testFailed: McpTestFailed = { error: row.error, machineId: row.tested_on, at: row.failed_at };
+      return { ...s, testFailed };
+    });
+  }
+
+  /** The servers bot `r` gets whose last Test failed, by name: why. */
+  failedFor(r: ProjectRef): Map<string, string> {
+    return new Map(this.withTests(this.serversFor(r)).flatMap((s): [string, string][] => (s.testFailed ? [[s.name, s.testFailed.error]] : [])));
   }
 
   /** Every bot's own servers (none global), for the carry-over of their sign-ins to the team (D592). */

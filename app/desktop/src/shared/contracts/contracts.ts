@@ -5301,6 +5301,11 @@ export type McpServer = {
   projects?: ProjectRef[];
   roles: McpRoles;
   scope: McpScope;
+  /**
+   * Its last Test failed: why, where and when. None once a Test passes, or while it was never tested since it was
+   * last saved. The apps show it as not working, never connected.
+   */
+  testFailed?: McpTestFailed;
   transport: McpTransport;
   updatedAt: Timestamp;
 };
@@ -5376,6 +5381,14 @@ export type McpServersGetOutput = {
   /** The asked project's own, by name; each replaces a global one of the same name there. */
   project?: McpServer[];
   truncated?: boolean;
+};
+
+/** A server's last Test, which failed: why, the machine it ran on, and when. */
+export type McpTestFailed = {
+  at: Timestamp;
+  /** Why, in the Test's own words: what went wrong, the server's stderr tail for a command. */
+  error: string;
+  machineId: MachineId;
 };
 
 /** What a connection test found: the tools a server lists, or why it couldn't be reached. */

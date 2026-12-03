@@ -134,3 +134,17 @@ test("a connection changed right after a restart reaches the restarted lead's ne
   expect(t.launches.length).toBe(3);
   expect(t.sessionHas()).toEqual(["deepwiki"]);
 });
+
+test("a connection whose Test failed is never said to be connected: the lead is told it isn't working and why", async () => {
+  const t = withLead();
+  await t.say("hello");
+  t.idle();
+  await t.server(true);
+  const why = "connect ECONNREFUSED 127.0.0.1:9917";
+  const server = mcpServers(t.hub).get(SCOPE, "deepwiki")!;
+  mcpServers(t.hub).tested(server, PROJECT.machineId, { tools: [], error: why }, isoMs(t.hub.clock.now()));
+  await t.say("use the wiki");
+  expect(t.launches.length).toBe(2);
+  expect(t.lines().some((l) => l.includes("is connected"))).toBe(false);
+  expect(t.lines()).toContain(`deepwiki isn't working: its last Test failed (${why}). I can't use it until it's fixed in Connections and passes Test again.`);
+});

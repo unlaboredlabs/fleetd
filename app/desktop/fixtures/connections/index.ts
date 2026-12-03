@@ -1,7 +1,9 @@
 // Connections (D653), on the typical hub as Sam (its owner). connections-empty: nothing connected, Tailscale off.
 // connections-some: Paper and Tailscale connected, Notion not yet; four custom MCPs: linear (OAuth, storefront
 // only), github (a command, its token from the vault), docs on the tailnet (a header from the vault) and sentry, off.
-// connections-failing: the same, github's Test failing. connections-oauth: Notion's Connect waiting on its sign-in,
+// connections-failing: the same, github's Test failing. connections-kept-failure: a custom MCP whose last Test failed,
+// as the hub keeps it: Not working, where and why on its row, Test again, and not in the Connected strip; Test again
+// passes. connections-oauth: Notion's Connect waiting on its sign-in,
 // and linear signed out. connections-tailnet: a custom MCP on the tailnet added and tested through Tailscale;
 // connections-tailnet-off the same URL while Tailscale isn't connected. connections-member: the same as some, as Bob.
 // connections-https: Notion's Connect refused for want of an https address (the workspace's return page off), and
@@ -86,6 +88,13 @@ export default defineGroup({
       result: { error: "npx exited with code 1: GITHUB_PERSONAL_ACCESS_TOKEN was refused (401 Bad credentials)" },
     });
 
+    const localonly = server("localonly", { type: "http", url: "http://localhost:9917/mcp" });
+    const kept = connections(typical, "connections-kept-failure", "A custom MCP whose last Test failed: Not working, where and why, and Test again.", {
+      team: [paper, { ...localonly, testFailed: { error: "connect ECONNREFUSED 127.0.0.1:9917", machineId: "devbox", at: AT } }],
+      tailnet: TAILNET_ON,
+    });
+    kept.answer("mcp_server_test", { scope: TEAM, name: "localonly" }, { machineId: "devbox", result: { server: "localonly 0.1.0", tools: [{ name: "ask" }] } });
+
     const oauth = connections(typical, "connections-oauth", "Connections with Notion's Connect waiting on its sign-in in the browser, and linear signed out.", {
       team: [paper, { ...linear, oauth: { status: "signed_out", issuer: "https://mcp.linear.app", problem: "mcp.linear.app ended the sign-in. Sign in again." } }],
       tailnet: TAILNET_ON,
@@ -122,6 +131,7 @@ export default defineGroup({
       connections(typical, "connections-empty", "Connections with nothing connected: Paper, Notion and Tailscale to connect, and Add a custom MCP.", { team: [], tailnet: TAILNET_OFF }),
       some,
       failing,
+      kept,
       oauth,
       added(connections(typical, "connections-tailnet", "A custom MCP on the tailnet, added and tested through the Tailscale connection.", { team: [paper], tailnet: TAILNET_ON })),
       added(connections(typical, "connections-tailnet-off", "A custom MCP on the tailnet while Tailscale isn't connected: the form says so, with Connect Tailscale.", { team: [paper], tailnet: TAILNET_OFF })),
