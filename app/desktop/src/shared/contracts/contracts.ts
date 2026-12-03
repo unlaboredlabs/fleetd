@@ -10219,6 +10219,11 @@ export type TaskResult = {
    * included), read once it ended; absent as `commits` is.
    */
   files?: TaskFile[];
+  /**
+   * Its report's bubbles, as a lead message's `parts` (offsets into `tail`), when the report holds a block that
+   * shows (a file it put in the chat with `chat_file`, its name, type and size filled in); absent when it holds none.
+   */
+  parts?: ChatPart[];
   prUrl?: string;
   status: TaskResultStatus;
   /** The latest assistant message, trimmed to its last 2000 characters. */

@@ -7,7 +7,7 @@ import { PREVIEW_SIDE } from "../../../../shared/transfer";
 import { useToolQuery } from "../../../src/data/react";
 import { useSeen } from "../../live";
 import { cx, Text } from "../../../ui";
-import { useBubbleActions } from "../actions";
+import { useBlockProject } from "../actions";
 import { useOpenImage } from "../viewing";
 import { Picture } from "../picture";
 import b from "./blocks.module.css";
@@ -37,7 +37,7 @@ export function Checklist({ list }: { list: ChecklistBlock }) {
 }
 
 export function Media({ media, clip }: { media: AttachmentBlock; clip: boolean }) {
-  const project = useBubbleActions()?.project;
+  const project = useBlockProject();
   const open = useOpenImage();
   const [seen, box] = useSeen();
   // An image shows its preview, which the viewer swaps for the picture itself; a clip comes as itself.

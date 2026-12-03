@@ -177,3 +177,10 @@
 .stepsLoading {
   min-height: 80px;
 }
+
+/* A report with blocks: its words and cards one under another, as a chat's bubbles stack. */
+.reportParts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
