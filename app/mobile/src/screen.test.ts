@@ -115,17 +115,21 @@ describe("which screens a chat's thread shows", () => {
     expect(names(sessions)).toEqual(["day", "a", "b"]);
   });
 
-  it("keeps one card for a screen that asked for you, where it asked, for its life", () => {
+  it("has one card for a screen asking for you now, between the messages where it asked", () => {
     const sessions = [screen("B1"), asked("B2", "2026-10-31T10:30:00.000Z", { takeoverReason: "Solve the captcha" }), screen("B3", { state: "recorded" })];
     expect(names(sessions)).toEqual(["day", "a", "B2", "b"]);
-    // Taken over, then ended: still the one card, now saying so.
-    const done = asked("B2", "2026-10-31T10:30:00.000Z", { state: "recorded" });
-    expect(names([done])).toEqual(["day", "a", "B2", "b"]);
-    expect(cardOf(done)).toMatchObject({ ended: true, asked: "Solve the captcha" });
-    expect(cardOf(done).reason).toBeUndefined();
   });
 
-  it("on an older hub, keeps the card only while it asks", () => {
+  it("drops the card once the person took it over, it was handed back, or it ended", () => {
+    const at = "2026-10-31T10:30:00.000Z";
+    for (const extra of [{ control: "human" }, { control: "handing_back" }, { state: "recorded" }, { state: "lost" }] as const) {
+      expect(names([asked("B2", at, { takeoverReason: "Solve the captcha", ...extra })])).toEqual(["day", "a", "b"]);
+    }
+    // Asked once, back at work: no card either.
+    expect(names([asked("B2", at)])).toEqual(["day", "a", "b"]);
+  });
+
+  it("on an older hub, which keeps no ask, stands the card where the screen opened", () => {
     expect(chatScreens([screen("B1", { takeoverReason: "Sign in to booking.com" })])).toEqual([{ id: "B1", at: AT }]);
     expect(chatScreens([screen("B1", { takeoverReason: "Sign in to booking.com", state: "recorded" })])).toEqual([]);
   });
@@ -145,17 +149,15 @@ describe("the sheet of a chat's screens", () => {
 });
 
 describe("what a chat's bar says of its live screens", () => {
-  it("is nothing with none, the one screen with one, and a count with its kinds with several", () => {
-    expect(liveOf([], "Nova")).toBeUndefined();
-    const one = liveOf(screenCards([screen("B1")]), "Nova");
-    expect(one).toEqual({ count: 1, title: "Nova's browser", line: "Book the hotel", asking: false });
-    const many = liveOf(screenCards([screen("B1"), screen("B2", { kind: "ios" }), screen("B3"), screen("B4"), screen("B5"), screen("B6")]), "Nova");
-    expect(many).toEqual({ count: 6, title: "6 screens live", line: "5 browsers, iOS simulator", asking: false });
+  it("is nothing with none, else how many are live", () => {
+    expect(liveOf([])).toBeUndefined();
+    expect(liveOf(screenCards([screen("B1")]))).toEqual({ count: 1, asking: 0, label: "1 live screen" });
+    expect(liveOf(screenCards([screen("B1"), screen("B2", { kind: "ios" }), screen("B3"), screen("B4")]))).toEqual({ count: 4, asking: 0, label: "4 live screens" });
   });
 
-  it("says the one asking for you first", () => {
-    const live = liveOf(screenCards([screen("B1"), screen("B2", { takeoverReason: "Solve the captcha" }), screen("B3")]), "Nova");
-    expect(live).toEqual({ count: 3, title: "Nova needs you", line: "Solve the captcha · 2 more", asking: true });
+  it("says how many ask for you, not who or why: their cards in the thread say that", () => {
+    const live = liveOf(screenCards([screen("B1"), screen("B2", { takeoverReason: "Solve the captcha" }), screen("B3"), screen("B4", { takeoverReason: "Sign in", control: "human" })]));
+    expect(live).toEqual({ count: 4, asking: 1, label: "4 live screens, 1 asking for you" });
   });
 });
 

@@ -1,4 +1,4 @@
-// A phone's height is precious: a chat's screens take none of it. Only one that asked for the person has a card, a row
+// A phone's height is precious: a chat's screens take none of it. Only one asking for the person now has a card, a row
 // of the thread where it asked, scrolling away with it (screen.ts chatScreens); while any is live, only a mark beside
 // the title (in the bar, which floats anyway) says so. No screen card in the thread's pinned slots: the list's header
 // (the newest end, over the composer), its footer (the top, under the bar), or the screen around the list.
@@ -32,7 +32,7 @@ describe("a chat's live screens on the phone", () => {
     expect(footer).not.toMatch(SCREEN_PARTS);
   });
 
-  it("draws a screen's card only as a row of the thread, and only for one that asked for the person", () => {
+  it("draws a screen's card only as a row of the thread, and only for one asking for the person now", () => {
     expect(chat.match(/<ScreenRow\b/gu)).toEqual(["<ScreenRow"]);
     expect(chat).toMatch(/withScreens\(threadRows\([^\n]*screenTimes/u);
     expect(chat).toMatch(/const screenTimes = useMemo\(\(\) => \([^\n]*chatScreens\(screens\)\)/u);

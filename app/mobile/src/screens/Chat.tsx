@@ -2,7 +2,7 @@
 // floating glass composer, with soft edges where it meets them. Newest at the bottom, older pages as you scroll up;
 // the person's bubbles on the right and the lead's on the left, grouped by burst with time chips between; pictures
 // and files inline; the lead's text as it streams and the desktop's turn line while it works; blocks and approvals as
-// cards; a skill its lead saved as one quiet line that opens it; no screen of its agents', but one that asked for you
+// cards; a skill its lead saved as one quiet line that opens it; no screen of its agents', but one asking for you now
 // (a captcha, a sign-in) as one card where it asked, and a mark beside the title while any is live (ScreenCards.tsx),
 // which opens a sheet of their pictures.
 //
@@ -256,7 +256,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Lines show only while two or more orders are open.
   const showTags = tagsOn && openOrders.length >= 2;
   const tagFor = useMemo(() => (showTags ? (i: ChatItem) => tagOf(i, { show: true, me, lens: lensId }) : undefined), [showTags, me, lensId]);
-  // A screen has a card only where it asked for you (screen.ts inChat); not in a window far back, which doesn't reach the newest.
+  // A screen has a card only while it asks for you, where it asked (screen.ts inChat); not in a window far back, which doesn't reach the newest.
   const screens = state.screens[chatKey];
   const screenTimes = useMemo(() => (win !== undefined || lens !== null ? [] : chatScreens(screens)), [screens, win, lens]);
   const rows = useMemo(() => withScreens(threadRows(shown, worked, unreadFrom, undefined, tagFor), screenTimes, chat.hasOlder), [shown, worked, unreadFrom, tagFor, screenTimes, chat.hasOlder]);
