@@ -1,7 +1,8 @@
 // The simulators agents get. The node makes one golden simulator in its set
 // (the newest iOS runtime, a plain iPhone), boots it once and lets it settle, has agent-device build its XCTest runner
 // against it, and shuts it down: `simctl clone` copies only a simulator that is shut down. Each agent gets a clone of
-// it, booted ahead of time in a warm pool with agent-device's runner already started in it (from an agent-device home
+// it in CoreSimulator's default set (simctl.ts `defaultSet`, where Instruments finds it), booted ahead of time in a
+// warm pool with agent-device's runner already started in it (from an agent-device home
 // made for that clone alone), and the clone is deleted with everything done in it, its home too, when it is given
 // back; the pool clones, boots and starts the next behind it.
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -9,8 +10,8 @@ import { join } from "node:path";
 import { mkdirPrivate } from "../../config.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { daemonPid, findAgentDevice, install as installAgentDevice, VERSION } from "../agent_device.ts";
-import { isPlainIphone, pick, scale, Simctl } from "./simctl.ts";
-import { binDir, builtXctestrun, findWrapper, installWrapper, iosDir, setDir, writeDevice } from "./wrapper.ts";
+import { cloneName, defaultSet, isPlainIphone, ownClone, pick, scale, Simctl, type Device } from "./simctl.ts";
+import { binDir, builtXctestrun, findWrapper, installWrapper, iosDir, SET_ENV, setDir, writeDevice } from "./wrapper.ts";
 
 /** How long an agent's own agent-device gives its XCTest runner to start (session.rs `RUNNER_START`). */
 export const RUNNER_START = 300_000;
@@ -115,16 +116,23 @@ async function run(argv: string[], ms: number, env?: Record<string, string | und
 }
 
 /**
- * Makes the golden simulator, from nothing: whatever the set held goes first. `deviceType` names the device type to
- * use (node.json's `ios.deviceType`); absent, a plain iPhone.
+ * Makes the golden simulator, from nothing: whatever the node's set held goes first, and the node's own clones in the
+ * default set (`clones`). `deviceType` names the device type to use (node.json's `ios.deviceType`); absent, a plain
+ * iPhone.
  */
-export async function prepare(home: string, deviceType?: string, simctl = new Simctl(setDir(home))): Promise<Golden> {
+export async function prepare(
+  home: string,
+  deviceType?: string,
+  simctl = new Simctl(setDir(home)),
+  clones = new Simctl(defaultSet(), simctl.xcrun),
+): Promise<Golden> {
   if (!findAgentDevice(home)) await installAgentDevice(home);
   const wrapper = installWrapper(home);
   const [runtime, type] = pick(await simctl.runtimes(), deviceType);
   await toolchain();
   rmSync(goldenPath(home), { force: true });
   await clear(simctl);
+  await clear(clones, [], (d) => ownClone(home, d.name));
   await clearHomes(home);
   const udid = await simctl.create(GOLDEN_NAME, type.identifier, runtime.identifier);
   let xctestrun: string;
@@ -192,7 +200,8 @@ async function buildRunner(home: string, wrapper: string, udid: string): Promise
   const dir = join(iosDir(home), "prepare");
   const state = join(dir, "state");
   mkdirPrivate(dir);
-  const env = { ...process.env, AGENT_DEVICE_HOME: dir, AGENT_DEVICE_STATE_DIR: state, AGENT_DEVICE_NO_UPDATE_NOTIFIER: "1" };
+  // The golden is in the node's own set; the wrapper's own is the clones'.
+  const env = { ...process.env, AGENT_DEVICE_HOME: dir, AGENT_DEVICE_STATE_DIR: state, AGENT_DEVICE_NO_UPDATE_NOTIFIER: "1", [SET_ENV]: setDir(home) };
   delete (env as Record<string, unknown>).FLEETD_DEVICE_CONTROL;
   const out = await run([wrapper, "prepare", "ios-runner", "--platform", "ios", "--udid", udid, "--timeout", String(RUNNER_BUILD)], RUNNER_BUILD + 60_000, env);
   await stopDaemon(state);
@@ -254,8 +263,9 @@ export async function clearHomes(home: string, keep: string[] = []): Promise<num
   return cleared;
 }
 
-/** Deletes every simulator in the node's set but those of `keep`. Returns how many. */
-export async function clear(simctl: Simctl, keep: string[] = []): Promise<number> {
+/** Deletes every simulator in `simctl`'s set but those of `keep`; in a set others share (the default set), only those
+ * `mine` says are the node's own. Returns how many. */
+export async function clear(simctl: Simctl, keep: string[] = [], mine: (device: Device) => boolean = () => true): Promise<number> {
   let devices;
   try {
     devices = await simctl.devices();
@@ -263,7 +273,7 @@ export async function clear(simctl: Simctl, keep: string[] = []): Promise<number
     return 0;
   }
   let cleared = 0;
-  for (const device of devices.filter((d) => !keep.includes(d.udid))) {
+  for (const device of devices.filter((d) => mine(d) && !keep.includes(d.udid))) {
     if (device.state !== "Shutdown") await simctl.shutdown(device.udid).catch(() => {});
     try {
       await simctl.delete(device.udid);
@@ -356,7 +366,8 @@ export class Lent {
     readonly udid: string,
     /** The clone's own agent-device home (cloneHome). */
     readonly home: string,
-    private readonly simctl: Simctl,
+    /** Its set's: the default set's, or the node's own for a stray found there. */
+    readonly simctl: Simctl,
   ) {}
 
   /** Whether the runner the pool started is still up: its daemon runs. */
@@ -427,7 +438,10 @@ export class Pool {
   readonly refills = new Refill();
 
   constructor(
+    /** The golden's set's. */
     readonly simctl: Simctl,
+    /** The set the clones go in, and are lent from: CoreSimulator's default set (simctl.ts `defaultSet`). */
+    readonly clones: Simctl,
     /** The node's home: the wrapper, and the clones' agent-device homes. */
     private readonly home: string,
     readonly golden: Golden,
@@ -443,8 +457,8 @@ export class Pool {
    * waits for it, since until simctl answers nothing names the clone to delete.
    */
   private async clone(): Promise<Lent | undefined> {
-    const udid = await this.simctl.cloneDevice(this.golden.udid, `fleetd-${shortId()}`);
-    const lent = new Lent(udid, cloneHome(this.home, udid), this.simctl);
+    const udid = await this.simctl.cloneDevice(this.golden.udid, cloneName(this.home, shortId()), this.clones.set);
+    const lent = new Lent(udid, cloneHome(this.home, udid), this.clones);
     lent.scale = this.golden.scale;
     if (this.closed || this.cancelled) {
       await lent.discard();
@@ -465,7 +479,7 @@ export class Pool {
     if (!lent || this.closed) return undefined;
     try {
       try {
-        await this.simctl.boot(lent.udid, BOOT_TIMEOUT);
+        await this.clones.boot(lent.udid, BOOT_TIMEOUT);
       } catch (e) {
         // Shed while it booted: no failure of the Mac's.
         const shed = lent.discarded;
@@ -494,13 +508,13 @@ export class Pool {
   async make(wanted: string, on?: string): Promise<[Lent, string]> {
     const runtimes = await this.simctl.runtimes();
     const [runtime, type] = pick(on === undefined ? runtimes : runtimes.filter((r) => r.identifier === on || r.name === on), wanted);
-    const udid = await this.simctl.create(`fleetd-${shortId()}`, type.identifier, runtime.identifier);
+    const udid = await this.clones.create(cloneName(this.home, shortId()), type.identifier, runtime.identifier);
     this.making.add(udid);
     try {
-      const lent = new Lent(udid, cloneHome(this.home, udid), this.simctl);
+      const lent = new Lent(udid, cloneHome(this.home, udid), this.clones);
       lent.scale = await scale(type);
       try {
-        await this.simctl.boot(udid, OWN_BOOT);
+        await this.clones.boot(udid, OWN_BOOT);
       } catch (e) {
         void lent.discard();
         throw e;

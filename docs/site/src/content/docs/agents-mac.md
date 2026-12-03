@@ -147,9 +147,14 @@ after 30 minutes.
   Change it on the Mac's page in **Settings › Workspace › Machines**, under **Screens › iOS simulators at once**. Each
   takes about 3 GB. A `--device` simulator counts from the moment it starts booting, so nobody gets past the limit
   while it boots.
-- The limit holds for every simulator in fleetd's own set. Within two minutes, fleetd shuts down and deletes one that
-  no agent got from `mac sim start`, such as one an agent booted with plain `simctl` or one an ended task left behind.
-  The ready one also gives way when the limit is lowered.
+- The limit holds for fleetd's own simulators. Within two minutes, fleetd shuts down and deletes one of its own that no
+  agent got from `mac sim start`, such as one an ended task left behind. The ready one also gives way when the limit is
+  lowered. Agents' simulators live in Xcode's default set, named `fleetd-…`, so Xcode lists them too. fleetd never
+  touches the other simulators there.
+- Instruments profiles the app in the agent's simulator, with any template (Time Profiler, Allocations…):
+  `mac run -- 'xcrun xctrace record --template "Time Profiler" --device "$FLEETD_MAC_SIM" --attach <pid> --time-limit 10s --output app.trace'`,
+  where `xcrun simctl --set "$FLEETD_MAC_SIM_SET" launch "$FLEETD_MAC_SIM" <bundle id>` prints the pid. Then
+  `xcrun xctrace export --input app.trace --toc` reads it.
 
 ### Watch or take over a simulator {#sim-screens}
 

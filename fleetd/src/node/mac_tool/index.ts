@@ -226,7 +226,7 @@ function simScreens(node: Node, simulators: Simulators): SimScreens {
   const screens = new SimScreens(
     node.home,
     { hub: (thread, cwd, op, args) => hubCall(node, op, args, { threadId: thread, cwd }), send: (frame) => toHub(node, frame) },
-    simctlTools(simulators.simctl, join(iosDir(node.home), "shots")),
+    simctlTools(simulators.clones, join(iosDir(node.home), "shots")),
   );
   const link = node.area("link");
   const ours = (f: unknown) => screens.byId(String((f as { sessionId?: unknown }).sessionId)) !== undefined;

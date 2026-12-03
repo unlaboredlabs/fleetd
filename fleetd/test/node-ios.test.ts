@@ -7,7 +7,7 @@ import { binDir as androidBin, controlPath, entry, LENT, sessionDir, VERSION } f
 import { blocksSimulators } from "../src/node/agents_mac/checks.ts";
 import { healthFrom, Simulators, xcodeFrom } from "../src/node/device/ios/index.ts";
 import { backoff, BACKOFF_MAX, deviceCpu, findGolden, type Golden, goldenPath, Pool, Refill, type Waiting, waitingWords } from "../src/node/device/ios/pool.ts";
-import { devices, iosRuntimes, pick, Simctl, udidOf } from "../src/node/device/ios/simctl.ts";
+import { cloneName, defaultSet, devices, iosRuntimes, ownClone, pick, Simctl, udidOf } from "../src/node/device/ios/simctl.ts";
 import { endedPath, heldPath, MacSims, SIM_IDLE, simConfig, simKey } from "../src/node/device/ios/sims.ts";
 import { recordingsDir, SimScreens, type SimTools, stopLegacyVideo } from "../src/node/device/ios/sim_screen.ts";
 import type { Live } from "../src/node/device/ios/screen.ts";
@@ -181,7 +181,8 @@ test("an agent finds the iOS wrapper first and its own home; the wrapper switche
   expect(existsSync(join(dir, LENT))).toBe(false);
 
   const script = wrapperScript("/n/pkg/bin/agent-device.mjs", "/n", "/n/run.xctestrun");
-  expect(script).toContain("AGENT_DEVICE_IOS_SIMULATOR_DEVICE_SET='/n/device/ios/set'");
+  // Agents' clones are in the default set, where xctrace finds them; the golden's build names the node's own.
+  expect(script).toContain(`AGENT_DEVICE_IOS_SIMULATOR_DEVICE_SET='${defaultSet()}'`);
   expect(script).toContain("AGENT_DEVICE_IOS_XCTESTRUN_FILE='/n/run.xctestrun'");
   expect(wrapperScript("/e", "/n")).not.toContain("XCTESTRUN_FILE");
   if (!Bun.which("node")) return;
@@ -194,6 +195,11 @@ test("an agent finds the iOS wrapper first and its own home; the wrapper switche
   writeFileSync(join(dir, LENT), "/clone/home");
   const ran = Bun.spawnSync([wrapper], { env: { ...process.env, AGENT_DEVICE_HOME: dir, FLEETD_DEVICE_CONTROL: "", FLEETD_RUNNER_STARTING: "" } });
   expect(ran.stdout.toString().trim()).toBe("/clone/home /clone/home/state");
+  writeFileSync(fake, "console.log(process.env.AGENT_DEVICE_IOS_SIMULATOR_DEVICE_SET)\n");
+  const set = (more: Record<string, string>) =>
+    Bun.spawnSync([wrapper], { env: { ...process.env, FLEETD_DEVICE_CONTROL: "", FLEETD_RUNNER_STARTING: "", FLEETD_IOS_DEVICE_SET: "", ...more } }).stdout.toString().trim();
+  expect(set({})).toBe(defaultSet());
+  expect(set({ FLEETD_IOS_DEVICE_SET: "/n/device/ios/set" })).toBe("/n/device/ios/set");
 });
 
 test("the golden's runner is its newest simulator .xctestrun, and a golden counts only with it", () => {
@@ -281,8 +287,9 @@ function writeGolden(home: string, xctestrun: string): Golden {
   return golden;
 }
 
-/** A stand-in `xcrun simctl --set <set> …`: each call logged, a fresh udid for a clone or create. With `gate`, a clone
- * answers only once that file is there. `simctl list devices` prints `devices.json` beside the log once it is there. */
+/** A stand-in `xcrun simctl --set <set> …`: each call logged (in `xcrun-sets.log` after its set), a fresh udid for a
+ * clone or create. With `gate`, a clone answers only once that file is there. `simctl list devices` prints
+ * `<set>.devices.json` once it is there, else `devices.json` beside the log. */
 function fakeXcrun(home: string, gate?: string): { xcrun: string; log: string } {
   const xcrun = join(home, "bin/xcrun");
   const log = join(home, "xcrun.log");
@@ -292,10 +299,12 @@ function fakeXcrun(home: string, gate?: string): { xcrun: string; log: string } 
   writeFileSync(
     xcrun,
     `#!/bin/sh
+set=$3
 shift 3
 echo "$@" >> '${log}'
+echo "$set $@" >> '${join(home, "xcrun-sets.log")}'
 case "$1" in
-  list) if [ "$2" = runtimes ]; then cat '${runtimes}'; elif [ -e '${join(home, "devices.json")}' ]; then cat '${join(home, "devices.json")}'; else echo '{"devices":{"r":[{"udid":"LEFT-OVER","name":"fleetd-x","state":"Booted"}]}}'; fi ;;
+  list) if [ "$2" = runtimes ]; then cat '${runtimes}'; elif [ -e "$set.devices.json" ]; then cat "$set.devices.json"; elif [ -e '${join(home, "devices.json")}' ]; then cat '${join(home, "devices.json")}'; else echo '{"devices":{"r":[{"udid":"LEFT-OVER","name":"fleetd-x","state":"Booted"}]}}'; fi ;;
   clone|create) ${gate ? `[ "$1" = clone ] && while [ ! -e '${gate}' ]; do sleep 0.02; done; ` : ""}tr a-z A-Z < /proc/sys/kernel/random/uuid ;;
 esac
 exit 0
@@ -388,6 +397,90 @@ test("mac sim start lends a warm clone within the Mac's budget of 2, and mac sim
   // Nobody used T2's for the idle time: it goes.
   expect(sims.endIdle(0, Date.now() + 1)).toEqual(["T2", "T3"]);
   expect(sims.held.size).toBe(0);
+});
+
+test("the clones agents hold live in the default set, where xctrace finds them; there the node deletes only its own", async () => {
+  // Tern's performance agent, Dec 2026: xctrace finds only simulators in CoreSimulator's default set, so it couldn't
+  // profile the node's clones in its own. They move there, beside a person's simulators and another node's clones.
+  const home = tempHome();
+  cleanups.push(home.done);
+  fakeAgentDevice(home.dir);
+  const xctestrun = join(home.dir, "runner.xctestrun");
+  writeFileSync(xctestrun, "");
+  const golden = writeGolden(home.dir, xctestrun);
+  const { xcrun } = fakeXcrun(home.dir);
+  const clonesSet = join(home.dir, "default-set");
+  const list = (set: string, ds: { udid: string; name: string; state: string }[]) => writeFileSync(`${set}.devices.json`, JSON.stringify({ devices: { r: ds } }));
+  const person = [
+    { udid: "PERSON-BOOTED", name: "iPhone 17", state: "Booted" },
+    { udid: "PERSON-OFF", name: "fleetd-golden", state: "Shutdown" },
+    { udid: "OTHER-NODE", name: cloneName("/another/node", "12345678"), state: "Booted" },
+  ];
+  list(setDir(home.dir), [{ udid: golden.udid, name: "fleetd-golden", state: "Shutdown" }]);
+  list(clonesSet, [...person, { udid: "MINE-LEFT", name: cloneName(home.dir, "0badc0de"), state: "Booted" }]);
+  const simulators = new Simulators(home.dir, { enabled: true }, {
+    simctl: new Simctl(setDir(home.dir), xcrun),
+    clones: new Simctl(clonesSet, xcrun),
+    runner: async () => {},
+  });
+  const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
+  cleanups.push(() => sims.shutdown());
+  const calls = () => readFileSync(join(home.dir, "xcrun-sets.log"), "utf8").trim().split("\n");
+  const deleted = () => calls().filter((c) => / delete /.test(c));
+
+  // The node's start deletes the clone a stopped node of its left there, and nothing else.
+  await simulators.start();
+  expect(deleted()).toEqual([`${clonesSet} delete MINE-LEFT`]);
+  await until(() => simulators.warm() === 1);
+  // The warm clone is the golden's, copied into the default set under the node's name, and boots there.
+  const clone = calls().find((c) => c.startsWith(`${setDir(home.dir)} clone ${golden.udid} `))!.split(" ");
+  expect(ownClone(home.dir, clone[3]!)).toBe(true);
+  expect(ownClone("/another/node", clone[3]!)).toBe(false);
+  expect(clone[4]).toBe(clonesSet);
+  expect(calls().some((c) => c.startsWith(`${clonesSet} boot `))).toBe(true);
+
+  // An agent's jobs get the default set, for simctl and xctrace alike.
+  const host = new Host(join(home.dir, "mac"), { open: () => null });
+  host.sims = sims;
+  const a = host.agent({ machineId: "devbox", projectId: "p1", threadId: "ta", taskId: "T1" });
+  const udid = ((await host.step(a, { step: "sim_start" }))[0] as { udid: string }).udid;
+  const env = jobEnv(a, "/c", [], { PATH: "/usr/bin" }, (path) => sims.env(a.name, path));
+  expect([env.FLEETD_MAC_SIM, env.FLEETD_MAC_SIM_SET]).toEqual([udid, clonesSet]);
+  expect(JSON.parse(readFileSync(heldPath(home.dir), "utf8"))[0]).toMatchObject({ udid, set: "default" });
+
+  // The sweep: a clone of the node's nobody holds goes at the second sweep; a person's booted simulator and another
+  // node's clone never do.
+  list(clonesSet, [...person, { udid, name: "x", state: "Booted" }, { udid: "MINE-STRAY", name: cloneName(home.dir, "11111111"), state: "Booted" }]);
+  expect(await sims.enforce()).toEqual([]);
+  expect(await sims.enforce()).toEqual(["MINE-STRAY"]);
+  expect(await sims.enforce()).toEqual([]);
+  expect(deleted()).toEqual([`${clonesSet} delete MINE-LEFT`, `${clonesSet} delete MINE-STRAY`]);
+});
+
+test("a clone a node before this one lent in its own set ends with the update, and its agent is told why", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  fakeAgentDevice(home.dir);
+  const xctestrun = join(home.dir, "runner.xctestrun");
+  writeFileSync(xctestrun, "");
+  const golden = writeGolden(home.dir, xctestrun);
+  const { xcrun } = fakeXcrun(home.dir);
+  const clonesSet = join(home.dir, "default-set");
+  writeFileSync(
+    `${setDir(home.dir)}.devices.json`,
+    JSON.stringify({ devices: { r: [{ udid: golden.udid, name: "fleetd-golden", state: "Shutdown" }, { udid: "OLD-CLONE", name: "fleetd-1a2b3c4d", state: "Booted" }] } }),
+  );
+  writeFileSync(`${clonesSet}.devices.json`, JSON.stringify({ devices: { r: [] } }));
+  mkdirSync(dirname(heldPath(home.dir)), { recursive: true });
+  const kept = { agent: "T1", udid: "OLD-CLONE", home: join(home.dir, "ios-clones/OLD-CLONE"), runner: false, scale: 3, device: "iPhone 18 on iOS 27.0", project: "p1", sinceMs: 1, used: 1 };
+  writeFileSync(heldPath(home.dir), JSON.stringify([kept]));
+  const simulators = new Simulators(home.dir, { enabled: true }, { simctl: new Simctl(setDir(home.dir), xcrun), clones: new Simctl(clonesSet, xcrun), runner: async () => {} });
+  const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
+  cleanups.push(() => sims.shutdown());
+  await sims.adopt();
+  expect(sims.held.has("T1")).toBe(false);
+  expect(readFileSync(join(home.dir, "xcrun-sets.log"), "utf8")).toContain(`${setDir(home.dir)} delete OLD-CLONE`);
+  expect(readFileSync(endedPath(home.dir, "T1"), "utf8")).toContain("fleetd moved agents' simulators into Xcode's default set, where Instruments finds them. Run `mac sim start` again");
 });
 
 test("simulators go to agents in the order they asked, and --no-wait says why there is none", async () => {
@@ -525,7 +618,7 @@ test("a node that stops while a clone still starts its runner throws that clone 
   let udid = "";
   let cloneHome = "";
   let release = () => {};
-  const pool = new Pool(new Simctl(setDir(home.dir), xcrun), home.dir, golden, 1, async (_home, lent) => {
+  const pool = new Pool(new Simctl(setDir(home.dir), xcrun), new Simctl(join(home.dir, "default-set"), xcrun), home.dir, golden, 1, async (_home, lent) => {
     const state = join(lent.home, "state");
     mkdirSync(state, { recursive: true });
     writeFileSync(join(state, "daemon.json"), JSON.stringify({ pid: daemon.pid, stateDir: state }));
@@ -557,7 +650,7 @@ test("a node that stops while simctl still clones for the pool deletes that clon
   const gate = join(home.dir, "cloned");
   const { xcrun, log } = fakeXcrun(home.dir, gate);
   const started: string[] = [];
-  const pool = new Pool(new Simctl(setDir(home.dir), xcrun), home.dir, golden, 1, async (_home, lent) => void started.push(lent.udid));
+  const pool = new Pool(new Simctl(setDir(home.dir), xcrun), new Simctl(join(home.dir, "default-set"), xcrun), home.dir, golden, 1, async (_home, lent) => void started.push(lent.udid));
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
   pool.refill();
   await until(() => calls().some((c) => c.startsWith("clone ")));
@@ -830,7 +923,7 @@ test("a simulator taken over after a node that died starts its idle time again, 
     mkdirSync(dirname(heldPath(home.dir)), { recursive: true });
     writeFileSync(
       heldPath(home.dir),
-      JSON.stringify([{ agent: "T1", udid, home: join(home.dir, "ios-clones", udid), runner: true, scale: 3, device: "iPhone 18 on iOS 27.0", project: "p1", sinceMs: lentAt, used: lentAt }]),
+      JSON.stringify([{ agent: "T1", udid, home: join(home.dir, "ios-clones", udid), runner: true, scale: 3, device: "iPhone 18 on iOS 27.0", project: "p1", sinceMs: lentAt, used: lentAt, set: "default" }]),
     );
   };
   const node = (config: { enabled: boolean }, prepare?: () => Promise<Golden>) =>

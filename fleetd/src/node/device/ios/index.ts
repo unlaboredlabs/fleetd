@@ -13,7 +13,7 @@ import { ToolError } from "../../../shared/errors.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { VERSION } from "../agent_device.ts";
 import { clear, clearHomes, findGolden, type Golden, type Lent, Pool, prepare, type RunnerStarter, startRunner, type Waiting, waitingWords } from "./pool.ts";
-import { iosRuntimes, pick, Simctl } from "./simctl.ts";
+import { defaultSet, iosRuntimes, ownClone, pick, Simctl } from "./simctl.ts";
 import { iosDir, setDir } from "./wrapper.ts";
 import { settingsPath } from "../../../shared/settings_path.ts";
 
@@ -153,7 +153,10 @@ type Prep = { at: "ready"; pool: Pool } | { at: "wanted" } | { at: "preparing" }
 export const GOLDEN_RETRY_MS = 5 * 60_000;
 
 export type SimulatorsOptions = {
+  /** The golden's set's (the node's own). */
   simctl?: Simctl;
+  /** The clones' set's: CoreSimulator's default set, or a test's. */
+  clones?: Simctl;
   runner?: RunnerStarter;
   /** How the golden is made: pool.ts's prepare, or a test's. */
   prepare?: (home: string, deviceType?: string) => Promise<Golden>;
@@ -170,6 +173,9 @@ export type SimulatorsOptions = {
 export class Simulators {
   private prep: Prep = { at: "wanted" };
   readonly simctl: Simctl;
+  /** The set the clones agents hold live in: CoreSimulator's default set, where Instruments (xctrace) finds them, beside
+   * a person's own simulators, so the node lists and deletes only its own there (`ownClone`). */
+  readonly clones: Simctl;
   /** Told when simulators start answering here. */
   onReady: (() => void) | undefined;
   /** Whether `pooled` of the pool's simulators fit in the Mac's at once beside the others (MacSims: those held, and
@@ -182,7 +188,11 @@ export class Simulators {
     private readonly options: SimulatorsOptions = {},
   ) {
     this.simctl = options.simctl ?? new Simctl(setDir(home));
+    this.clones = options.clones ?? new Simctl(defaultSet(), this.simctl.xcrun);
   }
+
+  /** The node's own simulators in the clones' set, by name: never a person's, nor another node's. */
+  readonly mine = (device: { name: string }) => ownClone(this.home, device.name);
 
   /**
    * Ready once the golden is made and the clones a stopped node left are deleted, but those of `keep` (the clones
@@ -195,7 +205,9 @@ export class Simulators {
     const golden = findGolden(this.home, this.config.deviceType);
     if (golden) {
       this.prep = { at: "starting" };
-      const cleared = (await clearHomes(this.home, keep)) + (await clear(this.simctl, [golden.udid, ...keep]));
+      // The node's own set holds only the golden now: a clone an older node lent there goes too.
+      const cleared =
+        (await clearHomes(this.home, keep)) + (await clear(this.simctl, [golden.udid, ...keep])) + (await clear(this.clones, keep, this.mine));
       if (cleared > 0) console.info(`${cleared} iOS simulators a stopped node left were deleted`);
       this.ready(golden);
       return new Set(keep);
@@ -211,7 +223,7 @@ export class Simulators {
     writeState(this.home, { preparing: true });
     const before = this.options.beforePrepare ?? (async () => {});
     const make =
-      this.options.prepare ?? ((home: string, type?: string) => before().then(() => prepare(home, type, this.simctl)));
+      this.options.prepare ?? ((home: string, type?: string) => before().then(() => prepare(home, type, this.simctl, this.clones)));
     void make(this.home, this.config.deviceType).then(
       (golden) => {
         writeState(this.home, { preparing: false });
@@ -227,7 +239,7 @@ export class Simulators {
 
   /** Makes the pool and starts filling it. */
   private ready(golden: Golden): void {
-    const pool = new Pool(this.simctl, this.home, golden, 1, this.options.runner ?? startRunner, (pooled) => this.room(pooled));
+    const pool = new Pool(this.simctl, this.clones, this.home, golden, 1, this.options.runner ?? startRunner, (pooled) => this.room(pooled));
     pool.refill();
     this.prep = { at: "ready", pool };
     this.onReady?.();

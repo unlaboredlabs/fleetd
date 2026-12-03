@@ -1,6 +1,6 @@
 // agent-device for iOS simulators: the same pinned package as android
 // sessions (../agent_device.ts), run by a wrapper of its own at `<node home>/device/ios/bin/agent-device`, which names
-// the node's simulator set and the runner the golden built. Those are set in the wrapper only: an agent's own
+// the set the clones agents hold live in (CoreSimulator's default set) and the runner the golden built. Those are set in the wrapper only: an agent's own
 // `xcrun simctl` and Xcode stay as they were. Each agent keeps its own agent-device home and state, and its config
 // names its simulator by udid.
 import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -9,10 +9,13 @@ import { mkdirPrivate } from "../../config.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { agentEnv, binDir as androidBin, entry, LENT, packageDir, PAUSED, sessionDir, VERSION } from "../agent_device.ts";
 import { deviceDir } from "../sdk.ts";
+import { defaultSet } from "./simctl.ts";
 
 export const iosDir = (home: string) => join(deviceDir(home), "ios");
-/** The node's own simulator set. */
+/** The node's own simulator set: its golden's. The clones it lends live in the default set (simctl.ts `defaultSet`). */
 export const setDir = (home: string) => join(iosDir(home), "set");
+/** Names another set for the wrapper's agent-device than the clones': the golden's runner build gives the node's own. */
+export const SET_ENV = "FLEETD_IOS_DEVICE_SET";
 /** The directory put first on an agent's PATH: it holds only the `agent-device` wrapper. */
 export const binDir = (home: string) => join(iosDir(home), "bin");
 
@@ -39,10 +42,10 @@ export const startingPath = (home: string, thread: string) => join(home, "sessio
 /**
  * The wrapper: refuses while the control file says a person has the simulator, waits while the runner starts,
  * switches to the clone's own agent-device home when the agent's names one (LENT), else runs agent-device on the
- * node's simulator set with the runner the golden built, given as an external one (`xctestrun`) so a slow first start
+ * clones' set (the default set; `$FLEETD_IOS_DEVICE_SET`, the golden's build's) with the runner the golden built, given as an external one (`xctestrun`) so a slow first start
  * is started again rather than rebuilt. A daemon that stops stops its runner (`AGENT_DEVICE_IOS_RUNNER_DETACH=0`).
  */
-export function wrapperScript(entryPath: string, home: string, xctestrun?: string): string {
+export function wrapperScript(entryPath: string, home: string, xctestrun?: string, clones = defaultSet()): string {
   const quote = (p: string) => p.replaceAll("'", "'\\''");
   const runner = quote(runnerDir(home));
   const external = xctestrun
@@ -61,7 +64,8 @@ export function wrapperScript(entryPath: string, home: string, xctestrun?: strin
     `if [ -n "$AGENT_DEVICE_HOME" ] && lent=$(cat "$AGENT_DEVICE_HOME/${LENT}" 2>/dev/null) && [ -n "$lent" ]; then\n` +
     '  AGENT_DEVICE_HOME="$lent"\n  AGENT_DEVICE_STATE_DIR="$lent/state"\n  export AGENT_DEVICE_HOME AGENT_DEVICE_STATE_DIR\n' +
     "fi\n" +
-    `AGENT_DEVICE_IOS_SIMULATOR_DEVICE_SET='${quote(setDir(home))}'\n` +
+    `AGENT_DEVICE_IOS_SIMULATOR_DEVICE_SET='${quote(clones)}'\n` +
+    `[ -z "$${SET_ENV}" ] || AGENT_DEVICE_IOS_SIMULATOR_DEVICE_SET="$${SET_ENV}"\n` +
     `AGENT_DEVICE_IOS_RUNNER_DERIVED_PATH='${runner}'\n` +
     "AGENT_DEVICE_IOS_RUNNER_DETACH=0\n" +
     "AGENT_DEVICE_NO_UPDATE_NOTIFIER=1\n" +
