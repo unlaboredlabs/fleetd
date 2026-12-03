@@ -17,3 +17,14 @@ export const drawStep = (since: number, dtMs: number, every: number): { readonly
   if (at < every - 1) return { draw: false, since: at };
   return { draw: true, since: Math.max(0, Math.min(at - every, every)) };
 };
+
+/**
+ * How a bot's glow is drawn: none while it's dark or for a paint whose eyes don't glow (glowA 0, dark eyes); on iOS
+ * as its eyes' layer shadow, which the render server blurs as it composites; elsewhere as an SVG filter, a blur on
+ * the main thread at every drawing (through Core Image on iOS, where it kept the main thread busy for a bot that
+ * needs you).
+ */
+export const glowDrawn = (os: string, lit: boolean, glowA: number): "none" | "shadow" | "filter" => {
+  if (!lit || glowA <= 0) return "none";
+  return os === "ios" ? "shadow" : "filter";
+};

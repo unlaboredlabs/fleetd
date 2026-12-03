@@ -50,5 +50,5 @@ it("the app says its first screen is up as the splash goes", () => {
 
 it("a bot glows only once the first screen is up", () => {
   const being = readFileSync(join(import.meta.dirname, "Being.tsx"), "utf8");
-  expect(being).toMatch(/const shown = useAppShown\(\);\s*const glow = first\.glow && lit && shown;/u);
+  expect(being).toMatch(/const shown = useAppShown\(\);\s*const glow = glowDrawn\(Platform\.OS, first\.glow && lit && shown, p\.glowA\);/u);
 });
