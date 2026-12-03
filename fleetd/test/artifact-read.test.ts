@@ -68,3 +68,56 @@ test("an agent reads its bot's artifacts, whoever published them, and only those
   expect((big.content as string).endsWith("[cut at 64 KB of 69 KB]")).toBe(true);
   done();
 });
+
+test("a task's publish is refused while a newer version is there than the one it read, and goes through once it reads it", async () => {
+  const { hub, done } = testHub();
+  hub.db.conn
+    .query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, data) VALUES (1, ?1, ?2, 'W1', 'running', ?3), (2, ?1, ?2, 'W1', 'running', ?4)")
+    .run(PROJECT.machineId, PROJECT.projectId, JSON.stringify({ title: "Profile the hub" }), JSON.stringify({ title: "Profile the train" }));
+  registerLeadCalls(hub);
+  const call = async (agent: CallerAgent, raw: Record<string, unknown>) => {
+    const c = raw as LeadCall;
+    checkCall(agent, c);
+    return (await leadCalls(hub).handler(c.op)?.({ projectRef: PROJECT, by: leadBy(PROJECT), agent }, c)) as Record<string, any>;
+  };
+  const publish = (agent: CallerAgent, content: string, name = "performance-sweep") =>
+    call(agent, { op: "artifact_publish", name, title: "Performance sweep", content });
+  const read = (agent: CallerAgent) => call(agent, { op: "artifact_read", name: "performance-sweep" });
+  const a: CallerAgent = { kind: "task", taskId: "T1" };
+  const b: CallerAgent = { kind: "task", taskId: "T2" };
+  const lead: CallerAgent = { kind: "lead" };
+
+  // The lead's first publish of a new name goes through.
+  expect((await publish(lead, "# Sweep\n\n## Hub\n")).version).toBe(1);
+  expect((await read(a)).artifact.version).toBe(1);
+  expect((await read(b)).artifact.version).toBe(1);
+  expect((await publish(a, "# Sweep\n\n## Hub\n\nA's findings\n")).version).toBe(2);
+
+  // B built from version 1: refused, told version 2 is there, who published it, and what to do.
+  let refused: ToolError | undefined;
+  try {
+    await publish(b, "# Sweep\n\n## Hub\n\nB's findings\n");
+  } catch (error) {
+    if (!(error instanceof ToolError)) throw error;
+    refused = error;
+  }
+  expect(refused?.code).toBe("invalid");
+  expect(refused?.message).toBe(
+    "Not published: performance-sweep has version 2, by Profile the hub, which you haven't read (you last saw version 1). Publishing now would drop its sections.",
+  );
+  expect(refused?.fix).toBe("Read it with artifact_read (name performance-sweep), merge its sections into yours, and publish again.");
+  expect((await read(lead)).versions).toEqual([2, 1]);
+
+  // B reads version 2, merges, and publishes version 3; reading an older one after forgets nothing.
+  expect((await read(b)).artifact.version).toBe(2);
+  await call(b, { op: "artifact_read", name: "performance-sweep", version: 1 });
+  expect((await publish(b, "# Sweep\n\n## Hub\n\nA's findings\n\nB's findings\n")).version).toBe(3);
+  // A task publishes its own again, and one that never read an existing name is refused.
+  expect((await publish(b, "# Sweep\n\nall of it\n")).version).toBe(4);
+  const c: CallerAgent = { kind: "task", taskId: "T3" };
+  await expect(publish(c, "# Sweep\n")).rejects.toThrow("has version 4, by Profile the train, which you haven't read.");
+  // A task's first publish of a new name, and the lead's over a version it never read, go through.
+  expect((await publish(c, "# Notes\n", "notes")).version).toBe(1);
+  expect((await publish(lead, "# Sweep\n\nthe lead's\n")).version).toBe(5);
+  done();
+});
