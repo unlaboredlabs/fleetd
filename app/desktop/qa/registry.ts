@@ -600,18 +600,25 @@ const hoverStrip = async (page: Page, side: "theirs" | "mine") => {
 
 /**
  * Each system line's label (screens/chat/SystemLine.tsx) sits centred in the gap between turns: as far under what is
- * over it (a bubble, a card, a day, another line) as over what is under it, to the pixel.
+ * over it (a bubble, a card, a day, another line) as over what is under it, to the pixel. A run's labels are one block:
+ * in a narrow column they wrap onto a second row (the 1024 px window with the panel open, at the W1105 type), and the
+ * two rows sit centred together, never each against the other.
  */
 const labelsCentred = async (page: Page) => {
   await expect(page.locator("[data-system-line] button[aria-expanded]").first()).toBeVisible();
   const gaps = await page.evaluate(() => {
     const boxes = (selector: string) => [...document.querySelectorAll(selector)].map((e) => ({ e, r: e.getBoundingClientRect() })).filter((b) => b.r.height > 0);
     const ink = boxes('[data-line], [role="separator"] > *, [data-entry="event"] > *, [data-entry="inline"]:not(:has([data-system-line])), [data-system-line] button[aria-expanded]');
-    return boxes("[data-system-line] button[aria-expanded]").flatMap(({ e, r }) => {
-      const over = ink.filter((b) => b.r.bottom <= r.top + 0.5).map((b) => b.r.bottom);
-      const under = ink.filter((b) => b.r.top >= r.bottom - 0.5).map((b) => b.r.top);
+    return [...document.querySelectorAll("[data-system-line]")].flatMap((line) => {
+      const labels = boxes("[data-system-line] button[aria-expanded]").filter((b) => b.e.closest("[data-system-line]") === line);
+      if (labels.length === 0) return [];
+      const top = Math.min(...labels.map((b) => b.r.top));
+      const bottom = Math.max(...labels.map((b) => b.r.bottom));
+      const others = ink.filter((b) => !labels.some((l) => l.e === b.e));
+      const over = others.filter((b) => b.r.bottom <= top + 0.5).map((b) => b.r.bottom);
+      const under = others.filter((b) => b.r.top >= bottom - 0.5).map((b) => b.r.top);
       if (over.length === 0 || under.length === 0) return [];
-      return [{ label: e.textContent, above: r.top - Math.max(...over), below: Math.min(...under) - r.bottom }];
+      return [{ label: labels.map((b) => b.e.textContent).join(" · "), above: top - Math.max(...over), below: Math.min(...under) - bottom }];
     });
   });
   expect(gaps.length, "labels between two items").toBeGreaterThan(0);
