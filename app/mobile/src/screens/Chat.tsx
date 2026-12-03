@@ -1130,7 +1130,7 @@ function ChatTitle({
   const capsule = (
     // The glass gives the press its own response: no dimming, which glass doesn't draw under. With nothing to stop, a
     // hold opens no menu.
-    <HoldMenu items={items} radius={22} onPress={onPress} style={styles.titleShrink} accessibilityRole="button" accessibilityLabel={status === undefined ? title : `${title}, ${status}`} accessibilityHint="Shows the chat's info">
+    <HoldMenu items={items} radius={22} onPress={onPress} accessibilityRole="button" accessibilityLabel={status === undefined ? title : `${title}, ${status}`} accessibilityHint="Shows the chat's info" style={styles.titleShrink}>
       <Glass interactive style={styles.titleGlass}>
         <View style={styles.title}>
           <Avatar name={title} size={30} picture={picture} bot={bot} />
