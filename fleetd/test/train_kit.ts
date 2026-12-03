@@ -653,6 +653,8 @@ export class FakeHost implements TrainHost {
   who: { merges: Merger; rules: RiskRules } | undefined;
   /** How the bot's PRs merge; undefined: "Test, then merge". */
   mode: MergeMode | undefined;
+  /** Why the workspace's train holds, as a moved workspace's (`moveHold`); undefined: it runs. */
+  movedTo: string | undefined;
   private listeners: (() => void)[] = [];
 
   eventsOf(type: string): any[] {
@@ -661,6 +663,9 @@ export class FakeHost implements TrainHost {
 
   task(taskId: string) {
     return this.tasks.get(taskId);
+  }
+  moved(): string | undefined {
+    return this.movedTo;
   }
   writers(): [string, string][] {
     return [...this.branches].filter(([id]) => {

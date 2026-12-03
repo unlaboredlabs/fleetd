@@ -2226,6 +2226,13 @@ export class Train {
   private async stepInner(repo: string): Promise<boolean> {
     const train = this.records.train(repo);
     if (!train) return false;
+    // A workspace that moved to the cloud runs its trains there: this one never acts on GitHub again (a moved hub
+    // kept taking `fleetd:next` off PRs the cloud's train had labelled).
+    const moved = this.host.moved?.();
+    if (moved !== undefined) {
+      this.warnHourly([`train: ${repo} held`], moved, `train: ${repo} held: ${moved}`);
+      return false;
+    }
     if (!this.recovered.has(repo)) await this.recover(repo);
     // Before refresh: a member of a batch that landed is merged, never read as a waiting PR that conflicts.
     await batch.reconcileBatches(this, repo);
