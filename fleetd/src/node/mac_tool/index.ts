@@ -158,7 +158,8 @@ function withNode(home: string): Promise<void> {
   return ready;
 }
 
-/** Gives the host its simulators, ending those nobody used for SIM_IDLE while the node runs. */
+/** Gives the host its simulators, ending those nobody used for SIM_IDLE while the node runs, and holding the set to the
+ * Mac's budget (MacSims `enforce`). */
 export function startSims(node: Node, h: Host, simulators: Simulators, setting?: number): MacSims {
   const sims = new MacSims(node.home, simulators, setting);
   h.sims = sims;
@@ -177,6 +178,8 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
     h,
     setInterval(() => {
       sims.endIdle(SIM_IDLE);
+      // No more simulators booted in the node's set than the Mac's budget: a warm clone over it, or one none of fleetd's.
+      sims.enforce().catch((e: unknown) => console.warn(`${new Date().toISOString()} WARN the Mac's simulators were not held to its budget {"error":${JSON.stringify(String(e))}}`));
       void screens.housekeep();
     }, 60_000),
   );
@@ -198,7 +201,7 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
     if (!hb.load || !simulators.offered()) return;
     readModels();
     // A Mac that runs agents is ready for a person's iPhone before its golden is made: their start waits for it.
-    hb.load.hosts = [...(hb.load.hosts ?? []), iosHost(simulators.startable(), models && { ...models, live: sims.held.size, max: sims.budget() })];
+    hb.load.hosts = [...(hb.load.hosts ?? []), iosHost(simulators.startable(), models && { ...models, live: sims.inUse(), max: sims.budget() })];
   });
   return sims;
 }

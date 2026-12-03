@@ -172,8 +172,8 @@ export class Simulators {
   readonly simctl: Simctl;
   /** Told when simulators start answering here. */
   onReady: (() => void) | undefined;
-  /** Whether the pool may boot another warm clone now, given how many of its own are up (MacSims: with those held,
-   * fewer than the Mac runs at once). */
+  /** Whether `pooled` of the pool's simulators fit in the Mac's at once beside the others (MacSims: those held, and
+   * those being lent). */
   room: (pooled: number) => boolean = () => true;
 
   constructor(
@@ -345,7 +345,8 @@ export class Simulators {
     }
     const golden = (wanted === pool.golden.deviceTypeName || wanted === pool.golden.deviceType) && (runtime === undefined || runtime === pool.golden.runtime);
     if (golden) return this.lendOrWait();
-    // One made from nothing counts in the Mac's simulators at once as a clone does: the warm clone gives way to it.
+    // One made from nothing counts in the Mac's simulators at once as a clone does (MacSims counts it as being lent):
+    // the warm clone, or the one still booting, gives way to it.
     if (!this.room(pool.pooled())) await pool.shed();
     try {
       return { lent: await pool.make(wanted, runtime) };
@@ -371,6 +372,21 @@ export class Simulators {
 
   warm(): number {
     return this.prep.at === "ready" ? this.prep.pool.warm() : 0;
+  }
+
+  /** The pool's simulators up or on their way (Pool.pooled). */
+  pooled(): number {
+    return this.prep.at === "ready" ? this.prep.pool.pooled() : 0;
+  }
+
+  /** The warm clone, or the one booting, goes (Pool.shed). */
+  async shed(): Promise<void> {
+    if (this.prep.at === "ready") await this.prep.pool.shed();
+  }
+
+  /** The simulators in the set the pool knows (Pool.own); undefined until it is ready, when a golden may be booting. */
+  own(): Set<string> | undefined {
+    return this.prep.at === "ready" ? this.prep.pool.own() : undefined;
   }
 
   /** Every waiting clone goes (the node stops). */

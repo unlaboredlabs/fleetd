@@ -145,7 +145,11 @@ after 30 minutes.
 - When all simulators are in use, agents wait in line, first come first served.
 - The Mac runs at most two simulators at once, the one kept ready included, or one with less than 11 GB of memory.
   Change it on the Mac's page in **Settings › Workspace › Machines**, under **Screens › iOS simulators at once**. Each
-  takes about 3 GB.
+  takes about 3 GB. A `--device` simulator counts from the moment it starts booting, so nobody gets past the limit
+  while it boots.
+- The limit holds for every simulator in fleetd's own set. Within two minutes, fleetd shuts down and deletes one that
+  no agent got from `mac sim start`, such as one an agent booted with plain `simctl` or one an ended task left behind.
+  The ready one also gives way when the limit is lowered.
 
 ### Watch or take over a simulator {#sim-screens}
 

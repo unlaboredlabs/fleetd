@@ -374,6 +374,7 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
                                    until they hand it back); it never uses the Mac's own screen. In
                                    mac run, $FLEETD_MAC_SIM is its udid and $FLEETD_MAC_SIM_SET the device set plain
                                    simctl needs: xcrun simctl --set "$FLEETD_MAC_SIM_SET" <command> "$FLEETD_MAC_SIM"
+                                   (a simulator you boot in that set yourself is shut down within two minutes)
   mac sim rotate left|right        turns it a quarter, its screenshots with it
   mac sim shake | home | lock      shakes it (an app's shake-to-undo), presses Home, presses the side button
   mac sim appearance [light|dark]  sets light or dark (no word: the other one)

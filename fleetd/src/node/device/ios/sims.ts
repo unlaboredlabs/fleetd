@@ -21,7 +21,7 @@ import { controlPath, release, sessionDir } from "../agent_device.ts";
 import { blocksSimulators } from "../../agents_mac/checks.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { simWaiting, type Simulators } from "./index.ts";
-import { Lent } from "./pool.ts";
+import { cloneHome, Lent } from "./pool.ts";
 import { type Runner, runCommand } from "./screen.ts";
 import type { KeptScreen, SimScreens } from "./sim_screen.ts";
 import { binDir, iosDir, iosEnv, setDir, writeConfig } from "./wrapper.ts";
@@ -94,6 +94,13 @@ export class MacSims {
   screens: SimScreens | undefined;
   /** How many at once the machine's screens settings say, as the hub's last `mac_call` carried it. */
   cap: number | undefined;
+  /** The agents whose start took its turn and is getting them a simulator, not yet held: each counts in the Mac's at
+   * once, since one made from nothing (`--device`) boots for a minute or two before it is held. */
+  private readonly starting = new Set<string>();
+  /** The simulators `end` gave back, until they are deleted. */
+  private readonly ending = new Set<string>();
+  /** Booted simulators in the node's set that are none of fleetd's, as the last `enforce` found them. */
+  private strays = new Set<string>();
 
   constructor(
     /** The node's home: the wrapper's config for each agent, the golden's set. */
@@ -104,8 +111,14 @@ export class MacSims {
     private readonly mem: () => number = memBytes,
   ) {
     this.helpers = new Helpers(home);
-    // The warm clone is one of the Mac's simulators at once: it boots only while there is room for it beside those held.
-    simulators.room = (pooled) => this.held.size + pooled < this.budget();
+    // The warm clone is one of the Mac's simulators at once: it boots only while there is room for it beside those held
+    // and those being lent.
+    simulators.room = (pooled) => this.inUse() + pooled <= this.budget();
+  }
+
+  /** The Mac's simulators agents have: held, or being lent now. */
+  inUse(): number {
+    return this.held.size + this.starting.size;
   }
 
   /** How many simulators agents may hold at once: the machine's screens settings, else node.json's, else SIMS_DEFAULT
@@ -137,8 +150,13 @@ export class MacSims {
       this.queue.leave(agent.name);
       return heldAgain(mine, device);
     }
+    // Its start before is still booting its simulator (its `mac` gave up waiting for the answer): no second one.
+    if (this.starting.has(agent.name)) {
+      if (wait) return { step: "sim_queued", place: 1, secs: null, why: "yours is booting" };
+      throw new ToolError("failed", "Your simulator is still booting from your mac sim start before.", "run mac sim start again in a minute");
+    }
     const budget = this.budget();
-    const inUse = this.held.size;
+    const inUse = this.inUse();
     const turn = this.queue.turn(agent.name, wait, inUse, budget, Date.now(), as.person !== undefined);
     if (!turn.now) {
       const { place, full } = turn;
@@ -153,6 +171,8 @@ export class MacSims {
       };
     }
     let taken: Awaited<ReturnType<Simulators["lendType"]>>;
+    // It counts from its turn: another start meanwhile finds the budget with this one in it.
+    this.starting.add(agent.name);
     try {
       taken =
         device !== undefined || as.runtime !== undefined
@@ -165,6 +185,9 @@ export class MacSims {
       }
       this.queue.leave(agent.name);
       throw e;
+    } finally {
+      // Nothing awaits between here and `held` below: it counts as held from then.
+      this.starting.delete(agent.name);
     }
     if ("waiting" in taken) {
       const { waiting } = taken;
@@ -239,11 +262,49 @@ export class MacSims {
     this.held.delete(agent);
     this.save();
     release(this.home, simKey(agent));
+    const udid = held.lent.udid;
+    this.ending.add(udid);
     // Its screen's video is finished before the simulator goes.
     void (this.screens?.close(agent, note) ?? Promise.resolve())
       .finally(() => held.lent.discard())
-      .finally(() => this.simulators.refill());
+      .finally(() => {
+        this.ending.delete(udid);
+        this.simulators.refill();
+      });
     return true;
+  }
+
+  /**
+   * Holds the Mac to its budget, at every sweep: the warm clone (or the one booting) goes while those held and being
+   * lent fill the budget (the cap lowered, a person's simulator ahead of agents), and a simulator booted in the node's
+   * set that is none of fleetd's (a clone whose delete failed, one an ended task's node left, one another process booted
+   * there) is shut down and deleted once two sweeps in a row found it. A simulator an agent holds is never touched.
+   * What went, by udid.
+   */
+  async enforce(): Promise<string[]> {
+    if (this.simulators.pooled() > 0 && !this.simulators.room(this.simulators.pooled())) await this.simulators.shed();
+    let booted: string[];
+    try {
+      booted = (await this.simulators.simctl.devices()).filter((d) => d.state !== "Shutdown").map((d) => d.udid);
+    } catch {
+      return [];
+    }
+    // Read after simctl answered, so a simulator lent meanwhile is known.
+    const own = this.simulators.own();
+    if (!own) {
+      this.strays.clear();
+      return [];
+    }
+    const known = new Set([...own, ...this.ending, ...[...this.held.values()].map((h) => h.lent.udid)]);
+    const strays = new Set(booted.filter((u) => !known.has(u)));
+    const gone = [...strays].filter((u) => this.strays.has(u));
+    this.strays = new Set([...strays].filter((u) => !gone.includes(u)));
+    for (const udid of gone) {
+      console.warn(`${new Date().toISOString()} WARN an iOS simulator booted in the node's set that is none of fleetd's was shut down {"udid":${JSON.stringify(udid)}}`);
+      await new Lent(udid, cloneHome(this.home, udid), this.simulators.simctl).discard();
+    }
+    this.simulators.refill();
+    return gone;
   }
 
   /** A simulator's device controls, as fleetd last set them (`state`) when the node before held it. */
@@ -403,7 +464,7 @@ export class MacSims {
 
   /** The models a person may start here, and how many of the budget are booted (the Mac's `ios` host check). */
   async models(): Promise<SimModels> {
-    return { models: modelsOf(await this.simulators.simctl.runtimes()), live: this.held.size, max: this.budget() };
+    return { models: modelsOf(await this.simulators.simctl.runtimes()), live: this.inUse(), max: this.budget() };
   }
 
   /** An agent's job on the Mac ended (its screen's log). */

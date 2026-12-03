@@ -1,7 +1,7 @@
 // The agents' Mac's iOS simulators on the Bun node, against a stand-in `xcrun` (a shell script that keeps a log and
 // prints what simctl would): nothing here starts a real simulator, and none of it needs a Mac.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { binDir as androidBin, controlPath, entry, LENT, sessionDir, VERSION } from "../src/node/device/agent_device.ts";
 import { blocksSimulators } from "../src/node/agents_mac/checks.ts";
@@ -985,4 +985,165 @@ test("a golden that failed: a waiting start hears why, and the Mac doesn't make 
     );
   }
   expect(made).toBe(1);
+});
+
+/** A stand-in `xcrun simctl --set <set> …` that keeps each simulator's state (a file per udid under `sims/`), so a test
+ * reads what is booted at once: `peak` holds the most booted after any boot. With `gate`, a create (a `--device`
+ * simulator made from nothing) answers only once that file is there. */
+function statefulXcrun(home: string, gate?: string): { xcrun: string; booted: () => string[]; peak: () => number; add: (udid: string) => void } {
+  const xcrun = join(home, "bin/xcrun");
+  const sims = join(home, "sims");
+  const peak = join(home, "peak");
+  const runtimes = join(home, "runtimes.json");
+  writeFileSync(runtimes, RUNTIMES);
+  mkdirSync(sims, { recursive: true });
+  mkdirSync(dirname(xcrun), { recursive: true });
+  writeFileSync(
+    xcrun,
+    `#!/bin/sh
+shift 3
+S='${sims}'
+case "$1" in
+  list) if [ "$2" = runtimes ]; then cat '${runtimes}'; else
+      printf '{"devices":{"r":['; sep=''
+      for f in "$S"/*; do [ -e "$f" ] || continue; printf '%s{"udid":"%s","name":"fleetd-x","state":"%s"}' "$sep" "$(basename "$f")" "$(cat "$f")"; sep=','; done
+      printf ']}}\\n'; fi ;;
+  clone|create) ${gate ? `[ "$1" = create ] && while [ ! -e '${gate}' ]; do sleep 0.02; done; ` : ""}u=$(tr a-z A-Z < /proc/sys/kernel/random/uuid); echo Shutdown > "$S/$u"; echo "$u" ;;
+  boot) [ -e "$S/$2" ] || exit 1; echo Booted > "$S/$2"; n=$(grep -l Booted "$S"/* | wc -l); p=$(cat '${peak}' 2>/dev/null || echo 0); [ "$n" -gt "$p" ] && echo "$n" > '${peak}' ;;
+  shutdown) [ -e "$S/$2" ] && echo Shutdown > "$S/$2" ;;
+  delete) rm -f "$S/$2" ;;
+esac
+exit 0
+`,
+  );
+  chmodSync(xcrun, 0o755);
+  return {
+    xcrun,
+    booted: () => (existsSync(sims) ? readdirSync(sims).filter((u) => readFileSync(join(sims, u), "utf8").trim() === "Booted") : []),
+    peak: () => (existsSync(peak) ? Number(readFileSync(peak, "utf8")) : 0),
+    // A simulator booted in the set that none of fleetd's knows (an ended task's clone whose delete failed).
+    add: (udid) => writeFileSync(join(sims, udid), "Booted\n"),
+  };
+}
+
+test("a simulator made from nothing counts from its turn: nobody else gets past the budget while it boots", async () => {
+  // The agents' Mac, Dec 2026: a --device start boots for a minute or two before it is held, and other agents' starts
+  // meanwhile found room for theirs, so 3 to 5 booted at once against a budget of 2.
+  const home = tempHome();
+  cleanups.push(home.done);
+  fakeAgentDevice(home.dir);
+  const xctestrun = join(home.dir, "runner.xctestrun");
+  writeFileSync(xctestrun, "");
+  writeGolden(home.dir, xctestrun);
+  const gate = join(home.dir, "created");
+  const { xcrun, booted, peak } = statefulXcrun(home.dir, gate);
+  const simulators = new Simulators(home.dir, { enabled: true }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
+  const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
+  cleanups.push(() => sims.shutdown());
+  await simulators.start();
+  await until(() => simulators.warm() === 1);
+  const host = new Host(join(home.dir, "mac"), { open: () => null });
+  host.sims = sims;
+  const agent = (t: string) => host.agent({ machineId: "devbox", projectId: "p1", threadId: `t${t}`, taskId: t });
+  await host.step(agent("T1"), { step: "sim_start" });
+  await until(() => simulators.warm() === 1);
+
+  // T2's iPhone 18 Pro is being made: the warm clone gave way to it, and it is one of the two.
+  const own = host.step(agent("T2"), { step: "sim_start", device: "iPhone 18 Pro" });
+  await until(() => simulators.warm() === 0 && booted().length === 1);
+  await expect(host.step(agent("T3"), { step: "sim_start" })).rejects.toThrow("All 2 of the Mac's iOS simulators are in use by other agents.");
+  expect((await host.step(agent("T4"), { step: "sim_start", wait: true }))[0]).toMatchObject({ step: "sim_queued", place: 1, why: "all 2 of the Mac's iOS simulators are in use by other agents" });
+  // T2 asks again while its own boots (its mac gave up waiting for the answer): no second one.
+  expect(await sims.start({ name: "T2", project: "p1" }, "iPhone 18 Pro", true)).toMatchObject({ step: "sim_queued", why: "yours is booting" });
+  await Bun.sleep(200);
+  writeFileSync(gate, "");
+  expect((await own)[0]).toMatchObject({ device: "iPhone 18 Pro on iOS 27.0" });
+  await Bun.sleep(200);
+  expect(sims.held.size).toBe(2);
+  expect(booted()).toHaveLength(2);
+  expect(peak()).toBe(2);
+});
+
+test("a warm clone still booting gives way to a simulator made from nothing, and never waits warm over the budget", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  fakeAgentDevice(home.dir);
+  const xctestrun = join(home.dir, "runner.xctestrun");
+  writeFileSync(xctestrun, "");
+  writeGolden(home.dir, xctestrun);
+  const { xcrun, booted, peak } = statefulXcrun(home.dir);
+  // The second clone's runner starts slowly: it is booted, not yet warm, when T2 asks.
+  let runners = 0;
+  let release = () => {};
+  const simulators = new Simulators(home.dir, { enabled: true }, {
+    simctl: new Simctl(setDir(home.dir), xcrun),
+    runner: async () => {
+      if (++runners === 2) await new Promise<void>((r) => (release = r));
+    },
+  });
+  const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
+  cleanups.push(() => sims.shutdown());
+  await simulators.start();
+  await until(() => simulators.warm() === 1);
+  const host = new Host(join(home.dir, "mac"), { open: () => null });
+  host.sims = sims;
+  const agent = (t: string) => host.agent({ machineId: "devbox", projectId: "p1", threadId: `t${t}`, taskId: t });
+  await host.step(agent("T1"), { step: "sim_start" });
+  await until(() => runners === 2 && booted().length === 2);
+  const [own] = await host.step(agent("T2"), { step: "sim_start", device: "iPhone 18 Pro" });
+  expect(own).toMatchObject({ device: "iPhone 18 Pro on iOS 27.0" });
+  release();
+  await Bun.sleep(300);
+  expect(simulators.warm()).toBe(0);
+  expect(booted()).toHaveLength(2);
+  expect(peak()).toBe(2);
+  // The clone shed was no failed boot: the pool doesn't back off.
+  expect(simulators.readyIn(1)).toBeLessThan(60);
+});
+
+test("with the budget reached, a spare clone or a simulator an ended task left can't stay booted; one held is never touched", async () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  fakeAgentDevice(home.dir);
+  const xctestrun = join(home.dir, "runner.xctestrun");
+  writeFileSync(xctestrun, "");
+  writeGolden(home.dir, xctestrun);
+  const { xcrun, booted, add } = statefulXcrun(home.dir);
+  const simulators = new Simulators(home.dir, { enabled: true }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
+  const sims = new MacSims(home.dir, simulators, 3, () => 64 * 2 ** 30);
+  cleanups.push(() => sims.shutdown());
+  await simulators.start();
+  const host = new Host(join(home.dir, "mac"), { open: () => null });
+  host.sims = sims;
+  const held: string[] = [];
+  for (const t of ["T1", "T2"]) {
+    await until(() => simulators.warm() === 1);
+    const [done] = await host.step(host.agent({ machineId: "devbox", projectId: "p1", threadId: `t${t}`, taskId: t }), { step: "sim_start" });
+    held.push((done as { udid: string }).udid);
+  }
+  // Two held and the spare clone: the Mac's three, until an admin lowers its cap to 2.
+  await until(() => simulators.warm() === 1);
+  expect(booted()).toHaveLength(3);
+  sims.cap = 2;
+  expect(await sims.enforce()).toEqual([]);
+  await until(() => booted().length === 2);
+  expect(booted().sort()).toEqual([...held].sort());
+  expect(simulators.warm()).toBe(0);
+
+  // A clone an ended task's node left booted: shut down and deleted at the second sweep that finds it.
+  add("ENDED-TASK-CLONE");
+  expect(await sims.enforce()).toEqual([]);
+  expect(booted()).toContain("ENDED-TASK-CLONE");
+  expect(await sims.enforce()).toEqual(["ENDED-TASK-CLONE"]);
+  expect(booted().sort()).toEqual([...held].sort());
+  expect(existsSync(join(home.dir, "sims", "ENDED-TASK-CLONE"))).toBe(false);
+  await Bun.sleep(200);
+  expect(simulators.warm()).toBe(0);
+  expect(sims.held.size).toBe(2);
+
+  // One ends: the sweep lets the warm clone back beside the other.
+  sims.end("T1");
+  await until(() => simulators.warm() === 1);
+  await sims.enforce();
+  expect(booted()).toHaveLength(2);
 });
