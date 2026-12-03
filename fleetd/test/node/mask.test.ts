@@ -182,3 +182,67 @@ test("a long whitespace run after a key's header or line is matched in linear ti
     expect({ shape: i, linear: ratio < 15 }).toEqual({ shape: i, linear: true });
   }
 });
+
+test("a piece of a value's line long enough to mask is masked wherever it shows, and a short one or prose is left", () => {
+  const body = Buffer.from("made-up filler for the pieces test, not a key at all: ".repeat(4)).toString("base64").match(/.{1,64}/g)!;
+  const value = ["-----BEGIN PRIVATE KEY-----", ...body, "-----END PRIVATE KEY-----"].join("\n");
+  const m = new Masker([["APP_KEY", value], ["TOKEN", "made-up-token-Qx7Lw2Vb9Rt4"]]);
+  const line = body[1]!;
+  // `cut -c1-40`, `cut -c11-34` and `grep -o` of a line, and lines joined by `tr -d '\n'` then cut.
+  expect(m.text(`APP_KEY=${line}`.slice(0, 40))).toBe("APP_KEY=***APP_KEY***");
+  expect(m.text(`x ${line.slice(10, 34)} y`)).toBe("x ***APP_KEY*** y");
+  expect(m.text(`${body[0]}${body[1]}${body[2]!.slice(0, 20)}`)).toBe("***APP_KEY***");
+  expect(m.text(`${body[0]!.slice(30)}${body[1]!.slice(0, 30)}`)).toBe("***APP_KEY***");
+  // As JSON holds it, and a single-line value's piece.
+  expect(m.text(JSON.stringify({ out: `a\n${line.slice(5, 30)}\nb` }))).toBe(JSON.stringify({ out: "a\n***APP_KEY***\nb" }));
+  expect(m.text("TOKEN=made-up-token-Qx7L")).toBe("TOKEN=***TOKEN***");
+  // Under MIN_FRAGMENT characters, the key's armor and prose stay.
+  expect(m.text(`short ${line.slice(0, 15)} piece`)).toBe(`short ${line.slice(0, 15)} piece`);
+  expect(m.text("the BEGIN PRIVATE KEY header, a made-up token")).toBe("the BEGIN PRIVATE KEY header, a made-up token");
+  expect(m.finds(line.slice(3, 20))).toBe(true);
+  expect(m.finds(line.slice(3, 18))).toBe(false);
+  // A thorough masker (a recording's) and two together keep the pieces.
+  expect(Masker.thorough([["APP_KEY", value]]).text(line.slice(2, 22))).toBe("***APP_KEY***");
+  expect(new Masker().and(new Masker([["APP_KEY", value]])).text(line.slice(2, 22))).toBe("***APP_KEY***");
+});
+
+test("live text streamed in small pieces never shows a piece of a value's line", () => {
+  const body = Buffer.from("made-up filler for the live pieces test, not a key: ".repeat(4)).toString("base64").match(/.{1,64}/g)!;
+  const m = new Masker([["APP_KEY", ["-----BEGIN PRIVATE KEY-----", ...body, "-----END PRIVATE KEY-----"].join("\n")]]);
+  const windows = body.flatMap((l) => Array.from({ length: l.length - 15 }, (_, i) => l.slice(i, i + 16)));
+  for (const said of [`cut: ${body[1]!.slice(0, 40)} then ${body[2]!.slice(7, 50)}.`, `joined ${body[0]}${body[1]!.slice(0, 20)} end`]) {
+    for (const size of [1, 3, 7, 16]) {
+      let out = "";
+      let buffered = "";
+      for (const piece of said.match(new RegExp(`[\\s\\S]{1,${size}}`, "g"))!) {
+        buffered += piece;
+        const keep = m.held(buffered);
+        out += m.text(buffered.slice(0, buffered.length - keep));
+        buffered = buffered.slice(buffered.length - keep);
+      }
+      out += m.text(buffered);
+      expect({ size, out }).toEqual({ size, out: m.text(said) });
+      expect(windows.filter((w) => out.includes(w))).toEqual([]);
+    }
+  }
+});
+
+test("pieces are found in time linear in the output's length", () => {
+  const body = Buffer.from("made-up filler for the timing test, not a key: ".repeat(6)).toString("base64").match(/.{1,64}/g)!;
+  const m = new Masker([["APP_KEY", body.join("\n")]]);
+  // A long base64 run (an image a tool printed) is the worst case: every window is looked up.
+  const output = (n: number) => Buffer.from("x".repeat(n)).toString("base64");
+  const fastest = (text: string) => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const started = performance.now();
+      m.text(text);
+      m.held(text);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  };
+  const ratio = fastest(output(1_500_000)) / Math.max(fastest(output(300_000)), 2);
+  expect({ linear: ratio < 15 }).toEqual({ linear: true });
+  expect(m.text(`${output(300_000)} ${body[2]!.slice(4, 30)}`)).toEndWith(" ***APP_KEY***");
+});

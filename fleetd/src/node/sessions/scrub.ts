@@ -1,8 +1,8 @@
 // Claude's own copy of a session's conversation (`<config dir>/projects/<cwd>/<id>.jsonl`, what `--resume` reads)
 // keeps what its commands printed as they printed it: the node masks only what it stores and sends. Once the
-// session's claude has exited, each line holding a secret's value, or a private key's PEM block, is written again
-// masked (../mask.ts), so the file keeps none either. Every other line stays byte for byte, and a session resumes from it
-// as before. The model itself saw what a command printed: that can't be taken back.
+// session's claude has exited, each line holding a secret's value or a piece of one, or a private key's PEM block, is
+// written again masked (../mask.ts), so the file keeps none either. Every other line stays byte for byte, and a session
+// resumes from it as before. The model itself saw what a command printed: that can't be taken back.
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { Masker } from "../mask.ts";
 
@@ -17,7 +17,7 @@ export function scrubTranscript(file: string, secrets: [name: string, value: str
   }
   // The thorough masker's forms include each value JSON-escaped: they find a line, the plain masker masks its strings.
   const finder = Masker.thorough([...secrets, ...filled]);
-  const hit = (s: string) => s.includes("PRIVATE KEY-----") || finder.patterns.some(([p]) => s.includes(p));
+  const hit = (s: string) => finder.finds(s);
   if (!hit(text)) return false;
   const masker = filled.length ? new Masker(secrets).and(Masker.thorough(filled)) : new Masker(secrets);
   const lines = text.split("\n");
