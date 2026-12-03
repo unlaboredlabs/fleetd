@@ -8,6 +8,11 @@
 // it signs a JWT with the private key, reads the App's installations every few minutes, and mints each installation's
 // token an hour at a time. Any other repository, or no token to be had, leaves `gh` on the hub machine's own login,
 // as before the App; so does a run GitHub refuses to the App itself (gh.ts).
+//
+// Removing the App (`GithubApps.remove`) leaves it installed on GitHub, where every token it minted would still work
+// until its hour ends, and reach each repository its installation does: so each one minted and not yet ended (the
+// hub's `gh`'s, and those handed to orders' agents, sessions.ts) is revoked at GitHub then, one by one with that token
+// (`DELETE /installation/token`). One a mint in flight brings back after the removal is revoked as it comes, never kept.
 import type { GithubApp, GithubInstallation } from "../../shared/contracts.ts";
 import { loadOrCreateBoxKey, openSealed, publicKeyOf, seal } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
@@ -27,6 +32,8 @@ const RETRY_MS = 60_000;
 const TOKEN_MARGIN_MS = 5 * 60_000;
 /** The repositories read per installation with chosen ones: 10 pages of 100. */
 const REPO_PAGES = 10;
+/** What a mint that finished after the App was removed fails with: its token was revoked. */
+const REMOVED = "the App was removed meanwhile";
 
 // --- the `github_app` row ---
 
@@ -129,6 +136,10 @@ export class GithubApps {
   readonly accounts = new Mutex();
   /** The orders' token problems last logged (sessions.ts): each is logged again only once it changes. */
   readonly warned = new Map<string, string>();
+  /** Every installation token minted and not yet ended, to when it ends: what `remove` revokes at GitHub. */
+  private readonly minted = new Map<string, number>();
+  /** How many times the App was removed: a mint started before one and done after it is revoked, not kept. */
+  private removals = 0;
 
   /** The workspace's box key, read once: every GitHub call through the App opens its key with it. */
   private key: Uint8Array | undefined;
@@ -276,12 +287,42 @@ export class GithubApps {
     }
   }
 
-  private async mint(token: string, id: number): Promise<Token> {
+  /**
+   * Mints installation `id`'s token, kept for `remove` to revoke. `removals`: their count when the caller started; when
+   * the App was removed since, the token is revoked at once and this fails.
+   */
+  private async mint(token: string, id: number, removals: number): Promise<Token> {
     const body = ((await this.call("POST", `/app/installations/${id}/access_tokens`, token)) ?? {}) as Record<string, unknown>;
     const expires = typeof body.expires_at === "string" ? parseMs(body.expires_at) : undefined;
     const value = body.token;
     if (typeof value !== "string" || value === "") return fail("GitHub sent no installation token");
-    return { value, expiresMs: expires ?? this.nowMs() + 60 * 60_000 };
+    const minted = { value, expiresMs: expires ?? this.nowMs() + 60 * 60_000 };
+    if (this.removals !== removals) {
+      await this.revoke([value]);
+      return fail(REMOVED);
+    }
+    const now = this.nowMs();
+    for (const [t, ends] of this.minted) if (ends <= now) this.minted.delete(t);
+    this.minted.set(value, minted.expiresMs);
+    return minted;
+  }
+
+  /** Revokes each installation token at GitHub, with itself. The number GitHub didn't revoke; each such is logged. */
+  private async revoke(tokens: string[]): Promise<number> {
+    const left = await Promise.all(
+      tokens.map(async (t) => {
+        try {
+          await this.call("DELETE", "/installation/token", t);
+          return 0;
+        } catch (error) {
+          // A token GitHub no longer takes (ended, or its installation gone) is as good as revoked.
+          if (error instanceof GithubError && /\((401|404)\)/.test(error.message)) return 0;
+          console.warn(`github app: an installation token not revoked: ${(error as Error).message}`);
+          return 1;
+        }
+      }),
+    );
+    return left.reduce<number>((a, b) => a + b, 0);
   }
 
   /**
@@ -289,7 +330,7 @@ export class GithubApps {
    * GitHub refuses (suspended, or uninstalled mid-read) is left out and said; one GitHub fails to answer for (down, or a
    * 5xx) fails the read, so what was read before stays.
    */
-  private async readInstalls(app: GithubApp, pem: string): Promise<{ installs: Install[]; read: GithubApp; skipped: string[] }> {
+  private async readInstalls(app: GithubApp, pem: string, removals: number): Promise<{ installs: Install[]; read: GithubApp; skipped: string[] }> {
     const token = this.jwtFor(app, pem);
     const listed = await this.call("GET", "/app/installations?per_page=100", token);
     const installs: Install[] = [];
@@ -305,7 +346,7 @@ export class GithubApps {
       const repos: string[] = [];
       let count = 0;
       try {
-        minted = await this.mint(token, id);
+        minted = await this.mint(token, id, removals);
         for (let page = 1; page <= REPO_PAGES; page++) {
           const body = ((await this.call("GET", `/installation/repositories?per_page=100&page=${page}`, minted.value)) ??
             {}) as { total_count?: unknown; repositories?: unknown };
@@ -318,7 +359,7 @@ export class GithubApps {
         }
       } catch (error) {
         const e = (error as Error).message;
-        if (unanswered(e)) throw error;
+        if (unanswered(e) || e === REMOVED) throw error;
         console.warn(`github app: installation on ${account} not read: ${e}`);
         skipped.push(`${account} (${e})`);
         continue;
@@ -357,6 +398,7 @@ export class GithubApps {
     const slash = repo.indexOf("/");
     if (slash < 0) return undefined;
     const owner = repo.slice(0, slash);
+    const removals = this.removals;
     let opened: { app: GithubApp; pem: string } | undefined;
     try {
       opened = this.opened();
@@ -376,11 +418,12 @@ export class GithubApps {
     const one = due ? this.refreshing.tryLock() : undefined;
     if (one) {
       try {
-        const { installs, read, skipped } = await this.readInstalls(app, pem);
+        const { installs, read, skipped } = await this.readInstalls(app, pem, removals);
         // A read that works is as good as a Test: a failed one before it no longer stands.
         read.lastTest = readTest(read, skipped, this.nowMs());
         this.keep(app.appId, installs, read);
       } catch (error) {
+        if ((error as Error).message === REMOVED) return undefined;
         console.warn(`github app: installations not read: ${(error as Error).message}`);
         this.cache.failedMs = now;
       } finally {
@@ -397,10 +440,11 @@ export class GithubApps {
     let minted: Token | undefined;
     let why = "";
     try {
-      minted = await this.mint(this.jwtFor(app, pem), id);
+      minted = await this.mint(this.jwtFor(app, pem), id, removals);
     } catch (error) {
       why = (error as Error).message;
     }
+    if (why === REMOVED) return undefined;
     const kept = this.cache.installs.find((i) => i.id === id);
     if (!kept) return undefined;
     if (minted) {
@@ -437,13 +481,14 @@ export class GithubApps {
   async test(): Promise<GithubApp | undefined> {
     const done = await this.refreshing.lock();
     try {
+      const removals = this.removals;
       const opened = this.opened();
       if (!opened) return undefined;
       const { app, pem } = opened;
       let found: GithubApp;
       try {
         await this.call("GET", "/app", this.jwtFor(app, pem));
-        const { installs, read, skipped } = await this.readInstalls(app, pem);
+        const { installs, read, skipped } = await this.readInstalls(app, pem, removals);
         read.lastTest = readTest(read, skipped, this.nowMs());
         this.keep(app.appId, installs, read);
         found = read;
@@ -458,17 +503,30 @@ export class GithubApps {
     }
   }
 
-  /** Forgets the App: its row and its tokens, and people's connections, which were the App's too. */
+  /**
+   * Forgets the App: its row and its tokens, and people's connections, which were the App's too. Every installation
+   * token it minted and not yet ended is revoked at GitHub: the App stays installed there, so a copy of one (an
+   * agent's, a log's) would otherwise reach the installation's repositories until its hour ends.
+   */
   async remove(): Promise<GithubApp | undefined> {
+    this.removals++;
     this.cache = emptyCache();
+    this.reach = undefined;
+    const now = this.nowMs();
+    const handed = [...this.minted].filter(([, ends]) => ends > now).map(([t]) => t);
+    this.minted.clear();
     const done = await this.accounts.lock();
+    let app: GithubApp | undefined;
     try {
       // The orders' tokens stay recorded, for the sweep to take back from their agents (sessions.ts).
       this.hub.db.conn.run("DELETE FROM github_accounts");
-      return appStore.remove(this.hub);
+      app = appStore.remove(this.hub);
     } finally {
       done();
     }
+    const left = await this.revoke(handed);
+    if (left > 0) console.warn(`github app: removed, but ${left} of its ${handed.length} installation tokens not revoked at GitHub: each ends within the hour`);
+    return app;
   }
 }
 

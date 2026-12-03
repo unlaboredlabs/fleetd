@@ -49,6 +49,12 @@ type Fake = {
   grantsDeleted: number;
   /** The user tokens GitHub still takes: a refresh ends the one issued with the refresh token it used. */
   liveAccess: string[];
+  /** The installation tokens revoked with themselves (`DELETE /installation/token`). */
+  revokedTokens: string[];
+  /** While set, each mint waits for it: a mint in flight. */
+  hold?: Promise<void>;
+  /** Called as a mint starts waiting on `hold`. */
+  onHold?: () => void;
 };
 
 const publicKey = createPublicKey(KEY);
@@ -66,7 +72,7 @@ const bearer = (req: Request) => (req.headers.get("authorization") ?? "").replac
 const refused = (status: number, message: string) => Response.json({ message }, { status });
 
 function fakeGithub(clock: ManualClock) {
-  const fake: Fake = { minted: [], badJwts: 0, issued: 0, refuseRefresh: false, liveRefresh: [], down: false, revoked: 0, grantsDeleted: 0, liveAccess: [] };
+  const fake: Fake = { minted: [], badJwts: 0, issued: 0, refuseRefresh: false, liveRefresh: [], down: false, revoked: 0, grantsDeleted: 0, liveAccess: [], revokedTokens: [] };
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -105,6 +111,10 @@ function fakeGithub(clock: ManualClock) {
         if (!verified(req)) {
           fake.badJwts++;
           return refused(401, "A JSON web token could not be decoded");
+        }
+        if (fake.hold) {
+          fake.onHold?.();
+          await fake.hold;
         }
         const token = `ghs_${access[1]}_${fake.minted.length}`;
         fake.minted.push(token);
@@ -153,6 +163,12 @@ function fakeGithub(clock: ManualClock) {
       if (p === "/user") {
         if (!bearer(req).startsWith("ghu_")) return refused(401, "Bad credentials");
         return Response.json({ login: "sam-rivera", id: 583231 });
+      }
+      if (p === "/installation/token" && req.method === "DELETE") {
+        const token = bearer(req);
+        if (!fake.minted.includes(token) || fake.revokedTokens.includes(token)) return refused(401, "Bad credentials");
+        fake.revokedTokens.push(token);
+        return new Response(null, { status: 204 });
       }
       if (/^\/applications\/[^/]+\/token$/.test(p) && req.method === "DELETE") {
         const { access_token } = (await req.json()) as { access_token: string };
@@ -546,6 +562,42 @@ test("removing the App forgets everyone's connection and takes back what it hand
   expect(kept(l.hub)).toEqual([]);
   expect(l.hub.db.conn.query("SELECT * FROM github_accounts").all()).toEqual([]);
   expect((await call(l, sam, "github_app_get")).app).toBeUndefined();
+});
+
+test("removing the App revokes at GitHub every installation token it minted, and mints none after", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  node(l, "devbox");
+  const { r, w } = order(l, "devbox", "acme/web");
+  await deliver(l.hub, r, w, undefined, true);
+  // A read of the installations later mints each one's token again: the ones before still work until their hour ends.
+  l.clock.advance(11 * 60_000);
+  expect(await githubApps(l.hub).tokenFor("acme/web")).toStartWith("ghs_7_");
+  const handed = [...l.fake.minted];
+  expect(handed.length).toBeGreaterThanOrEqual(4);
+  await call(l, admin(l.hub), "github_app_remove");
+  expect([...l.fake.revokedTokens].sort()).toEqual([...handed].sort());
+  expect(await githubApps(l.hub).tokenFor("acme/web")).toBeUndefined();
+  expect(l.fake.minted).toEqual(handed);
+});
+
+test("a token minted while the App is being removed is revoked as it comes, never handed", async () => {
+  const l = lab();
+  await created(l);
+  await githubApps(l.hub).test();
+  // A token near its end is minted again: this one waits at GitHub while the App is removed.
+  l.clock.advance(56 * 60_000);
+  let go = () => {};
+  l.fake.hold = new Promise<void>((resolve) => (go = resolve));
+  const held = new Promise<void>((resolve) => (l.fake.onHold = resolve));
+  const asked = githubApps(l.hub).tokenFor("acme/web");
+  await held;
+  l.fake.hold = undefined;
+  await call(l, admin(l.hub), "github_app_remove");
+  go();
+  expect(await asked).toBeUndefined();
+  expect([...l.fake.revokedTokens].sort()).toEqual([...l.fake.minted].sort());
 });
 
 test("the GitHub setup step stops counting the App the moment it is removed", async () => {
