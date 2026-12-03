@@ -2280,8 +2280,8 @@ export const screens: readonly Screen[] = [
       await expect(pins).toHaveText([/Ada/u]);
     },
   },
-  // W580: your own sections. Under the pins (billing is one of Clients' too, and shows among the pins only) and the chat
-  // in no section, Clients and Later under their labels: 12/16 regular in the quiet colour, in line with the
+  // W580, W1105: your own sections. Under the pins (billing is one of Clients' too, and shows among the pins only) and the
+  // chat in no section, Clients and Later under their labels: 13/17 regular in the quiet colour, in line with the
   // pictures, 12 px under the row before and 2 px over the next, no line and no count. Their chats are in the order
   // of their latest activity, the ones that want you first (W950).
   {
@@ -2302,7 +2302,7 @@ export const screens: readonly Screen[] = [
           const { fontSize, fontWeight, lineHeight, color } = getComputedStyle(el);
           return { fontSize, fontWeight, lineHeight, color };
         }),
-      ).toEqual({ fontSize: "12px", fontWeight: "400", lineHeight: "16px", color: quiet });
+      ).toEqual({ fontSize: "13px", fontWeight: "400", lineHeight: "17px", color: quiet });
       const [before, at, text, after, picture] = await Promise.all([lines.nth(1), label, name, lines.nth(3), lines.nth(3).locator('[class*="avatar"]').first()].map((l) => l.boundingBox()));
       if (before == null || at == null || text == null || after == null || picture == null) throw new Error("the label isn't on screen");
       expect(at.y - (before.y + before.height)).toBeCloseTo(12, 0);
