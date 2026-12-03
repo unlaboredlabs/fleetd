@@ -28,6 +28,7 @@ import { sendAgain } from "./src/appErrors";
 import { appErrors, catchUncaught } from "./src/appErrorsDevice";
 import { diskCache, diskPreviews, forgetCache, forgetPreviews } from "./src/cacheStore";
 import { watchNetwork } from "./src/networkWatch";
+import { perfMark } from "./src/openPerf";
 import { watchUpdates } from "./src/appUpdateWatch";
 import { thisBuild, useNewBuild, watchNewBuild } from "./src/appBuildDevice";
 import { webSocketTransport } from "./src/hub/socket";
@@ -99,7 +100,12 @@ const pairNav = createNavigationContainerRef<PairParams>();
 // and the app opened on a blank screen for a moment. It never stays longer than SPLASH_MOST_MS.
 const SPLASH_MOST_MS = 3000;
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
-const firstScreen = (): void => SplashScreen.hide();
+let splashUp = true;
+const firstScreen = (): void => {
+  if (splashUp) perfMark("splash");
+  splashUp = false;
+  SplashScreen.hide();
+};
 setTimeout(firstScreen, SPLASH_MOST_MS);
 
 /** Where a Shortcuts action opens the app, left by it (modules/shortcut-link): iOS opens no scheme of ours for one. */
@@ -145,6 +151,7 @@ export default function App() {
       const shown = await loadPaired().catch(() => null);
       const list = await loadHubs(shown).catch(() => (shown === null ? [] : [shown]));
       setAccount(await loadAccount().catch(() => null));
+      perfMark("vault");
       setHubs(list);
       setPaired(shown === null ? null : (list.find((h) => h.hub === shown.hub) ?? shown));
     })();
@@ -415,7 +422,11 @@ interface HubProps {
 }
 
 function Hub({ paired, hubs, account, onForget, onRefused, onShow, onMade, onSignedIn, onSignedOut, opened, onOpened }: HubProps) {
-  const session = useMemo(() => new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), cache: diskCache, previews: diskPreviews }), [paired]);
+  const session = useMemo(() => {
+    const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), cache: diskCache, previews: diskPreviews });
+    perfMark("session");
+    return made;
+  }, [paired]);
   const state = useSyncExternalStore(session.subscribe, session.getState);
   const store = useMemo((): HubStore => ({ subscribe: session.subscribe, getState: session.getState }), [session]);
   const t = useTheme();
