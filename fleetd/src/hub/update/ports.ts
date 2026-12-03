@@ -18,7 +18,6 @@ import type { TrainArea } from "../train/index.ts";
 import { CAP_BUILD_BUN, CAP_BUILD_RUST, CAP_UPDATE_BUILD } from "../../shared/node_link.ts";
 import { leads } from "../leads/index.ts";
 import { leadWorking } from "../chat/flow.ts";
-import { runGh } from "../train/gh.ts";
 import { buildFeed } from "../../update/rollout.ts";
 import type { HubEventType } from "../../shared/contracts.ts";
 import { type Held, leadEnd, type LeadTurns, type NodeActionResult, type NodeAnswer, type NodeFacts, type UpdatePorts } from "./index.ts";
@@ -105,10 +104,6 @@ export function hubPorts(hub: Hub): UpdatePorts {
         return t;
       },
       working: () => leads(hub).records.leadsList().filter((l) => leadWorking(hub, l.projectRef)).length,
-    },
-    async reportPass(repo, build) {
-      const out = await runGh("gh", ["workflow", "run", "rollout.yml", "-R", repo, "-f", "action=pass", "-f", `build=${build}`]);
-      if (out.exitCode !== 0) throw new Error((out.stderr || out.stdout).trim() || `gh exited ${out.exitCode}`);
     },
     nodes(): NodeFacts[] {
       const l = link(hub);

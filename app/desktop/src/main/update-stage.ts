@@ -1,5 +1,5 @@
-// Which stage feed this app updates from (D701, .github/release/rollout.ts): every build goes to fleetd's own hub and
-// cloud first, then to everyone in stages. The app falls in a bucket by a random id it makes once and keeps on this
+// Which stage feed this app updates from (D701, .github/release/rollout.ts): every build goes to the first ring's
+// self-check and the cloud first, then to everyone in stages. The app falls in a bucket by a random id it makes once and keeps on this
 // device (nothing leaves it): below 10 it reads stage10-*.yml, below 50 stage50-*.yml, otherwise latest-*.yml, each the
 // newest build that reached that share. A build pulled from the rollout sends the app back to the one before it, so
 // the updater may step down only when the app runs a pulled build.

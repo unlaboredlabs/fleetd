@@ -74,7 +74,7 @@ test("a hub takes the newest build that reached its bucket, never an older one t
   expect(pick(r, fast(80), running, NOW)).toMatchObject({ kind: "stay" });
   // On build 3 already (say by `fleetd update` by hand), a bucket 2 hasn't reached keeps it.
   expect(pick(r, fast(30), b(3).version, NOW)).toMatchObject({ kind: "stay", why: "it runs a newer build than the ones that reach it" });
-  // A build that never passed the first ring reaches only fleetd's own hub.
+  // A build that never passed the first ring reaches only the first ring's throwaway workspace.
   const fresh: Rollout = { builds: [b(4), ...r.builds] };
   expect(pick(fresh, fast(0), running, NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.3" } });
   expect(pick(fresh, { ring: "first", bucket: 99, speed: "fast" }, running, NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.4" } });
@@ -166,7 +166,7 @@ test("the first ring waits for the cloud, but a stale or silent cloud never hold
   expect(cloudVerdict(build, { kind: "runs", fleetd: "f".repeat(40) }, NOW, no, () => NOW - 7 * 3_600_000)).toMatchObject({ pass: true });
   expect(cloudVerdict(build, { kind: "silent", why: "doesn't say which fleetd it runs" }, NOW, no, fresh)).toMatchObject({ pass: true });
   expect(cloudVerdict(b(1, { hubPassedAt: ago(2) }), { kind: "unsettled" }, NOW, no, fresh)).toMatchObject({ pass: true });
-  // Only builds fleetd's own hub passed go through the gate.
+  // Only builds that passed the first ring's self-check go through the gate.
   const r: Rollout = { builds: [b(2), build] };
   expect(gate(r, () => ({ kind: "runs", fleetd: "f".repeat(40) }), NOW, () => true, fresh)).toBe(true);
   expect(r.builds.map((x) => x.passedAt !== undefined)).toEqual([false, true]);
@@ -219,7 +219,7 @@ test("the ticker ticks on while a build waits on the gate or hasn't reached ever
   expect(moving({ builds: [b(2, { hubPassedAt: ago(0.5) })] }, NOW)).toBe(true);
   expect(moving({ builds: [b(2, { passedAt: ago(2) })] }, NOW)).toBe(true);
   expect(moving({ builds: [b(2, { passedAt: ago(3.5) }), b(1, { passedAt: ago(9) })] }, NOW)).toBe(false);
-  // Nothing passed fleetd's own hub yet, or what moved was halted: nothing for the ticker to do.
+  // Nothing passed the first ring's self-check yet, or what moved was halted: nothing for the ticker to do.
   expect(moving({ builds: [b(3)] }, NOW)).toBe(false);
   expect(moving({ builds: [b(3, { passedAt: ago(1), haltedAt: ago(0.5) })] }, NOW)).toBe(false);
 });
