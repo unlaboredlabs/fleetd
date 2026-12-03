@@ -942,6 +942,13 @@
   justify-content: flex-start;
   padding-top: var(--space-6);
 }
+/* A recording's video that couldn't be read: why, and Try again beside it. */
+.readFailed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
 .blank {
   display: flex;
   align-items: center;

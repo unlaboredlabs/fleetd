@@ -136,7 +136,7 @@ export class Replay {
   private generation = 0;
   /** The decoder was flushed (a paused seek, the end): the next chunk it takes must be a keyframe. */
   private flushed = false;
-  /** A paused seek past what is here yet: shown once `grow` brings it. */
+  /** A seek past what is here yet: shown (or played from) once `grow` brings it. */
   private waiting: number | undefined;
   private ticking = false;
   private closed = false;
@@ -174,18 +174,17 @@ export class Replay {
 
   /**
    * More of the file: `file` from its start as far as it has come now, `track` read from it (its samples the same as
-   * before, then more), `complete` once it is all here. Playing goes on into them; a paused seek past what was here
-   * shows its picture now.
+   * before, then more), `complete` once it is all here. Playing goes on into them; a seek past what was here goes
+   * there now, paused or playing.
    */
   grow(file: Uint8Array, track: Track, complete: boolean): void {
     const was = this.track.endMs;
     this.file = file;
     this.track = track;
     this.complete = complete;
-    const waiting = this.waiting;
-    this.waiting = undefined;
     if (this.closed || this.failed) return;
-    if (!this.clock.playing && waiting !== undefined && track.endMs > was) this.seek(waiting);
+    // A seek past what was here (playing, it waited at the end of what was here): there now, or nearer it.
+    if (this.waiting !== undefined && track.endMs > was) this.seek(this.waiting);
   }
 
   /** How much of the recording is here to play, in ms, and whether that is all of it. */

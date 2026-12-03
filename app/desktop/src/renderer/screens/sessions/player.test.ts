@@ -222,6 +222,32 @@ describe("the screen player's replay", () => {
     expect(drawn).toEqual([580, 2_080]);
   });
 
+  it("plays from a seek past what has come, made while playing, once it comes", () => {
+    const whole = nodeMp4(FRAMES);
+    const cut = readMp4(whole) as Track;
+    const part = whole.subarray(0, (cut.samples[3]?.offset ?? 0) - 1);
+    const first = readMp4(part) as Track;
+    const dec = fakeDecoder();
+    const page = fakePage();
+    const drawn: number[] = [];
+    const replay = new Replay(part, first, { draw: () => {} }, { onDraw: (pts) => drawn.push(pts) }, { make: dec.make, now: page.now, frame: page.frame }, false);
+    replay.play();
+    page.advance(100);
+    replay.seek(2_090);
+    page.advance(500);
+    // Held at the end of what is here, playing.
+    expect(replay.playing()).toBe(true);
+    expect(replay.time()).toBe(first.endMs);
+    const before = drawn.length;
+    replay.grow(whole, readMp4(whole) as Track, true);
+    page.advance(16);
+    // There, not on from where it waited: nothing between drawn.
+    expect(replay.time()).toBeGreaterThanOrEqual(2_090);
+    expect(drawn.slice(before).every((p) => p >= 2_080)).toBe(true);
+    page.advance(100);
+    expect(drawn.slice(before)).toContain(2_120);
+  });
+
   it("past the end (a session longer than its video) shows its last picture, paused", async () => {
     const { replay, dec, page, drawn } = setup();
     replay.play();
