@@ -117,9 +117,11 @@ export const createChatActions = (
   const fold = (key: ProjectKey, out: ChatHistoryOutput, direction: "latest" | "older") =>
     update((s) => {
       const sends = s.chatSends[key];
+      // A message whose event overtook the page keeps its seq: the page never takes back the sidebar's unread mark.
+      const seen = s.chatStates[key]?.lastSeq ?? 0;
       return {
         chats: { ...s.chats, [key]: applyHistory(chatOf(s, key), out, direction) },
-        chatStates: { ...s.chatStates, [key]: out.state },
+        chatStates: { ...s.chatStates, [key]: seen > out.state.lastSeq ? { ...out.state, lastSeq: seen } : out.state },
         chatSends: sends === undefined ? s.chatSends : { ...s.chatSends, [key]: settleSends(sends, out.messages) },
       };
     });
