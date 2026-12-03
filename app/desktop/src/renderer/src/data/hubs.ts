@@ -22,7 +22,7 @@ export type HubSetStore = StoreApi<HubSet> & { readonly start: () => () => void 
 export const createHubSet = (
   api: Pick<Window["fleetd"], "hub" | "hubs">,
   first: readonly HubEntry[],
-  makeLayer: (id: HubId) => DataLayer = (id) => createDataLayer(bindHub(api.hub, id), Date.now, id, nextFrame),
+  makeLayer: (id: HubId) => DataLayer = (id) => createDataLayer(bindHub(api.hub, id), Date.now, id, nextFrame, true),
 ): HubSetStore => {
   const stops = new Map<HubId, () => void>();
   let running = false;
