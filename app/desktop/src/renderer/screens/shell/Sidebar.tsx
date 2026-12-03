@@ -40,7 +40,7 @@ import type { HubView } from "../../src/data/hubs";
 import type { ProjectTarget } from "../projects/actions";
 import { ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
-import { useChatPrefetch } from "../chat/prefetch";
+import { useChatPrefetch, useWarmChats } from "../chat/prefetch";
 import type { BotIn } from "../../../shared/bot";
 import { lineWords } from "../../../shared/rowLine";
 import { useHubState } from "./hubFeed";
@@ -757,6 +757,15 @@ function ProjectGroup(props: {
   // Your sections on show, in order: what a label's Move up and Move down pass (Bots is none of them).
   const labelled = lines.flatMap((l) => (l.t === "section" && l.section !== BOTS ? [l.section.id] : []));
   const rowsByKey = useMemo(() => new Map((rows ?? []).map((p) => [p.key, p])), [rows]);
+  // The chats at the list's top, pins first, read ahead once the first chat has shown: a click on one opens on its
+  // messages, in its first frame.
+  useWarmChats(
+    useMemo(
+      () =>
+        [...pinned.flatMap((k) => rowsByKey.get(k) ?? []), ...lines.flatMap((l) => (l.t === "chat" ? [l.row] : []))].map((p) => projectId(routeOf(p))),
+      [pinned, lines, rowsByKey],
+    ),
+  );
   const name = (key: string) => rowsByKey.get(key)?.project.title ?? "";
   // The pins lift and move inside their grid, and the hub keeps your order; the other rows' order is their activity's,
   // and they only glide to it. A pin dragged down past them is unpinned; a chat dragged up past the others is pinned

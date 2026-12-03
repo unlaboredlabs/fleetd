@@ -5,7 +5,7 @@
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { afterShown, Button, cx, preloadable, preloadWhenIdle, Text, VirtualList } from "../../ui";
+import { afterShown, Button, cx, holdScroll, preloadable, preloadWhenIdle, Text, VirtualList } from "../../ui";
 import { onWeb } from "../../src/web";
 import { useData } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
@@ -324,13 +324,18 @@ export function ChatList(props: {
   const openKey = openAt === undefined ? undefined : rows[openAt]?.key;
   const openIndex = useRef(openAt);
   const rowsNow = useRef(rows);
-  useEffect(() => {
+  useLayoutEffect(() => {
     openIndex.current = openAt;
     rowsNow.current = rows;
   });
   /** Lets go of the pin: the reader scrolled, or asked for the newest message. */
   const unpin = useRef<() => void>(undefined);
-  useEffect(() => {
+  /** Puts the pinned place back, called by the list after each commit before it paints (VirtualList onLayout). */
+  const repin = useRef<() => void>(undefined);
+  // A layout effect, so the chat's first frame is already at its end (or at the message it opens at): as an effect it
+  // pinned after the first paint, and the chat opened at the rows' guessed heights' end (mid-chat for one never drawn
+  // before, 4 px short for the island measured after the list) and moved there a frame later.
+  useLayoutEffect(() => {
     const v = virtualizer.current;
     const el = v?.scrollElement;
     const inner = el?.firstElementChild;
@@ -341,10 +346,20 @@ export function ChatList(props: {
     };
     unpin.current = release;
     let tries = 0;
+    /** The list's and the view's heights when the pin last placed it. */
+    let placedAt = "";
+    const heights = () => `${String(el.scrollHeight)} ${String(el.clientHeight)}`;
     const pin = () => {
       if (!pinned) return;
+      place();
+      holdScroll(v);
+      placedAt = heights();
+    };
+    const place = () => {
       const at = openIndex.current;
-      if (openKey === undefined || at === undefined) el.scrollTop = el.scrollHeight;
+      if (openKey === undefined || at === undefined) {
+        if (el.scrollHeight - el.scrollTop - el.clientHeight >= 1) el.scrollTop = el.scrollHeight;
+      }
       // Where you stopped reading goes at the top, with what's new under it.
       else if (openKey === "new") v.scrollToIndex(at, { align: "start" });
       else {
@@ -361,7 +376,12 @@ export function ChatList(props: {
         v.scrollToOffset(b.height > el.clientHeight ? top : top + b.height / 2 - el.clientHeight / 2);
       }
     };
-    if (openKey !== undefined) pin();
+    pin();
+    // After a commit, only when a height changed: a scroll that changed none (a page's scrollIntoView, a find) keeps its
+    // place, as the resize observer alone left it.
+    repin.current = () => {
+      if (heights() !== placedAt) pin();
+    };
     el.addEventListener("wheel", release, { passive: true });
     el.addEventListener("pointerdown", release);
     el.addEventListener("keydown", release);
@@ -370,6 +390,7 @@ export function ChatList(props: {
     ro.observe(el);
     return () => {
       release();
+      repin.current = undefined;
       ro.disconnect();
       el.removeEventListener("wheel", release);
       el.removeEventListener("pointerdown", release);
@@ -514,6 +535,7 @@ export function ChatList(props: {
           paddingStart={props.under === true ? TOP_BAR : 0}
           className={s.scroller}
           virtualizerRef={virtualizer}
+          onLayout={() => repin.current?.()}
           aria-label="Conversation with the lead"
           tabIndex={0}
           onKeyDown={(e) => chatKeys?.onChatKey(e)}

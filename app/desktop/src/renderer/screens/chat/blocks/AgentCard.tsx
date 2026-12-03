@@ -58,18 +58,18 @@ export function AgentCard({ agent }: { agent: AgentBlock }) {
         : // No internal id or "task" in front of the person: the card says what it can.
           missing
           ? ["An agent", "It’s no longer in this workspace."]
-          : ["An agent", task.error !== null ? "Its state can’t be read now." : ""];
+          : ["An agent", task.error !== null ? "Its state can’t be read now." : undefined];
   return (
     <div className={b.card} data-block="agent">
       <div className={b.prTop}>
         <Bot className={b.icon} aria-hidden />
         <span className={b.prTitle}>
           <Truncate size="sm">{title}</Truncate>
-          {state === "" ? null : (
-            <Text size="xs" tone="quiet">
-              {state}
-            </Text>
-          )}
+          {/* While the task is read, its state's line stands empty, as tall as the state that fills it: the card
+              doesn't grow under the chat as it opens. */}
+          <Text size="xs" tone="quiet">
+            {state ?? "\u00a0"}
+          </Text>
         </span>
       </div>
     </div>

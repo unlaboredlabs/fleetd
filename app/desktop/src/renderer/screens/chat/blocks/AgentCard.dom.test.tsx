@@ -36,11 +36,14 @@ let calls: string[];
 let host: HTMLDivElement;
 let root: Root | undefined;
 let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+/** Holds task_get's answer until it resolves, when set. */
+let hold: Promise<void> | undefined;
 
 beforeEach(() => {
   // The agents list as the app last read it, before the Monitor woke the task: it lists no ended tasks.
   tasks = { T3842: deploy };
   calls = [];
+  hold = undefined;
   vi.stubGlobal("fleetd", { platform: "darwin", fixture: null });
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -63,10 +66,10 @@ const mount = async (taskId: string) => {
       if (tool === "agents_list") return Promise.resolve({ ok: true, output: { at: AT, agents: [otherRow] } });
       if (tool === "task_get") {
         const task = tasks[(input as { taskId: string }).taskId];
-        return Promise.resolve(
+        return (hold ?? Promise.resolve()).then(() =>
           task === undefined
-            ? { ok: false, error: { code: "not_found", message: `No task ${taskId}.` } }
-            : { ok: true, output: { task, next: "" } },
+            ? { ok: false as const, error: { code: "not_found", message: `No task ${taskId}.` } }
+            : { ok: true as const, output: { task, next: "" } },
         );
       }
       return Promise.resolve({ ok: true, output: {} });
@@ -126,4 +129,15 @@ it("says plainly when the workspace has no such agent, with no internal id or wo
 it("reads the agents list itself, with no other view open", async () => {
   await mount("T3842");
   expect(calls).toContain("agents_list");
+});
+
+it("holds its state's line while the task is read, so the card doesn't grow when the state lands", async () => {
+  let answer: () => void = () => undefined;
+  hold = new Promise((done) => (answer = done));
+  await mount("T3842");
+  const lines = () => [...(host.querySelector("[data-block='agent'] span")?.children ?? [])].map((x) => x.textContent);
+  expect(lines()).toEqual(["An agent", "\u00a0"]);
+  answer();
+  await settle();
+  expect(lines()).toEqual(["Cloud: the deploy to the three hosts, prepared and checked", "Running."]);
 });
