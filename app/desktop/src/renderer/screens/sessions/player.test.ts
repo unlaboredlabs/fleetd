@@ -172,6 +172,56 @@ describe("the screen player's replay", () => {
     expect(drawn.every((p) => p >= 580)).toBe(true);
   });
 
+  it("plays the part of its file that has come, waits at its end playing, and plays on into the rest as it comes", async () => {
+    const whole = nodeMp4(FRAMES);
+    // The first three frames' fragments, as the first piece brings them.
+    const cut = readMp4(whole) as Track;
+    const part = whole.subarray(0, (cut.samples[3]?.offset ?? 0) - 1);
+    const first = readMp4(part) as Track;
+    expect(first.samples).toHaveLength(3);
+    const dec = fakeDecoder();
+    const page = fakePage();
+    const drawn: number[] = [];
+    let ended = 0;
+    const replay = new Replay(part, first, { draw: () => {} }, { onDraw: (pts) => drawn.push(pts), onEnd: () => (ended += 1) }, { make: dec.make, now: page.now, frame: page.frame }, false);
+    replay.seek(0);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(drawn).toEqual([500]);
+    replay.play();
+    page.advance(3_000);
+    // At the end of what is here: still playing, not ended, its clock held there.
+    expect(replay.playing()).toBe(true);
+    expect(ended).toBe(0);
+    expect(replay.time()).toBe(first.endMs);
+    expect(drawn).toEqual([500, 540, 580]);
+    // The rest comes: it plays on from there, every picture once, in order, to the end.
+    replay.grow(whole, readMp4(whole) as Track, true);
+    page.advance(4_000);
+    expect(drawn).toEqual([500, 540, 580, 2_000, 2_040, 2_080, 2_120]);
+    expect(ended).toBe(1);
+    expect(replay.playing()).toBe(false);
+  });
+
+  it("shows a paused seek past what has come once it comes", async () => {
+    const whole = nodeMp4(FRAMES);
+    const cut = readMp4(whole) as Track;
+    const part = whole.subarray(0, (cut.samples[3]?.offset ?? 0) - 1);
+    const dec = fakeDecoder();
+    const page = fakePage();
+    const drawn: number[] = [];
+    const replay = new Replay(part, readMp4(part) as Track, { draw: () => {} }, { onDraw: (pts) => drawn.push(pts) }, { make: dec.make, now: page.now, frame: page.frame }, false);
+    replay.seek(2_090);
+    await Promise.resolve();
+    await Promise.resolve();
+    // The newest picture there is for now.
+    expect(drawn).toEqual([580]);
+    replay.grow(whole, readMp4(whole) as Track, true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(drawn).toEqual([580, 2_080]);
+  });
+
   it("past the end (a session longer than its video) shows its last picture, paused", async () => {
     const { replay, dec, page, drawn } = setup();
     replay.play();

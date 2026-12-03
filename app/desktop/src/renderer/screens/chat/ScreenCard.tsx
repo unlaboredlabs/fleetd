@@ -1,6 +1,6 @@
 // A screen of the bot's in its chat, where it opened (the phone's screen card, on the desktop and the web): its small
-// picture, a few a minute while it is live (sessions/feed.ts), whose it is and its state, and one line under them, what
-// it does now. While its agent asks for you the card says why in the warning's colour, with Take over, which takes it
+// picture, a few a minute while it is live (sessions/feed.ts) and its recording's first once it ended (sessions/
+// poster.ts), whose it is and its state, and one line under them, what it does now. While its agent asks for you the card says why in the warning's colour, with Take over, which takes it
 // and opens it in the panel already yours. Once it ended it says how long it ran, with Replay. The picture and words
 // open it in the panel (Watch). Once it ended, what its browser downloaded that the chat doesn't have yet is listed under
 // it, each with Send to chat, for the day its machine keeps them. And the strip over the composer while one asks: who
@@ -17,6 +17,7 @@ import { setControl } from "../sessions/live";
 import { glyphOf, isLive, type BrowserSession } from "../sessions/model";
 import { useSessions } from "../sessions/hub";
 import { useScreenFeed, useThumb } from "../sessions/feed";
+import { usePoster } from "../sessions/poster";
 import { navigate } from "../shell/navigation";
 import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
 import { askStrip, cardView, unsent } from "./screens";
@@ -60,7 +61,10 @@ export function ScreenCard({ project, sessionId, inChat = [] }: { project: Proje
   // An ended one says how long it ran, which no longer moves; a live one says no time.
   const now = useNow(false);
   const take = useTakeOver(x);
-  const thumb = useThumb(sessionId);
+  const kept = useThumb(sessionId);
+  // Once it ended with no live picture kept: its recording's first picture, which its replay opens on too.
+  const poster = usePoster(x, x !== undefined && !live && kept === undefined);
+  const thumb = kept ?? poster;
   if (x === undefined) return null;
   const card = cardView(x, bot, now);
   const offered = card.live ? [] : unsent(downloads, inChat, x, now);

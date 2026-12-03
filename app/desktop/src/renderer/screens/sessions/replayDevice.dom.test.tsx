@@ -10,6 +10,7 @@ import { DataProvider } from "../../src/data/react";
 import { AT, live, project, snapshot } from "../../src/data/fixtures.test-util";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { SessionView } from "./SessionView";
+import { AT_ONCE, PIECE_BYTES } from "./stream";
 
 // A window that says it has a graphics card: the device starts in 3D. This DOM can't make the stage, so it then shows
 // flat: the switch the replay must come through with its video.
@@ -149,4 +150,60 @@ it("draws an iPad's replay in an iPad, its model read from its recording where t
   await mount(row, new TextEncoder().encode(lines.map((l) => JSON.stringify(l)).join("\n")));
   await until(() => host.querySelector("[data-mode='flat'] [data-form='ipad']") !== null);
   expect(host.querySelector("[data-kind='duo']")).toBeNull();
+});
+
+it("asks for a replay's steps and its video's first piece at once, and shows its frame before the rest of the video comes", async () => {
+  // A 6-minute phone screen's size: ten pieces.
+  const bytes = 10 * PIECE_BYTES;
+  const asked: { file: string; offset: number; answer: () => void }[] = [];
+  let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+  const session = { ...SESSION, sessionId: "bs-long", files: [{ file: "actions", bytes: ACTIONS.length }, { file: "dom", bytes: 2 }, { file: "video_mp4", bytes }] };
+  const hub: HubApi = {
+    call: (tool, input) => {
+      if (tool === "browser_sessions") return Promise.resolve({ ok: true, output: { sessions: [session], retention: { retentionDays: 30, maxGbPerProject: 20 } } });
+      if (tool === "browser_recording_get") {
+        const { file, offset = 0 } = input as { file: string; offset?: number };
+        return new Promise((resolve) => {
+          asked.push({
+            file,
+            offset,
+            answer: () => {
+              const data = file === "video_mp4" ? new Uint8Array(Math.min(PIECE_BYTES, bytes - offset)) : file === "dom" ? new TextEncoder().encode("{}") : ACTIONS;
+              resolve({ ok: true, output: { dataB64: Buffer.from(data).toString("base64"), bytes: file === "video_mp4" ? bytes : data.length, done: file !== "video_mp4" || offset + data.length >= bytes } });
+            },
+          });
+        });
+      }
+      return Promise.resolve({ ok: true, output: tool === "agents_list" ? { at: AT, agents: [] } : {} });
+    },
+    subscribe: (l) => ((send = l), () => undefined),
+    resync: () => Promise.resolve(),
+    focus: () => Promise.resolve(),
+    chat: () => Promise.resolve(),
+  };
+  root = createRoot(host);
+  act(() => {
+    root?.render(
+      <DataProvider layer={createDataLayer(hub)}>
+        <TooltipProvider>
+          <SessionView project={project} id="bs-long" />
+        </TooltipProvider>
+      </DataProvider>,
+    );
+  });
+  act(() => {
+    send(live(["browser_sessions"]));
+    send(snapshot(1));
+  });
+  await settle();
+  // One wave, nothing waiting on another: the steps, the pages and the video's first piece. None of the rest yet.
+  expect(asked.map((a) => `${a.file}@${String(a.offset)}`).sort()).toEqual(["actions@0", "dom@0", "video_mp4@0"]);
+  // Its frame shows while the video is still coming, its steps with it.
+  for (const a of asked.splice(0)) a.answer();
+  await settle();
+  expect(host.querySelector("button[aria-label='Play']")).not.toBeNull();
+  expect(host.querySelector("[aria-label='Reading its recording']")).toBeNull();
+  // The rest of the video, a few pieces at a time, in order.
+  expect(asked.map((a) => a.offset)).toEqual(Array.from({ length: AT_ONCE }, (_, i) => (i + 1) * PIECE_BYTES));
+  expect(asked.length).toBeLessThanOrEqual(AT_ONCE);
 });
