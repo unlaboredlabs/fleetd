@@ -190,12 +190,21 @@ export default function App() {
   // Signed out, `rest` the hubs left: a team shown gives way to the person's own hub, or the first screen.
   const signedOut = useCallback(
     async (rest: readonly KeptHub[]) => {
-      await saveAccount(null).catch(() => undefined);
+      // The screens change first and the keychain follows: each write starts here, none waiting on another, so a
+      // sign-in after this one is saved after them.
+      const writes: Array<Promise<unknown>> = [saveAccount(null).catch(() => undefined)];
       setAccount(null);
+      if (paired?.cloud === true && rest.length === 0) {
+        // Nothing of the person's own to show: the first screen at once, as show(null) leads to after its writes.
+        setHubs(rest);
+        setPaired(null);
+        writes.push(saveHubs(rest), forgetPaired(), forgetPush());
+      } else if (paired?.cloud === true) writes.push(show(rest[0] ?? null, rest));
+      else writes.push(saveHubs(rest).then(() => setHubs(rest)));
+      await Promise.all(writes);
+      if (paired?.cloud === true && rest.length === 0) forgetCache();
       // The teams' picture previews go with them; the hub that stays keeps its own.
-      forgetPreviews(hubs.filter((h) => !rest.some((r) => r.hub === h.hub)).map((h) => h.hub));
-      if (paired?.cloud === true) await show(rest[0] ?? null, rest);
-      else await saveHubs(rest).then(() => setHubs(rest));
+      else forgetPreviews(hubs.filter((h) => !rest.some((r) => r.hub === h.hub)).map((h) => h.hub));
     },
     [hubs, paired, show],
   );
