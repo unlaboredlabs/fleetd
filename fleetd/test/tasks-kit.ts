@@ -96,7 +96,7 @@ export class FakePorts implements TaskPorts {
   paused = () => this.pausedWhy;
   detachedWorktrees = () => true;
   actionTexts = async () => this.actions;
-  defaultBranch = async () => this.branch;
+  defaultBranch = async (_m: string, _cwd: string): Promise<string | undefined> => this.branch;
   changes = async () => this.changesOf;
   branchPr = (_remote: string, _branch: string) => this.branchPrAnswer();
   prFound = (taskId: string) => {
