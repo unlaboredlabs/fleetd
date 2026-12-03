@@ -21,6 +21,11 @@ const STATES: ChangeState[] = ["queued", "reviewing", "ready", "needs_rebase"];
 
 /** Where a PR on a landed or gone branch goes now: `onto`, past `upstream`, the head that landed (none when unknown). */
 export type Moved = { base: string; onto: string; upstream?: string; why: string };
+/** A PR on the branch `base` of the PR `closed`, closed without merging and with none open: nowhere to go but by hand. */
+export type Closed = { base: string; closed: number; why: string };
+
+/** The start of the line on a Change held for its base: restack writes it, and clears it once the base is live again. */
+export const BASE_HELD = "held: its base ";
 
 /** The script that rebases the PR's own commits, on the node in the repo's checkout. */
 const SCRIPT = `set -u
@@ -52,14 +57,35 @@ say "done $(git rev-parse HEAD)"
 
 /**
  * The Change whose PR `pull` is based on a branch that landed, or is gone: pointed at its new base and rebased onto it,
- * or back with its writer. Whether it was (or GitHub's refusal held it this pass); false while its base is live.
+ * or back with its writer (`true`). Held instead, with a line saying why, when its base's PR was closed without merging
+ * or GitHub refused to point it elsewhere (`"held"`): it merges into no such branch, and the train's next pass looks
+ * again at its own pace. False while its base is live.
  */
-export async function restack(t: Train, change: Change, pull: Pull): Promise<boolean> {
+export async function restack(t: Train, change: Change, pull: Pull): Promise<boolean | "held"> {
   if (!STATES.includes(change.state) || pull.head.sha.toLowerCase() !== change.headSha) return false;
+  let moved: Moved | Closed | undefined;
   try {
-    const moved = await landedBase(t, change, pull);
-    if (!moved) return false;
+    moved = await landedBase(t, change, pull);
+    if (!moved) {
+      // Live again (pointed elsewhere by hand, or its base's PR reopened): its hold goes.
+      if (change.lastError?.startsWith(BASE_HELD)) {
+        t.update(change.changeId, STATES, (c) => {
+          const { lastError: _, ...rest } = c;
+          return c.lastError?.startsWith(BASE_HELD) ? rest : c;
+        });
+      }
+      return false;
+    }
+    if ("closed" in moved) return hold(t, change, `held: ${moved.why}; it merges into no such branch: point the PR at the branch it should land on, or close it`);
     await t.github.editPull(change.repo, change.prNumber, [["base", moved.onto]]);
+  } catch (error) {
+    if (!(error instanceof GhError)) throw error;
+    // Not pointed elsewhere: held with a line saying why, and merged into no landed branch; a later pass tries again.
+    const said = githubWhy(error);
+    if (moved === undefined || "closed" in moved) return hold(t, change, said);
+    return hold(t, change, `held: ${moved.why}, and GitHub refused to point it at ${moved.onto}: ${said}. It merges into no landed branch: point it at ${moved.onto} by hand, or close it`);
+  }
+  try {
     console.info(`train: ${change.changeId}'s PR on ${moved.base} pointed at ${moved.onto}: ${moved.why}`);
     await rebaseOnto(t, change, pull, moved);
   } catch (error) {
@@ -71,26 +97,40 @@ export async function restack(t: Train, change: Change, pull: Pull): Promise<boo
   return true;
 }
 
-/** Where the PR goes now: its base's PR merged (by the train or a person), or its base branch is gone. */
-export async function landedBase(t: Train, change: Change, pull: Pull): Promise<Moved | undefined> {
+/** The Change held this pass with the line `note`, written once. */
+function hold(t: Train, change: Change, note: string): "held" {
+  const why = errorText(note);
+  if (change.lastError !== why) t.update(change.changeId, STATES, (c) => ({ ...c, lastError: why }));
+  return "held";
+}
+
+/**
+ * Where the PR goes now: its base's PR merged (by the train or a person), or its base branch is gone. Or nowhere: its
+ * base is the branch of a PR closed without merging, with none open from it (`Closed`). Undefined while it is live.
+ */
+export async function landedBase(t: Train, change: Change, pull: Pull): Promise<Moved | Closed | undefined> {
   const repo = change.repo;
   const base = pull.base.ref;
   const main = await defaultBase(t, repo);
   // Still waiting on a PR under it: nothing landed yet, and GitHub isn't asked.
   if (base === main || (await waitingOn(t, change)) !== undefined) return undefined;
   const tip = await t.github.branchTip(repo, base);
-  const landed = (await t.github.pullsFor(repo, base, "closed"))[0];
-  if (landed && (landed.merged_at != null || t.records.latestFor(repo, landed.number)?.state === "merged")) {
-    const url = `https://github.com/${repo}/pull/${landed.number}`;
-    const prefix = await t.host.branchPrefix(change.projectRef);
-    // A long-lived branch that once merged (a `develop`) is no landed stack: only a writer's branch, or one it waits on.
-    const stacked = (change.after ?? []).includes(url) || (prefix !== undefined && base.startsWith(prefix));
+  const gone: Moved | undefined = tip === undefined ? { base, onto: main, why: `its base ${base} is gone` } : undefined;
+  const last = (await t.github.pullsFor(repo, base, "closed"))[0];
+  if (!last) return gone;
+  const url = `https://github.com/${repo}/pull/${last.number}`;
+  const prefix = await t.host.branchPrefix(change.projectRef);
+  // A long-lived branch that once merged (a `develop`) is no landed stack: only a writer's branch, or one it waits on.
+  const stacked = (change.after ?? []).includes(url) || (prefix !== undefined && base.startsWith(prefix));
+  if (!stacked) return gone;
+  if (last.merged_at != null || t.records.latestFor(repo, last.number)?.state === "merged") {
     // Pushed to again since it landed, the branch is in use.
-    if (stacked && (tip === undefined || tip === landed.head.sha.toLowerCase())) {
-      return { base, onto: landed.base.ref, upstream: landed.head.sha.toLowerCase(), why: `its base ${base} landed in #${landed.number}` };
-    }
+    if (tip !== undefined && tip !== last.head.sha.toLowerCase()) return undefined;
+    return { base, onto: last.base.ref, upstream: last.head.sha.toLowerCase(), why: `its base ${base} landed in #${last.number}` };
   }
-  return tip === undefined ? { base, onto: main, why: `its base ${base} is gone` } : undefined;
+  // Closed without merging: a branch no PR takes anywhere, unless one is open from it again.
+  if (gone || (await t.github.openPullFor(repo, base)) !== undefined) return gone;
+  return { base, closed: last.number, why: `its base ${base} is the branch of #${last.number}, closed without merging` };
 }
 
 /**

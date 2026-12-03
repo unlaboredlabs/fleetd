@@ -11,7 +11,7 @@ import * as person from "./person.ts";
 import { fixesFirst, fixesRed } from "./red_fix.ts";
 import { DRAFT, errorText, WAIT_OWN_RED } from "./records.ts";
 import { conflicted, earlyMigration, REGENERATING } from "./regen.ts";
-import { restack } from "./restack.ts";
+import { landedBase, restack } from "./restack.ts";
 import { type Fast, isRed, short } from "./rules.ts";
 import type { Between, Train } from "./service.ts";
 import { rerunStale } from "./stale.ts";
@@ -306,7 +306,10 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
     if (hold === PEOPLE || hold === HELD || hold === person.APPROVAL) await person.waits(t, change, pull, hold);
     if (hold !== undefined) continue;
     // Stacked on a PR's branch: once that PR merged, it goes into its base, never into the landed branch.
-    if (await restack(t, change, pull)) {
+    // Held for its base (closed unmerged, or a move GitHub refused): out of the batch, and no pass is spent on it.
+    const restacked = await restack(t, change, pull);
+    if (restacked === "held") continue;
+    if (restacked) {
       settled = true;
       continue;
     }
@@ -778,6 +781,22 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
     } catch (error) {
       moved.push(m.change.changeId);
       why ??= githubWhy(error);
+    }
+  }
+  // A base that landed while the batch was in CI (the PR under its stacked members merged, or closed unmerged): nothing
+  // merges into it. Its members go back in line, where each is pointed at where that branch went, or held (restack.ts).
+  for (const m of why === undefined ? inCi : []) {
+    try {
+      const p = await t.github.pull(repo, m.change.prNumber);
+      const landed = await landedBase(t, m.change, p);
+      if (landed === undefined) continue;
+      moved.push(...inCi.map((c) => c.change.changeId));
+      why = `${landed.why} while batch #${pr} was in CI; it merges into no landed branch`;
+      break;
+    } catch (error) {
+      moved.push(m.change.changeId);
+      why = githubWhy(error);
+      break;
     }
   }
   if (why !== undefined) return { kind: "members", ids: moved, why };
