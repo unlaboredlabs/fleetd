@@ -158,6 +158,29 @@ describe("Session", () => {
     expect(lists(session.state)?.chats.find((r) => r.key === KEY)?.preview).toEqual("Proxy is up.");
   });
 
+  it("reads again a chat kept with only fleetd's own lines, as an earlier build kept it, when the link comes back", async () => {
+    const { hub, session } = setup();
+    const reads = () => hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef: { projectId: string } }).projectRef.projectId === "inbox");
+    const fleetd = (seq: number) => message(seq, `Agent ${String(seq)} finished`, { author: "system" });
+    hub.link.frame({ t: "result", id: reads()[0]?.id, output: page([fleetd(5), fleetd(6), fleetd(7)]) });
+    await flush();
+    hub.link.frame({ t: "result", id: reads()[1]?.id, output: page([fleetd(5), fleetd(6), fleetd(7)]) });
+    await flush();
+    hub.link.close(1006);
+    vi.advanceTimersByTime(1000);
+    hub.ready();
+    hub.link.frame({ ...snapshot, chats: [{ ...snapshot.chats[0], lastSeq: 7 }] });
+    await flush();
+    // The new link's calls: the chat is read again, and further back.
+    expect(reads()).toHaveLength(1);
+    hub.link.frame({ t: "result", id: reads()[0]?.id, output: page([fleetd(5), fleetd(6), fleetd(7)]) });
+    await flush();
+    expect(reads().map((c) => (c.input as { limit: number }).limit)).toEqual([3, 10]);
+    hub.link.frame({ t: "result", id: reads()[1]?.id, output: page([message(4, "Proxy is up."), fleetd(5), fleetd(6), fleetd(7)]) });
+    await flush();
+    expect(lists(session.state)?.chats.find((r) => r.key === KEY)?.preview).toEqual("Proxy is up.");
+  });
+
   it("keeps the preview and count of a chat opened earlier true after the link comes back", async () => {
     const { hub, session } = setup();
     session.openChat(KEY);

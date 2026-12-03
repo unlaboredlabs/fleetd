@@ -633,7 +633,9 @@ export class Session {
     const latest = this.#state.latest[key];
     if (latest === undefined) return true;
     const lastSeq = this.#state.chatStates[key]?.lastSeq;
-    return lastSeq === undefined || lastSeq > (latest.at(-1)?.seq ?? 0) || latest.some((m) => m.state === "streaming");
+    if (lastSeq === undefined || lastSeq > (latest.at(-1)?.seq ?? 0) || latest.some((m) => m.state === "streaming")) return true;
+    // Kept from a build that looked no further than its newest few: only fleetd's own lines, with older ones before them.
+    return !latest.some(sayable) && (latest[0]?.seq ?? 0) > 1;
   }
 
   /**
