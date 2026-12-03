@@ -15,6 +15,7 @@ import { registerDevice, signOut, type PushDeps } from "./push";
 import { farPageFrom } from "./chatView";
 import { FIND_PINS } from "./messagePins";
 import { cachedOf, parseCached, withCached, type Cached, type OpenAt } from "./cache";
+import { perfMark, perfOn } from "./openPerf";
 import { initial, LATEST, reduce, refOf, effectsOf, type Action, type Key, type State } from "./store";
 
 const CHAT_PAGE = 50;
@@ -593,7 +594,9 @@ export class Session {
 
   async #loadLatest(key: Key): Promise<void> {
     void this.#readStatus();
+    const asked = perfOn ? Date.now() : 0;
     const r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: CHAT_PAGE });
+    if (perfOn) perfMark("call", { key, ms: Date.now() - asked, ok: r.ok, bytes: r.ok ? JSON.stringify(r.output).length : 0, messages: r.ok ? r.output.messages.length : 0 });
     if (r.ok) this.#dispatch({ t: "history", key, page: r.output, direction: "latest" });
     else if (r.error.code !== "offline") this.#dispatch({ t: "history_failed", key, error: r.error, direction: "latest" });
   }
@@ -703,6 +706,7 @@ export class Session {
     const wasLive = this.#state.hub.phase === "live";
     this.#dispatch({ t: "frame", frame, nowMs: this.#now() });
     if (frame.t === "state") this.#onState(frame.state, wasLive);
+    if (perfOn && frame.t === "state" && frame.state.phase === "live" && !wasLive) perfMark("live");
     if (frame.t === "snapshot") {
       void this.#readRequests();
       void this.#readBoard();
