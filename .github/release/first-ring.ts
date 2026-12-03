@@ -95,23 +95,39 @@ async function call(url: string, key: string, tool: string, args: Record<string,
   return r.body as Status;
 }
 
-/** The worker first-ring.sh joins: online before the update starts, so the self-check waits for it to relink. */
+/** The worker first-ring.sh joins: live before the update starts, so the self-check waits for it to relink. */
 export const NODE = "first-ring";
 const LINK_MS = 3 * 60_000;
+/** After its runner check answered: the session subscription the workspace sent before it has its answer too. */
+const SETTLE_MS = 10_000;
+
+type Machine = { machineId: string; status: string; nodeVersion: string; degradedCause?: string };
+
+/**
+ * The worker's link is live for an update: linked, and past "starting". The workspace writes every machine degraded
+ * (starting) at its welcome, before its session subscription (`liveSince`, what an update takes a node part from) is
+ * live, and an update started then skips the node as offline. Its runner check, sent on the same link after the
+ * subscription, ends "starting": online, or degraded for another cause (the stand-in claude isn't logged in).
+ */
+export const linked = (m: Machine | undefined): boolean => m !== undefined && m.status !== "offline" && m.degradedCause !== "starting";
+
+async function waitLinked(url: string, key: string): Promise<Machine> {
+  const end = Date.now() + LINK_MS;
+  for (;;) {
+    const s = (await call(url, key, "fleetd_status", {}).catch(() => ({}))) as { machines?: Machine[] };
+    const node = s.machines?.find((m) => m.machineId === NODE);
+    if (linked(node)) return node!;
+    if (Date.now() > end) throw new Error(`${NODE} wasn't linked within ${LINK_MS / 60_000} minutes: ${JSON.stringify(s.machines ?? [])}`);
+    await Bun.sleep(2_000);
+  }
+}
 
 async function check(url: string, keyFile: string, version: string): Promise<number> {
   const key = readFileSync(keyFile, "utf8").trim();
-  const linked = Date.now() + LINK_MS;
-  for (;;) {
-    const s = (await call(url, key, "fleetd_status", {}).catch(() => ({}))) as { machines?: { machineId: string; status: string; nodeVersion: string }[] };
-    const node = s.machines?.find((m) => m.machineId === NODE);
-    if (node !== undefined && node.status !== "offline") {
-      console.log(`${NODE} is ${node.status} on ${node.nodeVersion}`);
-      break;
-    }
-    if (Date.now() > linked) throw new Error(`${NODE} wasn't online within ${LINK_MS / 60_000} minutes: ${JSON.stringify(s.machines ?? [])}`);
-    await Bun.sleep(2_000);
-  }
+  await waitLinked(url, key);
+  await Bun.sleep(SETTLE_MS);
+  const node = await waitLinked(url, key);
+  console.log(`${NODE} is ${node.status}${node.degradedCause ? ` (${node.degradedCause})` : ""} on ${node.nodeVersion}`);
   const started = await call(url, key, "hub_update", { now: true });
   const id = started.run?.id;
   if (id === undefined) throw new Error(`hub_update started no run: ${JSON.stringify(started)}`);

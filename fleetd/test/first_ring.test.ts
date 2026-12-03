@@ -2,7 +2,7 @@
 // run checks and which it starts from, read from rollout.json as edge lists it; and how a finished update run is judged.
 // Before it, the check ran on fleetd's own self-hosted workspace alone, and once that was off nothing passed.
 import { expect, test } from "bun:test";
-import { ASSET, judge, plan, planLines } from "../../.github/release/first-ring.ts";
+import { ASSET, judge, linked, plan, planLines } from "../../.github/release/first-ring.ts";
 import type { UpdatePart, UpdateRun } from "../src/shared/contracts.ts";
 import type { Rollout, RolloutBuild } from "../src/update/rollout.ts";
 
@@ -90,4 +90,16 @@ test("a failed self-check, a node that didn't take it, no node, or another build
     words: `the workspace went to 0.9.157+20261203.abc157, not ${V}`,
   });
   expect(judge(run([node]), V)).toEqual({ pass: false, words: "the run has no part for the workspace" });
+});
+
+test("the update starts only once the worker is past \"starting\": at its welcome its session stream isn't live yet", () => {
+  const m = { machineId: "first-ring", nodeVersion: "0.9.147+20261203.abc147" };
+  // What the workspace writes at the welcome: an update started then skipped the node as offline (First ring's run on
+  // this change's first head).
+  expect(linked({ ...m, status: "degraded", degradedCause: "starting" })).toBe(false);
+  expect(linked({ ...m, status: "offline" })).toBe(false);
+  expect(linked(undefined)).toBe(false);
+  // Its runner check answered: online, or degraded as the stand-in claude isn't logged in.
+  expect(linked({ ...m, status: "online" })).toBe(true);
+  expect(linked({ ...m, status: "degraded", degradedCause: "claude_login" })).toBe(true);
 });
