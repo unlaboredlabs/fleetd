@@ -298,6 +298,51 @@ test("a cancel the node can't carry out keeps the task and its slot", async () =
   expect(k.t.get("T1")?.state).toBe("running");
 });
 
+test("a done agent whose Monitor still runs is stopped, not refused: its claude goes, the task stays done, its lead hears it; with nothing left running, a stop is refused as before", async () => {
+  const k = tasksKit();
+  k.hub.area("tasks", () => k.t);
+  void k.t.run();
+  await k.spawn("Deploy span");
+  // Its turn completes with a Monitor armed, its tick loop running in its claude.
+  k.threadRow("s1", "completed", "done", { watchingUntil: new Date(k.clock.ms + 600_000).toISOString(), watching: ["deploy span ticks"] });
+  k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
+  await until(() => k.t.get("T1")?.state === "done");
+  const before = k.ports.stops.length;
+
+  // Its node can't stop it: said, and it stays as it was.
+  const stop = k.ports.stop;
+  k.ports.stop = async () => {
+    throw new PortError(true, "offline");
+  };
+  await expect(k.t.cancel(k.lead, "T1")).rejects.toThrow(
+    "T1 had already ended (done), but its agent still waited on a Monitor (deploy span ticks), and it could not be stopped (machine lab-a has no live node link): it keeps running.",
+  );
+  k.ports.stop = stop;
+
+  // The lead's stop_agent ends it and says so.
+  const out = (await leadCall(k.hub, k.t, { projectRef: P, by: "lead:lab-a/p1", agent: { kind: "lead" } }, { op: "task_cancel", taskId: "T1" })) as { task: Task; next?: string };
+  expect(out.task).toMatchObject({ taskId: "T1", state: "done" });
+  expect(out.next).toBe("T1 had already ended (done), but its agent still waited on a Monitor (deploy span ticks): its Monitor is stopped now. The task stays done.");
+  expect(k.ports.stops.slice(before)).toEqual([{ machineId: "lab-a", threadId: "s1" }]);
+  expect(k.t.get("T1")?.state).toBe("done");
+
+  // So does a person's Stop, and its lead hears it.
+  const person = await k.ok(key("operate", { human: true }), "task_stop", { taskId: "T1" });
+  expect(person.task.state).toBe("done");
+  expect(person.next).toBe("T1 had already ended (done), but its agent still waited on a Monitor (deploy span ticks): its Monitor is stopped now. The task stays done.");
+  expect(k.wakes.at(-1)).toEqual({
+    kind: "line",
+    line: "human",
+    text: "- T1's Monitor stopped by the human: Deploy span; it had already ended (done), and its Monitor no longer runs. Start it again only if they ask.",
+  });
+
+  // Its node said the Monitor went with its claude: nothing runs now, and a stop has nothing to cancel.
+  k.threadRow("s1", "completed", "done");
+  await expect(k.t.cancel(k.lead, "T1")).rejects.toThrow("T1 already ended (done); there is nothing to cancel.");
+  expect(k.ports.stops.length).toBe(before + 2);
+  k.hub.shutdown.abort();
+});
+
 test("past the bot's max agents a task queues for a slot, and starts when one frees", async () => {
   const k = tasksKit();
   void k.t.run();
