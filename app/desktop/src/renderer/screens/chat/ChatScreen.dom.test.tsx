@@ -372,5 +372,6 @@ it("shows no card for the bot's screens at work, taken over or ended, live ones 
   // Between the two messages, where it asked.
   const words = (e: Element) => (e.getAttribute("data-entry") === "screen" ? "card" : e.textContent);
   expect([...host.querySelectorAll("[data-entry='message'], [data-entry='screen']")].map(words)).toEqual([expect.stringContaining("Check the calendar"), "card", expect.stringContaining("On it.")]);
-  expect(host.querySelector("[data-screens-pill]")?.textContent).toContain("4 live");
+  // The pill is its own lazily loaded part (ChatScreen.tsx): on a busy machine it comes a few ticks after the card.
+  await vi.waitFor(() => expect(host.querySelector("[data-screens-pill]")?.textContent).toContain("4 live"));
 });
