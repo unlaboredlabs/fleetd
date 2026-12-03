@@ -13,6 +13,8 @@
 //   shown    the opened chat first drew messages (`cached`: the ones it held, before its page)
 //   page     the opened chat drew its newest page from the workspace
 //   call     a chat_history answer: how long it took and how big it was
+//   send     a message was sent
+//   bubble   the chat drew it, on its way
 import { File, Paths } from "expo-file-system";
 
 export const perfOn = process.env.EXPO_PUBLIC_FLEETD_PERF === "1";
@@ -47,4 +49,4 @@ export const perfMark = (name: string, data?: Readonly<Record<string, unknown>>)
   write();
 };
 
-if (perfOn) perfMark("js", typeof __BUNDLE_START_TIME__ === "number" ? { bundleMs: Math.round(performance.now() - __BUNDLE_START_TIME__) } : undefined);
+if (perfOn) perfMark("js", { bundleMs: typeof __BUNDLE_START_TIME__ === "number" ? Math.round(performance.now() - __BUNDLE_START_TIME__) : undefined, origin: performance.timeOrigin });

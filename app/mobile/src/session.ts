@@ -389,6 +389,7 @@ export class Session {
       ...(extra.replyTo === undefined ? {} : { replyTo: extra.replyTo }),
       ...(extra.about === undefined ? {} : { about: extra.about }),
     };
+    perfMark("send", { key });
     void this.#send(key, row);
   }
 

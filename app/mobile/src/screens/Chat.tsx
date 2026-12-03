@@ -421,10 +421,10 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Where it's scrolled to, and how far it goes, for the status bar's tap: the length as the content grows (a chat
   // opened at its newest end never scrolls, and older pages come in without a scroll).
   const scrolled = useRef({ y: 0, length: 0, at: 0 });
-  const drawn = useRef({ shown: false, page: false });
+  const drawn = useRef({ shown: false, page: false, sends: -1 });
   const onContentSize = (_width: number, length: number) => {
     scrolled.current = { ...scrolled.current, length };
-    if (perfOn) chatDrawn(drawn.current, chatKey, chat, newestFirst.length);
+    if (perfOn) chatDrawn(drawn.current, chatKey, chat, newestFirst.length, sends?.length ?? 0);
   };
   // Set by a send until the thread reaches the newest end, or the reader takes it with a drag.
   const following = useRef(false);
@@ -2108,8 +2108,11 @@ const styles = StyleSheet.create({
   selectable: { flex: 1, paddingHorizontal: space.lg, paddingTop: space.sm },
 });
 
-/** A chat's first messages drawn, and its newest page, for a measuring build (openPerf.ts). */
-const chatDrawn = (drawn: { shown: boolean; page: boolean }, key: Key, chat: { readonly cached?: boolean | undefined; readonly loaded: boolean; readonly messages: readonly unknown[] }, rows: number): void => {
+/** A chat's first messages drawn, its newest page, and each message you send, for a measuring build (openPerf.ts). */
+const chatDrawn = (drawn: { shown: boolean; page: boolean; sends: number }, key: Key, chat: { readonly cached?: boolean | undefined; readonly loaded: boolean; readonly messages: readonly unknown[] }, rows: number, sends: number): void => {
+  // A message you sent, drawn on its way.
+  if (drawn.sends >= 0 && sends > drawn.sends) perfMark("bubble", { key });
+  drawn.sends = sends;
   if (rows === 0) return;
   if (!drawn.shown) {
     drawn.shown = true;
