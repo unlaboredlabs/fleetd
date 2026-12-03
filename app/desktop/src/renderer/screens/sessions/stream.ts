@@ -20,11 +20,16 @@ export const AT_ONCE = 2;
 /** What is kept per hub of the recordings no view shows now, at most: a 6-minute phone screen is tens of MB. */
 const KEPT_BYTES = 256 * 1024 * 1024;
 const KEPT = 16;
+/** Waits before a piece is asked again after a failed read (a dropped socket, a store that didn't answer): three tries in
+ * all, then the read fails and the view offers to try again from that piece. */
+export const RETRY_MS = [500, 1500];
 
 export type VideoFile = "video" | "video_mp4";
 
 /** What has come of a video so far. */
 export interface VideoRead {
+  /** The recording it is of: the same while it comes, its bytes moved or not (a replay is made once for it). */
+  readonly source: object;
   readonly type: "video/mp4" | "video/webm";
   /** The file's bytes from its start, as far as they have come (a view of `whole`'s first `loaded`). */
   readonly file: Uint8Array;
@@ -32,6 +37,8 @@ export interface VideoRead {
   readonly bytes: number;
   readonly done: boolean;
   readonly failed?: string;
+  /** Once it failed: asks again from the pieces that failed, keeping what came. */
+  readonly retry?: () => void;
 }
 
 const EMPTY = new Uint8Array(0);
@@ -48,18 +55,28 @@ const decode = (b64: string): Uint8Array | null => {
   }
 };
 
+/** A piece as the hub sends it. */
+type Piece = { dataB64: string; bytes?: number; done: boolean };
+
 /** One recording's video, read from `call` as it is wanted. */
 export class VideoStream {
+  /** Its bytes: the first piece alone for a card's poster, the file's size once the rest is asked. */
   private whole: Uint8Array = EMPTY;
+  /** The file's size, from its first piece. */
+  private total = 0;
   /** Each piece that came: its end, by its offset. */
   private readonly ends = new Map<number, number>();
-  /** Offsets still to ask, in order; those asked and not answered yet. */
+  /** Offsets still to ask, in order. */
   private queue: number[] = [];
+  /** Those asked and not answered yet. */
   private asked = 0;
   private loaded = 0;
   private head: Promise<void> | undefined;
   private all = false;
+  /** Let go of: nothing more is asked. */
   private stopped = false;
+  /** Pieces whose reads failed after their tries: asked first on a retry. */
+  private missed: number[] = [];
   private snapshot: VideoRead;
   private readonly listeners = new Set<() => void>();
 
@@ -68,8 +85,9 @@ export class VideoStream {
     private readonly sessionId: string,
     private readonly file: VideoFile,
     private readonly atOnce = AT_ONCE,
+    private readonly wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   ) {
-    this.snapshot = { type: file === "video_mp4" ? "video/mp4" : "video/webm", file: EMPTY, bytes: 0, done: false };
+    this.snapshot = { source: this, type: file === "video_mp4" ? "video/mp4" : "video/webm", file: EMPTY, bytes: 0, done: false };
   }
 
   read = (): VideoRead => this.snapshot;
@@ -90,8 +108,9 @@ export class VideoStream {
     if (this.all) return;
     this.all = true;
     void this.first().then(() => {
-      const size = this.whole.length;
-      for (let at = this.ends.get(0) ?? 0; at < size; at += PIECE_BYTES) this.queue.push(at);
+      if (this.total === 0) return;
+      this.room();
+      for (let at = this.ends.get(0) ?? 0; at < this.total; at += PIECE_BYTES) this.queue.push(at);
       this.pump();
     });
   }
@@ -112,8 +131,41 @@ export class VideoStream {
     this.queue = [];
   }
 
+  private gone(): boolean {
+    return this.stopped;
+  }
+
+  /** After it failed: the pieces that failed asked again first, then the rest as before; what came is kept. */
+  retry = (): void => {
+    if (this.stopped || this.snapshot.failed === undefined) return;
+    const { source, type, file, bytes, done } = this.snapshot;
+    this.set({ source, type, file, bytes, done });
+    if (this.total === 0) {
+      // Its first piece never came: from the start again.
+      const whole = this.all;
+      this.missed = [];
+      this.head = undefined;
+      this.all = false;
+      void this.first();
+      if (whole) this.rest();
+      return;
+    }
+    this.queue = [...this.missed.sort((x, y) => x - y), ...this.queue];
+    this.missed = [];
+    this.pump();
+  };
+
+  /** The buffer at the file's size, what came of it kept. */
+  private room(): void {
+    if (this.whole.length >= this.total) return;
+    const whole = new Uint8Array(this.total);
+    whole.set(this.whole);
+    this.whole = whole;
+    this.set({ ...this.snapshot, file: this.whole.subarray(0, this.loaded) });
+  }
+
   private pump(): void {
-    while (!this.stopped && this.asked < this.atOnce && this.queue.length > 0) {
+    while (!this.stopped && this.snapshot.failed === undefined && this.asked < this.atOnce && this.queue.length > 0) {
       const at = this.queue.shift() as number;
       this.asked += 1;
       void this.piece(at).finally(() => {
@@ -123,37 +175,59 @@ export class VideoStream {
     }
   }
 
-  private async piece(offset: number): Promise<void> {
-    if (this.stopped || this.snapshot.failed !== undefined) return;
-    let got: Awaited<ReturnType<Call>>;
-    try {
-      got = await this.call("browser_recording_get", { sessionId: this.sessionId, file: this.file, offset });
-    } catch (e) {
-      return this.fail(e instanceof Error ? e.message : String(e));
+  /** A piece's answer, asked again after each of RETRY_MS while its read fails; the last failure's words if all did. */
+  private async ask(offset: number): Promise<Piece | string> {
+    for (let attempt = 0; ; attempt++) {
+      let why: string;
+      try {
+        const got = await this.call("browser_recording_get", { sessionId: this.sessionId, file: this.file, offset });
+        if (got.ok) {
+          const out = got.output as Piece;
+          return out;
+        }
+        why = got.error.message;
+      } catch (e) {
+        why = e instanceof Error ? e.message : String(e);
+      }
+      const ms = RETRY_MS[attempt];
+      if (ms === undefined || this.gone()) return why;
+      await this.wait(ms);
+      if (this.gone()) return why;
     }
-    if (!got.ok) return this.fail(got.error.message);
-    const out = got.output as { dataB64: string; bytes?: number; done: boolean };
+  }
+
+  private async piece(offset: number): Promise<void> {
+    if (this.stopped) return;
+    const out = await this.ask(offset);
+    // Let go of while it was read.
+    if (this.gone()) return;
+    if (typeof out === "string") return this.fail(offset, out);
     const data = decode(out.dataB64);
-    if (data === null) return this.fail("The workspace sent a recording that isn't readable.");
-    // The file's size comes with its first piece (a hub that names none sends it whole in that piece).
-    if (offset === 0) this.whole = new Uint8Array(Math.max(out.bytes ?? data.length, data.length));
-    const end = Math.min(this.whole.length, offset + data.length);
+    if (data === null) return this.fail(offset, "The workspace sent a recording that isn't readable.");
+    if (offset === 0) {
+      // The file's size comes with its first piece (a hub that names none sends it whole in that piece). A card's poster
+      // needs no more than that piece: the buffer takes the file's size once the rest is asked.
+      this.total = Math.max(out.bytes ?? data.length, data.length);
+      this.whole = new Uint8Array(this.all ? this.total : data.length);
+    }
+    const end = Math.min(this.total, offset + data.length);
     this.whole.set(data.subarray(0, end - offset), offset);
     this.ends.set(offset, end);
-    if (data.length === 0 && end < this.whole.length) return this.fail("The workspace's recording ended early.");
+    if (data.length === 0 && end < this.total) return this.fail(offset, "The workspace's recording ended early.");
     // A piece shorter than asked (the store's own piece ended there): the rest of it next, before anything after it.
-    if (offset !== 0 && end < Math.min(offset + PIECE_BYTES, this.whole.length)) this.queue.unshift(end);
+    if (offset !== 0 && end < Math.min(offset + PIECE_BYTES, this.total)) this.queue.unshift(end);
     while (this.ends.has(this.loaded)) {
       const to = this.ends.get(this.loaded) as number;
       if (to <= this.loaded) break;
       this.loaded = to;
     }
-    this.set({ ...this.snapshot, file: this.whole.subarray(0, this.loaded), bytes: this.whole.length, done: this.loaded >= this.whole.length });
+    this.set({ ...this.snapshot, file: this.whole.subarray(0, this.loaded), bytes: this.total, done: this.loaded >= this.total });
   }
 
-  private fail(why: string): void {
-    this.stopped = true;
-    this.set({ ...this.snapshot, failed: why });
+  /** A piece that couldn't be read after its tries: nothing more is asked until a retry, what came still plays. */
+  private fail(offset: number, why: string): void {
+    this.missed.push(offset);
+    this.set({ ...this.snapshot, failed: why, retry: this.retry });
   }
 
   private set(next: VideoRead): void {
@@ -166,7 +240,7 @@ export class VideoStream {
 const kept = new WeakMap<Call, Map<string, VideoStream>>();
 
 /**
- * The stream of `sessionId`'s video on `call`'s hub: the one kept (unless it failed: asked again), or a new one. Those no
+ * The stream of `sessionId`'s video on `call`'s hub: the one kept, or a new one. Those no
  * view shows are let go of, the oldest first, past KEPT of them or KEPT_BYTES in all.
  */
 export function streamOf(call: Call, sessionId: string, file: VideoFile): VideoStream {
@@ -178,8 +252,8 @@ export function streamOf(call: Call, sessionId: string, file: VideoFile): VideoS
   const key = `${sessionId}/${file}`;
   const found = streams.get(key);
   streams.delete(key);
-  if (found !== undefined && found.read().failed === undefined) {
-    // The newest used now.
+  if (found !== undefined) {
+    // The newest used now (one that failed is asked again when a view opens it: useVideoRead).
     streams.set(key, found);
     return found;
   }
@@ -204,7 +278,7 @@ export const videoFileOf = (session: Pick<BrowserSession, "recording">): VideoFi
   return undefined;
 };
 
-const NONE: VideoRead = { type: "video/mp4", file: EMPTY, bytes: 0, done: false };
+const NONE: VideoRead = { source: EMPTY, type: "video/mp4", file: EMPTY, bytes: 0, done: false };
 const noop = () => () => undefined;
 
 /**
@@ -217,6 +291,8 @@ export function useVideoRead(session: Pick<BrowserSession, "id" | "recording">, 
   const stream = file === undefined ? undefined : streamOf(call, session.id, file);
   useEffect(() => {
     if (stream === undefined) return;
+    // Opened again after it failed: asked again from the piece that failed.
+    stream.read().retry?.();
     void stream.first();
     if (whole) stream.rest();
   }, [stream, whole]);

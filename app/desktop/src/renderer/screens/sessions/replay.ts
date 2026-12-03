@@ -39,8 +39,8 @@ export function useReplay(
     const read = readMp4(file);
     return read === undefined || read.samples.length === 0 ? undefined : read;
   }, [plays, file]);
-  // The one buffer the file comes into: a replay is made once for it, then grows.
-  const source = track === undefined ? undefined : file?.buffer;
+  // The recording: a replay is made once for it, then grows.
+  const source = track === undefined ? undefined : video?.source;
   const hooks = useRef({ onTime, onEnd });
   useEffect(() => {
     hooks.current = { onTime, onEnd };
