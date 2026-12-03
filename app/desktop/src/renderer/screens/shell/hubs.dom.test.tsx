@@ -138,8 +138,11 @@ const offline: HubFrame = { t: "state", state: { phase: "retrying", hub: "http:/
 
 let host: HTMLDivElement;
 let root: Root;
+/** The hubs mounted, by name, in their order. */
+let labels: string[] = [];
 
 const mount = async (entries: HubEntry[]) => {
+  labels = entries.map((e) => e.label);
   const set = createHubSet(window.fleetd, entries);
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -327,7 +330,7 @@ describe.each([
     delete fleetd.shell;
   });
 
-  it("opens the hub switched to with its list, from the switcher, the marks, ⇧⌘[ / ⇧⌘] and a swipe: the chat of the hub just left never stays on screen", async () => {
+  it("opens the hub switched to with its list, from the switcher, ⇧⌘[ / ⇧⌘] and a swipe: the chat of the hub just left never stays on screen", async () => {
     await mount([
       { id: "hub", label: "Personal" },
       { id: "a1b2", label: "Acme" },
@@ -350,7 +353,7 @@ describe.each([
     const { swipe, lift, done } = swiping();
     try {
       for (const go of [
-        () => act(() => host.querySelector<HTMLElement>("[role='group'][aria-label='Workspaces'] button[aria-label='Personal']")?.click()),
+        () => pickHub("Personal"),
         () => act(() => void runCommand("hub.next")),
         () => void swipe([[-4, 0], [-60, 0], [-60, 0], [-60, 0], [-60, 0]]),
       ]) {
@@ -676,7 +679,7 @@ it("⌘1–9 open the rows on show: the hub on show's, the screen's until anothe
   expect(window.location.hash).toBe("#/project/laptop/billing?at=a1b2");
 });
 
-it("orders the list the ones that want you first, or from its ⋯ by name, draws it compact, and keeps that on this computer", async () => {
+it("orders the list the ones that want you first, or from your menu's Sidebar by name, draws it compact, and keeps that on this computer", async () => {
   await mount([{ id: "hub", label: "devbox" }]);
   act(() => {
     hub("hub").send(live());
@@ -686,7 +689,10 @@ it("orders the list the ones that want you first, or from its ⋯ by name, draws
   // storefront waits on you: first, though Ada spoke last.
   expect(bots("Ada", "storefront")).toEqual(["storefront", "Ada"]);
   const pick = (name: string) => {
-    openMenu(host.querySelector<HTMLElement>("[data-opens='list-menu']"));
+    openMenu(host.querySelector<HTMLElement>("[data-opens='you']"));
+    const sidebar = [...document.querySelectorAll<HTMLElement>("[role='menu'] [role='menuitem'][aria-haspopup]")].find((r) => words(r) === "Sidebar");
+    act(() => sidebar?.focus());
+    act(() => void sidebar?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
     act(() => [...document.querySelectorAll<HTMLElement>("[role='menu'] [role='menuitemradio'], [role='menu'] [role='menuitemcheckbox']")].find((r) => r.textContent === name)?.click());
   };
   pick("Name");
@@ -1129,7 +1135,11 @@ const inPlace = () => {
   expect(list?.parentElement?.hasAttribute("data-moving")).toBe(false);
   expect(host.querySelector("nav [aria-hidden][inert][data-shown]")).toBeNull();
 };
-const marks = () => [...host.querySelectorAll<HTMLElement>("[role='group'][aria-label='Workspaces'] button")].map((b) => (b.getAttribute("aria-current") === null ? b.getAttribute("aria-label") : `[${b.getAttribute("aria-label") ?? ""}]`));
+/** The hubs in their order, the one the switcher has on show in brackets; none with one hub, as there is nothing to switch. */
+const marks = () => {
+  const on = switcher()?.querySelector("[class*='switcherName']")?.textContent;
+  return labels.length < 2 ? [] : labels.map((l) => (l === on ? `[${l}]` : l));
+};
 const twoHubs = async () => {
   await mount([
     { id: "hub", label: "Personal" },
@@ -1669,7 +1679,7 @@ it("switches on a swipe whose events come unevenly late, as a busy Mac hands the
   await threeHubs();
   const { lift, done } = swiping();
   try {
-    act(() => host.querySelector<HTMLElement>("[role='group'][aria-label='Workspaces'] button[aria-label='Acme']")?.click());
+    pickHub("Acme");
     lift();
     let t = 0;
     for (const [at, dx, dy, cancelable] of JITTERY_MAC_SWIPE) {
@@ -1752,11 +1762,11 @@ it("never switches on a scroll up or down the list, whatever it drifts sideways"
   }
 });
 
-it("switches from the marks at the foot and from ⇧⌘[ / ⇧⌘], and the marks follow", async () => {
+it("switches from the switcher and from ⇧⌘[ / ⇧⌘], and the switcher follows", async () => {
   await twoHubs();
   const { lift, done } = swiping();
   try {
-    act(() => host.querySelector<HTMLElement>("[role='group'][aria-label='Workspaces'] button[aria-label='Acme']")?.click());
+    pickHub("Acme");
     lift();
     expect(bots("storefront", "billing")).toEqual(["billing"]);
     expect(marks()).toEqual(["Personal", "[Acme]"]);
@@ -1774,7 +1784,7 @@ it("switches from the marks at the foot and from ⇧⌘[ / ⇧⌘], and the mark
     lift();
     expect(switcher()?.getAttribute("aria-label")).toBe("Acme, another workspace needs you, Can't reach Acme");
     inPlace();
-    // There and straight back, and the same mark clicked mid-slide: the hub on show never changes, and the list is
+    // There and straight back, and the same hub picked mid-slide: the hub on show never changes, and the list is
     // drawn in place, clickable, with nothing beside it.
     act(() => void runCommand("hub.next"));
     act(() => void vi.advanceTimersByTime(100));
@@ -1782,9 +1792,9 @@ it("switches from the marks at the foot and from ⇧⌘[ / ⇧⌘], and the mark
     lift();
     expect(marks()).toEqual(["Personal", "[Acme]"]);
     inPlace();
-    act(() => host.querySelector<HTMLElement>("[role='group'][aria-label='Workspaces'] button[aria-label='Personal']")?.click());
+    pickHub("Personal");
     act(() => void vi.advanceTimersByTime(100));
-    act(() => host.querySelector<HTMLElement>("[role='group'][aria-label='Workspaces'] button[aria-label='Acme']")?.click());
+    pickHub("Acme");
     lift();
     expect(marks()).toEqual(["Personal", "[Acme]"]);
     inPlace();
@@ -1793,7 +1803,7 @@ it("switches from the marks at the foot and from ⇧⌘[ / ⇧⌘], and the mark
   }
 });
 
-it("with one hub, a swipe does nothing and there are no marks", async () => {
+it("with one hub, a swipe does nothing", async () => {
   await mount([{ id: "hub", label: "devbox" }]);
   act(() => {
     hub("hub").send(live());

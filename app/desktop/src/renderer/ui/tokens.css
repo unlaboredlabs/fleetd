@@ -219,18 +219,20 @@
   --font-sans: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
-  /* Type scale (px). Most text is md; titles are md semibold (hierarchy from weight, not size). */
-  --text-xs: 12px; /* metadata: counts, timestamps, field labels */
-  --text-sm: 12px; /* mono: commands, logs, diffs, ids */
-  --text-md: 13px; /* controls, lists, titles */
-  --text-body: 14px; /* reading text: the chat's words, long prose */
+  /* Type scale (px). Most text is md; titles are md semibold (hierarchy from weight, not size). One step up from
+     12/13/14 (W1105): side by side with other chat apps on a Retina Mac the chat read about 1 pt small and the
+     sidebar's names 1.5 pt. Every step moved together, so the hierarchy keeps its proportions. */
+  --text-xs: 13px; /* metadata: counts, timestamps, field labels */
+  --text-sm: 13px; /* mono: commands, logs, diffs, ids */
+  --text-md: 14px; /* controls, lists, titles */
+  --text-body: 15px; /* reading text: the chat's words, long prose, the sidebar's names */
   --leading-body: 22px;
   --text-lg: 18px; /* an order's title when it has the board to itself */
   --text-xl: 20px; /* the one headline on connect and empty states */
   --text-display: 28px; /* the Status view's progress number */
   --text-title: 24px; /* a Settings page's own title, in its column */
   --leading-title: 32px;
-  --leading-xs: 16px;
+  --leading-xs: 17px;
   --leading-sm: 18px;
   --leading-md: 20px;
   --leading-lg: 24px;
@@ -239,10 +241,10 @@
   /* A section's label (Settings' sections, the sidebars' groups): the machine voice, small capitals spaced out, quiet.
      The one place the mono speaks for the app rather than for a machine: it marks structure, never content. */
   --label-font: var(--font-sans);
-  --label-size: 12px;
+  --label-size: var(--text-xs);
   /* Times and counts beside words: a step under the words, in their own voice with tabular figures. */
   --meta-font: var(--font-sans);
-  --meta-size: 12px;
+  --meta-size: var(--text-xs);
   --label-tracking: 0;
   /* Two weights, and a medium between them for a name that stands alone under its picture (the sidebar's pins). */
   --weight-regular: 400;

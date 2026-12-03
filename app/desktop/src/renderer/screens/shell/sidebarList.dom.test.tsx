@@ -236,7 +236,7 @@ describe("one list", () => {
     }
   });
 
-  it("says in its line what a chat wants of you, with no dot, and marks a new message with the dot alone", () => {
+  it("says in its line what a chat wants of you in the same grey as any line, the dot in the warning's colour, and marks a new message with the dot alone", () => {
     const want = { word: "approve" as const, count: 2, waiting: { kind: "approve" as const, count: 2, what: "Run the stock migration" } };
     mount([
       { ...ADA, want, line: "Ship it?", say: { lead: "2 to approve:", text: "Run the stock migration", tone: "want" } },
@@ -248,8 +248,10 @@ describe("one list", () => {
     // In the same quiet grey as every other row's line: nothing on it for a colour of its own to hang on.
     expect(line?.hasAttribute("data-tone")).toBe(false);
     expect(line?.className).toBe(button("Home").querySelector("[class*=line]")?.className);
-    expect(button("Ada").querySelector("[class*=dot]")).toBeNull();
-    expect(button("Ada").querySelector("[class*=mark]")).toBeNull();
+    // What wants you shows as the dot alone.
+    expect(button("Ada").querySelector("[class*=dot]")?.getAttribute("data-want")).toBe("you");
+    expect(button("Ada").getAttribute("aria-description")).toBe("Needs you");
+    expect(button("Ada").querySelector("[class*=mark]")?.textContent).toBe("");
     expect(button("Home").querySelector("[class*=dot]")?.hasAttribute("data-want")).toBe(false);
     expect(button("Home").getAttribute("aria-description")).toBe("New message from the lead");
     // A working bot says so in its line; its agents aren't counted on the row.

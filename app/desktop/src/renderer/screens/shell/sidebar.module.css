@@ -96,7 +96,7 @@
   background: var(--sidebar);
 }
 
-/* A chat's row: a 46 px rounded box, its 32 px picture 7 px in from its top and its bottom and 8 px from its start;
+/* A chat's row: a 50 px rounded box, its 34 px picture 8 px in from its top and its bottom and 8 px from its start;
    the far end's words stop 10 px short of its edge. */
 .row {
   display: flex;
@@ -104,7 +104,7 @@
   gap: 10px;
   width: 100%;
   min-width: 0;
-  min-height: 46px;
+  min-height: 50px;
   padding: 0 10px 0 var(--space-2);
   border: none;
   border-radius: var(--row-round);
@@ -149,14 +149,15 @@
   min-width: 0;
 }
 
-/* A step up from the body's size: the names are what the list is read by. */
+/* The reading size, a step over the line under it: the names are what the list is read by. Medium, not semibold: at
+   this size the weight alone sets them apart, and a column of bold names was the busiest thing in the sidebar. */
 .name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 13.5px;
-  font-weight: var(--weight-strong);
-  line-height: 18px;
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-md);
   letter-spacing: -0.01em;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -209,8 +210,8 @@
   min-width: 0;
   overflow: hidden;
   color: var(--row-line);
-  font-size: 12.5px;
-  line-height: 17px;
+  font-size: var(--text-md);
+  line-height: var(--leading-sm);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -218,7 +219,6 @@
 .lineLead {
   font-weight: var(--weight-medium);
 }
-
 
 /* Every row's mark sits in one column at the row's far end, on the line's centre, 18 px tall: a dot alone, or a small
    badge with its word or figure. One language for all of them. */
@@ -306,9 +306,8 @@
   flex: 1;
 }
 
-/* New, beside the window's controls: round, a soft fill at rest. */
-.new,
-.round {
+/* A small square tool (a section label's ⋯): no fill at rest, the rows' hover under the pointer. */
+.new {
   position: relative;
   display: inline-grid;
   flex: none;
@@ -326,80 +325,50 @@
     transform var(--dur-quick) var(--ease-snap);
 }
 .new:hover,
-.new[data-state="open"],
-.round:hover,
-.round[aria-current="page"] {
+.new[data-state="open"] {
   background: var(--row-hover);
   color: var(--text);
 }
-.new > svg,
-.round > svg {
+.new > svg {
   width: 15px;
   height: 15px;
 }
-.round {
-  color: var(--quiet);
-}
 .new:active,
-.round:active {
+.circle:active {
   transform: scale(0.94);
 }
 .new:focus-visible,
-.round:focus-visible,
+.circle:focus-visible,
 .me:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
-/* Search, as a field under the hub row (ui/primitives/Field.module.css, a step slimmer for the sidebar): it opens
-   the palette, which finds chats, agents and commands. */
-.search {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
+/* Search and New bot at the hub row's end (W1105): round, in the faint tint a row has under the pointer, a step
+   deeper under it, the icon quiet until then. Round because each is one icon alone, not a field or a word. */
+.circle {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
   height: 30px;
-  padding: 0 5px 0 9px;
-  border: 1px solid var(--field-border);
-  border-radius: var(--radius-md);
-  background: var(--sidebar-field);
-  box-shadow: var(--field-shadow);
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--row-hover);
   color: var(--quiet);
-  font-size: var(--text-md);
-  text-align: left;
-  cursor: text;
   transition:
-    border-color var(--dur-quick) var(--ease-snap),
-    box-shadow var(--dur-quick) var(--ease-snap);
+    background-color var(--dur-quick) var(--ease-snap),
+    color var(--dur-quick) var(--ease-snap),
+    transform var(--dur-quick) var(--ease-snap);
 }
-.search:hover {
-  border-color: var(--field-border-hover);
+.circle:hover {
+  background: var(--row-on);
+  color: var(--text);
 }
-.search:focus-visible {
-  border-color: var(--field-border-focus);
-  outline: none;
-  box-shadow: var(--field-shadow), var(--field-ring);
+.circle > svg {
+  width: 16px;
+  height: 16px;
 }
-.search > svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
-}
-.searchWord {
-  flex: 1;
-  min-width: 0;
-}
-.searchKey {
-  flex: none;
-  padding: 0 5px;
-  border-radius: var(--radius-xs, 4px);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent);
-  color: var(--quiet);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  line-height: 18px;
-}
-
 /* The places under search (You.tsx Places): a row each, its icon and word; open, the sidebar's open material. */
 .places {
   display: flex;
@@ -452,26 +421,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* A screen needs you: one small mark, the words in the tooltip. */
-.roundMark {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--warning);
-}
-
-/* The foot: your picture at the start (its left edge on the rows' pictures'), Connections, Screens and the Factory as
-   three small icons at the end, and the hubs' marks centred in the space between (W870): no name, so none of it is cut
-   short or crowded, and a hub more or less moves only the marks. One slim line, no rule over it: the space says it. */
+/* The foot (W1105): your picture alone, its left edge on the rows' pictures', in one slim line with no rule over it.
+   What sat beside it (Connections, Screens, the Factory, a mark per hub) is in your menu, or the hub row's. */
 .foot {
-  display: grid;
+  display: flex;
   flex: none;
-  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  column-gap: var(--space-2);
   padding: var(--space-1) var(--space-2) var(--space-2);
 }
 
@@ -527,71 +482,6 @@
   width: 9px;
   height: 9px;
   background: var(--link);
-}
-
-/* One small square a hub (a hub's own shape; a bot's is round), the one on show filled; a swipe moves the fill with the
-   fingers (--at, from hubSwipe.ts's paint). Each a slim button the foot's height, so it takes no row of its own. The
-   slot is the space between you and the icons, never wider: more hubs than it holds at 12 px apart close up (--hubs,
-   from Sidebar.tsx's HubDots), the squares a little smaller once they would touch. */
-.marksSlot {
-  display: flex;
-  grid-column: 2;
-  justify-content: center;
-  min-width: 0;
-  container-type: inline-size;
-}
-.marks {
-  --pitch: min(12px, 100cqw / var(--hubs));
-  --dot: min(6px, var(--pitch) - 3px);
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-.markHub {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: var(--pitch);
-  height: 28px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  cursor: pointer;
-}
-.markHub::before {
-  content: "";
-  width: var(--dot);
-  height: var(--dot);
-  border-radius: 2px;
-  background: var(--faint);
-  opacity: 0.55;
-  transition: opacity var(--dur-quick) var(--ease-snap);
-}
-.markHub:hover::before {
-  opacity: 1;
-}
-.markHub:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-.markOn {
-  position: absolute;
-  top: 50%;
-  left: calc((var(--pitch) - var(--dot)) / 2);
-  width: var(--dot);
-  height: var(--dot);
-  margin-top: calc(var(--dot) / -2);
-  border-radius: 2px;
-  background: var(--text);
-  transform: translateX(calc(var(--at) * var(--pitch)));
-  pointer-events: none;
-}
-
-.tools {
-  display: flex;
-  grid-column: 3;
-  gap: 2px;
 }
 
 /* Words for a screen reader only: a section's reorder announcements. */
@@ -841,18 +731,18 @@
 }
 
 /* The sidebar's top, under the lights' strip (layout.module.css .sideTop): the hub row, as tall as --hub-row-height
-   (the top row's on the web, where it is the first line beside the chat's pill; a step shorter under the lights),
-   then search and New bot. The switcher's mark starts where the rows' pictures do (8 + 8 px), the ⋯ ends at the rows'
-   own right edge. */
+   (the top row's on the web, where it is the first line beside the chat's pill; a step shorter under the lights), with
+   search and New bot at its end as two round buttons (W1105: no field under it). The switcher's mark starts where the
+   rows' pictures do (8 + 8 px), the plus ends at the rows' own right edge; a breath under it before the first chat. */
 .sideHead {
   display: flex;
   flex-direction: column;
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-2) var(--space-2);
 }
 .hubRow {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-2);
   height: var(--hub-row-height);
 }
 /* The hub on show as a button: its mark, its name strong, a chevron, a dot when another hub wants you or one is off. */
@@ -884,7 +774,7 @@
 .switcherName {
   min-width: 0;
   overflow: hidden;
-  font-size: 14px;
+  font-size: var(--text-body);
   font-weight: var(--weight-strong);
   letter-spacing: -0.014em;
   white-space: nowrap;
@@ -905,26 +795,6 @@
 .switcher > .dot[data-tone="danger"] {
   background: var(--danger);
 }
-/* Under the hub row: search, as a field that opens the palette, and New bot as a plain plus at its end, as tall as the
-   field and ending at the rows' own right edge. */
-.topTools {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0 0 var(--space-3);
-}
-.topTools > .search {
-  flex: 1;
-}
-.topTools > .new {
-  width: 30px;
-  height: 30px;
-  color: var(--quiet);
-}
-.topTools > .new:hover {
-  color: var(--text);
-}
-
 /* The hub switcher's menu: each hub, the one on show ticked, and under it what is off with it, its words in line
    with the hub's name. */
 .hubCard {
@@ -940,11 +810,6 @@
   display: inline-block;
   width: 6px;
   height: 6px;
-}
-
-/* The list's ⋯: Sort by's three, Compact rows, Archived bots. */
-.listMenu {
-  min-width: 200px;
 }
 
 /* Your menu: you at its head, then its rows (ui Menu). */

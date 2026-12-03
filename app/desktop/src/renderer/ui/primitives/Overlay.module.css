@@ -4,7 +4,8 @@
   -webkit-app-region: no-drag;
   z-index: 50;
   min-width: 192px;
-  max-width: min(420px, calc(100vw - 2 * var(--edge-inset)));
+  /* 420 at the 13 px menu text it was set for, scaled with the type step (W1105) so a line that fitted still does. */
+  max-width: min(452px, calc(100vw - 2 * var(--edge-inset)));
   max-height: var(--radix-popper-available-height, 70vh);
   overflow-y: auto;
   padding: var(--space-1);

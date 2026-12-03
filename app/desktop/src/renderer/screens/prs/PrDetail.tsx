@@ -199,7 +199,7 @@ function Overview({ data, now, githubSaid }: { data: PrGetOutput; now: number; g
           </Text>
           {/* Waiting for you, its Who merges line below says why. */}
           {pr.queue?.reason !== undefined && pr.queue.reason !== "" && waitsOn(pr.queue) !== "you" ? (
-            <Text size="sm" tone="quiet" preserveLines>
+            <Text size="sm" tone="quiet" preserveLines className={s.reason}>
               <WithCode text={pr.queue.reason} />
             </Text>
           ) : null}

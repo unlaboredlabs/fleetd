@@ -474,8 +474,9 @@ function People({ usage, cloud }: { usage: WorkspaceUsageOutput; cloud: boolean 
         <span className={u.who}>
           <span className={u.noOne} aria-hidden />
           <span className={u.whoText}>
-            <Text>No one</Text>
-            <Text size="xs" tone="quiet">
+            <Text className={u.cut}>No one</Text>
+            {/* Cut short like a person's name when the column is narrow: the figures keep their width. */}
+            <Text size="xs" tone="quiet" className={u.cut} title="Automations, lead chats">
               Automations, lead chats
             </Text>
           </span>

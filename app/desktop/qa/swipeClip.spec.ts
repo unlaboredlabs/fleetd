@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { FINGERS, MOMENTUM, type Scroll } from "../src/renderer/screens/shell/hubSwipe.samples.ts";
-import { launch, resultsDir, setNativeView, settle, show } from "./harness.ts";
+import { launch, onShow, pickHub, resultsDir, setNativeView, settle, show } from "./harness.ts";
 
 type Clip = Window & { __frames?: number[][]; __wheels?: number[][]; __longs?: number[][] };
 
@@ -69,8 +69,7 @@ test("records the sidebar's swipe on a Mac trackpad, both ways and at both ends"
       electron.focus({ steal: true });
       BrowserWindow.getAllWindows()[0]?.moveTop();
     });
-    const marks = page.locator("[role='group'][aria-label='Workspaces'] button");
-    const at = () => page.evaluate(() => [...document.querySelectorAll("[role='group'][aria-label='Workspaces'] button")].findIndex((b) => b.hasAttribute("aria-current")));
+    const at = () => page.evaluate(onShow);
     const still = () => expect.poll(() => page.evaluate(() => document.querySelector("nav[aria-label='Sidebar'] [data-moving]") === null), { timeout: 5_000 }).toBe(true);
     const box = await page.locator("nav[aria-label='Sidebar'] [data-reorder-row]").nth(3).boundingBox();
     const side = await page.locator("nav[aria-label='Sidebar']").boundingBox();
@@ -84,7 +83,7 @@ test("records the sidebar's swipe on a Mac trackpad, both ways and at both ends"
     const support = await page.evaluate(() => ({ momentum: "momentum" in WheelEvent.prototype, ua: navigator.userAgent }));
     for (const scene of scenes) {
       if ((await at()) !== scene.from) {
-        await marks.nth(scene.from).click();
+        await pickHub(page, scene.from);
         await still();
       }
       log(`${scene.name}: on workspace ${String(scene.from)}`);

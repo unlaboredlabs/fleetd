@@ -144,9 +144,10 @@ function Head({ session: x, windowed, back, controls }: { session: BrowserSessio
       </h2>
       <span className={s.headState}>
         <StateGlyph state={glyphOf(x.state)} label={STATE_WORD[x.state]} phase={1} />
-        <Text size="xs" tone={STATE_TONE[x.state]} strong={x.state === "asking" || x.state === "yours"}>
+        {/* Cut short, after the title, when the head is too narrow for it and the controls; the glyph says it too. */}
+        <Truncate size="xs" tone={STATE_TONE[x.state]} strong={x.state === "asking" || x.state === "yours"} expand="none">
           {STATE_WORD[x.state]}
-        </Text>
+        </Truncate>
       </span>
       {x.openedBy !== undefined ? null : windowed ? (
         <Tooltip content={x.agent.title}>

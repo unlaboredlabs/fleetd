@@ -1,17 +1,18 @@
-// The sidebar's foot (W530, W714): you, and beside you Connections, Screens and the Factory as three small icons,
-// Screens marked while one needs you. Your picture opens your menu: who you are, this app's own update when there
-// is one, Settings, Appearance, Keyboard shortcuts and Help; on the web, Sign out. The row is your picture alone
-// (W870: a name beside it crowded the foot and was cut short anyway), your name in its tooltip and at the menu's head;
-// this app's update to take, going on or not taken is a small mark on your picture, its words in the tooltip after
-// your name and its row in the menu (AppItem). Hubs, and what is off with them, a hub's update among it, are the hub
+// The sidebar's foot (W530, W714, W1105): your picture alone, nothing beside it. It opens your menu: who you are, this
+// app's own update when there is one, the places (Screens, the Factory, Connections; they were three small icons beside
+// you, and the foot is calmer without them), then Settings, Appearance, the Sidebar's own view options (they were the
+// hub row's ⋯), Keyboard shortcuts and Help; on the web, Sign out. Your name is in its tooltip and at the menu's head
+// (W870: a name beside it crowded the foot and was cut short anyway); this app's update to take, going on or not taken
+// is a small mark on your picture, its words in the tooltip after your name and its row in the menu (AppItem), and so is
+// a screen that needs you, in the warning's colour. Hubs, and what is off with them, a hub's update among it, are the hub
 // row's (Sidebar.tsx HubSwitcher), which useHubsMark and useHubUpdate mark.
-import { ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, MessageSquareWarning, Monitor, MonitorSmartphone, Moon, Settings, Sun, SunMoon } from "lucide-react";
+import { Archive, ArrowUpRight, Blocks, Factory, Keyboard, LifeBuoy, LogOut, MessageSquareWarning, Monitor, MonitorSmartphone, Moon, PanelLeft, Rows3, Settings, Sun, SunMoon } from "lucide-react";
 import type { ReactNode } from "react";
 import { display } from "../../../shared/shortcuts";
 import { useData, useHub, useHubs, useToolQuery } from "../../src/data/react";
-import { Avatar, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, THEME_MODES, Tooltip, useTheme, type ThemeMode } from "../../ui";
+import { Avatar, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuSub, MenuTrigger, THEME_MODES, Tooltip, useTheme, type ThemeMode } from "../../ui";
 import { openShortcuts } from "../palette/state";
-import { openConnections, useConnectionsOpen } from "../connections/state";
+import { openConnections } from "../connections/state";
 import { onWeb } from "../../src/web";
 import { reportProblem } from "../../src/report";
 import { REPORT_PROBLEM } from "../../../shared/support";
@@ -22,6 +23,7 @@ import { AppItem, useWorkMark } from "./HubStatus";
 import { useHubState } from "./hubFeed";
 import { useHubRows } from "./hubRows";
 import type { Screen } from "./routes";
+import { setListView, SORTS, useSidebarView, type SidebarSort } from "./sidebarLayout";
 import s from "./sidebar.module.css";
 import { linkMark, type HubMark } from "./youMenu";
 
@@ -59,48 +61,11 @@ const useScreensCount = () => {
   return { asking: count?.asking ?? 0, live: count?.live ?? 0 };
 };
 
-/**
- * Connections, Screens and the Factory as three small icons beside you, Screens marked while one needs you.
- * Connections (D653) is a plain mark, its name only in its tooltip.
- */
-export function PlaceIcons({ screen, factory, go }: YouProps) {
-  const { asking, live } = useScreensCount();
-  const connections = useConnectionsOpen();
-  const mark = asking > 0 ? (asking === 1 ? "one needs you" : `${String(asking)} need you`) : undefined;
-  const side = "top";
-  return (
-    <div className={s.tools}>
-      <Tooltip content="Connections" side={side}>
-        <button type="button" className={s.round} aria-label="Connections" data-opens="connections" {...(connections ? { "aria-current": "page" as const } : {})} onClick={openConnections}>
-          <Blocks aria-hidden />
-        </button>
-      </Tooltip>
-      <Tooltip content={`Screens${live > 0 ? ` · ${String(live)} live` : ""}${mark === undefined ? "" : `: ${mark}`}`} side={side}>
-        <button
-          type="button"
-          className={s.round}
-          aria-label={`Screens${live > 0 ? ` · ${String(live)} live` : ""}${mark === undefined ? "" : `: ${mark}`}`}
-          {...(screen.id === "screens" ? { "aria-current": "page" as const } : {})}
-          onClick={() => go({ id: "screens", open: null })}
-        >
-          <MonitorSmartphone aria-hidden />
-          {mark === undefined ? null : <span className={s.roundMark} aria-hidden />}
-        </button>
-      </Tooltip>
-      <Tooltip content={factory ? <>Factory <Kbd>{display("factory.open", platform)}</Kbd></> : "Factory"} side={side}>
-        <button
-          type="button"
-          className={s.round}
-          aria-label="Factory"
-          {...(screen.id === "factory" || screen.id === "time" ? { "aria-current": "page" as const } : {})}
-          onClick={() => go(factory ? { id: "factory", project: null } : { id: "time", orderId: null })}
-        >
-          <Factory aria-hidden />
-        </button>
-      </Tooltip>
-    </div>
-  );
-}
+/** What the Screens row says: how many are live, and how many need you. */
+const screensWords = (live: number, asking: number): { readonly hint: string | undefined; readonly needs: string | undefined } => ({
+  hint: live > 0 ? `${String(live)} live` : undefined,
+  needs: asking > 0 ? (asking === 1 ? "a screen needs you" : `${String(asking)} screens need you`) : undefined,
+});
 
 export interface YouProps {
   readonly screen: Screen;
@@ -116,19 +81,21 @@ export interface YouProps {
 export const useHubsMark = (): HubMark | null => worst([...useLinkMarks(), useWorkMark()]);
 
 /**
- * You, at the sidebar's foot: your picture, your name in its tooltip and its label, which opens your menu (W714): who
- * you are, this app's update when there is one, then Settings, Appearance, Keyboard shortcuts and Help, each shortcut
- * at its row's end; on the web, Sign out. Hubs aren't here: they are the hub row's (Sidebar.tsx HubSwitcher), with
- * what is off with each.
+ * You, at the sidebar's foot: your picture, your name in its tooltip and its label, which opens your menu (W714, W1105):
+ * who you are, this app's update when there is one, the places (Screens, the Factory, Connections), then Settings,
+ * Appearance, Sidebar, Keyboard shortcuts and Help, each shortcut at its row's end; on the web, Sign out. Hubs aren't
+ * here: they are the hub row's (Sidebar.tsx HubSwitcher), with what is off with each.
  */
-export function You({ go }: Pick<YouProps, "go">) {
+export function You({ screen, factory, go }: YouProps) {
   const role = useHubRole();
+  const { asking, live } = useScreensCount();
+  const screens = screensWords(live, asking);
   const me = role.me;
   const picture = usePersonPicture(me?.personId, me?.avatar);
   // This app's own update, the one thing the menu under your name acts on: a hub's is the hub switcher's.
   const app = appLine(useAppUpdate());
   const name = me?.name ?? "You";
-  const said = [name, app?.text].filter((x) => x != null).join(", ");
+  const said = [name, app?.text, screens.needs].filter((x) => x != null).join(", ");
   const roleWord = me === undefined ? "" : me.role.charAt(0).toUpperCase() + me.role.slice(1);
 
   return (
@@ -141,7 +108,7 @@ export function You({ go }: Pick<YouProps, "go">) {
                 {/* Until the workspace says who you are, a plain circle: not a "Y" for You in a colour that then changes. */}
                 {me === undefined ? <span className={s.meBlank} /> : <Avatar name={name} size={24} src={picture} />}
                 {/* This app's update to take, going on or not taken: a small mark, its words in the tooltip and its row in the menu. */}
-                {app === null ? null : <span className={s.meMark} data-tone="update" aria-hidden />}
+                {screens.needs !== undefined ? <span className={s.meMark} aria-hidden /> : app === null ? null : <span className={s.meMark} data-tone="update" aria-hidden />}
               </span>
             </button>
           </MenuTrigger>
@@ -156,10 +123,32 @@ export function You({ go }: Pick<YouProps, "go">) {
           </MenuLabel>
           <MenuSeparator />
           <AppItem />
+          <MenuItem
+            icon={<MonitorSmartphone aria-hidden />}
+            hint={screens.needs !== undefined ? <span className={s.dot} data-want="you" aria-hidden /> : screens.hint}
+            aria-label={["Screens", screens.hint, screens.needs].filter((w) => w !== undefined).join(", ")}
+            {...(screen.id === "screens" ? { "aria-current": "page" as const } : {})}
+            onSelect={() => go({ id: "screens", open: null })}
+          >
+            Screens
+          </MenuItem>
+          <MenuItem
+            icon={<Factory aria-hidden />}
+            hint={factory ? display("factory.open", platform) : undefined}
+            {...(screen.id === "factory" || screen.id === "time" ? { "aria-current": "page" as const } : {})}
+            onSelect={() => go(factory ? { id: "factory", project: null } : { id: "time", orderId: null })}
+          >
+            Factory
+          </MenuItem>
+          <MenuItem icon={<Blocks aria-hidden />} data-opens="connections" onSelect={openConnections}>
+            Connections
+          </MenuItem>
+          <MenuSeparator />
           <MenuItem icon={<Settings aria-hidden />} hint={display("settings.open", platform)} data-opens="settings" onSelect={() => go({ id: "settings", tab: "general" })}>
             Settings
           </MenuItem>
           <AppearanceSub />
+          <SidebarSub go={go} />
           <MenuItem icon={<Keyboard aria-hidden />} hint={display("shortcuts.show", platform)} onSelect={openShortcuts}>
             Keyboard shortcuts
           </MenuItem>
@@ -180,6 +169,33 @@ export function You({ go }: Pick<YouProps, "go">) {
         </MenuContent>
       </Menu>
     </div>
+  );
+}
+
+/**
+ * Sidebar, a row that opens how the list is drawn (sidebarLayout.ts), kept on this computer: Sort by's two, Compact
+ * rows, and where the archived bots are. View options, not settings; they were the hub row's ⋯ (W1105).
+ */
+function SidebarSub({ go }: Pick<YouProps, "go">) {
+  const view = useSidebarView();
+  return (
+    <MenuSub icon={<PanelLeft aria-hidden />} label="Sidebar">
+      <MenuLabel>Sort by</MenuLabel>
+      <MenuRadioGroup value={view.sort} onValueChange={(v) => setListView({ sort: v as SidebarSort })}>
+        {SORTS.map((o) => (
+          <MenuRadioItem key={o.id} value={o.id}>
+            {o.label}
+          </MenuRadioItem>
+        ))}
+      </MenuRadioGroup>
+      <MenuSeparator />
+      <MenuCheckboxItem icon={<Rows3 aria-hidden />} checked={view.compact} onCheckedChange={(on) => setListView({ compact: on })} onSelect={(e) => e.preventDefault()}>
+        Compact rows
+      </MenuCheckboxItem>
+      <MenuItem icon={<Archive aria-hidden />} onSelect={() => go({ id: "settings", tab: "projects" })}>
+        Archived bots
+      </MenuItem>
+    </MenuSub>
   );
 }
 

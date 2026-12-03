@@ -600,18 +600,25 @@ const hoverStrip = async (page: Page, side: "theirs" | "mine") => {
 
 /**
  * Each system line's label (screens/chat/SystemLine.tsx) sits centred in the gap between turns: as far under what is
- * over it (a bubble, a card, a day, another line) as over what is under it, to the pixel.
+ * over it (a bubble, a card, a day, another line) as over what is under it, to the pixel. A run's labels are one block:
+ * in a narrow column they wrap onto a second row (the 1024 px window with the panel open, at the W1105 type), and the
+ * two rows sit centred together, never each against the other.
  */
 const labelsCentred = async (page: Page) => {
   await expect(page.locator("[data-system-line] button[aria-expanded]").first()).toBeVisible();
   const gaps = await page.evaluate(() => {
     const boxes = (selector: string) => [...document.querySelectorAll(selector)].map((e) => ({ e, r: e.getBoundingClientRect() })).filter((b) => b.r.height > 0);
     const ink = boxes('[data-line], [role="separator"] > *, [data-entry="event"] > *, [data-entry="inline"]:not(:has([data-system-line])), [data-system-line] button[aria-expanded]');
-    return boxes("[data-system-line] button[aria-expanded]").flatMap(({ e, r }) => {
-      const over = ink.filter((b) => b.r.bottom <= r.top + 0.5).map((b) => b.r.bottom);
-      const under = ink.filter((b) => b.r.top >= r.bottom - 0.5).map((b) => b.r.top);
+    return [...document.querySelectorAll("[data-system-line]")].flatMap((line) => {
+      const labels = boxes("[data-system-line] button[aria-expanded]").filter((b) => b.e.closest("[data-system-line]") === line);
+      if (labels.length === 0) return [];
+      const top = Math.min(...labels.map((b) => b.r.top));
+      const bottom = Math.max(...labels.map((b) => b.r.bottom));
+      const others = ink.filter((b) => !labels.some((l) => l.e === b.e));
+      const over = others.filter((b) => b.r.bottom <= top + 0.5).map((b) => b.r.bottom);
+      const under = others.filter((b) => b.r.top >= bottom - 0.5).map((b) => b.r.top);
       if (over.length === 0 || under.length === 0) return [];
-      return [{ label: e.textContent, above: r.top - Math.max(...over), below: Math.min(...under) - r.bottom }];
+      return [{ label: labels.map((b) => b.e.textContent).join(" · "), above: top - Math.max(...over), below: Math.min(...under) - bottom }];
     });
   });
   expect(gaps.length, "labels between two items").toBeGreaterThan(0);
@@ -1426,7 +1433,7 @@ export const screens: readonly Screen[] = [
   { id: "shell", route: "#/", fixtures: ["sidebar-hubs", "sidebar-hubs-offline"], variant: "hubs" },
   // W772: two fingers across the sidebar switch hubs (screens/shell/hubSwipe.ts), as wheel events with a horizontal
   // delta. A scroll up and down the list never does; a swipe left goes to the next hub, once however far it goes, and
-  // the marks at the foot follow. QA runs with reduced motion, so the hub switches without the slide. The screen goes
+  // the switcher follows. QA runs with reduced motion, so the hub switches without the slide. The screen goes
   // with it (W794): Acme's own chat, never Personal's left open beside Acme's list.
   {
     id: "shell",
@@ -1436,16 +1443,15 @@ export const screens: readonly Screen[] = [
     open: async (page) => {
       const box = await page.getByRole("navigation", { name: "Sidebar" }).boundingBox();
       if (box === null) throw new Error("no sidebar");
-      const on = page.locator("[role='group'][aria-label='Workspaces'] button[aria-current]");
-      await expect(on).toHaveAttribute("aria-label", "Personal");
+      const on = page.locator("[data-opens='hubs'] [class*='switcherName']").first();
+      await expect(on).toHaveText("Personal");
       await page.mouse.move(box.x + box.width / 2, box.y + 160);
       for (const dy of [12, 24, 30, 24, 12]) await page.mouse.wheel(dy / 4, dy);
       await page.waitForTimeout(250);
-      await expect(on).toHaveAttribute("aria-label", "Personal");
+      await expect(on).toHaveText("Personal");
       // One long event, a gesture on its own however slow the runner is between two.
       await page.mouse.wheel(90, 0);
-      await expect(on).toHaveAttribute("aria-label", "Acme");
-      await expect(page.locator("[data-opens='hubs']")).toContainText("Acme");
+      await expect(on).toHaveText("Acme");
       await expect.poll(() => page.evaluate(() => window.location.hash)).toMatch(/^#\/project\/.*\?at=h2$/);
       await page.mouse.move(600, 400);
     },
@@ -2080,10 +2086,10 @@ export const screens: readonly Screen[] = [
       await grid.nth(1).getByRole("button").hover();
     },
   },
-  // W580, W714: the list's sizes. The pinned names are 12/18 in the text's colour, each in an 18 px capsule, the dot
-  // inside the capsule for inventory, which waits on you, and docs, with its new reply. The rows are 46 px rounded
-  // boxes, never pills (W584), their names 13.5/18 semibold, each 32 px picture 7 px in from the row's top and 8 px
-  // from its start. "Rewrite the pricing…" is cut short under its picture:
+  // W580, W714, W1105: the list's sizes. The pinned names are 13/18 in the text's colour, each in an 18 px capsule, the
+  // dot inside the capsule for inventory, which waits on you, and docs, with its new reply. The rows are 50 px rounded
+  // boxes, never pills (W584), their names 15/20 medium over a 14/18 line, each 34 px picture 8 px in from the row's
+  // top and its start. "Rewrite the pricing…" is cut short under its picture:
   // under the pointer its capsule takes the shade, and its tooltip has the name whole.
   {
     id: "shell",
@@ -2101,11 +2107,11 @@ export const screens: readonly Screen[] = [
         });
       const text = await nav.evaluate((el) => getComputedStyle(el).color);
       const names = pins.locator('[class*="pinTitle"]');
-      expect(await type(names.nth(0))).toEqual({ fontSize: "12px", fontWeight: "600", lineHeight: "18px", color: text });
+      expect(await type(names.nth(0))).toEqual({ fontSize: "13px", fontWeight: "600", lineHeight: "18px", color: text });
       // docs' reply arrives once the app is open.
       await expect(pins.nth(2)).toHaveAttribute("data-unread", "true");
       for (const i of [1, 2]) {
-        expect(await type(names.nth(i))).toEqual({ fontSize: "12px", fontWeight: "600", lineHeight: "18px", color: text });
+        expect(await type(names.nth(i))).toEqual({ fontSize: "13px", fontWeight: "600", lineHeight: "18px", color: text });
         const dot = await pins.nth(i).locator('[class*="dot"]').boundingBox();
         const capsule = await pins.nth(i).locator('[class*="pinName"]').boundingBox();
         if (dot === null || capsule === null) throw new Error("the pin's dot isn't on screen");
@@ -2116,13 +2122,13 @@ export const screens: readonly Screen[] = [
       const box = await row.boundingBox();
       const picture = await row.locator('[class*="avatar"]').first().boundingBox();
       if (box === null || picture === null) throw new Error("the first row isn't on screen");
-      expect(box.height).toBe(46);
+      expect(box.height).toBe(50);
       expect(await row.evaluate((el) => getComputedStyle(el).borderRadius)).toBe("6px");
-      expect([picture.width, picture.height]).toEqual([32, 32]);
-      // 7 px from the row's top and bottom, 8 px from its start (W714: the slimmer sidebar's rows).
-      expect([picture.x - box.x, picture.y - box.y]).toEqual([8, 7]);
-      expect(await type(row.locator('[class*="name"]').first())).toEqual({ fontSize: "13.5px", fontWeight: "600", lineHeight: "18px", color: text });
-      expect(await type(row.locator('[class*="line"]').first())).toMatchObject({ fontSize: "12.5px", lineHeight: "17px" });
+      expect([picture.width, picture.height]).toEqual([34, 34]);
+      // 8 px from the row's top, bottom and start (W714: the slimmer sidebar's rows; W1105: a step larger, still centred).
+      expect([picture.x - box.x, picture.y - box.y]).toEqual([8, 8]);
+      expect(await type(row.locator('[class*="name"]').first())).toEqual({ fontSize: "15px", fontWeight: "500", lineHeight: "20px", color: text });
+      expect(await type(row.locator('[class*="line"]').first())).toMatchObject({ fontSize: "14px", lineHeight: "18px" });
       await pins.nth(0).hover();
       await expect(page.getByRole("tooltip")).toHaveText(/^Rewrite the pricing .+ both variants$/u);
       // A name that fits has no tooltip. The pointer travels there as a hand moves it: the tooltip is over its way.
@@ -2281,8 +2287,8 @@ export const screens: readonly Screen[] = [
       await expect(pins).toHaveText([/Ada/u]);
     },
   },
-  // W580: your own sections. Under the pins (billing is one of Clients' too, and shows among the pins only) and the chat
-  // in no section, Clients and Later under their labels: 12/16 regular in the quiet colour, in line with the
+  // W580, W1105: your own sections. Under the pins (billing is one of Clients' too, and shows among the pins only) and the
+  // chat in no section, Clients and Later under their labels: 13/17 regular in the quiet colour, in line with the
   // pictures, 12 px under the row before and 2 px over the next, no line and no count. Their chats are in the order
   // of their latest activity, the ones that want you first (W950).
   {
@@ -2303,7 +2309,7 @@ export const screens: readonly Screen[] = [
           const { fontSize, fontWeight, lineHeight, color } = getComputedStyle(el);
           return { fontSize, fontWeight, lineHeight, color };
         }),
-      ).toEqual({ fontSize: "12px", fontWeight: "400", lineHeight: "16px", color: quiet });
+      ).toEqual({ fontSize: "13px", fontWeight: "400", lineHeight: "17px", color: quiet });
       const [before, at, text, after, picture] = await Promise.all([lines.nth(1), label, name, lines.nth(3), lines.nth(3).locator('[class*="avatar"]').first()].map((l) => l.boundingBox()));
       if (before == null || at == null || text == null || after == null || picture == null) throw new Error("the label isn't on screen");
       expect(at.y - (before.y + before.height)).toBeCloseTo(12, 0);
@@ -2419,7 +2425,7 @@ export const screens: readonly Screen[] = [
       await page.mouse.move(600, 400);
     },
   },
-  // W714: the sidebar's ⋯, open: Sort by (Recent, which puts the ones that want you first, or Name), Compact rows and Archived bots; and the list
+  // W714, W1105: the Sidebar's view options in your menu (they were the hub row's ⋯), open: Sort by (Recent, which puts the ones that want you first, or Name), Compact rows and Archived bots; and the list
   // drawn compact, one line a bot, on one hub with a few bots and on three hubs with sections and nineteen bots.
   {
     id: "shell",
@@ -2427,7 +2433,8 @@ export const screens: readonly Screen[] = [
     fixtures: ["typical", "sidebar-many-hubs"],
     variant: "view-menu",
     open: async (page) => {
-      await page.locator('[data-opens="list-menu"]').click();
+      await page.locator('[data-opens="you"]').click();
+      await page.getByRole("menuitem", { name: "Sidebar" }).click();
       await expect(page.getByRole("menuitemradio")).toHaveText(["Recent", "Name"]);
       await expect(page.getByRole("menuitemradio", { name: "Recent" })).toBeChecked();
       await expect(page.getByRole("menuitemcheckbox", { name: "Compact rows" })).not.toBeChecked();
@@ -2439,7 +2446,8 @@ export const screens: readonly Screen[] = [
     fixtures: ["typical", "sidebar-many-hubs"],
     variant: "compact",
     open: async (page) => {
-      await page.locator('[data-opens="list-menu"]').click();
+      await page.locator('[data-opens="you"]').click();
+      await page.getByRole("menuitem", { name: "Sidebar" }).click();
       await page.getByRole("menuitemcheckbox", { name: "Compact rows" }).click();
       await page.keyboard.press("Escape");
       const nav = page.getByRole("navigation", { name: "Sidebar" });
@@ -5647,7 +5655,7 @@ export const screens: readonly Screen[] = [
       await api.scrollIntoViewIfNeeded();
     },
   },
-  // Connections (D653), from the sidebar's icon: nothing connected, some connected, and as a member.
+  // Connections (D653), from your menu at the sidebar's foot: nothing connected, some connected, and as a member.
   { id: "connections", route: "#/connections", fixtures: ["connections-empty", "connections-some", "connections-member"] },
   {
     id: "connections",
@@ -5655,7 +5663,8 @@ export const screens: readonly Screen[] = [
     route: "#/",
     fixtures: ["connections-some"],
     open: async (page) => {
-      await page.getByRole("button", { name: "Connections", exact: true }).click();
+      await page.locator('[data-opens="you"]').click();
+      await page.getByRole("menuitem", { name: "Connections", exact: true }).click();
       await expect(page.getByRole("list", { name: "Custom MCP" }).getByRole("listitem")).toHaveCount(4);
       await expect(page.getByRole("switch", { name: "sentry on" })).not.toBeChecked();
     },

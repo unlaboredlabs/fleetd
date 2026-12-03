@@ -156,7 +156,10 @@
 }
 .words {
   margin: 0 0 var(--space-2);
-  white-space: pre-wrap;
+}
+/* Its lines kept, but a space where a line wraps collapses rather than hanging past the box's edge as pre-wrap's does. */
+.full .words {
+  white-space: pre-line;
 }
 .receipts {
   display: grid;

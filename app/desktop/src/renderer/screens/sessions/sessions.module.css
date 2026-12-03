@@ -99,8 +99,9 @@
   border-bottom: 1px solid var(--hairline);
   white-space: nowrap;
 }
+/* In a narrow head the title gives way first, then the state's word (.headState), so the controls keep their room. */
 .title {
-  flex: 0 1 auto;
+  flex: 0 1000 auto;
   display: flex;
   min-width: 0;
   margin: 0;
@@ -118,6 +119,10 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+}
+.headState {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 .headTime .key {
   width: 11px;

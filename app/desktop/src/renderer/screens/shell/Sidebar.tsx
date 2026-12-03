@@ -1,25 +1,24 @@
-// The sidebar (W530, W714): one hub at a time, its row of its own under the window's traffic lights (on the web its
-// first line): the hub's mark and name, which pick another hub and say what is off with one, and the list's ⋯; under it
-// search (the palette) and New bot, a plus at the search's end. Then your chats, each a row with its picture, its name
-// and its newest line, newest first, and you at the foot with Screens and the Factory as two small icons beside you
-// (You.tsx), and with several hubs a small mark for each between them, the one on show filled: a click switches to it,
-// and so does a two-finger swipe left or right across the sidebar, the list following the fingers and the next or
-// previous hub's sliding in beside it, as Dia's spaces do (hubSwipe.ts). Your pinned chats stay on top in your order
+// The sidebar (W530, W714, W1105): one hub at a time, its row of its own under the window's traffic lights (on the web
+// its first line): the hub's mark and name, which pick another hub and say what is off with one, and at its end search
+// (the palette) and New bot as two round buttons. Then your chats, each a row with its picture, its name and its newest
+// line, newest first, and you alone at the foot, your picture (You.tsx), whose menu holds Connections, Screens, the
+// Factory and how the list is drawn. A two-finger swipe left or right across the sidebar switches hubs, the list
+// following the fingers and the next or previous hub's sliding in beside it, as Dia's spaces do (hubSwipe.ts). Your pinned chats stay on top in your order
 // (pins.ts), up to three to a line, each a picture over its name in a capsule (a name cut short shows whole in a tooltip): drag one, or move a focused one with ⌥↑ / ⌥↓, among them;
 // drag a chat up among them to pin it there, or a pin down out of them to unpin it. Every other chat takes its place by
 // its newest line (latest.ts) and glides there on the app's spring when it moves, the one kinetic moment here. While
 // the pointer is over the list nothing moves (sidebarState.ts holdRows): what changed takes its place once it leaves,
-// so a row never moves under a click. A row's second line says what its chat wants of you, in the warning's colour
+// so a row never moves under a click. A row's second line, always plain and quiet, says what its chat wants of you
 // ("Approve: Run the stock migration", a secret, a reply, a block), else "Working…" while its lead works, else the line
 // its lead last wrote on where things stand, else its newest message (shared/rowLine.ts, W950); the chats that want you
 // come first. Its bot says the same at any size: it hops while it needs you, scans while it works, and jumps once when
-// a turn lands (shared/bot.ts). A row ends in a dot for a new message (the accent's, its line in full voice), else says
-// a red main; and when its line was written. Holding ⌘ (Ctrl) shows jump numbers in place of
+// a turn lands (shared/bot.ts). A row ends in one dot, the warning's while it wants you and the accent's for a new
+// message (W1105: no colour in the line itself), else says a red main; and when its line was written. Holding ⌘ (Ctrl) shows jump numbers in place of
 // the times on the first nine rows, which ⌘1..9 open. A row's right-click menu opens it or its settings, pins or unpins
 // it, renames it, copies its path, archives it (Undo in the toast) or deletes it (from its settings, which list its
 // worktrees and ask for its name first). An archived project is in none (the ⋯'s Archived bots, Settings › Projects,
-// brings it back). The ⋯ orders the list (the ones that want you first, then newest first; or by name) and makes its rows
-// compact (sidebarLayout.ts), kept on this computer.
+// brings it back). Your menu's Sidebar orders the list (the ones that want you first, then newest first; or by name) and
+// makes its rows compact (sidebarLayout.ts), kept on this computer (You.tsx SidebarSub).
 //
 // The chats in none of your sections come first (under a quiet Bots label once you have sections), then your sections
 // (sections.ts), each under its quiet label, in your order: a row's menu moves it to one, out of them, or into a new
@@ -30,21 +29,21 @@
 // Which are folded is this device's (sidebarLayout.ts useFolded). Its menu (right-click, or its ⋯ under the pointer)
 // renames the section, moves it up or down, or removes it (its chats go back on top). A pinned chat shows among the pins
 // only, and keeps its section.
-import { Archive, ArrowRight, Check, ChevronDown, Ellipsis, Pin, Plus, Rows3, Search, Server } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, Ellipsis, Pin, Plus, Search, Server } from "lucide-react";
 import { display } from "../../../shared/shortcuts";
 import { openPalette } from "../palette";
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { ChatSection } from "../../../shared/contracts";
 import type { DataLayer } from "../../src/data/queries";
 import { HubScope, useDataLayer, useHub, useHubs } from "../../src/data/react";
 import type { HubView } from "../../src/data/hubs";
 import type { ProjectTarget } from "../projects/actions";
-import { ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, isCut, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
+import { ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import type { BotIn } from "../../../shared/bot";
 import { lineWords } from "../../../shared/rowLine";
 import { useHubState } from "./hubFeed";
-import { switchHub, useHubSwipe } from "./hubSwipe";
+import { useHubSwipe } from "./hubSwipe";
 import { useHubRows } from "./hubRows";
 import { HUB_COLOR } from "./hubColor";
 import { HubText } from "../projects/HubText";
@@ -57,12 +56,12 @@ import { MoveToSection, SectionLabel, type Naming } from "./SectionLabel";
 import { addSection, BOTS, changeSections, moveChat, moveSection, newSectionId, removeSection, renameSection, sectionLines, useSections } from "./sections";
 import type { Placed } from "./Shell";
 import { holdRows, useHeldRows } from "./sidebarState";
-import { foldKey, openHub, setListView, shownRows, SORTS, sortRows, toggleFold, useFolded, useSidebarView, viewedHub, type SidebarSort, type SidebarView } from "./sidebarLayout";
+import { foldKey, openHub, shownRows, sortRows, toggleFold, useFolded, useSidebarView, viewedHub, type SidebarView } from "./sidebarLayout";
 import { HubLines, useHubUpdate } from "./HubStatus";
 import { onWeb } from "../../src/web";
 import { useCloud } from "../onboarding/cloud";
 import { askedOn } from "./workspaceAsk";
-import { PlaceIcons, useHubsMark, You } from "./You";
+import { useHubsMark, You } from "./You";
 import { clockFormat } from "../../../shared/clock";
 import s from "./sidebar.module.css";
 
@@ -74,8 +73,8 @@ const SectionNameDialog = preloadable(() => import("./SectionName").then((m) => 
 if (onWeb()) preloadWhenIdle(NewWorkspaceDialog, RenameProjectDialog, SectionNameDialog);
 else for (const d of [NewWorkspaceDialog, RenameProjectDialog, SectionNameDialog]) d.preload().catch(() => undefined);
 
-/** A chat's picture in its row: big enough to read its face, the row a 46 px rounded box around it. */
-const AVATAR = 32;
+/** A chat's picture in its row: big enough to read its face, the row a 50 px rounded box around it. */
+const AVATAR = 34;
 /** Compact rows' (the ⋯'s Compact rows): one line each. */
 const DENSE_AVATAR = 22;
 /** A pinned chat's picture, pinColumns to a row, the group centred in the sidebar: a step over a row's, no more. */
@@ -103,67 +102,32 @@ export interface SidebarProps {
 }
 
 const UNREAD = "New message from the lead";
+const WANTS = "Needs you";
 
-/** Search, as a field: it opens the palette, which finds chats, agents and commands. */
-const SearchField = () => (
-  <button type="button" className={s.search} aria-label="Search" aria-keyshortcuts={display("palette.toggle", window.fleetd.platform)} onClick={() => openPalette()}>
-    <Search aria-hidden />
-    <span className={s.searchWord}>Search</span>
-    <kbd className={s.searchKey}>{display("palette.toggle", window.fleetd.platform)}</kbd>
-  </button>
-);
-
-/**
- * The list's ⋯: how the hub's bots are ordered and drawn (sidebarLayout.ts), kept on this computer, and where the
- * archived ones are. View options, not settings.
- */
-function ListMenu({ go }: { go: (screen: Screen) => void }) {
-  const view = useSidebarView();
+/** Search, a round button at the hub row's end: it opens the palette, which finds chats, agents and commands. */
+const SearchButton = () => {
+  const keys = display("palette.toggle", window.fleetd.platform);
   return (
-    <Menu>
-      <Tooltip content="View options">
-        <MenuTrigger asChild>
-          <button type="button" className={s.new} aria-label="View options" data-opens="list-menu">
-            <Ellipsis aria-hidden />
-          </button>
-        </MenuTrigger>
-      </Tooltip>
-      <MenuContent align="end" className={s.listMenu} aria-label="View options">
-        <MenuLabel>Sort by</MenuLabel>
-        <MenuRadioGroup value={view.sort} onValueChange={(v) => setListView({ sort: v as SidebarSort })}>
-          {SORTS.map((o) => (
-            <MenuRadioItem key={o.id} value={o.id}>
-              {o.label}
-            </MenuRadioItem>
-          ))}
-        </MenuRadioGroup>
-        <MenuSeparator />
-        <MenuCheckboxItem icon={<Rows3 aria-hidden />} checked={view.compact} onCheckedChange={(on) => setListView({ compact: on })} onSelect={(e) => e.preventDefault()}>
-          Compact rows
-        </MenuCheckboxItem>
-        <MenuItem icon={<Archive aria-hidden />} onSelect={() => go({ id: "settings", tab: "projects" })}>
-          Archived bots
-        </MenuItem>
-      </MenuContent>
-    </Menu>
+    <Tooltip content={<>Search <Kbd>{keys}</Kbd></>}>
+      <button type="button" className={s.circle} aria-label="Search" aria-keyshortcuts={keys} onClick={() => openPalette()}>
+        <Search aria-hidden />
+      </button>
+    </Tooltip>
   );
-}
+};
 
 /**
  * The sidebar's top, a line of its own under the window's traffic lights (on the web, its first line): the hub on show,
- * which picks another, and the list's ⋯; under it search, as a field, and New bot, a plus at its end.
+ * which picks another, and at its end search and New bot, two round buttons, a plain plus for the second (W1105).
  */
 export function SidebarTop({ go, hub }: { go: (screen: Screen) => void; hub: string }) {
   return (
     <div className={s.sideHead}>
       <div className={s.hubRow}>
         <HubSwitcher hub={hub} />
-        <ListMenu go={go} />
-      </div>
-      <div className={s.topTools}>
-        <SearchField />
+        <SearchButton />
         <Tooltip content="New bot">
-          <button type="button" className={s.new} aria-label="New bot" data-opens="projects.add" onClick={() => go({ id: "projects.add", at: hub })}>
+          <button type="button" className={s.circle} aria-label="New bot" data-opens="projects.add" onClick={() => go({ id: "projects.add", at: hub })}>
             <Plus aria-hidden />
           </button>
         </Tooltip>
@@ -286,9 +250,11 @@ export const whenShort = (iso: string, now = new Date()): string => {
   return whenFormat(at.getFullYear() === now.getFullYear() ? "date" : "dateYear", at);
 };
 
-/** The row's one mark: a dot for a new message, else a red main. What waits on you and what works, its line and its bot
- * say (W950): the bot hops while it needs you and moves while it works, at any size. */
+/** The row's one mark: the warning's dot while it waits on you, the accent's for a new message, else a red main. What
+ * it waits on is its line's words, plain (W1105: the dot alone says it is you it waits on); its bot hops too, and moves
+ * while it works (W950). */
 const mark = (p: SidebarProject): { readonly node: ReactNode; readonly tip: string } | null => {
+  if (p.want !== undefined) return { node: <span className={s.dot} data-want="you" aria-hidden />, tip: WANTS };
   if (p.unread) return { node: <span className={s.dot} aria-hidden />, tip: UNREAD };
   // It stops nothing, so the word without the weight that asks for you.
   if (p.warning !== undefined) return { node: <span className={s.red}>CI red</span>, tip: p.warning };
@@ -302,8 +268,8 @@ const botOwn = (p: SidebarProject): Partial<BotIn> => ({ needs: p.want !== undef
 const lineOf = (p: SidebarProject): string => lineWords(p.say);
 
 /**
- * The row's line, drawn: what to do a step stronger, in the line's tone. Laid out by its own first strong letter, so an
- * Arabic or Hebrew line runs right to left and cuts off at its end, not its start.
+ * The row's line, drawn: plain and quiet in every tone, what waits on you included (its dot says that). Laid out by its
+ * own first strong letter, so an Arabic or Hebrew line runs right to left and cuts off at its end, not its start.
  */
 function Line({ p }: { readonly p: SidebarProject }) {
   return (
@@ -495,16 +461,15 @@ export function Sidebar({ projects, screen, jumpHints, factory, go, ...given }: 
     </HubScope>
   );
 
-  // Two fingers across it switch hubs (hubSwipe.ts): the list follows them, the next or previous hub's beside it, and
-  // the marks at the foot follow too. The whole sidebar listens, its top included. The hubs either side are drawn
-  // ahead, hidden, once the sidebar is idle (W813): a swipe then starts on a list already there, with nothing to render
-  // and no frame lost; the swipe asks for any other (a mark further off, or a swipe before then). With reduced motion
-  // nothing slides, so nothing is drawn ahead.
+  // Two fingers across it switch hubs (hubSwipe.ts): the list follows them, the next or previous hub's beside it. The
+  // whole sidebar listens, its top included. The hubs either side are drawn ahead, hidden, once the sidebar is idle
+  // (W813): a swipe then starts on a list already there, with nothing to render and no frame lost; the swipe asks for
+  // any other (⇧⌘[ / ⇧⌘] further off, or a swipe before then). With reduced motion nothing slides, so nothing is drawn
+  // ahead.
   const area = useRef<HTMLElement | null>(null);
   const pane = useRef<HTMLDivElement>(null);
   const pages = useRef<HTMLDivElement>(null);
   const sides = useRef(new Map<number, HTMLDivElement>());
-  const marks = useRef<HTMLDivElement>(null);
   const ids = useMemo(() => hubs.map((h) => h.id), [hubs]);
   const at = shownHub === undefined ? -1 : ids.indexOf(shownHub.id);
   const still = useReducedMotion();
@@ -522,7 +487,6 @@ export function Sidebar({ projects, screen, jumpHints, factory, go, ...given }: 
         el.toggleAttribute("data-shown", on);
         if (on) el.style.transform = `translate3d(${String(offset + side * width)}px, 0, 0)`;
       }
-      marks.current?.style.setProperty("--at", String(at - (width > 0 ? offset / width : 0)));
     },
     drawn: (b) => warm && b.to === at + b.side,
   });
@@ -565,9 +529,7 @@ export function Sidebar({ projects, screen, jumpHints, factory, go, ...given }: 
         })}
       </div>
       <div className={s.foot}>
-        <You go={go} />
-        <HubDots ref={marks} at={at} />
-        <PlaceIcons screen={screen} factory={factory} go={go} />
+        <You screen={screen} factory={factory} go={go} />
       </div>
     </nav>
   );
@@ -599,28 +561,6 @@ const useIdle = (wanted: boolean): boolean => {
   }, [wanted, idle]);
   return idle;
 };
-
-/**
- * One small mark a hub at the sidebar's foot, between you and the three icons, the one on show filled; a swipe moves it
- * with the fingers. A click switches to that hub, on the slide. None with one hub. More than the space between holds
- * at their usual pitch close up to fit it, so the icons never move for a hub more.
- */
-function HubDots({ ref, at }: { ref: RefObject<HTMLDivElement | null>; at: number }) {
-  const hubs = useHubs();
-  if (hubs.length < 2) return null;
-  return (
-    <div className={s.marksSlot}>
-      <div ref={ref} className={s.marks} role="group" aria-label="Workspaces" style={{ "--at": String(at), "--hubs": String(hubs.length) } as CSSProperties}>
-        {hubs.map((h, i) => (
-          <Tooltip key={h.id} content={h.label} side="top">
-            <button type="button" className={s.markHub} aria-label={h.label} {...(i === at ? { "aria-current": "true" as const } : {})} onClick={() => switchHub(h.id)} />
-          </Tooltip>
-        ))}
-        <span className={s.markOn} aria-hidden />
-      </div>
-    </div>
-  );
-}
 
 /**
  * Changes `layer`'s pins: `how` gets the hub's own (pins.ts), those of `rows`, as row keys, and returns them changed
