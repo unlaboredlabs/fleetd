@@ -110,7 +110,14 @@
   /* Below, room for a focused hub's ring, which the gutter's clip would cut. */
   padding: var(--space-2) var(--space-10) 3px;
 }
-/* The hubs to manage, as a segmented control: the one managed now raised. */
+/* "Managing" stays one word on one line: the workspaces beside it give way, never it. */
+.managingLabel {
+  flex: none;
+  white-space: nowrap;
+}
+/* The hubs to manage, as a segmented control: the one managed now raised. One line while each name keeps 64 px:
+   a name that doesn't fit ends in an ellipsis (its full name on hover), the one managed now whole up to half the
+   line; past that many, the rest go on a line under. */
 .hubChoices {
   display: inline-flex;
   flex-wrap: wrap;
@@ -122,7 +129,10 @@
 }
 .hubChoice {
   display: inline-flex;
+  flex: 1 1 64px;
   align-items: center;
+  min-width: 0;
+  max-width: max-content;
   gap: var(--space-2);
   height: 22px;
   padding: 0 10px;
@@ -140,10 +150,15 @@
   color: var(--text);
 }
 .hubChoice[aria-current="page"] {
+  flex: 0 0 auto;
+  max-width: 50%;
   background: var(--raised);
   box-shadow: 0 0 0 1px var(--hairline);
   color: var(--text);
   font-weight: 500;
+}
+.hubChoice[aria-current="page"]:only-child {
+  max-width: 100%;
 }
 .hubChoice:focus-visible {
   outline: 2px solid var(--focus);
