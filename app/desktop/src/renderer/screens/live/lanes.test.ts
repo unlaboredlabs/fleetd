@@ -91,6 +91,13 @@ group("the activity line", () => {
     const starting = lane("T1", "working", { live: live("T1", "working", { activity: { activity: { kind: "starting", text: "Starting its computer at boat.dev" }, since: T0 } }) });
     expect(describe(starting)).toMatchObject({ words: "Starting its computer at boat.dev", tone: "quiet" });
   });
+
+  it("says what an idle lane waits on when its hub names it (its own Monitor, its box still up), quietly, never as waiting on you", () => {
+    expect(describe(lane("T1", "idle"))).toMatchObject({ words: "idle", tone: "quiet" });
+    const monitor = describe(lane("T1", "idle", { statusReason: 'waiting on its Monitor "Deploy span ticks" in its box' }));
+    expect(monitor).toMatchObject({ words: 'waiting on its Monitor "Deploy span ticks" in its box', tone: "quiet" });
+    expect(describe(lane("T1", "idle", { statusReason: "its box is still up" }))).toMatchObject({ words: "its box is still up", tone: "quiet" });
+  });
 });
 
 group("live lanes in the data layer", () => {

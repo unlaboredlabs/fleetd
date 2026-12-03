@@ -67,7 +67,9 @@ export const describe = (lane: AgentLane, offline = false): Line => {
     case "failed":
       return say(reason ? `failed: ${reason}` : "failed", "danger");
     case "idle":
-      return say("idle");
+      // What it idles on, when its hub says (an agent whose turn ended while its own Monitor or box still runs:
+      // "waiting on its Monitor …", "its box is still up"): its own wait, never the person's, so in the quiet tone.
+      return say(reason ?? "idle");
     case "done": {
       const a = parseMs(lane.startedAt);
       const b = parseMs(lane.endedAt);
