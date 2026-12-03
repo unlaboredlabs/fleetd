@@ -10,7 +10,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { SecretDeliver as LinkDeliver, SecretResult } from "../../shared/node_link.ts";
 import { fingerprintOf, parseSecretSink } from "../secrets/sink.ts";
 import { CardError, docs, FILL_WINDOW_MINUTES, leadSession, notTyped, onDomain, oneLine, WAIT_ON_PERSON_MS } from "./cards.ts";
-import { FOCUS, FORM_ACTION, HIDE, pageUrl, scrubbed, seal, SUBMIT } from "./credentials.ts";
+import { FOCUS, FORM_ACTION, HIDE, movedOn, pageUrl, scrubbed, seal, sentItself, SUBMIT, WATCH } from "./credentials.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
 import { hostOf } from "./logins.ts";
 import type { Session } from "./session.ts";
@@ -167,6 +167,7 @@ export async function typeAt(session: Session, found: Found, target: string, dom
   try {
     await on(HIDE);
     await on(FOCUS);
+    if (submit) await on(WATCH);
   } catch (e) {
     throw notTyped((e as Error).message);
   }
@@ -185,6 +186,9 @@ export async function typeAt(session: Session, found: Found, target: string, dom
     }
   }
   if (!submit) return;
+  // A page that sends its form by itself once the value is in (GitHub's code field, on its sixth digit) has it: the
+  // node never presses submit on a page already on its way out, which would send the code a second time.
+  if (await sentItself(session, on)) return;
   try {
     const action = String(((await on(FORM_ACTION)).result as { value?: unknown } | undefined)?.value ?? "");
     const to = hostOf(action);
@@ -196,7 +200,10 @@ export async function typeAt(session: Session, found: Found, target: string, dom
       }
     }
   } catch (e) {
-    throw e instanceof CardError ? e : new CardError((e as Error).message, true);
+    if (e instanceof CardError) throw e;
+    // The page moved on as it was submitted: the value went with it.
+    if (await movedOn(session, on)) return;
+    throw new CardError((e as Error).message, true);
   }
 }
 
