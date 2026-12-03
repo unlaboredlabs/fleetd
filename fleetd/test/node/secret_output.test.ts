@@ -42,6 +42,10 @@ const OTHER_KEY = ["-----BEGIN RSA PRIVATE KEY-----", ...OTHER_BODY, "-----END R
 const leaks = (text: string) =>
   [TOKEN, ...BODY_LINES, ...BODY_LINES.map((l) => l.replace(/=+$/, "")), ...OTHER_BODY.map((l) => l.slice(0, 24))].filter((v) => text.includes(v));
 
+/** Any piece of a made-up value long enough to mask (MIN_FRAGMENT characters) that `text` shows. */
+const pieceLeaks = (text: string) =>
+  [TOKEN, ...BODY_LINES.map((l) => l.replace(/=+$/, ""))].flatMap((v) => Array.from({ length: v.length - 15 }, (_, i) => v.slice(i, i + 16))).filter((p) => text.includes(p));
+
 beforeAll(async () => {
   expect(BODY_LINES.length).toBeGreaterThan(3);
   expect(BODY_LINES.at(-1)).toMatch(/=$/);
@@ -133,4 +137,31 @@ test("live text streamed in pieces shows no secret and no private key, even one 
   const shown = live.join("");
   expect(leaks(shown)).toEqual([]);
   expect(said.startsWith(shown)).toBe(true);
+});
+
+test("a command printing only pieces of a secret's lines, as `cut -c` does, leaves only the marker in the transcript, result, recording and claude's file", async () => {
+  await ok("launch", { sessionId: "s3", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "pieces:APP_KEY", runId: "p1" });
+  await until("the first run", () => service.store.session("s3")?.summary.latestRun?.status === "completed");
+  await ok("send", { sessionId: "s3", runId: "p2", text: "pieces:DEPLOY_TOKEN" });
+  await until("the second run", () => service.store.session("s3")?.summary.latestRun?.id === "p2" && service.store.session("s3")?.summary.latestRun?.status === "completed");
+
+  const [items] = service.store.newestItems("s3", 50);
+  const outputs = items.flatMap((i) => (i.kind.type === "command" ? [i.kind.output ?? ""] : []));
+  expect(outputs).toHaveLength(2);
+  // `cut -c1-40` of the key's lines: its name and header as they are, each body line's piece a marker.
+  const keyLines = outputs[0]!.split("\n");
+  expect(keyLines[0]).toBe("APP_KEY=-----BEGIN PRIVATE KEY-----");
+  for (const line of keyLines.slice(1, BODY_LINES.length)) expect(line).toBe("***APP_KEY***");
+  expect(outputs[1]).toBe("DEPLOY_TOKEN=***DEPLOY_TOKEN***\nEN=***DEPLOY_TOKEN***\nDEPLOY_TOKEN=***DEPLOY_TOKEN***\n");
+  // The chat, the run's result as the session keeps it, a recording's action log and, once claude exits, its file.
+  const [messages] = service.store.newestMessages("s3", 50);
+  const said = messages.map((m) => m.text).join("\n");
+  expect(said).toContain("***APP_KEY***");
+  const dir = join(home.dir, "recording-pieces");
+  appendAction(dir, { seq: 1, at: new Date(0).toISOString(), offsetMs: 0, tool: "eval", args: {}, ok: true, result: outputs.join(""), durationMs: 1 } as never, new Scrub(service.secretsFor("s3")), new Steps(), "s3");
+  const log = readFileSync(join(dir, "actions.jsonl"), "utf8");
+  const file = join(home.dir, ".claude", "projects", realpathSync(repo).replace(/[^A-Za-z0-9]/g, "-"), "s3.jsonl");
+  expect(pieceLeaks(readFileSync(file, "utf8")).length).toBeGreaterThan(0);
+  await ok("stop", { sessionId: "s3" });
+  for (const text of [JSON.stringify(items), JSON.stringify(service.store.session("s3")?.summary), said, log, readFileSync(file, "utf8")]) expect(pieceLeaks(text)).toEqual([]);
 });

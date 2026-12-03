@@ -96,9 +96,9 @@ An agent can ask for a variable it needs. The card then says it's for that work 
 
 ## Secrets stay hidden {#masking}
 
-If an agent prints a secret, fleetd replaces it with `***NAME***` before the output leaves the machine. This covers command output, the agent's replies and its messages to the workspace.
+If an agent prints a secret, fleetd replaces it with `***NAME***` before the output leaves the machine. This covers command output, the agent's replies, its messages to the workspace, its result, its screens' recordings and Claude's own copy of the conversation.
 
-Only exact matches are caught. Part of a key, or the key in another encoding, can slip through, so keep secrets out of output where you can.
+A secret of several lines, like a private key, is caught line by line too, and so is any piece of 16 characters or more cut from it, as `env | cut -c1-40` would print. A shorter piece, or the key in an encoding fleetd doesn't know, can slip through, so keep secrets out of output where you can. The agent itself still sees what its command printed.
 
 ## Block tools for a bot {#tool-rules}
 

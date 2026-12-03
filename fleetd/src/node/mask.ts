@@ -2,10 +2,99 @@
 // exact occurrence of a secret's value, its standard and URL-safe base64, its percent-encoding and its form encoding
 // becomes `***NAME***` before the node keeps or sends any of it. A value of several lines is also masked line by
 // line (each whole line of MIN_LINE characters or more, PEM armor excepted, and the line without its `=` padding, as
-// `cut -d=` leaves it). Values under MIN_LEN are left alone. A private key's PEM block becomes HIDDEN whoever's it is.
+// `cut -d=` leaves it). Any piece of MIN_FRAGMENT characters or more of a value's runs of token characters is masked
+// too, wherever it shows (`cut -c1-40`, `head -c`, `grep -o`, a line joined to the next by `tr -d '\n'`): the
+// pieces of a run next to each other become one mark. Values under MIN_LEN are left alone. A private key's PEM block
+// becomes HIDDEN whoever's it is.
 export const MIN_LEN = 4;
 export const MIN_LINE = 8;
+export const MIN_FRAGMENT = 16;
 export const HIDDEN = "[secret hidden]";
+
+/** The characters a fragment is made of: base64's, base64url's and a token's `_`/`-`. A run of them in a value is
+ * what a tool cuts a piece of; prose, paths with dots and the `=` padding break it. */
+const RUN = /[A-Za-z0-9+/_-]+/g;
+const RUN_CHAR = /^[A-Za-z0-9+/_-]+$/;
+const HASH_BASE = 131;
+/** HASH_BASE ** (MIN_FRAGMENT - 1), mod 2^32: what the character leaving the window weighed. */
+const HASH_TOP = Array.from({ length: MIN_FRAGMENT - 1 }).reduce<number>((p) => Math.imul(p, HASH_BASE), 1);
+/** The hash of `s`'s first MIN_FRAGMENT characters. */
+const hashOf = (s: string) => {
+  let h = 0;
+  for (let i = 0; i < MIN_FRAGMENT; i++) h = (Math.imul(h, HASH_BASE) + s.charCodeAt(i)) | 0;
+  return h;
+};
+
+/**
+ * Every MIN_FRAGMENT-character window of the secrets' runs, by a rolling hash: text is scanned once, in time linear in
+ * its length however many secrets there are, and only a window whose hash matches is compared.
+ */
+class Fragments {
+  readonly #windows = new Map<number, [window: string, shown: string][]>();
+  /** The runs themselves, for live text: what may still grow into a fragment. */
+  readonly runs: string[] = [];
+
+  get size(): number {
+    return this.runs.length;
+  }
+
+  add(value: string, shown: string): void {
+    for (const [run] of value.matchAll(RUN)) {
+      if (run.length < MIN_FRAGMENT || this.runs.includes(run)) continue;
+      this.runs.push(run);
+      for (let at = 0; at + MIN_FRAGMENT <= run.length; at++) {
+        const window = run.slice(at, at + MIN_FRAGMENT);
+        const h = hashOf(window);
+        const same = this.#windows.get(h);
+        if (!same) this.#windows.set(h, [[window, shown]]);
+        else if (!same.some(([w]) => w === window)) same.push([window, shown]);
+      }
+    }
+  }
+
+  and(other: Fragments): void {
+    for (const run of other.runs) if (!this.runs.includes(run)) this.runs.push(run);
+    for (const [h, list] of other.#windows) {
+      const same = this.#windows.get(h);
+      if (!same) this.#windows.set(h, [...list]);
+      else for (const e of list) if (!same.some(([w]) => w === e[0])) same.push(e);
+    }
+  }
+
+  /** Where `text` shows a piece of a secret: each span, and what it becomes; overlapping and touching windows of one
+   * run are one span. */
+  spans(text: string): [start: number, end: number, shown: string][] {
+    const out: [number, number, string][] = [];
+    if (this.#windows.size === 0 || text.length < MIN_FRAGMENT) return out;
+    for (const m of text.matchAll(RUN)) {
+      const run = m[0];
+      if (run.length < MIN_FRAGMENT) continue;
+      let h = hashOf(run);
+      for (let at = 0; ; at++) {
+        const hit = this.#windows.get(h)?.find(([w]) => run.startsWith(w, at));
+        if (hit) {
+          const start = m.index + at;
+          const last = out.at(-1);
+          if (last && last[1] >= start) last[1] = start + MIN_FRAGMENT;
+          else out.push([start, start + MIN_FRAGMENT, hit[1]]);
+        }
+        if (at + MIN_FRAGMENT >= run.length) break;
+        h = (Math.imul(h - Math.imul(run.charCodeAt(at), HASH_TOP), HASH_BASE) + run.charCodeAt(at + MIN_FRAGMENT)) | 0;
+      }
+    }
+    return out;
+  }
+
+  /** Where the end of `text` could still become a fragment as more text comes: the first of its last MIN_FRAGMENT - 1
+   * characters that start a piece of a run. */
+  opening(text: string): number {
+    for (let at = Math.max(0, text.length - (MIN_FRAGMENT - 1)); at < text.length; at++) {
+      const tail = text.slice(at);
+      if (RUN_CHAR.test(tail) && this.runs.some((r) => r.includes(tail))) return at;
+    }
+    return text.length;
+  }
+}
 
 const pemArmor = (line: string) => (line.startsWith("-----BEGIN ") || line.startsWith("-----END ")) && line.endsWith("-----");
 // A line break as printed, or as JSON escapes it.
@@ -60,6 +149,8 @@ function htmlEscaped(value: string): string {
 export class Masker {
   /** Each form and what it becomes, longest first. */
   readonly patterns: [form: string, shown: string][] = [];
+  /** The pieces of its values' runs, masked wherever they show. */
+  readonly #fragments = new Fragments();
 
   /**
    * `new Masker` plus the forms a web page or a recording's trace shows a value in: JSON- and HTML-escaped, as a
@@ -112,6 +203,7 @@ export class Masker {
           .filter((l) => utf8(l).length >= MIN_LINE && !pemArmor(l) && l.length < value.length),
       ];
       for (const form of forms) if (!this.patterns.some(([p]) => p === form)) this.patterns.push([form, shown]);
+      this.#fragments.add(value, shown);
     }
     this.#sort();
   }
@@ -123,17 +215,44 @@ export class Masker {
   /** This masker with `other`'s forms too. */
   and(other: Masker): Masker {
     for (const [p, s] of other.patterns) if (!this.patterns.some(([q]) => q === p)) this.patterns.push([p, s]);
+    this.#fragments.and(other.#fragments);
     this.#sort();
     return this;
   }
 
   get empty(): boolean {
-    return this.patterns.length === 0;
+    return this.patterns.length === 0 && this.#fragments.size === 0;
+  }
+
+  /** Whether `text` shows one of its values in a form it masks, a piece of one, or a private key. */
+  finds(text: string): boolean {
+    return text.includes("PRIVATE KEY-----") || this.patterns.some(([p]) => text.includes(p)) || this.#fragments.spans(text).length > 0;
+  }
+
+  /** Where `text` shows its forms and pieces, all found in the text as it is, those that overlap made one (the one that
+   * starts first, and of two there the longer, names it): a run of a key's lines, some whole and some cut, is one mark
+   * with no short leftover between them. */
+  #spans(text: string): [start: number, end: number, shown: string][] {
+    const all = this.#fragments.spans(text);
+    for (const [p, shown] of this.patterns) for (let at = text.indexOf(p); at >= 0; at = text.indexOf(p, at + 1)) all.push([at, at + p.length, shown]);
+    all.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    const out: [number, number, string][] = [];
+    for (const span of all) {
+      const last = out.at(-1);
+      if (last && span[0] < last[1]) last[1] = Math.max(last[1], span[1]);
+      else out.push(span);
+    }
+    return out;
   }
 
   text(text: string): string {
-    let out = text;
-    for (const [pattern, shown] of this.patterns) if (out.includes(pattern)) out = out.split(pattern).join(shown);
+    let out = "";
+    let from = 0;
+    for (const [start, end, shown] of this.#spans(text)) {
+      out += text.slice(from, start) + shown;
+      from = end;
+    }
+    out += text.slice(from);
     return out.includes("PRIVATE KEY-----") ? out.replace(PRIVATE_KEY, HIDDEN) : out;
   }
 
@@ -158,10 +277,12 @@ export class Masker {
       const tail = text.slice(at);
       if (this.patterns.some(([p]) => p.length > tail.length && p.startsWith(tail))) cut = at;
     }
-    // Never inside a form or a key's block whole in the text: the cut goes back to its start, so neither half goes out
-    // unmasked (a value's end can be another form's start).
+    // A run at the end that could still grow into a piece of a value.
+    cut = Math.min(cut, this.#fragments.opening(text));
+    // Never inside a form, a piece of a value or a key's block whole in the text: the cut goes back to its start, so
+    // neither half goes out unmasked (a value's end can be another form's start, and a piece can grow).
     const spans: [number, number][] = [...text.matchAll(PRIVATE_KEY)].map((m) => [m.index, m.index + m[0].length]);
-    for (const [p] of this.patterns) for (let at = text.indexOf(p); at >= 0; at = text.indexOf(p, at + 1)) spans.push([at, at + p.length]);
+    for (const [start, end] of this.#spans(text)) spans.push([start, end]);
     for (let moved = true; moved; ) {
       moved = false;
       for (const [start, end] of spans)

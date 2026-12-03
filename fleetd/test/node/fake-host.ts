@@ -3,8 +3,9 @@
 // ({"seq","event"} out, {"ack"} / {"command"} / "stop" in), and plays a claude that answers each Send with one run:
 // RunStarted, an AssistantText "ok: <text>", RunEnded Completed. A Send whose text holds `ask:` asks permission for
 // Bash first and ends its run once answered; one with `auth:` fails as a refused login; one with `print:<NAME>` runs a
-// command that prints that variable whole and line by line (as `env | cut -d= -f1` does), files it in claude's own
-// conversation file as claude would, and answers with what it printed; one with `stream:<A>,<B>` streams those
+// command that prints that variable whole and line by line (as `env | cut -d= -f1` does), one with `pieces:<NAME>` one
+// that prints only pieces of its lines (`cut -c1-40`, `cut -c11-34`, its lines joined and cut), each files it in
+// claude's own conversation file as claude would, and answers with what it printed; one with `stream:<A>,<B>` streams those
 // variables' values as live text in 7-character Deltas, 10 ms apart, then answers. Shutdown exits. Its environment goes to
 // <dir>/env.json, its arguments to <dir>/argv.json. One with `monitor-late:` arms a Monitor that ends while the turn's last
 // answer is written, as a check already done does: the turn ends with its notice untold, and 500 ms later claude runs
@@ -152,18 +153,23 @@ Bun.listen({
             waiting = { run: run_id, text: "" };
             continue;
           }
-          const printed = /print:([A-Z_]+)/.exec(text)?.[1];
+          const [, how, printed] = /(print|pieces):([A-Z_]+)/.exec(text) ?? [];
           if (printed !== undefined) {
             const value = process.env[printed] ?? "";
-            const output = `${value}\n${`${printed}=${value}`.split("\n").map((l) => l.split("=")[0]).join("\n")}\n`;
+            const lines = `${printed}=${value}`.split("\n");
+            const output =
+              how === "pieces"
+                ? `${[...lines.map((l) => l.slice(0, 40)), ...lines.map((l) => l.slice(10, 34)), lines.join("").slice(0, 120)].join("\n")}\n`
+                : `${value}\n${lines.map((l) => l.split("=")[0]).join("\n")}\n`;
+            const command = how === "pieces" ? "env | cut -c1-40; env | cut -c11-34; env | tr -d '\\n' | head -c 120" : `printenv ${printed}; env | cut -d= -f1`;
             const at = new Date().toISOString();
             const tool = `cmd-${run_id}`;
-            emit({ Item: { id: tool, runId: run_id, status: "completed", title: "Bash", startedAt: at, completedAt: at, updatedAt: at, kind: { type: "command", command: `printenv ${printed}; env | cut -d= -f1`, output, exitCode: 0 } } });
+            emit({ Item: { id: tool, runId: run_id, status: "completed", title: "Bash", startedAt: at, completedAt: at, updatedAt: at, kind: { type: "command", command, output, exitCode: 0 } } });
             const config = process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME ?? "", ".claude");
             const project = join(config, "projects", realpathSync(process.cwd()).replace(/[^A-Za-z0-9]/g, "-"));
             mkdirSync(project, { recursive: true });
             for (const entry of [
-              { type: "assistant", sessionId: session, message: { role: "assistant", content: [{ type: "tool_use", id: tool, name: "Bash", input: { command: `printenv ${printed}` } }] } },
+              { type: "assistant", sessionId: session, message: { role: "assistant", content: [{ type: "tool_use", id: tool, name: "Bash", input: { command } }] } },
               { type: "user", sessionId: session, message: { role: "user", content: [{ type: "tool_result", tool_use_id: tool, content: output }] } },
             ])
               appendFileSync(join(project, `${session}.jsonl`), `${JSON.stringify(entry)}\n`);
