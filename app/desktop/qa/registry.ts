@@ -2079,10 +2079,10 @@ export const screens: readonly Screen[] = [
       await grid.nth(1).getByRole("button").hover();
     },
   },
-  // W580, W714: the list's sizes. The pinned names are 12/18 in the text's colour, each in an 18 px capsule, the dot
-  // inside the capsule for inventory, which waits on you, and docs, with its new reply. The rows are 46 px rounded
-  // boxes, never pills (W584), their names 13.5/18 semibold, each 32 px picture 7 px in from the row's top and 8 px
-  // from its start. "Rewrite the pricing…" is cut short under its picture:
+  // W580, W714, W1105: the list's sizes. The pinned names are 13/18 in the text's colour, each in an 18 px capsule, the
+  // dot inside the capsule for inventory, which waits on you, and docs, with its new reply. The rows are 50 px rounded
+  // boxes, never pills (W584), their names 15/20 medium over a 14/18 line, each 34 px picture 8 px in from the row's
+  // top and its start. "Rewrite the pricing…" is cut short under its picture:
   // under the pointer its capsule takes the shade, and its tooltip has the name whole.
   {
     id: "shell",
@@ -2100,11 +2100,11 @@ export const screens: readonly Screen[] = [
         });
       const text = await nav.evaluate((el) => getComputedStyle(el).color);
       const names = pins.locator('[class*="pinTitle"]');
-      expect(await type(names.nth(0))).toEqual({ fontSize: "12px", fontWeight: "600", lineHeight: "18px", color: text });
+      expect(await type(names.nth(0))).toEqual({ fontSize: "13px", fontWeight: "600", lineHeight: "18px", color: text });
       // docs' reply arrives once the app is open.
       await expect(pins.nth(2)).toHaveAttribute("data-unread", "true");
       for (const i of [1, 2]) {
-        expect(await type(names.nth(i))).toEqual({ fontSize: "12px", fontWeight: "600", lineHeight: "18px", color: text });
+        expect(await type(names.nth(i))).toEqual({ fontSize: "13px", fontWeight: "600", lineHeight: "18px", color: text });
         const dot = await pins.nth(i).locator('[class*="dot"]').boundingBox();
         const capsule = await pins.nth(i).locator('[class*="pinName"]').boundingBox();
         if (dot === null || capsule === null) throw new Error("the pin's dot isn't on screen");
@@ -2115,13 +2115,13 @@ export const screens: readonly Screen[] = [
       const box = await row.boundingBox();
       const picture = await row.locator('[class*="avatar"]').first().boundingBox();
       if (box === null || picture === null) throw new Error("the first row isn't on screen");
-      expect(box.height).toBe(46);
+      expect(box.height).toBe(50);
       expect(await row.evaluate((el) => getComputedStyle(el).borderRadius)).toBe("6px");
-      expect([picture.width, picture.height]).toEqual([32, 32]);
-      // 7 px from the row's top and bottom, 8 px from its start (W714: the slimmer sidebar's rows).
-      expect([picture.x - box.x, picture.y - box.y]).toEqual([8, 7]);
-      expect(await type(row.locator('[class*="name"]').first())).toEqual({ fontSize: "13.5px", fontWeight: "600", lineHeight: "18px", color: text });
-      expect(await type(row.locator('[class*="line"]').first())).toMatchObject({ fontSize: "12.5px", lineHeight: "17px" });
+      expect([picture.width, picture.height]).toEqual([34, 34]);
+      // 8 px from the row's top, bottom and start (W714: the slimmer sidebar's rows; W1105: a step larger, still centred).
+      expect([picture.x - box.x, picture.y - box.y]).toEqual([8, 8]);
+      expect(await type(row.locator('[class*="name"]').first())).toEqual({ fontSize: "15px", fontWeight: "500", lineHeight: "20px", color: text });
+      expect(await type(row.locator('[class*="line"]').first())).toMatchObject({ fontSize: "14px", lineHeight: "18px" });
       await pins.nth(0).hover();
       await expect(page.getByRole("tooltip")).toHaveText(/^Rewrite the pricing .+ both variants$/u);
       // A name that fits has no tooltip. The pointer travels there as a hand moves it: the tooltip is over its way.
