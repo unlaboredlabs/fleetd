@@ -1,14 +1,35 @@
 // A photo from the camera or the library, made fit to send before it goes up (Composer.tsx): at most PHOTO_SIDE pixels
 // on its long side, JPEG at PHOTO_QUALITY, drawn upright as its EXIF said and written again with no EXIF at all, so its
-// GPS position never leaves the phone. A 12 MP photo is 1.8 MB as the picker gives it and ~190 KB here, which on a
-// cellular uplink is seconds rather than half a minute, and more than an agent's vision reads anyway. PNGs (screenshots,
-// whose text must stay sharp) and files go as they are. It takes expo-image-manipulator's native module; a bundle on a
-// build made before it sends the photo as the picker gave it. Pure but for the module it is given, so it is unit-tested.
+// GPS position never leaves the phone. A 12 MP photo (4032x3024, a 2.8 MB HEIC; 4.6 MB as a JPEG at 0.85) is 0.3 to
+// 0.85 MB here (a detailed one was 1.35 MB at 2048 and 0.8): on a good link two calls up (upload.ts), and still more
+// than an agent's vision reads (1568 px). PNGs (screenshots, whose text must stay sharp) and files go as they are. It
+// takes expo-image-manipulator's native module; a bundle on a build made before it sends the photo as the picker gave it. Pure but for the module it is given, so it is unit-tested.
 
 /** The long side a photo goes up at, in pixels. */
-export const PHOTO_SIDE = 2048;
+export const PHOTO_SIDE = 1600;
 /** Its JPEG quality, 0 to 1. */
-export const PHOTO_QUALITY = 0.8;
+export const PHOTO_QUALITY = 0.75;
+
+/**
+ * The library picker's options. With a manipulator (fitPhoto writes every photo again anyway), the photo's own file
+ * as the library holds it, a HEIC as HEIC, at quality 1: expo-image-picker then only copies it (its fast path), where
+ * asking for a compatible JPEG at 0.85 had it decode a 12 MP photo and encode it again while the picker held the
+ * screen, before the photo could even show in the tray. Without one, a JPEG the workspace takes, made there, as before.
+ * `mode` is expo-image-picker's own enum, given so this stays pure.
+ */
+export const libraryPick = <M>(fits: boolean, mode: { readonly current: M; readonly compatible: M }) => ({
+  mediaTypes: ["images" as const],
+  allowsMultipleSelection: true,
+  selectionLimit: 10,
+  quality: fits ? 1 : 0.85,
+  preferredAssetRepresentationMode: fits ? mode.current : mode.compatible,
+});
+
+/** Whether a picked image is written again as a JPEG (fitPhoto): a PNG (a screenshot, its text sharp) or a GIF goes as it is. */
+export const refits = (name: string): boolean => !/\.(png|gif)$/iu.test(name);
+
+/** A photo's name once fitPhoto wrote it as a JPEG: `IMG_0143.heic` goes up as `IMG_0143.jpg`. */
+export const jpegName = (name: string): string => `${name.replace(/\.[a-z0-9]+$/iu, "")}.jpg`;
 
 /** What the picker says of a photo. */
 export interface PickedPhoto {

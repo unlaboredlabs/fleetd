@@ -1,8 +1,8 @@
 // A photo or file sent from the composer, as the desktop app sends one (screens/chat/drafts.ts): what the hub takes
 // (images, PDFs, text and CSV, Office files and zips, up to its size limit), then attachment_part pieces in order and
-// attachment_put with the last, with progress after each, resumed after a drop (the desktop's shared/transfer.ts). Pure but for the call it is given, so it is unit-tested.
+// attachment_put with the rest, with progress after each, resumed after a drop (the desktop's shared/transfer.ts). Pure but for the call it is given, so it is unit-tested.
 import { fileSize } from "./chatView";
-import { ATTACHMENT_MAX_BYTES, mimeOfFile, sendFile, TAKES, type AttachmentMime, type AttachmentRef, type ToolInput, type ToolName, type Wait } from "./desktop";
+import { ATTACHMENT_MAX_BYTES, mimeOfFile, sendFile, TAKES, UP_LAST_PIECE_BYTES, type AttachmentMime, type AttachmentRef, type ToolInput, type ToolName, type Wait } from "./desktop";
 import type { Typed } from "./hub/client";
 
 /** The hub's call, as HubClient's. */
@@ -75,6 +75,9 @@ export const upload = async (call: Call, bytes: Uint8Array, name: string, mime: 
     mime,
     progress,
     wait,
+    undefined,
+    // A fitted photo goes in two calls on a good link: a small piece that measures it, then the rest with the put.
+    UP_LAST_PIECE_BYTES,
   );
   return sent.ok ? { ok: true, ref: { attachmentId: sent.attachmentId, name, mime, bytes: sent.bytes } } : sent;
 };

@@ -15,7 +15,7 @@ import { emptyDraft, expired, sendSlot, type DraftFile, type DraftReply } from "
 import { useDraft } from "../draftsStore";
 import type { Key } from "../store";
 import { space, type, useTheme } from "../theme";
-import { fitPhoto } from "../photo";
+import { fitPhoto, jpegName, libraryPick, refits } from "../photo";
 import { manipulator } from "../photoNative";
 import { mimeOf, pickedName, refusal, type Uploaded } from "../upload";
 import { Glass, GlassGroup } from "./Glass";
@@ -121,16 +121,19 @@ export function Composer({
   const attach = (picked: readonly Picked[]) => {
     for (const p of picked) {
       const id = ++nextId;
-      const mime = mimeOf(p.name, p.type);
       setFiles((now) => [...now, { id, name: p.name, image: p.image ? p.uri : undefined, progress: 0 }]);
       void (async () => {
         try {
-          // A photo goes up shrunk, upright and without its EXIF (photo.ts); a PNG or a file as it is.
-          const uri = p.width !== undefined && mime === "image/jpeg" ? await fitPhoto(p, manipulator()) : p.uri;
+          // A photo goes up shrunk, upright, as a JPEG and without its EXIF (photo.ts), a library HEIC too; a PNG or a
+          // file as it is.
+          const uri = p.width !== undefined && refits(p.name) ? await fitPhoto(p, manipulator()) : p.uri;
+          const name = uri === p.uri ? p.name : jpegName(p.name);
+          if (name !== p.name) set(id, { name });
+          const mime = mimeOf(name, uri === p.uri ? p.type : "image/jpeg");
           const bytes = await new File(uri).bytes();
-          const why = refusal(p.name, mime, bytes.length);
-          if (why !== undefined || mime === undefined) return set(id, { error: why ?? `${p.name} can't be sent.` });
-          const r = await upload(bytes, p.name, mime, (done) => set(id, { progress: done }));
+          const why = refusal(name, mime, bytes.length);
+          if (why !== undefined || mime === undefined) return set(id, { error: why ?? `${name} can't be sent.` });
+          const r = await upload(bytes, name, mime, (done) => set(id, { progress: done }));
           set(id, r.ok ? { ref: r.ref, progress: 1, uploadedAt: Date.now() } : { error: r.message });
           if (!r.ok) haptics.warning();
         } catch {
@@ -143,14 +146,9 @@ export function Composer({
   // Typed by its name, which pickedName makes match what the picker wrote: a library HEIC comes back as a JPEG.
   const photo = (a: ImagePicker.ImagePickerAsset): Picked => ({ uri: a.uri, name: pickedName(a.fileName, a.uri, `photo-${String(++nextId)}.jpg`), type: undefined, image: true, width: a.width, height: a.height });
   const pickPhotos = async () => {
-    // Compatible: a HEIC comes as a JPEG, which the hub takes.
-    const r = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      allowsMultipleSelection: true,
-      selectionLimit: 10,
-      quality: 0.85,
-      preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
-    });
+    // The photos' own files, copied as they are; fitPhoto makes each a JPEG the workspace takes (photo.ts).
+    const { Current: current, Compatible: compatible } = ImagePicker.UIImagePickerPreferredAssetRepresentationMode;
+    const r = await ImagePicker.launchImageLibraryAsync(libraryPick(manipulator() !== null, { current, compatible }));
     if (!r.canceled) attach(r.assets.map(photo));
   };
   const takePhoto = async () => {
