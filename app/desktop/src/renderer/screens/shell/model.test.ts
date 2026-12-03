@@ -78,8 +78,8 @@ describe("sidebar bots", () => {
       // Agents at work with the lead idle: its bot moves, its line stays its newest.
       ["web", { text: "Merged." }],
       ["new", { text: "No messages yet" }],
-      // Not read yet (offline, the first moment): no line, rather than claim a full chat is empty.
-      ["unread", { text: "" }],
+      // Nothing to say yet (not read, offline, or only fleetd's own lines): Idle, never a blank row.
+      ["unread", { text: "Idle" }],
     ]);
   });
 

@@ -245,7 +245,9 @@ describe("one list", () => {
     ]);
     const line = button("Ada").querySelector("[class*=line]");
     expect(line?.textContent).toBe("2 to approve: Run the stock migration");
-    expect(line?.getAttribute("data-tone")).toBe("want");
+    // In the same quiet grey as every other row's line: nothing on it for a colour of its own to hang on.
+    expect(line?.hasAttribute("data-tone")).toBe(false);
+    expect(line?.className).toBe(button("Home").querySelector("[class*=line]")?.className);
     expect(button("Ada").querySelector("[class*=dot]")).toBeNull();
     expect(button("Ada").querySelector("[class*=mark]")).toBeNull();
     expect(button("Home").querySelector("[class*=dot]")?.hasAttribute("data-want")).toBe(false);

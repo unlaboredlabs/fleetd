@@ -1,7 +1,7 @@
-// What the sidebar draws of your sections (sections.ts): a section's quiet label over its chats, which a click folds to
-// the label alone (W798): then its name, how many chats it holds in the quiet colour, and a dot while one of them waits
-// on you or has a new message, no chevron (one hints under the pointer); and a row's Move to section, with a tick on its
-// own. The small dialog that names a new section or renames one is SectionName.tsx, loaded on use.
+// What the sidebar draws of your sections (sections.ts): a section's quiet label over its chats, Bots over the chats in
+// none the same, which a click folds to the label alone (W798): its name and a quiet chevron beside it, pointing down
+// while open and to the side folded, then how many chats it holds a step quieter, and a dot while one of them waits on
+// you or has a new message, the rows' own dot; and a row's Move to section, with a tick on its own. The small dialog that names a new section or renames one is SectionName.tsx, loaded on use.
 import { ChevronDown, Plus } from "lucide-react";
 import type { ComponentProps } from "react";
 import type { ChatSection, ProjectRef } from "../../../shared/contracts";
@@ -14,18 +14,17 @@ interface LabelProps extends Omit<ComponentProps<"button">, "children"> {
   readonly line: Extract<SectionLine<unknown>, { t: "section" }>;
   /** A chat dragged over the section would join it if let go. */
   readonly taking: boolean;
-  /** Its click folds it: one of your sections, not the Bots over the chats in none. */
-  readonly folds?: boolean | undefined;
 }
 
 /** A section's label, a button that folds it. The menu's trigger props go on it. */
-export function SectionLabel({ line, taking, folds = true, ...rest }: LabelProps) {
+export function SectionLabel({ line, taking, ...rest }: LabelProps) {
   const { section, folded, count, dot } = line;
   return (
     <button
       type="button"
       className={s.sectionHead}
-      {...(folds ? { "aria-expanded": !folded, "aria-description": folded ? foldedWords(count, dot) : undefined, "data-folds": "" } : {})}
+      aria-expanded={!folded}
+      aria-description={folded ? foldedWords(count, dot) : undefined}
       data-section-label={section.id}
       data-taking={taking || undefined}
       {...rest}
@@ -33,13 +32,13 @@ export function SectionLabel({ line, taking, folds = true, ...rest }: LabelProps
       <Truncate size="sm" tone="inherit" expand="none" className={s.sectionName}>
         {section.name}
       </Truncate>
-      {folds && folded ? (
+      <ChevronDown className={s.sectionHint} data-folded={folded || undefined} aria-hidden />
+      {folded ? (
         <span className={s.sectionCount} aria-hidden>
           {count}
         </span>
       ) : null}
-      {folds ? <ChevronDown className={s.sectionHint} data-folded={folded || undefined} aria-hidden /> : null}
-      {folds && folded && dot !== undefined ? <span className={s.dot} data-want={dot === "you" ? "you" : undefined} data-section-dot="" aria-hidden /> : null}
+      {folded && dot !== undefined ? <span className={s.dot} data-section-dot="" aria-hidden /> : null}
     </button>
   );
 }

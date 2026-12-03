@@ -292,12 +292,41 @@ const withWindow = (s: State, key: Key, w: FarWindow | undefined): State => {
 
 /** The newest messages kept for a chat's preview. */
 export const LATEST = 3;
+/**
+ * How far back a chat's preview looks when none of its newest LATEST is one to show (fleetd's own lines: an agent
+ * finished, a pull request merged): the list reads this many, and keeps them back to the newest that is. The desktop's
+ * sidebar looks as far (shell/latest.ts LOOK).
+ */
+export const LOOK = 10;
+
+/**
+ * A message a row's preview can show: yours or the lead's, moved-in history too (what the chat said before, as the
+ * desktop's sidebar says it: shell/latest.ts lineOf), or an agent's written in the chat; not fleetd's own line.
+ */
+export const sayable = (m: ChatMessage): boolean => m.author === "human" || m.author === "lead" || (m.author === "agent" && m.history === undefined);
+
+/**
+ * A chat's newest LATEST messages, and back to the newest one with something to say when none of those has, up to LOOK:
+ * always the newest run of them, with none left out between, as a chat opens on them (openingChat).
+ */
+export const keptLatest = (messages: readonly ChatMessage[]): readonly ChatMessage[] => {
+  const sorted = [...messages].sort((x, y) => x.seq - y.seq);
+  let from = Math.max(0, sorted.length - LATEST);
+  if (!sorted.slice(from).some(sayable)) {
+    for (let i = from - 1; i >= Math.max(0, sorted.length - LOOK); i--) {
+      if (sayable(sorted[i]!)) {
+        from = i;
+        break;
+      }
+    }
+  }
+  return sorted.slice(from);
+};
 
 const withLatest = (s: State, key: Key, messages: readonly ChatMessage[]): State => {
   const known = s.latest[key] ?? [];
   const merged = new Map([...known, ...messages].map((m) => [m.messageId, m]));
-  const newest = [...merged.values()].sort((x, y) => x.seq - y.seq).slice(-LATEST);
-  return { ...s, latest: { ...s.latest, [key]: newest } };
+  return { ...s, latest: { ...s.latest, [key]: keptLatest([...merged.values()]) } };
 };
 
 /** An error from not reaching the workspace, rather than its refusal. */

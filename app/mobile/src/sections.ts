@@ -89,33 +89,37 @@ export type SectionLine =
 const asksForYou = (r: ChatRow): boolean => r.want !== undefined || r.approvals > 0 || (r.unread > 0 && !r.muted) || r.markedUnread;
 
 /**
- * The list under the pins: the chats in no section on top with no label, then each section in the person's order under
- * its label, its chats in the list's own order (`rows`': what waits for you, then what spoke last). A section with no
- * chat on show (all pinned or archived) has no label; a folded one (`folded`: ids) is its label alone.
+ * The label over the chats in none of the person's sections, once one of theirs shows: Bots, first, folding like any
+ * other, but not one of theirs
+ * (no rename, no move, no remove), and kept by no hub. The desktop's sidebar calls it the same (Sidebar.tsx BOTS).
+ */
+export const BOTS: Section = { id: "~bots", name: "Bots", chats: [] };
+
+/** Whether a label is one of the person's own sections, not the Bots over the chats in none. */
+export const ownSection = (section: Section): boolean => section.id !== BOTS.id;
+
+/**
+ * The list under the pins: the chats in no section on top, then each section in the person's order under its label,
+ * its chats in the list's own order (`rows`': what waits for you, then what spoke last). A section with no chat on show
+ * (all pinned or archived) has no label; a folded one (`folded`: ids) is its label alone. Once a label shows, the chats
+ * in none have theirs too, Bots (BOTS); with none, the list is the chats alone.
  */
 export const sectionLines = (rows: readonly ChatRow[], sections: readonly Section[], folded: readonly string[]): readonly SectionLine[] => {
   const place = new Map<Key, string>();
   for (const s of sections) for (const k of s.chats) if (!place.has(k)) place.set(k, s.id);
-  const lines: SectionLine[] = rows.filter((r) => !place.has(r.key)).map((row) => ({ t: "chat", row }));
-  for (const section of sections) {
-    const inside = rows.filter((r) => place.get(r.key) === section.id);
-    if (inside.length === 0) continue;
+  const lines: SectionLine[] = [];
+  const group = (section: Section, inside: readonly ChatRow[]) => {
+    if (inside.length === 0) return;
     const isFolded = folded.includes(section.id);
     lines.push({ t: "section", section, folded: isFolded, count: inside.length, dot: inside.some(asksForYou) });
     if (!isFolded) for (const row of inside) lines.push({ t: "chat", row });
-  }
-  return lines;
-};
-
-/**
- * Whether a hairline runs under the list's line at `index`: only between two chats, as iOS's sidebar lists draw them,
- * and never on either side of the chat open beside the list (`open`), whose rounded highlight stands on its own.
- */
-export const lineBelow = (lines: readonly { readonly t: string; readonly row?: { readonly key: Key } }[], index: number, open: Key | undefined): boolean => {
-  const here = lines[index];
-  const next = lines[index + 1];
-  if (here === undefined || next === undefined || here.t === "head" || here.t === "section" || next.t === "head" || next.t === "section") return false;
-  return open === undefined || (here.row?.key !== open && next.row?.key !== open);
+  };
+  for (const section of sections) group(section, rows.filter((r) => place.get(r.key) === section.id));
+  const mine = lines.splice(0);
+  const none = rows.filter((r) => !place.has(r.key));
+  if (mine.length === 0) return none.map((row) => ({ t: "chat", row }));
+  group(BOTS, none);
+  return [...lines, ...mine];
 };
 
 /** What VoiceOver says of a label: its name, folded or open, and what a folded one holds. */
@@ -143,6 +147,7 @@ export type LabelAction = "rename" | "up" | "down" | "remove";
 
 /** What a held label offers: a move only where there is a section on show to move past. */
 export const labelActions = (id: string, shown: readonly string[]): readonly LabelAction[] => {
+  if (id === BOTS.id) return [];
   const at = shown.indexOf(id);
   return ["rename", ...(at > 0 ? (["up"] as const) : []), ...(at !== -1 && at < shown.length - 1 ? (["down"] as const) : []), "remove"];
 };

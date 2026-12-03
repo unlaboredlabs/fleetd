@@ -1,7 +1,7 @@
 // Your sections of chats: each change to them, and the lines the sidebar draws of them.
 import { describe, expect, it } from "vitest";
 import type { ChatSection, ProjectRef } from "../../../shared/contracts";
-import { addSection, foldedWords, moveChat, moveSection, removeSection, renameSection, roomForSection, sectionLines, sectionNameProblem, sectionOf, SECTIONS_MAX } from "./sections";
+import { addSection, BOTS, foldedWords, moveChat, moveSection, removeSection, renameSection, roomForSection, sectionLines, sectionNameProblem, sectionOf, SECTIONS_MAX } from "./sections";
 
 const chat = (projectId: string): ProjectRef => ({ machineId: "devbox", projectId });
 const section = (id: string, name: string, ...chats: string[]): ChatSection => ({ id, name, chats: chats.map(chat) });
@@ -83,16 +83,24 @@ describe("the list under the pins", () => {
     lines.map((l) => (l.t === "chat" ? l.row.key : `[${l.section.name}${l.folded ? ` ${String(l.count)}` : ""}${l.dot === undefined ? "" : ` ${l.dot}`}]`));
   const open = () => false;
 
-  it("has the chats in no section on top with no label, then each section in your order under its own", () => {
+  it("has the chats in no section on top under Bots, then each section in your order under its own", () => {
     const rows = [row("new"), row("garden", "s2"), row("api", "s1"), row("old"), row("web", "s1")];
-    expect(said(sectionLines(rows, [WORK, HOME], open))).toEqual(["new", "old", "[Work]", "api", "web", "[Home]", "garden"]);
-    expect(said(sectionLines(rows, [HOME, WORK], open))).toEqual(["new", "old", "[Home]", "garden", "[Work]", "api", "web"]);
+    expect(said(sectionLines(rows, [WORK, HOME], open))).toEqual(["[Bots]", "new", "old", "[Work]", "api", "web", "[Home]", "garden"]);
+    expect(said(sectionLines(rows, [HOME, WORK], open))).toEqual(["[Bots]", "new", "old", "[Home]", "garden", "[Work]", "api", "web"]);
     // A section the hub no longer has: its chat is in none.
-    expect(said(sectionLines([row("api", "gone"), row("web", "s1")], [WORK], open))).toEqual(["api", "[Work]", "web"]);
+    expect(said(sectionLines([row("api", "gone"), row("web", "s1")], [WORK], open))).toEqual(["[Bots]", "api", "[Work]", "web"]);
+  });
+
+  it("folds Bots as any section, and has no label at all while no section of yours shows", () => {
+    const rows = [row("new", undefined, { unread: true }), row("old"), row("api", "s1")];
+    expect(said(sectionLines(rows, [WORK], (id) => id === BOTS.id))).toEqual(["[Bots 2 new]", "[Work]", "api"]);
+    expect(said(sectionLines([row("new"), row("old")], [WORK, HOME], open))).toEqual(["new", "old"]);
+    expect(said(sectionLines([row("new"), row("old")], [], () => true))).toEqual(["new", "old"]);
   });
 
   it("has no label for a section with no chat on show (all pinned or archived)", () => {
-    expect(said(sectionLines([row("new"), row("garden", "s2")], [WORK, HOME], open))).toEqual(["new", "[Home]", "garden"]);
+    expect(said(sectionLines([row("new"), row("garden", "s2")], [WORK, HOME], open))).toEqual(["[Bots]", "new", "[Home]", "garden"]);
+    expect(said(sectionLines([row("garden", "s2")], [WORK, HOME], open))).toEqual(["[Home]", "garden"]);
     expect(said(sectionLines([], [WORK, HOME], open))).toEqual([]);
   });
 

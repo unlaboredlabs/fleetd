@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, HubEvent } from "./desktop";
-import { effectsOf, initial, reduce } from "./store";
+import { effectsOf, initial, keptLatest, LATEST, LOOK, reduce } from "./store";
 
 const event = (type: string, extra: Partial<HubEvent> = {}): HubEvent => ({ seq: 1, at: "2026-11-07T10:00:00.000Z", type, summary: type, ...extra });
 
@@ -68,5 +68,27 @@ describe("what an event reads again", () => {
     expect(Object.keys(out.answerErrors)).toEqual(["r1", "r2"]);
     out = reduce(out, { t: "requests", requests: [] });
     expect(out.answerErrors).toEqual({ r2: refused });
+  });
+});
+
+describe("the newest messages kept for a chat's row", () => {
+  const msg = (seq: number, author = "lead") => ({ messageId: `m${String(seq)}`, seq, author, text: String(seq), state: "final", createdAt: "2026-11-07T10:00:00.000Z" }) as unknown as ChatMessage;
+  const seqs = (ms: readonly ChatMessage[]) => ms.map((m) => m.seq);
+
+  it("keeps the newest few, in order", () => {
+    expect(LATEST).toBe(3);
+    expect(seqs(keptLatest([msg(5), msg(1), msg(4), msg(3), msg(2)]))).toEqual([3, 4, 5]);
+  });
+
+  it("keeps back to the newest one with something to say when the newest are fleetd's own, up to LOOK, none left out", () => {
+    const own = (seq: number) => msg(seq, "system");
+    expect(seqs(keptLatest([msg(1), msg(2), own(3), own(4), own(5), own(6)]))).toEqual([2, 3, 4, 5, 6]);
+    // The lead's moved-in history is what it said; an agent's moved-in note isn't.
+    const moved = (seq: number, author: string) => ({ ...msg(seq, author), history: "lead_message" }) as unknown as ChatMessage;
+    expect(seqs(keptLatest([msg(1), moved(2, "lead"), own(3), own(4), own(5)]))).toEqual([2, 3, 4, 5]);
+    expect(seqs(keptLatest([msg(1), moved(2, "agent"), own(3), own(4), own(5)]))).toEqual([1, 2, 3, 4, 5]);
+    // Nothing to say within LOOK: the newest few alone.
+    const far = [msg(1), ...Array.from({ length: LOOK }, (_, i) => own(i + 2))];
+    expect(seqs(keptLatest(far))).toEqual([LOOK - 1, LOOK, LOOK + 1]);
   });
 });

@@ -21,6 +21,9 @@ export interface Palette {
   readonly label: string;
   readonly secondary: string;
   readonly tertiary: string;
+  /** Between secondary and tertiary, as iOS's secondaryLabel reads on white: a chat row's line and a section's label in
+   * the chats list, quiet beside the names. */
+  readonly quiet: string;
   readonly separator: string;
   /** systemFill and tertiarySystemFill: a search field, a skeleton, a quiet button. */
   readonly fill: string;
@@ -73,6 +76,7 @@ const light: Palette = {
   label: "#0B0D10",
   secondary: "#5C626B",
   tertiary: "#ABB0B7",
+  quiet: "#868B93",
   separator: "rgba(15,23,32,0.14)",
   fill: "rgba(15,23,32,0.12)",
   fillQuiet: "rgba(15,23,32,0.06)",
@@ -108,6 +112,7 @@ const dark: Palette = {
   label: "#ECEDF0",
   secondary: "#9A9FA8",
   tertiary: "#5A5F67",
+  quiet: "#7E838C",
   separator: "#2A2C31",
   fill: "rgba(255,255,255,0.14)",
   fillQuiet: "rgba(255,255,255,0.08)",
@@ -140,6 +145,7 @@ const lightContrast: Palette = {
   ...light,
   secondary: "#41464E",
   tertiary: "#7A8089",
+  quiet: "#5C626B",
   separator: "rgba(15,23,32,0.32)",
   fill: "rgba(15,23,32,0.2)",
   fillQuiet: "rgba(15,23,32,0.12)",
@@ -162,6 +168,7 @@ const darkContrast: Palette = {
   ...dark,
   secondary: "#BDC1C8",
   tertiary: "#868B93",
+  quiet: "#A9AEB6",
   separator: "#46494F",
   fill: "rgba(255,255,255,0.24)",
   fillQuiet: "rgba(255,255,255,0.16)",

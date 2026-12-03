@@ -1,7 +1,7 @@
 /* The sidebar (Sidebar.tsx, You.tsx): chats as rows of picture, name and newest line, and you at the foot. No labels,
    no borders, no cards: rows are set apart by space alone, the one you have open by a soft fill, a rounded box, never
    a pill (W584); only a pin's name sits in a capsule, as the top bar's pill is (W580). Names are the one strong voice;
-   everything under them is quiet until something is new. The theme's tokens for every colour, so its neutral accent
+   everything under them is one quiet grey, a new message told by its dot. The theme's tokens for every colour, so its neutral accent
    and both themes follow. */
 
 .sidebar {
@@ -9,6 +9,8 @@
      open, focused, lifted, gliding). A pin's, lifted or focused, and the pins' own when a chat is dragged over them. */
   --row-round: var(--radius-sm);
   --pin-round: var(--radius-pill, 999px);
+  /* The rows' lines and the sections' names: a step lighter than the quiet text, still readable in both themes. */
+  --row-line: color-mix(in srgb, var(--quiet) 60%, var(--faint));
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -163,7 +165,7 @@
 .when,
 .jump {
   flex: none;
-  color: var(--quiet);
+  color: var(--faint);
   font-family: var(--meta-font);
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
@@ -200,26 +202,19 @@
   text-align: right;
 }
 
+/* Every row's line in one quiet grey, a step lighter than the quiet text: what waits on you, a new message and a plain
+   one alike, never a colour of its own (the dot and the bold verb tell them apart). */
 .line {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: var(--quiet);
+  color: var(--row-line);
   font-size: 12.5px;
   line-height: 17px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-/* Something new since you last looked: its line and time in full voice, and the dot. */
-.row[data-unread] .line,
-.row[data-unread] .when {
-  color: var(--text);
-}
-/* It waits on you: the line says what, in the warning's colour, its verb a step stronger. */
-.row .line[data-tone="want"] {
-  color: var(--warning);
-}
 .lineLead {
   font-weight: var(--weight-medium);
 }
@@ -270,7 +265,7 @@
   border-radius: 50%;
   background: var(--accent);
 }
-/* It waits on you: the warning's colour, the only thing that tells it from a new message. */
+/* A hub that wants you, on the hub switcher and its menu: the warning's colour. A row's dot is the accent's either way. */
 .dot[data-want] {
   background: var(--warning);
 }
@@ -769,7 +764,7 @@
   border: none;
   border-radius: var(--radius-sm);
   background: none;
-  color: var(--quiet);
+  color: var(--row-line);
   font: inherit;
   font-size: var(--text-sm);
   line-height: var(--leading-xs);
@@ -787,7 +782,7 @@
 .sectionHead > .sectionName {
   line-height: var(--leading-xs);
 }
-.sectionHead[data-folds]:hover {
+.sectionHead:hover {
   color: var(--text);
 }
 /* Folded: how many chats, a step quieter than the name; the dot of one that wants you (a row's own) at the end, in line
@@ -806,23 +801,16 @@
 .sectionSlot:hover .sectionHead > .dot {
   opacity: 0;
 }
-/* No chevron at rest: under the pointer or the keyboard's focus one hints which way a click goes, turning on the
-   spring as the section folds. */
+/* The chevron beside the name, a step quieter: down while open, to the side folded, turning on the spring. */
 .sectionHint {
   flex: none;
   width: 12px;
   height: 12px;
-  opacity: 0;
-  transition:
-    opacity var(--dur-quick) var(--ease-snap),
-    rotate var(--dur-spring) var(--ease-spring);
+  color: var(--faint);
+  transition: rotate var(--dur-spring) var(--ease-spring);
 }
 .sectionHint[data-folded] {
   rotate: -90deg;
-}
-.sectionHead:hover > .sectionHint,
-.sectionHead:focus-visible > .sectionHint {
-  opacity: 1;
 }
 /* A chat held over the section would join it: the label takes the rows' shade. */
 .sectionHead[data-taking] {

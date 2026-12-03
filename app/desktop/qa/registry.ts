@@ -2377,22 +2377,26 @@ export const screens: readonly Screen[] = [
       const folded = nav.getByRole("button", { name: "Later", expanded: false });
       await expect(folded).toHaveAccessibleDescription("2 chats, one waits on you");
       expect(await page.evaluate(() => window.localStorage.getItem("fleetd.foldedSections"))).toContain("/s2");
-      // The pointer is off the label, as it is at rest: no chevron shows. Off the list, the rows take their places, the
-      // ones that want you first (while it was over the list, they held still).
+      // The pointer is off the label, as it is at rest: its chevron still shows, turned to the side. Off the list, the rows
+      // take their places, the ones that want you first (while it was over the list, they held still).
       await page.mouse.move(600, 400);
       await expect(nav.locator('[class*="rows"] > [data-reorder-row]')).toHaveText(["Bots", /^Rewrite the pricing/u, "Clients", /^inventory/u, /^mobile/u, /^checkout/u, "Later2"]);
-      await expect(folded.locator('[class*="sectionHint"]')).toHaveCSS("opacity", "0");
+      await expect(folded.locator('[class*="sectionHint"]')).toHaveCSS("opacity", "1");
+      await expect(folded.locator('[class*="sectionHint"]')).toHaveCSS("rotate", "-90deg");
       const box = async (at: Locator) => {
         const b = await at.boundingBox();
         if (b === null) throw new Error("not on screen");
         return b;
       };
-      const [dot, rowMark, count, name] = await Promise.all([folded.locator('[class*="dot"]'), nav.locator('[class*="rows"] [class*="mark"]').first(), folded.locator('[class*="sectionCount"]'), folded.locator('[class*="sectionName"]')].map(box));
-      if (dot === undefined || rowMark === undefined || count === undefined || name === undefined) throw new Error("not on screen");
-      // The dot ends where a row's mark does, in the rows' one column (a row's own dot sat there, at its end); the count
-      // 4 px after the name.
+      const [dot, rowMark, count, name, chevron] = await Promise.all(
+        [folded.locator('[class*="dot"]'), nav.locator('[class*="rows"] [class*="mark"]').first(), folded.locator('[class*="sectionCount"]'), folded.locator('[class*="sectionName"]'), folded.locator('[class*="sectionHint"]')].map(box),
+      );
+      if (dot === undefined || rowMark === undefined || count === undefined || name === undefined || chevron === undefined) throw new Error("not on screen");
+      // The dot ends where a row's mark does, in the rows' one column (a row's own dot sat there, at its end); the
+      // chevron 4 px after the name, the count 4 px after it.
       expect(dot.x + dot.width).toBeCloseTo(rowMark.x + rowMark.width, 0);
-      expect(count.x - (name.x + name.width)).toBeCloseTo(4, 0);
+      expect(chevron.x - (name.x + name.width)).toBeCloseTo(4, 0);
+      expect(count.x - (chevron.x + chevron.width)).toBeCloseTo(4, 0);
     },
   },
   // ...beside another hub, in Hubs: the hub on show's pins, its chats in no section, then its own sections; another

@@ -31,7 +31,7 @@ import { Boundary } from "../../src/Boundary";
 import { preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
 import { Sidebar, SidebarTop } from "./Sidebar";
 import { useHeldRows, useSidebar } from "./sidebarState";
-import { showHub, shownRows, unfold, useFolded, useSidebarView, viewedHub } from "./sidebarLayout";
+import { BOTS_SECTION, showHub, shownRows, unfold, useFolded, useSidebarView, viewedHub } from "./sidebarLayout";
 import { useSidebarWidth } from "./sidebarWidth";
 import { switchHubBy } from "./hubSwipe";
 import { SidebarEdge } from "./ResizeEdge";
@@ -287,7 +287,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   // A chat opened in a folded section (a notification, ⌘K, a hub's last chat) unfolds it, so it shows where it lives:
   // once each time it is opened, so its section folded while it is open stays folded.
   const openRow = openKey === null || sheet ? undefined : projects?.find((p) => p.key === openKey);
-  const unfoldFor = openRow === undefined || openRow.pinned || openRow.section === undefined ? null : `${openRow.hub}\0${openRow.section}`;
+  const unfoldFor = openRow === undefined || openRow.pinned ? null : `${openRow.hub}\0${openRow.section ?? BOTS_SECTION}`;
   const unfolded = useRef<string | null>(null);
   useEffect(() => {
     unfolded.current = null;

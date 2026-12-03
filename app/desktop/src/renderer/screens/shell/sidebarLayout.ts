@@ -118,6 +118,10 @@ const FOLDED = "fleetd.foldedSections";
 /** One of your sections on one hub, as the folded ones are kept. */
 export const foldKey = (hub: string, section: string): string => `${hub}/${section}`;
 
+/** The id of Bots, the label over the chats in none of your sections (sections.ts BOTS): it folds as a section does.
+ * No section of yours has it. */
+export const BOTS_SECTION = "~bots";
+
 const readFolded = (): ReadonlySet<string> => {
   try {
     const raw: unknown = JSON.parse(window.localStorage.getItem(FOLDED) ?? "[]");
@@ -177,7 +181,9 @@ const NO_FOLDS: ReadonlySet<string> = new Set();
  */
 export const shownRows = <P extends Shown>(rows: ReadonlyArray<P>, v: SidebarView, hub: string, shut: ReadonlySet<string> = NO_FOLDS, held = false): ReadonlyArray<P> => {
   const own = rows.filter((p) => p.hub === hub);
-  const rest = own.filter((p) => !p.pinned && (p.section === undefined || !shut.has(foldKey(hub, p.section))));
+  // The chats in none fold under Bots only while a section of yours shows, as the list draws it (sections.ts).
+  const labelled = own.some((p) => !p.pinned && p.section !== undefined);
+  const rest = own.filter((p) => !p.pinned && !shut.has(foldKey(hub, p.section ?? (labelled ? BOTS_SECTION : ""))));
   const group = new Map<string | undefined, number>();
   for (const p of rest) if (!group.has(p.section)) group.set(p.section, group.size);
   // A stable sort by group keeps each group in the list's order.

@@ -104,6 +104,7 @@ export function Avatar({
   picture,
   bot,
   person = false,
+  solid,
 }: {
   name: string;
   size?: number;
@@ -113,6 +114,8 @@ export function Avatar({
   bot?: BotState | undefined;
   /** A person's: neutral letters (NEUTRAL) rather than a color from their name. */
   person?: boolean;
+  /** Its letters in `ink` on one flat `fill`, no gradient and no rim: the person's own button (ui/MeImage.tsx ME_DISC). */
+  solid?: { readonly fill: string; readonly ink: string } | undefined;
 }) {
   const t = useTheme();
   const tint = t.tints[tintIndex(name, t.tints.length)] ?? t.accent;
@@ -136,6 +139,16 @@ export function Avatar({
             <Picture key={uri} uri={uri} fade={shown.fresh} onShown={() => setCovers(uri)} />
           </View>
         )}
+      </View>
+    );
+  }
+  if (solid !== undefined) {
+    return (
+      <View accessible={false} style={[styles.base, box, { backgroundColor: solid.fill }]}>
+        <Text allowFontScaling={false} style={{ color: solid.ink, fontSize: size * (text.length > 1 ? 0.36 : 0.46), fontWeight: "500", letterSpacing: 0.2 }}>
+          {text}
+        </Text>
+        {shown.uri === undefined ? null : <Picture key={shown.uri} uri={shown.uri} fade={shown.fresh} />}
       </View>
     );
   }

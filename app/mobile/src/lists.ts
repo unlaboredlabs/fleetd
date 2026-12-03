@@ -6,7 +6,7 @@
 import { previewOf } from "./chatView";
 import { chatItems, emptyChat, hasHidden, isArchived, proposal, requestWhat, rowSay, shellWord, tilde, type Chat, type ChatItem, type ChatMessage, type HumanRequest, type ProjectChatState, type ProjectSummary, type RowLine, type Waiting } from "./desktop";
 import { unreadCount, type Prefs } from "./prefs";
-import { keyOf, type Key, type State } from "./store";
+import { keyOf, sayable, type Key, type State } from "./store";
 
 export interface Row {
   readonly key: Key;
@@ -132,7 +132,8 @@ const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: 
     const items = chatItems(c, sends);
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i];
-      if (item === undefined || item.kind === "event") continue;
+      // fleetd's own lines say nothing here; a message of yours or the lead's moved in from before the chat does.
+      if (item === undefined || (item.kind === "event" && (item.message === undefined || !sayable(item.message)))) continue;
       const line = lineOf(item);
       if (line !== "") return line;
     }
@@ -185,7 +186,8 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests"> & P
 
 /**
  * A row's line, as the desktop's sidebar says it (shared/rowLine.ts): what waits on you, else "Working…" while its lead
- * works, else its lead's status line, else its newest message; blank until its newest messages are read.
+ * works, else its lead's status line, else its newest message, else Idle (none read yet, or none of those read is one
+ * to show): never blank.
  */
 export const rowLine = (row: Pick<Row, "preview" | "working" | "waiting" | "status" | "empty">): RowLine =>
   rowSay({ waiting: row.waiting, leadWorking: row.working, status: row.status, newest: row.preview ?? (row.empty ? "No messages yet" : "") });

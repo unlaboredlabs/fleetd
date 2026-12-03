@@ -17,7 +17,7 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NativeStackHeaderItem, NativeStackHeaderItemMenu, NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withTiming, type SharedValue } from "react-native-reanimated";
+import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
 import { listSays, newBuildWords, titleFits } from "../appBuild";
@@ -32,7 +32,7 @@ import { pinnedSplit } from "../pinnedGrid";
 import { MAX_PINNED, pinsOf, sectionsOf, togglePin } from "../prefs";
 import { dispatchPrefs, usePrefs } from "../prefsStore";
 import { matchesName, queryOf, searchMessages, type MessageHit } from "../search";
-import { lineBelow, sectionLines, type SectionLine } from "../sections";
+import { ownSection, sectionLines, type SectionLine } from "../sections";
 import { splitOf, type Strip } from "../split";
 import { lineWords, useRun, type ChatMessage } from "../desktop";
 import type { Key } from "../store";
@@ -40,7 +40,7 @@ import { space, type, useTheme } from "../theme";
 import { archiveWords, UNDO_MS } from "../archive";
 import { useAnnounce } from "../ui/announce";
 import { Avatar, usePicture, type Pictured } from "../ui/Avatar";
-import { MeImage } from "../ui/MeImage";
+import { ME_DISC, MeImage } from "../ui/MeImage";
 import { useBot } from "../ui/botState";
 import { Names, useSpoken } from "../ui/Names";
 import { useBeside, useStrip } from "../ui/pane";
@@ -286,7 +286,8 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     Alert.alert(`You can pin up to ${String(MAX_PINNED)} chats`, "Unpin one to pin this one.");
   };
   const sectionMenus = useSectionMenus(session, sections);
-  const sectionsShown = lines.flatMap((l) => (l.t === "section" ? [l.section.id] : []));
+  // The person's own sections on show, in order: what a label's Move Up and Move Down pass (Bots is none of them).
+  const sectionsShown = lines.flatMap((l) => (l.t === "section" && ownSection(l.section) ? [l.section.id] : []));
   // Archived at once, with a quiet line over the list that takes it back.
   const [archivedLine, setArchivedLine] = useState<{ readonly row: ChatRow; readonly text: string }>();
   const archive = (row: ChatRow, undo = false) => {
@@ -461,8 +462,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       }
       // Every chat pinned: the grid is the list, with nothing under it.
       ListEmptyComponent={split.grid.length > 0 ? undefined : empty}
-      renderItem={({ item: line, index }) => {
-        const separator = lineBelow(lines, index, beside?.openKey);
+      renderItem={({ item: line }) => {
         return (
           <Animated.View {...(arrived.has(line.key) ? { entering: rowIn(reduce) } : {})} exiting={rowOut}>
             {line.t === "head" ? (
@@ -472,9 +472,9 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
             ) : line.t === "section" ? (
               <SectionLabel line={line} items={sectionMenus.labelItems(line.section, sectionsShown)} />
             ) : line.t === "hit" ? (
-              <HitRow hit={line.hit} picture={state.projects?.[line.hit.key]} title={state.projects?.[line.hit.key]?.title ?? ""} separator={separator} onPress={() => open(line.hit.key, line.hit.messageId)} />
+              <HitRow hit={line.hit} picture={state.projects?.[line.hit.key]} title={state.projects?.[line.hit.key]?.title ?? ""} onPress={() => open(line.hit.key, line.hit.messageId)} />
             ) : (
-              <SwipingChat row={line.row} separator={separator} open={beside?.openKey === line.row.key} acts={rowActs} />
+              <SwipingChat row={line.row} open={beside?.openKey === line.row.key} acts={rowActs} />
             )}
           </Animated.View>
         );
@@ -577,32 +577,29 @@ const filterMenu = (choices: readonly FilterChoice[], filter: Filter, onPick: (f
 });
 
 /**
- * The avatar as one of iOS's bar buttons: its picture (`icon`, ui/MeImage.tsx) edge to edge with no glass round it, as
- * iOS 26's account buttons; the initial on a grey disc for the moment before it is drawn, as Contacts shows someone
- * without a photo (chatsBar.ts meSymbol). Nothing on it: the title says how the link is.
+ * The avatar as one of iOS's bar buttons: its picture (`icon`, ui/MeImage.tsx), a plain solid disc inside the button's
+ * glass as round + beside it; the initial on a disc of the same slate for the moment before it is drawn (chatsBar.ts
+ * meSymbol). Nothing on it: the title says how the link is.
  */
 const meItem = (initial: string, label: string, icon: string | undefined, onPress: () => void): NativeStackHeaderItem => ({
   type: "button",
   label: "Settings",
   icon: icon === undefined ? { type: "sfSymbol", name: meSymbol(initial) } : { type: "image", source: { uri: icon, scale: PixelRatio.get() }, tinted: false },
-  ...(icon === undefined ? {} : { hidesSharedBackground: true }),
-  tintColor: MONOGRAM,
+  tintColor: ME_DISC.light,
   accessibilityLabel: label,
   onPress,
 });
 
-/** iOS's system grey, Contacts' monogram disc, in light and dark alike. */
-const MONOGRAM = "#8E8E93";
-
 /**
  * The person's avatar at the top left, as the account button of iOS 26's apps: their photo, else their initial on a
- * neutral round, in the bar's glass. It opens Settings.
+ * plain solid disc (ui/MeImage.tsx ME_DISC), in the bar's glass. It opens Settings.
  */
 function MeButton({ initial, label, picture, onPress }: { initial: string; label: string; picture: Pictured | undefined; onPress: () => void }) {
+  const t = useTheme();
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} hitSlop={6} style={styles.me}>
       <View style={styles.meFace}>
-        <Avatar person name={initial} size={ME} picture={picture} />
+        <Avatar person name={initial} size={ME} picture={picture} solid={{ fill: t.dark ? ME_DISC.dark : ME_DISC.light, ink: ME_DISC.ink }} />
       </View>
     </Pressable>
   );
@@ -830,8 +827,8 @@ interface RowActs {
   readonly more: (row: ChatRow) => readonly MenuItem[];
 }
 
-const sameSwipingChat = (a: { row: ChatRow; separator: boolean; open: boolean; acts: object }, b: typeof a): boolean =>
-  a.separator === b.separator && a.open === b.open && a.acts === b.acts && sameChatRow(a.row, b.row);
+const sameSwipingChat = (a: { row: ChatRow; open: boolean; acts: object }, b: typeof a): boolean =>
+  a.open === b.open && a.acts === b.acts && sameChatRow(a.row, b.row);
 
 /**
  * A chat row that swipes, as in Messages: right for read (blue, a full swipe's) and pin (orange), left for mute
@@ -841,7 +838,7 @@ const sameSwipingChat = (a: { row: ChatRow; separator: boolean; open: boolean; a
  * `open`: its chat is open in the pane beside the list, which marks it as Messages on an iPad does. It draws again only
  * when its own row changed (sameChatRow): the list makes its rows anew with each change to the state.
  */
-const SwipingChat = memo(function SwipingChat({ row, separator, open, acts: latest }: { row: ChatRow; separator: boolean; open: boolean; acts: { readonly current: RowActs } }) {
+const SwipingChat = memo(function SwipingChat({ row, open, acts: latest }: { row: ChatRow; open: boolean; acts: { readonly current: RowActs } }) {
   const t = useTheme();
   // Opening and pinning go through the list as it is now, which a row drawn earlier doesn't hold.
   const onPress = () => latest.current.open(row.key);
@@ -853,7 +850,7 @@ const SwipingChat = memo(function SwipingChat({ row, separator, open, acts: late
   const swipe = (a: MenuItem, color: string): SwipeAction => ({ label: a.label, icon: FILLED[a.icon] ?? a.icon, color, onPress: a.onPress });
   return (
     <SwipeRow id={row.key} leading={[swipe(read, t.blue), swipe(pin, t.orange)]} trailing={[swipe(mute, t.indigo)]}>
-      {(tap, lifted) => (
+      {(tap) => (
         <HoldMenu
           items={[...acts, ...more]}
           radius={ROW_RADIUS}
@@ -864,7 +861,7 @@ const SwipingChat = memo(function SwipingChat({ row, separator, open, acts: late
           accessibilityState={{ selected: open }}
           style={({ pressed }) => (pressed ? { backgroundColor: t.fillQuiet } : null)}
         >
-          <ChatRowFace row={row} separator={separator} lifted={lifted} open={open} />
+          <ChatRowFace row={row} open={open} />
         </HoldMenu>
       )}
     </SwipeRow>
@@ -884,20 +881,15 @@ const rowLabel = (row: ChatRow): string => {
   return [row.project.title, line, ...counts].filter((s) => s !== undefined && s !== "").join(", ");
 };
 
-function ChatRowFace({ row, separator, lifted, open = false }: { row: ChatRow; separator: boolean; lifted: SharedValue<number>; open?: boolean }) {
+function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
   const t = useTheme();
-  // Swiped, the row is a card with no line under it.
-  const line = useAnimatedStyle(() => ({ opacity: 1 - lifted.value }));
   const now = useNow();
-  // Blank until its newest messages are read, rather than a stand-in that flickers away.
+  // Never blank (shared/rowLine.ts): what waits, "Working…", the status line, the newest message, else Idle.
   const said = rowLine(row);
   const text = said.text;
-  const want = said.tone === "want";
   const unread = row.unread > 0;
-  const mine = said.tone === undefined && said.lead === undefined && text.startsWith("You: ");
   // A reply you haven't read: its bot is done.
   const bot = useBot(row.key, unread || row.markedUnread);
-  const beside = useBeside() !== null;
   const big = useWindowDimensions().fontScale >= STACKED_SCALE;
   return (
     <View style={styles.row}>
@@ -912,15 +904,14 @@ function ChatRowFace({ row, separator, lifted, open = false }: { row: ChatRow; s
             </Text>
             {row.muted ? <Icon name="mute" size={13} color={t.tertiary} /> : null}
           </View>
-          <Text style={[type.footnote, { color: t.secondary }]} numberOfLines={1}>
+          <Text style={[type.footnote, { color: t.tertiary }]} numberOfLines={1}>
             {listTime(row.at, now)}
           </Text>
         </View>
         <View style={styles.bottom}>
-          <Text style={[type.subhead, styles.preview, { color: want ? t.warning : t.secondary }]} numberOfLines={2}>
+          <Text style={[type.subhead, styles.preview, { color: t.quiet }]} numberOfLines={1}>
             {said.lead === undefined ? null : <Text style={styles.lineLead}>{said.lead} </Text>}
-            {mine ? <Text style={{ color: t.label }}>You: </Text> : null}
-            <Names text={mine ? text.slice(5) : text} plain />
+            <Names text={text} plain />
           </Text>
           <View style={styles.marks}>
             {unread ? (
@@ -932,14 +923,13 @@ function ChatRowFace({ row, separator, lifted, open = false }: { row: ChatRow; s
             ) : null}
           </View>
         </View>
-        {separator ? <Animated.View style={[styles.separator, beside && styles.separatorBeside, { backgroundColor: t.separator }, line]} /> : null}
       </View>
     </View>
   );
 }
 
 /** A message that says what was searched for: its chat, when, and its words with the match in bold. */
-function HitRow({ hit, picture, title, separator, onPress }: { hit: MessageHit; picture: Pictured | undefined; title: string; separator: boolean; onPress: () => void }) {
+function HitRow({ hit, picture, title, onPress }: { hit: MessageHit; picture: Pictured | undefined; title: string; onPress: () => void }) {
   const t = useTheme();
   const now = useNow();
   const [from, to] = hit.match;
@@ -963,7 +953,6 @@ function HitRow({ hit, picture, title, separator, onPress }: { hit: MessageHit; 
               <Text style={[styles.match, { color: t.label }]}>{hit.snippet.slice(from, to)}</Text>
               {hit.snippet.slice(to)}
             </Text>
-            {separator ? <View style={[styles.separator, { backgroundColor: t.separator }]} /> : null}
           </View>
         </View>
       )}
@@ -1005,27 +994,26 @@ const styles = StyleSheet.create({
   filterText: { fontWeight: "600" },
   filterCount: { minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 5, alignItems: "center", justifyContent: "center" },
   filterCountText: { fontWeight: "600" },
-  row: { flexDirection: "row", alignItems: "center", gap: space.md, paddingLeft: space.lg, minHeight: 72 },
+  // Air between rows instead of lines: no separators, a row a little taller than its avatar and its two lines.
+  row: { flexDirection: "row", alignItems: "center", gap: space.md, paddingLeft: space.lg, minHeight: 80 },
   hitRow: { minHeight: 68 },
-  body: { flex: 1, alignSelf: "stretch", justifyContent: "center", gap: 1, paddingRight: space.lg, paddingVertical: 8 },
+  body: { flex: 1, alignSelf: "stretch", justifyContent: "center", gap: 3, paddingRight: space.lg, paddingVertical: 10 },
   hitBody: { paddingVertical: 8 },
   top: { flexDirection: "row", alignItems: "baseline", gap: space.sm },
   // At the accessibility text sizes the time goes under the name, as Messages does, rather than cut it to a few letters.
   topStacked: { flexDirection: "column", alignItems: "flex-start", gap: 0 },
   name: { flex: 1, flexDirection: "row", alignItems: "center", gap: 4 },
   nameStacked: { flex: 0, alignSelf: "stretch" },
-  nameText: { flexShrink: 1 },
-  // Two lines kept for every row, as chat apps do, so rows keep one rhythm whatever their preview.
-  bottom: { flexDirection: "row", alignItems: "flex-start", gap: space.sm, minHeight: 40 },
+  // A medium name, a step under the headline's semibold: the list reads calm, as the desktop's sidebar does.
+  nameText: { flexShrink: 1, fontWeight: "500" },
+  // One line for every row, cut with an ellipsis, so rows keep one rhythm whatever their line.
+  bottom: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 20 },
   preview: { flex: 1 },
   /** What to do, in a line that waits on you: a step stronger than the thing it names. */
   lineLead: { fontWeight: "600" },
   /** The row's one mark, centred on the preview's first line. */
   marks: { flexDirection: "row", alignItems: "center", gap: 4, height: 20 },
   match: { fontWeight: "600" },
-  separator: { position: "absolute", left: 0, right: 0, bottom: 0, height: StyleSheet.hairlineWidth },
-  /** Beside a chat, the line ends where the open row's highlight does (`open`), as iOS's sidebar lists inset theirs. */
-  separatorBeside: { right: space.sm },
   open: { position: "absolute", left: space.sm, right: space.sm, top: 2, bottom: 2, borderRadius: 12, borderCurve: "continuous" },
   me: { width: ME_BOX, height: ME_BOX },
   meFace: { position: "absolute", left: (ME_BOX - ME) / 2, top: (ME_BOX - ME) / 2, width: ME, height: ME },

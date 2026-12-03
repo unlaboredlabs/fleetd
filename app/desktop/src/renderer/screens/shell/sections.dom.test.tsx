@@ -198,10 +198,10 @@ describe("your sections in the sidebar", () => {
     await mount();
     expect(pinned()).toEqual(["web"]);
     expect(lines()).toEqual(["[Bots]", "new", "docs", "[Work]", "api", "[Home]", "garden", "old"]);
-    // A label is a button that says it is open; no count while it is, and Bots doesn't fold.
+    // A label is a button that says it is open, Bots too; no count while it is.
     expect(label("Work").getAttribute("aria-expanded")).toBe("true");
     expect(label("Work").hasAttribute("aria-description")).toBe(false);
-    expect(label("Bots").hasAttribute("aria-expanded")).toBe(false);
+    expect(label("Bots").getAttribute("aria-expanded")).toBe("true");
     // The pinned chat kept its section: its menu has it ticked.
     expect(await moveTo("web")).toEqual(["Work*", "All pinned", "Home", "No section", "New section…"]);
   });

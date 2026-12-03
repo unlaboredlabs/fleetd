@@ -212,9 +212,10 @@ function NamePrompt({ ask, problemOf, onClose }: { ask: Naming; problemOf: (name
 }
 
 /**
- * A section's label over its chats: quiet, in line with the avatars, with no line and no count. A tap folds the section
- * to this one line, which then says how many chats it holds, with a dot when one of them needs you or is unread, and a
- * chevron; held, its menu. VoiceOver reads it as a header that says folded or open.
+ * A section's label over its chats, Bots over the chats in none (sections.ts BOTS) the same: quiet, in line with the
+ * avatars, with no line, its chevron beside the name pointing down while open. A tap folds the section to this one line,
+ * its chevron turned to the side, which then says how many chats it holds, with a dot when one of them needs you or is
+ * unread; held, its menu (none for Bots). VoiceOver reads it as a header that says folded or open.
  */
 export function SectionLabel({ line, items }: { line: Extract<SectionLine, { t: "section" }>; items: readonly MenuItem[] }) {
   const t = useTheme();
@@ -234,14 +235,16 @@ export function SectionLabel({ line, items }: { line: Extract<SectionLine, { t: 
       style={({ pressed }) => (pressed ? styles.labelPressed : null)}
     >
       <View style={styles.label}>
-        <Text style={[type.subhead, styles.labelName, { color: t.secondary }]} numberOfLines={1}>
-          {line.section.name}
-        </Text>
+        <View style={styles.labelStart}>
+          <Text style={[type.subhead, styles.labelName, { color: t.quiet }]} numberOfLines={1}>
+            {line.section.name}
+          </Text>
+          <Icon name={line.folded ? "chevron" : "chevronDown"} size={11} color={t.tertiary} weight="medium" />
+        </View>
         {line.folded ? (
           <View style={styles.labelEnd}>
             {line.dot ? <View style={[styles.labelDot, { backgroundColor: t.accentFill }]} /> : null}
-            <Text style={[type.subhead, { color: t.secondary }]}>{line.count}</Text>
-            <Icon name="chevron" size={12} color={t.tertiary} weight="semibold" />
+            <Text style={[type.subhead, { color: t.tertiary }]}>{line.count}</Text>
           </View>
         ) : null}
       </View>
@@ -264,7 +267,8 @@ const styles = StyleSheet.create({
   // Its words start on the avatars' line (HEADER_INSET): at the rows' 16 pt they stood left of the bots.
   label: { flexDirection: "row", alignItems: "flex-end", gap: space.sm, minHeight: 44, paddingLeft: HEADER_INSET, paddingRight: space.lg, paddingTop: space.lg, paddingBottom: 6 },
   labelPressed: { opacity: 0.5 },
-  labelName: { flex: 1 },
+  labelStart: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6 },
+  labelName: { flexShrink: 1 },
   labelEnd: { flexDirection: "row", alignItems: "center", gap: 6 },
   labelDot: { width: 8, height: 8, borderRadius: 4 },
   dim: { backgroundColor: "rgba(0,0,0,0.4)" },
