@@ -245,6 +245,8 @@ export const fixtures = [
   "cloud-signin-empty",
   "cloud-people-limits",
   "cloud-limits-bot",
+  // A bot on fleetd's computers whose own GitHub repo is under Repos, with Remove….
+  "cloud-bot-repo",
   "cloud-people-member-limit",
   // Hub › Machines on fleetd's computers: no machine of the team's own, one beside them, and a cloud before the pick.
   "cloud-fleetd-only",
@@ -5293,6 +5295,30 @@ export const screens: readonly Screen[] = [
     open: async (page) => {
       await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "storefront" }).click();
       await page.getByText("Spend limit", { exact: true }).scrollIntoViewIfNeeded();
+    },
+  },
+  // A bot on fleetd's computers: its own GitHub repo under Repos has Remove…, the way to a repo fleetd's GitHub App
+  // reaches; asked, Remove says the bot then runs with no repo, and what was pushed stays on GitHub.
+  {
+    id: "settings.projects",
+    route: "#/settings/projects?for=hosted/dcffccea-c5a7-40a6-940d-7f70239ffa22",
+    fixtures: ["cloud-bot-repo"],
+    variant: "fleetd-repo",
+    open: async (page) => {
+      const repos = page.getByRole("region", { name: "Repos", exact: true });
+      await repos.getByRole("listitem", { name: "storefront" }).waitFor();
+      await repos.scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    id: "settings.projects",
+    route: "#/settings/projects?for=hosted/dcffccea-c5a7-40a6-940d-7f70239ffa22",
+    fixtures: ["cloud-bot-repo"],
+    variant: "fleetd-repo-remove",
+    open: async (page) => {
+      const repos = page.getByRole("region", { name: "Repos", exact: true });
+      await repos.getByRole("listitem", { name: "storefront" }).getByRole("button", { name: "Remove…" }).click();
+      await page.getByRole("dialog").getByText("the bot runs with no repo", { exact: false }).waitFor();
     },
   },
   { id: "settings.hubs", route: "#/settings/hubs", fixtures: ["cloud-people-member-limit"], variant: "my-limit" },

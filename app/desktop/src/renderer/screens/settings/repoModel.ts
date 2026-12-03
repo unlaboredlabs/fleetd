@@ -1,5 +1,6 @@
 // Settings → Projects → Repos, the parts with no React: where a repo's checkout is, and what Add repo sends.
 import { SAME_REPO_THERE, type ProjectRepo, type ProjectSummary, type ToolInput } from "../../../shared/contracts";
+import { RUNNER_ID } from "../../../shared/providers";
 
 /**
  * The directory holding the repo's files: as the hub serves it, else its checkout project's folder, else the checkout's
@@ -10,9 +11,16 @@ export const checkoutPath = (repo: ProjectRepo, projects: ReadonlyArray<ProjectS
   projects.find((p) => p.machineId === repo.checkout.machineId && p.projectId === repo.checkout.projectId)?.workspaceRoot ??
   repo.checkout.projectId;
 
-/** Whether the repo is the project's own directory, which can't be removed from it. */
+/** Whether the repo is the project's own directory. */
 export const isOwn = (repo: ProjectRepo, project: { machineId: string; projectId: string }): boolean =>
   repo.checkout.machineId === project.machineId && repo.checkout.projectId === project.projectId;
+
+/**
+ * Whether Remove takes the repo out of the project: any repo but a machine's project's own directory, its folder's
+ * checkout. On fleetd's computers the bot's own repo is a clone made in its box, so it comes off too: the bot then
+ * runs with no repo (one fleetd's GitHub App doesn't reach keeps its lead from starting), and another can be added.
+ */
+export const mayRemove = (repo: ProjectRepo, project: { machineId: string; projectId: string }): boolean => !isOwn(repo, project) || project.machineId === RUNNER_ID;
 
 const NAME = /^[a-z0-9-]{1,32}$/;
 
