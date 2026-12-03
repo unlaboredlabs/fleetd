@@ -53,6 +53,10 @@ export type FakePull = {
   draft: boolean;
   comments: string[];
   mergeable?: boolean;
+  /** False: a branch GitHub can't rebase (merge commits in it), which it refuses to, and says so on the PR. */
+  rebaseable?: boolean;
+  /** GitHub refuses to rebase it though the PR it read didn't say so (its `rebaseable` not worked out yet). */
+  refusesRebase?: boolean;
   headRepo?: string;
   /** A person approved it; a rebase drops it where the base dismisses stale approvals. */
   approved?: boolean;
@@ -156,6 +160,7 @@ export class FakeGh implements GhRunner {
       merged_by: p.merged ? { login: "ada-lovelace", type: "User" } : null,
       mergeable: p.mergeable ?? null,
       mergeable_state: p.mergeable === true ? "clean" : p.mergeable === false ? "dirty" : "unknown",
+      rebaseable: p.rebaseable ?? null,
     };
   }
 
@@ -187,6 +192,10 @@ export class FakeGh implements GhRunner {
     const onto = this.headOf(p.base)!;
     if (gitOut(this.origin, ["merge-base", "--is-ancestor", onto, head]) !== undefined) {
       return { exitCode: 0, stdout: "✓ PR branch already up-to-date\n", stderr: "" };
+    }
+    if (rebase && (p.rebaseable === false || p.refusesRebase === true)) {
+      this.log.push(`refused rebase #${n}`);
+      return { exitCode: 1, stdout: "", stderr: "GraphQL: Pull request branch could not be rebased (updatePullRequestBranch)\n" };
     }
     const updated = rebase ? this.merged(onto, head, [onto], `change ${p.branch}`) : this.merged(head, onto, [head, onto], `Merge branch '${p.base}' into ${p.branch}`);
     if (updated === undefined) return { exitCode: 1, stdout: "", stderr: "X Cannot update PR branch due to conflicts\n" };

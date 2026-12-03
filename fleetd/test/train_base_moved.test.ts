@@ -141,3 +141,25 @@ test("main moves after a batch's CI passed, with no up-to-date rule: its PRs for
   expect(k.host.wakes.filter((w) => w.includes("gave up") || w.includes("not merged"))).toEqual([]);
   expect(k.host.sends).toEqual([]);
 });
+
+test("a branch GitHub can't rebase (merge commits in it) gets main merged in and lands, never left ready on GitHub's refusal", async () => {
+  const [k] = kit();
+  k.pr(8, "fleetd/T8-merged-main", { "eight.md": "eight\n" }, { rebaseable: false });
+  k.commitMain({ "other.md": "main moved on\n" });
+  await k.enqueue(8);
+  await k.settle();
+  expect(k.change(8).state).toBe("merged");
+  expect(k.gh.log).toContain("update #8");
+  expect(k.gh.log).not.toContain("refused rebase #8");
+  expect(merges(k)).toEqual(["merge #8"]);
+});
+
+test("a rebase GitHub refuses though the PR didn't say it can't is followed by main merged in, and the PR lands", async () => {
+  const [k] = kit();
+  k.pr(9, "fleetd/T9-unsaid", { "nine.md": "nine\n" }, { refusesRebase: true });
+  k.commitMain({ "other.md": "main moved on\n" });
+  await k.enqueue(9);
+  await k.settle();
+  expect(k.change(9).state).toBe("merged");
+  expect(k.gh.log.filter((l) => /^(refused rebase|update|rebase|merge) #9$/.test(l))).toEqual(["refused rebase #9", "update #9", "merge #9"]);
+});

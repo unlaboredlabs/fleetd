@@ -1553,8 +1553,9 @@ export class Train {
       label = { kind: "before" };
     } else label = await next.label(this, repo, change.prNumber, hasLabel(pull, NEXT_LABEL));
     // Where a push drops a person's approval, GitHub merges the base into the branch instead: none of its commits change.
+    // So it does where GitHub can't rebase the branch (merge commits in it).
     const rules = await this.rules(repo, base);
-    const update = tested ? "current" : await this.github.updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale));
+    const update = tested ? "current" : await this.github.updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale) && pull.rebaseable !== false);
     let rebased: Pull;
     if (update === "conflict") {
       const why = `conflicts with ${base}`;
