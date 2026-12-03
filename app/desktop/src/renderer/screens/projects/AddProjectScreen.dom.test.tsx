@@ -189,6 +189,8 @@ const addRepo = async (text: string) => {
 const listed = () => [...document.querySelectorAll('ul[aria-labelledby="new-bot-repos"] li')].map((li) => li.textContent);
 const options = () => [...document.querySelectorAll('[role="option"]')].map((o) => o.textContent);
 const mergesLine = () => document.querySelector("[data-merges]")?.textContent;
+/** The Let fleetd merge switch. */
+const mergeSwitch = () => document.querySelector<HTMLButtonElement>('[data-merges] [role="switch"]') ?? undefined;
 const mergesSet = () => calls.filter((c) => c.tool === "project_settings_set").map((c) => c.input);
 const madeWith = () => calls.filter((c) => c.tool === "project_add" || c.tool === "project_repo_add").map((c) => [c.tool, c.input]);
 
@@ -260,20 +262,31 @@ describe("New bot", () => {
 
   it("says You merge its PRs by default, and leaves who merges as it is", async () => {
     await render();
-    expect(mergesLine()).toBe("You merge its PRs on GitHub once reviewed and green. Let fleetd merge");
+    expect(mergesLine()).toBe("Let fleetd mergeYou merge its PRs on GitHub once reviewed and green.");
     await type(field("Name"), "Kite log");
     await key(field("Name"), "Enter");
     expect(madeWith()).toEqual([["project_add", { machineId: "devbox", create: true, title: "Kite log" }]]);
     expect(mergesSet()).toEqual([]);
   });
 
-  it("lets fleetd merge its PRs from the line, set on the bot once it is made, and flips back", async () => {
+  it("shows the merge switch's state: a switch named Let fleetd merge, off for a new bot, on once flipped", async () => {
     await render();
-    await press(button("Let fleetd merge"));
-    expect(mergesLine()).toBe("fleetd merges its PRs once reviewed and green. Merge them myself");
-    await press(button("Merge them myself"));
+    expect(mergeSwitch()?.getAttribute("aria-checked")).toBe("false");
+    // Named by its own label, not by the machine row's "On" under it.
+    expect(document.querySelector(`label[for="${mergeSwitch()?.id}"]`)?.textContent).toContain("Let fleetd merge");
+    await press(mergeSwitch());
+    expect(mergeSwitch()?.getAttribute("aria-checked")).toBe("true");
+    await press(mergeSwitch());
+    expect(mergeSwitch()?.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("lets fleetd merge its PRs from the switch, set on the bot once it is made, and flips back", async () => {
+    await render();
+    await press(mergeSwitch());
+    expect(mergesLine()).toBe("Let fleetd mergefleetd merges its PRs once reviewed and green.");
+    await press(mergeSwitch());
     expect(mergesLine()).toContain("You merge its PRs");
-    await press(button("Let fleetd merge"));
+    await press(mergeSwitch());
     await type(field("Name"), "Kite log");
     await key(field("Name"), "Enter");
     expect(mergesSet()).toEqual([{ machineId: "devbox", projectId: "p9", merges: "fleetd" }]);
@@ -282,7 +295,7 @@ describe("New bot", () => {
   it("says so when the workspace won't let fleetd merge the bot just made", async () => {
     mergesRefused = true;
     await render();
-    await press(button("Let fleetd merge"));
+    await press(mergeSwitch());
     await type(field("Name"), "Kite log");
     await key(field("Name"), "Enter");
     await settle();
@@ -294,7 +307,7 @@ describe("New bot", () => {
     role = "member";
     await render();
     expect(mergesLine()).toBe("You merge its PRs on GitHub once reviewed and green.");
-    expect(button("Let fleetd merge")).toBeUndefined();
+    expect(mergeSwitch()).toBeUndefined();
   });
 
   it("asks for a name only when there is none and no repo to take one from", async () => {

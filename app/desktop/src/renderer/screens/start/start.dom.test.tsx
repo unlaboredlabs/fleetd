@@ -676,7 +676,14 @@ it("Start says who merges and how to switch, and a business purchase asks Stripe
   const stop = await render({});
   await until("start.start");
   expect(step("start")).toContain("Its lead reads sam-dev/notes-api and tells you what it would do first.");
-  expect(step("start")).toContain("You merge its PRs on GitHub. Let fleetd merge, or switch later in the bot's settings.");
+  // Let fleetd merge is a switch whose state shows: off for a new bot, on once flipped.
+  const merges = () => host.querySelector<HTMLButtonElement>('[data-step="start"] [data-merges] [role="switch"]');
+  expect(merges()?.getAttribute("aria-checked")).toBe("false");
+  expect(step("start")).toContain("Let fleetd mergeYou merge its PRs on GitHub once reviewed and green. Switch it later in the bot's settings.");
+  act(() => merges()?.click());
+  await settle();
+  expect(merges()?.getAttribute("aria-checked")).toBe("true");
+  expect(step("start")).toContain("fleetd merges its PRs once reviewed and green.");
   await click("Buying for a business? Add your VAT number");
   expect(step("start")).toContain("Stripe asks for your VAT number, business name and address.");
   await click("Subscribe and start");

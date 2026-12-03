@@ -8,7 +8,8 @@ import { settingsPath } from "../../../shared/settingsPages";
 import { Check, Plus, Search } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { ANTHROPIC_ENDPOINT, endpointToSave } from "../../../shared/claudeEndpoint";
-import { Bot, Button, copyText, cx, Field, Input, InlineCode, SecretInput, Segmented, StateGlyph, Text } from "../../ui";
+import { Bot, Button, copyText, cx, Field, Input, InlineCode, SecretInput, Segmented, StateGlyph, Switch, Text } from "../../ui";
+import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH } from "../settings/whoMergesModel";
 import { KEY_PLACEHOLDER, SETUP_TOKEN, TOKEN_PLACEHOLDER } from "../settings/claudeModel";
 import {
   botOf,
@@ -634,16 +635,20 @@ function Start({ view, actions }: { view: Extract<StartView, { who: "owner" }>; 
   );
 }
 
-/** Who merges its PRs: the person by default (D828), flipped here or later in the bot's settings. */
+/**
+ * Who merges its PRs: the Let fleetd merge switch, off by default (D828), with the line under it saying what its
+ * state means; switched here or later in the bot's settings.
+ */
 function Merges({ merges, actions }: { merges: "people" | "fleetd"; actions: StartActions }) {
   return (
-    <Text as="p" size="sm" tone="quiet">
-      {merges === "people" ? "You merge its PRs on GitHub. " : "fleetd merges its PRs once reviewed and green. "}
-      <Button variant="link" onClick={() => actions.onMerges?.(merges === "people" ? "fleetd" : "people")}>
-        {merges === "people" ? "Let fleetd merge" : "Merge them yourself"}
-      </Button>
-      {", or switch later in the bot's settings."}
-    </Text>
+    <div data-merges={merges}>
+      <Switch
+        label={NEW_BOT_MERGES_SWITCH}
+        description={`${NEW_BOT_MERGES[merges]} Switch it later in the bot's settings.`}
+        checked={merges === "fleetd"}
+        onCheckedChange={(on) => actions.onMerges?.(on ? "fleetd" : "people")}
+      />
+    </div>
   );
 }
 

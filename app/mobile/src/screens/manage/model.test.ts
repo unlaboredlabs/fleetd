@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRow, OrderCard, PrRow, ProfilesListOutput, ProjectSettings, ProjectSummary, TodoItem } from "../../desktop";
-import { deleteWords as desktopDeleteWords, NEW_BOT_MERGES } from "../../desktop";
+import { deleteWords as desktopDeleteWords, NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH } from "../../desktop";
 import { machineName, offFooter, onlineNow } from "./model";
 import { agentLines, checklist, createRefusal, deleteBlocked, deleteConfirmed, deleteWords, merges, leadLines, leadRestartRow, leadSections, leadValue, LEAD_HUB, mergesRefused, orderLines, profileLines, profilesValue, NOT_CONNECTED, refusalNow, subtitle } from "./model";
 
@@ -237,9 +237,10 @@ describe("New Bot's Create", () => {
     expect(refusalNow("Name it, or add a repo.", true)).toBe("Name it, or add a repo.");
   });
 
-  it("says You merge its PRs by default, in the desktop's words, with the link that flips it", () => {
-    expect(NEW_BOT_MERGES.people).toEqual({ line: "You merge its PRs on GitHub once reviewed and green.", flip: "Let fleetd merge" });
-    expect(NEW_BOT_MERGES.fleetd).toEqual({ line: "fleetd merges its PRs once reviewed and green.", flip: "Merge them myself" });
+  it("says You merge its PRs by default, in the desktop's words, under the switch that flips it", () => {
+    expect(NEW_BOT_MERGES_SWITCH).toBe("Let fleetd merge");
+    expect(NEW_BOT_MERGES.people).toBe("You merge its PRs on GitHub once reviewed and green.");
+    expect(NEW_BOT_MERGES.fleetd).toBe("fleetd merges its PRs once reviewed and green.");
   });
 
   it("says the bot still merges on You when the workspace won't let fleetd merge it, and where to change it", () => {
