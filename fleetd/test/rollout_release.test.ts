@@ -1,5 +1,5 @@
 // .github/release/rollout.ts run for real against a stand-in `gh` that keeps each release as a directory: a build
-// added by publish, its pass on fleetd's own hub and the first ring's gate (the cloud saying nothing), the desktop
+// added by publish, its pass on the first ring's self-check and the gate (the cloud saying nothing), the desktop
 // app's stage feeds, and a halt, a pull and a resume, each read back from rollout.json as hubs read it; an urgent fix
 // sent to everyone at once, and launch day's drill: a dry-run halt, then a real halt and resume.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
@@ -74,7 +74,7 @@ const rollout = async (args: string[], cwd = ROOT, more: Record<string, string> 
 };
 const listed = () => parseRollout(readFileSync(join(releases, "edge/rollout.json"), "utf8")).builds;
 
-test("a build goes from publish through fleetd's own hub to everyone's stages, and a halt, a pull and a resume reach hubs", async () => {
+test("a build goes from publish through the first ring's self-check to everyone's stages, and a halt, a pull and a resume reach hubs", async () => {
   mkdirSync(join(releases, "edge"), { recursive: true });
   // Edge's feed from before rollouts, which every app reads until a build reaches its stage.
   const before = "version: 0.0.0-edge.202611230900+aaaaaaa\nfiles:\n  - url: app-old.zip\npath: app-old.zip\n";
@@ -97,12 +97,12 @@ test("a build goes from publish through fleetd's own hub to everyone's stages, a
   // From the first build on, every stage feed is there, so an app from before it fell back to latest by itself never
   // gets a 404: before a build reaches a stage, its feed is edge's latest as it stands.
   for (const stage of ["stage10", "stage50"]) expect(readFileSync(join(releases, `edge/${stage}-mac.yml`), "utf8")).toBe(before);
-  // A tick before fleetd's own hub passed it moves nothing.
+  // A tick before the first ring's self-check passed it moves nothing.
   await rollout(["tick"]);
   expect(listed()[0]!.passedAt).toBeUndefined();
   expect(readFileSync(join(releases, "edge/stage10-mac.yml"), "utf8")).toBe(before);
 
-  // fleetd's own hub passed; the cloud doesn't say what it runs, so the gate passes it without the cloud.
+  // The self-check passed; the cloud doesn't say what it runs, so the gate passes it without the cloud.
   await rollout(["pass", "2026.11.23.4"]);
   [b] = listed();
   expect(b!.passedAt).toBeDefined();
@@ -184,7 +184,7 @@ test("launch day's commands: an urgent fix is everyone's at once; a dry-run halt
   const edge = () => Object.fromEntries(["rollout.json", "stage10-mac.yml", "stage50-mac.yml", "latest-mac.yml", ".notes"].map((n) => [n, readFileSync(join(releases, "edge", n), "utf8")]));
   const hub = (running: string) => pick({ builds: listed() }, { ring: "everyone", bucket: 5, speed: "fast" }, running, Date.now());
 
-  // A security fix, sent straight to everyone: no wait on fleetd's own hub, the cloud or the stages.
+  // A security fix, sent straight to everyone: no wait on the first ring, the cloud or the stages.
   await publish("0.9.20", "2".repeat(40));
   const urgent = await rollout(["urgent", "0.9.20"]);
   expect(urgent).toContain("0.9.20: sent to everyone at once");

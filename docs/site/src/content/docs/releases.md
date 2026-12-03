@@ -1,6 +1,6 @@
 ---
 title: Builds & rollout
-description: How every build of fleetd gets its version, is tested on fleetd's own workspace and cloud, and rolls out in stages, with self-checks and automatic rollback.
+description: How every build of fleetd gets its version, is checked on a throwaway workspace and the cloud, and rolls out in stages, with self-checks and automatic rollback.
 ---
 
 Every change to fleetd that passes its tests becomes a release, and releases reach workspaces in stages.
@@ -19,8 +19,10 @@ rolled out.
 
 ## How a build reaches your workspace {#rings}
 
-1. **fleetd's own workspace and the cloud.** A new build runs there first. It moves on only once fleetd's own workspace has
-   updated to it and passed its self-check, and the cloud runs it.
+1. **A throwaway workspace and the cloud.** After each build, a fresh workspace and machine on a GitHub runner, set up
+   from the build everyone may already run, update to the new build the way your workspace does. The build moves on
+   only once that workspace passed its [self-check](#self-check), its machine updated too, and the cloud runs it. A
+   build that fails stays held, and no workspace takes it.
 2. **Everyone, in stages.** Then it reaches 10% of workspaces, 50% an hour later, and every workspace after 3 hours.
 
 Each workspace is in a fixed stage, worked out from a random id it creates for itself and keeps. Workspaces never report which

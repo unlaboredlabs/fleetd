@@ -1,0 +1,92 @@
+# The first ring's self-check (D701, .github/release/first-ring.ts): after each edge build, a throwaway workspace and
+# node on this runner, set up from the build everyone may run (.github/release/first-ring.sh), update themselves to the
+# newest build the way every workspace does. When the workspace came up healthy on it, passed its self-check and its
+# node took it too, the build passes (rollout.yml action=pass), and the rollout's ticker carries it through the cloud's
+# check and the 10/50/100% stages. A build that fails stays held, and nobody takes it; the next build gets its own run.
+# No machine of ours takes part, so none that is off holds every build back (until Dec 3 2026 fleetd's own
+# self-hosted workspace on the devbox ran this check, and builds waited on it once it was gone). Check a build again,
+# or another one, by hand:
+#
+#   gh workflow run first-ring.yml -R unlaboredlabs/fleetd -f build=0.9.4
+#
+# With dry_run, or on a pull request that changes it, it checks the newest build all the same and passes nothing.
+name: First ring
+
+on:
+  workflow_run:
+    workflows: [Edge]
+    types: [completed]
+    branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/first-ring.yml
+      - .github/release/first-ring.sh
+      - .github/release/first-ring.ts
+  workflow_dispatch:
+    inputs:
+      build:
+        description: The build to check, as 0.9.4 (default the newest that may be taken)
+        type: string
+        default: ""
+      dry_run:
+        description: Check it, and pass nothing
+        type: boolean
+        default: false
+
+# One at a time: a run that waits is replaced by a newer one, which checks the newest build anyway.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('first-ring-{0}', github.ref) || 'first-ring' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  # rollout.yml action=pass.
+  actions: write
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'unlaboredlabs/fleetd' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DRY: ${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ inputs.build }}
+          FIRST_RING_DRY_RUN: ${{ env.DRY }}
+        run: |
+          gh release download edge -R "$GITHUB_REPOSITORY" -p rollout.json -O "$RUNNER_TEMP/rollout.json"
+          bun .github/release/first-ring.ts plan "$RUNNER_TEMP/rollout.json" "$BUILD" | tee -a "$GITHUB_OUTPUT"
+      - name: Set up the workspace and its node on ${{ steps.plan.outputs.from }}
+        if: steps.plan.outputs.check == 'true'
+        env:
+          FROM_BUILD: ${{ steps.plan.outputs.from }}
+          FROM_ASSET: ${{ steps.plan.outputs.from_asset }}
+          FROM_SHA256: ${{ steps.plan.outputs.from_sha256 }}
+          PORT: "4790"
+          KEY_OUT: ${{ runner.temp }}/admin.key
+        run: .github/release/first-ring.sh
+      - name: Update them to ${{ steps.plan.outputs.build }} and check
+        if: steps.plan.outputs.check == 'true'
+        run: bun .github/release/first-ring.ts check http://127.0.0.1:4790 "$RUNNER_TEMP/admin.key" "${{ steps.plan.outputs.version }}"
+      - name: Pass ${{ steps.plan.outputs.build }}
+        if: steps.plan.outputs.check == 'true' && env.DRY != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ steps.plan.outputs.build }}
+        run: gh workflow run rollout.yml -R "$GITHUB_REPOSITORY" -f action=pass -f build="$BUILD"
+      - name: What the workspace and its node said
+        if: always() && steps.plan.outputs.check == 'true'
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          journalctl --user --no-pager -n 300 -u 'fleetd-*' || true
+          tail -n 100 "$HOME"/.fleetd/hub/*.log "$HOME"/.fleetd/node/*.log 2>/dev/null || true

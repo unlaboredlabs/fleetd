@@ -6,7 +6,8 @@
 //
 //   rollout.ts add              publish.sh, in dist/, once the build's release is up: lists the build (BUILD, VERSION,
 //                               RELEASE_SHA; release.json and changes.json beside it) with its plain-words what's new
-//   rollout.ts pass <build>     fleetd's own hub passed its self-check on <build> (rollout.yml, which the hub starts)
+//   rollout.ts pass <build>     <build> passed the self-check on a throwaway workspace (rollout.yml, which first-ring.yml
+//                               starts)
 //   rollout.ts tick             every 10 minutes (rollout.yml): the first ring's gate, then what the desktop app's
 //                               and the phone's feeds offer, stage by stage; builds no longer listed lose their files
 //   rollout.ts halt <build>     nobody new takes <build>
@@ -25,10 +26,11 @@
 // rest of the run as if made, so `halt` then `resume` show which feeds and stages would move, a drill on the real
 // rollout that nobody notices.
 //
-// The first ring: a build passes once fleetd's own hub passed on it and the cloud runs it (its public /version names a
-// fleetd commit that holds the build's, with every instance settled). A stale cloud never holds everyone back: when the
-// cloud's fleetd is more than 6 hours old, doesn't say, or hasn't taken the build 2 hours after the hub passed, the
-// build passes without it and says so in `cloud`.
+// The first ring: a build passes once a throwaway workspace and node passed the self-check on it (first-ring.ts, on a
+// GitHub runner after each edge build: no machine of ours, so none that is off holds builds back) and the cloud runs it
+// (its public /version names a fleetd commit that holds the build's, with every instance settled). A stale cloud never
+// holds everyone back: when the cloud's fleetd is more than 6 hours old, doesn't say, or hasn't taken the build 2 hours
+// after the self-check passed, the build passes without it and says so in `cloud`.
 //
 // The desktop app reads its feed on edge by its bucket (app/desktop/src/main/update-stage.ts): stage10-*.yml below 10,
 // stage50-*.yml below 50, latest-*.yml otherwise, and apps from before stages read latest. Each is the feed of the
@@ -214,7 +216,7 @@ export function feedBuild(r: Rollout, percent: number, now: number, hasFeed: (bu
 }
 
 /**
- * Something is still moving: a build fleetd's own hub passed waits on the first ring's gate, or one that passed hasn't
+ * Something is still moving: a build that passed the self-check waits on the cloud's half of the first ring's gate, or one that passed hasn't
  * reached everyone yet. The rollout workflow ticks on while it is (`rollout.ts moving`), since GitHub's schedule alone
  * can lag by hours.
  */
@@ -230,7 +232,7 @@ export function moving(r: Rollout, now: number): boolean {
 /** The release's notes: the newest builds, each with how far it got and its what's new. */
 export function releaseNotes(r: Rollout, now: number): string {
   const lines = [
-    "Every green build of main is a release, numbered 0.MINOR.PATCH. A build goes to fleetd's own hub and the cloud first, then to everyone in stages: " +
+    "Every green build of main is a release, numbered 0.MINOR.PATCH. A build goes to a throwaway workspace's self-check and the cloud first, then to everyone in stages: " +
       `${STAGES.map((s) => `${s.percent}%${s.afterMs === 0 ? "" : ` after ${s.afterMs / HOUR} h`}`).join(", ")}. ` +
       "Hubs on Update speed Steady take builds that have been out 2 days.",
     "",
@@ -244,7 +246,7 @@ export function releaseNotes(r: Rollout, now: number): string {
           ? "halted"
           : b.passedAt === undefined
             ? b.hubPassedAt === undefined
-              ? "on fleetd's own hub"
+              ? "in the first ring's self-check"
               : "waiting on the cloud"
             : b.urgentAt !== undefined
               ? "sent to everyone at once"
@@ -532,7 +534,7 @@ function flag(kind: "halt" | "pull" | "resume" | "pass" | "urgent", build: strin
       return b.haltedAt === undefined && b.pulledAt === undefined;
     },
   );
-  const words = { resume: "resumed", pass: "passed on fleetd's own hub", halt: "halted", pull: "pulled", urgent: "sent to everyone at once" } as const;
+  const words = { resume: "resumed", pass: "passed the first ring's self-check", halt: "halted", pull: "pulled", urgent: "sent to everyone at once" } as const;
   console.log(`${build}: ${words[kind]}`);
   return r;
 }

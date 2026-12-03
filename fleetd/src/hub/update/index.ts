@@ -39,7 +39,7 @@ import { checkedTo, channelOf, type Channel, Failure, type Feed, FLAVOUR, type F
 import { bucketOf, choose, type Choice, type Picker, parseSpeed, readRollout, type Rollout, rolloutId, type Speed } from "../../update/rollout.ts";
 import { HEALTH_WAIT_SECS, type Plan, readVerdict, type Verdict, WATCH_MAX_MS } from "../../update/finish.ts";
 import type { Service } from "../../update/service.ts";
-import { atLeast, buildNumber, isDayNumbered, versionCmp, versionLabel } from "../../update/version.ts";
+import { atLeast, isDayNumbered, versionCmp, versionLabel } from "../../update/version.ts";
 import { PROTOCOL as HOST_PROTOCOL } from "../../node/runner/host.ts";
 import { pause } from "../serve/every.ts";
 import { death } from "../leads/cut_off.ts";
@@ -213,8 +213,6 @@ export interface UpdatePorts {
   /** The leads' turns that ended since `mark()`, as `leadEnd` sorts them, and how many leads are mid-turn now: for the
    * self-check after an update. */
   leadTurns?: { mark(): number; since(mark: number): LeadTurns; working(): number };
-  /** fleetd's own hub tells the rollout its self-check passed on `build` (`ring: "first"`, settings' `reportTo`). */
-  reportPass?(repo: string, build: string): Promise<void>;
 }
 
 /** A node's answer to its hold. */
@@ -290,8 +288,9 @@ const hhmm = (ms: number) => {
 
 /**
  * `<hub home>/update/settings.json`, written by `hub_update_settings` (or a person); every field optional. `speed`
- * replaced the edge/stable `channel`, which still reads as its speed. `ring: "first"` is fleetd's own hub only: it takes
- * each build before everyone and, with `reportTo` (a GitHub repo), reports each one its self-check passed on there.
+ * replaced the edge/stable `channel`, which still reads as its speed. `ring: "first"` takes each build before everyone:
+ * the first ring's throwaway workspace (.github/release/first-ring.sh), whose run passes the build itself. With
+ * `reportTo` (a GitHub repo) a workspace also pulls phone updates whose error reports spike (hub/app_errors/pull.ts).
  */
 type Settings = { auto?: boolean; drainMinutes?: number; speed?: string; channel?: string; ring?: string; reportTo?: string };
 
@@ -315,8 +314,8 @@ export function pickerIn(dir: string, speed?: Speed): Picker {
   };
 }
 
-/** The repo fleetd's own hub reports to by the settings in `<hub home>/update` (`ring: "first"` with `reportTo`): its
- * passed builds, and the phone updates whose error reports spike (hub/app_errors/pull.ts). */
+/** The repo a workspace reports to by the settings in `<hub home>/update` (`ring: "first"` with `reportTo`): the phone
+ * updates whose error reports spike (hub/app_errors/pull.ts). */
 export function reportToIn(hubHome: string): string | undefined {
   const s = readSettings(join(hubHome, "update"));
   return s.ring === "first" && typeof s.reportTo === "string" && /^[\w.-]+\/[\w.-]+$/.test(s.reportTo) ? s.reportTo : undefined;
@@ -505,11 +504,6 @@ export class Updates {
   /** Who picks the build (rollout.ts): this hub's ring, the bucket of its rollout id, and its speed. */
   who(): Picker {
     return pickerIn(this.dir);
-  }
-
-  /** The repo fleetd's own hub reports its passed builds to, with `ring: "first"`. */
-  reportTo(): string | undefined {
-    return reportToIn(dirname(this.dir));
   }
 
   setSettings(auto: boolean | undefined, drainMinutes: number | undefined, speed?: Speed): UpdateSettings {
@@ -1264,7 +1258,6 @@ class Drive {
         if (this.stopped()) return;
         if (check.failed !== undefined) return this.rollBack(ports, hub.from, to, check.failed);
         this.setPart(undefined, "done", undefined, check.note === undefined ? v.message : `${v.message}; ${check.note}`);
-        this.reportPass(ports, to);
         return this.driveNodes(ports, to);
       }
       this.setPart(undefined, v.state, v.stage ?? undefined, v.message);
@@ -1351,17 +1344,6 @@ class Drive {
     } catch (e) {
       console.error(`update: the workspace couldn't restart onto ${versionLabel(from)}: ${(e as Error).message}`);
     }
-  }
-
-  /** fleetd's own hub tells the rollout its self-check passed on `to` (`ring: "first"`); a failure is only logged. */
-  private reportPass(ports: UpdatePorts, to: string): void {
-    const repo = this.u.reportTo();
-    const build = buildNumber(to);
-    if (repo === undefined || build === undefined || !ports.reportPass) return;
-    ports.reportPass(repo, build).then(
-      () => console.info(`update: told ${repo}'s rollout that ${build} passed here`),
-      (e: unknown) => console.warn(`update: couldn't tell ${repo}'s rollout that ${build} passed here: ${(e as Error).message}`),
-    );
   }
 
   /** The watcher's verdict on the hub's restart, waited for; without one, what this process runs says it. */

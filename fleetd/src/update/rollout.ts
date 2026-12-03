@@ -1,6 +1,6 @@
 // Which build a machine runs (D701): every green build of main is a release numbered 0.MINOR.PATCH (0.9.4,
-// release.version-scheme), and reaches machines in rings. fleetd's own hub takes each build first (ring `first`) and checks itself on it; once
-// that and the cloud passed (`passedAt`, .github/release/rollout.ts), the build goes to everyone in stages, each hub
+// release.version-scheme), and reaches machines in rings. A throwaway workspace takes each build first (ring `first`,
+// .github/release/first-ring.ts) and checks itself on it; once that and the cloud passed (`passedAt`, .github/release/rollout.ts), the build goes to everyone in stages, each hub
 // by the bucket its own id falls in: 10% at once, 50% after an hour, everyone after 3 hours. A hub on Update speed
 // Steady takes only builds that have been out 2 days and were never halted.
 //
@@ -32,7 +32,8 @@ export type RolloutBuild = {
   appVersion?: string;
   /** What's new since the build before, in plain words, one line per merged change. */
   notes?: string[];
-  /** fleetd's own hub updated to it and passed its self-check. */
+  /** The first ring's throwaway workspace updated to it and passed its self-check (first-ring.yml); the name is from
+   * when fleetd's own hub ran that check. */
   hubPassedAt?: string;
   /** How the cloud's check went, in words ("the cloud runs it", or why it was skipped). */
   cloud?: string;

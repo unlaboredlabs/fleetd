@@ -3,13 +3,13 @@
 # theirs (.github/release/phone-rollout.ts). GitHub's schedule alone lags by
 # hours on this repo, so the ticker also starts after each edge run and each flag, and ticks every 10 minutes for as
 # long as a build is still moving (waiting on the gate, or not yet at everyone), then ends; one ticker at a time.
-# fleetd's own hub starts it with `pass` once it passed its self-check on a build. Halting or pulling a build is one
+# first-ring.yml starts it with `pass` once a build passed the self-check on a throwaway workspace. Halting or pulling a build is one
 # command:
 #
 #   gh workflow run rollout.yml -R unlaboredlabs/fleetd -f action=halt -f build=0.9.4
 #
 # (action=pull sends everyone on the build back to the build before it; action=resume undoes either.) An urgent fix,
-# a security one, goes to everyone at once, without fleetd's own hub, the cloud or the stages: action=urgent (hubs on
+# a security one, goes to everyone at once, without the first ring, the cloud or the stages: action=urgent (hubs on
 # Update speed Steady still wait their 2 days). A phone update the same way, by its iOS update id: action=phone-halt,
 # phone-pull, phone-resume or phone-urgent with build=<update id>. With dry_run, a flag reads the rollout as it is,
 # says what each write would be and which feeds and stages would move, and changes nothing: a drill before launch

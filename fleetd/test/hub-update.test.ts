@@ -49,7 +49,6 @@ class Fake implements UpdatePorts {
   release?: Feed;
   buildFeed?: (build: string) => Feed;
   leadTurns?: UpdatePorts["leadTurns"];
-  reportPass?: UpdatePorts["reportPass"];
 
   constructor(dir: string, nodes: Partial<NodeFacts>[]) {
     require("node:fs").mkdirSync(dir, { recursive: true });
@@ -823,14 +822,12 @@ test("a lead's turn counts against a build unless its own error class is the pro
   expect(leadEnd("thread.interrupted", { endCause: "node_restarted" }, "m1")).toEqual({ end: "failed", why: "its machine's link dropped" });
 });
 
-test("fleetd's own workspace (ring first) tells the rollout each build its self-check passed on", async () => {
+test("the first ring's workspace (ring first) passes its self-check on a build and tells nobody: its run passes the build", async () => {
   const dir = join(home.dir, "ring");
   const fake = new Fake(dir, []);
   fake.version = "0.0.0-edge.202611231406.4+5877c50";
   const version = "0.9.4+20261124.5877c50";
   fake.published = [version, build];
-  const told: string[] = [];
-  fake.reportPass = async (repo, b) => void told.push(`${repo} ${b}`);
   require("node:fs").mkdirSync(join(dir, "update"), { recursive: true });
   writeFileSync(join(dir, "update", "settings.json"), JSON.stringify({ ring: "first", reportTo: "unlaboredlabs/fleetd" }));
   const u = updatesIn(dir, fake);
@@ -838,9 +835,11 @@ test("fleetd's own workspace (ring first) tells the rollout each build its self-
   await until(() => fake.plans.length === 1);
   writeFileSync(fake.plans[0]!.verdict, JSON.stringify({ state: "done", stage: null, message: "runs it" }));
   fake.version = version;
-  await updatesIn(dir, fake).resume();
-  await until(() => told.length === 1);
-  expect(told).toEqual(["unlaboredlabs/fleetd 0.9.4"]);
+  const after = updatesIn(dir, fake);
+  await after.resume();
+  await until(() => after.status()?.finishedAt !== undefined);
+  // What first-ring.ts judges: the run went to the build and the workspace's part is done.
+  expect(after.status()).toMatchObject({ to: version, parts: [{ part: "hub", state: "done" }] });
 });
 
 test("after `fleetd update` put a build in place by hand, its nodes still get that build's own files from the rollout", async () => {
