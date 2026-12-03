@@ -208,6 +208,7 @@ import m204 from "../hub/store/migrations/202612030531_chat_memory_lines.sql" wi
 import m205 from "../hub/store/migrations/202612030532_list_indexes.sql" with { type: "text" };
 import m206 from "../hub/store/migrations/202612030533_changes_in_train.sql" with { type: "text" };
 import m207 from "../hub/store/migrations/202612031000_attachment_sizes.sql" with { type: "text" };
+import m208 from "../hub/store/migrations/202612031900_artifact_seen.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -418,4 +419,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612030532_list_indexes", sql: m205 },
   { name: "202612030533_changes_in_train", sql: m206 },
   { name: "202612031000_attachment_sizes", sql: m207 },
+  { name: "202612031900_artifact_seen", sql: m208 },
 ];

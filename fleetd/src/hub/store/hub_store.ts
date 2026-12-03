@@ -91,6 +91,7 @@ export const MACHINE_TABLES = [
   "skill_versions",
   "skill_uses",
   "artifact_versions",
+  "artifact_seen",
   "browser_sessions",
   "screen_waits",
   "vault_deliveries",
@@ -447,6 +448,7 @@ export class HubStore {
         "skill_versions",
         "skill_uses",
         "artifact_versions",
+        "artifact_seen",
       ]) {
         conn.query(`DELETE FROM ${table} WHERE machine_id = ? AND project_id = ?`).run(r.machineId, r.projectId);
       }

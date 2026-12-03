@@ -191,6 +191,7 @@ export const REBUILT: Record<string, string> = {
 export const LEFT_OUT: Record<string, string> = {
   agent_keys: "keys and device sign-ins: people sign in again, agents get new keys",
   app_builds: "the phone app each device key last reported: it says so again when it links to the new workspace",
+  artifact_seen: "the version of each report an agent last read: it reads the newest again before it publishes",
   attachment_uploads: "uploads that hadn't finished; their pieces stay behind too",
   enroll_tokens: "open join codes for machines",
   hosted_removed: "which bots were told, once, that fleetd removed hosted sandboxes and local VMs",

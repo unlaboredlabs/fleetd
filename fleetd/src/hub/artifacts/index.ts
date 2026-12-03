@@ -5,6 +5,11 @@
 // card. The content is stored and served as written. A lead or task
 // reads one back with `artifact_read`, cut at ARTIFACT_READ_CAP: its own project's, or another bot's on this workspace
 // as `<bot>/<name>` (projects/across.ts says which).
+//
+// Two agents writing one report: each task's last read or publish of a name is kept in `artifact_seen`, and a task's
+// publish is refused while the name has a newer version than that one, so a version built from an older copy never
+// drops another agent's sections. The refusal names the newest version and who published it; the agent reads it,
+// merges, and publishes again. A first publish of a new name, and a lead's or a person's publish, are never refused.
 import type { Database } from "bun:sqlite";
 import type { ArtifactFormat, ArtifactSummary, ArtifactVersion, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -62,6 +67,39 @@ function keep(c: Database, r: ProjectRef, name: string, v: NewVersion): number {
     version - ARTIFACT_VERSIONS_KEPT,
   );
   return version;
+}
+
+/** The version of `name` task `taskId` last read or published: raised to `version`, never lowered by reading an older one. */
+function saw(c: Database, r: ProjectRef, name: string, taskId: string, version: number): void {
+  c.query(
+    `INSERT INTO artifact_seen (machine_id, project_id, name, task_id, version) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (machine_id, project_id, name, task_id) DO UPDATE SET version = max(version, excluded.version)`,
+  ).run(r.machineId, r.projectId, name, taskId, version);
+}
+
+/**
+ * Refuses task `taskId`'s publish of `name` when the name has a newer version than the one the task last read or
+ * published: publishing would drop that version's sections. A name with no version yet is never refused.
+ */
+function current(c: Database, r: ProjectRef, name: string, taskId: string): void {
+  const newest = c
+    .query<{ version: number; by_name: string }, [string, string, string]>(
+      "SELECT version, by_name FROM artifact_versions WHERE machine_id = ? AND project_id = ? AND name = ? ORDER BY version DESC LIMIT 1",
+    )
+    .get(r.machineId, r.projectId, name);
+  if (!newest) return;
+  const seen = c
+    .query<{ version: number }, [string, string, string, string]>(
+      "SELECT version FROM artifact_seen WHERE machine_id = ? AND project_id = ? AND name = ? AND task_id = ?",
+    )
+    .get(r.machineId, r.projectId, name, taskId)?.version;
+  if (seen !== undefined && seen >= newest.version) return;
+  const by = newest.by_name || "someone";
+  throw new ToolError(
+    "invalid",
+    `Not published: ${name} has version ${newest.version}, by ${by}, which you haven't read${seen === undefined ? "" : ` (you last saw version ${seen})`}. Publishing now would drop its sections.`,
+    `Read it with artifact_read (name ${name}), merge its sections into yours, and publish again.`,
+  );
 }
 
 /** The project's artifacts, each with its newest version, the newest published first. */
@@ -144,7 +182,13 @@ export function publish(hub: Hub, caller: LeadCaller, raw: LeadCall): Record<str
   const by = publisher(hub, caller);
   const atMs = nowMs(hub.clock);
   const content = call.content;
-  const version = hub.db.transaction((c) => keep(c, r, call.name, { title: call.title, format, by, content, atMs }));
+  const agent = caller.agent;
+  const version = hub.db.transaction((c) => {
+    if (agent.kind === "task") current(c, r, call.name, agent.taskId);
+    const v = keep(c, r, call.name, { title: call.title, format, by, content, atMs });
+    if (agent.kind === "task") saw(c, r, call.name, agent.taskId, v);
+    return v;
+  });
   const title = call.title;
   events(hub).append({
     at: isoMs(atMs),
@@ -204,6 +248,8 @@ export function read(hub: Hub, caller: LeadCaller, raw: LeadCall): Record<string
     );
   }
   if (other) logRead(hub, caller, r, name, { artifact: name, version: found.artifact.version });
+  const agent = caller.agent;
+  if (!other && agent.kind === "task") hub.db.transaction((c) => saw(c, r, name, agent.taskId, found.artifact.version));
   const { content, truncated } = cut(found.content, ARTIFACT_READ_CAP);
   return {
     name,

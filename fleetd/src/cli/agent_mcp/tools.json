@@ -1884,7 +1884,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Publish a report too long or rich for chat: Markdown (format md) or a whole HTML page (html). name: lowercase-hyphen words; title: what the human reads. Give content, or path (.html/.htm is html unless format says). It posts nothing in the chat: a link in a message, `[Title](artifact:name)` or `artifact:name@2`, shows it there as its card. The same name keeps a new version. HTML is sandboxed offline: inline every script, style, font, image (data: URLs).",
+   "description": "Publish a report too long or rich for chat: Markdown (format md) or a whole HTML page (html). name: lowercase-hyphen words; title: what the human reads. Give content, or path (.html/.htm is html unless format says). It posts nothing in the chat: a link in a message, `[Title](artifact:name)` or `artifact:name@2`, shows it there as its card. The same name keeps a new version; an agent's is refused while the name has a newer version than the one it last read or published: read that with artifact_read, merge its sections, publish again. HTML is sandboxed offline: inline every script, style, font, image (data: URLs).",
    "inputSchema": {
     "properties": {
      "content": {
