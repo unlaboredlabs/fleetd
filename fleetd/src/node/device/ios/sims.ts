@@ -24,9 +24,9 @@ import { simWaiting, type Simulators } from "./index.ts";
 import { cloneHome, Lent } from "./pool.ts";
 import { type Runner, runCommand } from "./screen.ts";
 import type { KeptScreen, SimScreens } from "./sim_screen.ts";
-import { binDir, iosDir, iosEnv, setDir, writeConfig } from "./wrapper.ts";
+import { binDir, iosDir, iosEnv, writeConfig } from "./wrapper.ts";
 import { foldable, Helpers, SimDevice, simctlControls, type DeviceState, type Shot } from "./controls.ts";
-import { isPlainIphone, type Runtime } from "./simctl.ts";
+import { isPlainIphone, type Runtime, type Simctl } from "./simctl.ts";
 import type { ScreenControl, SimModel, SimModels } from "../../../shared/contracts.ts";
 
 /** A simulator nobody sent a step for this long goes. */
@@ -54,6 +54,8 @@ type Kept = {
   /** Its device as fleetd last set it (controls.ts): a Duo's fold, the turn, light or dark. */
   state?: DeviceState;
   label?: string;
+  /** "default": the clone is in the default set. A node before kept its clones in its own set, which it can't take over. */
+  set?: "default";
 };
 
 export const heldPath = (home: string) => join(iosDir(home), "held.json");
@@ -277,18 +279,21 @@ export class MacSims {
   /**
    * Holds the Mac to its budget, at every sweep: the warm clone (or the one booting) goes while those held and being
    * lent fill the budget (the cap lowered, a person's simulator ahead of agents), and a simulator booted in the node's
-   * set that is none of fleetd's (a clone whose delete failed, one an ended task's node left, one another process booted
-   * there) is shut down and deleted once two sweeps in a row found it. A simulator an agent holds is never touched.
-   * What went, by udid.
+   * set, or one of the node's clones booted in the default set, that is none of fleetd's now (a clone whose delete
+   * failed, one an ended task's node left, one another process booted in the node's set) is shut down and deleted once
+   * two sweeps in a row found it. A simulator an agent holds is never touched, nor one in the default set that isn't
+   * the node's by name (a person's own, another node's). What went, by udid.
    */
   async enforce(): Promise<string[]> {
     if (this.simulators.pooled() > 0 && !this.simulators.room(this.simulators.pooled())) await this.simulators.shed();
-    let booted: string[];
+    const sets = new Map<string, Simctl>();
     try {
-      booted = (await this.simulators.simctl.devices()).filter((d) => d.state !== "Shutdown").map((d) => d.udid);
+      for (const d of await this.simulators.simctl.devices()) if (d.state !== "Shutdown") sets.set(d.udid, this.simulators.simctl);
+      for (const d of await this.simulators.clones.devices()) if (d.state !== "Shutdown" && this.simulators.mine(d)) sets.set(d.udid, this.simulators.clones);
     } catch {
       return [];
     }
+    const booted = [...sets.keys()];
     // Read after simctl answered, so a simulator lent meanwhile is known.
     const own = this.simulators.own();
     if (!own) {
@@ -301,7 +306,7 @@ export class MacSims {
     this.strays = new Set([...strays].filter((u) => !gone.includes(u)));
     for (const udid of gone) {
       console.warn(`${new Date().toISOString()} WARN an iOS simulator booted in the node's set that is none of fleetd's was shut down {"udid":${JSON.stringify(udid)}}`);
-      await new Lent(udid, cloneHome(this.home, udid), this.simulators.simctl).discard();
+      await new Lent(udid, cloneHome(this.home, udid), sets.get(udid)!).discard();
     }
     this.simulators.refill();
     return gone;
@@ -309,7 +314,7 @@ export class MacSims {
 
   /** A simulator's device controls, as fleetd last set them (`state`) when the node before held it. */
   private device(udid: string, device: string, runner: Runner, state?: DeviceState): SimDevice {
-    const dev = new SimDevice(udid, device, simctlControls(this.simulators.simctl, this.helpers, (args) => runCommand(runner, args), join(iosDir(this.home), "shots")));
+    const dev = new SimDevice(udid, device, simctlControls(this.simulators.clones, this.helpers, (args) => runCommand(runner, args), join(iosDir(this.home), "shots")));
     if (state) dev.state = state;
     return dev;
   }
@@ -330,6 +335,7 @@ export class MacSims {
       ...(screens.has(agent) ? { screen: screens.get(agent)! } : {}),
       state: h.dev.state,
       ...(h.label !== undefined ? { label: h.label } : {}),
+      ...(h.lent.simctl === this.simulators.clones ? { set: "default" as const } : {}),
     }));
     try {
       mkdirSync(iosDir(this.home), { recursive: true });
@@ -353,7 +359,7 @@ export class MacSims {
     }
     for (const k of kept) {
       if (this.held.has(k.agent)) continue;
-      const lent = new Lent(k.udid, k.home, this.simulators.simctl);
+      const lent = new Lent(k.udid, k.home, k.set === "default" ? this.simulators.clones : this.simulators.simctl);
       lent.runner = k.runner;
       lent.scale = k.scale;
       const runner = this.runner(k.agent, k.udid);
@@ -379,17 +385,20 @@ export class MacSims {
       }
     }
     const adopted = kept.filter((k) => this.held.get(k.agent)?.lent.udid === k.udid);
-    const left = await this.simulators.start(adopted.map((k) => k.udid));
+    // One in the node's own set (a node before this one lent it there) goes with the pool's start.
+    const left = await this.simulators.start(adopted.filter((k) => k.set === "default").map((k) => k.udid));
     let booted: Set<string> | string;
     try {
-      booted = new Set((await this.simulators.simctl.devices()).filter((d) => d.state === "Booted").map((d) => d.udid));
+      booted = new Set((await this.simulators.clones.devices()).filter((d) => d.state === "Booted").map((d) => d.udid));
     } catch (e) {
       booted = `simctl didn't list it: ${(e as Error).message}`;
     }
     let taken = 0;
     for (const k of adopted) {
       if (this.held.get(k.agent)?.lent.udid !== k.udid) continue;
-      const why = !left.has(k.udid)
+      const why = k.set !== "default"
+        ? "fleetd moved agents' simulators into Xcode's default set, where Instruments finds them"
+        : !left.has(k.udid)
         ? this.simulators.preparing()
           ? "the Mac is making its golden simulator again"
           : "this Mac isn't set up for iOS simulators any more"
@@ -487,7 +496,8 @@ export class MacSims {
 
   /**
    * What points a job's agent-device (and plain simctl) at the agent's simulator, while it holds one: the wrapper
-   * first on PATH, and for simctl its udid and the node's device set (`xcrun simctl --set "$FLEETD_MAC_SIM_SET" …`).
+   * first on PATH, and for simctl and xctrace its udid and its device set, the default set (`xcrun simctl --set
+   * "$FLEETD_MAC_SIM_SET" …`, `xcrun xctrace record --device "$FLEETD_MAC_SIM" …`).
    */
   env(agent: string, path?: string): [string, string][] | undefined {
     const held = this.held.get(agent);
@@ -497,7 +507,7 @@ export class MacSims {
       if (!existsSync(ended)) return undefined;
       return [["PATH", path ? `${endedBin(this.home)}:${path}` : endedBin(this.home)], ["FLEETD_MAC_SIM_ENDED", ended]];
     }
-    return [...iosEnv(this.home, simKey(agent), path), ["FLEETD_MAC_SIM", held.lent.udid], ["FLEETD_MAC_SIM_SET", setDir(this.home)]];
+    return [...iosEnv(this.home, simKey(agent), path), ["FLEETD_MAC_SIM", held.lent.udid], ["FLEETD_MAC_SIM_SET", held.lent.simctl.set]];
   }
 
   /** The simulators agents hold now, oldest first (the menu bar's activity). */

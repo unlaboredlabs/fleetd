@@ -372,9 +372,12 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
                                    the Mac (its files land in your folder there: mac pull them). It is your screen:
                                    the person can watch it live in Screens and take it over (agent-device refuses
                                    until they hand it back); it never uses the Mac's own screen. In
-                                   mac run, $FLEETD_MAC_SIM is its udid and $FLEETD_MAC_SIM_SET the device set plain
-                                   simctl needs: xcrun simctl --set "$FLEETD_MAC_SIM_SET" <command> "$FLEETD_MAC_SIM"
-                                   (a simulator you boot in that set yourself is shut down within two minutes)
+                                   mac run, $FLEETD_MAC_SIM is its udid and $FLEETD_MAC_SIM_SET its device set, Xcode's
+                                   default: xcrun simctl --set "$FLEETD_MAC_SIM_SET" <command> "$FLEETD_MAC_SIM".
+                                   Instruments profiles its app with any template (Time Profiler, Allocations): xcrun
+                                   xctrace record --template Allocations --device "$FLEETD_MAC_SIM" --attach <pid>
+                                   --time-limit 10s --output app.trace (simctl launch prints the pid), then
+                                   xcrun xctrace export --input app.trace --toc
   mac sim rotate left|right        turns it a quarter, its screenshots with it
   mac sim shake | home | lock      shakes it (an app's shake-to-undo), presses Home, presses the side button
   mac sim appearance [light|dark]  sets light or dark (no word: the other one)

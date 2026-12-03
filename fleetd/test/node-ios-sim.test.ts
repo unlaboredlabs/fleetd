@@ -49,7 +49,7 @@ async function job(agent: string, script: string): Promise<string> {
 }
 
 async function gone(simulators: Simulators, udid: string): Promise<void> {
-  while ((await simulators.simctl.devices()).some((d) => d.udid === udid)) await Bun.sleep(1_000);
+  while ((await simulators.clones.devices()).some((d) => d.udid === udid)) await Bun.sleep(1_000);
 }
 
 test.skipIf(!run)(
@@ -71,18 +71,20 @@ test.skipIf(!run)(
     console.info(`mac sim start, the pool's first clone: ${since(t)} (${lent.device})`);
     // One simulator at a time on GitHub's 3-vCPU Mac VM: draining the pool stops its refill; the lent clone stays.
     await simulators.shutdown();
-    expect((await simulators.simctl.devices()).find((d) => d.udid === lent.udid)?.state).toBe("Booted");
+    expect((await simulators.clones.devices()).find((d) => d.udid === lent.udid)?.state).toBe("Booted");
     // The pool had agent-device start the clone's XCTest runner, and its daemon keeps it up for the agent.
     const clone = sims.held.get("T1")!.lent;
     expect(clone.runner).toBe(true);
     expect(clone.runnerUp()).toBe(true);
 
     // The agent's jobs: agent-device is the iOS wrapper, its config names the clone and its commands go to the clone's
-    // own agent-device home, where that runner runs; plain simctl reaches the clone in the node's own set.
+    // own agent-device home, where that runner runs; plain simctl reaches the clone in the default set, and Instruments
+    // finds it there (xctrace looks nowhere else).
     expect((await job("T1", "command -v agent-device")).trim()).toBe(join(binDir(home), "agent-device"));
     expect(JSON.parse(readFileSync(simConfig(home, "T1"), "utf8"))).toEqual({ platform: "ios", udid: lent.udid });
     expect(readFileSync(join(sessionDir(home, simKey("T1")), LENT), "utf8")).toBe(clone.home);
     expect(await job("T1", 'xcrun simctl --set "$FLEETD_MAC_SIM_SET" list devices | grep "$FLEETD_MAC_SIM"')).toContain("(Booted)");
+    expect(await job("T1", 'xcrun xctrace list devices | grep "$FLEETD_MAC_SIM"')).toContain(lent.udid);
 
     t = performance.now();
     expect(sims.end("T1")).toBe(true);

@@ -1,8 +1,23 @@
-// Xcode's `simctl`, on the node's own device set: `xcrun simctl --set
-// <node home>/device/ios/set`. The simulators agents use live there, apart from a person's own in Xcode, so the node may
-// delete whatever it finds in it. The runtimes and device types are Xcode's, shared by every set.
+// Xcode's `simctl`, on one device set: `xcrun simctl --set <set>`. The node's golden simulator lives in its own set
+// (`<node home>/device/ios/set`), where the node may delete whatever it finds. The clones it lends agents live in
+// CoreSimulator's default set (`defaultSet`), the only one Instruments (`xcrun xctrace --device`) finds, beside a
+// person's own simulators: there the node touches only its own clones, by name (`cloneName`, `ownClone`). The runtimes
+// and device types are Xcode's, shared by every set.
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
+
+/** CoreSimulator's default device set: Xcode's, simctl's without `--set`, and the only set xctrace looks in. */
+export const defaultSet = () => join(homedir(), "Library/Developer/CoreSimulator/Devices");
+
+/** What names a node's clones in the default set, from its home: another node of the same Mac user (a dev build's)
+ * shares that set, and each touches only its own. */
+export const cloneTag = (home: string) => createHash("sha256").update(home).digest("hex").slice(0, 6);
+/** A new clone's name: `fleetd-<the node's tag>-<8 hex>`. */
+export const cloneName = (home: string, id: string) => `fleetd-${cloneTag(home)}-${id}`;
+/** Whether a simulator's name is one of the node's clones (`cloneName`): nothing else in the default set is its own. */
+export const ownClone = (home: string, name: string) => new RegExp(`^fleetd-${cloneTag(home)}-[0-9a-f]{8}$`).test(name);
 
 /** A simctl call that hangs (a wedged CoreSimulator) is given up after this; a boot waits longer. */
 export const CALL = 60_000;
@@ -121,7 +136,7 @@ export function udidOf(out: string): string | undefined {
   return udid.length === 36 && /^[0-9A-Fa-f-]+$/.test(udid) ? udid : undefined;
 }
 
-/** The node's simctl, on its device set. `xcrun` is Xcode's, or a test's stand-in. */
+/** simctl on the set `set`: the node's own, or the default set. `xcrun` is Xcode's, or a test's stand-in. */
 export class Simctl {
   /** Whether simctl has answered here: CoreSimulator is up, and a call gets its own bound. */
   private answered = false;
@@ -142,8 +157,9 @@ export class Simctl {
    * after `coldStart` when that is longer and simctl hasn't answered yet.
    */
   async run(args: string[], within = CALL): Promise<string> {
+    // The default set is CoreSimulator's to make.
     try {
-      mkdirSync(this.set, { recursive: true });
+      if (this.set !== defaultSet()) mkdirSync(this.set, { recursive: true });
     } catch (e) {
       throw new Error(`cannot make ${this.set}: ${(e as Error).message}`);
     }
@@ -190,9 +206,9 @@ export class Simctl {
     return udid;
   }
 
-  /** A copy of `source`, which must be shut down. */
-  async cloneDevice(source: string, name: string): Promise<string> {
-    const out = await this.run(["clone", source, name]);
+  /** A copy of `source`, which must be shut down; into the set `to` when given (simctl's destination set). */
+  async cloneDevice(source: string, name: string, to?: string): Promise<string> {
+    const out = await this.run(["clone", source, name, ...(to !== undefined && to !== this.set ? [to] : [])]);
     const udid = udidOf(out);
     if (!udid) throw new Error(`simctl clone printed no udid: ${out.trim()}`);
     return udid;
