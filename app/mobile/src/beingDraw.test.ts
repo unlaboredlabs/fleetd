@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { drawEveryMs, drawStep, glowDrawn } from "./beingDraw";
-import { BOT_PAINT, LARGE } from "./desktop";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { drawEveryMs, drawStep, glowDrawn, glowShadowOpacity } from "./beingDraw";
+import { BOT_PAINT, DIMMED, LARGE } from "./desktop";
 
 /** How many drawings `seconds` of frames at `hz` make. */
 const drawings = (hz: number, seconds: number, every: number): number => {
@@ -41,5 +43,26 @@ describe("a bot's glow", () => {
   it("is the eyes' layer shadow on iOS, off the main thread, and an SVG filter on Android", () => {
     expect(glowDrawn("ios", true, BOT_PAINT.blue.light.glowA)).toBe("shadow");
     expect(glowDrawn("android", true, BOT_PAINT.blue.light.glowA)).toBe("filter");
+  });
+
+  it("casts a shadow as strong as the filter's undimmed glow, whatever the eyes' dimming", () => {
+    const glowA = BOT_PAINT.blue.light.glowA;
+    expect(glowShadowOpacity(glowA, { glow: 1, dim: 0 })).toBeCloseTo(glowA);
+    // The shadow's opacity times the dimmed eyes' alpha is the glow's own.
+    for (const dim of [0.5, 1]) expect(glowShadowOpacity(glowA, { glow: 1, dim }) * (1 - DIMMED * dim)).toBeCloseTo(glowA);
+    expect(glowShadowOpacity(glowA, { glow: 0.5, dim: 0 })).toBeCloseTo(glowA / 2);
+    expect(glowShadowOpacity(0, { glow: 1, dim: 1 })).toBe(0);
+    for (const paint of Object.values(BOT_PAINT))
+      for (const theme of [paint.light, paint.dark]) expect(glowShadowOpacity(theme.glowA, { glow: 1, dim: 1 })).toBeLessThanOrEqual(1);
+  });
+
+  it("follows the paint as it changes: a bot's drawings read its glow from a shared value, not the first render's paint", () => {
+    // The bot's life keeps the first render's `settle`, which draws it as it comes to rest (with Reduce Motion on, at
+    // each change of state), so a paint read there from the render would be the one before a theme change or recolor.
+    const being = readFileSync(join(import.meta.dirname, "ui", "Being.tsx"), "utf8");
+    const draw = being.slice(being.indexOf("const draw = "), being.indexOf("const tick = "));
+    expect(draw).toContain("glowShadowOpacity(glowA.value, next)");
+    expect(draw).not.toMatch(/\bp\./u);
+    expect(being).toMatch(/useEffect\(\(\) => \{\s*glowA\.value = p\.glowA;/u);
   });
 });

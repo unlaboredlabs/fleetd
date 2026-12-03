@@ -15,7 +15,7 @@ import { Dimensions, Platform, View } from "react-native";
 import Animated, { runOnJS, runOnUI, useAnimatedProps, useAnimatedStyle, useFrameCallback, useSharedValue } from "react-native-reanimated";
 import Svg, { Defs, FeGaussianBlur, Filter, G, Path, type GProps, type PathProps } from "react-native-svg";
 import { advanceRig, BOT_BODIES, CROP, DIMMED, REACH, drawnAt, frameOf, LARGE, moment, newRig, paintOf, setRigState, shapeOf, type BotState, type Frame, type Rig } from "../desktop";
-import { drawEveryMs, drawStep, glowDrawn } from "../beingDraw";
+import { drawEveryMs, drawStep, glowDrawn, glowShadowOpacity } from "../beingDraw";
 import { useTheme } from "../theme";
 import { bringToLife, useAppShown, type Life } from "./beingLife";
 import { useReduceMotion } from "./motion";
@@ -25,12 +25,6 @@ const AnimatedPath = Animated.createAnimatedComponent(Path);
 
 /** A glow dimmer than this is drawn as none. */
 const GLOW_LIT = 0.01;
-/** The glow's shadow opacity in `f`: the shadow is cast by the eyes as drawn, dimmed, so it makes up for their dimming,
- * as strong as the filter's glow, which isn't dimmed. */
-const shadowOpacity = (glowA: number, f: Frame): number => {
-  "worklet";
-  return (glowA * f.glow) / (1 - DIMMED * f.dim);
-};
 /** The glow's blur, its standard deviation in points: what FeGaussianBlur's stdDeviation is on iOS, whatever the
  * viewBox, and a layer's shadowRadius. */
 const GLOW_BLUR = 2.4;
@@ -54,8 +48,11 @@ export function Being({ state, size, color, shape }: { state: BotState; size: nu
   const shown = useAppShown();
   const glow = glowDrawn(Platform.OS, first.glow && lit && shown, p.glowA);
   const litNow = useSharedValue(lit);
+  // The paint's glow, read by the drawings as they go: its life keeps the first render's `settle`, so a paint read from
+  // the render would be the first one (a mono bot's after the theme changes, a bot's before it was recolored).
+  const glowA = useSharedValue(p.glowA);
   // The glow's shadow opacity, set only as it changes (as it fades in or out), so a steady glow costs no work.
-  const shadowA = useSharedValue(shadowOpacity(p.glowA, firstFrame));
+  const shadowA = useSharedValue(glowShadowOpacity(p.glowA, firstFrame));
   const rig = useSharedValue<Rig>(first);
   const frame = useSharedValue<Frame>(firstFrame);
   const calm = useSharedValue(reduce);
@@ -72,7 +69,7 @@ export function Being({ state, size, color, shape }: { state: BotState; size: nu
     "worklet";
     const next = frameOf(r);
     frame.value = next;
-    const a = shadowOpacity(p.glowA, next);
+    const a = glowShadowOpacity(glowA.value, next);
     if (Math.abs(a - shadowA.value) > 0.002) shadowA.value = a;
     if (r.glow && next.glow > GLOW_LIT !== litNow.value) {
       litNow.value = next.glow > GLOW_LIT;
@@ -132,8 +129,9 @@ export function Being({ state, size, color, shape }: { state: BotState; size: nu
 
   // A new paint (another color, or the theme) glows as strong as it does, the bot moving or not.
   useEffect(() => {
-    shadowA.value = shadowOpacity(p.glowA, frame.value);
-  }, [p.glowA, shadowA, frame]);
+    glowA.value = p.glowA;
+    shadowA.value = glowShadowOpacity(p.glowA, frame.value);
+  }, [p.glowA, glowA, shadowA, frame]);
 
   // Reduce Motion turned on mid-loop: the same life runs on while the springs settle into the still pose.
   useEffect(() => {
