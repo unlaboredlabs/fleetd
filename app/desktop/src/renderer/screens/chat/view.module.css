@@ -6,6 +6,8 @@
    its top). */
 .screen {
   --pad: var(--space-4);
+  /* The space between turns: above a run of bubbles, and above and below a system line, which sits in it centred. */
+  --turn-gap: var(--space-4);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -181,7 +183,7 @@
   min-width: 0;
 }
 .messageHead {
-  padding-top: var(--space-4);
+  padding-top: var(--turn-gap);
 }
 /* Yours, on the right. */
 .mine {
@@ -481,6 +483,9 @@
 }
 .event.event {
   color: var(--quiet);
+}
+.quietRow.event {
+  padding-top: var(--turn-gap);
 }
 .event {
   display: flex;
@@ -976,4 +981,200 @@ span.changeUndo {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* A line that isn't a message, folded to a label (SystemLine.tsx): centred, quiet, the day label's size and weight,
+   what it is and its time; pressed, its content opens right under it and the label stays where it was. */
+.sys {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  max-width: calc(var(--measure) + 2 * var(--pad));
+  margin: 0 auto;
+  padding: var(--turn-gap) var(--pad) 0;
+}
+/* An answered request, in the message row that holds it: the turn's gap less the row's own top. */
+.message .sys {
+  align-self: stretch;
+  max-width: none;
+  margin: 0;
+  padding: calc(var(--turn-gap) - 3px) 0 0;
+}
+/* In an opened run, its entries' own gap. */
+.runEntry .sys {
+  padding-top: 0;
+}
+.sysLabel {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.01em;
+  color: var(--quiet);
+  cursor: pointer;
+  transition:
+    background-color 90ms ease-out,
+    color 90ms ease-out,
+    border-color 90ms ease-out;
+}
+.sysLabel:hover,
+.sysOpen > .sysLabel {
+  color: var(--text);
+}
+.sysLabel:hover {
+  background: var(--hover);
+}
+.sysLabel:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.sysWords {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sysDanger,
+.sysDanger:hover {
+  color: var(--danger);
+}
+.sysWarning,
+.sysWarning:hover {
+  color: var(--warning);
+}
+.sysTime {
+  flex: none;
+  font-family: var(--meta-font);
+  font-size: var(--meta-size);
+  font-weight: var(--weight-regular);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+/* Opened: the content in a quiet block a step off the surface, the measure of a line, its words left-aligned. */
+.sysBody {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: min(100%, 560px);
+  margin-top: 6px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--hover);
+  text-align: left;
+  color: var(--text);
+}
+/* A message or a card opened: the column's width, nothing around it. */
+.sysWide,
+.sysCard {
+  align-self: stretch;
+  width: auto;
+  max-width: none;
+  padding: 0;
+  background: none;
+}
+.sysCard {
+  margin-top: 6px;
+}
+.sysWide > .message {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+.sysText {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
+.sysText .changes {
+  padding-top: 0;
+}
+.sysActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.sysActions:empty {
+  display: none;
+}
+/* A run of lines folded into one label, opened: each with what it is and when, then its content. */
+.run {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-1);
+}
+.runEntry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.runEntry > .sysText {
+  max-width: min(100%, 560px);
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--hover);
+}
+.runEntry > .message {
+  align-self: stretch;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+.runHead {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0 2px;
+}
+
+/* An answered request's label, centred in the row that holds it. */
+.waitedBox:has(> .sys) {
+  align-self: stretch;
+}
+/* A run of lines: one centred line of labels, one per kind of line, a quiet dot between them. */
+.sysRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  row-gap: 2px;
+  max-width: 100%;
+}
+.sysRowPart {
+  display: inline-flex;
+  align-items: baseline;
+}
+.sysBody:not(.sysWide) > .run {
+  padding-top: 0;
+}
+.sysBody:not(.sysWide) .runEntry > .sysText {
+  padding: 0;
+  background: none;
+}
+.sysRow .sysLabel {
+  padding: 3px 6px;
+}
+.sysDot {
+  color: var(--faint);
+}
+.sysPressed {
+  color: var(--text);
+  background: var(--hover);
 }

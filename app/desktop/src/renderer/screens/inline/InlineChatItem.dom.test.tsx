@@ -198,7 +198,9 @@ describe("a first visit", () => {
     act(() => allow?.click());
     await settle();
     expect(hub.answers).toEqual([{ requestId: "Q50", decision: "approve" }]);
-    expect(host.textContent).toContain("Allowedduckduckgo.com");
+    // Folded to its label: only how it went; what it was about is its name.
+    expect(one("button[aria-expanded]").textContent).toBe("Allowed");
+    expect(one("[data-system-line]").getAttribute("aria-label")).toContain("duckduckgo.com");
   });
 });
 
@@ -218,7 +220,8 @@ describe("a failed answer", () => {
     await settle();
     expect(hub.answers).toHaveLength(2);
     expect(host.querySelector("[role=alert]")).toBeNull();
-    expect(host.textContent).toContain("ApprovedThe lead wanted to use Edit");
+    expect(one("button[aria-expanded]").textContent).toBe("Approved");
+    expect(one("[data-system-line]").getAttribute("aria-label")).toContain("The lead wanted to use Edit");
   });
 
   it("ends a wait that never answers, instead of spinning for ever", async () => {
@@ -282,10 +285,12 @@ describe("a secret save", () => {
 });
 
 describe("an answered item", () => {
-  it("is one line that opens back up to the whole card", async () => {
+  it("is folded to a label of how it went, with nothing of the card, that opens back up to the whole card", async () => {
     await render("Q5");
     const fold = one("button[aria-expanded]") as HTMLButtonElement;
-    expect(fold.textContent).toBe("Approved, ran in 12sClear the staging CDN cache; each purge is billed");
+    expect(fold.textContent).toBe("Approved, ran in 12s");
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(host.textContent).not.toContain("Clear the staging CDN cache");
     expect(host.textContent).not.toContain("purged 412 objects");
     await click(fold);
     expect(fold.getAttribute("aria-expanded")).toBe("true");
@@ -380,7 +385,8 @@ describe("a request the hub reopens", () => {
     await refetched();
     await click(button("Approve"));
     await settle();
-    expect(host.textContent).toContain("ApprovedThe lead wanted to use Edit");
+    expect(one("button[aria-expanded]").textContent).toBe("Approved");
+    expect(one("[data-system-line]").getAttribute("aria-label")).toContain("The lead wanted to use Edit");
 
     // The hub approved it, then reopened it: new evidence, no answeredAt.
     hub.requests.current = [request("Q10", "approved", undefined, "2026-10-19T10:31:00.000Z")];
@@ -478,12 +484,14 @@ describe("a request the hub reopens", () => {
     const hub = await render("Q10");
     await click(button("Approve"));
     await settle();
-    expect(host.textContent).toContain("ApprovedThe lead wanted to use Edit");
+    expect(one("button[aria-expanded]").textContent).toBe("Approved");
+    expect(one("[data-system-line]").getAttribute("aria-label")).toContain("The lead wanted to use Edit");
     act(() => {
       hub.send(updated("Q10", "approved"));
     });
     await refetched();
-    expect(host.textContent).toContain("ApprovedThe lead wanted to use Edit");
+    expect(one("button[aria-expanded]").textContent).toBe("Approved");
+    expect(one("[data-system-line]").getAttribute("aria-label")).toContain("The lead wanted to use Edit");
     expect(has("Approve")).toBe(false);
   });
 
@@ -547,10 +555,11 @@ describe("an integration's approval", () => {
     await settle();
     expect(hub.answers).toEqual([{ requestId: "Q13", decision: "approve" }]);
   });
-  it("folds, once answered, to what was decided and who said so when", async () => {
+  it("folds, once answered, to what was decided, and names who said so when", async () => {
     await render("Q14");
     const fold = one("button[aria-expanded]") as HTMLButtonElement;
-    expect(fold.textContent).toMatch(/^Approved: a send· you approved at \d\d:\d\d$/u);
+    expect(fold.textContent).toBe("Approved: a send");
+    expect(one("[data-system-line]").getAttribute("aria-label")).toMatch(/you approved at \d\d:\d\d/u);
   });
 });
 
@@ -580,9 +589,9 @@ describe("a lead's proposal for a new bot", () => {
   });
   it("folds, once answered, to what was decided", async () => {
     const hub = await render("Q43");
-    expect(one("button[aria-expanded]").textContent).toMatch(/^Approved: a new bot· you approved at /u);
+    expect(one("button[aria-expanded]").textContent).toBe("Approved: a new bot");
     await hub.show("Q44");
-    expect(one("button[aria-expanded]").textContent).toMatch(/^Declined: a new bot· you said no at /u);
+    expect(one("button[aria-expanded]").textContent).toBe("Declined: a new bot");
     await hub.show("Q45");
     expect(one("button[aria-expanded]").textContent).toMatch(/^Approved, not created/u);
   });

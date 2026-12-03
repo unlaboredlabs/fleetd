@@ -1,7 +1,6 @@
 // The nightly cleanup's "Cleanup kept 6 worktrees with unsaved work" line: one summary, like the memory refresh's,
 // which opens to each worktree it kept: its task's title, what only it holds, and its path to copy, so the person can
 // push or delete that work and let the next cleanup remove it.
-import { ChevronDown, ChevronRight } from "lucide-react";
 import { useState } from "react";
 import type { ChatMessage, KeptWorktree, WorktreesKept } from "../../../shared/contracts";
 import { Button, copyText, cx, Text } from "../../ui";
@@ -27,30 +26,21 @@ function Kept({ item, projectMachine }: { item: KeptWorktree; projectMachine: st
   );
 }
 
-export function KeptWorktrees({ message, kept, at }: { message: ChatMessage; kept: WorktreesKept; at: string }) {
-  const [shown, setShown] = useState(false);
-  const Chevron = shown ? ChevronDown : ChevronRight;
+/** The cleanup's line, opened: each worktree it kept, with its path to copy. */
+export function KeptBody({ message, kept }: { message: ChatMessage; kept: WorktreesKept }) {
   return (
-    <div data-entry="worktrees-kept">
-      <div className={s.event}>
-        <button type="button" className={s.disclosure} aria-expanded={shown} onClick={() => setShown((o) => !o)}>
-          <Chevron className={s.chevron} aria-hidden />
-          <Text size="xs" tone="inherit">
-            {message.text}
-          </Text>
-        </button>
-        <span className={s.eventTime}>{at}</span>
+    <div data-entry="worktrees-kept" className={s.sysText}>
+      <Text size="sm" tone="quiet">
+        {message.text}
+      </Text>
+      <div role="list" aria-label="Worktrees kept" className={cx(s.changes, s.keptList)}>
+        {kept.items.map((item) => (
+          <Kept key={`${item.machineId}:${item.path}`} item={item} projectMachine={message.projectRef.machineId} />
+        ))}
+        <Text size="xs" tone="quiet">
+          Push or delete that work and the next cleanup removes the worktree.
+        </Text>
       </div>
-      {shown ? (
-        <div role="list" aria-label="Worktrees kept" className={cx(s.changes, s.keptList)}>
-          {kept.items.map((item) => (
-            <Kept key={`${item.machineId}:${item.path}`} item={item} projectMachine={message.projectRef.machineId} />
-          ))}
-          <Text size="xs" tone="quiet">
-            Push or delete that work and the next cleanup removes the worktree.
-          </Text>
-        </div>
-      ) : null}
     </div>
   );
 }

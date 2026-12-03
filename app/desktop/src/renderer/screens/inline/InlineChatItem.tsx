@@ -4,11 +4,10 @@
 // re-emits its chat.message; the only state here is what the person just did, until the hub's next read of it.
 // Once answered, an item folds to one line that opens back up to the whole card.
 import { ChevronDown, ChevronRight, Eye, EyeOff, KeyRound } from "lucide-react";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { ChatItem, CommandApprovalItem, Machine, SecretRequestItem, SecureInput, SignInField, SignInForm, ToolPreview } from "../../../shared/contracts";
-import { marked } from "../../../shared/hidden";
 import type { HubError } from "../../../shared/hub";
-import { Button, Checkbox, Code, cx, Dialog, Field, InlineCode, Input, Text, Truncate } from "../../ui";
+import { Button, Checkbox, Code, cx, Dialog, Field, InlineCode, Input, Text } from "../../ui";
 import { useData, useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
 import { Exact, HiddenWarning, marks } from "./Exact";
 import { patchLocal, useLocal, type Failed } from "./local";
@@ -37,6 +36,7 @@ import {
   type Outcome,
 } from "./request";
 import s from "./InlineChatItem.module.css";
+import v from "../chat/view.module.css";
 
 /** Machines with the live feed's status, which is newer than the snapshot's. */
 const useMachines = (): Readonly<Record<string, Machine>> => {
@@ -119,6 +119,12 @@ const useSent = <T extends { readonly state: string }>(key: string, item: T, rea
   };
 };
 
+/**
+ * Opened from a label already (a run's line of labels, screens/chat/SystemLine.tsx): an answered item shows its card
+ * at once, with no label of its own to press a second time.
+ */
+export const OpenedFromLabel = createContext(false);
+
 /** Every request the hub holds, newest first; one read shared by all the items, refetched on request.* events. */
 const REQUESTS = { limit: 100 } as const;
 
@@ -146,32 +152,20 @@ function OfflineLine({ text }: { text: string }) {
   );
 }
 
-/** An answered item's one line: what happened, then what it was about; a click opens the whole card. */
-/** `site`: the real domain a secure input fills on, shown as written beside the name the lead gave it. */
-function Folded({ outcome, about, site, open, onToggle, focus, onFocused }: { outcome: Outcome; about: string; site?: string | undefined; open: boolean; onToggle: () => void; focus: boolean; onFocused: () => void }) {
+/**
+ * An answered item, folded: a centred label saying how it went ("Secret saved", "Request withdrawn"), with nothing of
+ * what it was about and no chevron; a click opens the whole card under it.
+ */
+function Folded({ outcome, open, onToggle, focus, onFocused }: { outcome: Outcome; open: boolean; onToggle: () => void; focus: boolean; onFocused: () => void }) {
   const button = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!focus) return;
     button.current?.focus();
     onFocused();
   }, [focus, onFocused]);
-  const Icon = open ? ChevronDown : ChevronRight;
   return (
-    <button ref={button} type="button" className={s.fold} aria-expanded={open} onClick={onToggle}>
-      <Icon className={s.chevron} aria-hidden />
-      <Text size="sm" tone={outcome.tone} className={cx(s.foldOutcome)}>
-        {outcome.text}
-      </Text>
-      <Truncate size="sm" tone="quiet" expand="none" className={cx(s.foldAbout)}>
-        {marked(about)}
-      </Truncate>
-      {site === undefined ? null : (
-        <span className={s.foldSite}>
-          <InlineCode>
-            <Exact text={site} ltr />
-          </InlineCode>
-        </span>
-      )}
+    <button ref={button} type="button" className={cx(v.sysLabel, outcome.tone === "danger" && v.sysDanger, outcome.tone === "warning" && v.sysWarning)} aria-expanded={open} onClick={onToggle}>
+      <span className={v.sysWords}>{outcome.text}</span>
     </button>
   );
 }
@@ -225,6 +219,7 @@ function Shell({
   onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
   children: ReactNode;
 }) {
+  const opened = useContext(OpenedFromLabel);
   if (outcome === undefined) {
     return (
       // Focusable from script (a jump to what the lead waits on), not a tab stop of its own: Tab reaches its controls.
@@ -233,10 +228,16 @@ function Shell({
       </section>
     );
   }
+  if (opened)
+    return (
+      <section ref={ref} className={cx(s.item, v.sysCard)} data-request={requestId} aria-label={`${label}: ${about}${site === undefined ? "" : ` (${site})`}`}>
+        {children}
+      </section>
+    );
   return (
-    <section ref={ref} className={s.answered} data-request={requestId} aria-label={label}>
-      <Folded outcome={outcome} about={about} site={site} open={open} onToggle={onToggle} focus={refocus} onFocused={onFocused} />
-      {open ? <div className={s.item}>{children}</div> : null}
+    <section ref={ref} className={cx(s.answered, v.sys, open && v.sysOpen)} data-request={requestId} data-system-line="" aria-label={`${label}: ${about}${site === undefined ? "" : ` (${site})`}`}>
+      <Folded outcome={outcome} open={open} onToggle={onToggle} focus={refocus} onFocused={onFocused} />
+      {open ? <div className={cx(s.item, v.sysCard)}>{children}</div> : null}
     </section>
   );
 }

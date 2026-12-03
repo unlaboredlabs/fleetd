@@ -185,3 +185,48 @@ export function RefreshedChanges({ project, message, refreshed, at }: { project:
     </div>
   );
 }
+
+/**
+ * A "Memory tidied" line, opened: Undo all while two or more can be undone, or any the line doesn't list, then each
+ * change it lists, with its Undo, then how many more it made.
+ */
+export function RefreshedBody({ project, message, refreshed }: { project: ProjectRef; message: ChatMessage; refreshed: MemoryRefreshed }) {
+  const { busy, failed, undo } = useUndo(project, message);
+  const total = refreshed.total ?? refreshed.items.length;
+  const unlisted = total - refreshed.items.length;
+  const listedOpen = refreshed.items.filter((i) => !i.undone).length;
+  // The changes past what the line lists can still be undone, all together, until the hub counts them undone.
+  const open = total - (refreshed.undone ?? refreshed.items.length - listedOpen);
+  return (
+    <div data-entry="memory-refreshed" className={s.sysText}>
+      <Text size="sm" tone="quiet">
+        {tidied(message.text, refreshed)}
+      </Text>
+      {failed ? (
+        <Text size="xs" tone="danger">
+          {failed}
+        </Text>
+      ) : null}
+      <div role="list" aria-label="Memory changes" className={s.changes}>
+        {refreshed.items.map((item, n) => (
+          <Change key={n} item={item} busy={busy} onUndo={() => undo(n)} />
+        ))}
+        {unlisted > 0 ? (
+          <div role="listitem" className={s.change}>
+            <span className={s.changeKind} />
+            <Text size="xs" tone="quiet">
+              and {unlisted} more
+            </Text>
+          </div>
+        ) : null}
+      </div>
+      {open > 1 || open > listedOpen ? (
+        <div className={s.sysActions}>
+          <Button size="sm" variant="link" disabled={busy} onClick={() => undo()}>
+            Undo all
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}

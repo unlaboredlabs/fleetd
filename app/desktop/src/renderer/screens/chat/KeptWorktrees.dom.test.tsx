@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, WorktreesKept } from "../../../shared/contracts";
 import { UiProvider } from "../../ui";
-import { KeptWorktrees } from "./KeptWorktrees";
+import { EventBody, SystemLine } from "./SystemLine";
+import { eventLabel } from "./systemLines";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -44,11 +45,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// Whether a line is open outlives its row, by id: each test's line is a new one.
+let n = 0;
 const render = async () => {
+  n += 1;
   await act(async () => {
     root.render(
       <UiProvider>
-        <KeptWorktrees message={message} kept={kept} at="05:00" />
+        <SystemLine id={`kept-${String(n)}`} label={eventLabel(message)?.label ?? ""} at="05:00" entry="worktrees-kept">
+          <EventBody project={project} message={message} />
+        </SystemLine>
       </UiProvider>,
     );
     await Promise.resolve();
@@ -67,12 +73,12 @@ const summary = () => document.querySelector("button[aria-expanded]");
 const rows = () => [...document.querySelectorAll('[role="listitem"]')];
 
 describe("the Cleanup kept line", () => {
-  it("is one folded summary line", async () => {
+  it("is folded to a label that says what it is, with its time", async () => {
     await render();
-    expect(summary()?.textContent).toBe("Cleanup kept 2 worktrees with unsaved work");
+    expect(summary()?.textContent).toBe("Kept 2 worktrees05:00");
     expect(summary()?.getAttribute("aria-expanded")).toBe("false");
     expect(rows()).toHaveLength(0);
-    expect(host.textContent).toContain("05:00");
+    expect(host.textContent).not.toContain("Cleanup kept");
   });
 
   it("opens to each worktree's title, what is unsaved and its path, without task ids", async () => {

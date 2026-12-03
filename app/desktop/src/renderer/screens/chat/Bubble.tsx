@@ -4,7 +4,7 @@
 // lead's, Reply; right-clicking one copies it, and on the lead's replies to it too. A reply of yours
 // shows the bubble it answers above it, and a lead's bubble the message of yours it answers, when the hub says so. A text
 // between this bot's lead and another's is one quiet row ("To Shop", its first words) that opens to the whole text.
-import { Check, ChevronDown, ChevronRight, Paperclip, Pin, PinOff, Reply, Send, Tag } from "lucide-react";
+import { Check, Paperclip, Pin, PinOff, Reply, Send, Tag } from "lucide-react";
 import { lazy, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { AttachmentRef, ChatAnswers, ChatClosed } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
@@ -33,7 +33,7 @@ import { Block } from "./blocks/Block";
 import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
 import { MessageReceipt, ReceiptMarkView } from "./Composer";
 import { shortClock } from "./format";
-import { authorLabel, ENTER_MS, isMineRow, leadTextLabel, viaOf, type Arrival, type Row } from "./model";
+import { authorLabel, ENTER_MS, isMineRow, viaOf, type Arrival, type Row } from "./model";
 import { Picture } from "./picture";
 import { plainText } from "./plain";
 import { useLooked } from "./looked";
@@ -285,22 +285,6 @@ function BubbleLine(props: {
 }
 
 /**
- * The lead texts opened in this window, by message id: a row the list drops and mounts again stays as it was. Nothing
- * is kept past the window; every text starts collapsed.
- */
-const openTexts = new Set<string>();
-
-function useOpenText(id: string): [boolean, () => void] {
-  const [open, setOpen] = useState(() => openTexts.has(id));
-  const toggle = () => {
-    if (open) openTexts.delete(id);
-    else openTexts.add(id);
-    setOpen(!open);
-  };
-  return [open, toggle];
-}
-
-/**
  * The message of yours a lead bubble answers, quoted small above it, after its writer's first name where the hub gives
  * one (a chat more than one person writes in); pressed, the chat goes to it.
  */
@@ -348,10 +332,6 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
   const chatPictures = useContext(ChatShotsContext);
   const via = viaOf(i);
   const [viewing, setViewing] = useState<string | undefined>(undefined);
-  // A text between this bot's lead and another's: one row until opened.
-  const leadText = r.history ? undefined : leadTextLabel(i.message);
-  const [open, toggle] = useOpenText(i.id);
-  const folded = leadText !== undefined && !open;
   return (
     <ImageViewerContext.Provider value={shots.length > 0 ? setViewing : undefined}>
       <div
@@ -362,17 +342,7 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
         data-mine={mine ? "" : undefined}
         data-glide="row"
       >
-        {leadText !== undefined ? (
-          <button type="button" className={cx(s.disclosure, s.leadText)} aria-expanded={open} onClick={toggle} data-lead-text="">
-            {open ? <ChevronDown className={s.chevron} aria-hidden /> : <ChevronRight className={s.chevron} aria-hidden />}
-            <span className={s.leadTextWho}>{leadText}</span>
-            {folded ? (
-              <Truncate size="xs" tone="inherit" expand="none" className={s.leadTextFirst}>
-                {quoteOf(i.text) || i.attachments[0]?.name || ""}
-              </Truncate>
-            ) : null}
-          </button>
-        ) : r.tag !== undefined || (tags !== undefined && r.head && !mine && i.author !== "lead") ? (
+        {r.tag !== undefined || (tags !== undefined && r.head && !mine && i.author !== "lead") ? (
           // A tagged chat's names sit as its tags do, level with the bubbles' words.
           <TagLine by={r.head && !mine && i.author !== "lead" ? (r.by ?? authorLabel(i)) : undefined} tag={r.tag ?? {}} mine={mine} from={i.id} />
         ) : r.head && !mine && i.author !== "lead" ? (
@@ -390,7 +360,7 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
           </button>
         ) : null}
         {/* Streaming, nothing yet: the bot stands in the reply's place saying it writes (WakeRow.tsx), never dots. */}
-        {typing || folded ? null : (
+        {typing ? null : (
           bubbles.map((b, n) => {
             // A message about several orders: a bubble whose order isn't the one before it says which, as a run would.
             const own = n > 0 && tags?.named === true ? partAbout(i, b.key) : undefined;
@@ -422,7 +392,7 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
             ];
           })
         )}
-        {files && actions !== undefined && !folded ? (
+        {files && actions !== undefined ? (
           <div className={cx(s.attachments, tail.className)} style={tail.style}>
             {i.attachments.map((a) => (
               <Attachment key={a.attachmentId} project={actions.project} file={a} />

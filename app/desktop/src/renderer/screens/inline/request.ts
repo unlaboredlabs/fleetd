@@ -161,7 +161,7 @@ export const secretOutcome = (item: SecretRequestItem): Outcome | undefined => {
   }
   if (item.state === "stored") return { tone: "success", text: item.secureInput === undefined ? "Secret saved" : "Entered and filled in" };
   // Withdrawn by a person (sign_in_dismiss), else by its agent or the workspace once nobody needed it.
-  if (item.state === "withdrawn") return { tone: "quiet", text: item.by?.startsWith("human:") === true ? "Dismissed" : "Not needed any more" };
+  if (item.state === "withdrawn") return { tone: "quiet", text: item.by?.startsWith("human:") === true ? "Dismissed" : "Request withdrawn" };
   if (item.state === "open") return undefined;
   return NEWER;
 };

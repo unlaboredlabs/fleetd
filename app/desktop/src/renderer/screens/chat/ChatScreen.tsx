@@ -28,6 +28,7 @@ import { Island } from "./Island";
 import { useScreenTimes, withScreens } from "./screenRows";
 import { useChatData } from "./data";
 import { EmptyChat } from "./EmptyChat";
+import { foldRuns } from "./systemLines";
 import { arrivalsOf, chatRows, heldLabel, isMine, keepRows, rowIndexOf, type Arrivals, type Row } from "./model";
 import { ChatComposer } from "./Composer";
 import { stopFailed } from "./composerModel";
@@ -155,8 +156,10 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const { times: screenTimes, asking: screenAsks } = useScreenTimes(project);
   const older = view?.hasOlder === true;
   const windowedRows = view?.window?.hasNewer === true;
+  // A run of lines that aren't messages folds into one row here, so every index into the rows (where it opens, the
+  // list's) counts the rows as drawn.
   const rows = useMemo(
-    () => (next.rows === undefined || lens !== undefined ? next.rows : withScreens(next.rows, screenTimes, { hasOlder: older, newer: windowedRows })),
+    () => (next.rows === undefined ? undefined : foldRuns(lens !== undefined ? next.rows : withScreens(next.rows, screenTimes, { hasOlder: older, newer: windowedRows }))),
     [next.rows, lens, screenTimes, older, windowedRows],
   );
   // The chat's first rows are what the app opened on: what waits for them (Settings' chunk, the web's side panel) may
