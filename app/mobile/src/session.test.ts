@@ -6,7 +6,7 @@ import { memoryPins } from "./pins";
 import { controlOf, PageTouches } from "./screen";
 import { memorySections } from "./sections";
 import { CACHE_LATER_MS, CACHE_SAVE_MS, FILES_KEPT, Session, type SessionOptions } from "./session";
-import { CHATS_KEPT } from "./store";
+import { CHATS_KEPT, LATEST, WARM } from "./store";
 
 const REF = { machineId: "m1", projectId: "inbox" };
 const KEY = "m1/inbox";
@@ -1128,5 +1128,38 @@ describe("Long use on a busy workspace", () => {
     session.stop();
     await flush();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("Warm chats", () => {
+  const reads = (hub: ReturnType<typeof setup>["hub"], projectId: string) =>
+    hub
+      .sentOf("call")
+      .filter((c) => (c.tool === "chat_history" || c.tool === "browser_sessions") && (c.input as { projectRef: { projectId: string } }).projectRef.projectId === projectId)
+      .map((c) => [c.tool, (c.input as { limit: number }).limit]);
+
+  it("reads a chat the list shows a screenful deep with its screens, after the list's own reads, once a launch", async () => {
+    // Opening it then draws a whole screen of it, cards in place, from its first frame, not its newest few with the
+    // rest coming in above them (seen on the Duo: 3 messages under an empty pane for 120 ms, then the rest).
+    const { hub, session } = setup();
+    session.warm(["m1/shop"]);
+    await flush();
+    // The list's own read of its newest few comes first.
+    expect(reads(hub, "shop")).toEqual([["chat_history", LATEST]]);
+    for (const c of hub.sentOf("call").filter((c) => c.tool === "chat_history")) hub.link.frame({ t: "result", id: c.id, output: page([message(1, "hi"), message(2, "there")]) });
+    await flush();
+    expect(reads(hub, "shop")).toEqual([
+      ["chat_history", LATEST],
+      ["chat_history", WARM],
+      ["browser_sessions", 20],
+    ]);
+    hub.answer("browser_sessions", { sessions: [] });
+    hub.answer("chat_history", page(Array.from({ length: WARM + 5 }, (_, i) => message(i + 1, `line ${String(i + 1)}`)).slice(-WARM)));
+    await flush();
+    expect(session.state.latest["m1/shop"]).toHaveLength(WARM);
+    expect(session.state.screens["m1/shop"]).toEqual([]);
+    session.warm(["m1/shop"]);
+    await flush();
+    expect(reads(hub, "shop")).toHaveLength(3);
   });
 });

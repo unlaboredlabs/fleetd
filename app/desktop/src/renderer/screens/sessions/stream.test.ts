@@ -2,7 +2,7 @@
 // rest come a few at a time, in order, and what plays is only ever what has come from the start.
 import { describe, expect, it } from "vitest";
 import type { Call } from "../../../shared/contracts";
-import { AT_ONCE, PIECE_BYTES, streamOf, VideoStream } from "./stream";
+import { AT_ONCE, PIECE_BYTES, RETRY_MS, streamOf, VideoStream } from "./stream";
 
 if (!("fromBase64" in Uint8Array)) {
   Object.defineProperty(Uint8Array, "fromBase64", { value: (b64: string) => new Uint8Array(Buffer.from(b64, "base64")), configurable: true });
@@ -97,12 +97,86 @@ describe("a recording's video as it comes", () => {
     expect(seen.length).toBeLessThan(10);
   });
 
-  it("says so when a piece can't be read, and a new stream asks again", async () => {
-    const call = (() => Promise.resolve({ ok: false, error: { code: "failed", message: "fleetd could not read B1's recording." } })) as unknown as Call;
-    const stream = streamOf(call, "B1", "video_mp4");
+  it("asks a piece whose read fails again a few times, then says so, plays what came, and asks again from it on a retry", async () => {
+    const file = bytes(PIECE_BYTES * 3 + 9);
+    // Each read answered at once; those of the second piece fail until `healed`.
+    let healed = false;
+    const asked: number[] = [];
+    const call = ((_tool: string, input: { offset?: number }) => {
+      const offset = input.offset ?? 0;
+      asked.push(offset);
+      if (offset === PIECE_BYTES && !healed) return Promise.reject(new Error("The workspace didn't answer."));
+      const end = Math.min(file.length, offset + PIECE_BYTES);
+      return Promise.resolve({ ok: true, output: { dataB64: b64(file.subarray(offset, end)), bytes: file.length, done: end >= file.length } });
+    }) as unknown as Call;
+    const waited: number[] = [];
+    const stream = new VideoStream(call, "B1", "video_mp4", 1, (ms) => {
+      waited.push(ms);
+      return Promise.resolve();
+    });
+    stream.rest();
+    for (let i = 0; i < 5; i++) await settle();
+    expect(asked.filter((x) => x === PIECE_BYTES)).toHaveLength(1 + RETRY_MS.length);
+    expect(waited).toEqual(RETRY_MS);
+    expect(stream.read().failed).toBe("The workspace didn't answer.");
+    // What came before it still plays; nothing after it was asked.
+    expect(stream.read().file.length).toBe(PIECE_BYTES);
+    expect(asked).not.toContain(PIECE_BYTES * 2);
+    healed = true;
+    stream.read().retry?.();
+    expect(stream.read().failed).toBeUndefined();
+    for (let i = 0; i < 5; i++) await settle();
+    expect(stream.read().done).toBe(true);
+    expect(Buffer.compare(stream.read().file, file)).toBe(0);
+    // The first piece was never asked again.
+    expect(asked.filter((x) => x === 0)).toHaveLength(1);
+  });
+
+  it("reads on past a read that fails once", async () => {
+    const file = bytes(PIECE_BYTES + 9);
+    let failures = 1;
+    const call = ((_tool: string, input: { offset?: number }) => {
+      const offset = input.offset ?? 0;
+      if (failures-- > 0) return Promise.resolve({ ok: false, error: { code: "failed", message: "busy" } });
+      const end = Math.min(file.length, offset + PIECE_BYTES);
+      return Promise.resolve({ ok: true, output: { dataB64: b64(file.subarray(offset, end)), bytes: file.length, done: end >= file.length } });
+    }) as unknown as Call;
+    const stream = new VideoStream(call, "B1", "video_mp4", AT_ONCE, () => Promise.resolve());
+    stream.rest();
+    for (let i = 0; i < 5; i++) await settle();
+    expect(stream.read().failed).toBeUndefined();
+    expect(stream.read().done).toBe(true);
+  });
+
+  it("asks a first piece that failed again when a view opens it again", async () => {
+    let fail = true;
+    const call = (() =>
+      Promise.resolve(fail ? { ok: false, error: { code: "failed", message: "fleetd could not read B1's recording." } } : { ok: true, output: { dataB64: b64(bytes(10)), bytes: 10, done: true } })) as unknown as Call;
+    const stream = new VideoStream(call, "B1", "video_mp4", AT_ONCE, () => Promise.resolve());
     await stream.first();
     expect(stream.read().failed).toBe("fleetd could not read B1's recording.");
-    expect(streamOf(call, "B1", "video_mp4")).not.toBe(stream);
+    expect(stream.read().file.length).toBe(0);
+    fail = false;
+    stream.read().retry?.();
+    await stream.first();
+    expect(stream.read().failed).toBeUndefined();
+    expect(stream.read().done).toBe(true);
+  });
+
+  it("holds only the first piece for a card's picture, and the whole file's room once the rest is wanted, as the same recording", async () => {
+    const file = bytes(PIECE_BYTES * 40);
+    const { call, asked } = hub(file);
+    const stream = new VideoStream(call, "B1", "video_mp4");
+    const source = stream.read().source;
+    const first = stream.first();
+    asked[0]?.answer();
+    await first;
+    expect(stream.size()).toBe(PIECE_BYTES);
+    stream.rest();
+    await settle();
+    expect(stream.size()).toBe(file.length);
+    expect(stream.read().source).toBe(source);
+    expect(Buffer.compare(stream.read().file, file.subarray(0, PIECE_BYTES))).toBe(0);
   });
 
   it("keeps a recording's stream for the next view of it", () => {

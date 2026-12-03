@@ -17,7 +17,7 @@ import { FIND_PINS } from "./messagePins";
 import { cachedOf, parseCached, withCached, type Cached, type OpenAt } from "./cache";
 import { perfMark, perfOn } from "./openPerf";
 import { initial, LATEST, reduce, refOf, effectsOf, type Action, type Key, type State } from "./store";
-import { LOOK, sayable } from "./store";
+import { LOOK, sayable, WARM } from "./store";
 
 const CHAT_PAGE = 50;
 /** A chat's screens read at once: its live ones are among its newest. */
@@ -25,6 +25,8 @@ const SCREENS_PAGE = 20;
 const OPEN_REQUESTS = { state: "open", limit: 100 } as const;
 /** Chats whose newest messages are read at once after a snapshot. */
 const LATEST_AT_ONCE = 4;
+/** How many warm reads (Session.warm) go at once: two, leaving room for an opened chat's page. */
+const WARM_AT_ONCE = 2;
 
 export interface SessionOptions {
   readonly hub: string;
@@ -112,6 +114,13 @@ export class Session {
   readonly #liveListeners = new Set<() => void>();
   /** Chats read as far back as a row's line looks (store.ts LOOK) since this launch: not read again for that alone. */
   readonly #lookedBack = new Set<Key>();
+  /** Chats read a screenful deep (store.ts WARM) since this launch: not read again for that alone. */
+  readonly #warmed = new Set<Key>();
+  /** Chats waiting for that read, the next first. */
+  #warming: Key[] = [];
+  #warmReads = 0;
+  /** The snapshot's read of the list's chats, done: the warm reads wait on it, so the list's own come first. */
+  #listed: Promise<void> | null = null;
   readonly #now: () => number;
   readonly #newId: () => string;
   /** The chat on screen, which gets streamed text and is reloaded on each connection. */
@@ -618,7 +627,8 @@ export class Session {
     const next = async (): Promise<void> => {
       const key = keys.shift();
       if (key === undefined || failed) return;
-      let r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: LATEST });
+      // A warm chat is read as deep, so it stays a screenful (store.ts withLatest).
+      let r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: (this.#state.latest[key]?.length ?? 0) > LATEST ? WARM : LATEST });
       // None of them one to show (fleetd's own lines): a few more, so its row has a line (store.ts keptLatest).
       if (r.ok && r.output.messages.length >= LATEST && !r.output.messages.some(sayable)) r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: LOOK });
       if (!r.ok) {
@@ -630,6 +640,53 @@ export class Session {
       return next();
     };
     await Promise.all(Array.from({ length: LATEST_AT_ONCE }, next));
+  }
+
+  /**
+   * The chats the list shows, or the one a finger is on (`first`): each read a screenful deep (store.ts WARM) once a
+   * launch, unless it's held or already that deep, so opening one draws a whole screen of it from its first frame
+   * (store.ts openingChat), not its newest few with the rest coming in above them. A few at a time, after the list's own
+   * reads.
+   */
+  warm(keys: readonly Key[], first = false): void {
+    const wanted = keys.filter((k) => this.#wantsWarm(k));
+    if (wanted.length === 0) return;
+    const rest = this.#warming.filter((k) => !wanted.includes(k));
+    this.#warming = first ? [...wanted, ...rest] : [...rest, ...wanted];
+    if (this.#listed !== null) this.#warmOn();
+  }
+
+  #wantsWarm(key: Key): boolean {
+    return key !== this.#open && this.#state.chats[key] === undefined && !this.#warmed.has(key) && (this.#state.latest[key]?.length ?? 0) < WARM;
+  }
+
+  #warmOn(): void {
+    while (this.#warmReads < WARM_AT_ONCE && this.#warming.length > 0) void this.#warmNext();
+  }
+
+  async #warmNext(): Promise<void> {
+    const key = this.#warming.shift();
+    if (key === undefined) return;
+    this.#warmReads += 1;
+    try {
+      await this.#listed;
+      if (this.#stopped || !this.#wantsWarm(key)) return;
+      // Its screens with it, so each card is in its place from the first frame too, rather than coming in among the
+      // messages on screen.
+      const [r, screens] = await Promise.all([
+        this.#client.call("chat_history", { projectRef: refOf(key), limit: WARM }),
+        this.#state.screens[key] === undefined ? this.#client.call("browser_sessions", { projectRef: refOf(key), limit: SCREENS_PAGE }) : undefined,
+      ]);
+      if (this.#stopped) return;
+      if (screens?.ok === true) this.#dispatch({ t: "screens", key, sessions: screens.output.sessions });
+      // Not had (the link down): asked again as the list shows it again.
+      if (!r.ok) return;
+      this.#warmed.add(key);
+      this.#dispatch({ t: "latest", key, messages: r.output.messages });
+    } finally {
+      this.#warmReads -= 1;
+      this.#warmOn();
+    }
   }
 
   /**
@@ -724,7 +781,7 @@ export class Session {
       // After the snapshot: an older build's pins go up only for this hub's own chats.
       void this.#pins.read();
       void this.#sections.read();
-      void this.#readLatest();
+      this.#listed = this.#readLatest().then(() => this.#warmOn());
       // An admin's: the build the hub has ready, and a run going on, followed.
       if (this.#state.admin === true && serves(this.#state, "hub_update_status")) void loadRun(this.updates);
       // Back from a drop whose events replay, the open chat goes on with them; else its latest page starts it over.
