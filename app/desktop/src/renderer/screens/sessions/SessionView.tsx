@@ -44,6 +44,7 @@ import {
   type SessionAction,
 } from "./model";
 import { structureOf, targetName } from "./dom";
+import { ScreenDownloads } from "./Downloads";
 import { useRecording, useSessions } from "./hub";
 import { addressOf, NAVIGATE, pageNav, pictureOf, setControl, useFrameInput, useLiveFrame, useWatchAgain, type PageNav } from "./live";
 import { useVideo } from "./video";
@@ -109,6 +110,8 @@ export function SessionView({ project, id, windowed = false, onBack }: { project
         <>
           <Head session={session} windowed={windowed} back={back} />
           <Replay key={session.id} session={session} />
+          {/* What its browser downloaded, to send to the chat: here, now that its card is no longer in the chat. */}
+          <ScreenDownloads project={project} session={session} className={s.pageDownloads} />
         </>
       )}
     </section>

@@ -4,6 +4,7 @@
 import { mkdirSync, openSync, closeSync, ftruncateSync, writeSync, fsyncSync } from "node:fs";
 import type { BrowserSession } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { isoMs } from "../auth/index.ts";
 import {
   RECORDING_PART_BYTES,
   type BrowserRecordingPartCall,
@@ -132,7 +133,11 @@ async function session(hub: Hub, caller: LeadCaller, call: BrowserSessionCall) {
         if (held !== entry.bytes) return { kind: "short", file: entry.file, held, bytes: entry.bytes };
       }
     }
-    putOn(c, next, startedMs);
+    // Whether the person was asked to take it over is the hub's to keep, whatever the node reports: read here, as a
+    // takeover written since `stored` was read would be lost otherwise.
+    const asked = now?.asked ?? stored?.asked;
+    const row: BrowserSession = asked === undefined ? next : { ...next, asked };
+    putOn(c, row, startedMs);
     // What arrived of a recording that can't be finished is no use to anyone.
     const aside = next.state === "lost" ? setAside(hub, next.sessionId) : undefined;
     const changed =
@@ -225,6 +230,9 @@ function takeover(hub: Hub, caller: LeadCaller, call: BrowserTakeoverCall) {
   const session = own(hub, caller, id);
   if (!session) throw new ToolError("not_found", `No browser session ${id}.`);
   if (session.state !== "live") throw invalid(`Browser session ${id} is ${session.state}: nobody can take it over.`);
-  if (session.control === "agent") saveAsking(hub, { ...session, takeoverReason: call.reason });
+  // Kept past the takeover and the screen's end (contracts `asked`): while it asks, its card in the chat stands where
+  // it first asked.
+  const asked = { at: session.asked?.at ?? isoMs(hub.clock.now()), reason: call.reason };
+  if (session.control === "agent") saveAsking(hub, { ...session, takeoverReason: call.reason, asked });
   return { sessionId: session.sessionId, state: session.state };
 }

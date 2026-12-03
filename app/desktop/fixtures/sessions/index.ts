@@ -98,7 +98,7 @@ const preview = (base: Fixture): Fixture => {
   const iso = (agoMs: number) => new Date(Date.parse(f.now) - agoMs).toISOString();
   // The hub says it serves browser sessions: the Agents section shows them (no other fixture's hub says so).
   if (f.state.phase !== "live") throw new Error("many-agents' workspace isn't live");
-  f.state = { ...f.state, features: ["presence", "browser_sessions", "screen_open"] };
+  f.state = { ...f.state, features: ["presence", "browser_sessions", "screen_open", "screen_thumbs"] };
   for (const tool of ["orders_board", "order_get"]) f.update(tool, (out) => patchLane(out, "T4", { status: "waiting", statusReason: ASKS }));
   // Its own work: the browser tools it called, the login filled from 1Password by reference, and why it asked.
   const thread = findLane(f.output("orders_board", {}) ?? f.answers("orders_board")[0]?.output ?? null, "T4")?.["threadRef"];
@@ -174,7 +174,12 @@ const preview = (base: Fixture): Fixture => {
     ...more,
   });
   const checkout = row(SESSION.checkout, "T3", "Check the order summary takes the SAVE10 code on staging", 52_000, {});
-  const payouts = row(SESSION.payouts, "T4", "Download September’s payouts report for the export", 100_000, { takeoverReason: REASON, credentialsFilled: 1 });
+  const payouts = row(SESSION.payouts, "T4", "Download September’s payouts report for the export", 100_000, {
+    takeoverReason: REASON,
+    // What the hub keeps of its asking (contracts BrowserAsk): the chat shows it as a card from then on.
+    asked: { at: iso(89_000), reason: REASON },
+    credentialsFilled: 1,
+  });
   // How the live ones look once a person has them, and as they hand back: hidden until a takeover shows them.
   const yours = (r: JsonObject): JsonObject => {
     const { takeoverReason: _reason, ...rest } = r;
@@ -187,7 +192,12 @@ const preview = (base: Fixture): Fixture => {
     payouts,
     yours(payouts),
     handing(payouts),
-    row(SESSION.saving, "T7", "Check the receipt date reads in the shopper’s locale", 3 * 60_000, { state: "uploading", endedAt: iso(20_000) }),
+    row(SESSION.saving, "T7", "Check the receipt date reads in the shopper’s locale", 3 * 60_000, {
+      state: "uploading",
+      endedAt: iso(20_000),
+      // It asked for you once, at staging's captcha, and ended: it needs no one now, so the chat shows no card for it.
+      asked: { at: iso(150_000), reason: "Staging’s sign-in shows a captcha. Solve it, then hand back." },
+    }),
     row(SESSION.share, "T5", "Reproduce the share link 404 on the live shop", now - shareStart, {
       state: "recorded",
       endedAt: new Date(shareStart + SHARE_MS).toISOString(),
@@ -427,6 +437,12 @@ const preview = (base: Fixture): Fixture => {
   f.later(0, "browser_frame", frame(SESSION.payouts, 1, code, `${PAY}/login/verify`, "agent"));
   f.later(0, "browser_frame", { sessionId: SESSION.phone, seq: 1, jpegB64: b64("iphone17.jpg"), width: 552, height: 1200, control: "human" });
   f.later(0, "browser_frame", { sessionId: SESSION.android, seq: 1, jpegB64: b64("androidInvoices.jpg"), width: 412, height: 915, control: "human" });
+  // Each live one's small picture, as the hub sends it while the pill's strip shows them.
+  const thumb = (sessionId: string, image: string, width: number, height: number): JsonObject => ({ sessionId, jpegB64: b64(image), width, height, at: iso(3_000) });
+  f.later(0, "screen_thumb", thumb(SESSION.checkout, "checkoutApplied.jpg", 960, 600));
+  f.later(0, "screen_thumb", thumb(SESSION.payouts, `${code}.jpg`, 960, 600));
+  f.later(0, "screen_thumb", thumb(SESSION.phone, "iphone17.jpg", 552, 1200));
+  f.later(0, "screen_thumb", thumb(SESSION.android, "androidInvoices.jpg", 412, 915));
   // Shot once its first pages are in, not after the whole run.
   f.settleAt(2_500);
 

@@ -1,0 +1,202 @@
+/* The live screens' pill over the composer (ScreensPill.tsx): a capsule of the island's glass and height in the band,
+   neutral; the warning's colour only for the dot of one asking for you. Its strip opens upward against the band, as
+   the island's card does, over the conversation, which keeps its place. */
+
+/* Not positioned itself: the strip is placed against the band, as wide as the composer. */
+.pill {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The glass on a layer of its own under the words, the lift on the capsule (island.module.css .press). */
+.capsule {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--island-capsule-h);
+  border-radius: calc(var(--island-capsule-h) / 2);
+  box-shadow: var(--glass-lift);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  white-space: nowrap;
+}
+.capsule::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--glass);
+  backdrop-filter: var(--glass-blur);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-edge),
+    inset 0 1px 0 var(--glass-rim);
+  pointer-events: none;
+}
+.pill[data-open] .capsule::before {
+  box-shadow:
+    inset 0 0 0 1px var(--glass-edge-open),
+    inset 0 1px 0 var(--glass-rim);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .capsule::before {
+    background: var(--raised);
+    backdrop-filter: none;
+  }
+}
+
+.press {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: 100%;
+  padding: 0 var(--space-4) 0 var(--space-3);
+  border-radius: inherit;
+  color: var(--text);
+  cursor: pointer;
+}
+.press:hover {
+  background: var(--glass-hover);
+}
+.press:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--quiet);
+  stroke-width: 1.75;
+}
+.count {
+  font-variant-numeric: tabular-nums;
+}
+/* One of them asks for you: the warning's colour, small, after the count. */
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
+/* The strip, over the conversation and as wide as the composer: the island card's glass, a row of tiles that scrolls
+   sideways when there are more than fit (four fit the composer's usual width). */
+.strip {
+  position: absolute;
+  z-index: 5;
+  bottom: calc(100% + var(--space-1));
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-3);
+  list-style: none;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--glass) 70%, var(--raised));
+  backdrop-filter: var(--glass-blur);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-edge),
+    inset 0 1px 0 var(--glass-rim),
+    var(--glass-lift);
+  animation: stripIn var(--dur-base) var(--ease-out);
+}
+@keyframes stripIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .strip {
+    animation: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .strip {
+    background: var(--raised);
+    backdrop-filter: none;
+  }
+}
+
+/* A screen: its picture, its title and its state; asking, why and Take over under them. */
+.tile {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 152px;
+  min-width: 0;
+}
+.tile > button {
+  align-self: flex-start;
+}
+.open {
+  all: unset;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: var(--text);
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+}
+.open:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+/* The card's picture (screenCard.module.css .picture), the tile's full width. */
+.picture.picture {
+  width: 100%;
+  margin-bottom: var(--space-1);
+}
+.open:hover .picture {
+  box-shadow: 0 0 0 1px var(--border);
+}
+.tileAsking .picture {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning) 55%, transparent);
+}
+.title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-weight: 500;
+}
+.state {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.state > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hand {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--warning);
+  stroke-width: 2;
+}

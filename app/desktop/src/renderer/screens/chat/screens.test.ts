@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { ChatItem } from "../../src/data/chat";
 import type { BrowserSession, SessionState } from "../sessions/model";
 import { chatRows, type Row } from "./model";
-import { askStrip, cardView, DOWNLOADS_KEPT_MS, unsent } from "./screens";
-import { withScreens } from "./screenRows";
+import type { BrowserSession as HubSession } from "../../../shared/contracts";
+import { cardView, DOWNLOADS_KEPT_MS, liveScreens, unsent } from "./screens";
+import { chatScreens, withScreens } from "./screenRows";
 
 const at = (d: number, h: number, m = 0) => new Date(Date.UTC(2026, 9, d, h, m)).toISOString();
 const NOW = Date.parse(at(19, 18));
@@ -26,28 +27,28 @@ describe("a screen's card in the chat", () => {
   const items = [item("a", "human", at(18, 9)), item("b", "lead", at(19, 9)), item("c", "lead", at(19, 10))];
 
   it("stands where the screen opened: after the last message before it, above the day line over the next", () => {
-    const out = withScreens(rows(items), [{ id: "s1", at: at(18, 12), live: false }], { hasOlder: false, newer: false });
+    const out = withScreens(rows(items), [{ id: "s1", at: at(18, 12) }], { hasOlder: false, newer: false });
     expect(keys(out)).toEqual(["top", expect.stringMatching(/^day:/u), "a", "screen:s1", expect.stringMatching(/^day:/u), "b", "c"]);
   });
 
-  it("stands at the end while the lead browses, after the newest message, live or ended", () => {
-    const out = withScreens(rows(items), [{ id: "s2", at: at(19, 11), live: true }, { id: "s1", at: at(19, 9, 30), live: false }], { hasOlder: false, newer: false });
+  it("stands at the end while the lead browses, after the newest message", () => {
+    const out = withScreens(rows(items), [{ id: "s2", at: at(19, 11) }, { id: "s1", at: at(19, 9, 30) }], { hasOlder: false, newer: false });
     expect(keys(out).slice(-4)).toEqual(["b", "screen:s1", "c", "screen:s2"]);
   });
 
   it("waits for its page when it opened before the oldest message loaded, and older pages exist", () => {
-    const early = [{ id: "s0", at: at(17, 9), live: false }];
+    const early = [{ id: "s0", at: at(17, 9) }];
     expect(keys(withScreens(rows(items, true), early, { hasOlder: true, newer: false }))).not.toContain("screen:s0");
     expect(keys(withScreens(rows(items), early, { hasOlder: false, newer: false }))).toContain("screen:s0");
   });
 
   it("in a window far back, leaves what opened after its last row to the next page", () => {
-    const out = withScreens(rows(items), [{ id: "s3", at: at(19, 11), live: true }], { hasOlder: false, newer: true });
+    const out = withScreens(rows(items), [{ id: "s3", at: at(19, 11) }], { hasOlder: false, newer: true });
     expect(keys(out)).not.toContain("screen:s3");
   });
 
   it("shows a screen listed twice once, so no two rows share a key", () => {
-    const twice = [{ id: "s1", at: at(19, 9, 30), live: true }, { id: "s1", at: at(19, 9, 30), live: false }];
+    const twice = [{ id: "s1", at: at(19, 9, 30) }, { id: "s1", at: at(19, 9, 30) }];
     expect(keys(withScreens(rows(items), twice, { hasOlder: false, newer: false })).filter((k) => k === "screen:s1")).toHaveLength(1);
   });
 
@@ -75,24 +76,9 @@ describe("what a screen's card says", () => {
 
   it("once ended: how long it ran, what it was for, and Replay; none while it saves or once its recording is gone", () => {
     const ended = session("s", "ended", { endedAt: at(19, 9, 2) });
-    expect(cardView(ended, "grokdemo", NOW)).toMatchObject({ state: "Ended · 2:00", line: "Read Wikipedia's Web browser intro", action: "replay", live: false });
+    expect(cardView(ended, "grokdemo", NOW)).toMatchObject({ state: "Ended · 2:00", line: "Read Wikipedia's Web browser intro", action: "replay" });
     expect(cardView({ ...ended, state: "saving" }, "grokdemo", NOW)).toMatchObject({ line: "Saving the recording", action: "none" });
     expect(cardView({ ...ended, state: "lost", note: "The machine went away." }, "grokdemo", NOW)).toMatchObject({ state: "Recording lost", tone: "danger", action: "none" });
-  });
-});
-
-describe("the strip over the composer", () => {
-  it("shows the oldest screen asking for you, and how many more ask", () => {
-    const strip = askStrip(
-      [session("late", "asking", { startedAt: at(19, 10) }), session("live", "running"), session("early", "asking", { startedAt: at(19, 9), kind: "android", agent: { laneId: "T9", title: "Checkout QA", role: "qa" } })],
-      "grokdemo",
-    );
-    expect(strip).toMatchObject({ title: "Checkout QA needs you", more: 1 });
-    expect(strip?.session.id).toBe("early");
-  });
-
-  it("is gone while nothing asks", () => {
-    expect(askStrip([session("a", "running"), session("b", "ended")], "grokdemo")).toBeUndefined();
   });
 });
 
@@ -113,13 +99,43 @@ describe("an ended screen's downloads", () => {
   it("offers none once its machine no longer keeps them, a day after it ended", () => {
     expect(unsent(files, [], ended, Date.parse(at(19, 9)) + DOWNLOADS_KEPT_MS)).toEqual([]);
   });
+});
 
-  it("names the chat's files since the screen opened on its row: a person's attachments and the lead's file cards", () => {
-    const withFiles = [
-      { ...item("a", "human", at(19, 8)), attachments: [{ attachmentId: "F1", name: "old.pdf", mime: "application/pdf", bytes: 1 }] },
-      { ...item("b", "lead", at(19, 10)), message: { parts: [{ start: 0, end: 1, block: { v: 1, kind: "file", attachmentId: "F2", name: "dummy.pdf" } }] } as never },
-    ] as ChatItem[];
-    const out = withScreens(rows(withFiles), [{ id: "s1", at: at(19, 9), live: false }], { hasOlder: false, newer: false });
-    expect(out.find((r) => r.kind === "screen")).toMatchObject({ kind: "screen", inChat: ["dummy.pdf"] });
+describe("which screens the chat shows", () => {
+  const hub = (sessionId: string, more: Partial<HubSession> = {}): HubSession => ({
+    sessionId,
+    projectRef: { machineId: "devbox", projectId: "grokdemo" },
+    threadId: "t1",
+    purpose: "check the page",
+    state: "live",
+    control: "agent",
+    startedAt: at(19, 9),
+    ...more,
+  });
+
+  it("only those asking for you now, where they first asked; none at work, taken over, handed back or ended", () => {
+    const rows = [
+      hub("s-work"),
+      hub("s-done", { state: "recorded", endedAt: at(19, 10) }),
+      hub("s-asked-ended", { state: "recorded", control: "human", endedAt: at(19, 10), asked: { at: at(19, 9, 20), reason: "sign in" } }),
+      hub("s-taken", { control: "human", asked: { at: at(19, 9, 30), reason: "sign in" } }),
+      hub("s-back", { control: "handing_back", asked: { at: at(19, 9, 30), reason: "sign in" } }),
+      hub("s-asks", { takeoverReason: "a captcha", asked: { at: at(19, 9, 40), reason: "a captcha" } }),
+    ];
+    expect(chatScreens(rows)).toEqual([{ id: "s-asks", at: at(19, 9, 40) }]);
+  });
+
+  it("from a hub that doesn't say when it asked, one asking now, where it opened", () => {
+    expect(chatScreens([hub("s-old", { takeoverReason: "a captcha" }), hub("s-taken", { control: "human", takeoverReason: "x" })])).toEqual([{ id: "s-old", at: at(19, 9) }]);
+  });
+
+  it("the pill's strip: the live ones, asking first, then as they opened", () => {
+    const list = [
+      session("b", "running", { startedAt: at(19, 10) }),
+      session("a", "running", { startedAt: at(19, 9) }),
+      session("gone", "ended"),
+      session("ask", "asking", { startedAt: at(19, 11) }),
+    ];
+    expect(liveScreens(list).map((x) => x.id)).toEqual(["ask", "a", "b"]);
   });
 });

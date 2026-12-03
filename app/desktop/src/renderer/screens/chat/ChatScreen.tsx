@@ -51,8 +51,8 @@ import s from "./view.module.css";
 
 /** The search field loads with its first ⌘F, not with the chat. */
 const Find = lazy(() => import("./find/Find").then((m) => ({ default: m.Find })));
-/** The strip over the composer while a screen asks for you: loaded only then. */
-const ScreenAsk = lazy(() => import("./ScreenCard").then((m) => ({ default: m.ScreenAsk })));
+/** The bot's live screens over the composer, and the one asking for you: loaded only while one is live. */
+const ScreensPill = lazy(() => import("./ScreensPill").then((m) => ({ default: m.ScreensPill })));
 
 /** The gap between the conversation's last row and the island's band, px (--space-2). */
 const ISLAND_CLEAR = 8;
@@ -152,8 +152,9 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const [kept, setKept] = useState<{ from?: readonly Row[] | undefined; rows?: readonly Row[] | undefined }>({});
   const next = kept.from === built ? kept : { from: built, rows: built === undefined ? undefined : keepRows(kept.rows, built) };
   if (next !== kept) setKept(next);
-  // Each of the bot's screens, as a card where it opened (screens.ts); not in a lens, which shows one order's messages.
-  const { times: screenTimes, asking: screenAsks } = useScreenTimes(project);
+  // The bot's screens that asked for you, each a card where it asked (screens.ts); the rest are in the pill over the
+  // composer, not the chat. Not in a lens, which shows one order's messages.
+  const { times: screenTimes, live: screensLive } = useScreenTimes(project);
   const older = view?.hasOlder === true;
   const windowedRows = view?.window?.hasNewer === true;
   // A run of lines that aren't messages folds into one row here, so every index into the rows (where it opens, the
@@ -592,10 +593,10 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
               <Boundary part="the island">
                 <Island project={project} warning={warning} />
               </Boundary>
-              {screenAsks ? (
-                <Boundary part="the screen asking">
+              {screensLive > 0 ? (
+                <Boundary part="the live screens">
                   <Suspense fallback={null}>
-                    <ScreenAsk project={project} />
+                    <ScreensPill project={project} />
                   </Suspense>
                 </Boundary>
               ) : null}
