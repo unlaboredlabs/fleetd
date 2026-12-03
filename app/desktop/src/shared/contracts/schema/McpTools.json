@@ -3078,7 +3078,7 @@
       "type": "object"
     },
     "BrowserAsk": {
-      "description": "When a screen's agent first asked the person to take it over, and why it asked last.",
+      "description": "When a screen's agent began its latest ask for the person to take it over, and why it asked last.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Timestamp"
@@ -3105,7 +3105,7 @@
         },
         "asked": {
           "$ref": "#/$defs/BrowserAsk",
-          "description": "The person was asked to take it over (`request_takeover`): when first, and why (the latest reason). Kept for the\nscreen's life, through a takeover and its end: while it asks, the chat shows its card where it first asked.\nAbsent while it never asked, and from older hubs."
+          "description": "The person was asked to take it over (`request_takeover`): when this ask began, and why (the latest reason). Asking\nagain while it still asks keeps the time; a new ask, after the person took it and handed it back, starts it anew.\nKept for the screen's life, through a takeover and its end: while it asks, the chat shows its card where this ask\nbegan. Absent while it never asked, and from older hubs."
         },
         "closesAt": {
           "$ref": "#/$defs/Timestamp",

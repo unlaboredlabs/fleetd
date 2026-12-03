@@ -132,6 +132,27 @@ test("a screen keeps that it asked for the person through its takeover and its e
   expect(get(t.hub, S1)).toMatchObject({ state: "recorded", asked: { at, reason: "a second captcha" } });
 });
 
+test("a new ask after the person handed the screen back begins anew, so its card comes under the latest messages", async () => {
+  setup();
+  const who = agent("devbox", "p1");
+  await t.calls.call(who, report("live"));
+  await t.calls.call(who, { op: "browser_takeover", sessionId: S1, reason: "a captcha" });
+  const first = get(t.hub, S1)?.asked?.at;
+  expect(first).toBe("2026-11-08T12:00:00.000Z");
+  // The person takes it, solves it and hands it back: that ask is over.
+  t.clock.ms += 60_000;
+  await t.calls.call(who, report("live", { control: "human" }));
+  await t.calls.call(who, report("live", { control: "agent" }));
+  // Ten minutes on, the agent hits a sign-in: a new ask, at its own time, not back where the captcha was.
+  t.clock.ms += 9 * 60_000;
+  await t.calls.call(who, { op: "browser_takeover", sessionId: S1, reason: "a sign-in" });
+  expect(get(t.hub, S1)).toMatchObject({ takeoverReason: "a sign-in", asked: { at: "2026-11-08T12:10:00.000Z", reason: "a sign-in" } });
+  // Asking again within it is the same ask: the time holds.
+  t.clock.ms += 60_000;
+  await t.calls.call(who, { op: "browser_takeover", sessionId: S1, reason: "the sign-in's code" });
+  expect(get(t.hub, S1)?.asked).toEqual({ at: "2026-11-08T12:10:00.000Z", reason: "the sign-in's code" });
+});
+
 test("handing back tells the agent at once, rather than leaving the screen to its next command", async () => {
   setup();
   // The agent asked for the person, then ended its turn: only the hand-back can bring it back.

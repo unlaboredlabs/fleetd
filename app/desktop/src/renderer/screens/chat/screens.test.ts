@@ -113,7 +113,7 @@ describe("which screens the chat shows", () => {
     ...more,
   });
 
-  it("only those asking for you now, where they first asked; none at work, taken over, handed back or ended", () => {
+  it("only those asking for you now, where this ask began; none at work, taken over, handed back or ended", () => {
     const rows = [
       hub("s-work"),
       hub("s-done", { state: "recorded", endedAt: at(19, 10) }),

@@ -1,6 +1,6 @@
 // What an ended screen's browser downloaded that the chat doesn't have yet, for the day its machine keeps the files:
 // each with its name, its size and Send to chat, which posts it as the person's file (D805). On the screen's own page
-// (SessionView.tsx) and on the card of a screen that asked for you in the chat (chat/ScreenCard.tsx).
+// (SessionView.tsx) only: the chat shows no ended screen (chat/screenRows.ts).
 import { FileText } from "lucide-react";
 import { useState } from "react";
 import type { ScreenDownload } from "../../../shared/contracts";
