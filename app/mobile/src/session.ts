@@ -16,6 +16,7 @@ import { farPageFrom } from "./chatView";
 import { FIND_PINS } from "./messagePins";
 import { cachedOf, parseCached, withCached, type Cached, type OpenAt } from "./cache";
 import { initial, LATEST, reduce, refOf, effectsOf, type Action, type Key, type State } from "./store";
+import { LOOK, sayable } from "./store";
 
 const CHAT_PAGE = 50;
 /** A chat's screens read at once: its live ones are among its newest. */
@@ -611,7 +612,9 @@ export class Session {
     const next = async (): Promise<void> => {
       const key = keys.shift();
       if (key === undefined || failed) return;
-      const r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: LATEST });
+      let r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: LATEST });
+      // None of them one to show (fleetd's own lines): a few more, so its row has a line (store.ts keptLatest).
+      if (r.ok && r.output.messages.length >= LATEST && !r.output.messages.some(sayable)) r = await this.#client.call("chat_history", { projectRef: refOf(key), limit: LOOK });
       if (!r.ok) {
         failed = true;
         return;

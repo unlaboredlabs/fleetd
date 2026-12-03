@@ -185,7 +185,8 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests"> & P
 
 /**
  * A row's line, as the desktop's sidebar says it (shared/rowLine.ts): what waits on you, else "Working…" while its lead
- * works, else its lead's status line, else its newest message; blank until its newest messages are read.
+ * works, else its lead's status line, else its newest message, else Idle (none read yet, or none of those read is one
+ * to show): never blank.
  */
 export const rowLine = (row: Pick<Row, "preview" | "working" | "waiting" | "status" | "empty">): RowLine =>
   rowSay({ waiting: row.waiting, leadWorking: row.working, status: row.status, newest: row.preview ?? (row.empty ? "No messages yet" : "") });

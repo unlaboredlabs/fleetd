@@ -14,6 +14,12 @@ import type { DataLayer } from "../../src/data/queries";
 import { useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
 import { ahead, keptPerHub } from "./ahead";
 import { projectId } from "./model";
+import { BOTS_SECTION } from "./sidebarLayout";
+
+/** The label over the chats in none of your sections, once one of yours shows: Bots, first, folding as yours do, but
+ * none of yours (no rename, no move, no remove), and kept by no hub. The phone's list calls it the same (mobile
+ * sections.ts BOTS). */
+export const BOTS: ChatSection = { id: BOTS_SECTION, name: "Bots", chats: [] };
 
 /** The hub's limits (chat_sections_set), checked here first so what it would refuse is said before it is sent. */
 export const SECTION_NAME_MAX = 40;
@@ -94,21 +100,26 @@ export type SectionLine<R> =
 
 /**
  * The list under the pins, from its rows in their order (`rows`: the chats on show that aren't pinned): the chats in no
- * section on top with no label, then each section in your order under its label. A section with no chat on show (all
- * pinned or archived) has no label; a folded one (`folded`) is its label alone.
+ * section on top, then each section in your order under its label. A section with no chat on show (all pinned or
+ * archived) has no label; a folded one (`folded`) is its label alone. Once a label shows, the chats in none have theirs
+ * too, Bots (BOTS); with none, the list is the chats alone.
  */
 export const sectionLines = <R extends Marked>(rows: ReadonlyArray<R>, sections: readonly ChatSection[], folded: (id: string) => boolean): ReadonlyArray<SectionLine<R>> => {
   const known = new Set(sections.map((s) => s.id));
-  const lines: SectionLine<R>[] = rows.filter((r) => r.section === undefined || !known.has(r.section)).map((row) => ({ t: "chat", row }));
-  for (const section of sections) {
-    const inside = rows.filter((r) => r.section === section.id);
-    if (inside.length === 0) continue;
+  const lines: SectionLine<R>[] = [];
+  const group = (section: ChatSection, inside: ReadonlyArray<R>) => {
+    if (inside.length === 0) return;
     const isFolded = folded(section.id);
     const dot = inside.some((r) => r.want !== undefined) ? "you" : inside.some((r) => r.unread) ? "new" : undefined;
     lines.push({ t: "section", section, folded: isFolded, count: inside.length, dot });
     if (!isFolded) for (const row of inside) lines.push({ t: "chat", row });
-  }
-  return lines;
+  };
+  for (const section of sections) group(section, rows.filter((r) => r.section === section.id));
+  const mine = lines.splice(0);
+  const none = rows.filter((r) => r.section === undefined || !known.has(r.section));
+  if (mine.length === 0) return none.map((row) => ({ t: "chat", row }));
+  group(BOTS, none);
+  return [...lines, ...mine];
 };
 
 /** What a screen reader says of a folded label beside its name: what it holds. */

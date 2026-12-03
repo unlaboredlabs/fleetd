@@ -54,7 +54,7 @@ import { useOfflineAsOf } from "./offline";
 import { changePins, inOrder, pinnedAt, PINS_MAX, unpinned } from "./pins";
 import { sameProject, type ProjectKey, type Screen } from "./routes";
 import { MoveToSection, SectionLabel, type Naming } from "./SectionLabel";
-import { addSection, changeSections, moveChat, moveSection, newSectionId, removeSection, renameSection, sectionLines, useSections } from "./sections";
+import { addSection, BOTS, changeSections, moveChat, moveSection, newSectionId, removeSection, renameSection, sectionLines, useSections } from "./sections";
 import type { Placed } from "./Shell";
 import { holdRows, useHeldRows } from "./sidebarState";
 import { foldKey, openHub, setListView, shownRows, SORTS, sortRows, toggleFold, useFolded, useSidebarView, viewedHub, type SidebarSort, type SidebarView } from "./sidebarLayout";
@@ -307,7 +307,7 @@ const lineOf = (p: SidebarProject): string => lineWords(p.say);
  */
 function Line({ p }: { readonly p: SidebarProject }) {
   return (
-    <span className={s.line} dir="auto" data-tone={p.say.tone} data-empty={p.line === "" && p.say.tone === undefined && p.status === undefined ? true : undefined}>
+    <span className={s.line} dir="auto">
       {p.say.lead === undefined ? null : <span className={s.lineLead}>{p.say.lead} </span>}
       <HubText>{p.say.text}</HubText>
     </span>
@@ -449,7 +449,7 @@ function PinCell({ p, current, jump, asOf, ...rest }: RowProps) {
           {jump !== null ? (
             <span className={s.jump}>{jump}</span>
           ) : dot !== undefined ? (
-            <span className={s.dot} data-want={dot === "want" ? "you" : undefined} aria-hidden />
+            <span className={s.dot} aria-hidden />
           ) : p.project.avatar !== undefined && (p.working || p.running > 0) ? (
             <StateGlyph state="thinking" size="sm" />
           ) : null}
@@ -650,8 +650,6 @@ export const pinPlace = (cells: readonly DOMRect[], at: { readonly x: number; re
 /** A section's label among the rows' keys: no chat's key starts so. */
 const labelKey = (section: string): string => `\0${section}`;
 const NO_SECTIONS: readonly ChatSection[] = [];
-/** The label over the chats in none of your sections: no section has its id. */
-const BOTS: ChatSection = { id: "~bots", name: "Bots", chats: [] };
 
 /** A section label's ⋯: the label's own menu (its right-click one), opened under the button. */
 const openLabelMenu = (e: ReactMouseEvent<HTMLButtonElement>) => {
@@ -774,7 +772,7 @@ function ProjectGroup(props: {
   const folded = useFolded();
   const held = useHeldRows() !== null;
   const lines = useMemo(() => {
-    const below = sectionLines(
+    return sectionLines(
       sortRows(
         (rows ?? []).filter((p) => !p.pinned),
         sort,
@@ -783,9 +781,6 @@ function ProjectGroup(props: {
       sections,
       (id) => folded.has(foldKey(hub.id, id)),
     );
-    // With sections on show, the chats in none get a label of their own too; with none, no label at all.
-    const labelled = below[0]?.t === "chat" && below.some((l) => l.t === "section");
-    return labelled ? [{ t: "section" as const, section: BOTS, folded: false, count: 0, dot: undefined }, ...below] : below;
   }, [rows, sections, sort, folded, hub.id, held]);
   // Your sections on show, in order: what a label's Move up and Move down pass (Bots is none of them).
   const labelled = lines.flatMap((l) => (l.t === "section" && l.section !== BOTS ? [l.section.id] : []));
@@ -917,7 +912,7 @@ function ProjectGroup(props: {
                         </span>
                       </>
                     ) : (
-                      <SectionLabel line={line} taking={false} folds={false} />
+                      <SectionLabel line={line} taking={false} onClick={() => toggleFold(hub.id, line.section.id)} />
                     )}
                   </div>
                 );

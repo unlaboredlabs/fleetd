@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, HubEvent } from "./desktop";
-import { effectsOf, initial, reduce } from "./store";
+import { effectsOf, initial, keptLatest, LATEST, LOOK, reduce } from "./store";
 
 const event = (type: string, extra: Partial<HubEvent> = {}): HubEvent => ({ seq: 1, at: "2026-11-07T10:00:00.000Z", type, summary: type, ...extra });
 
@@ -68,5 +68,25 @@ describe("what an event reads again", () => {
     expect(Object.keys(out.answerErrors)).toEqual(["r1", "r2"]);
     out = reduce(out, { t: "requests", requests: [] });
     expect(out.answerErrors).toEqual({ r2: refused });
+  });
+});
+
+describe("the newest messages kept for a chat's row", () => {
+  const msg = (seq: number, author = "lead") => ({ messageId: `m${String(seq)}`, seq, author, text: String(seq), state: "final", createdAt: "2026-11-07T10:00:00.000Z" }) as unknown as ChatMessage;
+  const seqs = (ms: readonly ChatMessage[]) => ms.map((m) => m.seq);
+
+  it("keeps the newest few, in order", () => {
+    expect(LATEST).toBe(3);
+    expect(seqs(keptLatest([msg(5), msg(1), msg(4), msg(3), msg(2)]))).toEqual([3, 4, 5]);
+  });
+
+  it("keeps back to the newest one with something to say when the newest are fleetd's own, up to LOOK, none left out", () => {
+    const own = (seq: number) => msg(seq, "system");
+    expect(seqs(keptLatest([msg(1), msg(2), own(3), own(4), own(5), own(6)]))).toEqual([2, 3, 4, 5, 6]);
+    // Moved-in history is fleetd's too.
+    expect(seqs(keptLatest([msg(1), { ...msg(2), history: {} } as unknown as ChatMessage, own(3), own(4)]))).toEqual([1, 2, 3, 4]);
+    // Nothing to say within LOOK: the newest few alone.
+    const far = [msg(1), ...Array.from({ length: LOOK }, (_, i) => own(i + 2))];
+    expect(seqs(keptLatest(far))).toEqual([LOOK - 1, LOOK, LOOK + 1]);
   });
 });

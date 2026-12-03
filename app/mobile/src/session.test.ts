@@ -143,6 +143,21 @@ describe("Session", () => {
     expect(lists(session.state)?.chats.find((r) => r.key === KEY)?.preview).toEqual("Sent both.");
   });
 
+  it("reads further back for a chat whose newest messages are only fleetd's own, so its row still says something", async () => {
+    const { hub, session } = setup();
+    const reads = () => hub.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef: { projectId: string } }).projectRef.projectId === "inbox");
+    const fleetd = (seq: number) => message(seq, `Agent ${String(seq)} finished`, { author: "system" });
+    hub.link.frame({ t: "result", id: reads()[0]?.id, output: page([fleetd(5), fleetd(6), fleetd(7)]) });
+    await flush();
+    expect(reads().map((c) => c.input)).toEqual([
+      { projectRef: REF, limit: 3 },
+      { projectRef: REF, limit: 10 },
+    ]);
+    hub.link.frame({ t: "result", id: reads()[1]?.id, output: page([message(3, "Proxy is up."), fleetd(4), fleetd(5), fleetd(6), fleetd(7)]) });
+    await flush();
+    expect(lists(session.state)?.chats.find((r) => r.key === KEY)?.preview).toEqual("Proxy is up.");
+  });
+
   it("keeps the preview and count of a chat opened earlier true after the link comes back", async () => {
     const { hub, session } = setup();
     session.openChat(KEY);

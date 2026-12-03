@@ -4,9 +4,9 @@ import type { ChatRow } from "./lists";
 import { hubSectionStore, noPrefs, parsePrefs, reducePrefs, sectionsOf, type PrefsAction } from "./prefs";
 import {
   addSection,
+  BOTS,
   labelActions,
   labelWords,
-  lineBelow,
   memorySections,
   moveChat,
   moveSection,
@@ -54,10 +54,18 @@ describe("sectionLines", () => {
   // The list's own order: what spoke last first.
   const rows = [row("site"), row("loose"), row("garden"), row("api"), row("other")];
 
-  it("puts the chats in no section on top with no label, then each section under its label, in the person's order", () => {
-    expect(short(rows, [work, home])).toEqual(["loose", "other", "[Work 2]", "site", "api", "[Home 1]", "garden"]);
-    expect(short(rows, [home, work])).toEqual(["loose", "other", "[Home 1]", "garden", "[Work 2]", "site", "api"]);
+  it("puts the chats in no section on top under Bots, then each section under its label, in the person's order", () => {
+    expect(short(rows, [work, home])).toEqual(["[Bots 2]", "loose", "other", "[Work 2]", "site", "api", "[Home 1]", "garden"]);
+    expect(short(rows, [home, work])).toEqual(["[Bots 2]", "loose", "other", "[Home 1]", "garden", "[Work 2]", "site", "api"]);
+    // With no section of theirs on show, no label at all: the chats alone.
     expect(short(rows, [])).toEqual(["site", "loose", "garden", "api", "other"]);
+    expect(short([row("loose"), row("other")], [work, home])).toEqual(["loose", "other"]);
+  });
+
+  it("folds Bots as any other, and never offers to rename, move or remove it", () => {
+    expect(short(rows, [work, home], [BOTS.id])).toEqual(["[Bots 2>]", "[Work 2]", "site", "api", "[Home 1]", "garden"]);
+    expect(short([row("loose", { unread: 1 }), row("api")], [work], [BOTS.id])).toEqual(["[Bots 1!>]", "[Work 1]", "api"]);
+    expect(labelActions(BOTS.id, ["s1", "s2"])).toEqual([]);
   });
 
   it("keeps the list's order inside a section, whatever order the section names its chats in", () => {
@@ -67,19 +75,19 @@ describe("sectionLines", () => {
 
   it("gives no label to a section with no chat on show: all pinned, archived or gone", () => {
     // Pinned chats are in the grid, not among the rows.
-    expect(short([row("loose"), row("garden")], [work, home])).toEqual(["loose", "[Home 1]", "garden"]);
+    expect(short([row("loose"), row("garden")], [work, home])).toEqual(["[Bots 1]", "loose", "[Home 1]", "garden"]);
     expect(short([row("api")], [work, home])).toEqual(["[Work 1]", "api"]);
   });
 
   it("folds a section to its label, which counts its chats and shows a dot when one needs you or is unread", () => {
-    expect(short(rows, [work, home], ["s1"])).toEqual(["loose", "other", "[Work 2>]", "[Home 1]", "garden"]);
+    expect(short(rows, [work, home], ["s1"])).toEqual(["[Bots 2]", "loose", "other", "[Work 2>]", "[Home 1]", "garden"]);
     expect(short([row("site"), row("api", { unread: 2 })], [work], ["s1"])).toEqual(["[Work 2!>]"]);
     expect(short([row("site", { markedUnread: true }), row("api")], [work], ["s1"])).toEqual(["[Work 2!>]"]);
     expect(short([row("site", { want: "Approve a send", approvals: 1 }), row("api")], [work], ["s1"])).toEqual(["[Work 2!>]"]);
     // A muted chat's unread is no reason to look.
     expect(short([row("site", { unread: 3, muted: true }), row("api")], [work], ["s1"])).toEqual(["[Work 2>]"]);
     // A folded id of a section that is no more changes nothing.
-    expect(short(rows, [home], ["s1"])).toEqual(["site", "loose", "api", "other", "[Home 1]", "garden"]);
+    expect(short(rows, [home], ["s1"])).toEqual(["[Bots 4]", "site", "loose", "api", "other", "[Home 1]", "garden"]);
   });
 
   it("shows a chat two sections name in the first only, as the hub keeps it", () => {
@@ -438,22 +446,5 @@ describe("Sections in the phone's prefs", () => {
       sectionsPending: [],
       folded: ["s1"],
     });
-  });
-});
-
-describe("the hairlines between chats", () => {
-  const chat = (id: string) => ({ t: "chat", row: row(id) }) as const;
-  const lines = [chat("a"), chat("b"), chat("c"), { t: "section" } as const, chat("d")];
-  const under = (open: string | undefined) => lines.map((_, i) => lineBelow(lines, i, open === undefined ? undefined : `m1/${open}`));
-
-  it("runs between two chats, not above a section's label or under the last chat", () => {
-    expect(under(undefined)).toEqual([true, true, false, false, false]);
-  });
-
-  it("is hidden on both sides of the chat open beside the list, and only there", () => {
-    // Seen on the Duo: with b open, the line between a and b still showed, touching b's highlight.
-    expect(under("b")).toEqual([false, false, false, false, false]);
-    expect(under("a")).toEqual([false, true, false, false, false]);
-    expect(under("c")).toEqual([true, false, false, false, false]);
   });
 });

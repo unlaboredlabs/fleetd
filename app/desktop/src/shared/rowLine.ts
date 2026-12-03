@@ -1,6 +1,8 @@
 // A chat's second line in the list (W950), the desktop's sidebar and the phone's chat list alike: what waits on you,
 // in words ("Approve: Run the stock migration on staging"), else that its lead works ("Working…"), else the line its
-// lead last wrote on where things stand (`checklist`'s `status`), else its newest message. Pure, so both apps say it the same.
+// lead last wrote on where things stand (`checklist`'s `status`), else its newest message, else "Idle": every row has a
+// line. The line is the list's one quiet grey whatever its tone: the words say it waits on you, never a colour. Pure, so
+// both apps say it the same.
 
 /** What waits on you in a chat, the most pressing first: its kind, how many, and the first one's words. */
 export interface Waiting {
@@ -26,12 +28,12 @@ export const requestWhat = (r: {
   return r.gated?.reason ?? r.text;
 };
 
-/** A row's second line: `lead` in front of `text`, both in the line's tone. */
+/** A row's second line: `lead` in front of `text`, drawn a step stronger. */
 export interface RowLine {
   readonly text: string;
   /** The words that say what to do, drawn a step stronger ("Approve:"). */
   readonly lead?: string | undefined;
-  /** "want": it waits on you; "working": its lead works now; undefined: a plain line. */
+  /** "want": it waits on you; "working": its lead works now; undefined: a plain line. For words and order, not colour. */
   readonly tone?: "want" | "working" | undefined;
 }
 
@@ -65,15 +67,19 @@ export const waitingLine = (w: Waiting, status: string | undefined): RowLine => 
   }
 };
 
+/** A chat's line when nothing else is known to say: it neither works nor waits on you, and none of its newest messages
+ * is one to show (fleetd's own lines, an agent's notes) or they aren't read yet. */
+export const IDLE = "Idle";
+
 /**
  * A chat's second line: what waits on you, else "Working…" while its lead works, else its lead's status line, else its
- * newest message (`newest`, "" when there is none yet).
+ * newest message (`newest`, "" when none of those read is one to show, or none is read yet), else IDLE. Never empty.
  */
 export const rowLine = (o: { readonly waiting?: Waiting | undefined; readonly leadWorking: boolean; readonly status?: string | undefined; readonly newest: string }): RowLine => {
   if (o.waiting !== undefined) return waitingLine(o.waiting, o.status);
   if (o.leadWorking) return { text: "Working…", tone: "working" };
   if (o.status !== undefined && o.status !== "") return { text: o.status };
-  return { text: o.newest };
+  return { text: o.newest.trim() === "" ? IDLE : o.newest };
 };
 
 /** The line as one string, for a tooltip or a screen reader. */
