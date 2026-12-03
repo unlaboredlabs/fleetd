@@ -276,6 +276,31 @@ describe("Session", () => {
     expect(again.sentOf("call").filter((c) => c.tool === "chat_send")).toMatchObject([{ input: { text: "Send both" } }]);
   });
 
+  it("opens a chat on what the phone kept before the workspace answers, then reads its newest page, one page and no more", async () => {
+    const saved: unknown[] = [];
+    const disk = { load: () => saved.at(-1) ?? null, save: (c: unknown) => void saved.push(JSON.parse(JSON.stringify(c))) };
+    const { hub, session } = setup({ cache: disk });
+    // After the snapshot, each chat's newest few, for the list.
+    for (const read of hub.sentOf("call").filter((c) => c.tool === "chat_history")) {
+      const ref = (read.input as { projectRef: typeof REF }).projectRef;
+      hub.link.frame({ t: "result", id: read.id, output: page(ref.projectId === "inbox" ? [message(1, "Morning."), message(2, "Two emails need you.")] : []) });
+    }
+    await flush();
+    session.sleep();
+    session.stop();
+    // Launched again, the link not up yet: the chat opens on what was kept, with nothing asked of the workspace.
+    const again = fakeHub();
+    const next = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: again.transport, cache: disk });
+    next.start();
+    next.openChat(KEY);
+    expect(next.state.chats[KEY]).toMatchObject({ cached: true, messages: [{ text: "Morning." }, { text: "Two emails need you." }] });
+    // Live: the open chat's newest page, read once, one page long, and none older.
+    again.ready();
+    again.link.frame(snapshot);
+    const reads = again.sentOf("call").filter((c) => c.tool === "chat_history" && (c.input as { projectRef: typeof REF }).projectRef.projectId === "inbox");
+    expect(reads.map((c) => c.input)).toEqual([{ projectRef: REF, limit: 50 }]);
+  });
+
   it("stops the open chat's stream behind, keeping the link, and follows it again back in front", () => {
     const { hub, session } = setup();
     session.openChat(KEY);

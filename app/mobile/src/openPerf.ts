@@ -15,8 +15,6 @@
 //   call     a chat_history answer: how long it took and how big it was
 //   send     a message was sent
 //   bubble   the chat drew it, on its way
-import { File, Paths } from "expo-file-system";
-
 export const perfOn = process.env.EXPO_PUBLIC_FLEETD_PERF === "1";
 
 type Mark = { readonly at: number; readonly name: string } & Readonly<Record<string, unknown>>;
@@ -30,6 +28,8 @@ const write = (): void => {
     return;
   }
   writing = true;
+  // Loaded only in a measuring build, so what imports this (the session) stays free of native modules in its tests.
+  const { File, Paths } = require("expo-file-system") as typeof import("expo-file-system");
   void new File(Paths.document, "open-perf.json")
     .write(JSON.stringify(marks))
     .catch(() => undefined)
