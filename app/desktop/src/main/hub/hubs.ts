@@ -324,10 +324,17 @@ export class Hubs {
 
   /** Forgets the hub's key and cache; the last one stays listed, not paired, for onboarding. */
   remove(id: HubId): void {
+    this.detach(id)();
+  }
+
+  /**
+   * As remove, at once, but the hub's link stays open until the function returned is called: the last calls of a
+   * sign-out (revoking this device's key there) go on it after the hub has left the app.
+   */
+  detach(id: HubId): () => void {
     const service = this.#services.get(id);
-    if (service === undefined || this.#mode.kind !== "hub") return;
-    service.forget();
-    service.stop();
+    if (service === undefined || this.#mode.kind !== "hub") return () => undefined;
+    service.leave();
     this.#services.delete(id);
     this.#entries = this.#entries.filter((e) => e.id !== id);
     if (this.#entries.length === 0) {
@@ -337,6 +344,10 @@ export class Hubs {
       this.#entries = [{ id: fresh }];
     }
     this.#save();
+    return () => {
+      service.forget();
+      service.stop();
+    };
   }
 
   /** This minute's presence to every hub; only the hub whose chat is on screen hears which project it is. */

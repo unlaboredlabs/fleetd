@@ -398,13 +398,13 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
         if (!out.ok && out.signedOut !== true) {
           signingOut = false;
           const { code, message, fix } = out.failure;
-          return { kept: [], failure: { code, message: `Not signed out: ${message}`, ...(fix === undefined ? {} : { fix }) } };
+          return { failure: { code, message: `Not signed out: ${message}`, ...(fix === undefined ? {} : { fix }) } };
         }
         cache.clear();
         // Signed out on purpose: the gate says Sign in, not that the session ended.
         clearEnded(deps.storage);
         deps.go("/");
-        return { kept: [] };
+        return {};
       },
       connectComputer: () => Promise.resolve({ ok: false, message: "Run the line below in a terminal on the computer." }),
       // A hub moves to the cloud from the desktop app, which is where a self-hosted hub is.

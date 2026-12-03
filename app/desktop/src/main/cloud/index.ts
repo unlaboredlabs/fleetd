@@ -32,7 +32,11 @@ export interface Cloud {
   cancel(): void;
   reopen(): Promise<void>;
   link(): string | null;
-  signOut(): Promise<SignOutOutcome>;
+  /**
+   * Signed out of the account here at once; `left`, once the keys' revokes behind it have ended, hears the workspaces
+   * that couldn't be reached and so still hold this app's key.
+   */
+  signOut(left?: (kept: ReadonlyArray<string>) => void): Promise<SignOutOutcome>;
   connectComputer(hub: HubId): Promise<ConnectComputerOutcome>;
   /** Every cloud workspace this app holds a key for, read with that key: where Move to the cloud may go. */
   moveTargets(): Promise<MoveTarget[]>;
@@ -122,7 +126,7 @@ export const realCloud = (config: CloudConfig | null, hubs: Hubs, dir: string, l
     id,
     label,
     url: service.url(),
-    call: (tool, input) => service.call({ tool, input: input as never }),
+    call: (tool, input, timeoutMs) => service.call({ tool, input: input as never, ...(timeoutMs === undefined ? {} : { timeoutMs }) }),
     refused: () => service.state().phase === "refused",
   });
   /**
@@ -158,6 +162,7 @@ export const realCloud = (config: CloudConfig | null, hubs: Hubs, dir: string, l
       return held === null ? null : cloudHub(held);
     },
     forget: (id) => hubs.remove(id),
+    detach: (id) => hubs.detach(id),
     load: () => load(dir),
     save: (a) => save(dir, a),
   });
@@ -177,7 +182,15 @@ export const realCloud = (config: CloudConfig | null, hubs: Hubs, dir: string, l
     cancel: () => account.cancel(),
     reopen: () => account.reopen(),
     link: () => account.link(),
-    signOut: () => account.signOut(),
+    signOut: (left) => {
+      void account
+        .signOut()
+        .cleanup.then(({ kept }) => {
+          if (kept.length > 0) left?.(kept);
+        })
+        .catch(() => undefined);
+      return Promise.resolve({});
+    },
     moveTargets: () => {
       const empty = new Set(account.moveTargets().map(({ hub }) => hub.id));
       const teams = hubs.cloudHubs().flatMap((h) => {

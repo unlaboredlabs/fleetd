@@ -8,14 +8,15 @@
 // key in the keychain beside any other hub's; Not you drops the answer and ends its session. Only a team the service
 // says the person made (`made`) may open on Connect a computer, which each sign-in says again. A key this replaces on a
 // team, and a previous account's teams, are revoked there first, as Sign out does. The app keeps the email and
-// WorkOS's session id, never a WorkOS token. Sign out drops this device's key on each of the account's hubs, then ends
-// the session. One sign-in at a time: a new one, or Cancel, ends the one waiting.
+// WorkOS's session id, never a WorkOS token. Sign out forgets the account and its hubs here at once, then drops this
+// device's key on each hub and ends the session behind it, a few short tries each. One sign-in at a time: a new one,
+// or Cancel, ends the one waiting.
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { z } from "zod";
 import { madeTeam, readAccepted, readSignIn, teamOrigin, type SignedIn } from "../../shared/accounts";
-import type { AccountPreviewOutcome, DeleteAccountOutcome, FinishOutcome, SignInOutcome, SignOutOutcome, TeamOutcome } from "../../shared/cloud";
+import type { AccountPreviewOutcome, DeleteAccountOutcome, FinishOutcome, SignInOutcome, TeamOutcome } from "../../shared/cloud";
 import { ACCOUNTS_ACCEPT_PATH, ACCOUNTS_APP_ACCOUNT_DELETE_PATH, ACCOUNTS_APP_ACCOUNT_PATH, ACCOUNTS_LOOPBACK_PATH, ACCOUNTS_SIGN_IN_PATH, ACCOUNTS_SIGN_OUT_PATH, ACCOUNTS_TEAM_PATH, type AccountsTeam } from "../../shared/contracts";
 import type { CallOutcome, ConnectOutcome } from "../../shared/hub";
 import { cleanLabel } from "../../shared/hubs";
@@ -29,6 +30,11 @@ import type { CloudConfig } from "./config";
 export const WAIT_MS = 10 * 60_000;
 
 const CALL_TIMEOUT_MS = 20_000;
+
+/** How long each try of a sign-out's cleanup has: a hub's call, or the session's end. */
+export const SIGN_OUT_TRY_MS = 5_000;
+/** The pauses between a sign-out's tries: three in all, each part on its own. */
+export const SIGN_OUT_RETRY_MS: readonly number[] = [1_000, 4_000];
 
 /** What the app keeps of a sign-in. */
 export interface SavedAccount {
@@ -44,7 +50,8 @@ export interface CloudHub {
   readonly label: string;
   /** Its address, as kept; null when it has none. */
   readonly url: string | null;
-  call(tool: string, input: unknown): Promise<CallOutcome>;
+  /** `timeoutMs`: how long the hub has to answer; absent, the client's own. */
+  call(tool: string, input: unknown, timeoutMs?: number): Promise<CallOutcome>;
   /** The hub refuses this app's key now (its connection's state is `refused`). */
   refused(): boolean;
 }
@@ -67,6 +74,13 @@ export interface CloudPorts {
   /** The hub listed at `origin` that holds a key for it, the account's or not; null when none does. */
   readonly heldAt: (origin: string) => CloudHub | null;
   readonly forget: (id: string) => void;
+  /**
+   * Takes the hub off this app at once, its key and cache too, as forget does, but its link stays open until the
+   * function returned is called: a sign-out revokes this device's key over it.
+   */
+  readonly detach: (id: string) => () => void;
+  /** The pause between a sign-out's tries; a test's own clock. */
+  readonly wait?: (ms: number) => Promise<void>;
   readonly load: () => SavedAccount | null;
   readonly save: (account: SavedAccount | null) => void;
   readonly waitMs?: number;
@@ -419,12 +433,12 @@ export class CloudAccount {
     return team === null ? UNREADABLE : { ok: true, team };
   }
 
-  #post(config: CloudConfig, path: string, body: unknown): Promise<Response> {
+  #post(config: CloudConfig, path: string, body: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<Response> {
     return this.#ports.fetch(`${config.accountsUrl}${path}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
       redirect: "error",
     });
   }
@@ -452,22 +466,37 @@ export class CloudAccount {
       : { origin: null, outcome: { name, ok: false, failure: { code: "", message: `Got a key for ${name}, but it couldn't be kept: ${connected.message}`, fix: "Sign in again." } } };
   }
 
-  /** Each of the account's hubs drops this device's key and leaves the app, then WorkOS's session ends. */
-  async signOut(): Promise<SignOutOutcome> {
+  /**
+   * Signed out here at once: the account and each of its hubs leave the app before the network is asked anything.
+   * Then, behind it, each hub drops this device's key, over the link it had, and WorkOS's session ends, a few short
+   * tries each (SIGN_OUT_TRY_MS, SIGN_OUT_RETRY_MS); `cleanup` names the hubs that kept the key. It works only from
+   * what it was handed here, so a sign-in meanwhile, its keys and its session, is never touched.
+   */
+  signOut(): { readonly cleanup: Promise<{ readonly kept: string[] }> } {
     this.cancel();
-    await this.notMe();
-    const kept: string[] = [];
-    await Promise.all(
-      this.#ports.cloudHubs().map(async (hub) => {
-        if (!(await revokeOwnKey(hub))) kept.push(hub.label);
-        this.#ports.forget(hub.id);
-      }),
-    );
+    const held = this.#held;
+    this.#held = null;
+    const hubs = this.#ports.cloudHubs();
     const account = this.#account;
     this.#account = null;
     this.#ports.save(null);
-    if (account !== null && this.#ports.config !== null) await this.#endSession(this.#ports.config, account.sessionId);
-    return { kept: kept.sort() };
+    const ends = hubs.map((hub) => this.#ports.detach(hub.id));
+    const { config } = this.#ports;
+    const wait = this.#ports.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const sessions = [held?.answer.sessionId, account?.sessionId].filter((id): id is string => id !== undefined);
+    const cleanup = Promise.all([
+      Promise.all(
+        hubs.map(async (hub, i) => {
+          try {
+            return await tries(() => revokeOwnKey(hub, SIGN_OUT_TRY_MS), wait);
+          } finally {
+            ends[i]?.();
+          }
+        }),
+      ),
+      config === null ? [] : Promise.all(sessions.map((id) => tries(async () => (await this.#post(config, ACCOUNTS_SIGN_OUT_PATH, { sessionId: id }, SIGN_OUT_TRY_MS)).status < 500, wait))),
+    ]).then(([revoked]) => ({ kept: hubs.filter((_, i) => !revoked[i]).map((h) => h.label).sort() }));
+    return { cleanup };
   }
 
   /**
@@ -492,10 +521,20 @@ export class CloudAccount {
  * the key closes the very socket it came on (4401), so the call fails and the hub then refuses the key, which is the
  * revoke done. False when the hub couldn't be asked, or refused the revoke itself.
  */
-const revokeOwnKey = async (hub: CloudHub): Promise<boolean> => {
-  const people = await hub.call("people_list", {});
+const revokeOwnKey = async (hub: CloudHub, timeoutMs?: number): Promise<boolean> => {
+  const people = await hub.call("people_list", {}, timeoutMs);
   const keyId = people.ok ? (people.output as { thisDevice?: unknown }).thisDevice : undefined;
   if (typeof keyId !== "string") return false;
-  const revoked = await hub.call("device_revoke", { keyId });
+  const revoked = await hub.call("device_revoke", { keyId }, timeoutMs);
   return revoked.ok || hub.refused();
+};
+
+/** `attempt` until it says done, a throw counting as not: once, then again after each of SIGN_OUT_RETRY_MS. */
+const tries = async (attempt: () => Promise<boolean>, wait: (ms: number) => Promise<void>): Promise<boolean> => {
+  for (let i = 0; ; i++) {
+    if (await attempt().catch(() => false)) return true;
+    const pause = SIGN_OUT_RETRY_MS[i];
+    if (pause === undefined) return false;
+    await wait(pause);
+  }
 };

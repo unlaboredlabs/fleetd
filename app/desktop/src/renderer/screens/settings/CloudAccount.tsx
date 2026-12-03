@@ -29,7 +29,6 @@ export function CloudAccountSettings() {
   const signIn = useSignIn();
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [kept, setKept] = useState<readonly string[]>([]);
   // Why the last sign-out didn't happen (the web app's, when fleetd cloud can't be reached): still signed in.
   const [notOut, setNotOut] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -44,7 +43,6 @@ export function CloudAccountSettings() {
     setBusy(true);
     setNotOut(null);
     void window.fleetd.cloud.signOut().then((out) => {
-      setKept(out.kept);
       setNotOut(out.failure === undefined ? null : out.failure.fix === undefined ? out.failure.message : `${out.failure.message} ${out.failure.fix}`);
       setBusy(false);
       void refreshCloud();
@@ -108,13 +106,6 @@ export function CloudAccountSettings() {
           <span role="alert">
             <Text size="sm" tone="danger">
               {notOut}
-            </Text>
-          </span>
-        )}
-        {kept.length === 0 ? null : (
-          <span role="status">
-            <Text size="sm" tone="warning">
-              {`${kept.join(", ")} couldn't be reached, so this device stays in its Devices until someone signs it out there.`}
             </Text>
           </span>
         )}

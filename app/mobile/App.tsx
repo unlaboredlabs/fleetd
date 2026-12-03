@@ -31,7 +31,7 @@ import { watchNetwork } from "./src/networkWatch";
 import { watchUpdates } from "./src/appUpdateWatch";
 import { thisBuild, useNewBuild, watchNewBuild } from "./src/appBuildDevice";
 import { webSocketTransport } from "./src/hub/socket";
-import { afterForget, afterSignIn, endSession, makeWorkspace, revokeDropped, revokeOver, shownAfterSignIn, shownHub, signOutAll, type KeptHub, type SavedAccount } from "./src/cloud/account";
+import { afterForget, afterSignIn, endSession, makeWorkspace, revokeDropped, revokeOver, shownAfterSignIn, shownHub, signOutAll, SIGN_OUT_TRY_MS, type KeptHub, type SavedAccount } from "./src/cloud/account";
 import { cloudDomain, WORKSPACE_DELETED, type PairFailure } from "./src/desktop";
 import { deviceName } from "./src/hub/deviceName";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
@@ -552,21 +552,21 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onMade, onSig
           "Sign Out",
           () => {
             if (paired.cloud === true) leaving.current = true;
-            void signOutAll(
+            const out = signOutAll(
               {
                 config: cloud,
                 fetch,
-                // Every team kept, not only the one shown: the shown one over its own link, the others over one each.
-                revoke: (h) => (h.hub === paired.hub ? session.signOut().then((r) => r.ok) : revokeOver({ hub: h.hub, key: h.key, transport: webSocketTransport })),
+                // Every team kept, not only the one shown, each over a link of its own: the shown one's goes with its screens.
+                revoke: (h) => revokeOver({ hub: h.hub, key: h.key, transport: webSocketTransport }, SIGN_OUT_TRY_MS),
               },
               account,
               hubs,
-            )
-              .then(async (out) => {
-                await onSignedOut(out.hubs);
-                if (out.kept.length > 0) Alert.alert("Some workspaces weren't reached", `${out.kept.join(", ")} couldn't be reached, so this ${DEVICE} stays in its Devices until someone signs it out there.`);
-              })
-              .finally(resolve);
+            );
+            // Forgotten here first, back on the sign-in screen at once; the network's part goes on behind it.
+            void onSignedOut(out.hubs).finally(resolve);
+            void out.cleanup.then(({ kept }) => {
+              if (kept.length > 0) Alert.alert("Some workspaces weren't reached", `${kept.join(", ")} couldn't be reached, so this ${DEVICE} stays in its Devices until someone signs it out there.`);
+            });
           },
           resolve,
         ),

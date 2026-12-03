@@ -75,17 +75,17 @@ const deviceName = (name: string): string => Array.from(name.trim() || "Phone").
  * Disconnect, on the hub: removes this phone's push registration, then revokes its key (device_revoke, as Settings ›
  * You signs a device out). The phone's own key is the device whose prefix it starts with.
  */
-export const signOut = async (client: HubClient, deps: Pick<PushDeps, "loadDevice">, key: string): Promise<{ ok: true } | { ok: false; error: HubError }> => {
+export const signOut = async (client: HubClient, deps: Pick<PushDeps, "loadDevice">, key: string, timeoutMs?: number): Promise<{ ok: true } | { ok: false; error: HubError }> => {
   const deviceId = await deps.loadDevice();
   if (deviceId !== null) {
-    const removed = await client.call("push_device_remove", { deviceId });
+    const removed = await client.call("push_device_remove", { deviceId }, timeoutMs);
     if (!removed.ok && removed.error.code !== "not_found") return removed;
   }
-  const people = await client.call("people_list", {});
+  const people = await client.call("people_list", {}, timeoutMs);
   if (!people.ok) return people;
   const mine = people.output.devices.find((d) => key.startsWith(d.prefix) && (people.output.me === undefined || d.person?.personId === people.output.me));
   if (mine === undefined) return { ok: false, error: { code: "not_found", message: "The workspace doesn't list this phone's key." } };
-  const revoked = await client.call("device_revoke", { keyId: mine.keyId });
+  const revoked = await client.call("device_revoke", { keyId: mine.keyId }, timeoutMs);
   // A hub seldom answers the revoke of the caller's own key: revoking it closes the very link the call came on (4401),
   // so the call fails and the hub then refuses the key, which is the revoke done.
   return revoked.ok || client.state.phase === "refused" ? { ok: true } : revoked;
@@ -185,8 +185,11 @@ export interface HubLink {
   readonly transport: Transport;
 }
 
-/** One connection for a few calls: dials, waits for the link, runs `use`, hangs up; an error when it doesn't come up in time. */
-export const withHub = <T>(link: HubLink, use: (client: HubClient) => Promise<T>): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: HubError }> =>
+/**
+ * One connection for a few calls: dials, waits for the link, runs `use`, hangs up; an error when it doesn't come up
+ * within `readyMs`.
+ */
+export const withHub = <T>(link: HubLink, use: (client: HubClient) => Promise<T>, readyMs = READY_TIMEOUT_MS): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: HubError }> =>
   new Promise((resolve) => {
     let started = false;
     let done = false;
@@ -211,7 +214,7 @@ export const withHub = <T>(link: HubLink, use: (client: HubClient) => Promise<T>
         void use(client).then((value) => finish({ ok: true, value }));
       },
     });
-    const timer = setTimeout(() => finish({ ok: false, error: { code: "offline", message: "The workspace can't be reached." } }), READY_TIMEOUT_MS);
+    const timer = setTimeout(() => finish({ ok: false, error: { code: "offline", message: "The workspace can't be reached." } }), readyMs);
     client.start();
   });
 

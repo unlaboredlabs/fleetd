@@ -23,6 +23,8 @@ import {
   shownAfterSignIn,
   shownHub,
   signOutAll,
+  SIGN_OUT_RETRY_MS,
+  SIGN_OUT_TRY_MS,
   type AfterSignInAsk,
   type HeldAccount,
   type AuthResult,
@@ -479,14 +481,75 @@ describe("Sign Out", () => {
     const out = await signInAsking(ports("new@example.com"), answering());
     if (!out.ok) throw new Error("not signed in");
     const revoked: string[] = [];
-    const left = await signOutAll(
-      { config, fetch: (url, init) => fetch(url, init), revoke: (h) => (revoked.push(h.hubName), Promise.resolve(h.hubName !== "lab")) },
+    const left = signOutAll(
+      { config, fetch: (url, init) => fetch(url, init), revoke: (h) => (revoked.push(h.hubName), Promise.resolve(h.hubName !== "lab")), wait: () => Promise.resolve() },
       out.account,
       [own, team("acme"), team("lab")],
     );
-    expect(revoked.sort()).toEqual(["acme", "lab"]);
-    expect(left).toEqual({ hubs: [own], kept: ["lab"] });
+    expect(left.hubs).toEqual([own]);
+    expect(await left.cleanup).toEqual({ kept: ["lab"] });
+    // lab refused each of its three tries; acme's first did.
+    expect(revoked.sort()).toEqual(["acme", "lab", "lab", "lab"]);
     expect(fake.ended).toEqual([out.account.sessionId]);
+  });
+
+  it("answers at once, before the network has: a hub or the accounts service that never answers holds nothing up", async () => {
+    const asked: string[] = [];
+    const never = <T,>(): Promise<T> => new Promise<T>(() => undefined);
+    const ports = { config, fetch: (url: string) => (asked.push(url), never<Response>()), revoke: (h: KeptHub) => (asked.push(h.hub), never<boolean>()) };
+    const account = { email: "new@example.com", sessionId: "session_abc" };
+    // Today's sign-out waited for every hub and the session's end before the phone forgot anything.
+    const out = await Promise.race([Promise.resolve(signOutAll(ports, account, [own, team("acme"), team("lab")])), new Promise<"waiting">((r) => setTimeout(() => r("waiting"), 200))]);
+    expect(out).not.toBe("waiting");
+    if (out === "waiting") return;
+    expect(out.hubs).toEqual([own]);
+    // The cleanup did start, in the background, and is still waiting on the network.
+    expect(asked.sort()).toEqual([`${config.accountsUrl}/v1/app/sign-out`, "https://acme.fleetd.dev", "https://lab.fleetd.dev"].sort());
+  });
+
+  it("tries each hub and the session's end again, then gives up on what still doesn't answer", async () => {
+    const out = await signInAsking(ports("new@example.com"), answering());
+    if (!out.ok) throw new Error("not signed in");
+    const paused: number[] = [];
+    let acme = 0;
+    let calls = 0;
+    const left = signOutAll(
+      {
+        config,
+        // The first try at the session's end doesn't get through; the second does.
+        fetch: (url, init) => (++calls === 1 ? Promise.reject(new Error("offline")) : fetch(url, init)),
+        revoke: (h) => (h.hubName === "acme" ? Promise.resolve(++acme === 3) : Promise.reject(new Error("unreachable"))),
+        wait: (ms) => (paused.push(ms), Promise.resolve()),
+      },
+      out.account,
+      [team("acme"), team("lab")],
+    );
+    expect(await left.cleanup).toEqual({ kept: ["lab"] });
+    expect(acme).toBe(3);
+    expect(fake.ended).toEqual([out.account.sessionId]);
+    // acme's two pauses, lab's two, the session's one: three tries at the most, never a fourth.
+    expect(SIGN_OUT_RETRY_MS).toEqual([1_000, 4_000]);
+    expect(paused.sort((a, b) => a - b)).toEqual([1_000, 1_000, 1_000, 4_000, 4_000]);
+  });
+
+  it("bounds a revoke's try: a hub that takes the link but never answers is unreached after SIGN_OUT_TRY_MS", async () => {
+    vi.useFakeTimers();
+    try {
+      const hub = fakeHub();
+      let settled: boolean | undefined;
+      void revokeOver({ hub: "https://acme.fleetd.dev", key: "fld_abcdefxyz", transport: hub.transport }, SIGN_OUT_TRY_MS).then((v) => (settled = v));
+      hub.ready();
+      await vi.advanceTimersByTimeAsync(SIGN_OUT_TRY_MS - 1);
+      expect(settled).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(false);
+      // No push registration is removed: a revoked key gets none, and a late remove could take a new sign-in's.
+      const tools = hub.sentOf("call").map((c) => (c as { tool: string }).tool);
+      expect(tools).toContain("people_list");
+      expect(tools).not.toContain("push_device_remove");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("counts a hub that closes the link on the key it just revoked as revoked, not as unreached", async () => {
@@ -547,8 +610,9 @@ describe("a team paired with a code", () => {
   });
 
   it("stays out of the account's teams: a sign-in or sign-out never drops its key", async () => {
-    const left = await signOutAll({ config: null, fetch: () => Promise.reject(new Error("no call")), revoke: () => Promise.reject(new Error("not revoked")) }, null, [own, paired]);
-    expect(left).toEqual({ hubs: [own, paired], kept: [] });
+    const left = signOutAll({ config: null, fetch: () => Promise.reject(new Error("no call")), revoke: () => Promise.reject(new Error("not revoked")) }, null, [own, paired]);
+    expect(left.hubs).toEqual([own, paired]);
+    expect(await left.cleanup).toEqual({ kept: [] });
     expect(afterSignIn([own, paired], []).dropped).toEqual([]);
   });
 });

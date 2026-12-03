@@ -349,7 +349,7 @@ describe("the web shell", () => {
     sockets[0]?.events.onClose(4401, "unauthorized");
     await vi.runAllTimersAsync();
     answer(new Response(null, { status: 204 }));
-    expect(await signingOut).toEqual({ kept: [] });
+    expect(await signingOut).toEqual({});
     await vi.runAllTimersAsync();
     expect(went).toEqual(["/"]);
     expect(stored.has("fleetd.web.ended")).toBe(false);
@@ -470,10 +470,10 @@ describe("the web shell", () => {
 
   it("says a sign-out that didn't reach the cloud failed, and stays", async () => {
     const t = setup(() => json({ code: "failed", message: "Something broke." }, 503));
-    expect(await t.api.cloud.signOut()).toEqual({ kept: [], failure: { code: "failed", message: "Not signed out: Something broke." } });
+    expect(await t.api.cloud.signOut()).toEqual({ failure: { code: "failed", message: "Not signed out: Something broke." } });
     expect(t.went).toEqual([]);
     const gone = setup(() => new Response(null, { status: 401 }));
-    expect(await gone.api.cloud.signOut()).toEqual({ kept: [] });
+    expect(await gone.api.cloud.signOut()).toEqual({});
     expect(gone.went).toEqual(["/"]);
   });
 
