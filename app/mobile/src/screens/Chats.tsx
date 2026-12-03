@@ -994,9 +994,10 @@ const styles = StyleSheet.create({
   filterText: { fontWeight: "600" },
   filterCount: { minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 5, alignItems: "center", justifyContent: "center" },
   filterCountText: { fontWeight: "600" },
-  row: { flexDirection: "row", alignItems: "center", gap: space.md, paddingLeft: space.lg, minHeight: 72 },
+  // Air between rows instead of lines: no separators, a row a little taller than its avatar and its two lines.
+  row: { flexDirection: "row", alignItems: "center", gap: space.md, paddingLeft: space.lg, minHeight: 80 },
   hitRow: { minHeight: 68 },
-  body: { flex: 1, alignSelf: "stretch", justifyContent: "center", gap: 1, paddingRight: space.lg, paddingVertical: 8 },
+  body: { flex: 1, alignSelf: "stretch", justifyContent: "center", gap: 3, paddingRight: space.lg, paddingVertical: 10 },
   hitBody: { paddingVertical: 8 },
   top: { flexDirection: "row", alignItems: "baseline", gap: space.sm },
   // At the accessibility text sizes the time goes under the name, as Messages does, rather than cut it to a few letters.
