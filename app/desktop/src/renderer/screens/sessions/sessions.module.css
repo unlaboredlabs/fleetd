@@ -124,9 +124,12 @@
   flex: 0 1 auto;
   min-width: 0;
 }
+/* Centred on the 17px line box, the key sat a pixel over the middle of the 13px figures beside it (1.0 px on Linux,
+   1.1 px on a Mac, past QA's 1 px), the figures' middle being lower in their box than the box's own. */
 .headTime .key {
   width: 11px;
   height: 11px;
+  translate: 0 1px;
 }
 .headGap {
   flex: 1;

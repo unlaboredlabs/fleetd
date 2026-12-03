@@ -31,11 +31,14 @@ export const MenuTrigger = D.Trigger;
 export const MenuRadioGroup = D.RadioGroup;
 
 export function MenuContent({ className, ...rest }: ComponentProps<typeof D.Content>) {
+  // A menu given its own name (aria-label="Workspaces") is read by it. Radix names every menu after its trigger with
+  // aria-labelledby, which wins over aria-label: the hub menu was "Personal, another workspace needs you".
+  const named = rest["aria-label"] !== undefined && rest["aria-labelledby"] === undefined ? { "aria-labelledby": undefined } : {};
   // Gone the moment it closes, as a tooltip is: left to Radix, a closed menu stays until its entrance reports an end,
   // which never comes when its start went unseen.
   return useContext(Open) ? (
     <D.Portal>
-      <D.Content className={cx(s.surface, className)} sideOffset={4} collisionPadding={8} align="start" {...rest} />
+      <D.Content className={cx(s.surface, className)} sideOffset={4} collisionPadding={8} align="start" {...rest} {...named} />
     </D.Portal>
   ) : null;
 }
