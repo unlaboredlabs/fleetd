@@ -79,6 +79,7 @@ import type { Key, State } from "./src/store";
 import { onHome, openChatKey, splitOf } from "./src/split";
 import { devicesStack, tapGoesNowhere, tappedStack } from "./src/tapped";
 import { navigationTheme, type, useTheme, type Palette } from "./src/theme";
+import { appShown } from "./src/ui/beingLife";
 import { haptics } from "./src/ui/haptics";
 import { BesideContext, PaneSide, PaneWidth, useBeside, useStrip, type Beside } from "./src/ui/pane";
 import { Caught, caught } from "./src/ui/Caught";
@@ -109,6 +110,8 @@ const firstScreen = (): void => {
   // The keyboard readied for the first field a person taps, now that the chats show: as the app started it held up iOS's
   // main thread a third of a second, and the chats with it (KeyboardProvider's preload, off below).
   KeyboardController.preload();
+  // The bots start moving now: drawn as the first screen was, they held up its frame (beingLife.ts).
+  appShown();
 };
 setTimeout(firstScreen, SPLASH_MOST_MS);
 

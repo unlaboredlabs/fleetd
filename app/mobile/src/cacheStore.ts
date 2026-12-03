@@ -2,6 +2,8 @@
 // written a moment after what it keeps changes, at once when the app goes behind. A file that can't be read starts
 // from nothing; Disconnect deletes it. Beside it, the pictures' previews the chats show, one small file each, so a
 // chat opened again shows its pictures without reading them from the hub; iOS may clear them when space runs short.
+// And the avatar's bar button picture as last drawn (ui/MeImage.tsx), so the app starts with it rather than drawing it
+// again on the main thread as the first screen comes up.
 import { Directory, File, Paths } from "expo-file-system";
 import type { AttachmentGetOutput } from "./desktop";
 import type { CacheStore, PreviewStore } from "./session";
@@ -20,6 +22,32 @@ export const diskCache: CacheStore = {
   save: (cached) => {
     void file()
       .write(JSON.stringify(cached))
+      .catch(() => undefined);
+  },
+};
+
+const meFile = (): File => new File(Paths.cache, "me.json");
+
+/** The avatar's picture as last drawn, by what it was drawn from (`key`). */
+export interface MeImageDrawn {
+  readonly key: string;
+  readonly uri: string;
+}
+
+export const diskMeImage = {
+  load: (): MeImageDrawn | undefined => {
+    try {
+      const f = meFile();
+      if (!f.exists) return undefined;
+      const kept = JSON.parse(f.textSync()) as Partial<MeImageDrawn> | null;
+      return typeof kept?.key === "string" && typeof kept.uri === "string" ? { key: kept.key, uri: kept.uri } : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  save: (drawn: MeImageDrawn): void => {
+    void meFile()
+      .write(JSON.stringify(drawn))
       .catch(() => undefined);
   },
 };
@@ -71,8 +99,7 @@ export const forgetPreviews = (hubs: readonly string[]): void => {
 
 export const forgetCache = (): void => {
   try {
-    const f = file();
-    if (f.exists) f.delete();
+    for (const f of [file(), meFile()]) if (f.exists) f.delete();
     const d = previews();
     if (d.exists) d.delete();
   } catch {

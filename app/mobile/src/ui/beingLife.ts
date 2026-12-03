@@ -4,7 +4,8 @@
 // bot on screen its moment (a blink or a glance) every 1.6 to 3.6 s, never the same one twice running. A state change
 // wakes a bot while its springs settle. Nothing moves while the app is in the background, for a bot off screen or
 // under another screen, or with Reduce Motion once its change has settled; a sleeping bot's clock stops, so it wakes
-// where it was.
+// where it was. None moves before the app's first screen is up (appShown): each drawing of a bot is rastered on iOS's
+// main thread, a lit one's glow blurred through Core Image, and as the app starts that thread is drawing its first frame.
 import { AppState } from "react-native";
 import { listRest, random } from "../desktop";
 
@@ -40,19 +41,22 @@ let conductor: ReturnType<typeof setTimeout> | undefined;
 let looker: ReturnType<typeof setInterval> | undefined;
 let last: Member | undefined;
 
+/** The app's first screen is on screen (App.tsx): until then the bots hold their first pose. */
+let shown = false;
+
 const active = (): boolean => AppState.currentState === "active";
 const live = (m: Member): boolean => !m.calm() && (m.solo || !m.idle());
 
 /** Runs `m` while it should move and is seen, else stops it. */
 const update = (m: Member): void => {
-  const wants = active() && (live(m) || Date.now() < m.until);
+  const wants = shown && active() && (live(m) || Date.now() < m.until);
   if (!wants) {
     if (m.on) m.run((m.on = false));
     return;
   }
   void m.visible().then((seen) => {
     if (!members.has(m)) return;
-    const on = seen && active() && (live(m) || Date.now() < m.until);
+    const on = seen && shown && active() && (live(m) || Date.now() < m.until);
     if (on !== m.on) m.run((m.on = on));
   });
 };
@@ -94,6 +98,13 @@ const stop = (): void => {
   clearTimeout(conductor);
   clearInterval(looker);
   conductor = looker = undefined;
+};
+
+/** The app's first screen is up: the bots on it start moving. */
+export const appShown = (): void => {
+  if (shown) return;
+  shown = true;
+  for (const m of members) update(m);
 };
 
 export interface Life {
