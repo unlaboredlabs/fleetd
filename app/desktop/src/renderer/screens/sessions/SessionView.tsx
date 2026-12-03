@@ -50,6 +50,7 @@ import { useVideo } from "./video";
 import { useVideoRead, type VideoRead } from "./stream";
 import { type Surface } from "./player";
 import { useReplay, useSurfaceSize } from "./replay";
+import { useWebmStream } from "./webm";
 import { showWindow, useInItsWindow } from "./windows";
 import { screenMark } from "./timing";
 import { DeviceRail } from "./DeviceRail";
@@ -692,7 +693,7 @@ const NO_STEPS: readonly SessionAction[] = [];
 function Recorded({ session: x }: { session: BrowserSession }) {
   const { data, error } = useRecording(x);
   const video = useVideoRead(x, true);
-  if (error || video?.failed !== undefined) {
+  if (error) {
     return (
       <div className={cx(s.body, s.note)} role="alert">
         <Text size="sm" tone="danger">
@@ -701,11 +702,31 @@ function Recorded({ session: x }: { session: BrowserSession }) {
       </div>
     );
   }
+  // Nothing of its video came, after a few tries: the reason, and a way to ask again. (A piece that fails later leaves
+  // what came playing: the player says so under it.)
+  if (video?.failed !== undefined && video.file.length === 0) return <ReadFailed video={video} className={cx(s.body, s.note)} />;
   // With a video, its frame shows at once and its first picture as soon as that is here; the steps join it as they come.
   if (data === undefined && video === undefined) return <div className={s.body} aria-busy="true" aria-label="Reading its recording" />;
   // A phone's model as its recording names it where the session's row no longer does.
   const session = x.model === undefined && data?.model !== undefined ? { ...x, model: data.model } : x;
   return <Player session={session} actions={data?.actions ?? NO_STEPS} {...(video === undefined ? {} : { video })} />;
+}
+
+/** A recording's video that couldn't be read from the workspace, after a few tries: why, and Try again. */
+function ReadFailed({ video, className }: { video: VideoRead; className?: string }) {
+  return (
+    <div className={cx(s.readFailed, className)} role="alert">
+      <Text size="sm" tone="danger">
+        Couldn’t read {video.file.length === 0 ? "its recording" : "the rest of its recording"} from the workspace
+        {video.failed === undefined || video.failed === "" ? "." : `: ${video.failed.replace(/\.$/u, "")}.`}
+      </Text>
+      {video.retry === undefined ? null : (
+        <Button variant="secondary" size="sm" onClick={video.retry}>
+          Try again
+        </Button>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -732,9 +753,14 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
     screenMark("replay", x.id);
   }, [x.id]);
   useEffect(() => replay?.surface.onPicture(replayed), [replay, replayed]);
-  // A WebM plays from a URL for its blob once it is all here, made for as long as the player shows it; an MP4 the
-  // screen player couldn't decode too, from where that one was.
-  const blob = useMemo(() => (video?.done === true && fallback ? new Blob([video.file as Uint8Array<ArrayBuffer>], { type: video.type }) : undefined), [video, fallback]);
+  // A WebM plays as it comes, through Media Source (webm.ts). Where that can't take it, it plays from a URL for its blob
+  // once it is all here, made for as long as the player shows it; an MP4 the screen player couldn't decode too, from
+  // where that one was.
+  const streamed = useWebmStream(fallback ? video : undefined);
+  const blob = useMemo(
+    () => (streamed === undefined && video?.done === true && fallback ? new Blob([video.file as Uint8Array<ArrayBuffer>], { type: video.type }) : undefined),
+    [video, fallback, streamed],
+  );
   const resumeAt = useRef(0);
   useEffect(() => {
     resumeAt.current = at;
@@ -751,6 +777,12 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
       URL.revokeObjectURL(url);
     };
   }, [blob]);
+  useEffect(() => {
+    const el = media.current;
+    if (el === null || streamed === undefined) return undefined;
+    el.src = streamed;
+    return () => el.removeAttribute("src");
+  }, [streamed]);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
   const [open, setOpen] = useState<number | null>(null);
   const [steps, setSteps] = useState(false);
@@ -833,7 +865,7 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
               media={
                 video === undefined ? undefined : replay !== undefined ? (
                   <SurfaceHost surface={replay.surface} />
-                ) : !fallback || blob === undefined ? (
+                ) : !fallback || (blob === undefined && streamed === undefined) ? (
                   <span className={s.blank} aria-busy="true" />
                 ) : (
                   <video
@@ -850,6 +882,7 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
               }
               note={shown !== undefined ? `Snapshot at ${fmtDuration(shown.at)}` : yours.some(([a, b]) => at >= a && at < b) ? "You had the page" : "Recording"}
             />
+            {video?.failed === undefined ? null : <ReadFailed video={video} />}
             {failed === undefined ? null : (
               <span role="status">
                 <Text size="xs" tone="quiet">
