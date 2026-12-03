@@ -1004,7 +1004,8 @@ const styles = StyleSheet.create({
   topStacked: { flexDirection: "column", alignItems: "flex-start", gap: 0 },
   name: { flex: 1, flexDirection: "row", alignItems: "center", gap: 4 },
   nameStacked: { flex: 0, alignSelf: "stretch" },
-  nameText: { flexShrink: 1 },
+  // A medium name, a step under the headline's semibold: the list reads calm, as the desktop's sidebar does.
+  nameText: { flexShrink: 1, fontWeight: "500" },
   // One line for every row, cut with an ellipsis, so rows keep one rhythm whatever their line.
   bottom: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 20 },
   preview: { flex: 1 },
