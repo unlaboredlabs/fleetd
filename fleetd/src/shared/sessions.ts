@@ -84,6 +84,24 @@ export type McpSecretSet = { field: McpField; name: McpValueName; sealed: Sealed
 /** mcp_servers.rs `McpSecretKey`. */
 export type McpSecretKey = { field: McpField; name: McpValueName };
 
+/** `bot_secrets_reseal`: `env` names the bot's variables, `mcp` its servers' typed keys (a workspace-wide server's,
+ * `global`, or this bot's own); `deliveryId` is the workspace's, echoed and logged. */
+export type BotSecretsReseal = {
+  projectId: ProjectId;
+  to: BoxPublicKey;
+  deliveryId: string;
+  env?: EnvVarName[];
+  mcp?: McpSecretRef[];
+};
+/** One typed MCP key, by its server and name. */
+export type McpSecretRef = { scope: McpSecretScope; server: McpServerName; field: McpField; name: McpValueName };
+/** Each named item sealed to the box key, in the shapes `project_env` and `mcp_secrets` take on the box. */
+export type BotSecretsResealed = {
+  deliveryId: string;
+  env: { name: EnvVarName; kind: "secret" | "plain"; sealed: SealedSecret; fingerprint: SecretFingerprint }[];
+  mcp: (McpSecretRef & { sealed: SealedSecret; fingerprint: SecretFingerprint })[];
+};
+
 /** mcp_servers.rs `McpSecretSaved`. */
 export type McpSecretSaved = { field: McpField; name: McpValueName; fingerprint: SecretFingerprint };
 
@@ -208,6 +226,9 @@ export type SessionCall =
   /** The team's Gemini key this node holds, tried once against its endpoint's model list: answers `claude_account_tested`. */
   | { op: "gemini_key_test" }
   | { op: "onepassword_token_reseal"; personId: PersonId; to: BoxPublicKey }
+  /** A bot's variables and typed MCP keys this node holds, sealed to `to`, a hosted box's key, for its agent there
+   * (actions/bot_reseal.ts): all named or none. */
+  | ({ op: "bot_secrets_reseal" } & BotSecretsReseal)
   /** `trial`: a sealed key (with its endpoint) tried on its own, kept nowhere, rather than the account the node holds. */
   | { op: "claude_account_test"; account: ClaudeAccount; trial?: ClaudeSecretSet }
   | { op: "onepassword_token"; personId: PersonId; sealed?: SealedSecret }
@@ -412,6 +433,7 @@ export type SessionOutput =
   | { kind: "gemini_key_saved"; fingerprint?: SecretFingerprint }
   | { kind: "claude_account_resealed"; sealed?: SealedSecret }
   | { kind: "secret_resealed"; sealed?: SealedSecret }
+  | ({ kind: "bot_secrets_resealed" } & BotSecretsResealed)
   /** `refused`: the endpoint refused the key itself (HTTP 401 or 403), not just failed to answer. */
   | { kind: "claude_account_tested"; ok: boolean; error?: string; refused?: boolean }
   | { kind: "onepassword_saved"; fingerprint?: SecretFingerprint }

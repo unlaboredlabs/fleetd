@@ -18,6 +18,7 @@ import { API_KEY_ENV, applyAccount, applyGeminiKey, BASE_URL_ENV, EndpointRefuse
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
 import { applySecrets, MissingSecrets, resolve } from "./mcp.ts";
+import { resealBotSecrets } from "./bot_reseal.ts";
 import { probe } from "./mcp_probe.ts";
 import { routeFetch, viaHub } from "./mcp_tailnet.ts";
 import { spawnGroup } from "./mcp_spawn.ts";
@@ -67,6 +68,7 @@ export const OPS = [
   "gemini_key_reseal",
   "gemini_key_test",
   "onepassword_token_reseal",
+  "bot_secrets_reseal",
   "claude_account_test",
   "onepassword_token",
   "onepassword_test",
@@ -220,6 +222,13 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     case "onepassword_token_reseal": {
       const sealed = asInvalid(() => resealTo(readToken(home, call.personId), call.to, "the 1Password token"));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
+    }
+    case "bot_secrets_reseal": {
+      // Only the workspace asks, over this node's signed link: a session call arrives no other way, and the agents'
+      // Mac refuses it (link/tool_only.ts). The bot must be one this machine has.
+      ctx.projectRoot(call.projectId);
+      const { op: _, ...ask } = call;
+      return { kind: "bot_secrets_resealed", ...resealBotSecrets(home, ask, ctx.boxKey) };
     }
     case "gemini_key_test": {
       try {
