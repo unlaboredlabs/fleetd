@@ -11,11 +11,12 @@ const labels = (q: string, admin = false) => searchSettings(q, optionsFor(admin)
 describe("settings search", () => {
   it("finds an option by its own name, name matches first", () => {
     expect(labels("max agents")[0]).toBe("Max agents");
-    // The machine caps are the Hub group's: a member never finds them, an admin does. The fleet cap is the CLI's.
+    // The machine caps and the fleet cap are the Hub group's: a member never finds them, an admin does.
     expect(labels("max agents")).not.toContain("Machine max agents");
+    expect(labels("fleet cap")).toEqual([]);
     expect(labels("machine cap")).toEqual([]);
     expect(labels("machine cap", true)).toEqual(["Machine max agents"]);
-    expect(labels("fleet cap", true)).toEqual([]);
+    expect(labels("fleet cap", true)).toEqual(["Fleet cap"]);
     expect(labels("APPEARANCE")).toEqual(["Appearance"]);
   });
 

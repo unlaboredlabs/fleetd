@@ -9,10 +9,8 @@
 // agents' Mac, a plain value, and on a cloud team the team's own only, as its line says. A row with nothing to choose
 // is a plain value, or None yet with how to add one in its hover. Then how long recordings are kept.
 import { useCallback, useState, type ReactNode } from "react";
-import type { SlotState } from "../../../shared/contracts";
 import { useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { Select, Text } from "../../ui";
-import { fleetCapLine } from "./agentsModel";
 import { errorText, useHubCall, useLive } from "./hub";
 import { GroupNote, SettingsRow, SettingsSection } from "./parts";
 import { useProviderRows } from "./Providers";
@@ -24,9 +22,6 @@ import { Recordings } from "./Screens";
 import s from "./settings.module.css";
 
 const noInput = {};
-
-/** The hub's slot state for this connection; undefined until it is fresh. */
-const useSlots = (): SlotState | undefined => useData((st) => (st.fresh ? (st.live.slots ?? st.slots) : undefined));
 
 /**
  * Providers: every one, in the order agents go to the connected ones; nothing on a hub with none (fleetd cloud). Each
@@ -55,10 +50,7 @@ export function WhatRunsWhere() {
   const live = useLive();
   const machines = useToolQuery("machine_roles", noInput).data?.machines;
   const sandboxes = useToolQuery("sandbox_get", noInput, { enabled: live }).data;
-  const slots = useSlots();
   const team = useData((d) => d.machines);
-  const held = slots === undefined ? null : fleetCapLine(slots);
-  const capLine = held === null ? null : <span data-fleet-cap="">{held}</span>;
   // The hub's runner for hosted sandboxes is no machine of the team's.
   const ours = machines === undefined || machinesRun("agents", machines.filter((m) => team[m.machineId]?.runner !== true));
   const providers = sandboxes?.providers ?? [];
@@ -71,11 +63,11 @@ export function WhatRunsWhere() {
   const choices = provided ? providedChoices(providers[0]?.provider ?? "boat", ours) : linuxChoices(providers, ours, current);
   const linux =
     sandboxes !== undefined && choices.length > 1 ? (
-      <LinuxRow key="linux" current={current} choices={choices} line={capLine} />
+      <LinuxRow key="linux" current={current} choices={choices} />
     ) : fleetd ? (
-      <Plain key="linux" kind="linux" label={LINUX} value={provided ? FLEETD : providedValue(ours)} line={capLine} />
+      <Plain key="linux" kind="linux" label={LINUX} value={provided ? FLEETD : providedValue(ours)} />
     ) : (
-      <Plain key="linux" kind="linux" label={LINUX} value={choices[0]?.label ?? linuxValue(providers, ours)} hint={choices.length === 0 && !ours ? LINUX_NONE : undefined} line={capLine} />
+      <Plain key="linux" kind="linux" label={LINUX} value={choices[0]?.label ?? linuxValue(providers, ours)} hint={choices.length === 0 && !ours ? LINUX_NONE : undefined} />
     );
   const mac = machines === undefined || machinesRun("mac", machines);
   return (
@@ -94,7 +86,7 @@ function useReread() {
 }
 
 /** The Linux machine as a pick: sandbox_where_set, which the hub places agents by. */
-function LinuxRow(props: { current: string; choices: { value: string; label: string }[]; line: ReactNode }) {
+function LinuxRow(props: { current: string; choices: { value: string; label: string }[] }) {
   const call = useHubCall();
   const reread = useReread();
   const [busy, setBusy] = useState(false);
@@ -113,7 +105,7 @@ function LinuxRow(props: { current: string; choices: { value: string; label: str
   return (
     <SettingsRow
       title={LINUX}
-      line={problem !== null ? <span role="alert">{problem}</span> : props.line}
+      line={problem !== null ? <span role="alert">{problem}</span> : null}
       lineTone={problem === null ? "quiet" : "danger"}
       data={{ "data-where-kind": "linux" }}
       control={

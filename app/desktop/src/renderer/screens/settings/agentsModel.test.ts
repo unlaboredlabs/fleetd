@@ -7,7 +7,10 @@ import {
   extrasLine,
   extrasOver,
   fleetTop,
+  fleetCapInput,
   fleetCapLine,
+  fleetCapValue,
+  FLEET_CAP_MAX,
   holdOf,
   holdsLink,
   machineAgents,
@@ -18,6 +21,8 @@ import {
   providedHold,
   serialNote,
   sourceLine,
+  topLine,
+  topPlace,
 } from "./agentsModel";
 
 const storefront = { machineId: "devbox", projectId: "storefront" };
@@ -244,7 +249,7 @@ describe("max agents", () => {
     expect(extrasLine(0, 2)).toBe("2 agents saved their work and wait for room.");
   });
 
-  it("says a fleet cap the CLI set only while it holds the machines back", () => {
+  it("says what the fleet cap does: unset, how high bots go; set, only while it holds the machines back", () => {
     const two: SlotState = {
       cap: 20,
       used: 0,
@@ -255,9 +260,38 @@ describe("max agents", () => {
         { machineId: "buildbox", cap: 8, auto: 8, why: "8 of 8 CPUs", running: 0 },
       ],
     };
-    expect(fleetCapLine(two)).toBeNull();
+    expect(fleetCapLine(two)).toBe("Not set: a bot's Max agents goes up to 64, and each machine runs what it fits.");
     expect(fleetCapLine({ ...two, fleetCap: 20 })).toBeNull();
-    expect(fleetCapLine({ ...two, cap: 10, fleetCap: 10 })).toBe("All machines together run at most 10 agents: the workspace's fleet cap. Change it with fleetd project set --fleet-cap <n>.");
+    expect(fleetCapLine({ ...two, cap: 100, fleetCap: 100 })).toBeNull();
+    expect(fleetCapLine({ ...two, cap: 10, fleetCap: 10 })).toBe("All bots together run at most 10 agents, below the 20 the machines fit.");
+    // The field shows the cap set, else the top a bot's slider has now.
+    expect(fleetCapValue(two)).toBe(64);
+    expect(fleetCapValue({ ...two, cap: 100, fleetCap: 100 })).toBe(100);
+  });
+
+  it("takes a fleet cap typed as a whole number from 1 to the most cap_set takes", () => {
+    expect(fleetCapInput(" 120 ")).toBe(120);
+    expect(fleetCapInput(`${FLEET_CAP_MAX}`)).toBe(1000);
+    for (const bad of ["", "0", "1001", "12.5", "-3", "ten"]) expect(fleetCapInput(bad)).toBeNull();
+  });
+
+  it("says at a bot's slider top where the fleet cap is raised, and nothing below it or while its machine holds it", () => {
+    // The human's case: a fleet cap of 64 on a machine that fits more, the bot at 64.
+    const devbox = { machineId: "devbox", cap: 300, auto: 300, running: 2, why: "300 of 320 CPUs" };
+    const at64: SlotState = { cap: 64, fleetCap: 64, used: 2, queued: 0, perMachine: [devbox], perProject: [] };
+    const a = projectAgents(at64, storefront);
+    expect(a.top).toBe(64);
+    expect(topLine(a, 64, true)).toBe("To go past 64, raise the workspace's fleet cap in");
+    expect(topLine(a, 64, false)).toBe("To go past 64, an admin raises the workspace's fleet cap in");
+    expect(topPlace()).toBe("Workspace › Machines");
+    expect(topLine(a, 63, true)).toBeNull();
+    // Raised to 200, the slider goes there, and says so again at its new top.
+    const raised = projectAgents({ ...at64, cap: 200, fleetCap: 200 }, storefront);
+    expect(raised.top).toBe(200);
+    expect(topLine(raised, 200, true)).toBe("To go past 200, raise the workspace's fleet cap in");
+    // At the most a fleet cap may be there is nowhere to raise it; past its machine's cap, machineHolds speaks.
+    expect(topLine(projectAgents({ ...at64, cap: 1000, fleetCap: 1000 }, storefront), 1000, true)).toBeNull();
+    expect(topLine(projectAgents({ ...at64, perMachine: [{ ...devbox, cap: 10, auto: 10 }] }, storefront), 64, true)).toBeNull();
   });
 
   it("lets the sliders reach well past today's cap, and any cap set higher", () => {
