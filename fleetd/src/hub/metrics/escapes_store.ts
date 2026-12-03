@@ -429,20 +429,36 @@ export function read(c: Database, sinceMs: number, untilMs: number, repos: strin
   const rows: ReviewRow[] = [];
   const findings: FindingRow[] = [];
   const escapes: EscapeRow[] = [];
-  const reviewSql = c.query<{ task_id: string; lane: string; profile: string | null; output_tokens: number; tokens: number | null }, [string]>(
-    "SELECT task_id, lane, profile, output_tokens, tokens FROM metric_reviews WHERE change_id = ?1",
+  // Each table's rows for the range's changes at once, by change: three reads however many changes landed.
+  const range = `JOIN metric_review_changes c ON c.change_id = t.change_id WHERE c.merged_ms >= ?1 AND c.merged_ms < ?2`;
+  const byChange = <T extends { change_id: string }>(sql: string): Map<string, T[]> => {
+    const out = new Map<string, T[]>();
+    for (const r of c.query<T, [number, number]>(sql).all(sinceMs, untilMs)) {
+      let list = out.get(r.change_id);
+      if (!list) out.set(r.change_id, (list = []));
+      list.push(r);
+    }
+    return out;
+  };
+  const reviewRows = byChange<{ change_id: string; task_id: string; lane: string; profile: string | null; output_tokens: number; tokens: number | null }>(
+    `SELECT t.change_id, t.task_id, t.lane, t.profile, t.output_tokens, t.tokens FROM metric_reviews t ${range}`,
   );
-  const findingSql = c.query<{ task_id: string; lane: string; profile: string | null; blocking: number; outcome: string | null }, [string]>(
-    "SELECT task_id, lane, profile, blocking, outcome FROM metric_findings WHERE change_id = ?1",
+  const findingRows = byChange<{ change_id: string; task_id: string; lane: string; profile: string | null; blocking: number; outcome: string | null }>(
+    `SELECT t.change_id, t.task_id, t.lane, t.profile, t.blocking, t.outcome FROM metric_findings t ${range}`,
   );
-  const escapeSql = c.query<{ how: string; by_ref: string; found_ms: number; flagged: number | null }, [string]>(
-    "SELECT how, by_ref, found_ms, flagged FROM metric_escapes WHERE change_id = ?1",
+  const escapeRows = byChange<{ change_id: string; how: string; by_ref: string; found_ms: number; flagged: number | null }>(
+    `SELECT t.change_id, t.how, t.by_ref, t.found_ms, t.flagged FROM metric_escapes t ${range}`,
   );
-  const mergeSql = c.query<{ url: string | null; title: string | null }, [string]>(
-    "SELECT url, title FROM metric_merges WHERE change_id = ?1 LIMIT 1",
-  );
+  // The escaped PRs' links and titles, the first merge row of each.
+  const merged = new Map<string, { url: string | null; title: string | null }>();
+  if (escapeRows.size > 0) {
+    const sql = "SELECT change_id, url, title FROM metric_merges WHERE change_id IN (SELECT value FROM json_each(?1))";
+    for (const m of c.query<{ change_id: string; url: string | null; title: string | null }, [string]>(sql).all(JSON.stringify([...escapeRows.keys()]))) {
+      if (!merged.has(m.change_id)) merged.set(m.change_id, m);
+    }
+  }
   for (const ch of changes) {
-    for (const r of reviewSql.all(ch.changeId)) {
+    for (const r of reviewRows.get(ch.changeId) ?? []) {
       rows.push({
         taskId: r.task_id,
         changeId: ch.changeId,
@@ -452,7 +468,7 @@ export function read(c: Database, sinceMs: number, untilMs: number, repos: strin
         ...(r.tokens === null ? {} : { tokens: r.tokens }),
       });
     }
-    for (const f of findingSql.all(ch.changeId)) {
+    for (const f of findingRows.get(ch.changeId) ?? []) {
       findings.push({
         taskId: f.task_id,
         changeId: ch.changeId,
@@ -462,9 +478,9 @@ export function read(c: Database, sinceMs: number, untilMs: number, repos: strin
         ...(f.outcome === "fixed" || f.outcome === "disputed" || f.outcome === "ignored" ? { outcome: f.outcome } : {}),
       });
     }
-    const esc = escapeSql.all(ch.changeId);
+    const esc = escapeRows.get(ch.changeId) ?? [];
     if (esc.length === 0) continue;
-    const m = mergeSql.get(ch.changeId);
+    const m = merged.get(ch.changeId);
     for (const e of esc) {
       escapes.push({
         repo: ch.repo,

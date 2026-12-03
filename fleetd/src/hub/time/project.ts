@@ -307,9 +307,9 @@ export function apply(c: Database, e: HubEvent): void {
 export function busyMs(c: Database, m: string, t: string, from: number, to: number): number {
   const rows = c
     .query<{ created_ms: number; type: string }, [string, string, number, number]>(
-      // The window by `created_ms` bounds the walk; left to itself SQLite takes the machine's or the types' index and
-      // walks every such event the log holds, once per wake.
-      `SELECT created_ms, type FROM events INDEXED BY events_by_created
+      // The thread's own starts and ends (`events_thread_runs`, whose WHERE the type term repeats word for word), in the
+      // window. By the window alone (`events_by_created`) it read every event of the last six hours, once per wake.
+      `SELECT created_ms, type FROM events INDEXED BY events_thread_runs
        WHERE created_ms >= ?3 AND created_ms <= ?4 AND machine_id = ?1 AND type IN
          ('thread.started', 'thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')
          AND json_extract(data, '$.threadId') = ?2

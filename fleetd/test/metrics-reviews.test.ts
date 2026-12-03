@@ -3,10 +3,12 @@
 // PR's text names as buggy, and on a hub: the fold from the train's merges, review tasks, verdicts and spans, the
 // escapes it finds (a train revert, a fix naming the PR, a fix order whose fix changed the same files), and
 // metrics_get's reviews figures.
+import type { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { findingsOf, outcomeOf, refsOf, summaryFindings } from "../src/hub/metrics/escapes.ts";
 import type { BlobKey, PrText, ReviewsGitHub } from "../src/hub/metrics/escapes_github.ts";
-import { pass } from "../src/hub/metrics/escapes_store.ts";
+import type { MetricsReviews } from "../src/shared/contracts.ts";
+import { pass, read } from "../src/hub/metrics/escapes_store.ts";
 import * as store from "../src/hub/metrics/store.ts";
 import { setReviewLevel } from "../src/hub/project_lead/store.ts";
 import { write } from "../src/hub/time/store.ts";
@@ -270,6 +272,60 @@ test("the prune drops the review figures with their merges", async () => {
   for (const t of ["metric_review_changes", "metric_reviews", "metric_findings", "metric_escapes", "metric_pr_texts"]) {
     expect(h.db.conn.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${t}`).get()!.n).toBe(0);
   }
+});
+
+/** `c` counting the statements it runs. */
+function counted(c: Database): { conn: Database; runs: () => number } {
+  let runs = 0;
+  const statement = <S extends object>(st: S): S =>
+    new Proxy(st, {
+      get: (target, key) => {
+        const v: unknown = Reflect.get(target, key, target);
+        if (typeof v !== "function") return v;
+        return (...args: unknown[]) => {
+          if (key === "all" || key === "get" || key === "run" || key === "values") runs++;
+          return (v as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+  const conn = new Proxy(c, {
+    get: (target, key) => (key === "query" ? (text: string) => statement(target.query(text)) : Reflect.get(target, key, target)),
+  });
+  return { conn, runs: () => runs };
+}
+
+test("the reviews figures read the same few statements however many changes landed", () => {
+  const { hub: h } = hub();
+  const now = ms(NOW);
+  const seed = (from: number, n: number) => {
+    for (let i = from; i < from + n; i++) {
+      const at = now - DAY + i * MIN;
+      sql(h, "INSERT INTO metric_review_changes VALUES (?1, ?2, ?3, ?4, 'standard', 1, 2, 1)", `C${i}`, REPO, 100 + i, at);
+      for (const lane of ["correctness", "security"]) {
+        sql(h, "INSERT INTO metric_reviews VALUES (?1, ?2, ?3, 'opus', 1, 1, 0, 400, 9000)", `T${i}${lane}`, `C${i}`, lane);
+      }
+      sql(h, "INSERT INTO metric_findings VALUES (?1, 0, ?2, 'correctness', 'opus', 1, 'src/a.ts', 4, 'list', 'fixed')", `T${i}correctness`, `C${i}`);
+      if (i % 2 === 0) {
+        sql(h, "INSERT INTO metric_escapes VALUES (?1, ?2, 'revert', 'train', ?3, ?4, ?5, 'standard', '[]', 1)", REPO, 100 + i, `C${i}`, at, at + HOUR);
+      }
+    }
+  };
+  const figures = (): [MetricsReviews | undefined, number] => {
+    const c = counted(h.db.conn);
+    return [read(c.conn, now - 2 * DAY, now, [REPO]), c.runs()];
+  };
+  seed(0, 4);
+  const [few, fewRuns] = figures();
+  seed(4, 36);
+  const [many, manyRuns] = figures();
+  expect(few?.merged).toBe(4);
+  expect(few?.escapes).toHaveLength(2);
+  expect(many?.merged).toBe(40);
+  expect(many?.escapes).toHaveLength(20);
+  expect(many?.byReviewer.reduce((n, r) => n + r.reviews, 0)).toBe(80);
+  // One read per table, rather than three per change and one per escaped PR.
+  expect(manyRuns).toBe(fewRuns);
+  expect(fewRuns).toBeLessThanOrEqual(5);
 });
 
 test("fleetd metrics lays out the reviews figures under the routes", async () => {

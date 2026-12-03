@@ -16,21 +16,27 @@ export function workstreamGet(c: Database, id: WorkstreamId): Workstream | undef
 
 export type WorkstreamFilter = { projectRef?: ProjectRef; state?: WorkstreamState; limit: number };
 
-/** Newest first. */
+/**
+ * Newest first. Only the given filters are in the query, so a bot's are read through `workstreams_by_project` and every
+ * bot's open ones through `workstreams_by_state`; an `$x IS NULL OR` term for an absent one walked every order.
+ */
 export function workstreamsList(c: Database, filter: WorkstreamFilter): Workstream[] {
+  const where: string[] = [];
+  const params: Record<string, string | number> = { limit: filter.limit };
+  if (filter.projectRef) {
+    where.push("machine_id = $machine AND project_id = $project");
+    params.machine = filter.projectRef.machineId;
+    params.project = filter.projectRef.projectId;
+  }
+  if (filter.state !== undefined) {
+    where.push("state = $state");
+    params.state = filter.state;
+  }
   return c
-    .query<{ data: string }, Record<string, string | number | null>>(
-      `SELECT data FROM workstreams
-                 WHERE ($machine IS NULL OR machine_id = $machine) AND ($project IS NULL OR project_id = $project)
-                   AND ($state IS NULL OR state = $state)
-                 ORDER BY n DESC LIMIT $limit`,
+    .query<{ data: string }, Record<string, string | number>>(
+      `SELECT data FROM workstreams${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY n DESC LIMIT $limit`,
     )
-    .all({
-      machine: filter.projectRef?.machineId ?? null,
-      project: filter.projectRef?.projectId ?? null,
-      state: filter.state ?? null,
-      limit: filter.limit,
-    })
+    .all(params)
     .map((r) => JSON.parse(r.data) as Workstream);
 }
 

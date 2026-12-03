@@ -67,6 +67,7 @@ import { HEADER_INSET, SectionLabel, useSectionMenus } from "./Sections";
 import { useRefreshing } from "./refresh";
 import { useNow } from "./time";
 import { DEVICE } from "../device";
+import { perfMark, perfOn } from "../openPerf";
 
 const AVATAR = 52;
 /** From this text size on (iOS's accessibility sizes) a row's time goes under its name, as List.tsx stacks a value. */
@@ -278,7 +279,14 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const arrived = useArrived(lines.map((l) => l.key));
   const pinArrived = useArrived(split.grid.map((r) => r.key));
 
-  const open = (key: Key, messageId?: string) => (beside === null ? own.navigate("Chat", messageId === undefined ? { key } : { key, messageId }) : beside.open(key, messageId));
+  const open = (key: Key, messageId?: string) => {
+    perfMark("tap", { key });
+    // Its newest page asked for now, as the tap lands, rather than once the chat's screen has drawn: the read and the
+    // drawing go side by side (the screen finds it open and asks nothing more).
+    if (session.openKey !== key) session.openChat(key);
+    if (beside === null) own.navigate("Chat", messageId === undefined ? { key } : { key, messageId });
+    else beside.open(key, messageId);
+  };
   const pin = (row: ChatRow) => {
     const on = !row.pinned;
     // To the hub's own pins, which the ones on show may not be yet (pins.ts).
@@ -417,6 +425,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     <Animated.FlatList
       data={lines}
       keyExtractor={(l) => l.key}
+      {...(perfOn ? { onContentSizeChange: () => listDrawn(lines.length) } : {})}
       contentInsetAdjustmentBehavior="automatic"
       // Its own bars beside the chat lay it out between them: nothing of the window's edge is over it to make room for.
       {...(ownBars ? { contentInsetAdjustmentBehavior: "never" as const } : {})}
@@ -1020,3 +1029,11 @@ const styles = StyleSheet.create({
   me: { width: ME_BOX, height: ME_BOX },
   meFace: { position: "absolute", left: (ME_BOX - ME) / 2, top: (ME_BOX - ME) / 2, width: ME, height: ME },
 });
+
+/** The chats list's first rows drawn, for a measuring build (openPerf.ts). */
+let listed = false;
+const listDrawn = (rows: number): void => {
+  if (listed || rows === 0) return;
+  listed = true;
+  perfMark("list", { rows });
+};

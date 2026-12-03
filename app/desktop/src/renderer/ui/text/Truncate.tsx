@@ -48,9 +48,10 @@ export const Truncate = memo(function Truncate({ children, as: As = "span", line
       el.focus();
     }
     if (expanded) return;
-    const measure = () => setCut(isCut(el));
-    measure();
-    return observeSize(el, measure);
+    // Measured by the observer's first report, which comes once the page has laid out: measuring here would make the
+    // browser lay out the page for each list that mounts (60 rows of ⌘K, every sidebar row), before it paints. The
+    // ellipsis is CSS's, so the text looks the same meanwhile; only its tooltip waits for that report.
+    return observeSize(el, () => setCut(isCut(el)));
   }, [el, children, lines, expanded]);
 
   // fleetd's ids in its words show as their names (RefText); code (mono) is shown as written.

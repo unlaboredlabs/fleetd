@@ -2,14 +2,12 @@
 // memory import's distilling (W229), an approval checker's verdict (W239). The session is launched on a project's
 // machine, recorded as the hub's own (so the sweep never reports it as a session nobody owns), waited on to its end,
 // and stopped either way: a session left running holds what it read in a process.
-import type { HubEventType, PersonId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
+import type { PersonId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { events } from "../store/events.ts";
+import { events, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { executors } from "./index.ts";
 import { type LaunchInput, type LaunchOptions, launch } from "./sessions.ts";
 import { stop } from "./stop.ts";
-
-const END_EVENTS: HubEventType[] = ["thread.completed", "thread.failed", "thread.interrupted", "thread.usage_limited"];
 
 /** What the hub runs a turn for: where it records the session, and how long it waits. */
 export const Owner = {
@@ -125,10 +123,10 @@ function owned(hub: Hub, owner: Owner, r: ProjectRef, thread: ThreadRef, person:
 /** Whether the session ended after `startedMs`: true when it completed, undefined while it runs. */
 function ended(hub: Hub, thread: ThreadRef, startedMs: number): boolean | undefined {
   const row = hub.db.conn
-    .query<{ type: string }, [string, string, string, number]>(
-      `SELECT type FROM events WHERE type IN (SELECT value FROM json_each(?1)) AND machine_id = ?2
-         AND json_extract(data, '$.threadId') = ?3 AND created_ms >= ?4 ORDER BY seq LIMIT 1`,
+    .query<{ type: string }, [string, string, number]>(
+      `SELECT type FROM events WHERE ${THREAD_END_TYPES_SQL} AND machine_id = ?1
+         AND json_extract(data, '$.threadId') = ?2 AND created_ms >= ?3 ORDER BY seq LIMIT 1`,
     )
-    .get(JSON.stringify(END_EVENTS), thread.machineId, thread.threadId, startedMs);
+    .get(thread.machineId, thread.threadId, startedMs);
   return row ? row.type === "thread.completed" : undefined;
 }

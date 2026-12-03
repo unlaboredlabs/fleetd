@@ -271,19 +271,20 @@ export function tiles(cur: Period, previous?: Period): MetricsTiles {
   };
 }
 
-/** The rows by day: each day's rows, in one pass over rows sorted any way. */
-function rowsByDay(rows: MergeRow[], ds: Day[]): MergeRow[][] {
-  const out: MergeRow[][] = ds.map(() => []);
-  for (const r of rows) {
+/** Things by day: each day's, by `at`, in one pass over them sorted any way. */
+function byDay<T>(items: readonly T[], at: (x: T) => number, ds: Day[]): T[][] {
+  const out: T[][] = ds.map(() => []);
+  for (const x of items) {
+    const ms = at(x);
     let lo = 0;
     let hi = ds.length - 1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       const d = ds[mid]!;
-      if (r.mergedMs < d.start) hi = mid - 1;
-      else if (r.mergedMs >= d.end) lo = mid + 1;
+      if (ms < d.start) hi = mid - 1;
+      else if (ms >= d.end) lo = mid + 1;
       else {
-        out[mid]!.push(r);
+        out[mid]!.push(x);
         break;
       }
     }
@@ -297,7 +298,8 @@ const SKIP_ORDER: SkipWhy[] = ["bot", "other_base", "merge_back"];
 export function dayList(p: Period): MetricsDay[] {
   const pieces = human.sessions(spans(p, () => true), human.BRIDGE_MS);
   const bySource = new Map(human.HUMAN_SOURCES.map((s) => [s, pieces.filter((x) => x.source === s)]));
-  const perDayRows = rowsByDay(p.rows, p.days);
+  const perDayRows = byDay(p.rows, (r) => r.mergedMs, p.days);
+  const perDayTouches = byDay(p.touches, (t) => t.atMs, p.days);
   return p.days.map((d, i) => {
     const rows = perDayRows[i]!;
     const skipped = new Map<SkipWhy, number>();
@@ -305,7 +307,7 @@ export function dayList(p: Period): MetricsDay[] {
       const why = skipOf(r);
       if (why !== undefined) skipped.set(why, (skipped.get(why) ?? 0) + 1);
     }
-    const dayTouches = p.touches.filter((t) => t.atMs >= d.start && t.atMs < d.end);
+    const dayTouches = perDayTouches[i]!;
     return {
       day: dateText(d.date),
       merged: Stats.of(rows).counts(),
@@ -424,19 +426,33 @@ export function repoRows(p: Period, projects: Projects): MetricsRepoRow[] {
     if (!list) byRepo.set(r.repo, (list = []));
     list.push(r);
   }
+  // Each repo's touches, in one pass: a touch on the repo, or one with no repo in a project that has it checked out.
+  const reposOf = new Map<string, string[]>();
+  for (const [repo, refs] of projects) {
+    for (const k of refs) {
+      let list = reposOf.get(k);
+      if (!list) reposOf.set(k, (list = []));
+      list.push(repo);
+    }
+  }
+  const touchesOf = new Map<string, TouchRow[]>();
+  const add = (repo: string, t: TouchRow) => {
+    let list = touchesOf.get(repo);
+    if (!list) touchesOf.set(repo, (list = []));
+    list.push(t);
+  };
+  for (const t of p.touches) {
+    if (t.outside) continue;
+    if (t.repo !== undefined) add(t.repo, t);
+    else if (t.machineId !== undefined && t.projectId !== undefined) for (const repo of reposOf.get(pairKey(t.machineId, t.projectId)) ?? []) add(repo, t);
+  }
   const out: MetricsRepoRow[] = [];
   for (const repo of [...projects.keys()].sort()) {
     const refs = projects.get(repo)!;
     if (!isRemoteRepo(repo)) continue;
     const rows = byRepo.get(repo) ?? [];
     const s = Stats.of(rows);
-    // A touch on the repo, or one with no repo in a project that has it checked out.
-    const own = spans(p, (t) =>
-      !t.outside &&
-      (t.repo !== undefined
-        ? t.repo === repo
-        : t.machineId !== undefined && t.projectId !== undefined && refs.has(pairKey(t.machineId, t.projectId))),
-    );
+    const own = spans({ ...p, touches: touchesOf.get(repo) ?? [] }, () => true);
     out.push({
       repo,
       projects: [...refs]

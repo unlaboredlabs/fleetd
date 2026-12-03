@@ -169,32 +169,42 @@ export class ChangeRecords {
 
   /** The repo's Changes in these states, in train order. */
   inTrain(repo: string, states: ChangeState[]): Change[] {
+    // A repo's merged Changes run to thousands: changes_in_train reads only these states' few. Named, as SQLite
+    // otherwise picks changes_by_repo for its train order and walks every merged one.
     return this.db.conn
-      .query<{ data: string; state: string }, [string]>("SELECT data, state FROM changes WHERE repo = ?1 ORDER BY train_order, n")
-      .all(repo.toLowerCase())
-      .filter((row) => {
-        const s = parseState(row.state);
-        return s !== undefined && states.includes(s);
-      })
+      .query<{ data: string }, [string, string]>(
+        `SELECT data FROM changes INDEXED BY changes_in_train
+           WHERE repo = ?1 AND state IN (SELECT value FROM json_each(?2)) ORDER BY train_order, n`,
+      )
+      .all(repo.toLowerCase(), JSON.stringify(states.filter((s) => parseState(s) !== undefined)))
       .map((row) => decode(row.data));
   }
 
-  /** Newest first. */
+  /**
+   * Newest first. Only the given filters are in the query, so a bot's are read through `changes_by_project`; an
+   * `?1 IS NULL OR` term for an absent one kept SQLite off every index, walking every Change from the newest.
+   */
   list(filter: ListFilter): Change[] {
+    const where: string[] = [];
+    const params: Record<string, string | number> = { limit: filter.limit };
+    if (filter.projectRef) {
+      where.push("machine_id = $machine AND project_id = $project");
+      params.machine = filter.projectRef.machineId;
+      params.project = filter.projectRef.projectId;
+    }
+    if (filter.repo !== undefined) {
+      where.push("repo = $repo");
+      params.repo = filter.repo.toLowerCase();
+    }
+    if (filter.state !== undefined) {
+      where.push("state = $state");
+      params.state = filter.state;
+    }
     return this.db.conn
-      .query<{ data: string }, [string | null, string | null, string | null, string | null, number]>(
-        `SELECT data FROM changes
-           WHERE (?1 IS NULL OR (machine_id = ?1 AND project_id = ?2))
-             AND (?3 IS NULL OR repo = ?3) AND (?4 IS NULL OR state = ?4)
-           ORDER BY n DESC LIMIT ?5`,
+      .query<{ data: string }, Record<string, string | number>>(
+        `SELECT data FROM changes${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY n DESC LIMIT $limit`,
       )
-      .all(
-        filter.projectRef?.machineId ?? null,
-        filter.projectRef?.projectId ?? null,
-        filter.repo?.toLowerCase() ?? null,
-        filter.state ?? null,
-        filter.limit,
-      )
+      .all(params)
       .map((r) => decode(r.data));
   }
 

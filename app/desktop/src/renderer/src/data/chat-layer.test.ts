@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HubError, HubFrame } from "../../../shared/hub";
 import type { ChatMessage } from "./chat-contract";
 import { live, snapshot } from "./fixtures.test-util";
+import { CHAT_PAGE } from "./chat";
 import { createDataLayer, type Batch, type HubApi } from "./queries";
 import { selectCanStop, selectChat, selectLeadAtWork, selectLeadHeld, selectLeadWorking, selectNeedsYou } from "./selectors";
 
@@ -682,5 +683,64 @@ describe("a burst of arrivals", () => {
     stop();
     expect(waiting()).toBe(0);
     expect(layer.store.getState().cursor).toBe(1);
+  });
+});
+
+// The chat-open path's budget: what opening a chat may ask of the hub, and what it shows before any answer.
+describe("opening a chat", () => {
+  const OTHER = "devbox/blog";
+  const otherRef = { machineId: "devbox", projectId: "blog" };
+
+  it("asks for its newest page only, one call bounded to a page", async () => {
+    const fake = fakeHub();
+    const layer = createDataLayer(fake.hub, Date.now, undefined);
+    layer.start();
+    fake.send(live());
+    fake.send(snapshot(1));
+    const before = fake.calls.length;
+    layer.chat.open(KEY);
+    await Promise.resolve();
+    const asked = fake.calls.slice(before);
+    expect(asked.map((c) => c.tool)).toEqual(["chat_history"]);
+    expect(asked[0]?.input).toEqual({ projectRef: ref, limit: CHAT_PAGE });
+  });
+
+  it("a chat pointed at is read once ahead; opening it then shows it with no second read", async () => {
+    const { fake, layer } = await connected();
+    layer.chat.prefetch(OTHER);
+    layer.chat.prefetch(OTHER);
+    expect(fake.of("chat_history").map((c) => c.input["projectRef"])).toEqual([ref, otherRef]);
+    fake.of("chat_history")[1]?.answer({ ok: true, output: { messages: [msg(7, { projectRef: otherRef })], moreBefore: true, moreAfter: false, state: { projectRef: otherRef, needsYou: false, leadWorking: false, lastSeq: 7 } } });
+    await vi.waitFor(() => expect(selectChat(OTHER)(layer.store.getState())).toBeDefined());
+    layer.chat.open(OTHER);
+    // On screen at once, from what was read ahead: nothing more asked.
+    expect(selectChat(OTHER)(layer.store.getState())?.items.map((i) => i.id)).toEqual(["m7"]);
+    expect(fake.of("chat_history")).toHaveLength(2);
+  });
+
+  it("a chat pressed while its read ahead is out waits for that read, not a second one", async () => {
+    const { fake, layer } = await connected();
+    layer.chat.prefetch(OTHER);
+    layer.chat.open(OTHER);
+    expect(fake.of("chat_history")).toHaveLength(2);
+  });
+
+  it("a reconnect reads only the chat on screen; one opened before shows as last known and reads as it opens", async () => {
+    const { fake, layer } = await connected();
+    layer.chat.open(OTHER);
+    fake.of("chat_history")[1]?.answer({ ok: true, output: { messages: [msg(7, { projectRef: otherRef })], moreBefore: false, moreAfter: false, state: { projectRef: otherRef, needsYou: false, leadWorking: false, lastSeq: 7 } } });
+    await vi.waitFor(() => expect(selectChat(OTHER)(layer.store.getState())).toBeDefined());
+    layer.chat.open(KEY);
+    fake.send({ t: "state", state: { phase: "retrying", hub: "devbox:4710", reason: "closed", retryAt: 1 } });
+    fake.send(live());
+    fake.send(snapshot(5));
+    await Promise.resolve();
+    // One read, the chat on screen's.
+    expect(fake.of("chat_history").slice(2).map((c) => c.input["projectRef"])).toEqual([ref]);
+    // The other still shows what it held, and reads as it opens.
+    layer.chat.open(OTHER);
+    expect(selectChat(OTHER)(layer.store.getState())).toMatchObject({ held: true });
+    expect(selectChat(OTHER)(layer.store.getState())?.items.map((i) => i.id)).toEqual(["m7"]);
+    expect(fake.of("chat_history").slice(3).map((c) => c.input["projectRef"])).toEqual([otherRef]);
   });
 });

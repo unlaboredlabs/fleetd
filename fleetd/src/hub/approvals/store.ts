@@ -52,22 +52,30 @@ export class Requests {
     return row ? (JSON.parse(row.data) as HumanRequest) : undefined;
   }
 
-  /** Newest first. */
+  /**
+   * Newest first. Only the given filters are in the query, so a project's are read through `requests_by_project` and
+   * the open ones through `requests_by_state`; an `?1 IS NULL OR` term for an absent one walked every request.
+   */
   list(filter: RequestFilter): HumanRequest[] {
+    const where: string[] = [];
+    const params: Record<string, string | number> = { limit: Math.max(1, Math.min(filter.limit, Number.MAX_SAFE_INTEGER)) };
+    if (filter.projectRef) {
+      where.push("project_key = $project");
+      params.project = projectKey(filter.projectRef);
+    }
+    if (filter.states) {
+      where.push("state IN (SELECT value FROM json_each($states))");
+      params.states = JSON.stringify(filter.states);
+    }
+    if (filter.kind) {
+      where.push("kind = $kind");
+      params.kind = kindText(filter.kind);
+    }
     const rows = this.db.conn
-      .query<{ data: string }, [string | null, string | null, string | null, number]>(
-        `SELECT data FROM requests
-          WHERE (?1 IS NULL OR project_key = ?1)
-            AND (?2 IS NULL OR state IN (SELECT value FROM json_each(?2)))
-            AND (?3 IS NULL OR kind = ?3)
-          ORDER BY n DESC LIMIT ?4`,
+      .query<{ data: string }, Record<string, string | number>>(
+        `SELECT data FROM requests${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY n DESC LIMIT $limit`,
       )
-      .all(
-        filter.projectRef ? projectKey(filter.projectRef) : null,
-        filter.states ? JSON.stringify(filter.states) : null,
-        filter.kind ? kindText(filter.kind) : null,
-        Math.max(1, Math.min(filter.limit, Number.MAX_SAFE_INTEGER)),
-      );
+      .all(params);
     return rows.map((r) => JSON.parse(r.data) as HumanRequest);
   }
 

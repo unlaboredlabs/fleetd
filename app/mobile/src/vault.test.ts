@@ -37,6 +37,13 @@ describe("the hub's key", () => {
     expect(access.get("/fleetd.hub")).toBe(0);
     expect(store.get("/fleetd.hub")).toContain("fleetd_a");
   });
+
+  it("is read with no write once it has moved, as a keychain write held up every launch", async () => {
+    await pairWith({ hub: "http://devbox:4790", key: "fleetd_a", hubName: "devbox" });
+    access.clear();
+    expect(await loadPaired()).toEqual({ hub: "http://devbox:4790", key: "fleetd_a", hubName: "devbox" });
+    expect(access.has("/fleetd.hub")).toBe(false);
+  });
 });
 
 describe("the notification key pair", () => {
