@@ -4,6 +4,7 @@
 // work, your steers to it with their receipts (queued, delivered, acknowledged; agents-steers: the other endings), and
 // the steer QA sends from its box.
 import { Fixture } from "../kit/fixture.ts";
+import { firstProject } from "../kit/chat.ts";
 import { defineGroup } from "../kit/group.ts";
 import type { JsonObject } from "../kit/json.ts";
 import { arr, obj } from "../kit/stress.ts";
@@ -164,6 +165,43 @@ const states = (base: Fixture): Fixture => {
   return f;
 };
 
+// A finished agent whose report holds a file it put in the chat with chat_file: the hub filled the block's name, type
+// and size into the result's parts, so its page shows the file's card (bug B13: "Couldn't show this").
+const REPORT_WORDS = "Wrote the invoice for the March order and put it in the chat.";
+const REPORT_FILE = '```fleetd-block\n{"v":1,"kind":"file","attachmentId":"F66"}\n```';
+const reportFile = (base: Fixture): Fixture => {
+  const f = Fixture.from(base, "agents-report-file", "Agents: a finished agent whose report holds a file it put in the chat, shown as the file's card.");
+  const iso = (agoMs: number) => new Date(Date.parse(f.now) - agoMs).toISOString();
+  const ref = firstProject(f);
+  const tail = `${REPORT_WORDS}\n\n${REPORT_FILE}`;
+  const parts = [
+    { start: 0, end: REPORT_WORDS.length },
+    { start: REPORT_WORDS.length + 2, end: tail.length, block: { v: 1, kind: "file", attachmentId: "F66", name: "invoice-march.pdf", mime: "application/pdf", bytes: 48_213 } },
+  ];
+  f.answer(
+    "task_get",
+    { taskId: "T99" },
+    {
+      task: {
+        taskId: "T99",
+        title: "Write the invoice for the March order",
+        kind: "read",
+        state: "done",
+        attempt: 1,
+        createdAt: iso(1_500_000),
+        startedAt: iso(1_440_000),
+        endedAt: iso(600_000),
+        projectRef: ref,
+        workstreamId: "W44",
+        prompt: "Write the invoice for the March order and put it in the chat.",
+        result: { status: "done", tail, parts, endCause: "completed", at: iso(600_000) },
+      },
+      next: "",
+    },
+  );
+  return f;
+};
+
 export default defineGroup({
-  fixtures: (base) => [work(base("many-agents")), steers(base("many-agents")), elsewhere(base("typical")), states(base("many-agents"))],
+  fixtures: (base) => [work(base("many-agents")), steers(base("many-agents")), elsewhere(base("typical")), states(base("many-agents")), reportFile(base("typical"))],
 });

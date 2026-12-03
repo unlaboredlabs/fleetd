@@ -378,6 +378,8 @@ export const fixtures = [
   // ...and the work elsewhere on storefront's repo, seen from storefront and from checkout (fixtures/agents).
   "agents-elsewhere",
   "agents-states",
+  // A finished agent's report with a file it put in the chat: the file's card, never "Couldn't show this" (fixtures/agents).
+  "agents-report-file",
   // W533: agents' DMs to each other, on an agent's work, in Activity and in the lead chat's island (fixtures/dms).
   "dms-relays",
   // W46's design preview: storefront's browser sessions, one agent driving and one asking you to take over
@@ -4585,6 +4587,17 @@ export const screens: readonly Screen[] = [
   },
   { id: "agents.work", route: AGENT_ROUTE, fixtures: ["agents-work"], variant: "narrow", sizes: ["narrow"] },
   { id: "agents.work", route: `${CHAT}/agents/T99`, fixtures: ["typical"], variant: "finished" },
+  // ...whose report holds a file it put in the chat: the file's card, never "Couldn't show this".
+  {
+    id: "agents.work",
+    route: `${CHAT}/agents/T99`,
+    fixtures: ["agents-report-file"],
+    variant: "finished-file",
+    open: async (page) => {
+      await expect(page.locator("[data-block='file']").filter({ hasText: "invoice-march.pdf" })).toBeVisible();
+      await expect(page.locator("[data-unshown]")).toHaveCount(0);
+    },
+  },
   // W919: where an order's chip lands, the order itself: its agents at work and finished, each opening it, and its PRs.
   {
     id: "agents.order",
