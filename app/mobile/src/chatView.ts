@@ -308,7 +308,7 @@ export type ThreadRow =
   | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly tag?: Tag }
   /** Where what you haven't read starts, as chat apps' "Unread Messages" bar. */
   | { readonly t: "unread"; readonly id: string }
-  /** A screen its agent opened, where it opened: its card (screens/ScreenCards.tsx), live or ended. */
+  /** A screen that asked for the person, where it asked: its card (screens/ScreenCards.tsx), live or ended. */
   | { readonly t: "screen"; readonly id: string; readonly sessionId: string };
 
 /**
@@ -324,10 +324,10 @@ export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
 };
 
 /**
- * The rows with each screen's card where it opened: after the last message before it, live or ended, the newest
- * after the newest message. One that opened before the oldest message read waits for its page, unless there are no
- * older ones. Nothing pins a screen over the composer: the thread scrolls it away as any message, and the chat's
- * bar says how many are live (screens/ScreenCards.tsx ScreensLive).
+ * The rows with each given screen's card where it stands (the few that asked for the person: screen.ts chatScreens):
+ * after the last message before it, live or ended, the newest after the newest message. One before the oldest message
+ * read waits for its page, unless there are no older ones. Nothing pins a screen over the composer: the thread scrolls
+ * it away as any message, and the chat's bar says how many are live (screens/ScreenCards.tsx ScreensLive).
  */
 export const withScreens = (
   rows: readonly ThreadRow[],

@@ -546,6 +546,33 @@ describe("compressed frames", () => {
   });
 });
 
+describe("live screens' pictures", () => {
+  const thumb = (sessionId: string) => ({ t: "screen_thumb", sessionId, at: "2026-12-03T10:00:00Z", jpegB64: "AA==", width: 4, height: 3 });
+
+  it("are asked for only of a hub that sends them, again after each reconnect, and handed on only while asked for", () => {
+    const { hub, client, frames } = setup();
+    client.thumbs(true);
+    client.start();
+    // An older hub, without the feature: it never hears of them.
+    hub.ready(["browser_sessions"]);
+    expect(hub.sentOf("screen_thumbs")).toEqual([]);
+    client.reconnectNow();
+    hub.ready(["browser_sessions", "screen_thumbs"]);
+    expect(hub.sentOf("screen_thumbs")).toEqual([{ t: "screen_thumbs", on: true }]);
+    hub.link.frame(thumb("B1"));
+    expect(frames.flatMap((f) => (f.t === "screen_thumb" ? [f.thumb] : []))).toEqual([{ sessionId: "B1", at: "2026-12-03T10:00:00Z", jpegB64: "AA==", width: 4, height: 3 }]);
+    // The sheet went: the hub hears it, and one still on its way is dropped.
+    client.thumbs(false);
+    expect(hub.sentOf("screen_thumbs").at(-1)).toEqual({ t: "screen_thumbs", on: false });
+    hub.link.frame(thumb("B2"));
+    expect(frames.filter((f) => f.t === "screen_thumb")).toHaveLength(1);
+    // Not asked for, a new link doesn't ask.
+    client.reconnectNow();
+    hub.ready(["browser_sessions", "screen_thumbs"]);
+    expect(hub.sentOf("screen_thumbs")).toEqual([]);
+  });
+});
+
 describe("watching a screen", () => {
   const frame = (sessionId: string, seq: number) => ({ t: "browser_frame", sessionId, seq, jpegB64: "AA==", width: 4, height: 3, control: "agent" });
 
