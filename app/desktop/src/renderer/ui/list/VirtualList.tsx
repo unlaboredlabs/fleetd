@@ -125,6 +125,22 @@ export interface VirtualListProps<T> {
   tabIndex?: number;
   onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void;
   onFocus?: (e: FocusEvent<HTMLDivElement>) => void;
+  /**
+   * After each commit, once the rows on screen are measured, before the frame paints: a list that holds a place (the
+   * chat's end, a message it opened at) puts it there, so the first frame drawn is already the last (holdScroll).
+   */
+  onLayout?: () => void;
+}
+
+/**
+ * Tells the virtualizer where its scroller now is, at once: a scroll set by hand (scrollTop) reaches TanStack only with
+ * the next scroll event, a frame on, and until then it renders the rows of where the list was. A list opening at its
+ * end drew its first frame at the rows' guessed heights' end, then jumped a frame later; this renders the rows at the
+ * new place in the same frame, before it paints.
+ */
+export function holdScroll(v: Virtualizer<HTMLDivElement, Element>): void {
+  const el = v.scrollElement;
+  if (el && Math.abs((v.scrollOffset ?? 0) - el.scrollTop) >= 1) el.dispatchEvent(new Event("scroll"));
 }
 
 /** How many rows' heights a `heights` map keeps, the oldest dropped first. */
@@ -185,8 +201,9 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
     return keep;
   };
 
+  // Before the parent's layout effects run, so a parent can place the list before its first frame paints.
   const { virtualizerRef } = props;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!virtualizerRef) return;
     virtualizerRef.current = virtualizer;
     return () => {
@@ -246,6 +263,7 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
       if (props.heights && item !== undefined) remember(props.heights, getKey(item, index), measured);
       if (size !== measured) virtualizer.resizeItem(index, measured);
     }
+    props.onLayout?.();
   });
 
   useLayoutEffect(() => {

@@ -38,6 +38,16 @@ export interface Results {
   readonly keyRefP50Ms: number;
   /** What the app adds to a key press over the bare textarea's: the median over round pairs of the composer's p50 minus the textarea's. CI gates it. */
   readonly keyOverMs: number;
+  /**
+   * Frames drawn with no messages between the click on a chat in the sidebar and its first frame with them, summed over
+   * the scroll-open fixture's chats opened cold and again (perf/run.ts chatOpens): a blank stage or "Loading…" line.
+   */
+  readonly chatOpenBlankFrames: number;
+  /**
+   * The most, px, that anything on screen moved from an opened chat's first frame with messages on, over the same
+   * opens: a row, a card or a picture, or the view's place.
+   */
+  readonly chatOpenMovedPx: number;
 }
 
 export type Metric = keyof Results;
@@ -90,6 +100,10 @@ export const RULES: Record<Metric, Rule> = {
   // after it on a fast-starting 6975P at its limit. +33% puts the limit at 2.66: the worst of those runs reads 82% of
   // it, and the same composer 40% slower reads at least 2.88.
   keyOverMs: { label: "keypress over bare", unit: "ms", higher: false, regress: { ratio: 0.33, slack: 0.5 }, scaledBy: "keyRefP50Ms" },
+  // A chat opens on its whole content, where it stays: no frame without its messages and nothing moving after. Counted
+  // in frames and pixels, not time, so a slow runner reads what a fast one does; any at all is a regression.
+  chatOpenBlankFrames: { label: "chat open blank", unit: "frames", higher: false, limit: 1, regress: { ratio: 0, slack: 0 } },
+  chatOpenMovedPx: { label: "chat open moved", unit: "px", higher: false, limit: 1, regress: { ratio: 0, slack: 0 } },
 };
 
 /** A round of key presses' p95 and p50, ms, and how many took 16 ms or more (perf/run.ts keys). */

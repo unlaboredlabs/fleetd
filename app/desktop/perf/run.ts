@@ -1,6 +1,6 @@
-// The desktop app's five budgets, measured on the real chat (the chat-long fixture; stream-in-long for streaming): `pnpm perf` after
-// `pnpm build:test` (a release build refuses the DevTools port the harness drives it through). Prints one line per
-// budget.
+// The desktop app's five budgets, measured on the real chat (the chat-long fixture; stream-in-long for streaming), and
+// how a chat opens (scroll-open): `pnpm perf` after `pnpm build:test` (a release build refuses the DevTools port the
+// harness drives it through). Prints one line per budget.
 //
 //   --json FILE          also write the numbers as JSON
 //   --baseline FILE      exit 1 when a number regressed past budgets.ts's limit from FILE (the Linux CI job)
@@ -19,6 +19,7 @@ import { parseArgs } from "node:util";
 import { type Browser, chromium, type Locator, type Page } from "@playwright/test";
 import { devtoolsPort, launch, type Memory, openChat, sleep } from "./app.ts";
 import { frameStats, type KeyRound, keyTimes, type Launches, median, type Metric, METRICS, quantile, regressions, type Results, RULES, START, startTimes, withinBudget } from "./budgets.ts";
+import { chatButtons, chatTitle, type Open, openFromSidebar } from "./frames.ts";
 import { keyLatencies, traced } from "./trace.ts";
 import { STREAM_IN_LONG_ARRIVE_MS, STREAM_IN_LONG_FROM_MS, STREAM_IN_LONG_TO_MS } from "../fixtures/stream/index.ts";
 
@@ -194,6 +195,49 @@ const streaming = async () => {
   }
 };
 
+/** How long the window stands after its first chat shows before the first click: a person's first look at it. */
+const OPEN_AFTER_MS = 3_000;
+/** How long each open is recorded from its click: past the fixture's reads (OPEN_READ_MS) and its pictures'. */
+const OPEN_SETTLE_MS = 1_200;
+
+/**
+ * Each of the scroll-open fixture's chats opened from the sidebar, as a hand clicks (no rest on the row first), every
+ * frame recorded (perf/frames.ts): the first time (billing's long chat of pictures, never drawn, and checkout's, each
+ * read taking a cloud round trip), then again. Counts the frames with no messages and the most anything moved.
+ */
+const chatOpens = async () => {
+  const app = launch({ debug: true, env: { FLEETD_FIXTURE: "scroll-open" } });
+  try {
+    const port = await devtoolsPort(app);
+    await app.waitFor(/^FLEETD_PERF launch /u, 30_000);
+    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+    try {
+      const page = browser.contexts().flatMap((c) => c.pages()).find((p) => new URL(p.url()).pathname.endsWith("/index.html"));
+      if (page === undefined) throw new Error("no app window over CDP");
+      await openChat(page);
+      await sleep(OPEN_AFTER_MS);
+      const chats = (await page.evaluate(chatButtons)).map((c) => c.name);
+      if (chats.length < 3) throw new Error(`the sidebar lists ${String(chats.length)} chats; the measurement would not mean anything`);
+      let current = await page.evaluate(chatTitle);
+      // From the chat on screen, the others first, then it: each opened from the one before.
+      const order = [...chats.filter((c) => c !== current), ...chats.filter((c) => c === current)];
+      const opens: Array<Open & { readonly again: boolean }> = [];
+      for (const again of [false, true])
+        for (const chat of order) {
+          const { open } = await openFromSidebar(page, chat, current, { settleMs: OPEN_SETTLE_MS });
+          if (open.firstMs < 0) throw new Error(`${chat} never showed its messages`);
+          opens.push({ ...open, again });
+          current = chat;
+        }
+      return { blank: opens.reduce((n, o) => n + o.blank, 0), moved: Math.max(...opens.map((o) => Math.max(o.movedPx, o.lastPx))), opens };
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await app.stop();
+  }
+};
+
 /** A window typed in: its browser (traced), its page and the box that takes the keys. */
 interface Typed {
   readonly browser: Browser;
@@ -259,6 +303,7 @@ const main = async () => {
   const baseline = flags.baseline === undefined ? undefined : (JSON.parse(readFileSync(flags.baseline, "utf8")) as Results);
   let paints = await firstPaint();
   const streamed = await streaming();
+  const opened = await chatOpens();
 
   const app = launch({ debug: true });
   let results: Results;
@@ -290,6 +335,8 @@ const main = async () => {
           scrollFps: scrolled.fps,
           streamFps: streamed.fps,
           ...keyTimes(typed),
+          chatOpenBlankFrames: opened.blank,
+          chatOpenMovedPx: opened.moved,
         };
       } finally {
         await bare.typed.browser.close();
@@ -306,6 +353,8 @@ const main = async () => {
         keyP95Ms: `the chat's composer; EventLatency, key press to presentation; median of ${typed.rounds.length} rounds of ${KEYS.length} keys, p95/p50 (keys at 16 ms or more): ${keyRounds(typed.rounds)} ms`,
         keyRefP50Ms: `p50 of a bare textarea's key presses in a bare Electron window, a round each in turn with the composer; p95/p50: ${keyRounds(typed.bareRounds)} ms`,
         keyOverMs: "the composer's p50 over the bare textarea's, by round pairs: what the app adds to a key press; CI gates this",
+        chatOpenBlankFrames: `summed over the scroll-open fixture's chats opened from the sidebar, first then again (first frame with messages, ms; blank frames): ${opened.opens.map((o) => `${o.chat}${o.again ? " again" : ""} ${String(o.firstMs)} (${String(o.blank)})`).join(", ")}`,
+        chatOpenMovedPx: `the most anything on screen moved from an open's first frame with messages, px (the last message): ${opened.opens.map((o) => `${o.chat}${o.again ? " again" : ""} ${String(o.movedPx)} (${String(o.lastPx)})`).join(", ")}`,
       };
     } finally {
       await browser.close();
@@ -342,6 +391,7 @@ const main = async () => {
     "  idle memory: deduplicated memory summed over every app process after 10 s idle: PSS on Linux, physical footprint (Activity Monitor's Memory) on macOS",
     "  chat scroll: requestAnimationFrame rate while wheel-scrolling back through the chat",
     "  chat streaming: requestAnimationFrame rate while a reply from the lead streams into a long chat",
+    "  chat open: a chat clicked in the sidebar, every frame from the click: frames drawn without its messages, and how far anything moved once they were on",
     `  keypress to screen: Chromium's EventLatency per key press, from the OS input timestamp to the presentation of the frame that shows it${process.platform === "linux" && process.env["WAYLAND_DISPLAY"] === undefined ? " (on X11/Xvfb, presentation is the swap, with no wait for a display's vsync)" : ""}`,
   ];
   const report = [header, ...rows.map((r) => r.line), ...definitions].join("\n");
