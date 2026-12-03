@@ -1737,7 +1737,7 @@ export class Tasks {
     // Nor does one archived in the app: its lead takes no turn, even one that outlived its stop.
     if (isArchived) throw leadError("invalid", "This bot is archived: it starts no agents.", "Ask the person to bring it back in the app first.");
     // Binding may ask the node, and so does each writer's changed paths: both happen before the lock.
-    const repo = this.spawnRepo(r, input);
+    const repo = await this.spawnRepo(r, input);
     const other = repo && !sameProject(repo.checkout, r) ? repo : undefined;
     let checked: [SpawnScope, Observed] | undefined;
     if (input.kind === "write") {
@@ -1882,8 +1882,13 @@ export class Tasks {
     }
   }
 
-  /** The repo a new task works in (W79): `repo` by name, else the project's repo `pr` is in, else its own repo. */
-  private spawnRepo(r: ProjectRef, input: SpawnInput): ProjectRepo | undefined {
+  /**
+   * The repo a new task works in (W79): `repo` by name, else the project's repo `pr` is in, else its own repo. A writer
+   * works on a branch, so in a bot with no repo of its own (a folder fleetd made, its repos added after: Drift,
+   * 2026-12-03) whose folder has no commit to branch from, as its node says, it works in the bot's one repo; of
+   * several, it names one. A folder its node can't read leaves the one repo the likelier.
+   */
+  private async spawnRepo(r: ProjectRef, input: SpawnInput): Promise<ProjectRepo | undefined> {
     let all: ProjectRepo[];
     try {
       all = this.hub.db.transaction((c) => {
@@ -1902,7 +1907,32 @@ export class Tasks {
       throw leadError("not_found", `No repo ${input.repo} in this bot.`, `Use one of its repos: ${all.map((x) => x.name).join(", ")}.`);
     }
     const ofPr = input.pr !== undefined ? all.find((repo) => holdsPr(repo, input.pr as string)) : undefined;
-    return ofPr ?? all.find((repo) => sameProject(repo.checkout, r));
+    const found = ofPr ?? all.find((repo) => sameProject(repo.checkout, r));
+    if (found || input.kind !== "write" || all.length === 0) return found;
+    const bare = await this.folderBare(r);
+    if (bare === false) return undefined;
+    if (all.length === 1) return all[0];
+    if (!bare) return undefined;
+    throw leadError(
+      "invalid",
+      `This bot's own folder has no commit for a writer's branch, and it has ${all.length} repos: name the one this writer works in.`,
+      `Call again with repo: one of ${all.map((x) => x.name).join(", ")}.`,
+    );
+  }
+
+  /**
+   * Whether the bot's own folder has no commit for a writer's branch to start from, as its node says (the launch's own
+   * read): undefined when the node didn't say, offline or slow.
+   */
+  private async folderBare(r: ProjectRef): Promise<boolean | undefined> {
+    const project = store(this.hub).projectGet(r);
+    if (!project) return undefined;
+    try {
+      return (await this.ports.defaultBranch(r.machineId, project.workspaceRoot)) === undefined;
+    } catch (error) {
+      console.warn(`tasks: the bot's folder not read for a writer's repo (${r.projectId}):`, error);
+      return undefined;
+    }
   }
 
   /** The project's repos, oldest first; none when they can't be read. */

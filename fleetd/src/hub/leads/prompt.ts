@@ -74,6 +74,11 @@ export function reposBlock(r: ProjectRef, repos: ProjectRepo[]): string | undefi
     return `- \`${repo.name}\`: ${path}${lands}${own}`;
   });
   const mine = repos.find((repo) => sameRef(repo.checkout, r));
-  const absent = mine ? `\`${mine.name}\`` : "the bot's directory";
+  // A writer needs a branch: with no repo of the bot's own, one in a folder with no commit works in the bot's one repo.
+  const absent = mine
+    ? `\`${mine.name}\``
+    : repos.length === 1
+      ? `the bot's directory, except a writer while that directory has no commit: it works in \`${repos[0]?.name}\``
+      : "the bot's directory, where a writer needs a commit to branch from";
   return `## Repos\nThis bot holds these repos, each a checkout on ${r.machineId}:\n${lines.join("\n")}\n\nName the one each agent works in with \`spawn_agent\`'s \`repo\`: its worktree, branch, setup and PR are that repo's. Without \`repo\`, an agent given a \`pr\` works in that PR's repo, and any other in ${absent}. Other repos' files are not in your directory: read them through a read task.`;
 }
