@@ -33,7 +33,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { aboutChoices, aboutOf, agentName, lensHides, openOrdersOf, sendAbout, tagOf, taggedItems, type ChatAbout, type OpenOrder, type Tag } from "../chatTags";
-import { answersOf, leadLine, leadPreview, farFailure, farOpening, farStep, shownWindow, windowChat, aimOf, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, dayLine, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { answersOf, leadLine, leadPreview, farFailure, farOpening, farStep, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, dayLine, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { chatItems, holds, replied, useOwnTurn, useWakeHold, type AttachmentRef, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { useHub, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -545,15 +545,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   useLayoutEffect(() => {
     const wanted = `${messageId ?? ""} ${requestId ?? ""} ${String(tap ?? 0)}`;
     if (landed.current === wanted) return;
-    // Opened with unread messages its last-known ones hold: their bar is measured as it is first drawn, and the thread
-    // opens there in that same frame, before the chat's page comes, rather than at the newest end and then moving.
-    if (landed.current === null && messageId === undefined && requestId === undefined && unreadBar.current !== null && newestFirst.findIndex((r) => r.t === "unread") >= 6) {
+    // Opened with unread messages its last-known ones hold, back to one already read: their bar is measured as it is
+    // first drawn, and the thread opens there in that same frame, before the chat's page comes, rather than at the
+    // newest end and then moving. A kept run that is all unread doesn't hold where they start: its page is waited for.
+    if (landed.current === null && messageId === undefined && requestId === undefined && unreadFrom !== undefined && unreadBar.current !== null && newestFirst.findIndex((r) => r.t === "unread") >= 6 && barHeld(shown, unreadFrom)) {
       const place = placeOf(unreadBar.current);
       if (place !== undefined) {
         landed.current = wanted;
         setLandAt(offsetTo(place.y, place.length, 1, place.visible, place.content, top, composerHeight));
         setPlaced(true);
-        if (unreadFrom !== undefined) setAwayFrom(unreadFrom);
+        setAwayFrom(unreadFrom);
         return;
       }
     }

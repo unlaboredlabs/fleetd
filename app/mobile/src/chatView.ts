@@ -552,6 +552,13 @@ export const aimOf = (viewPosition: number, length: number | undefined, visible:
 };
 
 /**
+ * Whether the unread bar threadRows draws for `readSeq` is the real one: the messages held reach back to one already
+ * read. A run of the newest ones (a warm chat's kept run) that is all unread puts the bar before its oldest, which is
+ * not where the unread ones start, so the thread lands on the bar only once its page holds the start.
+ */
+export const barHeld = (items: readonly ChatItem[], readSeq: number): boolean => items.some((i) => i.message?.seq !== undefined && i.message.seq <= readSeq);
+
+/**
  * Where an upside-down thread `visible` tall opens to show a row `y` from its newest end and `length` tall at
  * `viewPosition` (aimOf), as scrollToIndex would put it, but within the `content` already drawn: set before its first
  * frame, it opens there rather than at the newest end and then moving.

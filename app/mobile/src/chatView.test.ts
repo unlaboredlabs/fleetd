@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyDelta, applyHistory, chatItems, emptyChat, type Chat, type ChatItem, type ChatMessage } from "./desktop";
-import { aimOf, offsetTo, answersOf, aspectOf, arrivedSince, leadLine, leadPreview, attachmentBubbles, bubbleTime, bubbles, dayLine, fileSize, fullTime, holdFrom, listTime, olderOffset, outgoing, previewOf, quoteOf, replyOf, unmarked, replyText, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, SLOW_SEND_MS, streamingAt, viaNote, threadRows, timeLine, viewOffsetOf, withScreens, type ThreadRow } from "./chatView";
+import { aimOf, barHeld, offsetTo, answersOf, aspectOf, arrivedSince, leadLine, leadPreview, attachmentBubbles, bubbleTime, bubbles, dayLine, fileSize, fullTime, holdFrom, listTime, olderOffset, outgoing, previewOf, quoteOf, replyOf, unmarked, replyText, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, SLOW_SEND_MS, streamingAt, viaNote, threadRows, timeLine, viewOffsetOf, withScreens, type ThreadRow } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -444,6 +444,23 @@ describe("viewOffsetOf", () => {
     }
     // Not measured yet: as asked, with the bar and the composer as viewOffset.
     expect(aimOf(0.5, undefined, visible, 113, 90)).toEqual({ viewPosition: 0.5, viewOffset: viewOffsetOf(0.5, 113, 90) });
+  });
+});
+
+describe("barHeld", () => {
+  const msg = (seq: number, author: ChatItem["author"] = "lead"): ChatItem => ({ ...item(`m${String(seq)}`, author, "2026-10-20T09:00:00.000Z"), message: { seq } as ChatItem["message"] });
+  const run = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => msg(from + i));
+  // A warm chat keeps its newest 15. With 20 unread they are all unread: the bar goes before the oldest kept, which is
+  // 5 messages short of where the unread ones start, so the thread waits for its page to land on it.
+  it("is not held by a kept run that is all unread", () => {
+    const kept = run(16, 30);
+    expect(threadRows(kept, undefined, 10).findIndex((r) => r.t === "unread")).toBe(0);
+    expect(barHeld(kept, 10)).toBe(false);
+    expect(barHeld(run(1, 30), 10)).toBe(true);
+  });
+  it("is held once a read message is kept before it", () => {
+    expect(barHeld(run(10, 30), 10)).toBe(true);
+    expect(barHeld([{ ...item("pending", "human", "2026-10-20T09:00:00.000Z") }, ...run(11, 30)], 10)).toBe(false);
   });
 });
 
