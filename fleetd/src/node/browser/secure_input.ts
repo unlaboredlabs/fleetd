@@ -10,7 +10,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { SecretDeliver as LinkDeliver, SecretResult } from "../../shared/node_link.ts";
 import { fingerprintOf, parseSecretSink } from "../secrets/sink.ts";
 import { CardError, docs, FILL_WINDOW_MINUTES, leadSession, notTyped, onDomain, oneLine, WAIT_ON_PERSON_MS } from "./cards.ts";
-import { FOCUS, FORM_ACTION, HIDE, pageUrl, scrubbed, seal, SUBMIT } from "./credentials.ts";
+import { FOCUS, FORM_ACTION, HIDE, movedOn, pageUrl, scrubbed, seal, sentItself, SUBMIT, WATCH } from "./credentials.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
 import { hostOf } from "./logins.ts";
 import type { Session } from "./session.ts";
@@ -188,9 +188,7 @@ export async function typeAt(session: Session, found: Found, target: string, dom
   if (!submit) return;
   // A page that sends its form by itself once the value is in (GitHub's code field, on its sixth digit) has it: the
   // node never presses submit on a page already on its way out, which would send the code a second time.
-  if (await movedOn(session, on)) return;
-  await Bun.sleep(AUTO_SUBMIT_MS);
-  if (await movedOn(session, on)) return;
+  if (await sentItself(session, on)) return;
   try {
     const action = String(((await on(FORM_ACTION)).result as { value?: unknown } | undefined)?.value ?? "");
     const to = hostOf(action);
@@ -206,33 +204,6 @@ export async function typeAt(session: Session, found: Found, target: string, dom
     // The page moved on as it was submitted: the value went with it.
     if (await movedOn(session, on)) return;
     throw new CardError((e as Error).message, true);
-  }
-}
-
-/** How long, after typing a value it then submits, the node gives the page's own script to send its form first. */
-const AUTO_SUBMIT_MS = 250;
-
-/** Set on the field, in the node's own world, just before the value goes in: notes the page submitting a form,
- * navigating or leaving from then on. */
-const WATCH = `function() {
-  const w = globalThis;
-  if (w.__fleetdMoved === undefined) {
-    const moved = () => { w.__fleetdMoved = true; };
-    addEventListener('submit', moved, true);
-    addEventListener('pagehide', moved, true);
-    if (w.navigation) w.navigation.addEventListener('navigate', moved);
-  }
-  w.__fleetdMoved = false;
-}`;
-const MOVED = "function() { return !this.isConnected || globalThis.__fleetdMoved === true; }";
-
-/** Whether the field's page moved on by itself since WATCH: it submitted a form or navigated, the field left the page,
- * or its document is gone while the browser still answers for the page. */
-async function movedOn(session: Session, on: (fn: string) => Promise<Record<string, unknown>>): Promise<boolean> {
-  try {
-    return ((await on(MOVED)).result as { value?: unknown } | undefined)?.value === true;
-  } catch {
-    return (await pageUrl(session)) !== undefined;
   }
 }
 

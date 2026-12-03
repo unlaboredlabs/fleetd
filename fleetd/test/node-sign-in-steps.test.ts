@@ -286,7 +286,7 @@ function vaultLogin(r: Awaited<ReturnType<typeof signIn>>["r"]) {
     itemId: args.item,
     label: "Devbox login",
     auditId: ++audit,
-    sealed: Buffer.from(seal(to(), new TextEncoder().encode(JSON.stringify({ value: args.field === "username" ? USER : PASSWORD, sites: ["127.0.0.1"] })))).toString("base64"),
+    sealed: Buffer.from(seal(to(), new TextEncoder().encode(JSON.stringify({ value: args.field === "username" ? USER : args.field === "otp" ? CODE : PASSWORD, sites: ["127.0.0.1"] })))).toString("base64"),
   }));
   r.answers.set("vault_filled", (args) => ({ auditId: args.auditId }));
 }
@@ -300,6 +300,17 @@ test.skipIf(!chrome)("a vault login: an email page, then a password page drawn l
   await d.until(tab, "document.title", "Signed in");
   expect(s.posted("/m/user").map((b) => formValue(b, "loginfmt"))).toEqual([USER]);
   expect(s.posted("/m/pwd").map((b) => formValue(b, "passwd"))).toEqual([PASSWORD]);
+});
+
+test.skipIf(!chrome)("a vault code on a field that submits itself on the sixth digit: filled, posted once, never pressed again", async () => {
+  const { r, d, tab, s } = await signIn("/a", {}, "Two-factor");
+  vaultLogin(r);
+  const out = await r.call("request_sign_in", { site: { domain: "127.0.0.1", name: "Devbox login" }, otp: "#app_totp", why: "the release" });
+  expect(out.error).toBeUndefined();
+  expect(String(out.result!.message)).toStartWith("Filled the one-time code from the vault's Devbox login and submitted the form; nobody was asked.");
+  await d.until(tab, "document.title", "Signed in");
+  await Bun.sleep(300);
+  expect(s.posted("/a/code")).toEqual([`app_otp=${CODE}`]);
 });
 
 test.skipIf(!chrome)("a form whose address hides behind a button named action still has it checked: a vault login is never sent off the site", async () => {

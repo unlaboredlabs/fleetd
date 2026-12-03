@@ -310,6 +310,41 @@ export const HIDE =
 
 export const FOCUS = "function() { this.focus(); try { this.select(); } catch (e) {} }";
 
+/** How long, after typing a value it then submits, the node gives the page's own script to send its form first. */
+const AUTO_SUBMIT_MS = 250;
+
+/** Set on the field just before a value it submits goes in: notes the page submitting a form, navigating or leaving
+ * from then on (a code field that sends its form on its last digit, as GitHub's does). */
+export const WATCH = `function() {
+  const w = globalThis;
+  if (w.__fleetdMoved === undefined) {
+    const moved = () => { w.__fleetdMoved = true; };
+    addEventListener('submit', moved, true);
+    addEventListener('pagehide', moved, true);
+    if (w.navigation) w.navigation.addEventListener('navigate', moved);
+  }
+  w.__fleetdMoved = false;
+}`;
+const MOVED = "function() { return !this.isConnected || globalThis.__fleetdMoved === true; }";
+
+/** Whether the field's page moved on by itself since WATCH: it submitted a form or navigated, the field left the page,
+ * or its document is gone while the browser still answers for the page. `on` calls a function on the field. */
+export async function movedOn(session: Session, on: (fn: string) => Promise<Record<string, unknown>>): Promise<boolean> {
+  try {
+    return ((await on(MOVED)).result as { value?: unknown } | undefined)?.value === true;
+  } catch {
+    return (await pageUrl(session)) !== undefined;
+  }
+}
+
+/** Whether the page sent the value itself once it was typed, at once or within AUTO_SUBMIT_MS: then the node never
+ * presses submit on a page already on its way out, which would send the value a second time. */
+export async function sentItself(session: Session, on: (fn: string) => Promise<Record<string, unknown>>): Promise<boolean> {
+  if (await movedOn(session, on)) return true;
+  await Bun.sleep(AUTO_SUBMIT_MS);
+  return movedOn(session, on);
+}
+
 const message = (e: unknown) => (e as Error).message;
 
 /**
@@ -364,10 +399,15 @@ export async function fill(session: Session, target: string, value: string, subm
   if (backend !== undefined) session.filledField(pageTarget, hostOf(url) ?? "", backend);
   try {
     await on(FOCUS);
+    if (submit) await on(WATCH);
+  } catch (e) {
+    throw fail(message(e), false);
+  }
+  try {
     typed = true;
     // The one copy of the value the node makes for the page.
     await call("Input.insertText", { text: value });
-    if (submit) {
+    if (submit && !(await sentItself(session, on))) {
       const submitted = await on(SUBMIT);
       if ((submitted.result as { value?: unknown } | undefined)?.value !== true) {
         for (const type of ["keyDown", "keyUp"]) {
@@ -376,6 +416,8 @@ export async function fill(session: Session, target: string, value: string, subm
       }
     }
   } catch (e) {
+    // The page moved on as it was submitted: the value went with it.
+    if (submit && typed && (await movedOn(session, on))) return;
     throw fail(message(e), typed);
   }
 }
