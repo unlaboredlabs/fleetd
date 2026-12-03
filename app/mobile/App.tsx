@@ -23,7 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { ActionSheetIOS, Alert, AppState, Linking, Platform, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { initialWindowMetrics, SafeAreaProvider } from "react-native-safe-area-context";
 import { sendAgain } from "./src/appErrors";
 import { appErrors, catchUncaught } from "./src/appErrorsDevice";
 import { diskCache, diskPreviews, forgetCache, forgetPreviews } from "./src/cacheStore";
@@ -282,7 +282,9 @@ export default function App() {
   return (
     <GestureHandlerRootView style={styles.fill}>
     <KeyboardProvider>
-    <SafeAreaProvider>
+    {/* The window's insets as the app starts, from the native side at once: without them the provider drew nothing until
+        its view's first layout reported them, a third of a second and more before the chats could show. */}
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <StatusBar style="auto" />
       <View style={[styles.fill, { backgroundColor: t.bg }]}>
         {/* What fails outside a screen (the navigator, a provider) shows Something went wrong too, the app as a whole reloaded. */}
