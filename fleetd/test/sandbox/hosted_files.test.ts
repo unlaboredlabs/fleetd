@@ -4,7 +4,7 @@
 // as commits and uncommitted changes; a bot's plain folder (no repo) goes in and comes back whole; a launch's named
 // files are mirrored; a chat file is read under the machine's rules.
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { RunOutcome } from "../../src/node/cmd/index.ts";
 import { keepMirrored, mirror, mtimeOf, named, PLAIN, readChatFile, syncIn, syncOut, type BoxFs } from "../../src/node/sandbox/remote/files.ts";
@@ -304,6 +304,11 @@ test("a chat file comes from the box under the machine's rules: inside the worki
   expect(await readChatFile(local, wd, join(scratch, "proof.png"), 0, false, scratch)).toMatchObject({ name: "proof.png", mime: "image/png" });
   await expect(readChatFile(local, wd, join(scratch, "proof.png"), 0, false)).rejects.toThrow("outside your working directory");
   await expect(readChatFile(local, wd, join(tmp, "secret.png"), 0, false, scratch)).rejects.toThrow("outside your working directory");
+  // A scratch dir the agent swapped for a link to elsewhere in the box is no root.
+  const swapped = join(tmp, "box-scratch-link");
+  symlinkSync(tmp, swapped);
+  await expect(readChatFile(local, wd, join(swapped, "secret.png"), 0, false, swapped)).rejects.toThrow("outside your working directory");
+  expect(await readChatFile(local, wd, join(swapped, "box-scratch", "proof.png"), 0, false, scratch)).toMatchObject({ name: "proof.png" });
 });
 
 test("a worktree at a commit origin has goes in too: a reviewer's detached one, a writer's fresh branch", async () => {

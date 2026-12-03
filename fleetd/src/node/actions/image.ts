@@ -1,6 +1,6 @@
-// `read_image`: a piece of an image or file an agent made in
-// its own working directory or its own scratch dir ($TMPDIR), for the chat, so a screenshot taken as proof needn't
-// go into the repo. The path must resolve inside one of them, the file is opened without
+// `read_image`: a piece of an image or file an agent made in its own working directory or its own scratch dir
+// ($TMPDIR), for the chat, so a screenshot taken as proof needn't go into the repo. The path must resolve inside one
+// of them (the scratch dir counting only while it is a real directory, not a link), the file is opened without
 // following a last symlink and checked to be the one resolved, and its bytes must be what its name says
 // (fleetd-contracts mcp.rs `AttachmentMime`).
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
@@ -30,10 +30,11 @@ export function readImage(root: string, path: string, offset: number, file: bool
   } catch (error) {
     throw new Error(refused.unreadable(path, (error as Error).message));
   }
-  // A scratch dir not made yet holds nothing.
+  // A scratch dir not made yet holds nothing, nor one that is a link: the agent may swap its $TMPDIR for a link to
+  // another session's, or to the node's home, and then it is no root at all.
   let realScratch: string | undefined;
   try {
-    realScratch = scratch === undefined ? undefined : realpathSync(scratch);
+    realScratch = scratch !== undefined && lstatSync(scratch).isDirectory() ? realpathSync(scratch) : undefined;
   } catch {
     realScratch = undefined;
   }

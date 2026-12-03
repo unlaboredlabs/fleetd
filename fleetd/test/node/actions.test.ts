@@ -438,6 +438,33 @@ test("read_image reads an image from the session's own folder only, and checks i
   await ok("stop", { sessionId: "s3" });
 });
 
+test("read_image takes a file in the session's own $TMPDIR, never another session's, nor through a $TMPDIR swapped for a link", async () => {
+  for (const sessionId of ["s5", "s6"])
+    await ok("launch", { sessionId, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1" });
+  const mine = service.sessionScratch("s5")!;
+  const theirs = service.sessionScratch("s6")!;
+  expect(mine).not.toBe(theirs);
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(20, 1)]);
+  mkdirSync(mine, { recursive: true });
+  mkdirSync(theirs, { recursive: true });
+  writeFileSync(join(mine, "proof.png"), png);
+  writeFileSync(join(theirs, "theirs.png"), png);
+  writeFileSync(join(nodeHome, "key.png"), png);
+  const refused = async (path: string) => ((await call("read_image", { sessionId: "s5", path })).result as { err: { message: string } }).err.message;
+  expect(await ok("read_image", { sessionId: "s5", path: join(mine, "proof.png") })).toMatchObject({ name: "proof.png", mime: "image/png" });
+  expect(await refused(join(theirs, "theirs.png"))).toContain("is outside your working directory");
+  expect(await refused(join(mine, "../../key.png"))).toContain("is outside your working directory");
+  // The agent swaps its $TMPDIR for a link to another session's, or to the node's home: neither is its own then.
+  rmSync(mine, { recursive: true });
+  symlinkSync(theirs, mine);
+  expect(await refused(join(mine, "theirs.png"))).toContain("is outside your working directory");
+  rmSync(mine);
+  symlinkSync(nodeHome, mine);
+  expect(await refused(join(mine, "key.png"))).toContain("is outside your working directory");
+  rmSync(mine);
+  for (const sessionId of ["s5", "s6"]) await ok("stop", { sessionId });
+});
+
 test("read_download reads a file a screen's browser downloaded, from that session's own downloads folder only", async () => {
   const dir = downloadsDir(nodeHome, "B1");
   mkdirSync(dir, { recursive: true });
