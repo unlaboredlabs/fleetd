@@ -3966,8 +3966,8 @@ export const screens: readonly Screen[] = [
     variant: "fleetd-merges",
     open: async (page) => {
       await page.getByRole("textbox", { name: "Name" }).fill("Field notes");
-      await page.getByRole("button", { name: "Let fleetd merge" }).click();
-      await expect(page.getByRole("button", { name: "Merge them myself" })).toBeVisible();
+      await page.getByRole("switch", { name: "Let fleetd merge" }).click();
+      await expect(page.getByRole("switch", { name: "Let fleetd merge" })).toBeChecked();
     },
   },
   // On a machine whose node is too old to make a bot's folder: Create says why and the fix.

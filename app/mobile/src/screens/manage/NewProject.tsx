@@ -3,12 +3,12 @@
 // found under it (project_discover: checkouts on the bot's machine, the person's GitHub repos); a repo comes out with
 // its ✕ before creating. Then which machine, when there are several. Create runs the desktop's own flow (create.ts):
 // the bot first, then each repo, a clone's progress, ✓, or why it failed with Retry. A bot with no repo opens its chat
-// at once. Over Create, one line says who merges its PRs: You by default, with Let fleetd merge to flip it there (set on
-// the bot once it is made, as its Who merges screen sets it); a member sees the line without the link.
+// at once. At its end, who merges its PRs: the Let fleetd merge switch, off by default (You), flipped there (set on
+// the bot once it is made, as its Who merges screen sets it); a member sees the line without the switch.
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, NEW_BOT_MERGES, nameProblem, needsUpdate, otherHost, projectHome, repoKey, repoSuggestions, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { botAtFolder, botHolding, botName, createBusy, createStep, typedRepo, type ProjectRef, type ProjectSummary, initialCreate, NAME_MAX, NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH, nameProblem, needsUpdate, otherHost, projectHome, repoKey, repoSuggestions, target, tilde, type CopyChoice, type CreateMsg, type CreateState, type RepoDraft, type RepoJob, type RepoPick } from "../../desktop";
 import { useHub, type RootParams } from "../../hubContext";
 import { keyOf } from "../../store";
 import { space, type, useTheme } from "../../theme";
@@ -16,7 +16,6 @@ import { Button } from "../../ui/Button";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
 import { ListRow, ListSection } from "../../ui/List";
-import { PRESSED_OPACITY } from "../../ui/motion";
 import { createCall, discover, setWhoMerges } from "./api";
 import { closeThenOpen } from "./arrival";
 import { createRefusal, machineName, mergesRefused, NOT_CONNECTED, onlineNow, refusalNow } from "./model";
@@ -289,35 +288,30 @@ export function NewProject({ navigation, route }: Props) {
 }
 
 /**
- * Who merges its PRs, a footnote at the form's end: the line, and the link that flips it, as iOS puts a link at a
- * footer's end. The whole footnote is the link's tap target, with a slop that makes it 44 points tall even on one
- * line (a link inside the sentence alone is 18). A member sees the line alone: who merges is a bot admin's (the
+ * Who merges its PRs, at the form's end: the Let fleetd merge row with its switch, off by default (You merge), and the
+ * footnote under it saying what its state means. A member sees the footnote alone: who merges is a bot admin's (the
  * workspace refuses theirs anyway).
  */
 function MergesLine({ merges, onFlip }: { merges: "people" | "fleetd"; onFlip: () => void }) {
   const t = useTheme();
   const locked = useBotLocked();
-  const words = NEW_BOT_MERGES[merges];
+  const line = NEW_BOT_MERGES[merges];
   if (locked)
     return (
       <Text style={[type.footnote, styles.merges, { color: t.secondary }]} testID="new-bot-merges">
-        {words.line}
+        {line}
       </Text>
     );
   return (
-    <Pressable style={styles.merges} hitSlop={MERGES_SLOP} onPress={onFlip} accessibilityRole="button" accessibilityLabel={`${words.line} ${words.flip}`} testID="new-bot-merges">
-      {({ pressed }) => (
-        <Text style={[type.footnote, { color: t.secondary }]}>
-          {words.line}{" "}
-          <Text style={{ color: t.link, opacity: pressed ? PRESSED_OPACITY : 1 }}>{words.flip}</Text>
-        </Text>
-      )}
-    </Pressable>
+    <ListSection footer={line}>
+      <ListRow
+        title={NEW_BOT_MERGES_SWITCH}
+        chevron={false}
+        accessory={<Switch value={merges === "fleetd"} onValueChange={onFlip} accessibilityLabel={NEW_BOT_MERGES_SWITCH} testID="new-bot-merges" />}
+      />
+    </ListSection>
   );
 }
-
-/** Above and below the who-merges footnote: one 18-point line plus these is 44, a tap target's least. */
-const MERGES_SLOP = { top: 13, bottom: 13 } as const;
 
 /**
  * A repo coming in: its progress, ✓, or why it failed with Retry; a copy already in a clone's way is used as it is or

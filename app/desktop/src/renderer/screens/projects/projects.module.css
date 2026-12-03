@@ -284,9 +284,10 @@
 .refused {
   margin: 0;
 }
-/* Who merges its PRs, and the link that flips it at the sentence's end: one line, wrapping as words if it must. */
+/* Who merges its PRs: the Let fleetd merge switch, with the line under it saying what its state means; set apart from
+   the machine row's "On" under it, so that row's word doesn't read as the switch's state. */
 .mergesLine {
-  margin: 0;
+  margin: 0 0 var(--space-2);
 }
 .inlineSelect {
   width: auto;

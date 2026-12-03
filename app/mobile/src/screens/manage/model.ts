@@ -241,7 +241,7 @@ export const deleteBlocked = (settings: ProjectSettings): string | undefined =>
 export const NOT_CONNECTED = "Not connected to the workspace. Create works once it's back.";
 
 /**
- * A bot just made with Let fleetd merge on New Bot's line, the workspace refusing to set it: it stays You, and the
+ * A bot just made with New Bot's Let fleetd merge switch on, the workspace refusing to set it: it stays You, and the
  * alert says so, why, and where to change it (its screen's Who merges).
  */
 export const mergesRefused = (title: string, e: { readonly message: string; readonly fix?: string | undefined }): { title: string; message: string } => ({

@@ -23,12 +23,14 @@ export const WHO_MERGES_LINE: Readonly<Record<Merger, string>> = {
 };
 
 /**
- * New bot's one line on who merges (AddProjectScreen.tsx): what the pick means, and the link that flips it before
- * Create. A new bot is You unless the person picks fleetd right there.
+ * New bot's who-merges switch (AddProjectScreen.tsx, the phone's New Bot): its name, off for a new bot (You merge),
+ * and the line under it saying what its state means. A switch rather than a link in the sentence, so its on or off
+ * shows: a link's words read as the state, or the next row's "On" as the link's.
  */
-export const NEW_BOT_MERGES: Readonly<Record<Merger, { readonly line: string; readonly flip: string }>> = {
-  people: { line: "You merge its PRs on GitHub once reviewed and green.", flip: "Let fleetd merge" },
-  fleetd: { line: "fleetd merges its PRs once reviewed and green.", flip: "Merge them myself" },
+export const NEW_BOT_MERGES_SWITCH = "Let fleetd merge";
+export const NEW_BOT_MERGES: Readonly<Record<Merger, string>> = {
+  people: "You merge its PRs on GitHub once reviewed and green.",
+  fleetd: "fleetd merges its PRs once reviewed and green.",
 };
 
 /** The rules' explanation: what a rule may be. */

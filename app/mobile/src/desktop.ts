@@ -220,7 +220,7 @@ export {
   watcherInput,
   watchLine,
 } from "../../desktop/src/renderer/screens/automations/watchModel";
-export { linesOf, mergesOf, NEW_BOT_MERGES, RULES_WORDS, rulesText, WHO_MERGES, WHO_MERGES_WORDS } from "../../desktop/src/renderer/screens/settings/whoMergesModel";
+export { linesOf, mergesOf, NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH, RULES_WORDS, rulesText, WHO_MERGES, WHO_MERGES_WORDS } from "../../desktop/src/renderer/screens/settings/whoMergesModel";
 export { MERGE_MODE_WORDS, MERGE_MODES, mergeModeOf, sharedText, upToDateText } from "../../desktop/src/renderer/screens/settings/mergeModeModel";
 export { autoLabel, REVIEW_GATE, REVIEW_LEVELS, REVIEW_WORDS, reviewOf, SECOND_AUTO, SECOND_OPINION_WORDS, secondOpinionInput, secondOpinionOf } from "../../desktop/src/renderer/screens/settings/reviewModel";
 export { cardLabel, cardOptions, NO_CARD, PAYMENTS_HELP, purchaseLine, purchaseState } from "../../desktop/src/renderer/screens/projects/payments";

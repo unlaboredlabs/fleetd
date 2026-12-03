@@ -10,7 +10,7 @@
 import { Dialog as D } from "radix-ui";
 import { CloudDownload, Folder, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { Button, Select, StateGlyph, Text, Truncate, cx, underModal, type GlyphState } from "../../ui";
+import { Button, Select, StateGlyph, Switch, Text, Truncate, cx, underModal, type GlyphState } from "../../ui";
 import { discovery as discoveryOf, orList, projectHome, repoSuggestions, target, type Discovery, type Worker } from "./discovery";
 import { botAtFolder, botHolding, botName, busy, needsUpdate, ownRepo, repoKey, typedRepo, type Bot, type RepoDraft, type RepoJob } from "./create";
 import { CallError, callKey } from "../../src/data/queries";
@@ -18,7 +18,7 @@ import { HubScope, useCloudTeam, useData, useDataLayer, useHub, useHubs, useTool
 import { projectKey } from "../../src/data/store";
 import { useHubRole } from "../admin/role";
 import { useBotLocked } from "../settings/botAdmin";
-import { NEW_BOT_MERGES } from "../settings/whoMergesModel";
+import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH } from "../settings/whoMergesModel";
 import { navigate } from "../shell/navigation";
 import { onWeb } from "../../src/web";
 import { HubText } from "./HubText";
@@ -338,26 +338,27 @@ function Form({ ui, d, field }: { ui: AddUi; d: Discovery | null; field: RefObje
 }
 
 /**
- * Who merges the bot's PRs, in one line over Create: You by default, and the link that lets fleetd merge them
- * instead (its Settings › Who merges later). A member sees the line alone: Who merges is an owner's or admin's.
+ * Who merges the bot's PRs, over Create: the Let fleetd merge switch, off by default (You merge), and the line under
+ * it saying what its state means (its Settings › Who merges later). A member sees the line alone: Who merges is an
+ * owner's or admin's.
  */
 function WhoMergesLine({ merges }: { merges: "people" | "fleetd" }) {
   const locked = useBotLocked();
-  const words = NEW_BOT_MERGES[merges];
   return (
-    <p className={s.mergesLine} data-merges={merges}>
-      <Text size="sm" tone="quiet">
-        {words.line}
-      </Text>
-      {locked ? null : (
-        <>
-          {" "}
-          <Button variant="link" size="sm" onClick={() => setMerges(merges === "people" ? "fleetd" : "people")}>
-            {words.flip}
-          </Button>
-        </>
+    <div className={s.mergesLine} data-merges={merges}>
+      {locked ? (
+        <Text size="sm" tone="quiet">
+          {NEW_BOT_MERGES[merges]}
+        </Text>
+      ) : (
+        <Switch
+          label={NEW_BOT_MERGES_SWITCH}
+          description={NEW_BOT_MERGES[merges]}
+          checked={merges === "fleetd"}
+          onCheckedChange={(on) => setMerges(on ? "fleetd" : "people")}
+        />
       )}
-    </p>
+    </div>
   );
 }
 
