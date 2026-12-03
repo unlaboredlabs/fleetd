@@ -678,8 +678,19 @@ export class FakeHost implements TrainHost {
     }
   }
   readonly spawns: ReviewSpawn[] = [];
+  /** When set, why a review spawn it names fails at once, as Tasks gives a task that couldn't start. */
+  reviewSpawnFails: ((spawn: ReviewSpawn) => string | undefined) | undefined;
   async spawnReview(spawn: ReviewSpawn): Promise<TaskView> {
-    const task: TaskView = { taskId: `T${50 + this.spawns.length}`, projectRef: spawn.projectRef, workstreamId: spawn.workstreamId, kind: "review", state: "running", prUrl: spawn.pr };
+    const fails = this.reviewSpawnFails?.(spawn);
+    const task: TaskView = {
+      taskId: `T${50 + this.spawns.length}`,
+      projectRef: spawn.projectRef,
+      workstreamId: spawn.workstreamId,
+      kind: "review",
+      state: fails === undefined ? "running" : "failed",
+      prUrl: spawn.pr,
+      ...(fails === undefined ? {} : { resultTail: fails }),
+    };
     this.spawns.push(spawn);
     this.tasks.set(task.taskId, task);
     return task;

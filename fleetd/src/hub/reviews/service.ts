@@ -57,8 +57,8 @@ import {
 } from "./rules.ts";
 import { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, toolsWait } from "./carry.ts";
 import { findingsText as listText, verdictText } from "./finding_text.ts";
-import { Panel } from "./panel.ts";
-import { forWriter, type Lane, LANE_WORDS } from "./panel_rules.ts";
+import { heldLine, Panel, panelHead } from "./panel.ts";
+import { forWriter, type Lane } from "./panel_rules.ts";
 import type { ReviewFinding } from "./verdict_input.ts";
 
 export { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, TOOLS_RETRY_FIRST_MS, TOOLS_RETRY_MAX_MS, toolsWait } from "./carry.ts";
@@ -69,6 +69,8 @@ export const REVIEWS_BY = "hub:reviews";
 export const BLOCKED = "waiting for a new head: ";
 /** The start of a Change's `lastError` while its reviewer waits out a usage or rate limit. */
 export const LIMITED = "review limited";
+/** `resolved`'s note when its lead's enqueue starts a held panel lane again. */
+export const RETRIED_LANE = "the review panel's lane that couldn't run starts again; the PR merges once it reports";
 
 const LANDED_MAX = 100;
 
@@ -108,7 +110,15 @@ export class Reviews implements ReviewGate {
     private readonly train: Train,
   ) {
     this.people = new People(train);
-    this.panel = new Panel({ db: train.records.db.conn, host, train, by: REVIEWS_BY, note: (id, text) => this.note(id, text) });
+    this.panel = new Panel({
+      db: train.records.db.conn,
+      host,
+      train,
+      by: REVIEWS_BY,
+      note: (id, text) => this.note(id, text),
+      lastError: (id) => this.train.records.get(id)?.lastError,
+      wakeLead: (change, text) => this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text)),
+    });
   }
 
   private get db(): Database {
@@ -310,7 +320,15 @@ export class Reviews implements ReviewGate {
         !findings &&
         !this.rounds(change.changeId, patchId).some(([t]) => this.live(t)) &&
         this.db.query("SELECT 1 FROM review_stalls WHERE change_id = ?1 AND patch_id = ?2").get(change.changeId, patchId) !== null;
-      if (!findings && !stalled) return undefined;
+      if (!findings && !stalled) {
+        // A lane of its panel that couldn't run holds it: enqueued again, that lane starts again, and its verdict is
+        // posted afresh once it reports.
+        if (!(await this.panel.retryHeld(change, patchId))) return undefined;
+        this.panelPosted.delete(`${change.changeId}\u0000${patchId}`);
+        // One that still can't start holds it again: its line is the Change's, not the enqueue's.
+        const still = this.panel.state(change.changeId, patchId)?.missing[0];
+        return still === undefined ? RETRIED_LANE : heldLine(still.lane, still.why);
+      }
       this.train.records.db.transaction((c) => {
         c.query(
           `UPDATE review_tasks SET role = 'resolved' WHERE change_id = ?1 AND (
@@ -338,7 +356,8 @@ export class Reviews implements ReviewGate {
     if (!panel) return [reviewer, reviews];
     if (reviewer.waitingForHead) return [reviewer, reviews];
     if (panel.blocks) return [{ ready: false, waitingForHead: true, why: "the review panel's findings block it; waiting for a new head" }, reviews];
-    if (reviewer.ready && !panel.settled) return [{ ready: false, waitingForHead: false, why: "waiting for the review panel" }, reviews];
+    // Ready only once every lane reported: a lane that couldn't run holds it, never counted as passed.
+    if (reviewer.ready && !panel.complete) return [{ ready: false, waitingForHead: false, why: "waiting for the review panel" }, reviews];
     return [reviewer, reviews];
   }
 
@@ -421,7 +440,7 @@ export class Reviews implements ReviewGate {
   private async supersede(change: Change, patchId: string): Promise<void> {
     const stale = this.db
       .query<{ task_id: string }, [string, string]>(
-        `SELECT task_id FROM review_tasks t WHERE change_id = ?1 AND patch_id != ?2 AND role IN ('reviewer', 'panel')
+        `SELECT task_id FROM review_tasks t WHERE change_id = ?1 AND patch_id != ?2 AND role IN ('reviewer', 'panel', 'panel_limited')
            AND NOT EXISTS (SELECT 1 FROM review_bindings b WHERE b.task_id = t.task_id)`,
       )
       .all(change.changeId, patchId)
@@ -757,8 +776,8 @@ export class Reviews implements ReviewGate {
     const row = this.panel.row(change.changeId, patchId);
     const listed = forWriter(state.merged);
     const blocking = state.merged.filter((m) => m.counts).length;
-    const lanes = ["the reviewer", ...(row?.lanes ?? []).map((l) => LANE_WORDS[l])].join(", ");
-    const head = `Review panel (${lanes}), as ${row?.why ?? "the bot's Review setting asks"}${row?.note ? `. ${row.note}` : ""}.`;
+    // It lists only the lanes that reported, and names each that didn't.
+    const head = panelHead(row?.lanes ?? [], state.missing, row?.why ?? "the bot's Review setting asks", row?.note ?? undefined);
     const text = [head, listText(listed.map((l) => l.finding), (f) => listed.find((l) => l.finding === f)?.by)].filter(Boolean).join("\n\n");
     const key = `${change.changeId}\u0000${patchId}`;
     if (!this.panelPosted.has(key)) {
@@ -885,11 +904,11 @@ export class Reviews implements ReviewGate {
     if ((await this.round(change, round.patchId)).kind === "ready") await this.evaluate(round.changeId);
   }
 
-  /** A panel lane's task ended: one with no verdict starts again or is dropped, and a settled panel is acted on. */
+  /** A panel lane's task ended: one with no verdict starts again or holds the PR, and a settled panel is acted on. */
   private async panelTaskEnded(round: Round, taskId: string, bound: boolean): Promise<void> {
     const change = this.train.records.get(round.changeId);
     if (!change || change.patchId !== round.patchId) return;
-    if (!bound && !round.ignored) this.panel.ended(change, round.patchId, taskId, round.lane, limitStop(this.finalText(taskId), this.nowMs()) !== undefined);
+    if (!bound && !round.ignored) this.panel.ended(change, round.patchId, taskId, round.lane, limitStop(this.finalText(taskId), this.nowMs()));
     await this.panel.advance(change, round.patchId);
     await this.settle(change, round.patchId);
   }

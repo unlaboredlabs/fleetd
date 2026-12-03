@@ -1,8 +1,8 @@
 // The review panel (hub/reviews/panel.ts, panel_rules.ts; D839): which PRs get it, how its lanes' findings merge into one
 // verdict, and over the train kit: the lanes start side by side with the reviewer, the reviewer keeps its full power,
 // an extra lane's blocking finding counts only when reproduced, found by two, or upheld by a check, the writer gets one
-// merged message, a lane that can't finish is dropped rather than holding the PR, and after three blocked rounds the
-// lead is woken while the PR stays blocked.
+// merged message, a lane that can't report starts once more and then holds the PR (never merged without it, its comment
+// naming it), and after three blocked rounds the lead is woken while the PR stays blocked.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { blockedLanes, forWriter, type LaneVerdict, mergeFindings, panelWhy, riskOf } from "../src/hub/reviews/panel_rules.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
@@ -105,7 +105,13 @@ function lab(level: ReviewLevel, second: string | null = "neon") {
     t.resultTail = tail;
     await reviews.handle({ seq: 0, eventType: "task.completed", data: { taskId } });
   };
-  return { k, reviews, verdict, ended, notes };
+  const failed = async (taskId: string, tail: string) => {
+    const t = k.host.tasks.get(taskId)!;
+    t.state = "failed";
+    t.resultTail = tail;
+    await reviews.handle({ seq: 0, eventType: "task.failed", data: { taskId } });
+  };
+  return { k, reviews, verdict, ended, failed, notes };
 }
 
 test("Thorough: the breaker and the second opinion start beside the reviewer; clean from all three, it merges", async () => {
@@ -157,7 +163,7 @@ test("the writer gets one merged message: a reproduced bug blocks; a second opin
   expect((await reviews.again(k.change(8))).kind).toBe("blocked");
 });
 
-test("a lane that ends twice without a verdict is dropped, and the reviewer's verdict stands alone; no second opinion is said plainly", async () => {
+test("a lane that ends twice without a verdict holds the PR, never merged on the reviewer alone; no second opinion is said plainly", async () => {
   const { k, verdict, ended, notes } = lab("thorough", null);
   k.pr(9, "fleetd/T9-a", { "a.md": "a\n" });
   const change = await k.enqueue(9);
@@ -168,8 +174,70 @@ test("a lane that ends twice without a verdict is dropped, and the reviewer's ve
   expect(k.host.spawns.map((s) => s.title).at(-1)).toBe("Breaking: PR 9");
   expect(k.change(9).state).toBe("reviewing");
   await ended("T52", "still nothing");
-  expect(notes.some((n) => n.includes("the breaker dropped for this head"))).toBe(true);
-  expect(k.change(9).state).toBe("ready");
+  expect(k.change(9)).toMatchObject({
+    state: "reviewing",
+    lastError: "held: the breaker couldn't run (T52 ended without a verdict, 2 tries), so this PR doesn't merge until it reports; enqueue it again to start it again",
+  });
+  await k.settle();
+  expect(k.change(9).state).toBe("reviewing");
+});
+
+test("a lane whose reviewer fails to start is started again; failing again, the PR is held, never merged, and its comment names it", async () => {
+  const { k, verdict, failed, reviews } = lab("thorough");
+  k.pr(13, "fleetd/T13-a", { "a.md": "a\n" });
+  const change = await k.enqueue(13);
+  await verdict("T50", change.headSha, []);
+  await verdict("T51", change.headSha, []);
+  await failed("T52", "Its computer didn't start in 60 minutes of trying: the box's guest didn't answer the dial within 5 s");
+  // Started again, as a new task its placement puts afresh.
+  expect([k.host.spawns.at(-1)!.title, k.host.spawns.at(-1)!.profile]).toEqual(["Second opinion on: PR 13", "neon"]);
+  expect(k.change(13).state).toBe("reviewing");
+  await failed("T53", "Its computer didn't start in 60 minutes of trying: the box's link dropped");
+  const held = "held: the second opinion couldn't run (T53 failed: Its computer didn't start in 60 minutes of trying: the box's link dropped), so this PR doesn't merge until it reports; enqueue it again to start it again";
+  expect(k.change(13)).toMatchObject({ state: "reviewing", lastError: held });
+  expect(k.host.wakes.filter((w) => w.includes("the second opinion couldn't run")).length).toBe(1);
+  await k.settle();
+  expect(k.change(13).state).toBe("reviewing");
+  expect(k.host.spawns.length).toBe(4);
+  // Its comment lists only the reviewers that reported, and names the one that didn't.
+  await reviews.posted();
+  const comment = k.gh.pulls.get(13)!.comments.at(-1)!;
+  expect(comment).toContain("Review panel (the reviewer, the breaker), as the bot's review is Thorough.");
+  expect(comment).toContain("The second opinion didn't report (T53 failed: Its computer didn't start in 60 minutes of trying: the box's link dropped): this PR doesn't merge until it does.");
+  // Enqueued again, the held lane starts again; once it reports clean, the PR merges.
+  await k.enqueue(13);
+  expect(k.host.spawns.map((s) => s.title).at(-1)).toBe("Second opinion on: PR 13");
+  await verdict("T54", change.headSha, []);
+  expect(k.change(13).state).toBe("ready");
+  await reviews.posted();
+  expect(k.gh.pulls.get(13)!.comments.at(-1)!).toContain("Review panel (the reviewer, the breaker, the second opinion), as the bot's review is Thorough.");
+});
+
+test("a lane whose task fails the moment it is spawned starts again at once; failing again, it holds the PR, never merged", async () => {
+  const { k, verdict, reviews } = lab("thorough");
+  k.host.reviewSpawnFails = (spawn) => (spawn.title.startsWith("Second opinion") ? "[box_start] no sandbox came up for it at fleetd's computers" : undefined);
+  k.pr(14, "fleetd/T14-a", { "a.md": "a\n" });
+  const change = await k.enqueue(14);
+  expect(k.host.spawns.map((s) => s.title)).toEqual(["Checking: PR 14", "Breaking: PR 14", "Second opinion on: PR 14", "Second opinion on: PR 14"]);
+  await verdict("T50", change.headSha, []);
+  await verdict("T51", change.headSha, []);
+  const held = "held: the second opinion couldn't run (T53 failed: no sandbox came up for it at fleetd's computers), so this PR doesn't merge until it reports; enqueue it again to start it again";
+  expect(k.change(14)).toMatchObject({ state: "reviewing", lastError: held });
+  await k.settle();
+  expect(k.change(14).state).toBe("reviewing");
+  await reviews.posted();
+  expect(k.gh.pulls.get(14)!.comments.at(-1)!).toContain("The second opinion didn't report (T53 failed: no sandbox came up for it at fleetd's computers): this PR doesn't merge until it does.");
+  // Enqueued again while it still can't start, it holds the PR again, saying so, and its lead is woken again.
+  const woken = k.host.wakes.filter((w) => w.includes("the second opinion couldn't run")).length;
+  await k.enqueue(14);
+  expect(k.change(14).state).toBe("reviewing");
+  expect(k.change(14).lastError).toBe(held.replace("T53", "T54"));
+  expect(k.host.wakes.filter((w) => w.includes("the second opinion couldn't run")).length).toBe(woken + 1);
+  // Able to start at last, it reports clean and the PR is ready.
+  k.host.reviewSpawnFails = undefined;
+  await k.enqueue(14);
+  await verdict("T55", change.headSha, []);
+  expect(k.change(14).state).toBe("ready");
 });
 
 test("Standard: the reviewer alone; and after three blocked rounds the lead is woken once, the PR still blocked", async () => {
