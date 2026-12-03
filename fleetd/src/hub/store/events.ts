@@ -38,6 +38,13 @@ export type WaitResult = {
 /** The hub's one event log, `hub.area("events")`: `events(hub).append(…)`. Other areas name it the same way. */
 export const events = (hub: Hub) => hub.area("events", (h) => new EventLog(h.db, h.clock));
 
+/**
+ * The type term of a read of a thread's run ends. Word for word the WHERE of the `events_thread_ends` partial index
+ * (migration 202612021200), which SQLite uses only for a query that says the same: a `json_each` list of these types
+ * walks every end of every thread instead.
+ */
+export const THREAD_END_TYPES_SQL = "type IN ('thread.completed', 'thread.failed', 'thread.interrupted', 'thread.usage_limited')";
+
 const withSeq = (event: NewEvent, seq: number): HubEvent => ({ ...event, seq });
 
 /** `EventLog.projectPage`'s query: each half walks `events_by_project` newest first and stops at the limit. */
@@ -57,9 +64,16 @@ const PROJECT_PAGE = `SELECT seq, data FROM (
        ORDER BY seq DESC LIMIT $limit`;
 
 const PAGE_SQL = `SELECT seq, data FROM events
-       WHERE seq > $after
-         AND ($types IS NULL OR type IN (SELECT value FROM json_each($types)))
-         AND ($machine IS NULL OR machine_id = $machine)
+       WHERE seq > $after AND ($machine IS NULL OR machine_id = $machine)
+       ORDER BY seq LIMIT $limit`;
+
+/**
+ * `PAGE_SQL` for one type: walks `events_by_type` from the cursor. A types filter over the whole log read every event
+ * after the cursor to keep the few of those types, so each page of a rare type (a clone's progress, a lead's start)
+ * cost a scan of the log; one of these per type, merged by seq, reads only the rows it returns.
+ */
+const TYPE_PAGE_SQL = `SELECT seq, data FROM events
+       WHERE type = $type AND seq > $after AND ($machine IS NULL OR machine_id = $machine)
        ORDER BY seq LIMIT $limit`;
 
 type Row = { seq: number; data: string };
@@ -69,6 +83,17 @@ const THREAD_LAST = `SELECT created_ms FROM events
   WHERE machine_id = $machine AND json_extract(data, '$.projectId') = $project
     AND type IN (SELECT value FROM json_each($types)) AND json_extract(data, '$.threadId') = $thread
   ORDER BY seq DESC LIMIT 1`;
+
+/**
+ * `THREAD_LAST` for run ends only: walks the thread's ends in `events_thread_ends`, not the project's whole log. The
+ * project's term is `+`'d so it is checked per row and SQLite doesn't take `events_by_project` for it instead.
+ */
+const THREAD_LAST_END = `SELECT created_ms FROM events
+  WHERE ${THREAD_END_TYPES_SQL} AND machine_id = $machine AND json_extract(data, '$.threadId') = $thread
+    AND type IN (SELECT value FROM json_each($types)) AND +json_extract(data, '$.projectId') = $project
+  ORDER BY seq DESC LIMIT 1`;
+
+const THREAD_END_TYPES: ReadonlySet<string> = new Set(["thread.completed", "thread.failed", "thread.interrupted", "thread.usage_limited"]);
 
 /** `EventLog.latestOf`'s query: the type's events newest first (`events_by_type`), the thread's. */
 const THREAD_LATEST = `SELECT seq, data FROM events
@@ -173,12 +198,14 @@ export class EventLog {
 
   /** One page after `after`, with the cursor to resume from. */
   page(after: number, types?: HubEventType[], machineId?: MachineId): WaitResult {
-    const rows = this.db.all<Row>(PAGE_SQL, {
-      after,
-      types: types ? JSON.stringify(types) : null,
-      machine: machineId ?? null,
-      limit: PAGE + 1,
-    });
+    const machine = machineId ?? null;
+    // Each type's first PAGE + 1 after the cursor hold the first PAGE + 1 of them all.
+    const rows = types
+      ? [...new Set(types)]
+          .flatMap((type) => this.db.all<Row>(TYPE_PAGE_SQL, { type, after, machine, limit: PAGE + 1 }))
+          .sort((a, b) => a.seq - b.seq)
+          .slice(0, PAGE + 1)
+      : this.db.all<Row>(PAGE_SQL, { after, machine, limit: PAGE + 1 });
     const more = rows.length > PAGE;
     const events = rows.slice(0, PAGE).map((r) => withSeq(JSON.parse(r.data) as NewEvent, r.seq));
     // Without more, every event up to head was looked at, matching or not.
@@ -216,7 +243,8 @@ export class EventLog {
    * undefined when the log keeps none.
    */
   appendedMs(project: ProjectRef, thread: ThreadRef, types: HubEventType[]): number | undefined {
-    const row = this.db.all<{ created_ms: number }>(THREAD_LAST, {
+    const sql = types.length > 0 && types.every((t) => THREAD_END_TYPES.has(t)) ? THREAD_LAST_END : THREAD_LAST;
+    const row = this.db.all<{ created_ms: number }>(sql, {
       machine: project.machineId,
       project: project.projectId,
       thread: thread.threadId,

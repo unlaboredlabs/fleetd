@@ -34,7 +34,7 @@ import { stop } from "../executor/stop.ts";
 import { link } from "../link/index.ts";
 import { profiles } from "../projects/profiles.ts";
 import { prompts } from "../prompts/store.ts";
-import { events } from "../store/events.ts";
+import { events, THREAD_END_TYPES_SQL } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { INDEX_FILE, Memory, projectTarget, userTarget, youTarget } from "./index.ts";
@@ -50,7 +50,6 @@ const CHAT_CHARS = 40_000;
 const MESSAGE_CHARS = 2_000;
 const CHAT_ROWS = 2_000;
 const DECISIONS = 200;
-const END_EVENTS = ["thread.completed", "thread.failed", "thread.interrupted", "thread.usage_limited"];
 
 /** How a refresh session starts: the lead's fleetd tools, only `allowedTools` usable, and fleetd's MCP server alone. */
 export const launchOptions = (): LaunchOptions => ({
@@ -204,9 +203,9 @@ function ran(hub: Hub, r: ProjectRef, run: Run, last: MemoryRefreshRun): void {
 /** Whether the session ended after `startedMs`: true when it completed. */
 export function ended(hub: Hub, thread: ThreadRef, startedMs: number): boolean | undefined {
   const type = hub.db.all<{ type: string }>(
-    `SELECT type FROM events WHERE type IN (SELECT value FROM json_each(?1)) AND machine_id = ?2
-       AND json_extract(data, '$.threadId') = ?3 AND created_ms >= ?4 ORDER BY seq LIMIT 1`,
-    [JSON.stringify(END_EVENTS), thread.machineId, thread.threadId, startedMs],
+    `SELECT type FROM events WHERE ${THREAD_END_TYPES_SQL} AND machine_id = ?1
+       AND json_extract(data, '$.threadId') = ?2 AND created_ms >= ?3 ORDER BY seq LIMIT 1`,
+    [thread.machineId, thread.threadId, startedMs],
   )[0]?.type;
   return type === undefined ? undefined : type === "thread.completed";
 }
