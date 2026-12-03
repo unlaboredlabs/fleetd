@@ -1,7 +1,7 @@
 // Max agents in the app: a project's slider in Settings → Projects › Agents (the panel's Agents tab links to it, "4
 // working · max 20"), with the rest of what its agents get, and each machine's cap, which is hub-wide and lives on the
-// machine's page in Settings › Hub › Machines (MachineCap). The whole fleet's cap is the CLI's alone (`fleetd project
-// cap --fleet-cap`); unset, it is every machine's added up, so the app sets none. Reads the hub's slot state from the data layer's store; a slider applies when you let go (a cap_set call
+// machine's page in Settings › Hub › Machines (MachineCap). The whole fleet's cap, the sliders' top, is an admin's on
+// Workspace › Machines (FleetCap.tsx); unset, it is every machine's added up. Reads the hub's slot state from the data layer's store; a slider applies when you let go (a cap_set call
 // through the layer), with Undo, and the hub's next slot state confirms it.
 import { Slider } from "radix-ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -24,6 +24,8 @@ import {
   projectAgents,
   sliderTop,
   sourceLine,
+  topLine,
+  topPlace,
   type MachineAgents,
 } from "./agentsModel";
 import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
@@ -252,6 +254,7 @@ export function AgentsPanel(props: { projectRef: ProjectRef; slots: SlotState; t
     >
       <CapSlider id={id} max={a.top} disabled={!live || locked || a.top <= 1} state={state} />
       <MachineHolds note={machineHolds(a, value, props.projectRef.machineId, hold)} link={holdsLink(a, props.projectRef.machineId, hold, cloud)} machineId={props.projectRef.machineId} />
+      <AtTop a={a} value={value} cloud={cloud} />
       <ResultLine
         id={id}
         state={state}
@@ -303,6 +306,36 @@ function MachineHolds(props: { note: string | null; link: { text: string; provid
           {props.link.text}
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+/** Under a bot's slider at its top, in one line: the fleet cap is that top, and an owner or admin gets the way to it. */
+function AtTop(props: { a: ReturnType<typeof projectAgents>; value: number; cloud: boolean }) {
+  const administers = useAdministers();
+  const line = topLine(props.a, props.value, administers);
+  if (line === null) return null;
+  const place = topPlace(props.cloud);
+  return (
+    <div data-at-top="">
+      <Text size="xs" tone="quiet">
+        {`${line} `}
+        {administers ? (
+          <Button
+            variant="link"
+            size="sm"
+            onClick={() => {
+              revealNext("hub.fleet-cap");
+              window.location.hash = toHash({ id: "settings", tab: "hub.machines" });
+            }}
+          >
+            {place}
+          </Button>
+        ) : (
+          place
+        )}
+        .
+      </Text>
     </div>
   );
 }

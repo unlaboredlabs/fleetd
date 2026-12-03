@@ -1,5 +1,5 @@
 // Max agents: how many of a project's agents may run at once, how many a machine runs, and the fleet-wide cap above
-// every project, which only the CLI sets (unset, every machine's cap added up). The hub enforces all three (a spawn past the cap queues and starts when a slot frees); this is how the app reads and words
+// every project, which an admin sets on Workspace › Machines (unset, every machine's cap added up). The hub enforces all three (a spawn past the cap queues and starts when a slot frees); this is how the app reads and words
 // them. Pure, so it is tested without a screen.
 import type { ComputerPick, ProjectRef, SandboxState, SlotState, SlotStatePerMachine } from "../../../shared/contracts";
 import { hostedProvider, RUNNER_ID, specOf } from "../../../shared/providers";
@@ -230,12 +230,41 @@ export function extrasLine(over: number, paused: number): string | null {
 /** The sliders' top without a fleet cap: room to raise past what the machines fit, never below the sum already. */
 export const fleetTop = (cap: number): number => Math.max(64, cap);
 
+/** The most `cap_set` takes for the fleet cap (its contract's maximum). */
+export const FLEET_CAP_MAX = 1000;
+
+/** The fleet cap's field on Workspace › Machines: the one set, else the sliders' top it would raise. */
+export const fleetCapValue = (slots: SlotState): number => slots.fleetCap ?? sliderTop(slots);
+
+/** A fleet cap as typed: a whole number from 1 to FLEET_CAP_MAX, else null. */
+export function fleetCapInput(text: string): number | null {
+  const t = text.trim();
+  if (!/^\d+$/u.test(t)) return null;
+  const n = Number(t);
+  return n >= 1 && n <= FLEET_CAP_MAX ? n : null;
+}
+
 /**
- * A fleet cap the CLI (or an older app) saved below what the machines fit together, which holds every project under
- * it: said on Hub › Machines, since the app no longer sets it. Null when none is set, or it holds nothing back.
+ * Under the fleet cap's field: unset, how high a bot's Max agents goes all the same; set below what the machines fit
+ * together, that it holds every bot under it. Null when it holds nothing back.
  */
 export const fleetCapLine = (slots: SlotState): string | null => {
   const sum = (slots.perMachine ?? []).reduce((n, m) => n + m.cap, 0);
-  if (slots.fleetCap === undefined || (sum > 0 && slots.fleetCap >= sum)) return null;
-  return `All machines together run at most ${slots.fleetCap} agents: the workspace's fleet cap. Change it with fleetd project set --fleet-cap <n>.`;
+  if (slots.fleetCap === undefined) return `Not set: a bot's Max agents goes up to ${sliderTop(slots)}, and each machine runs what it fits.`;
+  if (sum > 0 && slots.fleetCap >= sum) return null;
+  const fit = sum > 0 ? `, below the ${sum} the machines fit` : "";
+  return `All bots together run at most ${slots.fleetCap} agents${fit}.`;
 };
+
+/**
+ * Said under a bot's slider at its top, before the place it names (topPlace, a link for an admin): the workspace's
+ * fleet cap is that top, and who raises it where. Null below the top, at the most a fleet cap may be, or while its
+ * machine holds it lower (machineHolds says that instead).
+ */
+export function topLine(a: ProjectAgents, value: number, admin: boolean): string | null {
+  if (value < a.top || a.top >= FLEET_CAP_MAX || value > a.machineCap) return null;
+  return admin ? `To go past ${a.top}, raise the workspace's fleet cap in` : `To go past ${a.top}, an admin raises the workspace's fleet cap in`;
+}
+
+/** Where topLine sends a person: the fleet cap's page. */
+export const topPlace = (cloud = false): string => `${adminGroup(cloud)} › Machines`;

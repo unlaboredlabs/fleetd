@@ -15,6 +15,8 @@ Each bot runs as many agents at once as you allow, each on a model you choose. T
 
 Each machine has its own limit too. By default it's what the machine fits: about one agent per CPU and 2 GB of memory each, at most 64. Owners and admins change it under **Settings › Workspace › Machines** › the machine › **At once**.
 
+The slider goes up to the workspace's **Fleet cap**: the most agents all bots together run at once (unset, the slider stops at 64 or what the machines fit, if more). Owners and admins raise it, up to 1000, under **Settings › Workspace › Machines** › **Fleet cap**.
+
 When the limit is reached:
 
 - New agents wait in line and start as soon as a slot frees. Nothing fails.

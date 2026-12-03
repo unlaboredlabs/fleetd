@@ -240,10 +240,10 @@ it("keeps Machines a list (each machine's role, screens and caps on its own page
   expect(none?.contains(adds()[0] ?? null)).toBe(true);
   await click(adds()[0] as HTMLElement);
   expect(host.textContent).toContain("A machine the workspace can reach");
-  // Updates is a part of the page, after What runs where, which stands on a hub without any provider (every kind on
+  // The fleet cap stands under the machines for an admin. Updates is a part of the page, after What runs where, which stands on a hub without any provider (every kind on
   // its machines); Providers stands back there, with nothing to list.
   expect(host.querySelector("[data-screen='settings.hub.machines'] [data-screen='settings.hub.updates'] [data-update-status]")).not.toBeNull();
-  expect(parts()).toEqual(["hub.where"]);
+  expect(parts()).toEqual(["hub.fleet-cap", "hub.where"]);
 
   // GitHub is a page of its own: the workspace's App, and nothing else.
   const github = () => [...(nav()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "GitHub") as HTMLElement;

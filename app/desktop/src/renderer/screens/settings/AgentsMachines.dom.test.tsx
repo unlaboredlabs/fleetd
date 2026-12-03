@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // A machine's agents, on its page in Hub › Machines: how many at once (where that comes from in its hover, what runs now
-// beside it), the slider that sets it and the way back to auto; the line a fleet cap the CLI set gets under What runs where's Agents; and Settings → Projects → Agents' project slider past
+// beside it), the slider that sets it and the way back to auto; the workspace's fleet cap beside them, an admin's alone, which a bot's slider
+// goes up to and names at its top; and Settings → Projects → Agents' project slider past
 // its machine's cap, which says the machine holds it, with the way to that machine's page for an owner or admin and
 // nothing more for anyone else.
 import { act } from "react";
@@ -12,6 +13,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { AgentsSettings, MachineCap } from "./Agents";
+import { FleetCap } from "./FleetCap";
 import { WhatRunsWhere } from "./Places";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -87,7 +89,7 @@ afterEach(() => {
 
 /** `page`: each machine's cap as its page shows it, or storefront's Settings → Projects › Agents. `admin`: what hub_info
  * says of the key. */
-const render = async (page: "hub" | "settings" = "hub", admin?: boolean, start: SlotState = slots) => {
+const render = async (page: "hub" | "settings" | "both" = "hub", admin?: boolean, start: SlotState = slots) => {
   let listener: (frame: HubFrame) => void = () => undefined;
   let now = start;
   const hub: HubApi = {
@@ -96,6 +98,8 @@ const render = async (page: "hub" | "settings" = "hub", admin?: boolean, start: 
         calls.push({ tool, input });
         const machine = (input as { machine?: { machineId: string; maxAgents?: number; auto?: boolean } }).machine;
         if (machine !== undefined) now = setMachine(now, machine);
+        const cap = (input as { cap?: number }).cap;
+        if (cap !== undefined) now = { ...now, cap, fleetCap: cap };
         return Promise.resolve({ ok: true, output: { slots: now } });
       }
       if (tool === "hub_info") return Promise.resolve({ ok: true, output: { version: "0.0.0", protocol: 1, busy: [], ...(admin === undefined ? {} : { admin }) } });
@@ -112,8 +116,14 @@ const render = async (page: "hub" | "settings" = "hub", admin?: boolean, start: 
     root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
-          {page === "hub" ? (
+          {page === "both" ? (
             <>
+              <FleetCap />
+              <AgentsSettings route={{ tab: "agents", prompt: null, for: "devbox/storefront" }} />
+            </>
+          ) : page === "hub" ? (
+            <>
+              <FleetCap />
               <WhatRunsWhere />
               {["devbox", "builder"].map((id) => (
                 <section key={id} aria-label={id}>
@@ -153,7 +163,8 @@ const click = (el: HTMLElement) =>
   });
 
 it("shows each machine's number, where it comes from, and a slider to change it", async () => {
-  await render();
+  await render("hub", true);
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
   const devbox = section("devbox");
   expect(devbox.querySelector("[role='slider']")?.getAttribute("aria-valuenow")).toBe("22");
   expect(devbox.querySelector("[role='slider']")?.getAttribute("aria-valuemax")).toBe("50");
@@ -165,9 +176,9 @@ it("shows each machine's number, where it comes from, and a slider to change it"
   expect(builder.querySelector("[role='slider']")?.getAttribute("aria-valuenow")).toBe("40");
   expect(builder.querySelector("[data-hint]")?.textContent).toBe("Set by you. Auto would be 28: 28 of 32 CPUs.");
   expect(builder.textContent).toContain("At once");
-  // No whole-fleet slider; the fleet cap of 50, below the machines' 62, is said with how to change it.
+  // No whole-fleet slider; the fleet cap of 50, below the machines' 62, is said under its own field.
   expect(host.textContent).not.toContain("Whole fleet");
-  expect(host.querySelector("[data-fleet-cap]")?.textContent).toContain("All machines together run at most 50 agents");
+  expect(host.querySelector("[data-fleet-cap]")?.textContent).toContain("All bots together run at most 50 agents, below the 62 the machines fit.");
 
   await click(button(builder, "Use auto"));
   expect(calls).toEqual([{ tool: "cap_set", input: { machine: { machineId: "builder", auto: true } } }]);
@@ -212,14 +223,80 @@ it("gives an owner or admin the way to the machine's own page, where its cap is"
   expect(window.location.hash).toBe("#/settings/hub/machines/devbox");
 });
 
-it("says a fleet cap the CLI set below the machines' total, and nothing without one", async () => {
+it("says a fleet cap below the machines' total under its field, and how high bots go without one", async () => {
   await render("hub", true, { ...slots, cap: 30, fleetCap: 30 });
-  expect(host.querySelector("[data-fleet-cap]")?.textContent).toBe(
-    "All machines together run at most 30 agents: the workspace's fleet cap. Change it with fleetd project set --fleet-cap <n>.",
-  );
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(fleetField().value).toBe("30");
+  expect(host.querySelector("[data-fleet-cap]")?.textContent).toContain("All bots together run at most 30 agents, below the 62 the machines fit.");
   act(() => root.unmount());
   root = createRoot(host);
   const { fleetCap: _, ...none } = slots;
   await render("hub", true, { ...none, cap: 62 });
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(fleetField().value).toBe("64");
+  expect(host.querySelector("[data-fleet-cap]")?.textContent).toContain("Not set: a bot's Max agents goes up to 64, and each machine runs what it fits.");
+});
+
+// The human's case: a fleet cap of 64, a machine that fits more, and a bot on the default at 64.
+const at64: SlotState = {
+  cap: 64,
+  fleetCap: 64,
+  used: 2,
+  queued: 0,
+  perMachine: [{ machineId: "devbox", cap: 80, auto: 80, running: 2, why: "80 of 96 CPUs" }],
+  perProject: [{ projectRef: storefront, maxAgents: 64, own: false, running: 2, queued: 0 }],
+};
+
+const fleetField = () => {
+  const el = host.querySelector<HTMLInputElement>("input[aria-label='Fleet cap']");
+  if (el === null) throw new Error("no fleet cap field");
+  return el;
+};
+const type = (el: HTMLInputElement, value: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    await Promise.resolve();
+  });
+const botSlider = () => section("Max agents").querySelector("[role='slider']");
+
+it("lets an admin raise the fleet cap past 64, and a bot's slider then goes up to it", async () => {
+  await render("both", true, at64);
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(botSlider()?.getAttribute("aria-valuemax")).toBe("64");
+  expect(botSlider()?.getAttribute("aria-valuenow")).toBe("64");
+  // At its top, the bot's slider says where to raise it.
+  expect(host.querySelector("[data-at-top]")?.textContent).toBe("To go past 64, raise the workspace's fleet cap in Workspace › Machines.");
+
+  expect(fleetField().value).toBe("64");
+  expect(button(section("Fleet cap"), "Save").disabled).toBe(true);
+  await type(fleetField(), "2000");
+  expect(section("Fleet cap").textContent).toContain("Type a whole number from 1 to 1000.");
+  expect(button(section("Fleet cap"), "Save").disabled).toBe(true);
+  await type(fleetField(), "200");
+  await click(button(section("Fleet cap"), "Save"));
+  expect(calls).toEqual([{ tool: "cap_set", input: { cap: 200 } }]);
+  expect(section("Fleet cap").textContent).toContain("Fleet cap: 200, was 64.");
+  expect(fleetField().value).toBe("200");
+  // The bot follows its default, now its machine's 80, on a slider that goes to 200.
+  expect(botSlider()?.getAttribute("aria-valuemax")).toBe("200");
+  expect(botSlider()?.getAttribute("aria-valuenow")).toBe("80");
+  expect(host.querySelector("[data-at-top]")).toBeNull();
+});
+
+it("takes an admin from a bot's slider top to the fleet cap", async () => {
+  await render("settings", true, at64);
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  await click(button(section("Max agents"), "Workspace › Machines"));
+  expect(window.location.hash).toBe("#/settings/hub/machines");
+});
+
+it("shows a member no fleet cap, and only where an admin raises it at a bot's slider top", async () => {
+  await render("both", false, at64);
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+  expect(host.querySelector("input[aria-label='Fleet cap']")).toBeNull();
   expect(host.querySelector("[data-fleet-cap]")).toBeNull();
+  const top = host.querySelector("[data-at-top]");
+  expect(top?.textContent).toBe("To go past 64, an admin raises the workspace's fleet cap in Workspace › Machines.");
+  expect(top?.querySelector("button")).toBeNull();
 });
