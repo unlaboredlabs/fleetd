@@ -69,7 +69,7 @@ export const inChat = (s: BrowserSession): boolean => s.state === "live" && s.co
 /** A screen as a hub that keeps its ask sends it: `asked` (contracts BrowserSession) from its first request_takeover on. */
 type MaybeAsked = BrowserSession & { readonly asked?: { readonly at: string; readonly reason: string } };
 
-/** Where a screen's card stands in its thread: when it first asked (an older hub keeps no `asked`: when it opened). */
+/** Where a screen's card stands in its thread: when its ask began (a new ask after a hand back begins anew; an older hub keeps no `asked`: when it opened). */
 const chatAt = (s: BrowserSession): string => (s as MaybeAsked).asked?.at ?? s.startedAt;
 
 /** The cards a chat's thread shows, where each stands (chatView.ts withScreens). */
