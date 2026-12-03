@@ -581,6 +581,8 @@ jobs:
       # tsc-rs, then TypeScript's own tsc (about 5 s more), which flags what tsc-rs lets through.
       - run: npm run typecheck
       - run: npm test
+      # The JavaScript the app evaluates as it starts, against app/mobile/start-budget.json (scripts/startBudget.ts).
+      - run: npm run start-budget
 
   android:
     # A release APK, debug-signed (installable with adb or by opening it on the phone). A push to main and a manual run

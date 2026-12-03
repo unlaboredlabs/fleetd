@@ -15,6 +15,7 @@
     "postinstall": "patch-package",
     "typecheck": "tsc-rs --noEmit -p . && tsc --noEmit -p .",
     "test": "vitest run",
+    "start-budget": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/startBudget.ts",
     "native": "expo prebuild --clean --no-install",
     "icons": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/icons.ts",
     "notices": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/notices.ts"

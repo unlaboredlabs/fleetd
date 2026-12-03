@@ -34,6 +34,7 @@ import { dispatchPrefs, usePrefs } from "../prefsStore";
 import { matchesName, queryOf, searchMessages, type MessageHit } from "../search";
 import { ownSection, sectionLines, type SectionLine } from "../sections";
 import { splitOf, type Strip } from "../split";
+import { diskMeImage, type MeImageDrawn } from "../cacheStore";
 import { lineWords, useRun, type ChatMessage } from "../desktop";
 import type { Key } from "../store";
 import { space, type, useTheme } from "../theme";
@@ -181,8 +182,16 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   // iOS's avatar button is a picture of it (ui/MeImage.tsx), drawn again when the photo, the initial or the scheme change.
   const photo = usePicture(mePicture).uri;
   const meKey = `${me.initial}|${photo ?? ""}|${String(t.dark)}`;
-  const [meImage, setMeImage] = useState<{ readonly key: string; readonly uri: string } | undefined>(undefined);
-  const onMeImage = useCallback((uri: string) => setMeImage({ key: meKey, uri }), [meKey]);
+  // As last drawn, kept on disk: the app starts with it, and draws it only when it changes.
+  const [meImage, setMeImage] = useState<MeImageDrawn | undefined>(diskMeImage.load);
+  const onMeImage = useCallback(
+    (uri: string) => {
+      const drawn = { key: meKey, uri };
+      setMeImage(drawn);
+      diskMeImage.save(drawn);
+    },
+    [meKey],
+  );
   const meIcon = meImage?.key === meKey ? meImage.uri : undefined;
   // This build takes no more updates: a newer one waits in TestFlight (appBuild.ts). The list says so where the hub's
   // word goes, while the hub has nothing to say, until it is tapped once (then Settings › App version still says it);
@@ -493,7 +502,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   );
   return (
     <>
-      {Platform.OS === "ios" && !ownBars ? <MeImage initial={me.initial} photo={photo} dark={t.dark} onImage={onMeImage} /> : null}
+      {Platform.OS === "ios" && !ownBars && meIcon === undefined ? <MeImage initial={me.initial} photo={photo} dark={t.dark} onImage={onMeImage} /> : null}
       {ownBars ? (
         <View style={styles.fill}>
           <BesideTop
