@@ -13,7 +13,8 @@ export type Bubble =
   | { readonly kind: "checklist"; readonly title: string | undefined; readonly items: ReadonlyArray<{ readonly done: boolean; readonly text: string }> }
   | { readonly kind: "table"; readonly title: string | undefined; readonly columns: readonly string[]; readonly rows: ReadonlyArray<readonly string[]> }
   | { readonly kind: "block"; readonly text: string }
-  | { readonly kind: "image"; readonly attachmentId: string; readonly name: string; readonly caption?: string | undefined }
+  // `aspect`: its width over its height as the hub read them from the file, so its box is its own size before the picture comes.
+  | { readonly kind: "image"; readonly attachmentId: string; readonly name: string; readonly caption?: string | undefined; readonly aspect?: number | undefined }
   | { readonly kind: "file"; readonly attachmentId: string; readonly name: string; readonly mime: string; readonly bytes: number }
   | { readonly kind: "preview"; readonly name: string; readonly label: string | undefined; readonly port: number | undefined };
 
@@ -59,7 +60,7 @@ const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]
     case "table":
       return [{ kind: "table", title: block.title, columns: block.columns, rows: block.rows }];
     case "image":
-      return [{ kind: "image", attachmentId: block.attachmentId, name: block.caption ?? "Image", caption: block.caption }];
+      return [{ kind: "image", attachmentId: block.attachmentId, name: block.caption ?? "Image", caption: block.caption, aspect: aspectOf(block.width, block.height) }];
     case "file":
       return [{ kind: "file", attachmentId: block.attachmentId, name: block.name ?? block.caption ?? "File", mime: block.mime ?? "", bytes: block.bytes ?? 0 }];
     case "preview":
@@ -78,8 +79,12 @@ export const attachmentBubbles = (item: Pick<ChatItem, "attachments">): readonly
   (item.attachments ?? []).map((a): Bubble => {
     const mime = typeof a.mime === "string" ? a.mime : "";
     const name = typeof a.name === "string" ? a.name : "File";
-    return mime.startsWith("image/") ? { kind: "image", attachmentId: a.attachmentId, name } : { kind: "file", attachmentId: a.attachmentId, name, mime, bytes: typeof a.bytes === "number" ? a.bytes : 0 };
+    return mime.startsWith("image/") ? { kind: "image", attachmentId: a.attachmentId, name, aspect: aspectOf(a.width, a.height) } : { kind: "file", attachmentId: a.attachmentId, name, mime, bytes: typeof a.bytes === "number" ? a.bytes : 0 };
   });
+
+/** A picture's width over its height, from the hub's numbers: undefined unless both are there and sound. */
+export const aspectOf = (width: unknown, height: unknown): number | undefined =>
+  typeof width === "number" && typeof height === "number" && width > 0 && height > 0 && Number.isFinite(width / height) ? width / height : undefined;
 
 /** A file's size as Files words it. */
 export const fileSize = (n: number): string => (n < 1024 ? `${String(n)} bytes` : n < 1_048_576 ? `${String(Math.round(n / 1024))} KB` : `${(n / 1_048_576).toFixed(1)} MB`);
@@ -544,6 +549,23 @@ export const aimOf = (viewPosition: number, length: number | undefined, visible:
   const viewOffset = viewOffsetOf(at, top, composer);
   if (length === undefined || Math.abs(visible - length) < 1) return { viewPosition: at, viewOffset };
   return { viewPosition: at + viewOffset / (visible - length), viewOffset: 0 };
+};
+
+/**
+ * Whether the unread bar threadRows draws for `readSeq` is the real one: the messages held reach back to one already
+ * read. A run of the newest ones (a warm chat's kept run) that is all unread puts the bar before its oldest, which is
+ * not where the unread ones start, so the thread lands on the bar only once its page holds the start.
+ */
+export const barHeld = (items: readonly ChatItem[], readSeq: number): boolean => items.some((i) => i.message?.seq !== undefined && i.message.seq <= readSeq);
+
+/**
+ * Where an upside-down thread `visible` tall opens to show a row `y` from its newest end and `length` tall at
+ * `viewPosition` (aimOf), as scrollToIndex would put it, but within the `content` already drawn: set before its first
+ * frame, it opens there rather than at the newest end and then moving.
+ */
+export const offsetTo = (y: number, length: number, viewPosition: number, visible: number, content: number, top: number, composer: number): number => {
+  const a = aimOf(viewPosition, length, visible, top, composer);
+  return Math.max(0, Math.min(y - a.viewPosition * (visible - length) - a.viewOffset, content - visible));
 };
 
 /**

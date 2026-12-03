@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyDelta, applyHistory, chatItems, emptyChat, type Chat, type ChatItem, type ChatMessage } from "./desktop";
-import { aimOf, answersOf, arrivedSince, leadLine, leadPreview, attachmentBubbles, bubbleTime, bubbles, dayLine, fileSize, fullTime, holdFrom, listTime, olderOffset, outgoing, previewOf, quoteOf, replyOf, unmarked, replyText, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, SLOW_SEND_MS, streamingAt, viaNote, threadRows, timeLine, viewOffsetOf, withScreens, type ThreadRow } from "./chatView";
+import { aimOf, barHeld, offsetTo, answersOf, aspectOf, arrivedSince, leadLine, leadPreview, attachmentBubbles, bubbleTime, bubbles, dayLine, fileSize, fullTime, holdFrom, listTime, olderOffset, outgoing, previewOf, quoteOf, replyOf, unmarked, replyText, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, SLOW_SEND_MS, streamingAt, viaNote, threadRows, timeLine, viewOffsetOf, withScreens, type ThreadRow } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -294,6 +294,17 @@ describe("attachments", () => {
     expect(bubbles({ text: "", message: message("", parts) })).toEqual([{ kind: "image", attachmentId: "a", name: "The chart", caption: "The chart" }]);
   });
 
+  it("keeps a picture's shape from the hub's width and height, so its box is its size before the picture comes", () => {
+    const attachments = [{ attachmentId: "a", name: "shot.png", mime: "image/png", bytes: 1, width: 2880, height: 1800 }] as const;
+    expect(attachmentBubbles({ attachments })).toEqual([{ kind: "image", attachmentId: "a", name: "shot.png", aspect: 1.6 }]);
+    const parts: ChatMessage["parts"] = [{ start: 0, end: 0, block: { v: 1, kind: "image", attachmentId: "a", width: 600, height: 800 } as never }];
+    expect(bubbles({ text: "", message: message("", parts) })).toEqual([{ kind: "image", attachmentId: "a", name: "Image", caption: undefined, aspect: 0.75 }]);
+    // Absent or unsound: none, and the box comes from the picture's own header.
+    expect(aspectOf(100, 0)).toBeUndefined();
+    expect(aspectOf(undefined, 10)).toBeUndefined();
+    expect(aspectOf("100", 10)).toBeUndefined();
+  });
+
   it("draws a bot's file block as a file card with the name, type and size the hub filled in", () => {
     const block = { v: 1, kind: "file", attachmentId: "F12", name: "lisbon-itinerary.pdf", mime: "application/pdf", bytes: 184_320 } as const;
     const parts: ChatMessage["parts"] = [{ start: 0, end: 0, block }];
@@ -433,6 +444,38 @@ describe("viewOffsetOf", () => {
     }
     // Not measured yet: as asked, with the bar and the composer as viewOffset.
     expect(aimOf(0.5, undefined, visible, 113, 90)).toEqual({ viewPosition: 0.5, viewOffset: viewOffsetOf(0.5, 113, 90) });
+  });
+});
+
+describe("barHeld", () => {
+  const msg = (seq: number, author: ChatItem["author"] = "lead"): ChatItem => ({ ...item(`m${String(seq)}`, author, "2026-10-20T09:00:00.000Z"), message: { seq } as ChatItem["message"] });
+  const run = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => msg(from + i));
+  // A warm chat keeps its newest 15. With 20 unread they are all unread: the bar goes before the oldest kept, which is
+  // 5 messages short of where the unread ones start, so the thread waits for its page to land on it.
+  it("is not held by a kept run that is all unread", () => {
+    const kept = run(16, 30);
+    expect(threadRows(kept, undefined, 10).findIndex((r) => r.t === "unread")).toBe(0);
+    expect(barHeld(kept, 10)).toBe(false);
+    expect(barHeld(run(1, 30), 10)).toBe(true);
+  });
+  it("is held once a read message is kept before it", () => {
+    expect(barHeld(run(10, 30), 10)).toBe(true);
+    expect(barHeld([{ ...item("pending", "human", "2026-10-20T09:00:00.000Z") }, ...run(11, 30)], 10)).toBe(false);
+  });
+});
+
+describe("offsetTo", () => {
+  // An unread bar 30 tall whose cell starts 1500 from the newest end, in a thread 800 tall under a bar 113 tall.
+  it("opens with the unread bar just under the bar over the thread, where scrollToIndex would land it", () => {
+    const offset = offsetTo(1500, 30, 1, 800, 4000, 113, 90);
+    // From the screen's top, the bar's far edge is at the bar over the thread.
+    expect(800 - (1500 + 30 - offset)).toBe(113);
+  });
+  it("stays within what is drawn, so the first frame isn't moved back once the list settles", () => {
+    // The bar near the oldest of a short cached run: the thread opens at its oldest end, not past it.
+    expect(offsetTo(1500, 30, 1, 800, 1550, 113, 90)).toBe(750);
+    // Near the newest end: at the newest end, not before it.
+    expect(offsetTo(100, 30, 1, 800, 4000, 113, 90)).toBe(0);
   });
 });
 

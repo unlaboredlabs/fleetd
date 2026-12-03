@@ -25,7 +25,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActionSheetIOS, ActivityIndicator, Alert, AppState, findNodeHandle, FlatList, Keyboard, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken } from "react-native";
+import { ActionSheetIOS, ActivityIndicator, Alert, AppState, findNodeHandle, FlatList, Keyboard, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken } from "react-native";
 import { KeyboardChatScrollView, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
@@ -33,7 +33,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
 import { aboutChoices, aboutOf, agentName, lensHides, openOrdersOf, sendAbout, tagOf, taggedItems, type ChatAbout, type OpenOrder, type Tag } from "../chatTags";
-import { answersOf, leadLine, leadPreview, farFailure, farOpening, farStep, shownWindow, windowChat, aimOf, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, dayLine, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { answersOf, leadLine, leadPreview, farFailure, farOpening, farStep, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, dayLine, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { chatItems, holds, replied, useOwnTurn, useWakeHold, type AttachmentRef, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { useHub, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -532,9 +532,33 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Opened again where it was left: it has landed already.
   const landed = useRef<string | null>(reopened === undefined ? null : `${messageId ?? ""} ${requestId ?? ""} ${String(tap ?? 0)}`);
   const [moving, setMoving] = useState(false);
+  // The unread bar, drawn in the thread's first rows, and where the thread opens to show it.
+  const unreadBar = useRef<HostInstance | null>(null);
+  const markUnread = useCallback((v: HostInstance | null) => {
+    unreadBar.current = v;
+  }, []);
+  const [landAt, setLandAt] = useState<number | null>(null);
+  const [firstRows] = useState(() => {
+    const at = newestFirst.findIndex((r) => r.t === "unread");
+    return at < 0 ? INITIAL_ROWS : Math.max(INITIAL_ROWS, at + INITIAL_ROWS);
+  });
   useLayoutEffect(() => {
     const wanted = `${messageId ?? ""} ${requestId ?? ""} ${String(tap ?? 0)}`;
-    if (landed.current === wanted || !chat.loaded) return;
+    if (landed.current === wanted) return;
+    // Opened with unread messages its last-known ones hold, back to one already read: their bar is measured as it is
+    // first drawn, and the thread opens there in that same frame, before the chat's page comes, rather than at the
+    // newest end and then moving. A kept run that is all unread doesn't hold where they start: its page is waited for.
+    if (landed.current === null && messageId === undefined && requestId === undefined && unreadFrom !== undefined && unreadBar.current !== null && newestFirst.findIndex((r) => r.t === "unread") >= 6 && barHeld(shown, unreadFrom)) {
+      const place = placeOf(unreadBar.current);
+      if (place !== undefined) {
+        landed.current = wanted;
+        setLandAt(offsetTo(place.y, place.length, 1, place.visible, place.content, top, composerHeight));
+        setPlaced(true);
+        setAwayFrom(unreadFrom);
+        return;
+      }
+    }
+    if (!chat.loaded) return;
     // The page around it is on its way: landed on once it comes.
     if (messageId !== undefined && opening?.at === messageId && farOpening(opening)) return;
     if (newestFirst.length === 0) {
@@ -779,10 +803,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         pinned={row.t === "item" && row.item.message !== undefined && pinned.has(row.item.message.messageId)}
         enter={row.t === "item" ? entering.get(rowKeyOf(row.item)) : undefined}
         reduce={reduce}
+        mark={row.t === "unread" ? markUnread : undefined}
         onLayout={at === streamAt ? measureStream : row.t === "item" && hitId !== undefined && row.item.message?.messageId === hitId ? measureHit : undefined}
       />
     ),
-    [chatKey, title, index, lastHuman, showTags, lensId, actions, lit, pinned, entering, reduce, streamAt, measureStream, hitId, measureHit],
+    [chatKey, title, index, lastHuman, showTags, lensId, actions, lit, pinned, entering, reduce, streamAt, measureStream, hitId, measureHit, markUnread],
   );
 
   // The chat's reports, read once a lead's message links one, for its cards (LinkedReports), and again as one changes.
@@ -841,6 +866,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               data={loading && items.length === 0 ? [] : newestFirst}
               // Opened again where it was left: there from its first frame, with every row down to the newest drawn.
               {...(reopened === undefined ? {} : { contentOffset: { x: 0, y: reopened.offset }, initialNumToRender: Math.max(INITIAL_ROWS, reopened.rows + 2) })}
+              // Opened with unread messages: down to their bar drawn, and there from its first frame.
+              {...(reopened !== undefined ? {} : { initialNumToRender: firstRows, ...(landAt === null ? {} : { contentOffset: { x: 0, y: landAt } }) })}
               keyExtractor={(r) => r.id}
               contentContainerStyle={styles.list}
               contentInsetAdjustmentBehavior="never"
@@ -1183,13 +1210,15 @@ interface RowProps {
   readonly reduce: boolean;
   /** The reply streaming in, or the message the chat lands on: its height. */
   readonly onLayout: ((e: LayoutChangeEvent) => void) | undefined;
+  /** The unread bar's: the thread is opened at it. */
+  readonly mark: ((v: HostInstance | null) => void) | undefined;
 }
 
 /** Draws again only when its own row changed: the thread's rows are made anew with each streamed word. */
 const sameProps = (a: RowProps, b: RowProps): boolean =>
-  a.chatKey === b.chatKey && a.title === b.title && a.canAnswer === b.canAnswer && a.tags === b.tags && a.lens === b.lens && a.actions === b.actions && a.lit === b.lit && a.pinned === b.pinned && a.enter === b.enter && a.reduce === b.reduce && a.onLayout === b.onLayout && sameRow(a.row, b.row);
+  a.chatKey === b.chatKey && a.title === b.title && a.canAnswer === b.canAnswer && a.tags === b.tags && a.lens === b.lens && a.actions === b.actions && a.lit === b.lit && a.pinned === b.pinned && a.enter === b.enter && a.reduce === b.reduce && a.onLayout === b.onLayout && a.mark === b.mark && sameRow(a.row, b.row);
 
-const RowView = memo(function RowView({ row, chatKey, title, canAnswer, tags, lens, actions, lit, pinned, enter, reduce, onLayout }: RowProps) {
+const RowView = memo(function RowView({ row, chatKey, title, canAnswer, tags, lens, actions, lit, pinned, enter, reduce, onLayout, mark }: RowProps) {
   const t = useTheme();
   const now = useNow();
   // Entering only as it mounts soon after it came: a row scrolled back to later shows still.
@@ -1204,7 +1233,7 @@ const RowView = memo(function RowView({ row, chatKey, title, canAnswer, tags, le
   }
   if (row.t === "unread") {
     return (
-      <View style={[styles.unreadBar, { backgroundColor: t.fillQuiet }]} accessibilityRole="header">
+      <View ref={mark} style={[styles.unreadBar, { backgroundColor: t.fillQuiet }]} accessibilityRole="header">
         <Text style={[type.footnote, styles.strong, { color: t.secondary }]}>Unread Messages</Text>
       </View>
     );
@@ -1229,6 +1258,28 @@ const RowView = memo(function RowView({ row, chatKey, title, canAnswer, tags, le
     </Animated.View>
   );
 }, sameProps);
+
+/**
+ * A row's place in the thread as it's laid out, read at once (React Native's DOM): how far its cell starts from the
+ * newest end, its height, the thread's and the height of what is drawn of it. Undefined outside a scroll view.
+ */
+function placeOf(row: HostInstance): { y: number; length: number; visible: number; content: number } | undefined {
+  // The row, its cell and any views between, up to the scroll view's content.
+  let el = row;
+  let y = 0;
+  for (let depth = 0; depth < 8; depth++) {
+    // Host views' parents are host views.
+    const parent = el.offsetParent as HostInstance | null;
+    if (parent === null) return undefined;
+    if (/ScrollView/.test(parent.tagName)) {
+      const visible = parent.offsetHeight;
+      return visible > 0 ? { y, length: row.offsetHeight, visible, content: el.offsetHeight } : undefined;
+    }
+    y += el.offsetTop;
+    el = parent;
+  }
+  return undefined;
+}
 
 /** An approval asked in the chat: its card while it's open, then a line saying how it went. */
 function InlineApproval({ chatKey, item }: { chatKey: Key; item: CommandApprovalItem }) {
@@ -1672,7 +1723,7 @@ function MediaView({
   ];
   const view = (held: boolean) =>
     bubble.kind === "image" ? (
-      <ImageBubble chatKey={chatKey} attachmentId={bubble.attachmentId} name={bubble.name} onOpen={held ? () => undefined : actions.openImage} />
+      <ImageBubble chatKey={chatKey} attachmentId={bubble.attachmentId} name={bubble.name} known={bubble.aspect} onOpen={held ? () => undefined : actions.openImage} />
     ) : (
       <FileBubble chatKey={chatKey} attachmentId={bubble.attachmentId} name={bubble.name} mime={bubble.mime} bytes={bubble.bytes} mine={mine} />
     );

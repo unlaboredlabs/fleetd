@@ -56,30 +56,35 @@ const uriOf = (a: AttachmentGetOutput): string => `data:${a.mime};base64,${a.dat
 
 /**
  * A picture in the thread, sized as Messages sizes one (../bubble.ts): its own shape, a soft block while it loads.
+ * `known` is its shape as the hub read it (its width over its height): the box is that size from the first frame, the
+ * block while it loads and the picture once it comes, so nothing around it moves.
  */
 export function ImageBubble({
   chatKey,
   attachmentId,
   name,
+  known,
   onOpen,
 }: {
   chatKey: Key;
   attachmentId: string;
   name: string;
+  known?: number | undefined;
   onOpen: (a: OpenedImage) => void;
 }) {
   const t = useTheme();
   const pane = usePaneWidth();
   const { got: read, retry } = usePreview(chatKey, attachmentId);
   const got = read?.ok === true ? read.output : undefined;
-  // Its shape from its header, at once; from the decoded image only for a header that can't be read.
-  const header = useMemo(() => (got === undefined ? undefined : imageSize(got.dataB64)), [got]);
+  // Its shape as the hub read it; else from its preview's header, at once; from the decoded image only for a header that
+  // can't be read.
+  const header = useMemo(() => (known !== undefined || got === undefined ? undefined : imageSize(got.dataB64)), [known, got]);
   const [measured, setMeasured] = useState<number | undefined>(undefined);
   useEffect(() => {
-    if (got === undefined || header !== undefined) return;
+    if (known !== undefined || got === undefined || header !== undefined) return;
     Image.getSize(uriOf(got), (w, h) => setMeasured(w / h), () => setMeasured(4 / 3));
-  }, [got, header]);
-  const aspect = header === undefined ? measured : header.width / header.height;
+  }, [known, got, header]);
+  const aspect = known ?? (header === undefined ? measured : header.width / header.height);
   if (read?.ok === false)
     // Why the hub couldn't give it, and a tap reads it again.
     return (

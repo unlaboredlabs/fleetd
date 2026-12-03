@@ -4,8 +4,8 @@
 // which an app iOS kills must not lose, and the chat that was open, which opens again where it was, as in Messages.
 // The snapshot and pages replace it all once the link is live. Pure, so it is unit-tested; cacheStore.ts keeps it on
 // disk.
-import { emptyChat, type Chat, type ChatMessage, type ChatSend, type HubRole, type HumanRequest, type ProjectChatState, type ProjectSummary } from "./desktop";
-import type { Key, State } from "./store";
+import { emptyChat, type BrowserSession, type Chat, type ChatMessage, type ChatSend, type HubRole, type HumanRequest, type ProjectChatState, type ProjectSummary } from "./desktop";
+import { keptLatest, LATEST, type Key, type State } from "./store";
 
 /** Where the open chat was scrolled to, as Chat.tsx says: kept with it. */
 export interface OpenAt {
@@ -43,6 +43,8 @@ export interface Cached {
   /** hub_info's `leftOut`, so a cloud team paired with a code opens as a team before the hub answers again. */
   readonly leftOut?: readonly string[] | undefined;
   readonly open?: OpenChat | undefined;
+  /** The screens of the chats kept a screenful deep, so each card is in its place from the chat's first frame. */
+  readonly screens?: Readonly<Record<Key, readonly BrowserSession[]>> | undefined;
 }
 
 /** Where a send stands in the cache: one on its way when the app went may have reached the hub, so it goes again. */
@@ -60,20 +62,40 @@ export const openChatOf = (key: Key, chat: Chat, at: OpenAt): OpenChat | undefin
   return { key, messages: chat.messages.slice(start), hasOlder: start > 0 || chat.hasOlder, ...at };
 };
 
-export const cachedOf = (hub: string, s: State, open?: { readonly key: Key; readonly at: OpenAt }): Cached => ({
-  hub,
-  projects: s.projects,
-  chatStates: s.chatStates,
-  latest: s.latest,
-  sends: Object.fromEntries(Object.entries(s.sends).flatMap(([key, rows]) => (rows.length === 0 ? [] : [[key, rows.map(keptSend)]]))),
-  requests: s.requests,
-  me: s.me,
-  meName: s.meName,
-  meAvatar: s.meAvatar,
-  meRole: s.meRole,
-  leftOut: s.leftOut,
-  open: open === undefined || s.chats[open.key] === undefined ? undefined : openChatOf(open.key, s.chats[open.key]!, open.at),
-});
+/** How many chats keep their screenful (store.ts WARM) on disk: those that spoke last, as the list's top shows them. */
+export const WARM_KEPT = 12;
+
+/** Each chat's newest messages as kept on disk: a screenful for the WARM_KEPT that spoke last, the newest few for the rest. */
+export const keptOnDisk = (s: Pick<State, "latest" | "projects">): Readonly<Record<Key, readonly ChatMessage[]>> => {
+  const warm = Object.entries(s.latest).filter(([, ms]) => ms.length > LATEST);
+  if (warm.length <= WARM_KEPT) return s.latest;
+  const at = (key: Key) => s.projects?.[key]?.lastActivityAt ?? "";
+  const top = new Set(warm.sort(([a], [b]) => at(b).localeCompare(at(a)) || a.localeCompare(b)).slice(0, WARM_KEPT).map(([k]) => k));
+  return Object.fromEntries(Object.entries(s.latest).map(([k, ms]) => [k, ms.length <= LATEST || top.has(k) ? ms : keptLatest(ms)]));
+};
+
+/** The screens kept on disk: those of the chats kept a screenful deep, and the open one's. */
+const screensKept = (s: Pick<State, "screens">, latest: Readonly<Record<Key, readonly ChatMessage[]>>, open: Key | undefined): Readonly<Record<Key, readonly BrowserSession[]>> =>
+  Object.fromEntries(Object.entries(s.screens).filter(([k]) => k === open || (latest[k]?.length ?? 0) > LATEST));
+
+export const cachedOf = (hub: string, s: State, open?: { readonly key: Key; readonly at: OpenAt }): Cached => {
+  const latest = keptOnDisk(s);
+  return {
+    hub,
+    projects: s.projects,
+    chatStates: s.chatStates,
+    latest,
+    screens: screensKept(s, latest, open?.key),
+    sends: Object.fromEntries(Object.entries(s.sends).flatMap(([key, rows]) => (rows.length === 0 ? [] : [[key, rows.map(keptSend)]]))),
+    requests: s.requests,
+    me: s.me,
+    meName: s.meName,
+    meAvatar: s.meAvatar,
+    meRole: s.meRole,
+    leftOut: s.leftOut,
+    open: open === undefined || s.chats[open.key] === undefined ? undefined : openChatOf(open.key, s.chats[open.key]!, open.at),
+  };
+};
 
 /**
  * A state opened on what was kept: shown until the snapshot replaces it. No lead is shown working, as none may be;
@@ -92,6 +114,7 @@ export const withCached = (s: State, c: Cached): State => ({
   meAvatar: c.meAvatar,
   meRole: c.meRole,
   leftOut: c.leftOut ?? s.leftOut,
+  screens: c.screens ?? s.screens,
   chats: c.open === undefined ? s.chats : { ...s.chats, [c.open.key]: { ...emptyChat, messages: c.open.messages, hasOlder: c.open.hasOlder, cached: true } },
 });
 
@@ -120,6 +143,7 @@ export const parseCached = (raw: unknown, hub: string): Cached | null => {
     meRole: o.meRole === "owner" || o.meRole === "admin" || o.meRole === "member" ? o.meRole : undefined,
     leftOut: Array.isArray(o.leftOut) ? o.leftOut.filter((t): t is string => typeof t === "string") : undefined,
     open: openOf(o.open),
+    screens: lists<BrowserSession>(record(o.screens) ?? {}),
   };
 };
 
