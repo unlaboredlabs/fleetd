@@ -6,13 +6,16 @@
 // moves (a live state on screen, a moment, a change settling); each frame poses the body and draws both eyes from the
 // rig's springs, drawn again at a rate of its own (beingDraw.ts). A new `state` blends from wherever it is. At rest
 // nothing runs.
+//
+// A lit bot's glow is its eyes blurred beneath them (beingDraw.ts glowDrawn): on iOS their own layer's shadow, which
+// the render server blurs as it composites, off the main thread; on Android an SVG filter.
 import { NavigationContext } from "@react-navigation/native";
 import { useContext, useEffect, useId, useRef, useState, type ComponentRef } from "react";
-import { Dimensions, View } from "react-native";
-import Animated, { runOnJS, runOnUI, useAnimatedProps, useFrameCallback, useSharedValue } from "react-native-reanimated";
+import { Dimensions, Platform, View } from "react-native";
+import Animated, { runOnJS, runOnUI, useAnimatedProps, useAnimatedStyle, useFrameCallback, useSharedValue } from "react-native-reanimated";
 import Svg, { Defs, FeGaussianBlur, Filter, G, Path, type GProps, type PathProps } from "react-native-svg";
 import { advanceRig, BOT_BODIES, CROP, DIMMED, REACH, drawnAt, frameOf, LARGE, moment, newRig, paintOf, setRigState, shapeOf, type BotState, type Frame, type Rig } from "../desktop";
-import { drawEveryMs, drawStep } from "../beingDraw";
+import { drawEveryMs, drawStep, glowDrawn } from "../beingDraw";
 import { useTheme } from "../theme";
 import { bringToLife, useAppShown, type Life } from "./beingLife";
 import { useReduceMotion } from "./motion";
@@ -22,6 +25,15 @@ const AnimatedPath = Animated.createAnimatedComponent(Path);
 
 /** A glow dimmer than this is drawn as none. */
 const GLOW_LIT = 0.01;
+/** The glow's shadow opacity in `f`: the shadow is cast by the eyes as drawn, dimmed, so it makes up for their dimming,
+ * as strong as the filter's glow, which isn't dimmed. */
+const shadowOpacity = (glowA: number, f: Frame): number => {
+  "worklet";
+  return (glowA * f.glow) / (1 - DIMMED * f.dim);
+};
+/** The glow's blur, its standard deviation in points: what FeGaussianBlur's stdDeviation is on iOS, whatever the
+ * viewBox, and a layer's shadowRadius. */
+const GLOW_BLUR = 2.4;
 
 const VIEW = `${String(CROP.x - REACH)} ${String(CROP.y - REACH)} ${String(CROP.w + 2 * REACH)} ${String(CROP.w + 2 * REACH)}`;
 
@@ -35,14 +47,17 @@ export function Being({ state, size, color, shape }: { state: BotState; size: nu
   // The rig lives as long as the bot at its size; its first frame is drawn settled in the state it arrives in. Its
   // small-size rules go by the size its body is drawn at, its life on its own by its box.
   const [first] = useState(() => newRig(state, drawnAt(size), Math.floor(Math.random() * 2 ** 31), size >= LARGE));
-  // Its glow is a Gaussian blur through Core Image each time the bot is drawn, even while it's dark: drawn only while
-  // it's lit (a bot that needs you), as the frames say, and not on the app's first frame (beingLife.ts).
-  const [lit, setLit] = useState(() => first.glow && frameOf(first).glow > GLOW_LIT);
+  const [firstFrame] = useState(() => frameOf(first));
+  // Its glow, a blur even while it's dark, is drawn only while it's lit (a bot that needs you), as the frames say, and
+  // not on the app's first frame (beingLife.ts).
+  const [lit, setLit] = useState(() => first.glow && firstFrame.glow > GLOW_LIT);
   const shown = useAppShown();
-  const glow = first.glow && lit && shown;
+  const glow = glowDrawn(Platform.OS, first.glow && lit && shown, p.glowA);
   const litNow = useSharedValue(lit);
+  // The glow's shadow opacity, set only as it changes (as it fades in or out), so a steady glow costs no work.
+  const shadowA = useSharedValue(shadowOpacity(p.glowA, firstFrame));
   const rig = useSharedValue<Rig>(first);
-  const frame = useSharedValue<Frame>(frameOf(first));
+  const frame = useSharedValue<Frame>(firstFrame);
   const calm = useSharedValue(reduce);
   // Read by its life as it goes, so turning Reduce Motion on or off keeps the same life, which then settles it.
   const reduced = useRef(reduce);
@@ -57,6 +72,8 @@ export function Being({ state, size, color, shape }: { state: BotState; size: nu
     "worklet";
     const next = frameOf(r);
     frame.value = next;
+    const a = shadowOpacity(p.glowA, next);
+    if (Math.abs(a - shadowA.value) > 0.002) shadowA.value = a;
     if (r.glow && next.glow > GLOW_LIT !== litNow.value) {
       litNow.value = next.glow > GLOW_LIT;
       runOnJS(setLit)(litNow.value);
@@ -113,6 +130,11 @@ export function Being({ state, size, color, shape }: { state: BotState; size: nu
     };
   }, [first, nav, rig, tick]);
 
+  // A new paint (another color, or the theme) glows as strong as it does, the bot moving or not.
+  useEffect(() => {
+    shadowA.value = shadowOpacity(p.glowA, frame.value);
+  }, [p.glowA, shadowA, frame]);
+
   // Reduce Motion turned on mid-loop: the same life runs on while the springs settle into the still pose.
   useEffect(() => {
     if (reduced.current === reduce) return;
@@ -136,6 +158,8 @@ export function Being({ state, size, color, shape }: { state: BotState; size: nu
   const body = useAnimatedProps(() => ({ matrix: frame.value.body as unknown as number[] }) as Partial<GProps>);
   const eyes = useAnimatedProps(() => ({ fillOpacity: 1 - DIMMED * frame.value.dim }) as Partial<GProps>);
   const glowing = useAnimatedProps(() => ({ opacity: p.glowA * frame.value.glow }) as Partial<GProps>, [p.glowA]);
+  const shadow = useAnimatedStyle(() => ({ shadowOpacity: shadowA.value }));
+  const shadowBody = useAnimatedProps(() => ({ matrix: frame.value.body as unknown as number[] }) as Partial<GProps>);
   const left = useAnimatedProps(() => ({ d: frame.value.eyes[0] }) as Partial<PathProps>);
   const right = useAnimatedProps(() => ({ d: frame.value.eyes[1] }) as Partial<PathProps>);
   const leftGlow = useAnimatedProps(() => ({ d: frame.value.eyes[0] }) as Partial<PathProps>);
@@ -143,30 +167,43 @@ export function Being({ state, size, color, shape }: { state: BotState; size: nu
 
   const out = (size * REACH) / CROP.w;
   const canvas = size + 2 * out;
+  const place = { position: "absolute", left: -out, top: -out, width: canvas, height: canvas } as const;
+  const filtered = glow === "filter";
+  const shadowed = glow === "shadow";
+  const eyesDrawn = (
+    <AnimatedG animatedProps={eyes} fill={p.eye}>
+      <AnimatedPath animatedProps={left} />
+      <AnimatedPath animatedProps={right} />
+    </AnimatedG>
+  );
   return (
     <View ref={ref} style={{ width: size, height: size }}>
-      <Svg width={canvas} height={canvas} viewBox={VIEW} style={{ position: "absolute", left: -out, top: -out }}>
-        {glow ? (
+      <Svg width={canvas} height={canvas} viewBox={VIEW} style={place}>
+        {filtered ? (
           <Defs>
             <Filter id={`${id}g`} x="-60%" y="-60%" width="220%" height="220%">
-              <FeGaussianBlur stdDeviation={2.4} />
+              <FeGaussianBlur stdDeviation={GLOW_BLUR} />
             </Filter>
           </Defs>
         ) : null}
         <AnimatedG animatedProps={body}>
           <Path d={BOT_BODIES[shapeOf(shape)]} fill={p.body} />
-          {glow ? (
+          {filtered ? (
             <AnimatedG animatedProps={glowing} filter={`url(#${id}g)`} fill={p.eye}>
               <AnimatedPath animatedProps={leftGlow} />
               <AnimatedPath animatedProps={rightGlow} />
             </AnimatedG>
           ) : null}
-          <AnimatedG animatedProps={eyes} fill={p.eye}>
-            <AnimatedPath animatedProps={left} />
-            <AnimatedPath animatedProps={right} />
-          </AnimatedG>
+          {shadowed ? null : eyesDrawn}
         </AnimatedG>
       </Svg>
+      {shadowed ? (
+        <Animated.View style={[place, { shadowColor: p.eye, shadowOffset: { width: 0, height: 0 }, shadowRadius: GLOW_BLUR }, shadow]}>
+          <Svg width={canvas} height={canvas} viewBox={VIEW}>
+            <AnimatedG animatedProps={shadowBody}>{eyesDrawn}</AnimatedG>
+          </Svg>
+        </Animated.View>
+      ) : null}
     </View>
   );
 }

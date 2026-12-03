@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { drawEveryMs, drawStep } from "./beingDraw";
-import { LARGE } from "./desktop";
+import { drawEveryMs, drawStep, glowDrawn } from "./beingDraw";
+import { BOT_PAINT, LARGE } from "./desktop";
 
 /** How many drawings `seconds` of frames at `hz` make. */
 const drawings = (hz: number, seconds: number, every: number): number => {
@@ -28,5 +28,18 @@ describe("A moving bot's drawings", () => {
     expect(late.draw).toBe(true);
     expect(late.since).toBeLessThanOrEqual(every);
     expect(drawStep(late.since, 8, every).draw).toBe(late.since + 8 >= every - 1);
+  });
+});
+
+describe("a bot's glow", () => {
+  it("is drawn only while lit, and never for dark eyes, which don't glow", () => {
+    expect(glowDrawn("ios", false, BOT_PAINT.blue.light.glowA)).toBe("none");
+    expect(glowDrawn("ios", true, BOT_PAINT.teal.light.glowA)).toBe("none");
+    expect(glowDrawn("android", true, BOT_PAINT.amber.dark.glowA)).toBe("none");
+  });
+
+  it("is the eyes' layer shadow on iOS, off the main thread, and an SVG filter on Android", () => {
+    expect(glowDrawn("ios", true, BOT_PAINT.blue.light.glowA)).toBe("shadow");
+    expect(glowDrawn("android", true, BOT_PAINT.blue.light.glowA)).toBe("filter");
   });
 });
