@@ -155,10 +155,53 @@ const busy = (base: Fixture, name: string, note: string, opts: { arrive: boolean
   return f;
 };
 
+/** A JPEG's width and height in pixels, from its frame header. */
+const jpegSize = (data: Buffer): { width: number; height: number } => {
+  for (let i = 2; i + 9 < data.length; i += 2 + data.readUInt16BE(i + 2)) {
+    const marker = data[i + 1] ?? 0;
+    if (marker >= 0xc0 && marker <= 0xc2) return { width: data.readUInt16BE(i + 7), height: data.readUInt16BE(i + 5) };
+  }
+  throw new Error("no JPEG frame header");
+};
+
+/** A cloud workspace's round trip, ms: what a chat's read takes in scroll-open, for the bots but the first. */
+export const OPEN_READ_MS = 150;
+
+/**
+ * The busy chat's history in billing's chat, the window opening on storefront's, and every read of the other bots'
+ * chats and pictures taking a cloud round trip: perf/run.ts opens each from the sidebar, cold and again, and counts
+ * the frames drawn with no messages and how far anything on screen moved.
+ */
+const opening = (base: Fixture): Fixture => {
+  const f = Fixture.from(base, "scroll-open", "The busy chat's history in billing's chat, opened from storefront's, each read of another bot's chat or picture answering after a cloud round trip (perf/run.ts's chat opens).");
+  const first = firstProject(f);
+  const projects = arr(f.snapshot?.["projects"]).filter(isObject);
+  const billing = projects.find((p) => p["title"] === "billing") ?? {};
+  const ref = { machineId: asText(billing["machineId"]), projectId: asText(billing["projectId"]) };
+  const { drafts: history, blocks } = drafts();
+  writeChat(f, ref, history);
+  for (const b of blocks) answerPicture(f, ref, b.id, b.name);
+  // Each picture with its size, as the hub sends it once the message is final: the app keeps its box from the start.
+  const named = new Map(blocks.map((b) => [b.id, b.name]));
+  for (const a of f.answers("chat_history"))
+    for (const m of arr(obj(a.output)["messages"]).filter(isObject)) {
+      for (const file of arr(m["attachments"]).filter(isObject)) Object.assign(file, jpegSize(shot(asText(file["name"]).replace(/\.jpg$/u, ""))));
+      for (const part of arr(m["parts"]).filter(isObject)) {
+        const block = obj(part["block"]);
+        const name = named.get(asText(block["attachmentId"]));
+        if (name !== undefined) Object.assign(block, jpegSize(shot(name)));
+      }
+    }
+  for (const tool of ["chat_history", "attachment_get"])
+    for (const a of f.answers(tool)) if (obj(a.input?.["projectRef"])["projectId"] !== first.projectId) f.answer(tool, a.input, a.output, OPEN_READ_MS);
+  return f;
+};
+
 export default defineGroup({
   fixtures: (base) => [
     busy(base("chat-long"), "scroll-busy", "A busy bot's long chat: pictures, image blocks and code in its history, older pages answering after 300 ms; new messages, edits and agents' lines arrive, and the workspace restarts at 30 s.", { arrive: true, restart: { at: RESTART_AT_MS, down: RESTART_DOWN_MS } }),
     busy(base("chat-long"), "scroll-still", "The busy chat's history alone: pictures, image blocks and code, older pages answering after 300 ms, nothing arriving.", { arrive: false }),
     busy(base("chat-long"), "scroll-drop", "The busy chat's history; the link drops 9 s in and comes back 3 s later unable to resume, every read made again.", { arrive: false, restart: { at: DROP_AT_MS, down: DROP_DOWN_MS } }),
+    opening(base("chat-long")),
   ],
 });

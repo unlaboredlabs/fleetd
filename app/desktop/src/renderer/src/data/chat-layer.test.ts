@@ -98,6 +98,25 @@ describe("chat history", () => {
     ]);
   });
 
+  it("a chat read ahead keeps the newer seq of a reply that landed while its page was out: the sidebar's unread mark stays", async () => {
+    const fake = fakeHub();
+    const layer = createDataLayer(fake.hub);
+    layer.start();
+    fake.send(live());
+    const frame = snapshot(1);
+    if (frame.t !== "snapshot") throw new Error("not a snapshot");
+    fake.send({ ...frame, snapshot: { ...frame.snapshot, chats: [{ projectRef: ref, needsYou: false, leadWorking: false, lastSeq: 2 }] } });
+    layer.chat.prefetch(KEY);
+    await Promise.resolve();
+    expect(fake.of("chat_history")).toHaveLength(1);
+    // The hub read the page just before the reply; its event overtook the answer.
+    fake.send(messageEvent(2, msg(3), false));
+    expect(layer.store.getState().chatStates[KEY]?.lastSeq).toBe(3);
+    fake.of("chat_history")[0]?.answer(page([msg(1), msg(2)]));
+    await vi.waitFor(() => expect(selectChat(KEY)(layer.store.getState())?.items).toHaveLength(2));
+    expect(layer.store.getState().chatStates[KEY]?.lastSeq).toBe(3);
+  });
+
   it("a drop keeps the chat on screen, marked offline; the reconnect reads it again and drops the old connection's late answer", async () => {
     const { fake, layer } = await connected();
     layer.chat.loadOlder(KEY);

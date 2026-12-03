@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { frameStats, keyTimes, quantile, regressionLimit, regressions, startTimes, withinBudget, type Results } from "./budgets.ts";
 
-const base: Results = { firstPaintMs: 300, firstPaintRefMs: 200, firstPaintOverMs: 100, chatShownMs: 500, chatOverMs: 300, idleMemoryMb: 200, idleRssMb: 500, scrollFps: 60, streamFps: 60, keyP95Ms: 6, keyRefP50Ms: 2, keyOverMs: 4 };
+const base: Results = { firstPaintMs: 300, firstPaintRefMs: 200, firstPaintOverMs: 100, chatShownMs: 500, chatOverMs: 300, idleMemoryMb: 200, idleRssMb: 500, scrollFps: 60, streamFps: 60, keyP95Ms: 6, keyRefP50Ms: 2, keyOverMs: 4, chatOpenBlankFrames: 0, chatOpenMovedPx: 0 };
 
 describe("budgets", () => {
   it("passes strictly under a ceiling and at or over a floor; a metric without a budget has no verdict", () => {
@@ -28,7 +28,7 @@ describe("budgets", () => {
     // A slow runner (both launches slower, the app's overhead the same; both key presses twice as slow) and summed RSS
     // doubling are not regressions.
     expect(
-      regressions({ firstPaintMs: 900, firstPaintRefMs: 800, firstPaintOverMs: 100, chatShownMs: 1100, chatOverMs: 300, idleMemoryMb: 260, idleRssMb: 1000, scrollFps: 61, streamFps: 59, keyP95Ms: 12, keyRefP50Ms: 4, keyOverMs: 8 }, base),
+      regressions({ firstPaintMs: 900, firstPaintRefMs: 800, firstPaintOverMs: 100, chatShownMs: 1100, chatOverMs: 300, idleMemoryMb: 260, idleRssMb: 1000, scrollFps: 61, streamFps: 59, keyP95Ms: 12, keyRefP50Ms: 4, keyOverMs: 8, chatOpenBlankFrames: 0, chatOpenMovedPx: 0 }, base),
     ).toEqual([{ metric: "idleMemoryMb", value: 260, limit: 230, base: 200 }]);
     expect(regressions({ ...base, firstPaintOverMs: 161, chatOverMs: 391, scrollFps: 50, streamFps: 20, keyP95Ms: 8.1, keyOverMs: 6.1 }, base).map((r) => r.metric)).toEqual([
       "firstPaintOverMs",
@@ -37,6 +37,14 @@ describe("budgets", () => {
       "streamFps",
       "keyOverMs",
     ]);
+  });
+
+  it("counts any blank frame or moved pixel as a chat open regression, whatever the runner", () => {
+    expect(regressions({ ...base, firstPaintRefMs: 800, chatOpenBlankFrames: 1, chatOpenMovedPx: 4 }, base)).toEqual([
+      { metric: "chatOpenBlankFrames", value: 1, limit: 0, base: 0 },
+      { metric: "chatOpenMovedPx", value: 4, limit: 0, base: 0 },
+    ]);
+    expect(regressions({ ...base, chatOpenBlankFrames: 0, chatOpenMovedPx: 0 }, base)).toEqual([]);
   });
 
   it("reads keypress over bare by round pairs, so a slow spell on one pair moves it no more than any one round", () => {
@@ -64,7 +72,7 @@ describe("budgets", () => {
 
 describe("CI's runs against perf/baseline-linux.json", () => {
   const baseline = JSON.parse(readFileSync(new URL("./baseline-linux.json", import.meta.url), "utf8")) as Results;
-  const rest = { idleMemoryMb: 370, idleRssMb: 600, scrollFps: 60, streamFps: 60, keyP95Ms: baseline.keyP95Ms, keyRefP50Ms: baseline.keyRefP50Ms, keyOverMs: baseline.keyOverMs };
+  const rest = { idleMemoryMb: 370, idleRssMb: 600, scrollFps: 60, streamFps: 60, keyP95Ms: baseline.keyP95Ms, keyRefP50Ms: baseline.keyRefP50Ms, keyOverMs: baseline.keyOverMs, chatOpenBlankFrames: 0, chatOpenMovedPx: 0 };
   // The warm launches the desktop-budgets job logged, ms.
   // Main at 6e93c42a7, re-run (Xeon 6975P): red, its runner slow for a few launches in a row.
   const noisy = { app: [368, 911, 717, 762, 377], chat: [478, 1027, 833, 879, 491], bare: [225, 366, 404, 207, 195] };

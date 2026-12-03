@@ -220,6 +220,9 @@ export const createDataLayer = (
   // to it shows the last answer and reads it again behind it.
   queryClient.setQueryDefaults(["call", "metrics_get"], { gcTime: SCREEN_GC_MS });
   queryClient.setQueryDefaults(["call", "workspace_usage"], { gcTime: SCREEN_GC_MS, refetchOnMount: "always" });
+  // A bot's screens, read ahead with its chat (chat/prefetch.ts): their cards stand among the messages, so a chat read
+  // ahead and opened later still has them in its first frame.
+  queryClient.setQueryDefaults(["call", "browser_sessions"], { gcTime: SCREEN_GC_MS });
 
   let reads = 0;
   /** By query hash: the newest read that answered. A read a reset made moot can land after; it never wins. */
