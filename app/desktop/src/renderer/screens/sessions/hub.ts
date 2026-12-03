@@ -1,7 +1,7 @@
 // The Sessions views' data from the hub (contracts browser.rs): a project's sessions (browser_sessions, read again on
 // each browser.session event), each as the views show it, with its agent from the agents list; and a recorded session's
-// files (browser_recording_get, a piece at a time): its steps (actions.jsonl), the page after each step (dom.jsonl) and
-// its video. Only from a hub that says it serves sessions (`browser_sessions` in its ready frame).
+// files (browser_recording_get, a piece at a time): its steps (actions.jsonl) and the page after each step (dom.jsonl);
+// its video comes as it plays (stream.ts). Only from a hub that says it serves sessions (`browser_sessions` in its ready frame).
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { BrowserAction, BrowserSession as HubSession, ProjectRef, ScreenWait } from "../../../shared/contracts";
@@ -394,10 +394,10 @@ export function useScreenWaits(project: ProjectKey): readonly ScreenWaiting[] {
   );
 }
 
-/** A recorded session's files, read once (a recording never changes): its steps with their pages, and its video. */
+/** A recorded session's steps, read once (a recording never changes), with their pages. Its video comes as it is
+ * played (stream.ts), beside them. */
 export interface Recording {
   readonly actions: readonly SessionAction[];
-  readonly video?: Blob;
   /** A phone's device, as its recording names it (modelIn). */
   readonly model?: string;
 }
@@ -413,7 +413,7 @@ export const modelIn = (actions: readonly HubAction[]): string | undefined => {
 };
 
 
-/** Reads a recording's file from the hub, a piece at a time, until it is all here. */
+/** Reads a recording's steps and pages from the hub, each file a piece at a time, the two at once. */
 export function useRecording(session: BrowserSession): { readonly data?: Recording; readonly error: boolean } {
   const layer = useDataLayer();
   const files = session.recording?.files;
@@ -445,14 +445,9 @@ export function useRecording(session: BrowserSession): { readonly data?: Recordi
         return (await read(file)).map((p) => decoder.decode(p, { stream: true })).join("") + decoder.decode();
       };
       const [actions, doms] = await Promise.all([text("actions"), text("dom")]);
-      // A browser's video is WebM; an Android emulator's, a Linux desktop's (fragmented, from their H.264) and an iOS
-      // simulator's (simctl's own) are MP4.
-      const [file, type] = files?.includes("video_mp4") === true ? (["video_mp4", "video/mp4"] as const) : (["video", "video/webm"] as const);
-      // Made from the pieces as they are, without joining them into one more copy of the whole video first.
-      const video = files?.includes(file) === true ? new Blob(await read(file), { type }) : undefined;
       const lines = jsonLines<HubAction>(actions);
       const model = session.kind === "ios" ? modelIn(lines) : undefined;
-      return { actions: stepsOf(lines, jsonLines<HubDom>(doms)), ...(video === undefined ? {} : { video }), ...(model === undefined ? {} : { model }) };
+      return { actions: stepsOf(lines, jsonLines<HubDom>(doms)), ...(model === undefined ? {} : { model }) };
     },
   });
   return { ...(query.data === undefined ? {} : { data: query.data }), error: query.isError };

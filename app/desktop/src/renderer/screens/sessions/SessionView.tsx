@@ -11,7 +11,7 @@
 // its moment and a way into the page's snapshot at that step. A login filled from 1Password is a step in words; its
 // value is never on the hub to show, nor in a snapshot.
 import { Activity, AppWindow, ArrowLeft, ArrowRight, ChevronLeft, CornerUpLeft, Hand, KeyRound, ListOrdered, ListTree, Pause, Play, RotateCw, Square } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Button, EmptyState, StateGlyph, Text, Tooltip, Truncate, cx, toast } from "../../ui";
 import { clockFormat } from "../../../shared/clock";
 import { useData, useDataLayer } from "../../src/data/react";
@@ -47,6 +47,7 @@ import { structureOf, targetName } from "./dom";
 import { useRecording, useSessions } from "./hub";
 import { addressOf, NAVIGATE, pageNav, pictureOf, setControl, useFrameInput, useLiveFrame, useWatchAgain, type PageNav } from "./live";
 import { useVideo } from "./video";
+import { useVideoRead, type VideoRead } from "./stream";
 import { type Surface } from "./player";
 import { useReplay, useSurfaceSize } from "./replay";
 import { showWindow, useInItsWindow } from "./windows";
@@ -685,10 +686,13 @@ function NoRecording({ session: x }: { session: BrowserSession }) {
   );
 }
 
-/** A recorded session's files from the hub, read once, then played. */
+const NO_STEPS: readonly SessionAction[] = [];
+
+/** A recorded session's files from the hub: its steps read once, its video played as it comes, both asked at once. */
 function Recorded({ session: x }: { session: BrowserSession }) {
   const { data, error } = useRecording(x);
-  if (error) {
+  const video = useVideoRead(x, true);
+  if (error || video?.failed !== undefined) {
     return (
       <div className={cx(s.body, s.note)} role="alert">
         <Text size="sm" tone="danger">
@@ -697,38 +701,48 @@ function Recorded({ session: x }: { session: BrowserSession }) {
       </div>
     );
   }
-  if (data === undefined) return <div className={s.body} aria-busy="true" aria-label="Reading its recording" />;
+  // With a video, its frame shows at once and its first picture as soon as that is here; the steps join it as they come.
+  if (data === undefined && video === undefined) return <div className={s.body} aria-busy="true" aria-label="Reading its recording" />;
   // A phone's model as its recording names it where the session's row no longer does.
-  const session = x.model === undefined && data.model !== undefined ? { ...x, model: data.model } : x;
-  return <Player session={session} actions={data.actions} {...(data.video === undefined ? {} : { video: data.video })} />;
+  const session = x.model === undefined && data?.model !== undefined ? { ...x, model: data.model } : x;
+  return <Player session={session} actions={data?.actions ?? NO_STEPS} {...(video === undefined ? {} : { video })} />;
 }
 
 /**
  * Plays a recording: its video when it has one (the video's clock leads), else a clock of its own over its steps.
  * Steps, at the end of its controls, opens them beside it (under it in a narrow panel) and closes them again.
  */
-function Player({ session: x, actions, video }: { session: BrowserSession; actions: readonly SessionAction[]; video?: Blob }) {
+function Player({ session: x, actions, video }: { session: BrowserSession; actions: readonly SessionAction[]; video?: VideoRead }) {
   const duration = x.recording?.durationMs ?? actions.at(-1)?.at ?? 0;
   const media = useRef<HTMLVideoElement>(null);
   const [at, setAt] = useState(0);
   const [playing, setPlaying] = useState(false);
   // An MP4 plays in the screen player (replay.ts): every frame, on the canvas the live view's frame takes too.
-  const { state: replay, fallback, failed } = useReplay(
+  const { state: replay, fallback, failed, loadedMs } = useReplay(
     video,
     (t) => setAt(t),
     () => setPlaying(false),
   );
   const picture = useSurfaceSize(replay?.surface, replay?.size);
-  // A WebM plays from a URL for its blob, made for as long as the player shows it; an MP4 the screen player couldn't
-  // decode too, from where that one was.
+  // Its first picture on screen, as a mark (timing.ts): the screen player's first, or the <video>'s.
+  const marked = useRef(false);
+  const replayed = useCallback(() => {
+    if (marked.current) return;
+    marked.current = true;
+    screenMark("replay", x.id);
+  }, [x.id]);
+  useEffect(() => replay?.surface.onPicture(replayed), [replay, replayed]);
+  // A WebM plays from a URL for its blob once it is all here, made for as long as the player shows it; an MP4 the
+  // screen player couldn't decode too, from where that one was.
+  const blob = useMemo(() => (video?.done === true && fallback ? new Blob([video.file as Uint8Array<ArrayBuffer>], { type: video.type }) : undefined), [video, fallback]);
   const resumeAt = useRef(0);
   useEffect(() => {
     resumeAt.current = at;
   }, [at]);
   useEffect(() => {
     const el = media.current;
-    if (el === null || video === undefined || !fallback) return undefined;
-    const url = URL.createObjectURL(video);
+    if (el === null || blob === undefined) return undefined;
+    const url = URL.createObjectURL(blob);
     el.src = url;
     const from = resumeAt.current;
     if (from > 0) el.addEventListener("loadedmetadata", () => (el.currentTime = from / 1000), { once: true });
@@ -736,7 +750,7 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
       el.removeAttribute("src");
       URL.revokeObjectURL(url);
     };
-  }, [video, fallback]);
+  }, [blob]);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
   const [open, setOpen] = useState<number | null>(null);
   const [steps, setSteps] = useState(false);
@@ -819,7 +833,7 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
               media={
                 video === undefined ? undefined : replay !== undefined ? (
                   <SurfaceHost surface={replay.surface} />
-                ) : !fallback ? (
+                ) : !fallback || blob === undefined ? (
                   <span className={s.blank} aria-busy="true" />
                 ) : (
                   <video
@@ -829,6 +843,7 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
                     onPlay={() => setPlaying(true)}
                     onPause={() => setPlaying(false)}
                     onEnded={() => setPlaying(false)}
+                    onLoadedData={replayed}
                     onTimeUpdate={(e) => setAt(e.currentTarget.currentTime * 1000)}
                   />
                 )
@@ -846,6 +861,8 @@ function Player({ session: x, actions, video }: { session: BrowserSession; actio
               <Button variant="quiet" size="sm" iconOnly icon={playing ? <Pause aria-hidden /> : <Play aria-hidden />} aria-label={playing ? "Pause" : "Play"} onClick={play} />
               <div className={s.scrub}>
                 <span className={s.track} />
+                {/* How far it can play while the rest of its video is still coming. */}
+                {loadedMs === undefined ? null : <span className={s.loaded} data-loaded style={{ "--at": String(duration === 0 ? 0 : Math.min(1, loadedMs / duration)) } as CSSProperties} />}
                 <span className={s.played} style={{ "--at": String(duration === 0 ? 0 : at / duration) } as CSSProperties} />
                 {yours.map(([a, b]) => (
                   <span key={a} className={s.yoursSpan} style={{ left: place(a), width: place(b - a) }} />

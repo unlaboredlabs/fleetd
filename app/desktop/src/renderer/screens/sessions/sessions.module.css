@@ -697,6 +697,7 @@
   min-width: 80px;
 }
 .track,
+.loaded,
 .played {
   position: absolute;
   left: 0;
@@ -709,6 +710,12 @@
 .track {
   background: var(--hover);
   box-shadow: inset 0 0 0 1px var(--hairline);
+}
+/* How far the recording can play while the rest of it is still coming, under what has played. */
+.loaded {
+  background: var(--hairline);
+  transform: scaleX(var(--at));
+  transform-origin: left;
 }
 /* What has played, from the left: scaled, so only transform changes. */
 .played {

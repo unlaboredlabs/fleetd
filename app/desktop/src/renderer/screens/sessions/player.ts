@@ -136,16 +136,23 @@ export class Replay {
   private generation = 0;
   /** The decoder was flushed (a paused seek, the end): the next chunk it takes must be a keyframe. */
   private flushed = false;
+  /** A paused seek past what is here yet: shown once `grow` brings it. */
+  private waiting: number | undefined;
   private ticking = false;
   private closed = false;
   private failed = false;
 
+  /**
+   * `complete`: false while the rest of the file is still on its way (`grow` brings it): it plays what it has, and at
+   * its end waits there, playing, for more, as a stream does, instead of ending.
+   */
   constructor(
-    private readonly file: Uint8Array,
-    private readonly track: Track,
+    private file: Uint8Array,
+    private track: Track,
     private readonly surface: Pick<Surface, "draw">,
     private readonly hooks: { onTime?: (ms: number) => void; onEnd?: () => void; onError?: (why: string) => void; onDraw?: (pts: number) => void } = {},
     private readonly env: { make?: MakeDecoder; now?: () => number; frame?: (fn: () => void) => void } = {},
+    private complete = true,
   ) {
     this.decoder = (env.make ?? webCodecs)(
       (p) => this.output(p),
@@ -165,6 +172,27 @@ export class Replay {
     this.decoder.configure({ codec: codec.replace(/^avc3\./, "avc1."), optimizeForLatency: true, ...(description ? { description } : {}) });
   }
 
+  /**
+   * More of the file: `file` from its start as far as it has come now, `track` read from it (its samples the same as
+   * before, then more), `complete` once it is all here. Playing goes on into them; a paused seek past what was here
+   * shows its picture now.
+   */
+  grow(file: Uint8Array, track: Track, complete: boolean): void {
+    const was = this.track.endMs;
+    this.file = file;
+    this.track = track;
+    this.complete = complete;
+    const waiting = this.waiting;
+    this.waiting = undefined;
+    if (this.closed || this.failed) return;
+    if (!this.clock.playing && waiting !== undefined && track.endMs > was) this.seek(waiting);
+  }
+
+  /** How much of the recording is here to play, in ms, and whether that is all of it. */
+  loaded(): { ms: number; complete: boolean } {
+    return { ms: this.track.endMs, complete: this.complete };
+  }
+
   /** The recording's time now. */
   time(): number {
     const c = this.clock;
@@ -177,7 +205,8 @@ export class Replay {
 
   play(): void {
     if (this.clock.playing || this.closed || this.failed) return;
-    const from = this.time() >= this.track.endMs ? 0 : this.time();
+    // At its end it starts again from the start; at the end of what is here so far, it plays on from there.
+    const from = this.time() >= this.track.endMs && this.complete ? 0 : this.time();
     // After a paused seek the decoder was flushed: it starts again at the keyframe before.
     if (this.flushed || this.wanted !== undefined || from === 0) this.restart(from);
     this.clock = { at: from, since: this.now(), speed: this.clock.speed, playing: true };
@@ -197,9 +226,11 @@ export class Replay {
 
   /** Shows `ms`: decoded from the keyframe before it, only its picture drawn; the canvas keeps the last until then. */
   seek(ms: number): void {
+    // Past what is here yet: the newest picture there is, shown again at `ms` once it comes.
+    this.waiting = !this.complete && ms > this.track.endMs ? ms : undefined;
     const t = Math.max(0, Math.min(ms, this.track.endMs));
     // At the end (a session longer than its video): its last picture, paused there.
-    const playing = this.clock.playing && t < this.track.endMs;
+    const playing = this.clock.playing && (t < this.track.endMs || !this.complete);
     if (this.clock.playing && !playing) this.hooks.onEnd?.();
     this.clock = { ...this.clock, at: t, since: this.now(), playing };
     this.shownTime = t;
@@ -318,12 +349,20 @@ export class Replay {
       }
       this.shownTime = t;
       while (this.dtsOf(this.fed) <= t + LEAD_MS * this.clock.speed && this.decoder.decodeQueueSize < DECODING && this.queue.length < QUEUE) this.feed();
-      // The last pictures held back by reordering come out at the end.
-      if (this.fed >= samples.length && !this.flushed) {
+      // The last pictures held back by reordering come out at the end (the file's, not that of what is here yet: a flushed
+      // decoder takes only a keyframe next).
+      if (this.fed >= samples.length && !this.flushed && this.complete) {
         this.flushed = true;
         void this.decoder.flush().catch(() => {});
       }
       this.present(t);
+      if (t >= this.track.endMs && !this.complete) {
+        // The end of what is here: the clock waits there, playing, until more comes.
+        this.clock = { ...this.clock, at: this.track.endMs, since: now };
+        this.ticking = true;
+        this.frame(step);
+        return;
+      }
       if (t >= this.track.endMs) {
         // Paused first, so the end's time reaches the scrubber whole, not throttled as a playing one is.
         this.pause();
