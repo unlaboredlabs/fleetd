@@ -1,6 +1,6 @@
 // A round Liquid Glass button whose tap opens iOS's own menu, as the + beside Messages' field does on iOS 26: the glass
 // presses as the system's, the menu grows out of it with its symbols leading, and nothing blurs the screen behind it.
-// A picked action fires once the menu is gone, so the picker or sheet it opens can come up.
+// A picked action fires as it is picked, and what it presents (a picker, a sheet) comes up as the menu goes.
 import ExpoModulesCore
 import UIKit
 
@@ -29,7 +29,7 @@ public final class MenuButtonModule: Module {
 
 final class MenuButtonView: ExpoView {
   let onAction = EventDispatcher()
-  let button = MenuButton(type: .system)
+  let button = UIButton(type: .system)
 
   var actions: [MenuAction] = [] {
     didSet { button.menu = menu() }
@@ -38,13 +38,9 @@ final class MenuButtonView: ExpoView {
     didSet { configure() }
   }
 
-  /** The action picked, sent once the menu has gone. */
-  private var chosen: String?
-
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     button.showsMenuAsPrimaryAction = true
-    button.onEnd = { [weak self] in self?.fire() }
     configure()
     addSubview(button)
   }
@@ -74,28 +70,11 @@ final class MenuButtonView: ExpoView {
         image: action.systemImage.flatMap { UIImage(systemName: $0) },
         attributes: action.destructive ? .destructive : []
       ) { [weak self] _ in
-        self?.chosen = action.id
+        // Sent as it's picked, not once the menu has gone: UIKit runs a menu's completions only after its spring
+        // settles, over a second after the tap, and what the action presents (a picker) comes up over the menu
+        // going away by itself.
+        self?.onAction(["id": action.id])
       }
     })
-  }
-
-  private func fire() {
-    guard let id = chosen else { return }
-    chosen = nil
-    onAction(["id": id])
-  }
-}
-
-/** UIKit's button, saying when its menu has gone. */
-final class MenuButton: UIButton {
-  var onEnd: (() -> Void)?
-
-  override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
-    super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
-    guard let animator else {
-      onEnd?()
-      return
-    }
-    animator.addCompletion { [weak self] in self?.onEnd?() }
   }
 }

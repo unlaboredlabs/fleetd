@@ -46,7 +46,7 @@ export function MenuButton({
         systemImage={sfSymbol(icon)}
         label={label}
         hint={hint}
-        // The menu has gone by now, so what an action presents comes straight up.
+        // Sent as the item is picked: what an action presents comes up as the menu goes.
         onAction={(e) => items.find((m) => m.label === e.nativeEvent.id)?.onPress()}
         style={circle}
       />

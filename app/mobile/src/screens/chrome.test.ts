@@ -48,6 +48,14 @@ describe("iOS 26 chrome", () => {
     expect(composer).toMatch(/<MenuButton\s+icon="plus"/u);
     expect(composer).not.toMatch(/<Menu\b/u);
   });
+
+  it("sends the + menu's pick as it is picked, so Photos' picker opens at once", () => {
+    // UIKit runs a menu's dismissal completions only once its spring settles, over a second after the tap: an action
+    // sent from there held the photo picker back by 1.2 to 1.6 s.
+    const swift = readFileSync(join(root, "modules/context-menu/ios/MenuButtonModule.swift"), "utf8");
+    expect(swift).toContain('self?.onAction(["id": action.id])');
+    expect(swift).not.toMatch(/addCompletion|willEndFor/u);
+  });
 });
 
 describe("VoiceOver on iOS", () => {
