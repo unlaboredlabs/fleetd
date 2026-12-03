@@ -5,7 +5,9 @@
 // refuses those, so the file then goes again from its start, once; and it ignores maxSide and offset, sending the
 // whole file, which reads as the answer. Pieces are sized to the link (pace): a few seconds each, so on a slow link no
 // frame holds up the socket's others (a probe's answer, an event) for long enough that the link reads as dead, and a
-// drop costs less. Pure: the call, the bytes, the wait and the clock are given, so it is unit-tested.
+// drop costs less. Up, the rest goes with the put as soon as it fits a piece's time, so a phone photo on a good link
+// is two calls (a small piece that measures the link, then the put), not four: each call costs the cloud a store write
+// and a transaction, and its put reads every piece back. Pure: the call, the bytes, the wait and the clock are given, so it is unit-tested.
 import { ATTACHMENT_PART_BYTES } from "./contracts";
 import type { AttachmentGetOutput, AttachmentMime } from "./contracts";
 
@@ -35,6 +37,13 @@ export const PIECE_TARGET_MS = 3000;
  * pays less often, and the uplink holds up only what this app sends itself (frames down still come).
  */
 export const UP_PIECE_TARGET_MS = 2 * PIECE_TARGET_MS;
+/**
+ * The most the phone's put carries with it, as the last piece, when the link moves it within UP_PIECE_TARGET_MS: a
+ * fitted photo (0.3 to 1 MB) whole after the first piece. The hub and the cloud take a put's last piece of any size,
+ * the whole file counted against ATTACHMENT_MAX_BYTES. The desktop's calls go through its main process, at most
+ * MAX_CALL_INPUT_BYTES (shared/hub.ts) each, so its put carries a piece's worth, as its pieces do.
+ */
+export const UP_LAST_PIECE_BYTES = 4 * ATTACHMENT_PART_BYTES;
 
 /**
  * The size of each next piece, from how fast the last ones went: the bytes the link moved in `target` ms, from
@@ -44,11 +53,15 @@ export const UP_PIECE_TARGET_MS = 2 * PIECE_TARGET_MS;
  */
 const pace = (max: number, target: number, now: () => number) => {
   let size = FIRST_PIECE_BYTES;
+  let perMs = 0;
   return {
     size: () => size,
+    /** Whether `bytes` go in one call within `target`, up to `most`, at the pace the last piece went; FIRST_PIECE_BYTES before one did. */
+    fits: (bytes: number, most: number): boolean => bytes <= Math.max(size, Math.min(most, perMs * target)),
     took: (bytes: number, asked: number): void => {
       const ms = Math.max(1, now() - asked);
-      size = Math.min(max, Math.max(FIRST_PIECE_BYTES, Math.floor(((bytes / ms) * target) / 3) * 3));
+      perMs = bytes / ms;
+      size = Math.min(max, Math.max(FIRST_PIECE_BYTES, Math.floor((perMs * target) / 3) * 3));
     },
   };
 };
@@ -93,7 +106,8 @@ export type Sent = { readonly ok: true; readonly attachmentId: string; readonly 
 
 /**
  * Sends a file of `size` bytes as `name`: `piece(start, end)` gives its bytes in that range as base64, and `progress`
- * hears the share sent so far, 0 to 1. Its pieces are sized to the link (pace).
+ * hears the share sent so far, 0 to 1. Its pieces are sized to the link (pace), and the put carries the rest once the
+ * link moves it within UP_PIECE_TARGET_MS, at most `lastMost` bytes.
  */
 export const sendFile = async (
   call: TransferCall,
@@ -104,6 +118,7 @@ export const sendFile = async (
   progress: (done: number) => void = () => undefined,
   wait: Wait = sleep,
   now: () => number = Date.now,
+  lastMost: number = ATTACHMENT_PART_BYTES,
 ): Promise<Sent> => {
   const failed = (o: TransferOutcome): Sent => ({ ok: false, message: o.ok ? "The workspace didn't store the file." : o.error.message });
   const paced = pace(ATTACHMENT_PART_BYTES, UP_PIECE_TARGET_MS, now);
@@ -112,7 +127,8 @@ export const sendFile = async (
     let uploadId: string | undefined;
     let at = 0;
     let restart = false;
-    for (let step = paced.size(); at + step < size; at += step, step = paced.size()) {
+    // Pieces until the rest fits a piece's time: it then goes with the put.
+    for (let step = paced.size(); !paced.fits(size - at, lastMost); at += step, step = paced.size()) {
       const read = piece(at, at + step);
       const dataB64 = typeof read === "string" ? read : await read;
       const { outcome, again, asked } = await answered(call, "attachment_part", { ...(uploadId === undefined ? {} : { uploadId, offset: at }), dataB64 }, wait, now);

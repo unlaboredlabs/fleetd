@@ -2,7 +2,7 @@
 // that resumes; an older hub still gets the whole file, sent again from its start, and sends whole files back.
 import { describe, expect, it } from "vitest";
 import { ATTACHMENT_PART_BYTES } from "./contracts";
-import { b64Bytes, FIRST_PIECE_BYTES, PIECE_TARGET_MS, READ_PIECE_BYTES, READS_IN_FLIGHT, UP_PIECE_TARGET_MS, readFile, readPreview, RECONNECT_BUDGET_MS, sendFile, type TransferCall, type TransferOutcome } from "./transfer";
+import { b64Bytes, FIRST_PIECE_BYTES, PIECE_TARGET_MS, READ_PIECE_BYTES, READS_IN_FLIGHT, UP_LAST_PIECE_BYTES, UP_PIECE_TARGET_MS, readFile, readPreview, RECONNECT_BUDGET_MS, sendFile, type TransferCall, type TransferOutcome } from "./transfer";
 
 const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
 const unb64 = (s: string): Uint8Array => new Uint8Array(Buffer.from(s, "base64"));
@@ -236,13 +236,36 @@ describe("pieces sized to the link", () => {
     expect((READ_PIECE_BYTES * 4) / 3 / 32_000).toBeGreaterThan(20);
   });
 
-  it("goes up to whole pieces on a fast link after the first", async () => {
+  it("sends a fitted phone photo on a good link in two calls: a small piece that measures the link, then the rest with the put", async () => {
+    // A 12 MP photo fitted to 1600 px (photo.ts) is 0.3 to 1 MB; 8 Mbit/s up. Each call costs the cloud a store write
+    // and a transaction, and its put reads the pieces back: four calls were 3 s of the send.
     const hub = fakeHub(true);
-    const bytes = fileOf(READ_PIECE_BYTES * 3);
+    const bytes = fileOf(900_000);
+    const link = slowLink(hub, 1_000_000);
+    expect(await sendFile(link.call, bytes.length, (s, e) => b64(bytes.subarray(s, e)), "a.jpg", "image/jpeg", undefined, noWait, link.now, UP_LAST_PIECE_BYTES)).toEqual({ ok: true, attachmentId: "F1", bytes: bytes.length });
+    expect(hub.calls.map((c) => [c.tool, unb64(String(c.input["dataB64"])).length])).toEqual([
+      ["attachment_part", FIRST_PIECE_BYTES],
+      ["attachment_put", bytes.length - FIRST_PIECE_BYTES],
+    ]);
+    expect(Buffer.from(hub.files.get("F1") ?? []).equals(Buffer.from(bytes))).toBe(true);
+    // Still a piece's time: 1.2 MB of base64 at 1 MB/s.
+    expect(Math.max(...link.gaps)).toBeLessThan(UP_PIECE_TARGET_MS);
+  });
+
+  it("goes up to whole pieces on a fast link after the first, and the put carries at most its last's worth", async () => {
+    const hub = fakeHub(true);
+    const bytes = fileOf(READ_PIECE_BYTES * 6);
     const fast = slowLink(hub, 10_000_000);
-    expect((await sendFile(fast.call, bytes.length, (s, e) => b64(bytes.subarray(s, e)), "a.zip", "application/zip", undefined, noWait, fast.now)).ok).toBe(true);
+    expect((await sendFile(fast.call, bytes.length, (s, e) => b64(bytes.subarray(s, e)), "a.zip", "application/zip", undefined, noWait, fast.now, UP_LAST_PIECE_BYTES)).ok).toBe(true);
     const sizes = hub.calls.map((c) => unb64(String(c.input["dataB64"])).length);
     expect(sizes.slice(0, 3)).toEqual([FIRST_PIECE_BYTES, ATTACHMENT_PART_BYTES, ATTACHMENT_PART_BYTES]);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(UP_LAST_PIECE_BYTES);
+    expect(sizes.at(-1)).toBeGreaterThan(ATTACHMENT_PART_BYTES);
+    // The desktop's, a piece's worth at most (its calls go through main, MAX_CALL_INPUT_BYTES each).
+    hub.calls.length = 0;
+    const desk = slowLink(hub, 10_000_000);
+    expect((await sendFile(desk.call, bytes.length, (s, e) => b64(bytes.subarray(s, e)), "a.zip", "application/zip", undefined, noWait, desk.now)).ok).toBe(true);
+    expect(Math.max(...hub.calls.map((c) => unb64(String(c.input["dataB64"])).length))).toBe(ATTACHMENT_PART_BYTES);
     hub.calls.length = 0;
     const read = slowLink(hub, 10_000_000);
     expect((await readFile(read.call, ref, undefined, noWait, read.now)).ok).toBe(true);
