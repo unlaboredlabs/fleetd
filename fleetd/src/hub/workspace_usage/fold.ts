@@ -92,9 +92,12 @@ function agents(c: Database): boolean {
   return rows.length === BATCH;
 }
 
-/** Agents failed and orders stopped, as they stand now: few, and either can change (a retry, an order reopened). */
+/**
+ * Agents failed and orders stopped, as they stand now: either can change (a retry, an order reopened), so both are read
+ * whole each time, and only what changed since is written.
+ */
 function ended(c: Database): void {
-  c.run("DELETE FROM usage_facts WHERE kind IN ('failed', 'stopped')");
+  const now: Fact[] = [];
   const failed = c
     .query<{ m: string; p: string; id: string; order: string; at: string | null }, []>(
       `SELECT machine_id AS m, project_id AS p, json_extract(data, '$.taskId') AS id, workstream_id AS "order",
@@ -102,14 +105,36 @@ function ended(c: Database): void {
        FROM tasks WHERE state = 'failed'`,
     )
     .all();
-  for (const r of failed) put(c, { kind: "failed", key: r.id, at: parseMs(r.at ?? "") ?? 0, m: r.m, p: r.p, order: r.order });
+  for (const r of failed) now.push({ kind: "failed", key: r.id, at: parseMs(r.at ?? "") ?? 0, m: r.m, p: r.p, order: r.order });
   const stopped = c
     .query<{ m: string; p: string; id: string; at: string }, []>(
       `SELECT machine_id AS m, project_id AS p, json_extract(data, '$.workstreamId') AS id, json_extract(data, '$.updatedAt') AS at
        FROM workstreams WHERE state = 'stopped'`,
     )
     .all();
-  for (const r of stopped) put(c, { kind: "stopped", key: r.id, at: parseMs(r.at) ?? 0, m: r.m, p: r.p, order: r.id });
+  for (const r of stopped) now.push({ kind: "stopped", key: r.id, at: parseMs(r.at) ?? 0, m: r.m, p: r.p, order: r.id });
+  const id = (f: Pick<Fact, "kind" | "key">) => `${f.kind}\u0000${f.key}`;
+  const row = (f: Fact) => [f.at, f.m, f.p, f.order ?? null].join("\u0000");
+  const was = new Map(
+    c
+      .query<{ kind: Kind; key: string; at: number; m: string; p: string; order: string | null }, []>(
+        `SELECT kind, key, at_ms AS at, machine_id AS m, project_id AS p, workstream_id AS "order" FROM usage_facts WHERE kind IN ('failed', 'stopped')`,
+      )
+      .all()
+      .map((r) => [id(r), row(r)]),
+  );
+  const gone = c.query("DELETE FROM usage_facts WHERE kind = ?1 AND key = ?2");
+  for (const f of now) {
+    const before = was.get(id(f));
+    was.delete(id(f));
+    if (before === row(f)) continue;
+    if (before !== undefined) gone.run(f.kind, f.key);
+    put(c, f);
+  }
+  for (const key of was.keys()) {
+    const [kind, k] = key.split("\u0000") as [Kind, string];
+    gone.run(kind, k);
+  }
 }
 
 type RequestRow = { n: number; key: string; at: string | null; by: string | null; person: string | null; order: string | null };
