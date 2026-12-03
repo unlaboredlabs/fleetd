@@ -134,9 +134,15 @@ export class McpServerStore {
     });
   }
 
-  /** The servers bot `r` gets whose last Test failed, by name: why. */
+  /**
+   * The servers bot `r` gets whose last Test failed on its own machine, by name: why. A team server's Test runs on one
+   * machine (the first ready one, when Connections names none), and a server that machine can't reach may work on
+   * the bot's: so a failure elsewhere never makes its lead call the server unusable.
+   */
   failedFor(r: ProjectRef): Map<string, string> {
-    return new Map(this.withTests(this.serversFor(r)).flatMap((s): [string, string][] => (s.testFailed ? [[s.name, s.testFailed.error]] : [])));
+    return new Map(
+      this.withTests(this.serversFor(r)).flatMap((s): [string, string][] => (s.testFailed?.machineId === r.machineId ? [[s.name, s.testFailed.error]] : [])),
+    );
   }
 
   /** Every bot's own servers (none global), for the carry-over of their sign-ins to the team (D592). */
