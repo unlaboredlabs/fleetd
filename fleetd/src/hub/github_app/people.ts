@@ -3,7 +3,9 @@
 // secret, for a user-to-server token (eight hours) and its refresh token (six months, renewed with each refresh). Both
 // are sealed to the hub's box key in `github_accounts`; `userToken` refreshes the pair before the access token ends, and
 // hands the new token on before it returns, since GitHub ends the old one at the refresh.
-// Disconnecting revokes the token at GitHub and forgets it.
+// Disconnecting revokes the person's token kept here at GitHub and forgets it: that token alone
+// (`DELETE /applications/{client_id}/token`), never their whole grant for the App (`.../grant`), which ends every token
+// and refresh token of that GitHub account, those of anyone else here who links the same account too.
 import type { GithubAccount, GithubApp, PersonId } from "../../shared/contracts.ts";
 import { isoMs } from "../train/seams.ts";
 import { GithubError, type GithubApps } from "./index.ts";
@@ -203,7 +205,7 @@ export async function disconnect(apps: GithubApps, person: PersonId): Promise<bo
       const c = client(apps);
       const token = c ? apps.open(k.access) : undefined;
       if (c && token !== undefined) {
-        const answer = await fetch(`${apps.endpoints().api}/applications/${c.app.clientId}/grant`, {
+        const answer = await fetch(`${apps.endpoints().api}/applications/${c.app.clientId}/token`, {
           method: "DELETE",
           headers: {
             authorization: `Basic ${Buffer.from(`${c.app.clientId}:${c.secret}`).toString("base64")}`,
