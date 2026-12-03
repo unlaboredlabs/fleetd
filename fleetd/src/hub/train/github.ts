@@ -74,6 +74,8 @@ export type Pull = {
   mergeable?: boolean | null;
   /** GitHub's word for it: `dirty` when it conflicts, `unknown` while GitHub still works it out. */
   mergeable_state?: string | null;
+  /** Whether GitHub can rebase it onto its base: false for a branch with merge commits in it, null while it works it out. */
+  rebaseable?: boolean | null;
 };
 
 /** A pull as serde reads it: the fields with defaults filled. Undefined when a required one is missing. */
@@ -762,13 +764,17 @@ export class TrainGitHub {
         const reset = this.budget.usedUp(owner, "graphql", new Map());
         throw new GhError("unavailable", `rebasing ${repo}#${n}: ${limitText(reset)} (${why})`, reset);
       }
-      this.missed(path, why);
       // A gh from before `pr update-branch` (Ubuntu's and Debian's own) knows neither it nor --rebase.
       if (/unknown (flag|command)/i.test(why)) {
+        this.missed(path, why);
         throw GhError.failed(
           `rebasing ${repo}#${n} on GitHub failed: the workspace's gh is too old for gh pr update-branch, which needs gh ${GH_FLOOR.join(".")} or newer (fleetd doctor says how to install it; gh said: ${why})`,
         );
       }
+      // GitHub refuses a rebase it can't do (a branch with merge commits in it): the base merged in instead, as the
+      // train squashes it anyway, never the same refusal again at every take (the cloud's train sat on fleetd#2436).
+      if (rebase) return this.updateBranch(repo, n, false);
+      this.missed(path, why);
       throw GhError.failed(`rebasing ${repo}#${n} on GitHub failed: ${why}`);
     }
     this.reached(path);
