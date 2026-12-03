@@ -86,7 +86,7 @@ const render = async (machineId: string) => {
           },
         ],
       },
-    } as HubFrame);
+    });
     await new Promise((r) => setTimeout(r, 0));
   });
   await settle();
