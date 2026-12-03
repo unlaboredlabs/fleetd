@@ -11,8 +11,10 @@
 // the first to show life is kept (RACE_AFTER_BEHIND_MS). While the app is in front, a quiet link is probed sooner
 // and retries wait less. One screen at a
 // time can be watched (browser_watch, sent again on each ready, as the desktop's main does): its frames come as
-// `browser_frame`s, and a person's touches on a screen they took over go as `browser_input`.
-import { leadLaneId, refusedWords, type BrowserFrame, type BrowserInput, type CallOutcome, type ChatDelta, type FleetStatus, type HubError, type HubEvent, type HubState, type LiveFrame, type ProjectRef, type ToolInput, type ToolName, type ToolOutput } from "../desktop";
+// `browser_frame`s, and a person's touches on a screen they took over go as `browser_input`. While the live screens'
+// sheet shows, the hub sends each live screen's small picture a few times a minute (`screen_thumbs`, sent again on
+// each ready, as the desktop's main does), as `screen_thumb`s.
+import { leadLaneId, refusedWords, type BrowserFrame, type BrowserInput, type CallOutcome, type ChatDelta, type FleetStatus, type HubError, type HubEvent, type HubState, type LiveFrame, type ProjectRef, type ScreenThumb, type ToolInput, type ToolName, type ToolOutput } from "../desktop";
 import { MAX_FPS, type Navigation } from "../screen";
 import { DEFLATE_FEATURE, FrameInflater } from "./inflate";
 
@@ -99,6 +101,8 @@ export type HubFrame =
   | { readonly t: "live"; readonly frame: LiveFrame }
   /** The watched screen's newest frame. Ephemeral: the hub skips frames a slow link can't take. */
   | { readonly t: "browser_frame"; readonly frame: BrowserFrame }
+  /** A live screen's small picture, while they are asked for (thumbs). */
+  | { readonly t: "screen_thumb"; readonly thumb: ScreenThumb }
   /** The hub refused a touch, a key or a page move just sent (browser_input, which it answers only to refuse). */
   | { readonly t: "browser_error"; readonly error: HubError }
   | { readonly t: "error"; readonly error: HubError }
@@ -150,9 +154,10 @@ type ServerFrame =
   | { t: "error"; id?: string; code: string; message: string; fix?: string; reason?: string }
   | ({ t: "chat_delta" } & ChatDelta)
   | ({ t: "live" } & LiveFrame)
-  | ({ t: "browser_frame" } & BrowserFrame);
+  | ({ t: "browser_frame" } & BrowserFrame)
+  | ({ t: "screen_thumb" } & ScreenThumb);
 
-const KNOWN = new Set(["ready", "snapshot", "event", "result", "error", "chat_delta", "live", "browser_frame"]);
+const KNOWN = new Set(["ready", "snapshot", "event", "result", "error", "chat_delta", "live", "browser_frame", "screen_thumb"]);
 
 /** An id-less error this soon after a browser_input refuses it, not the event stream. */
 export const INPUT_REFUSAL_MS = 3000;
@@ -161,6 +166,8 @@ export const INPUT_REFUSAL_MS = 3000;
 const SCREENS_FEATURE = "browser_sessions";
 /** The `ready` feature that says the hub paces a watch's frames to their acks (contracts app.rs APP_FEATURES). */
 const FRAME_ACKS_FEATURE = "frame_acks";
+/** The `ready` feature that says the hub sends live screens' small pictures (contracts app.rs APP_FEATURES). */
+export const THUMBS_FEATURE = "screen_thumbs";
 
 /** A frame this client reads, or null: not JSON, or a `t` it has no use for (a newer hub's). */
 const parseFrame = (text: string): ServerFrame | null => {
@@ -209,6 +216,9 @@ export class HubClient {
   /** The hub paces frames to their acks: the watch asks for it, sent no more than the phone draws, and each frame is
    * acked as it comes. */
   #frameAcks = false;
+  /** The live screens' pictures are asked for, which goes again on each ready. */
+  #thumbs = false;
+  #thumbsServed = false;
   /** When the last browser_input went: an id-less error soon after refuses it. */
   #inputAt = -Infinity;
   /** A compressed frame failed to inflate: later connections ask for plain text, rather than fail the same way again. */
@@ -349,6 +359,13 @@ export class HubClient {
     if (this.#watching === sessionId) return;
     this.#watching = sessionId;
     if (this.#ready && this.#screens) this.#sendWatch();
+  }
+
+  /** Ask for the live screens' small pictures, or stop them: sent again on each ready, only to a hub that sends them. */
+  thumbs(on: boolean): void {
+    if (this.#thumbs === on) return;
+    this.#thumbs = on;
+    if (this.#ready && this.#thumbsServed) this.#send({ t: "screen_thumbs", on });
   }
 
   /** A person's touch or typing on a screen they took over; dropped while there's no link, as a stale tap must not land later. */
@@ -545,6 +562,8 @@ export class HubClient {
         this.#screens = frame.features?.includes(SCREENS_FEATURE) === true;
         this.#frameAcks = frame.features?.includes(FRAME_ACKS_FEATURE) === true;
         if (this.#watching !== null && this.#screens) this.#sendWatch();
+        this.#thumbsServed = frame.features?.includes(THUMBS_FEATURE) === true;
+        if (this.#thumbs && this.#thumbsServed) this.#send({ t: "screen_thumbs", on: true });
         return;
       }
       case "snapshot": {
@@ -586,6 +605,12 @@ export class HubClient {
         // As it comes: the hub sends the next frames as these arrive, so a slow link shows the newest, not a backlog.
         if (this.#frameAcks) this.#send({ t: "browser_frame_ack", seq: shown.seq });
         this.#options.emit({ t: "browser_frame", frame: shown });
+        return;
+      }
+      case "screen_thumb": {
+        const { t: _t, ...thumb } = frame;
+        // One on its way as the sheet went is dropped.
+        if (this.#thumbs) this.#options.emit({ t: "screen_thumb", thumb });
         return;
       }
       case "result": {

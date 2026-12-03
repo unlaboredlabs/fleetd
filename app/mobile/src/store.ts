@@ -523,6 +523,7 @@ const applyFrame = (s: State, frame: HubFrame, nowMs: number): State => {
       return { ...s, leadActivity: next, leadActivitySince: since, skewMs };
     }
     case "browser_frame":
+    case "screen_thumb":
     case "browser_error":
     case "error":
       return s;
