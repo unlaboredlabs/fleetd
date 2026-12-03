@@ -144,6 +144,19 @@ describe("the web shell", () => {
     expect(await setup(undefined, SESSION, stored).api.hub.cache.read(ACME)).toBeNull();
   });
 
+  it("deletes the chat pictures' kept previews at sign-out", async () => {
+    const deleteDatabase = vi.fn();
+    vi.stubGlobal("indexedDB", { deleteDatabase });
+    try {
+      const t = setup(() => new Response(null, { status: 204 }), SESSION, new Map<string, string>());
+      deleteDatabase.mockClear();
+      await t.api.cloud.signOut();
+      expect(deleteDatabase).toHaveBeenCalledWith("fleetd-previews");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps nothing from a tab still open after the account signed out in another, nor after another account signed in", async () => {
     const stored = new Map<string, string>();
     const cached = () => [...stored.keys()].filter((k) => k.startsWith("fleetd.web.cache"));

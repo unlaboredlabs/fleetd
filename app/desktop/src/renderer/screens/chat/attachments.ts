@@ -94,11 +94,11 @@ export function pngDensity(dataB64: string): number {
   return 1;
 }
 
-/** An image's size in the chat: its pixels over `density` (points, as it was on its screen), shrunk to fit IMAGE_MAX. */
-export function imageFit(width: number, height: number, density = 1): { width: number; height: number } {
-  if (!(width > 0 && height > 0)) return { ...IMAGE_MAX };
+/** An image's size in the chat: its pixels over `density` (points, as it was on its screen), shrunk to fit `max`. */
+export function imageFit(width: number, height: number, density = 1, max: { readonly width: number; readonly height: number } = IMAGE_MAX): { width: number; height: number } {
+  if (!(width > 0 && height > 0)) return { ...max };
   const w = width / density;
   const h = height / density;
-  const scale = Math.min(1, IMAGE_MAX.width / w, IMAGE_MAX.height / h);
+  const scale = Math.min(1, max.width / w, max.height / h);
   return { width: Math.round(w * scale), height: Math.round(h * scale) };
 }

@@ -15,7 +15,8 @@ import type { ChatScope, OrderFocus } from "../../../shared/ipc";
 import { keepCache, type CacheIo } from "./cache";
 import { createChatActions, refOf, type ChatActions } from "./chat-layer";
 import { effectsOf, matches, type Invalidation } from "./effects";
-import { applyFrame, applySlots, createDataStore, ingest, type DataState, type DataStore, type Effects } from "./store";
+import { previewKey, previews, type Previews } from "./previews";
+import { applyFrame, applySlots, createDataStore, ingest, pairingChanged, projectKey, type DataState, type DataStore, type Effects } from "./store";
 
 export class CallError extends Error {
   constructor(readonly error: HubError) {
@@ -29,6 +30,11 @@ const FINAL_CODES = new Set(["invalid", "forbidden", "not_found"]);
 
 /** How long a file's bytes stay cached once nothing shows them. */
 export const ATTACHMENT_GC_MS = 10_000;
+/**
+ * How long a picture's preview does: a few dozen KB each, so the chats gone back to show theirs at once rather than
+ * reading every one again.
+ */
+export const PREVIEW_GC_MS = 30 * 60_000;
 
 export const callKey = <T extends ToolName>(tool: T, input: ToolInput<T>) => ["call", tool, input] as const;
 
@@ -43,6 +49,8 @@ export interface HubApi {
   retryNow?(): Promise<void>;
   /** The disk cache (cache.ts); without it the layer keeps only what this window saw. */
   readonly cache?: CacheIo;
+  /** Pictures' previews kept on disk (previews.ts); without it, only in memory. */
+  readonly previews?: Previews;
 }
 
 /** How long events coalesce before their refetches go out: a burst (a merge, a batch) costs one round. */
@@ -63,7 +71,7 @@ export interface DataLayer {
   toolQuery<T extends ToolName>(
     tool: T,
     input: ToolInput<T>,
-  ): { queryKey: QueryKey; queryFn: () => Promise<ToolOutput<T>> };
+  ): { queryKey: QueryKey; queryFn: () => Promise<ToolOutput<T>>; gcTime?: number };
   /**
    * Reads are numbered as they go out: `readsStarted()` is the last number handed out, and `readOf(tool, input)` the
    * number of the read whose answer the cache holds. A read numbered above a mark taken after a write landed went
@@ -96,6 +104,7 @@ export const bindHub = (api: Window["fleetd"]["hub"], id: HubId): HubApi => ({
   focus: (workstreamId) => api.focus(id, workstreamId),
   retryNow: () => api.retryNow(id),
   cache: { read: () => api.cache.read(id), write: (text) => api.cache.write(id, text) },
+  previews: previews(),
 });
 
 /**
@@ -172,18 +181,39 @@ export const createDataLayer = (
   let reads = 0;
   /** By query hash: the newest read that answered. A read a reset made moot can land after; it never wins. */
   const answeredBy = new Map<string, number>();
+  /**
+   * A picture's preview's key on disk, while the hub and who this is on it are known: a read of one at a side
+   * (attachment_get with maxSide), never a file or a piece of one.
+   */
+  const keptAs = (tool: ToolName, input: unknown): string | undefined => {
+    if (tool !== "attachment_get" || hub.previews === undefined) return undefined;
+    const get = input as ToolInput<"attachment_get">;
+    if (get.maxSide === undefined || get.offset !== undefined) return undefined;
+    const s = store.getState();
+    if (s.hub.phase === "unpaired" || s.hub.hub === "" || s.me === undefined) return undefined;
+    return previewKey(`${s.hub.hub}\n${s.me}`, projectKey(get.projectRef), get.attachmentId, get.maxSide);
+  };
   const toolQuery = <T extends ToolName>(tool: T, input: ToolInput<T>) => {
     const queryKey = callKey(tool, input);
+    const kept = keptAs(tool, input);
+    const preview = tool === "attachment_get" && (input as ToolInput<"attachment_get">).maxSide !== undefined;
     return {
       queryKey,
       queryFn: async (): Promise<ToolOutput<T>> => {
         const read = ++reads;
+        const hash = hashKey(queryKey);
+        const held = kept === undefined ? undefined : await hub.previews?.read(kept);
+        if (held !== undefined) {
+          answeredBy.set(hash, Math.max(answeredBy.get(hash) ?? 0, read));
+          return held;
+        }
         const outcome = await call(tool, input);
         if (!outcome.ok) throw new CallError(outcome.error);
-        const hash = hashKey(queryKey);
         answeredBy.set(hash, Math.max(answeredBy.get(hash) ?? 0, read));
+        if (kept !== undefined) void hub.previews?.keep(kept, outcome.output as ToolOutput<"attachment_get">);
         return outcome.output;
       },
+      ...(preview ? { gcTime: PREVIEW_GC_MS } : {}),
     };
   };
   const readOf = <T extends ToolName>(tool: T, input: ToolInput<T>): number | undefined => answeredBy.get(hashKey(callKey(tool, input)));
@@ -267,6 +297,8 @@ export const createDataLayer = (
 
   /** What a frame that changed the store asks besides: refetches, a resync, or dropping every cached answer. */
   const afterFrame = (frame: HubFrame, prev: DataState, next: DataState, effects: Effects): void => {
+    // Forget, or another hub paired: the pictures seen on the old one go from the disk too.
+    if (frame.t === "state" && pairingChanged(prev.hub, frame.state)) void hub.previews?.clear();
     // A resync on a link that stayed up (an event changed the fleet's shape: a project's settings saved, a project
     // added): what the reads hold is still this connection's, so they run again in place and screens keep showing
     // it meanwhile, never a page dropping to Loading… and remounting on every saved setting.

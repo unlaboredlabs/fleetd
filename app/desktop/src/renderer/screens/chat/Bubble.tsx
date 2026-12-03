@@ -78,22 +78,31 @@ function FileChip({ file, box }: { file: AttachmentRef; box?: (el: Element | nul
 // (picture.tsx). Until then, and if it can't be read, it is a file like any other.
 // It shows at its size in points (a Retina screenshot at half its pixels) within IMAGE_MAX, whatever its pixels, so it
 // sits in its side's corner like the bubble above it. A preview fits PREVIEW_SIDE.desktop, twice the box, so it fills
-// the box as the picture would, sharp on a Retina screen; a picture smaller than that comes as itself.
+// the box as the picture would, sharp on a Retina screen; a picture smaller than that comes as itself. When the hub
+// says its size, its box is there from the start, so nothing moves as the preview comes (a small Retina shot then
+// settles to half once its density is read).
 function ImageAttachment({ project, file }: { project: ProjectRef; file: AttachmentRef }) {
   const [seen, box] = useSeen();
   const got = useToolQuery("attachment_get", { projectRef: project, attachmentId: file.attachmentId, maxSide: PREVIEW_SIDE.desktop }, { enabled: seen });
   const open = useOpenImage();
+  const known = file.width !== undefined && file.height !== undefined ? imageFit(file.width, file.height) : undefined;
   const [size, setSize] = useState<{ width: number; height: number } | undefined>(undefined);
   const dataB64 = got.data?.dataB64;
   const density = useMemo(() => (dataB64 !== undefined && got.data?.mime === "image/png" ? pngDensity(dataB64) : 1), [dataB64, got.data?.mime]);
-  if (got.data === undefined) return <FileChip file={file} box={box} />;
+  if (got.data === undefined) {
+    return known === undefined || got.isError ? (
+      <FileChip file={file} box={box} />
+    ) : (
+      <span ref={box} className={s.attachmentWait} style={known} role="img" aria-busy aria-label={`Loading ${file.name}`} data-picture-wait />
+    );
+  }
   const img = (
     <img
       className={s.attachmentImage}
       src={`data:${got.data.mime};base64,${got.data.dataB64}`}
       alt={file.name}
       title={file.name}
-      style={size}
+      style={file.width !== undefined && file.height !== undefined ? imageFit(file.width, file.height, density) : size}
       onLoad={(e) => setSize(imageFit(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight, density))}
     />
   );
