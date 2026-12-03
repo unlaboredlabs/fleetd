@@ -83,8 +83,10 @@ describe("the newest messages kept for a chat's row", () => {
   it("keeps back to the newest one with something to say when the newest are fleetd's own, up to LOOK, none left out", () => {
     const own = (seq: number) => msg(seq, "system");
     expect(seqs(keptLatest([msg(1), msg(2), own(3), own(4), own(5), own(6)]))).toEqual([2, 3, 4, 5, 6]);
-    // Moved-in history is fleetd's too.
-    expect(seqs(keptLatest([msg(1), { ...msg(2), history: {} } as unknown as ChatMessage, own(3), own(4)]))).toEqual([1, 2, 3, 4]);
+    // The lead's moved-in history is what it said; an agent's moved-in note isn't.
+    const moved = (seq: number, author: string) => ({ ...msg(seq, author), history: "lead_message" }) as unknown as ChatMessage;
+    expect(seqs(keptLatest([msg(1), moved(2, "lead"), own(3), own(4), own(5)]))).toEqual([2, 3, 4, 5]);
+    expect(seqs(keptLatest([msg(1), moved(2, "agent"), own(3), own(4), own(5)]))).toEqual([1, 2, 3, 4, 5]);
     // Nothing to say within LOOK: the newest few alone.
     const far = [msg(1), ...Array.from({ length: LOOK }, (_, i) => own(i + 2))];
     expect(seqs(keptLatest(far))).toEqual([LOOK - 1, LOOK, LOOK + 1]);

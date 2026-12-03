@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { HumanRequest, ProjectSummary, ToolPreview } from "./desktop";
+import type { ChatMessage, HumanRequest, ProjectSummary, ToolPreview } from "./desktop";
 import { approvalOutcome, approvals, approvalView, chatList, fieldCopy, lists, moreWords, rowLine, sameChatRow } from "./lists";
 import { exactRuns } from "./exact";
 import { initial, reduce } from "./store";
@@ -206,7 +206,7 @@ describe("lists' order and previews", () => {
   it("says a line for a chat whose newest messages are only fleetd's own: the last thing said before them, else Idle", () => {
     // Seen on a phone: a bot whose last three messages were fleetd's lines (an agent finished, a PR merged) had no line.
     const projects = { "m1/a": project("a", "cliproxyui") };
-    const said = (messages: ReturnType<typeof message>[]) => {
+    const said = (messages: ChatMessage[]) => {
       const s = reduce(initial({ phase: "live", hub: "http://devbox:4790" } as never), { t: "latest", key: "m1/a", messages } as never);
       const [row] = lists({ projects, chatStates: {}, requests: [], latest: s.latest })?.chats ?? [];
       return row === undefined ? undefined : rowLine(row).text;
@@ -214,6 +214,10 @@ describe("lists' order and previews", () => {
     const fleetd = (seq: number) => message("a", seq, "system", `Agent ${String(seq)} finished`);
     expect(said([message("a", 4, "lead", "Proxy is up on :8317."), fleetd(5), fleetd(6), fleetd(7), fleetd(8)])).toBe("Proxy is up on :8317.");
     expect(said([fleetd(5), fleetd(6), fleetd(7)])).toBe("Idle");
+    // The lead's message moved in from before the chat is what it said, as the desktop's sidebar says it.
+    expect(said([{ ...message("a", 1, "lead", "lab-ok"), history: "lead_message" } as ChatMessage, fleetd(2), fleetd(3), fleetd(4)])).toBe("lab-ok");
+    // An agent's moved-in note isn't.
+    expect(said([{ ...message("a", 1, "agent", "A note"), history: "note" } as ChatMessage, fleetd(2), fleetd(3), fleetd(4)])).toBe("Idle");
     expect(said([])).toBe("No messages yet");
   });
 });

@@ -299,9 +299,11 @@ export const LATEST = 3;
  */
 export const LOOK = 10;
 
-/** A message a row's preview can show: yours, the lead's or an agent's; not fleetd's own line nor moved-in history,
- * which the chat shows as events (desktop data/chat.ts kindOf). */
-export const sayable = (m: ChatMessage): boolean => m.history === undefined && (m.author === "human" || m.author === "lead" || m.author === "agent");
+/**
+ * A message a row's preview can show: yours or the lead's, moved-in history too (what the chat said before, as the
+ * desktop's sidebar says it: shell/latest.ts lineOf), or an agent's written in the chat; not fleetd's own line.
+ */
+export const sayable = (m: ChatMessage): boolean => m.author === "human" || m.author === "lead" || (m.author === "agent" && m.history === undefined);
 
 /**
  * A chat's newest LATEST messages, and back to the newest one with something to say when none of those has, up to LOOK:
