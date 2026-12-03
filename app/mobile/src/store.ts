@@ -293,6 +293,11 @@ const withWindow = (s: State, key: Key, w: FarWindow | undefined): State => {
 /** The newest messages kept for a chat's preview. */
 export const LATEST = 3;
 /**
+ * A screenful: the newest messages kept warm for each chat the list shows, and each one opened, so it opens on a whole
+ * screen of itself from its first frame (openingChat) rather than on its newest few with the rest coming in above them.
+ */
+export const WARM = 15;
+/**
  * How far back a chat's preview looks when none of its newest LATEST is one to show (fleetd's own lines: an agent
  * finished, a pull request merged): the list reads this many, and keeps them back to the newest that is. The desktop's
  * sidebar looks as far (shell/latest.ts LOOK).
@@ -306,12 +311,13 @@ export const LOOK = 10;
 export const sayable = (m: ChatMessage): boolean => m.author === "human" || m.author === "lead" || (m.author === "agent" && m.history === undefined);
 
 /**
- * A chat's newest LATEST messages, and back to the newest one with something to say when none of those has, up to LOOK:
- * always the newest run of them, with none left out between, as a chat opens on them (openingChat).
+ * A chat's newest `most` messages (LATEST, or WARM for a warm one), and back to the newest one with something to say
+ * when none of those has, up to LOOK: always the newest run of them, with none left out between, as a chat opens on them
+ * (openingChat).
  */
-export const keptLatest = (messages: readonly ChatMessage[]): readonly ChatMessage[] => {
+export const keptLatest = (messages: readonly ChatMessage[], most = LATEST): readonly ChatMessage[] => {
   const sorted = [...messages].sort((x, y) => x.seq - y.seq);
-  let from = Math.max(0, sorted.length - LATEST);
+  let from = Math.max(0, sorted.length - most);
   if (!sorted.slice(from).some(sayable)) {
     for (let i = from - 1; i >= Math.max(0, sorted.length - LOOK); i--) {
       if (sayable(sorted[i]!)) {
@@ -323,10 +329,17 @@ export const keptLatest = (messages: readonly ChatMessage[]): readonly ChatMessa
   return sorted.slice(from);
 };
 
-const withLatest = (s: State, key: Key, messages: readonly ChatMessage[]): State => {
-  const known = s.latest[key] ?? [];
+/**
+ * A chat's newest messages with `messages` in: a new one as it comes, or a page of its newest read (`page`). A page that
+ * doesn't reach back to what was kept leaves a gap between them, so that goes. A warm chat (more than LATEST) stays warm.
+ */
+const withLatest = (s: State, key: Key, messages: readonly ChatMessage[], page = false): State => {
+  const was = s.latest[key] ?? [];
+  const newest = was.reduce((n, m) => Math.max(n, m.seq), 0);
+  const known = page && messages.length > 0 && messages.every((m) => m.seq > newest) ? [] : was;
   const merged = new Map([...known, ...messages].map((m) => [m.messageId, m]));
-  return { ...s, latest: { ...s.latest, [key]: keptLatest([...merged.values()]) } };
+  const most = was.length > LATEST || messages.length > LATEST ? WARM : LATEST;
+  return { ...s, latest: { ...s.latest, [key]: keptLatest([...merged.values()], most) } };
 };
 
 /** An error from not reaching the workspace, rather than its refusal. */
@@ -347,7 +360,9 @@ export const reduce = (s: State, a: Action): State => {
       return withChat(s, a.key, { ...mergeMessages({ ...chat, cached: false, loaded: true }, chat.held), held: [] });
     }
     case "history": {
-      const out = withChat({ ...s, olderErrors: without(s.olderErrors, a.key) }, a.key, applyHistory(chatOf(s, a.key), a.page, a.direction));
+      const read = withChat({ ...s, olderErrors: without(s.olderErrors, a.key) }, a.key, applyHistory(chatOf(s, a.key), a.page, a.direction));
+      // An open chat's newest page keeps it warm, for opening it again once it's no longer held.
+      const out = a.direction === "latest" ? withLatest(read, a.key, a.page.messages.slice(-WARM), true) : read;
       // Its newest page may reach back to an open window's newest end.
       const w = out.windows[a.key];
       return w === undefined ? out : withWindow(out, a.key, w);
@@ -360,7 +375,7 @@ export const reduce = (s: State, a: Action): State => {
         ? withChat({ ...s, olderErrors: { ...s.olderErrors, [a.key]: a.error } }, a.key, { ...chatOf(s, a.key), loadingOlder: false })
         : withChat(s, a.key, { ...chatOf(s, a.key), error: a.error, loadingOlder: false });
     case "latest":
-      return withLatest(s, a.key, a.messages);
+      return withLatest(s, a.key, a.messages, true);
     case "corpus":
       return { ...s, corpus: { ...s.corpus, [a.key]: a.messages } };
     case "window_open":

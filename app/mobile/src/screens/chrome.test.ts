@@ -43,6 +43,12 @@ describe("iOS 26 chrome", () => {
     expect(chats).toMatch(/open: \{ position: "absolute", left: space\.sm, right: space\.sm, [^}]*borderRadius/u);
   });
 
+  it("draws no scroll bar on the chats list, which stood as a grey rule beside the buttons' column on the Duo", () => {
+    const chats = read("src/screens/Chats.tsx");
+    const list = chats.slice(chats.indexOf("<Animated.FlatList"), chats.indexOf("refreshControl="));
+    expect(list).toContain("showsVerticalScrollIndicator={false}");
+  });
+
   it("opens the composer's + as iOS's own menu, not a drawn one", () => {
     const composer = read("src/ui/Composer.tsx");
     expect(composer).toMatch(/<MenuButton\s+icon="plus"/u);

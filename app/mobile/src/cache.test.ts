@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { cachedOf, openChatOf, parseCached, withCached, type Cached } from "./cache";
+import { cachedOf, openChatOf, parseCached, WARM_KEPT, withCached, type Cached } from "./cache";
 import { emptyChat, type ChatMessage, type ChatSend, type HumanRequest } from "./desktop";
-import { initial } from "./store";
+import { initial, LATEST, WARM } from "./store";
 
 const HUB = "http://devbox:4790";
 const REF = { machineId: "m1", projectId: "inbox" };
@@ -72,5 +72,23 @@ describe("the cache", () => {
     // None open, or one with nothing in it: none kept.
     expect(cachedOf(HUB, s).open).toBeUndefined();
     expect(openChatOf("m1/inbox", emptyChat, at)).toBeUndefined();
+  });
+});
+
+describe("warm chats on disk", () => {
+  const msg = (seq: number): ChatMessage => ({ messageId: `m${String(seq)}`, seq, author: "lead", text: String(seq), state: "final", createdAt: "2026-11-07T10:00:00.000Z" }) as unknown as ChatMessage;
+  const run = (n: number) => Array.from({ length: n }, (_, i) => msg(i + 1));
+  const project = (at: string) => ({ machineId: "m1", projectId: "p", title: "p", workspaceRoot: "/w", lastActivityAt: at, threads: { running: 0, waiting: 0, failed: 0, idle: 0 } });
+
+  it("keeps a screenful of the chats that spoke last, and their screens, so each opens whole after a relaunch", () => {
+    const keys = Array.from({ length: WARM_KEPT + 2 }, (_, i) => `m1/c${String(i)}`);
+    const projects = Object.fromEntries(keys.map((k, i) => [k, project(`2026-11-07T${String(10 + i).padStart(2, "0")}:00:00Z`)]));
+    const latest = Object.fromEntries(keys.map((k) => [k, run(WARM)]));
+    const screens = { [keys.at(-1)!]: [], [keys[0]!]: [] };
+    const kept = parseCached(JSON.parse(JSON.stringify(cachedOf(HUB, { ...initial(hub), projects, latest, screens } as never))), HUB)!;
+    // The two that spoke first keep their newest few, the rest a screenful.
+    expect(keys.map((k) => kept.latest[k]?.length)).toEqual([LATEST, LATEST, ...Array<number>(WARM_KEPT).fill(WARM)]);
+    expect(Object.keys(kept.screens ?? {})).toEqual([keys.at(-1)]);
+    expect(withCached(initial(hub), kept).screens[keys.at(-1)!]).toEqual([]);
   });
 });

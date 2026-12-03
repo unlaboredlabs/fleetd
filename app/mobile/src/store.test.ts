@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, HubEvent } from "./desktop";
-import { effectsOf, initial, keptLatest, LATEST, LOOK, reduce } from "./store";
+import { effectsOf, initial, keptLatest, LATEST, LOOK, reduce, WARM } from "./store";
 
 const event = (type: string, extra: Partial<HubEvent> = {}): HubEvent => ({ seq: 1, at: "2026-11-07T10:00:00.000Z", type, summary: type, ...extra });
 
@@ -90,5 +90,19 @@ describe("the newest messages kept for a chat's row", () => {
     // Nothing to say within LOOK: the newest few alone.
     const far = [msg(1), ...Array.from({ length: LOOK }, (_, i) => own(i + 2))];
     expect(seqs(keptLatest(far))).toEqual([LOOK - 1, LOOK, LOOK + 1]);
+  });
+
+  it("keeps a warm chat a screenful deep, with no gap between what was kept and a page read after it", () => {
+    const key = "m1/inbox";
+    const run = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => msg(from + i));
+    const s0 = initial({ phase: "live", hub: "http://devbox:4790" } as never);
+    const warm = reduce(s0, { t: "latest", key, messages: run(1, WARM) });
+    expect(seqs(warm.latest[key]!)).toEqual(seqs(run(1, WARM)));
+    // A page reaching back into it: one run, still a screenful.
+    const on = reduce(warm, { t: "latest", key, messages: run(WARM - 1, WARM + 3) });
+    expect(seqs(on.latest[key]!)).toEqual(seqs(run(4, WARM + 3)));
+    // One that doesn't (messages came while away): it alone, as a chat opens on a run with none left out.
+    const away = reduce(warm, { t: "latest", key, messages: run(40, 42) });
+    expect(seqs(away.latest[key]!)).toEqual([40, 41, 42]);
   });
 });

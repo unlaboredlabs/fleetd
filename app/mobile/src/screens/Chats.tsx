@@ -430,15 +430,26 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     swiped.close();
     root.settings();
   };
+  // The chats it shows are kept a screenful deep, so the one tapped opens whole from its first frame (Session.warm).
+  // FlatList takes it once: the session as it is now.
+  const sessionNow = useRef(session);
+  sessionNow.current = session;
+  const warmShown = useRef(({ viewableItems }: { viewableItems: ReadonlyArray<{ item: unknown }> }) => {
+    sessionNow.current.warm(viewableItems.flatMap((v) => ((v.item as Line).t === "chat" ? [(v.item as Extract<Line, { t: "chat" }>).row.key] : [])));
+  }).current;
   const list = (
     <Animated.FlatList
       data={lines}
+      onViewableItemsChanged={warmShown}
       keyExtractor={(l) => l.key}
       {...(perfOn ? { onContentSizeChange: () => listDrawn(lines.length) } : {})}
       contentInsetAdjustmentBehavior="automatic"
       // Its own bars beside the chat lay it out between them: nothing of the window's edge is over it to make room for.
       {...(ownBars ? { contentInsetAdjustmentBehavior: "never" as const } : {})}
-      {...(capsuleRoom === 0 ? {} : { contentContainerStyle: { paddingBottom: capsuleRoom }, scrollIndicatorInsets: { bottom: capsuleRoom } })}
+      {...(capsuleRoom === 0 ? {} : { contentContainerStyle: { paddingBottom: capsuleRoom } })}
+      // No scroll bar, on any device: beside the chat (the Duo unfolded) it stood as a grey rule between the list and
+      // the buttons' column.
+      showsVerticalScrollIndicator={false}
       keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled"
       onScrollBeginDrag={swiped.close}
