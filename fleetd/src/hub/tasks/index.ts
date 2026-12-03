@@ -2199,15 +2199,37 @@ export class Tasks {
 
   /** Interrupts a running task and releases its slot. */
   async cancel(caller: TaskCaller, taskId: TaskId, reason?: string): Promise<Task> {
+    return (await this.stop(caller, taskId, reason)).task;
+  }
+
+  /**
+   * `cancel`, saying what it did (`said`) when that was something else: a done task whose Monitor still runs in its
+   * claude (its thread's `watchingUntil` is ahead) is still at work for the person, so its stop ends that claude, its
+   * Monitor with it, and the task stays done. One with nothing left running has nothing to cancel.
+   */
+  async stop(caller: TaskCaller, taskId: TaskId, reason?: string): Promise<{ task: Task; said?: string }> {
     const release = await this.lockTask(taskId);
     let task: Task;
     let next: Task;
     try {
       task = this.owned(caller, taskId).task;
       this.asked.delete(taskId);
-      if (task.state === "cancelled") return task;
+      if (task.state === "cancelled") return { task };
       if (task.state === "done" || task.state === "failed") {
-        throw leadError("invalid", `${taskId} already ended (${task.state}); there is nothing to cancel.`);
+        const monitor = task.state === "done" && task.threadRef ? this.tryDb(() => TaskRecords.monitorWait(this.db, numberOf(taskId), this.nowIso())) : undefined;
+        if (!monitor || !task.threadRef) throw leadError("invalid", `${taskId} already ended (${task.state}); there is nothing to cancel.`);
+        const named = monitor.watching.length > 0 ? ` (${monitor.watching.join(", ")})` : "";
+        const still = `${taskId} had already ended (done), but its agent still waited on a Monitor${named}`;
+        try {
+          await this.ports.stop(task.threadRef);
+        } catch (error) {
+          const e = portError(error);
+          console.warn(`task cancel: its Monitor's stop failed (${taskId}):`, e.message);
+          const why = e.offline ? `machine ${task.threadRef.machineId} has no live node link` : e.message;
+          throw leadError("failed", `${still}, and it could not be stopped (${why}): it keeps running.`, "Call stop_agent again shortly.");
+        }
+        // Its node says the Monitor is gone with its claude, on the thread's next summary.
+        return { task, said: `${still}: its Monitor is stopped now. The task stays done.` };
       }
       // The slot goes only once the agent's claude has exited: a cancel the node could not carry out leaves the task
       // as it was, still holding it, and says so.
@@ -2249,7 +2271,7 @@ export class Tasks {
     } finally {
       release();
     }
-    return next;
+    return { task: next };
   }
 
   /** A writer's PR merged: its worktree goes, unless its agent is still at work or something of its own will continue

@@ -146,8 +146,11 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
       t.answered(task.taskId);
       return frame(task);
     }
-    case "task_cancel":
-      return frame(await t.cancel(lead, String(c.taskId), typeof c.reason === "string" ? c.reason : undefined));
+    case "task_cancel": {
+      // A done task whose Monitor still ran says that its stop ended the Monitor.
+      const { task, said } = await t.stop(lead, String(c.taskId), typeof c.reason === "string" ? c.reason : undefined);
+      return frame(task, said);
+    }
     default:
       throw new ToolError("invalid", "Not a task call.", "Use spawn_agent, agents, message_agent or stop_agent.");
   }
