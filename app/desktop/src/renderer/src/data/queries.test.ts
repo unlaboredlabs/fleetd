@@ -1,6 +1,6 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ATTACHMENT_GC_MS, createDataLayer, PREVIEW_GC_MS, type HubApi } from "./queries";
+import { ATTACHMENT_GC_MS, createDataLayer, PREVIEW_GC_MS, SCREEN_GC_MS, type HubApi } from "./queries";
 import { createPreviews } from "./previews";
 import { mapDisk } from "./previews.test-util";
 import { card, event, live, snapshot } from "./fixtures.test-util";
@@ -241,6 +241,43 @@ describe("data layer", () => {
     expect(layer.queryClient.getQueryData(["call", "attachment_get", { projectRef, attachmentId: "F1" }])).toBeUndefined();
     await vi.advanceTimersByTimeAsync(PREVIEW_GC_MS);
     expect(layer.queryClient.getQueryData(["call", "attachment_get", { projectRef, attachmentId: "F1", maxSide: 720 }])).toBeUndefined();
+  });
+
+  it("shows Usage's and the Factory's last answer when their screen opens again, Usage read again behind it", async () => {
+    vi.useFakeTimers();
+    const fake = fakeHub();
+    const layer = createDataLayer(fake.hub);
+    layer.start();
+    fake.send(live());
+    fake.send(snapshot(1));
+    const usage = { days: 30, tz: "UTC" } as const;
+    const factory = { since: "2026-11-04T00:00:00.000Z", tz: "UTC" };
+    const open = () => [
+      new QueryObserver(layer.queryClient, layer.toolQuery("workspace_usage", usage)),
+      new QueryObserver(layer.queryClient, layer.toolQuery("metrics_get", factory)),
+    ];
+    const first = open();
+    const stop = first.map((o) => o.subscribe(() => undefined));
+    await vi.advanceTimersByTimeAsync(0);
+    fake.answers[0]?.({ total: 1 });
+    fake.answers[1]?.({ tiles: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const s of stop) s();
+    // Past the browser's default five minutes, which sent a screen's answer back to the hub; within SCREEN_GC_MS.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    const again = open();
+    expect(again.map((o) => o.getCurrentResult().data)).toEqual([{ total: 1 }, { tiles: 1 }]);
+    const stopAgain = again.map((o) => o.subscribe(() => undefined));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.calls).toEqual(["workspace_usage", "metrics_get", "workspace_usage"]);
+    fake.answers[2]?.({ total: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(again[0]?.getCurrentResult().data).toEqual({ total: 2 });
+    for (const s of stopAgain) s();
+    // Not kept for ever either (Node's default, as tests run): gone SCREEN_GC_MS after the screen closed.
+    await vi.advanceTimersByTimeAsync(SCREEN_GC_MS + 1);
+    expect(layer.queryClient.getQueryData(["call", "workspace_usage", usage])).toBeUndefined();
+    expect(layer.queryClient.getQueryData(["call", "metrics_get", factory])).toBeUndefined();
   });
 
   it("coalesces a burst of events into one refetch, and refetches nothing for a repeat", async () => {

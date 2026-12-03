@@ -35,6 +35,11 @@ export const ATTACHMENT_GC_MS = 10_000;
  * reading every one again.
  */
 export const PREVIEW_GC_MS = 30 * 60_000;
+/**
+ * How long Usage's and the Factory's answers do after their screen closes: one small answer each, so going back shows
+ * the last one at once (the default five minutes sent it back to the hub, seconds on a busy one).
+ */
+export const SCREEN_GC_MS = 30 * 60_000;
 
 export const callKey = <T extends ToolName>(tool: T, input: ToolInput<T>) => ["call", tool, input] as const;
 
@@ -177,6 +182,10 @@ export const createDataLayer = (
   // A file's bytes (base64, up to 25 MiB each) leave memory soon after nothing shows them, rather than the default
   // five minutes: scrolled through, a chat of screenshots held every one. Shown again, it is read again.
   queryClient.setQueryDefaults(["call", "attachment_get"], { gcTime: ATTACHMENT_GC_MS });
+  // The Factory's figures are read again on the events that change them (effects.ts); Usage's have none, so a return
+  // to it shows the last answer and reads it again behind it.
+  queryClient.setQueryDefaults(["call", "metrics_get"], { gcTime: SCREEN_GC_MS });
+  queryClient.setQueryDefaults(["call", "workspace_usage"], { gcTime: SCREEN_GC_MS, refetchOnMount: "always" });
 
   let reads = 0;
   /** By query hash: the newest read that answered. A read a reset made moot can land after; it never wins. */
