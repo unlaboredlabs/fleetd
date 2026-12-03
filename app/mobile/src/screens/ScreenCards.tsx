@@ -1,79 +1,55 @@
 // A chat's screens. Each one's card stands in the thread where it opened (Nova's browser, what it's for, and Watch;
-// once it ended, it says so), and the ones live now are one strip over the composer, however many: "Nova needs you" and
-// Open while one asks, the one screen and Watch, or "3 screens live" with their tiles, which opens their list
+// once it ended, it says so), and scrolls away with it: nothing of them is pinned over the composer or the thread, where
+// a phone's height is precious. While any is live, a small glass mark beside the chat's title says how many (a green
+// dot, or a hand while one asks for you) and opens them: the one screen, the one asking, or with several their list
 // (ScreenList.tsx). A finished task's screen, still open a while, isn't live there: it is only in that list. Tapping a
 // card opens its live view (Screen.tsx), watching; Take Over is there.
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import Animated from "react-native-reanimated";
 import { useHub, type RootParams } from "../hubContext";
-import { cardOf, cardTitle, liveNow, screenCards, stripOf, type ScreenCard } from "../screen";
+import { cardOf, cardTitle, liveNow, liveOf, screenCards, type ScreenCard } from "../screen";
 import type { Key } from "../store";
 import { shape, space, type, useTheme } from "../theme";
+import { Glass } from "../ui/Glass";
 import { haptics } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/Icon";
-import { PRESSED_OPACITY, rowIn, rowOut, useReduceMotion } from "../ui/motion";
+import { PRESSED_OPACITY } from "../ui/motion";
 
 export const ICON: Readonly<Record<ScreenCard["kind"], IconName>> = { browser: "browser", android: "device", ios: "device", linux_desktop: "desktop", mac: "desktop" };
 
-/** The chat's live screens as one strip over the composer; nothing with none. */
-export const ScreenStrip = memo(function ScreenStrip({ chatKey }: { chatKey: Key }) {
+/**
+ * The chat's live screens in its bar, beside the title capsule: a glass mark with how many, which opens them; nothing
+ * with none. It floats with the bar, taking none of the thread's height.
+ */
+export const ScreensLive = memo(function ScreensLive({ chatKey }: { chatKey: Key }) {
   const t = useTheme();
   const { state } = useHub();
   const who = state.projects?.[chatKey]?.title ?? "Its agent";
-  const strip = stripOf(screenCards(state.screens[chatKey]), who);
-  const reduce = useReduceMotion();
+  const live = liveOf(screenCards(state.screens[chatKey]), who);
   const nav = useNavigation<NavigationProp<RootParams>>();
-  if (strip === undefined) return null;
+  if (live === undefined) return null;
   const open = () => {
     haptics.tap();
-    if (strip.opens === undefined) nav.navigate("ScreenList", { key: chatKey });
-    else nav.navigate("Screen", { key: chatKey, sessionId: strip.opens });
+    if (live.opens === undefined) nav.navigate("ScreenList", { key: chatKey });
+    else nav.navigate("Screen", { key: chatKey, sessionId: live.opens });
   };
   return (
-    <Animated.View entering={rowIn(reduce)} exiting={rowOut} style={styles.cards}>
+    <Glass interactive appear style={styles.live}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${strip.title}. ${strip.line}`}
-        accessibilityHint={strip.opens === undefined ? "Lists them" : strip.asking ? "Opens the screen to take it over" : "Opens the screen to watch it"}
+        accessibilityLabel={`${live.title}. ${live.line}`}
+        accessibilityHint={live.opens === undefined ? "Lists them" : live.asking ? "Opens the screen to take it over" : "Opens the screen to watch it"}
+        hitSlop={4}
         onPress={open}
-        style={({ pressed }) => [styles.strip, { backgroundColor: strip.asking ? t.warningSoft : t.surface }, pressed && styles.pressed]}
+        style={styles.liveHit}
       >
-        {/* A deck: the first screen's tile in front, the next ones peeking out behind it, fainter. */}
-        <View style={[styles.tiles, { width: TILE + (strip.kinds.length - 1) * TILE_STEP }]}>
-          {strip.kinds.map((kind, i) => (
-            <View
-              key={i}
-              style={[
-                styles.smallTile,
-                { left: i * TILE_STEP, top: i * 2, height: TILE - i * 4, zIndex: strip.kinds.length - i, opacity: 1 - i * 0.3, backgroundColor: strip.asking ? t.warning : t.accentDeep },
-              ]}
-            >
-              {i === 0 ? <Icon name={strip.asking ? "hand" : ICON[kind]} size={18} color="#FFFFFF" weight="semibold" /> : null}
-            </View>
-          ))}
-        </View>
-        <View style={styles.words}>
-          <View style={styles.titleRow}>
-            <Text style={[type.subhead, styles.strong, { color: t.label }]} numberOfLines={1}>
-              {strip.title}
-            </Text>
-            {strip.asking ? null : <View style={[styles.dot, { backgroundColor: t.success }]} />}
-          </View>
-          <Text style={[type.footnote, { color: strip.asking ? t.label : t.secondary }]} numberOfLines={1}>
-            {strip.line}
-          </Text>
-        </View>
-        {strip.opens === undefined ? (
-          <Icon name="chevron" size={14} color={t.tertiary} weight="semibold" />
-        ) : (
-          <View style={[styles.button, { backgroundColor: strip.asking ? t.accentFill : t.fillQuiet }]}>
-            <Text style={[type.subhead, styles.strong, { color: strip.asking ? t.onAccent : t.accent }]}>{strip.asking ? "Open" : "Watch"}</Text>
-          </View>
-        )}
+        {live.asking ? <Icon name="hand" size={14} color={t.warning} weight="semibold" /> : <View style={[styles.liveDot, { backgroundColor: t.success }]} />}
+        <Text style={[type.subhead, styles.strong, { color: t.label }]} maxFontSizeMultiplier={1.3}>
+          {String(live.count)}
+        </Text>
       </Pressable>
-    </Animated.View>
+    </Glass>
   );
 });
 
@@ -145,17 +121,13 @@ export function ScreenCardView({ card, who, finished = false, onOpen }: { card: 
   );
 }
 
-/** The strip's deck: its front tile this big, each behind it peeking out this far. */
-const TILE = 36;
-const TILE_STEP = 7;
-
 const styles = StyleSheet.create({
   cards: { paddingHorizontal: space.md, paddingTop: space.sm },
   card: { flexDirection: "row", alignItems: "center", gap: space.md, borderRadius: shape.card, borderCurve: "continuous", paddingVertical: space.md, paddingLeft: space.md, paddingRight: space.md },
-  strip: { flexDirection: "row", alignItems: "center", gap: space.md, borderRadius: shape.card, borderCurve: "continuous", minHeight: 52, paddingVertical: space.sm, paddingLeft: space.md, paddingRight: space.md },
+  live: { borderRadius: 22, borderCurve: "continuous", minWidth: 44 },
+  liveHit: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 12 },
+  liveDot: { width: 8, height: 8, borderRadius: 4 },
   tile: { width: 40, height: 40, borderRadius: 12, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
-  tiles: { height: TILE },
-  smallTile: { position: "absolute", width: TILE, borderRadius: 11, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
   words: { flex: 1, gap: 2 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   strong: { fontWeight: "600", flexShrink: 1 },

@@ -319,13 +319,14 @@ export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
 };
 
 /**
- * The rows with each screen's card where it opened: after the last message before it. One that opened before the
- * oldest message read waits for its page, unless there are no older ones. A `live` one opened after the newest
- * message has no card yet: the strip of live screens under it says it, once (screens/ScreenCards.tsx).
+ * The rows with each screen's card where it opened: after the last message before it, live or ended, the newest
+ * after the newest message. One that opened before the oldest message read waits for its page, unless there are no
+ * older ones. Nothing pins a screen over the composer: the thread scrolls it away as any message, and the chat's
+ * bar says how many are live (screens/ScreenCards.tsx ScreensLive).
  */
 export const withScreens = (
   rows: readonly ThreadRow[],
-  screens: readonly { readonly id: string; readonly at: string; readonly live: boolean }[],
+  screens: readonly { readonly id: string; readonly at: string }[],
   hasOlder: boolean,
 ): ThreadRow[] => {
   if (screens.length === 0) return [...rows];
@@ -350,7 +351,7 @@ export const withScreens = (
     }
     out.push(row);
   }
-  for (const s of byTime.slice(next)) if (!s.live) out.push({ t: "screen", id: `screen:${s.id}`, sessionId: s.id });
+  for (const s of byTime.slice(next)) out.push({ t: "screen", id: `screen:${s.id}`, sessionId: s.id });
   return out;
 };
 
