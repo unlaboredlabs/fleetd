@@ -2,7 +2,8 @@
 // branch and checkout; then each repo's Computer in a section of its own (SetupSetting.tsx). Add a repo (the plus) takes a
 // checkout on the project's machine or a GitHub repo to clone there (project_repo_add); a clone whose folder already
 // holds the repo, no bot using it, offers to use that copy or make a separate one. Remove takes one out
-// (project_repo_remove), ending its agents and leaving its files. A plain folder holds none until one is added.
+// (project_repo_remove), ending its agents and leaving its files; on fleetd's computers the bot's own repo too, which
+// leaves it running with no repo. A plain folder holds none until one is added.
 import { GitBranch } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button, Dialog, Input, Text, Truncate } from "../../ui";
@@ -14,7 +15,7 @@ import { AddButton, SettingsList, SettingsListRow, SettingsRow, SettingsSection,
 import { Computer, RepoComputer } from "./SetupSetting";
 import { CallError } from "../../src/data/queries";
 import { tilde } from "../projects/source";
-import { addInput, checkoutPath, copyThere, isOwn, sourceProblem } from "./repoModel";
+import { addInput, checkoutPath, copyThere, isOwn, mayRemove, sourceProblem } from "./repoModel";
 import s from "./settings.module.css";
 
 type Echo = { ok: boolean; text: string };
@@ -57,7 +58,7 @@ export function RepoSection({ project, settings, children }: { project: Project;
           {repos.length === 0 ? null : (
             <SettingsList label="Repos">
               {repos.map((repo) => (
-                <RepoRow key={repo.repoId} repo={repo} projects={projects} onRemove={isOwn(repo, project) ? null : () => setRemoving(repo)} />
+                <RepoRow key={repo.repoId} repo={repo} projects={projects} onRemove={mayRemove(repo, project) ? () => setRemoving(repo) : null} />
               ))}
             </SettingsList>
           )}
@@ -209,7 +210,7 @@ function RemoveRepoDialog(props: {
       open={repo !== null}
       onOpenChange={(open) => !open && props.onClose()}
       title={repo ? `Remove ${repo.name} from ${props.project.title}?` : ""}
-      description={repo ? `Its agents stop. Its checkout stays at ${checkoutPath(repo, props.projects)}, files and all.` : ""}
+      description={repo ? removeText(repo, props.project, props.projects) : ""}
       footer={
         <>
           <Button onClick={props.onClose}>Keep it</Button>
@@ -228,6 +229,13 @@ function RemoveRepoDialog(props: {
       ) : null}
     </Dialog>
   );
+}
+
+/** What Remove does to the repo: a checkout stays on its machine; a bot's own repo on fleetd's computers leaves it with none. */
+function removeText(repo: ProjectRepo, project: Project, projects: ReadonlyArray<ProjectSummary>): string {
+  if (!isOwn(repo, project)) return `Its agents stop. Its checkout stays at ${checkoutPath(repo, projects)}, files and all.`;
+  const github = repo.repoKey ? ` What was pushed to ${repoName(repo.repoKey)} stays on GitHub.` : "";
+  return `Its agents stop, and the bot runs with no repo: its folder on fleetd's computers starts empty.${github} You can add another repo after.`;
 }
 
 function RepoRow({ repo, projects, onRemove }: { repo: ProjectRepo; projects: ReadonlyArray<ProjectSummary>; onRemove: (() => void) | null }) {

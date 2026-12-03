@@ -394,6 +394,25 @@ export default defineGroup({
       projectSections(g, { machineId: "hosted", projectId: id("storefront") });
       return g;
     })(),
+    (() => {
+      // The storefront bot on fleetd's computers in its settings, its folder a clone of its GitHub repo: Repos lists that
+      // repo with Remove…, which leaves the bot with no repo (one fleetd's GitHub App doesn't reach keeps its lead from
+      // starting); the cloud's answer to it is as it says it.
+      const f = fleetd(base("typical"), "only", "", false);
+      const g = Fixture.from(f, "cloud-bot-repo", "A bot on fleetd's computers in its settings: its own GitHub repo under Repos, with Remove….");
+      const projects = isObject(g.snapshot) && Array.isArray(g.snapshot["projects"]) ? g.snapshot["projects"].filter(isObject) : [];
+      const storefront = projects.find((p) => p["title"] === "storefront");
+      const projectId = typeof storefront?.["projectId"] === "string" ? storefront["projectId"] : "storefront";
+      const own = { repoId: "R1", name: "storefront", checkout: { machineId: "hosted", projectId }, repoKey: "github.com/acme/storefront", base: "main", path: storefront?.["workspaceRoot"] ?? "" };
+      if (storefront !== undefined) storefront["repos"] = [own];
+      g.answer("project_repo_remove", { machineId: "hosted", projectId, name: "storefront" }, {
+        removed: own,
+        cancelled: [],
+        next: "The bot holds no repo now: its lead's folder starts empty at its next start, and what was pushed to acme/storefront stays there. project_repo_add adds another.",
+      });
+      projectSections(g, { machineId: "hosted", projectId });
+      return g;
+    })(),
     people(base("chat-empty"), "member-limit", "A member of a cloud workspace with a spend limit: Workspaces & devices says theirs, $10 of $10 reached.", bob, {
       billing: { ...BILLING_SAMPLES.plan, canBuy: false, limits: { members: BILLING_SAMPLES.plan.limits.members.filter((m) => m.name === "Bob Okafor"), bots: [] } } as unknown as JsonObject,
     }),
