@@ -1,7 +1,8 @@
 // A chat's second line in the list (W950), the desktop's sidebar and the phone's chat list alike: what waits on you,
 // in words ("Approve: Run the stock migration on staging"), else that its lead works ("Working…"), else the line its
-// lead last wrote on where things stand (`checklist`'s `status`), else its newest message, else "Idle": every row has a
-// line. The line is the list's one quiet grey whatever its tone: the words say it waits on you, never a colour. Pure, so
+// lead last wrote on where things stand (`checklist`'s `status`), else its newest message, else how many of its agents
+// work ("2 agents working"), else "Idle": every row has a line once its newest messages are read, and holds the line's
+// place, empty, until then. The line is the list's one quiet grey whatever its tone: the words say it waits on you, never a colour. Pure, so
 // both apps say it the same.
 
 /** What waits on you in a chat, the most pressing first: its kind, how many, and the first one's words. */
@@ -67,19 +68,33 @@ export const waitingLine = (w: Waiting, status: string | undefined): RowLine => 
   }
 };
 
-/** A chat's line when nothing else is known to say: it neither works nor waits on you, and none of its newest messages
- * is one to show (fleetd's own lines, an agent's notes) or they aren't read yet. */
+/** A chat's line when nothing else is known to say: neither it nor its agents work, nothing waits on you, and none of
+ * its newest messages is one to show (fleetd's own lines, an agent's notes). */
 export const IDLE = "Idle";
+
+/** Its agents at work, its lead not counted, in words. */
+export const agentsWorking = (n: number): string => (n === 1 ? "1 agent working" : `${String(n)} agents working`);
 
 /**
  * A chat's second line: what waits on you, else "Working…" while its lead works, else its lead's status line, else its
- * newest message (`newest`, "" when none of those read is one to show, or none is read yet), else IDLE. Never empty.
+ * newest message (`newest`: "" when none of those read is one to show), else how many of its agents work (`running`),
+ * else IDLE. While its newest messages aren't read yet (`newest` undefined) the line is empty, a place held for it: a
+ * stand-in would flash and change as they come.
  */
-export const rowLine = (o: { readonly waiting?: Waiting | undefined; readonly leadWorking: boolean; readonly status?: string | undefined; readonly newest: string }): RowLine => {
+export const rowLine = (o: {
+  readonly waiting?: Waiting | undefined;
+  readonly leadWorking: boolean;
+  readonly status?: string | undefined;
+  readonly newest: string | undefined;
+  readonly running?: number | undefined;
+}): RowLine => {
   if (o.waiting !== undefined) return waitingLine(o.waiting, o.status);
   if (o.leadWorking) return { text: "Working…", tone: "working" };
   if (o.status !== undefined && o.status !== "") return { text: o.status };
-  return { text: o.newest.trim() === "" ? IDLE : o.newest };
+  if (o.newest === undefined) return { text: "" };
+  if (o.newest.trim() !== "") return { text: o.newest };
+  if ((o.running ?? 0) > 0) return { text: agentsWorking(o.running ?? 0), tone: "working" };
+  return { text: IDLE };
 };
 
 /** The line as one string, for a tooltip or a screen reader. */

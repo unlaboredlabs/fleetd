@@ -22,8 +22,11 @@ export interface Row {
   readonly working: boolean;
   /** The open approvals it asks: the row's badge. */
   readonly approvals: number;
-  /** Its newest message in one line, from its chat once read, else from its newest messages; undefined till then. */
+  /** Its newest message in one line, from its chat once read, else from its newest messages: "" when none of those is
+   * one to show (fleetd's own lines), undefined till they're read. */
   readonly preview: string | undefined;
+  /** Its agents at work, its lead not counted. */
+  readonly running: number;
   /** Its chat has nothing in it yet, as far as read. */
   readonly empty: boolean;
   /** When it last spoke, or last did anything. */
@@ -139,7 +142,8 @@ const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: 
     }
     return undefined;
   };
-  if (chat.messages.length <= PREVIEW_TAIL) return newest(chat);
+  // Read, with nothing in it to show: "", not undefined, which is "not read yet".
+  if (chat.messages.length <= PREVIEW_TAIL) return newest(chat) ?? "";
   const tail = chat.messages.slice(-PREVIEW_TAIL);
   const before = chat.messages.length - PREVIEW_TAIL;
   // A stream whose message is older than the tail isn't the newest line (chatItems would put it last).
@@ -148,14 +152,14 @@ const previewFor = (s: Partial<Pick<State, "chats" | "sends" | "latest">>, key: 
     return at !== -1 && at < before;
   };
   const streams = Object.fromEntries(Object.entries(chat.streams).filter(([id]) => !older(id)));
-  return newest({ ...chat, messages: tail, streams }) ?? newest(chat);
+  return newest({ ...chat, messages: tail, streams }) ?? newest(chat) ?? "";
 };
 
 /** Who spoke last first, as Messages orders chats. */
 const byRecent = (a: Row, b: Row): number => b.at.localeCompare(a.at) || a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key);
 
 /** Undefined until the projects loaded: not "no projects". The chats read so far give the rows' previews. */
-export const lists = (s: Pick<State, "projects" | "chatStates" | "requests"> & Partial<Pick<State, "chats" | "sends" | "latest" | "me">>): Lists | undefined => {
+export const lists = (s: Pick<State, "projects" | "chatStates" | "requests"> & Partial<Pick<State, "chats" | "sends" | "latest" | "me" | "running">>): Lists | undefined => {
   if (s.projects === undefined) return undefined;
   const rows = Object.entries(s.projects)
     .map(([key, project]): Row => {
@@ -170,6 +174,7 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests"> & P
         working: chat?.leadWorking === true,
         approvals: openFor(key, s.requests, "approval", s.me),
         preview: previewFor(s, key),
+        running: s.running?.[key] ?? 0,
         empty: (s.chats?.[key]?.messages.length ?? s.latest?.[key]?.length) === 0,
         at: chat?.lastMessageAt ?? project.lastActivityAt,
       };
@@ -186,11 +191,17 @@ export const lists = (s: Pick<State, "projects" | "chatStates" | "requests"> & P
 
 /**
  * A row's line, as the desktop's sidebar says it (shared/rowLine.ts): what waits on you, else "Working…" while its lead
- * works, else its lead's status line, else its newest message, else Idle (none read yet, or none of those read is one
- * to show): never blank.
+ * works, else its lead's status line, else its newest message, else how many of its agents work, else Idle. Empty, its
+ * place held, only while its newest messages aren't read yet.
  */
-export const rowLine = (row: Pick<Row, "preview" | "working" | "waiting" | "status" | "empty">): RowLine =>
-  rowSay({ waiting: row.waiting, leadWorking: row.working, status: row.status, newest: row.preview ?? (row.empty ? "No messages yet" : "") });
+export const rowLine = (row: Pick<Row, "preview" | "working" | "waiting" | "status" | "empty"> & Partial<Pick<Row, "running">>): RowLine =>
+  rowSay({
+    waiting: row.waiting,
+    leadWorking: row.working,
+    status: row.status,
+    newest: row.preview !== undefined && row.preview !== "" ? row.preview : row.empty ? "No messages yet" : row.preview,
+    running: row.running,
+  });
 
 /**
  * The chats list's filters, as chat apps' folders: everything, what you haven't read, the chats with an approval

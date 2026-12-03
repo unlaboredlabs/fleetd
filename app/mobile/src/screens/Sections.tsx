@@ -7,6 +7,7 @@ import { useRef, useState } from "react";
 import { AccessibilityInfo, ActionSheetIOS, Alert, Modal, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import type { ChatRow } from "../lists";
 import { dispatchPrefs } from "../prefsStore";
+import type { HubOrigin } from "../prefs";
 import {
   addSection,
   labelActions,
@@ -55,7 +56,7 @@ const LABEL_ITEMS: Record<LabelAction, { readonly label: string; readonly icon: 
  * Move to Section…; `labelItems` a held label's menu (`shown`: the sections on show, in order); `asking` is what
  * Android draws to ask, for the screen to render.
  */
-export function useSectionMenus(session: Session, sections: readonly Section[]) {
+export function useSectionMenus(session: Session, sections: readonly Section[], hub: HubOrigin) {
   // What a prompt answers to is the list as it is then, not as it was when the menu opened.
   const latest = useRef(sections);
   latest.current = sections;
@@ -128,7 +129,7 @@ export function useSectionMenus(session: Session, sections: readonly Section[]) 
     if (action === "rename") return askName({ title: "Rename Section", value: section.name, button: "Rename", except: section.id, onName: (name) => change((now) => renameSection(now, section.id, name)) });
     if (action === "remove") {
       // Folded is this phone's note about a section that is no more.
-      dispatchPrefs({ t: "fold", id: section.id, on: false });
+      dispatchPrefs({ t: "fold", hub, id: section.id, on: false });
       return change((now) => removeSection(now, section.id));
     }
     change((now) => moveSection(now, section.id, action === "up" ? -1 : 1, shown));
@@ -217,7 +218,7 @@ function NamePrompt({ ask, problemOf, onClose }: { ask: Naming; problemOf: (name
  * its chevron turned to the side, which then says how many chats it holds, with a dot when one of them needs you or is
  * unread; held, its menu (none for Bots). VoiceOver reads it as a header that says folded or open.
  */
-export function SectionLabel({ line, items }: { line: Extract<SectionLine, { t: "section" }>; items: readonly MenuItem[] }) {
+export function SectionLabel({ line, items, hub }: { line: Extract<SectionLine, { t: "section" }>; items: readonly MenuItem[]; hub: HubOrigin }) {
   const t = useTheme();
   return (
     <HoldMenu
@@ -226,7 +227,8 @@ export function SectionLabel({ line, items }: { line: Extract<SectionLine, { t: 
       color={t.bg}
       onPress={() => {
         haptics.select();
-        dispatchPrefs({ t: "fold", id: line.section.id, on: !line.folded });
+        // Kept by hub, as the desktop keeps them (prefs.ts foldKey): each hub has its own Bots.
+        dispatchPrefs({ t: "fold", hub, id: line.section.id, on: !line.folded });
       }}
       accessibilityRole="header"
       accessibilityLabel={labelWords(line)}

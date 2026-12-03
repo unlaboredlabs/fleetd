@@ -47,7 +47,13 @@ describe("sidebar bots", () => {
         { projectRef: P("web"), kind: "approval", state: "open", text: "Deploy", for: { personId: "p_ada" } },
       ],
       blocked: new Map([["devbox/box", "buildbox is offline"]]),
-      latest: { "devbox/web": { text: "Merged.", at: "2026-11-08T11:00:00.000Z" }, "devbox/deck": { text: "Draft is up.", at: "2026-11-08T11:00:00.000Z" } },
+      latest: {
+        "devbox/web": { text: "Merged.", at: "2026-11-08T11:00:00.000Z" },
+        "devbox/deck": { text: "Draft is up.", at: "2026-11-08T11:00:00.000Z" },
+        // Read, and only fleetd's own lines in them (latest.ts latestOf).
+        "devbox/quiet": { text: "", at: "" },
+        "devbox/busy": { text: "", at: "" },
+      },
       me: "p_me",
     };
     const rows = toSidebar(
@@ -62,6 +68,8 @@ describe("sidebar bots", () => {
         row("deck", { status: "Deck sent to the printer" }),
         row("web", { working: true, running: 2 }),
         row("new", { lastSeq: 0 }),
+        row("quiet"),
+        row("busy", { working: true, running: 2 }),
         row("unread"),
       ],
       marks,
@@ -78,8 +86,11 @@ describe("sidebar bots", () => {
       // Agents at work with the lead idle: its bot moves, its line stays its newest.
       ["web", { text: "Merged." }],
       ["new", { text: "No messages yet" }],
-      // Nothing to say yet (not read, offline, or only fleetd's own lines): Idle, never a blank row.
-      ["unread", { text: "Idle" }],
+      // Nothing to say in its newest messages, read: Idle, never a blank row; with agents at work, how many.
+      ["quiet", { text: "Idle" }],
+      ["busy", { text: "2 agents working", tone: "working" }],
+      // Not read yet (the first moment, offline): its line's place held empty, not an Idle that flashes and changes.
+      ["unread", { text: "" }],
     ]);
   });
 
