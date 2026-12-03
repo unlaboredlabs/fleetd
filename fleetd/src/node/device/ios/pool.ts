@@ -365,6 +365,11 @@ export class Lent {
     return pid !== undefined && alive(pid);
   }
 
+  /** Whether it was thrown away (`discard`). */
+  get discarded(): boolean {
+    return this.gone;
+  }
+
   /** Throws the clone away, in the background; once. */
   discard(): Promise<void> {
     if (this.gone) return Promise.resolve();
@@ -415,6 +420,10 @@ export class Pool {
   private filling = false;
   /** Drained (the node stops): a boot still under way deletes its clone instead of keeping it. */
   private closed = false;
+  /** The boot under way was shed (`shed`): its clone goes instead of waiting warm. */
+  private cancelled = false;
+  /** Simulators `make` is making for an agent, from simctl's create until the agent has it. */
+  private readonly making = new Set<string>();
   readonly refills = new Refill();
 
   constructor(
@@ -424,13 +433,10 @@ export class Pool {
     readonly golden: Golden,
     private readonly size: number,
     private readonly runner: RunnerStarter = startRunner,
-    /** Whether another simulator may boot now, given how many of the pool's are booted or booting (the one being
-     * lent too): the warm one counts in the Mac's simulators at once. */
+    /** Whether `pooled` of the pool's simulators fit beside the Mac's others (those held, and those being lent): the
+     * warm one counts in the Mac's simulators at once. */
     private readonly room: (pooled: number) => boolean = () => true,
   ) {}
-
-  /** A warm clone being lent, not yet its agent's: it counts until then. */
-  private outgoing = 0;
 
   /**
    * The golden's clone, or none when the pool was drained while simctl cloned: that clone is deleted unbooted. A drain
@@ -440,7 +446,7 @@ export class Pool {
     const udid = await this.simctl.cloneDevice(this.golden.udid, `fleetd-${shortId()}`);
     const lent = new Lent(udid, cloneHome(this.home, udid), this.simctl);
     lent.scale = this.golden.scale;
-    if (this.closed) {
+    if (this.closed || this.cancelled) {
       await lent.discard();
       return undefined;
     }
@@ -461,7 +467,10 @@ export class Pool {
       try {
         await this.simctl.boot(lent.udid, BOOT_TIMEOUT);
       } catch (e) {
+        // Shed while it booted: no failure of the Mac's.
+        const shed = lent.discarded;
         void lent.discard();
+        if (shed) return undefined;
         throw e;
       }
       try {
@@ -470,9 +479,9 @@ export class Pool {
       } catch (e) {
         console.warn(`iOS clone ${lent.udid}: runner did not start ahead; its agent's first command starts it: ${(e as Error).message}`);
       }
-      // Drained while its runner started: the daemon that came up after the clone was thrown away goes too.
-      if (this.closed) await stopDaemon(join(lent.home, "state"));
-      return lent;
+      // Drained or shed while its runner started: the daemon that came up after the clone was thrown away goes too.
+      if (this.closed || lent.discarded) await stopDaemon(join(lent.home, "state"));
+      return lent.discarded ? undefined : lent;
     } finally {
       this.booting.delete(lent);
     }
@@ -486,15 +495,20 @@ export class Pool {
     const runtimes = await this.simctl.runtimes();
     const [runtime, type] = pick(on === undefined ? runtimes : runtimes.filter((r) => r.identifier === on || r.name === on), wanted);
     const udid = await this.simctl.create(`fleetd-${shortId()}`, type.identifier, runtime.identifier);
-    const lent = new Lent(udid, cloneHome(this.home, udid), this.simctl);
-    lent.scale = await scale(type);
+    this.making.add(udid);
     try {
-      await this.simctl.boot(udid, OWN_BOOT);
-    } catch (e) {
-      void lent.discard();
-      throw e;
+      const lent = new Lent(udid, cloneHome(this.home, udid), this.simctl);
+      lent.scale = await scale(type);
+      try {
+        await this.simctl.boot(udid, OWN_BOOT);
+      } catch (e) {
+        void lent.discard();
+        throw e;
+      }
+      return [lent, `${type.name} on ${runtime.name}`];
+    } finally {
+      this.making.delete(udid);
     }
-    return [lent, `${type.name} on ${runtime.name}`];
   }
 
   /**
@@ -503,10 +517,8 @@ export class Pool {
    */
   take(): { lent: Lent } | { waiting: Waiting } {
     const warm = this.warmClones.shift();
-    // The refill asks for room at once, before the clone lent is its agent's.
-    if (warm) this.outgoing++;
+    // The refill asks for room at once: the clone lent counts as its agent's from here (MacSims `starting`).
     this.refill();
-    if (warm) this.outgoing--;
     return warm ? { lent: warm } : { waiting: this.refills.wait(Date.now()) };
   }
 
@@ -516,9 +528,10 @@ export class Pool {
     this.filling = true;
     void (async () => {
       try {
-        while (this.warmClones.length < this.size && !this.closed && this.room(this.warmClones.length + this.booting.size + this.outgoing)) {
+        while (this.warmClones.length < this.size && !this.closed && this.room(this.pooled() + 1)) {
           if (!this.refills.mayBoot(Date.now())) return;
           this.refills.started(Date.now());
+          this.cancelled = false;
           let lent: Lent | undefined;
           try {
             lent = await this.boot();
@@ -527,7 +540,7 @@ export class Pool {
             console.warn(`iOS simulator pool not refilled (again in ${Math.round(wait / 1000)} s): ${(e as Error).message}`);
             return;
           }
-          // Drained while simctl cloned: that clone went unbooted.
+          // Drained while simctl cloned (that clone went unbooted), or shed while it booted.
           if (!lent) {
             this.refills.released();
             return;
@@ -551,14 +564,26 @@ export class Pool {
     return this.warmClones.length;
   }
 
-  /** The pool's simulators up now, or on their way: warm, booting, and one being lent. */
+  /** The pool's simulators up now, or on their way: warm, and the one a refill clones, boots or starts the runner of. */
   pooled(): number {
-    return this.warmClones.length + this.booting.size + this.outgoing;
+    return this.warmClones.length + (this.refills.bootingSince !== undefined ? 1 : 0);
   }
 
-  /** Deletes a warm clone, to make room for a simulator the pool doesn't make (a device type of an agent's). */
+  /**
+   * Deletes a warm clone, or with none the one still booting (made unbooted when simctl still clones it), to make room
+   * for a simulator the pool doesn't make (a device type of an agent's), or for the Mac's budget.
+   */
   async shed(): Promise<void> {
-    await this.warmClones.shift()?.discard();
+    const warm = this.warmClones.shift();
+    if (warm) return warm.discard();
+    if (this.refills.bootingSince === undefined) return;
+    this.cancelled = true;
+    await Promise.all([this.cloning, ...[...this.booting].map((l) => l.discard())]);
+  }
+
+  /** The simulators in the set that are the pool's: the golden, warm and booting clones, and those `make` is making. */
+  own(): Set<string> {
+    return new Set([this.golden.udid, ...this.warmClones.map((l) => l.udid), ...[...this.booting].map((l) => l.udid), ...this.making]);
   }
 
   /** About how long until the `nth` clone from now (1 is the next) is ready, in seconds: a warm one at once, the rest
