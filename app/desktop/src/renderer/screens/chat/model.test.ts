@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChatItem } from "../../src/data/chat";
 import type { ChatMessage } from "../../src/data/chat-contract";
+import { foldRuns } from "./systemLines";
 import { arrivalsOf, authorLabel, chatRows, ENTER_MS, dayLabel, heldLabel, keepRows, latestLabel, newestKey, rowIndexOf, viaOf, type Row } from "./model";
 
 const at = (d: number, h: number, m = 0) => new Date(Date.UTC(2026, 9, d, h, m)).toISOString();
@@ -185,6 +186,14 @@ describe("the chat's rows", () => {
     const r = rows([item("a", "lead", at(19, 9)), item("d", "system", at(19, 9, 3), { kind: "event", text: "#12 merged" })]);
     expect(rowIndexOf(r, "d")).toBe(3);
     expect(rowIndexOf(r, "nope")).toBeUndefined();
+    // A run of lines that fold into one row (systemLines.ts): a line in it opens at the run, and the row under the run
+    // at its index in the rows as drawn; the run's lines count as new below.
+    const line = (id: string, n: number) => item(id, "system", at(19, 9, n), { kind: "event", message: { remembered: { scope: "project", text: id } } as ChatItem["message"] });
+    const folded = foldRuns(rows([item("a", "human", at(19, 9)), line("m", 1), line("n", 2), line("o", 3), item("z", "lead", at(19, 9, 4))]));
+    expect(folded.map((x) => x.kind)).toEqual(["top", "day", "message", "fold", "message"]);
+    expect([rowIndexOf(folded, "n"), rowIndexOf(folded, "z")]).toEqual([3, 4]);
+    expect(latestLabel(folded, "a")).toBe("4 new");
+    expect(newestKey(folded.slice(0, -1))).toBe(folded[3]?.key);
     const streaming = [item("a", "human", at(19, 9)), item("b", "lead", at(19, 9, 1), { state: "streaming" })];
     expect(rows(streaming).map((x) => x.kind)).toEqual(["top", "day", "message", "message"]);
   });

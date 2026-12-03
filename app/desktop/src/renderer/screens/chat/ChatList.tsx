@@ -12,7 +12,7 @@ import { projectKey } from "../../src/data/store";
 import type { ChatItem } from "../../src/data/chat";
 
 import { shortClock } from "./format";
-import { isMineRow, latestLabel, newestKey, type Arrival, type Row, type TopState } from "./model";
+import { isMineRow, latestLabel, newestKey, rowItems, type Arrival, type Row, type TopState } from "./model";
 import { replied as answeredIn } from "../../../shared/wake";
 import { useWakeHold } from "../../../shared/wakeHold";
 import { useChatWake } from "./wake";
@@ -25,7 +25,7 @@ import type * as Keys from "./keys";
 import { useBubbleActions } from "./actions";
 import { markOf, useShown } from "./shown";
 import { EventBody, FoldLine, SystemLine } from "./SystemLine";
-import { eventLabel, foldRuns, textLabel } from "./systemLines";
+import { eventLabel, textLabel } from "./systemLines";
 // The vault's import card draws from Settings' vault parts: a chunk of its own, asked for at once on the desktop and
 // once the chat has shown on the web (a card is rare; its place is busy the moment it takes to come).
 const VaultImportCardView = preloadable(() => import("./VaultImportCard").then((m) => m.VaultImportCardView));
@@ -492,12 +492,11 @@ export function ChatList(props: {
   const wake = useWakeHold(waits, answered || streamed);
   const shown = useMemo((): readonly Row[] => {
     const cut = writing && !streamed ? rows.slice(0, -1) : rows;
-    const base = foldRuns(cut);
-    return wake.slot ? [...base, WAKE[Number(writing) * 2 + Number(wake.shown)] as Row] : base;
+    return wake.slot ? [...cut, WAKE[Number(writing) * 2 + Number(wake.shown)] as Row] : cut;
   }, [rows, writing, streamed, wake.slot, wake.shown]);
   // The picture viewer steps through the whole chat's pictures, not only the message's: read when it opens, so a
   // streamed word re-renders no other message.
-  const pictures = useCallback(() => chatShots(rowsNow.current.flatMap((r) => (r.kind === "message" ? [r.item] : []))), []);
+  const pictures = useCallback(() => chatShots(rowsNow.current.flatMap(rowItems).flatMap((r) => (r.kind === "message" ? [r.item] : []))), []);
   return (
     <div className={s.log}>
       <ChatShotsContext.Provider value={pictures}>

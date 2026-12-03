@@ -100,7 +100,7 @@ const settle = async () => {
  */
 const mount = async (
   messages: ChatMessage[],
-  opts: { older?: ChatMessage[][]; openItems?: ProjectChatState["openItems"]; hold?: Promise<void> } = {},
+  opts: { older?: ChatMessage[][]; openItems?: ProjectChatState["openItems"]; hold?: Promise<void>; message?: string } = {},
 ) => {
   const older = [...(opts.older ?? [])];
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
@@ -127,7 +127,7 @@ const mount = async (
         <TooltipProvider>
           {/* The frame's top row, where the chat's title and what needs you show. */}
           <AppFrame topBar={<TopBar />}>
-            <ChatScreen project={project} />
+            <ChatScreen project={project} {...(opts.message === undefined ? {} : { message: opts.message })} />
           </AppFrame>
         </TooltipProvider>
       </DataProvider>,
@@ -141,7 +141,9 @@ const mount = async (
   await settle();
   // A loaded machine takes longer than a few ticks to draw the page.
   await vi.waitFor(() => {
-    expect(host.querySelectorAll("[data-bubble]")).toHaveLength(messages.reduce((n, m) => n + (m.parts?.length ?? 1), 0));
+    // Opened at a message, only the rows around it draw.
+    if (opts.message === undefined) expect(host.querySelectorAll("[data-bubble]")).toHaveLength(messages.reduce((n, m) => n + (m.parts?.length ?? 1), 0));
+    else expect(host.querySelector("[data-bubble]")).not.toBeNull();
     expect(host.querySelector("[aria-busy]")).toBeNull();
   });
 };
@@ -207,6 +209,23 @@ it("brings the bubble itself into view in a message taller than the view, and th
   expect(marked()).toEqual(["Merge #12 now?"]);
   expect(inView("Merge #12 now?")).toBe(true);
   expect(inView("Ship it?")).toBe(false);
+});
+
+it("opens at a message below a run of lines folded into one row, not rows past it", async () => {
+  // A notification's message, under a run of eight memory lines that fold into one row (systemLines.ts foldRuns):
+  // where the chat opens counts the rows as drawn.
+  layout = { view: 300, row: () => 40, step: 0 };
+  const said = (n: number) => msg(n, { author: n % 2 === 1 ? "human" : "lead", text: `said ${String(n)}` });
+  const remembered = (n: number) => msg(n, { author: "system", text: `Remembered: rule ${String(n)}`, remembered: { scope: "project", text: `rule ${String(n)}` } });
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  await mount([...range(1, 10).map(said), ...range(11, 18).map(remembered), ...range(19, 40).map(said)], { message: "m25" });
+  expect(host.querySelectorAll('[data-entry="fold"]')).toHaveLength(1);
+  // happy-dom scrolls without telling: the list draws the rows where it now is.
+  act(() => void list()?.dispatchEvent(new Event("scroll")));
+  await settle();
+  const row = [...host.querySelectorAll<HTMLElement>("[data-index]")].find((el) => el.textContent.startsWith("said 25"));
+  const r = row?.getBoundingClientRect();
+  expect(r !== undefined && r.top >= 0 && r.bottom <= layout.view).toBe(true);
 });
 
 it("counts an approval on a page not loaded yet, and Show goes to it once that page is in", async () => {

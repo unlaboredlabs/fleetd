@@ -366,16 +366,22 @@ function extras(items: readonly ChatItem[], n: number): Pick<Extract<Row, { kind
   return Object.keys(answered).length === 0 ? {} : { answered };
 }
 
-/** The row to open at for a message id (a notification's ?message=), or undefined when it isn't loaded. */
+const hasItem = (r: Row): r is Extract<Row, { item: ChatItem }> => r.kind === "message" || r.kind === "event" || r.kind === "inline";
+
+/** A row's messages: its own, or a folded run's (systemLines.ts foldRuns). */
+export const rowItems = (r: Row): ReadonlyArray<Extract<Row, { item: ChatItem }>> => (r.kind === "fold" ? r.rows.filter(hasItem) : hasItem(r) ? [r] : []);
+
+/**
+ * The row to open at for a message id (a notification's ?message=), or undefined when it isn't loaded. A line folded
+ * into a run opens at the run's row.
+ */
 export const rowIndexOf = (rows: readonly Row[], messageId: string): number | undefined => {
-  const i = rows.findIndex((r) => (r.kind === "message" || r.kind === "event" || r.kind === "inline") && r.item.id === messageId);
+  const i = rows.findIndex((r) => rowItems(r).some((m) => m.item.id === messageId));
   return i === -1 ? undefined : i;
 };
 
-const hasItem = (r: Row): r is Extract<Row, { item: ChatItem }> => r.kind === "message" || r.kind === "event" || r.kind === "inline";
-
 /** The newest row with a message in it: where "new below" counts from once the reader scrolls up. */
-export const newestKey = (rows: readonly Row[]): string => rows.findLast(hasItem)?.key ?? "top";
+export const newestKey = (rows: readonly Row[]): string => rows.findLast((r) => rowItems(r).length > 0)?.key ?? "top";
 
 /**
  * The way back to the newest message while scrolled up from `from` (newestKey then): how many arrived below since,
@@ -386,7 +392,7 @@ export function latestLabel(rows: readonly Row[], from: string | undefined, sent
   if (from === undefined) return undefined;
   const since = (key: string): number => {
     const at = rows.findIndex((r) => r.key === key);
-    return at === -1 ? 0 : rows.slice(at + 1).filter((r) => hasItem(r) && !isMineRow(r)).length;
+    return at === -1 ? 0 : rows.slice(at + 1).flatMap(rowItems).filter((r) => !isMineRow(r)).length;
   };
   if (sentFrom !== undefined && since(sentFrom) === 0) return "Sent";
   const n = since(from);
