@@ -114,6 +114,19 @@ export function projectVar(home: string, projectId: string, name: string, box?: 
   }
 }
 
+/** The project's variables as held, value and kind, for resealing them elsewhere (actions/bot_reseal.ts). Unlike
+ * projectEntries it throws, naming the file, when the file can't be read or a secret can't be opened. */
+export function heldProjectVars(home: string, projectId: string, box?: NodeBoxKey): Map<string, { value: string; secret: boolean }> {
+  if (!plain(projectId)) throw new Error(`bot id ${projectId} has characters a path can't hold`);
+  let file: Opened;
+  try {
+    file = readProject(home, projectId, box);
+  } catch (error) {
+    throw new Error(`cannot read ${PROJECT_DIR}/${projectId}.json: ${(error as Error).message}`);
+  }
+  return new Map(Object.entries(file.vars).map(([name, e]) => [name, { value: e.value, secret: e.secret === true }]));
+}
+
 /** The project's secret variables' values, for masking. */
 export function projectSecrets(home: string, projectId: string): string[] {
   return projectEntries(home, projectId)

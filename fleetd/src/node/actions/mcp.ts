@@ -126,6 +126,18 @@ export function applySecrets(
   return saved;
 }
 
+/** A server's typed secret as this node holds it, for resealing it elsewhere (bot_reseal.ts); undefined when it holds
+ * none. Throws, naming the file, when the file can't be read. */
+export function heldSecret(home: string, scope: McpSecretScope, server: McpServerName, field: McpField, name: string): string | undefined {
+  let file: SecretsFile;
+  try {
+    file = readSecrets(home, scope);
+  } catch (error) {
+    throw new Error(`cannot read ${relative(scope)}: ${ioWhy(error)}`);
+  }
+  return file.servers[server]?.[key(field, name)]?.value;
+}
+
 /** Deletes a project's secrets file, when its project goes. */
 export function forgetSecrets(home: string, projectId: string): void {
   try {
