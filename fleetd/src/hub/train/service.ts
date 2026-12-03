@@ -1757,11 +1757,11 @@ export class Train {
       console.info(`train: ${change.changeId} got the \`hold\` label during its CI; it waits in line, held`);
       this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: HELD }));
     } else {
-      // Its base landed while it was in CI (the PR under a stacked one merged): nothing merges into it. Back in line,
-      // where it is pointed at where that branch went, and tested there (restack.ts).
+      // Its base landed while it was in CI (the PR under a stacked one merged), or that PR closed unmerged: nothing
+      // merges into it. Back in line, where it is pointed at where that branch went and tested there, or held (restack.ts).
       const landed = await landedBase(this, change, pull);
       if (landed === undefined) return false;
-      console.info(`train: ${change.changeId}'s base ${landed.base} landed during its CI; it goes back in line, onto ${landed.onto}`);
+      console.info(`train: ${change.changeId}'s base during its CI: ${landed.why}; it goes back in line`);
       this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(`${landed.why}; it merges into no landed branch`) }));
     }
     return true;

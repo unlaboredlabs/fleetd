@@ -306,7 +306,10 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
     if (hold === PEOPLE || hold === HELD || hold === person.APPROVAL) await person.waits(t, change, pull, hold);
     if (hold !== undefined) continue;
     // Stacked on a PR's branch: once that PR merged, it goes into its base, never into the landed branch.
-    if (await restack(t, change, pull)) {
+    // Held for its base (closed unmerged, or a move GitHub refused): out of the batch, and no pass is spent on it.
+    const restacked = await restack(t, change, pull);
+    if (restacked === "held") continue;
+    if (restacked) {
       settled = true;
       continue;
     }
@@ -780,8 +783,8 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
       why ??= githubWhy(error);
     }
   }
-  // A base that landed while the batch was in CI (the PR under its stacked members merged): nothing merges into it.
-  // Its members go back in line, where each is pointed at where that branch went (restack.ts).
+  // A base that landed while the batch was in CI (the PR under its stacked members merged, or closed unmerged): nothing
+  // merges into it. Its members go back in line, where each is pointed at where that branch went, or held (restack.ts).
   for (const m of why === undefined ? inCi : []) {
     try {
       const p = await t.github.pull(repo, m.change.prNumber);

@@ -229,3 +229,25 @@ test("a stacked PR whose base landed, which GitHub refuses to point at main, is 
   expect(k.change(92).state).toBe("merged");
   expect(git(k.origin, ["ls-tree", "--name-only", "main"]).split("\n")).toEqual(expect.arrayContaining(["core.md", "api.md"]));
 });
+
+test("a stacked PR whose base's PR was closed without merging is held with a line saying so, merges nowhere, and lands once pointed at main", async () => {
+  const k = kit();
+  stacked(k, 101, "fleetd/T101-core", "main", "main", { "core.md": "core\n" });
+  stacked(k, 102, "fleetd/T101-core-2", "fleetd/T101-core", "fleetd/T101-core", { "api.md": "api\n" });
+  // #101's writer closed it (superseded) before #102 was enqueued: #102 waits on no open PR.
+  Object.assign(k.gh.pulls.get(101)!, { state: "closed", merged: false });
+  await k.enqueue(102);
+  expect(k.change(102).after ?? []).toEqual([]);
+  await k.settle(30);
+  const held = k.change(102);
+  expect(held.state).not.toBe("merged");
+  expect(merges(k)).toEqual([]);
+  expect(held.lastError).toStartWith("held: its base fleetd/T101-core is the branch of #101, closed without merging");
+  expect(git(k.origin, ["ls-tree", "--name-only", "fleetd/T101-core"]).split("\n")).not.toContain("api.md");
+  // Its writer points it at main by hand: the hold goes, and it lands there.
+  k.gh.pulls.get(102)!.base = "main";
+  await k.settle(30);
+  expect(k.change(102).state).toBe("merged");
+  expect(k.change(102).lastError ?? "").not.toStartWith("held: its base");
+  expect(git(k.origin, ["ls-tree", "--name-only", "main"]).split("\n")).toEqual(expect.arrayContaining(["core.md", "api.md"]));
+});
