@@ -7,9 +7,15 @@
 // - Lanes: a breaker on the default profile; a second opinion on the bot's second-opinion profile, when one is usable
 //   (else the panel runs without it, and the note says so); a check per second-opinion blocking finding no other lane
 //   found and nothing reproduced.
-// - Never weaker than Standard, and never held for hours: a lane that ends twice without a verdict, or that a usage or
-//   rate limit stops, is dropped for the patch with a note, and a check that can't finish refutes its finding.
+// - A PR merges only once every lane of its panel reported a verdict. A lane whose task ended without one (its
+//   reviewer's computer never started, or it stopped short) starts again as a new task, placed afresh; one a usage or
+//   rate limit stopped starts again once the limit has reset, and that is no try. A lane out of tries (`LANE_TRIES`),
+//   or that can't start at all, holds the PR (an `unrun` row): one plain line on the Change names it and why, its lead
+//   is woken once, and the panel's comment lists only the lanes that reported and names the one that didn't. Enqueued
+//   again by its lead, a held lane starts again; a new head decides its panel afresh. A check that can't finish
+//   refutes its finding, as the reviewer alone would have passed it.
 import type { Database } from "bun:sqlite";
+import { checkAfterMs } from "../usage/state.ts";
 import type { Change } from "../../shared/contracts.ts";
 import type { TrainHost } from "../train/host.ts";
 import type { MergeFile } from "../train/merge_rules.ts";
@@ -31,13 +37,23 @@ import {
   riskOf,
 } from "./panel_rules.ts";
 import { oneLine, reviewPrompt, reviewTitle, unsureLine } from "./rules.ts";
+import type { LimitStop } from "./endings.ts";
 import type { ReviewFinding } from "./verdict_input.ts";
 
-/** How often a lane starts on one patch before it is dropped. */
+/** How often a lane starts on one patch, limits aside, before it holds the PR. */
 export const LANE_TRIES = 2;
 const DAY_MS = 24 * 60 * 60_000;
 /** The most reverts whose files are read for one decision. */
 const REVERTS_READ = 20;
+
+/**
+ * A lane's rows on a patch: its tasks, `panel` (`panel_limited` once a usage or rate limit stopped it), and the row that
+ * holds the PR once the lane can't run, `unrun` (`dropped` before: a lane given up on, which now holds it too).
+ */
+const LANE_ROLES = ["panel", "panel_limited", "unrun", "dropped"];
+const HELD_ROLES = ["unrun", "dropped"];
+/** The Change's line while a lane that couldn't run holds it. */
+export const HELD_PREFIX = "held: ";
 
 /** What the gate gives the panel. */
 export type PanelGate = {
@@ -46,21 +62,44 @@ export type PanelGate = {
   train: Train;
   by: string;
   note(changeId: string, text: string): void;
+  /** The Change's line now. */
+  lastError(changeId: string): string | undefined;
+  wakeLead(change: Change, text: string): Promise<void>;
 };
+
+/** A lane of the panel that didn't report and can't now: why, in words. */
+export type Missing = { lane: ExtraLane; why: string };
 
 /** A patch's panel as decided: its extra lanes, why it runs, and what it runs without. */
 export type PanelRow = { lanes: ExtraLane[]; why: string; note?: string };
 
 /** Where a patch's panel stands. */
 export type PanelState = {
-  /** Every lane reported or was dropped, and every check answered. */
+  /** Every lane reported or is held, and every check answered: its verdict is posted. */
   settled: boolean;
+  /** Every lane reported, and every check answered: only then may the PR merge. */
+  complete: boolean;
+  /** The lanes held: they couldn't run. */
+  missing: Missing[];
   merged: Merged[];
   /** A merged finding that counts blocks the patch. */
   blocks: boolean;
 };
 
 const laneOf = (v: string | null | undefined): Lane => (v === "breaker" || v === "second" || v === "check" ? v : "reviewer");
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const isTask = (id: string) => /^T\d+$/.test(id);
+
+/** The Change's line while `lane` holds it. */
+export const heldLine = (lane: Lane, why: string) =>
+  `${HELD_PREFIX}${LANE_WORDS[lane]} couldn't run (${why}), so this PR doesn't merge until it reports; enqueue it again to start it again`;
+
+/** The panel's lanes that reported, and each that didn't named with why, for its comment's head. */
+export function panelHead(lanes: ExtraLane[], missing: Missing[], why: string, note: string | undefined): string {
+  const listed = ["the reviewer", ...lanes.filter((l) => !missing.some((m) => m.lane === l)).map((l) => LANE_WORDS[l])].join(", ");
+  const unrun = missing.map((m) => `${capital(LANE_WORDS[m.lane])} didn't report (${m.why}): this PR doesn't merge until it does.`);
+  return [`Review panel (${listed}), as ${why}${note ? `. ${note}` : ""}.`, ...unrun].join(" ");
+}
 
 export class Panel {
   /** Each culprit commit's files, read once. */
@@ -71,6 +110,9 @@ export class Panel {
   private get db(): Database {
     return this.g.db;
   }
+
+  /** When each lane task a usage or rate limit stopped may start again. */
+  private readonly limitedUntil = new Map<string, number>();
 
   /** The patch's panel, once decided; undefined for a patch that has none. */
   row(changeId: string, patchId: string): PanelRow | undefined {
@@ -148,11 +190,41 @@ export class Panel {
     return mergeFindings(this.verdicts(changeId, patchId), this.checks());
   }
 
-  /** Whether each lane of the patch's panel bound a verdict to it or was dropped. */
+  /** One lane's rows on the patch, oldest first: its tasks, and the row that holds it. */
+  private laneRows(changeId: string, patchId: string, lane: Lane): { taskId: string; role: string }[] {
+    return this.tasks(changeId, patchId, lane).filter((t) => LANE_ROLES.includes(t.role));
+  }
+
+  /** How a lane stands on the patch: reported (a task of it bound a verdict), held (why), or neither yet. */
+  private standing(changeId: string, patchId: string, lane: Lane): { reported: boolean; held?: string } {
+    const rows = this.laneRows(changeId, patchId, lane);
+    if (rows.some((t) => isTask(t.taskId) && this.bound(t.taskId, patchId))) return { reported: true };
+    if (!rows.some((t) => HELD_ROLES.includes(t.role))) return { reported: false };
+    return { reported: false, held: this.heldWhy(rows.filter((t) => t.role === "panel" || t.role === "dropped")) };
+  }
+
+  /** Why a held lane couldn't run, from its last task's end; a lane that never had one couldn't start. */
+  private heldWhy(tasks: { taskId: string }[]): string {
+    const last = tasks.filter((t) => isTask(t.taskId)).at(-1);
+    if (last === undefined) return "it couldn't start";
+    const t = this.g.host.task(last.taskId);
+    const tries = `${tasks.length} ${tasks.length === 1 ? "try" : "tries"}`;
+    if (t?.state !== "failed") return `${last.taskId} ended without a verdict, ${tries}`;
+    const said = oneLine((t.resultTail ?? "").replace(/^\[[a-z_]+\] /gm, "").trim().split("\n").filter(Boolean).at(-1) ?? "", 200);
+    return said ? `${last.taskId} failed: ${said}` : `${last.taskId} failed, ${tries}`;
+  }
+
+  /** Why a lane that just failed to start holds the PR: its last task's end, or that it couldn't start at all. */
+  private notStarted(changeId: string, patchId: string, lane: Lane): string {
+    const tasks = this.laneRows(changeId, patchId, lane).filter((t) => t.role === "panel" && isTask(t.taskId));
+    return tasks.length > 0 ? this.heldWhy(tasks) : "it couldn't start";
+  }
+
+  /** Whether each lane of the patch's panel bound a verdict to it; a held lane didn't. */
   private reported(changeId: string, patchId: string): boolean {
     const row = this.row(changeId, patchId);
     if (!row) return false;
-    return row.lanes.every((lane) => this.tasks(changeId, patchId, lane).some((t) => t.role === "dropped" || (t.role === "panel" && this.bound(t.taskId, patchId))));
+    return row.lanes.every((lane) => this.standing(changeId, patchId, lane).reported);
   }
 
   /** Where the patch's panel stands; undefined for a patch with none. */
@@ -160,12 +232,16 @@ export class Panel {
     const row = this.row(changeId, patchId);
     if (!row) return undefined;
     const merged = this.merged(changeId, patchId);
-    const lanesIn = row.lanes.every((lane) => {
-      const tasks = this.tasks(changeId, patchId, lane).filter((t) => t.role === "panel" || t.role === "dropped");
-      return tasks.some((t) => t.role === "dropped" || this.bound(t.taskId, patchId)) || tasks.length === 0;
-    });
-    const settled = lanesIn && needsCheck(merged).length === 0;
-    return { settled, merged, blocks: merged.some((m) => m.counts) };
+    const missing: Missing[] = [];
+    let concluded = true;
+    for (const lane of row.lanes) {
+      const s = this.standing(changeId, patchId, lane);
+      if (s.reported) continue;
+      if (s.held !== undefined) missing.push({ lane, why: s.held });
+      else concluded = false;
+    }
+    const checked = needsCheck(merged).length === 0;
+    return { settled: concluded && checked, complete: concluded && missing.length === 0 && checked, missing, merged, blocks: merged.some((m) => m.counts) };
   }
 
   /**
@@ -180,8 +256,9 @@ export class Panel {
     let lanes: ExtraLane[];
     let why: string | undefined;
     const resolvedHere = this.db.query("SELECT 1 FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND role = 'resolved' LIMIT 1").get(change.changeId, patchId) !== null;
-    // An earlier head's panel counts only once each of its lanes reported or was dropped: one the writer's push
-    // overtook (its lanes superseded before they reported) never reviewed anything, so this head is decided afresh.
+    // An earlier head's panel counts only once each of its lanes reported: one the writer's push overtook (its lanes
+    // superseded before they reported), or a lane that couldn't run, never reviewed anything, so this head is decided
+    // afresh.
     const later = earlier !== undefined && earlier !== null && !resolvedHere && this.reported(change.changeId, earlier.patch_id);
     if (later) {
       // A later head: only the lanes whose own finding blocked look again, at what changed.
@@ -209,7 +286,10 @@ export class Panel {
       .run(change.changeId, patchId, lanes.join(","), why, note ?? null);
     this.g.note(change.changeId, `review panel: ${lanes.map((l) => LANE_WORDS[l]).join(" and ")} beside the reviewer, as ${why}${note ? `; ${note}` : ""}`);
     for (const lane of lanes) {
-      if (!(await this.spawn(change, patchId, lane, reviewedSha, second?.profile))) this.dropLane(change, patchId, lane, "it couldn't start");
+      // One that fails to start starts again at once, placed afresh; failing again, it holds the PR.
+      if (await this.spawn(change, patchId, lane, reviewedSha, second?.profile)) continue;
+      if (await this.spawn(change, patchId, lane, reviewedSha, second?.profile)) continue;
+      await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
     }
   }
 
@@ -311,6 +391,12 @@ export class Panel {
     }
     if (task.state === "failed") {
       this.g.note(change.changeId, `review panel: ${LANE_WORDS[lane]} ${task.taskId} failed to start: ${task.resultTail ?? ""}`);
+      // A lane's counts as a try, and its end says why the lane holds the PR if it can't start again.
+      if (lane !== "check" && task.taskId !== "") {
+        this.db
+          .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane) VALUES (?1, ?2, 'panel', ?3, ?4)")
+          .run(task.taskId, change.changeId, patchId, lane);
+      }
       return false;
     }
     this.db
@@ -320,25 +406,36 @@ export class Panel {
   }
 
   /**
-   * Moves the patch's panel on: a lane that ended without a verdict starts again once, then is dropped; each blocking
-   * finding that needs a check gets one.
+   * Moves the patch's panel on: a lane whose task ended without a verdict starts again as a new task, once, then holds
+   * the PR; one a usage or rate limit stopped starts again once the limit has reset, no try. Each blocking finding that
+   * needs a check gets one.
    */
   async advance(change: Change, patchId: string): Promise<void> {
     const row = this.row(change.changeId, patchId);
     if (!row) return;
     for (const lane of row.lanes) {
-      const tasks = this.tasks(change.changeId, patchId, lane).filter((t) => t.role === "panel" || t.role === "dropped");
-      if (tasks.some((t) => t.role === "dropped" || this.bound(t.taskId, patchId) || this.live(t.taskId))) continue;
-      if (tasks.length >= LANE_TRIES) {
-        this.drop(change, tasks.at(-1)!.taskId, lane, `it ended without a verdict ${tasks.length} times`);
+      const rows = this.laneRows(change.changeId, patchId, lane);
+      // Held: it stays so until its lead enqueues it again or a new head comes.
+      if (rows.some((t) => HELD_ROLES.includes(t.role))) continue;
+      const tasks = rows.filter((t) => t.role === "panel" || t.role === "panel_limited");
+      if (tasks.some((t) => this.bound(t.taskId, patchId) || this.live(t.taskId))) continue;
+      const last = tasks.at(-1);
+      if (last === undefined) continue;
+      if (last.role === "panel_limited") {
+        if (this.g.train.nowMs() < (this.limitedUntil.get(last.taskId) ?? 0)) continue;
+      } else if (tasks.filter((t) => t.role === "panel").length >= LANE_TRIES) {
+        await this.hold(change, patchId, lane, this.heldWhy(tasks.filter((t) => t.role === "panel")));
         continue;
       }
+      // Started again as a new task, which its placement puts where it can run.
       const reviewed = this.reviewedBefore(change.changeId, patchId);
       const started = await this.spawn(change, patchId, lane, reviewed, this.g.host.secondOpinion?.(change.projectRef)?.profile);
-      // One that can't start again is dropped, so it never holds the PR.
-      if (!started) this.dropLane(change, patchId, lane, "it couldn't start again");
+      if (!started) await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
     }
     for (const m of needsCheck(this.merged(change.changeId, patchId))) await this.check(change, patchId, m);
+    // A held lane's line stays the Change's over another lane's note since (a limit's): it is why the PR doesn't merge.
+    const held = this.state(change.changeId, patchId)?.missing[0];
+    if (held !== undefined && this.g.lastError(change.changeId)?.startsWith("review panel: ")) this.g.note(change.changeId, heldLine(held.lane, held.why));
   }
 
   /** The head the Change's last review before this patch reviewed, for a delta. */
@@ -392,26 +489,62 @@ export class Panel {
     this.answer(row.task_id, row.n, blocking > 0 ? "upheld" : "refuted", oneLine(summary, 300));
   }
 
-  /** A lane task ended without a verdict: a usage or rate limit drops its lane at once; else `advance` starts it again. */
-  ended(change: Change, patchId: string, taskId: string, lane: Lane, limited: boolean): void {
+  /**
+   * A lane task ended without a verdict: one a usage or rate limit stopped starts again once it has reset, and is no
+   * try; else `advance` starts it again or holds the PR. A check's refutes its finding.
+   */
+  ended(change: Change, patchId: string, taskId: string, lane: Lane, limit: LimitStop | undefined): void {
     if (lane === "check") {
       const row = this.db.query<{ task_id: string; n: number }, [string]>("SELECT task_id, n FROM review_checks WHERE check_task = ?1").get(taskId);
-      if (row) this.answer(row.task_id, row.n, "refuted", limited ? "a usage limit stopped its check" : "its check ended without an answer");
+      if (row) this.answer(row.task_id, row.n, "refuted", limit ? "a usage limit stopped its check" : "its check ended without an answer");
       return;
     }
-    if (limited) this.drop(change, taskId, lane, "a usage or rate limit stopped it");
+    if (!limit) return;
+    this.db.query("UPDATE review_tasks SET role = 'panel_limited' WHERE task_id = ?1 AND role = 'panel'").run(taskId);
+    const limited = this.tasks(change.changeId, patchId, lane).filter((t) => t.role === "panel_limited").length;
+    const at = limit.resetMs ?? this.g.train.nowMs() + checkAfterMs(limited - 1);
+    this.limitedUntil.set(taskId, at);
+    this.g.note(change.changeId, `review panel: ${LANE_WORDS[lane]} ${taskId} was stopped by a usage or rate limit; it starts again at ${new Date(at).toISOString()}, and the PR waits for it`);
   }
 
-  private drop(change: Change, taskId: string, lane: Lane, why: string): void {
-    this.db.query("UPDATE review_tasks SET role = 'dropped' WHERE task_id = ?1").run(taskId);
-    this.g.note(change.changeId, `review panel: ${LANE_WORDS[lane]} dropped for this head, as ${why}; the reviewer's verdict stands alone for it`);
+  /** A lane that can't run holds the PR, by a row of its own: its line once on the Change, and its lead woken once. */
+  private async hold(change: Change, patchId: string, lane: Lane, why: string): Promise<void> {
+    const id = `unrun:${change.changeId}:${patchId}:${lane}`;
+    const first = this.db.query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane) VALUES (?1, ?2, 'unrun', ?3, ?4)").run(id, change.changeId, patchId, lane).changes === 1;
+    if (!first) return;
+    const line = heldLine(lane, why);
+    this.g.note(change.changeId, line);
+    try {
+      await this.g.wakeLead(change, line);
+    } catch (error) {
+      console.warn(`reviews: the lead of ${change.changeId} not woken for its held panel: ${(error as Error).message}`);
+    }
   }
 
-  /** A lane that never started is dropped by a row of its own, so the patch settles. */
-  private dropLane(change: Change, patchId: string, lane: Lane, why: string): void {
-    const id = `dropped:${change.changeId}:${patchId}:${lane}`;
-    this.db.query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane) VALUES (?1, ?2, 'dropped', ?3, ?4)").run(id, change.changeId, patchId, lane);
-    this.g.note(change.changeId, `review panel: ${LANE_WORDS[lane]} dropped for this head, as ${why}; the reviewer's verdict stands alone for it`);
+  /**
+   * Its lead enqueued the Change again while a lane of the patch's panel holds it: each held lane starts again, as a
+   * new task, with its tries counted afresh (one that never had a task too); still unable to start, it holds the PR
+   * again. False when no lane holds it.
+   */
+  async retryHeld(change: Change, patchId: string): Promise<boolean> {
+    const row = this.row(change.changeId, patchId);
+    if (!row) return false;
+    const held = row.lanes.filter((lane) => {
+      const s = this.standing(change.changeId, patchId, lane);
+      return !s.reported && s.held !== undefined;
+    });
+    if (held.length === 0) return false;
+    for (const lane of held) {
+      // Its hold row goes, so failing again holds the PR again, saying so; its tasks count no more.
+      for (const t of this.laneRows(change.changeId, patchId, lane)) {
+        if (t.role === "unrun") this.db.query("DELETE FROM review_tasks WHERE task_id = ?1").run(t.taskId);
+        else this.db.query("UPDATE review_tasks SET role = 'resolved' WHERE task_id = ?1").run(t.taskId);
+      }
+      const reviewed = this.reviewedBefore(change.changeId, patchId);
+      const started = await this.spawn(change, patchId, lane, reviewed, this.g.host.secondOpinion?.(change.projectRef)?.profile);
+      if (!started) await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
+    }
+    return true;
   }
 
   /** The lead resolved the patch's findings: its panel starts afresh with the next reviewer. */
