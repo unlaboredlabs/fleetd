@@ -14,7 +14,7 @@ import Svg, { Defs, FeGaussianBlur, Filter, G, Path, type GProps, type PathProps
 import { advanceRig, BOT_BODIES, CROP, DIMMED, REACH, drawnAt, frameOf, LARGE, moment, newRig, paintOf, setRigState, shapeOf, type BotState, type Frame, type Rig } from "../desktop";
 import { drawEveryMs, drawStep } from "../beingDraw";
 import { useTheme } from "../theme";
-import { bringToLife, type Life } from "./beingLife";
+import { bringToLife, useAppShown, type Life } from "./beingLife";
 import { useReduceMotion } from "./motion";
 
 const AnimatedG = Animated.createAnimatedComponent(G);
@@ -36,9 +36,10 @@ export function Being({ state, size, color, shape }: { state: BotState; size: nu
   // small-size rules go by the size its body is drawn at, its life on its own by its box.
   const [first] = useState(() => newRig(state, drawnAt(size), Math.floor(Math.random() * 2 ** 31), size >= LARGE));
   // Its glow is a Gaussian blur through Core Image each time the bot is drawn, even while it's dark: drawn only while
-  // it's lit (a bot that needs you), as the frames say.
+  // it's lit (a bot that needs you), as the frames say, and not on the app's first frame (beingLife.ts).
   const [lit, setLit] = useState(() => first.glow && frameOf(first).glow > GLOW_LIT);
-  const glow = first.glow && lit;
+  const shown = useAppShown();
+  const glow = first.glow && lit && shown;
   const litNow = useSharedValue(lit);
   const rig = useSharedValue<Rig>(first);
   const frame = useSharedValue<Frame>(frameOf(first));

@@ -4,8 +4,10 @@
 // bot on screen its moment (a blink or a glance) every 1.6 to 3.6 s, never the same one twice running. A state change
 // wakes a bot while its springs settle. Nothing moves while the app is in the background, for a bot off screen or
 // under another screen, or with Reduce Motion once its change has settled; a sleeping bot's clock stops, so it wakes
-// where it was. None moves before the app's first screen is up (appShown): each drawing of a bot is rastered on iOS's
-// main thread, a lit one's glow blurred through Core Image, and as the app starts that thread is drawing its first frame.
+// where it was. None moves before the app's first screen is up (appShown), and none glows (useAppShown): each drawing
+// of a bot is rastered on iOS's main thread, a lit one's glow blurred through Core Image, and as the app starts that
+// thread is drawing its first frame.
+import { useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import { listRest, random } from "../desktop";
 
@@ -41,8 +43,9 @@ let conductor: ReturnType<typeof setTimeout> | undefined;
 let looker: ReturnType<typeof setInterval> | undefined;
 let last: Member | undefined;
 
-/** The app's first screen is on screen (App.tsx): until then the bots hold their first pose. */
+/** The app's first screen is on screen (App.tsx): until then the bots hold their first pose, unlit. */
 let shown = false;
+const onShown = new Set<() => void>();
 
 const active = (): boolean => AppState.currentState === "active";
 const live = (m: Member): boolean => !m.calm() && (m.solo || !m.idle());
@@ -105,7 +108,16 @@ export const appShown = (): void => {
   if (shown) return;
   shown = true;
   for (const m of members) update(m);
+  for (const f of onShown) f();
 };
+
+const watchShown = (f: () => void): (() => void) => {
+  onShown.add(f);
+  return () => onShown.delete(f);
+};
+
+/** Whether the app's first screen is up: a lit bot glows from then. */
+export const useAppShown = (): boolean => useSyncExternalStore(watchShown, () => shown);
 
 export interface Life {
   /** Its state changed: it moves while its springs settle, and on if the new state is live. */

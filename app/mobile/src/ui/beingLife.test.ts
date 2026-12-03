@@ -47,3 +47,8 @@ it("the app says its first screen is up as the splash goes", () => {
   const first = app.slice(app.indexOf("const firstScreen = "), app.indexOf("setTimeout(firstScreen"));
   expect(first).toMatch(/SplashScreen\.hide\(\);[\s\S]*appShown\(\);/u);
 });
+
+it("a bot glows only once the first screen is up", () => {
+  const being = readFileSync(join(import.meta.dirname, "Being.tsx"), "utf8");
+  expect(being).toMatch(/const shown = useAppShown\(\);\s*const glow = first\.glow && lit && shown;/u);
+});
