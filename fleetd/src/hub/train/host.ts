@@ -82,6 +82,11 @@ export interface TrainHost {
    * project's work off the train (it is looked at again on the next pass). Absent: it has no checkout left.
    */
   projectRemoved?(projectRef: ProjectRef): boolean;
+  /**
+   * Why the workspace's train holds: the workspace moved to fleetd cloud (or is moving), where its trains run now, so
+   * this one touches no PR, label or branch on GitHub (transfer/move.ts `moveHold`). Undefined, or absent: it runs.
+   */
+  moved?(): string | undefined;
   /** Whether the project is archived (its lead stopped, its chat read-only): its repo's train moves to a live bot. Absent: never. */
   projectArchived?(projectRef: ProjectRef): boolean;
   /** The project's repos on GitHub, each `owner/name` lowercased, with the node checkout holding its files. */

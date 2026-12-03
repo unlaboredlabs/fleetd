@@ -269,6 +269,10 @@ export class HubHost implements TrainHost {
     }
   }
 
+  moved(): string | undefined {
+    return this.hub.peek<{ hold(): string | undefined }>("hub_move")?.hold();
+  }
+
   projectArchived(r: ProjectRef): boolean {
     try {
       return archived(this.hub.db.conn, r);

@@ -7,6 +7,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { leadWiring } from "../src/hub/leads/ports.ts";
+import { HubHost } from "../src/hub/train/hub_host.ts";
 import { start as startMove } from "../src/hub/transfer/loops.ts";
 import { FAILED_FILE, MOVE_FILE, Mover, mover, type MoveDeps } from "../src/hub/transfer/move.ts";
 import { checkExport, exportKey } from "../src/hub/transfer/import.ts";
@@ -323,6 +324,18 @@ test("Undo lifts the pause: leads, agents and automations run here again", async
   await Bun.sleep(5);
   expect(cleared).toBe(true);
   expect(hooks.moved?.()).toBeUndefined();
+  expect(new HubHost(k.o.hub).moved()).toBeUndefined();
+});
+
+test("a moved workspace's merge train holds: its host says why, and runs again once the move is undone", async () => {
+  const k = await kit();
+  const host = new HubHost(k.o.hub);
+  expect(host.moved()).toBeUndefined();
+  start(k);
+  await until(k, ended);
+  expect(host.moved()).toBe("this workspace moved to fleetd cloud (acme)");
+  await k.o.call(k.o.device().caller, "hub_move_resume");
+  expect(host.moved()).toBeUndefined();
 });
 
 test("a moved workspace's automations skip their runs, saying why", async () => {
