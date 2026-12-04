@@ -67,6 +67,11 @@ test("well-known key shapes are masked, and a JSON line stays JSON", () => {
       JSON.stringify([{ type: "text", text: JSON.stringify({ result: `line one\n${key}` }) }]),
       // A command the lead typed that prints an escape before it.
       `printf 'A=1\\n${key}\\n' > .env`,
+      // Coloured output: a colour code just before it, and the same output as JSON text, and a control character.
+      `token: \x1b[1;32m${key}\x1b[0m`,
+      JSON.stringify({ out: `\x1b[33m${key}\x1b[0m` }),
+      JSON.stringify({ out: `\x01${key}` }),
+      `printf '\\033[32m${key}\\e[0m'`,
     ];
     for (const out of [`.env:\nA=1\n${key}\n`, `     1\t${key}`, `"${key}"`, ...nested]) {
       const masked = maskKeyShapes(JSON.stringify({ out }));

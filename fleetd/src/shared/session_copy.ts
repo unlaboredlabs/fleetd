@@ -14,9 +14,10 @@ export const SESSION_COPY_PIECE = 4 * 1024 * 1024;
 /** What a credential's text is replaced with in a copy. */
 export const KEY_HIDDEN = "[key hidden]";
 
-/** Where a key shape starts: after a character no word holds, or after an escape (`\n`, `\t`, …) left in text that
- * was JSON itself (a tool's JSON answer, an API's body, a command that prints `\n`), however deep. */
-const KEY_START = String.raw`(?:(?<![A-Za-z0-9_])|(?<=\\[nrtbf]))`;
+/** Where a key shape starts: after a character no word holds; after an escape (`\n`, `\t`, `\u0001`, …) left in text
+ * that was JSON itself (a tool's JSON answer, an API's body, a command that prints `\n`), however deep; or after a
+ * terminal's colour code (`ESC[1;32m`, its ESC as it is or escaped), as coloured output puts one before a key. */
+const KEY_START = String.raw`(?:(?<![A-Za-z0-9_])|(?<=\\[nrtbf])|(?<=\\u[0-9A-Fa-f]{4})|(?<=(?:\x1b|\\u001[bB]|\\x1[bB]|\\033|\\e)\[[0-9;?]*[A-Za-z]))`;
 
 /**
  * Well-known credential shapes, masked in a copy whoever's they are: what the node knows as a secret is masked by its
