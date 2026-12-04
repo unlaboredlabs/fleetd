@@ -188,6 +188,29 @@ test("a run whose hosted sandbox didn't come up resumes in its thread, its send 
   k.hub.shutdown.abort();
 });
 
+test("a turn the model declined ends the task with a plain line for its lead, and its lead's message continues it in its thread", async () => {
+  const k = tasksKit();
+  void k.t.run();
+  await k.spawn("Explain it");
+  k.ports.runs.set("s1", "r1");
+  // As the node reports it, from the stream's stop reason `refusal` (claude's own words are an API error's).
+  k.thread("thread.failed", "s1", {
+    runId: "r1",
+    endCause: "failed",
+    error: { class: "refused", message: 'API Error: Claude Opus 5.5\'s safeguards flagged this message. {"type":"error","error":{"type":"invalid_request_error"}}', apiStatus: 400 },
+  });
+  await until(() => k.t.get("T1")?.state === "failed");
+  const tail = k.t.get("T1")?.result?.tail ?? "";
+  expect(tail).toContain("Not resumed automatically: the model declined to answer its last turn, so fleetd dropped that turn from its conversation (its brief stays).");
+  expect(tail).not.toMatch(/[{}]|API Error/);
+  await k.t.message(k.lead, "T1", "skip that part and go on with the rest");
+  await until(() => k.t.get("T1")?.state === "running");
+  expect(k.ports.sends.at(-1)?.thread).toEqual({ machineId: "lab-a", threadId: "s1" });
+  expect(k.ports.sends.at(-1)?.message.endsWith("skip that part and go on with the rest")).toBe(true);
+  expect(k.ports.launches).toHaveLength(1);
+  k.hub.shutdown.abort();
+});
+
 test("a message continues an ended task in its thread; a running one is steered; a cancelled one refuses", async () => {
   const k = tasksKit();
   void k.t.run();

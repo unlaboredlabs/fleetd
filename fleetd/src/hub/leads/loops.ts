@@ -28,7 +28,7 @@ import { wakes } from "../wakes/index.ts";
 import { registerLeadCalls as leadCallsOfLeads } from "./calls.ts";
 import { backLine, skippedLine } from "../../node/mcp_reach.ts";
 import type { McpStartChange } from "../../shared/sessions.ts";
-import { end, notStartedLine, signedOutLine } from "./cut_off.ts";
+import { DECLINED_LINE, end, notStartedLine, signedOutLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
 import { leadWiring } from "./ports.ts";
 import type { StoredLead } from "./stored.ts";
@@ -263,6 +263,12 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       const account = thread ? accounts(hub).threadAccount(found.project.machineId, thread) : undefined;
       const loginFile = account ? undefined : executors(hub).cachedRunner(found.project.machineId)?.loginFile;
       chat(hub).add(found.project, { author: "system", text: signedOutLine(account, found.project.machineId, loginFile), source: `lead_auth:${found.end.runId ?? e.seq}` });
+      return;
+    }
+    // The model declined the turn: its node dropped it from the lead's conversation (runner/host/refused.ts), and the
+    // person's next message is answered. No wake, which would be declined the same way.
+    if (found.end.kind === "declined") {
+      chat(hub).add(found.project, { author: "system", text: DECLINED_LINE, source: `lead_declined:${found.end.runId ?? e.seq}` });
       return;
     }
     if (found.end.kind === "own") {

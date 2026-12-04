@@ -19,6 +19,9 @@ export type FailureEvidence = {
   terminalReason?: string;
   /** The result's `startup_failure_reason` (claude refused to start the turn: org pin, gateway sign-in, …). */
   startupFailureReason?: string;
+  /** The model declined to answer the turn (the API's stop reason `refusal`): the API's category for it, "" when it
+   * named none. */
+  refusal?: string;
   /** The latest `rate_limit_event` of the session. */
   rateLimit?: RateLimit;
   /** Set when the process ended without a result. */
@@ -66,7 +69,7 @@ const CONTEXT_FULL = /prompt is too long|context (?:window|length)|maximum conte
  * reports as Interrupted. */
 export function classify(e: FailureEvidence): RunFailure | undefined {
   if (e.terminalReason?.startsWith("aborted")) return undefined;
-  const failed = e.isError || e.assistantError !== undefined || e.startupFailureReason !== undefined || e.exit !== undefined;
+  const failed = e.isError || e.assistantError !== undefined || e.startupFailureReason !== undefined || e.exit !== undefined || e.refusal !== undefined;
   if (!failed) return undefined;
   const stderr = e.exit && !e.stderr ? e.exit.stderr_tail : e.stderr;
   const [cls, reset] = decide(e, stderr);
@@ -103,6 +106,8 @@ function decide(e: FailureEvidence, stderr: string): [FailureClass, number | und
   const reason = e.terminalReason;
   const text = e.text;
   if (e.startupFailureReason !== undefined) return [startupClass(e.startupFailureReason), undefined];
+  // Read from the stream's stop reason, never from claude's words: its synthetic error says `invalid_request`.
+  if (e.refusal !== undefined) return ["refused", undefined];
   if (error === "model_not_found") return ["invalid_request", undefined];
   const limit = gatewayLimit(text, now);
   if (limit) {

@@ -514,6 +514,9 @@ export type FailureClass =
   | "process_exited"
   /** The agent's hosted sandbox didn't come up, so its claude never started. */
   | "sandbox"
+  /** The model declined to answer the turn (the API's stop reason `refusal`): the node drops that turn from the
+   * session's conversation before its next turn, which the same request would be refused again in. */
+  | "refused"
   | "other";
 
 export type RunFailure = {

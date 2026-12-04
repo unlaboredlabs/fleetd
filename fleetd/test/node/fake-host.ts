@@ -2,7 +2,8 @@
 // <session id> -- <program> <args…>`. It registers in <dir> (host.json), serves <dir>/sock with the host's lines
 // ({"seq","event"} out, {"ack"} / {"command"} / "stop" in), and plays a claude that answers each Send with one run:
 // RunStarted, an AssistantText "ok: <text>", RunEnded Completed. A Send whose text holds `ask:` asks permission for
-// Bash first and ends its run once answered; one with `auth:` fails as a refused login; one with `print:<NAME>` runs a
+// Bash first and ends its run once answered; one with `auth:` fails as a refused login; one with `declined:` as
+// a turn the model declined, and so does every later one of this claude; one with `print:<NAME>` runs a
 // command that prints that variable whole and line by line (as `env | cut -d= -f1` does), one with `pieces:<NAME>` one
 // that prints only pieces of its lines (`cut -c1-40`, `cut -c11-34`, its lines joined and cut), each files it in
 // claude's own conversation file as claude would, and answers with what it printed; one with `stream:<A>,<B>` streams those
@@ -40,6 +41,9 @@ const emit = (event: unknown) => {
 };
 let waiting: { run: string; text: string } | undefined;
 const queued: { run: string; text: string }[] = [];
+// A turn the model declined (`declined:`): this claude holds the refused request, so it is refused again on every later
+// turn, as claude is, until it exits.
+let declined = false;
 const armed: string[] = [];
 let woke: Timer | undefined;
 const answer = (run: string, text: string) => {
@@ -118,6 +122,11 @@ Bun.listen({
           }
           if (text.includes("auth:")) {
             emit({ RunEnded: { run_id, outcome: { Failed: { class: "auth", message: "Failed to authenticate. API Error: 401 OAuth token has expired.\nmore", retries: 0 } }, usage: null } });
+            continue;
+          }
+          if (text.includes("declined:") || declined) {
+            declined = true;
+            emit({ RunEnded: { run_id, outcome: { Failed: { class: "refused", message: "API Error: the model declined to answer this request.", apiStatus: 400, retries: 0 } }, usage: null } });
             continue;
           }
           if (text.includes("refuse-model:") && model !== "claude-opus-5-5") {

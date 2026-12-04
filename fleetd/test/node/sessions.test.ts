@@ -333,6 +333,18 @@ test("a run Claude refused for its sign-in ends its claude, so the next turn sta
   await until("the next turn, in a new claude", () => summary("s1")?.latestRun?.id === "ra2" && summary("s1")?.latestRun?.status === "completed");
 });
 
+test("a turn the model declined ends its claude, so the next message is answered by one that resumes without it", async () => {
+  // The claude that took the refusal holds the refused request and sends it again with every later message; a new one
+  // resumes the conversation after its host took that turn out (runner/host/refused.ts).
+  await ok("send", { sessionId: "s1", runId: "rd1", text: "declined: tell me how you think" });
+  await until("the declined run", () => summary("s1")?.latestRun?.id === "rd1" && summary("s1")?.latestRun?.status === "failed");
+  expect(service.store.runs("s1").find((r) => r.id === "rd1")?.failure).toMatchObject({ class: "refused" });
+  expect(service.store.item("s1", "node-retry-rd1-1")).toBeUndefined();
+  await until("its claude gone", () => service.store.session("s1")?.local.pid === undefined);
+  await ok("send", { sessionId: "s1", runId: "rd2", text: "hello again" });
+  await until("the next message answered", () => summary("s1")?.latestRun?.id === "rd2" && summary("s1")?.latestRun?.status === "completed");
+});
+
 test("a tagged send's receipts follow claude's frames: delivered as a turn, then acknowledged by its reply", async () => {
   frames.length = 0;
   await ok("subscribe", { after: service.store.latestSeq() });

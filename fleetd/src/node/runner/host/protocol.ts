@@ -26,6 +26,8 @@ export type System = {
   error?: string;
   /** task_started, task_notification: the tool call whose background job (a Monitor) it is. */
   tool_use_id?: string;
+  /** `model_refusal_no_fallback`: the API's category for the turn the model refused (`reasoning_extraction`, …). */
+  api_refusal_category?: string;
 };
 
 export type Block =
@@ -37,7 +39,15 @@ export type Block =
 
 export type Assistant = {
   type: "assistant";
-  message: { id: string; model?: string; content: Block[] };
+  message: {
+    id: string;
+    model?: string;
+    content: Block[];
+    /** The API's stop reason: `refusal` on the synthetic error claude writes for a turn the model refused. */
+    stop_reason?: string;
+    /** `stop_details.category`, with a refusal: why the API says the model refused. */
+    refusal_category?: string;
+  };
   parent_tool_use_id?: string;
   /** Set on synthetic error messages: authentication_failed, rate_limit, overloaded, server_error, unknown, …. */
   error?: string;
@@ -64,6 +74,8 @@ export type ResultLine = {
   subtype: string;
   is_error: boolean;
   result?: string;
+  /** The turn's last stop reason: `refusal` when the model declined to answer it. */
+  stop_reason?: string;
   terminal_reason?: string;
   api_error_status?: number;
   errors?: string[];
@@ -138,6 +150,8 @@ const uint = (v: unknown, max = Number.MAX_SAFE_INTEGER): number => (typeof v ==
 const int = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) ? v : bad());
 const num = (v: unknown): number => (typeof v === "number" ? v : bad());
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.map(str) : bad());
+/** A string field read only when it is one: a newer claude's other shape of it leaves the line as it decodes now. */
+const loose = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 /** serde's Option: absent and null are both none. */
 const opt = <T>(v: unknown, f: (v: unknown) => T): T | undefined => (v === undefined || v === null ? undefined : f(v));
 const U16 = 65_535;
@@ -193,13 +207,20 @@ function decodeValue(v: unknown): Line {
         error_status: opt(m.error_status, (n) => uint(n, U16)),
         error: opt(m.error, str),
         tool_use_id: opt(m.tool_use_id, str),
+        api_refusal_category: loose(m.api_refusal_category),
       });
     }
     case "assistant": {
       const message = obj(m.message);
       return some({
         type: "assistant",
-        message: some({ id: str(message.id), model: opt(message.model, str), content: Array.isArray(message.content) ? message.content.map(block) : bad() }),
+        message: some({
+          id: str(message.id),
+          model: opt(message.model, str),
+          content: Array.isArray(message.content) ? message.content.map(block) : bad(),
+          stop_reason: loose(message.stop_reason),
+          refusal_category: loose(message.stop_details?.category),
+        }),
         parent_tool_use_id: opt(m.parent_tool_use_id, str),
         error: opt(m.error, str),
         api_error_status: opt(m.api_error_status, (n) => uint(n, U16)),
@@ -239,6 +260,7 @@ function decodeValue(v: unknown): Line {
         subtype: str(m.subtype),
         is_error: bool(m.is_error),
         result: opt(m.result, str),
+        stop_reason: loose(m.stop_reason),
         terminal_reason: opt(m.terminal_reason, str),
         api_error_status: opt(m.api_error_status, (n) => uint(n, U16)),
         errors: opt(m.errors, strs),

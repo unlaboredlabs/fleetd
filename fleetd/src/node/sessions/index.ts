@@ -2141,6 +2141,12 @@ export class SessionService {
       // account again (one reconnected meanwhile), as an idle one goes.
       live.closing = true;
       live.link.send(shutdown(REAP_GRACE_MS));
+    } else if (typeof outcome === "object" && "Failed" in outcome && outcome.Failed.class === "refused") {
+      // The model declined the turn, and this claude holds the refused request: it would send it again with every
+      // later message. It goes, so the next message resumes the conversation without that turn (runner/host/refused.ts).
+      console.warn(`${nowIso()} WARN the model refused a turn; its claude closes so the next message resumes without it {"sessionId":"${id}","runId":"${runId}"}`);
+      live.closing = true;
+      live.link.send(shutdown(REAP_GRACE_MS));
     } else if (typeof outcome === "object" && "Completed" in outcome) this.#healthChanged((h) => h.runCompleted());
     const cause = live.ending ?? (this.#stopping ? ({ kind: "node_stopping" } as const) : undefined);
     live.ending = undefined;

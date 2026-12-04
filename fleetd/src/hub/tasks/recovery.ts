@@ -40,6 +40,9 @@ export type Kind =
   | "NoSandbox"
   /** Stopped for a steer that then never ran: it goes on at once, using none of the budget. */
   | "Cut"
+  /** The model declined to answer its turn (the API's stop reason `refusal`): its node dropped that turn from the
+   * conversation, but a note to continue could ask the same again, so its lead decides. */
+  | "Declined"
   /** A failure a resume doesn't fix. */
   | "Fatal"
   /** Not a death: someone stopped it, or nothing says otherwise. */
@@ -89,6 +92,7 @@ export function apiWords(klass: string, message: string): string | undefined {
   if (klass === "overloaded" || /\bAPI Error: 529\b|overloaded_error/i.test(message)) return /\bAPI Error: 5(?!29)\d\d\b/.test(message) ? "Claude's API failed" : "Claude was overloaded";
   if (klass === "rate_limit" || /\bAPI Error: 429\b|rate_limit_error/i.test(message)) return "Claude's rate limit was reached";
   if (klass === "network") return "Claude couldn't be reached";
+  if (klass === "refused") return "the model declined to answer its last turn, so fleetd dropped that turn from its conversation (its brief stays)";
   return undefined;
 }
 
@@ -108,7 +112,9 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
         ? ["Unreachable", "failed"]
         : klass === "sandbox"
           ? ["NoSandbox", "failed"]
-          : ["Fatal", "failed"];
+          : klass === "refused"
+            ? ["Declined", "failed"]
+            : ["Fatal", "failed"];
   // The node's own words for its stop and its restart are the node going away whatever else the event says.
   const nodeEnd =
     reported === "node_stopping" || reported === "node_restarted"
@@ -235,6 +241,9 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
       else if (streak === 2) delay = 60 * MINUTE_MS;
       else return { kind: "escalate", why: `${d.text} (${streak} times in a row)` };
       break;
+    // Its next message resumes it without that turn: one of its lead's, which can ask otherwise.
+    case "Declined":
+      return { kind: "escalate", why: d.text };
     default:
       return { kind: "escalate", why: `${d.text}, which resuming won't fix` };
   }
