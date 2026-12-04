@@ -137,12 +137,13 @@ test("an agent's session isn't copied, and an unknown one is not_found", async (
 test("a thinking block holding one of the session's secrets goes whole, as its masked text would fail its signature", async () => {
   const thinking = (text: string, signature: string) =>
     `${JSON.stringify({ type: "assistant", sessionId: LEAD, message: { role: "assistant", content: [{ type: "thinking", thinking: text, signature }] } })}\n`;
-  writeFileSync(fileOf(LEAD), line("deploy it") + thinking(`I'll pass ${TOKEN} to the deploy`, "EqSecretSig") + thinking("then check the logs", "EqCleanSig"));
+  const answer = `${JSON.stringify({ type: "assistant", sessionId: LEAD, message: { role: "assistant", content: [{ type: "text", text: "Deployed." }] } })}\n`;
+  writeFileSync(fileOf(LEAD), line("deploy it") + thinking(`I'll pass ${TOKEN} to the deploy`, "EqSecretSig") + thinking("then check the logs", "EqCleanSig") + answer);
   const text = decode((await ok("session_copy", { sessionId: LEAD })).dataB64);
   expect(text).not.toContain(TOKEN);
   expect(text).not.toContain("EqSecretSig");
   const records = text.trimEnd().split("\n").map((l) => JSON.parse(l));
-  // The record of only that block goes; the clean one stays.
-  expect(records).toHaveLength(2);
+  // The record of only that block goes; the clean one and the answer stay.
+  expect(records).toHaveLength(3);
   expect(records[1].message.content).toEqual([{ type: "thinking", thinking: "then check the logs", signature: "EqCleanSig" }]);
 });

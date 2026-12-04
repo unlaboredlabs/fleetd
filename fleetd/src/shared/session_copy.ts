@@ -62,18 +62,29 @@ const isThinking = (v: unknown): v is { type: "thinking"; thinking: string } =>
 /** `value` (a parsed record) with each string's key shapes masked, but its opaque data (`opaque`). A thinking block
  * whose text holds a key, or what `secret` finds, goes whole: masked, its signature would no longer match, and the API
  * would refuse the resumed session's call; without it, the API takes the earlier turn as it is. */
-function maskKeyValue(value: unknown, secret?: (text: string) => boolean): unknown {
+function maskKeyValue(value: unknown, secret?: (text: string) => boolean, dropped = { thinking: 0 }): unknown {
   if (typeof value === "string") return maskKeyText(value);
   if (Array.isArray(value))
     return value
-      .filter((v) => !(isThinking(v) && (maskKeyText(v.thinking) !== v.thinking || secret?.(v.thinking))))
-      .map((v) => maskKeyValue(v, secret));
+      .filter((v) => {
+        const drop = isThinking(v) && (maskKeyText(v.thinking) !== v.thinking || !!secret?.(v.thinking));
+        if (drop) dropped.thinking++;
+        return !drop;
+      })
+      .map((v) => maskKeyValue(v, secret, dropped));
   if (value === null || typeof value !== "object") return value;
   const record = value as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(record)) out[k] = typeof v === "string" && opaque(record, k) ? v : maskKeyValue(v, secret);
+  for (const [k, v] of Object.entries(record)) out[k] = typeof v === "string" && opaque(record, k) ? v : maskKeyValue(v, secret, dropped);
   return out;
 }
+
+/** A message of the person's (or the workspace's): a user record that isn't a tool's result or claude's own note, or
+ * the attachment claude files a message sent while it worked as (a queued command, with no user record of it). One
+ * after a finished answer opens a turn; one sent while the lead worked sits inside the turn. */
+const fromPerson = (line: string) =>
+  (line.includes('"type":"user"') && !line.includes('"tool_result"') && !line.includes('"isMeta":true')) ||
+  (line.includes('"type":"attachment"') && line.includes('"type":"queued_command"'));
 
 /** Whether masking `before` into `after` took every block of a record's message: a record of only a thinking block
  * that held a key. */
@@ -84,13 +95,40 @@ function emptied(before: unknown, after: unknown): boolean {
   return Array.isArray(was) && was.length > 0 && Array.isArray(now) && now.length === 0;
 }
 
+/** `out` (masked lines) up to the turn that opens at `turn`, with only the person's messages of that turn after it,
+ * each linked to the one before. */
+function cutTurn(out: string[], turn: number): string {
+  const kept = out.slice(0, turn + 1);
+  const uuidOf = (line: string) => {
+    try {
+      return (JSON.parse(line) as { uuid?: unknown }).uuid;
+    } catch {
+      return undefined;
+    }
+  };
+  let parent = uuidOf(out[turn]!);
+  for (const line of out.slice(turn + 1)) {
+    if (!fromPerson(line)) continue;
+    let record: Record<string, unknown>;
+    try {
+      record = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    kept.push(record.parentUuid === (parent ?? null) ? line : JSON.stringify({ ...record, parentUuid: parent ?? null }));
+    parent = record.uuid;
+  }
+  return kept.concat([""]).join("\n");
+}
+
 /**
  * `text` (a transcript's lines) with every well-known credential shape (KEY_SHAPES) masked. A JSON line's shapes are
  * found in its decoded strings, so a key just after an escape (`\n`, the `\t` of a numbered line) is masked as one
  * after a space; a line that isn't JSON is masked as text. A thinking block holding a key, or what `secret` finds (the
  * values the caller masks after this), is dropped whole, signature and all; a record left with no block goes too, its
  * children linked to its parent, so claude reads the conversation through as before. Every other line stays byte for
- * byte, and each line's result depends only on the lines before it, so a copy goes on from where the workspace's ends.
+ * byte. When an unfinished last turn lost a thinking block, its answer so far goes (below): a copy that then holds
+ * less than the workspace's is sent again from 0 (copyPiece).
  */
 export function maskKeyShapes(text: string, secret?: (text: string) => boolean): string {
   const maybe = (t: string) => MAYBE_KEY.test(t) || (secret?.(t) ?? false);
@@ -98,7 +136,18 @@ export function maskKeyShapes(text: string, secret?: (text: string) => boolean):
   // A dropped record's uuid → its parent's, so the records under it hang where it hung.
   const parents = new Map<string, unknown>();
   const out: string[] = [];
+  // The last turn: where it starts in `out`, whether a thinking block of it went, and how its last answer ends.
+  let turn = -1;
+  const dropped = { thinking: 0 };
+  let ends: "text" | "other" = "text";
   for (const line of text.split("\n")) {
+    if (fromPerson(line) && ends === "text") {
+      turn = out.length;
+      dropped.thinking = 0;
+      ends = "text";
+    } else if (line.includes('"type":"assistant"')) {
+      ends = line.includes('"type":"text"') && !line.includes('"type":"tool_use"') ? "text" : "other";
+    }
     const relink = parents.size > 0 && [...parents.keys()].some((id) => line.includes(id));
     if (!relink && !maybe(line)) {
       out.push(line);
@@ -111,7 +160,7 @@ export function maskKeyShapes(text: string, secret?: (text: string) => boolean):
       out.push(maskKeyText(line));
       continue;
     }
-    let next = maskKeyValue(entry, secret);
+    let next = maskKeyValue(entry, secret, dropped);
     if (next !== null && typeof next === "object" && !Array.isArray(next)) {
       const record = next as Record<string, unknown>;
       const parent = typeof record.parentUuid === "string" && parents.has(record.parentUuid) ? parents.get(record.parentUuid) : record.parentUuid;
@@ -124,6 +173,11 @@ export function maskKeyShapes(text: string, secret?: (text: string) => boolean):
     const masked = JSON.stringify(next);
     out.push(masked === JSON.stringify(entry) ? line : masked);
   }
+  // A turn the machine left unfinished (its last answer a tool call, or no answer yet) whose thinking went: the API
+  // may refuse a resume whose last turn lacks its thinking, so claude's answer so far and its tools' results go. The
+  // person's messages stay, the one that opened the turn and each sent while the lead worked, each under the one
+  // before; the moved lead's first turn answers them (hub/leads/movedLine).
+  if (dropped.thinking > 0 && ends !== "text") return turn < 0 ? "" : cutTurn(out, turn);
   return out.join("\n");
 }
 

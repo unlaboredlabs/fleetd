@@ -176,3 +176,91 @@ test("a record left with no block goes, and the records under it hang where it h
   const cut = lines.split("\n").slice(0, 4).join("\n");
   expect(maskKeyShapes(lines).startsWith(maskKeyShapes(cut))).toBe(true);
 });
+
+test("a turn the machine left unfinished, whose thinking held a key, is cut: the copy ends on the person's message", () => {
+  const key = `sk-ant-${"madeUp".repeat(6)}`;
+  const user = (uuid: string, parentUuid: string | null, content: unknown) => JSON.stringify({ type: "user", uuid, parentUuid, message: { role: "user", content } });
+  const said = (uuid: string, parentUuid: string, content: unknown[]) => JSON.stringify({ type: "assistant", uuid, parentUuid, message: { role: "assistant", content } });
+  const done = [
+    user("u1", null, "what's left for the release?"),
+    said("a1", "u1", [{ type: "thinking", thinking: "check the branch", signature: "S1" }]),
+    said("a2", "a1", [{ type: "text", text: "Only the changelog." }]),
+  ];
+  const unfinished = [
+    user("u2", "a2", "ship it"),
+    said("a3", "u2", [{ type: "thinking", thinking: `deploy with ${key}`, signature: "S3" }]),
+    said("a4", "a3", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "deploy" } }]),
+  ];
+  const text = (lines: string[]) => `${lines.join("\n")}\n`;
+  // Mid-turn: a tool call, with or without its result yet. The message stays, so the moved lead answers it.
+  const cut = text([...done, unfinished[0]!]);
+  expect(maskKeyShapes(text([...done, ...unfinished]))).toBe(cut);
+  const result = user("u3", "a4", [{ type: "tool_result", tool_use_id: "t1", content: "deployed" }]);
+  expect(maskKeyShapes(text([...done, ...unfinished, result]))).toBe(cut);
+  // Once the turn ends with its answer, only the thinking goes, and the copy holds the cut one as its start.
+  const finished = text([...done, ...unfinished, result, said("a5", "u3", [{ type: "text", text: "Shipped." }])]);
+  const whole = maskKeyShapes(finished);
+  expect(whole.startsWith(cut)).toBe(true);
+  expect(whole).toContain("Shipped.");
+  expect(whole).not.toContain(key);
+  expect(whole.split("\n")).toHaveLength(8);
+  // An unfinished turn whose thinking held nothing stays as it is.
+  const clean = text([...done, user("u2", "a2", "ship it"), said("a3", "u2", [{ type: "tool_use", id: "t1", name: "Bash", input: {} }])]);
+  expect(maskKeyShapes(clean)).toBe(clean);
+});
+
+test("a message the person sent while the lead worked stays in a cut copy, and doesn't hide the turn's lost thinking", () => {
+  const key = `sk-ant-${"madeUp".repeat(6)}`;
+  const rec = (type: string, uuid: string, parentUuid: string | null, content: unknown, more: Record<string, unknown> = {}) =>
+    JSON.stringify({ type, uuid, parentUuid, ...more, message: { role: type, content } });
+  const lines = [
+    rec("user", "u1", null, "ship it"),
+    rec("assistant", "a1", "u1", [{ type: "thinking", thinking: `deploy with ${key}`, signature: "S1" }]),
+    rec("assistant", "a2", "a1", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "deploy" } }]),
+    rec("user", "u2", "a2", [{ type: "tool_result", tool_use_id: "t1", content: "deployed" }]),
+    rec("user", "u3", "u2", "also bump the version", { turnOrigin: "sdk" }),
+    rec("assistant", "a3", "u3", [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "bump" } }]),
+    rec("user", "u4", "a3", [{ type: "text", text: "[Request interrupted by user]" }]),
+  ];
+  const out = maskKeyShapes(`${lines.join("\n")}\n`);
+  const records = out.trimEnd().split("\n").map((l) => JSON.parse(l));
+  // No tool call is left without its thinking: claude's answer so far and its results went, the person's words stayed.
+  expect(records.some((r) => r.message.content[0]?.type === "tool_use" || r.message.content[0]?.type === "tool_result")).toBe(false);
+  expect(records.map((r) => [r.uuid, r.parentUuid])).toEqual([["u1", null], ["u3", "u1"], ["u4", "u3"]]);
+  expect(out.startsWith(`${lines[0]}\n`)).toBe(true);
+  expect(out).not.toContain(key);
+  // Taken just after the person's message, before claude's next record: the same.
+  const early = maskKeyShapes(`${lines.slice(0, 5).join("\n")}\n`).trimEnd().split("\n").map((l) => JSON.parse(l));
+  expect(early.map((r) => [r.uuid, r.parentUuid])).toEqual([["u1", null], ["u3", "u1"]]);
+});
+
+test("a message claude filed as a queued command while the lead worked stays in a cut copy too", () => {
+  const key = `sk-ant-${"madeUp".repeat(6)}`;
+  const rec = (type: string, uuid: string, parentUuid: string | null, content: unknown) =>
+    JSON.stringify({ type, uuid, parentUuid, message: { role: type, content } });
+  const queued = (uuid: string, parentUuid: string, prompt: string) =>
+    JSON.stringify({ type: "attachment", uuid, parentUuid, attachment: { type: "queued_command", prompt, commandMode: "prompt", hostsOwnTurn: true } });
+  const lines = [
+    rec("user", "u1", null, "ship it"),
+    rec("assistant", "a1", "u1", [{ type: "thinking", thinking: `deploy with ${key}`, signature: "S1" }]),
+    rec("assistant", "a2", "a1", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "deploy" } }]),
+    rec("user", "u2", "a2", [{ type: "tool_result", tool_use_id: "t1", content: "deployed" }]),
+    queued("q1", "u2", "also bump the version"),
+    rec("assistant", "a3", "q1", [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "bump" } }]),
+  ];
+  const out = maskKeyShapes(`${lines.join("\n")}\n`);
+  expect(out).toContain("also bump the version");
+  expect(out).not.toContain(key);
+  const records = out.trimEnd().split("\n").map((l) => JSON.parse(l));
+  expect(records.map((r) => [r.uuid, r.parentUuid])).toEqual([["u1", null], ["q1", "u1"]]);
+  expect(records[1].attachment).toEqual({ type: "queued_command", prompt: "also bump the version", commandMode: "prompt", hostsOwnTurn: true });
+  // Queued after a finished answer, it opens the turn: the answer before it stays.
+  const after = [
+    rec("user", "u0", null, "what's left?"),
+    rec("assistant", "a0", "u0", [{ type: "text", text: "Only the changelog." }]),
+    queued("q0", "a0", "ship it"),
+    rec("assistant", "a1", "q0", [{ type: "thinking", thinking: `deploy with ${key}`, signature: "S1" }]),
+    rec("assistant", "a2", "a1", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "deploy" } }]),
+  ];
+  expect(maskKeyShapes(`${after.join("\n")}\n`)).toBe(`${after.slice(0, 3).join("\n")}\n`);
+});

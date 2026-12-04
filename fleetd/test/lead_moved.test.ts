@@ -8,6 +8,8 @@ const all = [movedLine, backLine, movedChat, backChat, offlineWaits].map((line) 
 test("a moved lead's first turn says it moved and what stayed on the machine, in one line", () => {
   const line = movedLine("devbox");
   for (const part of ["devbox", "fleetd's computers", "Unpushed edits", "local tools", "files outside the repos"]) expect(line).toContain(part);
+  // A reply the move cut off: the lead answers the message it was for, which the copy ends on.
+  expect(line).toContain("If the move cut off your last reply, answer the message it was for.");
   expect(withMoved(line, "What's next?")).toBe(`${line}\n\nWhat's next?`);
   expect(backLine("devbox")).toContain("pull what you pushed");
 });

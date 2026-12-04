@@ -5,7 +5,7 @@
 
 /** The line a lead's first turn after it moved to fleetd's computers opens with: why, and what stayed behind. */
 export const movedLine = (machine: string) =>
-  `You moved: ${machine} went offline, so you now run on one of fleetd's computers, with a fresh clone of the bot's repos and this conversation as it was. Unpushed edits, local tools and files outside the repos stayed on ${machine}.`;
+  `You moved: ${machine} went offline, so you now run on one of fleetd's computers, with a fresh clone of the bot's repos and this conversation as it was. Unpushed edits, local tools and files outside the repos stayed on ${machine}. If the move cut off your last reply, answer the message it was for.`;
 
 /** The line a lead's first turn back on its machine opens with: its checkout is as the machine left it. */
 export const backLine = (machine: string) =>
