@@ -96,7 +96,7 @@ import { SetupChangedLine } from "./SetupChangedLine";
 import { heldLine } from "../botMemory";
 import { TURN_LINE_HEIGHT, TurnLine } from "./TurnLine";
 import { WakeRow, WakeSlot } from "./WakeRow";
-import { chatWakeIn, staleAt } from "../wake";
+import { chatWakeIn, machineOfflineFor, staleAt } from "../wake";
 import { useNow } from "./time";
 import { perfMark, perfOn } from "../openPerf";
 
@@ -337,7 +337,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const linkWord = useHubWord().word;
   // Always a line under the name, as a chat app's "online": the title never jumps when the lead starts or stops.
   const quiet = project === undefined ? undefined : `on ${machineName(state.machines, project.machineId, paired.cloud === true)}`;
-  const machineOffline = project !== undefined && state.machines.some((m) => m.machineId === project.machineId && m.status === "offline");
+  // Not while its lead moved to fleetd's computers: it answers from there.
+  const machineOffline = project !== undefined && machineOfflineFor(state, chatKey);
   const { text: status, busy } = chatStatus({ link, linkWord: linkWord?.text, working, machineOffline, waitsOnMe: waitsOnMe(chatState, state.me), quiet });
   // Its bot: done a moment after the lead's turn ends, as the desktop's chat title.
   const bot = useBot(chatKey, useJustDone(working));

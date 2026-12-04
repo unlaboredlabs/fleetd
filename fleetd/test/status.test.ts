@@ -7,6 +7,7 @@ import { Fresh } from "../src/hub/status/fresh.ts";
 import { agentGroup, grouped, STATUS_ITEMS_PER_GROUP } from "../src/hub/status/groups.ts";
 import { status, statusRows } from "../src/hub/status/index.ts";
 import { clock, readChanges, stateOf, statusInputs } from "../src/hub/status/rows.ts";
+import { machineBlock } from "../src/hub/status/row_rules.ts";
 import { start as startMetrics } from "../src/hub/metrics/loops.ts";
 import { noSources } from "../src/hub/metrics/source.ts";
 import { slots } from "../src/hub/slots/index.ts";
@@ -49,6 +50,23 @@ test("the state word puts you first, then blocked, then work", () => {
   expect(stateOf(f(false, undefined, 0, 1))).toBe("working");
   expect(stateOf(f(false, undefined, 0, 0))).toBe("idle");
   expect(stateOf(f(false, undefined, 0, 0, true))).toBe("working");
+});
+
+test("a bot whose lead moved to fleetd's computers isn't blocked by its machine; one whose lead waits for it is", () => {
+  // Its lead waits for the machine (a team on its own machines only, or before the move): blocked, as before.
+  expect(machineBlock({ name: "devbox", status: "offline" })).toBe("devbox is offline");
+  expect(machineBlock({ name: "devbox", status: "offline", leadMoved: false })).toBe("devbox is offline");
+  expect(machineBlock({ name: "devbox", status: "degraded", degradedReason: "no disk.", usagePaused: "paused" })).toBe(
+    "devbox can't run agents: no disk (see Machines), and its usage is paused",
+  );
+  expect(machineBlock({ name: "devbox", status: "online", usageHit: "14:02" })).toBe("usage limit reached on devbox until 14:02");
+  expect(machineBlock({ name: "devbox", status: "online", usageHit: null })).toBe("usage limit reached on devbox");
+  expect(machineBlock({ name: "devbox", status: "online", paused: "Paused new agents: 14 GB free on devbox" })).toBe("Paused new agents: 14 GB free on devbox");
+  expect(machineBlock({ name: "devbox", status: "online" })).toBeUndefined();
+  // Moved: the lead answers from fleetd's computers, whatever the machine does, until it moves back.
+  expect(machineBlock({ name: "devbox", status: "offline", leadMoved: true })).toBeUndefined();
+  expect(machineBlock({ name: "devbox", status: "online", usagePaused: "paused", leadMoved: true })).toBeUndefined();
+  expect(stateOf({ needsYou: false, agents: 0, inFlight: 0, leadWorking: true })).toBe("working");
 });
 
 test("an agent is grouped by what it does, then its PR, then how it ended; lists stop at the cap", () => {
@@ -94,6 +112,27 @@ test("an offline machine blocks its rows and marks them stale; agents come from 
   expect(row?.stale?.reason).toStartWith("no heartbeat from devbox since ");
   expect(row?.agentsRunning).toBe(2);
   expect(row?.projectRef).toEqual(r);
+});
+
+// Seen on the cloud (2026-12-04): a bot's lead answered from fleetd's computers, its machine offline, and the chat
+// still said "Blocked: failover-test is offline". A lead that moved isn't blocked by its machine, nor its row stale.
+test("an offline machine doesn't block a bot whose lead moved to fleetd's computers; it still blocks one whose lead waits", () => {
+  const rowOf = (moved: boolean) => {
+    const { hub } = setup();
+    store(hub).machineUpsert({ machineId: "devbox", name: "devbox", status: "offline", lastSeenAt: isoMs(NOW - 60_000) } as never);
+    Object.assign(statusInputs(hub), { leadMoved: () => moved });
+    return statusRows(hub)[0];
+  };
+  const moved = rowOf(true);
+  expect(moved?.state).toBe("idle");
+  expect(moved?.blockedReason).toBeUndefined();
+  expect(moved?.stale).toBeUndefined();
+  expect(moved?.leadMoved).toBe(true);
+  // Not moved (a team on its own machines only, or moved back while the machine is still away): it waits for it.
+  const waits = rowOf(false);
+  expect(waits?.state).toBe("blocked");
+  expect(waits?.blockedReason).toBe("devbox is offline");
+  expect(waits?.leadMoved).toBeUndefined();
 });
 
 test("the latest merge per bot is titled by its writer task, else its order; PRs in flight are counted", () => {

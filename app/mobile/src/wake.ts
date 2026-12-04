@@ -24,7 +24,14 @@ export const wakeIn = (s: WaitState, key: Key, writing = false, nowMs = Date.now
  */
 export const chatWakeIn = (s: WaitState, key: Key, writing = false, nowMs = Date.now()): Wake | undefined => chatWake(waitIn(s, key, writing, nowMs));
 
-type WaitState = Pick<State, "chatStates" | "leadActivity"> & Partial<Pick<State, "chats" | "sends" | "turnEnded" | "skewMs" | "hub" | "blocked" | "leadActivitySince" | "machines">>;
+type WaitState = Pick<State, "chatStates" | "leadActivity"> & Partial<Pick<State, "chats" | "sends" | "turnEnded" | "skewMs" | "hub" | "blocked" | "moved" | "leadActivitySince" | "machines">>;
+
+/**
+ * Whether `key`'s bot waits for its machine, offline: not while its lead moved to fleetd's computers (Status's
+ * leadMoved), where it answers as ever.
+ */
+export const machineOfflineFor = (s: Partial<Pick<State, "machines" | "moved">>, key: Key): boolean =>
+  s.moved?.[key] !== true && s.machines?.some((m) => m.machineId === key.slice(0, key.indexOf("/")) && m.status === "offline") === true;
 
 const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn => {
   const chat = s.chatStates[key];
@@ -61,8 +68,8 @@ const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn
     blocked: heldWords({ blocked: s.blocked?.[key] }),
     blockedWhy: s.blocked?.[key],
     stale,
-    // Its machine offline: "Machine offline" in one line, not dots that keep moving (S9).
-    offline: s.machines?.some((m) => m.machineId === key.slice(0, key.indexOf("/")) && m.status === "offline") === true,
+    // Its machine offline, its lead waiting for it: "Machine offline" in one line, not dots that keep moving (S9).
+    offline: machineOfflineFor(s, key),
   };
 };
 

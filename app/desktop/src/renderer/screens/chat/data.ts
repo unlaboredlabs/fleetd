@@ -26,7 +26,7 @@ export interface ChatData {
   readonly warning: string | undefined;
   /** Blocked by this machine's usage pause, which Resume lifts. */
   readonly usagePausedOn: string | undefined;
-  /** Blocked while its machine is offline or degraded: the one Open machine opens. */
+  /** Blocked while its machine is offline or degraded, and its lead waits for it: the one Open machine opens. */
   readonly machineDown: string | undefined;
   /** The newest page couldn't be read (before any page landed): the chat shows why, with retry. */
   readonly loadError: HubError | undefined;
@@ -52,7 +52,8 @@ export function useChatData(project: ProjectRef): ChatData {
   const blocked = state === "blocked" ? (row?.blockedReason ?? "") : undefined;
   const usagePausedOn = state === "blocked" ? row?.usagePausedOn : undefined;
   const machineStatus = useData((s) => s.machines[project.machineId]?.status);
-  const machineDown = state === "blocked" && machineStatus !== undefined && machineStatus !== "online" ? project.machineId : undefined;
+  // A lead moved to fleetd's computers (Status's leadMoved) answers whatever its machine does: the machine is no fix.
+  const machineDown = state === "blocked" && row?.leadMoved !== true && machineStatus !== undefined && machineStatus !== "online" ? project.machineId : undefined;
   const warning = row?.warning;
   const loadOlder = useCallback(() => layer.chat.loadOlder(key), [layer, key]);
   // open() reads the newest page again while none has landed.

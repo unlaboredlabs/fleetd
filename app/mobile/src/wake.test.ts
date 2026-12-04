@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { botOf } from "./botState";
 import { FOLLOW_UP_MS, leadLaneId, ownTurn, tryAgainNow } from "./desktop";
 import { initial, reduce, type State } from "./store";
-import { chatWakeIn, staleAt, wakeIn } from "./wake";
+import { chatWakeIn, machineOfflineFor, staleAt, wakeIn } from "./wake";
 
 const ref = { machineId: "devbox", projectId: "w1" };
 const KEY = "devbox/w1";
@@ -227,5 +227,30 @@ describe("a cloud bot waking on the phone", () => {
     // Status's reason, as the workspace said it, the lead's way: never "can't start" for a lead mid-turn.
     expect(wakeIn({ ...s, machines: machine("offline"), blocked: { [k]: "devbox is offline" } } as never, k, false, at)).toEqual({ phase: "held", reason: "devbox is offline. The lead carries on when it’s back." });
     expect(wakeIn({ ...s, machines: machine("online") }, k, false, at)?.phase).toBe("working");
+  });
+
+  // Seen on the cloud (2026-12-04): a bot's lead answered from fleetd's computers while its machine was offline, and the
+  // chat still said the machine was offline. Status says the lead moved (leadMoved): its bot is the lead at work.
+  it("says nothing of an offline machine while the bot's lead moved to fleetd's computers, and says it again once it waits for it", () => {
+    const k = "devbox/w8";
+    const r = { machineId: "devbox", projectId: "w8" };
+    const asked = "2026-11-22T10:00:00.000Z";
+    const machines = [{ machineId: "devbox", name: "devbox", status: "offline", lastSeenAt: asked, nodeVersion: "1" }] as never;
+    let s = {
+      ...initial({ phase: "live", hub: "http://devbox:4790", protocol: 1 }),
+      machines,
+      chatStates: { [k]: { projectRef: r, needsYou: false, leadWorking: true, lastSeq: 1 } },
+      chats: { [k]: { messages: [{ messageId: "m1", author: "human", state: "final", createdAt: asked }], leadWaiting: {} } },
+      leadActivity: { [leadLaneId(r)]: { activity: { kind: "thinking" }, since: asked } },
+    } as never as State;
+    const row = (moved: boolean) => ({ projectRef: r, title: "w8", asOf: asked, agentsRunning: 0, state: "working", ...(moved ? { leadMoved: true } : {}) }) as never;
+    const at = Date.parse(asked) + 1_000;
+    s = reduce(s, { t: "status", rows: [row(true)] });
+    expect(machineOfflineFor(s, k)).toBe(false);
+    expect(wakeIn(s, k, false, at)?.phase).toBe("working");
+    // Moved back to its machine, still offline in what the phone last heard: it waits for it again.
+    s = reduce(s, { t: "status", rows: [row(false)] });
+    expect(machineOfflineFor(s, k)).toBe(true);
+    expect(wakeIn(s, k, false, at)).toEqual({ phase: "held", reason: "Its machine is offline. The lead carries on when it’s back." });
   });
 });

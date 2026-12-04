@@ -11,7 +11,7 @@ import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { type Fresh, github, train } from "./fresh.ts";
 import { line, read as readGroups } from "./groups.ts";
-import { clock, type Facts, pkey, projectRef, stateOf } from "./row_rules.ts";
+import { clock, type Facts, machineBlock, pkey, projectRef, stateOf } from "./row_rules.ts";
 
 export { CHANGES_A_ROW, clock, type Facts, pkey, projectRef, stateOf } from "./row_rules.ts";
 
@@ -92,6 +92,8 @@ export type StatusInputs = {
   usageGate(machineId: string, account: string | undefined): string | undefined;
   agentsRunning(r: ProjectRef): number;
   leadAccountKey(r: ProjectRef): string | undefined;
+  /** Whether the project's lead runs on fleetd's computers while its machine is away (fleetd cloud's lead failover). */
+  leadMoved(r: ProjectRef): boolean;
   /** Each project's 7-day merges, by `machine/project`, caught up first. */
   weeks(nowMs: number, tz: string): Map<string, Week>;
 };
@@ -106,6 +108,8 @@ export const statusInputs = (hub: Hub) =>
     usageGate: () => undefined,
     agentsRunning: () => 0,
     leadAccountKey: (r) => leadAccountKey(h.db, r),
+    // A self-hosted workspace has no failover: its leads run on their machines.
+    leadMoved: () => false,
     weeks: () => new Map(),
   }));
 
@@ -159,15 +163,16 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
         break;
       }
     }
-    const why = machine?.degradedReason?.trim();
-    const cant = why ? `${mname} can't run agents: ${why.replace(/\.+$/, "")} (see Machines)` : `${mname} can't run agents (see Machines)`;
-    let blocked: string | undefined;
-    if (machine?.status === "offline") blocked = `${mname} is offline`;
-    else if (machine?.status === "degraded") blocked = usagePaused !== undefined ? `${cant}, and its usage is paused` : cant;
-    else if (usagePaused !== undefined) blocked = usagePaused;
-    else if (usageHit !== undefined) {
-      blocked = usageHit === null ? `usage limit reached on ${mname}` : `usage limit reached on ${mname} until ${clock(usageHit, now, tz)}`;
-    } else blocked = link(hub).paused(r.machineId);
+    const moved = inputs.leadMoved(r);
+    const blocked = machineBlock({
+      name: mname,
+      status: machine?.status,
+      degradedReason: machine?.degradedReason,
+      usagePaused,
+      usageHit: usageHit === undefined || usageHit === null ? usageHit : clock(usageHit, now, tz),
+      paused: link(hub).paused(r.machineId),
+      leadMoved: moved,
+    });
     // The lead chat's own rule, so the row and the chat's needs-you dot never disagree; a read that announces nothing.
     let state: { needsYou: boolean; leadWorking: boolean } | undefined;
     try {
@@ -182,8 +187,8 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
       inFlight: inFlight.get(pk) ?? 0,
       leadWorking: state?.leadWorking === true,
     };
-    // Its machine first, then GitHub and the merge train of its repos.
-    let stale = machine ? machineStale(machine, now, tz) : undefined;
+    // Its machine first (not while its lead moved off it), then GitHub and the merge train of its repos.
+    let stale = machine && !moved ? machineStale(machine, now, tz) : undefined;
     for (const repo of repos) {
       if (stale) break;
       for (const source of [github(repo), train(repo)]) {
@@ -194,7 +199,7 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
         }
       }
     }
-    const usagePausedOn = usagePaused !== undefined && machine?.status !== "offline" ? r.machineId : undefined;
+    const usagePausedOn = usagePaused !== undefined && machine?.status !== "offline" && !moved ? r.machineId : undefined;
     const [counts, items] = readGroups(hub, r, facts.needsYou, now);
     const merged = merges.get(pk);
     const week = weeks.get(pk);
@@ -214,6 +219,7 @@ export function read(hub: Hub, fresh: Fresh, now: number): ProjectStatusRow[] {
             },
           }
         : {}),
+      ...(moved ? { leadMoved: true as const } : {}),
       ...(week ? { merged7d: week.merged } : {}),
       projectRef: r,
       ...(stale ? { stale } : {}),

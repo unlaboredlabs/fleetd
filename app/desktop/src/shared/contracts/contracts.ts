@@ -7823,6 +7823,11 @@ export type ProjectStatusRow = {
   items: StatusItem[];
   lastMerged?: LastMerged;
   /**
+   * Its lead runs on fleetd's computers while its machine is away (fleetd cloud's lead failover), until it moves back:
+   * what its machine does (offline, degraded, its usage paused) blocks nothing, and the apps don't say it does.
+   */
+  leadMoved?: true;
+  /**
    * Landed changes on its repos over the last 7 calendar days in the hub's zone, today included, by every route
    * (metrics_get's count). Absent when the metrics know none of its repos, so nothing is read as zero.
    */
