@@ -3,6 +3,7 @@
 // `Live` reads the Mac, tests fake it. A failing check says exactly what the person does, and where: in an admin's
 // Terminal, or at the Mac in the account the node runs in (yours, an admin's, or a user of its own for agents: D309).
 import { existsSync, statSync } from "node:fs";
+import type { LocalTailscale } from "../../shared/tailnet_local.ts";
 import { VERSION } from "../../shared/version.ts";
 import { versionLabel } from "../../update/version.ts";
 import { clip, health, type MacCheck, type MacCheckId, type MacHealth, readHealth, user } from "./common.ts";
@@ -34,6 +35,8 @@ export interface Probe {
   tools(): ToolsState;
   /** CocoaPods, from Homebrew (HOMEBREW_BINS). */
   pods(): Pods;
+  /** This Mac's Tailscale as the node last read it; undefined where the Mac has none, or before the first reading. */
+  tailscale(): LocalTailscale | undefined;
 }
 
 /** Where Homebrew puts its commands: Apple silicon's, then Intel's. Jobs get both on their PATH (mac_tool's jobs). */
@@ -77,7 +80,29 @@ export function run(probe: Probe): MacHealth {
     tools(probe.tools(), probe.pods()),
     keepAwake(probe.awake(), sleepMinutes(probe.run("pmset", ["-g"]))),
     screenLock(lockDelay(probe.run("sysadminctl", ["-screenLock", "status"])), consoleLocked(probe.run("ioreg", ["-n", "Root", "-d1", "-a"]))),
+    ...tailscaleChecks(probe.tailscale()),
   ]);
+}
+
+/** What the person does at the Mac for Tailscale to come back by itself after a restart: VPN On Demand, which macOS
+ * keeps through a shutdown (the app's own Launch at login doesn't stick on its standalone variant, tailscale#18042). */
+export const TAILSCALE_FIX =
+  "At the Mac, connect Tailscale from its menu bar icon, then in Tailscale's Settings turn VPN On Demand on, so it connects by itself after a restart";
+
+/**
+ * The Mac's Tailscale, where it has one: its simulators reach a server on another machine of the tailnet (a demo on
+ * the team's Linux box) only while it is connected. After a power-off the Mac's Tailscale can come back stopped, and a
+ * server it can't reach looks like the server's fault; this says it instead. None for a Mac without Tailscale.
+ */
+export function tailscaleChecks(t: LocalTailscale | undefined): MacCheck[] {
+  if (t === undefined) return [];
+  const cost = "so its simulators can't reach servers on the tailnet, such as a demo server on another machine";
+  if (t.running) return [check("tailscale", "ok", `Tailscale is connected${t.device ? ` as ${t.device}` : ""}: simulators reach servers on the tailnet.`)];
+  if (t.state === "NeedsLogin" || t.state === "NeedsMachineAuth") {
+    return [check("tailscale", "warn", `Tailscale on this Mac is logged out (${t.state}), ${cost}.`, { label: "At the Mac, log in to Tailscale from its menu bar icon" })];
+  }
+  const said = t.state === "Stopped" ? "Tailscale is stopped on this Mac" : `Tailscale isn't connected on this Mac${t.state ? ` (it says ${t.state})` : ""}`;
+  return [check("tailscale", "warn", `${said}, ${cost}.`, { label: TAILSCALE_FIX })];
 }
 
 /** What the person does: where, and the command to paste there when there is one. */
@@ -391,6 +416,7 @@ export class Recorded implements Probe {
       held: string | undefined;
       tools: ToolsState;
       pods: Pods;
+      tailscale?: LocalTailscale;
     },
   ) {}
   user = () => this.read.user;
@@ -403,6 +429,7 @@ export class Recorded implements Probe {
   awake = () => this.read.held;
   tools = () => this.read.tools;
   pods = () => this.read.pods;
+  tailscale = () => this.read.tailscale;
 }
 
 const isDir = (path: string) => {
@@ -418,7 +445,7 @@ const isDir = (path: string) => {
  * screens it hosts never wait on one (the Rust node runs them on its blocking threads). As `run` asks: xcodebuild only
  * once an Xcode is selected, and simctl only once its licence and first launch are done.
  */
-export async function readMac(held: string | undefined, tools: ToolsState): Promise<Probe> {
+export async function readMac(held: string | undefined, tools: ToolsState, tailscale?: LocalTailscale): Promise<Probe> {
   const who = user();
   const runs = new Map<string, Ran>();
   const go = async (program: string, args: string[], env?: Record<string, string | undefined>) => {
@@ -465,5 +492,6 @@ export async function readMac(held: string | undefined, tools: ToolsState): Prom
       ...(has("brew") ? { brew: has("brew")! } : {}),
       brewAt: `${HOMEBREW_BINS[process.arch === "arm64" ? 0 : 1]}/brew`,
     },
+    ...(tailscale ? { tailscale } : {}),
   });
 }

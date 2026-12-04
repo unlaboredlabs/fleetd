@@ -8,7 +8,13 @@ import { nodeTailnet } from "../sandbox/tailnet.ts";
 import { dialFetch, type Fetcher } from "../sandbox/tailnet_fetch.ts";
 
 let here: LocalTailscale = { running: true };
+/** The last reading, undefined before the first. */
+let seen: LocalTailscale | undefined;
 let read: () => Promise<LocalTailscale> = localTailscale;
+
+/** This machine's Tailscale as last read here: the agents' Mac's tailscale check says it (agents_mac/checks.ts), so the
+ * Mac's app runs its command no more often than this half-minute reading does. */
+export const lastTailscale = (): LocalTailscale | undefined => seen;
 
 /** A test's own reading of this machine's Tailscale. */
 export function setLocalTailscale(f: () => Promise<LocalTailscale>): void {
@@ -21,6 +27,7 @@ export async function refresh(): Promise<LocalTailscale> {
   } catch {
     here = { running: false };
   }
+  seen = here;
   return here;
 }
 
