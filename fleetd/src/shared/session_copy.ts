@@ -62,18 +62,25 @@ const isThinking = (v: unknown): v is { type: "thinking"; thinking: string } =>
 /** `value` (a parsed record) with each string's key shapes masked, but its opaque data (`opaque`). A thinking block
  * whose text holds a key, or what `secret` finds, goes whole: masked, its signature would no longer match, and the API
  * would refuse the resumed session's call; without it, the API takes the earlier turn as it is. */
-function maskKeyValue(value: unknown, secret?: (text: string) => boolean): unknown {
+function maskKeyValue(value: unknown, secret?: (text: string) => boolean, dropped = { thinking: 0 }): unknown {
   if (typeof value === "string") return maskKeyText(value);
   if (Array.isArray(value))
     return value
-      .filter((v) => !(isThinking(v) && (maskKeyText(v.thinking) !== v.thinking || secret?.(v.thinking))))
-      .map((v) => maskKeyValue(v, secret));
+      .filter((v) => {
+        const drop = isThinking(v) && (maskKeyText(v.thinking) !== v.thinking || !!secret?.(v.thinking));
+        if (drop) dropped.thinking++;
+        return !drop;
+      })
+      .map((v) => maskKeyValue(v, secret, dropped));
   if (value === null || typeof value !== "object") return value;
   const record = value as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(record)) out[k] = typeof v === "string" && opaque(record, k) ? v : maskKeyValue(v, secret);
+  for (const [k, v] of Object.entries(record)) out[k] = typeof v === "string" && opaque(record, k) ? v : maskKeyValue(v, secret, dropped);
   return out;
 }
+
+/** A record that opens a turn: the person's (or the workspace's) message, not a tool's result or claude's own note. */
+const opensTurn = (line: string) => line.includes('"type":"user"') && !line.includes('"tool_result"') && !line.includes('"isMeta":true');
 
 /** Whether masking `before` into `after` took every block of a record's message: a record of only a thinking block
  * that held a key. */
@@ -98,7 +105,18 @@ export function maskKeyShapes(text: string, secret?: (text: string) => boolean):
   // A dropped record's uuid → its parent's, so the records under it hang where it hung.
   const parents = new Map<string, unknown>();
   const out: string[] = [];
+  // The last turn: where it starts in `out`, whether a thinking block of it went, and how its last answer ends.
+  let turn = -1;
+  const dropped = { thinking: 0 };
+  let ends: "text" | "other" = "text";
   for (const line of text.split("\n")) {
+    if (opensTurn(line)) {
+      turn = out.length;
+      dropped.thinking = 0;
+      ends = "text";
+    } else if (line.includes('"type":"assistant"')) {
+      ends = line.includes('"type":"text"') && !line.includes('"type":"tool_use"') ? "text" : "other";
+    }
     const relink = parents.size > 0 && [...parents.keys()].some((id) => line.includes(id));
     if (!relink && !maybe(line)) {
       out.push(line);
@@ -111,7 +129,7 @@ export function maskKeyShapes(text: string, secret?: (text: string) => boolean):
       out.push(maskKeyText(line));
       continue;
     }
-    let next = maskKeyValue(entry, secret);
+    let next = maskKeyValue(entry, secret, dropped);
     if (next !== null && typeof next === "object" && !Array.isArray(next)) {
       const record = next as Record<string, unknown>;
       const parent = typeof record.parentUuid === "string" && parents.has(record.parentUuid) ? parents.get(record.parentUuid) : record.parentUuid;
@@ -124,6 +142,10 @@ export function maskKeyShapes(text: string, secret?: (text: string) => boolean):
     const masked = JSON.stringify(next);
     out.push(masked === JSON.stringify(entry) ? line : masked);
   }
+  // A turn the machine left unfinished (its last answer a tool call, or no answer yet) whose thinking went: the API
+  // may refuse a resume whose last turn lacks its thinking, so the copy ends on the message that opened it, its
+  // answer so far cut. The moved lead's first turn answers that message (hub/leads/movedLine).
+  if (dropped.thinking > 0 && ends !== "text") return turn < 0 ? "" : out.slice(0, turn + 1).concat([""]).join("\n");
   return out.join("\n");
 }
 
