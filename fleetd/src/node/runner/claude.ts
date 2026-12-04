@@ -11,6 +11,7 @@ import { AUTO_MEMORY_OFF_ENV, AUTO_MEMORY_OFF_SETTINGS, FLEETD_ENV_SOURCE } from
 import { autoupdaterOff } from "./install.ts";
 import { accountOverrides, loginLabel, proxyOf } from "./claude/setup.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
+import { sessionFileAt } from "../../shared/session_copy.ts";
 import type { RunnerInfo } from "../sessions/types.ts";
 
 export { RECORDED, SUPPORTED, TESTED } from "./claude_pins.ts";
@@ -28,9 +29,7 @@ export function sessionFile(configDir: string, cwd: string, id: string): string 
   try {
     real = realpathSync(cwd);
   } catch {}
-  // A character outside the BMP becomes two dashes, as JavaScript's replace works on UTF-16 units.
-  const name = real.replace(/[^A-Za-z0-9]/g, "-");
-  return name.length <= 200 ? join(configDir, "projects", name, `${id}.jsonl`) : undefined;
+  return sessionFileAt(configDir, real, id);
 }
 
 /** `CLAUDE_CONFIG_DIR`, else `<HOME>/.claude` (setup.rs `config_dir`). */

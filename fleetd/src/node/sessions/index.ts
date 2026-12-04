@@ -22,6 +22,7 @@ import { leadSocketPath } from "../lead/index.ts";
 import { peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
 import { scrubTranscript } from "./scrub.ts";
+import { COPIED_ROLES, copyOf } from "./copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
 import * as antigravity from "../runner/antigravity.ts";
@@ -966,6 +967,8 @@ export class SessionService {
         const [entries, focus] = this.store.window(c.sessionId, c.itemId, c.before, c.after);
         return { kind: "window", entries, ...(focus === undefined ? {} : { focus }) };
       }
+      case "session_copy":
+        return this.#sessionCopy(c.sessionId, c.offset, c.sha256);
       case "read_item": {
         const item = this.store.item(c.sessionId, c.itemId);
         if (!item) throw notFound(`no item ${c.itemId} in session ${c.sessionId}`);
@@ -2198,6 +2201,27 @@ export class SessionService {
       const reaped = live.closing && !live.ending;
       this.#wakeLost(id, lost, reaped ? "it ran out its time and no notice of it reached you" : exitWords(cause.exit));
     }
+  }
+
+  /** A lead's transcript, masked, from where the workspace's copy of it ends (./copy.ts). */
+  #sessionCopy(id: string, offset: unknown, sha256: unknown): SessionOutput {
+    const row = this.store.session(id);
+    if (!row) throw notFound(`no session ${id} on this machine`);
+    if (!COPIED_ROLES.includes(row.local.role ?? "plain")) throw invalid(`session ${id} is no lead's: only a lead's session is copied`);
+    if (antigravity.agyModel(row.summary.model) !== undefined) throw notFound(`session ${id} runs on Antigravity, which keeps no Claude transcript`);
+    const held = typeof offset === "number" && typeof sha256 === "string" ? { offset, sha256 } : undefined;
+    const copy = copyOf(
+      {
+        sessionId: id,
+        projectId: row.summary.projectId,
+        cwd: row.local.cwd,
+        file: claude.sessionFile(row.local.configDir, row.local.cwd, id),
+        secrets: this.#secrets(row),
+        filled: this.screens?.filledSince(id, 0) ?? [],
+      },
+      held,
+    );
+    return { kind: "session_copy", ...copy };
   }
 
   /** Masks the session's secrets (and the values filled into its browsers) in claude's own file of it, here. A hosted

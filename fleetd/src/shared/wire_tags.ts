@@ -108,6 +108,7 @@ export const SESSION_CALLS = [
   "has_file",
   "read_image",
   "read_download",
+  "session_copy",
 ] as const;
 export type SessionCallOp = (typeof SESSION_CALLS)[number];
 

@@ -288,7 +288,13 @@ export type SessionCall =
   | { op: "has_file"; projectId: ProjectId; relPath: string; sha256: string }
   | { op: "read_image"; sessionId: ThreadId; path: string; offset?: number; file?: boolean }
   /** A piece of a file a screen's browser downloaded (node/browser/downloads.ts), by its name in the session's list. */
-  | { op: "read_download"; sessionId: BrowserSessionId; name: string; offset?: number };
+  | { op: "read_download"; sessionId: BrowserSessionId; name: string; offset?: number }
+  /**
+   * A lead's Claude session as the workspace keeps a copy of it (shared/session_copy.ts): `offset` and `sha256` are the
+   * end and hash of the copy it holds, and the answer goes on from there while the session's masked text still starts
+   * with it. Only nodes listing CAP_SESSION_COPY take it; a lead's or the assistant's session only.
+   */
+  | { op: "session_copy"; sessionId: ThreadId; offset?: number; sha256?: string };
 
 export type SessionCallOp = SessionCall["op"];
 
@@ -444,9 +450,27 @@ export type SessionOutput =
   | { kind: "vault_import_found"; items: VaultImportCandidate[]; error?: string }
   | { kind: "claude_models"; models: ApiModel[]; error?: string }
   | { kind: "skills"; skills: RepoSkill[] }
-  | { kind: "image"; name: string; mime: AttachmentMime; bytes: number; dataB64: string };
+  | { kind: "image"; name: string; mime: AttachmentMime; bytes: number; dataB64: string }
+  | ({ kind: "session_copy" } & SessionCopy);
 
 export type SessionOutputKind = SessionOutput["kind"];
+
+/**
+ * `session_copy`'s answer: the masked bytes of the session's transcript from `offset` (0 when the copy held is no longer
+ * its start: replace it) to `offset` plus the piece's length, `size` the masked text's length now, `sha256` the hash of
+ * its first `offset` plus piece bytes, which the next call sends back. `more`: call again from the piece's end. `cwd`:
+ * where the session ran, which names claude's folder for it (sessionFileAt).
+ */
+export type SessionCopy = {
+  sessionId: ThreadId;
+  projectId: ProjectId;
+  cwd: string;
+  offset: number;
+  size: number;
+  sha256: string;
+  dataB64: string;
+  more: boolean;
+};
 
 /** Node -> hub while a `repo_clone` runs: git's progress for one clone. */
 export type CloneProgressFrame = { addId: string; phase: ClonePhase; percent?: number; detail?: string };
