@@ -5,7 +5,7 @@ import { activityFile, COMMAND_MAX, writeActivity } from "../src/node/mac_tool/a
 import { answer, here, shown, UNAVAILABLE, which } from "../src/cli/mac_tool.ts";
 import { hubCall } from "../src/node/browser/node.ts";
 import { MacClient } from "../src/node/mac_tool/client.ts";
-import { FOLDER_DAYS, Host, shellLine, sweep } from "../src/node/mac_tool/host.ts";
+import { FOLDER_DAYS, Host, shellLine, sweep, TAILSCALE_APP } from "../src/node/mac_tool/host.ts";
 import { host as macHost, isOwnMac, self, start as startMac, startedIn, worktreeOf } from "../src/node/mac_tool/index.ts";
 import { binDir, forwarder, forwarderDir, installForwarder, launchEnv, shim } from "../src/node/mac_tool/shim.ts";
 import { openAnswer, sealStep } from "../src/node/mac_tool/protocol.ts";
@@ -126,7 +126,7 @@ test("on the agent's own Mac: no push, its jobs run in its worktree, and its pul
 
 test("a job's login shell puts the job's own PATH back in front of the system's", () => {
   const argv = shellLine(["xcodebuild", "-version"]);
-  if (argv[0] === "/bin/zsh") expect(argv).toEqual(["/bin/zsh", "-lc", 'PATH="$FLEETD_MAC_PATH:$PATH"; xcodebuild -version']);
+  if (argv[0] === "/bin/zsh") expect(argv).toEqual(["/bin/zsh", "-lc", `PATH="$FLEETD_MAC_PATH:$PATH"; function ${TAILSCALE_APP} { "$FLEETD_MAC_DIR/bin/tailscale" "$@"; }; xcodebuild -version`]);
   else expect(argv).toEqual(["/bin/sh", "-c", "xcodebuild -version"]);
 });
 

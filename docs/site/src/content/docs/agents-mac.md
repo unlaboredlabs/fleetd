@@ -128,6 +128,11 @@ mac pull ../DerivedData/Logs/Test out/test-logs
 
 A command gets none of the agent's secrets unless it passes one with `--env NAME`.
 
+The Mac's Tailscale is the person's, and how its simulators reach servers on the tailnet. In `mac run`, `tailscale`
+(and the app's own `/Applications/Tailscale.app/Contents/MacOS/Tailscale`) only reads it: `status`, `ip`, `version`,
+`whois`, `ping` and `netcheck`, and only while it is connected. Run while it was disconnected, the app's command
+started Tailscale and then left it stopped. `up`, `down`, `set`, `login`, `logout`, `switch` and the rest are refused.
+
 A job keeps running through an update's restarts of the workspace and the Mac's node. `mac run` picks up its output
 where it stopped once the Mac is back.
 
