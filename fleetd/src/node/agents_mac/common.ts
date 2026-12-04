@@ -18,6 +18,7 @@ export type MacCheckId =
   | "tools"
   | "keep_awake"
   | "screen_lock"
+  | "tailscale"
   | "standard_user"
   | "other_homes"
   | "no_apple_id"
