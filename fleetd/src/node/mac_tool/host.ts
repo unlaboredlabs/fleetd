@@ -191,10 +191,41 @@ for a in "$@"; do
 done
 exec /usr/bin/xcrun "$@"
 `;
+/** The Tailscale app's own command: a job's line that names it by its path gets the `tailscale` wrapper (`shellLine`). */
+export const TAILSCALE_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+/**
+ * The Mac's Tailscale is the person's, and every agent's way to servers on the tailnet: on Dec 4 an agent's
+ * `Tailscale status`, run while it was disconnected, started it and then left it stopped (WantRunning=false), so the
+ * Mac stayed off the tailnet. In a job, Tailscale's command only reads (status, ip, version, whois, ping, netcheck:
+ * none changes it while it is connected, checked on the Mac), and only while macOS says its VPN is connected; every
+ * other subcommand (up, down, set, login, logout, switch…) is refused in one line. Without the app, Homebrew's
+ * `tailscale` gets the same reads.
+ */
+export const TAILSCALE = `#!/bin/sh
+# fleetd: in a job on the agents' Mac, Tailscale's command only reads, and only while it is connected: it never changes the Mac's Tailscale.
+case "$1" in
+  status|ip|version|whois|ping|netcheck) ;;
+  *)
+    echo "tailscale\${1:+ $1}: refused in mac run: the agents' Mac's Tailscale is the person's, and only status, ip, version, whois, ping and netcheck leave it as it is" >&2
+    exit 64 ;;
+esac
+app=${TAILSCALE_APP}
+if [ -x "$app" ]; then
+  /usr/sbin/scutil --nc list 2>/dev/null | grep -q '(Connected).*io\\.tailscale\\.ipn' && exec "$app" "$@"
+  echo "tailscale: Tailscale isn't connected on the agents' Mac, and its command would leave it stopped for every agent: the person connects it at the Mac (fleetd doctor says how)" >&2
+  exit 1
+fi
+for t in /opt/homebrew/bin/tailscale /usr/local/bin/tailscale; do
+  [ -x "$t" ] && exec "$t" "$@"
+done
+echo "tailscale: not found" >&2
+exit 127
+`;
 /** The wrappers in each agent's `bin/`, first on its jobs' PATH. */
 const WRAPPERS: [string, string][] = [
   ["xcodebuild", XCODEBUILD],
   ["xcrun", XCRUN],
+  ["tailscale", TAILSCALE],
 ];
 
 const refuse = (message: string, fix?: string) => new ToolError("invalid", message, fix);
@@ -229,11 +260,14 @@ type JobRecord = { command: string; background: boolean; startedMs: number; pid:
 /**
  * A job's shell: zsh as a login shell where there is one, so the agent's tools are on the PATH. A login shell's
  * path_helper (/etc/zprofile) puts the system's folders first, so the job's own PATH (`jobEnv`, its `xcodebuild`
- * and agent-device first) goes back in front of it.
+ * and agent-device first) goes back in front of it. The Tailscale app's command, named by its path, is a function
+ * there that goes to the agent's `tailscale` wrapper (`TAILSCALE`): a path skips the PATH.
  */
 export function shellLine(args: string[]): string[] {
   const line = args.join(" ");
-  return existsSync("/bin/zsh") ? ["/bin/zsh", "-lc", `PATH="$FLEETD_MAC_PATH:$PATH"; ${line}`] : ["/bin/sh", "-c", line];
+  return existsSync("/bin/zsh")
+    ? ["/bin/zsh", "-lc", `PATH="$FLEETD_MAC_PATH:$PATH"; function ${TAILSCALE_APP} { "$FLEETD_MAC_DIR/bin/tailscale" "$@"; }; ${line}`]
+    : ["/bin/sh", "-c", line];
 }
 
 /** A job's environment: KEPT from the node's, the agent's folders, and the variables it named. */

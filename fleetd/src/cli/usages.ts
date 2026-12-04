@@ -399,7 +399,9 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
 
 Your folder there is $FLEETD_MAC_DIR, the pushed worktree $FLEETD_MAC_REPO; xcodebuild builds into your own
 $FLEETD_MAC_DERIVED_DATA, and $FLEETD_MAC_CACHE is shared by every agent; pod (CocoaPods) and the Mac's other
-Homebrew commands are on the PATH there. None of your secrets go to the Mac unless you name them with --env NAME. Every mac run lands in your action log.
+Homebrew commands are on the PATH there. The Mac's Tailscale is the person's: in mac run, tailscale (the app's
+command too) only reads it (status, ip, version, whois, ping, netcheck), and only while it is connected.
+None of your secrets go to the Mac unless you name them with --env NAME. Every mac run lands in your action log.
 `;
 
 export const EXPORT_USAGE = `  export [--out <file>] [--no-secrets] [--passphrase-file <file|->]
