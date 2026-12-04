@@ -22,7 +22,7 @@ import { leadSocketPath } from "../lead/index.ts";
 import { peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
 import { scrubTranscript } from "./scrub.ts";
-import { COPIED_ROLES, copyOf } from "./copy.ts";
+import { COPIED_ROLES, copyOf, placeRestored, stagePiece, staged } from "./copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
 import * as antigravity from "../runner/antigravity.ts";
@@ -969,6 +969,16 @@ export class SessionService {
       }
       case "session_copy":
         return this.#sessionCopy(c.sessionId, c.offset, c.sha256);
+      case "session_restore": {
+        if (typeof c.sessionId !== "string" || !pathSafe(c.sessionId)) throw invalid(`session id ${c.sessionId} has characters a path can't hold`);
+        if (this.store.session(c.sessionId)) throw invalid(`session ${c.sessionId} has started: a copy is staged for a launch still to come`);
+        try {
+          stagePiece(this.home, c.sessionId, c.offset, Buffer.from(String(c.dataB64 ?? ""), "base64"));
+        } catch (error) {
+          throw invalid((error as Error).message);
+        }
+        return { kind: "done" };
+      }
       case "read_item": {
         const item = this.store.item(c.sessionId, c.itemId);
         if (!item) throw notFound(`no item ${c.itemId} in session ${c.sessionId}`);
@@ -1212,6 +1222,8 @@ export class SessionService {
     const existing = this.store.session(id);
     if (existing) return { kind: "launched", summary: existing.summary };
     if (!pathSafe(id)) throw invalid(`session id ${id} has characters a path can't hold`);
+    // A lead moved from another computer resumes the copy staged for it, or doesn't start: never a conversation afresh.
+    if (launch.restore && !staged(this.home, id)) throw invalid(`no copy of a session is staged for ${id}: send it with session_restore first`);
     const root = this.#projectRoot(launch.projectId);
     const ws = launch.workspace;
     // A session taking over an earlier one of the same branch (a task restarted fresh) works in that one's worktree as
@@ -1329,6 +1341,11 @@ export class SessionService {
     }
     // Started ahead of its first turn: no run, and claude gets the prompt with the first send.
     if (launch.ahead) row.local.unsent = [prompt];
+    if (launch.restore) {
+      const file = claude.sessionFile(row.local.configDir, cwd, id);
+      if (!file || !placeRestored(this.home, id, file)) throw invalid(`the copy staged for ${id} can't be put where claude reads it`);
+      stages.done("restore");
+    }
     this.store.commit(row, [], false);
     stages.done("store");
     const dir = join(this.home, "sessions", id);

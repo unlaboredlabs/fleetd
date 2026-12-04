@@ -210,6 +210,22 @@ flags a machine that still needs it.
 A machine shows offline after 45 seconds of silence. If it's still offline after 10 minutes, owners and admins get one
 notification, and another when it's back.
 
+### On fleetd cloud, the lead carries on {#lead-moves}
+
+On a fleetd cloud team, the workspace keeps a copy of each lead's Claude conversation after every turn. Before the copy
+leaves the machine, the bot's secrets and any key are masked in it. If the machine a lead runs on is unreachable for 2
+minutes, the lead moves to fleetd's computers with a fresh clone of the bot's repos and its conversation as it was. Its
+next answer has the full context. The chat says once that it moved, and the moved lead is told what stayed behind:
+unpushed edits, local tools and files outside the repos. Agents that ran on the machine start again on fleetd's
+computers from their pushed branches.
+
+Only one lead holds a bot at a time. A message you send during the move gets one answer, from whichever lead holds the
+bot. When the machine is back, the lead moves back at its next idle moment, and the chat says so once. Time on fleetd's
+computers while the lead is moved is billed per second from credits.
+
+A self-hosted workspace has no failover. Neither does a cloud team without fleetd's computers: the chat says once that
+the machine is offline, and the lead waits for it.
+
 ## Check health {#health}
 
 ```sh

@@ -24,3 +24,8 @@ test("a launch's options and profile shape the call; an older node reads only wh
   expect(call).toMatchObject({ profile: "max", model: "claude-sonnet-5-5", effort: "low", fast: true, allowedTools: ["Read"], allowedOnly: true, role: "worker", orderId: "W2" });
   expect(oldNodeLaunch(chosen)).toEqual({ profile: "high", model: "claude-opus-5-5", effort: "high", fast: false });
 });
+
+test("a lead moved to another computer launches with restore, so the node resumes the copy staged for it", () => {
+  expect(launchCall("m1", { ...input, restore: true }, { role: "lead" }, got).restore).toBe(true);
+  expect("restore" in launchCall("m1", input, { role: "lead" }, got)).toBe(false);
+});

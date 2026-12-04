@@ -3,9 +3,16 @@
 // it as the scrub masks the file once claude exits (./scrub.ts: the session's secrets, the values filled into its
 // browsers, private keys) and every well-known credential's shape besides, and answers the piece the workspace's copy
 // lacks. Nothing goes that the file doesn't hold, and no key goes as it is.
-import { readFileSync } from "node:fs";
+//
+// `session_restore` stages such a copy here, piece by piece, for the launch of a lead with `restore`: the launch puts
+// it where claude reads the new session's conversation, as the new session's own (rehomeTranscript), and claude
+// resumes it. A staged copy no launch took is swept after STAGED_KEPT_MS.
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { mkdirPrivate } from "../config.ts";
 import type { SessionCopy } from "../../shared/sessions.ts";
-import { copyPiece, maskKeyShapes, wholeLines } from "../../shared/session_copy.ts";
+import { copyPiece, maskKeyShapes, rehomeTranscript, wholeLines } from "../../shared/session_copy.ts";
+import { Masker } from "../mask.ts";
 import { maskTranscript } from "./scrub.ts";
 
 /** The roles whose sessions are copied: a bot's lead, and the assistant that is a no-repo bot's lead. */
@@ -21,7 +28,10 @@ export function maskedTranscript(file: string | undefined, secrets: [string, str
     raw = new Uint8Array();
   }
   const text = new TextDecoder().decode(wholeLines(raw));
-  return new TextEncoder().encode(maskKeyShapes(maskTranscript(text, secrets, filled)));
+  // Key shapes first, on the text as claude wrote it: a thinking block holding a key or one of the session's values
+  // goes whole there (a masked one would fail its signature), before the values are masked everywhere else.
+  const finder = Masker.thorough([...secrets, ...filled]);
+  return new TextEncoder().encode(maskTranscript(maskKeyShapes(text, (t) => finder.finds(t)), secrets, filled));
 }
 
 /** The piece of session `sessionId`'s masked transcript a workspace holding `held` lacks. */
@@ -42,3 +52,80 @@ export function copyOf(
     more: piece.more,
   };
 }
+
+/** How long a staged copy no launch took is kept. */
+export const STAGED_KEPT_MS = 24 * 3_600_000;
+
+/** Where the copy staged for session `sessionId` waits for its launch. */
+export const stagedPath = (home: string, sessionId: string) => join(home, "restore", `${sessionId}.jsonl`);
+
+/** The staged bytes at [offset, offset + length), or undefined when the file is shorter. */
+function stagedAt(path: string, offset: number, length: number): Buffer | undefined {
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch {
+    return undefined;
+  }
+  try {
+    const out = Buffer.alloc(length);
+    const read = readSync(fd, out, 0, length, offset);
+    return read === length ? out : undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const sizeOf = (path: string) => {
+  try {
+    return statSync(path).size;
+  } catch {
+    return 0;
+  }
+};
+
+/**
+ * Stages a piece of a session's copy (`session_restore`): a piece the staged copy already holds is nothing to do, one
+ * from 0 starts it over, one from its end goes on; any other offset is refused with what it holds. Sweeps the copies
+ * no launch took.
+ */
+export function stagePiece(home: string, sessionId: string, offset: number, data: Uint8Array, now = Date.now()): void {
+  const dir = join(home, "restore");
+  mkdirPrivate(dir);
+  for (const name of readdirSync(dir)) {
+    const other = join(dir, name);
+    try {
+      if (now - statSync(other).mtimeMs > STAGED_KEPT_MS) rmSync(other, { force: true });
+    } catch {}
+  }
+  const path = stagedPath(home, sessionId);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error(`offset ${offset} is no byte offset`);
+  const held = stagedAt(path, offset, data.length);
+  if (held && held.equals(data)) return;
+  if (offset === 0) {
+    writeFileSync(path, data, { mode: 0o600 });
+    return;
+  }
+  const size = sizeOf(path);
+  if (offset !== size) throw new Error(`the staged copy of ${sessionId} holds ${size} bytes: send its next piece from ${size}, or start it over from 0`);
+  appendFileSync(path, data, { mode: 0o600 });
+}
+
+/** Puts the copy staged for `sessionId` at `file` (where claude reads that session's conversation), as its own; false
+ * when none is staged. The staged copy goes. */
+export function placeRestored(home: string, sessionId: string, file: string): boolean {
+  const path = stagedPath(home, sessionId);
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return false;
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, rehomeTranscript(text, sessionId), { mode: 0o600 });
+  rmSync(path, { force: true });
+  return true;
+}
+
+/** Whether a copy is staged for `sessionId`. */
+export const staged = (home: string, sessionId: string) => sizeOf(stagedPath(home, sessionId)) > 0;

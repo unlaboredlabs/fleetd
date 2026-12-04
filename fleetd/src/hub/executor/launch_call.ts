@@ -26,6 +26,9 @@ export type LaunchInput = {
   clientRequestId: string;
   /** Starts the session with no run: `prompt` goes in with its first send (SessionLaunch.ahead). */
   ahead?: boolean;
+  /** Resumes the copy of a lead's session staged on the node for this launch's session (SessionLaunch.restore): a lead
+   * moved to another computer, or back, carries on mid-conversation. */
+  restore?: boolean;
 };
 
 export type LaunchOptions = {
@@ -94,6 +97,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     workspace: options.workspace ?? { type: "root" },
     prompt,
     ...(input.ahead ? { ahead: true } : {}),
+    ...(input.restore ? { restore: true as const } : {}),
     ...(systemPrompt !== undefined ? { systemPrompt } : {}),
     runId: uuidFrom(`run\n${seed}`),
     allowedTools: options.onlyTools ?? rules.allow,

@@ -195,6 +195,10 @@ export type SessionLaunch = {
   isolated?: boolean;
   /** Where the hub's slot board placed it: "local", or the hosted provider whose box it runs in (node/place). */
   place?: string;
+  /** Resumes the copy of a lead's session staged for this id (`session_restore`) rather than start a conversation:
+   * the moved lead carries on mid-conversation. Refused when none is staged. Only nodes listing CAP_SESSION_RESTORE
+   * get it. */
+  restore?: true;
   /** Its bot's pick of the computer at `place`, exactly: a hosted box's size, or a Local VM's ("local"). Absent: the
    * default there. A node too old for it starts the default; a size its place doesn't come in is refused. */
   size?: { cpu: number; memGb: number };
@@ -294,7 +298,14 @@ export type SessionCall =
    * end and hash of the copy it holds, and the answer goes on from there while the session's masked text still starts
    * with it. Only nodes listing CAP_SESSION_COPY take it; a lead's or the assistant's session only.
    */
-  | { op: "session_copy"; sessionId: ThreadId; offset?: number; sha256?: string };
+  | { op: "session_copy"; sessionId: ThreadId; offset?: number; sha256?: string }
+  /**
+   * A piece of the workspace's copy of a lead's session, staged on the node for the launch of `sessionId` with
+   * `restore`: `offset` 0 starts the staged copy over, any other goes on at the staged copy's end, and a piece the
+   * node already holds is nothing to do (a call sent twice). Answers `done`. Only nodes listing CAP_SESSION_RESTORE
+   * take it.
+   */
+  | { op: "session_restore"; sessionId: ThreadId; offset: number; dataB64: string };
 
 export type SessionCallOp = SessionCall["op"];
 

@@ -135,6 +135,9 @@ export const CAP_LAUNCH_AHEAD = "launch_ahead";
 /** Answers `session_copy`: a lead's Claude session, masked, in pieces, for the workspace to keep a copy of
  * (shared/session_copy.ts). A workspace moves no lead off a machine whose node doesn't list it. */
 export const CAP_SESSION_COPY = "session_copy";
+/** Takes `session_restore` and `SessionLaunch.restore`: a lead started from the workspace's copy of its session resumes
+ * it mid-conversation. A workspace moves no lead onto a machine whose node doesn't list it. */
+export const CAP_SESSION_RESTORE = "session_restore";
 /** The node runs the Rust build of its `nodeVersion`, or the Bun one, and takes `NodeUpdate.flavour`. A node listing
  * neither is older and says nothing of its flavour. */
 export const CAP_BUILD_RUST = "build_rust";
