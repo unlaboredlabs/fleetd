@@ -16,7 +16,7 @@ import {
   toolOnly,
   TOOL_ONLY,
 } from "../src/node/agents_mac/index.ts";
-import { blocksSimulators, COMMAND_TIMEOUT, consoleLocked, HOMEBREW_INSTALL, lockDelay, pane, type Pods, type Probe, type Ran, ran as ranCommand, readMac, run, screenLock } from "../src/node/agents_mac/checks.ts";
+import { blocksSimulators, COMMAND_TIMEOUT, TAILSCALE_FIX, consoleLocked, HOMEBREW_INSTALL, lockDelay, pane, type Pods, type Probe, type Ran, ran as ranCommand, readMac, run, screenLock } from "../src/node/agents_mac/checks.ts";
 import { healthFile, type MacCheckId, toolsDir, writeHealth, writeLink } from "../src/node/agents_mac/common.ts";
 import { setupRows, STALL_MS } from "../src/node/agents_mac/rows.ts";
 import {
@@ -44,6 +44,8 @@ import { grant, keepAwake as keepAwakeCheck, screenCapture, sleepMinutes } from 
 import { health } from "../src/node/agents_mac/common.ts";
 import { installNode, type ToolsState, versions } from "../src/node/agents_mac/tools.ts";
 import { inApplications, locate } from "../src/node/agents_mac/xcode.ts";
+import { refresh as readTailscale, lastTailscale, setLocalTailscale } from "../src/node/actions/mcp_tailnet.ts";
+import { fromStatus, localTailscale, type LocalTailscale } from "../src/shared/tailnet_local.ts";
 import { VERSION } from "../src/shared/version.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
@@ -81,6 +83,7 @@ class Fake implements Probe {
   held: string | undefined = undefined;
   toolsState: ToolsState = { kind: "ready", versions: versions() };
   podsSeen: Pods = { pod: ran(0, "1.16.2\n"), brew: "/opt/homebrew/bin/brew", brewAt: "/opt/homebrew/bin/brew" };
+  tailnet: LocalTailscale | undefined = { running: true, state: "Running", device: "mac-mini.example.ts.net" };
   user = () => "agents";
   run = (program: string, args: string[]) => this.runs.get([program, ...args].join(" ")) ?? { out: "" };
   xcodes = () => this.xcodeList;
@@ -91,6 +94,7 @@ class Fake implements Probe {
   awake = () => this.held;
   tools = () => this.toolsState;
   pods = () => this.podsSeen;
+  tailscale = () => this.tailnet;
 }
 
 /** A check's state, message, and its fix with its command after it. */
@@ -100,7 +104,7 @@ function verdict(fake: Fake, id: MacCheckId): [string, string, string | undefine
   return [c.state, c.message, fix];
 }
 
-const ALL = ["developer", "xcode", "ios_runtime", "accessibility", "screen_recording", "gui_session", "tools", "keep_awake", "screen_lock"];
+const ALL = ["developer", "xcode", "ios_runtime", "accessibility", "screen_recording", "gui_session", "tools", "keep_awake", "screen_lock", "tailscale"];
 
 test("a Mac set up as the guide says passes every check, in the guide's order", () => {
   const h = run(new Fake());
@@ -410,7 +414,7 @@ test("an agents' Mac's node checks its setup and puts it in each heartbeat; any 
   // On a Mac the screen capture prompt's row follows Screen Recording's, before its first try too (withCapture).
   const capture = process.platform === "darwin" ? ["screen_capture"] : [];
   const ids = JSON.parse(readFileSync(healthFile(t.node.home), "utf8")).checks.map((c: { id: string }) => c.id);
-  expect(ids).toEqual(["developer", "xcode", "ios_runtime", "accessibility", "screen_recording", ...capture, "gui_session", "tools", "keep_awake", "screen_lock"]);
+  expect(ids).toEqual(["developer", "xcode", "ios_runtime", "accessibility", "screen_recording", ...capture, "gui_session", "tools", "keep_awake", "screen_lock", "tailscale"]);
 });
 
 test("the agents' Mac's hello says so, and lists its tool only while it is on", () => {
@@ -434,7 +438,8 @@ test("the Mac's commands run off the event loop and are stopped when they hang",
   const timer = setInterval(() => ticks++, 1);
   const h = run(await readMac(undefined, { kind: "installing" }));
   clearInterval(timer);
-  expect(h.checks.map((c) => c.id)).toEqual(ALL);
+  // Tailscale isn't read here: the node's own reading is handed in (none given, no row).
+  expect(h.checks.map((c) => c.id)).toEqual(ALL.filter((id) => id !== "tailscale"));
   expect(ticks).toBeGreaterThan(0);
   // readMac's three rounds of commands, each within its own limit.
 }, 3 * COMMAND_TIMEOUT + 10_000);
@@ -561,4 +566,45 @@ test("the lock screen: off is green, a password after the display sleeps warns w
   const fake = new Fake();
   fake.runs.set("sysadminctl -screenLock status", ran(0, "screenLock delay is 300 seconds\n"));
   expect(verdict(fake, "screen_lock")[0]).toBe("warn");
+});
+
+test("Tailscale: connected is green, stopped or logged out warns with what to do at the Mac, and a Mac without it has no row", () => {
+  const fake = new Fake();
+  expect(verdict(fake, "tailscale")).toEqual(["ok", "Tailscale is connected as mac-mini.example.ts.net: simulators reach servers on the tailnet.", undefined]);
+  // Dec 4: back from a power-off, the Mac's Tailscale said Stopped and simulators silently couldn't reach a demo on another machine.
+  fake.tailnet = fromStatus({ BackendState: "Stopped" });
+  expect(verdict(fake, "tailscale")).toEqual([
+    "warn",
+    "Tailscale is stopped on this Mac, so its simulators can't reach servers on the tailnet, such as a demo server on another machine.",
+    TAILSCALE_FIX,
+  ]);
+  expect(TAILSCALE_FIX).toContain("VPN On Demand");
+  // The app's command didn't answer at all: its tunnel is down.
+  fake.tailnet = { running: false };
+  expect(verdict(fake, "tailscale")[0]).toBe("warn");
+  expect(verdict(fake, "tailscale")[1]).toStartWith("Tailscale isn't connected on this Mac, so");
+  fake.tailnet = fromStatus({ BackendState: "NeedsLogin" });
+  expect(verdict(fake, "tailscale")).toEqual([
+    "warn",
+    "Tailscale on this Mac is logged out (NeedsLogin), so its simulators can't reach servers on the tailnet, such as a demo server on another machine.",
+    "At the Mac, log in to Tailscale from its menu bar icon",
+  ]);
+  fake.tailnet = undefined;
+  expect(run(fake).checks.map((c) => c.id)).not.toContain("tailscale");
+});
+
+test("Tailscale: the check reads the node's own half-minute reading, its state as Tailscale says it", async () => {
+  const before = lastTailscale();
+  try {
+    setLocalTailscale(async () => fromStatus({ BackendState: "Stopped" }));
+    await readTailscale();
+    expect(lastTailscale()).toEqual({ running: false, state: "Stopped" });
+    setLocalTailscale(async () => fromStatus({ BackendState: "Running", Self: { DNSName: "mac-mini.example.ts.net." } }));
+    await readTailscale();
+    expect(lastTailscale()).toEqual({ running: true, state: "Running", device: "mac-mini.example.ts.net" });
+    expect((await readMac(undefined, { kind: "ready", versions: versions() }, lastTailscale())).tailscale()).toEqual(lastTailscale());
+  } finally {
+    setLocalTailscale(localTailscale);
+    if (before) await readTailscale();
+  }
 });

@@ -41,7 +41,9 @@ import type { NodeConfig } from "../config.ts";
 import { grant, readMac, run as runChecks, screenCapture } from "./checks.ts";
 import { checkedFile, health, type MacHealth, type MacLink, user, writeHealth, writeLink } from "./common.ts";
 import { tcc } from "./tcc.ts";
+import { hasTailscale } from "../../shared/tailnet_local.ts";
 import { spawnOutside } from "../../update/service.ts";
+import { lastTailscale } from "../actions/mcp_tailnet.ts";
 import { answer, CHECK_EVERY, every, type Fresh, overlay, takeUp } from "./grants.ts";
 import { Installing } from "./tools.ts";
 
@@ -225,7 +227,10 @@ export class AgentsMac {
     void this.tools.run(this.home);
     const check = async () => {
       if (this.stopped) return;
-      this.publish(runChecks(await readMac(typeof held === "string" ? held : undefined, this.tools.state)));
+      // Tailscale as the node's half-minute reading has it (actions/mcp_tailnet.ts), not read again: on Dec 4 an agent's
+      // `Tailscale status` while it was disconnected brought its tunnel up only to set it Stopped.
+      const tailscale = hasTailscale() ? lastTailscale() : undefined;
+      this.publish(runChecks(await readMac(typeof held === "string" ? held : undefined, this.tools.state, tailscale)));
       // A run of every check, not the grants alone republished: setup counts only these.
       try {
         writeFileSync(checkedFile(this.home), "");

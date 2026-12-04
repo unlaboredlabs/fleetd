@@ -10,6 +10,8 @@ export type LocalTailscale = {
   /** This computer's MagicDNS name, without the trailing dot. */
   device?: string;
   suffix?: string;
+  /** Tailscale's own word for its state (`BackendState`: Running, Stopped, NeedsLogin…), when it answered. */
+  state?: string;
 };
 
 const SOCKETS = ["/var/run/tailscale/tailscaled.sock", "/run/tailscale/tailscaled.sock"];
@@ -23,9 +25,9 @@ type Status = {
 };
 
 export const fromStatus = (s: Status): LocalTailscale => {
-  if (s.BackendState !== "Running") return { running: false };
+  if (s.BackendState !== "Running") return s.BackendState ? { running: false, state: s.BackendState } : { running: false };
   const strip = (v: string | undefined) => (v ? v.replace(/\.$/u, "") : undefined);
-  const out: LocalTailscale = { running: true };
+  const out: LocalTailscale = { running: true, state: "Running" };
   const tailnet = s.CurrentTailnet?.Name;
   const device = strip(s.Self?.DNSName);
   const suffix = strip(s.CurrentTailnet?.MagicDNSSuffix);
@@ -56,6 +58,10 @@ async function viaCommand(cmd: string): Promise<Status | undefined> {
     return undefined;
   }
 }
+
+/** Whether this computer has Tailscale at all: tailscaled's socket, or its command (on the PATH, or the app's). */
+export const hasTailscale = (): boolean =>
+  SOCKETS.some((s) => existsSync(s)) || COMMANDS.some((c) => (c.startsWith("/") ? existsSync(c) : Bun.which(c) !== null));
 
 /** This computer's Tailscale now; `{ running: false }` when it has none, or none that answers. */
 export async function localTailscale(): Promise<LocalTailscale> {
