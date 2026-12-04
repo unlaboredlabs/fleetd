@@ -5,7 +5,9 @@
 // person reads why in the chat, and the lead is started again by itself once its provider is offered again, its message
 // (which the node keeps) first (`not_started`, ./start_retry.ts). A turn Claude refused for its sign-in (an expired or
 // revoked token, a bad key) wakes nothing, which would be refused the same way: the person reads where to reconnect it,
-// and the lead carries on once they do (`signed_out`, ./signed_in.ts).
+// and the lead carries on once they do (`signed_out`, ./signed_in.ts). A turn the model declined to answer wakes nothing
+// either, which would send the same again: its node dropped that turn from the lead's conversation, the person reads so,
+// and their next message is answered (`declined`).
 import type { ClaudeAccount, HubEvent, HubEventType, ProjectRef } from "../../shared/contracts.ts";
 import { ASIDE_MS, providerName, RATE_MS, RATE_WORDS, RUNNER_ID } from "../../shared/sandbox.ts";
 import { oneLine } from "./text.ts";
@@ -13,7 +15,7 @@ import type { StoredLead } from "./stored.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
 /** How a run died (tasks/recovery.rs `Kind`), the kinds the lead's wake reads. */
-export type DeathKind = "node_lost" | "stalled" | "exited" | "unreachable" | "no_sandbox" | "signed_out" | "context_full" | "cut" | "not_dead" | "fatal";
+export type DeathKind = "node_lost" | "stalled" | "exited" | "unreachable" | "no_sandbox" | "signed_out" | "declined" | "context_full" | "cut" | "not_dead" | "fatal";
 
 /** Reads a `thread.failed` or `thread.interrupted` event (tasks/recovery.rs `death`): its kind and its words. */
 export function death(type: HubEventType, data: Record<string, unknown> | undefined, machine: string): { kind: DeathKind; text: string } {
@@ -29,7 +31,7 @@ export function death(type: HubEventType, data: Record<string, unknown> | undefi
   const stalled = field("reason") === "stalled";
   const node = (how: string) => `the node on ${machine} ${how}`;
   const byClass = (): DeathKind =>
-    cls === "process_exited" ? "exited" : cls === "network" || cls === "overloaded" ? "unreachable" : cls === "sandbox" ? "no_sandbox" : cls === "auth" ? "signed_out" : "fatal";
+    cls === "process_exited" ? "exited" : cls === "network" || cls === "overloaded" ? "unreachable" : cls === "sandbox" ? "no_sandbox" : cls === "auth" ? "signed_out" : cls === "refused" ? "declined" : "fatal";
   const nodeEnd =
     reported === "node_stopping" || reported === "node_restarted"
       ? reported
@@ -83,12 +85,14 @@ export function death(type: HubEventType, data: Record<string, unknown> | undefi
 
 /** How a lead's thread ended, as its wakes see it. `not_started`: its claude never started; `message` is the node's
  * words for why (`notStartedLine` makes the chat's line of them), once per run (`runId`). `signed_out`: Claude refused
- * its sign-in (`signedOutLine`), once per run. */
+ * its sign-in (`signedOutLine`), once per run. `declined`: the model declined to answer the turn (`DECLINED_LINE`),
+ * once per run. */
 export type End =
   | { kind: "node_lost"; text: string }
   | { kind: "own"; text: string }
   | { kind: "not_started"; message: string; runId?: string }
   | { kind: "signed_out"; runId?: string }
+  | { kind: "declined"; runId?: string }
   | { kind: "completed" };
 
 /** The chat's line when Claude refused the lead's sign-in, by what the lead runs on (the thread's account; none: the
@@ -106,6 +110,11 @@ export function signedOutLine(account: ClaudeAccount | undefined, machineId?: st
   if (loginFile !== undefined) return `Claude refused the key on this bot's machine: replace it in \`${loginFile}\` there, then send a message.`;
   return "Claude's sign-in on this bot's machine stopped working: sign it in again there with `claude auth login`, then send a message.";
 }
+
+/** The chat's line when the model declined to answer a turn of the lead's (the API's stop reason `refusal`): its node
+ * took that turn out of the lead's conversation, which would otherwise have every later turn declined too. */
+export const DECLINED_LINE =
+  "The model declined to answer that message, so fleetd dropped it from the lead's conversation. The lead didn't see it: send your next message as usual, worded differently if you still need it.";
 
 /** The wake's line for a lead whose sign-in was reconnected: its last turn was refused before it began. */
 export const SIGNED_IN_LINE =
@@ -208,6 +217,10 @@ export function end(event: HubEvent, leads: StoredLead[]): { project: ProjectRef
   if (died.kind === "signed_out") {
     const runId = typeof data?.runId === "string" ? data.runId : undefined;
     return { project: lead.projectRef, end: { kind: "signed_out", ...(runId ? { runId } : {}) } };
+  }
+  if (died.kind === "declined") {
+    const runId = typeof data?.runId === "string" ? data.runId : undefined;
+    return { project: lead.projectRef, end: { kind: "declined", ...(runId ? { runId } : {}) } };
   }
   if (died.kind === "stalled" || died.kind === "exited" || died.kind === "unreachable") {
     return {

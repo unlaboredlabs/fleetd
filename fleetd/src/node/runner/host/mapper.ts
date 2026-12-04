@@ -93,6 +93,9 @@ export class StreamMapper {
   /** Text blocks already emitted per complete message id: claude sends one `assistant` line per block. */
   #textBlocks: [string, number] | undefined;
   #assistantError: AssistantError | undefined;
+  /** The model declined to answer the active run's turn (the API's stop reason `refusal`): the API's category for
+   * it, "" when it named none. The run then fails as `refused`, whatever claude's error words say. */
+  #declined: string | undefined;
   #rateLimit: RateLimit | undefined;
   #compacting = false;
   /** The id of an interrupt in flight; tool errors until the run ends are cancellations, not failures. */
@@ -428,6 +431,11 @@ export class StreamMapper {
         });
         break;
       }
+      // The model refused the turn and no other model answers it instead (claude writes this for its own turns only,
+      // never a subagent's): the run ends refused at its result.
+      case "model_refusal_no_fallback":
+        if (this.#activeRun !== undefined) this.#declined = system.api_refusal_category ?? "";
+        break;
       case "status": {
         // Each request carries the notices claude queued before it.
         if (system.status === "requesting") this.#untold = [];
@@ -538,6 +546,7 @@ export class StreamMapper {
     this.#activeRun = runId;
     this.#runStderr = "";
     this.#assistantError = undefined;
+    this.#declined = undefined;
     this.#usageDone = emptyUsage();
     this.#usageNow = emptyUsage();
     this.#usageSentMs = now.ms;
@@ -639,6 +648,7 @@ export class StreamMapper {
     if (assistant.error !== undefined) {
       // Not the model speaking: claude's own error text. It becomes the run's failure, not its reply, so the hub never
       // reads "Not logged in · Please run /login" as the agent's answer.
+      if (message.stop_reason === "refusal") this.#declined ??= message.refusal_category ?? "";
       this.#assistantError = { error: assistant.error, ...(assistant.api_error_status !== undefined ? { status: assistant.api_error_status } : {}), text: blockTexts(message.content) };
       return;
     }
@@ -740,7 +750,8 @@ export class StreamMapper {
     if (cut && this.#refused !== undefined && !this.#stopping) outcome = { Failed: this.#refusal(now) };
     else if (cut && superseding !== undefined) outcome = { Superseded: { by: superseding } };
     else if (cut) outcome = "Interrupted";
-    else if (!result.is_error && result.subtype === "success") outcome = { Completed: { text: result.result ?? "" } };
+    else if (!result.is_error && result.subtype === "success" && this.#declined === undefined && result.stop_reason !== "refusal")
+      outcome = { Completed: { text: result.result ?? "" } };
     else {
       const assistant = this.#assistantError;
       this.#assistantError = undefined;
@@ -754,6 +765,7 @@ export class StreamMapper {
             text,
             terminalReason: result.terminal_reason,
             startupFailureReason: result.startup_failure_reason,
+            refusal: this.#declined ?? (result.stop_reason === "refusal" ? "" : undefined),
             rateLimit: this.#rateLimit,
             stderr: this.#runStderrTail(),
             nowMs: now.ms,
@@ -798,6 +810,7 @@ export class StreamMapper {
     if (this.#afterCold === runId) this.#afterCold = undefined;
     this.#interrupt = undefined;
     this.#assistantError = undefined;
+    this.#declined = undefined;
     this.#refused = undefined;
     this.#unauthorized = 0;
     // A Monitor that ended while claude wrote the turn's last answer: claude gives its notice in a turn of its own,

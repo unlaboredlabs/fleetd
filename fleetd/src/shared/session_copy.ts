@@ -82,7 +82,7 @@ function maskKeyValue(value: unknown, secret?: (text: string) => boolean, droppe
 /** A message of the person's (or the workspace's): a user record that isn't a tool's result or claude's own note, or
  * the attachment claude files a message sent while it worked as (a queued command, with no user record of it). One
  * after a finished answer opens a turn; one sent while the lead worked sits inside the turn. */
-const fromPerson = (line: string) =>
+export const fromPerson = (line: string) =>
   (line.includes('"type":"user"') && !line.includes('"tool_result"') && !line.includes('"isMeta":true')) ||
   (line.includes('"type":"attachment"') && line.includes('"type":"queued_command"'));
 

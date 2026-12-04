@@ -791,3 +791,43 @@ test("a sign-in still refused after claude's own refresh stops the run and fails
   expect(busy.feed(line(retry(2, 429)), now()).replies).toEqual([]);
   expect(busy.feed(line(retry(3, 401)), now()).replies).toEqual([]);
 });
+
+test("a turn the model refused fails as refused, from the stream's stop reason, and never as the agent's reply", () => {
+  const r = replay("claude-2.1.332-refusal.documented.jsonl");
+  expect(r.evidence.length).toBe(1);
+  const e = r.evidence[0]!;
+  // claude's synthetic error says `invalid_request`; the API's stop reason and category say what happened.
+  expect(e.assistantError).toBe("invalid_request");
+  expect(e.refusal).toBe("reasoning_extraction");
+  expect(classify(e)?.class).toBe("refused");
+  expect(texts(r.events)).toEqual([]);
+  const [[runId, outcome]] = runEnds(r.events) as [[string, RunOutcome]];
+  expect(runId).toBe("00000000-0000-4000-8000-0000000000c1");
+  expect(typeof outcome === "object" && "Failed" in outcome).toBe(true);
+});
+
+test("a refusal is read from any of claude's structured lines, and a turn another model answered is no refusal", () => {
+  const refusedBy = (lines: unknown[]) => {
+    const evidence: FailureEvidence[] = [];
+    const mapper = new StreamMapper("s", (e) => (evidence.push(e), classify(e)));
+    mapper.send("r1", "hi", "plain");
+    mapper.feed(line({ type: "command_lifecycle", command_uuid: "r1", state: "started" }), now());
+    const events = lines.flatMap((l) => mapper.feed(line(l), now()).events);
+    return { evidence, outcome: runEnds(events)[0]?.[1] };
+  };
+  const result = (extra: Record<string, unknown> = {}) => ({ type: "result", subtype: "success", is_error: false, result: "", user_message_uuid: "r1", ...extra });
+  // Only the system line.
+  const system = refusedBy([{ type: "system", subtype: "model_refusal_no_fallback", api_refusal_category: null, content: "" }, result()]);
+  expect(system.evidence[0]?.refusal).toBe("");
+  expect(system.outcome).toMatchObject({ Failed: { class: "refused" } });
+  // Only the result's stop reason.
+  const stop = refusedBy([result({ is_error: true, stop_reason: "refusal", result: "API Error: declined" })]);
+  expect(stop.outcome).toMatchObject({ Failed: { class: "refused" } });
+  // A refusal another model answered (claude's `model_refusal_fallback`, direction retry) completes as usual.
+  const fellBack = refusedBy([
+    { type: "system", subtype: "model_refusal_fallback", trigger: "refusal", direction: "retry", api_refusal_category: "cyber", content: "" },
+    { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "OK" }], stop_reason: "end_turn" } },
+    result({ result: "OK", stop_reason: "end_turn" }),
+  ]);
+  expect(fellBack.outcome).toEqual({ Completed: { text: "OK" } });
+});

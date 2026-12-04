@@ -26,6 +26,7 @@ import { StreamMapper, systemNow, type Now } from "./mapper.ts";
 import { decodeLine } from "./protocol.ts";
 import { AcpDriver, type AcpSpec } from "./acp.ts";
 import { coldStart } from "./cold.ts";
+import { withoutRefused } from "./refused.ts";
 import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reaper.ts";
 import { ACP_ENV } from "../antigravity_spec.ts";
 
@@ -156,8 +157,10 @@ function acpDriver(specFile: string): Driver {
 /** Starts the agent as `program args…` with this process's environment and working directory, `marker` set on it, and
  * hands each of its events to `onEvent`, Exited last. With `FLEETD_ACP` set it speaks ACP, else Claude's stream-json.
  * Rejects when it didn't start (`code` ENOENT: not there). */
-export async function startSession(program: string, args: string[], sessionId: string, marker: string, onEvent: (event: RunnerEvent) => void, mapper?: StreamMapper): Promise<Session> {
+export async function startSession(program: string, given: string[], sessionId: string, marker: string, onEvent: (event: RunnerEvent) => void, mapper?: StreamMapper): Promise<Session> {
   const { [ACP_ENV]: acpSpec, ...env } = process.env;
+  // A claude resumes without the turns the model refused at its conversation's end, which it would send again.
+  const args = acpSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
   const driver = acpSpec ? acpDriver(acpSpec) : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd())));
   const child = spawn(program, args, {
     env: { ...env, [SESSION_MARKER]: marker },
