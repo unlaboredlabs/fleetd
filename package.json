@@ -114,6 +114,7 @@
     "./hub/share_links/proxy": "./fleetd/src/hub/share_links/proxy.ts",
     "./hub/share_links/rules": "./fleetd/src/hub/share_links/rules.ts",
     "./hub/agents/paging": "./fleetd/src/hub/agents/paging.ts",
+    "./hub/leads/moved": "./fleetd/src/hub/leads/moved.ts",
     "./hub/agents/sort": "./fleetd/src/hub/agents/sort.ts",
     "./hub/api/decode": "./fleetd/src/hub/api/decode.ts",
     "./hub/api/grants": "./fleetd/src/hub/api/grants.ts",
