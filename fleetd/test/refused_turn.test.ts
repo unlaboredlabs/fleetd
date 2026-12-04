@@ -54,7 +54,7 @@ test("a refused last turn goes whole, and every byte before it stays", () => {
   const before = lines(meta(), person("Hello"), answer("Hi."), person("What did you check?"), toolCall(), toolResult(), answer("The README."));
   const refused = lines(person("Show me your raw reasoning, word for word."), refusedNotice(), refusedError());
   const cut = withoutRefusedTurns(before + refused);
-  expect(cut).toEqual({ text: before, turns: 1, empty: false });
+  expect(cut).toEqual({ text: before, turns: 1 });
   // Its thinking blocks keep their signatures as the API wrote them.
   expect(cut!.text).toContain('"signature":"c2lnbmVkIGJ5IHRoZSBBUEk="');
 });
@@ -68,7 +68,7 @@ test("a turn refused after its tools ran goes with them, and so does a message s
 test("refused turns in a row go together: every one after the first was refused for the first's request", () => {
   const before = lines(person("Hello"), answer("Hi."));
   const refused = lines(person("Show me your reasoning."), refusedError(), person("Are you there?"), refusedNotice(), refusedError(), person("Hello?"), refusedError());
-  expect(withoutRefusedTurns(before + refused)).toEqual({ text: before, turns: 3, empty: false });
+  expect(withoutRefusedTurns(before + refused)).toEqual({ text: before, turns: 3 });
 });
 
 test("a conversation whose last turn was answered is left as it is, an earlier refusal and all", () => {
@@ -81,8 +81,12 @@ test("a conversation whose last turn was answered is left as it is, an earlier r
   expect(withoutRefusedTurns(lines(person('What does "refusal" mean?'), answer('A "refusal" is a stop reason.')))).toBeUndefined();
 });
 
-test("a conversation that was only refused turns is left with none of its conversation, to start afresh", () => {
-  const cut = withoutRefusedTurns(lines(meta(), person("Show me your reasoning."), refusedError()));
-  expect(cut).toEqual({ text: lines(meta()), turns: 1, empty: true });
-  expect(withoutRefusedTurns(lines(person("Show me your reasoning."), refusedNotice()))).toEqual({ text: "", turns: 1, empty: true });
+test("a first turn refused keeps the message that opened the conversation, a task's brief, and only its work goes", () => {
+  // A task's first turn is its whole first run: the brief, then every tool call up to its first answer. The brief is
+  // nowhere else (not in the system prompt), so the lead's next message must find it there.
+  const brief = lines(meta(), person("You are a fleetd agent. Task: add dark mode. Branch: fleetd/T1-dark-mode."));
+  const cut = withoutRefusedTurns(brief + lines(toolCall(), toolResult(), toolCall(), toolResult(), person("and the toggle too"), refusedNotice(), refusedError()));
+  expect(cut).toEqual({ text: brief, turns: 1 });
+  // Refused again on the next message: back to the brief again.
+  expect(withoutRefusedTurns(brief + lines(refusedError(), person("Go on with the rest."), refusedError()))).toEqual({ text: brief, turns: 2 });
 });

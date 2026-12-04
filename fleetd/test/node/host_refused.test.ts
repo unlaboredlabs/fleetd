@@ -1,7 +1,7 @@
 // The session host takes a refused turn out of the conversation before claude resumes it (src/node/runner/host/
 // refused.ts): with it there, claude sends the refused request again and is refused again on every later turn.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withoutRefused } from "../../src/node/runner/host/refused.ts";
@@ -62,11 +62,11 @@ test("a resume takes the refused turn out of the conversation, and leaves every 
   expect(logged).toEqual([`turns the model refused came out of the session's conversation before it resumes {"sessionId":"${ID}","turns":1}`]);
 });
 
-test("a conversation the model refused from its first turn starts afresh under the same id", () => {
-  write([asked("hello", "u1"), ...refused("a1")]);
-  expect(run(["-p", "--resume", ID])).toEqual(["-p", "--session-id", ID]);
-  expect(existsSync(file())).toBe(false);
-  expect(logged[0]).toContain("starts afresh");
+test("a conversation the model refused from its first turn keeps its opening message (a task's brief) and resumes", () => {
+  write([asked("Task: add dark mode", "u1"), ...refused("a1")]);
+  expect(run(["-p", "--resume", ID])).toEqual(["-p", "--resume", ID]);
+  expect(readFileSync(file(), "utf8")).toBe(`${JSON.stringify(asked("Task: add dark mode", "u1"))}\n`);
+  expect(logged).toHaveLength(1);
 });
 
 test("a conversation whose last turn was answered, a fresh start, and a missing conversation are left alone", () => {

@@ -92,7 +92,7 @@ export function apiWords(klass: string, message: string): string | undefined {
   if (klass === "overloaded" || /\bAPI Error: 529\b|overloaded_error/i.test(message)) return /\bAPI Error: 5(?!29)\d\d\b/.test(message) ? "Claude's API failed" : "Claude was overloaded";
   if (klass === "rate_limit" || /\bAPI Error: 429\b|rate_limit_error/i.test(message)) return "Claude's rate limit was reached";
   if (klass === "network") return "Claude couldn't be reached";
-  if (klass === "refused") return "the model declined to answer its last turn, so fleetd dropped that turn from its conversation";
+  if (klass === "refused") return "the model declined to answer its last turn, so fleetd dropped that turn from its conversation (its brief stays)";
   return undefined;
 }
 

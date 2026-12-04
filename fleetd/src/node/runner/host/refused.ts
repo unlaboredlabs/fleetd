@@ -2,16 +2,15 @@
 // (shared/refused_turn.ts): claude would send the refused request again, and be refused again, on every later turn. The
 // node closes a claude whose turn was refused (sessions/index.ts), so the next message resumes through here. On the
 // session's own computer, whichever it is (this machine, a hosted box), as its conversation is there.
-import { realpathSync, renameSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { realpathSync, renameSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { withoutRefusedTurns } from "../../../shared/refused_turn.ts";
 import { claudeSessionFile } from "../../sessions/state.ts";
 
 /**
- * `args` for a claude about to start in `cwd`, its conversation without the refused turns at its end. A resume
- * (`--resume <id>`) of a conversation left with nothing once they go starts it afresh under the same id
- * (`--session-id`), its file gone; any other start, or a conversation that can't be read, is left as it is. `log` says
+ * `args` for a claude about to start in `cwd` (as given), its conversation without the refused turns at its end when it
+ * resumes one (`--resume <id>`); any other start, or a conversation that can't be read, is left as it is. `log` says
  * what went.
  */
 export function withoutRefused(env: Record<string, string | undefined>, args: string[], cwd: string, log: (line: string) => void): string[] {
@@ -26,13 +25,6 @@ export function withoutRefused(env: Record<string, string | undefined>, args: st
   try {
     const cut = withoutRefusedTurns(readFileSync(file, "utf8"));
     if (!cut) return args;
-    if (cut.empty) {
-      unlinkSync(file);
-      log(`the model refused every turn of the session's conversation: it starts afresh {"sessionId":"${id}","turns":${cut.turns}}`);
-      const fresh = [...args];
-      fresh[at] = "--session-id";
-      return fresh;
-    }
     const tmp = `${file}.refused`;
     writeFileSync(tmp, cut.text, { mode: statSync(file).mode & 0o777 });
     renameSync(tmp, file);

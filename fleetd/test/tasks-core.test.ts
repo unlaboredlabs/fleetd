@@ -201,7 +201,7 @@ test("a turn the model declined ends the task with a plain line for its lead, an
   });
   await until(() => k.t.get("T1")?.state === "failed");
   const tail = k.t.get("T1")?.result?.tail ?? "";
-  expect(tail).toContain("Not resumed automatically: the model declined to answer its last turn, so fleetd dropped that turn from its conversation.");
+  expect(tail).toContain("Not resumed automatically: the model declined to answer its last turn, so fleetd dropped that turn from its conversation (its brief stays).");
   expect(tail).not.toMatch(/[{}]|API Error/);
   await k.t.message(k.lead, "T1", "skip that part and go on with the rest");
   await until(() => k.t.get("T1")?.state === "running");
