@@ -151,6 +151,8 @@ after 30 minutes.
   agent got from `mac sim start`, such as one an ended task left behind. The ready one also gives way when the limit is
   lowered. Agents' simulators live in Xcode's default set, named `fleetd-…`, so Xcode lists them too. fleetd never
   touches the other simulators there.
+- Other agents' simulators are booted in that same set. In `mac run`, simctl's `booted` is the agent's own simulator
+  (`$FLEETD_MAC_SIM`), and refused while it holds none. `xcrun simctl shutdown|erase|delete all` is refused too.
 - Instruments profiles the app in the agent's simulator, with any template (Time Profiler, Allocations…):
   `mac run -- 'xcrun xctrace record --template "Time Profiler" --device "$FLEETD_MAC_SIM" --attach <pid> --time-limit 10s --output app.trace'`,
   where `xcrun simctl --set "$FLEETD_MAC_SIM_SET" launch "$FLEETD_MAC_SIM" <bundle id>` prints the pid. Then
