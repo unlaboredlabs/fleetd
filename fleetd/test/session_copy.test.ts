@@ -58,6 +58,16 @@ test("well-known key shapes are masked, and a JSON line stays JSON", () => {
     expect(masked).not.toContain(key);
     expect(JSON.parse(masked)).toEqual({ out: `token: ${KEY_HIDDEN} done` });
   }
+  // Just after a JSON escape: a key that starts a line of output, or one the Read tool numbered.
+  for (const key of keys) {
+    for (const out of [`.env:\nA=1\n${key}\n`, `     1\t${key}`, `"${key}"`]) {
+      const masked = maskKeyShapes(JSON.stringify({ out }));
+      expect(masked).not.toContain(key);
+      expect(JSON.parse(masked).out).toBe(out.replace(key, KEY_HIDDEN));
+    }
+  }
+  // A line that isn't JSON is masked as text.
+  expect(maskKeyShapes(`plain ${keys[0]}\n`)).toBe(`plain ${KEY_HIDDEN}\n`);
   // Plain words, shas and ids are left alone.
   const plain = JSON.stringify({ out: "commit 95d29aaa8368be402fd37da3676fc007a4447fba, task-runner, sk-short" });
   expect(maskKeyShapes(plain)).toBe(plain);
@@ -86,4 +96,13 @@ test("a copy taken over by a new session id names it in each record, and keeps e
   expect(JSON.parse(lines[3]!).sessionId).toBe("new");
   expect(lines[4]).toBe("");
   expect(rehomeTranscript(moved, "new")).toBe(moved);
+});
+
+test("an image's base64 data is left alone, though it may look like a key", () => {
+  const data = `iVBOR+AIza${"MadeUp_Key-".repeat(3)}xx/sk-ant-${"madeUp".repeat(6)}`;
+  const line = JSON.stringify({
+    message: { content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }] },
+    toolUseResult: { type: "image", file: { base64: data, type: "image/png" } },
+  });
+  expect(maskKeyShapes(`${line}\n`)).toBe(`${line}\n`);
 });

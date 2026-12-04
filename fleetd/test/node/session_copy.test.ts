@@ -87,12 +87,12 @@ test("a lead with no transcript yet copies as empty", async () => {
 
 test("a copy holds the whole lines, with the session's secrets and any key masked", async () => {
   mkdirSync(dirname(fileOf(LEAD)), { recursive: true });
-  writeFileSync(fileOf(LEAD), line("first") + line(`printed ${TOKEN} by accident`) + line(`and ${ANTHROPIC} and ${GITHUB}`) + '{"type":"user","sessi');
+  writeFileSync(fileOf(LEAD), line("first") + line(`printed ${TOKEN} by accident`) + line(`     1\t${GITHUB}\n     2\t${TOKEN}`) + line(`and ${ANTHROPIC} and ${GITHUB}`) + '{"type":"user","sessi');
   const copy = await ok("session_copy", { sessionId: LEAD });
   const text = decode(copy.dataB64);
   expect(copy.offset).toBe(0);
   expect(copy.size).toBe(Buffer.byteLength(text));
-  expect(text.split("\n")).toHaveLength(4);
+  expect(text.split("\n")).toHaveLength(5);
   expect(text.endsWith("\n")).toBe(true);
   expect(text).toContain("first");
   expect(text).toContain("***DEPLOY_TOKEN***");

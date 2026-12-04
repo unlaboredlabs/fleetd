@@ -32,11 +32,50 @@ export const KEY_SHAPES: readonly RegExp[] = [
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
 ];
 
-/** `text` with every well-known credential shape (KEY_SHAPES) masked. */
-export function maskKeyShapes(text: string): string {
+/** A decoded string with every well-known credential shape (KEY_SHAPES) masked. */
+function maskKeyText(text: string): string {
   let out = text;
   for (const shape of KEY_SHAPES) out = out.replace(shape, KEY_HIDDEN);
   return out;
+}
+
+/** A line worth parsing: it holds the start of some KEY_SHAPES shape, wherever it sits (after an escape too). */
+const MAYBE_KEY = /sk-|gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|AIza|xox[abposr]-|[sr]k_(?:live|test)_|npm_|eyJ/;
+
+/** `value` (a parsed record) with each string's key shapes masked, but an image's or a file's base64 data, which only
+ * looks like text: a mask there would break the image. */
+function maskKeyValue(value: unknown, key?: string, base64 = false): unknown {
+  if (typeof value === "string") return (base64 && key === "data") || key === "base64" ? value : maskKeyText(value);
+  if (Array.isArray(value)) return value.map((v) => maskKeyValue(v));
+  if (value === null || typeof value !== "object") return value;
+  const record = value as Record<string, unknown>;
+  const isBase64 = record.type === "base64";
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(record)) out[k] = maskKeyValue(v, k, isBase64);
+  return out;
+}
+
+/**
+ * `text` (a transcript's lines) with every well-known credential shape (KEY_SHAPES) masked. A JSON line's shapes are
+ * found in its decoded strings, so a key just after an escape (`\n`, the `\t` of a numbered line) is masked as one
+ * after a space; a line that isn't JSON is masked as text. Every line without a key stays byte for byte.
+ */
+export function maskKeyShapes(text: string): string {
+  if (!MAYBE_KEY.test(text)) return text;
+  return text
+    .split("\n")
+    .map((line) => {
+      if (!MAYBE_KEY.test(line)) return line;
+      let entry: unknown;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        return maskKeyText(line);
+      }
+      const next = JSON.stringify(maskKeyValue(entry));
+      return next === JSON.stringify(entry) ? line : next;
+    })
+    .join("\n");
 }
 
 /** Where claude files session `id` started in `cwd` (what `--resume` reads), for a `cwd` already resolved: claude names
