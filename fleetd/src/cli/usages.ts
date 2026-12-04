@@ -374,6 +374,8 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
                                    until they hand it back); it never uses the Mac's own screen. In
                                    mac run, $FLEETD_MAC_SIM is its udid and $FLEETD_MAC_SIM_SET its device set, Xcode's
                                    default: xcrun simctl --set "$FLEETD_MAC_SIM_SET" <command> "$FLEETD_MAC_SIM".
+                                   Other agents' simulators are booted there too: in mac run, simctl's booted is
+                                   yours, and refused while you hold none.
                                    Instruments profiles its app with any template (Time Profiler, Allocations): xcrun
                                    xctrace record --template Allocations --device "$FLEETD_MAC_SIM" --attach <pid>
                                    --time-limit 10s --output app.trace (simctl launch prints the pid), then
