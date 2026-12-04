@@ -60,7 +60,15 @@ test("well-known key shapes are masked, and a JSON line stays JSON", () => {
   }
   // Just after a JSON escape: a key that starts a line of output, or one the Read tool numbered.
   for (const key of keys) {
-    for (const out of [`.env:\nA=1\n${key}\n`, `     1\t${key}`, `"${key}"`]) {
+    const nested = [
+      // What `gh api` prints of a comment with the key on a line of its own: JSON text, then filed as a string.
+      JSON.stringify({ body: `Here is the token:\r\n${key}\r\nthanks` }),
+      // An MCP tool's answer, one level deeper again.
+      JSON.stringify([{ type: "text", text: JSON.stringify({ result: `line one\n${key}` }) }]),
+      // A command the lead typed that prints an escape before it.
+      `printf 'A=1\\n${key}\\n' > .env`,
+    ];
+    for (const out of [`.env:\nA=1\n${key}\n`, `     1\t${key}`, `"${key}"`, ...nested]) {
       const masked = maskKeyShapes(JSON.stringify({ out }));
       expect(masked).not.toContain(key);
       expect(JSON.parse(masked).out).toBe(out.replace(key, KEY_HIDDEN));

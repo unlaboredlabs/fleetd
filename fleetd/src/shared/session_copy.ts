@@ -14,23 +14,27 @@ export const SESSION_COPY_PIECE = 4 * 1024 * 1024;
 /** What a credential's text is replaced with in a copy. */
 export const KEY_HIDDEN = "[key hidden]";
 
+/** Where a key shape starts: after a character no word holds, or after an escape (`\n`, `\t`, …) left in text that
+ * was JSON itself (a tool's JSON answer, an API's body, a command that prints `\n`), however deep. */
+const KEY_START = String.raw`(?:(?<![A-Za-z0-9_])|(?<=\\[nrtbf]))`;
+
 /**
  * Well-known credential shapes, masked in a copy whoever's they are: what the node knows as a secret is masked by its
  * value besides. Each is made of characters a JSON string holds as they are, so a masked line stays JSON.
  */
 export const KEY_SHAPES: readonly RegExp[] = [
-  /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
-  /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{40,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{30,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{40,}/g,
-  /\bglpat-[A-Za-z0-9_-]{20,}/g,
-  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{35}/g,
-  /\bxox[abposr]-[A-Za-z0-9-]{10,}/g,
-  /\b[sr]k_(?:live|test)_[0-9A-Za-z]{20,}/g,
-  /\bnpm_[A-Za-z0-9]{36}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-];
+  String.raw`sk-ant-[A-Za-z0-9_-]{20,}`,
+  String.raw`sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{40,}`,
+  String.raw`gh[pousr]_[A-Za-z0-9]{30,}`,
+  String.raw`github_pat_[A-Za-z0-9_]{40,}`,
+  String.raw`glpat-[A-Za-z0-9_-]{20,}`,
+  String.raw`(?:AKIA|ASIA)[0-9A-Z]{16}\b`,
+  String.raw`AIza[0-9A-Za-z_-]{35}`,
+  String.raw`xox[abposr]-[A-Za-z0-9-]{10,}`,
+  String.raw`[sr]k_(?:live|test)_[0-9A-Za-z]{20,}`,
+  String.raw`npm_[A-Za-z0-9]{36}\b`,
+  String.raw`eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`,
+].map((shape) => new RegExp(KEY_START + shape, "g"));
 
 /** A decoded string with every well-known credential shape (KEY_SHAPES) masked. */
 function maskKeyText(text: string): string {
