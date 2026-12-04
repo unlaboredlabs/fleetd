@@ -141,6 +141,62 @@ done
 exec /usr/bin/xcodebuild "$@"
 `;
 
+/**
+ * The lent simulators all live in Xcode's default set (so xctrace sees them), where simctl's `booted` is any agent's
+ * booted one: on Dec 3 one agent's `xcrun simctl install booted …` replaced another agent's app mid-session. In a job,
+ * `booted` is the agent's own simulator (`$FLEETD_MAC_SIM`), and refused while it holds none; `all` is refused where
+ * it would shut down, erase or delete every agent's. `simctl list … booted` only reads, and every other tool (xctrace,
+ * clang, …) goes as it is.
+ */
+export const XCRUN = `#!/bin/sh
+# fleetd: in a job on the agents' Mac, simctl's "booted" is this agent's own simulator ($FLEETD_MAC_SIM), never another agent's.
+at=xcrun
+skip=
+sub=
+for a in "$@"; do
+  shift
+  if [ -n "$skip" ]; then
+    skip=
+  else
+    case "$at" in
+      xcrun)
+        case "$a" in
+          -sdk|--sdk|-toolchain|--toolchain) skip=1 ;;
+          -*) ;;
+          simctl) at=simctl ;;
+          *) at=other ;;
+        esac ;;
+      simctl)
+        case "$a" in
+          --set|--profiles) skip=1 ;;
+          -*) ;;
+          *) sub="$a"; at=device ;;
+        esac ;;
+      device)
+        case "$sub:$a" in
+          list:*|help:*) ;;
+          *:booted)
+            if [ -z "$FLEETD_MAC_SIM" ]; then
+              echo 'xcrun simctl: "booted" is any agent'"'"'s simulator on the agents'"'"' Mac and you hold none: mac sim start, then name yours as "$FLEETD_MAC_SIM"' >&2
+              exit 64
+            fi
+            a="$FLEETD_MAC_SIM" ;;
+          shutdown:all|erase:all|delete:all)
+            echo 'xcrun simctl: "all" is every agent'"'"'s simulator on the agents'"'"' Mac: name yours as "$FLEETD_MAC_SIM" (mac sim end ends it)' >&2
+            exit 64 ;;
+        esac ;;
+    esac
+  fi
+  set -- "$@" "$a"
+done
+exec /usr/bin/xcrun "$@"
+`;
+/** The wrappers in each agent's `bin/`, first on its jobs' PATH. */
+const WRAPPERS: [string, string][] = [
+  ["xcodebuild", XCODEBUILD],
+  ["xcrun", XCRUN],
+];
+
 const refuse = (message: string, fix?: string) => new ToolError("invalid", message, fix);
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 /** The steps that write to the Mac's disk: each makes room first (`room`). */
@@ -336,9 +392,11 @@ export class Host {
     const dir = join(this.root, name);
     try {
       for (const sub of ["jobs", "in", "out", "tmp", "bin", "DerivedData"]) mkdirSync(join(dir, sub), { recursive: true });
-      const shim = join(dir, "bin", "xcodebuild");
-      // A folder from an older node gets this one's: its builds went past it.
-      if (!existsSync(shim) || readFileSync(shim, "utf8") !== XCODEBUILD) writeFileSync(shim, XCODEBUILD, { mode: 0o755 });
+      // A folder from an older node gets this one's wrappers: its jobs went past them.
+      for (const [name, script] of WRAPPERS) {
+        const shim = join(dir, "bin", name);
+        if (!existsSync(shim) || readFileSync(shim, "utf8") !== script) writeFileSync(shim, script, { mode: 0o755 });
+      }
       // Touched by every step: what the sweep goes by.
       writeFileSync(join(dir, ".used"), "");
     } catch (e) {
