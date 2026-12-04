@@ -47,16 +47,22 @@ function maskKeyText(text: string): string {
 /** A line worth parsing: it holds the start of some KEY_SHAPES shape, wherever it sits (after an escape too). */
 const MAYBE_KEY = /sk-|gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|AIza|xox[abposr]-|[sr]k_(?:live|test)_|npm_|eyJ/;
 
-/** `value` (a parsed record) with each string's key shapes masked, but an image's or a file's base64 data, which only
- * looks like text: a mask there would break the image. */
-function maskKeyValue(value: unknown, key?: string, base64 = false): unknown {
-  if (typeof value === "string") return (base64 && key === "data") || key === "base64" ? value : maskKeyText(value);
+/** Whether `record`'s field `key` is opaque data that only looks like text, which a mask would break: an image's or a
+ * file's base64, and a thinking block's signature or a redacted one's data, which the API checks when the session
+ * resumes. */
+const opaque = (record: Record<string, unknown>, key: string) =>
+  key === "base64" ||
+  (key === "data" && (record.type === "base64" || record.type === "redacted_thinking")) ||
+  (key === "signature" && record.type === "thinking");
+
+/** `value` (a parsed record) with each string's key shapes masked, but its opaque data (`opaque`). */
+function maskKeyValue(value: unknown): unknown {
+  if (typeof value === "string") return maskKeyText(value);
   if (Array.isArray(value)) return value.map((v) => maskKeyValue(v));
   if (value === null || typeof value !== "object") return value;
   const record = value as Record<string, unknown>;
-  const isBase64 = record.type === "base64";
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(record)) out[k] = maskKeyValue(v, k, isBase64);
+  for (const [k, v] of Object.entries(record)) out[k] = typeof v === "string" && opaque(record, k) ? v : maskKeyValue(v);
   return out;
 }
 

@@ -119,3 +119,21 @@ test("an image's base64 data is left alone, though it may look like a key", () =
   });
   expect(maskKeyShapes(`${line}\n`)).toBe(`${line}\n`);
 });
+
+test("a thinking block's signature and a redacted one's data are left alone, so the resumed session's API call takes them", () => {
+  const opaque = `Eq0B+AIza${"MadeUp_Key-".repeat(3)}xx/sk-ant-${"madeUp".repeat(6)}`;
+  const line = JSON.stringify({
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "plan the release", signature: opaque },
+        { type: "redacted_thinking", data: opaque },
+      ],
+    },
+  });
+  expect(maskKeyShapes(`${line}\n`)).toBe(`${line}\n`);
+  // A field of the same name elsewhere is text: masked.
+  const other = JSON.stringify({ toolUseResult: { type: "text", data: `sk-ant-${"madeUp".repeat(6)}`, signature: `ghp_${"MadeUpTok".repeat(5)}` } });
+  expect(JSON.parse(maskKeyShapes(other)).toolUseResult).toEqual({ type: "text", data: KEY_HIDDEN, signature: KEY_HIDDEN });
+});
