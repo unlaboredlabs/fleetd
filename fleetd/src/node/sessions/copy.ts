@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { mkdirPrivate } from "../config.ts";
 import type { SessionCopy } from "../../shared/sessions.ts";
 import { copyPiece, maskKeyShapes, rehomeTranscript, wholeLines } from "../../shared/session_copy.ts";
+import { Masker } from "../mask.ts";
 import { maskTranscript } from "./scrub.ts";
 
 /** The roles whose sessions are copied: a bot's lead, and the assistant that is a no-repo bot's lead. */
@@ -27,7 +28,10 @@ export function maskedTranscript(file: string | undefined, secrets: [string, str
     raw = new Uint8Array();
   }
   const text = new TextDecoder().decode(wholeLines(raw));
-  return new TextEncoder().encode(maskKeyShapes(maskTranscript(text, secrets, filled)));
+  // Key shapes first, on the text as claude wrote it: a thinking block holding a key or one of the session's values
+  // goes whole there (a masked one would fail its signature), before the values are masked everywhere else.
+  const finder = Masker.thorough([...secrets, ...filled]);
+  return new TextEncoder().encode(maskTranscript(maskKeyShapes(text, (t) => finder.finds(t)), secrets, filled));
 }
 
 /** The piece of session `sessionId`'s masked transcript a workspace holding `held` lacks. */

@@ -55,38 +55,76 @@ const opaque = (record: Record<string, unknown>, key: string) =>
   (key === "data" && (record.type === "base64" || record.type === "redacted_thinking")) ||
   (key === "signature" && record.type === "thinking");
 
-/** `value` (a parsed record) with each string's key shapes masked, but its opaque data (`opaque`). */
-function maskKeyValue(value: unknown): unknown {
+/** A thinking block: its text is what the API's signature covers. */
+const isThinking = (v: unknown): v is { type: "thinking"; thinking: string } =>
+  v !== null && typeof v === "object" && (v as { type?: unknown }).type === "thinking" && typeof (v as { thinking?: unknown }).thinking === "string";
+
+/** `value` (a parsed record) with each string's key shapes masked, but its opaque data (`opaque`). A thinking block
+ * whose text holds a key, or what `secret` finds, goes whole: masked, its signature would no longer match, and the API
+ * would refuse the resumed session's call; without it, the API takes the earlier turn as it is. */
+function maskKeyValue(value: unknown, secret?: (text: string) => boolean): unknown {
   if (typeof value === "string") return maskKeyText(value);
-  if (Array.isArray(value)) return value.map((v) => maskKeyValue(v));
+  if (Array.isArray(value))
+    return value
+      .filter((v) => !(isThinking(v) && (maskKeyText(v.thinking) !== v.thinking || secret?.(v.thinking))))
+      .map((v) => maskKeyValue(v, secret));
   if (value === null || typeof value !== "object") return value;
   const record = value as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(record)) out[k] = typeof v === "string" && opaque(record, k) ? v : maskKeyValue(v);
+  for (const [k, v] of Object.entries(record)) out[k] = typeof v === "string" && opaque(record, k) ? v : maskKeyValue(v, secret);
   return out;
+}
+
+/** Whether masking `before` into `after` took every block of a record's message: a record of only a thinking block
+ * that held a key. */
+function emptied(before: unknown, after: unknown): boolean {
+  const content = (r: unknown) => (r as { message?: { content?: unknown } } | null)?.message?.content;
+  const was = content(before);
+  const now = content(after);
+  return Array.isArray(was) && was.length > 0 && Array.isArray(now) && now.length === 0;
 }
 
 /**
  * `text` (a transcript's lines) with every well-known credential shape (KEY_SHAPES) masked. A JSON line's shapes are
  * found in its decoded strings, so a key just after an escape (`\n`, the `\t` of a numbered line) is masked as one
- * after a space; a line that isn't JSON is masked as text. Every line without a key stays byte for byte.
+ * after a space; a line that isn't JSON is masked as text. A thinking block holding a key, or what `secret` finds (the
+ * values the caller masks after this), is dropped whole, signature and all; a record left with no block goes too, its
+ * children linked to its parent, so claude reads the conversation through as before. Every other line stays byte for
+ * byte, and each line's result depends only on the lines before it, so a copy goes on from where the workspace's ends.
  */
-export function maskKeyShapes(text: string): string {
-  if (!MAYBE_KEY.test(text)) return text;
-  return text
-    .split("\n")
-    .map((line) => {
-      if (!MAYBE_KEY.test(line)) return line;
-      let entry: unknown;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        return maskKeyText(line);
+export function maskKeyShapes(text: string, secret?: (text: string) => boolean): string {
+  const maybe = (t: string) => MAYBE_KEY.test(t) || (secret?.(t) ?? false);
+  if (!maybe(text)) return text;
+  // A dropped record's uuid → its parent's, so the records under it hang where it hung.
+  const parents = new Map<string, unknown>();
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    const relink = parents.size > 0 && [...parents.keys()].some((id) => line.includes(id));
+    if (!relink && !maybe(line)) {
+      out.push(line);
+      continue;
+    }
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      out.push(maskKeyText(line));
+      continue;
+    }
+    let next = maskKeyValue(entry, secret);
+    if (next !== null && typeof next === "object" && !Array.isArray(next)) {
+      const record = next as Record<string, unknown>;
+      const parent = typeof record.parentUuid === "string" && parents.has(record.parentUuid) ? parents.get(record.parentUuid) : record.parentUuid;
+      if (emptied(entry, next)) {
+        if (typeof record.uuid === "string") parents.set(record.uuid, parent ?? null);
+        continue;
       }
-      const next = JSON.stringify(maskKeyValue(entry));
-      return next === JSON.stringify(entry) ? line : next;
-    })
-    .join("\n");
+      if (parent !== record.parentUuid) next = { ...record, parentUuid: parent };
+    }
+    const masked = JSON.stringify(next);
+    out.push(masked === JSON.stringify(entry) ? line : masked);
+  }
+  return out.join("\n");
 }
 
 /** Where claude files session `id` started in `cwd` (what `--resume` reads), for a `cwd` already resolved: claude names

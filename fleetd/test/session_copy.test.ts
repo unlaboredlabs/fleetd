@@ -137,3 +137,42 @@ test("a thinking block's signature and a redacted one's data are left alone, so 
   const other = JSON.stringify({ toolUseResult: { type: "text", data: `sk-ant-${"madeUp".repeat(6)}`, signature: `ghp_${"MadeUpTok".repeat(5)}` } });
   expect(JSON.parse(maskKeyShapes(other)).toolUseResult).toEqual({ type: "text", data: KEY_HIDDEN, signature: KEY_HIDDEN });
 });
+
+test("a thinking block whose text holds a key goes whole, signature and all; the rest of the turn stays", () => {
+  const key = `ghp_${"MadeUpTok".repeat(5)}`;
+  const record = (content: unknown[]) => JSON.stringify({ type: "assistant", message: { role: "assistant", content } });
+  const clean = { type: "thinking", thinking: "plan the release", signature: "EqSig0" };
+  const keyed = { type: "thinking", thinking: `the token is ${key}`, signature: "EqSig1" };
+  const said = { type: "text", text: "Done." };
+  const out = JSON.parse(maskKeyShapes(record([clean, keyed, said]))).message.content;
+  expect(out).toEqual([clean, said]);
+  // A thinking block the caller's own finder flags (one of the bot's values) goes too; a clean one stays byte for byte.
+  const line = record([{ type: "thinking", thinking: "use made-up-value-7Qp here", signature: "EqSig2" }, said]);
+  expect(JSON.parse(maskKeyShapes(line, (t) => t.includes("made-up-value-7Qp"))).message.content).toEqual([said]);
+  expect(maskKeyShapes(record([clean, said]), (t) => t.includes("made-up-value-7Qp"))).toBe(record([clean, said]));
+});
+
+test("a record left with no block goes, and the records under it hang where it hung", () => {
+  const key = `sk-ant-${"madeUp".repeat(6)}`;
+  const rec = (uuid: string, parentUuid: string | null, content: unknown[]) =>
+    JSON.stringify({ type: "assistant", uuid, parentUuid, sessionId: "s", message: { id: "m1", role: "assistant", content } });
+  const lines = [
+    rec("u1", null, [{ type: "text", text: "hi" }]),
+    // Claude files each block of a turn as a record of its own: two thinking blocks holding the key, then the answer.
+    rec("u2", "u1", [{ type: "thinking", thinking: `try ${key}`, signature: "S2" }]),
+    rec("u3", "u2", [{ type: "thinking", thinking: `still ${key}`, signature: "S3" }]),
+    rec("u4", "u3", [{ type: "text", text: "Done." }]),
+    rec("u5", "u4", [{ type: "text", text: "And more." }]),
+    "",
+  ].join("\n");
+  const out = maskKeyShapes(lines).split("\n");
+  expect(out).toHaveLength(4);
+  expect(out[0]).toBe(lines.split("\n")[0]);
+  expect(JSON.parse(out[1]!)).toMatchObject({ uuid: "u4", parentUuid: "u1", message: { content: [{ type: "text", text: "Done." }] } });
+  expect(out[2]).toBe(lines.split("\n")[4]);
+  expect(out[3]).toBe("");
+  expect(maskKeyShapes(lines)).not.toContain(key);
+  // A copy goes on from what the workspace holds: each line's result is the same with the text cut after it.
+  const cut = lines.split("\n").slice(0, 4).join("\n");
+  expect(maskKeyShapes(lines).startsWith(maskKeyShapes(cut))).toBe(true);
+});
