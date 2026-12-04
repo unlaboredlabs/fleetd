@@ -1,6 +1,6 @@
 // A status row's keys, the events that change one, its clock text and its state word, without the hub (rows.ts reads
 // the facts).
-import type { HubEventType, ProjectRef, ProjectRowState } from "../../shared/contracts.ts";
+import type { HubEventType, MachineStatus, ProjectRef, ProjectRowState } from "../../shared/contracts.ts";
 import { isoMs } from "../store/time.ts";
 
 export const DAY_MS = 24 * 3_600_000;
@@ -57,4 +57,39 @@ export function stateOf(f: Facts): ProjectRowState {
   if (f.blocked !== undefined) return "blocked";
   if (f.agents > 0 || f.inFlight > 0 || f.leadWorking) return "working";
   return "idle";
+}
+
+/** What a bot's machine says of it, for its row's blocked reason: rows.ts here, and fleetd cloud's status rows. */
+export type MachineFacts = {
+  /** The machine's name as people read it. */
+  name: string;
+  status?: MachineStatus | undefined;
+  degradedReason?: string | undefined;
+  /** The usage pause on its login, in its own words. */
+  usagePaused?: string | undefined;
+  /** A window claude rejected on its login, not reset yet: when it resets as the row says it ("14:02"), null unknown. */
+  usageHit?: string | null | undefined;
+  /** Its link's own pause. */
+  paused?: string | undefined;
+  /**
+   * The bot's lead runs on fleetd's computers while the machine is away (`ProjectStatusRow.leadMoved`, fleetd cloud's
+   * lead failover): nothing the machine does blocks the bot then.
+   */
+  leadMoved?: boolean | undefined;
+};
+
+/**
+ * Why its machine blocks the bot, in this order: offline, degraded (and its usage paused), its usage paused, a usage
+ * window claude rejected, its link's pause. Nothing while the bot's lead moved off the machine: the lead answers from
+ * fleetd's computers, so the chat says nothing is blocked.
+ */
+export function machineBlock(f: MachineFacts): string | undefined {
+  if (f.leadMoved === true) return undefined;
+  const why = f.degradedReason?.trim();
+  const cant = why ? `${f.name} can't run agents: ${why.replace(/\.+$/, "")} (see Machines)` : `${f.name} can't run agents (see Machines)`;
+  if (f.status === "offline") return `${f.name} is offline`;
+  if (f.status === "degraded") return f.usagePaused !== undefined ? `${cant}, and its usage is paused` : cant;
+  if (f.usagePaused !== undefined) return f.usagePaused;
+  if (f.usageHit !== undefined) return f.usageHit === null ? `usage limit reached on ${f.name}` : `usage limit reached on ${f.name} until ${f.usageHit}`;
+  return f.paused;
 }

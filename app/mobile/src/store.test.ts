@@ -18,6 +18,8 @@ describe("what an event reads again", () => {
     expect(effectsOf(event("machine.online", { machineId: "devbox" })).status).toBe(true);
     expect(effectsOf(event("usage.paused", { machineId: "devbox" })).status).toBe(true);
     expect(effectsOf(event("chat.message")).status).toBe(false);
+    // A lead started, as one moved to fleetd's computers or back: whether its machine still holds it up.
+    expect(effectsOf(event("lead.started")).status).toBe(true);
   });
 
   it("someone pinning or unpinning a message reads that chat's pins again, never the person's pinned chats", () => {

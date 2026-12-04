@@ -179,6 +179,34 @@ it("opens the machine from the blocked pill while its machine is offline, for an
   expect(host.querySelector("[data-attention] button")).toBeNull();
 });
 
+// Seen on the cloud (2026-12-04): while a bot's lead ran on fleetd's computers, its machine offline, the band over the
+// composer still said "Blocked: failover-test is offline · Open machine" as the lead answered. Status says the lead
+// moved (leadMoved) and nothing blocks it: the chat says nothing of the machine, and the bot in the reply's place is
+// the lead at work. A lead that waits for its machine (a team on its own machines only) still says so.
+it("says nothing of an offline machine while the bot's lead moved to fleetd's computers, and says it while the lead waits for it", async () => {
+  layout();
+  const waits = [
+    { messageId: "m1", projectRef: project, seq: 1, author: "lead", state: "final", text: "On it.", createdAt: AT },
+    { messageId: "m2", projectRef: project, seq: 2, author: "human", state: "final", text: "Which line is broken?", createdAt: AT, delivery: "turn" },
+  ];
+  const thinking = () => liveLane(leadLaneId(project), "working", { activity: { activity: { kind: "thinking" }, since: AT } });
+  const wake = () => host.querySelector("[data-index] [data-wake]")?.getAttribute("aria-label");
+  // Moved: no band, no Open machine, and the lead's step where its reply comes, as on any day.
+  await mount({ state: "working", leadMoved: true }, thinking(), { machine: "offline", messages: waits });
+  expect(line()).toBeNull();
+  expect(host.textContent).not.toContain("Open machine");
+  expect(wake()).toBe("Thinking");
+  act(() => root?.unmount());
+  // Moved, and blocked by something of its own (its spend limit): that shows, with no machine to open.
+  await mount({ state: "blocked", blockedReason: "this bot reached its spend limit", leadMoved: true }, undefined, { machine: "offline" });
+  expect(line()).toBe("Blocked: this bot reached its spend limit");
+  act(() => root?.unmount());
+  // Not moved: the lead waits for its machine, and the band and the bot say so.
+  await mount({ state: "blocked", blockedReason: "devbox is offline" }, thinking(), { machine: "offline", messages: waits });
+  expect(line()).toBe("Blocked: devbox is offline" + "Open machine");
+  expect(wake()).toContain("offline");
+});
+
 it("says only that it is blocked when the hub gave no reason, and nothing when it isn't", async () => {
   await mount({ state: "blocked" });
   expect(line()).toBe("Blocked");

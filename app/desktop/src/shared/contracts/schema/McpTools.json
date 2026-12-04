@@ -20100,6 +20100,13 @@
         "lastMerged": {
           "$ref": "#/$defs/LastMerged"
         },
+        "leadMoved": {
+          "description": "Its lead runs on fleetd's computers while its machine is away (fleetd cloud's lead failover), until it moves back:\nwhat its machine does (offline, degraded, its usage paused) blocks nothing, and the apps don't say it does.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
         "merged7d": {
           "description": "Landed changes on its repos over the last 7 calendar days in the hub's zone, today included, by every route\n(metrics_get's count). Absent when the metrics know none of its repos, so nothing is read as zero.",
           "maximum": 9007199254740991,

@@ -156,6 +156,8 @@ export interface State {
   readonly turnEnded?: Readonly<Record<Key, number>> | undefined;
   /** Why each blocked bot can't start, as Status last said it ("" with no reason); absent: not blocked. */
   readonly blocked?: Readonly<Record<Key, string>> | undefined;
+  /** The bots whose lead runs on fleetd's computers while their machine is away, as Status last said it (leadMoved). */
+  readonly moved?: Readonly<Record<Key, true>> | undefined;
   /** Each chat's screens, newest first (browser_sessions), read as it opens and again as one changes. */
   readonly screens: Readonly<Record<Key, readonly BrowserSession[]>>;
   /** Each project's agents at work, its lead not counted, from the open orders (orders_board): its bot works while any do, as the desktop's does. */
@@ -431,7 +433,8 @@ export const reduce = (s: State, a: Action): State => {
       return JSON.stringify(a.orders) === JSON.stringify(s.orders) ? s : { ...s, running: runningOf(a.orders), orders: a.orders };
     case "status": {
       const blocked = Object.fromEntries(a.rows.filter((r) => r.state === "blocked").map((r) => [keyOf(r.projectRef), r.blockedReason ?? ""]));
-      return JSON.stringify(blocked) === JSON.stringify(s.blocked ?? {}) ? s : { ...s, blocked };
+      const moved = Object.fromEntries(a.rows.filter((r) => r.leadMoved === true).map((r) => [keyOf(r.projectRef), true as const]));
+      return JSON.stringify(blocked) === JSON.stringify(s.blocked ?? {}) && JSON.stringify(moved) === JSON.stringify(s.moved ?? {}) ? s : { ...s, blocked, moved };
     }
     case "retagged": {
       const chat = s.chats[a.key];
@@ -651,8 +654,9 @@ export const effectsOf = (event: HubEvent): { readonly requests: boolean; readon
     requests: event.type.startsWith("request."),
     // An agent started, ended or changed its order: who works where (the bots).
     board: event.type.startsWith("task.") || event.type.startsWith("workstream."),
-    // A machine gone offline or back, a usage pause or limit: whether a bot is blocked (the desktop's effects.ts).
-    status: event.type.startsWith("machine.") || event.type.startsWith("usage."),
+    // A machine gone offline or back, a usage pause or limit: whether a bot is blocked (the desktop's effects.ts); a
+    // lead started, as one moved to fleetd's computers or back: where it runs.
+    status: event.type.startsWith("machine.") || event.type.startsWith("usage.") || event.type === "lead.started",
     // A removed machine's projects went with it.
     snapshot: event.type === "project.added" || event.type === "project.removed" || event.type === "project.settings" || event.type === "machine.removed",
     pins: event.type === "chat.pins",
