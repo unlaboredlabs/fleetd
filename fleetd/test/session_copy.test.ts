@@ -208,3 +208,28 @@ test("a turn the machine left unfinished, whose thinking held a key, is cut: the
   const clean = text([...done, user("u2", "a2", "ship it"), said("a3", "u2", [{ type: "tool_use", id: "t1", name: "Bash", input: {} }])]);
   expect(maskKeyShapes(clean)).toBe(clean);
 });
+
+test("a message the person sent while the lead worked stays in a cut copy, and doesn't hide the turn's lost thinking", () => {
+  const key = `sk-ant-${"madeUp".repeat(6)}`;
+  const rec = (type: string, uuid: string, parentUuid: string | null, content: unknown, more: Record<string, unknown> = {}) =>
+    JSON.stringify({ type, uuid, parentUuid, ...more, message: { role: type, content } });
+  const lines = [
+    rec("user", "u1", null, "ship it"),
+    rec("assistant", "a1", "u1", [{ type: "thinking", thinking: `deploy with ${key}`, signature: "S1" }]),
+    rec("assistant", "a2", "a1", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "deploy" } }]),
+    rec("user", "u2", "a2", [{ type: "tool_result", tool_use_id: "t1", content: "deployed" }]),
+    rec("user", "u3", "u2", "also bump the version", { turnOrigin: "sdk" }),
+    rec("assistant", "a3", "u3", [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "bump" } }]),
+    rec("user", "u4", "a3", [{ type: "text", text: "[Request interrupted by user]" }]),
+  ];
+  const out = maskKeyShapes(`${lines.join("\n")}\n`);
+  const records = out.trimEnd().split("\n").map((l) => JSON.parse(l));
+  // No tool call is left without its thinking: claude's answer so far and its results went, the person's words stayed.
+  expect(records.some((r) => r.message.content[0]?.type === "tool_use" || r.message.content[0]?.type === "tool_result")).toBe(false);
+  expect(records.map((r) => [r.uuid, r.parentUuid])).toEqual([["u1", null], ["u3", "u1"], ["u4", "u3"]]);
+  expect(out.startsWith(`${lines[0]}\n`)).toBe(true);
+  expect(out).not.toContain(key);
+  // Taken just after the person's message, before claude's next record: the same.
+  const early = maskKeyShapes(`${lines.slice(0, 5).join("\n")}\n`).trimEnd().split("\n").map((l) => JSON.parse(l));
+  expect(early.map((r) => [r.uuid, r.parentUuid])).toEqual([["u1", null], ["u3", "u1"]]);
+});

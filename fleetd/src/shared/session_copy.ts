@@ -79,8 +79,9 @@ function maskKeyValue(value: unknown, secret?: (text: string) => boolean, droppe
   return out;
 }
 
-/** A record that opens a turn: the person's (or the workspace's) message, not a tool's result or claude's own note. */
-const opensTurn = (line: string) => line.includes('"type":"user"') && !line.includes('"tool_result"') && !line.includes('"isMeta":true');
+/** A message of the person's (or the workspace's): a user record that isn't a tool's result or claude's own note. One
+ * after a finished answer opens a turn; one sent while the lead worked sits inside the turn. */
+const fromPerson = (line: string) => line.includes('"type":"user"') && !line.includes('"tool_result"') && !line.includes('"isMeta":true');
 
 /** Whether masking `before` into `after` took every block of a record's message: a record of only a thinking block
  * that held a key. */
@@ -91,13 +92,40 @@ function emptied(before: unknown, after: unknown): boolean {
   return Array.isArray(was) && was.length > 0 && Array.isArray(now) && now.length === 0;
 }
 
+/** `out` (masked lines) up to the turn that opens at `turn`, with only the person's messages of that turn after it,
+ * each linked to the one before. */
+function cutTurn(out: string[], turn: number): string {
+  const kept = out.slice(0, turn + 1);
+  const uuidOf = (line: string) => {
+    try {
+      return (JSON.parse(line) as { uuid?: unknown }).uuid;
+    } catch {
+      return undefined;
+    }
+  };
+  let parent = uuidOf(out[turn]!);
+  for (const line of out.slice(turn + 1)) {
+    if (!fromPerson(line)) continue;
+    let record: Record<string, unknown>;
+    try {
+      record = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    kept.push(record.parentUuid === (parent ?? null) ? line : JSON.stringify({ ...record, parentUuid: parent ?? null }));
+    parent = record.uuid;
+  }
+  return kept.concat([""]).join("\n");
+}
+
 /**
  * `text` (a transcript's lines) with every well-known credential shape (KEY_SHAPES) masked. A JSON line's shapes are
  * found in its decoded strings, so a key just after an escape (`\n`, the `\t` of a numbered line) is masked as one
  * after a space; a line that isn't JSON is masked as text. A thinking block holding a key, or what `secret` finds (the
  * values the caller masks after this), is dropped whole, signature and all; a record left with no block goes too, its
  * children linked to its parent, so claude reads the conversation through as before. Every other line stays byte for
- * byte, and each line's result depends only on the lines before it, so a copy goes on from where the workspace's ends.
+ * byte. When an unfinished last turn lost a thinking block, its answer so far goes (below): a copy that then holds
+ * less than the workspace's is sent again from 0 (copyPiece).
  */
 export function maskKeyShapes(text: string, secret?: (text: string) => boolean): string {
   const maybe = (t: string) => MAYBE_KEY.test(t) || (secret?.(t) ?? false);
@@ -110,7 +138,7 @@ export function maskKeyShapes(text: string, secret?: (text: string) => boolean):
   const dropped = { thinking: 0 };
   let ends: "text" | "other" = "text";
   for (const line of text.split("\n")) {
-    if (opensTurn(line)) {
+    if (fromPerson(line) && ends === "text") {
       turn = out.length;
       dropped.thinking = 0;
       ends = "text";
@@ -143,9 +171,10 @@ export function maskKeyShapes(text: string, secret?: (text: string) => boolean):
     out.push(masked === JSON.stringify(entry) ? line : masked);
   }
   // A turn the machine left unfinished (its last answer a tool call, or no answer yet) whose thinking went: the API
-  // may refuse a resume whose last turn lacks its thinking, so the copy ends on the message that opened it, its
-  // answer so far cut. The moved lead's first turn answers that message (hub/leads/movedLine).
-  if (dropped.thinking > 0 && ends !== "text") return turn < 0 ? "" : out.slice(0, turn + 1).concat([""]).join("\n");
+  // may refuse a resume whose last turn lacks its thinking, so claude's answer so far and its tools' results go. The
+  // person's messages stay, the one that opened the turn and each sent while the lead worked, each under the one
+  // before; the moved lead's first turn answers them (hub/leads/movedLine).
+  if (dropped.thinking > 0 && ends !== "text") return turn < 0 ? "" : cutTurn(out, turn);
   return out.join("\n");
 }
 
