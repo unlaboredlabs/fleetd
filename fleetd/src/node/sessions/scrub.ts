@@ -15,10 +15,22 @@ export function scrubTranscript(file: string, secrets: [name: string, value: str
   } catch {
     return false;
   }
+  const next = maskTranscript(text, secrets, filled);
+  if (next === text) return false;
+  const tmp = `${file}.scrub`;
+  writeFileSync(tmp, next, { mode: statSync(file).mode & 0o777 });
+  renameSync(tmp, file);
+  return true;
+}
+
+/** `text` (a transcript's lines) with each line that holds one of `secrets` or `filled` (in any form claude's JSON may
+ * write it) or a private key masked: its JSON's strings, or its text when it isn't JSON. Every other line stays byte
+ * for byte; `text` itself when none changed. */
+export function maskTranscript(text: string, secrets: [name: string, value: string][], filled: [name: string, value: string][] = []): string {
   // The thorough masker's forms include each value JSON-escaped: they find a line, the plain masker masks its strings.
   const finder = Masker.thorough([...secrets, ...filled]);
   const hit = (s: string) => finder.finds(s);
-  if (!hit(text)) return false;
+  if (!hit(text)) return text;
   const masker = filled.length ? new Masker(secrets).and(Masker.thorough(filled)) : new Masker(secrets);
   const lines = text.split("\n");
   let changed = false;
@@ -36,9 +48,5 @@ export function scrubTranscript(file: string, secrets: [name: string, value: str
     lines[i] = next;
     changed = true;
   }
-  if (!changed) return false;
-  const tmp = `${file}.scrub`;
-  writeFileSync(tmp, lines.join("\n"), { mode: statSync(file).mode & 0o777 });
-  renameSync(tmp, file);
-  return true;
+  return changed ? lines.join("\n") : text;
 }

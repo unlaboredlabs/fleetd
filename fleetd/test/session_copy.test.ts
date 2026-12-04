@@ -1,0 +1,89 @@
+// The copy's pure parts (src/shared/session_copy.ts), as the node, the workspace and fleetd cloud's boxes read them:
+// pieces cut at a line's end and hashed so a copy goes on from where the workspace's ends, key shapes masked, claude's
+// path for a session, and a copy taken over by a new session id.
+import { expect, test } from "bun:test";
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { sessionFile } from "../src/node/runner/claude.ts";
+import { copyPiece, KEY_HIDDEN, maskKeyShapes, rehomeTranscript, SESSION_COPY_PIECE, sessionFileAt, wholeLines } from "../src/shared/session_copy.ts";
+
+const bytes = (s: string) => new TextEncoder().encode(s);
+const sha = (s: Uint8Array) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
+
+test("only whole lines are copied", () => {
+  expect(new TextDecoder().decode(wholeLines(bytes("a\nb\nc")))).toBe("a\nb\n");
+  expect(wholeLines(bytes("no newline yet")).length).toBe(0);
+});
+
+test("a piece goes on from what the workspace holds while it is the start, else from 0", () => {
+  const all = bytes("one\ntwo\nthree\n");
+  const whole = copyPiece(all);
+  expect(whole).toEqual({ offset: 0, end: all.length, sha256: sha(all), more: false });
+  expect(copyPiece(all, { offset: 4, sha256: sha(all.subarray(0, 4)) })).toEqual({ offset: 4, end: all.length, sha256: sha(all), more: false });
+  expect(copyPiece(all, { offset: 4, sha256: "x" }).offset).toBe(0);
+  // A copy longer than the text now (the file was cut): from 0.
+  expect(copyPiece(all, { offset: all.length + 1, sha256: sha(all) }).offset).toBe(0);
+});
+
+test("a piece is cut at a line's end within SESSION_COPY_PIECE, and says more is left", () => {
+  const lineOf = "x".repeat(1023) + "\n";
+  const all = bytes(lineOf.repeat((SESSION_COPY_PIECE / 1024) * 2 + 3));
+  const first = copyPiece(all);
+  expect(first.offset).toBe(0);
+  expect(first.end).toBe(SESSION_COPY_PIECE);
+  expect(first.more).toBe(true);
+  const second = copyPiece(all, { offset: first.end, sha256: first.sha256 });
+  expect(second.offset).toBe(first.end);
+  expect(second.end).toBe(2 * SESSION_COPY_PIECE);
+  const third = copyPiece(all, { offset: second.end, sha256: second.sha256 });
+  expect(third).toMatchObject({ end: all.length, more: false, sha256: sha(all) });
+  // One line longer than a piece goes in pieces of its own.
+  const long = bytes(`${"y".repeat(SESSION_COPY_PIECE + 10)}\n`);
+  expect(copyPiece(long)).toMatchObject({ end: SESSION_COPY_PIECE, more: true });
+});
+
+test("well-known key shapes are masked, and a JSON line stays JSON", () => {
+  const keys = [
+    `sk-ant-api03-${"madeUp".repeat(6)}`,
+    `ghp_${"MadeUpTok".repeat(5)}`,
+    `github_pat_${"Made_Up0".repeat(8)}`,
+    "AKIAMADEUPEXAMPLE123",
+    `AIza${"MadeUp_Key-".repeat(3)}xx`,
+    `xoxb-${"1234567890"}-madeup`,
+    `sk_live_${"MadeUp0".repeat(4)}`,
+    `eyJ${"hbGciOiJIUzI1"}.eyJ${"zdWIiOiIxMjM0"}.${"SflKxwRJSMeKKF2QT4"}`,
+  ];
+  for (const key of keys) {
+    const masked = maskKeyShapes(JSON.stringify({ out: `token: ${key} done` }));
+    expect(masked).not.toContain(key);
+    expect(JSON.parse(masked)).toEqual({ out: `token: ${KEY_HIDDEN} done` });
+  }
+  // Plain words, shas and ids are left alone.
+  const plain = JSON.stringify({ out: "commit 95d29aaa8368be402fd37da3676fc007a4447fba, task-runner, sk-short" });
+  expect(maskKeyShapes(plain)).toBe(plain);
+});
+
+test("claude's path for a session is the node's, for a resolved folder", () => {
+  expect(sessionFileAt("/home/u/.claude", "/work/my repo", "abc")).toBe("/home/u/.claude/projects/-work-my-repo/abc.jsonl");
+  const real = realpathSync(tmpdir());
+  expect(sessionFileAt("/c", real, "id")).toBe(sessionFile("/c", real, "id")!);
+  expect(sessionFileAt("/c", `/${"a".repeat(220)}`, "id")).toBeUndefined();
+});
+
+test("a copy taken over by a new session id names it in each record, and keeps every other byte", () => {
+  const text = [
+    JSON.stringify({ type: "user", sessionId: "old", uuid: "u1", message: { content: "say sessionId" } }),
+    "not json",
+    JSON.stringify({ type: "summary", summary: "no id here" }),
+    JSON.stringify({ type: "assistant", sessionId: "old", parentUuid: "u1" }),
+    "",
+  ].join("\n");
+  const moved = rehomeTranscript(text, "new");
+  const lines = moved.split("\n");
+  expect(JSON.parse(lines[0]!)).toEqual({ type: "user", sessionId: "new", uuid: "u1", message: { content: "say sessionId" } });
+  expect(lines[1]).toBe("not json");
+  expect(lines[2]).toBe(text.split("\n")[2]);
+  expect(JSON.parse(lines[3]!).sessionId).toBe("new");
+  expect(lines[4]).toBe("");
+  expect(rehomeTranscript(moved, "new")).toBe(moved);
+});

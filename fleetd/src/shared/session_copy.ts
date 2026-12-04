@@ -1,0 +1,101 @@
+// A lead's Claude session as the workspace keeps a copy of it, so the lead can carry on on another computer: claude's
+// own `<id>.jsonl` (what `--resume` reads), masked, sent in pieces after each of the lead's turns (the `session_copy`
+// session call), and put back on a computer before its claude resumes (`session_restore` and a launch's `restore`).
+// Pure: the node, the hub and fleetd cloud's boxes read it alike.
+//
+// The copy is the masked file's bytes up to its last whole line. Its offsets count bytes of that masked text, and the
+// workspace sends back the offset and SHA-256 it holds: while the node's masked text still starts with those bytes it
+// answers only what is new, else (a scrub or a resume rewrote an earlier line) the whole text from 0 again.
+import { join } from "node:path";
+
+/** The most bytes one `session_copy` answer, or one `session_restore` call, carries. */
+export const SESSION_COPY_PIECE = 4 * 1024 * 1024;
+
+/** What a credential's text is replaced with in a copy. */
+export const KEY_HIDDEN = "[key hidden]";
+
+/**
+ * Well-known credential shapes, masked in a copy whoever's they are: what the node knows as a secret is masked by its
+ * value besides. Each is made of characters a JSON string holds as they are, so a masked line stays JSON.
+ */
+export const KEY_SHAPES: readonly RegExp[] = [
+  /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
+  /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{40,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{30,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{40,}/g,
+  /\bglpat-[A-Za-z0-9_-]{20,}/g,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+  /\bAIza[0-9A-Za-z_-]{35}/g,
+  /\bxox[abposr]-[A-Za-z0-9-]{10,}/g,
+  /\b[sr]k_(?:live|test)_[0-9A-Za-z]{20,}/g,
+  /\bnpm_[A-Za-z0-9]{36}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+];
+
+/** `text` with every well-known credential shape (KEY_SHAPES) masked. */
+export function maskKeyShapes(text: string): string {
+  let out = text;
+  for (const shape of KEY_SHAPES) out = out.replace(shape, KEY_HIDDEN);
+  return out;
+}
+
+/** Where claude files session `id` started in `cwd` (what `--resume` reads), for a `cwd` already resolved: claude names
+ * the folder for the real path, each character other than a letter or a digit a dash. Undefined past claude's limit. */
+export function sessionFileAt(configDir: string, cwd: string, id: string): string | undefined {
+  // A character outside the BMP becomes two dashes, as JavaScript's replace works on UTF-16 units.
+  const name = cwd.replace(/[^A-Za-z0-9]/g, "-");
+  return name.length <= 200 ? join(configDir, "projects", name, `${id}.jsonl`) : undefined;
+}
+
+/** The text of `bytes` up to and with its last newline: a line claude is still writing waits for the next copy. */
+export function wholeLines(bytes: Uint8Array): Uint8Array {
+  const end = bytes.lastIndexOf(0x0a) + 1;
+  return bytes.subarray(0, end);
+}
+
+const sha256 = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+
+/** One piece of a copy: from `offset`, `end` its end, `sha256` the hash of the masked text up to `end`, `more` when
+ * text is left past it. */
+export type CopyPiece = { offset: number; end: number; sha256: string; more: boolean };
+
+/**
+ * The piece of `masked` (whole lines) to send to a workspace that holds `held`: from its end while `masked` still
+ * starts with what it holds, else from 0. At most SESSION_COPY_PIECE bytes, cut at a line's end unless one line is
+ * longer.
+ */
+export function copyPiece(masked: Uint8Array, held?: { offset: number; sha256: string }): CopyPiece {
+  let offset = 0;
+  if (held && held.offset > 0 && held.offset <= masked.length && sha256(masked.subarray(0, held.offset)) === held.sha256) offset = held.offset;
+  let end = masked.length;
+  if (end - offset > SESSION_COPY_PIECE) {
+    const window = masked.subarray(offset, offset + SESSION_COPY_PIECE);
+    const cut = window.lastIndexOf(0x0a) + 1;
+    end = offset + (cut > 0 ? cut : SESSION_COPY_PIECE);
+  }
+  return { offset, end, sha256: sha256(masked.subarray(0, end)), more: end < masked.length };
+}
+
+/**
+ * A copy of a session's transcript as session `sessionId`'s own: each record's `sessionId` becomes it, so a lead
+ * started again under a new id (on another computer, or back on its machine) resumes the conversation as its own. A
+ * line that isn't a JSON object stays as it is; so does every other field.
+ */
+export function rehomeTranscript(text: string, sessionId: string): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      if (!line.includes('"sessionId"')) return line;
+      let entry: unknown;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        return line;
+      }
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return line;
+      const record = entry as Record<string, unknown>;
+      if (typeof record.sessionId !== "string" || record.sessionId === sessionId) return line;
+      return JSON.stringify({ ...record, sessionId });
+    })
+    .join("\n");
+}
