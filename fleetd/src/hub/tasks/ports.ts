@@ -23,7 +23,6 @@ import type {
   WorktreesKept,
 } from "../../shared/contracts.ts";
 import type { HubEvent } from "../../shared/contracts.ts";
-import { ToolError } from "../../shared/errors.ts";
 import { CAP_CLAUDE_ACCOUNTS, CAP_DETACHED, CAP_WORKTREE_SETUP } from "../../shared/node_link.ts";
 import type { SessionWorkspace, WorktreeBase, WorktreeSource } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
@@ -44,7 +43,6 @@ import { profiles } from "../projects/profiles.ts";
 import { policy } from "../policy/index.ts";
 import { taskSetup } from "../projects/settings.ts";
 import { store } from "../store/hub_store.ts";
-import { parseMs } from "../store/time.ts";
 import { changeRecords } from "../train/index.ts";
 import { parsePrUrl } from "../train/records.ts";
 import { parkedOf as parkedOfEvent } from "../usage/classify.ts";
@@ -451,6 +449,3 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     work: () => work(hub),
   };
 }
-
-/** Milliseconds of a timestamp, or undefined. */
-export const msOf = (at: string | undefined) => (at === undefined ? undefined : parseMs(at));

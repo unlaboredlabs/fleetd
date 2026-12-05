@@ -22,22 +22,3 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-
-/* Any update, in one word at the end of the row naming the hub (UpdateWord.tsx): quiet, the accent for one to take,
-   danger for one that didn't go in. */
-.word {
-  flex: none;
-  margin-left: auto;
-  padding-left: var(--space-2);
-  color: var(--quiet);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-}
-.word[data-tone="accent"] {
-  color: var(--accent);
-  font-weight: var(--weight-strong);
-}
-.word[data-tone="danger"] {
-  color: var(--danger);
-  font-weight: var(--weight-strong);
-}

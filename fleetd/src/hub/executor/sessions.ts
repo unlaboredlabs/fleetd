@@ -323,9 +323,6 @@ export async function answer(hub: Hub, r: ThreadRef, requestId: string, decision
   );
 }
 
-/** The prompt the thread's run waits on now, from the machine stream. */
-export const pendingPermission = (hub: Hub, r: ThreadRef) => executors(hub).tracked(r)?.pending;
-
 /** Interrupts the thread's active run; known idle is nothing to interrupt, unknown is the node's to decide. */
 export async function interrupt(hub: Hub, r: ThreadRef): Promise<void> {
   const tracked = executors(hub).tracked(r);

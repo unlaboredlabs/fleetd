@@ -23,7 +23,6 @@ export const log = {
 
 export const intro = (title: string) => out(`${color(90, "┌")}  ${color(7, ` ${title} `)}\n`);
 export const outro = (text: string) => out(`${bar}\n${color(90, "└")}  ${text}\n\n`);
-export const outroCancel = (text: string) => out(`${bar}\n${color(90, "└")}  ${color(31, text)}\n\n`);
 
 /** The terminal can't be read (an error, not Ctrl-D): a prompt takes its default instead. */
 export class NoTerminal extends Error {}

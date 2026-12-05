@@ -99,10 +99,5 @@ export function openRequests(hub: Hub, r: ProjectRef | undefined, limit: number)
 export const decisionsInProject = (hub: Hub, r: ProjectRef, limit: number): Decision[] =>
   listDecisions(hub.db.conn, { chain: { projectRef: r }, limit });
 
-/** The decisions scoped to one workstream. */
-export const decisionsOfWorkstream = (hub: Hub, workstreamId: string, limit: number): Decision[] =>
-  listDecisions(hub.db.conn, { scope: { kind: "workstream", workstreamId }, limit });
-
 /** An order's PRs still in the train: `#<n> <state>` (hooks.rs `unlanded`). */
 export const unlanded = (hub: Hub, r: ProjectRef, workstreamId: string): string[] => trainUnlanded(hub, r, workstreamId);
-

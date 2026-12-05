@@ -42,8 +42,6 @@ import { settingsPath } from "../../shared/settings_path.ts";
 
 export { CALL_WAIT, CANCEL_WAIT, DEVICE_WAIT, START_WAIT } from "./screen_rules.ts";
 
-export const OPS = ["session_route", "session_step"] as const;
-
 /** `kind ios` while no Mac machine is online for agents: iOS simulators run nowhere else. */
 export const NO_MAC = "iOS simulators run on a Mac machine, and this team has none online for agents.";
 export const noMacFix = (): string =>

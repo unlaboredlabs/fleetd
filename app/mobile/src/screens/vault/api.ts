@@ -142,11 +142,6 @@ export const deleteItem = async (hub: VaultHub, itemId: string): Promise<Result<
   return r.ok ? { ok: true, value: null } : r;
 };
 
-export const restoreItem = async (hub: VaultHub, itemId: string): Promise<Result<null>> => {
-  const r = await hub.call("vault_restore", { itemId });
-  return r.ok ? { ok: true, value: null } : r;
-};
-
 /**
  * Some of an item's fields, opened: the hub seals them to a key pair made here for this one reveal, and its secret half
  * is wiped as soon as they're out. The caller holds them only while they're shown.

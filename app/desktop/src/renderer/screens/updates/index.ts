@@ -3,7 +3,6 @@
 // button does (useUpdateAct), and the main area's line for a restart that runs long.
 export { UpdatesHost } from "./UpdatesHost";
 export { useQuiet, useUpdateAct, useUpdateStatus } from "./hooks";
-export { UpdateWord } from "./UpdateWord";
 export { RestartLine } from "./RestartLine";
 export type { Act } from "./model";
 export type { Note, Quiet } from "./quiet";

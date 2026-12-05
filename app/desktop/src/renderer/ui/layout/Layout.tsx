@@ -6,7 +6,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ComponentProps,
   type ReactNode,
   type TransitionEvent,
 } from "react";
@@ -421,77 +420,6 @@ function TitleMenu({ menu, children }: { menu: { readonly items: () => ReactNode
 /** A glass capsule in the top row, floating over what scrolls under it: a few of a screen's controls, together. */
 export function Capsule({ children, className }: { children: ReactNode; className?: string | undefined }) {
   return <span className={cx(s.capsule, className)}>{children}</span>;
-}
-
-/** The sidebar's rows, which scroll; `footer` stays at the bottom, outside the scroll. */
-export function Sidebar({
-  children,
-  footer,
-  className,
-  "aria-label": label,
-}: {
-  children: ReactNode;
-  footer?: ReactNode;
-  className?: string | undefined;
-  "aria-label"?: string;
-}) {
-  return (
-    <nav className={cx(s.sidebar, className)} aria-label={label ?? "Sidebar"}>
-      <div className={s.sidebarBody}>{children}</div>
-      {footer}
-    </nav>
-  );
-}
-
-/** A titled group of sidebar rows, with an optional action (a + button) on the title line. */
-/** `head` stands in for the title when it is more than words (a group that collapses); `label` names the section. */
-export function SidebarSection(props: { title?: string; head?: ReactNode; label?: string; action?: ReactNode; children: ReactNode }) {
-  return (
-    <section className={s.sidebarSection} aria-label={props.label}>
-      {props.title || props.head || props.action ? (
-        <div className={s.sidebarSectionHead}>
-          <span className={s.sidebarSectionTitle}>{props.head ?? (props.title ? <Truncate size="xs" tone="quiet">{props.title}</Truncate> : null)}</span>
-          {props.action}
-        </div>
-      ) : null}
-      {props.children}
-    </section>
-  );
-}
-
-export interface SidebarItemProps extends Omit<ComponentProps<"button">, "children"> {
-  label: string;
-  icon?: ReactNode;
-  /** A count, a dot, a shortcut: right-aligned, quiet. */
-  trailing?: ReactNode;
-  /** The current page. */
-  current?: boolean;
-  /** Nested under the row above (a project's orders). */
-  indent?: boolean;
-  /** Something new since you last looked: the label in full weight. */
-  emphasis?: boolean;
-  /** A project's row: taller, for its avatar (layout.module.css .tall). */
-  tall?: boolean;
-}
-
-/** One sidebar row, 28 px tall (a chat's, `tall`, fits its avatar): icon, a label that truncates with a tooltip, and trailing detail. */
-export function SidebarItem({ label, icon, trailing, current, indent, emphasis, tall, className, ...rest }: SidebarItemProps) {
-  return (
-    <button
-      type="button"
-      className={cx(s.sidebarItem, indent && s.indent, tall && s.tall, className)}
-      {...(current ? { "aria-current": "page" as const } : {})}
-      {...rest}
-    >
-      {icon}
-      <span className={s.sidebarLabel}>
-        <Truncate expand="none" tone="inherit" strong={emphasis === true}>
-          {label}
-        </Truncate>
-      </span>
-      {trailing != null ? <span className={s.sidebarTrailing}>{trailing}</span> : null}
-    </button>
-  );
 }
 
 /**

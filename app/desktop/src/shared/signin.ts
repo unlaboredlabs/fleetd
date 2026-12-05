@@ -1,9 +1,7 @@
 // A fleetd cloud workspace's sign-in as its owners and admins read it (`GET /accounts/v1/signin` on the workspace's
 // own address): the sign-in method its admins and members must use, its email domains (added and verified on WorkOS's domain
 // verification page, which the workspace's answer opens), and whether people of its verified domains join by
-// themselves. Shared by the desktop's main and page, and importable from the package (`fleetd/apps/signin`) so the
-// cloud can test its answers through the apps' own reading. Checked by hand, as billing.ts is: the package takes no
-// dependency.
+// themselves. Shared by the desktop's main and page. Checked by hand, as billing.ts is: no dependency.
 
 export const ACCOUNTS_SIGNIN_PATH = "/accounts/v1/signin";
 /** POST `{}`: the page that adds and verifies a domain, `{ url }`, good for minutes: asked on each click. */

@@ -158,15 +158,6 @@ export function reserveMessageId(db: HubDb): string {
   return `m${(row as { seq: number }).seq}`;
 }
 
-/** Whose running tidy is in `thread`, and the bot it runs on: its calls are held to that person's memory. */
-export function tidyOfThread(db: HubDb, thread: { machineId: string; threadId: string }): { person: PersonId; host: ProjectRef } | undefined {
-  const row = db.all<{ person_id: string; host_project: string }>(
-    "SELECT person_id, host_project FROM memory_tidies WHERE host_machine = ? AND thread_id = ?",
-    [thread.machineId, thread.threadId],
-  )[0];
-  return row ? { person: row.person_id, host: { machineId: thread.machineId, projectId: row.host_project } } : undefined;
-}
-
 /** Keeps what `person`'s running tidy just changed, for its line at the end. One statement. */
 export function recordTidy(db: HubDb, person: PersonId, item: RememberedItem): void {
   db.conn

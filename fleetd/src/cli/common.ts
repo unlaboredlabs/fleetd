@@ -213,15 +213,6 @@ export function ioMessage(error: unknown): string {
   return hit ? `${hit[0]} (os error ${hit[1]})` : (e?.message ?? String(error));
 }
 
-/** `std::fs::read_to_string`, its error as Rust words it. */
-export function readText(path: string): string {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (error) {
-    throw new Error(ioMessage(error));
-  }
-}
-
 // ---- setup.json ----
 
 export type GitIdentity = { name: string; email: string };

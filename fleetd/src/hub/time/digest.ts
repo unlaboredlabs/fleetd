@@ -165,12 +165,6 @@ export function encode(d: Digest): string {
   return JSON.stringify(wire);
 }
 
-export const decode = (text: string): Digest => {
-  const d = emptyDigest();
-  d.seqs = addEncoded(d, text);
-  return d;
-};
-
 /**
  * Adds an encoded digest's sums and rows to `into` (its kinds unless `kinds` is false), as `addDigest(into,
  * decode(text))` would without building its maps first: a month holds 100k labels. Returns its threads.

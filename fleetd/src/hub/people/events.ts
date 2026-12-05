@@ -27,13 +27,6 @@ export function announce(hub: Hub, data: PeopleChangedData, summary: string): vo
 }
 
 /**
- * `people.changed` for one of `person`'s accounts removed (`what`: "Claude subscription", "1Password token",
- * "GitHub connection"): every open app reads the Hub's people and that person's accounts again.
- */
-export const accountRemoved = (hub: Hub, person: PersonRef, what: string) =>
-  announce(hub, change("account_removed", person, person), `${person.name} removed their ${what}`);
-
-/**
  * What else goes with a removed person, in the Rust hub's order: their Claude subscription, 1Password token and GitHub
  * connection are forgotten. Each owning area adds its own with `onPersonRemoved(hub, fn)`; until it does, nothing more happens.
  */

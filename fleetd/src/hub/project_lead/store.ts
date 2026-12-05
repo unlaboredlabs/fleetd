@@ -223,11 +223,6 @@ export function put(db: Database, r: ProjectRef, by: ProjectCreator, atMs: numbe
   ).run(r.machineId, r.projectId, atMs, by.keyId, by.name);
 }
 
-/** Forgets a new project whose folder couldn't be made: it has nothing else yet. */
-export function remove(db: Database, r: ProjectRef): void {
-  db.query("DELETE FROM project_settings WHERE machine_id = ? AND project_id = ?").run(r.machineId, r.projectId);
-}
-
 /** Archives any project; undefined brings it back. */
 export function setArchived(db: Database, r: ProjectRef, atMs: number | undefined): void {
   db.query(

@@ -41,17 +41,8 @@ export function personGet(db: Database, id: string): Person | undefined {
 export const activePeople = (db: Database): Person[] =>
   db.query<Row, []>(`SELECT ${COLUMNS} FROM people WHERE removed_ms IS NULL ORDER BY created_ms, rowid`).all().map(read);
 
-/** The first owner still on the hub. */
-export function ownerOn(db: Database): Person | undefined {
-  const row = db
-    .query<Row, []>(`SELECT ${COLUMNS} FROM people WHERE role = 'owner' AND removed_ms IS NULL ORDER BY created_ms, rowid LIMIT 1`)
-    .get();
-  return row ? read(row) : undefined;
-}
-
 export { allowsEverywhere } from "../auth/allows.ts";
 export { refOf } from "../people/roles.ts";
-
 
 /** The owner or admin behind a human key with admin everywhere; undefined for anyone else. */
 export function administrator(hub: Hub, caller: Caller): Person | undefined {

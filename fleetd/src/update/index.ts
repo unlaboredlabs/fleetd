@@ -563,5 +563,3 @@ export function errText(e: unknown): string {
   const known = err?.code ? msgs[err.code] : undefined;
   return known ? `${known[0]} (os error ${known[1]})` : why(e);
 }
-
-export const exists = existsSync;

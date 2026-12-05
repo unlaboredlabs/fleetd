@@ -108,8 +108,6 @@ export function MenuLabel({ className, ...rest }: ComponentProps<typeof D.Label>
   return <D.Label className={cx(s.label, className)} {...rest} />;
 }
 
-export const MenuGroup = D.Group;
-
 /** A row that opens more rows beside it (Appearance's three). */
 export function MenuSub({ label, icon, hint, children }: { label: ReactNode; icon?: ReactNode; hint?: ReactNode; children: ReactNode }) {
   const [open, setOpen] = useState(false);

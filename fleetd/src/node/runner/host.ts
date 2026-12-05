@@ -7,7 +7,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, chmodSync } from "node:fs";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
 import type { Env } from "../util.ts";
 import { agentSpawn } from "../oom.ts";
 import { noteFile } from "./host/memory.ts";
@@ -274,6 +273,3 @@ export async function sweep(hosts: string, keep: Set<string>): Promise<number> {
   }
   return stopped;
 }
-
-/** A random hex id. */
-export const newId = () => randomBytes(16).toString("hex");

@@ -2,8 +2,6 @@
 // every object comes out with its keys sorted by their bytes, at every depth, and compact. JSON.stringify keeps
 // insertion order (and puts integer-like keys first), so the bytes would differ.
 
-export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-
 const byBytes = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** `serde_json::to_string(&value)` for a `serde_json::Value`. */

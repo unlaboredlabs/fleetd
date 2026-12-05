@@ -5,6 +5,3 @@
 // Read when asked, never at import: a test's window.fleetd may come after, and without `shell` (or a bridge) it is the
 // desktop.
 export const onWeb = (): boolean => typeof window !== "undefined" && (window.fleetd as Partial<Window["fleetd"]> | undefined)?.shell === "web";
-
-/** What a part left out on the web says, where the screen keeps a line for it. */
-export const NEEDS_DESKTOP_APP = "This needs the fleetd desktop app.";
