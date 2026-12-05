@@ -4,7 +4,7 @@
 // nowhere; anything else asks, with an action guessed from its name. A gateway's call is judged by the tool it calls.
 // An asking tool whose input looks like it holds a credential is blocked too.
 import type { McpServer, ToolAction, ToolPolicy, ToolPreview } from "../../shared/contracts.ts";
-import { redact } from "../redact.ts";
+import { redact } from "../../shared/redact.ts";
 
 export type Never = "money" | "trading" | "accounts" | "credential";
 export type Rule = { read: true } | { ask: ToolAction } | { blocked: Never };

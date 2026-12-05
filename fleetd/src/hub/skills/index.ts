@@ -9,7 +9,7 @@ import type { SkillBundle, SkillFile } from "../../shared/sessions.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { projectDirName } from "../memory/index.ts";
-import { redact } from "../memory/redact.ts";
+import { redact } from "../../shared/redact.ts";
 import type { HubDb } from "../store/db.ts";
 import { isoMs } from "../store/time.ts";
 import { checkSkillMd, isSkillName, SCOPE_CAP, SKILL_BYTES_CAP, SKILL_FILE, SKILL_FILES_CAP } from "./frontmatter.ts";

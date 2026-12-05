@@ -280,13 +280,15 @@ export class Masker {
     // A run at the end that could still grow into a piece of a value.
     cut = Math.min(cut, this.#fragments.opening(text));
     // Never inside a form, a piece of a value or a key's block whole in the text: the cut goes back to its start, so
-    // neither half goes out unmasked (a value's end can be another form's start, and a piece can grow).
+    // neither half goes out unmasked (a value's end can be another form's start, and a piece can grow). Nor right after
+    // one whose run goes on past the cut: a piece starting there would be one mark with it in the whole text.
     const spans: [number, number][] = [...text.matchAll(PRIVATE_KEY)].map((m) => [m.index, m.index + m[0].length]);
     for (const [start, end] of this.#spans(text)) spans.push([start, end]);
+    const runGoesOn = (at: number) => at > 0 && at < text.length && RUN_CHAR.test(text.slice(at - 1, at + 1));
     for (let moved = true; moved; ) {
       moved = false;
       for (const [start, end] of spans)
-        if (start < cut && cut < end) {
+        if (start < cut && (cut < end || (cut === end && runGoesOn(cut)))) {
           cut = start;
           moved = true;
         }
