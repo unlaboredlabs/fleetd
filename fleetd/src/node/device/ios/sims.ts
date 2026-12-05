@@ -299,7 +299,7 @@ export class MacSims {
   }
 
   /**
-   * Holds the Mac to its budget, at every sweep: warm clones (or the one booting) go, the one wanted least first, while
+   * Holds the Mac to its budget, at every sweep: warm clones (or boots under way) go, the one wanted least first, while
    * those held and being lent fill the budget (the cap lowered, a person's simulator ahead of agents), every one of
    * them while macOS says its memory is under pressure (PRESSURE_SHED), and a simulator booted in the node's
    * set, or one of the node's clones booted in the default set, that is none of fleetd's now (a clone whose delete

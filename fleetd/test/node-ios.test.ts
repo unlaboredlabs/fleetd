@@ -145,19 +145,27 @@ test("a simulator's cpu is its launchd_sim and everything under it; failed boots
   const refill = new Refill();
   const t0 = 1_000_000;
   expect(refill.mayBoot(t0)).toBe(true);
-  refill.started(t0);
-  expect(refill.mayBoot(t0)).toBe(false);
-  refill.failed(t0, "simctl boot failed");
-  refill.started(t0 + 60_000);
-  refill.failed(t0 + 60_000, "simctl boot failed");
-  const after = t0 + 60_000;
+  // Boots that go well run several at once; the first to end is the one a start waits for.
+  const first = refill.started(t0);
+  expect(refill.mayBoot(t0)).toBe(true);
+  const second = refill.started(t0 + 10_000);
+  expect([refill.booting, refill.wait(t0 + 10_000).secs, refill.left(t0 + 10_000)]).toEqual([2, 20, [20_000, 30_000]]);
+  refill.failed(first, t0 + 20_000, "simctl boot failed");
+  // Failing: no other starts until the backoff ends, and then one at a time.
+  expect(refill.mayBoot(t0 + 80_000)).toBe(false);
+  refill.released(second);
+  const third = refill.started(t0 + 80_000);
+  expect(refill.mayBoot(t0 + 80_000)).toBe(false);
+  refill.failed(third, t0 + 80_000, "simctl boot failed");
+  const after = t0 + 80_000;
   expect(refill.mayBoot(after + 119_000)).toBe(false);
   expect(refill.wait(after + 1_000)).toEqual({ secs: 149, failing: "simctl boot failed", retryIn: 119 });
   expect(waitingWords(refill.wait(after + 1_000))[0]).toContain("keep failing to boot");
   expect(refill.mayBoot(after + 120_000)).toBe(true);
-  refill.started(after + 120_000);
-  refill.succeeded(after + 160_000);
-  expect([refill.failures, refill.lastBoot]).toEqual([0, 40_000]);
+  const fourth = refill.started(after + 120_000);
+  refill.succeeded(fourth, after + 160_000);
+  expect([refill.failures, refill.lastBoot, refill.booting]).toEqual([0, 40_000, 0]);
+  expect(refill.mayBoot(after + 160_000)).toBe(true);
   expect(waitingWords(refill.wait(after + 160_000))[0]).toBe("Starting a simulator for you; it is ready in about 40 s.");
   expect(simBudget(16 * 2 ** 30)).toBe(2);
 });
@@ -662,7 +670,7 @@ test("a node that stops while simctl still clones for the pool deletes that clon
   expect(calls().filter((c) => c.startsWith("boot"))).toEqual([]);
   expect(started).toEqual([]);
   expect(pool.warm()).toBe(0);
-  expect(pool.refills.bootingSince).toBeUndefined();
+  expect(pool.refills.booting).toBe(0);
 });
 
 test("a simulator lent with the hub's screen is a screen of the agent's: watched, taken over, handed back, and recorded", async () => {
