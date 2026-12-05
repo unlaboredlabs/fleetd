@@ -112,7 +112,7 @@ test("a repo sets how many PRs are in CI at once; 4 when it doesn't", () => {
 test("the revert says it reverts on purpose, and the writer and the lead hear what happened", () => {
   const culprit: Culprit = { sha: "a".repeat(40), prNumber: 12, prUrl: "https://github.com/acme/storefront/pull/12" };
   const check = { ...run(9, "completed", "failure"), html_url: "https://github.com/acme/storefront/actions/runs/9" } as CheckRun;
-  const w = { repo: "acme/storefront", sha: "b".repeat(40), base: "main", projectRef: { machineId: "devbox", projectId: "storefront" }, prUrl: culprit.prUrl, sinceMs: 0 };
+  const w = { repo: "acme/storefront", sha: "b".repeat(40), base: "main", projectRef: { machineId: "devbox", projectId: "storefront" }, prUrl: culprit.prUrl, sinceMs: 0, untested: false };
   const body = revertBody(culprit, check, w);
   // The train's own check for a PR that undoes merged work lets it through.
   expect(deliberate(body)).toBe(true);

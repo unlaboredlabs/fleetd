@@ -5,7 +5,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
-import { chrome, driver, forms, formValue, rig, THREAD } from "./browser_rig.ts";
+import { chrome, driver, forms, formValue, rig, testTls, THREAD } from "./browser_rig.ts";
 
 setDefaultTimeout(30_000);
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -23,6 +23,7 @@ function loginSite() {
   const bodies: { path: string; body: string }[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
+    tls: testTls(),
     port: 0,
     async fetch(req): Promise<Response> {
       const path = new URL(req.url).pathname;
@@ -37,7 +38,7 @@ function loginSite() {
     },
   });
   cleanups.push(() => void server.stop(true));
-  return { site: `http://127.0.0.1:${server.port}`, bodies };
+  return { site: `https://127.0.0.1:${server.port}`, bodies };
 }
 
 test.skipIf(!chrome)("no vault login: the person's form signs the page in, the code after the password too, and the agent never sees either", async () => {

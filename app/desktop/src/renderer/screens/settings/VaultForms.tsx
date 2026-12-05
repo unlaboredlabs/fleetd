@@ -206,7 +206,7 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
                     masked={spec.masked && !(spec.multiline === true)}
                     multiline={spec.multiline === true}
                     editing={editing}
-                    placeholder={spec.key === "country" ? "DE" : spec.key === "totp" ? "otpauth://… or the base32 seed" : ""}
+                    placeholder={spec.key === "country" ? "DE" : spec.key === "totp" ? "The setup key, or the otpauth:// link in its QR code" : ""}
                     onChange={set(spec.key)}
                     clear={clearOf(spec.key)}
                   />

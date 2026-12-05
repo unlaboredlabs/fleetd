@@ -59,7 +59,9 @@ export function failedAfter(runs: CheckRun[], fast: Fast, batch: string[], verif
 export function fixOrderText(w: Watch, check: CheckRun, reran: boolean, onBatch: boolean): string {
   const link = check.html_url ? ` Its run: ${check.html_url}` : "";
   const again = reran ? ", and again when the train re-ran it once" : "";
-  const why = onBatch
+  const why = w.untested
+    ? `It merged onto ${w.base} after a merge outside the train landed there, once its CI had passed: no CI ran on the tree it made before the merge.`
+    : onBatch
     ? `It passed on the merge train's batch, but failed on ${w.base}'s own run: look at what that run does differently ` +
       "(a check scoped to some paths runs there on changes the batch's run skipped it for)."
     : "The train doesn't wait for this check on what it merges, or its batches skip it, so it ran there only after the merge.";
@@ -70,11 +72,35 @@ export function fixOrderText(w: Watch, check: CheckRun, reran: boolean, onBatch:
 }
 
 /** After a merge onto `base` as `sha`: its checks outside the fast set are watched there from now on. */
-export function watchMerge(t: Train, repo: string, base: string, sha: string, prUrl: string): void {
+export function watchMerge(t: Train, repo: string, base: string, sha: string, prUrl: string, untested = false): void {
   const train = t.records.train(repo);
   if (!train) return;
   const projectRef = t.trainProject(repo, train.projectRef);
-  t.records.watchMerge({ repo, sha: sha.toLowerCase(), base, projectRef, prUrl, sinceMs: t.nowMs() });
+  t.records.watchMerge({ repo, sha: sha.toLowerCase(), base, projectRef, prUrl, sinceMs: t.nowMs(), untested });
+}
+
+/**
+ * In "Test, then merge", right after GitHub merged `tested` (the head CI passed on) as `merged`: whether it landed a
+ * tree no CI ran on. The train checked that `checked`, the base then, was in the tested head, but a person's merge to
+ * the base after that check and before the merge has GitHub squash onto the moved base where it doesn't require
+ * branches up to date. Landed as tested when the merged commit's first parent is the checked base (a squash or a merge
+ * commit onto it), or its tree is the tested head's (a rebase merge, whose parent is the PR's own commit before it).
+ * Unread, it counts as untested: the watch then takes every check red on it as the merge's, which on a tested merge
+ * costs no more than a re-run of a red check. Its watch (`watchMerge`'s `untested`) does the rest, as for a "Merge,
+ * then verify" merge.
+ */
+export async function landedUntested(t: Train, repo: string, merged: string, checked: string, tested: string): Promise<boolean> {
+  try {
+    const landed = await t.github.commit(repo, merged);
+    if (landed.parents[0] === checked.toLowerCase()) return false;
+    if (landed.tree === (await t.github.commit(repo, tested)).tree) return false;
+    console.warn(
+      `train: ${repo}@${short(merged)} landed on ${short(landed.parents[0] ?? "no parent")}, not on ${short(checked)}, the base its CI was checked against: a tree no CI ran on; its checks are watched as the merge's`,
+    );
+  } catch (error) {
+    console.warn(`train: the merged commit ${repo}@${short(merged)} not read to check it landed on ${short(checked)}; its checks are watched as the merge's: ${(error as Error).message}`);
+  }
+  return true;
 }
 
 /**
@@ -105,7 +131,9 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
     // The workflow runs it re-ran a job of in this pass: going again, though `runs` read them done.
     const reranNow = new Set<number>();
     let waiting = false;
-    for (const [check, onBatch] of failedAfter(runs, fast, batch, repoVerifying(t, repo, w.projectRef))) {
+    // A merge that landed on a base other than the one the train checked is no tested tree: watched as one in "Merge,
+    // then verify" is.
+    for (const [check, onBatch] of failedAfter(runs, fast, batch, w.untested || repoVerifying(t, repo, w.projectRef))) {
       if (await failedCheck(t, w, check, onBatch, runs, events, reranNow)) waiting = true;
     }
     const done = runs.every((r) => r.status === "completed");
@@ -269,8 +297,9 @@ async function fixOrder(t: Train, w: Watch, check: CheckRun, reran: boolean, onB
     t.records.putWatchCheck(repo, w.sha, check.name, 0, FIXING, t.nowMs());
     return false;
   }
-  // "Merge, then verify": the merge that broke it is found and reverted instead, where it can be.
-  if (repoVerifying(t, repo, w.projectRef)) {
+  // "Merge, then verify", or a merge that landed a tree no CI ran on: the merge that broke it is found and reverted
+  // instead, where it can be.
+  if (w.untested || repoVerifying(t, repo, w.projectRef)) {
     const reran = t.records.watchChecks(repo, w.sha).filter((s) => s.did === RERAN);
     const blamed = await blame(t, w, check, reran);
     if (blamed === "waiting") return true;

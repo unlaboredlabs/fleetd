@@ -1,6 +1,7 @@
 // A sign-in form in a chat (request_sign_in): a card naming the site, and the native sheet it opens with the email or
 // username, the password with a show toggle (or the code the site sent), "Securely save to Vault" on by default, and
-// Submit. What is typed is sealed on the phone to the workspace's own key and goes with secret_submit; the workspace
+// Submit, and an optional authenticator secret (the site's setup key or otpauth:// link): saved with the login, fleetd
+// makes the site's codes itself; in a code's form it stands in for the code. What is typed is sealed on the phone to the workspace's own key and goes with secret_submit; the workspace
 // fills it into the agent's page and, saved, keeps the login in the team vault for that site. It never enters the chat.
 // Dismiss ends it for good with nothing filled (sign_in_dismiss), and the agent that asked carries on without it.
 import { type ComponentRef, useRef, useState } from "react";
@@ -15,7 +16,8 @@ import { PRESSED_OPACITY } from "../ui/motion";
 import { ListSection } from "../ui/List";
 import { SheetRoom } from "../ui/StripRoom";
 import { errorWords } from "./manage/parts";
-import { codeOnly, signInAsks, signInOutcome, withdrawnOutcome } from "./signInModel";
+import { codeOnly, type SignInDraft, signInAsks, signInOutcome, signInReady, signInSend, withdrawnOutcome } from "./signInModel";
+import { totpKeyProblem } from "./vault/totp";
 import { sealToHub } from "./vault/api";
 
 /** How long the emptied fields stay before the sheet closes, so iOS sees them empty. */
@@ -51,11 +53,11 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
     );
   }
   const sealTo = item.sealTo;
-  const submit = async (values: Partial<Record<SignInField, string>>, save: boolean): Promise<string | undefined> => {
+  const submit = async (values: SignInDraft, save: boolean): Promise<string | undefined> => {
     if (sealTo === undefined) return "This workspace can't take a sign-in form yet. Update fleetd on the workspace's machine.";
     const sealed = sealToHub(values, sealTo);
     if (sealed === null) return "The workspace's key didn't come through. Try again.";
-    const r = await session.call("secret_submit", { requestId: item.requestId, sealed, save: save && !code });
+    const r = await session.call("secret_submit", { requestId: item.requestId, sealed, save });
     if (!r.ok) return r.error.code === "invalid" ? "Not filled in: the sign-in page wasn't showing these fields. Try again in a moment, or tell the agent in the chat." : errorWords(r.error);
     const next = (r.output as { next?: unknown }).next;
     filled.current = signInOutcome(signIn.fields, typeof next === "string" && next.includes("saved to the vault as"));
@@ -137,16 +139,17 @@ function SignInSheet(props: {
   onClose: () => void;
   /** iOS: the sheet has gone. */
   onDismissed: () => void;
-  onSubmit: (values: Partial<Record<SignInField, string>>, save: boolean) => Promise<string | undefined>;
+  onSubmit: (values: SignInDraft, save: boolean) => Promise<string | undefined>;
 }) {
   const t = useTheme();
-  const [values, setValues] = useState<Partial<Record<SignInField, string>>>({});
+  const [values, setValues] = useState<SignInDraft>({});
   const [shown, setShown] = useState(false);
   const [save, setSave] = useState(true);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | undefined>(undefined);
-  const ready = props.asks.every((f) => (values[f] ?? "").trim() !== "");
-  const inputs = useRef(new Map<SignInField, ComponentRef<typeof TextInput>>());
+  const ready = signInReady(props.asks, values);
+  const secretProblem = totpKeyProblem(values.totp ?? "");
+  const inputs = useRef(new Map<SignInField | "totp", ComponentRef<typeof TextInput>>());
   // iOS offers to save a password into the person's own keychain when a sheet goes with one typed in it: the fields
   // are emptied on the native side first, and the sheet closes a moment after, whether it was sent or cancelled.
   const close = () => {
@@ -163,7 +166,8 @@ function SignInSheet(props: {
     haptics.tap();
     setBusy(true);
     setProblem(undefined);
-    const why = await props.onSubmit(Object.fromEntries(props.asks.map((f) => [f, values[f] ?? ""])), save);
+    const out = signInSend(props.asks, values, save, props.code);
+    const why = await props.onSubmit(out.values, out.save);
     setBusy(false);
     if (why !== undefined) {
       haptics.warning();
@@ -224,6 +228,38 @@ function SignInSheet(props: {
             </Text>
           </View>
           <ListSection footer="The agent never sees what you type.">{props.asks.map(field)}</ListSection>
+          <ListSection
+            header="Authenticator secret (optional)"
+            footer={
+              secretProblem ??
+              (props.code
+                ? "The setup key or otpauth:// link from the site's two-factor settings, instead of the code: saved to Vault with this site's login, so fleetd fills codes itself."
+                : "The setup key or otpauth:// link from the site's two-factor settings: saved with the login, so fleetd fills codes itself.")
+            }
+          >
+            <View style={styles.field}>
+              <TextInput
+                ref={(r) => {
+                  if (r === null) inputs.current.delete("totp");
+                  else inputs.current.set("totp", r);
+                }}
+                value={values.totp ?? ""}
+                onChangeText={(v) => setValues((was) => ({ ...was, totp: v }))}
+                placeholder="Setup key or otpauth:// link"
+                placeholderTextColor={t.tertiary}
+                autoCapitalize="none"
+                autoCorrect={false}
+                spellCheck={false}
+                editable={!busy}
+                selectionColor={t.accent}
+                accessibilityLabel="Authenticator secret"
+                secureTextEntry
+                textContentType="oneTimeCode"
+                autoComplete="off"
+                style={[type.body, styles.input, { color: t.label }]}
+              />
+            </View>
+          </ListSection>
           {props.code ? null : (
             <ListSection>
               <View style={styles.field}>

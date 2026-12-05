@@ -247,20 +247,20 @@ export class ChangeRecords {
   watchMerge(w: Watch): void {
     this.db.conn
       .query(
-        `INSERT OR IGNORE INTO train_watches (repo, sha, base, machine_id, project_id, pr_url, since_ms)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+        `INSERT OR IGNORE INTO train_watches (repo, sha, base, machine_id, project_id, pr_url, since_ms, untested)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
       )
-      .run(w.repo.toLowerCase(), w.sha.toLowerCase(), w.base, w.projectRef.machineId, w.projectRef.projectId, w.prUrl, w.sinceMs);
+      .run(w.repo.toLowerCase(), w.sha.toLowerCase(), w.base, w.projectRef.machineId, w.projectRef.projectId, w.prUrl, w.sinceMs, w.untested ? 1 : 0);
   }
 
   /** The repo's merged commits still watched, oldest first. */
   watches(repo: string): Watch[] {
     return this.db.conn
       .query<
-        { repo: string; sha: string; base: string; machine_id: string; project_id: string; pr_url: string; since_ms: number },
+        { repo: string; sha: string; base: string; machine_id: string; project_id: string; pr_url: string; since_ms: number; untested: number },
         [string]
       >(
-        `SELECT repo, sha, base, machine_id, project_id, pr_url, since_ms FROM train_watches
+        `SELECT repo, sha, base, machine_id, project_id, pr_url, since_ms, untested FROM train_watches
            WHERE repo = ?1 ORDER BY since_ms`,
       )
       .all(repo.toLowerCase())
@@ -271,6 +271,7 @@ export class ChangeRecords {
         projectRef: { machineId: r.machine_id, projectId: r.project_id },
         prUrl: r.pr_url,
         sinceMs: r.since_ms,
+        untested: r.untested === 1,
       }));
   }
 

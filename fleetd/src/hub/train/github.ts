@@ -789,6 +789,14 @@ export class TrainGitHub {
     return r.object.sha.toLowerCase();
   }
 
+  /** A commit's tree and parents, in order (a merge commit's first is the branch it merged into). */
+  async commit(repo: string, sha: string): Promise<{ tree: string; parents: string[] }> {
+    const c = await this.json<{ tree: { sha: string }; parents: { sha: string }[] }>("GET", `repos/${repo}/git/commits/${sha}`, [], (v) =>
+      typeof (v as any)?.tree?.sha === "string" && Array.isArray((v as any)?.parents) ? (v as any) : undefined,
+    );
+    return { tree: c.tree.sha.toLowerCase(), parents: c.parents.map((p) => String(p.sha).toLowerCase()) };
+  }
+
   /** Whether `sha` has `ancestor` in it: their merge base is `ancestor`, however many commits `sha` adds on it. */
   async contains(repo: string, ancestor: string, sha: string): Promise<boolean> {
     const c = await this.json<{ merge_base_commit: { sha: string } }>("GET", `repos/${repo}/compare/${ancestor}...${sha}`, [], (v) =>

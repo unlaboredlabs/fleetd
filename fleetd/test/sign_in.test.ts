@@ -6,10 +6,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { requestOutcome } from "../src/hub/approvals/outcome.ts";
-import { fieldsOf, loginTarget, SIGN_IN_SESSION_ENDED, signInLabel, signInValues, vaultLogin, vaultTried } from "../src/hub/approvals/sign_in_rules.ts";
+import { fieldsOf, loginTarget, secretTarget, SIGN_IN_SESSION_ENDED, signInFill, signInLabel, signInValues, vaultLogin, vaultTried } from "../src/hub/approvals/sign_in_rules.ts";
 import { get as storedSession, save as saveSession } from "../src/hub/browser/store.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { start as startVault } from "../src/hub/vault/loops.ts";
+import { totpCode } from "../src/hub/vault/fields.ts";
 import { closeEnded } from "../src/hub/vault/sign_in.ts";
 import type { ItemRow } from "../src/hub/vault/item.ts";
 import { ToolError } from "../src/shared/errors.ts";
@@ -25,6 +26,9 @@ const SITE = { domain: "shop.example", name: "Shop" };
 const USER = "ada@shop.example";
 const PASSWORD = "planted-signin-pw-41";
 const CODE = "730214";
+/** A login's authenticator secret as a site shows it: base32 in groups, and as its QR code's otpauth:// link. */
+const SECRET = "jbsw y3dp ehpk 3pxp";
+const SECRET_URI = "otpauth://totp/Shop:ada%40shop.example?secret=JBSWY3DPEHPK3PXP&issuer=Shop&digits=8&period=60&algorithm=SHA256";
 /** What the fake node got for each fill: the opened box. */
 let delivered: { sink: string; requestId: string; plain: Record<string, string> }[];
 /** The requests the hub woke their lead with. */
@@ -157,6 +161,85 @@ test("a code the site asks for after the password: its own form, filled, never k
   expect(k.v.store.open(logins()[0]!)).toEqual({ username: USER, password: PASSWORD });
 });
 
+test("a code's form given the authenticator secret: the code is made from it, the secret stays on the workspace, Save adds it to the site's login, and the next code fills with no ask", async () => {
+  const login = await open({ username: "#email", password: "#pw" });
+  await submit(login.requestId!, { username: USER, password: PASSWORD });
+  const id = logins()[0]!.itemId;
+  // No secret in the vault yet: the code needs the person (the fallback).
+  const code = await open({ otp: "#code" });
+  expect(code.vault).toBeUndefined();
+  // They leave the code blank and paste the secret instead.
+  const out = await submit(code.requestId!, { otp: "", totp: SECRET });
+  expect(out.next).toBe("Filled on shop.example; saved to the vault as Shop. The agent never sees it.");
+  expect(delivered.at(-1)!.plain).toEqual({ otp: totpCode("JBSWY3DPEHPK3PXP", k.clock.now()) });
+  // Added to the login just saved, not a second one; never the code.
+  expect(logins()).toHaveLength(1);
+  expect(k.v.store.open(logins()[0]!)).toEqual({ username: USER, password: PASSWORD, totp: "jbswy3dpehpk3pxp" });
+  expect(logins()[0]!.meta.fields).toEqual(["username", "password", "totp"]);
+  expect(requestOutcome(approvals(k.hub).get(code.requestId!)!).outcome).toContain("saved its authenticator secret to the vault in Shop: the next code there fills by itself");
+  // The next code, in a fresh browser: the vault's login answers, no form.
+  expect(await open({ otp: "#code" }, S2)).toEqual({ vault: { itemId: id, label: "Shop" } });
+  expect(approvals(k.hub).list({ projectRef: PROJECT, states: ["open"], limit: 100 })).toHaveLength(0);
+});
+
+test("a sign-in form given the secret as a QR code's otpauth:// link: Save keeps it with the login, so a later code fills by itself", async () => {
+  const opened = await open({ username: "#email", password: "#pw", otp: "#code" });
+  await submit(opened.requestId!, { username: USER, password: PASSWORD, otp: CODE, totp: SECRET_URI });
+  // The code they typed goes in; the secret never reaches the node.
+  expect(delivered.at(-1)!.plain).toEqual({ username: USER, password: PASSWORD, otp: CODE });
+  expect(k.v.store.open(logins()[0]!)).toEqual({ username: USER, password: PASSWORD, totp: SECRET_URI });
+  expect((await open({ otp: "#code" }, S2)).vault?.itemId).toBe(logins()[0]!.itemId);
+});
+
+test("the secret, unticked: the code is made from it for this page only, nothing kept; one that makes no codes is refused and the form stays open", async () => {
+  const code = await open({ otp: "#code" });
+  for (const bad of ["3", "hello world 1890", "otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=1"]) {
+    expect((await refused(submit(code.requestId!, { totp: bad }))).message).toMatch(/too short|letters A to Z|time-based/);
+    expect(approvals(k.hub).get(code.requestId!)!.state).toBe("open");
+  }
+  expect(delivered).toHaveLength(0);
+  await submit(code.requestId!, { totp: SECRET }, false);
+  expect(delivered.at(-1)!.plain).toEqual({ otp: totpCode("JBSWY3DPEHPK3PXP", k.clock.now()) });
+  expect(logins()).toHaveLength(0);
+});
+
+test("a code's form saving the secret with no login for the site yet: a login holding the secret alone, which a later sign-in's Save completes", async () => {
+  const code = await open({ otp: "#code" });
+  await submit(code.requestId!, { totp: SECRET });
+  expect(logins()).toHaveLength(1);
+  expect(k.v.store.open(logins()[0]!)).toEqual({ totp: "jbswy3dpehpk3pxp" });
+  // It answers a code, not a password.
+  expect((await open({ otp: "#code" }, S2)).vault).toBeDefined();
+  const login = await open({ username: "#email", password: "#pw" }, S2);
+  expect(login.vault).toBeUndefined();
+  await submit(login.requestId!, { username: USER, password: PASSWORD });
+  expect(logins()).toHaveLength(1);
+  expect(k.v.store.open(logins()[0]!)).toEqual({ username: USER, password: PASSWORD, totp: "jbswy3dpehpk3pxp" });
+});
+
+test("two accounts on one site: a code's secret goes into the login this session signed in with, never the other; a session that used neither saves nothing", async () => {
+  const save = (label: string, username: string) =>
+    k.call<{ item: { itemId: string } }>(k.ownerDevice, "vault_save", { kind: "login", label, sites: ["shop.example"], sealed: k.sealToHub({ username, password: PASSWORD }) }).then((o) => o.item.itemId);
+  const ada = await save("Shop (Ada)", "ada");
+  k.clock.advance(1000);
+  const bo = await save("Shop (Bo)", "bo");
+  // A session that signed in with neither: the code fills, but which account's secret it is can't be told.
+  const blind = await open({ otp: "#code" }, S2);
+  const out = await submit(blind.requestId!, { totp: SECRET });
+  expect(out.next).toBe(
+    "Filled on shop.example; not saved to the vault: the vault has 2 logins for shop.example and this sign-in used none of them; add the secret to the right one in the vault. The agent never sees it.",
+  );
+  expect(delivered.at(-1)!.plain).toEqual({ otp: totpCode("JBSWY3DPEHPK3PXP", k.clock.now()) });
+  expect(logins().map((row) => row.meta.fields)).toEqual([["username", "password"], ["username", "password"]]);
+  // This session filled Ada's, the older login, from the vault: her login gets the secret, Bo's stays as it was.
+  await leadCalls(k.hub).handler("vault_fill")!(lead, { op: "vault_fill", sessionId: S, item: ada, field: "password", page: "https://shop.example/signin" } as never);
+  const code = await open({ otp: "#code" });
+  await submit(code.requestId!, { totp: SECRET });
+  const byId = new Map(logins().map((row) => [row.itemId, k.v.store.open(row)]));
+  expect(byId.get(ada)).toEqual({ username: "ada", password: PASSWORD, totp: "jbswy3dpehpk3pxp" });
+  expect(byId.get(bo)).toEqual({ username: "bo", password: PASSWORD });
+});
+
 test("unticked, nothing is kept; a box missing an asked field is refused and the form stays open", async () => {
   const opened = await open({ username: "#email", password: "#pw" });
   expect((await refused(submit(opened.requestId!, { username: USER }))).message).toContain("needs the password");
@@ -204,7 +287,11 @@ test("no value shows in the request, its events or the lead's wake", async () =>
     k.hub.db.all("SELECT data FROM vault_audit"),
     approvals(k.hub).list({ projectRef: PROJECT, limit: 100 }).map(requestOutcome),
   ]);
+  const secret = await open({ otp: "#code" }, S2);
+  await submit(secret.requestId!, { totp: SECRET });
+  const seen2 = JSON.stringify([approvals(k.hub).list({ projectRef: PROJECT, limit: 100 }), k.hub.db.all("SELECT * FROM events"), k.hub.db.all("SELECT data FROM vault_audit")]);
   for (const v of [USER, PASSWORD, CODE]) expect(seen).not.toContain(v);
+  for (const v of ["JBSWY3DPEHPK3PXP", SECRET, totpCode("JBSWY3DPEHPK3PXP", k.clock.now())]) expect(seen2.toLowerCase()).not.toContain(v.toLowerCase());
 });
 
 test("the rules: fields in fill order, labels, the box's checks, the vault hit and the login a save updates", () => {
@@ -218,6 +305,15 @@ test("the rules: fields in fill order, labels, the box's checks, the vault hit a
   expect(signInValues({ username: "a", password: "", otp: null }, ["username"])).toEqual({ username: "a" });
   expect(() => signInValues({ password: 7 }, ["password"])).toThrow("isn't text");
   expect(() => signInValues("x", ["password"])).toThrow("JSON object");
+  // The secret stands in for an asked code; never for a password.
+  expect(signInValues({ totp: SECRET }, ["otp"])).toEqual({ totp: "jbswy3dpehpk3pxp" });
+  expect(() => signInValues({ username: "a", totp: SECRET }, ["username", "password"])).toThrow("needs the password");
+  expect(() => signInValues({ totp: "  " }, ["otp"])).toThrow("needs the code");
+  // RFC 6238's SHA-1 vector, made for a code left out; a typed code wins; the secret is never in what fills.
+  const RFC = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+  expect(signInFill({ totp: `otpauth://totp/x?secret=${RFC}&digits=8` }, ["otp"], 59_000)).toEqual({ otp: "94287082" });
+  expect(signInFill({ otp: CODE, totp: RFC }, ["otp"], 59_000)).toEqual({ otp: CODE });
+  expect(signInFill({ username: "a", password: "b", totp: RFC }, ["username", "password"], 59_000)).toEqual({ username: "a", password: "b" });
   const row = (itemId: string, sites: string[], fields: string[], updatedMs = 1, kind = "login") => ({ itemId, kind, label: itemId, meta: { sites, fields, source: { kind: "typed" } }, updatedMs }) as unknown as ItemRow;
   const rows = [row("A", ["shop.example"], ["username", "password"], 1), row("B", ["shop.example"], ["username", "password", "totp"], 2), row("C", ["shop.example.evil"], ["username", "password"], 3), row("D", ["shop.example"], [], 4, "address")];
   expect(vaultLogin(rows, "www.shop.example", ["username", "password"])?.itemId).toBe("B");
@@ -228,6 +324,15 @@ test("the rules: fields in fill order, labels, the box's checks, the vault hit a
   expect(loginTarget([c(rows[0]!, "ada", false)], "shop.example", "ada")).toBeUndefined();
   expect(loginTarget([c(rows[0]!, undefined)], "shop.example", "ada")).toBe("A");
   expect(loginTarget([c(row("E", ["www.shop.example"], ["password"]), "ada")], "shop.example", "ada")).toBeUndefined();
+  // A secret alone goes into the login this session signed in with, newest first, never the site's newest instead.
+  const all = [c(rows[0]!, "ada"), c(rows[1]!, "bo"), c(rows[2]!, "cy")];
+  expect(secretTarget(all, "shop.example", ["A", "B"])).toEqual({ itemId: "A" });
+  expect(secretTarget(all, "shop.example", ["C", "B"])).toEqual({ itemId: "B" });
+  expect(secretTarget([c(rows[0]!, "ada", false), c(rows[1]!, "bo")], "shop.example", ["A"])).toEqual({ refuse: expect.stringContaining("the login this sign-in used, A, isn't yours to change") });
+  // None used: the site's one login the person may change, a new one when there is none, nothing when it can't tell.
+  expect(secretTarget([c(rows[1]!, "bo", false), c(rows[0]!, "ada")], "shop.example", [])).toEqual({ itemId: "A" });
+  expect(secretTarget([c(rows[2]!, "cy")], "shop.example", ["C"])).toEqual({ create: true });
+  expect(secretTarget(all, "shop.example", [])).toEqual({ refuse: expect.stringContaining("the vault has 2 logins for shop.example and this sign-in used none of them") });
 });
 
 test("the person dismisses a form: it ends for good, nothing filled, and the lead that asked hears it was dismissed", async () => {
