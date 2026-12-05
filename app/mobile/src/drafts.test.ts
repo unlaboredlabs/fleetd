@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXPIRED, UPLOAD_KEPT_MS, emptyDraft, expired, kept, parseDrafts, sendSlot, withDraft, type Draft, type DraftFile } from "./drafts";
+import { EXPIRED, UPLOAD_KEPT_MS, emptyDraft, expired, kept, parseDrafts, sendSlot, settled, withDraft, type Draft, type DraftFile } from "./drafts";
 
 const ref = (id: number) => ({ attachmentId: `a${String(id)}`, name: `photo-${String(id)}.jpg`, mime: "image/jpeg", bytes: 10 }) as NonNullable<DraftFile["ref"]>;
 const NOW = Date.UTC(2026, 10, 7, 9);
@@ -77,9 +77,26 @@ describe("sendSlot", () => {
     expect(sendSlot(emptyDraft, false)).toBe("none");
   });
 
-  it("waits for an upload, which isn't Stop either", () => {
-    expect(sendSlot({ ...emptyDraft, files: [uploading(1)] }, true)).toBe("none");
+  it("sends while a file still uploads: the message goes once it is up", () => {
+    expect(sendSlot({ ...emptyDraft, files: [uploading(1)] }, true)).toBe("send");
     expect(sendSlot({ ...emptyDraft, files: [photo(1)] }, true)).toBe("send");
-    expect(sendSlot({ ...emptyDraft, text: "hi", files: [photo(1), uploading(2)] }, false)).toBe("none");
+    expect(sendSlot({ ...emptyDraft, text: "hi", files: [photo(1), uploading(2)] }, false)).toBe("send");
+    expect(sendSlot({ ...emptyDraft, files: [{ ...uploading(1), error: "Too big." }] }, false)).toBe("none");
+  });
+});
+
+describe("settled", () => {
+  it("gives a message's files in order once each is up", () => {
+    const r = settled([photo(1), uploading(2)], [{ name: "photo-1.jpg", ref: ref(1), uploadedAt: NOW }, { name: "photo-2.jpg", ref: ref(2), uploadedAt: NOW }]);
+    expect(r).toEqual({ ok: true, refs: [ref(1), ref(2)] });
+  });
+
+  it("puts the files back, the failed one marked and the others kept, and says why", () => {
+    const r = settled([photo(1), uploading(2)], [{ name: "photo-1.jpg", ref: ref(1), uploadedAt: NOW }, { name: "photo-2.jpg", error: "The workspace is offline." }]);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.why).toBe("The workspace is offline.");
+    expect(r.files[0]?.ref).toEqual(ref(1));
+    expect(r.files[1]).toEqual({ id: 2, name: "photo-2.jpg", image: "file:///p2.jpg", progress: 0, error: "The workspace is offline." });
   });
 });

@@ -11,7 +11,7 @@ import { useEffect, useLayoutEffect, useRef, type ComponentRef } from "react";
 import { Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import type { AttachmentRef } from "../desktop";
-import { emptyDraft, expired, sendSlot, type DraftFile, type DraftReply } from "../drafts";
+import { emptyDraft, expired, sendSlot, settled, type DraftFile, type DraftReply, type FileDone } from "../drafts";
 import { useDraft } from "../draftsStore";
 import type { Key } from "../store";
 import { space, type, useTheme } from "../theme";
@@ -27,6 +27,12 @@ import { grows, quick, useReduceMotion } from "./motion";
 
 export type Upload = (bytes: Uint8Array, name: string, mime: NonNullable<ReturnType<typeof mimeOf>>, progress: (done: number) => void) => Promise<Uploaded>;
 
+/** A message's files while some still upload: how many, and all of them once up (undefined: one failed). */
+export interface PendingFiles {
+  readonly count: number;
+  readonly files: Promise<readonly AttachmentRef[] | undefined>;
+}
+
 interface Picked {
   readonly uri: string;
   readonly name: string;
@@ -39,6 +45,9 @@ interface Picked {
 
 let nextId = Date.now();
 
+/** Each picked file's upload as it settles, by its id: a message sent before it is up waits on it. */
+const uploads = new Map<number, Promise<FileDone>>();
+
 export function Composer({
   chatKey,
   onSend,
@@ -50,8 +59,12 @@ export function Composer({
 }: {
   /** The chat whose draft this is: what's written, picked and quoted, kept here so typing draws only the composer. */
   chatKey: Key;
-  /** The words, the files the hub has, and the bubble they reply to. */
-  onSend: (text: string, files: readonly AttachmentRef[], reply: DraftReply | undefined) => void;
+  /**
+   * The words, the files the workspace has, and the bubble they reply to. Sent while a file still uploads, `pending`
+   * says how many files it has and gives them all once up (`files` is then those up so far), or undefined when one
+   * failed: the message is back in the box then.
+   */
+  onSend: (text: string, files: readonly AttachmentRef[], reply: DraftReply | undefined, pending?: PendingFiles) => void;
   upload: Upload;
   bottomInset: number;
   /** While the lead works: Stop in the send button's place, until something is written. */
@@ -100,7 +113,11 @@ export function Composer({
     if (fresh !== draft) onDraft((d) => expired(d, Date.now()));
     const go = () => {
       haptics.tap();
-      onSend(text, fresh.files.flatMap((f) => (f.ref === undefined ? [] : [f.ref])), fresh.reply);
+      const sent = fresh.files.filter((f) => f.error === undefined);
+      // A file still going up doesn't hold the message: it shows as sending and goes once all are up.
+      const up = sent.flatMap((f) => (f.ref === undefined ? [] : [f.ref]));
+      if (up.length < sent.length) onSend(text, up, fresh.reply, { count: sent.length, files: whenUp(text, sent, fresh.reply) });
+      else onSend(text, up, fresh.reply);
       onDraft(() => emptyDraft);
     };
     // A file the hub didn't take never goes quietly: the message waits for a yes.
@@ -117,29 +134,48 @@ export function Composer({
     ]);
   };
 
+  // The files of a message sent while some uploaded, once each settles; one that failed puts the message back in the
+  // box, after what's been written there since, with that file marked, and says so.
+  const whenUp = async (words: string, sent: readonly DraftFile[], to: DraftReply | undefined): Promise<readonly AttachmentRef[] | undefined> => {
+    const done = await Promise.all(sent.map((f) => (f.ref !== undefined ? ({ name: f.name, ref: f.ref, uploadedAt: f.uploadedAt ?? Date.now() } satisfies FileDone) : (uploads.get(f.id) ?? Promise.resolve<FileDone>({ name: f.name, error: `${f.name} didn't upload.` })))));
+    const r = settled(sent, done);
+    if (r.ok) return r.refs;
+    onDraft((d) => ({ text: d.text.trim() === "" ? words : `${words}\n${d.text}`, files: [...r.files, ...d.files], reply: d.reply ?? to }));
+    haptics.warning();
+    Alert.alert("Message not sent", `${r.why}\n\nIt's back in the box: remove the file or attach it again, then send.`);
+    return undefined;
+  };
+
   const set = (id: number, change: Partial<DraftFile>) => setFiles((now) => now.map((f) => (f.id === id ? { ...f, ...change } : f)));
   const attach = (picked: readonly Picked[]) => {
     for (const p of picked) {
       const id = ++nextId;
       setFiles((now) => [...now, { id, name: p.name, image: p.image ? p.uri : undefined, progress: 0 }]);
-      void (async () => {
+      const up = (async (): Promise<FileDone> => {
+        let name = p.name;
         try {
           // A photo goes up shrunk, upright, as a JPEG and without its EXIF (photo.ts), a library HEIC too; a PNG or a
           // file as it is.
           const uri = p.width !== undefined && refits(p.name) ? await fitPhoto(p, manipulator()) : p.uri;
-          const name = uri === p.uri ? p.name : jpegName(p.name);
+          name = uri === p.uri ? p.name : jpegName(p.name);
           if (name !== p.name) set(id, { name });
           const mime = mimeOf(name, uri === p.uri ? p.type : "image/jpeg");
           const bytes = await new File(uri).bytes();
           const why = refusal(name, mime, bytes.length);
-          if (why !== undefined || mime === undefined) return set(id, { error: why ?? `${name} can't be sent.` });
+          if (why !== undefined || mime === undefined) return { name, error: why ?? `${name} can't be sent.` };
           const r = await upload(bytes, name, mime, (done) => set(id, { progress: done }));
-          set(id, r.ok ? { ref: r.ref, progress: 1, uploadedAt: Date.now() } : { error: r.message });
           if (!r.ok) haptics.warning();
+          return r.ok ? { name, ref: r.ref, uploadedAt: Date.now() } : { name, error: r.message };
         } catch {
-          set(id, { error: `${p.name} couldn't be read.` });
+          return { name, error: `${p.name} couldn't be read.` };
         }
-      })();
+      })().then((d) => {
+        set(id, "ref" in d ? { ref: d.ref, progress: 1, uploadedAt: d.uploadedAt } : { error: d.error });
+        return d;
+      });
+      uploads.set(id, up);
+      // Kept a minute past settling, for a send pressed before the box has redrawn with it.
+      void up.finally(() => setTimeout(() => uploads.delete(id), 60_000));
     }
   };
 

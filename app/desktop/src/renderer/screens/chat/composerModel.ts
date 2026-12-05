@@ -4,6 +4,7 @@
 
 import { CHAT_TEXT_MAX, type ChatDelivery } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
+import { UPLOAD_CUT } from "../../src/data/chat";
 
 export interface KeyLike {
   readonly key: string;
@@ -86,6 +87,8 @@ function receiptOf(m: Sendable, latest: boolean): Receipt | undefined {
       // Safe to send again: the hub keeps one message per id.
       return { kind: "warn", line: "no answer from the workspace yet; it may have it", acts: ["resend", "dismiss"] };
     case "failed":
+      // The app closed while its files uploaded: Edit puts the words and the files that were up back, to attach the rest.
+      if (m.error?.code === UPLOAD_CUT) return { kind: "bad", line: "not sent: the app closed before its files finished uploading", acts: ["edit", "dismiss"] };
       return { kind: "bad", line: "not sent: the workspace refused it", ...(m.error ? { detail: m.error.message } : {}), acts: ["resend", "edit", "dismiss"] };
     case "sent":
     case "streaming":

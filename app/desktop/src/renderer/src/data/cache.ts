@@ -8,7 +8,7 @@
 // kept apart from this file and gone with it at Forget and at sign-out.
 import type { ChatMessage, ProjectChatState, ProjectSummary } from "../../../shared/contracts";
 import { HUB_CACHE_MAX_BYTES, HUB_CACHE_VERSION } from "../../../shared/cache";
-import { CHAT_PAGE, emptyChat, type Chat, type ChatSend } from "./chat";
+import { CHAT_PAGE, emptyChat, keptRows, type Chat, type ChatSend } from "./chat";
 import { projectKey, type DataState, type DataStore, type OpenRequest, type ProjectKey } from "./store";
 
 export interface CachedChat {
@@ -62,7 +62,7 @@ const cachedChat = (key: ProjectKey, chat: Chat): CachedChat => {
 
 /** The rows worth keeping across a quit: everything still on its way, never one mid-call (it is queued instead). */
 const keptSends = (rows: readonly ChatSend[]): readonly ChatSend[] =>
-  rows.map((r) => (r.state.t === "sending" ? { ...r, state: { t: "queued" as const } } : r));
+  keptRows(rows).map((r) => (r.state.t === "sending" ? { ...r, state: { t: "queued" as const } } : r));
 
 /**
  * What goes on disk now. `asOf` is now while the data is current, else when it last was. Undefined when there is
@@ -78,8 +78,8 @@ export const toCache = (s: DataState, hub: string, nowMs: number, focus: Project
     .map(([key, c]) => cachedChat(key, c));
   const sends = Object.fromEntries(
     Object.entries(s.chatSends)
-      .filter(([, rows]) => rows.length > 0)
-      .map(([key, rows]) => [key, keptSends(rows)]),
+      .map(([key, rows]) => [key, keptSends(rows)] as const)
+      .filter(([, rows]) => rows.length > 0),
   );
   return {
     version: HUB_CACHE_VERSION,
