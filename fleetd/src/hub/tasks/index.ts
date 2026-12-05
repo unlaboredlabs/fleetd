@@ -365,7 +365,8 @@ export class Tasks {
     const asked = this.reportsBack.delete(task.taskId);
     if (waits === undefined || asked || endWakesLead(result, escalated, waits)) {
       this.quietEnds.delete(task.taskId);
-      this.ports.wake(task.projectRef, "task_result", taskResultLines(task.taskId, task.title, result, escalated), fold);
+      // A reply to the lead's message still says what the task waits on: it isn't finished while that may wake it.
+      this.ports.wake(task.projectRef, "task_result", taskResultLines(task.taskId, task.title, result, escalated, waits), fold);
       return;
     }
     this.quietEnds.set(task.taskId, { endedAt: result.at, pr: prBefore, idle: false });

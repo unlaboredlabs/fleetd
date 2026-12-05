@@ -198,8 +198,9 @@ export function renderTaskPrompt(set: PromptSet, input: PromptInput): TaskPrompt
   return { system: system.trimStart(), first };
 }
 
-/** The lead's event line for a finished task. `escalated`: its run died and fleetd did not resume it. */
-export function taskResultLines(taskId: string, title: string, result: TaskResult, escalated: boolean): string {
+/** The lead's event line for a finished task. `escalated`: its run died and fleetd did not resume it. `waits`: what a
+ * done task still waits on (its wait_ci, a Monitor of its own), when its end wakes the lead all the same. */
+export function taskResultLines(taskId: string, title: string, result: TaskResult, escalated: boolean, waits?: string): string {
   const place: string[] = [];
   if (result.branch !== undefined) place.push(`branch ${result.branch}`);
   if (result.prUrl !== undefined) place.push(`PR ${result.prUrl}`);
@@ -212,6 +213,7 @@ export function taskResultLines(taskId: string, title: string, result: TaskResul
     title,
     place: place.length === 0 ? "" : ` (${place.join(", ")})`,
     result: withWholeHint(taskId, result.tail),
+    ...(waits !== undefined ? { waits } : {}),
   });
 }
 
