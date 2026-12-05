@@ -677,6 +677,42 @@ describe("a sign-in form", () => {
     expect(has("Dismiss")).toBe(false);
     expect(has("Open")).toBe(false);
   });
+  it("takes the authenticator secret instead of the code: Submit waits for one that makes codes, then sends it and saves it", async () => {
+    const sent: { value: string; save: boolean }[] = [];
+    vi.stubGlobal("fleetd", { secret: { submit: (_hub: string, r: { value: string; save: boolean }) => (sent.push({ value: r.value, save: r.save }), Promise.resolve({ ok: true, fingerprint: "ab12cd34" })) } });
+    await render("Q942");
+    await click(button("Open"));
+    const dialog = (): HTMLElement => {
+      const d = document.querySelector<HTMLElement>("[role=dialog]");
+      if (d === null) throw new Error("no dialog");
+      return d;
+    };
+    const submit = (): HTMLButtonElement => {
+      const b = [...dialog().querySelectorAll("button")].find((x) => x.textContent.trim() === "Submit");
+      if (b === undefined) throw new Error("no Submit");
+      return b;
+    };
+    expect(dialog().textContent).toContain("Authenticator secret (optional)");
+    // A code's form has no vault box: the secret is what it saves.
+    expect(dialog().textContent).not.toContain("Securely save to Vault");
+    expect(submit().disabled).toBe(true);
+    const secret = dialog().querySelector("input[aria-label='authenticator secret']") as HTMLInputElement;
+    const put = async (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(secret, value);
+        secret.dispatchEvent(new Event("input", { bubbles: true }));
+        await Promise.resolve();
+      });
+    await put("JBSWY3DP");
+    expect(dialog().querySelector("[role=alert]")?.textContent).toContain("too short");
+    expect(submit().disabled).toBe(true);
+    await put("jbsw y3dp ehpk 3pxp");
+    expect(dialog().querySelector("[role=alert]")).toBeNull();
+    expect(submit().disabled).toBe(false);
+    await click(submit());
+    await settle();
+    expect(sent).toEqual([{ value: JSON.stringify({ otp: "", totp: "jbsw y3dp ehpk 3pxp" }), save: true }]);
+  });
   it("says why a Dismiss failed and retries it, not the form", async () => {
     const hub = await render("Q943", () => Promise.resolve({ ok: false, error: { code: "offline", message: "offline" } }));
     await click(button("Dismiss"));

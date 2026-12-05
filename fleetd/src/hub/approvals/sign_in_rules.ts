@@ -1,8 +1,12 @@
 // A sign-in form's rules and words (request_sign_in), with no store behind them, so the hosted cloud uses the same:
 // which fields a call asks for, the card's line, what the opened box must hold, which vault login fills with no ask,
 // which one a "Save to Vault" updates, and what the agent hears. sign_in.ts keeps the form as a request.
+// The person may add the login's authenticator secret (`totp`, base32 or an otpauth:// link): the workspace makes the
+// code from it when they typed none, it never goes on to the node, and "Save to Vault" keeps it in the login, so the
+// next code fills by itself.
 import type { SecureInputSite, SignInField } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
+import { totpCode, totpParams } from "../vault/fields.ts";
 import { onAny } from "../vault/fill.ts";
 import type { ItemRow } from "../vault/item.ts";
 import { clip } from "./text.ts";
@@ -52,21 +56,48 @@ export function signInCallerRefusal(kind: string, liveProject: boolean): ToolErr
   return undefined;
 }
 
-/** What the person's box held, checked: each asked field given, nothing but the three fields, text within bounds. */
-export function signInValues(raw: unknown, fields: readonly SignInField[]): Partial<Record<SignInField, string>> {
+/** What the person's box may hold: the page's fields, and the login's authenticator secret. */
+export type SignInBox = Partial<Record<SignInField | "totp", string>>;
+
+const BOX_FIELDS: readonly string[] = [...SIGN_IN_FIELDS, "totp"];
+
+/**
+ * What the person's box held, checked: each asked field given (a code may be left out when the authenticator secret
+ * is there to make it), nothing but those fields and the secret, text within bounds, a secret that makes codes.
+ */
+export function signInValues(raw: unknown, fields: readonly SignInField[]): SignInBox {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new ToolError("invalid", "The sign-in form's box isn't a JSON object of fields.");
-  const out: Partial<Record<SignInField, string>> = {};
+  const out: SignInBox = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (!SIGN_IN_FIELDS.includes(k as SignInField)) throw new ToolError("invalid", `A sign-in form has no field ${k}.`, "Send username, password and otp only.");
+    if (!BOX_FIELDS.includes(k)) throw new ToolError("invalid", `A sign-in form has no field ${k}.`, "Send username, password, otp and totp only.");
     if (v === undefined || v === null || v === "") continue;
     if (typeof v !== "string" || [...v].length > SIGN_IN_VALUE_MAX || v.includes("\u0000")) {
       throw new ToolError("invalid", `The field ${k} isn't text of at most ${SIGN_IN_VALUE_MAX} characters.`);
     }
-    out[k as SignInField] = k === "otp" ? v.trim() : v;
+    if (k === "totp") {
+      // As the vault keeps it (Settings › Vault does the same): no spaces, the way sites print a key in groups.
+      const secret = v.replace(/\s/gu, "");
+      if (secret === "") continue;
+      totpParams(secret).key.fill(0);
+      out.totp = secret;
+    } else out[k as SignInField] = k === "otp" ? v.trim() : v;
   }
   for (const f of fields) {
-    if (out[f] === undefined) throw new ToolError("invalid", `The sign-in form needs the ${f === "otp" ? "code" : f}.`, "Fill it in, then submit again.");
+    if (out[f] === undefined && !(f === "otp" && out.totp !== undefined)) {
+      throw new ToolError("invalid", `The sign-in form needs the ${f === "otp" ? "code" : f}.`, "Fill it in, then submit again.");
+    }
   }
+  return out;
+}
+
+/**
+ * What the node fills from a checked box: the page's fields only, never the authenticator secret; an asked code the
+ * person left out is made from the secret, as the vault makes one (RFC 6238), at `nowMs`.
+ */
+export function signInFill(values: SignInBox, fields: readonly SignInField[], nowMs: number): Partial<Record<SignInField, string>> {
+  const out: Partial<Record<SignInField, string>> = {};
+  for (const f of SIGN_IN_FIELDS) if (values[f] !== undefined) out[f] = values[f];
+  if (fields.includes("otp") && out.otp === undefined && values.totp !== undefined) out.otp = totpCode(values.totp, nowMs);
   return out;
 }
 
@@ -105,21 +136,44 @@ export function loginTarget(candidates: readonly SaveCandidate[], domain: string
   return (mine.find((c) => same(c.username, username)) ?? mine.find((c) => c.username === undefined))?.row.itemId;
 }
 
+/**
+ * The login a "Save to Vault" of an authenticator secret alone (a code's form) adds it to: the one the person may
+ * change for exactly this site, changed last (the one just saved or filled). Undefined: save a new one.
+ */
+export function secretTarget(candidates: readonly SaveCandidate[], domain: string): string | undefined {
+  return candidates
+    .filter((c) => c.canEdit && c.row.kind === "login" && (c.row.meta.sites ?? []).some((s) => s.toLowerCase() === domain))
+    .sort((a, b) => b.row.updatedMs - a.row.updatedMs)[0]?.row.itemId;
+}
+
+/** Whether a box gives nothing to save but the authenticator secret: the secret goes into the site's login. */
+export const secretOnly = (values: SignInBox) => values.totp !== undefined && values.username === undefined && values.password === undefined;
+
 /** The new login a "Save to Vault" makes: the site's name, its host, and what the person gave (never a code). */
-export const loginSpec = (site: SecureInputSite, values: Partial<Record<SignInField, string>>) => ({
+export const loginSpec = (site: SecureInputSite, values: SignInBox) => ({
   kind: "login" as const,
   label: clip(site.name, 120),
   sites: [site.domain],
-  fields: { ...(values.username !== undefined ? { username: values.username } : {}), ...(values.password !== undefined ? { password: values.password } : {}) },
+  fields: {
+    ...(values.username !== undefined ? { username: values.username } : {}),
+    ...(values.password !== undefined ? { password: values.password } : {}),
+    ...(values.totp !== undefined ? { totp: values.totp } : {}),
+  },
 });
 
-/** Whether a submit saves: asked to, and it gave a password (a code alone is never kept). */
-export const saves = (save: boolean, values: Partial<Record<SignInField, string>>) => save && values.password !== undefined;
+/** Whether a submit saves: asked to, and it gave a password or an authenticator secret (a code alone is never kept). */
+export const saves = (save: boolean, values: SignInBox) => save && (values.password !== undefined || values.totp !== undefined);
 
-/** What the agent hears once the form filled: never a value. */
+/** What the agent hears once the form filled: never a value. A code's form saved only the authenticator secret. */
 export function signInFilledLine(fields: readonly SignInField[], site: SecureInputSite, saved: { label: string } | undefined, notSaved: string | undefined): string {
   const what = codeOnly(fields) ? "the code" : "the sign-in";
-  const kept = saved ? ` and saved it to the vault as ${saved.label}: the next sign-in there fills by itself` : notSaved ? `; not saved to the vault: ${notSaved}` : "";
+  const kept = saved
+    ? codeOnly(fields)
+      ? ` and saved its authenticator secret to the vault in ${saved.label}: the next code there fills by itself`
+      : ` and saved it to the vault as ${saved.label}: the next sign-in there fills by itself`
+    : notSaved
+      ? `; not saved to the vault: ${notSaved}`
+      : "";
   return `The person entered ${what} for ${site.domain}; fleetd filled it and submitted the form${kept}. You never see it. Look at the page: if it now asks for a code the site emailed, read it from a connected mail server's tools first; else call request_sign_in with otp.`;
 }
 

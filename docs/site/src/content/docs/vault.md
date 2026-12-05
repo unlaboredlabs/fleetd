@@ -18,7 +18,8 @@ The phone app has the same lists, under Settings › Vault and a bot's Info › 
 2. Click **+** and pick a login, card, address or variable. A bot's Vault also takes a pasted `.env` file.
 3. Fill it in and save.
 
-- A **login** fills only on the websites you list for it. Add a one-time code seed to fill 2FA codes too.
+- A **login** fills only on the websites you list for it. Add its [authenticator secret](#authenticator) to fill 2FA
+  codes too.
 - A **card** fills only at a checkout an agent is on.
 - A **variable** is secret by default: masked in lists and logs. Agents get it at their next start.
 
@@ -82,8 +83,25 @@ and the variable that wins.
 When an agent reaches a sign-in the vault has no login for, the chat shows a secure sign-in form instead (see
 [Sign in with a secure form](/docs/payments-and-sign-ins#sign-in-form)). **Securely save to Vault** is ticked by
 default: once fleetd fills the page, it saves the login to the workspace vault for that site, as yours. The next
-sign-in there fills by itself, with no form. A one-time code is never saved; add the login's one-time code seed to fill
-codes too.
+sign-in there fills by itself, with no form. A one-time code is never saved. To have codes filled too, add the
+login's authenticator secret in the form (see below).
+
+## Authenticator codes {#authenticator}
+
+A login can hold the site's authenticator secret, the key an authenticator app is set up with. fleetd then makes the
+site's one-time codes itself (RFC 6238, the same codes your authenticator app shows) and fills them when the site asks.
+You aren't asked.
+
+- **Add it:** in a login's **Authenticator secret** in Settings › Vault, a bot's Vault or the phone's Vault. Or in a
+  sign-in form, under **Authenticator secret (optional)**: it is saved with the login. A code's form takes it instead
+  of the code, and saves it to the site's login.
+- **What to paste:** when you turn on two-factor sign-in, the site shows a QR code and a link, often "Can't scan it?",
+  to show the setup key. Paste that key (letters and digits, spaces are fine), or the `otpauth://totp/…` link the QR
+  code holds. A link's digits, period and algorithm are used as given.
+- Codes fill only on the login's own sites, and each fill is listed in the login's [activity](#activity). The secret
+  is encrypted like every vault value and shows only behind **Show**. It never goes to the agent's computer: the
+  workspace makes the codes.
+- No secret saved: the agent asks you for the code in a secure form, as before.
 
 ## Activity {#activity}
 

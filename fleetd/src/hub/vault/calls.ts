@@ -168,7 +168,12 @@ export class Fills {
     } else {
       if (row.kind !== "login") throw refuse(`${row.label} isn't a login.`, "Name a login from vault_items.");
       const name = field === "otp" ? "totp" : field;
-      if (!row.meta.fields?.includes(name as never)) throw refuse(`${row.label} has no ${field}.`, "Ask the person to add it in the vault.");
+      if (!row.meta.fields?.includes(name as never)) {
+        // No authenticator secret: the one way left is the person, who may add the secret as they give the code.
+        throw field === "otp"
+          ? refuse(`${row.label} has no authenticator secret to make a code from.`, "Call request_sign_in with otp: the person gives the code, and may add the secret so the next one fills by itself.")
+          : refuse(`${row.label} has no ${field}.`, "Ask the person to add it in the vault.");
+      }
       for (const h of [site, ...(frame !== undefined ? [frame] : [])]) {
         if (!onAny(h, row.meta.sites)) {
           throw refuse(
