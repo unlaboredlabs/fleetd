@@ -108,6 +108,9 @@ test("a fresh lead session's Recent chat names a message's files by id and name"
   clock.ms += LEAD_FRESH_AFTER_MS + 1;
   expect(await leads(hub).freshIfDue(PROJECT, "Human: did you see them?")).toBeDefined();
   const recap = prompts[1]!.split("\n");
+  // Its header says what each line carries: a message names no order since the tagged chat went.
+  expect(recap).toContainEqual(expect.stringContaining("Each line says who (when; the message's id; the message it replies to): "));
+  expect(prompts[1]).not.toContain("its order");
   expect(recap.find((l) => l.includes("the places i screenshotted"))).toMatch(
     /^Human \([^)]*\): the icons are off in the places i screenshotted \[attached: F1093 "Screenshot 2026-11-18 at 11\.19\.04 PM\.png", F1094 "Screenshot 2026-11-18 at 11\.20\.04 PM\.png"\]$/u,
   );

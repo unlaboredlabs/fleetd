@@ -134,7 +134,7 @@ export function recap(messages: readonly ChatMessage[], zone: Zone, opts: { unan
   }
   if (lines.length === 0) return undefined;
   lines.reverse();
-  return `## Recent chat\nYour session started fresh; the chat before this is not in it. Times are in ${told(zone)}. Each line says who (when; the message's id; its order; the message it replies to): what was said, a fleetd-block as [kind: caption].\n${lines.join("\n")}`;
+  return `## Recent chat\nYour session started fresh; the chat before this is not in it. Times are in ${told(zone)}. Each line says who (when; the message's id; the message it replies to): what was said, a fleetd-block as [kind: caption].\n${lines.join("\n")}`;
 }
 
 /** The end of a session started again with no wake behind it: its recap, then STARTED_AGAIN, or the unanswered one. */
