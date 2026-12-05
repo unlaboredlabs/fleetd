@@ -664,7 +664,9 @@ export type ToolClass =
 
 /** What a run did, one tool call or event per item, tagged by `type`. */
 export type ItemKind =
-  | { type: "command"; command: string; timeoutMs?: number; output?: string; outputOmitted?: boolean; exitCode?: number }
+  /** `background`: claude runs it in the background (`run_in_background`, or moved there), and tells of its end in a
+   * notice of its own; absent from older nodes. */
+  | { type: "command"; command: string; timeoutMs?: number; output?: string; outputOmitted?: boolean; exitCode?: number; background?: boolean }
   | { type: "file_change"; toolName: string; path: string }
   | { type: "tool"; toolName: string; input: unknown; output?: string; outputOmitted?: boolean; class?: ToolClass }
   | { type: "permission"; requestId: string; toolName: string; summary: string; decision?: PermissionDecision }

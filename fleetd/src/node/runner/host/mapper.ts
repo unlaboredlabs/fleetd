@@ -698,6 +698,9 @@ export class StreamMapper {
           output,
           outputOmitted: false,
           ...(exit !== undefined ? { exitCode: exit } : {}),
+          // claude moved it to the background (`run_in_background`, or a long one it backgrounded): it runs on past
+          // this result, and its end comes as a notice of its own, as a Monitor's does.
+          ...(backgroundTask(user.tool_use_result) ? { background: true } : {}),
         };
       else if (kind.type === "tool")
         kind = { type: "tool", toolName: kind.toolName, input: kind.input, output, outputOmitted: false, ...(kind.class ? { class: kind.class } : {}) };
@@ -899,6 +902,10 @@ function strField(input: unknown, key: string): string | undefined {
   const v = input !== null && typeof input === "object" ? (input as Record<string, unknown>)[key] : undefined;
   return typeof v === "string" && v ? v : undefined;
 }
+
+/** Whether a Bash call's result is of a command claude runs on in the background: it names the task's id. */
+const backgroundTask = (result: unknown) =>
+  result !== null && typeof result === "object" && typeof (result as { backgroundTaskId?: unknown }).backgroundTaskId === "string";
 
 function toolKind(name: string, input: unknown): [ItemKind, string] {
   switch (name) {

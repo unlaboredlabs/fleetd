@@ -113,6 +113,9 @@ const REAP_GRACE_MS = 10_000;
 const MONITOR_DEFAULT_MS = 5 * 60_000;
 const MONITOR_MAX_MS = 30 * 60_000;
 const MONITOR_GRACE_MS = 60_000;
+/** How long a command the agent runs in the background keeps its claude up, as a Monitor's longest time does: one
+ * still running then (a dev server) no longer holds it, and its claude is closed with nothing said lost. */
+const BACKGROUND_MS = MONITOR_MAX_MS;
 /** A node that starts with Monitors lost in its restart wakes their agents once the hub has subscribed (it hands out
  * fresh GitHub tokens first), or after this long with no hub. */
 const HELD_WAKE_MS = 60_000;
@@ -121,10 +124,12 @@ const ITEMS_PRUNE_AFTER_START_MS = 10 * 60_000;
 const ITEMS_PRUNE_EVERY_MS = 24 * 3600_000;
 const ITEMS_PRUNE_PAUSE_MS = 100;
 
-/** What the agent is told when the Monitors it waited on were lost `when` its claude went. */
-export function monitorsLost(lost: { description?: string }[], when: string): string {
+/** What the agent is told when the Monitors (or commands in the background) it waited on were lost `when` its claude
+ * went. */
+export function monitorsLost(lost: { description?: string; command?: true }[], when: string): string {
   const named = lost.flatMap((m) => (m.description ? [`"${m.description}"`] : []));
-  const [what, were] = lost.length === 1 ? ["Your Monitor", "was"] : ["Your Monitors", "were"];
+  const noun = lost.every((m) => m.command) ? "background command" : lost.some((m) => m.command) ? "Monitor and background command" : "Monitor";
+  const [what, were] = lost.length === 1 ? [`Your ${noun}`, "was"] : [`Your ${noun}s`, "were"];
   return `${named.length ? `${what} ${named.join(", ")}` : what} ${were} lost when ${when}. Check what you were waiting for again, and arm a new Monitor if you still need to wait.`;
 }
 
@@ -799,10 +804,13 @@ export class SessionService {
       const c: Change = { row, runs, events: [], at: nowIso(), announce: false };
       const out = f(c);
       // The hub reads the session's armed Monitors off its summary: an order with a finished agent one may wake stays open.
-      const until = Math.max(...(c.row.local.monitors ?? []).map((m) => m.untilMs));
+      // Not a command in the background: one may never end (a dev server it shares), so its task's end is told and
+      // its messages delivered as before, while the node still keeps its claude up for the command's notice.
+      const monitors = (c.row.local.monitors ?? []).filter((m) => !m.command);
+      const until = Math.max(...monitors.map((m) => m.untilMs));
       if (Number.isFinite(until)) {
         c.row.summary.watchingUntil = new Date(until).toISOString();
-        c.row.summary.watching = (c.row.local.monitors ?? []).map((m) => m.description ?? "a Monitor");
+        c.row.summary.watching = monitors.map((m) => m.description ?? "a Monitor");
       } else {
         delete c.row.summary.watchingUntil;
         delete c.row.summary.watching;
@@ -2206,7 +2214,10 @@ export class SessionService {
         // deadline has passed). They stay kept, ended, until the wake's turn starts: a wake that never reaches claude
         // (the node goes too) leaves them for the next node's start.
         if (cause.kind !== "node_stopping") {
-          const armed = c.row.local.monitors ?? [];
+          // A command in the background still running at its deadline (a dev server) was no longer waited on: its
+          // claude closed with nothing lost.
+          const now = this.#now();
+          const armed = (c.row.local.monitors ?? []).filter((m) => !m.command || m.untilMs > now);
           if (cause.kind === "exited" && !c.runs.some((r) => isActive(r.status))) lost = armed;
           if (lost.length) c.row.local.monitors = lost.map((m) => ({ ...m, ended: true as const }));
           else delete c.row.local.monitors;
@@ -2270,17 +2281,30 @@ export class SessionService {
   }
 
   /** A Monitor the agent armed keeps its claude up until its own deadline, and is kept on the session's row, so a
-   * claude lost before then wakes the session to say so. */
+   * claude lost before then wakes the session to say so. So does a command claude runs in the background (its end
+   * comes as a notice the same way, and wakes the agent), for up to BACKGROUND_MS: an agent that ends its turn on one,
+   * with no Monitor on it, is still woken when it exits. The hub isn't told of it as a wait (see `update`). */
   #watching(id: string, live: Live, item: ThreadItem): void {
-    if (item.kind.type !== "tool" || item.kind.toolName !== "Monitor" || item.status !== "completed") return;
-    const input = (item.kind.input ?? {}) as { timeout_ms?: unknown; description?: unknown };
-    const ms = typeof input.timeout_ms === "number" && Number.isFinite(input.timeout_ms) && input.timeout_ms >= 0 ? Math.round(input.timeout_ms) : MONITOR_DEFAULT_MS;
+    if (item.status !== "completed") return;
+    let ms: number;
+    let description: unknown;
+    let command: true | undefined;
+    if (item.kind.type === "tool" && item.kind.toolName === "Monitor") {
+      const input = (item.kind.input ?? {}) as { timeout_ms?: unknown; description?: unknown };
+      ms = typeof input.timeout_ms === "number" && Number.isFinite(input.timeout_ms) && input.timeout_ms >= 0 ? Math.round(input.timeout_ms) : MONITOR_DEFAULT_MS;
+      description = input.description;
+    } else if (item.kind.type === "command" && item.kind.background) {
+      ms = BACKGROUND_MS;
+      // Its title is the call's description, else its command.
+      description = item.title;
+      command = true;
+    } else return;
     // From the call's start, before claude starts its clock: a turn past `untilMs - MONITOR_GRACE_MS` is past its time.
     const started = Date.parse(item.startedAt ?? "");
     const now = this.#now();
     const untilMs = Math.min(now, Number.isFinite(started) ? started : now) + Math.min(ms, MONITOR_MAX_MS) + MONITOR_GRACE_MS;
     live.watching.set(item.id, untilMs);
-    const armed = { id: item.id, ...(typeof input.description === "string" ? { description: input.description } : {}), untilMs };
+    const armed = { id: item.id, ...(typeof description === "string" && description !== "" ? { description } : {}), untilMs, ...(command ? { command } : {}) };
     this.update(id, (c) => {
       c.row.local.monitors = [...(c.row.local.monitors ?? []).filter((m) => m.id !== armed.id), armed];
     });
