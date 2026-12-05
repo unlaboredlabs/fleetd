@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { binDir as androidBin, entry, VERSION } from "../src/node/device/agent_device.ts";
 import { Demand, demandPath, gaps, HALF_LIFE, type Kind, kindKey, plan } from "../src/node/device/ios/demand.ts";
 import { Simulators } from "../src/node/device/ios/index.ts";
-import { cloneHome, type Golden, goldenPath, templatesPath } from "../src/node/device/ios/pool.ts";
+import { BOOTS_AT_ONCE, cloneHome, type Golden, goldenPath, templatesPath } from "../src/node/device/ios/pool.ts";
 import { Simctl } from "../src/node/device/ios/simctl.ts";
 import { MacSims } from "../src/node/device/ios/sims.ts";
 import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
@@ -219,6 +219,10 @@ class Gate {
     this.open = true;
     for (const r of this.waiting.splice(0)) r();
   }
+  /** Lets the boot that waited longest through, the gate staying closed for the rest. */
+  releaseOne(): void {
+    this.waiting.shift()?.();
+  }
 }
 
 /** The agents' Mac's simulators on a stand-in: `budget` at once, macOS's memory pressure as `pressure` says. */
@@ -405,7 +409,7 @@ const startWaiting = async (m: Awaited<ReturnType<typeof mac>>, name: string) =>
   }
 };
 
-test("a burst of starts gets its replacements booted at once, and one for a start that waits beside them", async () => {
+test("a burst of starts gets its replacements booted two at once, and a start that waits takes the first to finish", async () => {
   const gate = new Gate();
   const m = await mac({ warm: 2, budget: 4, gate });
   cleanups.push(() => m.sims.shutdown());
@@ -418,16 +422,38 @@ test("a burst of starts gets its replacements booted at once, and one for a star
     m.sims.end(t);
   }
   await until(() => gate.inFlight === 2, "both replacements booting");
-  // The third finds none warm: one boots for it beside them, not behind them.
+  // The third finds none warm, and two boot already: none boots for it beside them (a third at once would slow all
+  // three, as it did on the agents' Mac); it takes the first of them to finish.
   expect(await m.sims.start(agent("T3"), undefined, true)).toMatchObject({ step: "sim_queued", why: "yours is booting" });
-  await until(() => gate.inFlight === 3, "a boot for the waiting start");
-  expect(m.simulators.pooled()).toBe(3);
-  gate.release();
+  m.simulators.refill();
+  await Bun.sleep(50);
+  expect([gate.inFlight, m.simulators.pooled()]).toEqual([2, 2]);
+  gate.releaseOne();
   expect(await startWaiting(m, "T3")).toMatchObject({ step: "sim_start" });
+  // The place it left boots the next: two at once again.
+  await until(() => gate.inFlight === 2, "the next boot in the freed place");
+  gate.release();
   // The two after it find theirs warm.
   await until(() => m.simulators.warm() === 2);
   for (const t of ["T4", "T5"]) expect(await m.sims.start(agent(t))).toMatchObject({ step: "sim_start" });
-  expect(gate.most).toBe(3);
+  expect(gate.most).toBe(BOOTS_AT_ONCE);
+});
+
+test("a start that finds none warm gets one booted for it while fewer than two boot", async () => {
+  const gate = new Gate();
+  const m = await mac({ warm: 1, budget: 4, gate });
+  cleanups.push(() => m.sims.shutdown());
+  await until(() => m.simulators.warm() === 1);
+  gate.close();
+  expect(await m.sims.start(agent("T1"))).toMatchObject({ step: "sim_start" });
+  await until(() => gate.inFlight === 1, "the replacement booting");
+  // One boots, the slot's: the waiting start gets its own beside it.
+  expect(await m.sims.start(agent("T2"), undefined, true)).toMatchObject({ step: "sim_queued", why: "yours is booting" });
+  await until(() => gate.inFlight === 2, "a boot for the waiting start");
+  gate.release();
+  expect(await startWaiting(m, "T2")).toMatchObject({ step: "sim_start" });
+  await until(() => m.simulators.warm() === 1);
+  expect(gate.most).toBe(2);
 });
 
 test("boots at once never take the Mac past its simulators at once, those agents hold counted", async () => {
@@ -437,8 +463,11 @@ test("boots at once never take the Mac past its simulators at once, those agents
   let most = 0;
   const sample = setInterval(() => (most = Math.max(most, m.stand.booted().filter((d) => d.set.endsWith("default-set")).length)), 2);
   cleanups.push(() => clearInterval(sample));
-  // Four slots on a Mac of four: all four boot at once.
-  await until(() => gate.inFlight === 4, "four boots at once");
+  // Four slots on a Mac of four: two boot at once, the other two after them.
+  await until(() => gate.inFlight === 2, "two boots at once");
+  m.simulators.refill();
+  await Bun.sleep(50);
+  expect([gate.inFlight, m.simulators.pooled()]).toEqual([2, 2]);
   gate.release();
   await until(() => m.simulators.warm() === 4);
 
@@ -463,7 +492,7 @@ test("boots at once never take the Mac past its simulators at once, those agents
   await m.sims.enforce();
   expect(m.sims.held.size + m.simulators.pooled()).toBeLessThanOrEqual(4);
   expect(most).toBe(4);
-  expect(gate.most).toBe(4);
+  expect(gate.most).toBe(BOOTS_AT_ONCE);
 });
 
 test("with no warm slots a plain start still gets one, booted for it, and none stays booted after", async () => {

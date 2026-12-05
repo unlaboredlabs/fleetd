@@ -116,6 +116,11 @@ test("the gate takes only the session's token, and never goes out from the compu
   const plain = await ask(port, `GET http://site.test/a?b=1 HTTP/1.1\r\nHost: site.test\r\nProxy-Authorization: ${basic(GATE_USER, TOKEN)}\r\nProxy-Connection: keep-alive\r\n\r\n`);
   expect(plain).toBe("GET /A?B=1 HTTP/1.1\r\nHOST: SITE.TEST\r\nCONNECTION: CLOSE\r\n\r\n");
   expect(opened.at(-1)).toBe("site.test:80");
+  // A host name with an underscore, as real subdomains have, goes through too.
+  const underscored = `CONNECT my_app.site.test:443 HTTP/1.1\r\nProxy-Authorization: ${basic(GATE_USER, TOKEN)}\r\n\r\n`;
+  expect(await ask(port, underscored)).toStartWith("HTTP/1.1 200 Connection Established");
+  expect(opened.at(-1)).toBe("my_app.site.test:443");
+  opened.pop();
 
   // The machine went offline: the reason, and nothing out.
   route = { kind: "down", message: "Your computer studio-mac is offline, so this browser can't go out through it." };
@@ -161,6 +166,8 @@ test("the socket's frames: a stream's target, its bytes, a reason", () => {
   expect(new TextDecoder().decode(decode(encode(OPEN, 7, new TextEncoder().encode(target("::1", 443))))!.payload)).toBe("[::1]:443");
   expect(parseTarget("[::1]:443")).toEqual({ host: "::1", port: 443 });
   expect(parseTarget("example.com:80")).toEqual({ host: "example.com", port: 80 });
+  // Real subdomains carry underscores (_dmarc, my_app.example.com): the browser reaches them, so the wire does too.
+  expect(parseTarget("my_app.example.com:443")).toEqual({ host: "my_app.example.com", port: 443 });
   for (const bad of ["example.com", "example.com:0", "example.com:70000", "a b:1", "[zz]:1"]) expect(parseTarget(bad)).toBeUndefined();
   expect(decode(new Uint8Array([9, 0, 0, 0, 1]))).toBeUndefined();
   expect(decode(new Uint8Array([CLOSE, 0, 0]))).toBeUndefined();
@@ -523,5 +530,36 @@ test.skipIf(!realChrome)("a page on the box's own loopback reaches the internet 
   expect(await t.load(`http://localhost:${sitePort}/page`, { newContext: true })).toBe("page ok /sub");
   expect(opened.length).toBeGreaterThan(1);
   expect(new Set(opened)).toEqual(new Set(["api.test:80"]));
+  await t.call("session_end");
+}, 30_000);
+
+test.skipIf(!realChrome)("a page the route can't reach says why, not a blank page; one with an underscore in its name loads", async () => {
+  const site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => new Response(`hello ${new URL(req.url).hostname}`) });
+  cleanups.push(() => void site.stop(true));
+  const sitePort = site.port;
+  if (sitePort === undefined) throw new Error("the site has no port");
+  let route: EgressRoute = { kind: "via", open: () => Promise.reject(new Error("The workspace's proxy didn't answer in time.")) };
+  const t = await routedBroker(() => route);
+  await t.call("session_start", { purpose: "a proxy that can't be reached" });
+
+  // https: Chrome shows nothing of a refused CONNECT, and the headless shell draws its own error page blank.
+  const failed = await t.load("https://ip.test/");
+  expect(failed).toContain("ip.test couldn't be reached through the workspace's own address for browsers.");
+  expect(failed).toContain("The workspace's proxy didn't answer in time.");
+  // The machine went offline: its reason.
+  route = { kind: "down", message: "Your computer studio-mac is offline, so this browser can't go out through it." };
+  expect(await t.load("https://ip.test/")).toContain("studio-mac is offline");
+
+  // A page on the box's own loopback never goes through the gate: nothing listening there fails as Chrome would, and
+  // never blames the workspace's address.
+  const free = createServer();
+  const closed = await listen(free);
+  await new Promise<void>((resolve) => free.close(() => resolve()));
+  expect(await t.load(`http://127.0.0.1:${closed}/`)).not.toContain("workspace's own address");
+
+  // Back up: the page as the site sends it, and a host name with an underscore is no different.
+  route = { kind: "via", open: async () => dial(sitePort) };
+  expect(await t.load("http://ip.test/")).toBe("hello ip.test");
+  expect(await t.load("http://my_app.ip.test/")).toBe("hello my_app.ip.test");
   await t.call("session_end");
 }, 30_000);

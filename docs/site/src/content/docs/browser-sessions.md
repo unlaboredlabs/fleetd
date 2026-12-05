@@ -187,7 +187,8 @@ admins can change this in **Settings › Workspace › Browser address**:
   your device for the workspace, like a vault value, and nobody sees its password again.
 
 The page shows the address sites see now. A change applies to each new connection, in sessions already running
-too. A session that was running when you turned it off can't go out any more, so start a new one.
+too. A session that was running when you turned it off can't go out any more, so start a new one. A page that can't
+go out (the machine went offline, the proxy didn't answer) loads as a short page that says why.
 
 Only the browser goes through it: never git, package installs, the model's API or the screen's stream. The browser
 looks names up through it too, and WebRTC stays on it, so a page sees neither address of fleetd's computer. Agents
