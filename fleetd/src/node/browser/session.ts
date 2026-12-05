@@ -416,6 +416,8 @@ export class Session implements GuardSession {
   sealed(): boolean {
     return this.credentialsFilled > 0;
   }
+  /** It goes out through its workspace's own address (egress.ts), set by the broker as it starts or takes it over. */
+  routed = false;
   isOwn(session: string): boolean {
     return this.cdp.isOwn(session);
   }

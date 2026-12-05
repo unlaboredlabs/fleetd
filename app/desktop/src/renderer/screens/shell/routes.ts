@@ -113,6 +113,7 @@ export const SETTINGS_TABS = [
   "hub.github",
   "hub.billing",
   "hub.signin",
+  "hub.browser",
   "hub.audit",
   "hub.share",
   "hub.updates",

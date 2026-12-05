@@ -56,6 +56,7 @@ import { ShareLinks } from "./src/screens/ShareLinks";
 import { ImportMemory } from "./src/screens/ImportMemory";
 import { Memory } from "./src/screens/Memory";
 import { Billing } from "./src/screens/Billing";
+import { BrowserAddress } from "./src/screens/BrowserAddress";
 import { Usage, UsageDetail } from "./src/screens/Usage";
 import { Machines } from "./src/screens/Machines";
 import { Connections } from "./src/screens/Connections";
@@ -867,6 +868,7 @@ function SettingsScreens() {
       <SettingsStack.Screen name="Connections" component={Connections} options={large("Connections")} />
       <SettingsStack.Screen name="Machines" component={Machines} options={large("Machines")} />
       <SettingsStack.Screen name="Billing" component={Billing} options={large("Billing")} />
+      <SettingsStack.Screen name="BrowserAddress" component={BrowserAddress} options={large("Browser Address")} />
       <SettingsStack.Screen name="Usage" component={Usage} options={large("Usage")} />
       <SettingsStack.Screen name="UsageDetail" component={UsageDetail} options={({ route }) => ({ ...pushed(t, route.params.title), headerLargeTitleEnabled: false })} />
       <SettingsStack.Screen name="Providers" component={Providers} options={large("Providers")} />

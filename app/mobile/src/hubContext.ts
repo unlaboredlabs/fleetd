@@ -200,6 +200,8 @@ export type SettingsParams = {
   Google: undefined;
   /** A fleetd cloud team's plan, credits, computer time and spend cap, for its owners and admins. */
   Billing: undefined;
+  /** Where a fleetd cloud workspace's browsers on fleetd's computers go out, for its owners and admins (BrowserAddress.tsx). */
+  BrowserAddress: undefined;
   /** Who uses the workspace, what it ships and what it costs, for its owners and admins (Usage.tsx). */
   Usage: undefined;
   /** One person's or bot's every figure over the period. */

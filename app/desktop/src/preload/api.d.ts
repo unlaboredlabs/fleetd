@@ -6,7 +6,7 @@ import type { HubColor, HubEntry, HubId, PairTarget } from "../shared/hubs";
 import type { LimitOf } from "../shared/billing";
 import type { SigninChange } from "../shared/signin";
 import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
-import type { ChatScope, ClaudeAccountRequest, ErrorReport, FileRequest, GithubAppRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
+import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ErrorReport, FileRequest, GithubAppRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacPane, MacRedeemOutcome, MacRedeemRequest, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
 import type { MacMenuBarRead } from "../shared/macMenuBar";
@@ -62,6 +62,11 @@ export interface FleetdApi {
      * sandbox_connect. The output has its first test; nothing returns the key.
      */
     sandboxKey(hub: HubId, request: SandboxKeyRequest): Promise<CallOutcome>;
+    /**
+     * "My own proxy" for the workspace's browsers: main checks the URL, seals it to `boxPubKey`, the hub's own key, and
+     * calls browser_egress_set. Nothing returns the URL.
+     */
+    browserProxy(hub: HubId, request: BrowserProxyRequest): Promise<CallOutcome>;
     /**
      * The person's own OAuth client for an MCP server's sign-in: main seals its secret to `boxPubKey`, the hub's own
      * key, and calls mcp_oauth_start with it. The output has the sign-in page to open; nothing returns the secret.

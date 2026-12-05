@@ -1,0 +1,26 @@
+import { expect, test } from "vitest";
+import { choiceOf, nowLine, proxyUrlProblem } from "./browserAddress";
+
+test("a pasted proxy URL: http, https or socks5, a host and a port, credentials optional, nothing after the port", () => {
+  for (const ok of ["http://user:pa%40ss@proxy.example.com:8080", "https://proxy.example.com:443/", "http://proxy.example.com:80", "socks5://u:p@10.0.0.1:1080", " http://p.example:3128 "]) {
+    expect(proxyUrlProblem(ok), ok).toBeUndefined();
+  }
+  expect(proxyUrlProblem("")).toBe("Paste the proxy's URL.");
+  expect(proxyUrlProblem("proxy.example.com:8080")).toContain("starts with http://");
+  expect(proxyUrlProblem("ftp://proxy.example.com:21")).toContain("starts with http://");
+  expect(proxyUrlProblem("http://proxy.example.com")).toBeUndefined(); // its default port, 80
+  expect(proxyUrlProblem("socks5://proxy.example.com")).toContain("names no port");
+  expect(proxyUrlProblem("http://proxy.example.com:8080/path")).toContain("no path");
+  expect(proxyUrlProblem("http://:secret@proxy.example.com:8080")).toContain("no user name");
+  // A refusal never says the password back.
+  expect(proxyUrlProblem("http://u:hunter2@proxy.example.com/x")).not.toContain("hunter2");
+});
+
+test("the line under the choice says how browsers go out now", () => {
+  const base = { hubBoxKey: "k", machines: [] };
+  expect(nowLine({ ...base, mode: "off" })).toBe("Browsers go out from fleetd's computers' own addresses.");
+  expect(nowLine({ ...base, mode: "machine", machineId: "studio", machineName: "Studio Mac", machineOnline: true })).toBe("Browsers go out through Studio Mac.");
+  expect(nowLine({ ...base, mode: "machine", machineId: "studio", machineName: "Studio Mac", machineOnline: false })).toContain("Studio Mac is offline");
+  expect(nowLine({ ...base, mode: "proxy", proxy: { scheme: "http", host: "proxy.example.com", port: 8080 } })).toBe("Browsers go out through your proxy at proxy.example.com:8080.");
+  expect(choiceOf({ mode: "satellite" })).toBe("off");
+});

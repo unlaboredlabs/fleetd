@@ -156,6 +156,7 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
     hubPage("go:hub.usage", "Usage", "Time and spend by person and bot", "hub.usage", ["usage", "hours", "spend", "cost", "minutes"]),
     hubPage("go:hub.billing", "Billing", "The plan, credits, spend cap and invoices", "hub.billing", ["billing", "plan", "credits", "payment", "invoice", "spend cap", "subscription"], true),
     hubPage("go:hub.signin", "Sign-in", "How people sign in to the workspace", "hub.signin", ["sign in", "sign-in", "login", "google only", "email domain"], true),
+    hubPage("go:hub.browser", "Browser address", "Where browsers on fleetd's computers go out: off, through your computer, or your own proxy", "hub.browser", ["browser address", "ip", "home ip", "proxy", "through my computer"], true),
     hubPage("go:hub.audit", "Audit log", "Who did what in the workspace", "hub.audit", ["audit", "log", "history", "security", "who did", "export", "csv"]),
     hubPage("go:hub.share", "Share links", "Dev servers shared as links, and Stop", "hub.share", ["share", "share link", "preview", "dev server", "port", "link"]),
     hubPage("go:hub.machines", "Machines", "Add a machine, its roles, max agents, updates", "hub.machines", ["machine", "add machine", "fleet cap", "machine roles", "update", "upgrade"]),

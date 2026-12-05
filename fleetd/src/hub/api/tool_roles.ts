@@ -46,6 +46,8 @@ export const TOOLS = {
   sign_ins_get: { scope: "read", module: "src/hub/mcp_oauth" },
   sign_ins_set: { scope: "admin", module: "src/hub/mcp_oauth" },
   https_address_add: { scope: "admin", module: "src/hub/mcp_oauth" },
+  browser_egress_get: { scope: "admin", module: "src/hub/browser" },
+  browser_egress_set: { scope: "admin", module: "src/hub/browser" },
   github_app_get: { scope: "read", module: "src/hub/github_app" },
   github_app_manifest: { scope: "admin", module: "src/hub/github_app" },
   github_app_create: { scope: "admin", module: "src/hub/github_app" },
@@ -247,7 +249,8 @@ export const TOOLS = {
 
 export type ToolName = keyof typeof TOOLS;
 
-/** The tools only fleetd's cloud serves: a self-hosted hub runs no hosted sandboxes or computer images. */
+/** The tools only fleetd's cloud serves: a self-hosted hub runs no hosted sandboxes, computer images or browser address
+ * of the workspace's own (its browsers run on its own machines). */
 export const CLOUD: ReadonlySet<ToolName> = new Set<ToolName>([
   "sandbox_get",
   "sandbox_connect",
@@ -256,4 +259,6 @@ export const CLOUD: ReadonlySet<ToolName> = new Set<ToolName>([
   "sandbox_test",
   "sandbox_disconnect",
   "project_image_rebuild",
+  "browser_egress_get",
+  "browser_egress_set",
 ]);

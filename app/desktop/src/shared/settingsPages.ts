@@ -18,6 +18,7 @@ export const HUB_PAGES = {
   github: "GitHub",
   billing: "Billing",
   signin: "Sign-in",
+  browserAddress: "Browser address",
   audit: "Audit log",
   share: "Share links",
   botDefaults: "Bot defaults",

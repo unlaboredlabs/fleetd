@@ -20,6 +20,7 @@
 // session goes on as it was, sealed if it was. A new holder of the session (another instance of a service) takes it
 // over from its `snapshot` with `adopt`. Either one that can't reach the Chrome again ends the session with a plain note.
 import { randomBytes } from "node:crypto";
+import type { Duplex } from "node:stream";
 import type { ThreadItem } from "../../shared/sessions.ts";
 import type { BrowserControl, BrowserControlTo, BrowserInput, BrowserSessionState } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -30,6 +31,8 @@ import { policy as agentBrowserPolicy } from "./agent_browser_policy.ts";
 import { purchaseFill, purchaseRequest, WAIT_ON_PERSON_MS } from "./cards.ts";
 import { Proxy, type Sessions } from "./cdp_proxy.ts";
 import { Credentials, type FillCredentialCall, fillCredential, filledFieldRefusal, outgoing, remoteVault, type SessionVault, unread } from "./credentials.ts";
+import { EGRESS_PORT, EgressAuth, type EgressKept, type EgressRoute, flags as egressFlags, newToken } from "./egress.ts";
+import { serveGate } from "./gate.ts";
 import type { ChromeHandle, Launched } from "./launch_args.ts";
 import { type Credential, type VaultFor } from "./logins.ts";
 import { boxChrome, reattachChrome, type ScreenBox, timing } from "../place/box_chrome.ts";
@@ -69,6 +72,8 @@ type Open = {
   gen: number;
   /** Its Chrome runs on this machine, held past the node (held.ts), rather than in an agent's box. */
   here?: boolean;
+  /** It goes out through its workspace's own address: the broker's answer to the gate's challenges (egress.ts). */
+  egress?: EgressAuth;
 };
 
 /** Where an agent session's hosted box is, for its browser, which runs in it (../place/box_chrome.ts), or `starting`
@@ -117,6 +122,13 @@ export type BrokerHost = {
    * profile only goes. None: the browser opens on a fresh one.
    */
   legacyProfile?: (thread: string, project: string, o: { forgotten: boolean }) => Promise<LegacyProfile | undefined>;
+  /**
+   * Where agent session `thread`'s browser in its box goes out now (fleetd cloud, on its own computers, when the
+   * workspace turned its own address on; egress.ts): asked as the session starts, and again for each connection its
+   * Chrome makes through the gate (`serveEgress`). No hook (a node: the person's own machines): the computer's own
+   * address. `down`, or a throw, refuses the session's start rather than let it go out from the computer's own address.
+   */
+  egress?: (thread: string) => Promise<EgressRoute>;
   /** 1Password, made with a session's token; none: a fill of a 1Password reference is refused. */
   vaultFor?: VaultFor;
   /** The idle limit: a session no step touched this long ends. */
@@ -147,6 +159,9 @@ export type BrowserSnapshot = {
   /** The secure inputs a person was asked for that the session waits on: each request, where it types, never a
    * value. Absent in a snapshot from before they were carried. */
   waiting?: Waiting[];
+  /** It goes out through its workspace's own address: the broker's session answering the gate (never its token; the
+   * new holder makes another). */
+  egress?: EgressKept;
 };
 
 /** A connection's first id: each of ten generations takes its own span, far below Chrome's 32-bit ids. */
@@ -181,9 +196,13 @@ export class BrowserBroker {
   /** The box an agent session runs in, if it runs in one (the node's places): its browser then goes out through it, or
    * runs in it (a hosted box's). */
   boxed: ((thread: string) => BoxedFor | undefined) | undefined;
-  /** How a hosted box's browser starts in it, on the bot's profile from before at `profile` there if given: the box's
-   * Chrome, or a test's. */
-  inBox: (box: ScreenBox, profile?: string) => Promise<Launched> = (box, profile) => boxChrome(box, [], profile ? { profile } : {});
+  /** How a hosted box's browser starts in it, on the bot's profile from before at `profile` there if given, with
+   * `extra` flags (the workspace's own address's, egress.ts): the box's Chrome, or a test's. */
+  inBox: (box: ScreenBox, profile?: string, extra?: string[]) => Promise<Launched> = (box, profile, extra = []) =>
+    boxChrome(box, extra, profile ? { profile } : {});
+  /** The box's port its Chrome's gate is at, when it goes out through the workspace's own address (egress.ts): a test's
+   * may differ. */
+  egressPort = EGRESS_PORT;
   /** How the box's Chrome is reached again after its connection dropped: a test's may stand in. */
   reattach: (box: ScreenBox, handle: ChromeHandle, firstId: number, ms?: number) => Promise<Launched> = reattachChrome;
   /** 1Password: each session's vault and what it resolved, and each agent session's filled values. */
@@ -299,9 +318,21 @@ export class BrowserBroker {
       const fetched = await this.fetchSignins(thread);
       const legacy = fetched ? await this.legacyFor(thread, fetched) : undefined;
       let browser: Launched;
+      let egress: EgressAuth | undefined;
       try {
         try {
-          browser = inside ? await this.inBox(inside, legacy?.dir) : await this.launchHere(thread, legacy?.dir);
+          if (inside) {
+            const routed = await this.egressFor(thread);
+            browser = await this.inBox(inside, legacy?.dir, routed ? egressFlags(this.egressPort) : []);
+            if (routed) {
+              try {
+                egress = await EgressAuth.start(browser.cdp, newToken(), this.egressPort);
+              } catch (e) {
+                await browser.close?.().catch(() => {});
+                throw new Error(`it couldn't go out through the workspace's own address: ${(e as Error).message}`);
+              }
+            }
+          } else browser = await this.launchHere(thread, legacy?.dir);
         } catch (e) {
           legacy?.release();
           throw e;
@@ -329,6 +360,7 @@ export class BrowserBroker {
       // The agent's agent-browser may connect to no other browser (agent_browser.rs `write_policy`).
       await this.policy(thread, false);
       const session = new Session(newId(), thread, browser.cdp, own);
+      session.routed = egress !== undefined;
       if (this.host.encoder) session.encodeWith(this.host.encoder);
       const here = inside ? undefined : this.boxOf(browser);
       const entry: Open = {
@@ -338,6 +370,7 @@ export class BrowserBroker {
         gen: 0,
         ...(inside ? { box: inside } : here ? { box: here, here: true } : {}),
         ...(legacy ? { legacy } : {}),
+        ...(egress ? { egress } : {}),
       };
       if (fetched) {
         try {
@@ -378,6 +411,44 @@ export class BrowserBroker {
     } finally {
       this.starting.delete(thread);
     }
+  }
+
+  /** Whether the session's browser goes out through the workspace's own address. One that can't now, or a host that
+   * can't say, refuses the start: the browser never goes out from the computer's own address in its place. */
+  private async egressFor(thread: string): Promise<boolean> {
+    if (!this.host.egress) return false;
+    let route: EgressRoute;
+    try {
+      route = await this.host.egress(thread);
+    } catch (e) {
+      throw new ToolError(
+        "failed",
+        `The browser didn't start: the workspace's own address for browsers couldn't be read (${(e as Error).message}).`,
+        `try session_start again in a moment; if it keeps failing, say so in your result: a workspace admin can check it in ${settingsPath("Browser address")}`,
+      );
+    }
+    if (route.kind === "down") {
+      throw new ToolError(
+        "failed",
+        `The browser didn't start: ${route.message}`,
+        `say so in your result: the workspace's browsers go out only through that address, set in ${settingsPath("Browser address")}`,
+      );
+    }
+    return route.kind === "via";
+  }
+
+  /**
+   * One connection from agent session `thread`'s box to its browser's gate (egress.ts `EGRESS_PORT`, relayed by the
+   * cloud): served only for that session's Chrome, by the workspace's route as it is now. Before its browser started, or
+   * after it ended, it is refused.
+   */
+  serveEgress(thread: string, socket: Duplex): Promise<void> {
+    const host = this.host.egress;
+    const token = this.sessions.get(thread)?.egress?.token;
+    return serveGate(socket, {
+      token: host ? token : undefined,
+      route: () => (host ? host(thread) : Promise.resolve<EgressRoute>({ kind: "direct" })),
+    });
   }
 
   /** A session's calls to the workspace for the bot's sign-ins, in its agent session's name. */
@@ -472,6 +543,7 @@ export class BrowserBroker {
       }
       entry.gen += 1;
       entry.browser = { ...again, handle };
+      await entry.egress?.moveTo(again.cdp);
       await entry.session.reconnect(again.cdp);
       this.watchDrop(thread, entry);
       entry.session.stepAt("browser_reconnected", {}, true, undefined, 0);
@@ -566,6 +638,7 @@ export class BrowserBroker {
     session.end();
     this.credentials.forget(session.id);
     for (const key of [...this.waiting.keys()]) if (key.startsWith(`${session.id}/`)) this.waiting.delete(key);
+    open.egress?.end();
     await open.browser.close?.();
     if (open.legacy) {
       if (saved) await open.legacy.done().catch((e: unknown) => console.warn(`browser ${session.id}: the bot's profile from before stays: ${(e as Error).message}`));
@@ -862,6 +935,7 @@ export class BrowserBroker {
       handle: open.browser.handle,
       owned: open.session.cdp.owned(),
       gen: open.gen,
+      ...(open.egress ? { egress: open.egress.kept() } : {}),
       filled: this.credentials.filledSince(thread, 0) ?? [],
       waiting: [...this.waiting].filter(([key]) => key.startsWith(`${open.session.id}/`)).map(([, w]) => ({ ...w })),
     };
@@ -899,11 +973,26 @@ export class BrowserBroker {
     const gone = (why: string) => (here ? heldGoneNote(`${why}, while the node restarted`) : goneNote(`${why}, while it moved to another server`));
     let browser: Launched | undefined;
     let why = "its box is gone";
+    let egress: EgressAuth | undefined;
     if (box) {
       try {
         browser = await this.reattach(box, snapshot.handle, firstIdFor(snapshot.gen + 1));
       } catch (e) {
         why = (e as Error).message;
+      }
+    }
+    // Its Chrome goes out through the workspace's own address: answered here too, or the session ends rather than
+    // browse on with nobody answering the proxy.
+    if (browser && snapshot.egress) {
+      try {
+        const route = await this.host.egress?.(thread);
+        if (!route || route.kind === "direct") throw new Error("the workspace's own address for browsers was turned off since it started");
+        browser.cdp.adoptOwned(snapshot.owned);
+        egress = await EgressAuth.adopt(browser.cdp, snapshot.egress, this.egressPort);
+      } catch (e) {
+        why = (e as Error).message;
+        browser.cdp.shut();
+        browser = undefined;
       }
     }
     const state: SessionState = { ...snapshot.session, control: browser ? snapshot.session.control : "agent" };
@@ -922,7 +1011,16 @@ export class BrowserBroker {
     }
     browser.cdp.adoptOwned(snapshot.owned);
     const session = Session.restore(state, browser.cdp);
-    const entry: Open = { session, browser: { ...browser, handle: snapshot.handle }, purpose: snapshot.purpose, gen: snapshot.gen + 1, box, ...(here ? { here: true } : {}) };
+    session.routed = egress !== undefined;
+    const entry: Open = {
+      session,
+      browser: { ...browser, handle: snapshot.handle },
+      purpose: snapshot.purpose,
+      gen: snapshot.gen + 1,
+      box,
+      ...(here ? { here: true } : {}),
+      ...(egress ? { egress } : {}),
+    };
     if (snapshot.note) entry.note = snapshot.note;
     // Its browser has the bot's sign-ins already: what it holds of them is what its saves are measured against. A
     // profile from before it ran on is imported by the next session that runs on it.
