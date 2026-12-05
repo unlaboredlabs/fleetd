@@ -13,7 +13,8 @@
 // a turn of its own for it (run `woke-<run>`), unless it was shut down first. With ANTHROPIC_BASE_URL a stand-in on loopback (claude.env),
 // each turn first asks that endpoint, as claude asks the API: a 529 fails the turn Overloaded, as claude does once its
 // own retries give up, and a 401 fails it as a refused key; Sends meanwhile queue behind it. SIGTERM (its scope stopped with the machine's whole session) kills the scripts
-// of the Monitors it armed: claude queues each one's notice, then exits before any turn takes it.
+// of the Monitors it armed: claude queues each one's notice, then exits before any turn takes it. One with
+// `background-ms=<n>:` ends its turn on a command it runs in the background, which exits n ms later.
 import { appendFileSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -155,6 +156,23 @@ Bun.listen({
               emit({ RunStarted: { run_id: `woke-${run_id}` } });
               answer(`woke-${run_id}`, "the check passed");
             }, 500);
+            continue;
+          }
+          // `background-ms=<n>:` runs a command in the background (claude's `run_in_background`) and ends the turn with no
+          // Monitor on it, as the agent's "I'll push when the check passes"; n ms later the command exits, claude queues
+          // its notice and runs a turn of its own for it (run `woke-<run>`), unless it was shut down first.
+          const backgroundMs = /background-ms=(\d+):/.exec(text)?.[1];
+          if (backgroundMs !== undefined) {
+            const at = new Date().toISOString();
+            const tool = `bg-${run_id}`;
+            const kind = { type: "command", command: "scripts/check.sh", output: "Command running in background with ID: b1", outputOmitted: false, exitCode: 0, background: true };
+            emit({ Item: { id: tool, runId: run_id, status: "completed", title: "check", startedAt: at, completedAt: at, updatedAt: at, kind } });
+            answer(run_id, "I'll push when the check passes");
+            woke = setTimeout(() => {
+              emit({ WatchEnded: { tool_use_id: tool } });
+              emit({ RunStarted: { run_id: `woke-${run_id}` } });
+              answer(`woke-${run_id}`, "the check passed");
+            }, Number(backgroundMs));
             continue;
           }
           if (text.includes("hang:")) {

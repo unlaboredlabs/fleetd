@@ -74,6 +74,8 @@ import {
   taskMessageNotSentLines,
   taskPrLines,
   endWakesLead,
+  isBackgroundCommand,
+  monitorWords,
   newPr,
   taskPrSkippedLines,
   taskRecoveredLines,
@@ -2115,7 +2117,7 @@ export class Tasks {
     if (ci?.length) return `wait_ci on ${ci.join(", ")}`;
     const monitor = this.tryDb(() => TaskRecords.monitorWait(this.db, numberOf(taskId), this.nowIso()));
     if (!monitor) return undefined;
-    return monitor.watching.length > 0 ? `a Monitor (${monitor.watching.join(", ")})` : "a Monitor";
+    return monitorWords(monitor.watching);
   }
 
   /** In how many ms a message wake for `taskId` would go, once one is due: what else is sent by then rides it. */
@@ -2220,8 +2222,7 @@ export class Tasks {
       if (task.state === "done" || task.state === "failed") {
         const monitor = task.state === "done" && task.threadRef ? this.tryDb(() => TaskRecords.monitorWait(this.db, numberOf(taskId), this.nowIso())) : undefined;
         if (!monitor || !task.threadRef) throw leadError("invalid", `${taskId} already ended (${task.state}); there is nothing to cancel.`);
-        const named = monitor.watching.length > 0 ? ` (${monitor.watching.join(", ")})` : "";
-        const still = `${taskId} had already ended (done), but its agent still waited on a Monitor${named}`;
+        const still = `${taskId} had already ended (done), but its agent still waited on ${monitorWords(monitor.watching)}`;
         try {
           await this.ports.stop(task.threadRef);
         } catch (error) {
@@ -2231,7 +2232,8 @@ export class Tasks {
           throw leadError("failed", `${still}, and it could not be stopped (${why}): it keeps running.`, "Call stop_agent again shortly.");
         }
         // Its node says the Monitor is gone with its claude, on the thread's next summary.
-        return { task, said: `${still}: its Monitor is stopped now. The task stays done.` };
+        const gone = monitor.watching.length > 0 && monitor.watching.every(isBackgroundCommand) ? "it is" : "its Monitor is";
+        return { task, said: `${still}: ${gone} stopped now. The task stays done.` };
       }
       // The slot goes only once the agent's claude has exited: a cancel the node could not carry out leaves the task
       // as it was, still holding it, and says so.

@@ -714,6 +714,37 @@ test("a run's end names the Monitors that ended after its last request", () => {
   expect(ends[1]).not.toHaveProperty("untold_watches");
 });
 
+/** A command claude runs on in the background (`run_in_background`, or one it backgrounded as it ran long) ends its
+ * Bash call at once, naming the task whose notice tells of its end: the node waits on it as on a Monitor. */
+test("a Bash call whose command runs on in the background says so; one that ran to its end does not", () => {
+  const mapper = new StreamMapper("s", none);
+  const done: ThreadItem[] = [];
+  const feed = (l: unknown) => {
+    for (const e of mapper.feed(line(l), now()).events) if (typeof e === "object" && "Item" in e && e.Item.status === "completed") done.push(e.Item);
+  };
+  const call = (id: string, command: string) => ({
+    type: "assistant",
+    parent_tool_use_id: null,
+    message: { id: `m-${id}`, role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command } }] },
+  });
+  const result = (id: string, content: string, tool_use_result: unknown) => ({
+    type: "user",
+    parent_tool_use_id: null,
+    message: { role: "user", content: [{ tool_use_id: id, type: "tool_result", content, is_error: false }] },
+    tool_use_result,
+  });
+  mapper.send("w", "Run the check.", "plain");
+  feed({ type: "command_lifecycle", command_uuid: "w", state: "started" });
+  feed(call("t-bg", "scripts/check.sh"));
+  feed(result("t-bg", "Command running in background with ID: b1", { stdout: "", stderr: "", interrupted: false, isImage: false, backgroundTaskId: "b1" }));
+  feed(call("t-fg", "echo hi"));
+  feed(result("t-fg", "hi", { stdout: "hi", stderr: "", interrupted: false, isImage: false }));
+  expect(done.map((i) => i.kind)).toEqual([
+    { type: "command", command: "scripts/check.sh", output: "Command running in background with ID: b1", outputOmitted: false, exitCode: 0, background: true },
+    { type: "command", command: "echo hi", output: "hi", outputOmitted: false, exitCode: 0 },
+  ]);
+});
+
 test("claude's tools arrive classified", () => {
   expect(toolClass("Read", { file_path: "/x/a.rs" })).toEqual({ type: "read", path: "/x/a.rs" });
   expect(toolClass("Glob", { pattern: "**/*.rs" })).toEqual({ type: "search", pattern: "**/*.rs" });

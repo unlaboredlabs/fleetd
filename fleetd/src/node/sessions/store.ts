@@ -74,8 +74,9 @@ export type SessionLocal = {
   systemPrompt?: string;
   queuedPrompts?: PendingPermission[];
   /** The Monitors the agent armed, until it has been told each ended: `ended` once claude's watch of it is over (its
-   * notice is queued, or its claude went) and only a turn that starts or completes after that tells the agent. */
-  monitors?: { id: string; description?: string; untilMs: number; ended?: true }[];
+   * notice is queued, or its claude went) and only a turn that starts or completes after that tells the agent.
+   * `command`: not a Monitor but a command claude runs in the background, whose end claude tells the same way. */
+  monitors?: { id: string; description?: string; untilMs: number; ended?: true; command?: true }[];
   /** The session whose scratch dir ($TMPDIR) it uses: the earliest of the sessions it took over (a task restarted
    * fresh), so the task goes on with the files it kept there. Absent: its own. */
   scratchOf?: string;

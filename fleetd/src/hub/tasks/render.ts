@@ -297,6 +297,17 @@ export const taskWaitingLines = (taskId: string, title: string, question: string
 /** A done task's armed Monitors, off its thread: their descriptions (none from an older node) and the latest deadline. */
 export type MonitorWait = { watching: string[]; until: string };
 
+/** Whether a name of what a task watches is a command its claude runs in the background (the node names one
+ * `background command "<its description>"`), not a Monitor's description. */
+export const isBackgroundCommand = (w: string) => w.startsWith("background command");
+
+/** What a done task's own waits are, said: `a Monitor (ci, QA)`, `background command "check"`, or both. */
+export function monitorWords(watching: string[]): string {
+  const monitors = watching.filter((w) => !isBackgroundCommand(w));
+  const parts = [...(monitors.length > 0 ? [`a Monitor (${monitors.join(", ")})`] : []), ...watching.filter(isBackgroundCommand)];
+  return parts.length > 0 ? parts.join(", ") : "a Monitor";
+}
+
 /** A done task waiting on a Monitor of its own is listed once it has waited this long; any wait says how long then. */
 export const WAIT_LISTED_MINUTES = 10;
 
@@ -372,10 +383,13 @@ export function taskDigestLines(
     let waiting = urls.length === 0 || t.state !== "done" ? "" : `; waits on CI${so}, and wait_ci wakes it as each ends: ${urls.join(" ")}`;
     const m = watched(t);
     if (m !== undefined) {
-      const what = m.watching.length === 0 ? "a Monitor" : m.watching.map((w) => `"${oneLine(w, 80)}"`).join(", ");
+      const monitors = m.watching.filter((w) => !isBackgroundCommand(w));
+      const commands = m.watching.filter(isBackgroundCommand).map((w) => `its ${oneLine(w, 100)}`);
+      const named = monitors.length === 0 ? "a Monitor" : monitors.map((w) => `"${oneLine(w, 80)}"`).join(", ");
+      const what = [...(monitors.length > 0 || commands.length === 0 ? [`its Monitor ${named}`] : []), ...commands].join(", ");
       const by = m.until.length >= 16 ? `, by ${m.until.slice(11, 16)} UTC at the latest` : "";
       // Lost in a restart of the hub or its machine, it is woken once they are back, past that time or not.
-      waiting += `; waits on its Monitor ${what}${so}: it wakes by itself when that ends or is lost${by}, or once its machine is back if that restarts first`;
+      waiting += `; waits on ${what}${so}: it wakes by itself when that ends or is lost${by}, or once its machine is back if that restarts first`;
     }
     out.push(`- ${t.taskId} ${t.state}${when}: ${title(t)}${pr}${waiting}${arrow}`);
   }

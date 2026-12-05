@@ -1443,6 +1443,10 @@
         {
           "description": "Bash.",
           "properties": {
+            "background": {
+              "description": "claude runs it in the background, and tells of its end in a notice of its own; absent from older nodes.",
+              "type": "boolean"
+            },
             "command": {
               "type": "string"
             },
