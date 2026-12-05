@@ -5,13 +5,12 @@
 // ("missing field `projectRef`", "expected at most 200 characters"), which the transports word as `invalid`. What the
 // schema can't say stays the handler's to check: a brand's own check beyond its pattern (`brand!(…, check = …)`, an
 // artifact name's 64 bytes) and a struct's `checked!` rules.
-// Read as text, as src/hub/mcp/endpoint.ts reads it: the bundler keeps one module per file, so a second loader for the
-// same file makes the binary's copy a string or an object depending on which import it resolves first.
+// Read as text and joined to the shared defs (src/shared/contract_schema.ts says why).
 import schemaText from "../../../../app/desktop/src/shared/contracts/schema/McpTools.json" with { type: "text" };
 // The node's lead calls, rendered the same way; its defs join
 // McpTools' (test/lead_calls_decode.test.ts holds every name the two share to one schema).
 import leadCallText from "../../../../app/desktop/src/shared/contracts/schema/LeadCall.json" with { type: "text" };
-import { importedText } from "../../shared/imported_text.ts";
+import { contractSchema } from "../../shared/contract_schema.ts";
 
 type Schema = {
   $ref?: string;
@@ -38,9 +37,9 @@ type Schema = {
   "x-open"?: boolean;
 };
 
-const DEFS = (JSON.parse(importedText(schemaText)) as { $defs: Record<string, Schema> }).$defs;
-/** LeadCall.json's own defs, as rendered, for the test that holds shared names to one schema. */
-export const LEAD_CALL_DEFS = (JSON.parse(importedText(leadCallText)) as { $defs: Record<string, Schema> }).$defs;
+const DEFS = contractSchema<{ $defs: Record<string, Schema> }>(schemaText).$defs;
+/** LeadCall.json's defs, with the shared ones it reaches, for the test that holds shared names to one schema. */
+export const LEAD_CALL_DEFS = contractSchema<{ $defs: Record<string, Schema> }>(leadCallText).$defs;
 for (const [name, def] of Object.entries(LEAD_CALL_DEFS)) DEFS[name] ??= def;
 const TOOLS = (DEFS.McpTools?.properties ?? {}) as Record<string, Schema>;
 /** Rust's `Line`: a Text that refuses `\r` and `\n`. */

@@ -4,7 +4,8 @@
 // ```fleetd-block fence becomes a block when it passes `block`, and otherwise shows as the fence it is; a ```json or
 // untagged fence becomes one only when its whole body is a block that passes every check. The lead hears of either
 // case with its next wake (`unshown`).
-import chatBlockSchema from "../../../../app/desktop/src/shared/contracts/schema/ChatBlock.json";
+import chatBlockText from "../../../../app/desktop/src/shared/contracts/schema/ChatBlock.json" with { type: "text" };
+import { contractSchema } from "../../shared/contract_schema.ts";
 import type { ChatBlock, ChatMessage, ChatPart } from "../../shared/contracts.ts";
 import { SchemaCheck } from "./schema.ts";
 
@@ -12,14 +13,15 @@ export const BLOCK_FENCE = "fleetd-block";
 export const BLOCK_JSON_MAX = 16_000;
 export const CHAT_PARTS_MAX = 24;
 
-const SCHEMA = new SchemaCheck(chatBlockSchema as Record<string, unknown>);
+const chatBlockSchema = contractSchema<{ $defs: Record<string, Json> }>(chatBlockText);
+const SCHEMA = new SchemaCheck(chatBlockSchema);
 
 /** A tag, a script scheme, or a URL: a block's strings carry none. */
 const UNSAFE = /<[a-z!/?]|\b(javascript|vbscript):|\bdata:[a-z]|:\/\//i;
 
 type Json = Record<string, unknown>;
 
-const defs = (chatBlockSchema as { $defs: Record<string, Json> }).$defs;
+const defs = chatBlockSchema.$defs;
 const KIND_DEF: Record<string, string> = {
   chart: "ChartBlock",
   table: "TableBlock",
