@@ -217,6 +217,29 @@ test("a code's form saving the secret with no login for the site yet: a login ho
   expect(k.v.store.open(logins()[0]!)).toEqual({ username: USER, password: PASSWORD, totp: "jbswy3dpehpk3pxp" });
 });
 
+test("two accounts on one site: a code's secret goes into the login this session signed in with, never the other; a session that used neither saves nothing", async () => {
+  const save = (label: string, username: string) =>
+    k.call<{ item: { itemId: string } }>(k.ownerDevice, "vault_save", { kind: "login", label, sites: ["shop.example"], sealed: k.sealToHub({ username, password: PASSWORD }) }).then((o) => o.item.itemId);
+  const ada = await save("Shop (Ada)", "ada");
+  k.clock.advance(1000);
+  const bo = await save("Shop (Bo)", "bo");
+  // A session that signed in with neither: the code fills, but which account's secret it is can't be told.
+  const blind = await open({ otp: "#code" }, S2);
+  const out = await submit(blind.requestId!, { totp: SECRET });
+  expect(out.next).toBe(
+    "Filled on shop.example; not saved to the vault: the vault has 2 logins for shop.example and this sign-in used none of them; add the secret to the right one in the vault. The agent never sees it.",
+  );
+  expect(delivered.at(-1)!.plain).toEqual({ otp: totpCode("JBSWY3DPEHPK3PXP", k.clock.now()) });
+  expect(logins().map((row) => row.meta.fields)).toEqual([["username", "password"], ["username", "password"]]);
+  // This session filled Ada's, the older login, from the vault: her login gets the secret, Bo's stays as it was.
+  await leadCalls(k.hub).handler("vault_fill")!(lead, { op: "vault_fill", sessionId: S, item: ada, field: "password", page: "https://shop.example/signin" } as never);
+  const code = await open({ otp: "#code" });
+  await submit(code.requestId!, { totp: SECRET });
+  const byId = new Map(logins().map((row) => [row.itemId, k.v.store.open(row)]));
+  expect(byId.get(ada)).toEqual({ username: "ada", password: PASSWORD, totp: "jbswy3dpehpk3pxp" });
+  expect(byId.get(bo)).toEqual({ username: "bo", password: PASSWORD });
+});
+
 test("unticked, nothing is kept; a box missing an asked field is refused and the form stays open", async () => {
   const opened = await open({ username: "#email", password: "#pw" });
   expect((await refused(submit(opened.requestId!, { username: USER }))).message).toContain("needs the password");
@@ -301,10 +324,15 @@ test("the rules: fields in fill order, labels, the box's checks, the vault hit a
   expect(loginTarget([c(rows[0]!, "ada", false)], "shop.example", "ada")).toBeUndefined();
   expect(loginTarget([c(rows[0]!, undefined)], "shop.example", "ada")).toBe("A");
   expect(loginTarget([c(row("E", ["www.shop.example"], ["password"]), "ada")], "shop.example", "ada")).toBeUndefined();
-  // A secret alone goes into the site's login changed last that the person may change.
-  expect(secretTarget([c(rows[0]!, "ada"), c(rows[1]!, "bo"), c(rows[2]!, "cy")], "shop.example")).toBe("B");
-  expect(secretTarget([c(rows[1]!, "bo", false), c(rows[0]!, "ada")], "shop.example")).toBe("A");
-  expect(secretTarget([c(rows[2]!, "cy")], "shop.example")).toBeUndefined();
+  // A secret alone goes into the login this session signed in with, newest first, never the site's newest instead.
+  const all = [c(rows[0]!, "ada"), c(rows[1]!, "bo"), c(rows[2]!, "cy")];
+  expect(secretTarget(all, "shop.example", ["A", "B"])).toEqual({ itemId: "A" });
+  expect(secretTarget(all, "shop.example", ["C", "B"])).toEqual({ itemId: "B" });
+  expect(secretTarget([c(rows[0]!, "ada", false), c(rows[1]!, "bo")], "shop.example", ["A"])).toEqual({ refuse: expect.stringContaining("the login this sign-in used, A, isn't yours to change") });
+  // None used: the site's one login the person may change, a new one when there is none, nothing when it can't tell.
+  expect(secretTarget([c(rows[1]!, "bo", false), c(rows[0]!, "ada")], "shop.example", [])).toEqual({ itemId: "A" });
+  expect(secretTarget([c(rows[2]!, "cy")], "shop.example", ["C"])).toEqual({ create: true });
+  expect(secretTarget(all, "shop.example", [])).toEqual({ refuse: expect.stringContaining("the vault has 2 logins for shop.example and this sign-in used none of them") });
 });
 
 test("the person dismisses a form: it ends for good, nothing filled, and the lead that asked hears it was dismissed", async () => {

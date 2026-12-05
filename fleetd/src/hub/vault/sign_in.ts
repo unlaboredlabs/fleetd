@@ -112,6 +112,20 @@ function loginGivenIn(hub: Hub, r: ProjectRef, sessionId: string, domain: string
   return given;
 }
 
+/** The logins browser session `sessionId` signed in to `domain` with, newest first: filled there from the vault, or
+ * saved from a sign-in form the person filled for it. */
+function loginsUsedIn(hub: Hub, r: ProjectRef, sessionId: string, domain: string): string[] {
+  const used: { itemId: string; atMs: number }[] = vault(hub)
+    .audit.loginItemsIn(sessionId)
+    .filter((f) => onSite(f.site, domain));
+  for (const q of approvals(hub).list({ projectRef: r, states: ["stored"], limit: 100 })) {
+    const input = q.secureInput;
+    if (input?.signIn?.saved === undefined || input.sessionId !== sessionId || input.site.domain !== domain) continue;
+    used.push({ itemId: input.signIn.saved.itemId, atMs: Date.parse(q.answeredAt ?? q.createdAt) || 0 });
+  }
+  return used.sort((a, b) => b.atMs - a.atMs).map((u) => u.itemId);
+}
+
 /** The person's device, as `secret_submit` checked it: operate on the sink's and the project's machines, there only. */
 function personCaller(by: SignInBy): Caller {
   return {
@@ -150,8 +164,14 @@ export function relaySignIn(hub: Hub, r: HumanRequest, sealed: string, nodeBox: 
           .usable()
           .filter((row) => row.kind === "login" && (row.meta.sites ?? []).some((s) => s.toLowerCase() === site.domain))
           .map((row) => ({ row, username: vt.store.open(row).username, canEdit: vt.canEdit(viewer, row) }));
-        const target = secretOnly(values) ? secretTarget(candidates, site.domain) : loginTarget(candidates, site.domain, values.username);
         const spec = loginSpec(site, values);
+        let target: string | undefined;
+        if (secretOnly(values)) {
+          // Into the login this browser session signed in with, never another account's on the same site.
+          const to = secretTarget(candidates, site.domain, loginsUsedIn(hub, r.projectRef, input.sessionId, site.domain));
+          if ("refuse" in to) return { notSaved: to.refuse };
+          target = "itemId" in to ? to.itemId : undefined;
+        } else target = loginTarget(candidates, site.domain, values.username);
         const row = target !== undefined ? saveItem(hub, viewer, { itemId: target, fields: spec.fields }) : saveItem(hub, viewer, spec);
         return { saved: { itemId: row.itemId, label: row.label } };
       } catch (e) {

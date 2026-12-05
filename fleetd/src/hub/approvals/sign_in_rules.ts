@@ -136,14 +136,26 @@ export function loginTarget(candidates: readonly SaveCandidate[], domain: string
   return (mine.find((c) => same(c.username, username)) ?? mine.find((c) => c.username === undefined))?.row.itemId;
 }
 
+/** Where a "Save to Vault" of an authenticator secret alone goes: a login, a new one, or nowhere, and why. */
+export type SecretTarget = { itemId: string } | { create: true } | { refuse: string };
+
 /**
- * The login a "Save to Vault" of an authenticator secret alone (a code's form) adds it to: the one the person may
- * change for exactly this site, changed last (the one just saved or filled). Undefined: save a new one.
+ * The login a "Save to Vault" of an authenticator secret alone (a code's form) adds it to: the one this browser session
+ * signed in with on the site (`used`, its logins filled from the vault or saved from a form there, newest first), so a
+ * second account's login never gets another's secret. A session that used none: the site's one login the person may
+ * change, or a new login when there is none; with several, nothing is saved, as which account it is can't be told.
  */
-export function secretTarget(candidates: readonly SaveCandidate[], domain: string): string | undefined {
-  return candidates
-    .filter((c) => c.canEdit && c.row.kind === "login" && (c.row.meta.sites ?? []).some((s) => s.toLowerCase() === domain))
-    .sort((a, b) => b.row.updatedMs - a.row.updatedMs)[0]?.row.itemId;
+export function secretTarget(candidates: readonly SaveCandidate[], domain: string, used: readonly string[]): SecretTarget {
+  const onSite = candidates.filter((c) => c.row.kind === "login" && (c.row.meta.sites ?? []).some((s) => s.toLowerCase() === domain));
+  const signedIn = used.flatMap((id) => onSite.filter((c) => c.row.itemId === id));
+  if (signedIn.length > 0) {
+    const mine = signedIn.find((c) => c.canEdit);
+    return mine ? { itemId: mine.row.itemId } : { refuse: `the login this sign-in used, ${signedIn[0]!.row.label}, isn't yours to change; add the secret to it in the vault` };
+  }
+  const mine = onSite.filter((c) => c.canEdit);
+  if (mine.length === 1) return { itemId: mine[0]!.row.itemId };
+  if (mine.length === 0) return { create: true };
+  return { refuse: `the vault has ${mine.length} logins for ${domain} and this sign-in used none of them; add the secret to the right one in the vault` };
 }
 
 /** Whether a box gives nothing to save but the authenticator secret: the secret goes into the site's login. */
