@@ -448,7 +448,7 @@ export class Simulators {
     return this.prep.at === "ready" ? this.prep.pool.shedOver() : false;
   }
 
-  /** The warm clone, or the one booting, goes (Pool.shed). */
+  /** The warm clone wanted least, or a boot under way, goes (Pool.shed). */
   async shed(): Promise<void> {
     if (this.prep.at === "ready") await this.prep.pool.shed();
   }

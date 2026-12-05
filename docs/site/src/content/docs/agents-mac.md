@@ -174,8 +174,10 @@ in a second or two rather than booting one for half a minute or more.
 - It keeps the models agents started lately: each start counts, a start a day old half as much. A model gets a ready
   simulator of its own once it is 15% of the starts; the golden's iPhone until any start counts. With a budget of 4
   and agents mostly starting an `--device "iPhone Duo"`, the ready ones are Duos.
-- After an agent's start, the pool boots another in the background, while the budget has room for it. Ready ones count
-  within **iOS simulators at once**, and give way to an agent's start of another model when there's no room.
+- After an agent's start, the pool boots another in the background, while the budget has room for it. Several boot at
+  once, so a burst of starts doesn't wait for one boot after another, and a start that finds none ready gets one booted
+  for it beside them. Ready and booting ones count within **iOS simulators at once**, and give way to an agent's start
+  of another model when there's no room.
 - No agent gets a simulator another agent used. `mac sim end` (or 30 idle minutes) shuts the agent's simulator down and
   deletes it with its apps, data, keychain and sign-ins, and the agent-device files that drove it. The next one is a
   fresh clone of a clean, never-lent simulator.
