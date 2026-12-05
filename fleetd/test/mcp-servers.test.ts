@@ -1,6 +1,6 @@
 // Ports the core of crates/fleetd/src/hub/mcp_servers/tests.rs, mcp_oauth/tests.rs and integrations/tests.rs: a fake
 // OAuth service on 127.0.0.1 and a fake node link; nothing leaves this machine.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
@@ -25,6 +25,10 @@ import { ToolError } from "../src/shared/errors.ts";
 import type { ReturnProbe, TailscaleRun } from "../src/hub/mcp_oauth/sign_ins.ts";
 import { tinyMcp } from "./tiny_mcp.ts";
 import { tempHome } from "./helpers.ts";
+
+// Each test builds one to three hubs (an in-memory database, every tool registered): about 0.1 s here, but 1 to 5 s on
+// CI's runners, four files at once, which put the slowest on bun's 5 s default.
+setDefaultTimeout(30_000);
 
 /** A service that signs in with OAuth as MCP's spec has it, with dynamic client registration. */
 function service() {
@@ -644,8 +648,12 @@ test("Give the workspace an https address runs Tailscale Serve on a free https p
   // Its fix by hand names 8443 too, never the other site's 443.
   await expect(other.call("https_address_add", {})).rejects.toMatchObject({ message: "Tailscale couldn't give the workspace an https address.", fix: expect.stringContaining("--https=8443 http://127.0.0.1:4795") });
   expect(runs[0]).toEqual(["serve", "--bg", "--https=8443", "http://127.0.0.1:4795"]);
-  // No Tailscale at all.
-  await expect(lab().call("https_address_add", {})).rejects.toMatchObject({ fix: expect.stringContaining("tailscale serve --bg --https=8443 http://127.0.0.1:4795") });
+  // No Tailscale at all: a stand-in `tailscale` too, never asked, so the test never runs this machine's own.
+  const none = lab();
+  const asked: string[][] = [];
+  none.hub.area<TailscaleRun>("tailscale_run", () => async (args) => (asked.push(args), { code: 127, out: "" }));
+  await expect(none.call("https_address_add", {})).rejects.toMatchObject({ fix: expect.stringContaining("tailscale serve --bg --https=8443 http://127.0.0.1:4795") });
+  expect(asked).toEqual([]);
 });
 
 /** A project's "docs" server, signed in through the fake service: its token is on the machine. */
