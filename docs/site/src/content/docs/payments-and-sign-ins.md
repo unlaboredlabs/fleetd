@@ -59,12 +59,19 @@ The value never reaches the lead, the chat or any log. A detail stored in 1Passw
 
 ## Stay signed in {#sign-ins}
 
-A bot with no repo keeps its browser signed in. Sign in to a site once, yourself or through the lead, and it stays signed in next time.
+Every bot keeps its browser signed in. Sign in to a site once, yourself or through an agent, and every browser
+session of that bot stays signed in: its lead's, its agents' and your own screens of it, on any computer, fleetd's
+computers included. Sites stop treating each session as a new device.
 
-- Cookies and site data are kept, in a browser profile of that bot's own, on its machine.
+- Each session saves the sites' cookies and site data when it ends, and every few minutes while it runs.
+- The next session of the bot starts with them, before its agent gets the browser.
+- Two sessions at once both save: for each cookie the newest wins, and neither drops what the other signed in to.
+- They're kept in the workspace, sealed like [vault](/docs/vault) values, for that bot alone. Other bots never get
+  them. They never show in a chat, a log or a screen's recording.
 - History, saved passwords and form entries aren't kept.
-- Other bots and agents never share it: each agent starts with a fresh, empty browser.
 
-To sign out of everything, open the bot's settings and click **Forget sign-ins…** under **Sign-ins**. To sign out of one site, ask the lead.
+To sign out of everything, open the bot's settings and click **Forget browser sign-ins…** under **Browser
+sign-ins**. On the phone it's **Forget Browser Sign-ins…** on the bot's page. It works with every machine offline. A
+session open at that moment keeps its browser but saves nothing back. To sign out of one site, ask the lead.
 
 Deleting the bot deletes its sign-ins too.

@@ -83,8 +83,8 @@ A measure the screen doesn't report isn't shown.
 
 **End screen** closes it. It also ends after 30 minutes without your input.
 
-A browser you open on the bot's own machine uses the bot's saved sign-ins, so a site you sign in to stays signed in
-for its lead.
+A browser you open starts with the bot's saved sign-ins and saves them back when it ends, so a site you sign in to
+stays signed in for the bot's lead and agents. See [Stay signed in](/docs/payments-and-sign-ins#sign-ins).
 
 If the machine is full, click **Wait for a slot**. You get the next free slot, ahead of any agent.
 
@@ -164,11 +164,12 @@ There's no switch per kind. A Linux machine hosts every kind it can run; a kind 
 
 ## Isolation {#isolation}
 
-- Each browser is a fresh Chrome with an empty profile, thrown away at the end.
+- Each browser is a fresh Chrome, thrown away at the end. It starts with only its bot's saved sign-ins.
 - Each Android emulator and Linux desktop is a fresh copy, thrown away at the end.
 - Only the screen's own agent can drive it.
 
-A bot's lead with no repo keeps one browser profile between screens, so its sign-ins last.
+A bot's sign-ins last between sessions and computers: each session saves them to the workspace for that bot
+alone ([Stay signed in](/docs/payments-and-sign-ins#sign-ins)).
 
 ## Setup on each machine {#setup}
 

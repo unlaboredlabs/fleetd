@@ -1,13 +1,14 @@
-// Projects' kept browser profiles, the warm pool and the browser's install (crates/fleetd/src/node/browser/chrome.rs's
-// tests, tests/kept.rs and mod.rs's install): a lead stays signed in between sessions and no other agent is, one
-// browser at a time runs on a profile, forgetting it signs the lead out, and a machine without Chrome installs it.
+// Bots' browser profiles from before their sign-ins were kept in the workspace, the warm pool and the browser's install:
+// a bot's profile on this machine's disk is imported once into the workspace by its lead's next session, then goes
+// (one whose sign-ins were forgotten since only goes); one browser at a time runs on it; a machine without Chrome
+// installs it. node-signins.test.ts has the sign-ins themselves.
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { installCommand, installTmp, Kept, keptDir, type KeptLease, Pool, readyKept } from "../src/node/browser/chrome.ts";
+import { installCommand, installTmp, Kept, keptDir, type KeptLease, launch, Pool, readyKept } from "../src/node/browser/chrome.ts";
 import { Broker, screenHooks } from "../src/node/browser/index.ts";
 import { oldProfilesDir } from "../src/node/own_homes.ts";
-import { chrome, driver, rig, testTls, THREAD } from "./browser_rig.ts";
+import { chrome, driver, rig, signinsWorkspace, THREAD, wireSignins } from "./browser_rig.ts";
 import { noSharedPlaywright, tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -18,7 +19,7 @@ afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
 });
 
-test("a bot's profile is its own, one browser at a time, keeps only sign-ins, and a wipe waits for its browser", async () => {
+test("a bot's profile from before is its own, one browser at a time, and keeps only sign-ins", async () => {
   const home = tempHome();
   cleanups.push(home.done);
   expect(keptDir(home.dir, "ada")).toBe(join(home.dir, "browser/kept/ada"));
@@ -28,7 +29,7 @@ test("a bot's profile is its own, one browser at a time, keeps only sign-ins, an
   for (const name of ["", "..", "../ada", "a/b", ".hidden"]) expect(keptDir(home.dir, name)).toBeUndefined();
   const kept = new Kept(home.dir);
   const ada = kept.take("ada");
-  expect(() => kept.take("ada")).toThrow("This bot's browser is open in another session");
+  expect(() => kept.take("ada")).toThrow("This bot's profile from before is open in another session");
   const bee = kept.take("bee");
   expect(ada.dir).not.toBe(bee.dir);
   // What a killed browser left: its lock, a cache, history, a saved password; and its cookies.
@@ -47,17 +48,10 @@ test("a bot's profile is its own, one browser at a time, keeps only sign-ins, an
   expect(prefs.profile).toEqual({ name: "x", password_manager_enabled: false });
   expect(prefs.autofill.profile_enabled).toBe(false);
   expect(prefs.intl.accept_languages).toBe("de");
-  // A wipe waits for the browser on it to let go.
-  let wiped = false;
-  const wiping = kept.wipe("ada").then(() => (wiped = true));
-  await Bun.sleep(30);
-  expect(wiped).toBe(false);
   ada.release();
-  await wiping;
-  expect(existsSync(ada.dir)).toBe(false);
+  ada.release();
   bee.release();
   expect(kept.locks()).toBe(0);
-  await kept.wipe("bee");
   expect(() => kept.take("ada").release()).not.toThrow();
 });
 
@@ -134,7 +128,6 @@ test("the browser's install downloads to its own temp dir on disk, and a failed 
 function site() {
   const server = Bun.serve({
     hostname: "127.0.0.1",
-    tls: testTls(),
     port: 0,
     fetch(req) {
       const signedIn = (req.headers.get("cookie") ?? "").includes("session=ada");
@@ -145,63 +138,92 @@ function site() {
     },
   });
   cleanups.push(() => void server.stop(true));
-  return `https://127.0.0.1:${server.port}`;
+  return `http://127.0.0.1:${server.port}`;
 }
 
-/** Opens a session for `thread`, visits `url`, and says the page's title. */
-async function visit(r: Awaited<ReturnType<typeof rig>>, thread: string, url: string, title?: string): Promise<string> {
+/** Opens a session for `thread`, visits `url`, waits for `title`. */
+async function visit(r: Awaited<ReturnType<typeof rig>>, thread: string, url: string, title: string): Promise<void> {
   const started = await r.call("session_start", { purpose: "a visit" }, thread);
   if (started.error) throw new Error(started.error.message);
   const d = await driver(String(started.result!.cdp));
-  const page = await d.page();
-  await d.ok("Page.navigate", { url }, page);
-  let seen = "";
-  for (const end = Date.now() + 10_000; Date.now() < end; await Bun.sleep(30)) {
-    seen = String((await d.evaluate(page, "document.title").catch(() => "")) ?? "");
-    if (title ? seen === title : seen !== "" && seen !== url.replace(/^https?:\/\//, "")) break;
+  try {
+    const page = await d.page();
+    await d.ok("Page.navigate", { url }, page);
+    await d.until(page, "document.title", title);
+  } finally {
+    d.close();
   }
-  d.close();
-  return seen;
 }
 
-test.skipIf(!chrome)("a lead stays signed in between sessions, no other agent is, and forgetting its sign-ins signs it out", async () => {
+/** A profile as a bot's lead's sessions kept it before (D221): a browser on `dir` that signed in to `url`, closed. */
+async function oldProfile(dir: string, url: string): Promise<void> {
+  const b = await launch(chrome!, `${dir}-scratch`, false, dir);
+  try {
+    await b.cdp.call(undefined, "Target.createTarget", { url: `${url}/login` });
+    for (const end = Date.now() + 10_000; Date.now() < end; await Bun.sleep(30)) {
+      const got = (await b.cdp.call(undefined, "Storage.getCookies", {})) as { cookies: { name: string }[] };
+      if (got.cookies.some((c) => c.name === "session")) break;
+    }
+  } finally {
+    // Closed as a browser closes, so its cookies are on disk.
+    await b.close();
+  }
+  expect(existsSync(join(dir, "Default"))).toBe(true);
+}
+
+test.skipIf(!chrome)("a bot's profile from before goes into the workspace once, from its lead's next session, and then goes", async () => {
   const r = await rig();
   cleanups.push(r.done);
   const url = site();
+  const ws = signinsWorkspace();
+  wireSignins(r, ws);
   const hooks = screenHooks(r.node, (thread) => !!r.broker.live(thread));
+  const dir = keptDir(r.home, "proj-1")!;
+  await oldProfile(dir, url);
+
+  // Another agent of the bot doesn't open it: its session starts from the workspace's set, empty yet.
+  await visit(r, "t-worker", url, "Signed out");
+  await r.call("session_end", {}, "t-worker");
+  expect(existsSync(dir)).toBe(true);
+  // The lead's next session runs on it, signed in; its end saves the sign-ins to the workspace, and the profile goes.
   hooks.launched(THREAD, "assistant", "proj-1");
   expect(r.broker.staysHere(THREAD)).toBe(true);
-  expect(await visit(r, THREAD, `${url}/login`, "Signed in")).toBe("Signed in");
+  await visit(r, THREAD, url, "Welcome back");
   await r.call("session_end");
-  expect(existsSync(join(r.home, "browser/kept/proj-1/Default"))).toBe(true);
-  expect(await visit(r, THREAD, url, "Welcome back")).toBe("Welcome back");
-  // One browser at a time on it: the lead's second session is refused, a person's screen opens signed out.
-  const second = await r.call("session_start", { purpose: "again" }, "t-lead-2");
-  expect(second.error).toBeUndefined();
-  await r.call("session_end", {}, "t-lead-2");
-  hooks.launched("t-lead-2", "assistant", "proj-1");
-  expect((await r.call("session_start", { purpose: "again" }, "t-lead-2")).error?.message).toBe(
-    "This bot's browser is open in another session: it keeps the bot's sign-ins, and one browser at a time runs on them.",
-  );
-  r.broker.personScreen("person-key", "proj-1");
-  expect(await visit(r, "person-key", url, "Signed out")).toBe("Signed out");
-  await r.call("session_end", {}, "person-key");
-  // Another agent's browser is fresh.
-  expect(await visit(r, "t-worker", url, "Signed out")).toBe("Signed out");
+  expect(ws.state.set?.cookies.map((c) => [c.name, c.value])).toEqual([["session", "ada"]]);
+  expect(existsSync(dir)).toBe(false);
+  // Every session of the bot is signed in from the workspace now: the lead's, an agent's, a person's screen.
+  await visit(r, THREAD, url, "Welcome back");
+  await r.call("session_end");
+  await visit(r, "t-worker", url, "Welcome back");
   await r.call("session_end", {}, "t-worker");
-  // A lead with repos keeps its sign-ins where the hub places it here, but isn't held here.
+  r.broker.personScreen("person-key", "proj-1");
+  await visit(r, "person-key", url, "Welcome back");
+  await r.call("session_end", {}, "person-key");
+  // A lead with repos is the bot's lead too, but isn't held here.
   hooks.launched("t-lead-repos", "lead", "proj-2");
   expect(r.broker.staysHere("t-lead-repos")).toBe(false);
   expect(r.broker.hasKept("t-lead-repos")).toBe(true);
-
-  // Forgetting: the lead's browser ends, then the profile goes.
-  await hooks.forgetSignins("proj-1");
-  expect(r.broker.live(THREAD)).toBeUndefined();
-  expect(existsSync(join(r.home, "browser/kept/proj-1"))).toBe(false);
-  expect(await visit(r, THREAD, url, "Signed out")).toBe("Signed out");
-  // The lead's claude exited: its browser ends, and it is no project's lead any more.
+  // The lead's claude exited: its browser ends, and it is no bot's lead any more.
+  await visit(r, THREAD, url, "Welcome back");
   r.node.area("launch").ended(THREAD);
   for (let i = 0; i < 100 && r.broker.live(THREAD); i++) await Bun.sleep(20);
   expect(r.broker.live(THREAD)).toBeUndefined();
   expect(r.broker.hasKept(THREAD)).toBe(false);
-});
+}, 60_000);
+
+test.skipIf(!chrome)("a bot's profile from before whose sign-ins were forgotten since goes unread", async () => {
+  const r = await rig();
+  cleanups.push(r.done);
+  const url = site();
+  const ws = signinsWorkspace();
+  ws.forget();
+  wireSignins(r, ws);
+  const dir = keptDir(r.home, "proj-1")!;
+  await oldProfile(dir, url);
+  screenHooks(r.node, (thread) => !!r.broker.live(thread)).launched(THREAD, "assistant", "proj-1");
+  await visit(r, THREAD, url, "Signed out");
+  expect(existsSync(dir)).toBe(false);
+  await r.call("session_end");
+  expect(ws.state.set).toBeUndefined();
+}, 60_000);

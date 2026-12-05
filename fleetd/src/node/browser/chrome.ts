@@ -20,8 +20,6 @@ export { args, type ChromeHandle, type KeptLease, KEPT_PREFS, type Launched, NOT
 
 const LAUNCH_TIMEOUT = 20_000;
 const CLOSE_WAIT = 5_000;
-/** How long forgetting a project's sign-ins waits for the browser on its profile to go. */
-export const WIPE_WAIT = 20_000;
 /** The Playwright release whose browser and ffmpeg builds the node installs. */
 export const PLAYWRIGHT_VERSION = "1.64.1";
 
@@ -362,56 +360,28 @@ export function readyKept(dir: string): void {
 }
 
 
-/** The projects' kept profiles, one browser on each at a time: a second session of the same project is refused rather
- * than started on a profile Chrome holds. */
+/** The projects' kept profiles from before (D221), one browser on each at a time: the session that imports it. */
 export class Kept {
-  /** By project: who holds it now, and those waiting for it to let go (a wipe). */
-  private readonly held = new Map<string, { waiters: (() => void)[] }>();
+  /** The projects whose profile a browser runs on now. */
+  private readonly held = new Set<string>();
 
   constructor(private readonly home: string) {}
 
-  private dirOf(project: string): string {
-    const dir = keptDir(this.home, project);
-    if (!dir) throw new Error(`${project} is no bot's id`);
-    return dir;
-  }
-
   /** The project's profile for a browser, unless one runs on it. Throws why not. */
   take(project: string): KeptLease {
-    const dir = this.dirOf(project);
-    if (this.held.has(project)) throw new Error("This bot's browser is open in another session");
-    const entry = { waiters: [] as (() => void)[] };
-    this.held.set(project, entry);
+    const dir = keptDir(this.home, project);
+    if (!dir) throw new Error(`${project} is no bot's id`);
+    if (this.held.has(project)) throw new Error("This bot's profile from before is open in another session");
+    this.held.add(project);
     let released = false;
     return {
       dir,
       release: () => {
         if (released) return;
         released = true;
-        if (this.held.get(project) === entry) this.held.delete(project);
-        for (const fn of entry.waiters.splice(0)) fn();
+        this.held.delete(project);
       },
     };
-  }
-
-  /** Deletes the project's profile, once the browser on it (ending now) has let go. Nothing there is no error. */
-  async wipe(project: string): Promise<void> {
-    const dir = this.dirOf(project);
-    const holder = this.held.get(project);
-    if (holder) {
-      const freed = await Promise.race([
-        new Promise<boolean>((r) => holder.waiters.push(() => r(true))),
-        Bun.sleep(WIPE_WAIT).then(() => false),
-      ]);
-      if (!freed) throw new Error("its browser is still closing; try again in a minute");
-    }
-    // Held by the wipe while it deletes: no browser starts on it meanwhile.
-    const lease = this.take(project);
-    try {
-      wipeDir(dir);
-    } finally {
-      lease.release();
-    }
   }
 
   /** How many projects' profiles are held now. */

@@ -2,14 +2,14 @@
 // (screen_open). A browser unless they pick another kind; a kind no machine can host says why in its row, and picked,
 // says why in full with its fix: a member's who to ask, an admin's where on the desktop (Settings › Hub › Machines, or
 // Updates for an update). There is no switch per kind to turn on (D574). The machine, when
-// more than one can (its browser is only its own machine's, on the profile that keeps its sign-ins), each with its
+// more than one can, each with its
 // slots in words. Open puts them in its live view, in control, with End Screen; a full machine offers Wait for a Slot,
 // which this sheet follows until the screen opens (or Cancel gives it up). An iPhone's model is the Mac's to offer
 // (an iPhone Duo among them), the first, a plain iPhone, unless picked. A PR's build is the desktop's.
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActivityIndicator, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
-import { adminNames, askLine, hostsFor, kindLine, openWord, pickHost, pickModel, profileBusy, SCREEN_KINDS, simModels, slotLine, whyOff, type HubError, type ScreenKind } from "../../desktop";
+import { adminNames, askLine, hostsFor, openWord, pickHost, pickModel, SCREEN_KINDS, simModels, slotLine, whyOff, type HubError, type ScreenKind } from "../../desktop";
 import { useHub, type RootParams } from "../../hubContext";
 import { waitLine, waitOutcome, type Wait } from "../../screen";
 import { refOf } from "../../store";
@@ -27,10 +27,8 @@ export function NewScreen({ navigation, route }: NativeStackScreenProps<RootPara
   const key = route.params.key;
   const roles = useRead(() => session.call("machine_roles", {}), [session]);
   const machines = roles.value?.ok === true ? roles.value.output.machines : [];
-  // Its own browser opens on its machine, on the profile that keeps its sign-ins.
+  // Its own browser opens on its machine, with the bot's saved sign-ins.
   const home = refOf(key).machineId;
-  // The browser's row says which profile it opens on: the bot's, signed in, or a fresh one while that one is in use.
-  const busyProfile = profileBusy(state.screens[key] ?? [], home);
   const [kind, setKind] = useState<ScreenKind>("browser");
   const shownKind = kind;
   const off = whyOff(machines, shownKind, home);
@@ -128,7 +126,7 @@ export function NewScreen({ navigation, route }: NativeStackScreenProps<RootPara
                 <CheckRow
                   key={k.kind}
                   title={k.label}
-                  detail={kindOff === null ? kindLine(k, busyProfile) : kindOff.short}
+                  detail={kindOff === null ? k.line : kindOff.short}
                   checked={k.kind === shownKind}
                   disabled={busy || wait !== null}
                   onPress={() => {

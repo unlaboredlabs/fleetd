@@ -1970,6 +1970,19 @@ export const screens: readonly Screen[] = [
       await page.getByRole("region", { name: "Delete bot" }).waitFor();
     },
   },
+  // A bot's browser sign-ins, kept in the workspace for every computer: Forget browser sign-ins asks first.
+  {
+    id: "settings.projects",
+    variant: "signins",
+    route: `#/settings/projects?for=${ADA.machineId}/${ADA.projectId}`,
+    fixtures: ["no-repo-settings"],
+    open: async (page) => {
+      const row = page.getByRole("region", { name: "Browser sign-ins", exact: true });
+      await row.scrollIntoViewIfNeeded();
+      await row.getByRole("button", { name: "Forget browser sign-ins…" }).click();
+      await page.getByRole("dialog", { name: "Forget browser sign-ins?" }).waitFor();
+    },
+  },
   // A bot whose people merge its PRs: Who merges on You, with its risk rules open.
   {
     id: "settings.projects",

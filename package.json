@@ -106,6 +106,7 @@
     "./shared/sessions": "./fleetd/src/shared/sessions.ts",
     "./shared/session_copy": "./fleetd/src/shared/session_copy.ts",
     "./shared/settings_path": "./fleetd/src/shared/settings_path.ts",
+    "./shared/signins": "./fleetd/src/shared/signins.ts",
     "./shared/text": "./fleetd/src/shared/text.ts",
     "./shared/tiles": "./fleetd/src/shared/tiles.ts",
     "./shared/upgrade_proof": "./fleetd/src/shared/upgrade_proof.ts",

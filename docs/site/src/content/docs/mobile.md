@@ -43,7 +43,7 @@ Tap **ⓘ** at the top of a chat for its bot's page:
 - **Agents**: the lead and agents at work, open orders, the to-do list and recent merges.
 - **Who merges** and how it merges ([merge train](/docs/merge-train)).
 - Approvals, payments, skills and **Artifacts**.
-- **New Screen**, **Forget Sign-ins…**, **Archive Bot** and **Delete Bot**.
+- **New Screen**, **Forget Browser Sign-ins…**, **Archive Bot** and **Delete Bot**.
 
 ## Screens {#screens}
 

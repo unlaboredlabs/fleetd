@@ -291,6 +291,25 @@ export class VaultStore {
         this.db.query("UPDATE vault_items SET sealed = ?, key_id = ? WHERE item_id = ? AND version = ?").run(sealed, to.id, row.itemId, row.version);
         n++;
       }
+      // The bots' saved browser sign-ins (hub/browser/signins.ts) are sealed under the root key too. One that doesn't
+      // open is dropped rather than refusing the rotation: its bot signs in again.
+      const signins = this.db
+        .query<{ machine_id: string; project_id: string; sealed: Uint8Array; key_id: string; version: number }, []>(
+          "SELECT machine_id, project_id, sealed, key_id, version FROM browser_signins WHERE sealed IS NOT NULL",
+        )
+        .all();
+      for (const s of signins) {
+        if (s.key_id === to.id) continue;
+        const old = this.keys.key(s.key_id);
+        const sealed = old ? rewrap(old, to.key, to.id, { itemId: "signins", version: s.version }, new Uint8Array(s.sealed)) : null;
+        if (sealed) {
+          this.db.query("UPDATE browser_signins SET sealed = ?, key_id = ? WHERE machine_id = ? AND project_id = ?").run(sealed, to.id, s.machine_id, s.project_id);
+        } else {
+          this.db
+            .query("UPDATE browser_signins SET sealed = NULL, key_id = NULL, cookies = 0, bytes = 0 WHERE machine_id = ? AND project_id = ?")
+            .run(s.machine_id, s.project_id);
+        }
+      }
       this.db.query("UPDATE vault_keys SET retired_ms = ? WHERE key_id <> ? AND retired_ms IS NULL").run(at, to.id);
       return n;
     })();

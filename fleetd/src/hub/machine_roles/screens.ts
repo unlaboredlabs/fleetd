@@ -146,7 +146,8 @@ export function waitsOf(hub: Hub, caller: Caller, r: ProjectRef): ScreenWait[] {
     .map((w) => asWait(w, all));
 }
 
-/** Whether a person's screen of `kind` on `runner` runs on the profile project `r` keeps (D221, D310). */
+/** Whether a person's screen of `kind` on `runner` is on project `r`'s own machine, so the node imports the bot's
+ * browser profile from before (D221, D310) once, if it has one. Its saved sign-ins come on every runner. */
 function keptProfile(hub: Hub, r: ProjectRef, kind: SessionKind, runner: string): boolean {
   if (kind !== "browser" || runner !== r.machineId) return false;
   return link(hub).can(runner, CAP_PROJECT_SIGNINS);
