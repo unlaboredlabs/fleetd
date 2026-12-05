@@ -4,7 +4,8 @@
 import { fromBase64, toBase64 } from "../shared/base64";
 import { SECRET_MAX_BYTES, type EnvVarSet, type McpValueSet, type ToolInput } from "../shared/contracts";
 import type { CallOutcome, HubError, SecretOutcome } from "../shared/hub";
-import type { ClaudeAccountRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest } from "../shared/ipc";
+import { proxyUrlProblem } from "../shared/browserAddress";
+import type { BrowserProxyRequest, ClaudeAccountRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest } from "../shared/ipc";
 import { settingsPath } from "../shared/settingsPages";
 
 
@@ -62,6 +63,22 @@ export const submitSandboxKey = async (
   const sealed = await seal(request.boxPubKey, JSON.stringify({ key: request.key.trim() }));
   if (!sealed.ok) return sealed;
   return call("sandbox_connect", { provider: request.provider, sealed: sealed.sealed }, SANDBOX_CONNECT_TIMEOUT_MS);
+};
+
+/**
+ * "My own proxy" for the workspace's browsers: the URL checked, sealed as `{"url":…}` to the hub's own key
+ * (browser_egress_get's hubBoxKey), then browser_egress_set, whose answer is the workspace's choice as kept.
+ */
+export const submitBrowserProxy = async (
+  request: BrowserProxyRequest,
+  call: (tool: "browser_egress_set", input: ToolInput<"browser_egress_set">) => Promise<CallOutcome>,
+): Promise<CallOutcome> => {
+  const url = request.url.trim();
+  const problem = proxyUrlProblem(url);
+  if (problem !== undefined) return refused(problem);
+  const sealed = await seal(request.boxPubKey, JSON.stringify({ url }));
+  if (!sealed.ok) return sealed;
+  return call("browser_egress_set", { mode: "proxy", proxySealed: sealed.sealed });
 };
 
 /**

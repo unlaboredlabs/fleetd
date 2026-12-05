@@ -45,6 +45,7 @@ import { guideScreen } from "../setup/reopen";
 import { setupGithubReturn } from "../start/kept";
 import { ListenRow } from "./Listen";
 import { SigninPage } from "./Signin";
+import { BrowserAddress } from "./BrowserAddress";
 import { Updates } from "./Updates";
 import { useAdministers, useHubRole, type HubRoleView } from "./role";
 import s from "../settings/settings.module.css";
@@ -181,6 +182,8 @@ function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, off
       return <AuditLog />;
     case "hub.signin":
       return <SigninPage />;
+    case "hub.browser":
+      return <BrowserAddress />;
     case "hub.share":
       return <ShareLinks />;
     case "hub.machines":

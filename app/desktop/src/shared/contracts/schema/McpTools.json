@@ -2932,6 +2932,152 @@
       ],
       "type": "string"
     },
+    "BrowserEgressGetInput": {
+      "type": "object"
+    },
+    "BrowserEgressMachine": {
+      "description": "One of the workspace's machines the browsers can go out through: a person's own, which can serve as the way out.",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "name": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "online": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "machineId",
+        "name",
+        "online"
+      ],
+      "type": "object"
+    },
+    "BrowserEgressMode": {
+      "description": "Where the workspace's browsers on fleetd's computers go out (fleetd cloud only): `off`, from the computers' own\naddresses; `machine`, through one of the workspace's own machines while it is online, so sites see its home address;\n`proxy`, through a proxy a workspace admin pasted. The person's own machines always browse from their own address.",
+      "enum": [
+        "off",
+        "machine",
+        "proxy"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "BrowserEgressProxy": {
+      "description": "A pasted proxy as the workspace shows it: never its user name or password.",
+      "properties": {
+        "host": {
+          "maxLength": 253,
+          "type": "string"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "scheme": {
+          "$ref": "#/$defs/BrowserEgressProxyScheme"
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "scheme"
+      ],
+      "type": "object"
+    },
+    "BrowserEgressProxyScheme": {
+      "description": "How a pasted proxy is spoken to.",
+      "enum": [
+        "http",
+        "https",
+        "socks5"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "BrowserEgressSetInput": {
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId",
+          "description": "`machine`: the machine the browsers go out through; it must be one of `machines`."
+        },
+        "mode": {
+          "$ref": "#/$defs/BrowserEgressMode"
+        },
+        "proxySealed": {
+          "$ref": "#/$defs/SealedSecret",
+          "description": "`proxy`: `crypto_box_seal(hubBoxKey, utf8 JSON {\"url\":\"<scheme>://[user:password@]host:port\"})`, base64. The\nworkspace keeps it sealed like a vault value; nothing shows or returns it."
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "BrowserEgressState": {
+      "description": "The workspace's choice for its browsers on fleetd's computers, and how it goes now.",
+      "properties": {
+        "address": {
+          "description": "The address sites see now, read through the choice; absent when it couldn't be read (`problem` says why).",
+          "maxLength": 64,
+          "type": "string"
+        },
+        "changedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the choice was last made; absent before the first time."
+        },
+        "changedBy": {
+          "description": "Who made it, by name.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "hubBoxKey": {
+          "$ref": "#/$defs/BoxPublicKey",
+          "description": "The workspace's own box key, to seal a pasted proxy to (as vault_status's)."
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId",
+          "description": "`machine`: the machine chosen."
+        },
+        "machineName": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "machineOnline": {
+          "type": "boolean"
+        },
+        "machines": {
+          "description": "The machines that can be chosen.",
+          "items": {
+            "$ref": "#/$defs/BrowserEgressMachine"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "mode": {
+          "$ref": "#/$defs/BrowserEgressMode"
+        },
+        "problem": {
+          "description": "Why browsers can't go out now (the machine is offline, the proxy refused), in plain words: while it lasts, browser\nsessions fail rather than go out from the computers' own address.",
+          "maxLength": 500,
+          "type": "string"
+        },
+        "proxy": {
+          "$ref": "#/$defs/BrowserEgressProxy",
+          "description": "`proxy`: the proxy chosen, without its credentials."
+        }
+      },
+      "required": [
+        "hubBoxKey",
+        "machines",
+        "mode"
+      ],
+      "type": "object"
+    },
     "BrowserRecordingEntry": {
       "description": "A stored file of a recording.",
       "properties": {
@@ -12586,6 +12732,18 @@
         "automation_update.output": {
           "$ref": "#/$defs/AutomationUpdateOutput"
         },
+        "browser_egress_get.input": {
+          "$ref": "#/$defs/BrowserEgressGetInput"
+        },
+        "browser_egress_get.output": {
+          "$ref": "#/$defs/BrowserEgressState"
+        },
+        "browser_egress_set.input": {
+          "$ref": "#/$defs/BrowserEgressSetInput"
+        },
+        "browser_egress_set.output": {
+          "$ref": "#/$defs/BrowserEgressState"
+        },
         "browser_control.input": {
           "$ref": "#/$defs/BrowserControlInput"
         },
@@ -13922,6 +14080,10 @@
         "automation_runs.output",
         "automation_update.input",
         "automation_update.output",
+        "browser_egress_get.input",
+        "browser_egress_get.output",
+        "browser_egress_set.input",
+        "browser_egress_set.output",
         "browser_control.input",
         "browser_control.output",
         "browser_download_send.input",

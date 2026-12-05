@@ -47,6 +47,8 @@ export const HUB_TO_NODE = [
   "screen_control",
   "relay_dial",
   "preview_dial",
+  // This machine as its workspace's way out for browsers (node/egress): dial `/egress/<token>` back.
+  "egress_dial",
   "share_kept",
   "session_step",
   "session_end",

@@ -13,6 +13,7 @@ import { start as startRtc } from "./rtc/index.ts";
 import { start as startSandboxes } from "./sandbox/hosted.ts";
 import { start as startSessionRoute } from "./session_route/index.ts";
 import { start as startShare } from "./share/index.ts";
+import { start as startEgress } from "./egress/index.ts";
 
 export function registerAreas(node: Node): void {
   // Every session's signed-in MCP servers reach it through `fleetd mcp-relay`, wherever it runs.
@@ -34,6 +35,8 @@ export function registerAreas(node: Node): void {
   startSessionRoute(node);
   // Share links' streams to this machine's own ports (a runner's agents' ports are in their boxes, which the cloud reaches).
   startShare(node);
+  // This machine as its workspace's way out for browsers on fleetd's computers, when an admin chose it.
+  startEgress(node);
   startScreens(node);
   startDevices(node);
   // Hosted sandboxes' keys are tested, and their limits kept, only where agents run in sandboxes (Linux).

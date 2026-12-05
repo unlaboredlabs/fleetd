@@ -243,6 +243,11 @@ export const fixtures = [
   "cloud-billing-warned",
   "cloud-signin-set",
   "cloud-signin-empty",
+  // Browser address: off, through an online machine, through an offline one, through the workspace's own proxy.
+  "cloud-browser-off",
+  "cloud-browser-machine",
+  "cloud-browser-offline",
+  "cloud-browser-proxy",
   "cloud-people-limits",
   "cloud-limits-bot",
   // A bot on fleetd's computers whose own GitHub repo is under Repos, with Remove….
@@ -5323,6 +5328,13 @@ export const screens: readonly Screen[] = [
   // Sign-in on a fleetd cloud workspace (fixtures/cloud): Google required with a verified domain joining, and nothing
   // set yet. A self-hosted workspace has no Sign-in row (settings.sheet).
   { id: "settings.hub.signin", route: "#/settings/hub/signin", fixtures: ["cloud-signin-set", "cloud-signin-empty"] },
+  // Browser address on a fleetd cloud workspace (fixtures/cloud): off, through a machine online and offline, and
+  // through the workspace's own proxy. A self-hosted workspace has no such row (settings.sheet).
+  {
+    id: "settings.hub.browser",
+    route: "#/settings/hub/browser",
+    fixtures: ["cloud-browser-off", "cloud-browser-machine", "cloud-browser-offline", "cloud-browser-proxy"],
+  },
   // Spend limits (admin/Limits.tsx): each person's spend on People with Bob's limit reached, then his Spend limit… dialog;
   // a bot's limit in its settings; and a member's own in Workspaces & devices.
   { id: "settings.hub.people", route: "#/settings/hub/people", fixtures: ["cloud-people-limits"], variant: "limits" },

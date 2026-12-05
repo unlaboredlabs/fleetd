@@ -12,7 +12,8 @@
 // fleetd's computers are on for the team: with no machine of its own (they alone run its agents), with one (What runs
 // where's Linux machine a pick between them), and on a cloud that doesn't answer the pick yet; `cloud-signin-*`,
 // Workspace › Sign-in: Google required with two domains (one verified, joining on), and nothing set yet; and
-// spend limits: People with each person's spend and limit (Bob's reached), a bot's limit in its
+// Workspace › Browser address (`cloud-browser-*`): off, through an online machine, through an offline one, and through
+// the workspace's own proxy; and spend limits: People with each person's spend and limit (Bob's reached), a bot's limit in its
 // settings (`cloud-limits-bot`), and a member's own limit in Workspaces & devices (`cloud-people-member-limit`).
 // Without a `cloud` section every other fixture is today's app.
 import { alice, answerHub, bob, sam } from "../admin/index.ts";
@@ -172,6 +173,20 @@ const billing = (base: Fixture, sample: BillingSample, note: string): Fixture =>
 
 /** Workspace › Sign-in on the team acme as its owner, the team answering `GET /accounts/v1/signin` as `signin`. */
 const signin = (base: Fixture, name: string, note: string, answer: JsonObject): Fixture => admin(base, `cloud-signin-${name}`, note, { signin: answer });
+
+/** Workspace › Browser address on the team acme as its owner, browser_egress_get answering `state`. */
+const browserAddress = (base: Fixture, name: string, note: string, state: JsonObject): Fixture => {
+  const f = admin(base, `cloud-browser-${name}`, note);
+  f.answer("browser_egress_get", undefined, {
+    hubBoxKey: "k3Jx1m0d6m1qJxkC4bq8n2m6m9r9TQk8m6c4q7Rk3hQ=",
+    machines: [
+      { machineId: "studio", name: "Studio Mac", online: true },
+      { machineId: "laptop", name: "Sam's laptop", online: false },
+    ],
+    ...state,
+  });
+  return f;
+};
 
 /** The hub's runner for fleetd's computers, as a cloud team's snapshot lists it: no machine of the team's. */
 const RUNNER = { machineId: "hosted", name: "fleetd's computers", runner: true, status: "online", lastSeenAt: "2026-10-19T10:29:00Z", nodeVersion: "1.0.0" };
@@ -376,6 +391,32 @@ export default defineGroup({
       ],
     }),
     signin(base("typical"), "empty", "Sign-in on a workspace that set nothing yet: any method, no domain, so joining by domain is off.", { require: null, domainJoin: false, domains: [] }),
+    browserAddress(base("typical"), "off", "Browser address off, as every workspace starts: browsers go out from fleetd's computers' own address.", { mode: "off", address: "203.0.113.24" }),
+    browserAddress(base("typical"), "machine", "Browser address through Studio Mac, online: sites see its home address.", {
+      mode: "machine",
+      machineId: "studio",
+      machineName: "Studio Mac",
+      machineOnline: true,
+      address: "198.51.100.73",
+      changedAt: "2026-10-19T09:12:00.000Z",
+      changedBy: "Sam Rivera",
+    }),
+    browserAddress(base("typical"), "offline", "Browser address through Sam's laptop while it's offline: browser sessions can't start, and the page says so.", {
+      mode: "machine",
+      machineId: "laptop",
+      machineName: "Sam's laptop",
+      machineOnline: false,
+      problem: "Sam's laptop is offline: browser sessions can't start until it's back.",
+      changedAt: "2026-10-19T09:12:00.000Z",
+      changedBy: "Sam Rivera",
+    }),
+    browserAddress(base("typical"), "proxy", "Browser address through the workspace's own proxy, its password sealed.", {
+      mode: "proxy",
+      proxy: { scheme: "http", host: "proxy.example.com", port: 8080 },
+      address: "192.0.2.140",
+      changedAt: "2026-10-19T09:12:00.000Z",
+      changedBy: "Alice Chen",
+    }),
     people(base("chat-empty"), "limits", "People on a cloud workspace on fleetd's computers: each person's spend this month, Alice's and Bob's limits, Bob's reached.", sam, {
       billing: BILLING_SAMPLES.plan as unknown as JsonObject,
     }),
