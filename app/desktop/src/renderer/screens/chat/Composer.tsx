@@ -392,6 +392,7 @@ const sendableOf = (item: ChatItem) => ({
   error: item.error,
   delivery: item.delivery,
   client: item.message?.client,
+  waitingOn: item.message?.waitingOn,
 });
 
 /**

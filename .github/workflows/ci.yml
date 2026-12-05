@@ -422,7 +422,8 @@ jobs:
       # Every part reports, so a red one's numbers sit beside the others'.
       fail-fast: false
       matrix:
-        # Keys alone take 4.4 minutes (22 rounds of 164 keys, each held 60 ms); the rest share two runners, about 2 each.
+        # Keys alone take about 2.5 minutes (22 rounds of 82 keys, each held 60 ms); the rest share two runners, about 2
+        # each.
         parts: [keys, "start,open", "scroll,stream"]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -495,7 +496,8 @@ jobs:
         # Measured on this runner, not the budget machine (an M-series Mac: scripts/perf-mac.sh), so this fails on a
         # regression from perf/baseline-linux.json and only reports the budgets. The numbers go to the job summary.
         if: steps.scope.outputs.run == 'true'
-        run: xvfb-run -a -s "-screen 0 1920x1200x24" node perf/run.ts --parts "$PARTS" --baseline perf/baseline-linux.json
+        # Half the keys a round of the budget machine's: CI gates the rounds' p50s, not the p95s that wanted 164.
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" node perf/run.ts --parts "$PARTS" --keys 82 --baseline perf/baseline-linux.json
         env:
           PARTS: ${{ matrix.parts }}
 

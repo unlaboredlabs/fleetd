@@ -241,6 +241,7 @@ export {
   askedAt,
   ColdTurns,
   heldWords,
+  leadWaitingFor,
   replied,
   restartNote,
   SLOW_MS,

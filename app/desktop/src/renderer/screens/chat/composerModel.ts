@@ -60,6 +60,8 @@ export interface Sendable {
   readonly delivery?: ChatDelivery | undefined;
   /** Where it was written (ChatMessage.client); none is this app. */
   readonly client?: string | undefined;
+  /** The machine it waits on to come back online (ChatMessage.waitingOn): its node may have it, a day on. */
+  readonly waitingOn?: string | undefined;
 }
 
 /**
@@ -100,6 +102,7 @@ function receiptOf(m: Sendable, latest: boolean): Receipt | undefined {
         case "steer":
           return { kind: "quiet", line: "delivered; the lead reads it at its next step" };
         case "queued":
+          if (m.waitingOn !== undefined) return { kind: "quiet", line: `sent; it waits for ${m.waitingOn} to come back online` };
           return { kind: "quiet", line: "sent; the lead takes it when it’s free" };
         default:
           return { kind: "quiet", line: "sent" };

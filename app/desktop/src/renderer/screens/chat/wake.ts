@@ -6,7 +6,7 @@
 // island and the bot in every list agree.
 import { useEffect, useMemo, useState } from "react";
 import { leadLaneId } from "../../../shared/turnWords";
-import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, replied, START_STALE_MS, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
+import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, leadWaitingFor, replied, START_STALE_MS, waitingFor, wakeOf, type Wake, type WakeIn } from "../../../shared/wake";
 import { useOwnTurn } from "../../../shared/wakeHold";
 import { useData, useToolQuery } from "../../src/data/react";
 import { selectLeadAtWork } from "../../src/data/selectors";
@@ -31,11 +31,11 @@ const activitySinceOf = (s: DataState, key: ProjectKey) => {
 /** One of your messages is on its way to the hub (not one it refused). */
 const sendingTo = (s: DataState, key: ProjectKey) => (s.chatSends[key] ?? []).some((r) => r.state.t !== "failed");
 
-/** chat_send's word on why the lead doesn't have your newest message, until the lead writes after it. */
+/** The hub's word on why the lead doesn't have your newest message (leadWaitingFor), until the lead writes after it. */
 const leadWaitingOf = (s: DataState, key: ProjectKey): string | undefined => {
   const chat = s.chats[key];
   const newest = chat?.messages.findLast((m) => m.author === "human" || m.author === "lead");
-  return newest?.author === "human" ? chat?.leadWaiting[newest.messageId] : undefined;
+  return newest?.author === "human" ? leadWaitingFor(newest, chat?.leadWaiting[newest.messageId]) : undefined;
 };
 
 /** The wait in `key`'s chat now, for its bot in lists and the chat's title; `writing`: its lead's reply streams. */

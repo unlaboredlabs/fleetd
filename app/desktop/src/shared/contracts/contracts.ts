@@ -2305,6 +2305,11 @@ export type ChatMessage = {
    */
   vaultImport?: VaultImportCard;
   /**
+   * A person's message the lead's machine may already have, still without word of it a day after it was sent: the
+   * machine it waits on to come back online. Gone once it is delivered.
+   */
+  waitingOn?: MachineId;
+  /**
    * A system line "Cleanup kept 6 worktrees with unsaved work": the worktrees one nightly cleanup kept for work only
    * they hold.
    */
@@ -3845,6 +3850,7 @@ export type KnownHubEventType =
   | "wake.missed"
   | "write.delivered"
   | "write.expired"
+  | "write.waiting"
   | "workstream.running"
   | "request.opened"
   | "request.updated"
