@@ -7,6 +7,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { join } from "node:path";
 import { joinLine } from "../../src/cli/pair.ts";
 import { tempHome } from "../helpers.ts";
+import { REAL_TIME } from "../real_time.ts";
 import { cleanEnv, run, script } from "./kit.ts";
 
 setDefaultTimeout(60_000);
@@ -649,8 +650,13 @@ test("uninstall names a fleetd that won't stop, and keeps the CLI", async () => 
   const m = setUp(r, true);
   const exe = join(r.home, ".fleetd/bin/fleetd");
   const own = await fromCli(exe, "workspace start", "trap '' TERM; while :; do sleep 1; done");
+  // The installer waits 10 s (ten `sleep 1`) for it to stop: a hundredth of each here, all of it nightly
+  // (../real_time.ts).
+  const quick = join(r.dir, "quick-sleep");
+  mkdirSync(quick, { recursive: true });
+  script(join(quick, "sleep"), `exec ${Bun.which("sleep")} 0.01\n`);
   try {
-    const out = await r.sh(`${m.path} sh "$INSTALLER" --uninstall`);
+    const out = await r.sh(`${REAL_TIME ? "" : `PATH=${quick}:$PATH `}${m.path} sh "$INSTALLER" --uninstall`);
     expect(out.code, out.stdout).toBe(1);
     expect(out.stderr).toContain(`running: pid ${own.pid}, ${exe} workspace start`);
     expect(out.stdout).not.toContain("no fleetd service or process is left");

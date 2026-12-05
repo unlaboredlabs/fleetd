@@ -15,6 +15,7 @@ import { dial, fleetdsOwn, type Reach } from "../src/node/share/index.ts";
 import net from "node:net";
 import { refusal, testHub } from "./people-kit.ts";
 import { addMachine, agent, FakeLink } from "./screens_helpers.ts";
+import { realTimeTest } from "./real_time.ts";
 
 // The dev server: a page, and an HMR socket that pushes an update when told to.
 const hmr = new Set<import("bun").ServerWebSocket<unknown>>();
@@ -214,7 +215,8 @@ test("a port with nothing on it is a page saying so; sharing it again renews it;
   expect(fleetdsOwn("https://ws.example.com", 4790)).toBe(false);
 });
 
-test("a dev server's first compile, slower than Bun's idle cut, still reaches the visitor", async () => {
+// Bun's own idle cut, in real time: nightly (./real_time.ts).
+realTimeTest("a dev server's first compile, slower than Bun's idle cut, still reaches the visitor", async () => {
   const { link } = await agentShares();
   const cookie = await signIn(link, t.owner);
   const page = await at(link, "/compile", { cookie }).then(

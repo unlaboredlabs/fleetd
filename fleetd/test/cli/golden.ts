@@ -1,10 +1,11 @@
 // Golden tests: the CLI's stdout, stderr and exit code for each case, compared with what it printed when the case was
-// recorded (test/cli/fixtures, `RECORD=1 bun test test/cli/golden.test.ts`), after what differs run to run (keys, ids,
+// recorded (test/cli/fixtures, `RECORD=1 bun test test/cli/golden`), after what differs run to run (keys, ids,
 // times, dates, the scratch home, ports) is replaced by a placeholder. The hub cases run against a hub started on a
 // fresh home. Every call gets FLEETD_HOME and the hub URL of a scratch home under $TMPDIR: nothing reads ~/.fleetd or
 // a live hub.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { expect } from "bun:test";
 import { listenPort } from "../ports.ts";
 import { standInTools } from "../tools.ts";
 
@@ -147,4 +148,21 @@ export function fixture(name: string): Run | undefined {
 export function record(name: string, run: Run) {
   mkdirSync(FIXTURES, { recursive: true });
   writeFileSync(join(FIXTURES, `${name}.json`), `${JSON.stringify(run, null, 2)}\n`);
+}
+
+/** A golden case: the CLI's argv, and where and how it runs. */
+export type Case = { name: string; argv: string[]; cwd?: string; env?: Record<string, string>; stdin?: string; setup?: (f: Fleet) => Promise<void>; /** Longer than CASE_MS a binary. */ ms?: number };
+
+/** A day inside the 30 days timelines are kept, whatever today is: `fleetd time --since` answers the same each day. */
+export const WEEK_AGO = new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
+
+/** A case spawns a fresh process or two: a loaded machine (CI, or a busy devbox) takes longer than bun's 5 s default. */
+export const CASE_MS = 30_000;
+
+/** The case's run against its fixture, or recorded as its fixture with RECORD=1. */
+export function golden(name: string, got: ReturnType<Fleet["normalize"]>) {
+  if (RECORD) return record(name, got);
+  const want = fixture(name);
+  if (want === undefined) throw new Error(`no fixture for ${name}: record it with RECORD=1 bun test test/cli/golden`);
+  expect(got).toEqual(want);
 }

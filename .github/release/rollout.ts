@@ -327,6 +327,9 @@ function writeJson(name: string, value: unknown): void {
   gh(["release", "upload", TAG, path, "--clobber"]);
 }
 
+/** How long a write waits before it reads back what it wrote (a test's stand-in `gh` sets it lower). */
+const SETTLE_MS = Number(process.env.ROLLOUT_SETTLE_MS ?? 3000);
+
 /** Applies `change` to a JSON file on the edge release and writes it, until a read back holds it (`holds`); what it
  * wrote. */
 function updateJson<T>(read: () => T, name: string, change: (r: T) => boolean, holds: (r: T) => boolean): T {
@@ -335,7 +338,7 @@ function updateJson<T>(read: () => T, name: string, change: (r: T) => boolean, h
     if (!change(r)) return r;
     writeJson(name, r);
     // A write that crossed this one lands within seconds of it.
-    if (!DRY) Bun.sleepSync(3000);
+    if (!DRY) Bun.sleepSync(SETTLE_MS);
     const back = read();
     if (holds(back)) return back;
     if (attempt >= 5) throw new Error("another write kept crossing this one; run it again");

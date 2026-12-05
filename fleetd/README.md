@@ -69,7 +69,7 @@ Never point it at the live hub's home or database: tests and runs use a fresh `-
 - The CLI (`src/cli/`) loads each command with a dynamic import, and `bun run compile` builds with `--bytecode` (so
   `src/main.ts` has no top-level await): `fleetd version` starts in 4.4 ms against 9.3 ms for the eager, parsed
   binary; an empty compiled Bun binary takes 1.4 ms (`bun scripts/startup.ts <binary>`).
-- `test/cli/golden.test.ts` runs the CLI on fixed inputs, the hub ones against a hub on a scratch home, and compares
+- `test/cli/golden.test.ts` runs the CLI on fixed inputs (`golden_hub.test.ts` the hub ones, against a hub on a scratch home) and compares
   each with `test/cli/fixtures/`, recorded with `RECORD=1`. Every call gets a scratch `FLEETD_HOME`, `HOME` and hub URL.
 - `fleetd build-slot` takes flock(2) locks (through bun:ffi), so builds started by any fleetd on the machine wait for
   each other.

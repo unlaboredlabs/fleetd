@@ -65,6 +65,32 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun test test/sealed_box.test.ts test/node/identity.test.ts test/node/power.test.ts test/node-agents-mac.test.ts test/node-desktop-mac.test.ts
 
+  fleetd-real-time:
+    # fleetd's tests that a pull request's run speeds up, on real time (fleetd/test/real_time.ts): a lead's wake waits
+    # its whole 10 s, a release's settle its 3 s, the installer a whole second a try, and the tests about real time
+    # itself (Bun's idle cut) run too. A fake or shortened clock then hides a timing bug for a day at most. Nightly
+    # only, like the link check; a red one goes in the issue below.
+    name: fleetd real time
+    if: ${{ github.workflow == 'Nightly' && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: fleetd
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # As ci.yml's fleetd job's.
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      # Each test file that reads real_time.ts, itself or through quick_wakes.ts.
+      - run: |
+          mapfile -t files < <(grep -rlE --include='*.test.ts' 'real_time\.ts|quick_wakes\.ts' test)
+          bun test --parallel=4 "${files[@]}"
+        env:
+          FLEETD_REAL_TIME: "1"
+
   ios-simulators:
     # The agents' Mac's iOS simulators on a real one (fleetd/src/node/device/ios): the node makes its golden (a settling
     # boot and an xcodebuild of agent-device's runner, minutes), the warm pool boots a clone and starts that runner on
@@ -436,7 +462,7 @@ jobs:
     # A failed (or timed out) Mac job on main opens one `macos-nightly-failed` issue, or comments on the one open; a run
     # with every Mac job green closes it. Runs off main, a release's among them, and a manual run of one part report
     # nothing.
-    needs: [fleetd-macos, ios-simulators, desktop-macos, swipe, qa, mobile]
+    needs: [fleetd-macos, fleetd-real-time, ios-simulators, desktop-macos, swipe, qa, mobile]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (inputs.only || 'all') == 'all' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

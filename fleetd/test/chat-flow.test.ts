@@ -18,9 +18,12 @@ import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { events } from "../src/hub/store/events.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { quickWakes } from "./quick_wakes.ts";
 
 function withFlow(o: { sleep?: (ms: number) => Promise<void> } = {}) {
   const t = testHub();
+  // A twentieth of each wake's real waits: the wake's 10 s quiet window is half a second, long enough to see it pending.
+  quickWakes(t.hub, 20);
   const launches: string[] = [];
   const sends: { text: string; crid: string; mode?: string }[] = [];
   // The real write queue over a node writer that records what reaches the node.
@@ -142,7 +145,7 @@ test("a lead whose hosted sandbox doesn't come up says so in the chat, once a ru
   await until(() => leads(hub).wakes.pending(PROJECT));
   expect(leads(hub).wakes.pending(PROJECT)).toBe(true);
   // The wake goes to the lead's session, where the node puts the kept message ahead of it.
-  // 10 s of it is the wake's own wait, in real time.
+  // Half a second of it is the wake's own wait (its 10 s, quickWakes' twentieth), in real time.
   for (let i = 0; i < 1500 && sends.length === 0; i++) await Bun.sleep(10);
   expect(sends.map((s) => s.text)).toEqual([expect.stringContaining("the message above never reached you until now")]);
 
