@@ -1863,6 +1863,7 @@ export type BrowserEgressProxyScheme = KnownBrowserEgressProxyScheme | (string &
 
 /** A pasted proxy as the workspace shows it: never its user name or password. */
 export type BrowserEgressProxy = {
+  /** Its name or IP address; an IPv6 one bare, without brackets (shared/browserAddress.ts `proxyAddress` adds them). */
   host: string;
   port: number;
   scheme: BrowserEgressProxyScheme;
