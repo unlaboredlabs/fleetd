@@ -170,15 +170,27 @@ export const agent = (machineId: string, projectId: string, taskId?: string): Le
   threadId: "t1",
 });
 
-/** An app connection (#1186's AppConn, as this area reads it): what the hub sent it. */
-export type FakeConn = AppConn & { sent: unknown[]; pings: number };
+/**
+ * An app connection (#1186's AppConn, as this area reads it): what the hub sent it. `received(n)` resolves once the
+ * hub has sent it n messages: a test waits on the send itself, never on a sleep a busy machine outlasts.
+ */
+export type FakeConn = AppConn & { sent: unknown[]; pings: number; received: (n?: number) => Promise<unknown[]> };
 export function fakeSocket(): FakeConn {
+  const waiting: { n: number; resolve: (sent: unknown[]) => void }[] = [];
   const s = {
     sent: [] as unknown[],
     pings: 0,
     caller: undefined as Caller | undefined,
+    received(n = 1) {
+      if (s.sent.length >= n) return Promise.resolve(s.sent);
+      return new Promise<unknown[]>((resolve) => waiting.push({ n, resolve }));
+    },
     send(text: string) {
       s.sent.push(JSON.parse(text));
+      for (const w of waiting.filter((w) => s.sent.length >= w.n)) {
+        waiting.splice(waiting.indexOf(w), 1);
+        w.resolve(s.sent);
+      }
       return text.length;
     },
     ping() {

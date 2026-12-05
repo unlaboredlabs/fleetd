@@ -421,7 +421,9 @@ test("a thumbnail round watches each live screen for one frame and makes it smal
     height: 800,
     control: "agent",
   });
-  await Bun.sleep(50);
+  // The picture is made asynchronously (Bun.Image, libjpeg-turbo), so it lands whenever that ends: the test waits
+  // for it to be sent, not for a time a loaded machine outlasts. The watch ended as the frame landed, before it.
+  await viewer.received(1);
   expect(t.link.sent("devbox").at(-1)).toEqual({ t: "browser_watch", sessionId: S1, on: false });
   expect(viewer.sent[0]).toMatchObject({ t: "screen_thumb", sessionId: S1, width: 640, height: 400 });
 });
