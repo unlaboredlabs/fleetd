@@ -5,7 +5,7 @@
 // date makes a PR go again, never fail. Counts, not milliseconds, measure what the line saves.
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { knownRuleOf, turnOffOn } from "../src/hub/train/up_to_date.ts";
-import { gitOut, Kit, REPO } from "./train_kit.ts";
+import { commitHas, gitOut, Kit, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -26,7 +26,7 @@ function kit(red: (sha: string) => boolean, upToDate = false): Kit {
   // Each commit's run its own job, so a re-run of one is that commit's.
   const ids = new Map<string, number>();
   k.gh.runs = (sha) => {
-    const head = gitOut(k.origin, ["rev-parse", sha]) ?? sha;
+    const head = headSha(k, sha);
     let id = ids.get(head);
     if (id === undefined) {
       id = 10 + ids.size;
@@ -47,8 +47,11 @@ function kit(red: (sha: string) => boolean, upToDate = false): Kit {
   return k;
 }
 
+/** A run's head as a full sha: one already is (no git process for each of the train's polls), else git resolves it. */
+const headSha = (k: Kit, sha: string) => (/^[0-9a-f]{40}$/.test(sha) ? sha : (gitOut(k.origin, ["rev-parse", sha]) ?? sha));
+
 /** Whether commit `sha` holds `path`. */
-const has = (k: Kit, sha: string, path: string) => gitOut(k.origin, ["cat-file", "-e", `${sha}:${path}`]) !== undefined;
+const has = (k: Kit, sha: string, path: string) => commitHas(k.origin, sha, path);
 
 /** Passes of the train, each waiting for the PRs it took side by side, until nothing moves. */
 async function drain(k: Kit, passes = 12): Promise<void> {
@@ -286,7 +289,7 @@ test("one slow PR holds no other: side by side lands the rest in a fraction of t
     k.gh.required = ["ci"];
     const seen = new Map<string, number>();
     k.gh.runs = (sha) => {
-      const head = gitOut(k.origin, ["rev-parse", sha]) ?? sha;
+      const head = headSha(k, sha);
       if (!seen.has(head)) seen.set(head, k.clock.ms);
       // PR 1 adds a slow test: any tree with its work takes 40 minutes, within the train's 45 of CI time.
       const takes = has(k, head, "slow.txt") ? 40 * 60_000 : 5 * 60_000;

@@ -27,13 +27,28 @@ import type {
 export type * from "./types.ts";
 
 /** The calls a runner's node makes for a session it hosts for an agent on another machine (hub/browser/calls.rs). */
-export const HOSTED_OPS: readonly string[] = ["browser_session", "browser_recording_part", "browser_takeover", "vault_fill", "vault_filled", "vault_items"];
+export const HOSTED_OPS: readonly string[] = [
+  "browser_session",
+  "browser_recording_part",
+  "browser_takeover",
+  "browser_signins_get",
+  "browser_signins_put",
+  "vault_fill",
+  "vault_filled",
+  "vault_items",
+];
 
 /** Whose session a runner hosts under `threadId` (hub/machine_roles sets it). */
 export type Hosts = (runner: MachineId, threadId: ThreadId) => HostedCaller | undefined;
 
 /** The node's own reports of a screen it runs, in the name of the session that opened it. */
-export const SCREEN_OPS: readonly string[] = ["browser_session", "browser_recording_part", "browser_takeover"];
+export const SCREEN_OPS: readonly string[] = [
+  "browser_session",
+  "browser_recording_part",
+  "browser_takeover",
+  "browser_signins_get",
+  "browser_signins_put",
+];
 
 /** The agent whose screen `sessionId` on `machineId` the hub holds unfinished under `threadId` (hub/browser sets it). */
 export type Screens = (machineId: MachineId, threadId: ThreadId, sessionId: string) => HostedCaller | undefined;

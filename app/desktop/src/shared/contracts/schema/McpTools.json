@@ -4637,6 +4637,10 @@
           "$ref": "#/$defs/VaultImportCard",
           "description": "A system line with an import card: a lead proposed importing items from 1Password into the vault\n(`vault_import_propose`); the person answers with `vault_import`."
         },
+        "waitingOn": {
+          "$ref": "#/$defs/MachineId",
+          "description": "A person's message the lead's machine may already have, still without word of it a day after it was sent: the\nmachine it waits on to come back online. Gone once it is delivered."
+        },
         "worktreesKept": {
           "$ref": "#/$defs/WorktreesKept",
           "description": "A system line \"Cleanup kept 6 worktrees with unsaved work\": the worktrees one nightly cleanup kept for work only\nthey hold."
@@ -8986,6 +8990,11 @@
         {
           "const": "write.expired",
           "description": "A queued write outlived its TTL and was dropped.",
+          "type": "string"
+        },
+        {
+          "const": "write.waiting",
+          "description": "A queued write the machine may already have outlived its TTL: it waits for the machine to come back, never dropped.",
           "type": "string"
         },
         {
@@ -19728,7 +19737,7 @@
           "description": "What runs in each new worktree before its agent starts; no commands when none are set."
         },
         "signinsKept": {
-          "description": "Whether its machine keeps a browser profile of its sign-ins now, so Forget sign-ins has something to forget.\nAbsent when its machine can't say (offline, or an older node).",
+          "description": "Whether the workspace keeps browser sign-ins of the bot now (or its machine a browser profile from before, waiting\nto be imported), so Forget browser sign-ins has something to forget. Absent from an older workspace.",
           "type": "boolean"
         },
         "title": {
@@ -20332,7 +20341,7 @@
           "type": "string"
         },
         "signinsKept": {
-          "description": "Whether the node keeps a browser profile of the project's sign-ins (D221) now. Absent from an older node; the\nhub moves it to `ProjectSettings.signinsKept`.",
+          "description": "Whether the node still keeps a browser profile of the project's sign-ins from before they were kept in the\nworkspace (D221), not imported yet. The workspace folds it into `ProjectSettings.signinsKept`.",
           "type": "boolean"
         },
         "worktrees": {

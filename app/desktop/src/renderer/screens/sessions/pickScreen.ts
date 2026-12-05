@@ -1,7 +1,7 @@
 // What the New screen picker shows, as plain view data (D239): the kinds of screen a person can open, the machines
 // that can host each (from machine_roles: the sessions role, the kind ready there, and a node that hosts screens the hub
 // places), and each machine's slots in words, full ones offering to wait. A project's browser runs only on the project's
-// own machine, where it keeps its sign-ins. An Android screen can take an open PR's CI build, installed before the
+// own machine; it opens with the bot's saved sign-ins, as every browser session of the bot does. An Android screen can take an open PR's CI build, installed before the
 // person gets it. Apple's kinds are the agents' Mac's (D298), the only machine that offers them: its own screen, and an
 // iPhone simulator of the person's own (D652), whose model and OS come from the simulators the Mac reports and whose
 // slots are the Mac's simulator budget, people's ahead of agents' (D239). A kind no machine can host says why, from what the
@@ -20,16 +20,6 @@ export const KINDS: readonly { readonly kind: ScreenKind; readonly label: string
   { kind: "linux_desktop", label: "Linux desktop", line: "With a terminal" },
   { kind: "mac", label: "Agents’ Mac", line: "One at a time" },
 ];
-
-/**
- * Whether the bot's kept profile, its sign-ins, is taken: its lead's browser or a person's screen (neither has a task)
- * is live on the bot's own machine. One browser at a time runs on it, so the next opens on a fresh one, signed out.
- */
-export const profileBusy = (sessions: readonly BrowserSession[], home: string): boolean =>
-  sessions.some((x) => x.state === "live" && x.taskId === undefined && (x.kind ?? "browser") === "browser" && (x.machineId ?? x.projectRef.machineId) === home);
-
-/** A kind's line on its tile: the browser's says which profile it opens on. */
-export const kindLine = (kind: (typeof KINDS)[number], busy: boolean): string => (kind.kind === "browser" && busy ? "Fresh profile" : kind.line);
 
 /** A kind's word in machine_roles' host checks. */
 const HOST: Readonly<Record<ScreenKind, string>> = { browser: "browser", ios: "ios", android: "android", linux_desktop: "desktop", mac: "mac" };

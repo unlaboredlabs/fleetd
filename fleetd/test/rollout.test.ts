@@ -2,7 +2,7 @@
 // release side's pure rules (.github/release/rollout.ts): what's new in plain words, which builds stay listed, the
 // first ring's gate and the desktop app's stage feeds.
 import { expect, test } from "bun:test";
-import { absolute, cloudVerdict, feedBuild, gate, heading, moving, plainNotes, prune, releaseNotes } from "../../.github/release/rollout.ts";
+import { absolute, cloudVerdict, feedBuild, gate, heading, moving, plainNotes, prune, releaseNotes, settleMs } from "../../.github/release/rollout.ts";
 import { bucketOf, choose, parseRollout, parseSpeed, percentAt, pick, type Picker, type Rollout, type RolloutBuild } from "../src/update/rollout.ts";
 import { atLeast, buildNumber, versionCmp, versionLabel, versionShown } from "../src/update/version.ts";
 import { versionLine } from "../src/cli/versions.ts";
@@ -235,4 +235,11 @@ test("day-numbered builds stay listed for good, so a hub still on one moves to 0
   expect(later.map((x) => x.build).slice(-3)).toEqual(["2026.11.23.3", "2026.11.23.2", "2026.11.23.1"]);
   // A hub on one of them, its build listed, takes 0.9.0.
   expect(pick({ builds: prune(builds, NOW) }, fast(80), b(1).version, NOW)).toMatchObject({ kind: "move", build: { build: "0.9.0" } });
+});
+
+test("a write's settle wait is 3 s unless set to a whole number of milliseconds; anything else stops the script", () => {
+  expect(settleMs(undefined)).toBe(3000);
+  expect(settleMs("10")).toBe(10);
+  expect(settleMs("0")).toBe(0);
+  for (const bad of ["", " ", "abc", "1.5", "-1", "3s"]) expect(() => settleMs(bad)).toThrow("ROLLOUT_SETTLE_MS");
 });

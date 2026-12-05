@@ -624,13 +624,39 @@ export async function startup(hub: Hub): Promise<number> {
 
 /** A message the offline queue gave up on is held again, to go when it can. */
 export function expired(hub: Hub, data: unknown): void {
-  const crid = (data as { clientRequestId?: unknown } | undefined)?.clientRequestId;
-  if (typeof crid !== "string" || !crid.startsWith("chat:")) return;
+  const message = queuedMessage(hub, data);
+  if (!message) return;
   try {
-    const message = chat(hub).byId(crid.slice("chat:".length));
-    if (message) chat(hub).hold(message);
+    chat(hub).hold(chat(hub).setWaitingOn(message, undefined));
   } catch (error) {
     console.warn("chat: expired message not held:", error);
+  }
+}
+
+/**
+ * A person's message the lead's machine may already have, past the offline queue's limit (`write.waiting`): it shows as
+ * waiting for `machineId` to come back online, never a silent "queued". Its delivery (`write.delivered`, machineId
+ * undefined) clears that.
+ */
+export function waitsForMachine(hub: Hub, data: unknown, machineId: MachineId | undefined): void {
+  const message = queuedMessage(hub, data);
+  if (!message) return;
+  try {
+    chat(hub).setWaitingOn(message, machineId);
+  } catch (error) {
+    console.warn("chat: a queued message's wait not shown:", error);
+  }
+}
+
+/** The chat message a queued write's event is about (its client request id `chat:<messageId>`), if it is one. */
+function queuedMessage(hub: Hub, data: unknown): ChatMessage | undefined {
+  const crid = (data as { clientRequestId?: unknown } | undefined)?.clientRequestId;
+  if (typeof crid !== "string" || !crid.startsWith("chat:")) return undefined;
+  try {
+    return chat(hub).byId(crid.slice("chat:".length));
+  } catch (error) {
+    console.warn("chat: a queued message not read:", error);
+    return undefined;
   }
 }
 
@@ -898,6 +924,8 @@ const FOLLOWED: HubEventType[] = [
   "lead.started",
   "machine.online",
   "write.expired",
+  "write.waiting",
+  "write.delivered",
   "request.opened",
   "request.updated",
   "agents.cap",
@@ -920,6 +948,10 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
     }
     case "write.expired":
       return expired(hub, event.data);
+    case "write.waiting":
+      return waitsForMachine(hub, event.data, event.machineId);
+    case "write.delivered":
+      return waitsForMachine(hub, event.data, undefined);
     case "machine.online": {
       const machine = event.machineId;
       if (machine === undefined) return;

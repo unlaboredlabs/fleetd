@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
-import { endWakesLead, newPr, taskTurnLines } from "../src/hub/tasks/render.ts";
+import { endWakesLead, newPr, taskResultLines, taskTurnLines } from "../src/hub/tasks/render.ts";
 import type { TaskResult } from "../src/shared/contracts.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 
@@ -25,6 +25,13 @@ test("only a failure or a done task that waits on nothing wakes its lead; a PR i
   expect(taskTurnLines("T4", "Deploy", { ...result("done"), tail: "Pushed.\n\nWaiting on QA." }, "a Monitor (QA finishes)")).toBe(
     "- T4 ended a turn and still waits on a Monitor (QA finishes): Deploy\n  > Pushed. Waiting on QA.",
   );
+  // An end that wakes the lead all the same says what the task still waits on, its result whole; a failure stays one.
+  const reply = { ...result("done"), tail: "Because it is flaky.\nRe-ran it." };
+  expect(taskResultLines("T4", "Deploy", reply, false, "wait_ci on #3")).toBe(
+    "- T4 ended a turn and still waits on wait_ci on #3: Deploy\n  > Because it is flaky.\n  > Re-ran it.",
+  );
+  expect(taskResultLines("T4", "Deploy", reply, false)).toBe("- T4 finished: Deploy\n  > Because it is flaky.\n  > Re-ran it.");
+  expect(taskResultLines("T4", "Deploy", result("failed"), false, "a Monitor")).toBe("- T4 failed: Deploy\n  > x");
 });
 
 test("a turn a task ends while its Monitor waits is a quiet line; its last turn, waiting on nothing, wakes the lead", async () => {
@@ -135,7 +142,8 @@ test("the turn that answers its lead's message wakes the lead, even while the ta
     r: P,
     kind: "task_result",
     fold: "task:T1",
-    text: "- T1 finished: Fix the flaky test\n  > Because the snapshot test is flaky; I re-ran it.",
+    // Not "finished": the Monitor it still waits on wakes it again, and the lead must not take it as done.
+    text: "- T1 ended a turn and still waits on a Monitor (QA finishes): Fix the flaky test\n  > Because the snapshot test is flaky; I re-ran it.",
   });
   // A later turn its Monitor starts is quiet again.
   k.threadRow("s1", "running");

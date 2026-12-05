@@ -8,6 +8,7 @@ import {
   FOLLOW_UP_MS,
   followUpUntil,
   heldWords,
+  leadWaitingFor,
   lineKey,
   replied,
   restartNote,
@@ -325,6 +326,10 @@ describe("the bot in the reply's place on every turn", () => {
     expect(heldWords({ blocked: "usage limit reached on devbox until 15:00" })).toBe("The lead can’t start now: usage limit reached on devbox until 15:00.");
     expect(heldWords({ blocked: "" })).toBe("The lead can’t start now.");
     expect(heldWords({})).toBeUndefined();
+    // A message its machine may already have, a day on, waits for the machine, whatever chat_send said then.
+    expect(heldWords({ leadWaiting: leadWaitingFor({ waitingOn: "factory-a" }, "factory-a is offline.") })).toBe("Waiting for factory-a to come back online.");
+    expect(leadWaitingFor({}, "factory-a is offline.")).toBe("factory-a is offline.");
+    expect(leadWaitingFor({}, undefined)).toBeUndefined();
     const held = some({ waiting: true, blocked: "The lead can’t start now: devbox is offline." });
     expect(held).toEqual({ phase: "held", reason: "The lead can’t start now: devbox is offline." });
     expect(atWork(held)).toBe(false);

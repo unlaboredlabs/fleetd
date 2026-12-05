@@ -2305,6 +2305,11 @@ export type ChatMessage = {
    */
   vaultImport?: VaultImportCard;
   /**
+   * A person's message the lead's machine may already have, still without word of it a day after it was sent: the
+   * machine it waits on to come back online. Gone once it is delivered.
+   */
+  waitingOn?: MachineId;
+  /**
    * A system line "Cleanup kept 6 worktrees with unsaved work": the worktrees one nightly cleanup kept for work only
    * they hold.
    */
@@ -3845,6 +3850,7 @@ export type KnownHubEventType =
   | "wake.missed"
   | "write.delivered"
   | "write.expired"
+  | "write.waiting"
   | "workstream.running"
   | "request.opened"
   | "request.updated"
@@ -7688,8 +7694,8 @@ export type ProjectSettings = {
   /** What runs in each new worktree before its agent starts; no commands when none are set. */
   setup: WorktreeSetup;
   /**
-   * Whether its machine keeps a browser profile of its sign-ins now, so Forget sign-ins has something to forget.
-   * Absent when its machine can't say (offline, or an older node).
+   * Whether the workspace keeps browser sign-ins of the bot now (or its machine a browser profile from before, waiting
+   * to be imported), so Forget browser sign-ins has something to forget. Absent from an older workspace.
    */
   signinsKept?: boolean;
   title: string;
@@ -7954,8 +7960,8 @@ export type ProjectWorktrees = {
   /** `<node home>/worktrees/<project>`: every new worktree of the project goes here, one per session. */
   dir: string;
   /**
-   * Whether the node keeps a browser profile of the project's sign-ins (D221) now. Absent from an older node; the
-   * hub moves it to `ProjectSettings.signinsKept`.
+   * Whether the node still keeps a browser profile of the project's sign-ins from before they were kept in the
+   * workspace (D221), not imported yet. The workspace folds it into `ProjectSettings.signinsKept`.
    */
   signinsKept?: boolean;
   worktrees: ProjectWorktree[];

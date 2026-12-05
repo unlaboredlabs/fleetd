@@ -436,7 +436,6 @@ test("a lead's launch tells the screens, and what its browsers filled is masked 
     launched: (thread, role, projectId) => void launched.push(`${thread} ${role} ${projectId}`),
     filledSince: (_thread, known) => (filled.length > known ? [...filled] : undefined),
     holdsScreen: () => false,
-    forgetSignins: async () => {},
   };
   try {
     filled.push(["op://Team/Shop/password", "Sekr3t-Value-99"]);

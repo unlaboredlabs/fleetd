@@ -10,7 +10,7 @@ import { TaskRecords } from "../tasks/records.ts";
 import { writeQueue } from "../queue/index.ts";
 import type { Task } from "../../shared/contracts.ts";
 import { list, sendMessage } from "./dm.ts";
-import { expired, holdUnrun, onReceipt, rehold, send, steersSince, steerTasks, sweep, takeHeld } from "./index.ts";
+import { expired, holdUnrun, onReceipt, rehold, send, steersSince, steerTasks, sweep, takeHeld, waitingOn } from "./index.ts";
 
 export function start(hub: Hub): void {
   steersSince(hub);
@@ -24,6 +24,8 @@ export function start(hub: Hub): void {
   };
   // Steers the offline queue gave up on are closed.
   writeQueue(hub).onSteerExpired((id, reason) => expired(hub, id, reason));
+  // One the node may have, past the queue's limit, says it waits for its machine, not "until" a time long past.
+  writeQueue(hub).onSteerWaiting((id, machineId) => waitingOn(hub, id, machineId));
   // `fleetd task message T88 "<text>" [--now]`: the lead steers its own task, with the same modes and receipts.
   leadCalls(hub).register("task_message", async (caller, call) => {
     const { taskId, message, now } = call as { taskId?: unknown; message?: unknown; now?: unknown };

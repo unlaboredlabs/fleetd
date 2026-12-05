@@ -93,6 +93,7 @@
     "./shared/sessions": "./fleetd/src/shared/sessions.ts",
     "./shared/session_copy": "./fleetd/src/shared/session_copy.ts",
     "./shared/settings_path": "./fleetd/src/shared/settings_path.ts",
+    "./shared/signins": "./fleetd/src/shared/signins.ts",
     "./shared/text": "./fleetd/src/shared/text.ts",
     "./shared/upgrade_proof": "./fleetd/src/shared/upgrade_proof.ts",
     "./shared/wire_tags": "./fleetd/src/shared/wire_tags.ts",

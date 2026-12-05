@@ -7,6 +7,7 @@
 // A variable is set on the project's node first, which keeps the value; only then does the hub record it. The hub's
 // row holds a plain variable's value and a secret's fingerprint: a secret reaches the hub sealed to the node's box
 // key, is relayed in the same call and is never stored, logged or returned.
+import { signinsEpoch, signinsKept as savedSignins } from "../browser/signins.ts";
 import type { Database } from "bun:sqlite";
 import type {
   BotColor,
@@ -284,9 +285,11 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
       worktreesUnknown = fromExecutor(error).message;
     }
   }
-  // The node says it with the worktrees; the settings say it of the project.
-  const signinsKept = worktrees?.signinsKept;
+  // The workspace keeps the bot's sign-ins (hub/browser/signins.ts); its node says, with the worktrees, whether a
+  // browser profile it kept before still waits to be imported, unless they were forgotten since.
+  const legacyKept = worktrees?.signinsKept === true && signinsEpoch(hub, r) === 0;
   if (worktrees) delete worktrees.signinsKept;
+  const signinsKept = savedSignins(hub, r) || legacyKept;
   const setup = s.setupIn(r, repo?.repoId) ?? setupOf(undefined);
   const upToDate = upToDateRules(hub, r);
   const workspaceProfiles = profiles(hub).list();
@@ -306,7 +309,7 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
     setup,
     ...(worktrees ? { worktrees } : {}),
     ...(worktreesUnknown !== undefined ? { worktreesUnknown } : {}),
-    ...(signinsKept !== undefined ? { signinsKept } : {}),
+    signinsKept,
   } as ProjectSettings;
 }
 

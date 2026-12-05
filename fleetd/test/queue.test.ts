@@ -197,3 +197,36 @@ test("over the hub's executor, a write waits in the queue until the executor can
   expect(events()).toEqual([]);
   queue.stop();
 });
+
+test("a write the node may have says, once, past its TTL, that it waits for its machine, then is delivered", async () => {
+  const { hub, clock, writer, queue, events } = kit(60);
+  const told: [string, string][] = [];
+  queue.onSteerWaiting((s, m) => told.push([s, m]));
+  queue.start();
+  // Handed over as the link dropped: the node may have it.
+  writer.goLive("lab-a");
+  writer.refuse.set("maybe in", new WriteError("MachineNotConnected", "lab-a went away", undefined, true));
+  expect((await queue.send(t1, "maybe in", "r1", undefined, { mode: "boundary", steer: "S1" })).queued).toBe(true);
+  writer.live.delete("lab-a");
+  writer.refuse.clear();
+  clock.ms += 61;
+  await new Promise((r) => setTimeout(r, 120));
+  const waiting = events().filter((e) => e.type === "write.waiting");
+  expect(waiting.length).toBe(1);
+  expect(waiting[0]?.summary).toBe("Queued message to thread t1 on lab-a waits for lab-a to come back online after 1 min");
+  expect(waiting[0]?.data).toMatchObject({ clientRequestId: "r1", steerId: "S1" });
+  expect(told).toEqual([["S1", "lab-a"]]);
+  expect(events().some((e) => e.type === "write.expired")).toBe(false);
+  // Said once, a restart included.
+  queue.stop();
+  const again = new WriteQueue(hub, writer, 60);
+  again.start();
+  clock.ms += 61;
+  await new Promise((r) => setTimeout(r, 120));
+  expect(events().filter((e) => e.type === "write.waiting").length).toBe(1);
+  writer.goLive("lab-a");
+  await settle();
+  expect(writer.sent).toEqual(["maybe in"]);
+  expect(events().map((e) => e.type)).toEqual(["write.waiting", "write.delivered"]);
+  again.stop();
+});

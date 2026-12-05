@@ -4,7 +4,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { git, GIT_ENV, httpError, Kit, PROJECT, REPO } from "./train_kit.ts";
+import { commitHas, git, GIT_ENV, httpError, Kit, PROJECT, REPO } from "./train_kit.ts";
 import { awaitsChecks, checks, closingRefs, unlinked } from "../src/hub/train/rules.ts";
 import { timedOut } from "../src/hub/train/notes.ts";
 import { batchSkipped, gatedName, jobChecks, labelGated, unprovenBatchSkips } from "../src/hub/train/next.ts";
@@ -367,7 +367,7 @@ test("a green batch waiting for the batch behind it says so, not ci, and lands w
   k.pr(21, "fleetd/T21-one", { "one.md": "1\n" });
   k.pr(22, "fleetd/T22-two", { "two.md": "2\n" });
   k.pr(23, "fleetd/T23-three", { "three.md": "3\n" });
-  const has = (sha: string, path: string) => Bun.spawnSync(["git", "cat-file", "-e", `${sha}:${path}`], { cwd: k.origin }).exitCode === 0;
+  const has = (sha: string, path: string) => commitHas(k.origin, sha, path);
   const start = k.clock.ms;
   const seen = new Map<string, number>();
   const notes: (string | undefined)[] = [];
@@ -413,7 +413,7 @@ test("a red batch sends each PR alone: the green one merges, the red one goes ba
   // PR 14's own head passes; only the batch's tree fails. Each head is looked at once: the train asks for its runs
   // thousands of times, and two git processes a time took the test past its limit where processes start slowly (a VM).
   const failing = new Map<string, boolean>();
-  const has = (sha: string, path: string) => Bun.spawnSync(["git", "cat-file", "-e", `${sha}:${path}`], { cwd: k.origin }).exitCode === 0;
+  const has = (sha: string, path: string) => commitHas(k.origin, sha, path);
   k.gh.runs = (sha) => {
     let fails = failing.get(sha);
     if (fails === undefined) failing.set(sha, (fails = has(sha, "bad.md") && has(sha, "good.md")));

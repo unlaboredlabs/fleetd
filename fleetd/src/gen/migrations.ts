@@ -211,6 +211,8 @@ import m207 from "../hub/store/migrations/202612031000_attachment_sizes.sql" wit
 import m208 from "../hub/store/migrations/202612031900_artifact_seen.sql" with { type: "text" };
 import m209 from "../hub/store/migrations/202612051300_train_watch_untested.sql" with { type: "text" };
 import m210 from "../hub/store/migrations/202612051306_queued_writes_sent.sql" with { type: "text" };
+import m211 from "../hub/store/migrations/202612051311_browser_signins.sql" with { type: "text" };
+import m212 from "../hub/store/migrations/202612051321_queued_writes_overdue.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -424,4 +426,6 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612031900_artifact_seen", sql: m208 },
   { name: "202612051300_train_watch_untested", sql: m209 },
   { name: "202612051306_queued_writes_sent", sql: m210 },
+  { name: "202612051311_browser_signins", sql: m211 },
+  { name: "202612051321_queued_writes_overdue", sql: m212 },
 ];

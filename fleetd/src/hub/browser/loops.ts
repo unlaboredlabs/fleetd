@@ -8,6 +8,7 @@ import { appWs } from "../app_ws/index.ts";
 import { appBound, bindApp, rtcRelinked, rtcReport } from "./app.ts";
 import { registerLeadCalls } from "./calls.ts";
 import { registerLeadCalls as registerPurchases } from "./purchases.ts";
+import { registerLeadCalls as registerSignins } from "./signins.ts";
 import { live } from "./live.ts";
 import { events } from "../store/events.ts";
 import { link } from "../link/index.ts";
@@ -32,6 +33,7 @@ export function start(hub: Hub): void {
   if (!appBound(hub)) bindApp(hub, appWs(hub));
   registerLeadCalls(hub);
   registerPurchases(hub);
+  registerSignins(hub);
   void runEndOutlived(hub);
   void runPrune(hub);
   void runThumbs(hub, live(hub).thumbs);

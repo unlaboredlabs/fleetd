@@ -467,20 +467,19 @@ test("read_download reads a file a screen's browser downloaded, from that sessio
   expect((await refused("B2", "dummy.pdf")).code).toBe("invalid");
 });
 
-test("a bot's kept sign-ins are forgotten, and go with its bot", async () => {
+test("a bot's browser profile from before is reported, and goes with its bot", async () => {
   const inbox = join(home.dir, "inbox");
   mkdirSync(inbox);
   await ok("project_upsert", { projectId: "n1", title: "inbox", workspaceRoot: inbox });
   const kept = join(oldProfilesDir(nodeHome), "n1", "Default");
   mkdirSync(kept, { recursive: true });
   expect((await ok("project_worktrees", { projectId: "n1" })).signinsKept).toBe(true);
-  expect(await ok("signins_forget", { projectId: "n1" })).toEqual({ kind: "done" });
-  expect(existsSync(join(oldProfilesDir(nodeHome), "n1"))).toBe(false);
-  expect((await ok("project_worktrees", { projectId: "n1" })).signinsKept).toBe(false);
+  // The workspace forgets a bot's sign-ins now: the node has no call for it.
+  expect((await call("signins_forget", { projectId: "n1" })).result).toMatchObject({ err: {} });
   mkdirSync(join(nodeHome, "browser", "kept", "n1"), { recursive: true });
   await ok("mcp_secrets", { scope: { kind: "project", projectId: "n1" }, server: "s", set: [{ field: "env", name: "K", sealed: sealed("value-1") }] });
   await ok("project_remove", { projectId: "n1" });
   expect(existsSync(join(nodeHome, "browser", "kept", "n1"))).toBe(false);
+  expect(existsSync(join(oldProfilesDir(nodeHome), "n1"))).toBe(false);
   expect(existsSync(join(nodeHome, "mcp-secrets", "projects", "n1.json"))).toBe(false);
-  expect((await call("signins_forget", { projectId: "n1" })).result).toMatchObject({ err: { code: "not_found" } });
 });

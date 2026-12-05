@@ -12,6 +12,7 @@ import type {
   ChatNudgeCleared,
   ChatOpenItem,
   ChatOpenNudge,
+  MachineId,
   MemoryRefreshed,
   PersonId,
   PersonRef,
@@ -366,6 +367,20 @@ export class Chat {
     if (message.delivery === delivery) return message;
     const before = parseMs(message.updatedAt ?? message.createdAt) ?? 0;
     const out = { ...message, delivery, updatedAt: isoMs(Math.max(this.now(), before + 1)) };
+    this.put(out);
+    this.announce(out);
+    return out;
+  }
+
+  /**
+   * The machine a person's message waits on to come back online (`ChatMessage.waitingOn`), or none, in place; stamped
+   * after its last copy as setDelivery is, so the apps keep this one.
+   */
+  setWaitingOn(message: ChatMessage, machineId: MachineId | undefined): ChatMessage {
+    if (message.waitingOn === machineId) return message;
+    const { waitingOn: _, ...rest } = message;
+    const before = parseMs(message.updatedAt ?? message.createdAt) ?? 0;
+    const out: ChatMessage = { ...rest, ...(machineId === undefined ? {} : { waitingOn: machineId }), updatedAt: isoMs(Math.max(this.now(), before + 1)) };
     this.put(out);
     this.announce(out);
     return out;

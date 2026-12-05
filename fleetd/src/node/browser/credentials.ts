@@ -14,6 +14,7 @@
 // never passes the proxy, and every answer to the driver is scrubbed of it.
 import { ToolError } from "../../shared/errors.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
+import { scrubCookies } from "./guard.ts";
 import { Cache, CredError, type Credential, hostOf, isOtp, originAllowed, overHttps, TOKEN_ENV, type Vault, type VaultFor } from "./logins.ts";
 import { PAUSED, type Session } from "./session.ts";
 import { maskName, notInVault, onSites, vaultFill, vaultFilled } from "./vault.ts";
@@ -496,9 +497,11 @@ export async function filledFieldRefusal(session: Session, command: { method?: u
     : undefined;
 }
 
-/** A message from the browser on its way to the driver: once the session filled a credential, every form of it
- * (literal, escaped, encoded) is scrubbed first, and a snapshot says nothing of a filled field's value. */
-export function outgoing(session: Session, message: Record<string, unknown>): Record<string, unknown> {
+/** A message from the browser on its way to the driver: the cookies it carries are hidden in every session (the bot's
+ * saved sign-ins: guard.ts `scrubCookies`); once the session filled a credential, every form of it (literal, escaped,
+ * encoded) is scrubbed too, and a snapshot says nothing of a filled field's value. */
+export function outgoing(session: Session, raw: Record<string, unknown>): Record<string, unknown> {
+  const message = scrubCookies(raw);
   if (!session.sealed()) return message;
   const out = session.scrub().value(message);
   // By the target the answer comes from: a node id names a field only within its own process.

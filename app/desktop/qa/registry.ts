@@ -493,6 +493,7 @@ export const fixtures = [
   "wake-slow",
   "wake-failed",
   "wake-stale",
+  "wake-machine-away",
   // The bot in the reply's place, timed (wakeShift.spec.ts, fixtures/wake): the lead's quiet background turns, a send
   // and its reply, a reply's words counted as it streams.
   "wake-quiet",
@@ -898,6 +899,17 @@ export const screens: readonly Screen[] = [
     fixtures: ["wake-asleep", "wake-starting", "wake-slow", "wake-failed", "wake-stale"],
     sizes: [...defaultSizes, "narrow"],
     variant: "wake",
+  },
+  // ...and an ask from a day ago its machine may have: the bot says it waits for that machine to come back online.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["wake-machine-away"],
+    sizes: [...defaultSizes, "narrow"],
+    variant: "wake-away",
+    open: async (page) => {
+      await expect(page.getByText(/^Waiting for .+ to come back online\.$/u).first()).toBeVisible({ timeout: 30_000 });
+    },
   },
   // ...and with no agent, no step worth saying and main green: nothing over the composer.
   {
@@ -1968,6 +1980,19 @@ export const screens: readonly Screen[] = [
     open: async (page) => {
       await page.getByRole("region", { name: "Archive", exact: true }).scrollIntoViewIfNeeded();
       await page.getByRole("region", { name: "Delete bot" }).waitFor();
+    },
+  },
+  // A bot's browser sign-ins, kept in the workspace for every computer: Forget browser sign-ins asks first.
+  {
+    id: "settings.projects",
+    variant: "signins",
+    route: `#/settings/projects?for=${ADA.machineId}/${ADA.projectId}`,
+    fixtures: ["no-repo-settings"],
+    open: async (page) => {
+      const row = page.getByRole("region", { name: "Browser sign-ins", exact: true });
+      await row.scrollIntoViewIfNeeded();
+      await row.getByRole("button", { name: "Forget browser sign-ins…" }).click();
+      await page.getByRole("dialog", { name: "Forget browser sign-ins?" }).waitFor();
     },
   },
   // A bot whose people merge its PRs: Who merges on You, with its risk rules open.

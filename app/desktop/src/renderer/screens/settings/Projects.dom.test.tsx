@@ -576,24 +576,25 @@ describe("Settings → Bots", () => {
     expect(calls.find((c) => c.tool === "project_remove")?.input).toEqual({ machineId: "devbox", projectId: "p1", removeWorktrees: true, removeFolder: true });
   });
 
-  it("offers no Forget sign-ins where its machine keeps none", async () => {
+  it("offers no Forget browser sign-ins where the workspace keeps none", async () => {
     answers = [{ ...settings, signinsKept: false }];
     await render();
     expect(document.body.textContent).toContain("None kept yet.");
-    expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Forget sign-ins…")).toBe(false);
+    expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Forget browser sign-ins…")).toBe(false);
   });
 
-  it("forgets a bot's sign-ins after asking, a bot of code's too", async () => {
+  it("forgets a bot's browser sign-ins after asking, a bot of code's too", async () => {
     repos = [web];
     answers = [{ ...settings, signinsKept: true }];
     await render();
-    expect(document.body.textContent).toContain("stays signed in to the sites it signed into");
-    await click(button("Forget sign-ins…"));
-    expect(dialog().textContent).toContain("its browser profile is deleted from devbox");
+    expect(document.body.textContent).toContain("start signed in to the sites it signed into before, on every computer");
+    await click(button("Forget browser sign-ins…"));
+    expect(dialog().textContent).toContain("Its next browser session, on any computer, starts signed out of every site.");
+    expect(dialog().textContent).not.toContain("devbox");
     await click(button("Cancel"));
     expect(calls.some((c) => c.tool === PROJECT_TOOLS.signinsForget)).toBe(false);
-    await click(button("Forget sign-ins…"));
-    await click(button("Forget sign-ins"));
+    await click(button("Forget browser sign-ins…"));
+    await click(button("Forget browser sign-ins"));
     await settle();
     expect(calls.find((c) => c.tool === PROJECT_TOOLS.signinsForget)?.input).toEqual({ machineId: "devbox", projectId: "p1" });
     expect(document.querySelector('[role="dialog"]')).toBeNull();

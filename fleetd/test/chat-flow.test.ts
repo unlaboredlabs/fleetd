@@ -6,7 +6,7 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { excerpt, registerLeadCalls, when } from "../src/hub/chat/calls.ts";
 import { automations } from "../src/hub/automations/index.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { chatState } from "../src/hub/chat/flow.ts";
+import { chatState, expired, waitsForMachine } from "../src/hub/chat/flow.ts";
 import { answer as answerChecklist } from "../src/hub/checklist/calls.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { accounts } from "../src/hub/claude_accounts/tools.ts";
@@ -18,9 +18,12 @@ import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { events } from "../src/hub/store/events.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { quickWakes } from "./quick_wakes.ts";
 
 function withFlow(o: { sleep?: (ms: number) => Promise<void> } = {}) {
   const t = testHub();
+  // A twentieth of each wake's real waits: the wake's 10 s quiet window is half a second, long enough to see it pending.
+  quickWakes(t.hub, 20);
   const launches: string[] = [];
   const sends: { text: string; crid: string; mode?: string }[] = [];
   // The real write queue over a node writer that records what reaches the node.
@@ -142,7 +145,7 @@ test("a lead whose hosted sandbox doesn't come up says so in the chat, once a ru
   await until(() => leads(hub).wakes.pending(PROJECT));
   expect(leads(hub).wakes.pending(PROJECT)).toBe(true);
   // The wake goes to the lead's session, where the node puts the kept message ahead of it.
-  // 10 s of it is the wake's own wait, in real time.
+  // Half a second of it is the wake's own wait (its 10 s, quickWakes' twentieth), in real time.
   for (let i = 0; i < 1500 && sends.length === 0; i++) await Bun.sleep(10);
   expect(sends.map((s) => s.text)).toEqual([expect.stringContaining("the message above never reached you until now")]);
 
@@ -515,4 +518,36 @@ test("a device in another zone moves the person's schedules with them, watchers 
   await call(ada, "chat_send", { projectRef: PROJECT, text: "thanks", clientRequestId: "c3", tz: "Europe/Amsterdam" });
   expect(lines().length).toBe(1);
   done();
+});
+
+test("a person's message the machine may have shows, past the queue's limit, as waiting for it to come back online, until delivered", () => {
+  const { hub, done } = testHub();
+  try {
+    const sent = chat(hub).add(PROJECT, { author: "human", text: "ship it", delivery: "queued" }).message;
+    const announced = () =>
+      events(hub)
+        .page(0, ["chat.message"])
+        .events.map((e) => (e.data as { message?: { messageId?: string; waitingOn?: string } }).message)
+        .filter((m) => m?.messageId === sent.messageId)
+        .at(-1)?.waitingOn;
+    const crid = { clientRequestId: `chat:${sent.messageId}` };
+    waitsForMachine(hub, crid, "lab-a");
+    expect(chat(hub).byId(sent.messageId)?.waitingOn).toBe("lab-a");
+    expect(announced()).toBe("lab-a");
+    // Its delivery clears it, and the apps hear so.
+    waitsForMachine(hub, crid, undefined);
+    expect(chat(hub).byId(sent.messageId)?.waitingOn).toBeUndefined();
+    expect(announced()).toBeUndefined();
+    // Another write's events, a wake's or a steer's, leave the chat alone.
+    waitsForMachine(hub, { clientRequestId: "wake:w1:1" }, "lab-a");
+    expect(chat(hub).byId(sent.messageId)?.waitingOn).toBeUndefined();
+    // Dropped after all (the node refused it): held again, no longer said to wait for the machine.
+    waitsForMachine(hub, crid, "lab-a");
+    expired(hub, crid);
+    const held = chat(hub).byId(sent.messageId);
+    expect(held?.waitingOn).toBeUndefined();
+    expect(held && chat(hub).isHeld(held)).toBe(true);
+  } finally {
+    done();
+  }
 });
