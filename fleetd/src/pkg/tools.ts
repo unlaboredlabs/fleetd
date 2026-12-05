@@ -1,12 +1,12 @@
 // The package's `fleetd/tools` (docs/CONTRIBUTING.md "The package"): the hub's MCP tools as a second server lists and
 // decodes them, joined from where the hub keeps them: each tool's role (src/hub/api/tool_roles.ts), its description
 // (src/hub/mcp/descriptions.ts) and its schemas (the contracts' McpTools.json). Nothing in the hub imports this file.
-// Read as text and joined to the shared defs, as the hub reads it (src/shared/contract_schema.ts says why).
+// Read as text, as the hub reads it (src/hub/api/decode.ts says why).
 import schemaText from "../../../app/desktop/src/shared/contracts/schema/McpTools.json" with { type: "text" };
 import type { Role } from "../shared/contracts.ts";
 import { TOOLS, type ToolName } from "../hub/api/tool_roles.ts";
 import { DESCRIPTIONS } from "../hub/mcp/descriptions.ts";
-import { contractSchema } from "../shared/contract_schema.ts";
+import { importedText } from "../shared/imported_text.ts";
 
 export { TOOLS, type ToolName } from "../hub/api/tool_roles.ts";
 export { DESCRIPTIONS } from "../hub/mcp/descriptions.ts";
@@ -14,11 +14,8 @@ export { DecodeError, decodeInput, hasInput } from "../hub/api/decode.ts";
 
 export type JsonSchema = { [key: string]: unknown };
 
-/**
- * McpTools.json, parsed and joined to the shared defs (schema/defs.json): a tool's schemas are
- * `$defs.McpTools.properties["<tool>.input"]` and `["<tool>.output"]`, and every `$ref` is into `SCHEMAS.$defs`.
- */
-export const SCHEMAS = contractSchema<{ $defs: Record<string, JsonSchema> }>(schemaText);
+/** McpTools.json, parsed: a tool's schemas are `$defs.McpTools.properties["<tool>.input"]` and `["<tool>.output"]`. */
+export const SCHEMAS = JSON.parse(importedText(schemaText)) as { $defs: Record<string, JsonSchema> };
 
 export type Tool = {
   name: ToolName;

@@ -1,4 +1,234 @@
 {
-  "$ref": "defs.json#/$defs/Workstream",
+  "$defs": {
+    "Brief": {
+      "properties": {
+        "constraints": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "doneWhen": {
+          "description": "At least one.",
+          "items": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "goal": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pointers": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "why": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal",
+        "why",
+        "pointers",
+        "constraints",
+        "doneWhen"
+      ],
+      "type": "object"
+    },
+    "IntakeChannel": {
+      "oneOf": [
+        {
+          "enum": [
+            "app",
+            "mcp",
+            "lead"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "automation",
+          "description": "A run of one of the project's automations; `by` is \"automation:<automationId>\".",
+          "type": "string"
+        },
+        {
+          "const": "train",
+          "description": "The merge train's watch after a merge: a check it doesn't wait for failed on the base; `by` is \"hub:train\".",
+          "type": "string"
+        },
+        {
+          "const": "issue",
+          "description": "A GitHub issue in one of the bot's repos that a person with write access labelled `fleetd`; `by` is\n\"github:<login>\", the labeller. Its text quotes the issue as untrusted input.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "MachineId": {
+      "description": "Machine slug, [a-z0-9-]{1,32}",
+      "pattern": "^[a-z0-9-]{1,32}$",
+      "type": "string"
+    },
+    "PersonId": {
+      "pattern": "^p_[a-z2-7]{8}$",
+      "type": "string"
+    },
+    "PersonRef": {
+      "description": "Who did something, with their name at the time: on chat messages, approvals, secrets, decisions and checklist\nchanges.",
+      "properties": {
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "personId": {
+          "$ref": "#/$defs/PersonId"
+        }
+      },
+      "required": [
+        "personId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProjectId": {
+      "type": "string"
+    },
+    "ProjectRef": {
+      "description": "A project: a workspace with a lead and its own directory, on its home machine, where the lead runs. Its\n`projectId` is the node's id for that directory, so the ref also addresses the files; the directory may be a git\nrepo or a plain folder. A project holds zero or more repos (`ProjectRepo`), each in a node directory of its\nown or in the project's.",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "machineId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    "Timestamp": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "Workstream": {
+      "properties": {
+        "brief": {
+          "$ref": "#/$defs/Brief",
+          "description": "Absent while draft."
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "headline": {
+          "maxLength": 280,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "headlineAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "projectRef": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "source": {
+          "$ref": "#/$defs/WorkstreamSource"
+        },
+        "startedBy": {
+          "$ref": "#/$defs/PersonRef",
+          "description": "The person whose message started it: the writer of the first human message in the lead's turn that opened the\norder. Absent for an order the lead opened with no person's message in its turn (an automation's, a train fix's,\nan agent's), and from a hub before people."
+        },
+        "state": {
+          "$ref": "#/$defs/WorkstreamState"
+        },
+        "title": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "workstreamId": {
+          "$ref": "#/$defs/WorkstreamId"
+        }
+      },
+      "required": [
+        "workstreamId",
+        "projectRef",
+        "title",
+        "source",
+        "state",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "WorkstreamId": {
+      "pattern": "^W[1-9][0-9]*$",
+      "type": "string"
+    },
+    "WorkstreamSource": {
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "by": {
+          "description": "Who submitted it: an agent keyId, \"human\" or \"lead:<machineId>/<projectId>\".",
+          "type": "string"
+        },
+        "channel": {
+          "$ref": "#/$defs/IntakeChannel"
+        },
+        "text": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "channel",
+        "by",
+        "at"
+      ],
+      "type": "object"
+    },
+    "WorkstreamState": {
+      "oneOf": [
+        {
+          "enum": [
+            "done",
+            "stopped"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "open",
+          "description": "A draft (no brief yet) or running: which one is the brief's to say. Older records read back as open.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$ref": "#/$defs/Workstream",
   "$schema": "https://json-schema.org/draft/2020-12/schema"
 }

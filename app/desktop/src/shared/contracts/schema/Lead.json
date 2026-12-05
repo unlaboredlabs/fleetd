@@ -1,4 +1,122 @@
 {
-  "$ref": "defs.json#/$defs/Lead",
+  "$defs": {
+    "Lead": {
+      "properties": {
+        "lastWakeAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "parked": {
+          "$ref": "#/$defs/UsageParked",
+          "description": "M4: the lead thread hit a usage limit; derived from the usage layer when read."
+        },
+        "projectRef": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "sessionGeneration": {
+          "description": "Bumped by each `lead_start {fresh}`.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "state": {
+          "$ref": "#/$defs/LeadState"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The current lead thread on the project's machine; earlier ones stay on the node as history."
+        }
+      },
+      "required": [
+        "projectRef",
+        "threadId",
+        "state",
+        "startedAt",
+        "sessionGeneration"
+      ],
+      "type": "object"
+    },
+    "LeadState": {
+      "enum": [
+        "starting",
+        "idle",
+        "working",
+        "stalled",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "MachineId": {
+      "description": "Machine slug, [a-z0-9-]{1,32}",
+      "pattern": "^[a-z0-9-]{1,32}$",
+      "type": "string"
+    },
+    "ProjectId": {
+      "type": "string"
+    },
+    "ProjectRef": {
+      "description": "A project: a workspace with a lead and its own directory, on its home machine, where the lead runs. Its\n`projectId` is the node's id for that directory, so the ref also addresses the files; the directory may be a git\nrepo or a plain folder. A project holds zero or more repos (`ProjectRepo`), each in a node directory of its\nown or in the project's.",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "machineId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "type": "string"
+    },
+    "Timestamp": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "UsageClass": {
+      "description": "What stopped a turn. `usage_limit`: the plan's usage limit or a proxy's quota cooldown. `rate_limit`: a 429, or a\nproxy resting its credentials after one.\n`pool_exhausted`: the user's proxy has no account for the model; it waits for usage_resume.",
+      "enum": [
+        "usage_limit",
+        "rate_limit",
+        "pool_exhausted"
+      ],
+      "type": "string"
+    },
+    "UsageParked": {
+      "description": "A task or lead whose thread hit a limit; fleetd sends it one \"continue\" at `resume_at`, or at `check_at` to see\nwhether the login has capacity again, or (no reset named) as soon as another turn on the login succeeds.",
+      "properties": {
+        "checkAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "A limit that named no reset: when fleetd next tries the thread, 1, 2, 5, 10 and then every 15 minutes."
+        },
+        "class": {
+          "$ref": "#/$defs/UsageClass"
+        },
+        "proxy": {
+          "description": "A proxy in front of the login decided the limit (its credentials for the model are cooling down).",
+          "type": "boolean"
+        },
+        "resumeAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "The reset the limit's message named. Absent when it named none (see `check_at`), and for pool_exhausted,\nwhich resumes on usage_resume."
+        },
+        "since": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "class",
+        "since"
+      ],
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/Lead",
   "$schema": "https://json-schema.org/draft/2020-12/schema"
 }

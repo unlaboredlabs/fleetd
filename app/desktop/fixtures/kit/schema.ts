@@ -6,14 +6,11 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import type { ErrorObject, ValidateFunction } from "ajv";
 import type { Fixture } from "./fixture.ts";
 import { isObject, type JsonObject, type JsonValue, asText } from "./json.ts";
-import { SHARED_DEFS, selfContained } from "../../src/shared/contracts/schema/defs.ts";
 
 const SCHEMA_DIR = path.resolve(import.meta.dirname, "../../src/shared/contracts/schema");
 
 type Doc = { $defs: Record<string, JsonValue> } & JsonObject;
-const read = (file: string) => JSON.parse(fs.readFileSync(path.join(SCHEMA_DIR, file), "utf8")) as Doc;
-/** A schema file joined to the shared defs it reaches (schema/defs.json), as one document. */
-const load = (file: string): Doc => selfContained(read(file), read(SHARED_DEFS));
+const load = (file: string) => JSON.parse(fs.readFileSync(path.join(SCHEMA_DIR, file), "utf8")) as Doc;
 
 /**
  * The contracts leave objects open (serde ignores unknown fields), but a fixture with a field the hub never sends,

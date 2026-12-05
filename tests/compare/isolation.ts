@@ -24,7 +24,6 @@ import { arg, has, REPO, scratch } from "./lib.ts";
 import { openSession, type Session } from "./mcp.ts";
 import type { Team } from "./target.ts";
 import { type Contract, readIds, type Report, reportLines, runTwoTeams, twoTeamCases } from "./twoTeams.ts";
-import { SHARED_DEFS, selfContained } from "../../app/desktop/src/shared/contracts/schema/defs.ts";
 
 const LATER: ReadonlyArray<readonly [name: string, needs: string]> = [
   ["every table is kept to its team by a policy", "the service's database, which a target doesn't give"],
@@ -41,8 +40,7 @@ interface Check {
 }
 
 const { name, target } = await openTarget();
-const readSchema = (file: string) => JSON.parse(fs.readFileSync(path.join(REPO, "app/desktop/src/shared/contracts/schema", file), "utf8")) as Contract;
-const contract = selfContained(readSchema("McpTools.json"), readSchema(SHARED_DEFS));
+const contract = JSON.parse(fs.readFileSync(path.join(REPO, "app/desktop/src/shared/contracts/schema/McpTools.json"), "utf8")) as Contract;
 const session = async (team: Team): Promise<Session> => openSession(team.url, await team.key({ name: "isolation", role: "admin", human: true }));
 
 /** An order with a writer under it, a decision, an automation and an invite, `times` over, each text carrying `mark`. */

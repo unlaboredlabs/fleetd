@@ -1,5 +1,43 @@
 {
   "$defs": {
+    "ActorKind": {
+      "description": "Who a PR's author or merger was, by the git host's account type: git authorship can't tell, because agents commit\nunder the person's own identity.",
+      "oneOf": [
+        {
+          "enum": [
+            "human",
+            "bot"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "train",
+          "description": "The merge train (merger only).",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "No git host to ask, or it didn't say.",
+          "type": "string"
+        }
+      ]
+    },
+    "AgentBlock": {
+      "description": "An agent at work: the client fills in its live state. Exactly one of `taskId` and `threadRef`.",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "threadRef": {
+          "$ref": "#/$defs/ThreadRef"
+        }
+      },
+      "type": "object"
+    },
+    "AgentMessageId": {
+      "pattern": "^M[1-9][0-9]*$",
+      "type": "string"
+    },
     "AgentsCapData": {
       "description": "`agents.cap` data: a project's max agents or the fleet cap changed. The event's summary is the one quiet line its\nchat shows.",
       "properties": {
@@ -11,13 +49,13 @@
         "paused": {
           "description": "Agents told to push their work and wait (`pauseExtras`).",
           "items": {
-            "$ref": "defs.json#/$defs/TaskId"
+            "$ref": "#/$defs/TaskId"
           },
           "maxItems": 1000,
           "type": "array"
         },
         "projectRef": {
-          "$ref": "defs.json#/$defs/ProjectRef",
+          "$ref": "#/$defs/ProjectRef",
           "description": "Absent for the fleet cap."
         },
         "queued": {
@@ -44,6 +82,10 @@
         "queued"
       ],
       "type": "object"
+    },
+    "Amount": {
+      "pattern": "^(0|[1-9][0-9]{0,8})(\\.[0-9]{1,3})?$",
+      "type": "string"
     },
     "AppPresenceData": {
       "description": "`app.presence`: the app was focused on a project's screen (the event's machine and project) with input in the\nlast 60 s, for one interval. Only that: never keystrokes or content. At most one per minute per key.",
@@ -73,23 +115,286 @@
       ],
       "type": "object"
     },
+    "ArtifactFormat": {
+      "oneOf": [
+        {
+          "const": "md",
+          "description": "Markdown, rendered in the app's own style.",
+          "type": "string"
+        },
+        {
+          "const": "html",
+          "description": "A whole HTML page, rendered sandboxed: its scripts run, with no network and no reach into the app.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "ArtifactName": {
+      "description": "Lowercase letters, digits and single hyphens, at most 64 characters",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "type": "string"
+    },
+    "ArtifactPublished": {
+      "description": "A chat line's artifact: one was published (`artifact_publish`). The app shows it as a card that opens it.",
+      "properties": {
+        "by": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "format": {
+          "$ref": "#/$defs/ArtifactFormat"
+        },
+        "name": {
+          "$ref": "#/$defs/ArtifactName"
+        },
+        "title": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "title",
+        "format",
+        "by"
+      ],
+      "type": "object"
+    },
+    "AskBlock": {
+      "description": "A question for the human, as buttons: Approve and Deny without `options`, one of `options` with them. The\nanswer is the human's chat reply (`chat_send` with the button's label as its text), so only the human answers\nit; an agent's message never does. A command that needs approval still goes through `gated_run`.",
+      "properties": {
+        "options": {
+          "items": {
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "type": "string"
+          },
+          "maxItems": 6,
+          "minItems": 2,
+          "type": "array"
+        },
+        "question": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "type": "object"
+    },
+    "AskHandle": {
+      "pattern": "^N[1-9][0-9]*$",
+      "type": "string"
+    },
+    "AttachmentBlock": {
+      "description": "An image, clip or file already uploaded to the hub: its bytes come from `attachment_get`.",
+      "properties": {
+        "attachmentId": {
+          "$ref": "#/$defs/AttachmentId"
+        },
+        "bytes": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "caption": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "height": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The picture's height in pixels, upright, when the file is an image whose header read: the app keeps its box before\nits preview has come. Absent otherwise."
+        },
+        "mime": {
+          "$ref": "#/$defs/AttachmentMime"
+        },
+        "name": {
+          "description": "The file's name, type and size, filled in by the hub from the file itself when the message is final, so a\nclient shows its card without reading it; whatever the lead wrote there is replaced.",
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "width": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The picture's width in pixels, upright, as `height`."
+        }
+      },
+      "required": [
+        "attachmentId"
+      ],
+      "type": "object"
+    },
+    "AttachmentId": {
+      "pattern": "^F[1-9][0-9]*$",
+      "type": "string"
+    },
+    "AttachmentMime": {
+      "description": "A file's type, as the hub keeps attachments: images, PDF, text and CSV, Office documents and zip archives. The hub\nchecks a file's bytes against its type ([`AttachmentMime::fits`]) before it keeps it.",
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+        "text/plain",
+        "application/pdf",
+        "text/csv",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/zip"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "AttachmentRef": {
+      "description": "A file on a message: what the app shows without fetching it. Its bytes come from `attachment_get`.",
+      "properties": {
+        "attachmentId": {
+          "$ref": "#/$defs/AttachmentId"
+        },
+        "bytes": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "height": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The picture's height in pixels, upright, when the file is an image whose header read: the app keeps its box before\nits preview has come. Absent otherwise."
+        },
+        "mime": {
+          "$ref": "#/$defs/AttachmentMime"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "width": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The picture's width in pixels, upright, as `height`."
+        }
+      },
+      "required": [
+        "attachmentId",
+        "name",
+        "mime",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "BaseError": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/BaseErrorKind"
+        },
+        "message": {
+          "description": "git's first line, e.g. \"fatal: Authentication failed for 'https://github.com/a/b.git/'\"; \"offline\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "message"
+      ],
+      "type": "object"
+    },
+    "BaseErrorKind": {
+      "description": "Why a worktree's base may be behind its remote's default branch.",
+      "oneOf": [
+        {
+          "const": "offline",
+          "description": "The remote can't be reached, or didn't answer in time.",
+          "type": "string"
+        },
+        {
+          "const": "auth",
+          "description": "The remote refused git's credentials; the agent's pushes will fail the same way.",
+          "type": "string"
+        },
+        {
+          "const": "no_access",
+          "description": "The remote says there is no such repository: a wrong URL or name, or credentials that can't see it.",
+          "type": "string"
+        },
+        {
+          "const": "no_ssh",
+          "description": "git can't run ssh on the machine: it isn't installed. The doctor shows it; no attention item.",
+          "type": "string"
+        },
+        {
+          "const": "no_default_branch",
+          "description": "The remote answered but names no default branch: its HEAD points at a branch it doesn't have.",
+          "type": "string"
+        },
+        {
+          "const": "no_remote",
+          "description": "The project has no remote: the base is a local branch.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Any other fetch failure.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoxPublicKey": {
+      "type": "string"
+    },
+    "BrowserControl": {
+      "description": "Who drives a live session's browser. A person takes it over (human) and hands it back (handing_back, until the\nagent's next tool call sees the page as the person left it, then agent). While it isn't the agent's, the agent's\nbrowser tools answer that a person has control.",
+      "enum": [
+        "agent",
+        "human",
+        "handing_back"
+      ],
+      "type": "string",
+      "x-open": true
+    },
     "BrowserSessionEventData": {
       "description": "`browser.session`: a session started, changed hands, ended or its recording landed. The rest comes from\n`browser_sessions`.",
       "properties": {
         "control": {
-          "$ref": "defs.json#/$defs/BrowserControl"
+          "$ref": "#/$defs/BrowserControl"
         },
         "projectRef": {
-          "$ref": "defs.json#/$defs/ProjectRef"
+          "$ref": "#/$defs/ProjectRef"
         },
         "sessionId": {
-          "$ref": "defs.json#/$defs/BrowserSessionId"
+          "$ref": "#/$defs/BrowserSessionId"
         },
         "state": {
-          "$ref": "defs.json#/$defs/BrowserSessionState"
+          "$ref": "#/$defs/BrowserSessionState"
         },
         "taskId": {
-          "$ref": "defs.json#/$defs/TaskId"
+          "$ref": "#/$defs/TaskId"
         }
       },
       "required": [
@@ -100,14 +405,72 @@
       ],
       "type": "object"
     },
+    "BrowserSessionId": {
+      "pattern": "^B[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "BrowserSessionState": {
+      "description": "Where a session is. live → uploading → recorded; lost when the node could not record or upload it; expired once\nretention deleted its recording (its row stays).",
+      "enum": [
+        "live",
+        "uploading",
+        "recorded",
+        "lost",
+        "expired"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "CardBrand": {
+      "enum": [
+        "visa",
+        "mastercard",
+        "amex",
+        "discover",
+        "diners",
+        "jcb",
+        "unionpay",
+        "other"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "CardLast4": {
+      "pattern": "^[0-9]{4}$",
+      "type": "string"
+    },
+    "CardRef": {
+      "pattern": "^(vault:V[0-9a-f]{32}|op://[^/?\\r\\n]+/[^/?\\r\\n]+)$",
+      "type": "string"
+    },
+    "ChangeId": {
+      "pattern": "^X[1-9][0-9]*$",
+      "type": "string"
+    },
+    "ChangeState": {
+      "enum": [
+        "queued",
+        "reviewing",
+        "ready",
+        "rebasing",
+        "ci",
+        "merging",
+        "merged",
+        "needs_rebase",
+        "ci_failed",
+        "refused",
+        "abandoned"
+      ],
+      "type": "string"
+    },
     "ChangeStateData": {
       "description": "`change.state`: every train state change.",
       "properties": {
         "changeId": {
-          "$ref": "defs.json#/$defs/ChangeId"
+          "$ref": "#/$defs/ChangeId"
         },
         "from": {
-          "$ref": "defs.json#/$defs/ChangeState"
+          "$ref": "#/$defs/ChangeState"
         },
         "prNumber": {
           "maximum": 9007199254740991,
@@ -120,13 +483,13 @@
           "type": "string"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "#/$defs/GitHubRepo"
         },
         "to": {
-          "$ref": "defs.json#/$defs/ChangeState"
+          "$ref": "#/$defs/ChangeState"
         },
         "workstreamId": {
-          "$ref": "defs.json#/$defs/WorkstreamId"
+          "$ref": "#/$defs/WorkstreamId"
         }
       },
       "required": [
@@ -138,20 +501,617 @@
       ],
       "type": "object"
     },
+    "ChartBlock": {
+      "description": "A line, bar or area chart: `x` labels along the bottom, one value per label in each series.",
+      "properties": {
+        "chart": {
+          "$ref": "#/$defs/ChartType"
+        },
+        "series": {
+          "items": {
+            "$ref": "#/$defs/ChartSeries"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "unit": {
+          "description": "The values' unit, e.g. \"min\", \"%\", \"PRs\".",
+          "maxLength": 20,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "x": {
+          "items": {
+            "maxLength": 40,
+            "pattern": "^[^\\r\\n]*$",
+            "type": "string"
+          },
+          "maxItems": 200,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "chart",
+        "title",
+        "x",
+        "series"
+      ],
+      "type": "object"
+    },
+    "ChartSeries": {
+      "properties": {
+        "name": {
+          "maxLength": 60,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "values": {
+          "description": "One per `x` label, in order.",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 200,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "values"
+      ],
+      "type": "object"
+    },
+    "ChartType": {
+      "enum": [
+        "line",
+        "bar",
+        "area"
+      ],
+      "type": "string"
+    },
+    "ChatAnswers": {
+      "description": "The person's message a lead bubble answers, set by the hub from the bubble's `[m12]` marker only when it isn't the\nperson's latest message before the reply: its id, to jump to, and its first line, to show without loading it.",
+      "properties": {
+        "by": {
+          "description": "Its writer's first name, only while more than one person has written in the chat.",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        },
+        "quote": {
+          "description": "The message's first line, without the quote of a bubble it replied to, cut short with \"…\".",
+          "maxLength": 200,
+          "type": "string"
+        }
+      },
+      "required": [
+        "messageId",
+        "quote"
+      ],
+      "type": "object"
+    },
+    "ChatAuthor": {
+      "oneOf": [
+        {
+          "enum": [
+            "human",
+            "lead"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "An agent or integration writing with its own key (`fleetd chat` with an agent key): input for the lead, never\nthe human. It approves nothing, answers nothing that is the human's, and leaves needs-you as it was.",
+          "type": "string"
+        },
+        {
+          "const": "system",
+          "description": "fleetd itself: one-line events (a PR merged, an agent started, a past order's state).",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "ChatBlock": {
+      "description": "One block: `v`, the block schema's version (`BLOCK_VERSION`), and its kind's fields. A kind or version a client\ndoesn't know shows as the part's text.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ChartBlock",
+          "properties": {
+            "kind": {
+              "const": "chart",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TableBlock",
+          "properties": {
+            "kind": {
+              "const": "table",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/DiffBlock",
+          "properties": {
+            "kind": {
+              "const": "diff",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/PrBlock",
+          "properties": {
+            "kind": {
+              "const": "pr",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AgentBlock",
+          "properties": {
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ChecklistBlock",
+          "properties": {
+            "kind": {
+              "const": "checklist",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AttachmentBlock",
+          "properties": {
+            "kind": {
+              "const": "image",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AttachmentBlock",
+          "properties": {
+            "kind": {
+              "const": "clip",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AttachmentBlock",
+          "description": "A file as a card (its name, type and size) the person opens or saves: one they sent, or one the lead or its\ntasks made and uploaded with `chat_file`.",
+          "properties": {
+            "kind": {
+              "const": "file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AskBlock",
+          "properties": {
+            "kind": {
+              "const": "ask",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/PreviewBlock",
+          "properties": {
+            "kind": {
+              "const": "preview",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "v": {
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "ChatClient": {
+      "description": "Where a human message was written.",
+      "oneOf": [
+        {
+          "const": "app",
+          "description": "The desktop app.",
+          "type": "string"
+        },
+        {
+          "const": "cli",
+          "description": "`fleetd chat`.",
+          "type": "string"
+        },
+        {
+          "const": "share",
+          "description": "The phone's share sheet: what another app shared, with the person's note.",
+          "type": "string"
+        },
+        {
+          "const": "shortcuts",
+          "description": "An iOS Shortcuts action (Send Message), run by the person or by one of their automations. Its text may hold\nwhat the shortcut pulled from elsewhere.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "ChatClosed": {
+      "description": "The order a lead reply's run closed, as the hub stamped the reply when the run ended: the order's whole time (its start\nto its close) and the agents its lead started, and the run itself (from the run before's end to its own), which the\nstamp opens.",
+      "properties": {
+        "agents": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ms": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "since": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "until": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "workstreamId": {
+          "$ref": "#/$defs/WorkstreamId"
+        }
+      },
+      "required": [
+        "agents",
+        "ms",
+        "since",
+        "until",
+        "workstreamId"
+      ],
+      "type": "object"
+    },
+    "ChatDelivery": {
+      "description": "How a human message reached the lead.",
+      "oneOf": [
+        {
+          "const": "turn",
+          "description": "The lead was idle: the message started its next turn.",
+          "type": "string"
+        },
+        {
+          "const": "steer",
+          "description": "The lead was mid-turn: it takes the message at its next step, as a steer.",
+          "type": "string"
+        },
+        {
+          "const": "now",
+          "description": "The lead was mid-turn and the human asked for now: its running step stopped for the message.",
+          "type": "string"
+        },
+        {
+          "const": "queued",
+          "description": "The lead is starting, or its machine is away: the message waits and goes in as soon as it can.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "ChatHistorySource": {
+      "description": "Where a history message came from, for messages from before the chat existed (a read model; nothing is moved or\ndestroyed). Absent on messages written in the chat.",
+      "oneOf": [
+        {
+          "const": "order",
+          "description": "An order's text as it was submitted.",
+          "type": "string"
+        },
+        {
+          "const": "note",
+          "description": "A person's note on an order.",
+          "type": "string"
+        },
+        {
+          "const": "steer",
+          "description": "A person's steer to the lead or one of its agents.",
+          "type": "string"
+        },
+        {
+          "const": "lead_message",
+          "description": "What the lead said in its own session.",
+          "type": "string"
+        },
+        {
+          "const": "order_outcome",
+          "description": "An order's outcome (done, stopped, failed) as a one-line event.",
+          "type": "string"
+        },
+        {
+          "const": "question",
+          "description": "A question the lead asked with the retired questions tool, and its answer.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "ChatItem": {
+      "description": "The two things a chat can't carry as plain text, shown inline in place of the message text.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SecretRequestItem",
+          "properties": {
+            "kind": {
+              "const": "secret_request",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/CommandApprovalItem",
+          "properties": {
+            "kind": {
+              "const": "command_approval",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ChatMessage": {
+      "properties": {
+        "answers": {
+          "$ref": "#/$defs/ChatAnswers",
+          "description": "A final lead message of one bubble (no `parts`): the person's message it answers (see `ChatAnswers`)."
+        },
+        "artifact": {
+          "$ref": "#/$defs/ArtifactPublished",
+          "description": "A system line \"Published …\": a lead or task published an artifact (`artifact_publish`); the app shows a\ncard that opens it."
+        },
+        "attachments": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AttachmentRef"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "author": {
+          "$ref": "#/$defs/ChatAuthor"
+        },
+        "by": {
+          "description": "The name of the key that wrote it: a person's device for a human message, the agent for an agent's.",
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "client": {
+          "$ref": "#/$defs/ChatClient",
+          "description": "A human message: where it was written."
+        },
+        "clientRequestId": {
+          "description": "A human message: the `clientRequestId` its `chat_send` carried, for the app's optimistic copy.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "closed": {
+          "$ref": "#/$defs/ChatClosed",
+          "description": "A lead reply whose run closed an order: its stamp, \"Done in 3m 10s · 3 agents\", kept with it."
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "delivery": {
+          "$ref": "#/$defs/ChatDelivery",
+          "description": "A human message: how it reached the lead."
+        },
+        "endsWait": {
+          "description": "A system line that ends the wait on the person's newest message: the lead ended its turn without replying to it, asked\nonce more and still silent, or the person stopped the lead.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "for": {
+          "$ref": "#/$defs/PersonRef",
+          "description": "A lead message or inline item: the person it is for, whose needs-you and phone it reaches (the order's starter,\nelse the person the lead was answering; an item of an order nobody started, the hub's owner). Absent: nobody in\nparticular."
+        },
+        "history": {
+          "$ref": "#/$defs/ChatHistorySource",
+          "description": "From before the chat: where this history message came from."
+        },
+        "item": {
+          "$ref": "#/$defs/ChatItem"
+        },
+        "lead": {
+          "$ref": "#/$defs/LeadText"
+        },
+        "memoryRefreshed": {
+          "$ref": "#/$defs/MemoryRefreshed",
+          "description": "A system line \"Memory refreshed: +a ~b −c\": what the nightly memory refresh changed, each change undone on its\nown or all together with `memory_undo`."
+        },
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        },
+        "nudge": {
+          "$ref": "#/$defs/ChatNudge",
+          "description": "The lead flagged it for the person's look (`nudge`)."
+        },
+        "parts": {
+          "description": "A final lead message of more than one bubble, or with a block: its bubbles in order. Absent: `text` is one\nbubble (and while a message streams).",
+          "items": {
+            "$ref": "#/$defs/ChatPart"
+          },
+          "maxItems": 24,
+          "minItems": 1,
+          "type": "array"
+        },
+        "person": {
+          "$ref": "#/$defs/PersonRef",
+          "description": "A human message: the person who wrote it. Absent from a hub before people."
+        },
+        "projectRef": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "remembered": {
+          "$ref": "#/$defs/RememberedItem",
+          "description": "A system line \"Remembered: …\" or \"Forgot: …\": what the lead's `remember` or `forget` wrote, which `memory_undo` takes back."
+        },
+        "replyTo": {
+          "$ref": "#/$defs/ChatReplyTo",
+          "description": "A human message: the bubble it answers."
+        },
+        "seq": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "setupChanged": {
+          "$ref": "#/$defs/SetupChanged",
+          "description": "A system line such as \"Added the repo api\": the lead changed its project's setup, which `project_setup_undo`\ntakes back."
+        },
+        "skillSaved": {
+          "$ref": "#/$defs/SkillSaved",
+          "description": "A system line \"Saved a skill: …\": a project's lead saved or changed one of its skills (`skill_save`); the app links it\nto the skill."
+        },
+        "skills": {
+          "description": "A human message: the skills it named with `$name`, which the lead's copy lists.",
+          "items": {
+            "$ref": "#/$defs/SkillName"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "state": {
+          "$ref": "#/$defs/ChatMessageState"
+        },
+        "text": {
+          "description": "Markdown. Empty while a streamed message has no text yet, and for an inline `item`.",
+          "maxLength": 100000,
+          "type": "string"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Set when the text was last appended to, or an item's state changed."
+        },
+        "vaultImport": {
+          "$ref": "#/$defs/VaultImportCard",
+          "description": "A system line with an import card: a lead proposed importing items from 1Password into the vault\n(`vault_import_propose`); the person answers with `vault_import`."
+        },
+        "waitingOn": {
+          "$ref": "#/$defs/MachineId",
+          "description": "A person's message the lead's machine may already have, still without word of it a day after it was sent: the\nmachine it waits on to come back online. Gone once it is delivered."
+        },
+        "worktreesKept": {
+          "$ref": "#/$defs/WorktreesKept",
+          "description": "A system line \"Cleanup kept 6 worktrees with unsaved work\": the worktrees one nightly cleanup kept for work only\nthey hold."
+        }
+      },
+      "required": [
+        "messageId",
+        "projectRef",
+        "seq",
+        "author",
+        "text",
+        "createdAt",
+        "state"
+      ],
+      "type": "object"
+    },
     "ChatMessageEventData": {
       "description": "`chat.message` data: on each new message, and again when a streamed message is final or an inline item changes\nstate. `message` is the whole message when it fits the event's 2 KB; otherwise read it with `chat_history`\n(`after: seq - 1`, `limit: 1`).",
       "properties": {
         "author": {
-          "$ref": "defs.json#/$defs/ChatAuthor"
+          "$ref": "#/$defs/ChatAuthor"
         },
         "message": {
-          "$ref": "defs.json#/$defs/ChatMessage"
+          "$ref": "#/$defs/ChatMessage"
         },
         "messageId": {
-          "$ref": "defs.json#/$defs/ChatMessageId"
+          "$ref": "#/$defs/ChatMessageId"
         },
         "projectRef": {
-          "$ref": "defs.json#/$defs/ProjectRef"
+          "$ref": "#/$defs/ProjectRef"
         },
         "seq": {
           "maximum": 9007199254740991,
@@ -159,7 +1119,7 @@
           "type": "integer"
         },
         "state": {
-          "$ref": "defs.json#/$defs/ChatMessageState"
+          "$ref": "#/$defs/ChatMessageState"
         }
       },
       "required": [
@@ -171,20 +1131,24 @@
       ],
       "type": "object"
     },
+    "ChatMessageId": {
+      "pattern": "^m[1-9][0-9]*$",
+      "type": "string"
+    },
     "ChatMessagePinsEventData": {
       "description": "`chat.message_pins`: a message of a bot's chat was pinned or unpinned. chat_message_pins reads the list.",
       "properties": {
         "by": {
-          "$ref": "defs.json#/$defs/PersonRef"
+          "$ref": "#/$defs/PersonRef"
         },
         "messageId": {
-          "$ref": "defs.json#/$defs/ChatMessageId"
+          "$ref": "#/$defs/ChatMessageId"
         },
         "pinned": {
           "type": "boolean"
         },
         "projectRef": {
-          "$ref": "defs.json#/$defs/ProjectRef"
+          "$ref": "#/$defs/ProjectRef"
         }
       },
       "required": [
@@ -195,11 +1159,157 @@
       ],
       "type": "object"
     },
+    "ChatMessageState": {
+      "oneOf": [
+        {
+          "enum": [
+            "final"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "streaming",
+          "description": "The lead is still writing it: `chat_delta` frames append to its text until it is `final`.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "ChatNudge": {
+      "description": "A message worth the person's look: a showcase, something to try, a risk. It waits, below what the lead waits on\nyou for, until the person has seen the message or dismissed it, and for a day at most. In the app only: it sends\nno notification.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "cleared": {
+          "$ref": "#/$defs/ChatNudgeCleared",
+          "description": "Why it no longer waits; absent while it does (or once a day has passed)."
+        },
+        "reason": {
+          "description": "What to look at, in a few words: \"the Machines page redesign\".",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ChatNudgeCleared": {
+      "oneOf": [
+        {
+          "enum": [
+            "dismissed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "seen",
+          "description": "The person has seen the message: scrolled into view, or opened with Show.",
+          "type": "string"
+        },
+        {
+          "const": "replaced",
+          "description": "A newer nudge of its kind took its place past [`CHAT_NUDGES_MAX`].",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "A day passed unseen.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "ChatOpenItem": {
+      "description": "An inline item that waits on the human: which message, and what it asks for.",
+      "properties": {
+        "for": {
+          "$ref": "#/$defs/PersonId",
+          "description": "The person it waits on (its message's `for`); absent: anyone."
+        },
+        "kind": {
+          "$ref": "#/$defs/ChatOpenItemKind"
+        },
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        }
+      },
+      "required": [
+        "messageId",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ChatOpenItemKind": {
+      "description": "`ChatItem`'s kind, or `memory_hold`: a bot memory line held for an admin's OK, one per owner or admin.",
+      "enum": [
+        "secret_request",
+        "command_approval",
+        "memory_hold"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "ChatOpenNudge": {
+      "description": "A nudge still waiting, in a chat state: its message, and what to look at.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        },
+        "reason": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "messageId",
+        "reason",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ChatPart": {
+      "description": "One bubble of a lead message: `text.slice(start, end)` (UTF-16 offsets, like `ChatDelta.offset`), shown as\nmarkdown, or as `block` when it has one (the slice is then the block's fence, its readable fallback).",
+      "properties": {
+        "answers": {
+          "$ref": "#/$defs/ChatAnswers",
+          "description": "The person's message this bubble answers (see `ChatAnswers`)."
+        },
+        "block": {
+          "$ref": "#/$defs/ChatBlock"
+        },
+        "end": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
     "ChatPinsData": {
       "description": "`chat.pins`: whose pinned chats changed.",
       "properties": {
         "personId": {
-          "$ref": "defs.json#/$defs/PersonId"
+          "$ref": "#/$defs/PersonId"
         }
       },
       "required": [
@@ -207,15 +1317,107 @@
       ],
       "type": "object"
     },
+    "ChatReplyTo": {
+      "description": "The bubble a human message answers: a lead message and the bubble's place in it, as `parts` counts (0 for a\nmessage of one bubble). The lead reads that bubble whole over the reply, and when it was written.",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        },
+        "part": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "messageId",
+        "part"
+      ],
+      "type": "object"
+    },
+    "ChatRequestId": {
+      "pattern": "^Q[1-9][0-9]*$",
+      "type": "string"
+    },
     "ChatSectionsData": {
       "description": "`chat.sections`: whose sections of chats changed.",
       "properties": {
         "personId": {
-          "$ref": "defs.json#/$defs/PersonId"
+          "$ref": "#/$defs/PersonId"
         }
       },
       "required": [
         "personId"
+      ],
+      "type": "object"
+    },
+    "ChatStatusLine": {
+      "description": "A bot's status line, as its lead last wrote it (`checklist`'s `status`): where things stand, in one short line.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "line": {
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "line",
+        "at"
+      ],
+      "type": "object"
+    },
+    "CheckerNote": {
+      "description": "What a project's approval checker said of an action it didn't let through.",
+      "properties": {
+        "reason": {
+          "description": "Its reason, in one line. A checker that failed or answered nothing readable says so here.",
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/CheckerVerdict"
+        }
+      },
+      "required": [
+        "verdict",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "CheckerVerdict": {
+      "description": "The checker's verdict on a risky action: go runs it, ask brings the person's card, block refuses it.",
+      "enum": [
+        "go",
+        "ask",
+        "block"
+      ],
+      "type": "string"
+    },
+    "ChecklistBlock": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ChecklistItem"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "items"
       ],
       "type": "object"
     },
@@ -232,11 +1434,11 @@
           "type": "integer"
         },
         "person": {
-          "$ref": "defs.json#/$defs/PersonRef",
+          "$ref": "#/$defs/PersonRef",
           "description": "The person who changed it (`checklist_remove`); absent when the lead did."
         },
         "projectRef": {
-          "$ref": "defs.json#/$defs/ProjectRef"
+          "$ref": "#/$defs/ProjectRef"
         },
         "total": {
           "maximum": 9007199254740991,
@@ -249,6 +1451,48 @@
         "done",
         "total",
         "by"
+      ],
+      "type": "object"
+    },
+    "ChecklistItem": {
+      "properties": {
+        "done": {
+          "type": "boolean"
+        },
+        "text": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "done"
+      ],
+      "type": "object"
+    },
+    "CiInfo": {
+      "description": "CI the repository runs.",
+      "properties": {
+        "requiredChecks": {
+          "description": "Status checks the default branch requires, from branch protection and rulesets.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "workflows": {
+          "description": "Active GitHub Actions workflows by name (from `.github/workflows` on a checkout without GitHub access).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "workflows",
+        "requiredChecks"
       ],
       "type": "object"
     },
@@ -265,7 +1509,7 @@
           "type": "array"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "#/$defs/GitHubRepo"
         },
         "sha": {
           "type": "string"
@@ -299,6 +1543,87 @@
         }
       ],
       "x-open": true
+    },
+    "ClaimId": {
+      "pattern": "^C[1-9][0-9]*$",
+      "type": "string"
+    },
+    "ClaimOwnerKind": {
+      "oneOf": [
+        {
+          "const": "human_session",
+          "description": "A person's own session (Claude Code over MCP, or the CLI).",
+          "type": "string"
+        },
+        {
+          "const": "agent_key",
+          "description": "Anything else holding an agent key.",
+          "type": "string"
+        },
+        {
+          "const": "lead",
+          "description": "A project's lead, holding work in reserve.",
+          "type": "string"
+        }
+      ]
+    },
+    "ClaimState": {
+      "oneOf": [
+        {
+          "enum": [
+            "active"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "landed",
+          "description": "Its work reached the base.",
+          "type": "string"
+        },
+        {
+          "const": "released",
+          "description": "Its owner dropped it.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "Not renewed for `CLAIM_TTL_MS`.",
+          "type": "string"
+        }
+      ]
+    },
+    "ClaudeAccount": {
+      "description": "The account a session runs on, as a launch names it. The node resolves it from the secrets it holds: `hub` is\nthe hub's API key (`ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` with an endpoint), `person` that person's\nsubscription (`CLAUDE_CODE_OAUTH_TOKEN`).",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "hub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "person",
+              "type": "string"
+            },
+            "personId": {
+              "$ref": "#/$defs/PersonId"
+            }
+          },
+          "required": [
+            "kind",
+            "personId"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ClonePhase": {
       "oneOf": [
@@ -356,7 +1681,7 @@
           "$ref": "#/$defs/ClonePhase"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "#/$defs/GitHubRepo"
         }
       },
       "required": [
@@ -366,11 +1691,193 @@
       ],
       "type": "object"
     },
+    "CommandApprovalItem": {
+      "description": "A risky command (prod write, spend, delete, credential use), a session's permission prompt, a purchase or a secure\ninput waits for the human: exactly what it would do, then Approve or Deny. Answered with `approval_answer`, naming\n`requestId`. Exactly one of `gated`, `permission`, `purchase` and `secureInput`.",
+      "properties": {
+        "answeredAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "by": {
+          "description": "The key name of the person who answered.",
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "exitCode": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "finishedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Once it ran or failed: when the result came back."
+        },
+        "gated": {
+          "$ref": "#/$defs/GatedRunSpec",
+          "description": "A gated command: exactly what runs once approved."
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId",
+          "description": "Where it runs, or the machine of the session that asks."
+        },
+        "note": {
+          "description": "Why it is open again (\"not run: the node was offline when approved\"), or why it failed without running.",
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "outputTail": {
+          "description": "The end of the output, once it ran.",
+          "maxLength": 2000,
+          "type": "string"
+        },
+        "permission": {
+          "$ref": "#/$defs/ToolPermission",
+          "description": "A session's permission prompt: the tool and what it would do. Boxed: with its input it is large beside the\nitem's other fields, and every chat item would carry its size."
+        },
+        "purchase": {
+          "$ref": "#/$defs/Purchase",
+          "description": "A project's purchase (purchase_request): the shop, the total, what it buys and the card. Approved, the project's node\nfills the card into that checkout once. Boxed, as `permission` is."
+        },
+        "requestId": {
+          "$ref": "#/$defs/ChatRequestId"
+        },
+        "secureInput": {
+          "$ref": "#/$defs/SecureInput",
+          "description": "A project's secure input from a 1Password field: approved, its node fills that field once."
+        },
+        "state": {
+          "$ref": "#/$defs/CommandApprovalState"
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "state"
+      ],
+      "type": "object"
+    },
+    "CommandApprovalState": {
+      "oneOf": [
+        {
+          "enum": [
+            "open",
+            "approved",
+            "denied"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "ran",
+          "description": "Approved and run: see `exitCode` and `outputTail`.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Approved, and the node could not run it.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "CommitSha": {
+      "description": "Full lowercase hex commit SHA, 40 or 64 characters",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+      "type": "string"
+    },
+    "Currency": {
+      "pattern": "^[A-Z]{3}$",
+      "type": "string"
+    },
+    "DecisionKey": {
+      "description": "Lowercase dotted slug, [a-z0-9]+(.[a-z0-9_-]+)*, at most 80",
+      "pattern": "^[a-z0-9]+(\\.[a-z0-9_-]+)*$",
+      "type": "string"
+    },
+    "DeliveredHow": {
+      "description": "How a delivered steer was taken in.",
+      "oneOf": [
+        {
+          "const": "turn",
+          "description": "It started a turn while the agent was idle.",
+          "type": "string"
+        },
+        {
+          "const": "boundary",
+          "description": "After the running tool returned.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "⌘Enter stopped the running step (`stoppedTool` names it).",
+          "type": "string"
+        },
+        {
+          "const": "joined",
+          "description": "An older claude merged it into the running turn; the ack rule catches a miss.",
+          "type": "string"
+        }
+      ]
+    },
+    "DiffBlock": {
+      "description": "Changes to show: the files with their hunks, or a PR whose diff the client reads. Exactly one of the two.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/DiffFile"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "pr": {
+          "$ref": "#/$defs/PrBlock"
+        },
+        "title": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "DiffFile": {
+      "properties": {
+        "hunks": {
+          "description": "Unified-diff hunks, each from its `@@` line.",
+          "items": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "path": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "hunks"
+      ],
+      "type": "object"
+    },
+    "EnvName": {
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+      "type": "string"
+    },
     "FetchFailedData": {
       "description": "`project.fetch_failed` data: the start that found the remote unfetchable.",
       "properties": {
         "base": {
-          "$ref": "defs.json#/$defs/WorktreeBase"
+          "$ref": "#/$defs/WorktreeBase"
         },
         "fix": {
           "description": "A command for a person to run, e.g. \"gh auth login\".",
@@ -381,10 +1888,10 @@
           "type": "string"
         },
         "projectRef": {
-          "$ref": "defs.json#/$defs/ProjectRef"
+          "$ref": "#/$defs/ProjectRef"
         },
         "taskId": {
-          "$ref": "defs.json#/$defs/TaskId"
+          "$ref": "#/$defs/TaskId"
         }
       },
       "required": [
@@ -394,6 +1901,63 @@
         "message"
       ],
       "type": "object"
+    },
+    "GatedClass": {
+      "enum": [
+        "irreversible",
+        "money",
+        "credential"
+      ],
+      "type": "string"
+    },
+    "GatedRunSpec": {
+      "description": "Stored with the approval and never changed: the human approves exactly these bytes.",
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "class": {
+          "$ref": "#/$defs/GatedClass"
+        },
+        "cwd": {
+          "pattern": "^/",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        "secretEnv": {
+          "items": {
+            "$ref": "#/$defs/SecretEnvEntry"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "timeoutSec": {
+          "maximum": 14400,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "argv",
+        "class",
+        "reason",
+        "timeoutSec"
+      ],
+      "type": "object"
+    },
+    "GitHubRepo": {
+      "description": "GitHub repository as owner/name",
+      "pattern": "^([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})$",
+      "type": "string"
     },
     "HubEventData": {
       "properties": {
@@ -437,7 +2001,7 @@
           "$ref": "#/$defs/ChatSectionsData"
         },
         "chat.waiting": {
-          "$ref": "defs.json#/$defs/ProjectChatState"
+          "$ref": "#/$defs/ProjectChatState"
         },
         "checklist.changed": {
           "$ref": "#/$defs/ChecklistChangedData"
@@ -446,7 +2010,7 @@
           "$ref": "#/$defs/CiMainData"
         },
         "hub.update": {
-          "$ref": "defs.json#/$defs/HubUpdateData"
+          "$ref": "#/$defs/HubUpdateData"
         },
         "machine.guard": {
           "$ref": "#/$defs/MachineGuardData"
@@ -662,17 +2226,234 @@
       ],
       "type": "object"
     },
+    "HubUpdateData": {
+      "description": "What an update looks like from the hub row: the `hub.update` event's data, sent whenever its state or a machine's\nchanges, and the app snapshot's `update`, so an app that reconnects after the hub's restart reads it at once. The\nupdate going on, or the last one; hub_update_status reads it in full.",
+      "properties": {
+        "auto": {
+          "description": "Started by itself (automatic updates). Absent otherwise.",
+          "type": "boolean"
+        },
+        "finishedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When every part had its result; absent while `updating`."
+        },
+        "from": {
+          "description": "The build the hub ran when the update started.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "hub": {
+          "$ref": "#/$defs/UpdateState",
+          "description": "The hub's own part: `restarting` while the hub restarts onto the new build (the apps' sockets close with\n`APP_CLOSE_RESTART`, 1001), `done` once it runs it."
+        },
+        "machines": {
+          "description": "Each machine's node, by name: `restarting` while it restarts, `done` once it is back on the new build.",
+          "items": {
+            "$ref": "#/$defs/HubUpdateMachine"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "message": {
+          "description": "With `failed` or `put_back`: what happened, in one sentence (the hub's, or the machine's that missed the build).",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "moreMachines": {
+          "description": "Machines past `machines`, not named here.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "description": "The run's id, as hub_update_status names it.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "startedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "state": {
+          "$ref": "#/$defs/HubUpdatePhase"
+        },
+        "to": {
+          "description": "The build it updates to; absent until the hub read the channel.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "state",
+        "hub",
+        "from",
+        "startedAt",
+        "machines"
+      ],
+      "type": "object"
+    },
+    "HubUpdateMachine": {
+      "description": "One machine's node in [`HubUpdateData`].",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/UpdateState"
+        }
+      },
+      "required": [
+        "machineId",
+        "name",
+        "state"
+      ],
+      "type": "object"
+    },
+    "HubUpdatePhase": {
+      "description": "An update as the hub row says it.",
+      "oneOf": [
+        {
+          "const": "updating",
+          "description": "Going on: the hub or its machines download, restart or come back. \"Updating…\"",
+          "type": "string"
+        },
+        {
+          "const": "updated",
+          "description": "Finished, and the hub or a machine moved to `to` (\"Updated\"); a machine that didn't says so in `machines`.",
+          "type": "string"
+        },
+        {
+          "const": "put_back",
+          "description": "The hub didn't come up healthy on `to`, so its previous build was put back. \"Put back\"",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Nothing changed: the hub didn't update (the download, the checksum or the install failed), or it already ran\n`to` and a machine behind it didn't get it. `message` says why.",
+          "type": "string"
+        },
+        {
+          "const": "current",
+          "description": "Finished with nothing to do: the hub and every machine online already ran `to`.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "InviteId": {
+      "pattern": "^inv_[a-z2-7]{8}$",
+      "type": "string"
+    },
+    "KeptWorktree": {
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId",
+          "description": "The machine it is on."
+        },
+        "path": {
+          "description": "Where it is on that machine.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its task's title.",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "unsaved": {
+          "description": "What only it holds: \"uncommitted changes\", \"2 unpushed commits\".",
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "unsaved",
+        "machineId",
+        "path"
+      ],
+      "type": "object"
+    },
+    "LandingRoute": {
+      "description": "How a commit reached a base branch.",
+      "oneOf": [
+        {
+          "const": "train",
+          "description": "Merged by fleetd's merge train.",
+          "type": "string"
+        },
+        {
+          "const": "pr_outside",
+          "description": "A PR or merge request merged outside the train.",
+          "type": "string"
+        },
+        {
+          "const": "direct_push",
+          "description": "Pushed straight to the base.",
+          "type": "string"
+        }
+      ]
+    },
+    "LeadText": {
+      "description": "An agent message one bot's lead texted another's (`project_message`). The receiver's copy has `by` as the bot that\nsent it; the sender's own copy names the bot it went to in `to`. Never the person's word.",
+      "properties": {
+        "handle": {
+          "$ref": "#/$defs/AskHandle",
+          "description": "The message's handle, which a reply answers."
+        },
+        "reply": {
+          "$ref": "#/$defs/AskHandle",
+          "description": "The handle it answers. Absent: it starts an exchange."
+        },
+        "to": {
+          "description": "The sender's copy: the bot it went to.",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "handle"
+      ],
+      "type": "object"
+    },
+    "MachineAddRunId": {
+      "pattern": "^M[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "MachineAddState": {
+      "enum": [
+        "running",
+        "done",
+        "failed"
+      ],
+      "type": "string"
+    },
     "MachineAddStepData": {
       "description": "`machine_add.step`'s data: a run started, moved a step or ended. machine_add_status reads the rest.",
       "properties": {
         "machineId": {
-          "$ref": "defs.json#/$defs/MachineId"
+          "$ref": "#/$defs/MachineId"
         },
         "runId": {
-          "$ref": "defs.json#/$defs/MachineAddRunId"
+          "$ref": "#/$defs/MachineAddRunId"
         },
         "state": {
-          "$ref": "defs.json#/$defs/MachineAddState"
+          "$ref": "#/$defs/MachineAddState"
         }
       },
       "required": [
@@ -695,6 +2476,11 @@
       ],
       "type": "object"
     },
+    "MachineId": {
+      "description": "Machine slug, [a-z0-9-]{1,32}",
+      "pattern": "^[a-z0-9-]{1,32}$",
+      "type": "string"
+    },
     "MachineSleptData": {
       "description": "`machine.slept`: epoch milliseconds.",
       "properties": {
@@ -710,6 +2496,156 @@
       "required": [
         "fromMs",
         "toMs"
+      ],
+      "type": "object"
+    },
+    "McpServerName": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "McpToolName": {
+      "pattern": "^[A-Za-z0-9_.:/-]{1,128}$",
+      "type": "string"
+    },
+    "MemoryHold": {
+      "description": "Waiting for an admin, kept by one, or not kept.",
+      "enum": [
+        "waiting",
+        "kept",
+        "dropped"
+      ],
+      "type": "string"
+    },
+    "MemoryRefreshed": {
+      "description": "What a nightly memory refresh changed, as one line in the project's chat: each change with its own Undo, and Undo\nall. Posted only when something changed.",
+      "properties": {
+        "items": {
+          "description": "In the order the refresh made them; the first [`REFRESHED_LISTED`] when it made more.",
+          "items": {
+            "$ref": "#/$defs/RememberedItem"
+          },
+          "maxItems": 200,
+          "minItems": 1,
+          "type": "array"
+        },
+        "total": {
+          "description": "Every change it made, when that is more than `items` lists. Undo all takes them all back.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "undone": {
+          "description": "How many of all its changes are undone, when any is: those past `items` too, which the line doesn't show.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
+    "MemoryScope": {
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "The person's own memory: how they work across every project. One shared `user.md` on a hub from before\npeople.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "This project's `MEMORY.md`, or one of its topic files.",
+          "type": "string"
+        }
+      ]
+    },
+    "MemoryTopic": {
+      "description": "Lowercase slug, [a-z0-9][a-z0-9-]{0,47}, other than memory",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,47}$",
+      "type": "string"
+    },
+    "MergeRules": {
+      "description": "How the default branch may be merged into.",
+      "properties": {
+        "protected": {
+          "description": "Branch protection or an active ruleset applies to the default branch.",
+          "type": "boolean"
+        },
+        "requiredReviews": {
+          "description": "Approving reviews a pull request needs.",
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rulesets": {
+          "description": "Active rulesets that apply to the default branch, by name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "squashAllowed": {
+          "description": "Absent when gh could not read the repository settings.",
+          "type": "boolean"
+        },
+        "strict": {
+          "description": "Pull requests must be up to date with the base before merging.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "protected",
+        "rulesets"
+      ],
+      "type": "object"
+    },
+    "OpItemReference": {
+      "pattern": "^op://[^/?\\r\\n]+/[^/?\\r\\n]+$",
+      "type": "string"
+    },
+    "OpReference": {
+      "pattern": "^op://[^/?\\r\\n]+/[^/?\\r\\n]+(/[^/?\\r\\n]+){1,2}(\\?attribute=[a-z]+)?$",
+      "type": "string"
+    },
+    "ParkedCounts": {
+      "properties": {
+        "leads": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tasks": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "leads",
+        "tasks"
+      ],
+      "type": "object"
+    },
+    "PaymentCard": {
+      "description": "The card a project pays with: a vault card, or a Credit Card item in its person's 1Password. Only the reference is\nkept.",
+      "properties": {
+        "brand": {
+          "$ref": "#/$defs/CardBrand"
+        },
+        "label": {
+          "description": "A vault card's label, brand and last four digits, as the hub reads them: `Visa (Personal)`, `visa`, `4242`.",
+          "type": "string"
+        },
+        "last4": {
+          "$ref": "#/$defs/CardLast4"
+        },
+        "ref": {
+          "$ref": "#/$defs/CardRef"
+        }
+      },
+      "required": [
+        "ref"
       ],
       "type": "object"
     },
@@ -744,26 +2680,98 @@
       "description": "`people.changed`.",
       "properties": {
         "by": {
-          "$ref": "defs.json#/$defs/PersonRef",
+          "$ref": "#/$defs/PersonRef",
           "description": "Who made the change; absent for the hub machine's own CLI and for a device joining."
         },
         "change": {
           "$ref": "#/$defs/PeopleChange"
         },
         "inviteId": {
-          "$ref": "defs.json#/$defs/InviteId"
+          "$ref": "#/$defs/InviteId"
         },
         "keyId": {
           "type": "string"
         },
         "person": {
-          "$ref": "defs.json#/$defs/PersonRef",
+          "$ref": "#/$defs/PersonRef",
           "description": "Whom it is about."
         }
       },
       "required": [
         "change",
         "person"
+      ],
+      "type": "object"
+    },
+    "PersonId": {
+      "pattern": "^p_[a-z2-7]{8}$",
+      "type": "string"
+    },
+    "PersonRef": {
+      "description": "Who did something, with their name at the time: on chat messages, approvals, secrets, decisions and checklist\nchanges.",
+      "properties": {
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "personId": {
+          "$ref": "#/$defs/PersonId"
+        }
+      },
+      "required": [
+        "personId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "PrBlock": {
+      "description": "A pull request: the client fills in its live state (title, checks, review, merged) from the hub.",
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "#/$defs/GitHubRepo"
+        },
+        "title": {
+          "description": "Shown until the live title is known.",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "number"
+      ],
+      "type": "object"
+    },
+    "PreviewBlock": {
+      "description": "A share link's card in chat: \"Open preview\". The app asks for its address (`share_link_open`); none is in the block.",
+      "properties": {
+        "label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[a-z0-9]{12}$",
+          "type": "string"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name"
       ],
       "type": "object"
     },
@@ -776,7 +2784,7 @@
           "type": "string"
         },
         "code": {
-          "$ref": "defs.json#/$defs/ProjectProblemCode"
+          "$ref": "#/$defs/ProjectProblemCode"
         },
         "fix": {
           "type": "string"
@@ -788,7 +2796,7 @@
           "type": "string"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "#/$defs/GitHubRepo"
         }
       },
       "required": [
@@ -813,7 +2821,7 @@
           "type": "boolean"
         },
         "inspect": {
-          "$ref": "defs.json#/$defs/ProjectInspect",
+          "$ref": "#/$defs/ProjectInspect",
           "description": "Long lists are cut so the event fits the log's 2 KB of data; `project_add` with `dryRun` returns them whole."
         },
         "intro": {
@@ -835,6 +2843,188 @@
       ],
       "type": "object"
     },
+    "ProjectChatState": {
+      "description": "One chat's state, for the sidebar and the status row.",
+      "properties": {
+        "lastMessageAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "lastSeq": {
+          "description": "The newest message's `seq`; 0 for an empty chat.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "leadAsleep": {
+          "description": "The lead's computer is asleep (fleetd cloud): the next message starts it before the lead reads it. Absent: awake,\nor a hub whose leads never sleep.",
+          "type": "boolean"
+        },
+        "leadIdleAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the lead's latest turn ended, while it isn't mid-turn, on the hub's clock; the epoch when none is kept (no turn\nyet, or one past the event log's retention). A person's message from before it was in the chat when a turn ended,\nanswered or not (a quiet turn). Absent: mid-turn, or an older hub."
+        },
+        "leadWorking": {
+          "description": "The lead is mid-turn.",
+          "type": "boolean"
+        },
+        "needsYou": {
+          "description": "The lead's last message waits for a human reply, or an inline item is open.",
+          "type": "boolean"
+        },
+        "needsYouFor": {
+          "description": "Who what waits is for, when `needsYou`: each open item's and each unanswered question's person. Absent: it waits on\neveryone (something with no `for`, or an older hub).",
+          "items": {
+            "$ref": "#/$defs/PersonId"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "nudges": {
+          "description": "The nudges still waiting to be seen, oldest first: what the app shows as \"N to look at\". Absent when none is.",
+          "items": {
+            "$ref": "#/$defs/ChatOpenNudge"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "type": "array"
+        },
+        "openItems": {
+          "description": "The inline items still open, oldest first, however far back: the chat may not have their page loaded. Absent\nwhen none is (and from older hubs).",
+          "items": {
+            "$ref": "#/$defs/ChatOpenItem"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "projectRef": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "status": {
+          "$ref": "#/$defs/ChatStatusLine",
+          "description": "Where things stand, in the lead's own short line (`checklist`'s `status`): what the sidebar and the phone's chat list show\nunder the bot's name. Absent: none written, a person wrote since, or an older hub."
+        }
+      },
+      "required": [
+        "projectRef",
+        "needsYou",
+        "leadWorking",
+        "lastSeq"
+      ],
+      "type": "object"
+    },
+    "ProjectId": {
+      "type": "string"
+    },
+    "ProjectInspect": {
+      "description": "What a project's checkout or repository says: the default branch, CI and merge rules, and one line on what the lead will need.",
+      "properties": {
+        "ci": {
+          "$ref": "#/$defs/CiInfo"
+        },
+        "defaultBranch": {
+          "type": "string"
+        },
+        "leadNeeds": {
+          "description": "One line for a person, e.g. \"no CI found: the merge train merges its PRs on their review alone until the repo has CI\".",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "merge": {
+          "$ref": "#/$defs/MergeRules"
+        },
+        "notes": {
+          "description": "What could not be read, e.g. \"branch rules need admin access on acme/storefront\".",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "repo": {
+          "$ref": "#/$defs/GitHubRepo",
+          "description": "Absent for a checkout without a GitHub remote."
+        }
+      },
+      "required": [
+        "ci",
+        "merge",
+        "leadNeeds",
+        "notes"
+      ],
+      "type": "object"
+    },
+    "ProjectProblemCode": {
+      "oneOf": [
+        {
+          "enum": [
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "machine_offline",
+          "description": "The machine's node is not connected.",
+          "type": "string"
+        },
+        {
+          "const": "no_worker",
+          "description": "No connected machine runs agents.",
+          "type": "string"
+        },
+        {
+          "const": "gh_unavailable",
+          "description": "gh is missing or logged out where it ran.",
+          "type": "string"
+        },
+        {
+          "const": "gh_no_access",
+          "description": "gh is logged in but cannot see the repository (private, renamed, or a typo).",
+          "type": "string"
+        },
+        {
+          "const": "path_missing",
+          "description": "The path does not exist on the machine.",
+          "type": "string"
+        },
+        {
+          "const": "not_a_git_repo",
+          "description": "The path exists but is not a git checkout.",
+          "type": "string"
+        },
+        {
+          "const": "dest_exists",
+          "description": "The clone destination exists. `CloneTarget.sameRemote` says whether it is already this repository.",
+          "type": "string"
+        },
+        {
+          "const": "clone_failed",
+          "description": "git clone failed; the message is git's own last line.",
+          "type": "string"
+        },
+        {
+          "const": "node_too_old",
+          "description": "The machine's node is older than this hub and cannot do this.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectRef": {
+      "description": "A project: a workspace with a lead and its own directory, on its home machine, where the lead runs. Its\n`projectId` is the node's id for that directory, so the ref also addresses the files; the directory may be a git\nrepo or a plain folder. A project holds zero or more repos (`ProjectRepo`), each in a node directory of its\nown or in the project's.",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "machineId",
+        "projectId"
+      ],
+      "type": "object"
+    },
     "PromptChangedData": {
       "description": "`prompt.changed`.",
       "properties": {
@@ -842,14 +3032,14 @@
           "type": "string"
         },
         "projectRef": {
-          "$ref": "defs.json#/$defs/ProjectRef"
+          "$ref": "#/$defs/ProjectRef"
         },
         "ref": {
           "description": "Absent on a reset.",
           "type": "string"
         },
         "scope": {
-          "$ref": "defs.json#/$defs/PromptScope"
+          "$ref": "#/$defs/PromptScope"
         },
         "warnings": {
           "description": "The warnings' codes.",
@@ -865,6 +3055,117 @@
       ],
       "type": "object"
     },
+    "PromptScope": {
+      "description": "Which text is meant: the one shipped in the binary, the hub-wide override, or one project's override.",
+      "enum": [
+        "default",
+        "global",
+        "project"
+      ],
+      "type": "string"
+    },
+    "Purchase": {
+      "description": "A purchase as its request keeps it: what the person approves.",
+      "properties": {
+        "card": {
+          "$ref": "#/$defs/PaymentCard",
+          "description": "The project's card when it asked."
+        },
+        "filledAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When its card was filled into the checkout; absent until then. A purchase fills once."
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/PurchaseItem"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/BrowserSessionId",
+          "description": "The browser session that asked, the one its fill is for."
+        },
+        "shop": {
+          "$ref": "#/$defs/PurchaseShop"
+        },
+        "total": {
+          "$ref": "#/$defs/PurchaseTotal"
+        }
+      },
+      "required": [
+        "shop",
+        "total",
+        "items",
+        "card",
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "PurchaseItem": {
+      "description": "One thing in the basket.",
+      "properties": {
+        "amount": {
+          "$ref": "#/$defs/Amount",
+          "description": "Its price in the total's currency, when the checkout shows one."
+        },
+        "name": {
+          "description": "What it is, as the checkout names it: `Double room, 12-14 Nov, 2 nights`.",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "quantity": {
+          "description": "How many; absent: 1.",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "PurchaseShop": {
+      "description": "The shop the lead buys from.",
+      "properties": {
+        "domain": {
+          "$ref": "#/$defs/ShopDomain",
+          "description": "The checkout page's host: `shop.example.com`. The card fills only on it (and its subdomains) and in its\npayment provider's frames."
+        },
+        "name": {
+          "description": "Its name, as the shop calls itself: `Hotel Adlon`.",
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain",
+        "name"
+      ],
+      "type": "object"
+    },
+    "PurchaseTotal": {
+      "description": "The total the checkout shows, with everything in it (taxes, fees, shipping).",
+      "properties": {
+        "amount": {
+          "$ref": "#/$defs/Amount"
+        },
+        "currency": {
+          "$ref": "#/$defs/Currency"
+        }
+      },
+      "required": [
+        "amount",
+        "currency"
+      ],
+      "type": "object"
+    },
     "RecoveryPausedData": {
       "description": "`machine.recovery_paused`.",
       "properties": {
@@ -875,12 +3176,12 @@
         "taskIds": {
           "description": "The agents whose deaths opened it, oldest first.",
           "items": {
-            "$ref": "defs.json#/$defs/TaskId"
+            "$ref": "#/$defs/TaskId"
           },
           "type": "array"
         },
         "until": {
-          "$ref": "defs.json#/$defs/Timestamp",
+          "$ref": "#/$defs/Timestamp",
           "description": "When it closes if nothing else dies there; an agent there completing closes it sooner."
         }
       },
@@ -888,6 +3189,65 @@
         "paused"
       ],
       "type": "object"
+    },
+    "RememberedItem": {
+      "description": "What a `remember` or `forget` call wrote, as a line in the project's chat. Undone with `memory_undo`.",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/PersonRef",
+          "description": "A bot's line: who taught it, the person the lead's turn was for or whose edit wrote it. Absent: the lead's own,\na line in user scope, or one from an older workspace."
+        },
+        "forgotten": {
+          "description": "`forget` removed `text`; Undo puts it back.",
+          "type": "boolean"
+        },
+        "hold": {
+          "$ref": "#/$defs/MemoryHold",
+          "description": "A bot's change held for an admin's OK, as it loosens what asks or merges: waiting (nothing written yet), kept by an\nadmin (written), or dropped. Absent: written at once."
+        },
+        "person": {
+          "$ref": "#/$defs/PersonId",
+          "description": "User scope: whose memory it is in. Absent for the shared `user.md` of a hub from before people."
+        },
+        "reason": {
+          "description": "Why it was forgotten.",
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "replaced": {
+          "description": "The whole entry it replaced, which Undo puts back.",
+          "maxLength": 100000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/MemoryScope"
+        },
+        "text": {
+          "description": "The entry written; with `forgotten`, the whole entry removed.",
+          "maxLength": 100000,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "topic": {
+          "$ref": "#/$defs/MemoryTopic"
+        },
+        "undone": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "scope",
+        "text"
+      ],
+      "type": "object"
+    },
+    "RemoteRepo": {
+      "type": "string"
     },
     "RepoAdvancedData": {
       "description": "`repo.advanced`: a node's fetch saw the remote's default branch move, so the hub reads the repo's merges now.",
@@ -899,14 +3259,14 @@
           "type": "string"
         },
         "from": {
-          "$ref": "defs.json#/$defs/CommitSha",
+          "$ref": "#/$defs/CommitSha",
           "description": "Absent on the first fetch the node saw."
         },
         "repo": {
-          "$ref": "defs.json#/$defs/RemoteRepo"
+          "$ref": "#/$defs/RemoteRepo"
         },
         "to": {
-          "$ref": "defs.json#/$defs/CommitSha"
+          "$ref": "#/$defs/CommitSha"
         }
       },
       "required": [
@@ -916,6 +3276,9 @@
       ],
       "type": "object"
     },
+    "RepoKey": {
+      "type": "string"
+    },
     "RequestEventData": {
       "description": "`request.opened`, `request.updated`.",
       "properties": {
@@ -924,16 +3287,16 @@
           "type": "string"
         },
         "kind": {
-          "$ref": "defs.json#/$defs/RequestKind"
+          "$ref": "#/$defs/RequestKind"
         },
         "requestId": {
-          "$ref": "defs.json#/$defs/ChatRequestId"
+          "$ref": "#/$defs/ChatRequestId"
         },
         "state": {
-          "$ref": "defs.json#/$defs/RequestState"
+          "$ref": "#/$defs/RequestState"
         },
         "workstreamId": {
-          "$ref": "defs.json#/$defs/WorkstreamId",
+          "$ref": "#/$defs/WorkstreamId",
           "description": "The order it is about, when it is about one."
         }
       },
@@ -944,14 +3307,122 @@
       ],
       "type": "object"
     },
+    "RequestKind": {
+      "description": "What a lead needs a person for that chat can't carry safely: a secret value (entered in a masked field and sealed to\nthe sink's node, never in a transcript), or an approval of a risky command (a gated run, or a session's tool\nprompt). The lead asks everything else in chat.",
+      "enum": [
+        "secret",
+        "approval"
+      ],
+      "type": "string"
+    },
+    "RequestState": {
+      "description": "The state names of the chat items that show it (`SecretRequestState`, `CommandApprovalState`). secret: open →\nstored | withdrawn. approval: open → approved → ran | failed, or open → denied; an approval the node could not run\ngoes back to open with the reason in `evidence`.",
+      "enum": [
+        "open",
+        "stored",
+        "withdrawn",
+        "approved",
+        "denied",
+        "ran",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "RunEnd": {
+      "description": "Why a run ended, so a node going away reads apart from a person stopping it. Set once the run is no longer active.",
+      "oneOf": [
+        {
+          "const": "completed",
+          "description": "The agent finished the turn.",
+          "type": "string"
+        },
+        {
+          "const": "requested",
+          "description": "Someone interrupted or stopped it: `RunInfo.endedBy` says who.",
+          "type": "string"
+        },
+        {
+          "const": "superseded",
+          "description": "A steer cut it short at a tool boundary to take its own turn (`RunInfo.supersededBy`). Not a failure.",
+          "type": "string"
+        },
+        {
+          "const": "node_stopping",
+          "description": "The node was stopping (SIGTERM) and cut it.",
+          "type": "string"
+        },
+        {
+          "const": "node_restarted",
+          "description": "The node found it active on start: it died with the node process (crash, SIGKILL, power loss).",
+          "type": "string"
+        },
+        {
+          "const": "machine_slept",
+          "description": "The machine slept and the agent's stream did not come back.",
+          "type": "string"
+        },
+        {
+          "const": "exited",
+          "description": "The agent's process exited or was killed with nobody asking; `failure` has the exit code or signal.",
+          "type": "string"
+        },
+        {
+          "const": "limited",
+          "description": "A usage, rate or pool limit; `failure.resetAt` says when to continue.",
+          "type": "string"
+        },
+        {
+          "const": "context_full",
+          "description": "The conversation no longer fits in the model's context.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Any other failure; `failure.class` says which.",
+          "type": "string"
+        },
+        {
+          "const": "stalled",
+          "description": "Set by the hub, never by a node: the watchdog saw no output for too long and ended the run.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "ScreenStage": {
+      "description": "Where a person's screen is on its way (`screen_open`, [`ScreenWait`]).",
+      "oneOf": [
+        {
+          "const": "waiting",
+          "description": "In line for the machine's next free slot.",
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Its slot is taken: the hub reads the PR's build, and the screen starts on its machine.",
+          "type": "string"
+        },
+        {
+          "const": "installing",
+          "description": "The screen runs; the PR's build goes into it before it is the person's.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It didn't open: `error` says why.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
     "ScreenWaitEventData": {
       "description": "`screen.wait`: a person's screen on its way moved a stage, opened (it is gone) or failed. browser_sessions reads it.",
       "properties": {
         "projectRef": {
-          "$ref": "defs.json#/$defs/ProjectRef"
+          "$ref": "#/$defs/ProjectRef"
         },
         "stage": {
-          "$ref": "defs.json#/$defs/ScreenStage",
+          "$ref": "#/$defs/ScreenStage",
           "description": "Absent once it is gone: opened, or given up."
         },
         "waitId": {
@@ -965,15 +3436,324 @@
       ],
       "type": "object"
     },
+    "SecretEnvEntry": {
+      "properties": {
+        "envName": {
+          "$ref": "#/$defs/EnvName"
+        },
+        "name": {
+          "$ref": "#/$defs/EnvName"
+        },
+        "secretKey": {
+          "$ref": "#/$defs/DecisionKey"
+        }
+      },
+      "required": [
+        "name",
+        "secretKey"
+      ],
+      "type": "object"
+    },
+    "SecretFingerprint": {
+      "description": "8 lowercase hex characters: the sha256 prefix of the plaintext",
+      "pattern": "^[0-9a-f]{8}$",
+      "type": "string"
+    },
+    "SecretRequestItem": {
+      "description": "The lead needs a secret. The app shows a masked field; the value never enters the transcript: it is sealed to the\nsink's machine and answered with `secret_submit`, naming `requestId`. Only its fingerprint comes back.",
+      "properties": {
+        "answeredAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "by": {
+          "description": "The key name of the person who answered.",
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "envName": {
+          "$ref": "#/$defs/EnvName",
+          "description": "An `env:` sink: the variable it writes, when not the one `name` gives (`secrets::secret_env_name`)."
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/SecretFingerprint",
+          "description": "Once stored."
+        },
+        "name": {
+          "description": "The secret's key, e.g. `stripe.test_key`.",
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "note": {
+          "description": "Why it is open again, or why it could not be stored.",
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/ChatRequestId"
+        },
+        "sealTo": {
+          "$ref": "#/$defs/BoxPublicKey",
+          "description": "The key a sign-in form's box is sealed to: the workspace's own (secret_submit). Absent: the sink machine's."
+        },
+        "secureInput": {
+          "$ref": "#/$defs/SecureInput",
+          "description": "A project's secure input (`fill:` sink): the site, the field and why; what is typed fills that field, once."
+        },
+        "sink": {
+          "$ref": "#/$defs/SecretSink"
+        },
+        "state": {
+          "$ref": "#/$defs/SecretRequestState"
+        },
+        "text": {
+          "description": "One line: why the lead needs it.",
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "name",
+        "text",
+        "sink",
+        "state"
+      ],
+      "type": "object"
+    },
+    "SecretRequestState": {
+      "enum": [
+        "open",
+        "stored",
+        "withdrawn"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "SecretSink": {
+      "type": "string"
+    },
+    "SecureInput": {
+      "description": "A secure input as its request keeps it.",
+      "properties": {
+        "filledAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it was filled; absent until then. A secure input fills once."
+        },
+        "label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "ref": {
+          "$ref": "#/$defs/OpReference"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/BrowserSessionId",
+          "description": "The browser session that asked, the one it fills in."
+        },
+        "signIn": {
+          "$ref": "#/$defs/SignInForm",
+          "description": "A sign-in form, instead of one field: the person gives the login (or the code) and may save it to the vault."
+        },
+        "site": {
+          "$ref": "#/$defs/SecureInputSite"
+        },
+        "target": {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        "why": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site",
+        "target",
+        "label",
+        "why",
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SecureInputSite": {
+      "description": "The site the field is on.",
+      "properties": {
+        "domain": {
+          "$ref": "#/$defs/ShopDomain",
+          "description": "The page's host: `passport.gov.example`. The value fills only on it (and its subdomains)."
+        },
+        "name": {
+          "description": "Its name, as it calls itself.",
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SetupChangeKind": {
+      "description": "What a lead's setup call changed. `look` is the icon, picture or color; `env` the plain variables;\n`vault_shared` who uses one of its vault variables (`vault_share`).",
+      "enum": [
+        "repo_added",
+        "repo_removed",
+        "title",
+        "look",
+        "instructions",
+        "setup",
+        "env",
+        "archived",
+        "vault_shared"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "SetupChanged": {
+      "description": "What a lead changed about its project's setup (`repo_add`, `repo_remove`, `project_setup`), as a line in the\nproject's chat. A person takes it back with `project_setup_undo`.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SetupChangeKind"
+        },
+        "names": {
+          "description": "The repo it added or removed, or the variables it set or removed.",
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "undone": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ShopDomain": {
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?){1,20}$",
+      "type": "string"
+    },
     "SidebarOrderData": {
       "description": "`sidebar.order`: whose sidebar order changed.",
       "properties": {
         "personId": {
-          "$ref": "defs.json#/$defs/PersonId"
+          "$ref": "#/$defs/PersonId"
         }
       },
       "required": [
         "personId"
+      ],
+      "type": "object"
+    },
+    "SignInField": {
+      "description": "A sign-in form's field: the login's username or email, its password, or a one-time code the site sent.",
+      "enum": [
+        "username",
+        "password",
+        "otp"
+      ],
+      "type": "string"
+    },
+    "SignInForm": {
+      "description": "A sign-in form (request_sign_in): the fields the page asks for, in the order they fill, and the vault login it\nwas saved as, once it was.",
+      "properties": {
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/SignInField"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "type": "array"
+        },
+        "saved": {
+          "$ref": "#/$defs/SignInSaved"
+        }
+      },
+      "required": [
+        "fields"
+      ],
+      "type": "object"
+    },
+    "SignInSaved": {
+      "description": "The team vault login a sign-in form was saved as.",
+      "properties": {
+        "itemId": {
+          "$ref": "#/$defs/VaultItemId"
+        },
+        "label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId",
+        "label"
+      ],
+      "type": "object"
+    },
+    "SkillName": {
+      "description": "Lowercase letters, digits and single hyphens, at most 64 characters",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "type": "string"
+    },
+    "SkillSaved": {
+      "description": "A chat line's skill: a lead saved or changed one (`skill_save`), or installed one (`skill_install`). The app links\nit to the skill's view.",
+      "properties": {
+        "created": {
+          "description": "Its first version.",
+          "type": "boolean"
+        },
+        "installed": {
+          "description": "Installed: the source as the lead gave it, at the commit it is pinned to (`owner/repo@<12 hex>`). `why` then\nsays the same, for an app that doesn't know this field.",
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/SkillName"
+        },
+        "version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "why": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "created",
+        "why"
       ],
       "type": "object"
     },
@@ -1018,11 +3798,64 @@
       ],
       "type": "object"
     },
+    "SteerBy": {
+      "description": "Who sent a steer.",
+      "oneOf": [
+        {
+          "properties": {
+            "keyName": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "human",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "keyName"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "lead",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Another agent of the same project (`agent_message`): a peer's note, never its lead's word. `messageId` is the\nagent message it delivers to this recipient.",
+          "properties": {
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            },
+            "messageId": {
+              "$ref": "#/$defs/AgentMessageId"
+            },
+            "taskId": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "kind",
+            "taskId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "SteerEventData": {
       "description": "Fields `HubEvent.data` carries on `steer.*` events.",
       "properties": {
         "by": {
-          "$ref": "defs.json#/$defs/SteerBy"
+          "$ref": "#/$defs/SteerBy"
         },
         "excerpt": {
           "maxLength": 200,
@@ -1033,30 +3866,30 @@
           "type": "boolean"
         },
         "how": {
-          "$ref": "defs.json#/$defs/DeliveredHow"
+          "$ref": "#/$defs/DeliveredHow"
         },
         "mode": {
-          "$ref": "defs.json#/$defs/SteerMode"
+          "$ref": "#/$defs/SteerMode"
         },
         "reason": {
           "description": "steer.failed: why.",
           "type": "string"
         },
         "stage": {
-          "$ref": "defs.json#/$defs/SteerStage"
+          "$ref": "#/$defs/SteerStage"
         },
         "steerId": {
-          "$ref": "defs.json#/$defs/SteerId"
+          "$ref": "#/$defs/SteerId"
         },
         "taskId": {
-          "$ref": "defs.json#/$defs/TaskId"
+          "$ref": "#/$defs/TaskId"
         },
         "text": {
           "description": "steer.queued: the first 120 characters, the mode and who sent it.",
           "type": "string"
         },
         "workstreamId": {
-          "$ref": "defs.json#/$defs/WorkstreamId"
+          "$ref": "#/$defs/WorkstreamId"
         }
       },
       "required": [
@@ -1066,28 +3899,128 @@
       ],
       "type": "object"
     },
+    "SteerId": {
+      "pattern": "^S[1-9][0-9]*$",
+      "type": "string"
+    },
+    "SteerMode": {
+      "description": "How a steer reaches a running agent.",
+      "oneOf": [
+        {
+          "const": "queue",
+          "description": "Enter, \"add to the lead's queue\": taken in at the agent's next tool boundary, as its own turn. Never cuts a\nrunning tool.",
+          "type": "string"
+        },
+        {
+          "const": "now",
+          "description": "⌘Enter, \"interrupt and redirect now\": stops the current step and delivers at once.",
+          "type": "string"
+        }
+      ]
+    },
+    "SteerStage": {
+      "oneOf": [
+        {
+          "enum": [
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "queued",
+          "description": "The hub stored it, or put it in the offline queue.",
+          "type": "string"
+        },
+        {
+          "const": "delivered",
+          "description": "claude's context took it in (`command_lifecycle started`).",
+          "type": "string"
+        },
+        {
+          "const": "acknowledged",
+          "description": "The agent replied after taking it in, or a lead call named it (`--steer S12`).",
+          "type": "string"
+        },
+        {
+          "const": "unacknowledged",
+          "description": "Its run ended with no reply after it was delivered.",
+          "type": "string"
+        },
+        {
+          "const": "withdrawn",
+          "description": "Dropped while still queued.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "The machine stayed offline past the queue's TTL.",
+          "type": "string"
+        }
+      ]
+    },
+    "TableBlock": {
+      "description": "Rows of plain-text cells, one per column.",
+      "properties": {
+        "columns": {
+          "items": {
+            "maxLength": 60,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "type": "string"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "type": "array"
+        },
+        "rows": {
+          "items": {
+            "items": {
+              "maxLength": 200,
+              "pattern": "^[^\\r\\n]*$",
+              "type": "string"
+            },
+            "maxItems": 12,
+            "minItems": 1,
+            "type": "array"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "columns",
+        "rows"
+      ],
+      "type": "object"
+    },
     "TaskEventData": {
       "description": "Fields `HubEvent.data` carries on `task.*` events.",
       "properties": {
         "base": {
-          "$ref": "defs.json#/$defs/WorktreeBase",
+          "$ref": "#/$defs/WorktreeBase",
           "description": "On `task.started` for a new worktree: where its branch started."
         },
         "branch": {
           "type": "string"
         },
         "createdAt": {
-          "$ref": "defs.json#/$defs/Timestamp",
+          "$ref": "#/$defs/Timestamp",
           "description": "When the task was spawned: a `task.started` for a task spawned before a turn is not that turn's start."
         },
         "queuedReason": {
           "type": "string"
         },
         "taskId": {
-          "$ref": "defs.json#/$defs/TaskId"
+          "$ref": "#/$defs/TaskId"
         },
         "workstreamId": {
-          "$ref": "defs.json#/$defs/WorkstreamId"
+          "$ref": "#/$defs/WorkstreamId"
         }
       },
       "required": [
@@ -1095,11 +4028,15 @@
       ],
       "type": "object"
     },
+    "TaskId": {
+      "pattern": "^T[1-9][0-9]*$",
+      "type": "string"
+    },
     "ThreadEventData": {
       "description": "Fields `HubEvent.data` may carry on `thread.*` events, alongside whatever else the hub adds.",
       "properties": {
         "endCause": {
-          "$ref": "defs.json#/$defs/RunEnd",
+          "$ref": "#/$defs/RunEnd",
           "description": "Why the run ended: on `thread.completed`, `.failed`, `.interrupted` and `.usage_limited` from a node that\nrecords it."
         },
         "late": {
@@ -1123,11 +4060,14 @@
       ],
       "type": "string"
     },
+    "ThreadId": {
+      "type": "string"
+    },
     "ThreadOrphanedData": {
       "description": "`thread.orphaned`.",
       "properties": {
         "since": {
-          "$ref": "defs.json#/$defs/Timestamp",
+          "$ref": "#/$defs/Timestamp",
           "description": "When the hub first saw it without an owner."
         },
         "title": {
@@ -1141,11 +4081,147 @@
       ],
       "type": "object"
     },
+    "ThreadRef": {
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "machineId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "Timestamp": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "ToolAction": {
+      "description": "What an asking tool would do, for the card's heading and its urgency.",
+      "oneOf": [
+        {
+          "const": "send",
+          "description": "Reaches another person: an email, a reply, an invitation or an answer to one.",
+          "type": "string"
+        },
+        {
+          "const": "write",
+          "description": "Changes something of the person's: a draft, a label, a page, a document.",
+          "type": "string"
+        },
+        {
+          "const": "delete",
+          "description": "Removes something: a message, an event, a page, a file.",
+          "type": "string"
+        },
+        {
+          "const": "share",
+          "description": "Gives someone else access to something.",
+          "type": "string"
+        },
+        {
+          "const": "spend",
+          "description": "Pays or buys: money leaves the person's account.",
+          "type": "string"
+        },
+        {
+          "const": "confirm",
+          "description": "A project's final Confirm or Submit click on a site (`confirm_step`): a booking, a cancellation, a form sent.",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolPermission": {
+      "description": "An approval raised by a session's tool permission prompt instead of a gated command: answering it answers the prompt\non the project's node. Its machine is the request's project's.",
+      "properties": {
+        "checker": {
+          "$ref": "#/$defs/CheckerNote",
+          "description": "A project's approval checker judged it before it reached the person (W239): why it asks them, or why it refused\nit. A blocked prompt was already refused on its node; approving it anyway lets the project run exactly this input\nonce, when it asks again."
+        },
+        "input": {
+          "description": "The tool's input exactly as the session asked (at most 64 KiB of JSON): approved, the tool runs with exactly\nthis. Absent when the node didn't send it; the tool then runs with what the session asked."
+        },
+        "preview": {
+          "$ref": "#/$defs/ToolPreview",
+          "description": "An integration's asking tool (`hub/integrations`): exactly who it reaches and what it says, or what it changes,\nread from the input it runs with once approved. Boxed: it is large beside the prompt's other fields."
+        },
+        "requestId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "screenshot": {
+          "$ref": "#/$defs/AttachmentId",
+          "description": "A lead's `confirm_step`: its screenshot of the page, the project's, for the card."
+        },
+        "site": {
+          "description": "A project's first fetch or browser visit to this site (its host, such as `example.com`): approved, the project may\nfetch and open it without asking from then on, until a person revokes it (`project_site_revoke`).",
+          "type": "string"
+        },
+        "summary": {
+          "description": "The command, the path, or the tool's own description.",
+          "maxLength": 2000,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "toolName": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "requestId",
+        "toolName",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "ToolPreview": {
+      "description": "What an approval card shows for an asking tool: what it does and everything it gets. The input is the exact one\nthe tool runs with once approved; nothing is a summary the agent wrote.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ToolAction"
+        },
+        "input": {
+          "description": "Everything the tool gets, as JSON.",
+          "maxLength": 100000,
+          "type": "string"
+        },
+        "server": {
+          "$ref": "#/$defs/McpServerName",
+          "description": "The configured server's name, as claude prefixes its tools (`mcp__<server>__<tool>`)."
+        },
+        "title": {
+          "description": "What it does, as a verb phrase the app puts after \"<the project> wants to\": \"Use create_page on docs\".",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/McpToolName"
+        }
+      },
+      "required": [
+        "server",
+        "tool",
+        "action",
+        "title",
+        "input"
+      ],
+      "type": "object"
+    },
     "TrainEventData": {
       "description": "The merge train's events: `change.queued`, `change.ready`, `change.needs_rebase`, `change.ci_failed`,\n`change.refused`, `pr.merged`, `pr.merged_outside`. Which fields each carries is in\n`HubEventType`'s docs.",
       "properties": {
         "authorKind": {
-          "$ref": "defs.json#/$defs/ActorKind",
+          "$ref": "#/$defs/ActorKind",
           "description": "pr.merged_outside: who opened and who merged it, by the git host's account type."
         },
         "base": {
@@ -1163,7 +4239,7 @@
           "type": "boolean"
         },
         "changeId": {
-          "$ref": "defs.json#/$defs/ChangeId"
+          "$ref": "#/$defs/ChangeId"
         },
         "checks": {
           "description": "change.ci_failed: the failing check names.",
@@ -1187,7 +4263,7 @@
           "type": "string"
         },
         "mergedAt": {
-          "$ref": "defs.json#/$defs/Timestamp",
+          "$ref": "#/$defs/Timestamp",
           "description": "pr.merged, pr.merged_outside: when it landed on the git host."
         },
         "mergedBy": {
@@ -1195,13 +4271,13 @@
           "type": "string"
         },
         "mergedByKind": {
-          "$ref": "defs.json#/$defs/ActorKind"
+          "$ref": "#/$defs/ActorKind"
         },
         "mergedSha": {
           "type": "string"
         },
         "prCreatedAt": {
-          "$ref": "defs.json#/$defs/Timestamp"
+          "$ref": "#/$defs/Timestamp"
         },
         "prNumber": {
           "maximum": 9007199254740991,
@@ -1215,23 +4291,77 @@
           "type": "string"
         },
         "repo": {
-          "$ref": "defs.json#/$defs/GitHubRepo"
+          "$ref": "#/$defs/GitHubRepo"
         },
         "taskId": {
-          "$ref": "defs.json#/$defs/TaskId",
+          "$ref": "#/$defs/TaskId",
           "description": "pr.merged: the writer task whose PR it was, when a task wrote it."
         },
         "workstreamId": {
-          "$ref": "defs.json#/$defs/WorkstreamId"
+          "$ref": "#/$defs/WorkstreamId"
         }
       },
       "type": "object"
+    },
+    "UpdateState": {
+      "oneOf": [
+        {
+          "const": "waiting",
+          "description": "Its turn hasn't come: a node waits for the hub.",
+          "type": "string"
+        },
+        {
+          "const": "downloading",
+          "description": "Reading the channel and downloading the new binary.",
+          "type": "string"
+        },
+        {
+          "const": "restarting",
+          "description": "The new binary is in place and the service restarts; a health check follows.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "Runs the new build.",
+          "type": "string"
+        },
+        {
+          "const": "current",
+          "description": "Already ran the channel's newest build.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Not updated, and nothing changed: the download, the checksum or the install failed.",
+          "type": "string"
+        },
+        {
+          "const": "rolled_back",
+          "description": "The new build didn't come up healthy, so the previous one was put back.",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "Not tried: offline, or its fleetd is too old to update from the hub (`message` says how).",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "UsageClass": {
+      "description": "What stopped a turn. `usage_limit`: the plan's usage limit or a proxy's quota cooldown. `rate_limit`: a 429, or a\nproxy resting its credentials after one.\n`pool_exhausted`: the user's proxy has no account for the model; it waits for usage_resume.",
+      "enum": [
+        "usage_limit",
+        "rate_limit",
+        "pool_exhausted"
+      ],
+      "type": "string"
     },
     "UsageEventData": {
       "description": "Fields `HubEvent.data` carries on usage.breaker and usage.resumed.",
       "properties": {
         "account": {
-          "$ref": "defs.json#/$defs/ClaudeAccount",
+          "$ref": "#/$defs/ClaudeAccount",
           "description": "The Claude account the pause or resume is about; absent: the machine's own login."
         },
         "breakerCleared": {
@@ -1247,17 +4377,17 @@
           "type": "boolean"
         },
         "checkAt": {
-          "$ref": "defs.json#/$defs/Timestamp",
+          "$ref": "#/$defs/Timestamp",
           "description": "usage.breaker: no reset named, so fleetd checks the login at this time."
         },
         "class": {
-          "$ref": "defs.json#/$defs/UsageClass"
+          "$ref": "#/$defs/UsageClass"
         },
         "model": {
           "type": "string"
         },
         "parked": {
-          "$ref": "defs.json#/$defs/ParkedCounts"
+          "$ref": "#/$defs/ParkedCounts"
         },
         "proxy": {
           "description": "usage.breaker: a proxy in front of the login decided the limit.",
@@ -1271,7 +4401,7 @@
           "type": "array"
         },
         "until": {
-          "$ref": "defs.json#/$defs/Timestamp"
+          "$ref": "#/$defs/Timestamp"
         }
       },
       "type": "object"
@@ -1294,23 +4424,87 @@
       ],
       "type": "object"
     },
+    "VaultAuditAction": {
+      "oneOf": [
+        {
+          "enum": [
+            "fill",
+            "fill_refused",
+            "reveal",
+            "create",
+            "update",
+            "delete",
+            "restore",
+            "share",
+            "unshare",
+            "import",
+            "rotate",
+            "unlock"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "inject",
+          "description": "A session launched with the item among its variables.",
+          "type": "string"
+        },
+        {
+          "const": "deliver",
+          "description": "The item's value was sent to a machine (env file or sink).",
+          "type": "string"
+        },
+        {
+          "const": "purchase",
+          "description": "A card filled for a recorded purchase.",
+          "type": "string"
+        },
+        {
+          "const": "adopt",
+          "description": "The migration took it in (`vault_adopt`), or found the node's value differs from the hub's record.",
+          "type": "string"
+        },
+        {
+          "const": "move",
+          "description": "An item set aside at the upgrade went into the team vault or a project (`vault_move`).",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "VaultAuditOutcome": {
+      "oneOf": [
+        {
+          "enum": [
+            "ok",
+            "refused",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "pending",
+          "description": "A fill handed to the node, until its `vault_filled`.",
+          "type": "string"
+        }
+      ]
+    },
     "VaultChangedData": {
       "description": "`vault.changed`: an item was made, changed, deleted, restored or moved. Never a value; vault_list reads it.",
       "properties": {
         "itemId": {
-          "$ref": "defs.json#/$defs/VaultItemId"
+          "$ref": "#/$defs/VaultItemId"
         },
         "machineId": {
-          "$ref": "defs.json#/$defs/MachineId"
+          "$ref": "#/$defs/MachineId"
         },
         "personId": {
-          "$ref": "defs.json#/$defs/PersonId"
+          "$ref": "#/$defs/PersonId"
         },
         "projectId": {
-          "$ref": "defs.json#/$defs/ProjectId"
+          "$ref": "#/$defs/ProjectId"
         },
         "scope": {
-          "$ref": "defs.json#/$defs/VaultScope"
+          "$ref": "#/$defs/VaultScope"
         }
       },
       "required": [
@@ -1319,17 +4513,148 @@
       ],
       "type": "object"
     },
+    "VaultImportCard": {
+      "description": "A chat message's import card (`ChatMessage.vaultImport`): a lead proposed importing these items; the person ticks\nand taps Import (the `vault_import` tool with `proposalId`) or Dismiss. The only confirm in the vault.",
+      "properties": {
+        "answeredMs": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "imported": {
+          "description": "How many were imported, once answered.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/VaultImportCardItem"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        },
+        "proposalId": {
+          "$ref": "#/$defs/VaultImportId"
+        },
+        "scope": {
+          "$ref": "#/$defs/VaultScope",
+          "description": "Always `hub`: imported items go in the team vault."
+        },
+        "state": {
+          "$ref": "#/$defs/VaultImportState"
+        },
+        "why": {
+          "description": "The lead's reason, one line.",
+          "maxLength": 500,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposalId",
+        "why",
+        "scope",
+        "items",
+        "state"
+      ],
+      "type": "object"
+    },
+    "VaultImportCardItem": {
+      "description": "One item of an import card.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/VaultKind"
+        },
+        "ref": {
+          "$ref": "#/$defs/OpItemReference"
+        },
+        "site": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "title",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "VaultImportId": {
+      "pattern": "^VP[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "VaultImportState": {
+      "enum": [
+        "open",
+        "imported",
+        "dismissed"
+      ],
+      "type": "string"
+    },
+    "VaultItemId": {
+      "pattern": "^V[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "VaultKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "login",
+            "card",
+            "address"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "env",
+          "description": "An environment variable for agents' sessions.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "VaultScope": {
+      "description": "Where an item is, and so who lists, changes and reveals it, and which work uses it.",
+      "oneOf": [
+        {
+          "const": "person",
+          "description": "Set aside at the upgrade to one team vault: only its owner lists it, and nothing fills or delivers it\nuntil they move it (`vault_move`) or delete it.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "One project's variable (`machineId`, `projectId`): its leads and agents get it.",
+          "type": "string"
+        },
+        {
+          "const": "order",
+          "description": "One order's variable (`workstreamId` too): that order's agents. Gone when the order closes.",
+          "type": "string"
+        },
+        {
+          "const": "hub",
+          "description": "The team vault's login, card or address: everyone on the hub lists it and every project's work fills it;\nits creator or an admin changes it. Never a variable.",
+          "type": "string"
+        }
+      ]
+    },
     "VaultUsedData": {
       "description": "`vault.used`: an audit row was written. vault_audit reads it.",
       "properties": {
         "action": {
-          "$ref": "defs.json#/$defs/VaultAuditAction"
+          "$ref": "#/$defs/VaultAuditAction"
         },
         "itemId": {
-          "$ref": "defs.json#/$defs/VaultItemId"
+          "$ref": "#/$defs/VaultItemId"
         },
         "machineId": {
-          "$ref": "defs.json#/$defs/MachineId"
+          "$ref": "#/$defs/MachineId"
         },
         "n": {
           "maximum": 9007199254740991,
@@ -1337,10 +4662,10 @@
           "type": "integer"
         },
         "outcome": {
-          "$ref": "defs.json#/$defs/VaultAuditOutcome"
+          "$ref": "#/$defs/VaultAuditOutcome"
         },
         "projectId": {
-          "$ref": "defs.json#/$defs/ProjectId"
+          "$ref": "#/$defs/ProjectId"
         }
       },
       "required": [
@@ -1361,26 +4686,26 @@
           "type": "string"
         },
         "claimId": {
-          "$ref": "defs.json#/$defs/ClaimId"
+          "$ref": "#/$defs/ClaimId"
         },
         "landing": {
-          "$ref": "defs.json#/$defs/CommitSha"
+          "$ref": "#/$defs/CommitSha"
         },
         "ownerKind": {
-          "$ref": "defs.json#/$defs/ClaimOwnerKind"
+          "$ref": "#/$defs/ClaimOwnerKind"
         },
         "projectRef": {
-          "$ref": "defs.json#/$defs/ProjectRef"
+          "$ref": "#/$defs/ProjectRef"
         },
         "reason": {
           "description": "work.ended: why.",
           "type": "string"
         },
         "repoKey": {
-          "$ref": "defs.json#/$defs/RepoKey"
+          "$ref": "#/$defs/RepoKey"
         },
         "state": {
-          "$ref": "defs.json#/$defs/ClaimState"
+          "$ref": "#/$defs/ClaimState"
         }
       },
       "required": [
@@ -1402,13 +4727,13 @@
           "type": "string"
         },
         "changeId": {
-          "$ref": "defs.json#/$defs/ChangeId",
+          "$ref": "#/$defs/ChangeId",
           "description": "The Change it is, or merged."
         },
         "claimIds": {
           "description": "The claims it ended.",
           "items": {
-            "$ref": "defs.json#/$defs/ClaimId"
+            "$ref": "#/$defs/ClaimId"
           },
           "type": "array"
         },
@@ -1426,13 +4751,13 @@
           "type": "integer"
         },
         "repoKey": {
-          "$ref": "defs.json#/$defs/RepoKey"
+          "$ref": "#/$defs/RepoKey"
         },
         "route": {
-          "$ref": "defs.json#/$defs/LandingRoute"
+          "$ref": "#/$defs/LandingRoute"
         },
         "sha": {
-          "$ref": "defs.json#/$defs/CommitSha"
+          "$ref": "#/$defs/CommitSha"
         },
         "subject": {
           "maxLength": 300,
@@ -1440,7 +4765,7 @@
           "type": "string"
         },
         "taskId": {
-          "$ref": "defs.json#/$defs/TaskId",
+          "$ref": "#/$defs/TaskId",
           "description": "The write task whose work it is: its Change's, or the one whose branch it came from."
         }
       },
@@ -1469,15 +4794,82 @@
           "type": "string"
         },
         "state": {
-          "$ref": "defs.json#/$defs/WorkstreamState",
+          "$ref": "#/$defs/WorkstreamState",
           "description": "workstream.state: the new state."
         },
         "workstreamId": {
-          "$ref": "defs.json#/$defs/WorkstreamId"
+          "$ref": "#/$defs/WorkstreamId"
         }
       },
       "required": [
         "workstreamId"
+      ],
+      "type": "object"
+    },
+    "WorkstreamId": {
+      "pattern": "^W[1-9][0-9]*$",
+      "type": "string"
+    },
+    "WorkstreamState": {
+      "oneOf": [
+        {
+          "enum": [
+            "done",
+            "stopped"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "open",
+          "description": "A draft (no brief yet) or running: which one is the brief's to say. Older records read back as open.",
+          "type": "string"
+        }
+      ]
+    },
+    "WorktreeBase": {
+      "description": "Where a writer's worktree branch started: the remote's default branch, freshly fetched unless `error` says why not.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/BaseError"
+        },
+        "fetchedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When `ref` was last fetched: by this start, else by the one whose copy it fell back to. Absent for a local\nbranch, or when git can't tell."
+        },
+        "forkBehind": {
+          "description": "A fork (an `upstream` remote beside it) only: the commits upstream's default branch has that `ref` lacks, as\nlast fetched.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ref": {
+          "description": "\"origin/main\"; a local branch when there is no remote, or no copy of the remote's.",
+          "type": "string"
+        },
+        "sha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "sha"
+      ],
+      "type": "object"
+    },
+    "WorktreesKept": {
+      "description": "The worktrees one nightly cleanup kept in a project because they hold work that exists nowhere else, as one line\nthat opens to each: what frees it is pushing or deleting that work.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/KeptWorktree"
+          },
+          "maxItems": 200,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
       ],
       "type": "object"
     }

@@ -1,4 +1,316 @@
 {
-  "$ref": "defs.json#/$defs/ProjectSummary",
+  "$defs": {
+    "BotColor": {
+      "description": "The colors a bot comes in (shared/bot.ts BOT_PAINT), in a picker's order, grey its default.",
+      "enum": [
+        "mono",
+        "brown",
+        "red",
+        "orange",
+        "amber",
+        "green",
+        "teal",
+        "blue",
+        "purple",
+        "pink",
+        "grey"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "BotShape": {
+      "description": "The bodies a bot comes in (shared/bot.ts BOT_BODIES), in a picker's order, pebble its default.",
+      "enum": [
+        "pebble",
+        "ghost",
+        "kitty",
+        "bunny",
+        "toast"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "IconColor": {
+      "description": "The colors an icon's field comes in.",
+      "enum": [
+        "fleet",
+        "sky",
+        "teal",
+        "mint",
+        "lime",
+        "sun",
+        "ember",
+        "rose",
+        "plum",
+        "lilac",
+        "sand",
+        "graphite"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "IconFace": {
+      "description": "The beings' faces, each named for its mood's look.",
+      "enum": [
+        "mo",
+        "wee",
+        "peep",
+        "nap",
+        "cy",
+        "wink",
+        "joy",
+        "huh",
+        "wow"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "MachineId": {
+      "description": "Machine slug, [a-z0-9-]{1,32}",
+      "pattern": "^[a-z0-9-]{1,32}$",
+      "type": "string"
+    },
+    "MergeMode": {
+      "description": "How the train merges a bot's PRs: test_first, \"Test, then merge\" (batches whose combined tree passed CI; the\ndefault), or verify_after, \"Merge, then verify\" (each PR on its own green CI, side by side, and a red base afterwards\nbisected and its culprit reverted).",
+      "enum": [
+        "test_first",
+        "verify_after"
+      ],
+      "type": "string"
+    },
+    "Merger": {
+      "description": "Who merges a bot's PRs: people (on GitHub; the default for a new bot), or fleetd's merge train.",
+      "enum": [
+        "people",
+        "fleetd"
+      ],
+      "type": "string"
+    },
+    "PersonId": {
+      "pattern": "^p_[a-z2-7]{8}$",
+      "type": "string"
+    },
+    "ProjectCreator": {
+      "description": "The key a project was created with: its id, and the person's or device's name the key carries.",
+      "properties": {
+        "keyId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "keyId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProjectIcon": {
+      "description": "A built-in icon: a soft-black being with a face of its own, on a round field of a pale tint of a color. The apps\ndraw it as vector shapes (app/desktop/src/shared/botAvatar.ts).",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/IconColor"
+        },
+        "face": {
+          "$ref": "#/$defs/IconFace"
+        }
+      },
+      "required": [
+        "face",
+        "color"
+      ],
+      "type": "object"
+    },
+    "ProjectId": {
+      "type": "string"
+    },
+    "ProjectRef": {
+      "description": "A project: a workspace with a lead and its own directory, on its home machine, where the lead runs. Its\n`projectId` is the node's id for that directory, so the ref also addresses the files; the directory may be a git\nrepo or a plain folder. A project holds zero or more repos (`ProjectRepo`), each in a node directory of its\nown or in the project's.",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "machineId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    "ProjectRepo": {
+      "properties": {
+        "base": {
+          "description": "The branch its work lands on; absent until fleetd knows it.",
+          "maxLength": 250,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "checkout": {
+          "$ref": "#/$defs/ProjectRef",
+          "description": "The node's directory holding its files: the project's own `ProjectRef` when the project's directory is this\nrepo."
+        },
+        "name": {
+          "$ref": "#/$defs/RepoName"
+        },
+        "path": {
+          "description": "The checkout's directory on its machine; absent before its node reported it.",
+          "type": "string"
+        },
+        "repoId": {
+          "$ref": "#/$defs/RepoId"
+        },
+        "repoKey": {
+          "$ref": "#/$defs/RepoKey",
+          "description": "Its origin remote, shortened; absent for a repo with no remote, or before fleetd has read it."
+        }
+      },
+      "required": [
+        "repoId",
+        "name",
+        "checkout"
+      ],
+      "type": "object"
+    },
+    "ProjectSummary": {
+      "properties": {
+        "archivedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it was archived. An archived project keeps its chat, memory and folder, and its lead doesn't start until\nit is brought back (`project_archive` with `archived: false`)."
+        },
+        "avatar": {
+          "description": "Its picture's id, from the hub, once a person gave it one (`project_avatar_set`): it changes with each new\npicture, whose bytes come from `project_avatar_get`. Absent: its letters show.",
+          "type": "string"
+        },
+        "avatarColor": {
+          "$ref": "#/$defs/BotColor",
+          "description": "Its bot's color, from the hub, the one a person picked (`project_settings_set`). Absent: grey, the default."
+        },
+        "avatarShape": {
+          "$ref": "#/$defs/BotShape",
+          "description": "Its bot's body, from the hub, the one a person picked or a new bot got from its id (`project_settings_set`).\nAbsent: pebble, the default."
+        },
+        "issueOrders": {
+          "description": "Whether a GitHub issue labelled `fleetd` in its repos opens an order (on unless a person turned it off), from the\nhub. Absent for a bot with no repo on GitHub, and from an older hub.",
+          "type": "boolean"
+        },
+        "createdBy": {
+          "$ref": "#/$defs/ProjectCreator",
+          "description": "The key that created it, from the hub. Absent for a project the hub didn't make, and for a project made before it\nwas recorded."
+        },
+        "icon": {
+          "$ref": "#/$defs/ProjectIcon",
+          "description": "Its built-in icon, from the hub, which its chat shows when it has no picture: the one a person picked\n(`project_icon_set`), else one the hub derives from its id, the same on every app and every launch. Absent from\na node and an older hub: its letters show."
+        },
+        "lastActivityAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "mergeMode": {
+          "$ref": "#/$defs/MergeMode",
+          "description": "How the train merges its PRs, from the hub. Absent: \"Test, then merge\", from an older hub too."
+        },
+        "merges": {
+          "$ref": "#/$defs/Merger",
+          "description": "Who merges its PRs, from the hub: people, the default for a new bot (the train reviews them and keeps them\nup to date, never merges one), or fleetd's merge train. Absent from an older hub: fleetd."
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "repos": {
+          "description": "The git repos it holds, from the hub; none for a plain directory, from a node, and from an older hub.",
+          "items": {
+            "$ref": "#/$defs/ProjectRepo"
+          },
+          "type": "array"
+        },
+        "review": {
+          "$ref": "#/$defs/ReviewLevel",
+          "description": "How deeply the train reviews its PRs, from the hub. Absent from a node and an older hub: standard."
+        },
+        "threads": {
+          "$ref": "#/$defs/ThreadCounts"
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "machineId",
+        "projectId",
+        "title",
+        "workspaceRoot",
+        "threads",
+        "lastActivityAt"
+      ],
+      "type": "object"
+    },
+    "RepoId": {
+      "pattern": "^R[1-9][0-9]*$",
+      "type": "string"
+    },
+    "RepoKey": {
+      "type": "string"
+    },
+    "RepoName": {
+      "description": "Repo name, [a-z0-9-]{1,32}",
+      "pattern": "^[a-z0-9-]{1,32}$",
+      "type": "string"
+    },
+    "ReviewLevel": {
+      "description": "How deeply the train reviews a bot's PRs: standard, one reviewer on every PR; auto, the default for a new bot, which\nadds a panel (a breaker and a second opinion from another provider's model) to the PRs the train finds risky; or\nthorough, the panel on every PR. Every level keeps the one reviewer's full power.",
+      "enum": [
+        "standard",
+        "auto",
+        "thorough"
+      ],
+      "type": "string"
+    },
+    "ThreadCounts": {
+      "properties": {
+        "failed": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "idle": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "running",
+        "waiting",
+        "idle",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "Timestamp": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$ref": "#/$defs/ProjectSummary",
   "$schema": "https://json-schema.org/draft/2020-12/schema"
 }

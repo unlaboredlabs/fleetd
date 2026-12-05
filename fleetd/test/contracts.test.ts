@@ -2,13 +2,11 @@
 // (app/desktop/src/shared/contracts/contracts.ts) and the JSON Schemas the hub decodes calls with (its schema/). They must
 // say the same thing: every schema definition has its type, with the same fields, the same optional ones, the same
 // enum values and the same union branches; every tool in McpTools.json is in ToolMap with its input and output, and
-// every event type in HubEventData.json is in HubEventDataMap with its data. A definition two files use is kept once,
-// in schema/defs.json, and they `$ref` it there.
+// every event type in HubEventData.json is in HubEventDataMap with its data.
 // LeadCall.json's calls are the hub's alone (agent-mcp sends them through the node), so they have no TypeScript twin.
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { SHARED_DEFS, selfContained } from "../../app/desktop/src/shared/contracts/schema/defs.ts";
 
 const DIR = join(import.meta.dir, "../../app/desktop/src/shared/contracts");
 const ts = readFileSync(join(DIR, "contracts.ts"), "utf8");
@@ -24,15 +22,9 @@ type Schema = { [key: string]: unknown } & {
   $ref?: string;
   "x-open"?: boolean;
 };
-type Doc = { $defs?: Record<string, Schema> } & { [key: string]: unknown };
-const read = (file: string) => JSON.parse(readFileSync(join(DIR, "schema", file), "utf8")) as Doc;
-/** Each schema file as kept, defs.json among them: every definition is in exactly one. */
 const schemas = readdirSync(join(DIR, "schema"))
   .filter((f) => f.endsWith(".json"))
-  .map((file) => ({ file, doc: read(file) }));
-const shared = read(SHARED_DEFS);
-/** A schema file as its readers see it: joined to the shared defs it reaches. */
-const joined = (file: string) => selfContained(read(file), shared) as { $defs: Record<string, Schema> };
+  .map((file) => ({ file, doc: JSON.parse(readFileSync(join(DIR, "schema", file), "utf8")) as { $defs: Record<string, Schema> } }));
 
 /** Each exported type's right-hand side, by name. */
 const decls = new Map<string, string>();
@@ -124,7 +116,7 @@ test("every schema definition has its TypeScript type, and the two agree", () =>
   let checked = 0;
   for (const { file, doc } of schemas) {
     if (file === "LeadCall.json") continue;
-    for (const [name, s] of Object.entries(doc.$defs ?? {})) {
+    for (const [name, s] of Object.entries(doc.$defs)) {
       // The two maps, checked against ToolMap and HubEventDataMap below.
       if (name === "McpTools" || name === "HubEventData" || seen.has(name)) continue;
       seen.add(name);
@@ -136,35 +128,22 @@ test("every schema definition has its TypeScript type, and the two agree", () =>
   expect(checked).toBeGreaterThan(900);
 });
 
-test("a definition is kept once: two files that use one $ref it in defs.json", () => {
-  const first = new Map<string, string>();
+test("the schemas agree with each other on every definition they share", () => {
+  const first = new Map<string, { file: string; text: string }>();
   const found: string[] = [];
   for (const { file, doc } of schemas) {
-    for (const name of Object.keys(doc.$defs ?? {})) {
+    for (const [name, s] of Object.entries(doc.$defs)) {
+      const text = JSON.stringify(s);
       const was = first.get(name);
-      if (was === undefined) first.set(name, file);
-      else found.push(`${name}: in ${was} and ${file}; keep it once, in ${SHARED_DEFS}`);
-    }
-  }
-  expect(found).toEqual([]);
-  expect(Object.keys(shared.$defs ?? {}).length).toBeGreaterThan(200);
-});
-
-test("every schema file reads alone once joined: each $ref names a def it holds", () => {
-  const found: string[] = [];
-  for (const { file } of schemas.filter((s) => s.file !== SHARED_DEFS)) {
-    const doc = joined(file);
-    const text = JSON.stringify(doc);
-    for (const m of text.matchAll(/"\$ref":"([^"]*)"/g)) {
-      const ref = m[1]!;
-      if (!ref.startsWith("#/$defs/") || !(ref.slice("#/$defs/".length) in doc.$defs)) found.push(`${file}: ${ref}`);
+      if (!was) first.set(name, { file, text });
+      else if (was.text !== text) found.push(`${name}: ${was.file} and ${file} differ`);
     }
   }
   expect(found).toEqual([]);
 });
 
 test("McpTools.json and ToolMap list the same tools, with the same input and output types", () => {
-  const mcp = joined("McpTools.json").$defs.McpTools!;
+  const mcp = schemas.find((s) => s.file === "McpTools.json")!.doc.$defs.McpTools!;
   const fromSchema = new Map<string, string>();
   for (const [key, s] of Object.entries(mcp.properties ?? {})) fromSchema.set(key, s.$ref?.replace("#/$defs/", "") ?? "?");
   const fromTs = new Map<string, string>();
@@ -177,7 +156,7 @@ test("McpTools.json and ToolMap list the same tools, with the same input and out
 });
 
 test("HubEventData.json and HubEventDataMap list the same event types, with the same data types", () => {
-  const data = joined("HubEventData.json").$defs.HubEventData!;
+  const data = schemas.find((s) => s.file === "HubEventData.json")!.doc.$defs.HubEventData!;
   const fromSchema = Object.entries(data.properties ?? {}).map(([type, s]) => [type, s.$ref?.replace("#/$defs/", "") ?? "?"]);
   const fromTs = [...(decls.get("HubEventDataMap") ?? "").matchAll(/^\s+"([\w.]+)": (\w+);$/gm)].map((m) => [m[1]!, m[2]!]);
   expect(fromTs.length).toBeGreaterThan(50);

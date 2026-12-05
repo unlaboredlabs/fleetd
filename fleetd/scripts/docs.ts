@@ -25,7 +25,6 @@ import {
   SUBAGENTS_ON_ENV_WHY, TASK_DISALLOWED_WHY, WORKER_ENV_WHY,
 } from "../src/node/runner/claude/explained.ts";
 import type { AgentRole, PromptGroup, TaskKind } from "../src/shared/contracts.ts";
-import { SHARED_DEFS, selfContained } from "../../app/desktop/src/shared/contracts/schema/defs.ts";
 import type { SessionRole } from "../src/node/sessions/types.ts";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -535,9 +534,7 @@ function whoMayCall(name: string, role: Role): boolean {
   return tool !== undefined && (tool.browser || allowed(role === "lead" ? { kind: "lead" } : TASK_CALLER, tool.op));
 }
 
-const schemaFile = (file: string): Json => JSON.parse(readFileSync(join(SCHEMA, file), "utf8"));
-/** A schema file's defs, with the shared ones it reaches (schema/defs.json). */
-const schemaDefs = (name: string): Json => selfContained(schemaFile(`${name}.json`), schemaFile(SHARED_DEFS)).$defs;
+const schemaDefs = (name: string): Json => JSON.parse(readFileSync(join(SCHEMA, `${name}.json`), "utf8")).$defs;
 
 const orList = (items: string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} or ${items.at(-1)}`);
 

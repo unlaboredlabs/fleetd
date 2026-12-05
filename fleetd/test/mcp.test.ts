@@ -5,7 +5,6 @@ import { DESCRIPTIONS } from "../src/hub/mcp/descriptions.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { NotImplemented, ToolError } from "../src/shared/errors.ts";
 import { hubHome, insertKey } from "./helpers.ts";
-import served from "./fixtures/mcp/input_schemas.json";
 
 const home = hubHome();
 const { hub, tools } = build(home.dir, { host: "127.0.0.1", port: 0 });
@@ -145,20 +144,6 @@ test("tools/list: every registered tool with its description, object input schem
   // Keys go out sorted, as serde_json writes them; the cached list keeps the envelope's order.
   const raw = await (await post(reader, { jsonrpc: "2.0", id: 9, method: "tools/list" }, { "mcp-session-id": mcp.session })).text();
   expect(raw.startsWith('{"id":9,"jsonrpc":"2.0","result":{"tools":[{"annotations":')).toBe(true);
-});
-
-// The contract's files keep the definitions they share once (schema/defs.json); the hub joins them back before it
-// serves a schema. These inputSchemas are what tools/list sent before that, written from the hub of then: a client
-// gets the same bytes. A tool here whose input changes on purpose gets its entry from the new tools/list.
-test("tools/list: an input schema reaching shared definitions goes out byte for byte as before they were shared", async () => {
-  const mcp = await connect(reader);
-  const raw = await (await post(reader, { jsonrpc: "2.0", id: 10, method: "tools/list" }, { "mcp-session-id": mcp.session })).text();
-  const listed = (JSON.parse(raw) as { result: { tools: { name: string; inputSchema: unknown }[] } }).result.tools;
-  for (const [name, schema] of Object.entries(served)) {
-    const bytes = sortedJson(listed.find((t) => t.name === name)?.inputSchema);
-    expect(raw).toContain(`"inputSchema":${bytes},"name":"${name}"`);
-    expect([name, bytes]).toEqual([name, sortedJson(schema)]);
-  }
 });
 
 test("tools/call: output, a tool's refusal, the role check and a tool not ported yet, as text and structured", async () => {

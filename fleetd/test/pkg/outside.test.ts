@@ -52,8 +52,8 @@ test("a project outside the repo installs the package, imports every entry point
 
   const names = entries();
   expect(names.length).toBeGreaterThan(90);
-  // The schemas the package's own modules read as text load as text here too: one loader per file.
-  const asText = (name: string) => /\/(McpTools|LeadCall|ChatBlock|HubExport|defs)\.json$/.test(name);
+  // The two schemas the package's own modules read as text load as text here too: one loader per file.
+  const asText = (name: string) => /\/(McpTools|LeadCall)\.json$/.test(name);
   writeFileSync(
     join(project, "main.ts"),
     [

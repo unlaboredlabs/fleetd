@@ -16,10 +16,7 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
 - `app/desktop/src/shared/contracts/`: the wire contract, everything that crosses a wire between fleetd's parts and the
   apps: the TypeScript types (`contracts.ts`), which the hub, the node and both apps import, and the JSON Schemas
   (`schema/`), which the hub decodes calls with and the app's fixtures are checked against. Both are kept by hand: a
-  change edits both, and `fleetd/test/contracts.test.ts` fails while they disagree. A definition more than one schema
-  file uses is kept once, in `schema/defs.json`, and the files `$ref` it there (`"defs.json#/$defs/<Name>"`); a reader
-  joins the two with `schema/defs.ts` (the hub, with `fleetd/src/shared/contract_schema.ts`), and the hub serves the
-  joined, self-contained schema. An enum a newer hub may extend is
+  change edits both, and `fleetd/test/contracts.test.ts` fails while they disagree. An enum a newer hub may extend is
   `"x-open": true` in its schema and `Known<Name> | (string & {})` in TypeScript, so an app also admits values it
   doesn't know yet.
 - `app/desktop`: the desktop app, Electron + React (see below). Its own pnpm workspace.
@@ -103,7 +100,7 @@ imported.
 
 | Entry | What |
 |---|---|
-| `fleetd/contracts`, `fleetd/contracts/schema/<Name>.json`, `fleetd/contracts/schema/defs` | the wire contract: `contracts.ts` and its JSON Schemas, with `selfContained`, which joins a schema file to the definitions the files share (`defs.json`) |
+| `fleetd/contracts`, `fleetd/contracts/schema/<Name>.json` | the wire contract: `contracts.ts` and its JSON Schemas |
 | `fleetd/apps/pairing`, `fleetd/apps/pair_link` | the apps' own reading of a pairing or invite code (`normalizeCode`, `hubOrigin`: `app/desktop/src/shared/pairing.ts`) and of a `fleetd://pair` link (`parsePairLink`, `pastedPair`: `app/mobile/src/hub/pairLink.ts`) |
 | `fleetd/apps/accounts` | the apps' own reading of fleetd cloud's accounts answers (`app/desktop/src/shared/accounts.ts`): the sign-in's (`readSignIn`: teams, and invitations apart) and the accept's (`readAccepted`), whether the person made a team (`madeTeam`), and which team addresses they connect to (`teamOrigin`, `cloudDomain`, `inCloud`) |
 | `fleetd/apps/billing` | the apps' own reading of a cloud team's billing (`app/desktop/src/shared/billing.ts`): `GET /billing/v1`'s answer (`BillingState`, `readBilling`), checkout's and the portal's page (`readPage`), the cap, a limit and the warnings (`readCap`, `readLimit`, `readWarningsOn`), and the page's words in each state (`topLine`, `money`, `hours`), so the cloud tests its answers through them |

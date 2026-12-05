@@ -18,7 +18,7 @@ import schemaText from "../../../../app/desktop/src/shared/contracts/schema/HubE
 import type { HubExportHeader, HubExportManifest, HubExportPart, HubExportRow, HubExportValue } from "../../shared/contracts.ts";
 import { SchemaCheck } from "../chat/schema.ts";
 import { bodyBytes, TarError, tarEntries } from "./tar.ts";
-import { contractSchema } from "../../shared/contract_schema.ts";
+import { importedText } from "../../shared/imported_text.ts";
 
 export const FORMAT = "fleetd-export";
 /** The newest format version this code writes and reads. */
@@ -52,7 +52,7 @@ export class TransferError extends Error {
 const notAnExport = () => new TransferError("not_an_export", "That file isn't a fleetd export.");
 export const damaged = (what: string) => new TransferError("damaged", `The export is damaged: ${what}. Nothing was changed; export the workspace again.`);
 
-const schema = contractSchema<{ $defs: Record<string, Record<string, unknown>> }>(schemaText);
+const schema = JSON.parse(importedText(schemaText)) as { $defs: Record<string, Record<string, unknown>> };
 const check = new SchemaCheck(schema);
 const shape = (name: string, value: unknown) => check.check(value, schema.$defs[name]);
 

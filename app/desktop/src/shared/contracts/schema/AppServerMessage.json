@@ -1,5 +1,247 @@
 {
   "$defs": {
+    "Activity": {
+      "description": "What a lane is doing now, literally.",
+      "oneOf": [
+        {
+          "description": "The command's first line, `cd x &&` stripped.",
+          "properties": {
+            "kind": {
+              "const": "command",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 160,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Repo-relative.",
+          "properties": {
+            "kind": {
+              "const": "edit",
+              "type": "string"
+            },
+            "path": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A file read, or a search when `pattern` is set.",
+          "properties": {
+            "kind": {
+              "const": "read",
+              "type": "string"
+            },
+            "path": {
+              "maxLength": 200,
+              "type": "string"
+            },
+            "pattern": {
+              "maxLength": 120,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Any other tool. For an MCP server's tool, `server` names the server and `name` its tool.",
+          "properties": {
+            "detail": {
+              "maxLength": 120,
+              "type": "string"
+            },
+            "kind": {
+              "const": "tool",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 60,
+              "minLength": 1,
+              "type": "string"
+            },
+            "server": {
+              "maxLength": 60,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A web fetch (`detail` the host) or search (`detail` the query).",
+          "properties": {
+            "detail": {
+              "maxLength": 120,
+              "type": "string"
+            },
+            "kind": {
+              "const": "web",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Updating its own todo list.",
+          "properties": {
+            "kind": {
+              "const": "planning",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Assistant text streamed in the last 3 s.",
+          "properties": {
+            "kind": {
+              "const": "writing",
+              "type": "string"
+            },
+            "words": {
+              "description": "Words of the message streaming now, so the apps can say how far the reply is (\"Writing… 120 words\"). Absent before its first word, and from older hubs.",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A run is active with nothing open and no text for 3 s: waiting on the model.",
+          "properties": {
+            "kind": {
+              "const": "thinking",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "compacting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "attempt": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "retrying",
+              "type": "string"
+            },
+            "of": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "maxLength": 80,
+              "type": "string"
+            },
+            "retryAt": {
+              "$ref": "#/$defs/Timestamp",
+              "description": "When the node's own retry goes, when it is waiting for one: the chat says when."
+            }
+          },
+          "required": [
+            "kind",
+            "attempt",
+            "of",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A hosted agent's computer starting: \"Starting its computer\", \"Cloning the repo\", \"Running setup\".",
+          "properties": {
+            "failed": {
+              "$ref": "#/$defs/StartFailed",
+              "description": "Its last try failed: why, and when it is tried again by itself."
+            },
+            "kind": {
+              "const": "starting",
+              "type": "string"
+            },
+            "startedAt": {
+              "$ref": "#/$defs/Timestamp",
+              "description": "When the whole start began, so how long it has taken counts from there on every device."
+            },
+            "step": {
+              "$ref": "#/$defs/StartStep",
+              "description": "Its start's step; absent from older hubs and starts that don't say it."
+            },
+            "text": {
+              "maxLength": 120,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ActivityNow": {
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/Activity"
+        },
+        "since": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "activity",
+        "since"
+      ],
+      "type": "object"
+    },
     "AndroidHealth": {
       "properties": {
         "fix": {
@@ -128,7 +370,7 @@
           "type": "object"
         },
         {
-          "$ref": "defs.json#/$defs/HubEvent",
+          "$ref": "#/$defs/HubEvent",
           "properties": {
             "t": {
               "const": "event",
@@ -245,7 +487,7 @@
               "type": "string"
             },
             "session": {
-              "$ref": "defs.json#/$defs/BrowserSessionId"
+              "$ref": "#/$defs/BrowserSessionId"
             },
             "t": {
               "const": "browser_rtc",
@@ -263,10 +505,10 @@
           "description": "On the browser watch only: the watched screen's machine isn't linked this moment (it, or the hub, restarting). Its frames come once it links again; the next one ends the wait.",
           "properties": {
             "machineId": {
-              "$ref": "defs.json#/$defs/MachineId"
+              "$ref": "#/$defs/MachineId"
             },
             "sessionId": {
-              "$ref": "defs.json#/$defs/BrowserSessionId"
+              "$ref": "#/$defs/BrowserSessionId"
             },
             "t": {
               "const": "browser_waiting",
@@ -282,11 +524,62 @@
         }
       ]
     },
+    "Attention": {
+      "description": "Whether an event needs the human now, set by the hub when it emits the event. \"loud\": notify, but hold it through\nquiet hours; \"urgent\": notify even during quiet hours (money and irreversible). Absent: the inbox and the digest\nare enough.",
+      "enum": [
+        "loud",
+        "urgent"
+      ],
+      "type": "string"
+    },
+    "BotColor": {
+      "description": "The colors a bot comes in (shared/bot.ts BOT_PAINT), in a picker's order, grey its default.",
+      "enum": [
+        "mono",
+        "brown",
+        "red",
+        "orange",
+        "amber",
+        "green",
+        "teal",
+        "blue",
+        "purple",
+        "pink",
+        "grey"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "BotShape": {
+      "description": "The bodies a bot comes in (shared/bot.ts BOT_BODIES), in a picker's order, pebble its default.",
+      "enum": [
+        "pebble",
+        "ghost",
+        "kitty",
+        "bunny",
+        "toast"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "BoxPublicKey": {
+      "type": "string"
+    },
+    "BrowserControl": {
+      "description": "Who drives a live session's browser. A person takes it over (human) and hands it back (handing_back, until the\nagent's next tool call sees the page as the person left it, then agent). While it isn't the agent's, the agent's\nbrowser tools answer that a person has control.",
+      "enum": [
+        "agent",
+        "human",
+        "handing_back"
+      ],
+      "type": "string",
+      "x-open": true
+    },
     "BrowserFrame": {
       "description": "One screencast frame of a live session, for the person watching. Ephemeral: the hub keeps only the newest per\nsession, and a slow link skips frames rather than queueing them.",
       "properties": {
         "control": {
-          "$ref": "defs.json#/$defs/BrowserControl"
+          "$ref": "#/$defs/BrowserControl"
         },
         "h264B64": {
           "description": "H.264, one access unit in Annex B, base64: only to a `browser_watch` with `video`. A decoder starts at a `key`\\nframe; a JPEG or a gap before a frame means a keyframe comes next. Exactly one of this and `jpegB64`.",
@@ -324,7 +617,7 @@
           "type": "integer"
         },
         "sessionId": {
-          "$ref": "defs.json#/$defs/BrowserSessionId"
+          "$ref": "#/$defs/BrowserSessionId"
         },
         "url": {
           "description": "The page the frame shows, when the node knows it.",
@@ -347,6 +640,10 @@
       ],
       "type": "object"
     },
+    "BrowserSessionId": {
+      "pattern": "^B[0-9a-f]{32}$",
+      "type": "string"
+    },
     "ChatDelta": {
       "description": "Streamed text of the subscribed chat's lead message `messageId`. `offset` is the message's text length before\n`append`, in UTF-16 units: append when it equals the length the app holds, skip the frame when\n`offset + append.length` is within it (already applied, e.g. after a `chat_history` read), and read the message\nagain otherwise (a gap). The `chat.message` event with `state: final` carries the full text.",
       "properties": {
@@ -355,7 +652,7 @@
           "type": "string"
         },
         "messageId": {
-          "$ref": "defs.json#/$defs/ChatMessageId"
+          "$ref": "#/$defs/ChatMessageId"
         },
         "offset": {
           "maximum": 9007199254740991,
@@ -363,7 +660,7 @@
           "type": "integer"
         },
         "projectRef": {
-          "$ref": "defs.json#/$defs/ProjectRef"
+          "$ref": "#/$defs/ProjectRef"
         },
         "seq": {
           "maximum": 9007199254740991,
@@ -379,6 +676,89 @@
         "append"
       ],
       "type": "object"
+    },
+    "ChatMessageId": {
+      "pattern": "^m[1-9][0-9]*$",
+      "type": "string"
+    },
+    "ChatOpenItem": {
+      "description": "An inline item that waits on the human: which message, and what it asks for.",
+      "properties": {
+        "for": {
+          "$ref": "#/$defs/PersonId",
+          "description": "The person it waits on (its message's `for`); absent: anyone."
+        },
+        "kind": {
+          "$ref": "#/$defs/ChatOpenItemKind"
+        },
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        }
+      },
+      "required": [
+        "messageId",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ChatOpenItemKind": {
+      "description": "`ChatItem`'s kind, or `memory_hold`: a bot memory line held for an admin's OK, one per owner or admin.",
+      "enum": [
+        "secret_request",
+        "command_approval",
+        "memory_hold"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "ChatOpenNudge": {
+      "description": "A nudge still waiting, in a chat state: its message, and what to look at.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        },
+        "reason": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "messageId",
+        "reason",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ChatStatusLine": {
+      "description": "A bot's status line, as its lead last wrote it (`checklist`'s `status`): where things stand, in one short line.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "line": {
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "line",
+        "at"
+      ],
+      "type": "object"
+    },
+    "DegradedCause": {
+      "enum": [
+        "claude_login",
+        "starting"
+      ],
+      "type": "string"
     },
     "DesktopBackend": {
       "description": "Where a desktop session's apps run: in a fresh container of the node's pinned image (docker or podman), as the\nnode's user on an Xvfb display of their own with a fresh home directory, or on the agents' Mac's own screen\n(`mac`), where they stay after the session.",
@@ -469,12 +849,17 @@
       ],
       "x-open": true
     },
+    "EventSeq": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
     "FleetStatus": {
       "properties": {
         "attention": {
           "description": "Latest failed, waiting and usage-limited events, and PRs the merge train sent back to their authors.",
           "items": {
-            "$ref": "defs.json#/$defs/HubEvent"
+            "$ref": "#/$defs/HubEvent"
           },
           "maxItems": 10,
           "type": "array"
@@ -482,37 +867,37 @@
         "chats": {
           "description": "Each project's chat: whether its lead waits on you, whether it works. Absent from hubs without chat.",
           "items": {
-            "$ref": "defs.json#/$defs/ProjectChatState"
+            "$ref": "#/$defs/ProjectChatState"
           },
           "maxItems": 50,
           "type": "array"
         },
         "cursor": {
-          "$ref": "defs.json#/$defs/EventSeq"
+          "$ref": "#/$defs/EventSeq"
         },
         "machines": {
           "items": {
-            "$ref": "defs.json#/$defs/Machine"
+            "$ref": "#/$defs/Machine"
           },
           "type": "array"
         },
         "notify": {
-          "$ref": "defs.json#/$defs/NotifyPolicy",
+          "$ref": "#/$defs/NotifyPolicy",
           "description": "When to notify the human; absent from older hubs."
         },
         "projects": {
           "items": {
-            "$ref": "defs.json#/$defs/ProjectSummary"
+            "$ref": "#/$defs/ProjectSummary"
           },
           "maxItems": 50,
           "type": "array"
         },
         "slots": {
-          "$ref": "defs.json#/$defs/SlotState",
+          "$ref": "#/$defs/SlotState",
           "description": "Absent until the hub runs the slot board (M5)."
         },
         "update": {
-          "$ref": "defs.json#/$defs/HubUpdateData",
+          "$ref": "#/$defs/HubUpdateData",
           "description": "The app snapshot only: the update going on, or the last one (`hub.update`'s data). Absent when the hub never\nupdated itself, and from fleetd_status."
         }
       },
@@ -523,6 +908,712 @@
         "cursor"
       ],
       "type": "object"
+    },
+    "HostCheck": {
+      "description": "Whether a machine can host one kind of session, and why, in plain words: \"Chrome 131 at /usr/bin/google-chrome\",\n\"Android SDK at ~/Android/Sdk, but no /dev/kvm\".",
+      "properties": {
+        "detail": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "fix": {
+          "description": "The command that clears what stands in the way, for a person to run in a terminal on the machine\n(`sudo apt-get install -y xvfb`). Absent where none does, and from a node before it.",
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "host": {
+          "$ref": "#/$defs/SessionHost"
+        },
+        "idleMinutes": {
+          "description": "Minutes without a command before a screen of this kind ends: 30, the agents' Mac's 5. Absent from a node before\nit.",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "off": {
+          "$ref": "#/$defs/HostOff",
+          "description": "Why it can't, as a word the app acts on. Absent while it can, and from a node before it."
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "sims": {
+          "$ref": "#/$defs/SimModels",
+          "description": "`ios` on the agents' Mac: the simulators a person may start there (`screen_open` kind ios), and its budget."
+        }
+      },
+      "required": [
+        "host",
+        "ready",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "HostOff": {
+      "description": "Why a machine can't host a kind of screen.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "From an older node only: a kind its node.json turned off. Updating its fleetd turns it on.",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "Not on this kind of machine: iOS needs a Mac, Android Linux x86_64, a desktop Linux.",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "Something it needs isn't on the machine: Xcode, KVM, docker or Xvfb, Node.js. `detail` says what.",
+          "type": "string"
+        },
+        {
+          "const": "installing",
+          "description": "Installing what it needs now.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Its install or setup failed; `detail` says how.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "HubEvent": {
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "attention": {
+          "$ref": "#/$defs/Attention"
+        },
+        "data": {
+          "description": "At most 2 KB of JSON; the hub trims before emitting."
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "seq": {
+          "$ref": "#/$defs/EventSeq",
+          "description": "Hub-global and monotonic."
+        },
+        "summary": {
+          "description": "Plain language.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "$ref": "#/$defs/HubEventType"
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "type",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "HubEventType": {
+      "oneOf": [
+        {
+          "enum": [
+            "machine.online",
+            "machine.offline",
+            "machine.degraded",
+            "thread.started",
+            "thread.completed",
+            "thread.failed",
+            "thread.interrupted",
+            "thread.usage_limited",
+            "wake.fired",
+            "workstream.created",
+            "workstream.state",
+            "decision.recorded",
+            "lead.started",
+            "lead.woken",
+            "task.started",
+            "task.completed",
+            "task.failed",
+            "task.cancelled",
+            "steer.withdrawn"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "machine.slept",
+          "description": "The machine's node woke from sleep; `data.fromMs`, `data.toMs` (epoch milliseconds).",
+          "type": "string"
+        },
+        {
+          "const": "machine.linked",
+          "description": "The machine's node linked again before the hub marked it offline: it restarted, say onto a new build, and no\nmachine.online marks that. The views that read what its link says (what it can take, its build) read it again;\n`data.nodeVersion`.",
+          "type": "string"
+        },
+        {
+          "const": "machine.hosts",
+          "description": "What the machine's node can host (each screen kind's check) came with its first heartbeat after it linked, or\nchanged since: the views that read machine_roles (Hub › Machines' roles and screens) read it again.",
+          "type": "string"
+        },
+        {
+          "const": "machine.guard",
+          "description": "The machine's disk ran short of its free-space floor and stopped new agents there, or no longer does;\n`data.paused`, and the summary says why. Agents already running keep going. Load and memory never do.",
+          "type": "string"
+        },
+        {
+          "const": "machine.recovery_paused",
+          "description": "Agents on the machine kept dying (claude exited, or stalled), so fleetd stopped resuming them there, or\nresumes them again; `data` is `RecoveryPausedData`, and the summary says why.",
+          "type": "string"
+        },
+        {
+          "const": "machine.removed",
+          "description": "The machine was removed: the hub forgot it and erased its projects, so the app drops it and them. Sent by\n`machine_remove`, and when a removed node's link ends (`fleetd machine remove` runs outside the hub), so a node\nstill linked at its removal may bring a second one.",
+          "type": "string"
+        },
+        {
+          "const": "machine.down",
+          "description": "The machine has been offline 10 minutes with nothing to explain it (an update restarting its node): the hub's admins are paged, once per outage. `data.offlineMs`.",
+          "type": "string"
+        },
+        {
+          "const": "machine.back",
+          "description": "A machine paged as down (machine.down) linked again: the admins are told, once. `data.offlineMs`.",
+          "type": "string"
+        },
+        {
+          "const": "thread.orphaned",
+          "description": "The machine's node runs a session no task or lead of this hub owns; `data` is `ThreadOrphanedData`.",
+          "type": "string"
+        },
+        {
+          "const": "project.removed",
+          "description": "The node no longer has the project: the hub dropped it from its cache, and its open workstreams stop. `data.title`.",
+          "type": "string"
+        },
+        {
+          "const": "project.added",
+          "description": "A project was added from a path or a finished clone: `data` is `ProjectAddedData` (the inspect line included).",
+          "type": "string"
+        },
+        {
+          "const": "project.clone_progress",
+          "description": "A clone `project_add` accepted is running: `data` is `CloneProgressData`. Throttled; never stored past the\nevent log's own retention.",
+          "type": "string"
+        },
+        {
+          "const": "project.add_failed",
+          "description": "A clone `project_add` accepted failed: `data` is `ProjectAddFailedData`, with the fix.",
+          "type": "string"
+        },
+        {
+          "const": "project.fetch_failed",
+          "description": "A writer's worktree started from a stale base because git can't fetch the project's remote, or the remote names\nno default branch. Once per project until a fetch works again; `data` is `tasks::FetchFailedData`.",
+          "type": "string"
+        },
+        {
+          "const": "project.settings",
+          "description": "A project's settings changed (`project_set`): `data.profiles`, the profiles it allows; or a repo was removed from it\n(`project_repo_remove`): `data.repoRemoved`, its name; or its picture (`project_avatar_set`): `data.avatar`, the\nnew one's id, null once removed; or its icon (`project_icon_set`): `data.icon`.",
+          "type": "string"
+        },
+        {
+          "const": "project.erased",
+          "description": "A person deleted a bot (`project_remove`): `data.projectId`, `data.title`, `data.by` the person and\n`data.people`, the bot's other people, whom it notifies.",
+          "type": "string"
+        },
+        {
+          "const": "thread.waiting",
+          "description": "Needs approval or user input.",
+          "type": "string"
+        },
+        {
+          "const": "wake.missed",
+          "description": "A wake missed while the hub was down, with catchUp \"skip\".",
+          "type": "string"
+        },
+        {
+          "const": "write.delivered",
+          "description": "A queued write to an offline machine was delivered when it came back.",
+          "type": "string"
+        },
+        {
+          "const": "write.expired",
+          "description": "A queued write outlived its TTL and was dropped.",
+          "type": "string"
+        },
+        {
+          "const": "write.waiting",
+          "description": "A queued write the machine may already have outlived its TTL: it waits for the machine to come back, never dropped.",
+          "type": "string"
+        },
+        {
+          "const": "workstream.running",
+          "description": "The brief was set and the work started.",
+          "type": "string"
+        },
+        {
+          "const": "request.opened",
+          "description": "A lead needs a person for a secret or an approval; `data` is the request (RequestEventData).",
+          "type": "string"
+        },
+        {
+          "const": "request.updated",
+          "description": "A request changed state (stored, declined, approved, running, done, failed, denied, or open again when it could\nnot run); `data` as request.opened.",
+          "type": "string"
+        },
+        {
+          "const": "decision.retired",
+          "description": "A person revoked a decision (`decisions_overturn`); its key goes unanswered again.",
+          "type": "string"
+        },
+        {
+          "const": "task.queued",
+          "description": "`data.queuedReason`.",
+          "type": "string"
+        },
+        {
+          "const": "agents.cap",
+          "description": "A project's max agents or the fleet cap changed; `data` is `tasks::AgentsCapData`, `summary` the chat's line.",
+          "type": "string"
+        },
+        {
+          "const": "workstream.done",
+          "description": "The lead closed it. `data.workstreamId`, `data.reason` (why) and `data.by`.",
+          "type": "string"
+        },
+        {
+          "const": "review.verdict",
+          "description": "`data.taskId`, `data.prHeadSha`, `data.blocking`.",
+          "type": "string"
+        },
+        {
+          "const": "change.queued",
+          "description": "`data.changeId`, `data.repo`, `data.prNumber`.",
+          "type": "string"
+        },
+        {
+          "const": "change.ready",
+          "description": "A clean review is bound to its current patch id. `data.changeId`.",
+          "type": "string"
+        },
+        {
+          "const": "change.needs_rebase",
+          "description": "The PR conflicts with its base, or with the PRs ahead of it in a batch; `data.changeId`.",
+          "type": "string"
+        },
+        {
+          "const": "change.ci_failed",
+          "description": "`data.changeId`, `data.checks` (failing check names), `data.logUrl`.",
+          "type": "string"
+        },
+        {
+          "const": "pr.merged",
+          "description": "`data.changeId`, `data.repo`, `data.prNumber`, `data.mergedSha`; `data.ci` when the repo had no CI and the\ntrain merged on fleetd's own checks.",
+          "type": "string"
+        },
+        {
+          "const": "pr.merged_outside",
+          "description": "A PR was merged into a base the train guards without the train; `data.repo`, `data.prNumber`,\n`data.mergedSha`, and `data.changeId` when it had been enqueued. Newer hubs add `data.mergedAt`, `data.head`,\n`data.base`, `data.prCreatedAt`, `data.authorKind`, `data.mergedByKind` and `data.mergedBy` (the merger's login).",
+          "type": "string"
+        },
+        {
+          "const": "change.refused",
+          "description": "Refused at enqueue; `data.prUrl`, `data.fix`.",
+          "type": "string"
+        },
+        {
+          "const": "usage.breaker",
+          "description": "M4: a machine's login hit the same limit on several threads, or its proxy has no account; dispatch there pauses.",
+          "type": "string"
+        },
+        {
+          "const": "usage.resumed",
+          "description": "M4: parked threads were sent \"continue\" at their reset or on usage_resume; `data.breakerCleared`.",
+          "type": "string"
+        },
+        {
+          "const": "doctor.changed",
+          "description": "M11: doctor checks changed status; `data.changes` lists `{ id, from, to }` (from absent on the first run).",
+          "type": "string"
+        },
+        {
+          "const": "key.paired",
+          "description": "A device redeemed a pairing code from `fleetd pair` or an invite and got a human key; `data.keyId`,\n`data.deviceName`, `data.personId` (absent from a hub before people), `data.inviteId` (an invite's).",
+          "type": "string"
+        },
+        {
+          "const": "prompt.changed",
+          "description": "A prompt override was saved or reset: `data.id`, `data.scope`, `data.projectRef`, `data.ref` (absent on reset),\n`data.warnings` (their codes). The text is not in the event; prompt_get reads it.",
+          "type": "string"
+        },
+        {
+          "const": "prompt.default_changed",
+          "description": "This release changed the default of a prompt you overrode; yours stays in effect until you save it again or\nreset it: `data.id`, `data.scope`, `data.projectRef`, `data.base`, `data.current`.",
+          "type": "string"
+        },
+        {
+          "const": "agent.messaged",
+          "description": "An agent wrote to others of its project (`agent_message`). `projectId` is the project's; `data` is an\n`AgentMessageEventData`: messageId, from, each recipient's outcome, the first 120 characters.",
+          "type": "string"
+        },
+        {
+          "const": "agent.message_updated",
+          "description": "An agent message's outcome changed for a recipient (a held one delivered, a delivery failed). The same `data`,\nevery recipient as it stands now.",
+          "type": "string"
+        },
+        {
+          "const": "steer.queued",
+          "description": "A steer was stored (or put in the offline queue). `data` is a `SteerEventData`, plus `data.text` (first 120\ncharacters), `data.mode` and `data.by`.",
+          "type": "string"
+        },
+        {
+          "const": "steer.delivered",
+          "description": "claude took the steer in; `data.how`.",
+          "type": "string"
+        },
+        {
+          "const": "steer.acknowledged",
+          "description": "The agent replied after taking it in (`data.excerpt`), or a lead call named it.",
+          "type": "string"
+        },
+        {
+          "const": "steer.unacknowledged",
+          "description": "The steer's run ended with no reply after it was delivered.",
+          "type": "string"
+        },
+        {
+          "const": "steer.failed",
+          "description": "Refused by the node, the process exited before taking it in, or it expired in the offline queue;\n`data.reason`.",
+          "type": "string"
+        },
+        {
+          "const": "plan.changed",
+          "description": "No longer sent (plans were removed); kept so an older log still reads.",
+          "type": "string"
+        },
+        {
+          "const": "plan.verified",
+          "description": "No longer sent (plans were removed); kept so an older log still reads.",
+          "type": "string"
+        },
+        {
+          "const": "change.state",
+          "description": "A merge-train Change moved between states; `data.changeId`, `data.workstreamId`, `data.repo`, `data.prNumber`,\n`data.from`, `data.to`.",
+          "type": "string"
+        },
+        {
+          "const": "ci.main",
+          "description": "Main-branch CI of a train repo changed state; `data.repo`, `data.sha`, `data.state`, `data.failing`.",
+          "type": "string"
+        },
+        {
+          "const": "source.stale",
+          "description": "A status source went quiet past its cadence; `data.source`, `data.sinceMs`, `data.reason`.",
+          "type": "string"
+        },
+        {
+          "const": "source.fresh",
+          "description": "A stale source answered again; `data.source`, `data.staleMs`.",
+          "type": "string"
+        },
+        {
+          "const": "chat.message",
+          "description": "A project's chat got a message, or one of its messages finished streaming or had an inline item change state;\n`data` is `chat::ChatMessageEventData`.",
+          "type": "string"
+        },
+        {
+          "const": "chat.waiting",
+          "description": "A project's chat started or stopped waiting on you, or its lead started or ended a turn; `data` is the\n`chat::ProjectChatState`.",
+          "type": "string"
+        },
+        {
+          "const": "app.presence",
+          "description": "The app was focused on a project's screen with recent input, for one interval; `data` is\n`metrics::AppPresenceData`. A human touch for the factory metrics.",
+          "type": "string"
+        },
+        {
+          "const": "repo.advanced",
+          "description": "A node's fetch saw a remote's default branch move; `data` is `metrics::RepoAdvancedData`.",
+          "type": "string"
+        },
+        {
+          "const": "work.claimed",
+          "description": "Work was claimed on a repo's base; `data` is `work::WorkEventData`.",
+          "type": "string"
+        },
+        {
+          "const": "work.ended",
+          "description": "A claim landed, was released or expired; `data` is `work::WorkEventData`.",
+          "type": "string"
+        },
+        {
+          "const": "work.landed",
+          "description": "A commit reached a watched base, by the train, a PR merged outside it or a direct push; `data` is\n`work::WorkLandedData`.",
+          "type": "string"
+        },
+        {
+          "const": "memory.changed",
+          "description": "A memory file changed (a lead's `remember`, an Undo, an edit in the app): `data.scope`, `data.projectRef`\n(project scope), `data.topic`, `data.by`. The text is not in the event; memory_get reads it.",
+          "type": "string"
+        },
+        {
+          "const": "memory.refresh",
+          "description": "A project's nightly memory refresh started, ended or was skipped: `data.projectRef`, `data.trigger`,\n`data.state`. automation_list reads its row.",
+          "type": "string"
+        },
+        {
+          "const": "automation.changed",
+          "description": "An automation was made, edited, paused, resumed, deleted or had its webhook URL rotated: `data.projectRef`,\n`data.automationId`, `data.change`. automation_list reads it.",
+          "type": "string"
+        },
+        {
+          "const": "automation.run",
+          "description": "An automation ran (its order opened) or a trigger was skipped: `data.projectRef`, `data.automationId`,\n`data.runId`, `data.trigger`, `data.state`, `data.workstreamId`. Never the webhook body.",
+          "type": "string"
+        },
+        {
+          "const": "checklist.changed",
+          "description": "A project's checklist changed (the lead's `checklist`); `data` is `checklist::ChecklistChangedData`.",
+          "type": "string"
+        },
+        {
+          "const": "skills.changed",
+          "description": "A hub-kept skill was created, edited, installed, updated or deleted: `data.scope`, `data.projectRef` (project\nscope), `data.names`, `data.by`. skills_list reads them.",
+          "type": "string"
+        },
+        {
+          "const": "artifacts.changed",
+          "description": "An artifact was published (`artifact_publish`): `data.projectRef`, `data.name`, `data.version`. artifacts_list\nreads it.",
+          "type": "string"
+        },
+        {
+          "const": "browser.session",
+          "description": "A browser session started, changed hands, ended, or its recording landed or was lost; `data` is\n`browser::BrowserSessionEventData`. browser_sessions reads the rest.",
+          "type": "string"
+        },
+        {
+          "const": "screen.wait",
+          "description": "A person's screen on its way (`screen_open`) moved a stage, opened, failed or was given up; `data` is\n`browser::ScreenWaitEventData`. browser_sessions reads the rest.",
+          "type": "string"
+        },
+        {
+          "const": "people.changed",
+          "description": "A person was invited, joined, renamed, given another role or removed, an invite was revoked, or a device signed\nout; `data` is `people::PeopleChangedData`. people_list reads the rest.",
+          "type": "string"
+        },
+        {
+          "const": "sidebar.order",
+          "description": "A person moved a project in their sidebar; `data` is `people::SidebarOrderData`. Only that person's\nown devices see it; sidebar_order_get reads the order.",
+          "type": "string"
+        },
+        {
+          "const": "chat.pins",
+          "description": "A person pinned, unpinned or reordered their chats; `data` is `people::ChatPinsData`. Only that person's own\ndevices see it; chat_pins_get reads the pins.",
+          "type": "string"
+        },
+        {
+          "const": "chat.sections",
+          "description": "A person made, renamed, moved or removed a section of chats, or moved a chat between them; `data` is\n`people::ChatSectionsData`. Only that person's own devices see it; chat_sections_get reads the sections.",
+          "type": "string"
+        },
+        {
+          "const": "chat.message_pins",
+          "description": "A person pinned or unpinned a message of a bot's chat; `data` is `chat::ChatMessagePinsEventData`.\nEveryone who reads the bot sees it; chat_message_pins reads the pins.",
+          "type": "string"
+        },
+        {
+          "const": "machine_add.step",
+          "description": "A machine_add started, moved a step or ended; `data` is `machine_setup::MachineAddStepData`.\nmachine_add_status reads the rest.",
+          "type": "string"
+        },
+        {
+          "const": "mcp.oauth",
+          "description": "An MCP server's sign-in changed: one started, finished or failed, or its token couldn't be renewed\n(`data.projectRef`, `data.name`, `data.status`), or the server was removed (`data.removed`, no status).\nmcp_servers_get reads the rest; never a token.",
+          "type": "string"
+        },
+        {
+          "const": "hub.update",
+          "description": "An update started, its hub or a machine moved a state (restarting, back on the new build), or it ended:\n`data` is `mcp::HubUpdateData`, the hub row's Updating… / Updated / Put back. Sent only when that changes.",
+          "type": "string"
+        },
+        {
+          "const": "vault.changed",
+          "description": "A vault item was made, changed, deleted, restored or moved; `data` is `vault::VaultChangedData`. vault_list\nreads it; never a value.",
+          "type": "string"
+        },
+        {
+          "const": "vault.used",
+          "description": "A vault item was used (an audit row); `data` is `vault::VaultUsedData`. vault_audit reads it.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "HubUpdateData": {
+      "description": "What an update looks like from the hub row: the `hub.update` event's data, sent whenever its state or a machine's\nchanges, and the app snapshot's `update`, so an app that reconnects after the hub's restart reads it at once. The\nupdate going on, or the last one; hub_update_status reads it in full.",
+      "properties": {
+        "auto": {
+          "description": "Started by itself (automatic updates). Absent otherwise.",
+          "type": "boolean"
+        },
+        "finishedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When every part had its result; absent while `updating`."
+        },
+        "from": {
+          "description": "The build the hub ran when the update started.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "hub": {
+          "$ref": "#/$defs/UpdateState",
+          "description": "The hub's own part: `restarting` while the hub restarts onto the new build (the apps' sockets close with\n`APP_CLOSE_RESTART`, 1001), `done` once it runs it."
+        },
+        "machines": {
+          "description": "Each machine's node, by name: `restarting` while it restarts, `done` once it is back on the new build.",
+          "items": {
+            "$ref": "#/$defs/HubUpdateMachine"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "message": {
+          "description": "With `failed` or `put_back`: what happened, in one sentence (the hub's, or the machine's that missed the build).",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "moreMachines": {
+          "description": "Machines past `machines`, not named here.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "description": "The run's id, as hub_update_status names it.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "startedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "state": {
+          "$ref": "#/$defs/HubUpdatePhase"
+        },
+        "to": {
+          "description": "The build it updates to; absent until the hub read the channel.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "state",
+        "hub",
+        "from",
+        "startedAt",
+        "machines"
+      ],
+      "type": "object"
+    },
+    "HubUpdateMachine": {
+      "description": "One machine's node in [`HubUpdateData`].",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/UpdateState"
+        }
+      },
+      "required": [
+        "machineId",
+        "name",
+        "state"
+      ],
+      "type": "object"
+    },
+    "HubUpdatePhase": {
+      "description": "An update as the hub row says it.",
+      "oneOf": [
+        {
+          "const": "updating",
+          "description": "Going on: the hub or its machines download, restart or come back. \"Updating…\"",
+          "type": "string"
+        },
+        {
+          "const": "updated",
+          "description": "Finished, and the hub or a machine moved to `to` (\"Updated\"); a machine that didn't says so in `machines`.",
+          "type": "string"
+        },
+        {
+          "const": "put_back",
+          "description": "The hub didn't come up healthy on `to`, so its previous build was put back. \"Put back\"",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Nothing changed: the hub didn't update (the download, the checksum or the install failed), or it already ran\n`to` and a machine behind it didn't get it. `message` says why.",
+          "type": "string"
+        },
+        {
+          "const": "current",
+          "description": "Finished with nothing to do: the hub and every machine online already ran `to`.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "IconColor": {
+      "description": "The colors an icon's field comes in.",
+      "enum": [
+        "fleet",
+        "sky",
+        "teal",
+        "mint",
+        "lime",
+        "sun",
+        "ember",
+        "rose",
+        "plum",
+        "lilac",
+        "sand",
+        "graphite"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "IconFace": {
+      "description": "The beings' faces, each named for its mood's look.",
+      "enum": [
+        "mo",
+        "wee",
+        "peep",
+        "nap",
+        "cy",
+        "wink",
+        "joy",
+        "huh",
+        "wow"
+      ],
+      "type": "string",
+      "x-open": true
     },
     "IosHealth": {
       "properties": {
@@ -572,6 +1663,33 @@
       ],
       "x-open": true
     },
+    "LaneStatus": {
+      "oneOf": [
+        {
+          "enum": [
+            "queued",
+            "starting",
+            "working",
+            "stalled",
+            "idle",
+            "done",
+            "failed",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "A permission prompt waits on a person.",
+          "type": "string"
+        },
+        {
+          "const": "parked",
+          "description": "Usage limit: resumes at the reset.",
+          "type": "string"
+        }
+      ]
+    },
     "LinkPerf": {
       "description": "A viewer's link as its sender measures it from the viewer's acks (hub/browser/flow.ts AckFlow).",
       "properties": {
@@ -612,7 +1730,7 @@
       "description": "Hub -> app on the live subscription. Board lanes at most 1/s, focus lanes and text at most 4/s; machines at most\nevery 5 s and slots at most 1/s, each only when changed. A slow link skips frames (latest wins), never queues them.",
       "properties": {
         "at": {
-          "$ref": "defs.json#/$defs/Timestamp",
+          "$ref": "#/$defs/Timestamp",
           "description": "The hub's clock; the app derives its skew from it."
         },
         "full": {
@@ -621,7 +1739,7 @@
         },
         "lanes": {
           "items": {
-            "$ref": "defs.json#/$defs/LiveLane"
+            "$ref": "#/$defs/LiveLane"
           },
           "maxItems": 64,
           "type": "array"
@@ -635,7 +1753,7 @@
           "type": "array"
         },
         "slots": {
-          "$ref": "defs.json#/$defs/SlotState",
+          "$ref": "#/$defs/SlotState",
           "description": "Present when the slot board changed (always in a full frame, once the hub runs slots)."
         },
         "text": {
@@ -652,6 +1770,35 @@
         "at",
         "full",
         "lanes"
+      ],
+      "type": "object"
+    },
+    "LiveLane": {
+      "description": "One lane's live values. In a frame that is not `full`, only lanes that changed are sent.",
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/ActivityNow",
+          "description": "Absent: nothing to say (no run active, or no recent model output; the UI says no more than the status)."
+        },
+        "laneId": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "spark": {
+          "$ref": "#/$defs/Spark",
+          "description": "Absent: unchanged since the last frame (always present in a `full` frame for lanes that have one)."
+        },
+        "status": {
+          "$ref": "#/$defs/LaneStatus"
+        },
+        "tokens": {
+          "$ref": "#/$defs/Tokens"
+        }
+      },
+      "required": [
+        "laneId",
+        "status"
       ],
       "type": "object"
     },
@@ -689,11 +1836,11 @@
           "type": "string"
         },
         "observedAt": {
-          "$ref": "defs.json#/$defs/Timestamp",
+          "$ref": "#/$defs/Timestamp",
           "description": "When claude reported it; absent from older nodes. Without it a reading's age is unknown."
         },
         "resetsAt": {
-          "$ref": "defs.json#/$defs/Timestamp"
+          "$ref": "#/$defs/Timestamp"
         },
         "status": {
           "description": "allowed, allowed_warning or rejected.",
@@ -855,14 +2002,78 @@
       ],
       "type": "object"
     },
+    "Machine": {
+      "properties": {
+        "agentsMac": {
+          "description": "The agents' Mac (D298): a tool every project's agents use, never a runner. No agent or lead runs there,\nand clients seal no secret to it. Absent on every other machine.",
+          "type": "boolean"
+        },
+        "boxPubKey": {
+          "$ref": "#/$defs/BoxPublicKey",
+          "description": "M8: the node's X25519 key from its hello; clients seal this machine's secrets to it. Absent: it takes no\nsecrets."
+        },
+        "degradedCause": {
+          "$ref": "#/$defs/DegradedCause",
+          "description": "Why it is degraded, where a client acts on it: \"claude_login\", no Claude login reaches its agents (on the hub's\nrunner, no Claude account is connected for hosted sandboxes); \"starting\", its node just linked and its first check\nhasn't answered yet. Absent for any other reason, and while not degraded."
+        },
+        "degradedReason": {
+          "description": "Plain language, set while status is \"degraded\".",
+          "type": "string"
+        },
+        "lastSeenAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "lastSlept": {
+          "$ref": "#/$defs/SleptSpan",
+          "description": "The machine's latest sleep its node reported on waking."
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "nodeVersion": {
+          "type": "string"
+        },
+        "runner": {
+          "description": "The hub's own runner: it runs a bot's agents only in the team's hosted sandboxes (fleetd's computers), none on\nthe hub's machine. It is no computer of the team's. Absent on every other machine.",
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/MachineStatus"
+        },
+        "tags": {
+          "default": [],
+          "description": "Always empty: machines have no tags. Kept for older apps, which read the list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "machineId",
+        "name",
+        "status",
+        "lastSeenAt",
+        "nodeVersion"
+      ],
+      "type": "object"
+    },
+    "MachineId": {
+      "description": "Machine slug, [a-z0-9-]{1,32}",
+      "pattern": "^[a-z0-9-]{1,32}$",
+      "type": "string"
+    },
     "MachineLive": {
       "description": "A machine's load and running agents, from its heartbeat (every 15 s) and the hub's executors.",
       "properties": {
         "asOf": {
-          "$ref": "defs.json#/$defs/Timestamp"
+          "$ref": "#/$defs/Timestamp"
         },
         "linkedSince": {
-          "$ref": "defs.json#/$defs/Timestamp",
+          "$ref": "#/$defs/Timestamp",
           "description": "When the hub's link to its node last came up: each new link (a restart, a rejoin) moves it, though a quick\nrestart never shows the machine offline. Absent while it has none, and from older hubs."
         },
         "load": {
@@ -870,7 +2081,7 @@
           "description": "Absent: the node does not report load (older node, or the read failed). Show no load then."
         },
         "machineId": {
-          "$ref": "defs.json#/$defs/MachineId"
+          "$ref": "#/$defs/MachineId"
         },
         "name": {
           "maxLength": 200,
@@ -883,11 +2094,11 @@
           "type": "integer"
         },
         "slept": {
-          "$ref": "defs.json#/$defs/SleptSpan",
+          "$ref": "#/$defs/SleptSpan",
           "description": "Its latest sleep; show it while recent ([`crate::model::SleptSpan::recent_text`])."
         },
         "status": {
-          "$ref": "defs.json#/$defs/MachineStatus"
+          "$ref": "#/$defs/MachineStatus"
         }
       },
       "required": [
@@ -898,6 +2109,30 @@
         "asOf"
       ],
       "type": "object"
+    },
+    "MachineStatus": {
+      "enum": [
+        "online",
+        "offline",
+        "degraded"
+      ],
+      "type": "string"
+    },
+    "MergeMode": {
+      "description": "How the train merges a bot's PRs: test_first, \"Test, then merge\" (batches whose combined tree passed CI; the\ndefault), or verify_after, \"Merge, then verify\" (each PR on its own green CI, side by side, and a red base afterwards\nbisected and its culprit reverted).",
+      "enum": [
+        "test_first",
+        "verify_after"
+      ],
+      "type": "string"
+    },
+    "Merger": {
+      "description": "Who merges a bot's PRs: people (on GitHub; the default for a new bot), or fleetd's merge train.",
+      "enum": [
+        "people",
+        "fleetd"
+      ],
+      "type": "string"
     },
     "NodeDisk": {
       "description": "Space on the volume holding a node's worktrees and build cache.",
@@ -957,7 +2192,7 @@
         "hosts": {
           "description": "What the machine can host for sessions (a browser, an Android emulator, an iOS simulator, a desktop); absent\nfrom older nodes.",
           "items": {
-            "$ref": "defs.json#/$defs/HostCheck"
+            "$ref": "#/$defs/HostCheck"
           },
           "maxItems": 5,
           "type": "array"
@@ -1087,6 +2322,367 @@
       ],
       "type": "object"
     },
+    "NotifyPolicy": {
+      "description": "When a client may interrupt the human with an event marked `attention`. Quiet windows are absolute times the\nhub computes from `policy.quiet_hours` in `policy.tz`: the one under way (if any) and the next.",
+      "properties": {
+        "coalesceSec": {
+          "description": "At most one notification per this many seconds; what arrives meanwhile is folded into the next.",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "quiet": {
+          "description": "Only \"urgent\" events notify inside these; empty when quiet hours are off. Ask again after the last one ends\nor on decision.recorded.",
+          "items": {
+            "$ref": "#/$defs/QuietWindow"
+          },
+          "maxItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "coalesceSec",
+        "quiet"
+      ],
+      "type": "object"
+    },
+    "PersonId": {
+      "pattern": "^p_[a-z2-7]{8}$",
+      "type": "string"
+    },
+    "ProjectChatState": {
+      "description": "One chat's state, for the sidebar and the status row.",
+      "properties": {
+        "lastMessageAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "lastSeq": {
+          "description": "The newest message's `seq`; 0 for an empty chat.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "leadAsleep": {
+          "description": "The lead's computer is asleep (fleetd cloud): the next message starts it before the lead reads it. Absent: awake,\nor a hub whose leads never sleep.",
+          "type": "boolean"
+        },
+        "leadIdleAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the lead's latest turn ended, while it isn't mid-turn, on the hub's clock; the epoch when none is kept (no turn\nyet, or one past the event log's retention). A person's message from before it was in the chat when a turn ended,\nanswered or not (a quiet turn). Absent: mid-turn, or an older hub."
+        },
+        "leadWorking": {
+          "description": "The lead is mid-turn.",
+          "type": "boolean"
+        },
+        "needsYou": {
+          "description": "The lead's last message waits for a human reply, or an inline item is open.",
+          "type": "boolean"
+        },
+        "needsYouFor": {
+          "description": "Who what waits is for, when `needsYou`: each open item's and each unanswered question's person. Absent: it waits on\neveryone (something with no `for`, or an older hub).",
+          "items": {
+            "$ref": "#/$defs/PersonId"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "nudges": {
+          "description": "The nudges still waiting to be seen, oldest first: what the app shows as \"N to look at\". Absent when none is.",
+          "items": {
+            "$ref": "#/$defs/ChatOpenNudge"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "type": "array"
+        },
+        "openItems": {
+          "description": "The inline items still open, oldest first, however far back: the chat may not have their page loaded. Absent\nwhen none is (and from older hubs).",
+          "items": {
+            "$ref": "#/$defs/ChatOpenItem"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "projectRef": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "status": {
+          "$ref": "#/$defs/ChatStatusLine",
+          "description": "Where things stand, in the lead's own short line (`checklist`'s `status`): what the sidebar and the phone's chat list show\nunder the bot's name. Absent: none written, a person wrote since, or an older hub."
+        }
+      },
+      "required": [
+        "projectRef",
+        "needsYou",
+        "leadWorking",
+        "lastSeq"
+      ],
+      "type": "object"
+    },
+    "ProjectCreator": {
+      "description": "The key a project was created with: its id, and the person's or device's name the key carries.",
+      "properties": {
+        "keyId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "keyId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProjectIcon": {
+      "description": "A built-in icon: a soft-black being with a face of its own, on a round field of a pale tint of a color. The apps\ndraw it as vector shapes (app/desktop/src/shared/botAvatar.ts).",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/IconColor"
+        },
+        "face": {
+          "$ref": "#/$defs/IconFace"
+        }
+      },
+      "required": [
+        "face",
+        "color"
+      ],
+      "type": "object"
+    },
+    "ProjectId": {
+      "type": "string"
+    },
+    "ProjectRef": {
+      "description": "A project: a workspace with a lead and its own directory, on its home machine, where the lead runs. Its\n`projectId` is the node's id for that directory, so the ref also addresses the files; the directory may be a git\nrepo or a plain folder. A project holds zero or more repos (`ProjectRepo`), each in a node directory of its\nown or in the project's.",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "machineId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    "ProjectRepo": {
+      "properties": {
+        "base": {
+          "description": "The branch its work lands on; absent until fleetd knows it.",
+          "maxLength": 250,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "checkout": {
+          "$ref": "#/$defs/ProjectRef",
+          "description": "The node's directory holding its files: the project's own `ProjectRef` when the project's directory is this\nrepo."
+        },
+        "name": {
+          "$ref": "#/$defs/RepoName"
+        },
+        "path": {
+          "description": "The checkout's directory on its machine; absent before its node reported it.",
+          "type": "string"
+        },
+        "repoId": {
+          "$ref": "#/$defs/RepoId"
+        },
+        "repoKey": {
+          "$ref": "#/$defs/RepoKey",
+          "description": "Its origin remote, shortened; absent for a repo with no remote, or before fleetd has read it."
+        }
+      },
+      "required": [
+        "repoId",
+        "name",
+        "checkout"
+      ],
+      "type": "object"
+    },
+    "ProjectSummary": {
+      "properties": {
+        "archivedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it was archived. An archived project keeps its chat, memory and folder, and its lead doesn't start until\nit is brought back (`project_archive` with `archived: false`)."
+        },
+        "avatar": {
+          "description": "Its picture's id, from the hub, once a person gave it one (`project_avatar_set`): it changes with each new\npicture, whose bytes come from `project_avatar_get`. Absent: its letters show.",
+          "type": "string"
+        },
+        "avatarColor": {
+          "$ref": "#/$defs/BotColor",
+          "description": "Its bot's color, from the hub, the one a person picked (`project_settings_set`). Absent: grey, the default."
+        },
+        "avatarShape": {
+          "$ref": "#/$defs/BotShape",
+          "description": "Its bot's body, from the hub, the one a person picked or a new bot got from its id (`project_settings_set`).\nAbsent: pebble, the default."
+        },
+        "issueOrders": {
+          "description": "Whether a GitHub issue labelled `fleetd` in its repos opens an order (on unless a person turned it off), from the\nhub. Absent for a bot with no repo on GitHub, and from an older hub.",
+          "type": "boolean"
+        },
+        "createdBy": {
+          "$ref": "#/$defs/ProjectCreator",
+          "description": "The key that created it, from the hub. Absent for a project the hub didn't make, and for a project made before it\nwas recorded."
+        },
+        "icon": {
+          "$ref": "#/$defs/ProjectIcon",
+          "description": "Its built-in icon, from the hub, which its chat shows when it has no picture: the one a person picked\n(`project_icon_set`), else one the hub derives from its id, the same on every app and every launch. Absent from\na node and an older hub: its letters show."
+        },
+        "lastActivityAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "mergeMode": {
+          "$ref": "#/$defs/MergeMode",
+          "description": "How the train merges its PRs, from the hub. Absent: \"Test, then merge\", from an older hub too."
+        },
+        "merges": {
+          "$ref": "#/$defs/Merger",
+          "description": "Who merges its PRs, from the hub: people, the default for a new bot (the train reviews them and keeps them\nup to date, never merges one), or fleetd's merge train. Absent from an older hub: fleetd."
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "repos": {
+          "description": "The git repos it holds, from the hub; none for a plain directory, from a node, and from an older hub.",
+          "items": {
+            "$ref": "#/$defs/ProjectRepo"
+          },
+          "type": "array"
+        },
+        "review": {
+          "$ref": "#/$defs/ReviewLevel",
+          "description": "How deeply the train reviews its PRs, from the hub. Absent from a node and an older hub: standard."
+        },
+        "threads": {
+          "$ref": "#/$defs/ThreadCounts"
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "machineId",
+        "projectId",
+        "title",
+        "workspaceRoot",
+        "threads",
+        "lastActivityAt"
+      ],
+      "type": "object"
+    },
+    "ProviderTrouble": {
+      "description": "A provider's trouble now, in plain words: never a path, a status code or any part of the key.",
+      "properties": {
+        "fix": {
+          "description": "What to do about it, in plain words.",
+          "type": "string"
+        },
+        "freeAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When fleetd's computers start again after refusing for their account's limit (its starts a day, its rate)."
+        },
+        "message": {
+          "description": "What is wrong: \"fleetd's computers refused: billing isn't set up on the account\".",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/SandboxCheckReason"
+        },
+        "until": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When its agents are tried there again by themselves; only for `start`."
+        },
+        "what": {
+          "$ref": "#/$defs/ProviderTroubleKind"
+        }
+      },
+      "required": [
+        "message",
+        "reason",
+        "what"
+      ],
+      "type": "object"
+    },
+    "ProviderTroubleKind": {
+      "description": "What a machine found wrong with a connected provider just now: `start`, it refused a sandbox or one didn't come up\nthere, so none is asked of it until `until`; `keep_alive`, its running sandboxes couldn't be kept running.",
+      "enum": [
+        "start",
+        "keep_alive"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "QuietWindow": {
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "to": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "RepoId": {
+      "pattern": "^R[1-9][0-9]*$",
+      "type": "string"
+    },
+    "RepoKey": {
+      "type": "string"
+    },
+    "RepoName": {
+      "description": "Repo name, [a-z0-9-]{1,32}",
+      "pattern": "^[a-z0-9-]{1,32}$",
+      "type": "string"
+    },
+    "ReviewLevel": {
+      "description": "How deeply the train reviews a bot's PRs: standard, one reviewer on every PR; auto, the default for a new bot, which\nadds a panel (a breaker and a second opinion from another provider's model) to the PRs the train finds risky; or\nthorough, the panel on every PR. Every level keeps the one reviewer's full power.",
+      "enum": [
+        "standard",
+        "auto",
+        "thorough"
+      ],
+      "type": "string"
+    },
+    "SandboxCheckReason": {
+      "description": "Why a hosted sandbox provider's key failed its last check, as a word the app acts on: `invalid_key` (the provider\nrefused it), `limit` (the account is at its plan's limit), `billing` (the account can't pay), `unreachable` (the\nprovider didn't answer), `failed` (anything else, or no machine could test it).",
+      "enum": [
+        "invalid_key",
+        "limit",
+        "billing",
+        "rate",
+        "unreachable",
+        "failed"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "SandboxProvider": {
+      "description": "A hosted sandbox provider a team connects with its own key.",
+      "enum": [
+        "boat"
+      ],
+      "type": "string",
+      "x-open": true
+    },
     "ScreenCap": {
       "description": "What holds a screen's frame rate under its encoder's own most: what gets through to its viewers, the machine's\nload, or the viewer's own drawing rate.",
       "enum": [
@@ -1193,7 +2789,7 @@
       "description": "A live session's picture for the Screens page (`screen_thumb`): one of its frames, made small (at most\n[`THUMB_SIDE`] pixels a side), a few a minute while an app shows the page (`screen_thumbs`).",
       "properties": {
         "at": {
-          "$ref": "defs.json#/$defs/Timestamp",
+          "$ref": "#/$defs/Timestamp",
           "description": "When the hub took the frame."
         },
         "height": {
@@ -1207,7 +2803,7 @@
           "type": "string"
         },
         "sessionId": {
-          "$ref": "defs.json#/$defs/BrowserSessionId"
+          "$ref": "#/$defs/BrowserSessionId"
         },
         "width": {
           "maximum": 8192,
@@ -1223,6 +2819,546 @@
         "at"
       ],
       "type": "object"
+    },
+    "SessionHost": {
+      "description": "A kind of session a machine can host.",
+      "oneOf": [
+        {
+          "const": "browser",
+          "description": "A fresh Chrome per session.",
+          "type": "string"
+        },
+        {
+          "const": "android",
+          "description": "An Android emulator: the Android SDK, with KVM on Linux.",
+          "type": "string"
+        },
+        {
+          "const": "ios",
+          "description": "An iOS simulator: legacy (D298). No node reports it any more, and the hub places none: the agents' Mac lends\nsimulators with `mac sim`.",
+          "type": "string"
+        },
+        {
+          "const": "desktop",
+          "description": "A Linux desktop: docker or Xvfb.",
+          "type": "string"
+        },
+        {
+          "const": "mac",
+          "description": "The agents' Mac's own screen: its `agents` user's GUI session, on the console and unlocked, shared: one agent per app, and one at a time for pointer and keys.",
+          "type": "string"
+        }
+      ],
+      "x-open": true
+    },
+    "SimFamily": {
+      "description": "What kind of device a simulator model is.",
+      "enum": [
+        "iphone",
+        "ipad",
+        "foldable"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "SimModel": {
+      "description": "A simulator model the agents' Mac can start, from its Xcode's device types.",
+      "properties": {
+        "family": {
+          "$ref": "#/$defs/SimFamily"
+        },
+        "id": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string",
+          "description": "simctl's device type id: `com.apple.CoreSimulator.SimDeviceType.iPhone-17`."
+        },
+        "name": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string",
+          "description": "\"iPhone 17\", \"iPhone Duo\"."
+        },
+        "runtimes": {
+          "description": "The OS versions it runs on that Mac, newest first.",
+          "items": {
+            "$ref": "#/$defs/SimRuntime"
+          },
+          "maxItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "family",
+        "runtimes"
+      ],
+      "type": "object"
+    },
+    "SimModels": {
+      "description": "The agents' Mac's simulators for people: the models it offers, and how many of its budget are booted.",
+      "properties": {
+        "live": {
+          "description": "Simulators booted now, people's and agents'.",
+          "maximum": 64,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max": {
+          "description": "The most booted at once.",
+          "maximum": 64,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/SimModel"
+          },
+          "maxItems": 200,
+          "type": "array"
+        }
+      },
+      "required": [
+        "models",
+        "live",
+        "max"
+      ],
+      "type": "object"
+    },
+    "SimRuntime": {
+      "description": "An OS a simulator model runs.",
+      "properties": {
+        "id": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string",
+          "description": "simctl's runtime id: `com.apple.CoreSimulator.SimRuntime.iOS-27-2`."
+        },
+        "name": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string",
+          "description": "\"iOS 27.2\"."
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SleptSpan": {
+      "description": "A span a machine spent asleep, epoch milliseconds; `machine.slept` carries the same fields as its data.",
+      "properties": {
+        "fromMs": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "toMs": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "fromMs",
+        "toMs"
+      ],
+      "type": "object"
+    },
+    "SlotHosted": {
+      "description": "A connected hosted provider on the board.",
+      "properties": {
+        "limit": {
+          "description": "Its limit: how many of the team's agents may run there at once.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "provider": {
+          "$ref": "#/$defs/SandboxProvider"
+        },
+        "running": {
+          "description": "Its sandboxes live now, across the team's machines.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trouble": {
+          "$ref": "#/$defs/ProviderTrouble"
+        }
+      },
+      "required": [
+        "limit",
+        "provider",
+        "running"
+      ],
+      "type": "object"
+    },
+    "SlotSandbox": {
+      "description": "fleetd cloud reads this until its W760 pin move, and no node of this fleetd sends it (agents run on their machine).\nWhere the machine's agents run, as its node last said: in a VM of their own each (`microvm`), or as plain processes (`process`) with the reason, the command that fixes it where a person has one, and `expected` when that is by choice or the machine's design (turned off, macOS). Absent from a node that doesn't say (older, or the agents' Mac).",
+      "properties": {
+        "accountsOnly": {
+          "description": "In VMs, but only agents on a Claude account of their bot's: the machine signs in to Claude with its own login,\nwhich never goes into a VM, so a bot with none runs its agents as plain processes there.",
+          "type": "boolean"
+        },
+        "detail": {
+          "description": "What a person looks into only when they want to (the last VM's console when one didn't come up), behind the\nplain `why`: never in it. Cut with an ellipsis past 2000 characters.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "expected": {
+          "description": "The plain processes are by choice or the machine's design: nothing to fix.",
+          "type": "boolean"
+        },
+        "fix": {
+          "description": "The command that fixes it, run on the machine.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "microvm",
+            "process"
+          ],
+          "type": "string"
+        },
+        "why": {
+          "description": "Why its agents run as plain processes, whole (cut with an ellipsis past 600 characters).",
+          "maxLength": 600,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SlotState": {
+      "properties": {
+        "cap": {
+          "description": "Agents running at once across every project: `fleetCap` when set, else the sum of the machines' caps.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fleetCap": {
+          "description": "The fleet cap a person (or an older hub) saved; absent: none beyond the machines' own caps.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hosted": {
+          "description": "Each connected hosted provider, in the order agents go to them: its sandboxes live now and what is wrong there.",
+          "items": {
+            "$ref": "#/$defs/SlotHosted"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "perMachine": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SlotStatePerMachine"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "perProject": {
+          "items": {
+            "$ref": "#/$defs/SlotStatePerProject"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "queued": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "used": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cap",
+        "used",
+        "queued",
+        "perProject"
+      ],
+      "type": "object"
+    },
+    "SlotStatePerMachine": {
+      "description": "One machine's share of the board: what it fits, and what runs there.",
+      "properties": {
+        "auto": {
+          "description": "What the machine fits: one agent per CPU less a reserve, and 2 GB of memory each after the OS's share, at\nmost 64.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cap": {
+          "description": "The most agents that run on it at once: a person's setting for the machine, else `auto`.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "diskRoom": {
+          "description": "New agents its free disk has room for now, above the guard's floor; absent while the node reports no disk.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "maxAgents": {
+          "description": "A person's setting for the machine (`cap_set`); absent: it runs `auto`.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "description": "Agents running there now.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sandbox": {
+          "$ref": "#/$defs/SlotSandbox"
+        },
+        "why": {
+          "description": "The term that sets `auto`, e.g. \"memory 18 GB, about 2 GB an agent\" or \"14 of 16 CPUs\".",
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "machineId",
+        "cap",
+        "auto",
+        "why",
+        "running"
+      ],
+      "type": "object"
+    },
+    "SlotStatePerProject": {
+      "properties": {
+        "maxAgents": {
+          "description": "The most of the project's agents (its tasks: writers, readers, reviewers) that run at once; its lead is not\none. Until set, the default: its machine's `cap`, within the fleet cap.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "own": {
+          "default": false,
+          "description": "A person set the project's own max; false: it follows the default. Absent from a hub before this, which\nlisted a project only once set or busy.",
+          "type": "boolean"
+        },
+        "projectRef": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "queued": {
+          "description": "Its agents waiting for a slot, paused ones included.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "description": "Its agents running now. Above `maxAgents` right after the cap was lowered: nothing is stopped for it.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "projectRef",
+        "maxAgents",
+        "running",
+        "queued"
+      ],
+      "type": "object"
+    },
+    "Spark": {
+      "description": "Work per 2 s bucket, oldest first, ending with the bucket that ends at `end_at`. A sample is\n`min(255, 16 × items started + streamed chars / 32 + output tokens not streamed as text / 8)`; a bucket with\nno frames is 0.",
+      "properties": {
+        "endAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "samples": {
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 30,
+          "type": "array"
+        }
+      },
+      "required": [
+        "endAt",
+        "samples"
+      ],
+      "type": "object"
+    },
+    "StartFailed": {
+      "description": "Why a hosted start's last try failed, in one plain line, and when it is tried again by itself (none: it waits on\nsomething else, such as the team's billing).",
+      "properties": {
+        "freeAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When fleetd's computers start again after refusing for their account's limit (its starts a day, its rate)."
+        },
+        "reason": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "retryAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
+    "StartStep": {
+      "description": "A hosted session's start, step by step: its computer's image ready, its computer started, its files put in, the\nagent started there, the message handed to it.",
+      "enum": [
+        "image",
+        "box",
+        "files",
+        "session",
+        "message"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "ThreadCounts": {
+      "properties": {
+        "failed": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "idle": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "running",
+        "waiting",
+        "idle",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "type": "string"
+    },
+    "Timestamp": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "Tokens": {
+      "description": "Summed over the lane's runs. `live`: the running run's usage is streaming in (else it updates at each run's end).",
+      "properties": {
+        "cacheRead": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "live": {
+          "type": "boolean"
+        },
+        "output": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input",
+        "output",
+        "cacheRead",
+        "live"
+      ],
+      "type": "object"
+    },
+    "UpdateState": {
+      "oneOf": [
+        {
+          "const": "waiting",
+          "description": "Its turn hasn't come: a node waits for the hub.",
+          "type": "string"
+        },
+        {
+          "const": "downloading",
+          "description": "Reading the channel and downloading the new binary.",
+          "type": "string"
+        },
+        {
+          "const": "restarting",
+          "description": "The new binary is in place and the service restarts; a health check follows.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "Runs the new build.",
+          "type": "string"
+        },
+        {
+          "const": "current",
+          "description": "Already ran the channel's newest build.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Not updated, and nothing changed: the download, the checksum or the install failed.",
+          "type": "string"
+        },
+        {
+          "const": "rolled_back",
+          "description": "The new build didn't come up healthy, so the previous one was put back.",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "Not tried: offline, or its fleetd is too old to update from the hub (`message` says how).",
+          "type": "string"
+        }
+      ],
+      "x-open": true
     }
   },
   "$ref": "#/$defs/AppServerMessage",

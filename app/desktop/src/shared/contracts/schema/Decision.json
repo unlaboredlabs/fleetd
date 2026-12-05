@@ -1,4 +1,218 @@
 {
-  "$ref": "defs.json#/$defs/Decision",
+  "$defs": {
+    "Decision": {
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "by": {
+          "description": "Who recorded it: the agent key name, \"lead:<machineId>/<projectId>\" or \"human:<device>\".",
+          "type": "string"
+        },
+        "decisionId": {
+          "$ref": "#/$defs/DecisionId"
+        },
+        "key": {
+          "$ref": "#/$defs/DecisionKey"
+        },
+        "person": {
+          "$ref": "#/$defs/PersonRef",
+          "description": "The person who recorded it, for a human key's decision. Absent from a hub before people."
+        },
+        "retired": {
+          "$ref": "#/$defs/DecisionRetired",
+          "description": "Who took it back, when a person revoked it (`decisions_overturn` without a value)."
+        },
+        "scope": {
+          "$ref": "#/$defs/DecisionScope"
+        },
+        "source": {
+          "$ref": "#/$defs/DecisionSource"
+        },
+        "state": {
+          "$ref": "#/$defs/DecisionState"
+        },
+        "supersedes": {
+          "$ref": "#/$defs/DecisionId",
+          "description": "The earlier active decision on the same key and scope that this one replaced."
+        },
+        "value": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "why": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "decisionId",
+        "key",
+        "scope",
+        "value",
+        "source",
+        "state",
+        "at"
+      ],
+      "type": "object"
+    },
+    "DecisionId": {
+      "pattern": "^D[1-9][0-9]*$",
+      "type": "string"
+    },
+    "DecisionKey": {
+      "description": "Lowercase dotted slug, [a-z0-9]+(.[a-z0-9_-]+)*, at most 80",
+      "pattern": "^[a-z0-9]+(\\.[a-z0-9_-]+)*$",
+      "type": "string"
+    },
+    "DecisionRetired": {
+      "description": "A revoke: by \"human:<device>\", at, and the person's why.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "by": {
+          "type": "string"
+        },
+        "person": {
+          "$ref": "#/$defs/PersonRef",
+          "description": "The person who took it back. Absent from a hub before people."
+        },
+        "why": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "by",
+        "at"
+      ],
+      "type": "object"
+    },
+    "DecisionScope": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "global",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "project",
+              "type": "string"
+            },
+            "projectRef": {
+              "$ref": "#/$defs/ProjectRef"
+            }
+          },
+          "required": [
+            "kind",
+            "projectRef"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "workstream",
+              "type": "string"
+            },
+            "workstreamId": {
+              "$ref": "#/$defs/WorkstreamId"
+            }
+          },
+          "required": [
+            "kind",
+            "workstreamId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DecisionSource": {
+      "description": "Filled by the hub from the caller: a human device, an agent key, or a lead-side call.",
+      "enum": [
+        "human",
+        "lead",
+        "agent"
+      ],
+      "type": "string"
+    },
+    "DecisionState": {
+      "enum": [
+        "active",
+        "superseded",
+        "retired"
+      ],
+      "type": "string"
+    },
+    "MachineId": {
+      "description": "Machine slug, [a-z0-9-]{1,32}",
+      "pattern": "^[a-z0-9-]{1,32}$",
+      "type": "string"
+    },
+    "PersonId": {
+      "pattern": "^p_[a-z2-7]{8}$",
+      "type": "string"
+    },
+    "PersonRef": {
+      "description": "Who did something, with their name at the time: on chat messages, approvals, secrets, decisions and checklist\nchanges.",
+      "properties": {
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*$",
+          "type": "string"
+        },
+        "personId": {
+          "$ref": "#/$defs/PersonId"
+        }
+      },
+      "required": [
+        "personId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProjectId": {
+      "type": "string"
+    },
+    "ProjectRef": {
+      "description": "A project: a workspace with a lead and its own directory, on its home machine, where the lead runs. Its\n`projectId` is the node's id for that directory, so the ref also addresses the files; the directory may be a git\nrepo or a plain folder. A project holds zero or more repos (`ProjectRepo`), each in a node directory of its\nown or in the project's.",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "machineId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    "Timestamp": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "WorkstreamId": {
+      "pattern": "^W[1-9][0-9]*$",
+      "type": "string"
+    }
+  },
+  "$ref": "#/$defs/Decision",
   "$schema": "https://json-schema.org/draft/2020-12/schema"
 }
