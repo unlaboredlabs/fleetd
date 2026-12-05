@@ -227,6 +227,16 @@ export const SandboxKeyRequest = z.strictObject({
 export type SandboxKeyRequest = z.infer<typeof SandboxKeyRequest>;
 
 /**
+ * "My own proxy" for the workspace's browsers (Settings › Workspace › Browser address): main checks `url`, seals it to
+ * `boxPubKey`, the hub's own key from browser_egress_get, and calls browser_egress_set. Nothing returns the URL.
+ */
+export const BrowserProxyRequest = z.strictObject({
+  boxPubKey: z.string().regex(/^[A-Za-z0-9+/]{43}=$/u),
+  url: z.string().trim().min(1).max(2048),
+});
+export type BrowserProxyRequest = z.infer<typeof BrowserProxyRequest>;
+
+/**
  * Create the hub's own GitHub App (Settings › Hub › GitHub): main asks the hub for its manifest, posts it to GitHub from
  * a loopback page, catches GitHub's code there and calls github_app_create itself; the App's keys go to the hub only.
  */
@@ -463,6 +473,7 @@ export const REQUESTS = {
   [IPC.projectEnvSubmit]: z.tuple([HubId, ProjectEnvRequest]),
   [IPC.mcpServerSubmit]: z.tuple([HubId, McpServerRequest]),
   [IPC.sandboxKeySubmit]: z.tuple([HubId, SandboxKeyRequest]),
+  [IPC.browserProxySubmit]: z.tuple([HubId, BrowserProxyRequest]),
   [IPC.mcpOauthClientSubmit]: z.tuple([HubId, McpOauthClientRequest]),
   [IPC.githubAppCreate]: z.tuple([HubId, GithubAppRequest]),
   [IPC.githubAppCancel]: none,

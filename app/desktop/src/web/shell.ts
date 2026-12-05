@@ -33,7 +33,7 @@ const signin = () => import("../main/cloud/signin");
 const github = () => import("../main/cloud/github");
 import { externalUrl } from "../main/external";
 import type { Transport } from "../main/hub/link";
-import { submitClaudeAccount, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret } from "../main/secret";
+import { submitClaudeAccount, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy } from "../main/secret";
 import { sessionHash } from "../shared/sessionHash";
 import { ErrorReports, reportOf, routeHub } from "../shared/errorReport";
 import { saveVaultItem, unlockVault } from "../main/vault";
@@ -280,6 +280,7 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       projectEnv: (hub, request) => submitProjectEnv(request, call(hub)),
       mcpServer: (hub, request) => submitMcpServer(request, call(hub)),
       sandboxKey: (hub, request) => submitSandboxKey(request, call(hub)),
+      browserProxy: (hub, request) => submitBrowserProxy(request, call(hub)),
       mcpOauthClient: (hub, request) => submitMcpOauthClient(request, call(hub)),
       claudeAccount: (hub, request) => submitClaudeAccount(request, call(hub)),
       onePassword: (hub, request) => submitOnePassword(request, call(hub)),

@@ -169,6 +169,8 @@ export const IPC = {
   mcpServerSubmit: "mcp:server-submit",
   /** invoke(SandboxKeyRequest) → CallOutcome. Main seals a hosted sandbox provider's key to the hub's own key, then calls sandbox_connect. */
   sandboxKeySubmit: "sandbox:key-submit",
+  /** invoke(BrowserProxyRequest) → CallOutcome. Main seals the workspace's browser proxy URL to the hub's own key, then calls browser_egress_set. */
+  browserProxySubmit: "browser:proxy-submit",
   /**
    * invoke(McpOauthClientRequest) → CallOutcome. Main seals the person's own OAuth client secret to the hub's own key,
    * then calls mcp_oauth_start with the client.

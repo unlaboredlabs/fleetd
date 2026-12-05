@@ -1838,6 +1838,71 @@ export type KnownBrowserSessionState = "live" | "uploading" | "recorded" | "lost
 /** KnownBrowserSessionState, or a value from a newer hub. */
 export type BrowserSessionState = KnownBrowserSessionState | (string & {});
 
+/**
+ * Where the workspace's browsers on fleetd's computers go out (fleetd cloud only): `off`, from the computers' own
+ * addresses; `machine`, through one of the workspace's own machines while it is online, so sites see its home address;
+ * `proxy`, through a proxy a workspace admin pasted. The person's own machines always browse from their own address.
+ */
+export type KnownBrowserEgressMode = "off" | "machine" | "proxy";
+/** KnownBrowserEgressMode, or a value from a newer hub. */
+export type BrowserEgressMode = KnownBrowserEgressMode | (string & {});
+
+export type BrowserEgressGetInput = { [key: string]: unknown };
+
+/** One of the workspace's machines the browsers can go out through: a person's own, which can serve as the way out. */
+export type BrowserEgressMachine = {
+  machineId: MachineId;
+  name: string;
+  online: boolean;
+};
+
+/** How a pasted proxy is spoken to. */
+export type KnownBrowserEgressProxyScheme = "http" | "https" | "socks5";
+/** KnownBrowserEgressProxyScheme, or a value from a newer hub. */
+export type BrowserEgressProxyScheme = KnownBrowserEgressProxyScheme | (string & {});
+
+/** A pasted proxy as the workspace shows it: never its user name or password. */
+export type BrowserEgressProxy = {
+  host: string;
+  port: number;
+  scheme: BrowserEgressProxyScheme;
+};
+
+export type BrowserEgressSetInput = {
+  /** `machine`: the machine the browsers go out through; it must be one of `machines`. */
+  machineId?: MachineId;
+  mode: BrowserEgressMode;
+  /**
+   * `proxy`: `crypto_box_seal(hubBoxKey, utf8 JSON {"url":"<scheme>://[user:password@]host:port"})`, base64. The
+   * workspace keeps it sealed like a vault value; nothing shows or returns it.
+   */
+  proxySealed?: SealedSecret;
+};
+
+/** The workspace's choice for its browsers on fleetd's computers, and how it goes now. */
+export type BrowserEgressState = {
+  /** The address sites see now, read through the choice; absent when it couldn't be read (`problem` says why). */
+  address?: string;
+  /** When the choice was last made; absent before the first time. */
+  changedAt?: Timestamp;
+  /** Who made it, by name. */
+  changedBy?: string;
+  /** The workspace's own box key, to seal a pasted proxy to (as vault_status's). */
+  hubBoxKey: BoxPublicKey;
+  /** `machine`: the machine chosen. */
+  machineId?: MachineId;
+  machineName?: string;
+  machineOnline?: boolean;
+  /** The machines that can be chosen. */
+  machines: BrowserEgressMachine[];
+  mode: BrowserEgressMode;
+  /** Why browsers can't go out now (the machine is offline, the proxy refused), in plain words: while it lasts, browser
+   * sessions fail rather than go out from the computers' own address. */
+  problem?: string;
+  /** `proxy`: the proxy chosen, without its credentials. */
+  proxy?: BrowserEgressProxy;
+};
+
 export type BrowserSessionsInput = {
   limit?: number;
   projectRef: ProjectRef;
@@ -11881,6 +11946,8 @@ export interface ToolMap {
   automation_run: { input: AutomationRunInput; output: AutomationRunOutput };
   automation_runs: { input: AutomationRunsInput; output: AutomationRunsOutput };
   automation_update: { input: AutomationUpdateInput; output: AutomationUpdateOutput };
+  browser_egress_get: { input: BrowserEgressGetInput; output: BrowserEgressState };
+  browser_egress_set: { input: BrowserEgressSetInput; output: BrowserEgressState };
   browser_control: { input: BrowserControlInput; output: BrowserControlOutput };
   browser_download_send: { input: BrowserDownloadSendInput; output: BrowserDownloadSendOutput };
   browser_recording_get: { input: BrowserRecordingGetInput; output: BrowserRecordingGetOutput };

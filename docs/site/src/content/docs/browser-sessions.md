@@ -170,6 +170,29 @@ There's no switch per kind. A Linux machine hosts every kind it can run; a kind 
 
 A bot's lead with no repo keeps one browser profile between screens, so its sign-ins last.
 
+## The address sites see {#address}
+
+On a fleetd cloud workspace, browsers on fleetd's computers go out from those computers' own addresses. Those
+addresses change from one computer to the next, so sites may ask to sign in again or show a captcha. Owners and
+admins can change this in **Settings › Workspace › Browser address**:
+
+- **Off** (the default): browsers go out from fleetd's computers' own addresses.
+- **Through my computer**: browsers go out through one of the workspace's own machines, which you pick, so sites see
+  that machine's address, usually your home's. The machine connects out to the workspace as it always does, and
+  no port opens on it. It only reaches public internet addresses, never your own network. While it's offline,
+  browser sessions don't start and say why. They never fall back to fleetd's computers' own addresses.
+- **My own proxy**: browsers go out through a proxy you paste, as `http://`, `https://` or `socks5://` with its
+  user name and password. It's sealed on your device for the workspace, like a vault value, and nobody sees its
+  password again.
+
+The page shows the address sites see now. A change applies to each new connection, in sessions already running
+too. A session that was running when you turned it off can't go out any more, so start a new one.
+
+Only the browser goes through it: never git, package installs, the model's API or the screen's stream. The browser
+looks names up through it too, and WebRTC stays on it, so a page sees neither address of fleetd's computer. Agents
+never see the proxy's credentials or the machine's address. A workspace you run yourself has no such page: its
+browsers run on your own machines and go out from there.
+
 ## Setup on each machine {#setup}
 
 Most of this installs by itself. `fleetd doctor` says what's missing. iOS and the Mac's screen need

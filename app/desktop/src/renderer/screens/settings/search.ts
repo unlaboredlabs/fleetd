@@ -42,6 +42,7 @@ export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
   "hub.github": "GitHub",
   "hub.billing": "Billing",
   "hub.signin": "Sign-in",
+  "hub.browser": "Browser address",
   "hub.audit": "Audit log",
   "hub.share": "Share links",
   "hub.updates": "Updates",
@@ -176,6 +177,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "hub.billing.warnings", label: "Spend warnings", tab: "hub.billing", keywords: ["warnings", "alert", "email", "50%", "80%", "low credits", "notify"] },
   { key: "hub.billing.limits", label: "Spend limits", tab: "hub.billing", keywords: ["limit", "spend limit", "per member", "per person", "per bot", "budget"] },
   page("hub.signin", ["sign in", "sign-in", "login", "google only", "require", "email domain", "domain", "join automatically", "auto join"]),
+  page("hub.browser", ["browser address", "ip", "ip address", "home ip", "proxy", "my own proxy", "through my computer", "residential", "captcha", "outgoing address", "egress"]),
   page("hub.share", ["share", "share link", "preview", "dev server", "port", "link", "phone", "tunnel", "expose"]),
   page("hub.audit", ["audit", "audit log", "log", "history", "who did", "security", "compliance", "export", "csv", "activity"]),
   { key: "hub.add-machine", label: "Add machine", tab: "hub.machines", keywords: ["machine", "ssh", "join", "computer", "this computer"] },
@@ -219,7 +221,7 @@ const VAULT_TABS: ReadonlyArray<Tab> = ["vault", "project-vault", "hub.vault"];
 
 /**
  * What `administers` may find: everyone gets You and Projects; only an owner or admin, the Hub group too. The Vault's
- * pages only on a hub that serves it (`vault`); Sign-in only on a fleetd cloud workspace (`signin`), and where the
+ * pages only on a hub that serves it (`vault`); Sign-in and Browser address only on a fleetd cloud workspace (`signin`), and where the
  * workspace listens only on a self-hosted one; Billing, and a bot's spend limit, only on a fleetd cloud team (`billing`), where Machines holds
  * fleetd's computers in place of the providers a team connects with its own key (admin/Provided.tsx). Move to the
  * cloud only where its row shows (`move`, MoveToCloud.tsx's useMoveShown).
@@ -231,7 +233,7 @@ export const optionsFor = (administers: boolean, vault = true, billing = false, 
       (move || o.opens !== "move") &&
       (vault || !VAULT_TABS.includes(o.tab)) &&
       (billing || (o.tab !== "hub.billing" && o.key !== "projects.limit")) &&
-      (signin ? o.key !== "hub.listen" : o.tab !== "hub.signin") &&
+      (signin ? o.key !== "hub.listen" : o.tab !== "hub.signin" && o.tab !== "hub.browser") &&
       o.key !== (billing ? "hub.sandboxes" : "hub.provided"),
   );
 

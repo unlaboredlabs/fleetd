@@ -125,6 +125,8 @@ export type GuardSession = {
   isOwnTarget(target: string): boolean;
   /** It filled a login from 1Password: the narrower list. */
   sealed(): boolean;
+  /** It goes out through its workspace's own address (egress.ts): no browser context may name a proxy of its own. */
+  readonly routed?: boolean;
 };
 
 type Command = { id?: unknown; method?: unknown; params?: Record<string, unknown>; sessionId?: unknown };
@@ -144,6 +146,11 @@ export function refusal(session: GuardSession, command: Command): string | undef
   // By target, a detach could take the broker's session on it rather than the driver's.
   if (method === "Target.detachFromTarget" && typeof params.targetId === "string" && session.isOwnTarget(params.targetId)) {
     return "Target.detachFromTarget by targetId is refused here: detach your own session by its sessionId.";
+  }
+  // A context on a proxy of the driver's, or none, would go out from the computer's own address, and could be handed the
+  // workspace's proxy credentials.
+  if (session.routed && method === "Target.createBrowserContext" && (params.proxyServer !== undefined || params.proxyBypassList !== undefined)) {
+    return `${method} with a proxy is refused here: this browser goes out through the workspace's own address. Create the context without proxyServer or proxyBypassList.`;
   }
   if (!AGENT_BROWSER_METHODS.has(method)) {
     return `${method || "A command with no method"} is refused here: this browser session takes the commands agent-browser sends. Drive it with agent-browser.`;

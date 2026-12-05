@@ -4,7 +4,7 @@ import rust from "./secret.rust-seal.json";
 import { SECRET_MAX_BYTES } from "../shared/contracts";
 import { IPC } from "../shared/channels";
 import { parseRequest } from "../shared/ipc";
-import { seal, submitClaudeAccount, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitProjectEnv, submitSandboxKey, submitSecret } from "./secret";
+import { seal, submitClaudeAccount, submitMcpOauthClient, submitMcpServer, submitOnePassword, SANDBOX_CONNECT_TIMEOUT_MS, submitBrowserProxy, submitProjectEnv, submitSandboxKey, submitSecret } from "./secret";
 
 const bytes = (b64: string) => new Uint8Array(Buffer.from(b64, "base64"));
 
@@ -205,6 +205,35 @@ describe("the team's own key at a hosted sandbox provider", () => {
     expect(JSON.parse(sodium.to_string(sodium.crypto_box_seal_open(bytes(input.sealed), pk, sk)))).toEqual({ key });
     expect(sent[2]).toBe(SANDBOX_CONNECT_TIMEOUT_MS);
 
+  });
+});
+
+describe("the workspace's own proxy for its browsers", () => {
+  it("goes to browser_egress_set as {url} sealed to the hub's own key, never in the clear; a URL it can't use goes nowhere", async () => {
+    await sodium.ready;
+    const [pk, sk] = [bytes(rust.publicKey), bytes(rust.secretKey)];
+    const sent: unknown[] = [];
+    const call = (tool: string, input: unknown) => {
+      sent.push(tool, input);
+      return Promise.resolve({ ok: true as const, output: {} });
+    };
+    const url = "http://ada:hunter2hunter2@proxy.example.com:8080";
+    const request = { boxPubKey: rust.publicKey, url: ` ${url} ` };
+    expect(parseRequest(IPC.browserProxySubmit, ["hub", request]).ok).toBe(true);
+    expect(parseRequest(IPC.browserProxySubmit, ["hub", { ...request, url: "  " }]).ok).toBe(false);
+    expect((await submitBrowserProxy(request, call)).ok).toBe(true);
+    expect(sent[0]).toBe("browser_egress_set");
+    const input = sent[1] as { mode: string; proxySealed: string };
+    expect(Object.keys(input).sort()).toEqual(["mode", "proxySealed"]);
+    expect(input.mode).toBe("proxy");
+    expect(JSON.stringify(sent)).not.toContain("hunter2hunter2");
+    expect(JSON.parse(sodium.to_string(sodium.crypto_box_seal_open(bytes(input.proxySealed), pk, sk)))).toEqual({ url });
+
+    sent.length = 0;
+    const refused = await submitBrowserProxy({ ...request, url: "ftp://ada:hunter2hunter2@proxy.example.com:21" }, call);
+    expect(refused.ok).toBe(false);
+    expect(JSON.stringify(refused)).not.toContain("hunter2hunter2");
+    expect(sent).toEqual([]);
   });
 });
 

@@ -14,6 +14,7 @@ import {
   Brain,
   ChartColumn,
   GitPullRequest,
+  Globe,
   CreditCard,
   KeyRound,
   Layers,
@@ -92,6 +93,7 @@ const HUB_PAGES: ReadonlyArray<{
   { tab: "hub.github", label: HUB_PAGES_SHOWN.github, icon: <GitPullRequest /> },
   { tab: "hub.billing", label: HUB_PAGES_SHOWN.billing, icon: <CreditCard /> },
   { tab: "hub.signin", label: HUB_PAGES_SHOWN.signin, icon: <ShieldCheck /> },
+  { tab: "hub.browser", label: HUB_PAGES_SHOWN.browserAddress, icon: <Globe /> },
   { tab: "hub.audit", label: HUB_PAGES_SHOWN.audit, icon: <ScrollText /> },
   { tab: "hub.share", label: HUB_PAGES_SHOWN.share, icon: <Link2 /> },
   { tab: "hub.agents", label: HUB_PAGES_SHOWN.botDefaults, icon: <Layers /> },
@@ -277,7 +279,7 @@ function useEntries(startLeft: number | null) {
       };
     }),
   ];
-  const pages: Entry[] = HUB_PAGES.filter((p) => (billing || p.tab !== "hub.billing") && (signin || p.tab !== "hub.signin")).map((p) => ({
+  const pages: Entry[] = HUB_PAGES.filter((p) => (billing || p.tab !== "hub.billing") && (signin || (p.tab !== "hub.signin" && p.tab !== "hub.browser"))).map((p) => ({
     key: p.tab,
     label: p.label,
     icon: p.icon,
