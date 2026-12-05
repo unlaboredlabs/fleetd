@@ -14,8 +14,6 @@ export type Kept = {
   avatarColor?: BotColor;
   /** Absent: pebble, the default. */
   avatarShape?: BotShape;
-  /** Its chat's tags trial is on; absent: off. */
-  chatTags?: true;
   /** A person turned its issues-as-orders switch off; absent: on. */
   issueOrdersOff?: true;
   /** fleetd's merge train merges its PRs; absent: people do, the default. */
@@ -32,7 +30,6 @@ type KeptRow = {
   archived_ms: number | null;
   avatar_color: string | null;
   avatar_shape: string | null;
-  chat_tags: number | null;
   issue_orders: number | null;
   merges: string | null;
   merge_mode: string | null;
@@ -43,7 +40,7 @@ type KeptRow = {
 export function kept(db: Database, r: ProjectRef): Kept | undefined {
   const row = db
     .query<KeptRow, [string, string]>(
-      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, chat_tags, issue_orders, merges, merge_mode, review_level FROM project_settings
+      `SELECT created_by_key, created_by_name, archived_ms, avatar_color, avatar_shape, issue_orders, merges, merge_mode, review_level FROM project_settings
          WHERE machine_id = ? AND project_id = ?`,
     )
     .get(r.machineId, r.projectId);
@@ -53,7 +50,6 @@ export function kept(db: Database, r: ProjectRef): Kept | undefined {
   if (row.archived_ms !== null) out.archivedAt = isoMs(row.archived_ms);
   if (row.avatar_color !== null) out.avatarColor = row.avatar_color;
   if (row.avatar_shape !== null) out.avatarShape = row.avatar_shape;
-  if (row.chat_tags === 1) out.chatTags = true;
   if (row.issue_orders === 0) out.issueOrdersOff = true;
   if (mergerOf(row.merges) === "fleetd") out.merges = "fleetd";
   if (modeOf(row.merge_mode) === "verify_after") out.mergeMode = "verify_after";
@@ -74,14 +70,6 @@ export function setIssueOrders(db: Database, r: ProjectRef, on: boolean): void {
     `INSERT INTO project_settings (machine_id, project_id, issue_orders) VALUES (?1, ?2, ?3)
          ON CONFLICT (machine_id, project_id) DO UPDATE SET issue_orders = excluded.issue_orders`,
   ).run(r.machineId, r.projectId, on ? null : 0);
-}
-
-/** Whether the project's chat tags trial is on. */
-export function chatTagsOn(db: Database, r: ProjectRef): boolean {
-  const row = db
-    .query<{ v: number | null }, [string, string]>("SELECT chat_tags AS v FROM project_settings WHERE machine_id = ? AND project_id = ?")
-    .get(r.machineId, r.projectId);
-  return row?.v === 1;
 }
 
 /** A row's `merges`: NULL is people, the default for a bot made since who merges was a setting. */
@@ -180,14 +168,6 @@ export function setRiskRules(db: Database, r: ProjectRef, rules: RiskRules): voi
     `INSERT INTO project_settings (machine_id, project_id, merge_rules) VALUES (?1, ?2, ?3)
          ON CONFLICT (machine_id, project_id) DO UPDATE SET merge_rules = excluded.merge_rules`,
   ).run(r.machineId, r.projectId, isDefault ? null : JSON.stringify({ itself: rules.itself, person: rules.person }));
-}
-
-/** Turns the project's chat tags trial on or off; off is kept as none. */
-export function setChatTags(db: Database, r: ProjectRef, on: boolean): void {
-  db.query(
-    `INSERT INTO project_settings (machine_id, project_id, chat_tags) VALUES (?1, ?2, ?3)
-         ON CONFLICT (machine_id, project_id) DO UPDATE SET chat_tags = excluded.chat_tags`,
-  ).run(r.machineId, r.projectId, on ? 1 : null);
 }
 
 /** Gives the project's bot `color`; the default (grey, or slate as an older app names it) is kept as none. */

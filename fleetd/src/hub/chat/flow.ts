@@ -55,7 +55,6 @@ import { TaskRecords } from "../tasks/records.ts";
 import { stampClosed, stampLatest } from "./closed.ts";
 import { completedRuns, leadMessages, leadSource, leadText, madeUpAt, madeUpLine, order, question, steer, type ThreadMessage } from "./history.ts";
 import { AGENT_PER_MINUTE, chat, type NewMessage } from "./index.ts";
-import { humanAbout, settleEnded, tagsOn } from "./tags.ts";
 import { unshown as unshownBlocks } from "./parts.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
@@ -306,7 +305,6 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
     const tap = writer.author === "human" && input.replyTo === undefined ? offerTapped(hub, r, input.text) : undefined;
     const answered = input.replyTo ? repliedIn(hub, r, input.replyTo) : tap?.message;
     const replyTo = answered ? (input.replyTo ?? tap?.replyTo) : undefined;
-    const about = writer.author === "human" ? humanAbout(hub, r, input.about, answered, replyTo?.part) : undefined;
     // A link the person wrote is a site they gave their project: allowed before its lead reads the message.
     if (writer.author === "human") allowPasted(hub, r, input.text, writer.by);
     const added = chat(hub).add(r, {
@@ -319,7 +317,6 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
       ...(writer.person ? { person: writer.person } : {}),
       ...(writer.client ? { client: writer.client } : {}),
       ...(replyTo ? { replyTo } : {}),
-      ...(about ? { about } : {}),
       delivery: "queued",
       held: true,
     });
@@ -406,7 +403,7 @@ async function go(hub: Hub, r: ProjectRef, message: ChatMessage, now: boolean): 
     if (starts) {
       const files = await filesOf(hub, r, message).catch(() => undefined);
       if (files !== undefined) {
-        first = forLead(prompts(hub.db).current(r), message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message), tagsOn(hub, r));
+        first = forLead(prompts(hub.db).current(r), message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
       }
     }
     if (first !== undefined && (await area.freshIfDue(r, first).catch(() => undefined))) {
@@ -523,7 +520,7 @@ const replied = (hub: Hub, message: ChatMessage) => (message.replyTo ? repliedIn
 async function deliver(hub: Hub, r: ProjectRef, thread: ThreadRef, message: ChatMessage, now: boolean): Promise<boolean> {
   const files = (await filesOf(hub, r, message)) + skillsOf(hub, r, message);
   const set = prompts(hub.db).forThread(thread.machineId, thread.threadId);
-  const text = forLead(set, message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message), tagsOn(hub, r));
+  const text = forLead(set, message, replied(hub, message), files, writerName(hub.db, message.person), when(hub, message));
   const out = await writeQueue(hub).send(thread, text, `chat:${message.messageId}`, undefined, { mode: now ? "now" : "plain" });
   return out.queued;
 }
@@ -992,14 +989,7 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
       console.warn("chat: an unanswered message not checked:", error);
     }
   }
-  // Once per run, as its end comes: a later mirror (a node back, a request answered) must not tag again what a
-  // person since moved to no order.
   if (RUN_ENDS.includes(event.type)) {
-    try {
-      settleEnded(hub, r, thread.threadId, event.seq);
-    } catch (error) {
-      console.warn("chat: the run's tags not settled:", error);
-    }
     // The reply that closed an order keeps its "Done in…" stamp, whoever reads the chat later.
     try {
       stampClosed(hub, r, thread.threadId, event.seq);

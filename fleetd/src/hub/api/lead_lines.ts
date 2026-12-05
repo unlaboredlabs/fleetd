@@ -20,8 +20,6 @@ export type LineKind =
   | "recovery_paused"
   /** A finished task's PR, found after its result line went out (D67): rides along with the next wake too. */
   | "quiet"
-  /** A person moved a chat message to another order (`chat_about_set`): rides along with the next wake. */
-  | "retag"
   /** The lead's own turn was cut off by its node stopping or restarting. */
   | "cut_off"
   /** The lead's reply went on with a turn it made up for the person (`Human: …`): cut there, and the lead told (chat/flow). */
@@ -44,7 +42,7 @@ export type LeadWakes = {
 };
 
 /** `Trigger.quiet()`: never wakes the lead alone. */
-export const quiet = (t: Trigger) => t.kind === "line" && (t.line === "recovery" || t.line === "quiet" || t.line === "retag");
+export const quiet = (t: Trigger) => t.kind === "line" && (t.line === "recovery" || t.line === "quiet");
 
 /** `Trigger::train(line)`. */
 export const trainLine = (text: string): Trigger => ({ kind: "line", line: "train", text });

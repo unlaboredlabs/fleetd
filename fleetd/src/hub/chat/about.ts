@@ -21,7 +21,7 @@ const keyOf = (r: ProjectRef) => `${r.machineId}/${r.projectId}`;
 
 /**
  * The orders each project's lead acted on, as its calls came: kept in memory, so a hub restart mid-turn forgets the
- * turn's touches and its messages stay untagged, which shows no tag.
+ * turn's touches and its messages fall back to the person the turn answered.
  */
 const touches = (hub: Hub) => hub.area("chat_about_touches", () => new Map<string, Touch[]>());
 

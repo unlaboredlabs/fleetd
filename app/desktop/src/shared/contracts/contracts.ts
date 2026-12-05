@@ -2032,15 +2032,6 @@ export type ChartSeries = {
 export type ChartType = "line" | "bar" | "area";
 
 /**
- * What a chat message or bubble is about: an order, by its id and its short title (the tag's words). Set by the hub, only
- * while the project's chat tags are on (`ProjectSummary.chatTags`).
- */
-export type ChatAbout = {
-  title: string;
-  workstreamId: WorkstreamId;
-};
-
-/**
  * The order a lead reply's run closed, as the hub stamped the reply when the run ended: the order's whole time (its start
  * to its close) and the agents its lead started, and the run itself (from the run before's end to its own), which the
  * stamp opens.
@@ -2122,19 +2113,6 @@ export type ChatFile = {
   bytes: number;
   mime: AttachmentMime;
   name: string;
-};
-
-export type ChatAboutSetInput = {
-  messageId: ChatMessageId;
-  projectRef: ProjectRef;
-  /** The open order it is about now; absent: about no order. */
-  workstreamId?: WorkstreamId;
-};
-
-export type ChatAboutSetOutput = {
-  message: ChatMessage;
-  next?: string;
-  truncated?: boolean;
 };
 
 export type ChatFindInput = {
@@ -2223,8 +2201,6 @@ export type ChatItem = SecretRequestItem & {
 };
 
 export type ChatMessage = {
-  /** The order it is about; absent: none, or the project's chat tags are off. */
-  about?: ChatAbout;
   /** A final lead message of one bubble (no `parts`): the person's message it answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
   /**
@@ -2451,8 +2427,6 @@ export type ChatAnswers = {
 };
 
 export type ChatPart = {
-  /** This bubble's own order, when the lead's message names more than one (each bubble opening with `[W12]`). */
-  about?: ChatAbout;
   /** The person's message this bubble answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
   block?: ChatBlock;
@@ -2535,8 +2509,6 @@ export type ChatReplyTo = {
 export type ChatRequestId = string;
 
 export type ChatSendInput = {
-  /** Sent from a lens on one order: the message is about it. Kept only while the project's chat tags are on. */
-  about?: WorkstreamId;
   /** From attachment_put. */
   attachments?: AttachmentId[];
   /** A human key: where it is written. Absent means the app. */
@@ -7724,8 +7696,6 @@ export type ProjectSettingsSetInput = {
   avatarColor?: BotColor;
   /** Its bot's body, from the shapes; pebble is the default. */
   avatarShape?: BotShape;
-  /** Turns its chat's tags on or off (a trial; off by default). */
-  chatTags?: boolean;
   /**
    * Turns on or off whether a GitHub issue labelled `fleetd` in its repos opens an order (on by default). A person's
    * alone.
@@ -7902,8 +7872,6 @@ export type ProjectSummary = {
   /** Its bot's body, from the hub, the one a person picked or a new bot got from its id (`project_settings_set`).
    * Absent: pebble, the default. */
   avatarShape?: BotShape;
-  /** Its chat's tags are on (a trial): the hub tags each message with its order (`ChatMessage.about`). Absent: off. */
-  chatTags?: boolean;
   /**
    * Whether a GitHub issue labelled `fleetd` in its repos opens an order (on unless a person turned it off), from the
    * hub. Absent for a bot with no repo on GitHub, and from an older hub.
@@ -11894,7 +11862,6 @@ export interface ToolMap {
   browser_sessions: { input: BrowserSessionsInput; output: BrowserSessionsOutput };
   cap_set: { input: CapSetInput; output: CapSetOutput };
   changes_list: { input: ChangesListInput; output: ChangesListOutput };
-  chat_about_set: { input: ChatAboutSetInput; output: ChatAboutSetOutput };
   chat_find: { input: ChatFindInput; output: ChatFindOutput };
   chat_history: { input: ChatHistoryInput; output: ChatHistoryOutput };
   chat_message_pin: { input: ChatMessagePinInput; output: ChatMessagePinsOutput };

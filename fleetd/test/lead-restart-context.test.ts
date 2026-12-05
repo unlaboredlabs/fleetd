@@ -172,11 +172,10 @@ test("a fresh start that fails keeps the old session's last wake", async () => {
   expect(leads(t.hub).records.leadGet(PROJECT)?.lastWakeAt).toBe("2026-11-08T10:00:00.000Z");
 });
 
-test("the recap keeps long messages whole, ids, orders, replies, approval and system lines, and blocks by caption", async () => {
+test("the recap keeps long messages whole, ids, replies, approval and system lines, and blocks by caption", async () => {
   const t = await rig();
   const proposal = `Here is the plan:\n${"1. a step of the plan, said in full. ".repeat(30)}\nShall I go?`;
-  const about = { workstreamId: "W7", title: "Docs" };
-  const lead = chat(t.hub).add(PROJECT, { author: "lead", text: proposal, about }).message;
+  const lead = chat(t.hub).add(PROJECT, { author: "lead", text: proposal }).message;
   t.clock.ms += 1000;
   chat(t.hub).add(PROJECT, {
     author: "lead",
@@ -194,15 +193,15 @@ test("the recap keeps long messages whole, ids, orders, replies, approval and sy
   t.clock.ms += 1000;
   chat(t.hub).add(PROJECT, { author: "system", text: "Added the repo api" });
   t.clock.ms += 1000;
-  chat(t.hub).add(PROJECT, { author: "human", text: "yes go", replyTo: { messageId: lead.messageId, part: 0 }, about });
+  chat(t.hub).add(PROJECT, { author: "human", text: "yes go", replyTo: { messageId: lead.messageId, part: 0 } });
   t.clock.ms += 1000;
   chat(t.hub).add(PROJECT, { author: "lead", text: "Started." });
   await leads(t.hub).restart(PROJECT);
   const prompt = t.prompts[1]!;
   expect(prompt).toContain(proposal);
   expect(prompt).toContain(`You (`);
-  expect(prompt).toMatch(new RegExp(`^You \\([^)]*; ${lead.messageId}; W7\\): Here is the plan:$`, "m"));
-  expect(prompt).toMatch(new RegExp(`^Human \\([^)]*; W7; replying to ${lead.messageId}\\): yes go$`, "m"));
+  expect(prompt).toMatch(new RegExp(`^You \\([^)]*; ${lead.messageId}\\): Here is the plan:$`, "m"));
+  expect(prompt).toMatch(new RegExp(`^Human \\([^)]*; replying to ${lead.messageId}\\): yes go$`, "m"));
   expect(prompt).toContain("[ask: Ship it today? (options: Yes / Later)]");
   expect(prompt).not.toContain('"kind":"ask"');
   expect(prompt).toMatch(/^System \([^)]*\): approval for `gh workflow run deploy` \(Deploy the docs\): approved by Ada$/m);

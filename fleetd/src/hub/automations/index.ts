@@ -265,8 +265,7 @@ export class Automations {
 
   /**
    * An ended run's message in the bot's chat, kept on the run with its first line once found: the lead's first final
-   * message from when its order opened until a minute after it closed (a lead may close the order, then say so). A
-   * message the chat tags give another order is not it.
+   * message from when its order opened until a minute after it closed (a lead may close the order, then say so).
    */
   private withMessage(run: AutomationRun): AutomationRun {
     if (run.state === "skipped") return this.skippedFor(run);
@@ -283,7 +282,6 @@ export class Automations {
     for (const { data } of rows) {
       const m = JSON.parse(data) as ChatMessage;
       if (m.state !== "final" || m.item !== undefined || m.history !== undefined) continue;
-      if (m.about !== undefined && m.about.workstreamId !== run.workstreamId) continue;
       const line = firstLine(m.text);
       if (line === "") continue;
       const out = storedRun({ ...run, messageId: m.messageId, said: line });

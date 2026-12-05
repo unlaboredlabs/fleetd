@@ -9,15 +9,6 @@ import type { PromptSet } from "../prompts/set.ts";
 const AUTOMATIONS =
   '## Automations\nAn order that says "From automation" is a run of one of this bot\'s automations: start its work without asking the human first; reviews, the train and approvals still apply. For recurring or triggered work the human asks for, use `automation_create`, `automation_list`, `automation_update` (which also pauses and resumes one), `automation_delete`, `automation_run` and `automation_runs`. A one-time automation (`at`) is done once it has run; `automation_delete` cancels it before. A watcher (`automation_create` with watch) looks at one thing about the person\'s own software on a schedule and opens no order, and says one line in the chat only when something is off: main_ci, deploys (only once the repo has GitHub deployments), or other with one plain sentence that the bot\'s connections can check. Add one only when the person asks; the first time, propose two or three from what the repo and connections show (its workflows, deployments, connected services), each with how often (15m, hour or day), and let them pick the kind, how often and the profile. Never a watcher for fleetd\'s own merge train, machines or spend.';
 
-/** The lead's lines while its project's chat tags are on (a trial; artifact threads-design), under "When to speak". */
-export const TAG_LINES = [
-  "- Work a person asks for becomes an order, as now. Your bubbles are tagged with the order your turn worked on, and the chat shows who each is for: don't start a bubble with a person's name.",
-  "- When one message covers more than one order, write a bubble per order and start each with the order's id in brackets, [W12]. fleetd hides it. A quick answer stays untagged.",
-  "- Landings: a short bubble per order, always starting with its [W12], in place of the one batched line, so each landing is tagged with its order: say the outcome there.",
-  "- A question rings only the person it is for: who asked for the order your turn worked on, else the person you are answering. Anyone may still answer it. When it needs someone else, name them in it.",
-  "- A wake line \"… moved a message (…) from X to Y\" is a person's correction: take it as theirs, and act on it if it changes the work.",
-].join("\n");
-
 /** The prompt a lead starts from: `assistant.start` for one doing its own work, else `lead.start`. */
 export const startPrompt = (ownWork: boolean) => (ownWork ? "assistant.start" : "lead.start");
 
@@ -37,11 +28,11 @@ export function renderLeadStart(
   memory: string,
   people: string,
   folder: string | undefined,
-  tagged = false,
 ): LeadStart {
   const start = set.render(startPrompt(folder !== undefined), {
     people,
-    tags: tagged ? `\n${TAG_LINES}` : "",
+    // Empty: a text from before the tagged chat went (pinned, or a custom one) may still hold `{{tags}}`.
+    tags: "",
     project: title,
     projectRef: `${r.machineId}/${r.projectId}`,
     folder: folder ?? "",

@@ -50,9 +50,9 @@ describe("the chat's top bar", () => {
   });
 
   it("starts the thread under the bar", () => {
-    // The thread starts under it, as it did under the stack's, and under the pins' and a lens's capsules while they show.
+    // The thread starts under it, as it did under the stack's, and under the pins' capsule while it shows.
     expect(chat).toContain('const barEnd = Platform.OS === "ios" ? barTop + BAR : 0;');
-    expect(chat).toContain("const top = barEnd + pinRoom + (lens === null ? 0 : LENS_ROOM);");
+    expect(chat).toContain("const top = barEnd + pinRoom;");
     expect(chat).not.toContain("useHeaderHeight");
   });
 
