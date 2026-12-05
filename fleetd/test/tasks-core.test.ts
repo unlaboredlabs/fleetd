@@ -10,7 +10,6 @@ import { events } from "../src/hub/store/events.ts";
 import { pollCiWaits, summary, targetOf } from "../src/hub/tasks/ci_wait.ts";
 import { leadCall, LIST_PROMPT_MAX } from "../src/hub/tasks/calls.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
-import { monitorWords } from "../src/hub/tasks/render.ts";
 import { PortError } from "../src/hub/tasks/ports.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import type { HubEventType, Task } from "../src/shared/contracts.ts";
@@ -360,15 +359,10 @@ test("a done agent whose Monitor still runs is stopped, not refused: its claude 
     text: "- T1's Monitor stopped by the human: Deploy span; it had already ended (done), and its Monitor no longer runs. Start it again only if they ask.",
   });
 
-  // One that waits on a command claude runs on in the background is stopped the same way.
-  k.threadRow("s1", "completed", "done", { watchingUntil: new Date(k.clock.ms + 600_000).toISOString(), watching: ['background command "check"'] });
-  const command = (await leadCall(k.hub, k.t, { projectRef: P, by: "lead:lab-a/p1", agent: { kind: "lead" } }, { op: "task_cancel", taskId: "T1" })) as { next?: string };
-  expect(command.next).toBe('T1 had already ended (done), but its agent still waited on background command "check": it is stopped now. The task stays done.');
-
   // Its node said the Monitor went with its claude: nothing runs now, and a stop has nothing to cancel.
   k.threadRow("s1", "completed", "done");
   await expect(k.t.cancel(k.lead, "T1")).rejects.toThrow("T1 already ended (done); there is nothing to cancel.");
-  expect(k.ports.stops.length).toBe(before + 3);
+  expect(k.ports.stops.length).toBe(before + 2);
   k.hub.shutdown.abort();
 });
 
@@ -595,25 +589,10 @@ test("the lead's digest lists a done task that has waited 10 minutes on its own 
   expect(k.t.digestLines(P, since, 10)).toEqual([
     `- T1 done: Redesign; waits on its Monitor "Final QA subset finishes" (14 min so far): it wakes by itself when that ends or is lost, by ${at(deadline).slice(11, 16)} UTC at the latest, or once its machine is back if that restarts first`,
   ]);
-  // A command claude runs on in the background wakes it the same way: its node names it as one.
-  const tail = `: it wakes by itself when that ends or is lost, by ${at(deadline).slice(11, 16)} UTC at the latest, or once its machine is back if that restarts first`;
-  k.threadRow("s1", "completed", "", { ...armed, watching: ['background command "check"'] });
-  expect(k.t.digestLines(P, since, 10)).toEqual([`- T1 done: Redesign; waits on its background command "check" (14 min so far)${tail}`]);
-  k.threadRow("s1", "completed", "", { ...armed, watching: ["Final QA subset finishes", 'background command "check"'] });
-  expect(k.t.digestLines(P, since, 10)).toEqual([
-    `- T1 done: Redesign; waits on its Monitor "Final QA subset finishes", its background command "check" (14 min so far)${tail}`,
-  ]);
   // Once no Monitor of its own can wake it, it isn't listed as waiting.
   k.threadRow("s1", "completed", "");
   expect(k.t.digestLines(P, since, 10)).toEqual([]);
   k.hub.shutdown.abort();
-});
-
-test("a done task's own waits are said as Monitors and background commands", () => {
-  expect(monitorWords([])).toBe("a Monitor");
-  expect(monitorWords(["ci", "QA"])).toBe("a Monitor (ci, QA)");
-  expect(monitorWords(['background command "check"'])).toBe('background command "check"');
-  expect(monitorWords(["ci", 'background command "check"'])).toBe('a Monitor (ci), background command "check"');
 });
 
 test("agents lists cut each long prompt, and one task by taskId has its prompt whole", async () => {

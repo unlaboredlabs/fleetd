@@ -23,6 +23,8 @@ const home = tempHome();
 const repo = join(home.dir, "repo");
 let service: SessionService;
 let n = 0;
+// How far the node's clock runs ahead of the wall's: past a background command's deadline without waiting for it.
+let skew = 0;
 const ok = async (op: string, args: Record<string, unknown> = {}) => {
   const reply = await service.handle({ id: `c${++n}`, call: { op, ...args } as never });
   if (!("ok" in reply.result)) throw new Error(JSON.stringify(reply.result));
@@ -43,6 +45,7 @@ beforeAll(async () => {
     claudeBin: "/bin/true",
     fleetd: [join(import.meta.dir, "fake-host.sh")],
     retryScheduleMs: [50, 50, 50],
+    now: () => Date.now() + skew,
     // An idle claude is closed after a second: well before the background command exits.
     idleReapMs: 1_000,
   };
@@ -68,10 +71,11 @@ test("an agent that ends its turn on a background command, with no Monitor, is w
   expect(outcome).toBe("woken");
   expect(service.store.message("bg", "msg-woke-bg-r1")?.text).toBe("ok: the check passed");
   expect(session("bg")?.local.pid).toBe(ended.local.pid);
-  // It waited on it as on a Monitor: the hub showed it, and the idle reaper left its claude alone.
+  // The node held its claude for it as for a Monitor. The hub was told of no wait: one may never end (a dev server
+  // it shares), and the task's end is told and its messages delivered as before.
   expect(ended.local.monitors).toMatchObject([{ id: "bg-bg-r1", description: "check", command: true }]);
-  expect(ended.summary.watching).toEqual(['background command "check"']);
-  expect(ended.summary.watchingUntil).toBeDefined();
+  expect(ended.summary.watching).toBeUndefined();
+  expect(ended.summary.watchingUntil).toBeUndefined();
   // Woken, it waits on nothing any more.
   expect(session("bg")?.local.monitors).toBeUndefined();
   expect(session("bg")?.summary.watching).toBeUndefined();
@@ -87,4 +91,22 @@ test("an agent that ends its turn with nothing running is closed when idle, as b
   expect(session("plain")?.summary.watching).toBeUndefined();
   expect(session("plain")?.summary.watchingUntil).toBeUndefined();
   await until("the reaper to close it", () => session("plain")?.local.pid === undefined || undefined);
+}, 20_000);
+
+test("a command still running at its deadline (a dev server it shares) lets its claude close, with nothing said lost", async () => {
+  await launch("srv", "background-ms=600000: start the dev server in the background");
+  await turnEnded("srv");
+  expect(session("srv")?.local.monitors).toMatchObject([{ id: "bg-srv-r1", command: true }]);
+  await Bun.sleep(1_500);
+  expect(session("srv")?.local.pid).toBeDefined();
+  // Past its 30 minutes (and the grace): the idle reaper closes it, and no turn tells the agent its command was lost.
+  skew = 32 * 60_000;
+  try {
+    await until("the reaper to close it", () => session("srv")?.local.pid === undefined || undefined);
+    await Bun.sleep(300);
+    expect(service.store.runs("srv").map((r) => r.id)).toEqual(["srv-r1"]);
+    expect(session("srv")?.local.monitors).toBeUndefined();
+  } finally {
+    skew = 0;
+  }
 }, 20_000);

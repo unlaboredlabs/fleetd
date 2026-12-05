@@ -113,8 +113,8 @@ const REAP_GRACE_MS = 10_000;
 const MONITOR_DEFAULT_MS = 5 * 60_000;
 const MONITOR_MAX_MS = 30 * 60_000;
 const MONITOR_GRACE_MS = 60_000;
-/** How long a command the agent runs in the background keeps its claude up and its task waiting, as a Monitor's
- * longest time does: a command still running then (a dev server) no longer holds it, and claude's reap says it was lost. */
+/** How long a command the agent runs in the background keeps its claude up, as a Monitor's longest time does: one
+ * still running then (a dev server) no longer holds it, and its claude is closed with nothing said lost. */
 const BACKGROUND_MS = MONITOR_MAX_MS;
 /** A node that starts with Monitors lost in its restart wakes their agents once the hub has subscribed (it hands out
  * fresh GitHub tokens first), or after this long with no hub. */
@@ -132,10 +132,6 @@ export function monitorsLost(lost: { description?: string; command?: true }[], w
   const [what, were] = lost.length === 1 ? [`Your ${noun}`, "was"] : [`Your ${noun}s`, "were"];
   return `${named.length ? `${what} ${named.join(", ")}` : what} ${were} lost when ${when}. Check what you were waiting for again, and arm a new Monitor if you still need to wait.`;
 }
-
-/** What the hub shows a session waits on: a Monitor by its description, a command in the background as one. */
-const watchName = (m: { description?: string; command?: true }) =>
-  m.command ? `background command${m.description ? ` "${m.description}"` : ""}` : (m.description ?? "a Monitor");
 
 const exitWords = (exit: state.ExitInfo) =>
   exit.why ??
@@ -809,10 +805,13 @@ export class SessionService {
       const c: Change = { row, runs, events: [], at: nowIso(), announce: false };
       const out = f(c);
       // The hub reads the session's armed Monitors off its summary: an order with a finished agent one may wake stays open.
-      const until = Math.max(...(c.row.local.monitors ?? []).map((m) => m.untilMs));
+      // Not a command in the background: one may never end (a dev server it shares), so its task's end is told and
+      // its messages delivered as before, while the node still keeps its claude up for the command's notice.
+      const monitors = (c.row.local.monitors ?? []).filter((m) => !m.command);
+      const until = Math.max(...monitors.map((m) => m.untilMs));
       if (Number.isFinite(until)) {
         c.row.summary.watchingUntil = new Date(until).toISOString();
-        c.row.summary.watching = (c.row.local.monitors ?? []).map(watchName);
+        c.row.summary.watching = monitors.map((m) => m.description ?? "a Monitor");
       } else {
         delete c.row.summary.watchingUntil;
         delete c.row.summary.watching;
@@ -2222,7 +2221,10 @@ export class SessionService {
         // deadline has passed). They stay kept, ended, until the wake's turn starts: a wake that never reaches claude
         // (the node goes too) leaves them for the next node's start.
         if (cause.kind !== "node_stopping") {
-          const armed = c.row.local.monitors ?? [];
+          // A command in the background still running at its deadline (a dev server) was no longer waited on: its
+          // claude closed with nothing lost.
+          const now = this.#now();
+          const armed = (c.row.local.monitors ?? []).filter((m) => !m.command || m.untilMs > now);
           if (cause.kind === "exited" && !c.runs.some((r) => isActive(r.status))) lost = armed;
           if (lost.length) c.row.local.monitors = lost.map((m) => ({ ...m, ended: true as const }));
           else delete c.row.local.monitors;
@@ -2288,7 +2290,7 @@ export class SessionService {
   /** A Monitor the agent armed keeps its claude up until its own deadline, and is kept on the session's row, so a
    * claude lost before then wakes the session to say so. So does a command claude runs in the background (its end
    * comes as a notice the same way, and wakes the agent), for up to BACKGROUND_MS: an agent that ends its turn on one,
-   * with no Monitor on it, is still woken when it exits, and its task shows it waits on it. */
+   * with no Monitor on it, is still woken when it exits. The hub isn't told of it as a wait (see `update`). */
   #watching(id: string, live: Live, item: ThreadItem): void {
     if (item.status !== "completed") return;
     let ms: number;
