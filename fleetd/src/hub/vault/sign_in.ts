@@ -5,7 +5,9 @@
 //   opens as a secret request with a `fill:` sink, sealed to the hub's own key.
 // - the person's box (`secret_submit`, approvals): opened here, checked, sealed again to the node for its fill; once
 //   it filled, "Save to Vault" keeps the login in the team vault for that site, as the person's, through saveItem (its
-//   audit row and event), so the next sign-in there fills with no ask.
+//   audit row and event), so the next sign-in there fills with no ask. The box may add the login's authenticator
+//   secret: it stays here (an asked code left blank is made from it), and "Save to Vault" keeps it in the login, so
+//   the next code fills with no ask too.
 // - settled, a task's form tells the task at once; a lead's wakes it as any request does. The person may dismiss an
 //   open form (`sign_in_dismiss`), which tells its agent the same way.
 // - a form whose browser session ended (its task or order ended, or its agent closed it) goes by itself: withdrawn
@@ -24,11 +26,14 @@ import {
   loginTarget,
   type SaveCandidate,
   saves,
+  secretOnly,
+  secretTarget,
   SIGN_IN_KEY,
   signInCallerRefusal,
   signInCallRefusal,
   type SignInInput,
   signInLabel,
+  signInFill,
   signInText,
   signInValues,
   vaultLogin,
@@ -107,6 +112,20 @@ function loginGivenIn(hub: Hub, r: ProjectRef, sessionId: string, domain: string
   return given;
 }
 
+/** The logins browser session `sessionId` signed in to `domain` with, newest first: filled there from the vault, or
+ * saved from a sign-in form the person filled for it. */
+function loginsUsedIn(hub: Hub, r: ProjectRef, sessionId: string, domain: string): string[] {
+  const used: { itemId: string; atMs: number }[] = vault(hub)
+    .audit.loginItemsIn(sessionId)
+    .filter((f) => onSite(f.site, domain));
+  for (const q of approvals(hub).list({ projectRef: r, states: ["stored"], limit: 100 })) {
+    const input = q.secureInput;
+    if (input?.signIn?.saved === undefined || input.sessionId !== sessionId || input.site.domain !== domain) continue;
+    used.push({ itemId: input.signIn.saved.itemId, atMs: Date.parse(q.answeredAt ?? q.createdAt) || 0 });
+  }
+  return used.sort((a, b) => b.atMs - a.atMs).map((u) => u.itemId);
+}
+
 /** The person's device, as `secret_submit` checked it: operate on the sink's and the project's machines, there only. */
 function personCaller(by: SignInBy): Caller {
   return {
@@ -125,7 +144,7 @@ export function relaySignIn(hub: Hub, r: HumanRequest, sealed: string, nodeBox: 
   const input = r.secureInput;
   if (!input?.signIn) throw new ToolError("invalid", `${r.requestId} is no sign-in form.`);
   const values = signInValues(openToHub(hub, sealed), input.signIn.fields);
-  const plain = Buffer.from(JSON.stringify(values), "utf8");
+  const plain = Buffer.from(JSON.stringify(signInFill(values, input.signIn.fields, hub.clock.now())), "utf8");
   let forNode: string;
   try {
     forNode = Buffer.from(seal(new Uint8Array(Buffer.from(nodeBox, "base64")), plain)).toString("base64");
@@ -145,8 +164,14 @@ export function relaySignIn(hub: Hub, r: HumanRequest, sealed: string, nodeBox: 
           .usable()
           .filter((row) => row.kind === "login" && (row.meta.sites ?? []).some((s) => s.toLowerCase() === site.domain))
           .map((row) => ({ row, username: vt.store.open(row).username, canEdit: vt.canEdit(viewer, row) }));
-        const target = loginTarget(candidates, site.domain, values.username);
         const spec = loginSpec(site, values);
+        let target: string | undefined;
+        if (secretOnly(values)) {
+          // Into the login this browser session signed in with, never another account's on the same site.
+          const to = secretTarget(candidates, site.domain, loginsUsedIn(hub, r.projectRef, input.sessionId, site.domain));
+          if ("refuse" in to) return { notSaved: to.refuse };
+          target = "itemId" in to ? to.itemId : undefined;
+        } else target = loginTarget(candidates, site.domain, values.username);
         const row = target !== undefined ? saveItem(hub, viewer, { itemId: target, fields: spec.fields }) : saveItem(hub, viewer, spec);
         return { saved: { itemId: row.itemId, label: row.label } };
       } catch (e) {

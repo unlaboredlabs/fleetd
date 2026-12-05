@@ -76,6 +76,13 @@ test("a login fills on its site and subdomains, sealed to the hosting node; vaul
   for (const r of rows) expect(r.data).not.toContain("planted-pw-77");
 });
 
+test("a code from a login with no authenticator secret: refused, pointing at request_sign_in, the person's way", async () => {
+  await save({ kind: "login", label: "Mail", sites: ["mail.example"], sealed: k.sealToHub({ username: "ada", password: "planted-pw-78" }) });
+  const e = await refused(fill({ item: "Mail", field: "otp", page: "https://mail.example/2fa" }));
+  expect(e.message).toBe("Mail has no authenticator secret to make a code from.");
+  expect(e.fix).toContain("request_sign_in with otp");
+});
+
 test("refused: off its site, over http, a card, an unknown session, another bot's session, another machine", async () => {
   await shopLogin();
   await save({ kind: "card", label: "Visa", sealed: k.sealToHub({ number: "4242424242424242" }) });

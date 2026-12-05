@@ -36,7 +36,9 @@ vault has no login for that site:
 3. Leave **Securely save to Vault** ticked to keep the login for next time, then click **Submit**.
 
 fleetd types it into the page's fields on that site and submits the form. If the site then asks for a code it texted
-or emailed you, a second card asks for it the same way. Never in the chat.
+or emailed you, a second card asks for it the same way. Never in the chat. For a code from an authenticator app, add
+the site's **Authenticator secret** in the form instead: saved with the login, fleetd fills the
+[codes itself](/docs/vault#authenticator) from then on.
 
 - The agent never sees, logs or records what you enter. From the fill on, its browser refuses reading it back.
 - Values go only to the site the page was on when the agent asked, and its own frames.
