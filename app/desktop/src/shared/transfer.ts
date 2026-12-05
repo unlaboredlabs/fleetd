@@ -5,9 +5,9 @@
 // refuses those, so the file then goes again from its start, once; and it ignores maxSide and offset, sending the
 // whole file, which reads as the answer. Pieces are sized to the link (pace): a few seconds each, so on a slow link no
 // frame holds up the socket's others (a probe's answer, an event) for long enough that the link reads as dead, and a
-// drop costs less. Up, the rest goes with the put as soon as it fits a piece's time, so a phone photo on a good link
-// is two calls (a small piece that measures the link, then the put), not four: each call costs the cloud a store write
-// and a transaction, and its put reads every piece back. Pure: the call, the bytes, the wait and the clock are given, so it is unit-tested.
+// drop costs less. Up, a file within ONE_CALL_BYTES is one put; a larger one's rest goes with the put as soon as it
+// fits a piece's time, so a phone photo on a good link is two calls (a small piece that measures the link, then the
+// put), not four: each call costs the cloud a store write and a transaction, and its put reads every piece back. Pure: the call, the bytes, the wait and the clock are given, so it is unit-tested.
 import { ATTACHMENT_PART_BYTES } from "./contracts";
 import type { AttachmentGetOutput, AttachmentMime } from "./contracts";
 
@@ -26,6 +26,13 @@ export const PIECE_TIMEOUT_MS = 120_000;
 export const READ_PIECE_BYTES = ATTACHMENT_PART_BYTES - (ATTACHMENT_PART_BYTES % 3);
 /** The first piece of a file, up or down: small, as the link's speed isn't known yet (a multiple of 3). */
 export const FIRST_PIECE_BYTES = 65_535;
+/**
+ * A file up to this goes up as one attachment_put, with no piece first to measure the link: a screenshot or a small
+ * photo is one round trip, not two, and the workspace stores it without keeping, reading back and deleting a piece
+ * (on the cloud a piece then put of a 110 KB screenshot answered in 1.2 to 1.4 s, the put alone in 0.4 to 0.6 s). On a
+ * 1 Mbit/s uplink it is 2 s on the socket, within PIECE_TARGET_MS.
+ */
+export const ONE_CALL_BYTES = 256 * 1024;
 /**
  * What a piece should take on the link, as its last piece went. Every frame the socket carries after it waits until it
  * has come (two reads are in flight), and the phone's and the web app's links count a whole frame as their only sign
@@ -56,8 +63,8 @@ const pace = (max: number, target: number, now: () => number) => {
   let perMs = 0;
   return {
     size: () => size,
-    /** Whether `bytes` go in one call within `target`, up to `most`, at the pace the last piece went; FIRST_PIECE_BYTES before one did. */
-    fits: (bytes: number, most: number): boolean => bytes <= Math.max(size, Math.min(most, perMs * target)),
+    /** Whether `bytes` go in one call within `target`, up to `most`, at the pace the last piece went; ONE_CALL_BYTES before one did. */
+    fits: (bytes: number, most: number): boolean => bytes <= Math.max(size, Math.min(most, perMs === 0 ? ONE_CALL_BYTES : perMs * target)),
     took: (bytes: number, asked: number): void => {
       const ms = Math.max(1, now() - asked);
       perMs = bytes / ms;

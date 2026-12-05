@@ -10,9 +10,10 @@ import { TaskRecords } from "../tasks/records.ts";
 import { writeQueue } from "../queue/index.ts";
 import type { Task } from "../../shared/contracts.ts";
 import { list, sendMessage } from "./dm.ts";
-import { expired, holdUnrun, onReceipt, rehold, send, steerTasks, sweep, takeHeld } from "./index.ts";
+import { expired, holdUnrun, onReceipt, rehold, send, steersSince, steerTasks, sweep, takeHeld } from "./index.ts";
 
 export function start(hub: Hub): void {
+  steersSince(hub);
   executors(hub).sinks.steer = (machineId, receipt) => onReceipt(hub, machineId, receipt);
   // A task's next run takes the steers held for it; one that never went out, or a cut run's unrun ones, are held again.
   // Set here, whichever area starts first: tasks read the hook at each call.

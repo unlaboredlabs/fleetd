@@ -7,7 +7,7 @@
 // `session_restore` stages such a copy here, piece by piece, for the launch of a lead with `restore`: the launch puts
 // it where claude reads the new session's conversation, as the new session's own (rehomeTranscript), and claude
 // resumes it. A staged copy no launch took is swept after STAGED_KEPT_MS.
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { mkdirPrivate } from "../config.ts";
 import type { SessionCopy } from "../../shared/sessions.ts";
@@ -53,6 +53,9 @@ export function copyOf(
   };
 }
 
+/** The writes a staged copy and its restore make: test/property/crash-copy.test.ts stops the node at any one of them. */
+export const copyWrites = { writeFileSync, appendFileSync, rmSync };
+
 /** How long a staged copy no launch took is kept. */
 export const STAGED_KEPT_MS = 24 * 3_600_000;
 
@@ -86,8 +89,8 @@ const sizeOf = (path: string) => {
 
 /**
  * Stages a piece of a session's copy (`session_restore`): a piece the staged copy already holds is nothing to do, one
- * from 0 starts it over, one from its end goes on; any other offset is refused with what it holds. Sweeps the copies
- * no launch took.
+ * from 0 starts it over, one from its end goes on, as does one it holds the start of (sent again after a node died
+ * appending it); any other offset is refused with what it holds. Sweeps the copies no launch took.
  */
 export function stagePiece(home: string, sessionId: string, offset: number, data: Uint8Array, now = Date.now()): void {
   const dir = join(home, "restore");
@@ -103,16 +106,24 @@ export function stagePiece(home: string, sessionId: string, offset: number, data
   const held = stagedAt(path, offset, data.length);
   if (held && held.equals(data)) return;
   if (offset === 0) {
-    writeFileSync(path, data, { mode: 0o600 });
+    copyWrites.writeFileSync(path, data, { mode: 0o600 });
     return;
   }
   const size = sizeOf(path);
+  // A piece sent again whose append a node that died cut part way: the staged copy ends on its first bytes, and the
+  // rest goes on.
+  const torn = size > offset && size < offset + data.length ? stagedAt(path, offset, size - offset) : undefined;
+  if (torn?.equals(data.subarray(0, torn.length))) {
+    copyWrites.appendFileSync(path, data.subarray(torn.length), { mode: 0o600 });
+    return;
+  }
   if (offset !== size) throw new Error(`the staged copy of ${sessionId} holds ${size} bytes: send its next piece from ${size}, or start it over from 0`);
-  appendFileSync(path, data, { mode: 0o600 });
+  copyWrites.appendFileSync(path, data, { mode: 0o600 });
 }
 
 /** Puts the copy staged for `sessionId` at `file` (where claude reads that session's conversation), as its own; false
- * when none is staged. The staged copy goes. */
+ * when none is staged. The staged copy stays until the launch has stored the session (dropStaged): a node that dies
+ * before then still has it for the launch sent again. */
 export function placeRestored(home: string, sessionId: string, file: string): boolean {
   const path = stagedPath(home, sessionId);
   let text: string;
@@ -122,9 +133,13 @@ export function placeRestored(home: string, sessionId: string, file: string): bo
     return false;
   }
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, rehomeTranscript(text, sessionId), { mode: 0o600 });
-  rmSync(path, { force: true });
+  copyWrites.writeFileSync(file, rehomeTranscript(text, sessionId), { mode: 0o600 });
   return true;
+}
+
+/** Lets the copy staged for `sessionId` go, once its launch stored the session. */
+export function dropStaged(home: string, sessionId: string): void {
+  copyWrites.rmSync(stagedPath(home, sessionId), { force: true });
 }
 
 /** Whether a copy is staged for `sessionId`. */

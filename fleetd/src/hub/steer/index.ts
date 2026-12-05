@@ -174,6 +174,21 @@ const hhmm = (iso: string) => iso.slice(11, 16) || iso;
 /** A send's run id, as the executor derives it (executor `send_run_id`). */
 export const sendRunId = (r: ThreadRef, clientRequestId: string) => uuidFrom(`send\n${r.machineId}\n${r.threadId}\n${clientRequestId}`);
 
+/** When this hub process started taking steers (the steer loops' start, else its first send). */
+export const steersSince = (hub: Hub): number => hub.area("steer_since", (h) => nowMs(h.clock));
+
+/**
+ * Whether a stored steer's first send may have been cut (the hub that stored it died before the node answered): stored
+ * by an earlier hub process, still queued under its own request's run, neither held for a run nor waiting in the
+ * offline queue. A retry sends it then; were it sent already, the node knows its run id and answers as it did. One
+ * this process stored was sent, or is being sent, by the call that stored it.
+ */
+function cut(hub: Hub, steer: Steer, crid: string): boolean {
+  if (steer.stage !== "queued" || steer.runId !== sendRunId(steer.thread, crid)) return false;
+  const stored = hub.db.all<{ queued_ms: number }>("SELECT queued_ms FROM steers WHERE n = ?", [steers.steerN(steer.id) ?? 0])[0]?.queued_ms;
+  return stored !== undefined && stored < steersSince(hub) && !steers.isHeld(hub.db, steer.id) && !writeQueue(hub).hasSteer(steer.id);
+}
+
 /**
  * Sends a steer: stored as `queued`, then straight to the agent's thread (or the offline queue). A retried request (the
  * same key and clientRequestId) returns the stored steer and sends nothing.
@@ -202,12 +217,14 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
   };
   const ins = steers.insert(hub.db, { steer: draft, ...(to.task ? { taskId: to.task.taskId } : {}), by: stored(by), queuedMs: now, request: crid });
   let steer = ins.steer;
-  if (!ins.created) return steer;
-  // A lead's or a person's words answer a question the task asked, even mid-run: from then on another agent's message
-  // is held for it like any other.
-  if (by.kind !== "agent" && to.task) steerTasks(hub).answered(to.task.taskId);
-  emit(hub, steer, "steer.queued");
-  if (by.kind === "human" && to.task) tellLead(hub, steer, to.task);
+  if (!ins.created && !cut(hub, steer, crid)) return steer;
+  if (ins.created) {
+    // A lead's or a person's words answer a question the task asked, even mid-run: from then on another agent's message
+    // is held for it like any other.
+    if (by.kind !== "agent" && to.task) steerTasks(hub).answered(to.task.taskId);
+    emit(hub, steer, "steer.queued");
+    if (by.kind === "human" && to.task) tellLead(hub, steer, to.task);
+  }
   const body = message(hub, steer, to, by, req);
   steers.keepMessage(hub.db, steer.id, body);
   // An agent never starts the run of one that has ended for good: it keeps the message for a run something else starts
@@ -246,7 +263,10 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
   try {
     const sent = await writeQueue(hub).send(to.thread, body, crid, undefined, { mode: req.mode === "now" ? "now" : "boundary", steer: steer.id, riders: [] });
     if (sent.queued) {
-      steer = { ...steer, detail: `waiting for ${to.thread.machineId} (until ${sent.queuedUntil ? hhmm(sent.queuedUntil) : ""})` };
+      // As it stands now: a send that got no answer in time may have reached the node, whose receipts came meanwhile.
+      const now = steers.get(hub.db, steer.id)?.steer ?? steer;
+      if (now.stage !== "queued") return now;
+      steer = { ...now, detail: `waiting for ${to.thread.machineId} (until ${sent.queuedUntil ? hhmm(sent.queuedUntil) : ""})` };
       steers.put(hub.db, steer);
     }
     return steer;

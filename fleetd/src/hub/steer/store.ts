@@ -44,21 +44,24 @@ function byRun(c: Database, runId: string): Steer | undefined {
 
 /** Stores a new steer, or returns the one already stored for its request (a retried request, at any stage). */
 export function insert(db: HubDb, n: NewSteer): { steer: Steer; created: boolean } {
-  const c = db.conn;
-  const existing = c.query<{ data: string }, [string]>("SELECT data FROM steers WHERE request = ?").get(n.request);
-  // Rows stored before requests were: their run id is still the one the request derives.
-  const found = existing ? decode(existing.data) : byRun(c, n.steer.runId);
-  if (found) return { steer: found, created: false };
-  const s = n.steer;
-  const row = c
-    .query(
-      `INSERT INTO steers (workstream_id, task_id, machine_id, thread_id, run_id, by, mode, stage, queued_ms, request, data)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')`,
-    )
-    .run(s.workstreamId, n.taskId ?? null, s.thread.machineId, s.thread.threadId, s.runId, n.by, s.mode, s.stage, n.queuedMs, n.request);
-  const steer: Steer = { ...s, id: `S${Number(row.lastInsertRowid)}` };
-  c.query("UPDATE steers SET data = ? WHERE n = ?").run(encode(steer), Number(row.lastInsertRowid));
-  return { steer, created: true };
+  // One transaction: a hub that dies between the row and its data must not leave a steer with no data (`{}`), which
+  // a retried request would return and every sweep would trip on.
+  return db.transaction((c) => {
+    const existing = c.query<{ data: string }, [string]>("SELECT data FROM steers WHERE request = ?").get(n.request);
+    // Rows stored before requests were: their run id is still the one the request derives.
+    const found = existing ? decode(existing.data) : byRun(c, n.steer.runId);
+    if (found) return { steer: found, created: false };
+    const s = n.steer;
+    const row = c
+      .query(
+        `INSERT INTO steers (workstream_id, task_id, machine_id, thread_id, run_id, by, mode, stage, queued_ms, request, data)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')`,
+      )
+      .run(s.workstreamId, n.taskId ?? null, s.thread.machineId, s.thread.threadId, s.runId, n.by, s.mode, s.stage, n.queuedMs, n.request);
+    const steer: Steer = { ...s, id: `S${Number(row.lastInsertRowid)}` };
+    c.query("UPDATE steers SET data = ? WHERE n = ?").run(encode(steer), Number(row.lastInsertRowid));
+    return { steer, created: true };
+  });
 }
 
 export function get(db: HubDb, id: string): { steer: Steer; by: string } | undefined {

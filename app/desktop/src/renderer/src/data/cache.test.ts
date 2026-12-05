@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONNECT_QUIET_MS, type HubError, type HubFrame } from "../../../shared/hub";
 import { HUB_CACHE_MAX_BYTES } from "../../../shared/cache";
 import { CACHE_CHATS, decodeCache, encodeCache, restoreCache, toCache, type HubCache } from "./cache";
-import { emptyChat, type ChatSend } from "./chat";
+import { emptyChat, UPLOAD_CUT, type ChatSend } from "./chat";
 import type { ChatMessage } from "./chat-contract";
 import { AT, live, snapshot } from "./fixtures.test-util";
 import { createDataLayer, type HubApi } from "./queries";
@@ -75,6 +75,16 @@ describe("the disk cache", () => {
     expect(out?.chats[0]?.hasOlder).toBe(true);
     // Current while fresh: as of now.
     expect(out?.asOf).toBe(AT);
+  });
+
+  it("keeps a message still waiting on its files as not sent, its words and the files up: the uploads end with the app", () => {
+    const s: DataState = {
+      ...initialState(),
+      projects: { "devbox/p0": project("p0") },
+      chatSends: { "devbox/p0": [send("c1", { t: "sending" }), { ...send("c2", { t: "sending" }), uploading: true }], "devbox/p1": [{ ...send("c3", { t: "sending" }), uploading: true }] },
+    };
+    const cut = { t: "failed", error: { code: UPLOAD_CUT, message: expect.stringMatching(/^the app closed before its files finished uploading/) as unknown as string } } as const;
+    expect(toCache(s, HUB, 0, null)?.sends).toEqual({ "devbox/p0": [send("c1", { t: "queued" }), send("c2", cut)], "devbox/p1": [send("c3", cut)] });
   });
 
   it("is written only with bots to show, and is cut to fit", () => {
