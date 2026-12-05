@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, WorktreesKept } from "../../../shared/contracts";
 import { UiProvider } from "../../ui";
 import { EventBody, SystemLine } from "./SystemLine";
 import { eventLabel } from "./systemLines";
+import { domRoot } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,29 +28,23 @@ const message = {
   worktreesKept: kept,
 } as ChatMessage;
 
-let host: HTMLDivElement;
-let root: Root;
 let copied: string[];
 
 beforeEach(() => {
-  host = document.createElement("div");
-  document.body.append(host);
-  root = createRoot(host);
   copied = [];
   vi.stubGlobal("fleetd", { copy: (text: string) => (copied.push(text), Promise.resolve()) });
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   vi.unstubAllGlobals();
 });
+const dom = domRoot();
 
 // Whether a line is open outlives its row, by id: each test's line is a new one.
 let n = 0;
 const render = async () => {
   n += 1;
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <SystemLine id={`kept-${String(n)}`} label={eventLabel(message)?.label ?? ""} at="05:00" entry="worktrees-kept">
           <EventBody project={project} message={message} />
@@ -78,7 +72,7 @@ describe("the Cleanup kept line", () => {
     expect(summary()?.textContent).toBe("Kept 2 worktrees05:00");
     expect(summary()?.getAttribute("aria-expanded")).toBe("false");
     expect(rows()).toHaveLength(0);
-    expect(host.textContent).not.toContain("Cleanup kept");
+    expect(dom.host.textContent).not.toContain("Cleanup kept");
   });
 
   it("opens to each worktree's title, what is unsaved and its path, without task ids", async () => {
@@ -90,7 +84,7 @@ describe("the Cleanup kept line", () => {
       "Try it: tailnet port proxy · uncommitted changes on laptop",
     ]);
     expect(rows().map((r) => r.querySelector("code")?.textContent)).toEqual(["/home/dev/.fleetd/node/worktrees/p1/t1", "/home/dev/.fleetd/node/worktrees/p1/t2"]);
-    expect(host.textContent).not.toMatch(/\bT\d+\b/u);
+    expect(dom.host.textContent).not.toMatch(/\bT\d+\b/u);
   });
 
   it("copies a worktree's path", async () => {

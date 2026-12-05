@@ -328,11 +328,3 @@ export const localMachine = (): Machine | undefined => {
   const id = machineIdFromHost(host);
   return Object.values(hubState()?.machines ?? {}).find((m) => m.name.toLowerCase() === host.toLowerCase() || m.machineId === id);
 };
-
-/** A bot opens as its lead chat, the dialog closed. */
-export const openProject = (machineId: string, projectId: string): void => {
-  // Its hub's, before closing lets go of it.
-  const at = layer?.hub;
-  closeAddProject();
-  navigate({ id: "project", project: { machineId, projectId }, message: null, ...(at === undefined ? {} : { at }) });
-};

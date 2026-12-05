@@ -87,15 +87,6 @@ export function putRun(db: HubDb, r: ProjectRef, run: Run): void {
     );
 }
 
-/** The project whose running refresh is in `thread`: its calls are held to the memory ones. */
-export function projectOfThread(db: HubDb, thread: { machineId: string; threadId: string }): ProjectRef | undefined {
-  const id = db.all<{ project_id: string }>("SELECT project_id FROM memory_refreshes WHERE machine_id = ? AND thread_id = ?", [
-    thread.machineId,
-    thread.threadId,
-  ])[0]?.project_id;
-  return id === undefined ? undefined : { machineId: thread.machineId, projectId: id };
-}
-
 /** Whose user memory the running refresh of `r` adds to: the one person who wrote in its chat. */
 export function refreshYou(db: HubDb, r: ProjectRef): You {
   const run = getRun(db, r);
@@ -141,4 +132,3 @@ export function putLineItems(db: HubDb, r: ProjectRef, messageId: string, items:
     )
     .run(messageId, r.machineId, r.projectId, JSON.stringify(items));
 }
-

@@ -12,6 +12,7 @@ import { fingerprintOf } from "../src/node/secrets/files.ts";
 import { SessionService } from "../src/node/sessions/index.ts";
 import { openSealed, publicKeyOf } from "../src/shared/sealed_box.ts";
 import { tempHome } from "./helpers.ts";
+import { hubCalls } from "./node/session-kit.ts";
 
 const home = tempHome();
 const nodeHome = join(home.dir, "node");
@@ -26,12 +27,7 @@ const opened = (sealed: string) => {
   return Buffer.from(plain).toString("utf8");
 };
 let service: SessionService;
-let calls = 0;
-const ok = async (op: string, args: Record<string, unknown> = {}) => {
-  const reply = await service.handle({ id: `c${++calls}`, call: { op, ...args } as never });
-  if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
-  return reply.result.ok as Record<string, any>;
-};
+const { ok } = hubCalls(() => service);
 const lines: string[] = [];
 
 /** The planted values. */

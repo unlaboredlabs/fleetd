@@ -5,10 +5,10 @@
 // app opens. And Version: its update status left out in the web app on fleetd cloud, which updates itself, while the
 // version numbers show everywhere: the workspace's, and the desktop app's own.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applySeeThrough, UiProvider } from "../../ui";
 import { General } from "./General";
+import { domRoot } from "../dom.test-util";
 
 vi.mock("./Name", () => ({ YourName: () => null }));
 vi.mock("./Notifications", () => ({ Notifications: () => null }));
@@ -28,9 +28,6 @@ vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
 
-let host: HTMLDivElement;
-let root: Root;
-
 const app = { presence: () => Promise.resolve(true) };
 const MAC = { shell: "desktop", platform: "darwin", vibrancy: true, fixture: null, app };
 
@@ -45,21 +42,17 @@ beforeEach(() => {
   hub.updates = true;
   window.localStorage.clear();
   delete document.documentElement.dataset["solidSidebar"];
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
   delete document.documentElement.dataset["vibrancy"];
   vi.unstubAllGlobals();
 });
+const dom = domRoot();
 
 const render = async () => {
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <General />
       </UiProvider>,
@@ -70,8 +63,8 @@ const render = async () => {
 
 /** The switch, by its title; it fails the test where there is none. */
 const toggle = (): HTMLElement => {
-  const label = [...host.querySelectorAll("label")].find((l) => l.textContent === "See-through sidebar");
-  const el = label === undefined ? null : host.querySelector<HTMLElement>(`#${CSS.escape(label.htmlFor)}`);
+  const label = [...dom.host.querySelectorAll("label")].find((l) => l.textContent === "See-through sidebar");
+  const el = label === undefined ? null : dom.host.querySelector<HTMLElement>(`#${CSS.escape(label.htmlFor)}`);
   if (el === null) throw new Error("no See-through sidebar switch");
   return el;
 };
@@ -94,11 +87,10 @@ it("turns the sidebar solid at once, and back, and keeps the choice for the next
   expect(document.documentElement.dataset["solidSidebar"]).toBe("");
 
   // A restart: a fresh page, which applies the kept choice before its first render (main.tsx).
-  act(() => root.unmount());
+  dom.remount();
   delete document.documentElement.dataset["solidSidebar"];
   applySeeThrough();
   expect(document.documentElement.dataset["solidSidebar"]).toBe("");
-  root = createRoot(host);
   await render();
   expect(isOn()).toBe(false);
 
@@ -116,14 +108,14 @@ it.each([
 ])("leaves the switch out in %s", async (_where, fleetd) => {
   stub(fleetd);
   await render();
-  expect(host.querySelector("[data-screen='settings.general']")).not.toBeNull();
+  expect(dom.host.querySelector("[data-screen='settings.general']")).not.toBeNull();
   expect(toggle).toThrow();
-  expect(host.textContent).not.toContain("See-through");
+  expect(dom.host.textContent).not.toContain("See-through");
 });
 
 it("names the version everywhere: the workspace's on the web, and on the desktop this app's own too", async () => {
   const web = { shell: "web", platform: "other", vibrancy: false, fixture: null, app };
-  const numbers = () => [...host.querySelectorAll("[data-version]")].map((row) => row.textContent);
+  const numbers = () => [...dom.host.querySelectorAll("[data-version]")].map((row) => row.textContent);
   stub(web);
   hub.updates = false;
   await render();

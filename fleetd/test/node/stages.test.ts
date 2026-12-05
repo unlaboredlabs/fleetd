@@ -6,14 +6,9 @@ import { join } from "node:path";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { SLOW_MS, Stages } from "../../src/shared/stages.ts";
 import { tempHome } from "../helpers.ts";
+import { until as waitFor } from "./session-kit.ts";
 
-const until = async (what: string, fn: () => boolean, ms = 10_000) => {
-  const end = Date.now() + ms;
-  while (!fn()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(20);
-  }
-};
+const until = (what: string, fn: () => boolean, ms = 10_000) => waitFor(what, fn, ms);
 
 const logLevel = process.env.FLEETD_LOG;
 afterEach(() => {

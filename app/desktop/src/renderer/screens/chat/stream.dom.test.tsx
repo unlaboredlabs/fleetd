@@ -3,47 +3,19 @@
 // look at in the top bar (W96). Every word of a reply would otherwise draw the whole chat again.
 import { renders } from "../../ui/lib/renders.test-util";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
-import type { Batch, HubApi } from "../../src/data/queries";
-import { createDataLayer } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
-import { AT, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
+import { expect, it, vi } from "vitest";
+import type { Batch } from "../../src/data/queries";
+import { AT, liveLane, project } from "../../src/data/fixtures.test-util";
 import { leadLaneId } from "../../src/data/selectors";
-import { projectKey } from "../../src/data/store";
-import { TooltipProvider } from "../../ui/primitives/Tooltip";
-import { AppFrame, TopBar } from "../../ui/layout/Layout";
-import { ChatScreen } from "./ChatScreen";
+import { chatScreen, layout } from "./chatScreen.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
-
-let root: Root | undefined;
-const host = document.createElement("div");
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  vi.restoreAllMocks();
-});
-
-// happy-dom has no layout: the list's scroller is 600 px tall and each row 50 px, so every row renders.
-const layout = () => {
-  const heightOf = (el: Element) => (el.getAttribute("role") === "list" ? 600 : el instanceof HTMLElement && el.dataset["index"] !== undefined ? 50 : 0);
-  const proto = HTMLElement.prototype;
-  const realRect = proto.getBoundingClientRect.bind(proto);
-  vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    const h = heightOf(this);
-    return h ? new DOMRect(0, 0, 400, h) : realRect.call(this);
-  });
-  vi.spyOn(proto, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    return heightOf(this);
-  });
-};
+const { host, mount: open } = chatScreen();
 
 /** The chat of a project whose lead is at work, with a few messages either way. */
-const mount = async (nudges: boolean, batch?: Batch) => {
-  let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+const mount = (nudges: boolean, batch?: Batch) => {
   const messages = Array.from({ length: 8 }, (_, i) => ({
     messageId: `m${i + 1}`,
     projectRef: project,
@@ -62,38 +34,8 @@ const mount = async (nudges: boolean, batch?: Batch) => {
     orders_board: { orders: [] },
     chat_history: { messages, moreBefore: false, moreAfter: false, state: { projectRef: project, needsYou: false, leadWorking: true, lastSeq: messages.length, ...look } },
   };
-  const hub: HubApi = {
-    call: (tool) => Promise.resolve({ ok: true, output: answers[tool] ?? {} } as never),
-    subscribe: (l) => ((send = l), () => undefined),
-    resync: () => Promise.resolve(),
-    focus: () => Promise.resolve(),
-    chat: () => Promise.resolve(),
-  };
-  const layer = createDataLayer(hub, Date.now, undefined, batch);
-  layer.chat.open(projectKey(project));
-  document.body.appendChild(host);
-  root = createRoot(host);
-  act(() => {
-    root?.render(
-      <DataProvider layer={layer}>
-        <TooltipProvider>
-          {/* In the window's frame, as in the app: the screen's title and what needs you sit in its top bar. */}
-          <AppFrame topBar={<TopBar />}>
-            <ChatScreen project={project} />
-          </AppFrame>
-        </TooltipProvider>
-      </DataProvider>,
-    );
-  });
-  act(() => {
-    send(live());
-    send(snapshot(1));
-    send({ t: "live", frame: { at: AT, full: true, lanes: [liveLane(leadLaneId(project), "working")] } });
-  });
-  for (let i = 0; i < 5; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
-  return send;
+  return open({ answers, ...(batch ? { batch } : {}), frames: [{ t: "live", frame: { at: AT, full: true, lanes: [liveLane(leadLaneId(project), "working")] } }] });
 };
-
 
 for (const nudges of [false, true]) {
   it(`renders only the streaming message for each word${nudges ? ", with something to look at" : ""}`, async () => {

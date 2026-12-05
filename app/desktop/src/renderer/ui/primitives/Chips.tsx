@@ -46,7 +46,6 @@ export function StatusChip({ tone, children, inRow }: { tone: StatusTone; childr
   );
 }
 
-
 /** One tint per role: workers (implementers, readers), reviewers, verifiers (and QA), the lead. */
 export function roleTint(role: AgentRole): string {
   switch (role) {
@@ -73,8 +72,4 @@ export function RoleTag({ role, width, children, inRow }: { role: AgentRole; wid
       </Truncate>
     </span>
   );
-}
-
-export function Separator({ orientation = "horizontal" }: { orientation?: "horizontal" | "vertical" }) {
-  return <hr className={s.separator} data-orientation={orientation} aria-orientation={orientation} />;
 }

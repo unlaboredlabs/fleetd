@@ -7,38 +7,17 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { toolMarks } from "../../src/cli/agent_mcp/tools.ts";
 import { sessionFile } from "../../src/node/runner/claude.ts";
-import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
+import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
+import { hubCalls, sessionConfig, until } from "./session-kit.ts";
 
 const home = tempHome();
 const repo = join(home.dir, "repo");
 let service: SessionService;
 
-const config = (): SessionConfig => ({
-  home: join(home.dir, "node"),
-  claudeEnv: join(home.dir, "claude.env"),
-  baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin", BUN_BIN: process.execPath },
-  claudeBin: "/bin/true",
-  fleetd: [join(import.meta.dir, "fake-host.sh")],
-  retryScheduleMs: [50, 50, 50],
-  idleReapMs: 60_000,
-});
+const config = () => sessionConfig(home.dir);
 setDefaultTimeout(30_000);
-let calls = 0;
-const ok = async (op: string, args: Record<string, unknown> = {}) => {
-  const reply = await service.handle({ id: `c${++calls}`, call: { op, ...args } as never });
-  if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
-  return reply.result.ok as Record<string, any>;
-};
-const until = async <T>(what: string, fn: () => T | undefined | false, ms = 20_000): Promise<T> => {
-  const end = Date.now() + ms;
-  for (;;) {
-    const got = fn();
-    if (got !== undefined && got !== false) return got;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(20);
-  }
-};
+const { ok } = hubCalls(() => service);
 
 const ID = "s-lead";
 const marksFile = () => join(home.dir, "node", "sessions", ID, "tools.json");

@@ -4,8 +4,7 @@
 // line sits on top with its Undo. The same cards serve a
 // project's files and the hub's Shared memory (Memory.tsx).
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ChatMessage, MemoryFile, MemoryGetOutput, MemorySetInput } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
@@ -13,21 +12,12 @@ import { DataProvider } from "../../src/data/react";
 import { live, project, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
 import { YourMemory } from "./Memory";
+import { domRoot } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 
-let host: HTMLDivElement;
-let root: Root;
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-});
+const dom = domRoot();
 
 const AT = "2026-10-19T10:21:00.000Z";
 
@@ -66,7 +56,7 @@ async function mount(text: string, refuse?: HubError, extra: Partial<MemoryGetOu
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(api)}>
           <YourMemory />

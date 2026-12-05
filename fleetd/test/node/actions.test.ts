@@ -15,21 +15,16 @@ import { claudeEndpoint } from "../../src/node/place/endpoint.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
+import { hubCalls, sealer, until as waitFor } from "./session-kit.ts";
 
 const home = tempHome();
 const nodeHome = join(home.dir, "node");
 const repo = join(home.dir, "repo");
 const boxKey = loadOrCreateBoxKey(nodeHome);
-const sealed = (value: string) => Buffer.from(boxKey.seal(Buffer.from(value))).toString("base64");
+const sealed = sealer(boxKey);
 const frames: NodeFrame[] = [];
 let service: SessionService;
-let calls = 0;
-const call = (op: string, args: Record<string, unknown> = {}) => service.handle({ id: `c${++calls}`, call: { op, ...args } as never });
-const ok = async (op: string, args: Record<string, unknown> = {}) => {
-  const reply = await call(op, args);
-  if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
-  return reply.result.ok as Record<string, any>;
-};
+const { call, ok } = hubCalls(() => service);
 const gitIn = (dir: string, ...args: string[]) => {
   const out = spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
   if (out.status !== 0) throw new Error(out.stderr);
@@ -39,15 +34,7 @@ const put = (path: string, text: string) => {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, text);
 };
-const until = async <T>(what: string, fn: () => T | undefined, ms = 5000): Promise<T> => {
-  const end = Date.now() + ms;
-  for (;;) {
-    const got = fn();
-    if (got !== undefined && got !== false) return got;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(20);
-  }
-};
+const until = <T>(what: string, fn: () => T | undefined, ms = 5000) => waitFor(what, fn, ms);
 const TOKEN = "s3cret-token-value";
 
 beforeAll(async () => {

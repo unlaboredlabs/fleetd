@@ -1,6 +1,5 @@
 // The rules for a bot's files that need no disk (files.ts and the actions read the disk by them): the @-mention's
-// ranking, where an attachment may go, and whether a resolved path stays inside its folder. A hosted box's files are
-// judged by the same rules (fleetd/box/file_rules).
+// ranking, where an attachment may go, and whether a resolved path stays inside its folder.
 import { sep } from "node:path";
 
 export const ATTACHMENTS_DIR = ".fleetd/attachments/";

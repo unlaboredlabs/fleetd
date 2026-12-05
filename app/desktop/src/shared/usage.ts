@@ -151,6 +151,3 @@ export const idle = (c: WorkspaceUsageCounts): boolean =>
 
 /** "the 30 days before". */
 export const before = (days: Period): string => `the ${days} days before`;
-
-/** "in the last 7 days" for the page's words. */
-export const periodWords = (days: Period): string => `the last ${days} days`;

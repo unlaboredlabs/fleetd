@@ -38,7 +38,7 @@ export {
 } from "./primitives/Field";
 export { Select, type SelectProps, type SelectOption } from "./primitives/Select";
 export { Segmented, type SegmentOption } from "./primitives/Segmented";
-export { Menu, MenuTrigger, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuCheckboxItem, MenuLabel, MenuGroup, MenuSub, MenuSeparator } from "./primitives/Menu";
+export { Menu, MenuTrigger, MenuContent, MenuItem, MenuRadioGroup, MenuRadioItem, MenuCheckboxItem, MenuLabel, MenuSub, MenuSeparator } from "./primitives/Menu";
 export {
   ContextMenu,
   ContextMenuItem,
@@ -55,7 +55,7 @@ export { Popover, PopoverTrigger, PopoverContent } from "./primitives/Popover";
 export { Tabs, TabList, Tab, TabPanel } from "./primitives/Tabs";
 export { toast, type ToastInput, type ToastTone } from "./primitives/Toast";
 export { StateGlyph, type GlyphState } from "./primitives/StateGlyph";
-export { Dot, StatusChip, RoleTag, roleTint, Separator, type StatusTone } from "./primitives/Chips";
+export { Dot, StatusChip, RoleTag, roleTint, type StatusTone } from "./primitives/Chips";
 export { Avatar, type AvatarProps } from "./primitives/Avatar";
 export { Bot } from "./primitives/Bot";
 export { ROLE_WORD, type AgentRole } from "./primitives/roles";
@@ -70,9 +70,5 @@ export {
   TopBar,
   FrameTitle,
   Capsule,
-  Sidebar,
-  SidebarSection,
-  SidebarItem,
   EmptyState,
-  type SidebarItemProps,
 } from "./layout/Layout";

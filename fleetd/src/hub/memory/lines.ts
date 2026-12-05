@@ -53,9 +53,6 @@ export function authors(db: HubDb, r: ProjectRef, topic: string | undefined, tex
 /** Whether the workspace has an owner or admin to keep a held line. */
 export const anyAdmin = (db: HubDb): boolean => activePeople(db).some((p) => p.role === "owner" || p.role === "admin");
 
-/** The workspace's owners and admins still on it: whom a held line waits on. */
-export const admins = (db: HubDb): PersonId[] => activePeople(db).flatMap((p) => (p.role === "owner" || p.role === "admin" ? [p.personId] : []));
-
 /** Whether `person` is an owner or admin still on the workspace. */
 export function isAdmin(db: HubDb, person: PersonId | undefined): boolean {
   if (person === undefined) return false;

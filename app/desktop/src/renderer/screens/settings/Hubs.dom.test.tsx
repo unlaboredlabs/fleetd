@@ -4,7 +4,6 @@
 // has been away and is back, then how many leads start again; a refusal shows with its fix; a hub that never goes away
 // is said to be still up.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
@@ -14,6 +13,7 @@ import { HubsSettings } from "./Hubs";
 import { RESTART_WAIT_MS } from "./hubRestart";
 import { resetServes } from "../admin/role";
 import { chooseFromRow, menuItems, openRowMenu } from "./rowMenu.testing";
+import { click, domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -23,8 +23,6 @@ vi.hoisted(() => {
 const HUB = "http://devbox.tail1234.ts.net:4790";
 const LIVE: HubFrame = { t: "state", state: { phase: "live", hub: HUB, protocol: 1 } };
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: string[];
 let restart: () => Promise<CallOutcome>;
 let send: (frame: HubFrame) => void;
@@ -34,19 +32,13 @@ beforeEach(() => {
   calls = [];
   restart = () => Promise.resolve({ ok: true, output: { leads: 0, next: "The workspace restarts now." } });
   vi.stubGlobal("fleetd", { platform: "linux", fixture: null, pair: { store: () => Promise.resolve({ kind: "os" }) } });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 /**
  * Settings › You › Hubs & devices on a connected hub; `admin`: what hub_info says of this app's person; `leftOut`: the
@@ -67,7 +59,7 @@ const render = async (admin: boolean, leftOut?: string[]) => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <HubsSettings />
@@ -90,19 +82,12 @@ const button = (text: string, within: ParentNode = document.body) => {
   if (b === undefined) throw new Error(`no button ${text}`);
   return b;
 };
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
-};
 const must = <T,>(found: T | null | undefined, what: string): T => {
   if (found === null || found === undefined) throw new Error(`no ${what}`);
   return found;
 };
 // The hub's row: the one with the hub's "…" menu (Name and colour, Restart hub, Disconnect).
-const trigger = () => must(host.querySelector<HTMLButtonElement>("section button[aria-label$=': more']"), "workspace menu");
+const trigger = () => must(dom.host.querySelector<HTMLButtonElement>("section button[aria-label$=': more']"), "workspace menu");
 const row = () => must(trigger().closest<HTMLElement>("section"), "workspace row");
 /** What the hub's "…" menu offers, closed again after. */
 const offered = () => {
@@ -133,8 +118,7 @@ it("shows Restart hub to an admin of the hub, and nothing of it to a member", as
   expect(row().textContent).toContain("Connected");
   expect(offered()).not.toContain("Restart workspace…");
   expect(offered()).toContain("Disconnect and forget key…");
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   await render(true);
   expect(offered()).toContain("Restart workspace…");
 });
@@ -145,8 +129,7 @@ it("shows an admin of fleetd cloud, which leaves hub_restart out, no Restart hub
   expect(offered()).not.toContain("Restart workspace…");
   expect(offered()).toContain("Disconnect and forget key…");
   // A hub that leaves out something else keeps it.
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   await render(true, ["machine_hosts"]);
   expect(offered()).toContain("Restart workspace…");
 });

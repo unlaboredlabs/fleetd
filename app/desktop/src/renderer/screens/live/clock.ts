@@ -61,22 +61,6 @@ const reader = (stepMs: number | undefined): (() => number) => {
 export const useNow = (running: boolean, stepMs?: number): number => useSyncExternalStore(running ? subscribe : noop, reader(stepMs));
 
 /**
- * Whether the element given to the returned ref is in the viewport: a clock or a loop stops once it scrolls out of
- * view. A callback ref, so an element that mounts later, or is swapped for another, is watched too.
- */
-export const useOnScreen = (): readonly [boolean, (el: Element | null) => void] => {
-  const [el, setEl] = useState<Element | null>(null);
-  const [on, setOn] = useState(true);
-  useEffect(() => {
-    if (!el) return;
-    const io = new IntersectionObserver((entries) => setOn(entries.some((e) => e.isIntersecting)));
-    io.observe(el);
-    return () => io.disconnect();
-  }, [el]);
-  return [on, setEl];
-};
-
-/**
  * Whether the element given to the returned ref has come within a screen of being shown since it mounted; once it
  * has, it stays true. A row's read that only matters when shown (an image's bytes) waits for it: the chat mounts rows
  * it then drops at once while it measures them, and those never read. A screen ahead, in the list it scrolls in, so a

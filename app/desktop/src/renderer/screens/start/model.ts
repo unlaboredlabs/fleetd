@@ -75,13 +75,6 @@ export type ComputerStep =
   /** Agents run in the provider's sandboxes once Claude reaches them; on a cloud team, fleetd's computers. */
   | { readonly at: "hosted"; readonly provider: string };
 
-/** The team's Tailscale, as the hub runs its one device (tailnet_get). Not part of Get started: Settings has it. */
-export type TailscaleStep =
-  | { readonly at: "todo"; readonly busy?: boolean; readonly error?: string }
-  | { readonly at: "signin"; readonly url?: string; readonly cancelling?: true }
-  | { readonly at: "approve"; readonly cancelling?: true }
-  | { readonly at: "done"; readonly tailnet: string };
-
 /** A secret being saved from the Claude step: busy, being tested, or why it wasn't, or why Claude refused it. */
 export interface KeyState {
   readonly busy?: boolean;
@@ -353,7 +346,6 @@ export type StartView =
 
 export type StepId = "repo" | "model" | "start" | "github" | "project";
 
-
 /** The Claude step's facts (state.ts reads them from the hub): what reaches the agents, and the steps before it. */
 export interface ClaudeFacts {
   /**
@@ -420,7 +412,6 @@ const claudeWithoutKey = (f: ClaudeFacts): ClaudeStep =>
         : f.hosted
           ? { at: "account", provider: f.provider, ...(f.key === undefined ? {} : { key: f.key }), ...accountWays(f) }
           : { at: "wait" };
-
 
 /** The workspace's computers, paid for or chosen: Start can make the bot. */
 export const runReady = (run: RunStep): boolean =>

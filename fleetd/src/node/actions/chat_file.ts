@@ -1,6 +1,5 @@
 // What a chat file or image is, told from its name and its first bytes, and the person's words for one the chat
-// doesn't take: no disk (image.ts reads the file by these). A hosted box's files are told the same way
-// (fleetd/box/chat_file).
+// doesn't take: no disk (image.ts reads the file by these).
 import { ATTACHMENT_MAX_BYTES, type AttachmentMime } from "../../shared/contracts.ts";
 
 export const IMAGES: readonly AttachmentMime[] = ["image/png", "image/jpeg", "image/webp", "image/gif"];

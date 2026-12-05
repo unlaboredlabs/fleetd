@@ -4,44 +4,17 @@
 // it holds its place through a quiet turn until the hub asks the lead again; the reply takes its place; and
 // "Writing… N words" counts on in place, never rising in again for each word.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { Activity } from "../../../shared/contracts";
 import { MIN_SHOWN_MS, SHOW_AFTER_MS } from "../../../shared/wakeHold";
-import type { HubApi } from "../../src/data/queries";
-import { createDataLayer } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
-import { event, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
+import { event, liveLane, project } from "../../src/data/fixtures.test-util";
 import { leadLaneId } from "../../src/data/selectors";
-import { projectKey } from "../../src/data/store";
-import { AppFrame, TopBar } from "../../ui/layout/Layout";
-import { TooltipProvider } from "../../ui/primitives/Tooltip";
-import { ChatScreen } from "./ChatScreen";
+import { chatScreen, flush, layout } from "./chatScreen.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
-let root: Root | undefined;
-const host = document.createElement("div");
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  vi.restoreAllMocks();
-});
-
-// happy-dom has no layout: the list's scroller is 600 px tall and each row 50 px, so every row renders.
-const layout = () => {
-  const heightOf = (el: Element) => (el.getAttribute("role") === "list" ? 600 : el instanceof HTMLElement && el.dataset["index"] !== undefined ? 50 : 0);
-  const proto = HTMLElement.prototype;
-  const realRect = proto.getBoundingClientRect.bind(proto);
-  vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    const h = heightOf(this);
-    return h ? new DOMRect(0, 0, 400, h) : realRect.call(this);
-  });
-  vi.spyOn(proto, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    return heightOf(this);
-  });
-};
+const { host, mount: open } = chatScreen();
 
 const T0 = Date.now() - 60_000;
 const ago = (ms: number) => new Date(T0 + ms).toISOString();
@@ -56,46 +29,16 @@ const message = (seq: number, author: "human" | "lead" | "system", text: string,
   ...(endsWait ? { endsWait } : {}),
 });
 const ANSWERED = [message(1, "human", "Is the receipts fix out?"), message(2, "lead", "Yes, #84 merged at 9:12.")];
-const flush = async () => {
-  for (let i = 0; i < 5; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
-};
 const pass = (ms: number) => act(() => new Promise((done) => setTimeout(done, ms)));
 
 /** A chat whose newest message is `messages`' last, its lead at work or not. */
 const mount = async (messages: readonly unknown[], chatState: Record<string, unknown> = {}) => {
-  let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const answers: Readonly<Record<string, unknown>> = {
     status_get: { rows: [{ projectRef: project, title: "storefront", asOf: ago(0), agentsRunning: 0, state: "working" }] },
     orders_board: { orders: [] },
     chat_history: { messages, moreBefore: false, moreAfter: false, state: { projectRef: project, needsYou: false, lastSeq: messages.length, ...chatState } },
   };
-  const hub: HubApi = {
-    call: (tool) => Promise.resolve({ ok: true, output: answers[tool] ?? {} } as never),
-    subscribe: (l) => ((send = l), () => undefined),
-    resync: () => Promise.resolve(),
-    focus: () => Promise.resolve(),
-    chat: () => Promise.resolve(),
-  };
-  const layer = createDataLayer(hub);
-  layer.chat.open(projectKey(project));
-  document.body.appendChild(host);
-  root = createRoot(host);
-  act(() => {
-    root?.render(
-      <DataProvider layer={layer}>
-        <TooltipProvider>
-          <AppFrame topBar={<TopBar />}>
-            <ChatScreen project={project} />
-          </AppFrame>
-        </TooltipProvider>
-      </DataProvider>,
-    );
-  });
-  act(() => {
-    send(live());
-    send(snapshot(1));
-  });
-  await flush();
+  const send = await open({ answers });
   let seq = messages.length + 1;
   const n = {
     lead: async (activity: Activity | undefined) => {

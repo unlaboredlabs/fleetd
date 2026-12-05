@@ -55,12 +55,3 @@ export function inTurn<T>(turns: Map<string, Promise<unknown>>, key: string, fn:
   next.then(clear, clear);
   return next;
 }
-
-/** One-shot promise with its resolver. */
-export function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
-  let resolve!: (v: T) => void;
-  const promise = new Promise<T>((r) => (resolve = r));
-  return { promise, resolve };
-}
-
-export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

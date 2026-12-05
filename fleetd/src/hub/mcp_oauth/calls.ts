@@ -8,8 +8,6 @@ import { leadCalls } from "../lead_calls/index.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
 import { type Renewed, renewNow, turnedAway } from "./index.ts";
 
-export const OPS = ["mcp_oauth_renew"] as const;
-
 export function registerLeadCalls(hub: Hub): void {
   leadCalls(hub).register("mcp_oauth_renew", async (caller, call) => {
     if (caller.threadId === undefined) {

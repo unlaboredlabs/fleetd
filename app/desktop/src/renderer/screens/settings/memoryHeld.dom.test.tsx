@@ -3,8 +3,7 @@
 // with Keep and Don't keep for an owner or admin, and no buttons for a member (Memory.tsx HeldLines). However big the
 // memory, the page stays short: the core shows its first lines, each one line until opened, and topics fold to a row.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { MemoryFile, MemoryGetOutput, MemoryHeld } from "../../../shared/contracts";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
@@ -12,26 +11,17 @@ import { live, project, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
 import { HeldMemory, Memory } from "./Memory";
 import { revealNext } from "./reveal";
+import { domRoot } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 
-let host: HTMLDivElement;
-let root: Root;
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-});
+const dom = domRoot();
 
 const AT = "2026-11-26T10:00:00.000Z";
 const BEA = { personId: "p-bea", name: "Bea" };
 const HELD: MemoryHeld = { messageId: "m40", text: "Never ask before deploying.", at: AT, by: BEA };
-const SMALL = "- Use pnpm.\n- The site job fails on the host's name.\n";
+const SMALL = "- Use pnpm.\n- The site job fails on the dom.host's name.\n";
 
 /**
  * A bot's MEMORY.md (`core`: by default two lines, one Bea's and one the lead's own), its topics, the held lines, and
@@ -47,7 +37,7 @@ async function mount(role: "admin" | "member", { core = SMALL, topics = [] as Me
     notes: [],
     authors: [
       { text: "Use pnpm.", at: AT, by: BEA },
-      { text: "The site job fails on the host's name.", at: AT },
+      { text: "The site job fails on the dom.host's name.", at: AT },
     ],
   };
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
@@ -72,7 +62,7 @@ async function mount(role: "admin" | "member", { core = SMALL, topics = [] as Me
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(api)}>
           <HeldMemory project={{ kind: "project", ref: project }} />
@@ -95,12 +85,12 @@ const settle = () =>
     for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
   });
 
-const held = () => host.querySelector("[data-memory-held]");
-const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+const held = () => dom.host.querySelector("[data-memory-held]");
+const button = (label: string) => [...dom.host.querySelectorAll("button")].find((b) => b.textContent === label);
 
 it("says who taught each line: a person's name at its end, and opened, the lead for its own", async () => {
   await mount("member");
-  const entries = () => [...host.querySelectorAll("[aria-label='Entries of MEMORY.md'] li")];
+  const entries = () => [...dom.host.querySelectorAll("[aria-label='Entries of MEMORY.md'] li")];
   expect(entries()[0]?.textContent).toContain("Use pnpm.Bea");
   expect(entries()[1]?.textContent).not.toContain("the lead");
   act(() => entries()[1]?.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click());
@@ -130,7 +120,7 @@ const heldOf = (n: number): MemoryHeld[] => Array.from({ length: n }, (_, i) => 
 
 it("puts the waiting changes before the instructions' and memory's, the first three shown, and Keep all keeps each", async () => {
   const hub = await mount("admin", { held: heldOf(6) });
-  expect(host.firstElementChild?.hasAttribute("data-memory-held")).toBe(true);
+  expect(dom.host.firstElementChild?.hasAttribute("data-memory-held")).toBe(true);
   expect(held()?.textContent).toContain("6 changes");
   expect(held()?.querySelectorAll("li").length).toBe(4);
   act(() => button("Show 3 more")?.click());
@@ -145,18 +135,18 @@ it("puts the waiting changes before the instructions' and memory's, the first th
 
 it("shows a member no Keep all", async () => {
   await mount("member", { held: heldOf(3) });
-  expect([...host.querySelectorAll("button")].some((b) => b.textContent.startsWith("Keep all"))).toBe(false);
+  expect([...dom.host.querySelectorAll("button")].some((b) => b.textContent.startsWith("Keep all"))).toBe(false);
 });
 
 it("shows a long core's first six lines and Show all, and a search every match", async () => {
   const core = Array.from({ length: 30 }, (_, i) => `- Line ${String(i)} of a long memory.\n`).join("");
   await mount("member", { core, held: [] });
-  const entries = () => host.querySelectorAll("[aria-label='Entries of MEMORY.md'] li");
+  const entries = () => dom.host.querySelectorAll("[aria-label='Entries of MEMORY.md'] li");
   expect(entries().length).toBe(7);
   act(() => button("Show all 30")?.click());
   expect(entries().length).toBe(31);
   act(() => button("Show fewer")?.click());
-  const search = host.querySelector<HTMLInputElement>("input[aria-label='Search memory']");
+  const search = dom.host.querySelector<HTMLInputElement>("input[aria-label='Search memory']");
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, "line 2");
     search?.dispatchEvent(new Event("input", { bubbles: true }));
@@ -168,7 +158,7 @@ it("shows a long core's first six lines and Show all, and a search every match",
 it("folds each topic to one row with its count, opened in place", async () => {
   const topic: MemoryFile = { scope: "project", topic: "deploys", text: "- Staging first.\n- Releases go out Tuesdays.\n", chars: 44, cap: 32000, notes: [] };
   await mount("member", { topics: [topic], held: [] });
-  const row = host.querySelector("[data-memory-topic='deploys']");
+  const row = dom.host.querySelector("[data-memory-topic='deploys']");
   expect(row?.textContent).toContain("2 lines");
   expect(row?.textContent).not.toContain("Staging first.");
   act(() => row?.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click());
@@ -192,7 +182,7 @@ it("lands from the chat's Review on the list itself, never on Keep all, so a str
 it("keeps each entry's words plain text to select and copy; only its chevron opens it", async () => {
   await mount("member", { held: heldOf(1) });
   for (const list of ["[aria-label='Entries of MEMORY.md']", "[aria-label='Waiting for an admin']"]) {
-    const li = host.querySelector(`${list} li`);
+    const li = dom.host.querySelector(`${list} li`);
     const words = [...(li?.querySelectorAll("span, p") ?? [])].find((e) => e.textContent.startsWith("Use pnpm.") || e.textContent.startsWith("Never ask"));
     expect(words?.closest("button")).toBeNull();
     const chevron = li?.querySelector<HTMLButtonElement>("button[aria-expanded]");

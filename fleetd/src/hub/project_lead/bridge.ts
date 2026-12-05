@@ -22,8 +22,6 @@ import { heldLine, PAIR_RUNAWAY, RETRY_MS } from "./asks.ts";
 export { leadFooter, PAIR_RUNAWAY, RETRY_MS } from "./asks.ts";
 
 export const OPS = ["project_message", "factory_status"] as const;
-/** `project_message` as a project's session asks for it. */
-export const TOOL = "mcp__fleetd__project_message";
 /** The event log cursor `run` keeps in `time_cursors`. */
 const CURSOR = "project.bridge";
 /** Asks per project `factory_status` lists, newest first. */

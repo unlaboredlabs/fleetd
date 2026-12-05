@@ -5,7 +5,6 @@
 // Each device but this one signs out once confirmed (device_revoke), and leaves the list; the confirm says how many hub
 // links made on it go with it.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentKeyInfo, PeopleListOutput, Person } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
@@ -13,6 +12,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { SettingsScreen } from "./SettingsScreen";
+import { click, domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -34,8 +34,6 @@ const device = (keyId: string, name: string, p: Person): AgentKeyInfo => ({
 });
 const LINK = "fleetd://pair?hub=http%3A%2F%2Fdevbox.tail1234.ts.net%3A4790&code=ABCD-2345";
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 let people: PeopleListOutput;
 let pairCode: () => CallOutcome;
@@ -55,19 +53,13 @@ beforeEach(() => {
     pair: { store: () => new Promise(() => undefined) },
   });
   window.location.hash = "#/settings/devices";
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
   window.location.hash = "";
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 /** Settings › Hubs & devices, connected to a hub this app reaches at `appUrl`. */
 const render = async (appUrl = "http://devbox.tail1234.ts.net:4790") => {
@@ -93,7 +85,7 @@ const render = async (appUrl = "http://devbox.tail1234.ts.net:4790") => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <SettingsScreen />
@@ -110,26 +102,19 @@ const render = async (appUrl = "http://devbox.tail1234.ts.net:4790") => {
   for (let i = 0; i < 3; i++) await settle();
 };
 
-const button = (text: string, within: ParentNode = host) => {
+const button = (text: string, within: ParentNode = dom.host) => {
   // By its words, or by its name for a button that is only an icon (Pair a phone's plus).
   const b = [...within.querySelectorAll("button")].find((x) => x.textContent.trim() === text || x.getAttribute("aria-label") === text);
   if (b === undefined) throw new Error(`no button ${text}`);
   return b;
 };
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
-};
-const rows = () => [...host.querySelectorAll("[role='list'][aria-label='Your devices'] [role='listitem']")].map((r) => r.getAttribute("aria-label"));
+const rows = () => [...dom.host.querySelectorAll("[role='list'][aria-label='Your devices'] [role='listitem']")].map((r) => r.getAttribute("aria-label"));
 const row = (name: string) => {
-  const el = host.querySelector<HTMLElement>(`[role='listitem'][aria-label='${name}']`);
+  const el = dom.host.querySelector<HTMLElement>(`[role='listitem'][aria-label='${name}']`);
   if (el === null) throw new Error(`no row ${name}`);
   return el;
 };
-const panel = () => host.querySelector<HTMLElement>("section[aria-label='Pair a phone']");
+const panel = () => dom.host.querySelector<HTMLElement>("section[aria-label='Pair a phone']");
 const qr = () => panel()?.querySelector("svg[aria-label='Pairing QR code']") ?? null;
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
 
@@ -137,9 +122,9 @@ it("lists only your own devices", async () => {
   await render();
   expect(rows()).toEqual(["MacBook"]);
   // The old page's link lands on its part of Hubs & devices, under its own heading; with one hub, no intro.
-  expect(host.querySelector("[data-screen='settings.hubs'] [data-screen='settings.devices'] section[aria-label='Your devices'] h2")?.textContent).toBe("Your devices");
+  expect(dom.host.querySelector("[data-screen='settings.hubs'] [data-screen='settings.devices'] section[aria-label='Your devices'] h2")?.textContent).toBe("Your devices");
   expect(document.activeElement?.getAttribute("data-screen")).toBe("settings.devices");
-  expect(host.textContent).not.toContain("Each of these acts as you");
+  expect(dom.host.textContent).not.toContain("Each of these acts as you");
 });
 
 it("pairs a phone by QR, shows the address and code to type and how long it lasts, then notices the phone", async () => {
@@ -165,7 +150,7 @@ it("pairs a phone by QR, shows the address and code to type and how long it last
   expect(qr()).toBeNull();
   expect(panel()?.querySelector("[role='status']")?.textContent).toBe("iPhone paired. It acts as you on this workspace now.");
   expect(rows()).toEqual(["MacBook", "iPhone"]);
-  expect(host.querySelector("[role='listitem'][aria-label='iPhone']")?.textContent).toContain("just paired");
+  expect(dom.host.querySelector("[role='listitem'][aria-label='iPhone']")?.textContent).toContain("just paired");
   await click(button("Done"));
   expect(panel()).toBeNull();
 });

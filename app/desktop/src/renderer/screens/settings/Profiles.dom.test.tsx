@@ -7,7 +7,6 @@
 // model: the hub's lead profile until the bot picks its own (project_set leadProfile), with Restart lead always beside
 // it, which starts a lead on a Gemini model no profile runs on yet.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AntigravityStatusOutput, Profile, ProfileModel } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
@@ -16,6 +15,7 @@ import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { ProvidersPage } from "./AgentProviders";
 import { AllowedProfiles, ProfilePicks } from "./Profiles";
+import { click, domRoot } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -41,8 +41,6 @@ const profile = (id: number, name: string, extra: Partial<Profile> = {}): Profil
   ...extra,
 });
 
-let host: HTMLDivElement;
-let root: Root;
 let profiles: Profile[];
 let allowed: string[];
 /** The bot's own lead profile, and whether its lead runs on another, as profiles_list says them. */
@@ -73,15 +71,11 @@ beforeEach(() => {
   me = undefined;
   google = { machines: [{ machineId: "devbox", checked: true }], keyIn: [] };
   calls = [];
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   vi.unstubAllGlobals();
 });
+const dom = domRoot();
 
 const render = async (page: "editor" | "project") => {
   let listener: (frame: HubFrame) => void = () => undefined;
@@ -148,7 +142,7 @@ const render = async (page: "editor" | "project") => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>{page === "editor" ? (
             <>
@@ -173,21 +167,14 @@ const render = async (page: "editor" | "project") => {
 const settle = async () => {
   for (let i = 0; i < 4; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
 };
-const button = (text: string, within: ParentNode = host) => {
+const button = (text: string, within: ParentNode = dom.host) => {
   const b = [...within.querySelectorAll("button")].find((x) => x.textContent.trim() === text || x.getAttribute("aria-label") === text);
   if (b === undefined) throw new Error(`no button ${text}`);
   return b;
 };
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
-};
 const field = (label: string) => {
-  const l = [...host.querySelectorAll("label")].find((x) => x.textContent === label);
-  const input = host.querySelector<HTMLInputElement>(`#${CSS.escape(l?.getAttribute("for") ?? "")}`);
+  const l = [...dom.host.querySelectorAll("label")].find((x) => x.textContent === label);
+  const input = dom.host.querySelector<HTMLInputElement>(`#${CSS.escape(l?.getAttribute("for") ?? "")}`);
   if (input === null) throw new Error(`no field ${label}`);
   return input;
 };
@@ -198,20 +185,20 @@ const type = (input: HTMLInputElement, value: string) =>
   });
 /** A checkbox or switch by its label's first words. */
 const toggle = (role: "checkbox" | "switch", label: string) => {
-  const el = [...host.querySelectorAll<HTMLButtonElement>(`[role='${role}']`)].find((x) => x.closest("label")?.textContent.startsWith(label));
+  const el = [...dom.host.querySelectorAll<HTMLButtonElement>(`[role='${role}']`)].find((x) => x.closest("label")?.textContent.startsWith(label));
   if (el === undefined) throw new Error(`no ${role} ${label}`);
   return el;
 };
 /** Each profile row's words as shown: its hint (a tooltip, words only for assistive tech) left out. */
 const rows = () =>
-  [...host.querySelectorAll("[data-profile]")].map((r) => {
+  [...dom.host.querySelectorAll("[data-profile]")].map((r) => {
     const shown = r.cloneNode(true) as HTMLElement;
     shown.querySelectorAll("[data-hint]").forEach((h) => h.remove());
     return shown.textContent;
   });
 /** A profile's editor opens from its name. */
 const edit = (name: string) => {
-  const b = host.querySelector<HTMLButtonElement>(`[data-profile='${name}'] button`);
+  const b = dom.host.querySelector<HTMLButtonElement>(`[data-profile='${name}'] button`);
   if (b === null) throw new Error(`no row ${name}`);
   return b;
 };
@@ -224,20 +211,20 @@ it("lists the hub's profiles, the default marked, and creates one in fast mode",
     expect.stringMatching(/^wideClaude Sonnet 5.5 · extra high effort$/u),
   ]);
   // Each under its provider: Anthropic's three, none under Google.
-  expect([...host.querySelectorAll("[data-provider-group='anthropic'] [data-profile]")].map((r) => r.getAttribute("data-profile"))).toEqual(["high", "medium", "wide"]);
-  expect(host.querySelector("[data-provider-group='google'] [data-profile]")).toBeNull();
+  expect([...dom.host.querySelectorAll("[data-provider-group='anthropic'] [data-profile]")].map((r) => r.getAttribute("data-profile"))).toEqual(["high", "medium", "wide"]);
+  expect(dom.host.querySelector("[data-provider-group='google'] [data-profile]")).toBeNull();
   // Google has none yet: it says so; its row's plus adds one.
-  expect(host.querySelector("[data-provider-group='google']")?.textContent).toContain("No profiles yet");
-  expect(host.textContent).not.toContain("the workspace has no API key");
+  expect(dom.host.querySelector("[data-provider-group='google']")?.textContent).toContain("No profiles yet");
+  expect(dom.host.textContent).not.toContain("the workspace has no API key");
   await click(button("Add Anthropic profile"));
-  expect(host.textContent).toContain("New Anthropic profile");
+  expect(dom.host.textContent).toContain("New Anthropic profile");
   // Where the models come from is said at the model picker, the only place the models show.
-  expect(host.textContent).toContain("The models are fleetd's own list until a Claude API key is saved in Setup.");
+  expect(dom.host.textContent).toContain("The models are fleetd's own list until a Claude API key is saved in Setup.");
   expect(button("Create profile").disabled).toBe(true);
   type(field("Name"), "Quick fix");
-  expect(host.textContent).toContain("Lowercase letters, digits, - _ and ., up to 32.");
+  expect(dom.host.textContent).toContain("Lowercase letters, digits, - _ and ., up to 32.");
   type(field("Name"), "medium");
-  expect(host.textContent).toContain("A profile is already named medium.");
+  expect(dom.host.textContent).toContain("A profile is already named medium.");
   type(field("Name"), "quick");
   type(field("Use for"), "Small, clear fixes where speed matters.");
   // The first model has fast mode.
@@ -251,7 +238,7 @@ it("lists the hub's profiles, the default marked, and creates one in fast mode",
     },
   ]);
   expect(rows().at(-1)).toMatch(/^quickClaude Opus 5\.5 · high effort · fast/u);
-  expect(host.textContent).toContain("Bots allow quick once they pick it.");
+  expect(dom.host.textContent).toContain("Bots allow quick once they pick it.");
 });
 
 it("renames a profile, sends only what changed, and deletes it after a confirm", async () => {
@@ -273,7 +260,7 @@ it("renames a profile, sends only what changed, and deletes it after a confirm",
   await click(button("Cancel"));
   await click(edit("high"));
   await click(button("Delete…"));
-  expect(host.textContent).toContain("Delete high? No bot allows it after.");
+  expect(dom.host.textContent).toContain("Delete high? No bot allows it after.");
   await click(button("Delete"));
   expect(calls.at(-1)).toEqual({ tool: "profile_delete", input: { id: 1 } });
   expect(rows().map((r) => r.split("Claude")[0])).toEqual(["choresdefault · lead", "wide"]);
@@ -281,7 +268,7 @@ it("renames a profile, sends only what changed, and deletes it after a confirm",
 
 /** The Lead runs on picker's trigger, and the option for `name` once it is open. */
 const leadPicker = (label = "Lead runs on") => {
-  const trigger = host.querySelector<HTMLButtonElement>(`[aria-label='${label}'][role='combobox']`);
+  const trigger = dom.host.querySelector<HTMLButtonElement>(`[aria-label='${label}'][role='combobox']`);
   if (trigger === null) throw new Error(`no ${label} picker`);
   return trigger;
 };
@@ -304,7 +291,7 @@ it("runs leads on the profile picked, back on the default when it is deleted", a
   await render("editor");
   // Nothing picked: leads run on the default.
   expect(leadPicker().textContent).toContain("high");
-  expect(host.textContent).toContain("Each running lead switches to it at its next idle moment");
+  expect(dom.host.textContent).toContain("Each running lead switches to it at its next idle moment");
   await pickLead("wide");
   expect(calls).toEqual([{ tool: "profile_update", input: { id: 3, lead: true } }]);
   expect(leadPicker().textContent).toContain("wide");
@@ -312,7 +299,7 @@ it("runs leads on the profile picked, back on the default when it is deleted", a
   // Deleting it says leads go back to the default, and they do.
   await click(edit("wide"));
   await click(button("Delete…"));
-  expect(host.textContent).toContain("Delete wide? No bot allows it after, and leads switch back to high at their next idle moment.");
+  expect(dom.host.textContent).toContain("Delete wide? No bot allows it after, and leads switch back to high at their next idle moment.");
   await click(button("Delete"));
   expect(calls.at(-1)).toEqual({ tool: "profile_delete", input: { id: 3 } });
   expect(leadPicker().textContent).toContain("high");
@@ -353,8 +340,8 @@ it("picks a bot's own lead model, the hub's lead profile first, and restarts its
   midTurn = true;
   await pickLead("medium", "Lead model");
   await click(button("Restart lead"));
-  expect(host.textContent).toContain("Restarts after its turn");
-  expect(host.textContent).not.toContain("Restart lead");
+  expect(dom.host.textContent).toContain("Restarts after its turn");
+  expect(dom.host.textContent).not.toContain("Restart lead");
   await pickLead("Workspace default", "Lead model");
   expect(calls.at(-1)).toEqual({ tool: "project_set", input: { ...storefront, leadDefault: true } });
   expect(leadPicker("Lead model").textContent).toBe("Workspace default (medium)");
@@ -371,10 +358,10 @@ it("offers fast mode only on a model that has it", async () => {
 it("allows a bot the default for good and another with project_set", async () => {
   await render("project");
   // The default has no switch: it is always allowed, and its hint says why.
-  expect(host.querySelector("[aria-label='Allow high']")).toBeNull();
-  expect(host.querySelector("section[aria-label='high']")?.textContent).toContain("Always allowed: the workspace's default.");
+  expect(dom.host.querySelector("[aria-label='Allow high']")).toBeNull();
+  expect(dom.host.querySelector("section[aria-label='high']")?.textContent).toContain("Always allowed: the workspace's default.");
   const allow = (name: string) => {
-    const el = host.querySelector<HTMLButtonElement>(`[aria-label='Allow ${name}']`);
+    const el = dom.host.querySelector<HTMLButtonElement>(`[aria-label='Allow ${name}']`);
     if (el === null) throw new Error(`no switch for ${name}`);
     return el;
   };
@@ -405,24 +392,23 @@ it("offers a profile only its provider's models; one added under Google is unusa
   type(field("Name"), "neon");
   await click(button("Create profile"));
   expect(calls).toEqual([{ tool: "profile_create", input: { name: "neon", note: "", model: "gemini-4-neon", effort: "high", fast: false } }]);
-  const neon = host.querySelector("[data-provider-group='google'] [data-profile='neon']");
+  const neon = dom.host.querySelector("[data-provider-group='google'] [data-profile='neon']");
   expect(neon?.hasAttribute("data-unusable")).toBe(true);
   expect(neon?.textContent).toContain("Unusable until Google connects");
   // Anthropic's are usable all the while.
-  expect(host.querySelectorAll("[data-unusable]")).toHaveLength(1);
+  expect(dom.host.querySelectorAll("[data-unusable]")).toHaveLength(1);
 });
 
 it("marks no profile unusable once Google is connected, or on a hub that can't say", async () => {
   profiles = [...profiles, profile(4, "neon", { model: "gemini-4-neon" })];
   google = { machines: [{ machineId: "devbox", checked: true, signedIn: "Google AI Pro" }], keyIn: [] };
   await render("editor");
-  expect(host.querySelector("[data-provider-group='google'] [data-profile='neon']")).not.toBeNull();
-  expect(host.querySelector("[data-unusable]")).toBeNull();
-  act(() => root.unmount());
-  root = createRoot(host);
+  expect(dom.host.querySelector("[data-provider-group='google'] [data-profile='neon']")).not.toBeNull();
+  expect(dom.host.querySelector("[data-unusable]")).toBeNull();
+  dom.remount();
   google = undefined;
   await render("editor");
-  expect(host.querySelector("[data-unusable]")).toBeNull();
+  expect(dom.host.querySelector("[data-unusable]")).toBeNull();
 });
 
 it("lists only profiles in every picker, by provider, and Add profile… opens Providers", async () => {
@@ -446,8 +432,7 @@ it("lists only profiles in every picker, by provider, and Add profile… opens P
     // No profile is made and nothing is set: Providers opens, where one is.
     expect(calls).toEqual([]);
     expect(window.location.hash).toBe("#/settings/hub/providers");
-    act(() => root.unmount());
-    root = createRoot(host);
+    dom.remount();
     await render("editor");
     for (const label of ["Default profile", "Lead runs on"]) {
       window.location.hash = "";

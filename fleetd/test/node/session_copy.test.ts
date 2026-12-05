@@ -3,7 +3,6 @@
 // start, and all of it again when an earlier line changed (a scrub). An agent's session isn't copied, and an unknown one
 // is not_found. Made-up values only.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
@@ -14,24 +13,16 @@ import { CAPABILITIES } from "../../src/node/index.ts";
 import { CAP_SESSION_COPY } from "../../src/shared/node_link.ts";
 import { KEY_HIDDEN } from "../../src/shared/session_copy.ts";
 import { tempHome } from "../helpers.ts";
+import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
 
 setDefaultTimeout(30_000);
 const home = tempHome();
 const nodeHome = join(home.dir, "node");
 const repo = join(home.dir, "repo");
 const boxKey = loadOrCreateBoxKey(nodeHome);
-const sealed = (value: string) => Buffer.from(boxKey.seal(Buffer.from(value))).toString("base64");
+const sealed = sealer(boxKey);
 let service: SessionService;
-let calls = 0;
-const call = (op: string, args: Record<string, unknown> = {}) => service.handle({ id: `c${++calls}`, call: { op, ...args } as never });
-const ok = async (op: string, args: Record<string, unknown> = {}) => {
-  const reply = await call(op, args);
-  if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
-  return reply.result.ok as Record<string, any>;
-};
-const until = async (what: string, fn: () => boolean) => {
-  for (const end = Date.now() + 20_000; !fn(); await Bun.sleep(20)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-};
+const { call, ok } = hubCalls(() => service);
 
 const TOKEN = "made-up-token-Qx7Lw2Vb9Rt4";
 // Shaped like keys, held by no variable: masked by their shape alone.
@@ -48,19 +39,8 @@ const line = (text: string) => `${JSON.stringify({ type: "user", sessionId: LEAD
 const decode = (b64: string) => Buffer.from(b64, "base64").toString("utf8");
 
 beforeAll(async () => {
-  mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
-  spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
-  service = await SessionService.start({
-    home: nodeHome,
-    claudeEnv: join(home.dir, "claude.env"),
-    baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin", BUN_BIN: process.execPath },
-    claudeBin: "/bin/true",
-    fleetd: [join(import.meta.dir, "fake-host.sh")],
-    retryScheduleMs: [50, 50, 50],
-    idleReapMs: 60_000,
-    boxKey,
-  });
+  gitRepo(repo);
+  service = await SessionService.start({ ...sessionConfig(home.dir), boxKey });
   service.attach(() => {});
   await ok("project_upsert", { projectId: "p1", title: "p1", workspaceRoot: repo });
   await ok("project_env", { projectId: "p1", set: [{ name: "DEPLOY_TOKEN", sealed: sealed(TOKEN) }], remove: [] });

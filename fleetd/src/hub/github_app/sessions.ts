@@ -16,7 +16,7 @@
 // A node that links (after its restart, or the hub's) gets the tokens that ended or came near their end while it or
 // the hub was away before the hub reads its sessions or sends its agents anything (`renewOnLink`).
 import type { MachineId, PersonId, ProjectRef, RepoId, TaskKind, WorkstreamId } from "../../shared/contracts.ts";
-import { publicKeyOf, seal } from "../../shared/sealed_box.ts";
+import { seal } from "../../shared/sealed_box.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import * as seams from "../train/seams.ts";
@@ -575,6 +575,3 @@ export function run(hub: Hub): void {
   seams.sweep(hub).register({ name: "github-tokens", run: () => renew(hub) });
   executors(hub).sinks.beforeSubscribe = (machine) => renewOnLink(hub, machine);
 }
-
-/** The box key's public half, for tests that play a node. */
-export const boxPublic = (secret: Uint8Array) => Buffer.from(publicKeyOf(secret)).toString("base64");

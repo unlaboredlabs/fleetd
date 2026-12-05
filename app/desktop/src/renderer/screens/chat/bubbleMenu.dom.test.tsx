@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 // A bubble's right-click menu: copy its words plain or as written, and on the lead's, reply to it. Reactions are gone.
 import { act, useEffect, useRef, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatItem } from "../../src/data/chat";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
@@ -10,6 +9,7 @@ import o from "../../ui/primitives/Overlay.module.css";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { BubbleActionsContext, type BubbleActions, type ReplyTarget } from "./actions";
 import { MessageView } from "./Bubble";
+import { domRoot } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -23,8 +23,6 @@ const copy = vi.fn((_text: string) => Promise.resolve());
 const PROJECT = { machineId: "devbox", projectId: "storefront" };
 const TEXT = "**Merged** the fix. Shall I release it?";
 
-let host: HTMLDivElement;
-let root: Root;
 const reply = vi.fn((_target: ReplyTarget) => undefined);
 let actions: BubbleActions;
 
@@ -34,15 +32,11 @@ beforeEach(() => {
   window.localStorage.clear();
   reply.mockClear();
   actions = { project: PROJECT, send: () => undefined, reply, show: () => undefined };
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   vi.unstubAllGlobals();
 });
+const dom = domRoot();
 
 const HUB: HubApi = {
   call: () => Promise.resolve({ ok: true, output: {} }),
@@ -57,7 +51,7 @@ const item = (author: "lead" | "human"): ChatItem => ({ id: "m1", author, kind: 
 const mount = async (author: "lead" | "human") => {
   const i = item(author);
   act(() =>
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(HUB)}>
         <TooltipProvider>
           <BubbleActionsContext.Provider value={actions}>
@@ -71,7 +65,7 @@ const mount = async (author: "lead" | "human") => {
 };
 
 const bubble = (): HTMLElement => {
-  const found = host.querySelector<HTMLElement>("[data-bubble]");
+  const found = dom.host.querySelector<HTMLElement>("[data-bubble]");
   if (found === null) throw new Error("no bubble");
   return found;
 };
@@ -119,7 +113,7 @@ it("Reply leaves the cursor in the box, where the reply goes, once the menu has 
     );
   }
   act(() =>
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(HUB)}>
         <TooltipProvider>
           <Chat />
@@ -131,13 +125,13 @@ it("Reply leaves the cursor in the box, where the reply goes, once the menu has 
   rightClick(bubble());
   await choose("Reply");
   for (let n = 0; n < 3; n++) await act(() => new Promise((done) => setTimeout(done, 0)));
-  expect(document.activeElement).toBe(host.querySelector("textarea"));
+  expect(document.activeElement).toBe(dom.host.querySelector("textarea"));
 });
 
 it("a lead's bubble has no reactions: no React in its menu, no reaction button beside it", async () => {
   await mount("lead");
-  expect(host.querySelector("button[aria-label='Tapback']")).toBeNull();
-  expect([...host.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Reply"]);
+  expect(dom.host.querySelector("button[aria-label='Tapback']")).toBeNull();
+  expect([...dom.host.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Reply"]);
   rightClick(bubble());
   expect(items()).not.toContain("React");
 });

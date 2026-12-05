@@ -3,7 +3,6 @@
 // button that asks main to save the file to Downloads, then says so with a way to show it there, or says why it
 // failed. Its right-click menu has Save image… and Copy image, and the viewer offers the same. A clip has neither.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DownloadOutcome, OpenOutcome } from "../../../shared/hub";
 import type { ChatItem } from "../../src/data/chat";
@@ -14,6 +13,7 @@ import { Toaster } from "../../ui/primitives/Toast";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { BubbleActionsContext, type BubbleActions } from "./actions";
 import { MessageView } from "./Bubble";
+import { domRoot } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -31,8 +31,6 @@ const save = vi.fn((_hub: string, _request: FileRequest): Promise<OpenOutcome> =
 const copyImage = vi.fn((_hub: string, _request: FileRequest): Promise<OpenOutcome> => Promise.resolve({ ok: true }));
 const show = vi.fn((_path: string): Promise<OpenOutcome> => Promise.resolve({ ok: true }));
 
-let host: HTMLDivElement;
-let root: Root;
 const actions: BubbleActions = { project: PROJECT, send: () => undefined, reply: () => undefined, show: () => undefined };
 
 class FakeIntersectionObserver {
@@ -48,15 +46,11 @@ beforeEach(() => {
   for (const mock of [download, save, copyImage, show]) mock.mockClear();
   vi.stubGlobal("fleetd", { platform: "linux", fixture: null, files: { download, save, copyImage, show } });
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   vi.unstubAllGlobals();
 });
+const dom = domRoot();
 
 let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
 const HUB: HubApi = {
@@ -76,7 +70,7 @@ const settle = async () => {
 };
 const mount = async (i: ChatItem) => {
   act(() =>
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(HUB)}>
         <TooltipProvider>
           <Toaster>
@@ -157,7 +151,7 @@ const choose = async (label: string) => {
 
 it("saves an image block to Downloads in one click, and shows it in its folder from the confirmation", async () => {
   await mount(lead);
-  const picture = host.querySelector('[data-block="image"] [data-picture]');
+  const picture = dom.host.querySelector('[data-block="image"] [data-picture]');
   // The button is in the picture's own frame, beside the button that opens it: it takes no room in the message.
   expect(picture?.querySelector('button[aria-label="Open The profile picture"]')).not.toBeNull();
   download.mockResolvedValueOnce({ ok: true, path: "/home/sam/Downloads/pebble (1).png", name: "pebble (1).png" });
@@ -181,31 +175,29 @@ it("says why when the save fails", async () => {
 
 it("puts the button on each picture you sent, and on no other file or clip", async () => {
   await mount(mine);
-  expect([...host.querySelectorAll("[data-picture] > button[aria-label^='Save ']")].map((b) => b.getAttribute("aria-label"))).toEqual(["Save checkout.png", "Save cart.png"]);
+  expect([...dom.host.querySelectorAll("[data-picture] > button[aria-label^='Save ']")].map((b) => b.getAttribute("aria-label"))).toEqual(["Save checkout.png", "Save cart.png"]);
   await click(button("Save cart.png"));
   expect(download).toHaveBeenCalledExactlyOnceWith(expect.any(String), { projectRef: PROJECT, attachmentId: "F4" });
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   await mount(lead);
-  expect(host.querySelector('[data-block="clip"] [data-picture]')).toBeNull();
+  expect(dom.host.querySelector('[data-block="clip"] [data-picture]')).toBeNull();
 });
 
 it("offers Save image… and Copy image on a picture's right-click, for a block and for one you sent", async () => {
   await mount(lead);
-  rightClick(host.querySelector('[data-block="image"] img'));
+  rightClick(dom.host.querySelector('[data-block="image"] img'));
   // The picture's own menu, not the bubble's with it.
   expect(items()).toEqual(["Save image…", "Copy image"]);
   await choose("Save image…");
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.any(String), { projectRef: PROJECT, attachmentId: "F1" });
   expect(download).not.toHaveBeenCalled();
-  rightClick(host.querySelector('[data-block="image"] img'));
+  rightClick(dom.host.querySelector('[data-block="image"] img'));
   await choose("Copy image");
   expect(copyImage).toHaveBeenCalledExactlyOnceWith(expect.any(String), { projectRef: PROJECT, attachmentId: "F1" });
   expect(said("Image copied")).toBe(true);
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   await mount(mine);
-  rightClick(host.querySelector('img[alt="checkout.png"]'));
+  rightClick(dom.host.querySelector('img[alt="checkout.png"]'));
   expect(items()).toEqual(["Save image…", "Copy image"]);
   copyImage.mockResolvedValueOnce({ ok: false, message: "This kind of image (image/webp) can't be copied. Save it instead." });
   await choose("Copy image");
@@ -216,7 +208,7 @@ it("offers Save image… and Copy image on a picture's right-click, for a block 
 
 it("has the same button and menu in the viewer, for the picture it shows, and stays open through them", async () => {
   await mount(mine);
-  await click(button("Open checkout.png", host));
+  await click(button("Open checkout.png", dom.host));
   const viewer = () => document.querySelector<HTMLElement>("[data-viewer]");
   // The X keeps the focus the viewer opens with: zoom, Copy and the download button come after it.
   const labels = [...(viewer()?.querySelectorAll("button") ?? [])].map((b) => b.getAttribute("aria-label"));
@@ -252,14 +244,14 @@ it("closes the viewer at the first Esc after a save or a copy, and the confirmat
     await settle();
   };
   // The toast is drawn after the viewer, and the page would give it the key.
-  await click(button("Open checkout.png", host));
+  await click(button("Open checkout.png", dom.host));
   await click(button("Save checkout.png", viewer() ?? undefined));
   expect(said("Saved pebble.png to Downloads")).toBe(true);
   await esc();
   expect(viewer()).toBeNull();
   expect(said("Saved pebble.png to Downloads")).toBe(true);
   // In the image's menu, Esc is the menu's: the viewer stays.
-  await click(button("Open checkout.png", host));
+  await click(button("Open checkout.png", dom.host));
   rightClick(viewer()?.querySelector("img"));
   expect(items()).toEqual(["Save image…", "Copy image"]);
   await esc(document.querySelector("[role='menu']"));

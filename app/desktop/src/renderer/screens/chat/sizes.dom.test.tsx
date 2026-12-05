@@ -2,7 +2,6 @@
 // A picture in the chat takes its box before its preview comes, when the hub says its size: the image sent with a
 // message and the lead's image block both hold the place they will fill, so nothing below them moves as it loads.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatItem } from "../../src/data/chat";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
@@ -11,13 +10,12 @@ import { live, project as PROJECT, snapshot } from "../../src/data/fixtures.test
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { BubbleActionsContext, type BubbleActions } from "./actions";
 import { MessageView } from "./Bubble";
+import { domRoot } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAF0lEQVR4nGPwqr3x4t0nhhfvPnnV3gAAPIAIz2Y7aggAAAAASUVORK5CYII=";
 
-let host: HTMLDivElement;
-let root: Root;
 const actions: BubbleActions = { project: PROJECT, send: () => undefined, reply: () => undefined, show: () => undefined };
 
 class FakeIntersectionObserver {
@@ -32,15 +30,11 @@ class FakeIntersectionObserver {
 beforeEach(() => {
   vi.stubGlobal("fleetd", { platform: "linux", fixture: null, files: {} });
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   vi.unstubAllGlobals();
 });
+const dom = domRoot();
 
 /** The previews asked for, each answered when the test says. */
 const asked: { id: string; answer: () => void }[] = [];
@@ -65,7 +59,7 @@ const settle = async () => {
 const mount = async (i: ChatItem) => {
   asked.length = 0;
   act(() =>
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(HUB)}>
         <TooltipProvider>
           <BubbleActionsContext.Provider value={actions}>
@@ -98,15 +92,15 @@ it("an image you sent holds its box, at the size it will show, before its previe
     state: "sent",
   });
   expect(asked.map((a) => a.id)).toEqual(["F2", "F4"]);
-  const wait = host.querySelector<HTMLElement>('[data-picture-wait][aria-label="Loading checkout.png"]');
+  const wait = dom.host.querySelector<HTMLElement>('[data-picture-wait][aria-label="Loading checkout.png"]');
   expect([wait?.style.width, wait?.style.height]).toEqual(["360px", "225px"]);
   // A file sent before the hub kept sizes is its chip until its preview comes, as before.
-  expect(host.textContent).toContain("old.png");
+  expect(dom.host.textContent).toContain("old.png");
   for (const a of asked) act(() => a.answer());
   await settle();
-  const img = host.querySelector<HTMLImageElement>('img[alt="checkout.png"]');
+  const img = dom.host.querySelector<HTMLImageElement>('img[alt="checkout.png"]');
   expect([img?.style.width, img?.style.height]).toEqual(["360px", "225px"]);
-  expect(host.querySelector("[data-picture-wait]")).toBeNull();
+  expect(dom.host.querySelector("[data-picture-wait]")).toBeNull();
 });
 
 it("a lead's image block holds the picture's shape while its preview comes", async () => {
@@ -130,7 +124,7 @@ it("a lead's image block holds the picture's shape while its preview comes", asy
       parts: [{ start: 0, end: 7, block: { v: 1, kind: "image", attachmentId: "F1", name: "tall.png", width: 1000, height: 3000 } }],
     },
   });
-  const wait = host.querySelector<HTMLElement>('[data-block="image"] [aria-busy="true"]');
+  const wait = dom.host.querySelector<HTMLElement>('[data-block="image"] [aria-busy="true"]');
   expect(wait?.style.width).toBe("107px");
   expect(wait?.style.aspectRatio.replace(/\s/g, "")).toBe("107/320");
 });

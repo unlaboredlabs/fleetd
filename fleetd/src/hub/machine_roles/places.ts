@@ -91,7 +91,6 @@ function setSetting(c: Database, key: string, on: boolean): void {
 
 /** Whether the hub places sessions on other machines than their agents': on unless set off. */
 export const remoteOn = (c: Database) => setting(c, "remote") !== 0;
-export const setRemote = (c: Database, on: boolean) => setSetting(c, "remote", on);
 /** "Agents may use this Mac": on unless an admin set it off. */
 export const toolOn = (c: Database) => setting(c, "mac_tool") !== 0;
 export const setToolOn = (c: Database, on: boolean) => setSetting(c, "mac_tool", on);

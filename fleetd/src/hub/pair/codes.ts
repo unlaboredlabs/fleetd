@@ -15,8 +15,6 @@ export const INVITE_TTL_MS = 7 * 24 * 60 * 60_000;
 /** Crockford base32: no I, L, O or U, so a code read aloud or off a screen can't be misread. */
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const CODE_LEN = 8;
-/** What `fleetd pair` grants without `--role`. */
-export const DEFAULT_ROLE: Role = "admin";
 
 export const MAC_CODE_TTL_MS = 10 * 60_000;
 /** Wrong codes tried while a code is open, from every address together, before it closes. */

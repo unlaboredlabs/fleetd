@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AutoApproved } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
@@ -9,6 +8,7 @@ import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { ApprovalsSetting } from "./Approvals";
 import { PROJECT_TOOLS } from "../projects/model";
+import { click, domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -25,8 +25,6 @@ const log = (size: number): Array<{ n: number; entry: AutoApproved }> =>
     entry: { at: new Date(NEWEST - i * 60_000).toISOString(), by: "yolo", tool: "WebFetch", what: `Fetch \`site${String(Math.floor(i / 2))}.example\`` },
   }));
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<Record<string, unknown>>;
 let entries: Array<{ n: number; entry: AutoApproved }>;
 
@@ -46,19 +44,13 @@ const answer = (input: Record<string, unknown>) => {
 };
 
 beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
   calls = [];
   entries = log(400);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 const render = async () => {
   let listener: (frame: HubFrame) => void = () => undefined;
@@ -77,7 +69,7 @@ const render = async () => {
   };
   const layer = createDataLayer(hub);
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={layer}>
           <ApprovalsSetting projectRef={REF} />
@@ -98,13 +90,6 @@ const button = (text: string) => {
   const b = [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === text);
   if (b === undefined) throw new Error(`no button ${text}`);
   return b;
-};
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
 };
 const rows = () => [...document.querySelectorAll('[role="list"][aria-label="Ran without asking"] [role="listitem"]')];
 

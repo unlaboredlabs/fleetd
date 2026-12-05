@@ -51,9 +51,6 @@ export const swipe = (side: 1 | -1, count = Infinity): Scroll[] => [...swipeFing
 /** A scroll down the list, drifting sideways a little, and its glide. */
 export const scrollDown = (): Scroll[] => [...fingers([[1, 4], [2, 10], [4, 16], [6, 22], [4, 20], [2, 16]]), ...momentum([1, 14])];
 
-/** What the page gets of them: the events with a delta. A touch, a lift and a momentum end are never wheel events. */
-export const wheelsOf = (scrolls: readonly Scroll[]): Scroll[] => scrolls.filter((s) => s.dx !== 0 || s.dy !== 0);
-
 /**
  * A swipe as the page got it on a slow Mac (macos-latest, W777): its events posted every 16 ms, handed over 40 to 320 ms
  * apart and bunched, the first of the touch the only cancelable one. Each: [ms, dx, dy, cancelable].

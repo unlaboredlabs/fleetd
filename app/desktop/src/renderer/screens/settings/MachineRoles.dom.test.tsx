@@ -2,7 +2,6 @@
 // A machine's role, on its page in Hub › Machines: read from machine_roles; a role change goes out as
 // machine_roles_set and the hub's line about it shows under it.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MachineRolesEntry } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
@@ -10,6 +9,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, useToolQuery } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { MachineRole } from "./MachineRoles";
+import { domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -64,23 +64,15 @@ function Roles() {
   ));
 }
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 
 beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
   calls = [];
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 const render = async () => {
   let listener: (frame: HubFrame) => void = () => undefined;
@@ -101,7 +93,7 @@ const render = async () => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <Roles />
@@ -118,7 +110,7 @@ const render = async () => {
   await settle();
 };
 
-const row = (name: string) => host.querySelector<HTMLElement>(`section[aria-labelledby="machine-${name}-name"]`);
+const row = (name: string) => dom.host.querySelector<HTMLElement>(`section[aria-labelledby="machine-${name}-name"]`);
 const pressed = (within: HTMLElement | null) => within?.querySelector('button[aria-pressed="true"]')?.textContent;
 
 it("shows each machine's role in plain words", async () => {

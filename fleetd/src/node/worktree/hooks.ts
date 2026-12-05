@@ -1,7 +1,7 @@
 // A writer's git hooks in its own worktree: commits that name its task (crates/fleetd/src/node/landed.rs
 // `trailer_hooks`), and the pre-push gate (pre_push.rs): a writer pushes only a tree its repo's pre-push check passed
 // on. The scripts are the Rust node's, so a worktree either node set up behaves the same.
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { GitError, git } from "./index.ts";
 import type { Env } from "../util.ts";
@@ -76,6 +76,3 @@ export async function gate(cwd: string, env: Env): Promise<void> {
   writeFileSync(config.path, config.text);
   addConfig(env, ...include);
 }
-
-/** Whether `cwd` holds a file the gate reads (tests). */
-export const gated = async (cwd: string) => existsSync(join(realpathSync((await git(cwd, ["rev-parse", "--absolute-git-dir"])).trim()), GATE_DIR, "hooks", "pre-push"));
