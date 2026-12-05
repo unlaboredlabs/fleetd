@@ -21,11 +21,12 @@ same Mac:
 - `mac run`, `mac push` and `mac sim start` print one line saying which Mac they used.
 
 Nothing to set up beyond Xcode (the [Xcode block](#xcode) once, and an iOS runtime). The first `mac sim start` makes
-the Mac's golden simulator, once: it takes a few minutes, and `mac sim start` waits for it. From then on one simulator
-stays booted and ready for the next agent. A person can open an iPhone screen on that Mac from the start too. A Mac
+the Mac's golden simulator, once: it takes a few minutes, and `mac sim start` waits for it. From then on the Mac keeps
+up to two simulators booted and ready, of the models its agents start most, so a `mac sim start` takes a second or two
+([warm pool](#sim-pool)). A person can open an iPhone screen on that Mac from the start too. A Mac
 without Xcode offers no simulators, and `mac sim start` says Xcode is missing. If Node.js isn't on the Mac, fleetd installs its own copy for agent-device.
 
-At most two simulators run at once, the ready one and any `--device` model included. Change it on the Mac's page,
+At most two simulators run at once, the ready ones and any `--device` model included. Change it on the Mac's page,
 under **Screens › iOS simulators at once**; the Mac takes a new number at once.
 
 Which Mac an agent uses:
@@ -148,7 +149,7 @@ after 30 minutes.
 
 - For another model: `mac sim start --device "iPad Pro 13-inch (M5)"`.
 - When all simulators are in use, agents wait in line, first come first served.
-- The Mac runs at most two simulators at once, the one kept ready included, or one with less than 11 GB of memory.
+- The Mac runs at most two simulators at once, the ones kept ready included, or one with less than 11 GB of memory.
   Change it on the Mac's page in **Settings › Workspace › Machines**, under **Screens › iOS simulators at once**. Each
   takes about 3 GB. A `--device` simulator counts from the moment it starts booting, so nobody gets past the limit
   while it boots.
@@ -164,6 +165,28 @@ after 30 minutes.
   `xcrun xctrace export --input app.trace --toc` reads it. Start Instruments' service in the simulator first, or the
   first attach may say "Cannot find process":
   `xcrun simctl --set "$FLEETD_MAC_SIM_SET" spawn "$FLEETD_MAC_SIM" launchctl start com.apple.instruments.deviceservice`.
+
+### The warm pool {#sim-pool}
+
+The Mac keeps simulators booted and ready, its agent-device runner started in each, so `mac sim start` hands one over
+in a second or two rather than booting one for half a minute or more.
+
+- It keeps the models agents started lately: each start counts, a start a day old half as much. A model gets a ready
+  simulator of its own once it is 15% of the starts; the golden's iPhone until any start counts. With a budget of 4
+  and agents mostly starting an `--device "iPhone Duo"`, the ready ones are Duos.
+- After an agent's start, the pool boots another in the background, while the budget has room for it. Ready ones count
+  within **iOS simulators at once**, and give way to an agent's start of another model when there's no room.
+- No agent gets a simulator another agent used. `mac sim end` (or 30 idle minutes) shuts the agent's simulator down and
+  deletes it with its apps, data, keychain and sign-ins, and the agent-device files that drove it. The next one is a
+  fresh clone of a clean, never-lent simulator.
+- The first `--device` start of a model makes the Mac a template of it: a clean simulator booted once and shut down,
+  about 3 GB on disk. From then on that model boots as a clone of its template, in a few seconds, rather than from
+  nothing in half a minute or more.
+- Each booted simulator takes about 3 GB of memory. While macOS reports memory pressure, the pool boots none ahead and
+  shuts ready ones down, the least wanted first, never one an agent holds. A `mac sim start` still gets one, booted for
+  it. The pool boots ready ones again once the pressure eases.
+- Set how many it keeps ready in node.json, `"ios": {"warm": N}`. With 0 it keeps none ready, and each `mac sim start`
+  waits for one booted for it. It never keeps more than **iOS simulators at once** allows beside the agents' own.
 
 ### Watch or take over a simulator {#sim-screens}
 
@@ -252,3 +275,4 @@ give every bot, or use [a user of its own](#own-user).
 | `"agentsMac": true` | Makes this Mac the agents' Mac. Set by `--mac`. |
 | `"mac": {"simulators": N}` | How many simulators run at once, unless **iOS simulators at once** is set |
 | `"ios": {"deviceType": "…"}` | The default simulator model |
+| `"ios": {"warm": N}` | How many simulators the [warm pool](#sim-pool) keeps booted and ready: 2 unless set |

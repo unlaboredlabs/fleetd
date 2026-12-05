@@ -82,6 +82,26 @@ export function memBytes(): number {
   return 16 * 2 ** 30;
 }
 
+/** macOS's memory pressure (`sysctl kern.memorystatus_vm_pressure_level`): 1 normal, 2 warning, 4 critical; 1 when
+ * it can't be read (not a Mac). Read again at most every few seconds. */
+let lastPressure = { at: -Infinity, level: 1 };
+export function memPressure(now = Date.now()): number {
+  if (now - lastPressure.at < 5_000) return lastPressure.level;
+  let level = 1;
+  try {
+    const out = Bun.spawnSync(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    const n = Number(out.stdout.toString().trim());
+    if (out.success && Number.isInteger(n) && n > 0) level = n;
+  } catch {
+    // Not a Mac.
+  }
+  lastPressure = { at: now, level };
+  return level;
+}
+
+/** At this pressure level and above the pool keeps no simulator booted ahead: only those agents hold stay. */
+export const PRESSURE_SHED = 2;
+
 /** What a start is for beyond an agent's own: a person's simulator (`label`, "Ada"), ahead of agents in line, and the
  * runtime picked for it. */
 export type StartFor = { person?: string; runtime?: string };
@@ -111,11 +131,13 @@ export class MacSims {
     /** node.json's `mac.simulators`: how many agents may hold one at once; absent, from the Mac's memory. */
     private readonly setting: number | undefined,
     private readonly mem: () => number = memBytes,
+    /** macOS's memory pressure level (`memPressure`), or a test's. */
+    private readonly pressure: () => number = memPressure,
   ) {
     this.helpers = new Helpers(home);
-    // The warm clone is one of the Mac's simulators at once: it boots only while there is room for it beside those held
-    // and those being lent.
-    simulators.room = (pooled) => this.inUse() + pooled <= this.budget();
+    // The warm clones are of the Mac's simulators at once: they boot only while there is room for them beside those
+    // held and those being lent, and none boots ahead of a start while the Mac is short of memory.
+    simulators.room = (pooled, ahead) => this.inUse() + pooled <= this.budget() && (!ahead || this.pressure() < PRESSURE_SHED);
   }
 
   /** The Mac's simulators agents have: held, or being lent now. */
@@ -277,15 +299,22 @@ export class MacSims {
   }
 
   /**
-   * Holds the Mac to its budget, at every sweep: the warm clone (or the one booting) goes while those held and being
-   * lent fill the budget (the cap lowered, a person's simulator ahead of agents), and a simulator booted in the node's
+   * Holds the Mac to its budget, at every sweep: warm clones (or the one booting) go, the one wanted least first, while
+   * those held and being lent fill the budget (the cap lowered, a person's simulator ahead of agents), every one of
+   * them while macOS says its memory is under pressure (PRESSURE_SHED), and a simulator booted in the node's
    * set, or one of the node's clones booted in the default set, that is none of fleetd's now (a clone whose delete
    * failed, one an ended task's node left, one another process booted in the node's set) is shut down and deleted once
    * two sweeps in a row found it. A simulator an agent holds is never touched, nor one in the default set that isn't
    * the node's by name (a person's own, another node's). What went, by udid.
    */
   async enforce(): Promise<string[]> {
-    if (this.simulators.pooled() > 0 && !this.simulators.room(this.simulators.pooled())) await this.simulators.shed();
+    // One at a time, each the one wanted least, until the rest fit.
+    for (let n = this.simulators.pooled(); n > 0 && !this.simulators.room(n, false); n--) {
+      await this.simulators.shed();
+      if (this.simulators.pooled() >= n) break;
+    }
+    // Then those beyond the pool's plan: under memory pressure every one no start waits for.
+    for (let n = this.simulators.pooled(); n > 0 && (await this.simulators.shedOver()); n--);
     const sets = new Map<string, Simctl>();
     try {
       for (const d of await this.simulators.simctl.devices()) if (d.state !== "Shutdown") sets.set(d.udid, this.simulators.simctl);
