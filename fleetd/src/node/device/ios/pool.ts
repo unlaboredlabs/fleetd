@@ -52,11 +52,13 @@ const SAMPLE_EVERY = 5_000;
 const BACKOFF_FIRST = 60_000;
 export const BACKOFF_MAX = 30 * 60_000;
 /**
- * How many boots the pool runs at once. A booting simulator isn't idle: its hundreds of iOS daemons start together, and
- * on the agents' Mac (12 cores) three at once took about 70 s each against about 28 s alone, so the start waiting for
- * the first of them waited longest. Two at once still refill a burst without slowing either much.
+ * How many boots the pool runs at once: one. A booting simulator isn't idle: its hundreds of iOS daemons start together,
+ * and on the agents' Mac (12 cores) one took about 28 s alone, about 45 s with two at once and about 70 s with three, so
+ * the start waiting for the first of them waited longest (5 starts back to back: worst 33 s one at a time, 48 s two at
+ * once, 70 s up to four). A burst is met by the warm ones (WARM_DEFAULT) instead, and a boot a start waits for goes
+ * first: one ahead of any start gives way to it.
  */
-export const BOOTS_AT_ONCE = 2;
+export const BOOTS_AT_ONCE = 1;
 /** What a boot is guessed to take before one has been timed. */
 const BOOT_GUESS = 30_000;
 /** The shortest wait a start is told. */
@@ -459,8 +461,10 @@ export const startRunner: RunnerStarter = async (home, lent) => {
 
 
 /** How many simulators the pool keeps booted for agents unless node.json's `ios.warm` says otherwise: always within the
- * Mac's simulators at once (warm ones count in them), and none while the Mac is short of memory. */
-export const WARM_DEFAULT = 2;
+ * Mac's simulators at once (warm ones count in them, and give way to a start that finds none of its kind warm), and none
+ * while the Mac is short of memory. Three meet a burst of three starts with no boot, one boot at a time
+ * (BOOTS_AT_ONCE); an idle one costs about 3.1 GB of memory and under 0.5% of a core on the agents' Mac. */
+export const WARM_DEFAULT = 3;
 
 export const templatesPath = (home: string) => join(iosDir(home), "templates.json");
 
@@ -547,14 +551,17 @@ class Job {
 /**
  * The simulators booted ahead for agents: `slots` of them at most, of the kinds agents start most (demand.ts `plan`),
  * each a clone of its kind's source (the golden, or its template) with its XCTest runner started. Taking one costs no
- * boot, and the pool clones and boots the next behind it: up to BOOTS_AT_ONCE at once, as the Mac's simulators at once and
- * its memory allow (`room`), so a burst of starts doesn't wait for one boot after another. A simulator an agent gave back
+ * boot, and the pool clones and boots the next behind it: one at a time (BOOTS_AT_ONCE), as the Mac's simulators at once
+ * and its memory allow (`room`). A start that finds none of its kind warm comes first: a clone kept warm or a clone's boot
+ * under way that no start waits for gives way to the boot for it, which runs beside a template being made. A simulator
+ * an agent gave back
  * is never lent again: it is deleted with its data and its agent-device home (Lent `discard`), and the next one is a
  * fresh clone, so nothing of one agent's (its apps, data, keychain, sign-ins) reaches another's.
  */
 export class Pool {
   private readonly warmClones: Lent[] = [];
-  /** The boots under way, up to BOOTS_AT_ONCE: a drain throws them away too, daemon and all. */
+  /** The boots under way, BOOTS_AT_ONCE at most (and those shed until their simulators are down), beside a template a
+   * start's boot: a drain throws them away too, daemon and all. */
   private readonly jobs = new Set<Job>();
   private filling = false;
   /** A refill was asked for while one ran: that one looks again before it ends. */
@@ -740,32 +747,35 @@ export class Pool {
   }
 
   /**
-   * A booted clone of `kind` (absent: the golden's); the pool refills behind it. With none warm of the golden's kind, a
-   * boot of it starts first beside those under way (unless the pool is backing off, or the Mac has no room), and the
-   * answer says about how long until the first is ready: a boot can outlast the agent's wait for its call. With none
-   * warm of another kind, undefined: `make` it.
+   * A booted clone of `kind` (absent: the golden's); the pool refills behind it. With none warm of the golden's kind,
+   * the start is asked for, and the answer says about how long until one is ready: a boot can outlast the agent's wait
+   * for its call. Its boot goes first once its caller `refill`s, when the start no longer counts as one being lent (MacSims
+   * `starting`; its boot counts in its place): unless one of its kind boots already, a clone kept warm or a boot no start
+   * waits for gives way to it (unless the pool is backing off). With none warm of another kind, undefined: `make` it.
    */
   take(kind: Kind = this.goldenKind): { lent: Lent } | { waiting: Waiting } | undefined {
     const key = kindKey(kind);
     const at = this.warmClones.findIndex((l) => l.kind === key);
     const warm = at >= 0 ? this.warmClones.splice(at, 1)[0] : undefined;
-    if (warm) this.dropAsked(key);
-    else if (key === kindKey(this.goldenKind)) {
-      const asked = this.asked.find((a) => kindKey(a.kind) === key);
-      if (asked) asked.at = Date.now();
-      else this.asked.push({ kind, at: Date.now() });
+    if (warm) {
+      this.dropAsked(key);
+      // The refill asks for room at once: the clone lent counts as its agent's from here (MacSims `starting`).
+      this.refill();
+      return { lent: warm };
     }
-    // The refill asks for room at once: the clone lent counts as its agent's from here (MacSims `starting`).
-    this.refill();
-    if (warm) return { lent: warm };
-    return key === kindKey(this.goldenKind) ? { waiting: this.refills.wait(Date.now()) } : undefined;
+    if (key !== kindKey(this.goldenKind)) return undefined;
+    const asked = this.asked.find((a) => kindKey(a.kind) === key);
+    if (asked) asked.at = Date.now();
+    else this.asked.push({ kind, at: Date.now() });
+    return { waiting: this.refills.wait(Date.now()) };
   }
 
   /**
-   * Clones and boots in the background until the pool holds what `plan` asks: each one missing starts at once beside
-   * those under way, up to BOOTS_AT_ONCE, while the Mac has room for one more (its simulators at once, those agents hold
-   * counted, and for one booted ahead its memory). A kind without a template has it made first, one template at a time.
-   * With the pool's plan or the Mac's budget full, a warm clone of a kind wanted less gives way to one wanted more.
+   * Clones and boots in the background until the pool holds what `plan` asks: one boot at a time (BOOTS_AT_ONCE), while
+   * the Mac has room for one more (its simulators at once, those agents hold counted, and for one booted ahead its
+   * memory). A kind without a template has it made first, one template at a time. With the pool's plan or the Mac's
+   * budget full, a warm clone of a kind wanted less gives way to one wanted more. One a start waits for goes first: a
+   * warm clone or a boot under way that no start waits for gives way to it, for the Mac's room and for the boot's place.
    */
   refill(): void {
     if (this.filling) {
@@ -801,15 +811,25 @@ export class Pool {
       // One a start waits for (asked first, so `next` when any is missing) boots beyond the slots, whatever the
       // memory: the start would boot one of its own otherwise.
       const ahead = gaps(this.waitedFor(now), have).missing.length === 0;
-      if ((ahead && this.pooled() >= planned.length) || !this.room(this.pooled() + 1, ahead)) {
-        const spare = this.room(this.pooled(), ahead) ? this.surplusWarm(surplus) : undefined;
+      if (!ahead && !this.room(this.pooled() + 1, false)) {
+        // The Mac is full: what is kept only to be warm gives way to the start's boot.
+        if (!(await this.giveWay(now, true))) return;
+        continue;
+      }
+      if (ahead && (this.pooled() >= planned.length || !this.room(this.pooled() + 1, true))) {
+        const spare = this.room(this.pooled(), true) ? this.surplusWarm(surplus) : undefined;
         if (!spare) return;
         this.warmClones.splice(this.warmClones.indexOf(spare), 1);
         await spare.discard();
         continue;
       }
-      // The next boot starts when one under way ends (run's refill); a start waiting takes whichever clone is first warm.
-      if (this.booting() >= BOOTS_AT_ONCE || !this.refills.mayBoot(now)) return;
+      if (!this.refills.mayBoot(now)) return;
+      // The next boot starts when the one under way ends (run's refill), unless a start waits for it: then a clone's boot
+      // ahead of any start gives way, and a template being made (its first boot, minutes) goes on beside the start's.
+      if ((ahead ? this.booting() : this.cloning()) >= BOOTS_AT_ONCE) {
+        if (ahead || !(await this.giveWay(now, false))) return;
+        continue;
+      }
       const key = kindKey(next);
       const source = this.source(key);
       const job = new Job(next, key, this.refills.started(now), source === undefined);
@@ -864,6 +884,46 @@ export class Pool {
       this.jobs.delete(job);
       this.refill();
     }
+  }
+
+  /** How many clones boot now: the boots under way but templates being made (`booting`). */
+  private cloning(): number {
+    return [...this.jobs].filter((j) => !j.down && !j.templating).length;
+  }
+
+  /**
+   * Makes way for the boot a start waits for: the warm clone (`warm`), else the clone's boot under way, that no start
+   * waits for and the pool wants least goes. With `warm`, for the Mac's room, and only when that is enough; else for the
+   * boot's place. A template being made never goes: each start would throw its first boot away again, and its kind's
+   * starts would boot from nothing for good. Whether one went.
+   */
+  private async giveWay(now: number, warm: boolean): Promise<boolean> {
+    const need = this.waitedFor(now).map(kindKey);
+    const unasked = (key: string) => {
+      const i = need.indexOf(key);
+      if (i >= 0) need.splice(i, 1);
+      return i < 0;
+    };
+    // Warm ones first, as `have` counts them: one boot under way of a kind a start waits for is its.
+    const clones = this.warmClones.filter((l) => unasked(l.kind));
+    const jobs = [...this.jobs].filter((j) => !j.cancelled && !j.templating && unasked(j.key));
+    if (warm && !this.room(this.pooled() - clones.length - jobs.length + 1, false)) return false;
+    const order = this.plan(now).map(kindKey);
+    // Wanted least: over the plan, else planned last; of those alike, the one booted last.
+    const least = <T>(of: T[], key: (t: T) => string) => {
+      const rank = (t: T) => (order.includes(key(t)) ? order.lastIndexOf(key(t)) : order.length);
+      return of.reduce<T | undefined>((a, t) => (a === undefined || rank(t) >= rank(a) ? t : a), undefined);
+    };
+    const clone = warm ? least(clones, (l) => l.kind) : undefined;
+    if (clone) {
+      this.warmClones.splice(this.warmClones.indexOf(clone), 1);
+      await clone.discard();
+      return true;
+    }
+    const job = least(jobs, (j) => j.key);
+    if (!job) return false;
+    await this.cancel(job);
+    return true;
   }
 
   /** The kinds the pool holds or boots now: warm, then under way (those shed not). */

@@ -215,6 +215,9 @@ export class MacSims {
     }
     if ("waiting" in taken) {
       const { waiting } = taken;
+      // The pool boots the start's simulator now that the start no longer counts as one being lent: its boot counts in
+      // its place, and goes ahead of keeping others warm (Pool.take).
+      this.simulators.refill();
       // First in line, and the pool is booting the clone that is the agent's.
       if (wait && waiting.retryIn === undefined) {
         return {

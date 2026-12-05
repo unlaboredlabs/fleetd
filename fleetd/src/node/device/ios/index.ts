@@ -360,7 +360,10 @@ export class Simulators {
   /** A booted clone from the warm pool for `mac sim start`, and its device and runtime's names. */
   lend(): [Lent, string] {
     const taken = this.lendOrWait();
-    if ("waiting" in taken) throw simWaiting(taken.waiting);
+    if ("waiting" in taken) {
+      this.refill();
+      throw simWaiting(taken.waiting);
+    }
     return taken.lent;
   }
 

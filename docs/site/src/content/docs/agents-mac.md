@@ -22,8 +22,8 @@ same Mac:
 
 Nothing to set up beyond Xcode (the [Xcode block](#xcode) once, and an iOS runtime). The first `mac sim start` makes
 the Mac's golden simulator, once: it takes a few minutes, and `mac sim start` waits for it. From then on the Mac keeps
-up to two simulators booted and ready, of the models its agents start most, so a `mac sim start` takes a second or two
-([warm pool](#sim-pool)). A person can open an iPhone screen on that Mac from the start too. A Mac
+up to three simulators booted and ready (within **iOS simulators at once**), of the models its agents start most, so a
+`mac sim start` takes a second or two ([warm pool](#sim-pool)). A person can open an iPhone screen on that Mac from the start too. A Mac
 without Xcode offers no simulators, and `mac sim start` says Xcode is missing. If Node.js isn't on the Mac, fleetd installs its own copy for agent-device.
 
 At most two simulators run at once, the ready ones and any `--device` model included. Change it on the Mac's page,
@@ -174,11 +174,13 @@ in a second or two rather than booting one for half a minute or more.
 - It keeps the models agents started lately: each start counts, a start a day old half as much. A model gets a ready
   simulator of its own once it is 15% of the starts; the golden's iPhone until any start counts. With a budget of 4
   and agents mostly starting an `--device "iPhone Duo"`, the ready ones are Duos.
-- After an agent's start, the pool boots another in the background, while the budget has room for it. Two boot at
-  once, so a burst of starts doesn't wait for one boot after another; a start that finds none ready takes the first to
-  finish, or gets one booted for it while fewer than two are booting. More at once would slow each boot down: a booting
-  simulator keeps several cores busy. Ready and booting ones count within **iOS simulators at once**, and give way to an agent's start
-  of another model when there's no room.
+- After an agent's start, the pool boots another in the background, while the budget has room for it. One boots at a
+  time: a booting simulator keeps several cores busy, and on a 12-core Mac mini one boot takes about 28 s alone but
+  about 45 s with two at once. Three ready ones meet a burst of three starts instead, with no boot.
+- An agent's start comes before keeping simulators ready. A start that finds none of its model ready takes the one
+  booting if it is that model; otherwise ready ones of other models, or the boot under way, give way to one booted for
+  it. A template being made never gives way: the start's simulator boots beside it. Ready and booting ones count within **iOS simulators at once**, and give way to an agent's start of another model
+  when there's no room.
 - No agent gets a simulator another agent used. `mac sim end` (or 30 idle minutes) shuts the agent's simulator down and
   deletes it with its apps, data, keychain and sign-ins, and the agent-device files that drove it. The next one is a
   fresh clone of a clean, never-lent simulator.
@@ -278,4 +280,4 @@ give every bot, or use [a user of its own](#own-user).
 | `"agentsMac": true` | Makes this Mac the agents' Mac. Set by `--mac`. |
 | `"mac": {"simulators": N}` | How many simulators run at once, unless **iOS simulators at once** is set |
 | `"ios": {"deviceType": "…"}` | The default simulator model |
-| `"ios": {"warm": N}` | How many simulators the [warm pool](#sim-pool) keeps booted and ready: 2 unless set |
+| `"ios": {"warm": N}` | How many simulators the [warm pool](#sim-pool) keeps booted and ready: 3 unless set |
