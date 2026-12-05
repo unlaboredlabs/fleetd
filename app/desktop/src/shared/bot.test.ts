@@ -2,7 +2,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { botLookOf } from "./contracts";
+import { SHARED_DEFS, selfContained } from "./contracts/schema/defs";
 import { advanceRig, bodyOf, BOT_STATES, CROP, DIM, drawnAt, frameOf, GLOW, isAwake, LIFT, LOW, MOODS, moment, newRig, BODY, BOT_BODIES, REACH, BOT_COLORS, BOT_PAINT, BOT_SHAPES, colorOf, paintOf, shapeOf, setRigState, STEP, traceEyes, UP, type BotState, type Rig } from "./bot";
+
+const readSchema = (file: string) => JSON.parse(readFileSync(join(__dirname, "contracts/schema", file), "utf8")) as object;
+/** ProjectSummary.json joined to the shared defs it reaches (schema/defs.json). */
+const projectSummary = () => selfContained(readSchema("ProjectSummary.json"), readSchema(SHARED_DEFS)) as { $defs: { BotShape: { enum: string[] }; BotColor: { enum: string[] } } };
 
 /** WCAG's contrast ratio of two "#rrggbb". */
 const contrast = (a: string, b: string): number => {
@@ -55,8 +60,7 @@ describe("the bot", () => {
   });
 
   it("comes in the contracts' shapes, each its own body, and wears Pebble for none or one it doesn't know", () => {
-    const schema = JSON.parse(readFileSync(join(__dirname, "contracts/schema/ProjectSummary.json"), "utf8")) as { $defs: { BotShape: { enum: string[] } } };
-    expect([...BOT_SHAPES]).toEqual(schema.$defs.BotShape.enum);
+    expect([...BOT_SHAPES]).toEqual(projectSummary().$defs.BotShape.enum);
     expect(Object.keys(BOT_BODIES)).toEqual([...BOT_SHAPES]);
     expect(new Set(Object.values(BOT_BODIES)).size).toBe(BOT_SHAPES.length);
     expect(BOT_BODIES.pebble).toBe(BODY);
@@ -98,8 +102,7 @@ describe("the bot", () => {
   });
 
   it("offers the contracts' colors, in their order", () => {
-    const schema = JSON.parse(readFileSync(join(__dirname, "contracts/schema/ProjectSummary.json"), "utf8")) as { $defs: { BotColor: { enum: string[] } } };
-    expect([...BOT_COLORS]).toEqual(schema.$defs.BotColor.enum);
+    expect([...BOT_COLORS]).toEqual(projectSummary().$defs.BotColor.enum);
   });
 
   it("draws every state as a body and two closed eyes", () => {
