@@ -9,7 +9,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { CardError, docs, notTyped } from "./cards.ts";
 import { FOCUS, HIDE, pageUrl, scrubbed, seal } from "./credentials.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
-import { hostOf } from "./logins.ts";
+import { hostOf, overHttps } from "./logins.ts";
 import { PAUSED, type Session } from "./session.ts";
 import { MIN_LEN } from "../mask.ts";
 import { ADDRESS_SECRET_PARTS, maskName, vaultFill, vaultFilled } from "./vault.ts";
@@ -174,9 +174,9 @@ export async function fillAddress(broker: Broker, thread: string, call: FillAddr
     throw failed(e instanceof ToolError ? e : new ToolError("failed", (e as Error).message));
   }
   const address = got.plain;
-  // The hub checked the page; the parts fill only in its own documents, on the page's host.
+  // The hub checked the page; the parts fill only in its own documents, on the page's host, over https.
   const host = hostOf(page);
-  const allowed = (url: string) => host !== undefined && hostOf(url) === host;
+  const allowed = (url: string) => host !== undefined && overHttps(url) && hostOf(url) === host;
   // Each part as the form may take it: a first and last name typed into fields of their own are secrets of their own.
   const parts: [string, string][] = [
     ...ADDRESS_SECRET_PARTS.map((p) => [p, (address[p] ?? "").trim()] as [string, string]),

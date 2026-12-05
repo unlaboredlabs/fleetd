@@ -4,7 +4,7 @@
 // which an app iOS kills must not lose, and the chat that was open, which opens again where it was, as in Messages.
 // The snapshot and pages replace it all once the link is live. Pure, so it is unit-tested; cacheStore.ts keeps it on
 // disk.
-import { emptyChat, type BrowserSession, type Chat, type ChatMessage, type ChatSend, type HubRole, type HumanRequest, type ProjectChatState, type ProjectSummary } from "./desktop";
+import { emptyChat, keptRows, type BrowserSession, type Chat, type ChatMessage, type ChatSend, type HubRole, type HumanRequest, type ProjectChatState, type ProjectSummary } from "./desktop";
 import { keptLatest, LATEST, type Key, type State } from "./store";
 
 /** Where the open chat was scrolled to, as Chat.tsx says: kept with it. */
@@ -86,7 +86,11 @@ export const cachedOf = (hub: string, s: State, open?: { readonly key: Key; read
     chatStates: s.chatStates,
     latest,
     screens: screensKept(s, latest, open?.key),
-    sends: Object.fromEntries(Object.entries(s.sends).flatMap(([key, rows]) => (rows.length === 0 ? [] : [[key, rows.map(keptSend)]]))),
+    // Not a message still waiting on its files: their uploads end with the app.
+    sends: Object.fromEntries(Object.entries(s.sends).flatMap(([key, all]) => {
+      const rows = keptRows(all);
+      return rows.length === 0 ? [] : [[key, rows.map(keptSend)]];
+    })),
     requests: s.requests,
     me: s.me,
     meName: s.meName,

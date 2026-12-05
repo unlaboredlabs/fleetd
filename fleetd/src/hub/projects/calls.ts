@@ -39,7 +39,7 @@ import { setArchived } from "../project_lead/store.ts";
 import { INSTRUCTIONS } from "../prompts/entry.ts";
 import { entryOr, PromptError, prompts } from "../prompts/store.ts";
 import { changed as promptChanged } from "../prompts/tools.ts";
-import { redact } from "../redact.ts";
+import { redact } from "../../shared/redact.ts";
 import * as repos from "../repos/store.ts";
 import { store } from "../store/hub_store.ts";
 import { GH_AUTH_FIX, GhError } from "../train/github.ts";

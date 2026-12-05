@@ -2,7 +2,9 @@
 // moved after a PR's or a batch's CI passed sends its PRs back to be rebased or rebuilt and tested again. "Merge, then
 // verify" as before.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import fc from "fast-check";
 import { git, gitOut, Kit } from "./train_kit.ts";
+import { checkAsync } from "./property/fc.ts";
 import { BASE_MOVED } from "../src/hub/train/notes.ts";
 
 let kits: Kit[] = [];
@@ -162,4 +164,112 @@ test("a rebase GitHub refuses though the PR didn't say it can't is followed by m
   await k.settle();
   expect(k.change(9).state).toBe("merged");
   expect(k.gh.log.filter((l) => /^(refused rebase|update|rebase|merge) #9$/.test(l))).toEqual(["refused rebase #9", "update #9", "merge #9"]);
+});
+
+// A person's merge in the train's own window, after it checked the base and before GitHub merged (the invariant hunt's
+// counterexample 2): GitHub squashes onto the moved base, a tree no CI ran on. The train reads the merged commit, finds
+// its parent isn't the base it checked, and watches it as it watches a "Merge, then verify" merge: a check red there
+// is the merge's, re-run once and then blamed, never left because the train waited for it on another tree.
+
+/** Main's run of `ci` on `red` failed; every other run green. */
+function redOn(k: Kit, red: string): void {
+  k.gh.runs = (ref) => {
+    const sha = gitOut(k.origin, ["rev-parse", ref]) ?? ref;
+    return [{ id: sha === red ? 2 : 1, name: "ci", status: "completed", conclusion: sha === red ? "failure" : "success", html_url: `https://github.com/acme/storefront/actions/runs/${sha === red ? 2 : 1}/job/${sha === red ? 2 : 1}` }];
+  };
+}
+
+const watchOf = (k: Kit, sha: string) => k.train.records.watches("acme/storefront").find((w) => w.sha === sha);
+const reran = (k: Kit) => [...k.gh.reruns, ...k.gh.failedReruns, ...k.gh.runReruns];
+
+test("a person's merge between the train's base check and a PR's merge: the merged tree is watched as untested, and a check red there is re-run", async () => {
+  const [k, tested] = kit();
+  k.pr(7, "fleetd/T7-pricing", { "pricing.md": "pricing\n" });
+  await k.enqueue(7);
+  k.gh.beforeMerge = () => k.commitMain({ "other.md": "a person's merge\n" });
+  await k.settle();
+  const c = k.change(7);
+  expect(c.state).toBe("merged");
+  // GitHub squashed it onto the person's merge: a tree no CI ran on.
+  expect(git(k.origin, ["show", "main:other.md"])).toBe("a person's merge");
+  expect(tested.has(tree(k, c.mergedSha!))).toBe(false);
+  expect(watchOf(k, c.mergedSha!)?.untested).toBe(true);
+  redOn(k, c.mergedSha!);
+  k.clock.ms += 61_000;
+  await k.train.step("acme/storefront");
+  expect(reran(k)).toHaveLength(1);
+});
+
+test("a person's merge between the train's base check and a batch's merge: the batch's merged tree is watched as untested", async () => {
+  const [k, tested] = kit();
+  k.pr(11, "fleetd/T11-one", { "one.md": "1\n" });
+  k.pr(12, "fleetd/T12-two", { "two.md": "2\n" });
+  await k.enqueue(11);
+  await k.enqueue(12);
+  k.gh.beforeMerge = () => k.commitMain({ "other.md": "a person's merge\n" });
+  await k.settle();
+  expect([k.change(11).state, k.change(12).state]).toEqual(["merged", "merged"]);
+  const merged = k.change(11).mergedSha!;
+  expect(tested.has(tree(k, merged))).toBe(false);
+  expect(watchOf(k, merged)?.untested).toBe(true);
+  redOn(k, merged);
+  k.clock.ms += 61_000;
+  await k.train.step("acme/storefront");
+  expect(reran(k)).toHaveLength(1);
+});
+
+test("with no merge in the window, the merged tree is the tested one: watched as before, its red check the train already waited for left alone", async () => {
+  const [k, tested] = kit();
+  k.pr(7, "fleetd/T7-pricing", { "pricing.md": "pricing\n" });
+  await k.enqueue(7);
+  await k.settle();
+  const c = k.change(7);
+  expect(tested.has(tree(k, c.mergedSha!))).toBe(true);
+  expect(watchOf(k, c.mergedSha!)?.untested).toBe(false);
+  redOn(k, c.mergedSha!);
+  k.clock.ms += 61_000;
+  await k.train.step("acme/storefront");
+  expect(reran(k)).toEqual([]);
+});
+
+test("Merge, then verify reads no merged commit: its merge lands on a moved main as before, and is watched as every merge there is", async () => {
+  const [k] = kit();
+  k.host.mode = "verify_after";
+  k.pr(7, "fleetd/T7-pricing", { "pricing.md": "pricing\n" });
+  await k.enqueue(7);
+  k.gh.beforeMerge = () => k.commitMain({ "other.md": "a person's merge\n" });
+  for (let i = 0; i < 4 && k.change(7).state !== "merged"; i++) {
+    k.clock.ms += 61_000;
+    await k.train.step("acme/storefront");
+    await k.train.lanes.idle();
+  }
+  const c = k.change(7);
+  expect(c.state).toBe("merged");
+  expect(merges(k)).toEqual(["merge #7"]);
+  expect(watchOf(k, c.mergedSha!)?.untested).toBe(false);
+  expect(k.gh.calls.filter((args) => args.some((a) => a.includes("/git/commits/")))).toEqual([]);
+});
+
+test("property: a merged commit is watched as untested exactly when it landed a tree no CI ran on, by any merge method, alone or in a batch", async () => {
+  await checkAsync(
+    fc.asyncProperty(fc.boolean(), fc.boolean(), fc.constantFrom("squash", "merge", "rebase"), async (handMerge, batch, method) => {
+      const [k, tested] = kit();
+      try {
+        k.gh.methods = [method];
+        const prs = batch ? [11, 12] : [7];
+        for (const n of prs) k.pr(n, `fleetd/T${n}-change`, { [`f${n}.md`]: `${n}\n` });
+        for (const n of prs) await k.enqueue(n);
+        if (handMerge) k.gh.beforeMerge = () => k.commitMain({ "other.md": "a person's merge\n" });
+        await k.settle();
+        const watched = k.train.records.watches("acme/storefront");
+        expect(watched.length).toBeGreaterThan(0);
+        for (const w of watched) expect(w.untested).toBe(!tested.has(tree(k, w.sha)));
+        for (const n of prs) expect(k.change(n).state).toBe("merged");
+      } finally {
+        k.done();
+        kits = kits.filter((x) => x !== k);
+      }
+    }),
+    { runs: 24 },
+  );
 });

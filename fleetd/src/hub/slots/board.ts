@@ -469,7 +469,7 @@ export class Board {
     return Math.max(room - recent, 0);
   }
 
-  /** A heartbeat's facts. True when the machine now takes more than before. */
+  /** A heartbeat's facts. True when the machine now takes more than before, on its own slots or its hosted ones. */
   observeMachine(
     machineId: MachineId,
     name: string,
@@ -480,7 +480,10 @@ export class Board {
     trouble: SandboxTrouble[] = [],
   ): boolean {
     const roomBefore = this.diskRoom(machineId) ?? Infinity;
-    const capBefore = this.machineCap(machineId);
+    const ownBefore = this.ownCap(machineId);
+    const hostedBefore = this.hostedCap(machineId);
+    const localBefore = this.localHeld(machineId);
+    const useBefore = this.hosted_.map((l) => this.hostedUse(l.provider));
     const m = this.machine(machineId);
     let freed = false;
     if (!m) {
@@ -511,7 +514,12 @@ export class Board {
         this.ops.push({ op: "machine", machineId, name, auto: { ...auto } });
       }
     }
-    return freed || this.machineCap(machineId) > capBefore || (this.diskRoom(machineId) ?? Infinity) > roomBefore;
+    // Its own slots and its hosted ones each count: one up as the other goes down (a measure and a key in one heartbeat)
+    // frees room for what waits on that one, though its cap in all stays. So does fewer running in either, whatever
+    // the last heartbeat said: a thread the board placed on the machine that its node now says runs in a box.
+    const lessUsed = this.localHeld(machineId) < localBefore || this.hosted_.some((l, i) => this.hostedUse(l.provider) < useBefore[i]!);
+    const moreRoom = this.ownCap(machineId) > ownBefore || this.hostedCap(machineId) > hostedBefore || (this.diskRoom(machineId) ?? Infinity) > roomBefore;
+    return freed || lessUsed || moreRoom;
   }
 
   claims(): readonly Claim[] {

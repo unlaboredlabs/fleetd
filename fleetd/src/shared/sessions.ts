@@ -266,7 +266,12 @@ export type SessionCall =
   | { op: "start_now"; sessionId: ThreadId }
   | { op: "stop"; sessionId: ThreadId; removeWorktree?: boolean; idle?: boolean }
   | { op: "answer"; sessionId: ThreadId; requestId: string; decision: PermissionDecision; by?: DecidedBy }
-  | { op: "subscribe"; after?: number; spansAfter?: number; caughtUp?: boolean }
+  /**
+   * `receiptsAfter`, with no `after`: the hub's cursor, when it asks for a snapshot (its first stream since it started).
+   * The node sends the steer receipts it stored past it before the snapshot, which carries none: a turn that took a
+   * steer while the hub was down is told. An older node ignores it.
+   */
+  | { op: "subscribe"; after?: number; spansAfter?: number; caughtUp?: boolean; receiptsAfter?: number }
   /**
    * `since`: a follow again after a dropped link, from the hub's copy of the thread: only the messages, items and runs
    * of the window changed at or after it (the node's own times), every running item, the active run and its messages

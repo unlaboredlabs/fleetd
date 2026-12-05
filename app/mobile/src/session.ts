@@ -412,6 +412,34 @@ export class Session {
   }
 
   /**
+   * A new message sent while a file of it still uploads: shown at once as sending, with the files up so far, and sent
+   * by `release` once the rest are (or taken back by `discard`). Its id.
+   */
+  hold(key: Key, text: string, extra: { readonly attachments?: readonly AttachmentRef[]; readonly replyTo?: ChatReplyTo | undefined; readonly about?: string | undefined } = {}): string {
+    const row: LensSend = {
+      clientRequestId: this.#newId(),
+      text,
+      attachments: extra.attachments ?? [],
+      at: new Date(this.#now()).toISOString(),
+      state: { t: "sending" },
+      uploading: true,
+      ...(extra.replyTo === undefined ? {} : { replyTo: extra.replyTo }),
+      ...(extra.about === undefined ? {} : { about: extra.about }),
+    };
+    perfMark("send", { key });
+    this.#dispatch({ t: "send", key, row });
+    return row.clientRequestId;
+  }
+
+  /** A held message's files are all up: it goes with them, in its place; nothing when it was taken back meanwhile. */
+  release(key: Key, clientRequestId: string, attachments: readonly AttachmentRef[]): void {
+    const held = this.#state.sends[key]?.find((r) => r.clientRequestId === clientRequestId);
+    if (held?.uploading !== true) return;
+    const { uploading: _, ...row } = held;
+    void this.#send(key, { ...row, attachments });
+  }
+
+  /**
    * Moves a message to another of the project's open orders, or to none (`workstreamId` undefined): the bubble menu's
    * About… in a tagged chat. The hub's copy replaces the message at once; its event says so to every other screen.
    */

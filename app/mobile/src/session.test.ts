@@ -364,6 +364,36 @@ describe("Session", () => {
     expect(hub.links).toHaveLength(1);
   });
 
+  it("shows a message sent while its photo uploads as pending, and sends it with every file once released", async () => {
+    const { hub, session } = setup();
+    session.openChat(KEY);
+    hub.answer("chat_history", page([]));
+    await flush();
+    const up = { attachmentId: "F1", name: "a.png", mime: "image/png", bytes: 10 } as const;
+    const id = session.hold(KEY, "Look", { attachments: [up] });
+    const sends = () => hub.sentOf("call").filter((c) => c.tool === "chat_send");
+    expect(chatItems(session.state.chats[KEY]!, session.state.sends[KEY] ?? [])).toMatchObject([{ text: "Look", state: "pending" }]);
+    expect(sends()).toEqual([]);
+    // A link back meanwhile doesn't send it before its files are up.
+    hub.link.frame(snapshot);
+    expect(sends()).toEqual([]);
+    session.release(KEY, id, [up, { ...up, attachmentId: "F2", name: "b.png" }]);
+    expect(sends()).toMatchObject([{ input: { text: "Look", clientRequestId: id, attachments: ["F1", "F2"] } }]);
+    // Released twice (or after it went), it goes once.
+    session.release(KEY, id, [up]);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("never sends a held message taken back because its upload failed", async () => {
+    const { hub, session } = setup();
+    const id = session.hold(KEY, "Look");
+    session.discard(KEY, id);
+    session.release(KEY, id, []);
+    await flush();
+    expect(session.state.sends[KEY]).toEqual([]);
+    expect(hub.sentOf("call").filter((c) => c.tool === "chat_send")).toEqual([]);
+  });
+
   it("tries a refused send again under its own id, or deletes it", async () => {
     const { hub, session } = setup();
     session.send(KEY, "Ship it");

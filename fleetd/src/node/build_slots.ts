@@ -223,9 +223,20 @@ export function realCargo(path: string, skip: string): string | undefined {
 
 type Ticket = { path: string; fd: number };
 
+let lastStamp = 0n;
+
+/** The wall clock in nanoseconds, as finely as this process reads it, and always later than this process's last: a
+ * ticket taken after another sorts after it. (The millisecond and the fraction of `performance.now()`, whose
+ * milliseconds don't line up with the wall clock's, put a build queued just after another ahead of it.) */
+function stamp(): bigint {
+  const now = BigInt(Math.round(performance.timeOrigin * 1_000)) * 1_000n + BigInt(Math.floor(performance.now() * 1e6));
+  lastStamp = now > lastStamp ? now : lastStamp + 1n;
+  return lastStamp;
+}
+
 function ticket(queue: string): Ticket {
   mkdirSync(queue, { recursive: true, mode: 0o700 });
-  const nanos = (BigInt(Date.now()) * 1_000_000n + BigInt(Math.floor((performance.now() % 1) * 1e6))).toString().padStart(20, "0");
+  const nanos = stamp().toString().padStart(20, "0");
   const name = `${nanos}-${process.pid}`;
   for (let n = 0; ; n++) {
     const tmp = join(queue, `.${name}-${n}`);
@@ -278,30 +289,50 @@ function freeSlot(d: string, slots: number, need: number): number[] | undefined 
   return undefined;
 }
 
-/** Takes `need` of `slots` slots after every build queued before this one; `queued` hears once how many are ahead.
- * `signal` gives up its place in the queue (it throws). */
-export async function take(d: string, slots: number, need: number, pollMs: number, queued: (ahead: number) => void, signal?: AbortSignal): Promise<number[]> {
+/** A build's place in the machine's queue of builds, as its ticket holds it. */
+export type Place = {
+  /** Its slots' fds, once no build queued before it still waits and `need` of `slots` are free (all of them if it needs
+   * more); else how many builds wait ahead of it. */
+  attempt(slots: number, need: number): number[] | number;
+  /** Gives up its place. */
+  leave(): void;
+};
+
+/** Queues a build for `d`'s slots: it takes its place behind every build queued before it. */
+export function queueFor(d: string): Place {
   mkdirSync(d, { recursive: true, mode: 0o700 });
   const queue = join(d, "queue");
   const mine = ticket(queue);
+  return {
+    attempt(slots, need) {
+      const n = ahead(queue, mine.path);
+      return (n === 0 && freeSlot(d, slots, need)) || n;
+    },
+    leave() {
+      rmSync(mine.path, { force: true });
+      closeSync(mine.fd);
+    },
+  };
+}
+
+/** Takes `need` of `slots` slots after every build queued before this one; `queued` hears once how many are ahead.
+ * `signal` gives up its place in the queue (it throws). */
+export async function take(d: string, slots: number, need: number, pollMs: number, queued: (ahead: number) => void, signal?: AbortSignal): Promise<number[]> {
+  const place = queueFor(d);
   let told = false;
   try {
     for (;;) {
       if (signal?.aborted) throw new Error("the build stopped waiting");
-      const n = ahead(queue, mine.path);
-      if (n === 0) {
-        const slot = freeSlot(d, slots, need);
-        if (slot) return slot;
-      }
+      const got = place.attempt(slots, need);
+      if (typeof got !== "number") return got;
       if (!told) {
-        queued(n);
+        queued(got);
         told = true;
       }
       await Bun.sleep(pollMs);
     }
   } finally {
-    rmSync(mine.path, { force: true });
-    closeSync(mine.fd);
+    place.leave();
   }
 }
 

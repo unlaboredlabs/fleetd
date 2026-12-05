@@ -363,10 +363,11 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
   mac pull <path> [to]             a file or folder from your folder on the Mac into your worktree
   mac sim start [--device <type>] [--no-wait]
                                    an iOS simulator of your own on the Mac, booted (a plain iPhone; --device "iPad
-                                   Pro 13-inch (M5)" another type, as xcrun simctl list devicetypes names it, booted
-                                   from nothing: a minute or two). While none is free it waits its turn: agents get
-                                   simulators in the order they asked, it prints its place as it changes ("2nd in
-                                   line, about 90 s") and returns once yours is booted, so run it with your longest
+                                   Pro 13-inch (M5)" another type, as xcrun simctl list devicetypes names it). The
+                                   Mac keeps the types agents start booted ahead: a second or two; another type
+                                   boots in seconds, or a minute its first time. While none is free it waits its
+                                   turn: agents get simulators in the order they asked, it prints its place as it
+                                   changes ("2nd in line, about 90 s") and returns once yours is booted, so run it with your longest
                                    timeout; cut off, run it again within 2 minutes to keep your place. --no-wait
                                    says why there is none instead. From then on agent-device drives it, running on
                                    the Mac (its files land in your folder there: mac pull them). It is your screen:

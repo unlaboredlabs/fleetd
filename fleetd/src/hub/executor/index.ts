@@ -426,8 +426,9 @@ export class Executors {
       try {
         result = await Promise.race([reply, timeout]);
       } catch (error) {
-        // A patient call's link dropped: the machine is offline, and its caller waits for it as for any.
-        if (patienceMs > waitMs) throw ExecutorError.notConnected(machineId);
+        // A patient call's link dropped: the machine is offline, and its caller waits for it as for any. The request
+        // had gone out, so the node may have taken it.
+        if (patienceMs > waitMs) throw ExecutorError.notConnected(machineId, true);
         throw ExecutorError.failed(machineId, operation, (error as Error).message);
       } finally {
         clearTimeout(timer);
@@ -473,7 +474,14 @@ export class Executors {
         await this.call(
           machineId,
           "read",
-          { op: "subscribe", ...(after !== undefined ? { after } : {}), ...(spansAfter !== undefined ? { spansAfter } : {}), caughtUp: true },
+          {
+            op: "subscribe",
+            ...(after !== undefined ? { after } : {}),
+            // A snapshot after a hub restart: the steer receipts since the cursor come with it.
+            ...(after === undefined && cursor !== undefined ? { receiptsAfter: Math.max(0, cursor) } : {}),
+            ...(spansAfter !== undefined ? { spansAfter } : {}),
+            caughtUp: true,
+          },
           READ_TIMEOUT_MS,
         );
         break;

@@ -12,13 +12,15 @@ import type { IosHealth } from "../../../shared/contracts.ts";
 import { ToolError } from "../../../shared/errors.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { VERSION } from "../agent_device.ts";
-import { clear, clearHomes, findGolden, type Golden, type Lent, Pool, prepare, type RunnerStarter, startRunner, type Waiting, waitingWords } from "./pool.ts";
+import { Demand, demandPath, kindName } from "./demand.ts";
+import { clear, clearHomes, findGolden, type Golden, type Lent, Pool, prepare, type RunnerStarter, startRunner, Templates, templatesPath, WARM_DEFAULT, type Waiting, waitingWords } from "./pool.ts";
 import { defaultSet, iosRuntimes, ownClone, pick, Simctl } from "./simctl.ts";
 import { iosDir, setDir } from "./wrapper.ts";
 import { settingsPath } from "../../../shared/settings_path.ts";
 
-/** node.json's `ios`: `enabled` true opts this Mac in (the node makes its golden), false turns it off; `deviceType`. */
-export type IosConfig = { enabled?: boolean; deviceType?: string };
+/** node.json's `ios`: `enabled` true opts this Mac in (the node makes its golden), false turns it off; `deviceType`;
+ * `warm`, how many simulators the pool keeps booted for agents (WARM_DEFAULT; 0 turns the pool off). */
+export type IosConfig = { enabled?: boolean; deviceType?: string; warm?: number };
 
 export const supported = () => process.platform === "darwin";
 const optedIn = (c: IosConfig) => c.enabled === true;
@@ -167,6 +169,8 @@ export type SimulatorsOptions = {
   beforePrepare?: () => Promise<void>;
   /** Whether Xcode can run simulators here; absent, as simctl says (none where a test makes its own golden). */
   xcode?: () => Xcode;
+  /** How a new template waits to settle before it is shut down: pool.ts's, or a test's. */
+  settle?: (udid: string) => Promise<void>;
 };
 
 /** The Mac's iOS simulators: its golden, and the warm pool agents' `mac sim start` lends from. */
@@ -176,11 +180,15 @@ export class Simulators {
   /** The set the clones agents hold live in: CoreSimulator's default set, where Instruments (xctrace) finds them, beside
    * a person's own simulators, so the node lists and deletes only its own there (`ownClone`). */
   readonly clones: Simctl;
+  /** The kinds agents started, which the pool keeps warm (demand.ts). */
+  readonly demand: Demand;
+  /** Each kind's template but the golden's (pool.ts `Templates`), read again once a golden is made: its set went. */
+  private templates: Templates;
   /** Told when simulators start answering here. */
   onReady: (() => void) | undefined;
   /** Whether `pooled` of the pool's simulators fit in the Mac's at once beside the others (MacSims: those held, and
-   * those being lent). */
-  room: (pooled: number) => boolean = () => true;
+   * those being lent); `ahead`, one booted ahead of any start, in its memory too. */
+  room: (pooled: number, ahead: boolean) => boolean = () => true;
 
   constructor(
     readonly home: string,
@@ -189,6 +197,8 @@ export class Simulators {
   ) {
     this.simctl = options.simctl ?? new Simctl(setDir(home));
     this.clones = options.clones ?? new Simctl(defaultSet(), this.simctl.xcrun);
+    this.demand = new Demand(demandPath(home));
+    this.templates = new Templates(templatesPath(home));
   }
 
   /** The node's own simulators in the clones' set, by name: never a person's, nor another node's. */
@@ -205,10 +215,17 @@ export class Simulators {
     const golden = findGolden(this.home, this.config.deviceType);
     if (golden) {
       this.prep = { at: "starting" };
-      // The node's own set holds only the golden now: a clone an older node lent there goes too.
+      // The node's own set holds only the golden and the templates now: a clone an older node lent there goes too.
       const cleared =
-        (await clearHomes(this.home, keep)) + (await clear(this.simctl, [golden.udid, ...keep])) + (await clear(this.clones, keep, this.mine));
+        (await clearHomes(this.home, keep)) +
+        (await clear(this.simctl, [golden.udid, ...this.templates.udids(), ...keep])) +
+        (await clear(this.clones, keep, this.mine));
       if (cleared > 0) console.info(`${cleared} iOS simulators a stopped node left were deleted`);
+      try {
+        this.templates.keepOnly(new Set((await this.simctl.devices()).map((d) => d.udid)));
+      } catch {
+        // Kept as they are: a template that doesn't clone is made again.
+      }
       this.ready(golden);
       return new Set(keep);
     }
@@ -227,6 +244,7 @@ export class Simulators {
     void make(this.home, this.config.deviceType).then(
       (golden) => {
         writeState(this.home, { preparing: false });
+        this.templates = new Templates(templatesPath(this.home));
         this.ready(golden);
       },
       (e: Error) => {
@@ -239,7 +257,20 @@ export class Simulators {
 
   /** Makes the pool and starts filling it. */
   private ready(golden: Golden): void {
-    const pool = new Pool(this.simctl, this.clones, this.home, golden, 1, this.options.runner ?? startRunner, (pooled) => this.room(pooled));
+    const warm = this.config.warm;
+    const slots = typeof warm === "number" && Number.isInteger(warm) && warm >= 0 ? warm : WARM_DEFAULT;
+    const pool = new Pool(
+      this.simctl,
+      this.clones,
+      this.home,
+      golden,
+      slots,
+      this.options.runner ?? startRunner,
+      (pooled, ahead) => this.room(pooled, ahead),
+      this.demand,
+      this.templates,
+      ...(this.options.settle ? [this.options.settle] : []),
+    );
     pool.refill();
     this.prep = { at: "ready", pool };
     this.onReady?.();
@@ -335,39 +366,60 @@ export class Simulators {
 
   /** `lend`, or with none warm yet about how long until one is. */
   lendOrWait(): { lent: [Lent, string] } | { waiting: Waiting } {
-    let pool: Pool;
-    try {
-      pool = this.pool();
-    } catch (e) {
-      throw e instanceof ToolError ? simWords(e) : e;
-    }
-    const taken = pool.take();
+    const pool = this.readyPool();
+    const taken = pool.take()!;
     if ("waiting" in taken) return taken;
-    return { lent: [taken.lent, `${pool.golden.deviceTypeName} on ${pool.golden.runtimeName}`] };
+    pool.demand.record(pool.goldenKind, Date.now());
+    return { lent: [taken.lent, kindName(pool.goldenKind)] };
   }
 
-  /** `lendOrWait` of the device type `wanted` (`mac sim start --device`): the golden's type is a warm clone, any other
-   * a simulator made and booted for this agent alone. */
+  /**
+   * `lendOrWait` of the device type `wanted` (`mac sim start --device`, a person's model) on `runtime`: a warm clone of
+   * it where the pool has one; the golden's kind waits for one; any other is booted for this agent now, a clone of its
+   * template where the pool made one (seconds), else made from nothing. Each start lent counts in the pool's demand,
+   * so the kinds agents use are the ones it keeps warm.
+   */
   async lendType(wanted: string, runtime?: string): Promise<{ lent: [Lent, string] } | { waiting: Waiting }> {
-    let pool: Pool;
-    try {
-      pool = this.pool();
-    } catch (e) {
-      throw e instanceof ToolError ? simWords(e) : e;
-    }
-    const golden = (wanted === pool.golden.deviceTypeName || wanted === pool.golden.deviceType) && (runtime === undefined || runtime === pool.golden.runtime);
-    if (golden) return this.lendOrWait();
-    // One made from nothing counts in the Mac's simulators at once as a clone does (MacSims counts it as being lent):
-    // the warm clone, or the one still booting, gives way to it.
-    if (!this.room(pool.pooled())) await pool.shed();
-    try {
-      return { lent: await pool.make(wanted, runtime) };
-    } catch (e) {
-      throw new ToolError(
+    const pool = this.readyPool();
+    const unmade = (e: unknown) =>
+      new ToolError(
         "failed",
         `No ${wanted} simulator was made: ${(e as Error).message}.`,
         "check the name against xcrun simctl list devicetypes (mac run), or use mac sim start without --device for the Mac's iPhone",
       );
+    let kind;
+    try {
+      kind = await pool.kindOf(wanted, runtime);
+    } catch (e) {
+      throw unmade(e);
+    }
+    const taken = pool.take(kind);
+    if (taken && "waiting" in taken) return taken;
+    if (taken) {
+      pool.demand.record(kind, Date.now());
+      return { lent: [taken.lent, kindName(kind)] };
+    }
+    // One booted for the agent counts in the Mac's simulators at once as a clone does (MacSims counts it as being lent):
+    // the warm clone wanted least, or the one still booting, gives way to it.
+    if (!this.room(pool.pooled(), false)) await pool.shed();
+    let lent;
+    try {
+      lent = await pool.make(kind);
+    } catch (e) {
+      throw unmade(e);
+    }
+    pool.demand.record(kind, Date.now());
+    // The pool learns the kind: its template, then a warm one, where there is room.
+    pool.refill();
+    return { lent: [lent, kindName(kind)] };
+  }
+
+  /** The pool, or why a start can't have a simulator here, said for `mac sim start`. */
+  private readyPool(): Pool {
+    try {
+      return this.pool();
+    } catch (e) {
+      throw e instanceof ToolError ? simWords(e) : e;
     }
   }
 
@@ -389,6 +441,11 @@ export class Simulators {
   /** The pool's simulators up or on their way (Pool.pooled). */
   pooled(): number {
     return this.prep.at === "ready" ? this.prep.pool.pooled() : 0;
+  }
+
+  /** One the pool holds beyond its plan goes (Pool.shedOver): whether one went. */
+  async shedOver(): Promise<boolean> {
+    return this.prep.at === "ready" ? this.prep.pool.shedOver() : false;
   }
 
   /** The warm clone, or the one booting, goes (Pool.shed). */

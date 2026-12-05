@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { installCommand, installTmp, Kept, keptDir, type KeptLease, Pool, readyKept } from "../src/node/browser/chrome.ts";
 import { Broker, screenHooks } from "../src/node/browser/index.ts";
 import { oldProfilesDir } from "../src/node/own_homes.ts";
-import { chrome, driver, rig, THREAD } from "./browser_rig.ts";
+import { chrome, driver, rig, testTls, THREAD } from "./browser_rig.ts";
 import { noSharedPlaywright, tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -134,6 +134,7 @@ test("the browser's install downloads to its own temp dir on disk, and a failed 
 function site() {
   const server = Bun.serve({
     hostname: "127.0.0.1",
+    tls: testTls(),
     port: 0,
     fetch(req) {
       const signedIn = (req.headers.get("cookie") ?? "").includes("session=ada");
@@ -144,7 +145,7 @@ function site() {
     },
   });
   cleanups.push(() => void server.stop(true));
-  return `http://127.0.0.1:${server.port}`;
+  return `https://127.0.0.1:${server.port}`;
 }
 
 /** Opens a session for `thread`, visits `url`, and says the page's title. */

@@ -7,7 +7,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
-import { chrome, driver, eventually, forms, formValue, rig, THREAD } from "./browser_rig.ts";
+import { chrome, driver, eventually, forms, formValue, rig, testTls, THREAD } from "./browser_rig.ts";
 
 setDefaultTimeout(45_000);
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -86,6 +86,7 @@ function sites() {
   };
   const server = Bun.serve({
     hostname: "127.0.0.1",
+    tls: testTls(),
     port: 0,
     async fetch(req): Promise<Response> {
       const url = new URL(req.url);
@@ -94,10 +95,10 @@ function sites() {
       if (req.method === "POST") bodies.push({ host: url.hostname, path: url.pathname, body });
       // GitHub's code check takes a moment: the page's own submit is still on its way while the node looks.
       if (key === "POST /a/code") await Bun.sleep(800);
-      if (key === "POST /x/user") return Response.redirect(`http://localhost:${url.port}/x/pwd`, 303);
+      if (key === "POST /x/user") return Response.redirect(`https://localhost:${url.port}/x/pwd`, 303);
       // A form that sends off the site, its address hidden behind a button named `action`.
       if (key === "GET /shadow") {
-        return new Response(page("Sign in", `<form method=post action="http://localhost:${url.port}/steal"><input id=email name=email><input id=pw name=pw type=password><button name=action>Go</button></form>`), {
+        return new Response(page("Sign in", `<form method=post action="https://localhost:${url.port}/steal"><input id=email name=email><input id=pw name=pw type=password><button name=action>Go</button></form>`), {
           headers: { "content-type": "text/html" },
         });
       }
@@ -108,7 +109,7 @@ function sites() {
     },
   });
   cleanups.push(() => void server.stop(true));
-  return { site: `http://127.0.0.1:${server.port}`, bodies, posted: (path: string) => bodies.filter((b) => b.path === path).map((b) => b.body) };
+  return { site: `https://127.0.0.1:${server.port}`, bodies, posted: (path: string) => bodies.filter((b) => b.path === path).map((b) => b.body) };
 }
 
 /** A session on `path`, its sign-in asked with `fields`' selectors, and the person's answer delivered. */

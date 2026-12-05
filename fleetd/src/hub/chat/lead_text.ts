@@ -40,7 +40,7 @@ export function forLead(
     return set.render("chat.agent", { agent: `the lead of ${oneLine(from)}`, text: `${quoted(text)}\n\n${leadFooter(oneLine(from), message.lead)}`, files });
   }
   if (message.author === "agent") return set.render("chat.agent", { agent: oneLine(message.by ?? "unnamed"), text: quoted(text), files });
-  const about = !tagged ? "" : message.about ? ` about ${message.about.title} (${message.about.workstreamId})` : ", not about an order";
+  const about = !tagged ? "" : message.about ? ` about ${oneLine(message.about.title)} (${message.about.workstreamId})` : ", not about an order";
   return set.render("chat.human", { writer: via ?? name, about, when, id: message.messageId, text, files });
 }
 
@@ -85,8 +85,9 @@ export function replying(message: ChatMessage, replied: ChatMessage, part: numbe
     tail = tail.trimStart();
     b = `${head}\n[… ${chars.length - [...head].length - [...tail].length} characters cut …]\n${tail}`;
   }
-  const lines = b.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
-  if (b.endsWith("\n")) lines.pop();
+  // Every line of it quoted, at any break a reader takes for one, so no line of the bubble stands outside the quote.
+  const lines = b.split(LINE_BREAK);
+  if (lines.length > 1 && lines.at(-1) === "") lines.pop();
   const quote = lines.map((l) => `> ${l}`.trimEnd());
   const at = replied.createdAt;
   const on = message.createdAt;

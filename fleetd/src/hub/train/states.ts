@@ -41,7 +41,9 @@ export function parsePrUrl(url: string): { repo: string; number: number } | unde
 }
 
 /** A commit the train merged onto `base`, whose checks outside the fast set it watches there. */
-export type Watch = { repo: string; sha: string; base: string; projectRef: ProjectRef; prUrl: string; sinceMs: number };
+/** A merged commit the train watches; `untested`: it landed on a base other than the one the train checked, a tree no CI
+ * ran on. */
+export type Watch = { repo: string; sha: string; base: string; projectRef: ProjectRef; prUrl: string; sinceMs: number; untested: boolean };
 
 /**
  * The kinds of `train_waits`: no check started on a Change's head yet, its review's findings hold it, its regeneration,

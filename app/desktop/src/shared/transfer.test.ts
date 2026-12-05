@@ -2,7 +2,7 @@
 // that resumes; an older hub still gets the whole file, sent again from its start, and sends whole files back.
 import { describe, expect, it } from "vitest";
 import { ATTACHMENT_PART_BYTES } from "./contracts";
-import { b64Bytes, FIRST_PIECE_BYTES, PIECE_TARGET_MS, READ_PIECE_BYTES, READS_IN_FLIGHT, UP_LAST_PIECE_BYTES, UP_PIECE_TARGET_MS, readFile, readPreview, RECONNECT_BUDGET_MS, sendFile, type TransferCall, type TransferOutcome } from "./transfer";
+import { b64Bytes, FIRST_PIECE_BYTES, ONE_CALL_BYTES, PIECE_TARGET_MS, READ_PIECE_BYTES, READS_IN_FLIGHT, UP_LAST_PIECE_BYTES, UP_PIECE_TARGET_MS, readFile, readPreview, RECONNECT_BUDGET_MS, sendFile, type TransferCall, type TransferOutcome } from "./transfer";
 
 const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
 const unb64 = (s: string): Uint8Array => new Uint8Array(Buffer.from(s, "base64"));
@@ -250,6 +250,21 @@ describe("pieces sized to the link", () => {
     expect(Buffer.from(hub.files.get("F1") ?? []).equals(Buffer.from(bytes))).toBe(true);
     // Still a piece's time: 1.2 MB of base64 at 1 MB/s.
     expect(Math.max(...link.gaps)).toBeLessThan(UP_PIECE_TARGET_MS);
+  });
+
+  it("sends a screenshot within ONE_CALL_BYTES as one put, with no piece first", async () => {
+    // The 110 KB screenshot that took two calls (1.2 to 1.4 s on the cloud) where one put takes 0.4 to 0.6 s.
+    for (const most of [ATTACHMENT_PART_BYTES, UP_LAST_PIECE_BYTES]) {
+      const hub = fakeHub(true);
+      const bytes = fileOf(113_051);
+      expect(await sendFile(hub.call, bytes.length, (s, e) => b64(bytes.subarray(s, e)), "shot.png", "image/png", undefined, noWait, undefined, most)).toEqual({ ok: true, attachmentId: "F1", bytes: bytes.length });
+      expect(hub.calls.map((c) => [c.tool, c.input["uploadId"], unb64(String(c.input["dataB64"])).length])).toEqual([["attachment_put", undefined, bytes.length]]);
+    }
+    // One just past it still measures the link with a small piece first.
+    const hub = fakeHub(true);
+    const bytes = fileOf(ONE_CALL_BYTES + 1);
+    expect((await sendFile(hub.call, bytes.length, (s, e) => b64(bytes.subarray(s, e)), "big.png", "image/png", undefined, noWait)).ok).toBe(true);
+    expect(hub.calls.map((c) => c.tool)[0]).toBe("attachment_part");
   });
 
   it("goes up to whole pieces on a fast link after the first, and the put carries at most its last's worth", async () => {

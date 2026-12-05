@@ -156,7 +156,8 @@ export const secretOutcome = (item: SecretRequestItem): Outcome | undefined => {
   // The fingerprint stays in the data: a raw hash is never UI text.
   const signIn = item.secureInput?.signIn;
   if (item.state === "stored" && signIn !== undefined) {
-    if (codeOnly(signIn.fields)) return { tone: "success", text: "Code filled in" };
+    // A code's form saves only the authenticator secret.
+    if (codeOnly(signIn.fields)) return { tone: "success", text: signIn.saved === undefined ? "Code filled in" : "Code filled in, secret saved to Vault" };
     return { tone: "success", text: signIn.saved === undefined ? "Filled in" : "Filled in, saved to Vault" };
   }
   if (item.state === "stored") return { tone: "success", text: item.secureInput === undefined ? "Secret saved" : "Entered and filled in" };
@@ -206,6 +207,58 @@ export const codeOnly = (fields: readonly SignInField[]): boolean => fields.leng
  * code when the page shows one. */
 export const signInAsks = (fields: readonly SignInField[]): SignInField[] =>
   codeOnly(fields) ? ["otp"] : fields.includes("otp") ? ["username", "password", "otp"] : ["username", "password"];
+
+/**
+ * Why an authenticator secret typed in a sign-in form won't make codes, in the person's words; undefined when it will,
+ * or when nothing was typed. The workspace checks it again (fleetd/src/hub/vault/fields.ts totpParams): this says why
+ * before it is sent, where the workspace's refusal would only say "Not filled in". The setup key a site shows (base32,
+ * at least 16 letters) or the otpauth://totp/ link its QR code holds.
+ */
+export const authenticatorProblem = (text: string): string | undefined => {
+  const s = text.replace(/\s/gu, "");
+  if (s === "") return undefined;
+  let key = s;
+  if (/^otpauth:/iu.test(s)) {
+    let url: URL;
+    try {
+      url = new URL(s);
+    } catch {
+      return "That isn't an otpauth:// link.";
+    }
+    const kind = url.host.toLowerCase();
+    if (kind !== "totp") return kind === "hotp" ? "That link is for counted codes, not timed ones: fleetd makes timed codes." : "That isn't an otpauth:// link.";
+    const algorithm = (url.searchParams.get("algorithm") ?? "SHA1").toLowerCase();
+    if (!["sha1", "sha256", "sha512"].includes(algorithm)) return "That link's codes use an algorithm other than SHA1, SHA256 or SHA512.";
+    const digits = Number(url.searchParams.get("digits") ?? 6);
+    const period = Number(url.searchParams.get("period") ?? 30);
+    if (![6, 7, 8].includes(digits) || !(period >= 10 && period <= 120)) return "That link's codes have a length or period fleetd can't make.";
+    key = url.searchParams.get("secret") ?? "";
+  }
+  const clean = key.toUpperCase().replace(/[=-]/gu, "");
+  if (!/^[A-Z2-7]*$/u.test(clean)) return "A setup key has letters A to Z and digits 2 to 7 only. Copy it again from the site.";
+  if (Math.floor((clean.length * 5) / 8) < 10) return "That setup key is too short: a site's has at least 16 letters and digits.";
+  return undefined;
+};
+
+/** What a sign-in form holds as it is typed: the page's fields, and the login's authenticator secret. */
+export type SignInDraft = Partial<Record<SignInField | "totp", string>>;
+
+/** Whether a sign-in form may be sent: each asked field typed (the code may be left out when the authenticator secret
+ * is there to make it), and a secret, when typed, that makes codes. */
+export const signInReady = (asks: readonly SignInField[], d: SignInDraft): boolean => {
+  const secret = (d.totp ?? "").trim() !== "";
+  return authenticatorProblem(d.totp ?? "") === undefined && asks.every((f) => (d[f] ?? "").trim() !== "" || (f === "otp" && secret));
+};
+
+/** What a sign-in form sends: the asked fields and the secret, when typed; and whether to save. A code's form saves
+ * nothing but the secret, so it saves exactly when one is given. */
+export const signInSend = (asks: readonly SignInField[], d: SignInDraft, save: boolean, code: boolean): { values: SignInDraft; save: boolean } => {
+  const secret = (d.totp ?? "").trim();
+  return {
+    values: { ...Object.fromEntries(asks.map((f) => [f, d[f] ?? ""])), ...(secret === "" ? {} : { totp: secret }) },
+    save: code ? secret !== "" : save,
+  };
+};
 
 export type Action = "approve" | "deny" | "save" | "fill" | "dismiss";
 export type Failure = { readonly text: string; readonly retry: boolean };

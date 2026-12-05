@@ -323,12 +323,12 @@ test("mac sim start lends a warm clone within the Mac's budget of 2, and mac sim
   const golden = writeGolden(home.dir, xctestrun);
   const { xcrun, log } = fakeXcrun(home.dir);
   const started: string[] = [];
-  const simulators = new Simulators(home.dir, { enabled: true }, {
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, {
     simctl: new Simctl(setDir(home.dir), xcrun),
     runner: async (_home, lent) => void started.push(lent.udid),
   });
   // 2 at most by default, fewer on a small Mac; the machine's screens settings come before node.json's.
-  const unused = new Simulators(home.dir, { enabled: true }, { simctl: new Simctl(setDir(home.dir), xcrun) });
+  const unused = new Simulators(home.dir, { enabled: true, warm: 1 }, { simctl: new Simctl(setDir(home.dir), xcrun) });
   expect(new MacSims(home.dir, unused, undefined, () => 16 * 2 ** 30).budget()).toBe(2);
   const big = new MacSims(home.dir, unused, undefined, () => 64 * 2 ** 30);
   expect(big.budget()).toBe(2);
@@ -418,7 +418,7 @@ test("the clones agents hold live in the default set, where xctrace finds them; 
   ];
   list(setDir(home.dir), [{ udid: golden.udid, name: "fleetd-golden", state: "Shutdown" }]);
   list(clonesSet, [...person, { udid: "MINE-LEFT", name: cloneName(home.dir, "0badc0de"), state: "Booted" }]);
-  const simulators = new Simulators(home.dir, { enabled: true }, {
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, {
     simctl: new Simctl(setDir(home.dir), xcrun),
     clones: new Simctl(clonesSet, xcrun),
     runner: async () => {},
@@ -474,7 +474,7 @@ test("a clone a node before this one lent in its own set ends with the update, a
   mkdirSync(dirname(heldPath(home.dir)), { recursive: true });
   const kept = { agent: "T1", udid: "OLD-CLONE", home: join(home.dir, "ios-clones/OLD-CLONE"), runner: false, scale: 3, device: "iPhone 18 on iOS 27.0", project: "p1", sinceMs: 1, used: 1 };
   writeFileSync(heldPath(home.dir), JSON.stringify([kept]));
-  const simulators = new Simulators(home.dir, { enabled: true }, { simctl: new Simctl(setDir(home.dir), xcrun), clones: new Simctl(clonesSet, xcrun), runner: async () => {} });
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, { simctl: new Simctl(setDir(home.dir), xcrun), clones: new Simctl(clonesSet, xcrun), runner: async () => {} });
   const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
   cleanups.push(() => sims.shutdown());
   await sims.adopt();
@@ -491,7 +491,7 @@ test("simulators go to agents in the order they asked, and --no-wait says why th
   writeFileSync(xctestrun, "");
   writeGolden(home.dir, xctestrun);
   const { xcrun } = fakeXcrun(home.dir);
-  const simulators = new Simulators(home.dir, { enabled: true }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
   const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
   cleanups.push(() => sims.shutdown());
   await simulators.start();
@@ -586,7 +586,7 @@ test("the Mac's heartbeat carries its simulators' state for the doctor", async (
   // The Mac screen's (or the browser broker's) live view, there before the simulators' screens.
   const earlier: unknown[] = [];
   ready.node.area("link").on("browser_watch", (f) => void earlier.push(f));
-  const sims = startSims(ready.node, host(ready.node, new Host(join(ready.node.home, "work"), { open: () => null })), new Simulators(ready.node.home, { enabled: true }, { simctl, runner: async () => {} }), 2);
+  const sims = startSims(ready.node, host(ready.node, new Host(join(ready.node.home, "work"), { open: () => null })), new Simulators(ready.node.home, { enabled: true, warm: 1 }, { simctl, runner: async () => {} }), 2);
   cleanups.push(() => stop(ready.node));
   expect(await hbOf(ready)).toMatchObject({ state: "ready", message: expect.stringContaining("iPhone 18") });
   // A screen that isn't a simulator's goes on to it.
@@ -597,7 +597,7 @@ test("the Mac's heartbeat carries its simulators' state for the doctor", async (
   // A golden that couldn't be made says so, with why.
   const failed = testNode("mac2", { agentsMac: true });
   cleanups.push(failed.done);
-  const making = new Simulators(failed.node.home, { enabled: true }, { simctl, prepare: async () => Promise.reject(new Error("no iOS runtime")) });
+  const making = new Simulators(failed.node.home, { enabled: true, warm: 1 }, { simctl, prepare: async () => Promise.reject(new Error("no iOS runtime")) });
   startSims(failed.node, host(failed.node, new Host(join(failed.node.home, "work"), { open: () => null })), making, 2);
   cleanups.push(() => stop(failed.node));
   await until(() => !JSON.parse(readFileSync(join(failed.node.home, "device/ios/state.json"), "utf8")).preparing);
@@ -673,7 +673,7 @@ test("a simulator lent with the hub's screen is a screen of the agent's: watched
   writeFileSync(xctestrun, "");
   writeGolden(home.dir, xctestrun);
   const { xcrun, log } = fakeXcrun(home.dir);
-  const simulators = new Simulators(home.dir, { enabled: true }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
   const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
   cleanups.push(() => sims.shutdown());
   // The hub, the simulator's tools and agent-device, stand-ins all.
@@ -809,7 +809,7 @@ test("a node restart ends no simulator an agent holds: the next node takes it ov
     run: async () => ({ ok: true, said: "", ms: 1 }),
   };
   const node = () => {
-    const simulators = new Simulators(home.dir, { enabled: true }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
+    const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
     const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
     sims.screens = new SimScreens(home.dir, hub, tools);
     sims.screens.changed = () => sims.save();
@@ -966,7 +966,7 @@ test("a simulator made from nothing (--device, a person's model) counts in the M
   writeFileSync(xctestrun, "");
   writeGolden(home.dir, xctestrun);
   const { xcrun, log } = fakeXcrun(home.dir);
-  const simulators = new Simulators(home.dir, { enabled: true }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
   const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
   cleanups.push(() => sims.shutdown());
   await simulators.start();
@@ -999,7 +999,7 @@ test("a Mac that runs agents: its golden waits for the first start, which keeps 
   const { xcrun } = fakeXcrun(home.dir);
   let made: (() => void) | undefined;
   let asked = 0;
-  const simulators = new Simulators(home.dir, { enabled: true }, {
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, {
     simctl: new Simctl(setDir(home.dir), xcrun),
     runner: async () => {},
     lazy: true,
@@ -1035,7 +1035,7 @@ test("a Mac that runs agents without Xcode offers no simulators, and a start say
   const home = tempHome();
   cleanups.push(home.done);
   const noXcode = { err: "no Xcode: install it", fix: "xcodes install --latest --select" };
-  const simulators = new Simulators(home.dir, { enabled: true }, { lazy: true, xcode: () => noXcode });
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, { lazy: true, xcode: () => noXcode });
   const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
   cleanups.push(() => sims.shutdown());
   await simulators.start();
@@ -1053,7 +1053,7 @@ test("a golden that failed: a waiting start hears why, and the Mac doesn't make 
   cleanups.push(home.done);
   const { xcrun } = fakeXcrun(home.dir);
   let made = 0;
-  const simulators = new Simulators(home.dir, { enabled: true }, {
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, {
     simctl: new Simctl(setDir(home.dir), xcrun),
     runner: async () => {},
     lazy: true,
@@ -1130,7 +1130,7 @@ test("a simulator made from nothing counts from its turn: nobody else gets past 
   writeGolden(home.dir, xctestrun);
   const gate = join(home.dir, "created");
   const { xcrun, booted, peak } = statefulXcrun(home.dir, gate);
-  const simulators = new Simulators(home.dir, { enabled: true }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
   const sims = new MacSims(home.dir, simulators, 2, () => 64 * 2 ** 30);
   cleanups.push(() => sims.shutdown());
   await simulators.start();
@@ -1168,7 +1168,7 @@ test("a warm clone still booting gives way to a simulator made from nothing, and
   // The second clone's runner starts slowly: it is booted, not yet warm, when T2 asks.
   let runners = 0;
   let release = () => {};
-  const simulators = new Simulators(home.dir, { enabled: true }, {
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, {
     simctl: new Simctl(setDir(home.dir), xcrun),
     runner: async () => {
       if (++runners === 2) await new Promise<void>((r) => (release = r));
@@ -1202,7 +1202,7 @@ test("with the budget reached, a spare clone or a simulator an ended task left c
   writeFileSync(xctestrun, "");
   writeGolden(home.dir, xctestrun);
   const { xcrun, booted, add } = statefulXcrun(home.dir);
-  const simulators = new Simulators(home.dir, { enabled: true }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
+  const simulators = new Simulators(home.dir, { enabled: true, warm: 1 }, { simctl: new Simctl(setDir(home.dir), xcrun), runner: async () => {} });
   const sims = new MacSims(home.dir, simulators, 3, () => 64 * 2 ** 30);
   cleanups.push(() => sims.shutdown());
   await simulators.start();
