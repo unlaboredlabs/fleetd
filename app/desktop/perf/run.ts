@@ -5,6 +5,7 @@
 //   --json FILE          also write the numbers as JSON
 //   --baseline FILE      exit 1 when a number regressed past budgets.ts's limit from FILE (the Linux CI job)
 //   --parts A,B          measure only these parts (start, open, stream, scroll, keys), as CI's jobs side by side do
+//   --keys N             type N keys a round instead of all of KEYS (CI, which gates their p50 and not their p95)
 //   (CI gates first paint only over a bare Electron window, perf/reference, which moves with the runner too, and times
 //   the start again once before a regression in it counts: a runner's slow spell can outlast a set; keypress only over
 //   a bare textarea typed in turn with the composer, in one pass)
@@ -24,7 +25,7 @@ import { chatButtons, chatTitle, type Open, openFromSidebar } from "./frames.ts"
 import { keyLatencies, traced } from "./trace.ts";
 import { STREAM_IN_LONG_ARRIVE_MS, STREAM_IN_LONG_FROM_MS, STREAM_IN_LONG_TO_MS } from "../fixtures/stream/index.ts";
 
-const { values: flags } = parseArgs({ options: { json: { type: "string" }, baseline: { type: "string" }, parts: { type: "string" } } });
+const { values: flags } = parseArgs({ options: { json: { type: "string" }, baseline: { type: "string" }, parts: { type: "string" }, keys: { type: "string" } } });
 /**
  * What a run measures, in this order unless --parts names some (CI runs them on runners of their own, side by side).
  * Each part launches the app afresh, and each metric scaled to a reference on the runner (budgets.ts scaledBy) is
@@ -48,8 +49,13 @@ const SCROLL_MS = 4_000;
  * the first did; the median round's rate counts. A single round on a shared runner read 51-57 fps for the same code.
  */
 const SCROLL_ROUNDS = 5;
-// About 160 keys a round: a p95 over fewer swings with two or three slow ones on a shared CI runner.
-const KEYS = "the writer ran the tests again and asked for a review. ".repeat(3).trim();
+// About 160 keys a round: a p95 over fewer swings with two or three slow ones on a shared CI runner. CI types half
+// (--keys 82): it gates the rounds' p50s, which a few slow keys barely move, and the p95 is the Mac budget's.
+const KEYS = "the writer ran the tests again and asked for a review. "
+  .repeat(3)
+  .slice(0, flags.keys === undefined ? undefined : Number(flags.keys))
+  .trim();
+if (KEYS.length < 40) throw new Error(`--keys ${flags.keys}: a round needs at least 40 keys`);
 /**
  * Rounds of KEYS timed after an untimed first one, in the composer and the bare textarea in turn; the medians of the
  * rounds' p95s and p50s count, and CI gates the p50s. A shared runner stalls now and then for a second or two, and in
