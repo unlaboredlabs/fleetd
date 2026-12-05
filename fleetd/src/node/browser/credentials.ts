@@ -361,16 +361,24 @@ const schemeOf = (url: string) => {
   }
 };
 
+/** Schemes a form's action can have that send nothing over the network. */
+export const OFF_NETWORK = new Set(["javascript", "about", "data", "blob"]);
+
 /**
  * Why a value isn't typed into a field of the document at `url` whose form sends to `action` ('' when it is in no
  * form), the node `submit`ting it or not; undefined when it may be. Only over https: the page, and its form's address
- * whoever submits it, as an http one sends the value in the clear. And only on the item's site (`allowed`): the page,
- * and the form's address when the node submits it.
+ * whoever submits it, as an http one sends the value in the clear; an address that sends nothing over the network
+ * (`javascript:void(0)` on a script-driven sign-in form) only when the node doesn't submit it, as before. And only on
+ * the item's site (`allowed`): the page, and the form's address when the node submits it.
  */
 export function typingRefusal(url: string, action: string, submit: boolean, allowed: (url: string) => boolean): string | undefined {
   if (!overHttps(url)) return `the page isn't https (${schemeOf(url)}): fleetd types a value only over https`;
   if (!allowed(url)) return "the page left the item's website";
-  if (action && !overHttps(action)) return `its form sends to ${hostOf(action) ?? "an address"} over ${schemeOf(action)}, which isn't https: fleetd types a value only over https`;
+  if (action && !overHttps(action)) {
+    const scheme = schemeOf(action);
+    if (!OFF_NETWORK.has(scheme)) return `its form sends to ${hostOf(action) ?? "an address"} over ${scheme}, which isn't https: fleetd types a value only over https`;
+    if (submit) return `its form's action is a ${scheme}: address, not an https one: fleetd submits a value only to https`;
+  }
   if (submit && action && !allowed(action)) return `its form sends to ${hostOf(action) ?? "another address"}, not to the item's website`;
   return undefined;
 }

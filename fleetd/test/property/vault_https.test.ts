@@ -80,13 +80,18 @@ test("a vault item's sites take a page only over https, on its host or a subdoma
   );
 });
 
-test("fill types into no page and sends to no form but over https, whatever its sites allow", () => {
+test("fill types into no page and sends to no form but over https, whatever its sites allow; a form that sends nothing over the network is filled but not submitted", () => {
   const anywhere = () => true;
   expect(typingRefusal("http://github.com/login", "", false, anywhere)).toContain("isn't https");
   expect(typingRefusal("https://github.com/login", "http://github.com/session", true, anywhere)).toContain("isn't https");
   expect(typingRefusal("https://github.com/login", "http://github.com/session", false, anywhere)).toContain("isn't https");
   expect(typingRefusal("https://github.com/login", "https://github.com/session", true, anywhere)).toBeUndefined();
   expect(typingRefusal("https://github.com/login", "", true, anywhere)).toBeUndefined();
+  // A script-driven form sends nothing over the network: filled, but never submitted by the node.
+  expect(typingRefusal("https://github.com/login", "javascript:void(0)", false, anywhere)).toBeUndefined();
+  expect(typingRefusal("https://github.com/login", "about:blank", false, anywhere)).toBeUndefined();
+  expect(typingRefusal("https://github.com/login", "javascript:void(0)", true, anywhere)).toContain("not an https one");
+  expect(typingRefusal("https://github.com/login", "ws://github.com/", false, anywhere)).toContain("isn't https");
   // A page off the item's site, or a form sending elsewhere, as before.
   const github = (u: string) => onSites(u, ["github.com"]);
   expect(typingRefusal("https://evil.com/", "", false, github)).toBe("the page left the item's website");
@@ -100,7 +105,15 @@ test("fill types into no page and sends to no form but over https, whatever its 
           return false;
         }
       };
-      expect(typingRefusal(page, action, submit, anywhere) === undefined).toBe(https(page) && (action === "" || https(action)));
+      const offNetwork = (u: string) => {
+        try {
+          return ["javascript:", "about:", "data:", "blob:"].includes(new URL(u).protocol);
+        } catch {
+          return false;
+        }
+      };
+      const actionOk = action === "" || https(action) || (!submit && offNetwork(action));
+      expect(typingRefusal(page, action, submit, anywhere) === undefined).toBe(https(page) && actionOk);
     }),
     { runs: 1000 },
   );
