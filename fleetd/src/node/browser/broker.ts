@@ -448,6 +448,7 @@ export class BrowserBroker {
     return serveGate(socket, {
       token: host ? token : undefined,
       route: () => (host ? host(thread) : Promise.resolve<EgressRoute>({ kind: "direct" })),
+      refused: (at, message) => this.sessions.get(thread)?.egress?.refused(at, message),
     });
   }
 

@@ -17,6 +17,9 @@ export type Gate = {
   token: string | undefined;
   /** The workspace's route now. */
   route: () => Promise<EgressRoute>;
+  /** Told why a request for `host` didn't go out, so the page that asked can say it (egress.ts `EgressAuth`): Chrome
+   * shows nothing of a refused CONNECT. */
+  refused?: (host: string, message: string) => void;
 };
 
 /** Serves one connection from the session's Chrome. Resolves once it is answered or piped (not when it ends). */
@@ -36,21 +39,27 @@ export async function serveGate(socket: Duplex, gate: Gate): Promise<void> {
   }
   const target: { host: string; port: number; path?: string } | undefined = h.method === "CONNECT" ? hostPort(h.target, undefined) : absolute(h.target);
   if (!target) return reply(socket, 400, "Bad Request", "This proxy takes CONNECT host:port or an absolute http URL.");
+  /** Answers `message`; the page that asked says `why` (the page names the host itself). */
+  const refuse = (status: number, reason: string, message: string, why = message) => {
+    gate.refused?.(target.host, why);
+    reply(socket, status, reason, message);
+  };
   let route: EgressRoute;
   try {
     route = await gate.route();
   } catch {
-    return reply(socket, 502, "Bad Gateway", "The workspace's own address for browsers couldn't be read.");
+    return refuse(502, "Bad Gateway", "The workspace's own address for browsers couldn't be read.");
   }
   if (route.kind === "direct") {
-    return reply(socket, 403, "Forbidden", "The workspace's own address for browsers was turned off since this browser started: start a new browser session.");
+    return refuse(403, "Forbidden", "The workspace's own address for browsers was turned off since this browser started: start a new browser session.");
   }
-  if (route.kind === "down") return reply(socket, 502, "Bad Gateway", route.message);
+  if (route.kind === "down") return refuse(502, "Bad Gateway", route.message);
   let up: Duplex;
   try {
     up = await route.open(target.host, target.port);
   } catch (e) {
-    return reply(socket, 502, "Bad Gateway", `It couldn't reach ${target.host}:${target.port} through the workspace's own address: ${(e as Error).message}`);
+    const why = (e as Error).message;
+    return refuse(502, "Bad Gateway", `It couldn't reach ${target.host}:${target.port} through the workspace's own address: ${why}`, why);
   }
   if (socket.destroyed) return void up.destroy();
   up.on("error", () => {
@@ -123,9 +132,10 @@ function authorized(said: string | undefined, token: string): boolean {
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
-/** `host:port` or `[v6]:port`; the port `fallback` when it names none. */
+/** `host:port` or `[v6]:port`; the port `fallback` when it names none. A name may hold underscores, as real subdomains
+ * do (`my_app.example.com`). */
 function hostPort(text: string, fallback: number | undefined): { host: string; port: number } | undefined {
-  const m = /^(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9.-]{1,253}))(?::(\d{1,5}))?$/.exec(text);
+  const m = /^(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9._-]{1,253}))(?::(\d{1,5}))?$/.exec(text);
   if (!m) return undefined;
   const port = m[3] !== undefined ? Number(m[3]) : fallback;
   if (port === undefined || port < 1 || port > 65535) return undefined;
