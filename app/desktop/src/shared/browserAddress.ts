@@ -1,7 +1,7 @@
 // Settings › Workspace › Browser address (renderer/screens/admin/BrowserAddress.tsx): where the workspace's browsers on
 // fleetd's computers go out, and the proxy URL an admin pastes for "My own proxy", checked here before main seals it
 // (main/secret.ts submitBrowserProxy). Nothing here keeps or prints the URL's password.
-import type { BrowserEgressState } from "./contracts";
+import type { BrowserEgressProxy, BrowserEgressState } from "./contracts";
 
 /** The page's choices, in order. */
 export const EGRESS_CHOICES = [
@@ -42,6 +42,14 @@ export function proxyUrlProblem(text: string): string | undefined {
   return undefined;
 }
 
+/** A kept proxy's address as a URL names it: an IPv6 host, which the workspace sends bare, in brackets, so its port
+ * doesn't read as part of it (`[2001:db8::1]:8080`). */
+export const proxyAddress = (p: Pick<BrowserEgressProxy, "host" | "port">): string =>
+  `${p.host.includes(":") && !p.host.startsWith("[") ? `[${p.host}]` : p.host}:${p.port}`;
+
+/** A kept proxy as the page shows it: its scheme and address, never its user name or password. */
+export const proxyShown = (p: BrowserEgressProxy): string => `${p.scheme}://${proxyAddress(p)}`;
+
 /** The choice the state is, as the page knows them; one from a newer workspace reads as Off. */
 export const choiceOf = (state: Pick<BrowserEgressState, "mode">): EgressChoice => {
   const mode = state.mode;
@@ -57,5 +65,5 @@ export function nowLine(state: BrowserEgressState): string {
     return state.machineOnline === false ? `${name} is offline: browser sessions can't start until it's back.` : `Browsers go out through ${name}.`;
   }
   const p = state.proxy;
-  return p === undefined ? "Browsers go out through your proxy." : `Browsers go out through your proxy at ${p.host}:${p.port}.`;
+  return p === undefined ? "Browsers go out through your proxy." : `Browsers go out through your proxy at ${proxyAddress(p)}.`;
 }
