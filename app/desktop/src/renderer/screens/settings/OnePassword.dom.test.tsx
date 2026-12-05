@@ -3,7 +3,6 @@
 // main to seal (to every machine with a box key) and is tested at once, Test lists the vaults it reads (or 1Password's
 // words), the page never shows the token again, and Remove asks first.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OnePasswordGetOutput, OnePasswordToken } from "../../../shared/contracts";
 import type { HubError, HubFrame } from "../../../shared/hub";
@@ -13,6 +12,7 @@ import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { OnePasswordSettings, SERVICE_ACCOUNTS } from "./OnePassword";
 import { chooseFromRow } from "./rowMenu.testing";
+import { click, domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -24,8 +24,6 @@ const BOX = "Az+6kf/abi0V7SO+sn4h++sIgyPoNDAneLBDFaJf3TA=";
 const TOKEN = "ops_devbox-service-account";
 const saved: OnePasswordToken = { sealedOn: [{ machineId: "devbox", fingerprint: "0b5e55ed" }], savedAt: AT };
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 let sealed: OnePasswordRequest[];
 let opened: string[];
@@ -49,18 +47,12 @@ beforeEach(() => {
       },
     },
   });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 const render = async (output: OnePasswordGetOutput | HubError) => {
   current = output;
@@ -78,7 +70,7 @@ const render = async (output: OnePasswordGetOutput | HubError) => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <OnePasswordSettings />
@@ -112,15 +104,8 @@ const button = (text: string, within: ParentNode = document) => {
   if (b === undefined) throw new Error(`no button ${text}`);
   return b;
 };
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
-};
 const type = async (label: string, value: string) => {
-  const input = host.querySelector<HTMLInputElement>(`input[aria-label='${label}']`);
+  const input = dom.host.querySelector<HTMLInputElement>(`input[aria-label='${label}']`);
   if (input === null) throw new Error(`no input ${label}`);
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
@@ -129,13 +114,13 @@ const type = async (label: string, value: string) => {
   });
 };
 // A row's warning line (parts.tsx Notice): what wants a look, such as a failed Test.
-const warning = () => [...host.querySelectorAll("[data-tone='warning']")].map((n) => n.textContent).join(" ");
+const warning = () => [...dom.host.querySelectorAll("[data-tone='warning']")].map((n) => n.textContent).join(" ");
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
 
 it("guides a person to a service account, seals the pasted token through main, lists its vaults, and never shows it again", async () => {
   await render({});
   await click(button("Set up"));
-  expect(host.textContent).toContain("Make a service account that reads only that vault");
+  expect(dom.host.textContent).toContain("Make a service account that reads only that vault");
   await click(button("1Password › Service accounts"));
   expect(opened).toEqual([SERVICE_ACCOUNTS]);
   await type("Token", TOKEN);
@@ -143,29 +128,29 @@ it("guides a person to a service account, seals the pasted token through main, l
   expect(sealed).toEqual([{ token: TOKEN, boxes: [{ machineId: "devbox", boxPubKey: BOX }] }]);
   expect(sent("onepassword_test")).toEqual([{}]);
   for (let i = 0; i < 2; i++) await settle();
-  expect(host.textContent).toContain("Sealed on devbox.");
+  expect(dom.host.textContent).toContain("Sealed on devbox.");
   // Two vaults want a look: one kept for fleetd is what to make.
   expect(warning()).toContain("Reads Agents and Shared, more than fleetd's vault. Use a service account limited to it.");
   // oldbox has no box key, so it doesn't hold it.
-  expect(host.textContent).toContain("Not on oldbox yet: agents there fill no logins with it.");
-  expect(host.textContent).not.toContain(TOKEN);
-  expect([...host.querySelectorAll("input")].map((i) => i.value)).not.toContain(TOKEN);
+  expect(dom.host.textContent).toContain("Not on oldbox yet: agents there fill no logins with it.");
+  expect(dom.host.textContent).not.toContain(TOKEN);
+  expect([...dom.host.querySelectorAll("input")].map((i) => i.value)).not.toContain(TOKEN);
 });
 
 it("asks for a vault of fleetd's own in three steps, and is quiet when the token reads one vault", async () => {
   await render({ token: saved });
-  expect(host.textContent).not.toContain("Make a vault");
+  expect(dom.host.textContent).not.toContain("Make a vault");
   await chooseFromRow("1Password", "Replace token");
   await settle();
-  expect(host.textContent).toContain("Make a vault for fleetd with only the logins and card your agents may use.");
-  expect(host.querySelectorAll("ol > li")).toHaveLength(3);
+  expect(dom.host.textContent).toContain("Make a vault for fleetd with only the logins and card your agents may use.");
+  expect(dom.host.querySelectorAll("ol > li")).toHaveLength(3);
   // The card advice is on the project's Payments.
-  expect(host.textContent).not.toContain("virtual card");
+  expect(dom.host.textContent).not.toContain("virtual card");
   testAnswer = { test: { at: AT, machineId: "devbox", ok: true, vaults: ["fleetd"] } };
   await chooseFromRow("1Password", "Test");
   for (let i = 0; i < 2; i++) await settle();
-  expect(host.textContent).not.toContain("should read only fleetd's vault");
-  expect(host.textContent).toContain("Reads fleetd");
+  expect(dom.host.textContent).not.toContain("should read only fleetd's vault");
+  expect(dom.host.textContent).toContain("Reads fleetd");
 });
 
 it("says what 1Password said when a Test fails, and removes the token once confirmed", async () => {
@@ -188,6 +173,6 @@ it("says what 1Password said when a Test fails, and removes the token once confi
 
 it("says a device key with no person has no 1Password of its own", async () => {
   await render({ code: "forbidden", message: "Only a person keeps a 1Password token, from one of their own devices." });
-  expect(host.textContent).toContain("belongs to no person");
-  expect(host.querySelector("input")).toBeNull();
+  expect(dom.host.textContent).toContain("belongs to no person");
+  expect(dom.host.querySelector("input")).toBeNull();
 });

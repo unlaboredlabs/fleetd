@@ -6,18 +6,11 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
+import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
+import { sessionConfig, untilTruthy } from "./session-kit.ts";
 
-const until = async <T>(what: string, fn: () => T | undefined | false, ms = 10_000): Promise<T> => {
-  const end = Date.now() + ms;
-  for (;;) {
-    const got = fn();
-    if (got) return got;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(20);
-  }
-};
+const until = <T>(what: string, fn: () => T | undefined | false, ms = 10_000) => untilTruthy(what, fn, ms);
 
 const gone = (pid: number) => {
   try {
@@ -40,16 +33,7 @@ function fleet(heldWakeMs?: number) {
   writeFileSync(refused, "#!/bin/sh\nexit 1\n");
   chmodSync(refused, 0o755);
   const host = join(import.meta.dir, "fake-host.sh");
-  const config: SessionConfig = {
-    home: join(home.dir, "node"),
-    claudeEnv: join(home.dir, "claude.env"),
-    baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin", BUN_BIN: process.execPath },
-    claudeBin: "/bin/true",
-    fleetd: [host],
-    retryScheduleMs: [50, 50, 50],
-    idleReapMs: 60_000,
-    ...(heldWakeMs !== undefined ? { heldWakeMs } : {}),
-  };
+  const config = sessionConfig(home.dir, { fleetd: [host], ...(heldWakeMs !== undefined ? { heldWakeMs } : {}) });
   return { home, repo, config, host, refused };
 }
 

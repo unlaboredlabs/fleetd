@@ -3,7 +3,6 @@
 // every machine with a box key) and is tested at once, and the page never shows it again; the choice between their
 // subscription and the hub's API key is offered only when the admin lets them; Test says what claude said.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClaudeAccountsGetOutput, PersonClaude } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
@@ -14,6 +13,7 @@ import { UiProvider } from "../../ui";
 import { ClaudeSettings } from "./Claude";
 import { CONNECT } from "./claudeModel";
 import { chooseFromRow } from "./rowMenu.testing";
+import { click, domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -45,8 +45,6 @@ const answer = (me: PersonClaude | undefined): ClaudeAccountsGetOutput => ({
   people: [],
 });
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 let sealed: ClaudeAccountRequest[];
 let current: ClaudeAccountsGetOutput;
@@ -67,18 +65,12 @@ beforeEach(() => {
       },
     },
   });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 const render = async (output: ClaudeAccountsGetOutput) => {
   current = output;
@@ -95,7 +87,7 @@ const render = async (output: ClaudeAccountsGetOutput) => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <ClaudeSettings />
@@ -129,15 +121,8 @@ const button = (text: string) => {
   if (b === undefined) throw new Error(`no button ${text}`);
   return b;
 };
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
-};
 const type = async (label: string, value: string) => {
-  const input = host.querySelector<HTMLInputElement>(`input[aria-label='${label}']`);
+  const input = dom.host.querySelector<HTMLInputElement>(`input[aria-label='${label}']`);
   if (input === null) throw new Error(`no input ${label}`);
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
@@ -149,37 +134,37 @@ const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c
 
 it("asks someone with nothing to run on to connect, seals the pasted token through main, tests it, and never shows it again", async () => {
   await render(answer(refused));
-  expect(host.textContent).toContain(CONNECT);
-  expect(host.textContent).toContain("Members may not use the workspace's API on this workspace");
+  expect(dom.host.textContent).toContain(CONNECT);
+  expect(dom.host.textContent).toContain("Members may not use the workspace's API on this workspace");
   // The hub's API isn't theirs to pick: no Runs on row with nothing to choose.
-  expect(host.querySelector("[role='radio']")).toBeNull();
-  expect(host.querySelector("[data-reveal='claude.choice'], section[aria-label='Runs on']")).toBeNull();
-  expect(host.textContent).not.toContain("Runs on");
+  expect(dom.host.querySelector("[role='radio']")).toBeNull();
+  expect(dom.host.querySelector("[data-reveal='claude.choice'], section[aria-label='Runs on']")).toBeNull();
+  expect(dom.host.textContent).not.toContain("Runs on");
   await click(button("Connect subscription"));
-  expect(host.textContent).toContain("claude setup-token");
+  expect(dom.host.textContent).toContain("claude setup-token");
   await type("Token", TOKEN);
   await click(button("Connect and test"));
   expect(sealed).toEqual([{ account: "mine", token: TOKEN, boxes: [{ machineId: "devbox", boxPubKey: BOX }] }]);
   expect(sent("claude_account_test")).toEqual([{ account: "mine" }]);
   for (let i = 0; i < 2; i++) await settle();
-  expect(host.textContent).toContain("Sealed on devbox.");
-  expect(host.textContent).toContain("Worked on devbox");
-  expect(host.textContent).not.toContain(TOKEN);
-  expect([...host.querySelectorAll("input")].map((i) => i.value)).not.toContain(TOKEN);
+  expect(dom.host.textContent).toContain("Sealed on devbox.");
+  expect(dom.host.textContent).toContain("Worked on devbox");
+  expect(dom.host.textContent).not.toContain(TOKEN);
+  expect([...dom.host.querySelectorAll("input")].map((i) => i.value)).not.toContain(TOKEN);
 });
 
 it("switches between the subscription and the hub's key, and says what a failed Test said", async () => {
   await render(answer(connected));
-  expect(host.textContent).toContain("Your subscription.");
-  const segments = [...host.querySelectorAll<HTMLElement>("[role='group'][aria-label='Runs on'] button")];
+  expect(dom.host.textContent).toContain("Your subscription.");
+  const segments = [...dom.host.querySelectorAll<HTMLElement>("[role='group'][aria-label='Runs on'] button")];
   expect(segments.map((r) => r.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
   await click(segments[1] as HTMLElement);
   expect(sent("claude_choice_set")).toEqual([{ choice: "hub_api" }]);
   testAnswer = { test: { at: AT, machineId: "devbox", ok: false, error: "OAuth token has expired." } };
   await chooseFromRow("Claude", "Test");
   await settle();
-  expect(host.querySelector("[role='alert']")?.textContent).toContain("Failed on devbox");
-  expect(host.querySelector("[role='alert']")?.textContent).toContain("OAuth token has expired.");
+  expect(dom.host.querySelector("[role='alert']")?.textContent).toContain("Failed on devbox");
+  expect(dom.host.querySelector("[role='alert']")?.textContent).toContain("OAuth token has expired.");
 });
 
 it("disconnects the subscription once confirmed", async () => {
@@ -195,6 +180,6 @@ it("disconnects the subscription once confirmed", async () => {
 
 it("says a device key with no person has no account of its own", async () => {
   await render(answer(undefined));
-  expect(host.textContent).toContain("belongs to no person");
-  expect(host.querySelector("input")).toBeNull();
+  expect(dom.host.textContent).toContain("belongs to no person");
+  expect(dom.host.querySelector("input")).toBeNull();
 });

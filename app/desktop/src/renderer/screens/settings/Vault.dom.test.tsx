@@ -6,7 +6,6 @@
 // show or change says so; items set aside for the person have a section of their own, only when there are some; an
 // older hub's items are one list.
 import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { VaultItemSummary } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
@@ -17,6 +16,7 @@ import { UiProvider } from "../../ui";
 import { HubVault } from "./Vault";
 import { PaymentsSetting } from "./Payments";
 import { SettingsSheet } from "./SettingsSheet";
+import { click, domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -33,8 +33,6 @@ const oldCard: VaultItemSummary = { ...base, itemId: "V0000000000000000000000000
 const oldEnv: VaultItemSummary = { ...base, itemId: "V00000000000000000000000000000005", kind: "env", scope: "person", label: "OPENAI_KEY", envName: "OPENAI_KEY", meta: { source: { kind: "typed" }, secret: true } };
 const stripe: VaultItemSummary = { ...base, itemId: "V00000000000000000000000000000003", kind: "env", scope: "project", machineId: "devbox", projectId: "shop", label: "STRIPE_KEY", envName: "STRIPE_KEY", meta: { source: { kind: "typed" }, secret: true, fingerprint: "ab12cd34", bytes: 20 } };
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 let saves: VaultSaveRequest[];
 let reveals: VaultRevealRequest[];
@@ -71,19 +69,13 @@ beforeEach(() => {
       },
     },
   });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
   window.location.hash = "";
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 const render = async (hash: string, features: string[] = TEAM, page?: ReactNode, snapshot = true) => {
   window.location.hash = hash;
@@ -121,7 +113,7 @@ const render = async (hash: string, features: string[] = TEAM, page?: ReactNode,
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           {page ?? (
@@ -153,18 +145,11 @@ const button = (text: string, within: ParentNode = document.body) => {
   if (b === undefined) throw new Error(`no button ${text}`);
   return b;
 };
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
-};
-const rows = () => [...host.querySelectorAll("[role='list'][aria-label='Vault items'] [data-vault-row]")].map((r) => r.textContent);
-const panel = () => host.querySelector<HTMLElement>("[data-vault-item]");
+const rows = () => [...dom.host.querySelectorAll("[role='list'][aria-label='Vault items'] [data-vault-row]")].map((r) => r.textContent);
+const panel = () => dom.host.querySelector<HTMLElement>("[data-vault-item]");
 /** Opens a row's item, by its title. */
 const openRow = async (title: string) => {
-  const row = host.querySelector<HTMLElement>(`[data-vault-row][aria-label='${title}'] button`);
+  const row = dom.host.querySelector<HTMLElement>(`[data-vault-row][aria-label='${title}'] button`);
   if (row === null) throw new Error(`no row ${title}`);
   await click(row);
 };
@@ -185,21 +170,19 @@ const fieldByLabel = (label: string): HTMLInputElement | HTMLTextAreaElement => 
 
 it("shows no Vault row on a hub that doesn't serve it, and one under You where it does", async () => {
   await render("#/settings/vault", []);
-  expect([...host.querySelectorAll("nav button")].map((b) => b.textContent)).not.toContain("Vault");
-  expect(host.textContent).toContain("This workspace has no vault yet.");
-  act(() => root.unmount());
-  root = createRoot(host);
+  expect([...dom.host.querySelectorAll("nav button")].map((b) => b.textContent)).not.toContain("Vault");
+  expect(dom.host.textContent).toContain("This workspace has no vault yet.");
+  dom.remount();
   await render("#/settings/vault");
-  expect([...host.querySelectorAll("nav button")].map((b) => b.textContent)).toContain("Vault");
+  expect([...dom.host.querySelectorAll("nav button")].map((b) => b.textContent)).toContain("Vault");
 });
 
 it("lists the team's logins, cards and addresses with no tag, and the bot's variables on its own tab", async () => {
   await render("#/settings/vault");
   expect(rows()).toEqual(["Amazonamazon.com", "Workspace VisaVisa ••4242"]);
-  expect(host.textContent).not.toContain("Everyone");
-  expect(host.querySelector("[data-vault-set-aside]")).toBeNull();
-  act(() => root.unmount());
-  root = createRoot(host);
+  expect(dom.host.textContent).not.toContain("Everyone");
+  expect(dom.host.querySelector("[data-vault-set-aside]")).toBeNull();
+  dom.remount();
   calls = [];
   await render("#/settings/project-vault?for=devbox/shop");
   expect(rows()).toEqual(["STRIPE_KEYSecret"]);
@@ -212,7 +195,7 @@ it("shows an item's fields as dots until Show, through main, and hides them when
   expect(panel()?.textContent).toContain("••••••••");
   expect(panel()?.textContent).toContain("Filled");
   expect(panel()?.textContent).not.toContain(CANARY);
-  await click(button("Show", panel() ?? host));
+  await click(button("Show", panel() ?? dom.host));
   expect(reveals).toEqual([{ itemId: amazon.itemId, label: "Amazon", fields: ["username", "password", "totp", "notes"] }]);
   expect(panel()?.textContent).toContain(CANARY);
   await act(async () => {
@@ -221,7 +204,7 @@ it("shows an item's fields as dots until Show, through main, and hides them when
   });
   expect(panel()?.textContent).not.toContain(CANARY);
   // Copy goes through main, which keeps the value from the page.
-  await click(button("Copy the password", panel() ?? host));
+  await click(button("Copy the password", panel() ?? dom.host));
   expect(copies).toEqual([{ itemId: amazon.itemId, label: "Amazon's password", field: "password" }]);
   expect(JSON.stringify(calls)).not.toContain(CANARY);
 });
@@ -255,8 +238,7 @@ const openPlus = async () => {
 it("adds logins, cards, addresses or a 1Password import on the Vault page, and variables or a .env on a bot's", async () => {
   await render("#/settings/vault");
   expect((await openPlus()).map((m) => m.textContent)).toEqual(["Login", "Card", "Address", "Import from 1Password…"]);
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   await render("#/settings/project-vault?for=devbox/shop");
   expect((await openPlus()).map((m) => m.textContent)).toEqual(["Variable", "Paste .env…"]);
 });
@@ -264,9 +246,9 @@ it("adds logins, cards, addresses or a 1Password import on the Vault page, and v
 it("gives an empty list its own add beside its words, never a pointer to the plus", async () => {
   team = [];
   await render("#/settings/vault");
-  const note = host.querySelector<HTMLElement>("[role='list'][aria-label='Vault items']");
+  const note = dom.host.querySelector<HTMLElement>("[role='list'][aria-label='Vault items']");
   expect(note?.textContent).toContain("Nothing in the vault yet");
-  expect(host.textContent).not.toContain("with +");
+  expect(dom.host.textContent).not.toContain("with +");
   const add = [...(note?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === "Add to the vault");
   if (add === undefined) throw new Error("no add in the empty list");
   await act(async () => {
@@ -290,7 +272,6 @@ it("adds a login by handing its typed fields to main to seal, never to the hub, 
   expect(JSON.stringify(calls)).not.toContain(CANARY);
 });
 
-
 it("brings a refused login's problem into view: a long form's foot can't hide why Add did nothing", async () => {
   const shown: Element[] = [];
   vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
@@ -312,20 +293,20 @@ it("brings a refused login's problem into view: a long form's foot can't hide wh
 it("names a picked vault card the list doesn't have by its label, never its raw vault: id", async () => {
   card = { ref: "vault:V00000000000000000000000000000077", label: "Old Visa", brand: "visa", last4: "1111" };
   await render("#/settings/projects?for=devbox/shop", TEAM, <PaymentsSetting projectRef={{ machineId: "devbox", projectId: "shop" }} />);
-  expect(host.textContent).toContain("Pays with Old Visa");
+  expect(dom.host.textContent).toContain("Pays with Old Visa");
   await click(button("Change…"));
-  const picker = host.querySelector<HTMLElement>("[role='combobox']");
+  const picker = dom.host.querySelector<HTMLElement>("[role='combobox']");
   expect(picker?.textContent).toContain("Old Visa");
-  expect(host.textContent).not.toContain("vault:V");
+  expect(dom.host.textContent).not.toContain("vault:V");
 });
 
 it("picks the bot's card from the vault cards its work can use, kept as vault:<id>", async () => {
   await render("#/settings/projects?for=devbox/shop", TEAM, <PaymentsSetting projectRef={{ machineId: "devbox", projectId: "shop" }} />);
-  expect(host.textContent).toContain("from the vault");
+  expect(dom.host.textContent).toContain("from the vault");
   await click(button("Pick a card…"));
   expect(calls.filter((c) => c.tool === "vault_list").map((c) => c.input)).toEqual([{ machineId: "devbox", projectId: "shop", kind: "card", usable: true }]);
   expect(calls.some((c) => c.tool === "onepassword_cards")).toBe(false);
-  const picker = host.querySelector<HTMLElement>("[role='combobox']");
+  const picker = dom.host.querySelector<HTMLElement>("[role='combobox']");
   if (picker === null) throw new Error("no card picker");
   await act(async () => {
     picker.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
@@ -338,14 +319,14 @@ it("picks the bot's card from the vault cards its work can use, kept as vault:<i
   if (team === undefined) throw new Error("no option");
   await click(team);
   expect(calls.filter((c) => c.tool === "project_card_set").map((c) => c.input)).toEqual([{ machineId: "devbox", projectId: "shop", card: `vault:${teamCard.itemId}` }]);
-  expect(host.textContent).toContain("Pays with Workspace Visa");
+  expect(dom.host.textContent).toContain("Pays with Workspace Visa");
 });
 
 it("shows the items set aside for the person under the list, each to move or delete", async () => {
   team = [amazon, teamCard, oldCard, oldEnv];
   await render("#/settings/vault");
   expect(rows()).toEqual(["Amazonamazon.com", "Workspace VisaVisa ••4242"]);
-  const aside = host.querySelector<HTMLElement>("[data-vault-set-aside]");
+  const aside = dom.host.querySelector<HTMLElement>("[data-vault-set-aside]");
   if (aside === null) throw new Error("no set-aside section");
   expect(aside.textContent).toContain("Yours from before the workspace vault. Nothing uses them until you move them.");
   expect([...aside.querySelectorAll("[data-vault-row]")].map((r) => r.getAttribute("aria-label"))).toEqual(["Sam's Amex", "OPENAI_KEY"]);
@@ -376,14 +357,14 @@ it("lists an older hub's items as one list, the person's own among them, with no
   team = [amazon, teamCard, oldCard];
   await render("#/settings/vault", ["vault"]);
   expect(rows()).toEqual(["Amazonamazon.com", "Sam's AmexAmex ••0005", "Workspace VisaVisa ••4242"]);
-  expect(host.querySelector("[data-vault-set-aside]")).toBeNull();
+  expect(dom.host.querySelector("[data-vault-set-aside]")).toBeNull();
 });
 
 it("keeps only the vault key on Hub › Bot defaults › Vault", async () => {
   await render("#/settings/hub/vault", TEAM, <HubVault />);
-  expect(host.querySelector("[data-screen='settings.hub.vault']")).not.toBeNull();
-  expect(host.textContent).toContain("Recovery code");
-  expect(host.textContent).toContain("Rotate the key");
-  expect(host.querySelector("[aria-label='Vault items']")).toBeNull();
+  expect(dom.host.querySelector("[data-screen='settings.hub.vault']")).not.toBeNull();
+  expect(dom.host.textContent).toContain("Recovery code");
+  expect(dom.host.textContent).toContain("Rotate the key");
+  expect(dom.host.querySelector("[aria-label='Vault items']")).toBeNull();
   expect(calls.some((c) => c.tool === "vault_list")).toBe(false);
 });

@@ -4,7 +4,6 @@
 // into the chat's other pictures. A click zooms in and fits again, as + and 0 do; Copy copies it. A clip still plays
 // where it is.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatItem } from "../../src/data/chat";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
@@ -16,6 +15,7 @@ import { MessageView } from "./Bubble";
 import { held, zoomAbout } from "./ImageViewer";
 import { ChatShotsContext } from "./viewing";
 import { chatShots } from "./shots";
+import { domRoot } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -27,8 +27,6 @@ const FILES: Record<string, { name: string; mime: string }> = {
   F4: { name: "cart.png", mime: "image/png" },
 };
 
-let host: HTMLDivElement;
-let root: Root;
 const actions: BubbleActions = { project: PROJECT, send: () => undefined, reply: () => undefined, show: () => undefined };
 
 /** Whether an observed image is on screen: an image is read only once its row has been. */
@@ -47,15 +45,11 @@ beforeEach(() => {
   reads.length = 0;
   vi.stubGlobal("fleetd", { platform: "linux", fixture: null });
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   vi.unstubAllGlobals();
 });
+const dom = domRoot();
 
 let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
 const reads: string[] = [];
@@ -74,7 +68,7 @@ const HUB: HubApi = {
 
 const mount = async (i: ChatItem) => {
   act(() =>
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(HUB)}>
         <TooltipProvider>
           <BubbleActionsContext.Provider value={actions}>
@@ -136,7 +130,7 @@ const mine: ChatItem = {
 
 const viewer = () => document.querySelector<HTMLElement>("[data-viewer]");
 const open = async (label: string) => {
-  const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const button = dom.host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   expect(button).not.toBeNull();
   act(() => button?.click());
   await settle();
@@ -163,7 +157,7 @@ it("opens an image block large with its caption, and Esc closes it", async () =>
 
 it("leaves a clip playing where it is", async () => {
   await mount(lead);
-  const clip = host.querySelector('[data-block="clip"]');
+  const clip = dom.host.querySelector('[data-block="clip"]');
   expect(clip?.querySelector("video")).not.toBeNull();
   expect(clip?.querySelector("button")).toBeNull();
 });
@@ -202,7 +196,7 @@ it("closes with a click beside the image or the X, not on the image", async () =
 
 /** An image you sent finishing its load at `width` × `height` pixels. */
 const loaded = (name: string, width: number, height: number) => {
-  const img = host.querySelector<HTMLImageElement>(`[data-mine] img[alt="${name}"]`);
+  const img = dom.host.querySelector<HTMLImageElement>(`[data-mine] img[alt="${name}"]`);
   expect(img).not.toBeNull();
   if (img === null) return img;
   Object.defineProperty(img, "naturalWidth", { value: width, configurable: true });
@@ -216,7 +210,7 @@ const loaded = (name: string, width: number, height: number) => {
 it("sizes the images you sent in points within the box, on your side, whatever their pixels", async () => {
   await mount(mine);
   // In your message, after your words: the stack sits in your side's corner, as the bubble does.
-  const message = host.querySelector("[data-mine]");
+  const message = dom.host.querySelector("[data-mine]");
   expect(message?.lastElementChild?.querySelector('img[alt="cart.png"]')).not.toBeNull();
   // A wide screenshot, a tall one, and a small one: each its own size, never a share of the column.
   const wide = loaded("checkout.png", 2880, 900);
@@ -231,8 +225,8 @@ it("reads an image only once its row has been on screen: the chat mounts rows it
   onScreen = false;
   await mount(mine);
   expect(reads).toEqual([]);
-  expect(host.querySelector("img")).toBeNull();
-  expect(host.textContent).toContain("checkout.png");
+  expect(dom.host.querySelector("img")).toBeNull();
+  expect(dom.host.textContent).toContain("checkout.png");
 });
 
 it("shows a lead's block that didn't fit as a small chip, never its JSON", async () => {
@@ -246,12 +240,12 @@ it("shows a lead's block that didn't fit as a small chip, never its JSON", async
   };
   await mount(broken);
   await settle();
-  expect(host.textContent).toContain("The week:");
-  expect(host.textContent).toContain("Couldn't show this");
-  expect(host.textContent).not.toContain('"kind"');
-  expect(host.querySelectorAll("[data-unshown]")).toHaveLength(1);
+  expect(dom.host.textContent).toContain("The week:");
+  expect(dom.host.textContent).toContain("Couldn't show this");
+  expect(dom.host.textContent).not.toContain('"kind"');
+  expect(dom.host.querySelectorAll("[data-unshown]")).toHaveLength(1);
   // Alone in its part, the chip has no bubble around it.
-  expect(host.querySelector('[data-part="1"]')?.className).not.toMatch(/bubble/i);
+  expect(dom.host.querySelector('[data-part="1"]')?.className).not.toMatch(/bubble/i);
 });
 
 it("never shows the chip while a lead's reply streams in: its block may still be arriving", async () => {
@@ -260,22 +254,22 @@ it("never shows the chip while a lead's reply streams in: its block may still be
   const { parts: _, ...message } = lead.message;
   const streaming: ChatItem = { ...lead, text, state: "streaming", message: { ...message, text, state: "streaming" } };
   await mount(streaming);
-  expect(host.querySelector("[data-unshown]")).toBeNull();
-  expect(host.textContent).not.toContain('"kind"');
+  expect(dom.host.querySelector("[data-unshown]")).toBeNull();
+  expect(dom.host.textContent).not.toContain('"kind"');
 });
 
 it("shows a fleetd-block fence in your own message as the code you wrote, never the chip", async () => {
   const text = 'try this:\n\n```fleetd-block\n{"v":1,"kind":"ask","question":"Ship?"}\n```';
   await mount({ ...mine, text, attachments: [] });
-  expect(host.querySelector("[data-unshown]")).toBeNull();
-  expect(host.textContent).toContain('"kind":"ask"');
+  expect(dom.host.querySelector("[data-unshown]")).toBeNull();
+  expect(dom.host.textContent).toContain('"kind":"ask"');
 });
 
 it("steps on past the message into the chat's other pictures", async () => {
   const both = [lead, mine];
   const shots = chatShots(both);
   act(() =>
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(HUB)}>
         <TooltipProvider>
           <BubbleActionsContext.Provider value={actions}>

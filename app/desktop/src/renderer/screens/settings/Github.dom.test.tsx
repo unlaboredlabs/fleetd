@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GithubAccount, GithubApp } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
@@ -9,6 +8,7 @@ import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { GithubSettings } from "./Github";
 import { chooseFromRow } from "./rowMenu.testing";
+import { domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -28,8 +28,6 @@ const app: GithubApp = {
 };
 const sam: GithubAccount = { login: "sam-rivera", userId: 583231, connectedAt: AT };
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: string[];
 let hasApp: boolean;
 let cloud: boolean;
@@ -38,9 +36,6 @@ let connects: number;
 let connectAnswer: CallOutcome;
 
 beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
   calls = [];
   hasApp = true;
   cloud = false;
@@ -60,13 +55,10 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 const answer = (tool: string): CallOutcome => {
   calls.push(tool);
@@ -101,7 +93,7 @@ const render = async () => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <Hub />

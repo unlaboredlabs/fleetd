@@ -17,8 +17,6 @@ import { type LeadCall, type LeadCaller, leadCalls } from "../lead_calls/index.t
 import { dir, readPiece, safeName, store } from "./attachments.ts";
 import { fits, isImage, ofImage } from "./mime.ts";
 
-export const OPS = ["chat_file", "attachment_read"] as const;
-
 export function registerLeadCalls(hub: Hub): void {
   leadCalls(hub).register("chat_file", (caller, call) => chatFile(hub, caller, call));
   // The other way: a file of the project (or of another bot it may read), a piece at a time, for the agent's own agent-mcp to save where it runs.

@@ -194,7 +194,7 @@ test("the guest's capture: each tailnet connection through the node, tailnet nam
         const q = query("devbox.tail1234.ts.net", 28, 0x0707);
         c.write(Buffer.concat([Buffer.from([q.length >> 8, q.length & 255]), q]));
       });
-      c.on("data", (d) => (c.destroy(), resolve(new Uint8Array(d.subarray(2)))));
+      c.on("data", (d) => (c.destroy(), resolve(new Uint8Array((d as Buffer).subarray(2)))));
     }),
     5_000,
     "a TCP answer",

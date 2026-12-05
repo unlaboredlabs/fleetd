@@ -1,8 +1,7 @@
 // @vitest-environment happy-dom
 // An empty chat asks what the lead should do in the project, with its starters. Every project's panel has the same sections, Asked work under Plan and Skills of its own.
 import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { FleetStatus } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
@@ -13,6 +12,7 @@ import { ChatScreen } from ".";
 import { NO_REPO_STARTERS, STARTERS } from "./EmptyChat";
 import { ProjectPanel } from "../panel/ProjectPanel";
 import { forgetViews } from "../panel/Sections";
+import { domRoot } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
@@ -41,18 +41,10 @@ const snapshot: HubFrame = {
   } satisfies FleetStatus,
 };
 
-let host: HTMLDivElement;
-let root: Root;
 beforeEach(() => {
   forgetViews();
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-});
+const dom = domRoot();
 
 const mount = async (ui: ReactNode, features?: string[], open: string = "devbox/ada") => {
   let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
@@ -71,7 +63,7 @@ const mount = async (ui: ReactNode, features?: string[], open: string = "devbox/
   // The shell opens the chat it shows.
   layer.chat.open(open);
   act(() => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={layer}>{ui}</DataProvider>
       </UiProvider>,
@@ -86,28 +78,27 @@ const mount = async (ui: ReactNode, features?: string[], open: string = "devbox/
 
 it("asks what the lead should do in the bot, with its starters", async () => {
   await mount(<ChatScreen project={SHOP} />, undefined, "devbox/shop");
-  expect(host.querySelector("h2")?.textContent).toBe("What should the lead do in shop?");
-  const starters = [...host.querySelectorAll("[data-entry=empty] button")].map((b) => b.textContent);
+  expect(dom.host.querySelector("h2")?.textContent).toBe("What should the lead do in shop?");
+  const starters = [...dom.host.querySelectorAll("[data-entry=empty] button")].map((b) => b.textContent);
   expect(starters).toEqual([...STARTERS]);
 });
 
 it("offers a bot with no repo no CI or code starters", async () => {
   await mount(<ChatScreen project={ADA} />);
-  const starters = [...host.querySelectorAll("[data-entry=empty] button")].map((b) => b.textContent);
+  const starters = [...dom.host.querySelectorAll("[data-entry=empty] button")].map((b) => b.textContent);
   expect(starters).toEqual([...NO_REPO_STARTERS]);
   expect(starters.join(" ")).not.toMatch(/CI|code/u);
 });
 
-const tabs = () => [...host.querySelectorAll("[data-section]")].map((t) => t.getAttribute("data-section"));
+const tabs = () => [...dom.host.querySelectorAll("[data-section]")].map((t) => t.getAttribute("data-section"));
 
 it("gives every bot the same sections, Asked work under Plan", async () => {
   await mount(<ProjectPanel project={ADA} view={{ tab: "asked" }} onWide={() => undefined} />);
   expect(tabs()).toEqual(["agents", "shipping", "plan", "history"]);
-  expect(host.querySelector("[aria-selected=true][data-section]")?.getAttribute("data-section")).toBe("plan");
+  expect(dom.host.querySelector("[aria-selected=true][data-section]")?.getAttribute("data-section")).toBe("plan");
   // One row of tabs: the asked work is a group of Plan's list, not a tab under it.
-  expect(host.querySelectorAll("[data-tab]")).toHaveLength(0);
-  act(() => root.unmount());
-  root = createRoot(host);
+  expect(dom.host.querySelectorAll("[data-tab]")).toHaveLength(0);
+  dom.remount();
   await mount(<ProjectPanel project={SHOP} view={{ tab: "checklist" }} onWide={() => undefined} />, undefined, "devbox/shop");
   expect(tabs()).toEqual(["agents", "shipping", "plan", "history"]);
 });

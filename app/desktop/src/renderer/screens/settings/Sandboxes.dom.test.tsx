@@ -5,7 +5,6 @@
 // start with why and its fix (Try again), a refused key (Test again). What runs where is two rows: Linux machine, a pick once
 // there is more than one place, and Mac machine. A hub too old for sandbox_get shows no provider.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Machine, ProviderTrouble, SandboxProviderState, SandboxState, SlotState } from "../../../shared/contracts";
 import type { HubError, HubFrame } from "../../../shared/hub";
@@ -14,6 +13,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { ProvidersGroup, WhatRunsWhere } from "./Places";
+import { domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -29,17 +29,12 @@ const off: SandboxState = { boxPubKey: BOX, placing: false, providers: [offRow("
 const withRow = (s: SandboxState, row: SandboxProviderState): SandboxState => ({ ...s, providers: s.providers.map((p) => (p.provider === row.provider ? row : p)) });
 const boatOn = withRow(off, { provider: "boat", connected: true, limit: 5, check: { ok: true, at: AT } });
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 let sealed: SandboxKeyRequest[];
 let state: SandboxState | HubError;
 let testAnswer: SandboxState;
 
 beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
   calls = [];
   sealed = [];
   state = off;
@@ -57,12 +52,9 @@ beforeEach(() => {
   };
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 /** The hub's machines and slot board in its snapshot: its runner, and the live count and trouble. */
 let snap: { machines: Machine[]; slots: SlotState } = { machines: [], slots: { cap: 12, used: 0, queued: 0, perProject: [] } };
@@ -95,7 +87,7 @@ const render = async () => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <ProvidersGroup />
@@ -113,9 +105,9 @@ const render = async () => {
   await settle();
 };
 
-const row = (p: string) => host.querySelector<HTMLElement>(`[data-sandbox="${p}"]`);
-const within = (el: HTMLElement | null): ParentNode => el ?? host;
-const button = (name: string, where: ParentNode = host) => [...where.querySelectorAll("button")].find((b) => b.textContent === name);
+const row = (p: string) => dom.host.querySelector<HTMLElement>(`[data-sandbox="${p}"]`);
+const within = (el: HTMLElement | null): ParentNode => el ?? dom.host;
+const button = (name: string, where: ParentNode = dom.host) => [...where.querySelectorAll("button")].find((b) => b.textContent === name);
 const click = async (b: HTMLElement | undefined) => {
   if (b === undefined) throw new Error("no such button");
   await act(async () => {
@@ -138,7 +130,7 @@ const fromMenu = async (p: string, label: string) => {
   await click(item);
 };
 const typeInto = async (label: string, text: string) => {
-  const input = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  const input = dom.host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
   if (input === null) throw new Error(`no field ${label}`);
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, text);
@@ -147,30 +139,30 @@ const typeInto = async (label: string, text: string) => {
   });
 };
 
-const where = (kind: string) => host.querySelector<HTMLElement>(`[data-where-kind='${kind}']`);
+const where = (kind: string) => dom.host.querySelector<HTMLElement>(`[data-where-kind='${kind}']`);
 
 it("lists boat.dev with what it runs and Connect, and no stale line about agents not running there", async () => {
   await render();
-  const rows = [...host.querySelectorAll<HTMLElement>("[data-sandbox]")].map((r) => r.getAttribute("data-sandbox"));
+  const rows = [...dom.host.querySelectorAll<HTMLElement>("[data-sandbox]")].map((r) => r.getAttribute("data-sandbox"));
   expect(rows).toEqual(["boat"]);
   expect(row("boat")?.textContent).toContain("fleetd's computersAgents · Browser · Linux desktop · Android");
   expect(row("boat")?.querySelector("[role='alert'], [role='status']:not(:empty)")).toBeNull();
   expect(row("boat")?.querySelector("[data-mark='off']")).not.toBeNull();
   expect(button("Connect", within(row("boat")))).toBeDefined();
-  expect(host.textContent).not.toContain("Agents don't run in hosted sandboxes yet");
+  expect(dom.host.textContent).not.toContain("Agents don't run in hosted sandboxes yet");
 });
 
 it("connects boat.dev through a sealed field whose key goes to main only, then says it is ready", async () => {
   await render();
   await click(button("Connect", within(row("boat"))));
-  expect(host.querySelector("input[aria-label=\"fleetd's computers API key\"]")?.hasAttribute("data-secret")).toBe(true);
-  expect(host.querySelector("input[aria-label*='domain']")).toBeNull();
+  expect(dom.host.querySelector("input[aria-label=\"fleetd's computers API key\"]")?.hasAttribute("data-secret")).toBe(true);
+  expect(dom.host.querySelector("input[aria-label*='domain']")).toBeNull();
   expect(button("Connect", within(row("boat")))?.disabled).toBe(true);
   await typeInto("fleetd's computers API key", `  ${KEY}\n`);
   await click(button("Connect", within(row("boat"))));
   expect(sealed).toEqual([{ boxPubKey: BOX, provider: "boat", key: KEY }]);
   expect(JSON.stringify(calls)).not.toContain(KEY);
-  expect(host.textContent).not.toContain(KEY);
+  expect(dom.host.textContent).not.toContain(KEY);
   expect(row("boat")?.getAttribute("data-sandbox-state")).toBe("connected");
   expect(words()).toBe("Ready · 0 of 5 running");
   expect(row("boat")?.querySelector("[data-mark='ready']")).not.toBeNull();
@@ -242,7 +234,7 @@ it("needs a Claude account, with Connect on the line", async () => {
   expect(row("boat")?.querySelector("[data-mark='needs']")).not.toBeNull();
   expect(button("Connect", line() ?? undefined)).toBeDefined();
   // The separate notice above the providers is gone: the row says it.
-  expect(host.querySelector("[data-hosted-account]")).toBeNull();
+  expect(dom.host.querySelector("[data-hosted-account]")).toBeNull();
 });
 
 it("a refusal turns it red with the reason and its fix, and Try again asks again", async () => {
@@ -264,9 +256,8 @@ it("What runs where is two rows: the Linux machine a pick once boat.dev is conne
   expect(where("linux")?.querySelector("[data-where-value]")?.textContent).toBe("Your machines");
   expect(where("linux")?.querySelector("button[role='combobox']")).toBeNull();
   expect(where("mac")?.querySelector("[data-where-value]")?.textContent).toBe("Your machines");
-  expect(host.querySelectorAll("[data-where-kind]").length).toBe(2);
-  act(() => root.unmount());
-  root = createRoot(host);
+  expect(dom.host.querySelectorAll("[data-where-kind]").length).toBe(2);
+  dom.remount();
   state = { ...withRow(off, { provider: "boat", connected: true, limit: 20 }), linux: "boat" };
   await render();
   expect(row("boat")?.querySelector("button[role='combobox']")?.textContent).toContain("20 at once");
@@ -279,6 +270,6 @@ it("shows no sandbox provider on a hub too old for them, and the Linux machine a
   state = { code: "not_found", message: "unknown tool sandbox_get" };
   await render();
   expect(where("linux")?.querySelector("[data-where-value]")?.textContent).toBe("Your machines");
-  expect(host.querySelector("[data-sandbox]")).toBeNull();
-  expect(host.querySelector("[role='alert']")).toBeNull();
+  expect(dom.host.querySelector("[data-sandbox]")).toBeNull();
+  expect(dom.host.querySelector("[role='alert']")).toBeNull();
 });

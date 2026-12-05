@@ -455,7 +455,6 @@ export const VAULT_LABEL_MAX = 120;
 
 /** How long a revealed value stays on screen, and the clipboard keeps a copied one (main/vault.ts empties it). */
 export const REVEAL_MS = 30_000;
-export const CLIPBOARD_MS = 60_000;
 
 // ——— Activity ———
 

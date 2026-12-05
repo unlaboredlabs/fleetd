@@ -7,7 +7,7 @@ import { describe, setupLine } from "../../node/runner/claude/describe.ts";
 import { ClaudeAccountStore } from "../../hub/claude_accounts/index.ts";
 import type { HubDb } from "../../hub/store/db.ts";
 import { HubStore } from "../../hub/store/hub_store.ts";
-import { type GitIdentity, homeDir, isNoreply, type MachineRecord, parseGitIdentity, readSetup, resolveHome } from "../common.ts";
+import { type GitIdentity, homeDir, isNoreply, type MachineRecord, parseGitIdentity, readSetup } from "../common.ts";
 import { mint } from "../pair.ts";
 import { terminal } from "../tty.ts";
 import { listKeys, openHub } from "../store.ts";
@@ -29,7 +29,7 @@ import { addProject, connect, hubHasTool, run as runDoctor, show as showChecks, 
 import { installHub } from "./index.ts";
 import { type Added, add as addMachine, candidates, Stop } from "./machine.ts";
 import { CLAUDE_INSTALL, claudeVerdict, verdictFix, verdictProblem } from "./machine_plan.ts";
-import { capture, currentExe, probeListen, release } from "./shared.ts";
+import { capture, probeListen, release } from "./shared.ts";
 import { runLocal } from "./ssh.ts";
 import { isFailure } from "./steps.ts";
 import { q } from "./units.ts";
@@ -117,42 +117,6 @@ function appHint(): [boolean, string] {
     if (statSync(join(data, "fleetd/app/fleetd-desktop.AppImage")).isFile()) return [true, "open fleetd from your app menu"];
   } catch {}
   return [false, `${INSTALLER} -s -- --app`];
-}
-
-/** On a desktop with the fleetd app: "Continue in the desktop app" opens its onboarding (`fleetd://setup`). */
-export async function offerApp(ui: Ui, list: Checklist): Promise<number | undefined> {
-  const [installed] = appHint();
-  if (!ui.interactive || !installed || !hasDisplay()) return undefined;
-  const inApp = await ui.select(
-    list,
-    "Where would you like to set up?",
-    [
-      [false, "Here in the terminal", ""],
-      [true, "Continue in the desktop app", "the fleetd app walks you through it"],
-    ],
-    false,
-  );
-  if (!inApp) return undefined;
-  let cli = "fleetd";
-  try {
-    cli = currentExe();
-  } catch {}
-  const enc = (t: string) =>
-    encodeURIComponent(t)
-      .replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
-      .replace(/%20/g, "+");
-  const link = `fleetd://setup?v=1&cli=${enc(cli)}&home=${enc(resolveHome())}`;
-  const opener = process.platform === "darwin" ? "open" : "xdg-open";
-  let opened = false;
-  try {
-    opened = Bun.spawnSync([opener, link], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
-  } catch {}
-  if (opened) {
-    list.outro([], "Opened the fleetd app; it takes it from here.");
-    return 0;
-  }
-  list.failed("desktop app", "did not open", `${opener} '${link}'`);
-  return undefined;
 }
 
 type Summary = { hub?: string; workers: string[]; project?: string; pairing?: string; opened?: boolean };

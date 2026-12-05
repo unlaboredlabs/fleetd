@@ -1,5 +1,5 @@
-// The rules for a bot's files that a hosted box shares with the node (fleetd/box/file_rules, fleetd/box/chat_file) are
-// the ones the node's own modules use, not copies of them.
+// The rules for a bot's files that need no disk (file_rules.ts, chat_file.ts) are the ones the node's own modules use,
+// not copies of them.
 import { expect, test } from "bun:test";
 import * as chat from "../../src/node/actions/chat_file.ts";
 import * as image from "../../src/node/actions/image.ts";

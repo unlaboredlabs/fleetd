@@ -11,8 +11,6 @@ export const LEGAL_PAGES = [
   { id: "support", title: "Support", url: "https://fleetd.sh/support" },
 ] as const;
 
-export type LegalPage = (typeof LEGAL_PAGES)[number];
-
 /**
  * What paying agrees to, under Billing: Stripe's own pages link its terms, not fleetd's, so Billing does (the money
  * sweep's, W890).

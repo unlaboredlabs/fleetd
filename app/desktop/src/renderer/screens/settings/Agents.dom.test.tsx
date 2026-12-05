@@ -2,7 +2,6 @@
 // A project's Max agents: whether it is its own or the default, the way back to the default, and an Undo that goes
 // back to the default it left rather than setting the number the default was then.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SlotState } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
@@ -10,6 +9,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { AgentsPanel } from "./Agents";
+import { domRoot } from "../dom.test-util";
 
 // An admin's app: a bot's max agents is theirs to change (a member's is BotAdmin.dom.test.tsx's).
 vi.mock("./botAdmin", () => ({ BOT_ADMIN_ONLY: "Only admins can change this.", useBotLocked: () => false }));
@@ -33,23 +33,17 @@ const slots: SlotState = {
   ],
 };
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: { tool: string; input: unknown }[];
 
 beforeEach(() => {
   vi.stubGlobal("fleetd", { platform: "linux", fixture: null });
   calls = [];
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+const dom = domRoot();
 
 const render = async (projectRef: typeof storefront) => {
   let listener: (frame: HubFrame) => void = () => undefined;
@@ -64,7 +58,7 @@ const render = async (projectRef: typeof storefront) => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <AgentsPanel projectRef={projectRef} slots={slots} />
@@ -80,7 +74,7 @@ const render = async (projectRef: typeof storefront) => {
 };
 
 const button = (text: string) => {
-  const b = [...host.querySelectorAll("button")].find((x) => x.textContent.trim() === text);
+  const b = [...dom.host.querySelectorAll("button")].find((x) => x.textContent.trim() === text);
   if (b === undefined) throw new Error(`no button ${text}`);
   return b;
 };
@@ -92,18 +86,18 @@ const click = (el: HTMLElement) =>
 
 it("says a bot's own max is its own, and goes back to the default", async () => {
   await render(storefront);
-  expect(host.textContent).toContain("Set for this bot. The default is 12.");
+  expect(dom.host.textContent).toContain("Set for this bot. The default is 12.");
   await click(button("Use the default"));
   expect(calls).toEqual([{ tool: "cap_set", input: { project: { projectRef: storefront, followDefault: true } } }]);
-  expect(host.textContent).toContain("Max agents, the default: 12, was 6.");
+  expect(dom.host.textContent).toContain("Max agents, the default: 12, was 6.");
 });
 
 it("goes back to the default on Undo of a change from it", async () => {
   vi.useFakeTimers();
   await render(billing);
-  expect(host.textContent).toContain("Follows the default: the workspace's fleet cap.");
-  expect([...host.querySelectorAll("button")].some((b) => b.textContent.trim() === "Use the default")).toBe(false);
-  const thumb = host.querySelector<HTMLElement>("[role='slider']");
+  expect(dom.host.textContent).toContain("Follows the default: the workspace's fleet cap.");
+  expect([...dom.host.querySelectorAll("button")].some((b) => b.textContent.trim() === "Use the default")).toBe(false);
+  const thumb = dom.host.querySelector<HTMLElement>("[role='slider']");
   if (thumb === null) throw new Error("no slider");
   await act(async () => {
     thumb.focus();

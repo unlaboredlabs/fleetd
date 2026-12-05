@@ -3,7 +3,6 @@
 // someone, with the command that fixes it; how many it hosts at once and when an idle one ends (said, not picked); and
 // the hub's recording retention, in days only.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MachineRolesEntry } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
@@ -12,6 +11,7 @@ import { DataProvider, useToolQuery } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { resetServes } from "../admin/role";
 import { MachineScreens, Recordings } from "./Screens";
+import { domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -72,8 +72,6 @@ function Pages() {
   );
 }
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 /** What machine_roles answers now. */
 let listed: MachineRolesEntry[];
@@ -83,9 +81,6 @@ let withRetention: boolean;
 let leftOut: string[] | undefined;
 
 beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
   calls = [];
   listed = [devbox, mac1, lab, agentsOnly];
   withRetention = true;
@@ -93,12 +88,9 @@ beforeEach(() => {
   resetServes();
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 const render = async () => {
   let listener: (frame: HubFrame) => void = () => undefined;
@@ -119,7 +111,7 @@ const render = async () => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <Pages />
@@ -136,14 +128,14 @@ const render = async () => {
   await settle();
 };
 
-const row = (m: string) => host.querySelector<HTMLElement>(`[data-screens="${m}"]`);
+const row = (m: string) => dom.host.querySelector<HTMLElement>(`[data-screens="${m}"]`);
 const needs = (within: HTMLElement | null) => [...(within?.querySelectorAll<HTMLElement>("[data-screens-needs]") ?? [])].map((r) => r.dataset.screensNeeds);
 
 it("lists each machine that hosts screens with no switch per kind, and nothing more while none needs someone", async () => {
   await render();
   expect(row("builder")).toBeNull();
   const box = row("devbox");
-  expect(host.querySelector('button[role="switch"]')).toBeNull();
+  expect(dom.host.querySelector('button[role="switch"]')).toBeNull();
   // Ready, installing, or a kind it can't run at all (the agents' Mac on Linux): nothing at rest.
   expect(needs(box)).toEqual([]);
   for (const word of ["Browser", "Android", "Linux desktop", "Agents’ Mac", "Not known yet", "Ready"]) expect(box?.textContent).not.toContain(word);
@@ -156,24 +148,23 @@ it("lists each machine that hosts screens with no switch per kind, and nothing m
   expect(box?.textContent).toContain("An idle screen ends after 30 minutes.");
   expect(box?.querySelector("[aria-label^='Idle timeout']")).toBeNull();
   // Recordings keep only a number of days; the size limit stays the hub's safety net.
-  expect(host.querySelector("[data-screens-retention]")?.textContent).toContain("30 days");
+  expect(dom.host.querySelector("[data-screens-retention]")?.textContent).toContain("30 days");
   // It lines up with What runs where's other rows, which have no state mark: no empty mark slot pushes it in.
-  expect(host.querySelector("[data-screens-retention] [data-mark]")).toBeNull();
-  expect(host.querySelector("[aria-label='Recordings per bot, at most']")).toBeNull();
+  expect(dom.host.querySelector("[data-screens-retention] [data-mark]")).toBeNull();
+  expect(dom.host.querySelector("[aria-label='Recordings per bot, at most']")).toBeNull();
 });
 
 it("tells a hub without recordings' retention to update only when it is updated from here, never fleetd cloud", async () => {
   withRetention = false;
   await render();
-  expect(host.textContent).toContain("Update the workspace's fleetd to change this here.");
-  act(() => root.unmount());
-  root = createRoot(host);
+  expect(dom.host.textContent).toContain("Update the workspace's fleetd to change this here.");
+  dom.remount();
   leftOut = ["hub_update", "hub_restart"];
   resetServes();
   await render();
   await settle();
-  expect(host.textContent).not.toContain("Update the workspace's fleetd");
-  expect(host.querySelector("[data-screens-retention]")).toBeNull();
+  expect(dom.host.textContent).not.toContain("Update the workspace's fleetd");
+  expect(dom.host.querySelector("[data-screens-retention]")).toBeNull();
 });
 
 it("shows what a kind that can't run is missing as the command to run on that machine", async () => {

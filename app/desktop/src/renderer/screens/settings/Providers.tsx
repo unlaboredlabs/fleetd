@@ -43,8 +43,3 @@ export function useProviderRows(what: ReadonlyArray<Capability>): ReactNode {
     </>
   );
 }
-
-/** The providers that run any of `what`, as rows of the group that holds them. */
-export function ProviderRows({ what }: { what: ReadonlyArray<Capability> }) {
-  return useProviderRows(what);
-}

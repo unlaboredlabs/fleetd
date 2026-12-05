@@ -4,7 +4,6 @@
 // asks the hub nothing; what the hub refuses shows in the row with the field kept as typed; a change made on another
 // device (people.changed) shows by itself.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Person } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
@@ -12,6 +11,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { YourName } from "./Name";
+import { domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -20,8 +20,6 @@ vi.hoisted(() => {
 
 const AT = "2026-10-19T10:00:00.000Z";
 
-let host: HTMLDivElement;
-let root: Root;
 let me: Person | undefined;
 let sets: string[];
 /** What the hub answers a name with; the default keeps it, trimmed, as the hub does. */
@@ -36,18 +34,12 @@ beforeEach(() => {
     return { ok: true, output: { person: me } };
   };
   vi.stubGlobal("fleetd", { platform: "linux", fixture: null });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 const render = async () => {
   send = () => undefined;
@@ -67,7 +59,7 @@ const render = async () => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <YourName />
@@ -85,7 +77,7 @@ const render = async () => {
 };
 
 const field = () => {
-  const input = host.querySelector<HTMLInputElement>("input[aria-label='Name']");
+  const input = dom.host.querySelector<HTMLInputElement>("input[aria-label='Name']");
   if (input === null) throw new Error("no name field");
   return input;
 };
@@ -113,7 +105,7 @@ const leave = async () => {
   });
   for (let i = 0; i < 3; i++) await settle();
 };
-const alert = () => host.querySelector("[role='alert']")?.textContent;
+const alert = () => dom.host.querySelector("[role='alert']")?.textContent;
 
 it("holds a member's name, and saves a new one on Enter as the hub cleaned it", async () => {
   await render();
@@ -181,9 +173,8 @@ it("shows a name changed on another device, and has no field on a hub from befor
   for (let i = 0; i < 3; i++) await settle();
   expect(field().value).toBe("Sam from the phone");
 
-  act(() => root.unmount());
-  root = createRoot(host);
+  dom.remount();
   me = undefined;
   await render();
-  expect(host.querySelector("input")).toBeNull();
+  expect(dom.host.querySelector("input")).toBeNull();
 });

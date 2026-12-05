@@ -1024,6 +1024,3 @@ const realMover = (hub: Hub) => hub.area("hub_move", (h) => new Mover(h, h.peek<
 
 /** The hub's move: `hub.area("hub_move")`; a test sets `hub_move_deps` first. */
 export const mover = (hub: Hub): Mover => realMover(hub);
-
-/** Why the hub's leads, agents and automations wait for its move; undefined when they don't. */
-export const moveHold = (hub: Hub): string | undefined => mover(hub).hold();

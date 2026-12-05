@@ -3,7 +3,6 @@
 // ones on a read-only line (with the way to Every project for an owner or admin only); Hub › Every project › Agents is
 // where the hub-wide ones are installed, updated and removed, and a member never reaches it.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SkillSummary } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
@@ -13,6 +12,7 @@ import { UiProvider } from "../../ui";
 import { SettingsScreen } from "./SettingsScreen";
 import { ProjectSkills } from "./Skills";
 import { chooseFromAdd } from "./rowMenu.testing";
+import { click, domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -44,26 +44,18 @@ const snapshot: HubFrame = {
   },
 };
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 
 beforeEach(() => {
   calls = [];
   vi.stubGlobal("fleetd", { platform: "linux", fixture: null });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
   window.location.hash = "";
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 /** `page`: storefront's skills on Settings → Projects › Agents, or Hub › Every project › Agents. `admin`: what hub_info says of this app's person. */
 const render = async (page: "settings" | "admin", admin: boolean) => {
@@ -94,7 +86,7 @@ const render = async (page: "settings" | "admin", admin: boolean) => {
   };
   if (page === "admin") window.location.hash = "#/settings/hub/tools";
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>{page === "admin" ? <SettingsScreen /> : <ProjectSkills scope={{ kind: "project", ref: storefront }} />}</DataProvider>
       </UiProvider>,
@@ -113,13 +105,6 @@ const texts = () => [...document.querySelectorAll("button")].map((b) => b.textCo
 const rowNamed = (name: string) => {
   const row = document.querySelector<HTMLElement>(`[role='listitem'][aria-label='${name}']`);
   return row === null ? undefined : { textContent: row.textContent, open: row.querySelector("button") as HTMLElement };
-};
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
 };
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
 

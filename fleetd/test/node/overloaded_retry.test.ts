@@ -5,8 +5,9 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { retryDelayMs, SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
+import { retryDelayMs, SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
+import { hubCalls, sessionConfig, until as waitFor } from "./session-kit.ts";
 
 setDefaultTimeout(30_000);
 const home = tempHome();
@@ -24,31 +25,10 @@ let service: SessionService;
 
 // A wait no test sits through: only a message cuts it short.
 const WAIT_MS = 120_000;
-const config = (): SessionConfig => ({
-  home: join(home.dir, "node"),
-  claudeEnv: join(home.dir, "claude.env"),
-  baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin", BUN_BIN: process.execPath },
-  claudeBin: "/bin/true",
-  fleetd: [join(import.meta.dir, "fake-host.sh")],
-  retryScheduleMs: [WAIT_MS, WAIT_MS, WAIT_MS],
-  idleReapMs: 60_000,
-});
+const config = () => sessionConfig(home.dir, { retryScheduleMs: [WAIT_MS, WAIT_MS, WAIT_MS] });
 
-let calls = 0;
-const ok = async (op: string, args: Record<string, unknown> = {}) => {
-  const reply = await service.handle({ id: `c${++calls}`, call: { op, ...args } as never });
-  if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
-  return reply.result.ok as Record<string, any>;
-};
-const until = async <T>(what: string, fn: () => T | undefined, ms = 10_000): Promise<T> => {
-  const end = Date.now() + ms;
-  for (;;) {
-    const got = fn();
-    if (got !== undefined && got !== false) return got;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(20);
-  }
-};
+const { ok } = hubCalls(() => service);
+const until = <T>(what: string, fn: () => T | undefined, ms = 10_000) => waitFor(what, fn, ms);
 const run = (id: string) => service.store.runs("s1").find((r) => r.id === id);
 
 beforeAll(async () => {

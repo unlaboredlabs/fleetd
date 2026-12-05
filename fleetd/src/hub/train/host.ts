@@ -134,18 +134,3 @@ export interface TrainHost {
   /** The write tasks under way in the project's open orders. Absent: none. */
   tasksUnderWay?(projectRef: ProjectRef): WorkView[];
 }
-
-/** The defaults the Rust trait gives, for hosts that leave them out. */
-export const HOST_DEFAULTS = {
-  githubRepos: (): [string, ProjectRef][] => [],
-  repoProjects: (): ProjectRef[] => [],
-  nodeRun: async (): Promise<NodeRun> => {
-    throw new Error("this workspace runs nothing on its nodes for the train");
-  },
-  branchPrefix: async (): Promise<string | undefined> => "fleetd/",
-  openOrder: async (): Promise<string> => {
-    throw new Error("this workspace opens no orders");
-  },
-  landingsWatched: () => false,
-  time: (): TimeSink | undefined => undefined,
-};

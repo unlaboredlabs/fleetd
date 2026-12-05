@@ -14,6 +14,7 @@ import { ownHomeDir } from "../../src/node/own_homes.ts";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
+import { hubCalls, untilTruthy as until } from "./session-kit.ts";
 
 setDefaultTimeout(30_000);
 
@@ -25,21 +26,7 @@ const ended: string[] = [];
 let service: SessionService;
 
 const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
-let calls = 0;
-const ok = async (op: string, args: Record<string, unknown> = {}) => {
-  const reply = await service.handle({ id: `c${++calls}`, call: { op, ...args } as never });
-  if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
-  return reply.result.ok as Record<string, any>;
-};
-const until = async <T>(what: string, fn: () => T | undefined | false, ms = 20_000): Promise<T> => {
-  const end = Date.now() + ms;
-  for (;;) {
-    const got = fn();
-    if (got) return got;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(20);
-  }
-};
+const { ok } = hubCalls(() => service);
 const settled = (id: string, run: string) => until(`${run} to end`, () => service.store.runs(id).find((r) => r.id === run && !["queued", "starting", "running", "waiting"].includes(r.status)));
 const hostEnv = (id: string) => JSON.parse(readFileSync(join(node, "hosts", id, "env.json"), "utf8")) as Record<string, string>;
 const launch = (sessionId: string, more: Record<string, unknown> = {}) =>

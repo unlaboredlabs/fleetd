@@ -7,8 +7,6 @@ import { basename, dirname, join } from "node:path";
 
 export const HOLD_LEASE_SECS = 60;
 const HOOK_POLL_MS = 1000;
-/** The hook's own timeout in claude's settings: past it claude runs the call anyway. */
-export const HOOK_TIMEOUT_SECS = 6 * 3600;
 
 export const holdPath = (home: string) => join(home, "update", "hold");
 const heldDir = (hold: string) => join(dirname(hold), "held");

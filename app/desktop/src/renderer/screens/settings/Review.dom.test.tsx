@@ -3,16 +3,10 @@
 // review with project_settings_set and shows at once, its line with its rough cost; Second opinion shows the hub's own
 // line and pick; with no profile on another provider, an admin gets Connect Google and a member only the line; a
 // refusal says why.
-import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ProjectSettings as Settings, ReviewLevel } from "../../../shared/contracts";
-import type { HubFrame } from "../../../shared/hub";
-import { createDataLayer, type HubApi } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
-import { UiProvider } from "../../ui";
-import { sectionRead } from "./projectReads.test-util";
-import { ProjectSettings } from "./Projects";
+import { click } from "../dom.test-util";
+import { projectPage, projectSnapshot, SETTINGS } from "./projectPage.test-util";
 import { secondOpinionInput, secondOpinionOf, SECOND_AUTO } from "./reviewModel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,14 +15,6 @@ vi.hoisted(() => {
 });
 
 const AT = "2026-11-09T10:00:00.000Z";
-const base: Settings = {
-  machineId: "devbox",
-  projectId: "p1",
-  title: "storefront",
-  workspaceRoot: "/home/w/src/storefront",
-  setup: { commands: [], inputs: [] },
-  env: [],
-};
 const USABLE: Pick<Settings, "secondOpinion" | "secondOpinionChoices"> = {
   secondOpinion: { profile: "gemini", picked: false, line: "Picked automatically: the strongest coding profile on another provider." },
   secondOpinionChoices: ["gemini", "gemini-fast"],
@@ -38,109 +24,37 @@ const NONE: Pick<Settings, "secondOpinion" | "secondOpinionChoices"> = {
   secondOpinionChoices: [],
 };
 
-const snapshot = (review: ReviewLevel | undefined, cursor = 1): HubFrame => ({
-  t: "snapshot",
-  snapshot: {
-    cursor,
-    attention: [],
-    machines: [{ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: AT, tags: [] }],
-    projects: [
-      {
-        machineId: "devbox",
-        projectId: "p1",
-        title: "storefront",
-        workspaceRoot: "/home/w/src/storefront",
-        threads: { running: 0, waiting: 0, idle: 0, failed: 0 },
-        lastActivityAt: AT,
-        ...(review === undefined ? {} : { review }),
-      },
-    ],
+const snapshot = (review: ReviewLevel | undefined, cursor = 1) => projectSnapshot(review === undefined ? {} : { review }, cursor);
+
+let refuse = false;
+let admin = true;
+let opinion: Pick<Settings, "secondOpinion" | "secondOpinionChoices"> = {};
+const page = projectPage({
+  answer: (tool) => {
+    if (tool === "project_settings_set" && refuse) {
+      return Promise.resolve({ ok: false, error: { code: "forbidden", message: "Only a person picks how deeply a bot's PRs are reviewed." } });
+    }
+    if (tool === "hub_info" && !admin) return Promise.resolve({ ok: true, output: { admin: false, me: { personId: "p-bea", name: "Bea", role: "member", createdAt: AT } } });
+    if (tool === "antigravity_status") return Promise.resolve({ ok: true, output: { machines: [], keyIn: [] } });
+    if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: [], project: [], userServers: true } });
+    return undefined;
+  },
+  settings: () => ({ ...SETTINGS, ...opinion }),
+  before: () => {
+    refuse = false;
+    admin = true;
   },
 });
-
-let host: HTMLDivElement;
-let root: Root;
-let calls: Array<{ tool: string; input: unknown }>;
-let refuse: boolean;
-let admin: boolean;
-
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  calls = [];
-  refuse = false;
-  admin = true;
-  window.location.hash = "#/settings/projects?for=devbox/p1";
-  vi.stubGlobal("fleetd", { platform: "linux" });
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
-  vi.unstubAllGlobals();
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
-
-const render = async (review: ReviewLevel | undefined, second: Pick<Settings, "secondOpinion" | "secondOpinionChoices"> = {}) => {
-  let listener: (frame: HubFrame) => void = () => undefined;
-  const hub: HubApi = {
-    call: (tool, input) => {
-      calls.push({ tool, input });
-      if (tool === "project_settings_set" && refuse) {
-        return Promise.resolve({ ok: false, error: { code: "forbidden", message: "Only a person picks how deeply a bot's PRs are reviewed." } });
-      }
-      if (tool === "hub_info" && !admin) return Promise.resolve({ ok: true, output: { admin: false, me: { personId: "p-bea", name: "Bea", role: "member", createdAt: AT } } });
-      if (tool === "antigravity_status") return Promise.resolve({ ok: true, output: { machines: [], keyIn: [] } });
-      if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: [], project: [], userServers: true } });
-      const section = sectionRead(tool);
-      if (section !== undefined) return Promise.resolve(section);
-      return Promise.resolve({ ok: true, output: { settings: { ...base, ...second } } });
-    },
-    subscribe: (l) => ((listener = l), () => undefined),
-    resync: () => Promise.resolve(),
-    focus: () => Promise.resolve(),
-    chat: () => Promise.resolve(),
-  };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          <ProjectSettings route={{ tab: "projects", prompt: null, for: "devbox/p1" }} />
-        </DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
-  await act(async () => {
-    listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1 } });
-    listener(snapshot(review));
-    await new Promise((r) => setTimeout(r, 0));
-  });
-  await settle();
-  await settle();
-  return async (frame: HubFrame) => {
-    await act(async () => {
-      listener(frame);
-      await new Promise((r) => setTimeout(r, 0));
-    });
-    await settle();
-  };
+const render = (review: ReviewLevel | undefined, second: Pick<Settings, "secondOpinion" | "secondOpinionChoices"> = {}) => {
+  opinion = second;
+  return page.render(snapshot(review));
 };
 
 const group = () => document.querySelector('[role="group"][aria-label="Review"]');
 const pressed = () => [...(group()?.querySelectorAll("button") ?? [])].find((b) => b.getAttribute("aria-pressed") === "true")?.textContent;
 const button = (name: string) => [...document.querySelectorAll("button")].find((x) => x.textContent === name);
 const second = () => document.querySelector('section[aria-label="Second opinion"]');
-const sets = () => calls.filter((c) => c.tool === "project_settings_set").map((c) => c.input);
-const click = async (b: HTMLElement) => {
-  await act(async () => {
-    b.click();
-    await Promise.resolve();
-  });
-  await settle();
-};
+const sets = page.sets;
 
 it("reads Standard while the hub says nothing, saves a pick at once, and follows the hub", async () => {
   const next = await render(undefined, USABLE);

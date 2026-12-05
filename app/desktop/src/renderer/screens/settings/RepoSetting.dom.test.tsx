@@ -3,7 +3,6 @@
 // repo (one fleetd's GitHub App doesn't reach keeps its lead from starting) and takes it off (project_repo_remove),
 // showing what the hub says; Add a repo stays for the next one. A bot on the team's own machine keeps its own directory.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProjectRepo } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
@@ -11,6 +10,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { RepoSection } from "./RepoSetting";
+import { click, domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -21,25 +21,17 @@ const AT = "2026-10-19T10:00:00.000Z";
 const NEXT =
   "The bot holds no repo now: its lead's folder starts empty at its next start, and what was pushed to octocat/hello-world stays there. project_repo_add adds another.";
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 
 beforeEach(() => {
   calls = [];
   vi.stubGlobal("fleetd", { platform: "linux", fixture: null });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 /** The bot `machineId/spill`, its folder a clone of octocat/hello-world, as Settings › Bots shows it. */
 const render = async (machineId: string) => {
@@ -57,7 +49,7 @@ const render = async (machineId: string) => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <RepoSection project={{ machineId, projectId: "spill", title: "Spill test", workspaceRoot: "/home/fleetd/bots/spill-test" }} settings={undefined} />
@@ -97,13 +89,6 @@ const button = (text: string) => {
   const el = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text);
   if (el === undefined) throw new Error(`no button ${text}`);
   return el;
-};
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
 };
 
 it("takes its own repo off a bot on fleetd's computers once asked, saying the bot then runs with no repo", async () => {

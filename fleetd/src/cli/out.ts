@@ -1,6 +1,5 @@
 // How the project-style commands talk (`Stop`, `call`): a line per step,
 // cliclack style in a terminal, plain lines otherwise; a stop is what went wrong, its fix and the exit code.
-import { readFileSync } from "node:fs";
 import { eprintln, println } from "./common.ts";
 import { LiveHubCallRefused, type McpClient } from "./mcp_client.ts";
 import * as tty from "./tty.ts";
@@ -52,15 +51,6 @@ export async function call(client: McpClient, tool: string, input: unknown): Pro
   }
   if (result.isError) throw Stop.fromBody(result.body);
   return result.body;
-}
-
-/** A key file's key, trimmed; `undefined` and the io error's words when it can't be read. */
-export function readKey(file: string): string | Error {
-  try {
-    return readFileSync(file, "utf8").trim();
-  } catch (error) {
-    return error as Error;
-  }
 }
 
 /** Drops the `undefined` fields of an input object, as serde's `json!` would keep them as `null`. */

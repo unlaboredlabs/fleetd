@@ -77,17 +77,3 @@ export async function localTailscale(): Promise<LocalTailscale> {
   }
   return { running: false };
 }
-
-/** `localTailscale`, read at most every `ttlMs`: a session start asks it once per server. */
-export function cachedLocalTailscale(ttlMs = 30_000, read: () => Promise<LocalTailscale> = localTailscale): () => Promise<LocalTailscale> {
-  let at = 0;
-  let last: Promise<LocalTailscale> | undefined;
-  return () => {
-    const now = Date.now();
-    if (!last || now - at > ttlMs) {
-      at = now;
-      last = read();
-    }
-    return last;
-  };
-}

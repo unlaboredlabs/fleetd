@@ -4,15 +4,9 @@
 // the whole bot instead: no recipients, nobody woken, and its agents read it in their agent list. Nobody edits or
 // deletes one: they are the log.
 
-import type { AgentMessage, AgentMessageOutcome, AgentMessageRecipient } from "../../../shared/contracts";
+import type { AgentMessage, AgentMessageRecipient } from "../../../shared/contracts";
 
 export type { AgentMessage };
-/**
- * Where a DM stands for one recipient: `delivered` (it takes it at its next step; `at` once it did), `held` (it isn't
- * running: kept for its next run), `woke` (it was waiting for this answer, and this continued it), `not_woken` (the
- * guard: it has finished and wasn't waiting on the sender, so it is held, not started), `refused` (not sent).
- */
-export type Outcome = AgentMessageOutcome;
 export type AgentMessageTo = AgentMessageRecipient;
 
 /** `at`, or the empty string: the times a receipt prints. */

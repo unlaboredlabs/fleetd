@@ -1,16 +1,9 @@
 // @vitest-environment happy-dom
 // Settings › Bot for a member and for an admin: a bot's safety settings (who merges and how, approvals, its card,
 // deleting it) are an admin's, so a member sees them off with "Only admins can change this."; an admin changes them.
-import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { HubRole, ProjectSettings as Settings } from "../../../shared/contracts";
-import type { HubFrame } from "../../../shared/hub";
-import { createDataLayer, type HubApi } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
-import { UiProvider } from "../../ui";
-import { sectionRead } from "./projectReads.test-util";
-import { ProjectSettings } from "./Projects";
+import { expect, it, vi } from "vitest";
+import type { HubRole } from "../../../shared/contracts";
+import { projectPage, projectSnapshot, SETTINGS } from "./projectPage.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -18,92 +11,23 @@ vi.hoisted(() => {
 });
 
 const AT = "2026-11-26T10:00:00.000Z";
-const settings: Settings = {
-  machineId: "devbox",
-  projectId: "p1",
-  title: "storefront",
-  workspaceRoot: "/home/w/src/storefront",
-  setup: { commands: [], inputs: [] },
-  env: [],
-  worktrees: { dir: "/home/w/.fleetd/worktrees", worktrees: [] },
-  mergeRules: { itself: ["docs"], person: [] },
-};
-
-const snapshot: HubFrame = {
-  t: "snapshot",
-  snapshot: {
-    cursor: 1,
-    attention: [],
-    machines: [{ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: AT, tags: [] }],
-    projects: [
-      {
-        machineId: "devbox",
-        projectId: "p1",
-        title: "storefront",
-        workspaceRoot: "/home/w/src/storefront",
-        threads: { running: 0, waiting: 0, idle: 0, failed: 0 },
-        lastActivityAt: AT,
-        merges: "people",
-      },
-    ],
-  },
-};
-
-let host: HTMLDivElement;
-let root: Root;
-
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  window.location.hash = "#/settings/projects?for=devbox/p1";
-  vi.stubGlobal("fleetd", { platform: "linux" });
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
-  vi.unstubAllGlobals();
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 /** `role` null: the workspace hasn't said yet who this app's person is (hub_info still on its way). */
-async function render(role: HubRole | null) {
-  let listener: (frame: HubFrame) => void = () => undefined;
-  const hub: HubApi = {
-    call: (tool) => {
-      if (tool === "hub_info" && role === null) return new Promise(() => undefined);
-      if (tool === "hub_info") {
-        return Promise.resolve({ ok: true, output: { admin: role !== "member", me: { personId: "p-bea", name: "Bea", role, createdAt: AT } } });
-      }
-      if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: [], project: [], userServers: true } });
-      const section = sectionRead(tool);
-      if (section !== undefined) return Promise.resolve(section);
-      return Promise.resolve({ ok: true, output: { settings } });
-    },
-    subscribe: (l) => ((listener = l), () => undefined),
-    resync: () => Promise.resolve(),
-    focus: () => Promise.resolve(),
-    chat: () => Promise.resolve(),
-  };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          <ProjectSettings route={{ tab: "projects", prompt: null, for: "devbox/p1" }} />
-        </DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
-  await act(async () => {
-    listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1 } });
-    listener(snapshot);
-    await new Promise((r) => setTimeout(r, 0));
-  });
-  await settle();
-  await settle();
+let role: HubRole | null = null;
+const page = projectPage({
+  answer: (tool) => {
+    if (tool === "hub_info" && role === null) return new Promise(() => undefined);
+    if (tool === "hub_info") {
+      return Promise.resolve({ ok: true, output: { admin: role !== "member", me: { personId: "p-bea", name: "Bea", role, createdAt: AT } } });
+    }
+    if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: [], project: [], userServers: true } });
+    return undefined;
+  },
+  settings: () => ({ ...SETTINGS, worktrees: { dir: "/home/w/.fleetd/worktrees", worktrees: [] }, mergeRules: { itself: ["docs"], person: [] } }),
+});
+async function render(as: HubRole | null) {
+  role = as;
+  await page.render(projectSnapshot({ merges: "people" }, 1, AT));
 }
 
 const section = (name: string) => document.querySelector(`section[aria-label="${name}"]`);

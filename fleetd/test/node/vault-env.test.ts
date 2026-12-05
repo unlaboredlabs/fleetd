@@ -6,30 +6,23 @@
 // environment.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { deliverSecret } from "../../src/node/secrets/index.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
+import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
 
 setDefaultTimeout(30_000);
 const home = tempHome();
 const nodeHome = join(home.dir, "node");
 const repo = join(home.dir, "repo");
 const boxKey = loadOrCreateBoxKey(nodeHome);
-const sealed = (value: string) => Buffer.from(boxKey.seal(Buffer.from(value))).toString("base64");
+const sealed = sealer(boxKey);
 let service: SessionService;
-let calls = 0;
-const ok = async (op: string, args: Record<string, unknown> = {}) => {
-  const reply = await service.handle({ id: `c${++calls}`, call: { op, ...args } as never });
-  if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
-  return reply.result.ok as Record<string, any>;
-};
+const { ok } = hubCalls(() => service);
 const summary = (id: string) => service.store.session(id)?.summary;
-const until = async (what: string, fn: () => boolean) => {
-  for (const end = Date.now() + 20_000; !fn(); await Bun.sleep(20)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-};
 /** The environment the session's claude was started with (the fake host writes it). */
 const envOf = (id: string) => JSON.parse(readFileSync(join(nodeHome, "hosts", id, "env.json"), "utf8")) as Record<string, string>;
 
@@ -37,19 +30,8 @@ const PROJECT_SECRET = "vault-project-Secr3t-7781";
 const ORDER_SECRET = "vault-order-Secr3t-4412";
 
 beforeAll(async () => {
-  mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
-  spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
-  service = await SessionService.start({
-    home: nodeHome,
-    claudeEnv: join(home.dir, "claude.env"),
-    baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin", BUN_BIN: process.execPath },
-    claudeBin: "/bin/true",
-    fleetd: [join(import.meta.dir, "fake-host.sh")],
-    retryScheduleMs: [50, 50, 50],
-    idleReapMs: 60_000,
-    boxKey,
-  });
+  gitRepo(repo);
+  service = await SessionService.start({ ...sessionConfig(home.dir), boxKey });
   for (const p of ["p1", "p2"]) await ok("project_upsert", { projectId: p, title: p, workspaceRoot: repo });
 });
 

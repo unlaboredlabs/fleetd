@@ -15,7 +15,6 @@ import { nodeCan } from "../link/node_port.ts";
 import { boxKey } from "../auth/box_key.ts";
 import { store as hubStore } from "../store/hub_store.ts";
 import { deliveries } from "./deliver.ts";
-import { BRAND_NAMES } from "./fields.ts";
 import { type ItemRow, vault, type Viewer } from "./index.ts";
 import { deleteItem, saveItem, sinkItem } from "./items.ts";
 import { adopt } from "./migrate.ts";
@@ -255,6 +254,3 @@ export function purchaseSettled(hub: Hub, requestId: string, ok: boolean, typed:
     if (e) vt.usedEvent(row.n, e);
   }
 }
-
-/** "Visa ••4242" for a card the vault holds. */
-export const brandLine = (row: ItemRow) => `${BRAND_NAMES[row.meta.brand ?? "other"]} ••${row.meta.last4 ?? ""}`;

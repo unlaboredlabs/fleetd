@@ -78,16 +78,6 @@ export function own(db: Database, project: ProjectRef): ProjectRepo | undefined 
   return row ? repoOf(row) : undefined;
 }
 
-/** The repos whose files are in the checkout, each with its project. */
-export function holding(db: Database, checkout: ProjectRef): { project: ProjectRef; repoId: RepoId }[] {
-  return db
-    .query<Row, [string, string]>(
-      `SELECT ${COLUMNS} FROM repos WHERE checkout_machine_id = ? AND checkout_project_id = ? ORDER BY n`,
-    )
-    .all(checkout.machineId, checkout.projectId)
-    .map((row) => ({ project: projectOf(row), repoId: `R${row.n}` }));
-}
-
 /**
  * Makes sure the project has its own repo when its directory is a git repo, and that the repo's key and base (and
  * those of every project's repo in this checkout) are the ones its work is bound to (`work_projects`). The directory
@@ -123,7 +113,6 @@ export function ensureOwn(db: Database, project: ProjectRef, gitRoot?: string): 
   ).run(project.machineId, project.projectId, name, repoKey, base);
   return own(db, project);
 }
-
 
 /** `name`, or `name-2`, `name-3`… when the project already has a repo by that name. */
 export function freeName(db: Database, project: ProjectRef, name: RepoName): RepoName {

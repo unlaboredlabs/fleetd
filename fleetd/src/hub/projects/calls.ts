@@ -57,8 +57,6 @@ import { applyTighten, checkTighten, tightening } from "./tighten.ts";
 import { type AddHooks, addedSource, addTo, removeFrom } from "./repos.ts";
 import { announce, BOT_COLOR_DEFAULT, BOT_SHAPE_DEFAULT, botColorOf, projectSettings, rename, repoNamed, setColor, setEnv, setShape } from "./settings.ts";
 
-export const OPS = ["repo_add", "repo_create", "repo_remove", "project_setup"] as const;
-
 /** What was there before a change, by its kind: what Undo puts back. */
 type Before =
   | { kind: "repo_added"; repo: RepoName; created: boolean }

@@ -280,12 +280,6 @@ function settle(scope: Scope | undefined, why: string): void {
   probed = { ...(scope ? { scope } : {}), at: Date.now(), checking: false };
 }
 
-/** For tests: forgets what the probe found, or sets it. */
-export function resetForTest(scope?: Scope): void {
-  first = undefined;
-  probed = scope ? { scope, at: Date.now(), checking: false } : undefined;
-}
-
 /** Says so when scopes come or go, once each time. */
 function log(before: Scope | undefined, now: Scope | undefined, why: string): void {
   if (!before && now) {
