@@ -31,7 +31,6 @@ import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
 import { answerFor, markAnswers } from "./answers.ts";
-import { tagLead } from "./tags.ts";
 import { messageFor } from "./whom.ts";
 import { statusShown } from "./status_line.ts";
 import {
@@ -239,7 +238,6 @@ export class Chat {
       if (n.for !== undefined) message.for = n.for;
       if (n.client !== undefined) message.client = n.client;
       if (n.replyTo !== undefined) message.replyTo = n.replyTo;
-      if (n.about !== undefined) message.about = n.about;
       if (n.item !== undefined) message.item = n.item;
       if (n.history !== undefined) message.history = n.history;
       this.stampFor(message);
@@ -255,7 +253,6 @@ export class Chat {
       const parts = show(c, r, author === "lead" && !n.streaming ? partsOf(text) : undefined);
       if (parts) message.parts = parts;
       this.answers(c, message);
-      tagLead(this.hub, message);
       c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
       if (!this.db.readonly) showIndexed(c, rowid, message);
       return { message, created: true };
@@ -590,7 +587,6 @@ export class Chat {
       m.state = "final";
       m.updatedAt = now;
       this.answers(this.db.conn, m);
-      tagLead(this.hub, m);
       this.stampFor(m);
       return true;
     };

@@ -102,8 +102,6 @@ const SYMBOLS = {
   moveUp: ["arrow.up", "arrow_upward"],
   moveDown: ["arrow.down", "arrow_downward"],
   noSection: ["folder.badge.minus", "folder_off"],
-  // A tagged chat's About…: which order a message is about.
-  tag: ["tag", "label"],
   // A phone screen's control strip (DeviceStrip).
   rotateLeft: ["rotate.left", "rotate_left"],
   rotateRight: ["rotate.right", "rotate_right"],

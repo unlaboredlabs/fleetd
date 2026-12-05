@@ -279,10 +279,6 @@ export const fixtures = [
   "stream-long",
   // The chat as a messaging app (fixtures/bubbles): split bubbles with a reply, charts and a table, a PR card with its
   // diff, agent cards, the lead asking, and messages from Shortcuts and the Share Sheet.
-  // The tagged chat (fixtures/tags): Sam and Dana's, three orders open and one closed; one order open; the trial off.
-  "tags-busy",
-  "tags-one-order",
-  "tags-off",
   "bubbles-casual",
   "bubbles-charts",
   "bubbles-pr",
@@ -2759,52 +2755,6 @@ export const screens: readonly Screen[] = [
   },
   // The chat's lines that aren't messages, folded to centred labels, each centred in the gap between turns.
   { id: "chat", route: CHAT, fixtures: ["system-lines", "system-lines-single"], variant: "system-lines", open: labelsCentred },
-  // The tagged chat (a project's trial): a quiet line over each run names its order and, over the lead's, whom it is
-  // for; the closed order's messages stay as bubbles where they were. With one order open no tag names it; with the
-  // trial off the chat is today's.
-  { id: "chat", route: CHAT, fixtures: ["tags-busy", "tags-one-order", "tags-off"], variant: "tags", open: (page) => expect(page.locator("[data-entry=message]").first()).toBeVisible() },
-  // ...a lens on one order, from its tag: only its messages (of the one about two orders, only its bubble), its
-  // capsule by the chat's pill, and the box sending about it.
-  {
-    id: "chat",
-    route: CHAT,
-    fixtures: ["tags-busy"],
-    variant: "tags-lens",
-    open: async (page) => {
-      await page.getByRole("button", { name: "Only Search speed" }).first().click();
-      await expect(page.getByRole("button", { name: "Show the whole chat" })).toBeVisible();
-      await expect(page.getByRole("textbox", { name: "Message the lead" })).toHaveAttribute("placeholder", /about Search speed/u);
-      await expect(page.getByText("On it: two writers")).toBeHidden();
-      await expect(page.getByText("Search is slow because")).toBeVisible();
-      // Off the bubbles, so no hover shows in the shot.
-      await page.mouse.move(0, 0);
-    },
-  },
-  // ...and closed: the whole chat again, the lens's capsule gone.
-  {
-    id: "chat",
-    route: CHAT,
-    fixtures: ["tags-busy"],
-    variant: "tags-lens-closed",
-    open: async (page) => {
-      await page.getByRole("button", { name: "Only Search speed" }).first().click();
-      await page.getByRole("button", { name: "Show the whole chat" }).click();
-      await expect(page.getByRole("button", { name: "Show the whole chat" })).toBeHidden();
-      await expect(page.getByText("On it: two writers")).toBeVisible();
-    },
-  },
-  // A bubble's menu, About…: the open orders, a check on its own, and Nothing.
-  {
-    id: "chat",
-    route: CHAT,
-    fixtures: ["tags-busy"],
-    variant: "tags-about",
-    open: async (page) => {
-      await page.locator('[data-bubble="text"]').filter({ hasText: "Looking: an agent is timing" }).click({ button: "right" });
-      await page.getByRole("menuitem", { name: "About…" }).hover();
-      await expect(page.getByRole("menuitem", { name: "Nothing" })).toBeVisible();
-    },
-  },
   // Replying to a bubble: its quote over the box, with what you write under it.
   {
     id: "chat",

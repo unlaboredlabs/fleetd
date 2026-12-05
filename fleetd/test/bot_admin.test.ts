@@ -78,9 +78,9 @@ test("a member is refused each of a bot's safety settings, with nothing changed;
   expect(automations(hub).list(PROJECT).map((a) => a.name)).toEqual(["Nightly"]);
 });
 
-test("a member keeps the rest of a bot: its look, chat tags and Run now", async () => {
+test("a member keeps the rest of a bot: its look and Run now", async () => {
   const { ok } = setup();
-  await ok(member, "project_settings_set", { ...PROJECT, avatarColor: "teal", chatTags: true });
+  await ok(member, "project_settings_set", { ...PROJECT, avatarColor: "teal" });
   const made = await ok(admin, "automation_create", { projectRef: PROJECT, name: "Report", prompt: "Write the report.", clientRequestId: "req-r" });
   const id = (made.automation as { automationId: string }).automationId;
   // Run now starts work, which every member may; changing the automation isn't.

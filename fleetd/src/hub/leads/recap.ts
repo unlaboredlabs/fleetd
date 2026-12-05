@@ -1,5 +1,5 @@
 // What a fresh lead session reads of the chat before it, with no hub behind it, so fleetd cloud's lead start reads the
-// same: the recent chat (each message's id, order and what it replies to, the person's and the lead's words whole up to
+// same: the recent chat (each message's id and what it replies to, the person's and the lead's words whole up to
 // a budget, system and approval lines one short line each, a fleetd-block as its kind and caption), which of the
 // person's messages no answer follows, and the last line of a session started again with no wake behind it.
 import type { ChatItem, ChatMessage } from "../../shared/contracts.ts";
@@ -107,9 +107,8 @@ function lineOf(m: ChatMessage, zone: Zone, open: ReadonlySet<string>): string |
   const said = [body, files.length === 0 ? "" : `[attached: ${files.join(", ")}]`].filter(Boolean).join(" ");
   if (!said) return undefined;
   const ms = Date.parse(m.createdAt);
-  const orders = [...new Set([m.about, ...(m.parts ?? []).map((p) => p.about)].flatMap((a) => (a ? [a.workstreamId] : [])))];
   const reply = m.replyTo === undefined ? undefined : `replying to ${m.replyTo.messageId}${m.replyTo.part > 0 ? ` bubble ${m.replyTo.part + 1}` : ""}`;
-  const meta = [Number.isFinite(ms) ? short(zone, ms) : undefined, m.messageId, orders.join(", ") || undefined, reply, open.has(m.messageId) ? "unanswered" : undefined];
+  const meta = [Number.isFinite(ms) ? short(zone, ms) : undefined, m.messageId, reply, open.has(m.messageId) ? "unanswered" : undefined];
   return `${who} (${meta.filter(Boolean).join("; ")}): ${said}`;
 }
 

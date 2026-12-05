@@ -16,7 +16,7 @@ interface ProjectRef {
 
 import { ArrowUp, Check, Paperclip, Reply, RotateCw, Square, X } from "lucide-react";
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
-import type { AttachmentRef, ChatAbout } from "../../../shared/contracts";
+import type { AttachmentRef } from "../../../shared/contracts";
 import type { ChatItem } from "../../src/data/chat";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey as keyOf } from "../../src/data/store";
@@ -57,11 +57,9 @@ export interface ChatComposerProps {
   onCancelReply?: () => void;
   /** Docked to the box's top, inside its outline (and its focus ring), over the words. */
   top?: ReactNode;
-  /** A lens on one order is open: what you send is about it. */
-  about?: ChatAbout | undefined;
 }
 
-export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCancelReply, top, about }: ChatComposerProps) {
+export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCancelReply, top }: ChatComposerProps) {
   const projectKey = keyOf(project);
   const [draft, setDraft, drafts] = useDraft(projectKey);
   const working = useData(selectLeadWorking(projectKey));
@@ -144,7 +142,7 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
     const text = replyTo === undefined || replyTo.quote === "" ? checked.text : replyText(replyTo.quote, checked.text);
     const reply = replyTo === undefined ? {} : { replyTo: { messageId: replyTo.id, part: replyTo.part } };
     const named = skills.named(checked.text);
-    const input = { text, ...reply, ...(now ? { now } : {}), ...(named.length > 0 ? { skills: named } : {}), ...(about === undefined ? {} : { about: about.workstreamId }) };
+    const input = { text, ...reply, ...(now ? { now } : {}), ...(named.length > 0 ? { skills: named } : {}) };
     if (files.length === attached.length) return void chat.send(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) });
     // Some still upload: it shows as sending with the files up so far, and goes once the rest are; if one fails, it is
     // back in the box saying so.
@@ -361,7 +359,7 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
           dir="auto"
           aria-label="Message the lead"
           // "It reads this at its next step" only on your turn: the lead's own turns leave the box's words as they are.
-          placeholder={placeholder(working === true && own && !held, away, about?.title)}
+          placeholder={placeholder(working === true && own && !held, away)}
           rows={1}
           value={draft.text}
           autoFocus={autoFocus}

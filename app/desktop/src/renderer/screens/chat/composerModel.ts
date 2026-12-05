@@ -18,9 +18,8 @@ export interface KeyLike {
 export const sendsOn = (e: KeyLike): boolean => e.key === "Enter" && !e.shiftKey && !e.altKey && !e.isComposing;
 
 /** `away`: the hub restarting, by name; what is sent waits for it. */
-export const placeholder = (working: boolean | undefined, away?: string, about?: string): string => {
-  // From a lens: the order it goes about.
-  const to = about === undefined ? "Message the lead" : `Message the lead about ${about}`;
+export const placeholder = (working: boolean | undefined, away?: string): string => {
+  const to = "Message the lead";
   return away !== undefined ? `${to} · sends when ${away} is back` : working === true ? `${to}. It reads this at its next step.` : to;
 };
 

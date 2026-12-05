@@ -145,7 +145,8 @@ test("the migration keeps every bot a hub has on fleetd merging; a bot made afte
   migrate(conn, MIGRATIONS);
   expect(mergesOf(conn, { machineId: "devbox", projectId: "shop" })).toBe("fleetd");
   expect(mergesOf(conn, { machineId: "devbox", projectId: "blog" })).toBe("fleetd");
-  expect(conn.query("SELECT chat_tags FROM project_settings WHERE project_id = 'shop'").get()).toEqual({ chat_tags: 1 });
+  // Its row is kept (its trial switch went later: test/chat_tags_gone.test.ts).
+  expect(conn.query("SELECT project_id FROM project_settings WHERE project_id = 'shop'").get()).toEqual({ project_id: "shop" });
   expect(mergesOf(conn, { machineId: "devbox", projectId: "new" })).toBe("people");
   expect(riskRulesOf(conn, { machineId: "devbox", projectId: "shop" })).toEqual(DEFAULT_RISK_RULES);
 });
