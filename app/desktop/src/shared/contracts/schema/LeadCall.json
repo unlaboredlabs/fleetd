@@ -771,6 +771,38 @@
       "type": "string",
       "x-open": true
     },
+    "BrowserSigninsGetCall": {
+      "description": "Made by the node before a browser session's agent gets its browser (hub/browser/signins.ts): the bot's saved\nsign-ins sealed to the asking machine's box key, the workspace's box key to seal a save to, and the bot's epoch.",
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/BrowserSessionId"
+        }
+      },
+      "type": "object"
+    },
+    "BrowserSigninsPutCall": {
+      "description": "A browser session's save of its sign-ins, sealed to the workspace's box key, merged into the bot's set per\ncookie (newest wins). Dropped when `epoch` isn't the bot's now (a Forget browser sign-ins since).",
+      "properties": {
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sealed": {
+          "maxLength": 8000000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/BrowserSessionId"
+        }
+      },
+      "required": [
+        "epoch",
+        "sealed"
+      ],
+      "type": "object"
+    },
     "BrowserTakeoverCall": {
       "description": "The node's lead call for an agent's `request_takeover`: the hub lists it under \"waiting on you\" until a person\ntakes control or the session ends.",
       "properties": {
@@ -2229,6 +2261,32 @@
           "properties": {
             "op": {
               "const": "browser_takeover",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/BrowserSigninsGetCall",
+          "properties": {
+            "op": {
+              "const": "browser_signins_get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/BrowserSigninsPutCall",
+          "properties": {
+            "op": {
+              "const": "browser_signins_put",
               "type": "string"
             }
           },

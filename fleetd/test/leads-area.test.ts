@@ -22,6 +22,7 @@ import * as repos from "../src/hub/repos/store.ts";
 import { isoMs } from "../src/hub/store/time.ts";
 import type { Change, HubEvent, ProjectRef } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { quickWakes } from "./quick_wakes.ts";
 
 /** A manual clock whose sleeps resolve as it advances. */
 function manual() {
@@ -177,6 +178,7 @@ function withLead() {
 
 test("lead_start launches once with the lead prompt and digest; a wake reaches it with its event lines", async () => {
   const { hub, clock, launches, sends, done } = withLead();
+  quickWakes(hub);
   const tools = new Registry();
   registerAll(tools);
   const ws = workstreams(hub).intake({ projectRef: PROJECT, text: "add dark mode", clientRequestId: "c1", channel: "app", by: "human" });
@@ -195,14 +197,14 @@ test("lead_start launches once with the lead prompt and digest; a wake reaches i
   expect(events(hub).page(0).events.filter((e) => e.type === "lead.started").length).toBe(1);
   // A trigger after the lead started wakes it.
   leads(hub).wakes.trigger(PROJECT, { kind: "line", line: "task_result", text: "- T1 finished: dark mode" });
-  await Bun.sleep(10_100);
+  // The wake's own 10 s wait: a thousandth of it in real time (quickWakes), all of it nightly.
+  for (let i = 0; i < 1500 && sends.length === 0; i++) await Bun.sleep(10);
   expect(sends.length).toBe(1);
   expect(sends[0]?.[0]).toContain("- T1 finished: dark mode");
   expect(sends[0]?.[1]).toStartWith("fleetd-wake:lab-a/p1:0:");
   const woken = events(hub).page(0).events.find((e) => e.type === "lead.woken");
   expect(woken).toMatchObject({ summary: "Lead of p1 woken with 1 trigger", data: { triggers: ["task_result"] } });
   done();
-  // 10 s of it is the wake's own wait, in real time: a loaded machine needs room for the rest.
 }, 30_000);
 
 test("brief_create opens or edits an order; close refuses a closed one", async () => {

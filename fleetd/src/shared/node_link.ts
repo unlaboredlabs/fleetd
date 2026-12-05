@@ -90,8 +90,6 @@ export const CAP_UPDATE_HOLD = "update_hold";
 export const CAP_UPDATE_BUILD = "update_build";
 export const CAP_SESSION_HOST = "session_host";
 export const CAP_ASSISTANT = "assistant";
-/** `signins_forget`: the node forgets a project's kept browser sign-ins. */
-export const CAP_SIGNINS_FORGET = "signins_forget";
 /** `node_action` `rejoin`: the node moves to another hub with a code from it (Move to the cloud). */
 export const CAP_REJOIN = "rejoin";
 export const CAP_FOLDER_MAKE = "folder_make";

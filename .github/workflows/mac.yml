@@ -65,6 +65,50 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun test test/sealed_box.test.ts test/node/identity.test.ts test/node/power.test.ts test/node-agents-mac.test.ts test/node-desktop-mac.test.ts
 
+  fleetd-real-time:
+    # fleetd's tests that a pull request's run speeds up, on real time (fleetd/test/real_time.ts): a lead's wake waits
+    # its whole 10 s, a release's settle its 3 s, the installer a whole second a try, and the tests about real time
+    # itself (Bun's idle cut) run too. A fake or shortened clock then hides a timing bug for a day at most. Nightly
+    # only, like the property tests: a red one on main opens one `fleetd-real-time-failed` issue, or comments on the one
+    # open; not in the Mac issue below, which a run that skips this job would close.
+    name: fleetd real time
+    if: ${{ github.workflow == 'Nightly' && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    defaults:
+      run:
+        working-directory: fleetd
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # As ci.yml's fleetd job's.
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      # Each test file that reads real_time.ts, itself or through quick_wakes.ts.
+      - run: |
+          mapfile -t files < <(grep -rlE --include='*.test.ts' 'real_time\.ts|quick_wakes\.ts' test)
+          bun test --parallel=4 "${files[@]}"
+        env:
+          FLEETD_REAL_TIME: "1"
+      - if: failure() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          body=$(printf "fleetd's tests failed on real time on main (%s), though they pass on a pull request's shortened waits: a timing bug the short clock hides. Log: %s" "${GITHUB_SHA:0:9}" "$URL")
+          open=$(gh issue list --label fleetd-real-time-failed --state open --json number -q '.[].number')
+          if [ -n "$open" ]; then
+            for n in $open; do gh issue comment "$n" --body "$body"; done
+          else
+            gh label create fleetd-real-time-failed --color d73a4a --description "fleetd's tests failed on real time" 2>/dev/null || true
+            gh issue create --title "fleetd's tests failed on real time on main" --label fleetd-real-time-failed --body "$body"
+          fi
+
   ios-simulators:
     # The agents' Mac's iOS simulators on a real one (fleetd/src/node/device/ios): the node makes its golden (a settling
     # boot and an xcodebuild of agent-device's runner, minutes), the warm pool boots a clone and starts that runner on
@@ -451,7 +495,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100" -q '[.jobs[] | select(.name != "report" and .name != "site-external-links" and .name != "hosted-template" and .name != "properties-deep")]')
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100" -q '[.jobs[] | select(.name != "report" and .name != "site-external-links" and .name != "hosted-template" and .name != "properties-deep" and .name != "fleetd real time")]')
           failed=$(jq -r '[.[] | select(.conclusion != "success" and .conclusion != "skipped") | "- \(.name): \(.conclusion)"] | join("\n")' <<<"$jobs")
           open=$(gh issue list --label macos-nightly-failed --state open --json number -q '.[].number')
           if [ -n "$failed" ]; then

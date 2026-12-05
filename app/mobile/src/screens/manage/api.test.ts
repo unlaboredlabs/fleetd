@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStep, initialCreate, PROJECT_TOOLS, type CreateMsg, type CreateState, type HubEvent, type ProfilesListOutput } from "../../desktop";
 import { fakeHub } from "../../hub/fake";
 import { Session } from "../../session";
-import { createCall, deleteProject, discover, FORGET_MS, forgetSignins, readApprovals, readApprovedPage, readForDelete, readInfo, readComputer, rebuildImage, REMOVE_MS, removePicture, rename, setApprovalMode, setArchived, setBotColor, setBotShape, setMyName, restartLead, setLeadProfile, setPicture, setProfile, withPart } from "./api";
+import { createCall, deleteProject, discover, forgetSignins, readApprovals, readApprovedPage, readForDelete, readInfo, readComputer, rebuildImage, REMOVE_MS, removePicture, rename, setApprovalMode, setArchived, setBotColor, setBotShape, setMyName, restartLead, setLeadProfile, setPicture, setProfile, withPart } from "./api";
 
 const AT = "2026-10-28T10:00:00Z";
 const NOW = Date.parse(AT);
@@ -173,13 +173,13 @@ describe("A bot's screen", () => {
   });
 });
 
-describe("Forget sign-ins and Delete", () => {
-  it("forgets its sign-ins, waiting as long as ending its browser takes", async () => {
+describe("Forget browser sign-ins and Delete", () => {
+  it("forgets its browser sign-ins in the workspace, with no wait for a machine", async () => {
     const { hub, session, calls } = setup();
     const call = vi.spyOn(session, "call");
     const forgot = forgetSignins(session, SHOP);
     expect(calls(PROJECT_TOOLS.signinsForget).at(-1)?.input).toEqual(REF);
-    expect(call).toHaveBeenLastCalledWith(PROJECT_TOOLS.signinsForget, REF, FORGET_MS);
+    expect(call).toHaveBeenLastCalledWith(PROJECT_TOOLS.signinsForget, REF);
     hub.answer(PROJECT_TOOLS.signinsForget, { ok: true });
     await expect(forgot).resolves.toEqual({ ok: true, value: null });
   });

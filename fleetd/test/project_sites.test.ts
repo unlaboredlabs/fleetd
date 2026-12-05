@@ -56,7 +56,9 @@ test("sites, their revoke, and approvals only a person sets", async () => {
   expect(await refused(key("operate"), "project_approvals_set", { ...shared, mode: "yolo" })).toBe("forbidden");
   const set = await ok(key("operate", { human: true }), "project_approvals_set", { ...shared, mode: "yolo" });
   expect(set.approvals.mode).toBe("yolo");
-  expect(await refused(key("operate"), "project_signins_forget", shared)).toBe("machine_offline");
+  // The workspace keeps a bot's sign-ins: forgetting them needs no machine online.
+  expect(await refused(key("read"), "project_signins_forget", shared)).toBe("forbidden");
+  expect((await ok(key("operate"), "project_signins_forget", shared)).next).toBe("Its next browser session, on any computer, starts signed out of every site.");
 });
 
 test("the site a URL is on, and the sites a message links to", () => {

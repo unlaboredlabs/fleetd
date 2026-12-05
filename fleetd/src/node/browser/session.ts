@@ -441,6 +441,11 @@ export class Session implements GuardSession {
     }
   }
 
+  /** The pages open now: the broker's own session on each, and the URL it shows. */
+  ownPages(): [session: string, url: string][] {
+    return this.pages.map(([target, session]) => [session, this.urls.get(target) ?? ""]);
+  }
+
   page(): [string, string] | undefined {
     return this.pages.at(-1);
   }

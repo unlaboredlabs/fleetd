@@ -13,21 +13,23 @@
 // (secure_input.ts). From the first fill on, the
 // session is sealed: every answer to the agent is scrubbed of the values, and the proxy lets through a narrower list.
 //
-// A lead (a project with no repo, or one with repos whose browser the hub places here) runs its
-// sessions on the profile its project keeps (D221, D310; chrome.ts `Kept`), not a fresh one, and a person's screen for
-// a project of this machine's runs on it too. One browser at a time runs on a kept profile.
+// Every session starts with its bot's sign-ins, kept in the workspace (./signins.ts), and saves them back as it goes
+// and as it ends. A bot's profile kept on this machine's disk from before (D221, D310: a lead's with no repo; chrome.ts
+// `Kept`) is imported once: the next session of its lead or a person's screen of it runs on it, and it goes once that
+// session's save landed (or at once, when the bot's sign-ins were forgotten since).
 //
 // Where Playwright's Chrome or agent-browser is missing, the node installs the pinned builds in the background as it
 // starts, and a session's start waits for that install up to INSTALL_WAIT_MS.
 //
 // A session on a fresh profile outlives the node where the machine can hold its Chrome (held.ts): as the node stops
 // (an update, a restart) it lets go of it, and the next node takes it over from its snapshot, the agent's browser as
-// it was. A lead's, on its project's kept profile, runs on the node's own pipe and ends with the node, as one that
-// can't be held does; the agent is told why at its next command, by the next node too (`browser/ended.json`).
+// it was. One importing a profile from before runs on the node's own pipe and ends with the node, as one that can't be
+// held does; the agent is told why at its next command, by the next node too (`browser/ended.json`).
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { ToolError } from "../../shared/errors.ts";
-import { findChrome, install as installChrome, installDir, Kept, keptDir, type Launched, launch, Pool } from "./chrome.ts";
+import { signinsKept } from "../actions/signins.ts";
+import { findChrome, install as installChrome, installDir, Kept, keptDir, type Launched, launch, Pool, wipeDir } from "./chrome.ts";
 import type { BrowserControlFrame, BrowserInputFrame, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import { CAP_BROWSER, CAP_SESSION_END, CAP_SESSION_HOST, CAP_SESSION_SEAL } from "../../shared/screens_wire.ts";
 import {
@@ -39,7 +41,7 @@ import {
   VERSION as AGENT_BROWSER_VERSION,
   writePolicyText,
 } from "./agent_browser.ts";
-import { type BrokerHost, BrowserBroker, type BrowserSnapshot } from "./broker.ts";
+import { type BrokerHost, BrowserBroker, type BrowserSnapshot, type LegacyProfile } from "./broker.ts";
 import { canHold, dropHeld, heldRoot, keepSnapshot, launchHeld, leftHeld, localBox, proven, readEnded, writeEnded } from "./held.ts";
 import type { ScreenBox } from "../place/box_chrome.ts";
 import { vaultFor } from "./onepassword.ts";
@@ -54,7 +56,7 @@ import { ensureFfmpeg } from "../device/sdk.ts";
 import { liveEncoder } from "../screen/x264.ts";
 import { Downloads, downloadsDir, sweepDownloads } from "./downloads.ts";
 
-export { type BoxedFor, drivesBrowser, type KeptInBox } from "./broker.ts";
+export { type BoxedFor, drivesBrowser, type LegacyProfile } from "./broker.ts";
 export { NO_VIDEO } from "./record.ts";
 
 /** How a session's browser starts: the node's Chrome through its pool, or a test's, on a fresh profile or `kept`, with
@@ -80,7 +82,6 @@ type Install =
    * again. */
   | { kind: "missing"; why: string; owed: boolean };
 
-/** A session's project, whose kept profile its browser runs on: a lead's, or a person's screen. */
 const noBrowser = (why: string) =>
   new ToolError(
     "failed",
@@ -247,27 +248,45 @@ export class Broker extends BrowserBroker {
     return this.install.kind === "ready" ? this.install.pool.warm() : 0;
   }
 
-  /** A browser on this machine from the pool, on the project's kept profile for a lead (one browser at a time runs on
-   * it: a person's screen meanwhile opens on a fresh one, signed out). A boxed agent's browser runs in its box instead,
-   * on a fresh profile: a project's kept one is a lead's, and a lead never runs in a box. */
-  protected override async launchHere(thread: string): Promise<Launched> {
+  /** A browser on this machine from the pool, on a fresh profile, or on `profile`, a bot's from before (`legacy`),
+   * launched now. */
+  protected override async launchHere(_thread: string, profile?: string): Promise<Launched> {
     const pool = await this.pool();
-    const owner = this.owners.get(thread);
-    let lease: ReturnType<Kept["take"]> | undefined;
-    if (owner) {
-      try {
-        lease = this.kept.take(owner.name);
-      } catch (e) {
-        if (!owner.freshIfBusy) {
-          throw new ToolError(
-            "invalid",
-            `${(e as Error).message}: it keeps the bot's sign-ins, and one browser at a time runs on them.`,
-            "end that session first (session_end there), or wait for it to end, then session_start again",
-          );
-        }
-      }
+    return profile ? pool.takeKept({ dir: profile, release: () => {} }) : pool.take();
+  }
+
+  /** Bot `project`'s profile from before on this machine's disk, for a session to run on and import, unless one runs
+   * on it now; one whose sign-ins were forgotten since only goes. Deleted once the session's save landed. */
+  async legacy(project: string, forgotten: boolean): Promise<LegacyProfile | undefined> {
+    const dir = keptDir(this.home, project);
+    if (!dir || !signinsKept(this.home, project)) return undefined;
+    let lease: ReturnType<Kept["take"]>;
+    try {
+      lease = this.kept.take(project);
+    } catch {
+      // Another session imports it now.
+      return undefined;
     }
-    return lease ? pool.takeKept(lease) : pool.take();
+    if (forgotten) {
+      try {
+        wipeDir(dir);
+      } finally {
+        lease.release();
+      }
+      return undefined;
+    }
+    let held = true;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      lease.release();
+    };
+    return {
+      dir,
+      release,
+      // Its browser closed (the profile written out), still held: no other starts on it before it goes.
+      done: async () => wipeDir(dir),
+    };
   }
 
   /** The node's sessions, where the node core set them up (a test's node may have none). */
@@ -284,21 +303,6 @@ export class Broker extends BrowserBroker {
     return (this.#boxKey ??= loadOrCreateBoxKey(this.home));
   }
   #boxKey: NodeBoxKey | undefined;
-
-  /**
-   * Forgets project `project`'s sign-ins: the browser session of any of its agent sessions ends (its recording goes to
-   * the hub as at any end), then its kept profile is deleted once that browser has let go of it.
-   */
-  async forgetSignins(project: string): Promise<void> {
-    if (!keptDir(this.home, project)) return;
-    for (const [thread, owner] of this.owners) {
-      const open = this.sessions.get(thread);
-      if (owner.name !== project || !open) continue;
-      open.session.stepAt("signins_forgotten", {}, true, undefined, 0);
-      void this.end(thread).catch(() => {});
-    }
-    await this.kept.wipe(project);
-  }
 
   /** A browser held past the node is reached on this machine's loopback, as a box's is in its box. */
   protected override boxOf(browser: Launched): ScreenBox | undefined {
@@ -398,6 +402,9 @@ function nodeHost(node: Node, broker: () => Broker): BrokerHost {
     // A hosted box's browser keeps its downloads in the box: the node has no list of them.
     downloads: (sessionId, box) => (box === undefined ? new Downloads(downloadsDir(home, sessionId)) : undefined),
     sweepDownloads: (live, now) => sweepDownloads(home, live, now),
+    // A bot's profile from before lives on this machine's disk, for a session whose browser runs here: one in a box
+    // starts fresh, and the profile waits for one here.
+    legacyProfile: async (thread, project, o) => (broker().boxed?.(thread) ? undefined : broker().legacy(project, o.forgotten)),
   };
 }
 
@@ -411,13 +418,6 @@ export function screenHooks(node: Node, holdsScreen: (thread: string) => boolean
     launched: (thread, role, projectId) => b.lead(thread, role, projectId),
     filledSince: (thread, known) => b.credentials.filledSince(thread, known),
     holdsScreen,
-    forgetSignins: async (projectId) => {
-      try {
-        await b.forgetSignins(projectId);
-      } catch (e) {
-        throw new Error(`bot ${projectId}'s browser sign-ins were not forgotten: ${(e as Error).message}`);
-      }
-    },
   };
 }
 

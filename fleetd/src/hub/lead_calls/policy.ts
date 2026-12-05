@@ -35,6 +35,8 @@ export const NODE_OPS: readonly string[] = [
   "browser_session",
   "browser_recording_part",
   "browser_takeover",
+  "browser_signins_get",
+  "browser_signins_put",
   "purchase_open",
   "purchase_claim",
   "purchase_filled",

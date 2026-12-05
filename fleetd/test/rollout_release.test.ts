@@ -7,8 +7,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join, resolve } from "node:path";
 import { parseRollout, percentAt, pick } from "../src/update/rollout.ts";
 import { tempHome } from "./helpers.ts";
+import { REAL_TIME } from "./real_time.ts";
 
-// Each write waits 3 s and reads rollout.json back.
+// Each write waits ROLLOUT_SETTLE_MS and reads rollout.json back: 3 s for real, as nightly (./real_time.ts) runs it;
+// 10 ms here, where a stand-in `gh` crosses no write.
 setDefaultTimeout(60_000);
 
 const home = tempHome();
@@ -64,7 +66,7 @@ chmodSync(join(bin, "gh"), 0o755);
 const cloud = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("not found", { status: 404 }) });
 afterAll(() => cloud.stop(true));
 
-const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, FLEETD_CLOUD_VERSION_URL: `http://127.0.0.1:${cloud.port}/version`, GITHUB_REPOSITORY: "unlaboredlabs/fleetd", ROLLOUT_GH_RETRY_MS: "10" };
+const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, FLEETD_CLOUD_VERSION_URL: `http://127.0.0.1:${cloud.port}/version`, GITHUB_REPOSITORY: "unlaboredlabs/fleetd", ROLLOUT_GH_RETRY_MS: "10", ...(REAL_TIME ? {} : { ROLLOUT_SETTLE_MS: "10" }) };
 /** Run apart from this process, whose fake cloud answers meanwhile. */
 const rollout = async (args: string[], cwd = ROOT, more: Record<string, string> = {}) => {
   const child = Bun.spawn(["bun", join(ROOT, ".github/release/rollout.ts"), ...args], { cwd, env: { ...env, ...more }, stdout: "pipe", stderr: "pipe" });

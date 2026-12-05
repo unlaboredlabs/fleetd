@@ -218,7 +218,6 @@ export type SessionCall =
   | { op: "project_env_copy"; from: ProjectId; to: ProjectId }
   | { op: "mcp_secrets"; scope: McpSecretScope; server: McpServerName; set?: McpSecretSet[]; keep?: McpSecretKey[] }
   | { op: "mcp_test"; projectId?: ProjectId; server: McpSessionServer }
-  | { op: "signins_forget"; projectId: ProjectId }
   | { op: "order_env_drop"; projectId: ProjectId; orderId: WorkstreamId; name?: EnvVarName; fingerprint?: SecretFingerprint }
   | { op: "claude_account_secret"; account: ClaudeAccount; set?: ClaudeSecretSet }
   /** The team's Gemini API key (and endpoint) for agents on Google: kept with `set`, forgotten without. */

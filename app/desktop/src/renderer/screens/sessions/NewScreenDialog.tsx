@@ -19,7 +19,6 @@ import {
   idleFor,
   idleWords,
   KINDS,
-  kindLine,
   newScreenOf,
   NO_PR,
   openingLine,
@@ -28,7 +27,6 @@ import {
   pickModel,
   pickRuntime,
   prChoices,
-  profileBusy,
   simModels,
   slotLine,
   startingLine,
@@ -140,8 +138,6 @@ export function NewScreenDialog({ project: start, anyBot = false, onClose }: { p
     navigate(viewOf(project, ready.sessionId, anyBot));
   }, [ready, onClose, project, anyBot]);
   const failed = row?.stage === "failed";
-  // The browser's tile says which profile it opens on: the bot's, signed in, or a fresh one while that one is in use.
-  const busyProfile = profileBusy(listed.data?.sessions ?? [], home);
 
   const close = () => {
     // A failed one is said here: its row in Screens goes with the picker.
@@ -293,7 +289,7 @@ export function NewScreenDialog({ project: start, anyBot = false, onClose }: { p
                   {k.label}
                 </Text>
                 <Text size="xs" tone={off === null ? "quiet" : "warning"}>
-                  {off === null ? kindLine(k, busyProfile) : off.short}
+                  {off === null ? k.line : off.short}
                 </Text>
               </button>
             );

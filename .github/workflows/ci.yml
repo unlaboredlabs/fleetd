@@ -36,14 +36,13 @@ permissions:
   contents: read
 
 jobs:
-  fleetd:
-    # fleetd itself (fleetd/: the hub, the node and the CLI, in TypeScript on Bun): its generated files and the docs pages
-    # made from the code, the hub migrations, the type check with tsc-rs, its tests, the `bun build --compile` binary run
-    # end to end, and the factory lab's scenarios on that binary. Only when something it reads changed
-    # (.github/fleetd-scope.sh); otherwise it reports success at once. Main always runs it in full. main's required check,
-    # and one of .fleetd/train.json's fastChecks, so the train waits for it on each PR and batch: rename all three in one
-    # PR.
-    name: fleetd
+  fleetd-build:
+    # fleetd itself (fleetd/: the hub, the node and the CLI, in TypeScript on Bun), all but its tests: its generated
+    # files and the docs pages made from the code, the hub migrations, the type check with tsc-rs, the `bun build
+    # --compile` binary run end to end, and the factory lab's scenarios on that binary. Its tests run beside it, in
+    # fleetd-tests' shards, and the `fleetd` check below passes when both have. Only when something it reads changed
+    # (.github/fleetd-scope.sh); otherwise it reports success at once. Main always runs it in full.
+    name: fleetd build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -97,9 +96,6 @@ jobs:
       - name: Type check (tsc-rs, tsc)
         if: steps.scope.outputs.run == 'true'
         run: bun run typecheck
-      # A worker per runner core, each test file in a fresh process of its own (--parallel implies --isolate).
-      - run: bun test --parallel=4
-        if: steps.scope.outputs.run == 'true'
       - run: bun run compile
         if: steps.scope.outputs.run == 'true'
       - name: The binary end to end
@@ -148,6 +144,59 @@ jobs:
           path: ${{ runner.temp }}/factory/*/logs/
           if-no-files-found: ignore
           retention-days: 14
+
+  fleetd-tests:
+    # fleetd's tests (bun test), a third of the files on each of three runners side by side: one runner's 4 cores took
+    # 5-6 minutes for them all. Each shard's files by their time in fleetd/test/timings.json (`bun test
+    # --update-timings` remakes it), the slowest first; a worker per runner core, each test file in a fresh process of
+    # its own (--parallel implies --isolate). The same scope as fleetd-build's.
+    name: fleetd tests (${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    defaults:
+      run:
+        working-directory: fleetd
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
+      - name: Scope
+        id: scope
+        working-directory: ${{ github.workspace }}
+        run: .github/fleetd-scope.sh
+      - uses: oven-sh/setup-bun@v2
+        if: steps.scope.outputs.run == 'true'
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@v7
+        if: steps.scope.outputs.run == 'true'
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+        if: steps.scope.outputs.run == 'true'
+      - run: bun test --parallel=4 --shard=${{ matrix.shard }}/3 --timings=test/timings.json
+        if: steps.scope.outputs.run == 'true'
+
+  fleetd:
+    # fleetd's check: passes when fleetd-build and every shard of fleetd-tests passed (each reports success at once when
+    # nothing it reads changed). main's required check, and one of .fleetd/train.json's fastChecks, so the train waits
+    # for it on each PR and batch: rename all three in one PR.
+    name: fleetd
+    needs: [fleetd-build, fleetd-tests]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          BUILD: ${{ needs.fleetd-build.result }}
+          TESTS: ${{ needs.fleetd-tests.result }}
+        run: |
+          echo "fleetd build: $BUILD; fleetd tests: $TESTS"
+          [ "$BUILD" = success ] && [ "$TESTS" = success ]
 
   site:
     # fleetd.sh may only mention what fleetd has: no index.* at the root of site/ (Vercel would serve it at / instead
