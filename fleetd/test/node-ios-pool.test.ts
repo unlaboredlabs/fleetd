@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { binDir as androidBin, entry, VERSION } from "../src/node/device/agent_device.ts";
 import { Demand, demandPath, gaps, HALF_LIFE, type Kind, kindKey, plan } from "../src/node/device/ios/demand.ts";
 import { Simulators } from "../src/node/device/ios/index.ts";
-import { BOOTS_AT_ONCE, cloneHome, type Golden, goldenPath, templatesPath } from "../src/node/device/ios/pool.ts";
+import { cloneHome, type Golden, goldenPath, templatesPath } from "../src/node/device/ios/pool.ts";
 import { Simctl } from "../src/node/device/ios/simctl.ts";
 import { MacSims } from "../src/node/device/ios/sims.ts";
 import { installWrapper, setDir } from "../src/node/device/ios/wrapper.ts";
@@ -264,7 +264,7 @@ const warmTypes = (m: Awaited<ReturnType<typeof mac>>) =>
     .sort();
 
 test("agents who start iPhone Duos get one warm: the pool makes its template once, then clones it", async () => {
-  const m = await mac();
+  const m = await mac({ warm: 2 });
   cleanups.push(() => m.sims.shutdown());
   // Nothing started yet: two of the golden's iPhone, within the Mac's 4.
   await until(() => m.simulators.warm() === 2);
@@ -322,7 +322,7 @@ test("a simulator an agent gives back is wiped: deleted with its home, and the n
 });
 
 test("warm simulators stay within the Mac's simulators at once; the kind wanted most keeps its place", async () => {
-  const m = await mac({ budget: 4 });
+  const m = await mac({ budget: 4, warm: 2 });
   cleanups.push(() => m.sims.shutdown());
   // Agents have mostly started Duos, then iPhones.
   for (let i = 0; i < 8; i++) m.simulators.demand.record(DUO, Date.now());
@@ -348,7 +348,7 @@ test("warm simulators stay within the Mac's simulators at once; the kind wanted 
 
 test("under memory pressure the warm simulators go and none boots; held ones are never touched", async () => {
   let level = 1;
-  const m = await mac({ pressure: () => level });
+  const m = await mac({ warm: 2, pressure: () => level });
   cleanups.push(() => m.sims.shutdown());
   await until(() => m.simulators.warm() === 2);
   const held = ((await m.sims.start(agent("T1"))) as { udid: string }).udid;
@@ -409,37 +409,43 @@ const startWaiting = async (m: Awaited<ReturnType<typeof mac>>, name: string) =>
   }
 };
 
-test("a burst of starts gets its replacements booted two at once, and a start that waits takes the first to finish", async () => {
+test("by default three wait warm, and a burst of starts gets its replacements booted one at a time", async () => {
   const gate = new Gate();
-  const m = await mac({ warm: 2, budget: 4, gate });
+  // No `warm`: node.json's default.
+  const m = await mac({ budget: 4, gate });
   cleanups.push(() => m.sims.shutdown());
-  await until(() => m.simulators.warm() === 2);
+  await until(() => m.simulators.warm() === 3);
+  m.simulators.refill();
+  await Bun.sleep(50);
+  expect([m.simulators.warm(), m.simulators.pooled()]).toEqual([3, 3]);
   gate.close();
-  // Back to back, each ended at once (as five `mac sim start`s measured on the agents' Mac took 0.5, 0.8, 33, 27 and
-  // 22 s, one boot after another): the first two take the warm ones, and both replacements boot at once.
-  for (const t of ["T1", "T2"]) {
+  // Back to back, each ended at once (as five `mac sim start`s on the agents' Mac): the first three take the warm ones,
+  // with no boot of their own, and one replacement boots at a time behind them: two at once took about 45 s each
+  // against about 28 s alone, and a start waiting for the first of them waited longest.
+  for (const t of ["T1", "T2", "T3"]) {
     expect(await m.sims.start(agent(t))).toMatchObject({ step: "sim_start" });
     m.sims.end(t);
   }
-  await until(() => gate.inFlight === 2, "both replacements booting");
-  // The third finds none warm, and two boot already: none boots for it beside them (a third at once would slow all
-  // three, as it did on the agents' Mac); it takes the first of them to finish.
-  expect(await m.sims.start(agent("T3"), undefined, true)).toMatchObject({ step: "sim_queued", why: "yours is booting" });
+  await until(() => gate.inFlight === 1, "a replacement booting");
   m.simulators.refill();
   await Bun.sleep(50);
-  expect([gate.inFlight, m.simulators.pooled()]).toEqual([2, 2]);
+  expect([gate.inFlight, m.simulators.pooled()]).toEqual([1, 1]);
+  // The fourth finds none warm: it takes the one booting, and no second boots for it beside that one.
+  expect(await m.sims.start(agent("T4"), undefined, true)).toMatchObject({ step: "sim_queued", why: "yours is booting" });
+  m.simulators.refill();
+  await Bun.sleep(50);
+  expect([gate.inFlight, m.simulators.pooled()]).toEqual([1, 1]);
   gate.releaseOne();
-  expect(await startWaiting(m, "T3")).toMatchObject({ step: "sim_start" });
-  // The place it left boots the next: two at once again.
-  await until(() => gate.inFlight === 2, "the next boot in the freed place");
+  expect(await startWaiting(m, "T4")).toMatchObject({ step: "sim_start" });
+  // The next boots behind it, alone.
+  await until(() => gate.inFlight === 1, "the next boot");
   gate.release();
-  // The two after it find theirs warm.
-  await until(() => m.simulators.warm() === 2);
-  for (const t of ["T4", "T5"]) expect(await m.sims.start(agent(t))).toMatchObject({ step: "sim_start" });
-  expect(gate.most).toBe(BOOTS_AT_ONCE);
+  await until(() => m.simulators.warm() === 3);
+  expect(await m.sims.start(agent("T5"))).toMatchObject({ step: "sim_start" });
+  expect(gate.most).toBe(1);
 });
 
-test("a start that finds none warm gets one booted for it while fewer than two boot", async () => {
+test("a start that finds none warm takes the boot under way of its kind; one of another kind gives way to it", async () => {
   const gate = new Gate();
   const m = await mac({ warm: 1, budget: 4, gate });
   cleanups.push(() => m.sims.shutdown());
@@ -447,27 +453,69 @@ test("a start that finds none warm gets one booted for it while fewer than two b
   gate.close();
   expect(await m.sims.start(agent("T1"))).toMatchObject({ step: "sim_start" });
   await until(() => gate.inFlight === 1, "the replacement booting");
-  // One boots, the slot's: the waiting start gets its own beside it.
+  // One boots, an iPhone: the waiting start's, with none other beside it.
   expect(await m.sims.start(agent("T2"), undefined, true)).toMatchObject({ step: "sim_queued", why: "yours is booting" });
-  await until(() => gate.inFlight === 2, "a boot for the waiting start");
+  await Bun.sleep(50);
+  expect([gate.inFlight, m.simulators.pooled()]).toEqual([1, 1]);
+  gate.releaseOne();
+  expect(await startWaiting(m, "T2")).toMatchObject({ step: "sim_start", device: "iPhone 17 on iOS 27.2" });
   gate.release();
-  expect(await startWaiting(m, "T2")).toMatchObject({ step: "sim_start" });
-  await until(() => m.simulators.warm() === 1);
-  expect(gate.most).toBe(2);
+
+  // Agents start Duos now: the slot's next is a Duo, booting when a plain start comes.
+  for (let i = 0; i < 8; i++) m.simulators.demand.record(DUO, Date.now());
+  m.sims.end("T1");
+  m.sims.end("T2");
+  await until(() => warmTypes(m).join() === DUO.deviceType, "a warm Duo");
+  gate.close();
+  expect(await m.sims.start(agent("T3"), "iPhone Duo")).toMatchObject({ step: "sim_start" });
+  await until(() => gate.inFlight === 1, "the next Duo booting");
+  const duo = warmTypes(m);
+  expect(duo).toEqual([DUO.deviceType]);
+  // The plain start waits for none of its own: the Duo's boot goes, and the iPhone's boots in its place, still one.
+  expect(await m.sims.start(agent("T4"), undefined, true)).toMatchObject({ step: "sim_queued" });
+  await until(() => gate.inFlight === 2 && warmTypes(m).join() === IPHONE.deviceType, "the iPhone booting instead");
+  expect(m.simulators.pooled()).toBe(1);
+  gate.release();
+  expect(await startWaiting(m, "T4")).toMatchObject({ step: "sim_start", device: "iPhone 17 on iOS 27.2" });
+  // Then the Duo boots again.
+  await until(() => warmTypes(m).join() === DUO.deviceType, "the Duo again");
 });
 
-test("boots at once never take the Mac past its simulators at once, those agents hold counted", async () => {
+test("a start a Mac full of warm clones of another kind keeps waiting gets its boot: they give way, held ones not", async () => {
+  const m = await mac({ warm: 3, budget: 4 });
+  cleanups.push(() => m.sims.shutdown());
+  let most = 0;
+  const sample = setInterval(() => (most = Math.max(most, m.stand.booted().filter((d) => d.set.endsWith("default-set")).length)), 2);
+  cleanups.push(() => clearInterval(sample));
+  // Agents start Duos only: three wait warm, and with one held the Mac's four are full.
+  for (let i = 0; i < 8; i++) m.simulators.demand.record(DUO, Date.now());
+  m.simulators.refill();
+  await m.sims.enforce();
+  await until(() => warmTypes(m).join() === [DUO.deviceType, DUO.deviceType, DUO.deviceType].join(), "three warm Duos");
+  const held = ((await m.sims.start(agent("T1"), "iPhone Duo")) as { udid: string }).udid;
+  await until(() => m.simulators.warm() === 3, "the Duo after it");
+  // A plain start: no iPhone warm, and no room for one beside the warm Duos. One gives way.
+  expect(await startWaiting(m, "T2")).toMatchObject({ step: "sim_start", device: "iPhone 17 on iOS 27.2" });
+  expect([...m.sims.held.values()].map((h) => h.lent.udid)).toContain(held);
+  await m.sims.enforce();
+  await until(() => m.simulators.warm() === 2, "the Duos in the room left");
+  expect(warmTypes(m)).toEqual([DUO.deviceType, DUO.deviceType]);
+  expect(m.sims.held.size + m.simulators.pooled()).toBe(4);
+  expect(most).toBe(4);
+});
+
+test("boots never take the Mac past its simulators at once, those agents hold counted, and run one at a time", async () => {
   const gate = new Gate(false);
   const m = await mac({ warm: 4, budget: 4, gate });
   cleanups.push(() => m.sims.shutdown());
   let most = 0;
   const sample = setInterval(() => (most = Math.max(most, m.stand.booted().filter((d) => d.set.endsWith("default-set")).length)), 2);
   cleanups.push(() => clearInterval(sample));
-  // Four slots on a Mac of four: two boot at once, the other two after them.
-  await until(() => gate.inFlight === 2, "two boots at once");
+  // Four slots on a Mac of four: one boots, the other three after it.
+  await until(() => gate.inFlight === 1, "one boot");
   m.simulators.refill();
   await Bun.sleep(50);
-  expect([gate.inFlight, m.simulators.pooled()]).toEqual([2, 2]);
+  expect([gate.inFlight, m.simulators.pooled()]).toEqual([1, 1]);
   gate.release();
   await until(() => m.simulators.warm() === 4);
 
@@ -477,22 +525,25 @@ test("boots at once never take the Mac past its simulators at once, those agents
   m.simulators.refill();
   await Bun.sleep(50);
   expect([m.simulators.warm(), m.simulators.pooled(), gate.inFlight]).toEqual([1, 1, 0]);
-  // Two give theirs back: their two replacements boot at once.
+  // Two give theirs back: their replacements boot one at a time.
   m.sims.end("T1");
   m.sims.end("T2");
-  await until(() => gate.inFlight === 2, "two boots at once");
-  // One more agent takes the warm one, and the next waits: no boot beyond the Mac's four for it.
+  await until(() => gate.inFlight === 1, "one boot");
+  m.simulators.refill();
+  await Bun.sleep(50);
+  expect([gate.inFlight, m.simulators.pooled()]).toEqual([1, 2]);
+  // One more agent takes the warm one, and the next waits for the one booting: no boot beyond the Mac's four for it.
   expect(await m.sims.start(agent("T4"))).toMatchObject({ step: "sim_start" });
   expect(await m.sims.start(agent("T5"), undefined, true)).toMatchObject({ step: "sim_queued" });
   m.simulators.refill();
   await Bun.sleep(50);
-  expect([gate.inFlight, m.simulators.pooled(), m.sims.held.size]).toEqual([2, 2, 2]);
+  expect([gate.inFlight, m.simulators.pooled(), m.sims.held.size]).toEqual([1, 1, 2]);
   gate.release();
   expect(await startWaiting(m, "T5")).toMatchObject({ step: "sim_start" });
   await m.sims.enforce();
   expect(m.sims.held.size + m.simulators.pooled()).toBeLessThanOrEqual(4);
   expect(most).toBe(4);
-  expect(gate.most).toBe(BOOTS_AT_ONCE);
+  expect(gate.most).toBe(1);
 });
 
 test("with no warm slots a plain start still gets one, booted for it, and none stays booted after", async () => {
@@ -514,7 +565,8 @@ test("under memory pressure a plain start still gets one booted for it, and the 
   let level = 1;
   const m = await mac({ pressure: () => level });
   cleanups.push(() => m.sims.shutdown());
-  await until(() => m.simulators.warm() === 2);
+  // The default three warm: all go under pressure.
+  await until(() => m.simulators.warm() === 3);
   level = 2;
   await m.sims.enforce();
   await until(() => m.simulators.pooled() === 0, "the warm ones' shed");

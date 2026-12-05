@@ -536,7 +536,7 @@ test("first in line with the pool booting its clone, it waits for that one; a po
   const home = tempHome();
   cleanups.push(home.done);
   let waiting: Waiting = { secs: 40 };
-  const pool = { lendOrWait: () => ({ waiting }), readyIn: () => 40 } as unknown as Simulators;
+  const pool = { lendOrWait: () => ({ waiting }), readyIn: () => 40, refill: () => {} } as unknown as Simulators;
   const sims = new MacSims(home.dir, pool, 2);
   const agent = { name: "T1", project: "p" };
   expect(await sims.start(agent, undefined, true)).toEqual({ step: "sim_queued", place: 1, secs: 40, why: "yours is booting" });
