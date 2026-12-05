@@ -209,6 +209,14 @@ export type BrowserRecordingPartCall = {
   dataB64: string;
 };
 export type BrowserTakeoverCall = { sessionId: BrowserSessionId; reason: string };
+/** `browser_signins_get` (hub/browser/signins.ts): `sealed` (the bot's set, sealed to the asking machine's box key) only when
+ * the bot has sign-ins and the vault is open. */
+export type BrowserSigninsGetCall = { sessionId?: BrowserSessionId };
+export type BrowserSigninsGot = { sealTo: string; epoch: number; sealed?: string };
+/** `browser_signins_put`: `sealed`, the session's set (shared/signins.ts) sealed to the workspace's box key. */
+export type BrowserSigninsPutCall = { sessionId?: BrowserSessionId; epoch: number; sealed: string };
+/** `stale`: not saved because the bot's sign-ins were forgotten since the session's get (its epoch is old). */
+export type BrowserSigninsPut = { saved: boolean; cookies: number; stale?: boolean };
 export type SealedForRunner = { runner: MachineId; dataB64: string };
 export type SessionRouteCall = { frame: BrowserCallFrame; host?: SessionHost; sealed?: SealedForRunner };
 export type SessionRouteResult = {

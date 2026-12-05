@@ -37,6 +37,8 @@ import { type Meta, type Recording, type RecordingStore, Steps } from "./recordi
 import { requestSignIn } from "./sign_in.ts";
 import { deliver as deliverSecureInput, fillApproved, request as requestSecureInput, type Waiting, waitingKey } from "./secure_input.ts";
 import { Session, type DownloadList, type SessionState } from "./session.ts";
+import { type Fetched, SAVE_END_MS, SessionSignins, type SigninsCall } from "./signins.ts";
+import { SAVE_EVERY_MS } from "../../shared/signins.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import type { MakeEncoder } from "../screen/live.ts";
 
@@ -54,14 +56,17 @@ type Open = {
   browser: Launched;
   purpose: string;
   note?: string;
-  /** Lets go of the bot's kept profile in a box it runs on. */
-  release?: () => Promise<void>;
+  /** The bot's saved sign-ins it started with, and saves back (./signins.ts); none when the workspace gave none. */
+  signins?: SessionSignins;
+  /** When it last saved them. */
+  savedAt?: number;
+  /** The bot's kept profile from before sign-ins were kept in the workspace, which its browser runs on, imported once
+   * its last save lands. */
+  legacy?: LegacyProfile;
   /** The box its Chrome runs in, to dial it again after a dropped connection. */
   box?: ScreenBox;
   /** How many connections to its Chrome came before this one's: each new one's ids start past the last's. */
   gen: number;
-  /** The bot whose kept profile it runs on in its box, while it does. */
-  kept?: string;
   /** Its Chrome runs on this machine, held past the node (held.ts), rather than in an agent's box. */
   here?: boolean;
 };
@@ -70,17 +75,16 @@ type Open = {
  * while it is being made. */
 export type BoxedFor = { box: ScreenBox } | "starting";
 
-/** A bot's kept profile in the box its lead runs in, readied there, and its let-go once the browser on it closed. */
-export type KeptInBox = { dir: string; release(): Promise<void> };
+/**
+ * A bot's browser profile from before its sign-ins were kept in the workspace (D221: a lead's with no repo, on its
+ * machine's disk or in its box), which a session's browser runs on once, so its cookies are saved to the workspace:
+ * `done` once that save landed (the profile can go), `release` once the browser on it closed, saved or not.
+ */
+export type LegacyProfile = { dir: string; done(): Promise<void>; release(): void };
 
-/** A kept profile in a box a session's browser holds: its bot, where it is, and its let-go. */
-type HeldKept = { project: string; dir: string; release: () => Promise<void> };
-
-/** A session's project, whose kept profile its browser runs on: a lead's, or a person's screen. */
+/** A session's project, which may have a profile from before to import: a lead's, or a person's screen. */
 export type KeptOwner = {
   name: string;
-  /** A person's screen, or a lead with repos: with the kept profile busy, it opens on a fresh one rather than not at all. */
-  freshIfBusy: boolean;
   /** Its browser runs on this machine, never one the hub would pick: a lead that does its own work. */
   staysHere: boolean;
 };
@@ -107,9 +111,12 @@ export type BrokerHost = {
   proxy?: (sessions: Sessions) => Proxy;
   /** The box an agent session runs in, if it runs in one: its browser then runs in it. */
   boxed?: (thread: string) => BoxedFor | undefined;
-  /** The bot's kept profile in the box of agent session `thread` (a lead's), restored there; `inUse`: the folder a
-   * session a holder before ran on, still there, whose let-go alone is wanted. None: the browser opens on a fresh one. */
-  keptInBox?: (thread: string, project: string, inUse?: string) => Promise<KeptInBox | undefined>;
+  /**
+   * Bot `project`'s kept profile from before, for agent session `thread`'s browser to run on (in its box, if it runs
+   * in one) and import, unless another browser runs on it now. `forgotten`: its sign-ins were forgotten since, so the
+   * profile only goes. None: the browser opens on a fresh one.
+   */
+  legacyProfile?: (thread: string, project: string, o: { forgotten: boolean }) => Promise<LegacyProfile | undefined>;
   /** 1Password, made with a session's token; none: a fill of a 1Password reference is refused. */
   vaultFor?: VaultFor;
   /** The idle limit: a session no step touched this long ends. */
@@ -135,7 +142,6 @@ export type BrowserSnapshot = {
   handle: ChromeHandle;
   owned: { sessions: string[]; targets: string[] };
   gen: number;
-  kept?: string;
   /** The values filled into the agent session's browsers (Credentials `filledSince`). */
   filled: [string, string][];
   /** The secure inputs a person was asked for that the session waits on: each request, where it types, never a
@@ -175,8 +181,8 @@ export class BrowserBroker {
   /** The box an agent session runs in, if it runs in one (the node's places): its browser then goes out through it, or
    * runs in it (a hosted box's). */
   boxed: ((thread: string) => BoxedFor | undefined) | undefined;
-  /** How a hosted box's browser starts in it, on the bot's kept profile at `profile` there if given: the box's Chrome,
-   * or a test's. */
+  /** How a hosted box's browser starts in it, on the bot's profile from before at `profile` there if given: the box's
+   * Chrome, or a test's. */
   inBox: (box: ScreenBox, profile?: string) => Promise<Launched> = (box, profile) => boxChrome(box, [], profile ? { profile } : {});
   /** How the box's Chrome is reached again after its connection dropped: a test's may stand in. */
   reattach: (box: ScreenBox, handle: ChromeHandle, firstId: number, ms?: number) => Promise<Launched> = reattachChrome;
@@ -186,10 +192,9 @@ export class BrowserBroker {
   readonly waiting = new Map<string, Waiting>();
   /** Payment-provider hosts a card may fill in beyond cards.ts's PAYMENT_FRAMES (tests: a fake provider). */
   readonly extraPaymentFrames: string[] = [];
-  /** The project of each agent session whose browser runs on its kept profile, by the agent session. */
+  /** The project of each agent session that is a lead's or a person's screen (which may have a profile from before to
+   * import), by the agent session. */
   protected readonly owners = new Map<string, KeptOwner>();
-  /** The bots whose kept profile in a box a browser runs on now: one at a time each. */
-  private readonly keptBusy = new Set<string>();
   /** Reports and calls for the hub, sent in order (a takeover request never reaches the hub before its session). */
   private reports: Promise<unknown> = Promise.resolve();
   /** Let go of (`letGo`): its connections dropped, nothing more reported or ended. */
@@ -264,7 +269,7 @@ export class BrowserBroker {
 
   /** A browser for an agent session that runs in no box: the node's own (./index.ts); a broker with no machine of its
    * own has none. */
-  protected launchHere(_thread: string): Promise<Launched> {
+  protected launchHere(_thread: string, _profile?: string): Promise<Launched> {
     return Promise.reject(noBrowserHere());
   }
 
@@ -290,18 +295,17 @@ export class BrowserBroker {
       if (boxed === "starting") throw new ToolError("invalid", "Your sandbox is still starting.", "try session_start again in a moment");
       // A hosted box's browser runs in the box, with nothing of this machine's: no pool, no egress.
       const inside = boxed?.box;
+      // The bot's saved sign-ins, before the browser: they go into it before its agent has it.
+      const fetched = await this.fetchSignins(thread);
+      const legacy = fetched ? await this.legacyFor(thread, fetched) : undefined;
       let browser: Launched;
-      let kept: HeldKept | undefined;
       try {
-        if (inside) {
-          kept = await this.keptFor(thread);
-          try {
-            browser = await this.inBox(inside, kept?.dir);
-          } catch (e) {
-            await kept?.release().catch(() => {});
-            throw e;
-          }
-        } else browser = await this.launchHere(thread);
+        try {
+          browser = inside ? await this.inBox(inside, legacy?.dir) : await this.launchHere(thread, legacy?.dir);
+        } catch (e) {
+          legacy?.release();
+          throw e;
+        }
       } catch (e) {
         if (e instanceof ToolError) throw e;
         throw new ToolError(
@@ -315,7 +319,7 @@ export class BrowserBroker {
         own = secrets ?? this.ownSecrets(thread);
       } catch (e) {
         await browser.close?.().catch(() => {});
-        await kept?.release().catch(() => {});
+        legacy?.release();
         throw new ToolError(
           "failed",
           `The node could not read this session's secrets to scrub its recording (${(e as Error).message}).`,
@@ -333,14 +337,23 @@ export class BrowserBroker {
         purpose,
         gen: 0,
         ...(inside ? { box: inside } : here ? { box: here, here: true } : {}),
-        ...(kept ? { kept: kept.project, release: kept.release } : {}),
+        ...(legacy ? { legacy } : {}),
       };
+      if (fetched) {
+        try {
+          entry.signins = await SessionSignins.restore(browser.cdp, fetched);
+          entry.savedAt = Date.now();
+        } catch (e) {
+          // Never the values: DevTools' refusal names a method, not a cookie.
+          console.warn(`browser ${session.id}: the bot's saved sign-ins didn't go in: ${(e as Error).message}`);
+        }
+      }
       let recording: Recording;
       try {
         recording = await this.host.recordings.open(this.meta(session, purpose));
       } catch (e) {
         await browser.close?.().catch(() => {});
-        await entry.release?.().catch(() => {});
+        legacy?.release();
         throw new ToolError("failed", `The browser's recording didn't start: ${(e as Error).message}`, "try session_start again in a moment");
       }
       if (recording.note) entry.note = recording.note;
@@ -350,7 +363,7 @@ export class BrowserBroker {
       } catch (e) {
         this.sessions.delete(thread);
         await browser.close?.().catch(() => {});
-        await entry.release?.().catch(() => {});
+        legacy?.release();
         throw new ToolError("failed", `The browser didn't start: ${(e as Error).message}`);
       }
       // A browser saves its downloads where the person can have them put in the chat: the host says where, in its box
@@ -367,43 +380,46 @@ export class BrowserBroker {
     }
   }
 
-  /** The bot's kept profile in the box of agent session `thread`, for its lead, held until its browser lets go. */
-  private async keptFor(thread: string, inUse?: string): Promise<HeldKept | undefined> {
-    const owner = this.host.keptInBox ? this.owners.get(thread) : undefined;
-    if (!owner) return undefined;
-    // One browser at a time runs on a kept profile: a person's screen meanwhile opens on a fresh one, signed out.
-    if (this.keptBusy.has(owner.name)) {
-      if (owner.freshIfBusy) return undefined;
-      throw new ToolError(
-        "invalid",
-        "This bot's browser is open in another session: it keeps the bot's sign-ins, and one browser at a time runs on them.",
-        "end that session first (session_end there), or wait for it to end, then session_start again",
-      );
-    }
-    this.keptBusy.add(owner.name);
-    let given: KeptInBox | undefined;
+  /** A session's calls to the workspace for the bot's sign-ins, in its agent session's name. */
+  private signinsCall(thread: string, sessionId?: string): SigninsCall {
+    return (op, args) => this.host.call(op, { ...args, ...(sessionId ? { sessionId } : {}) }, { threadId: thread });
+  }
+
+  /** The bot's saved sign-ins for a browser session of agent session `thread`; none when the workspace can't give
+   * them now (the session then runs without, and saves nothing). */
+  private async fetchSignins(thread: string): Promise<Fetched | undefined> {
     try {
-      given = await this.host.keptInBox!(thread, owner.name, inUse);
+      return await SessionSignins.fetch(this.signinsCall(thread), (sealed) => this.host.boxKey().open(sealed));
     } catch (e) {
-      this.keptBusy.delete(owner.name);
-      throw new Error(`the bot's sign-ins didn't reach its box: ${(e as Error).message}`);
-    }
-    if (!given) {
-      this.keptBusy.delete(owner.name);
+      console.warn(`browser: the bot's saved sign-ins weren't fetched: ${(e as Error).message}`);
       return undefined;
     }
-    const held = given;
-    let released = false;
-    return {
-      project: owner.name,
-      dir: held.dir,
-      release: async () => {
-        if (released) return;
-        released = true;
-        this.keptBusy.delete(owner.name);
-        await held.release();
-      },
-    };
+  }
+
+  /** The bot's profile from before, for a lead's or a person's screen to import once; none when there is none, or
+   * another browser runs on it now. One whose sign-ins were forgotten since only goes. */
+  private async legacyFor(thread: string, fetched: Fetched): Promise<LegacyProfile | undefined> {
+    const owner = this.owners.get(thread);
+    if (!owner || !this.host.legacyProfile) return undefined;
+    try {
+      return await this.host.legacyProfile(thread, owner.name, { forgotten: fetched.epoch > 0 });
+    } catch (e) {
+      console.warn(`browser: the bot's profile from before wasn't readied: ${(e as Error).message}`);
+      return undefined;
+    }
+  }
+
+  /** Saves the session's sign-ins to the workspace if they changed since its last save; true once they landed. */
+  private async saveSignins(open: Open, atEnd = false): Promise<boolean> {
+    const { signins, session } = open;
+    if (!signins) return false;
+    open.savedAt = Date.now();
+    try {
+      return await signins.save(open.browser.cdp, session.ownPages(), this.signinsCall(session.threadId, session.id), atEnd && open.legacy !== undefined);
+    } catch (e) {
+      console.warn(`browser ${session.id}: the bot's sign-ins weren't saved: ${(e as Error).message}`);
+      return false;
+    }
   }
 
   /** What a session's recording says of it. */
@@ -543,11 +559,18 @@ export class BrowserBroker {
     const { session } = open;
     // Every step's DOM capture queued so far lands first, while the page is still there.
     await session.flushCaptures();
+    // Its sign-ins go to the workspace while its browser still holds them.
+    const saved = open.signins
+      ? await Promise.race([this.saveSignins(open, true), Bun.sleep(SAVE_END_MS).then(() => false)])
+      : false;
     session.end();
     this.credentials.forget(session.id);
     for (const key of [...this.waiting.keys()]) if (key.startsWith(`${session.id}/`)) this.waiting.delete(key);
     await open.browser.close?.();
-    await open.release?.().catch((e) => console.warn(`browser ${session.id}: the bot's sign-ins were not kept: ${(e as Error).message}`));
+    if (open.legacy) {
+      if (saved) await open.legacy.done().catch((e: unknown) => console.warn(`browser ${session.id}: the bot's profile from before stays: ${(e as Error).message}`));
+      open.legacy.release();
+    }
     const r = session.recording;
     const endedAt = new Date().toISOString();
     if (!r) {
@@ -655,29 +678,29 @@ export class BrowserBroker {
   private queued = 0;
 
   /** A person's screen `key` for project `project` of this machine's, as the hub's own frame names it (D239): on its
-   * kept profile, or a fresh one while that profile is busy. */
+   * profile from before, if it has one to import. */
   personScreen(key: string, project: string): void {
-    this.owners.set(key, { name: project, freshIfBusy: true, staysHere: true });
+    this.owners.set(key, { name: project, staysHere: true });
   }
 
   /** The agent session's claude launched as a lead of `project` (ScreenHooks `launched`). */
   lead(thread: string, role: string, project: string): void {
-    if (role === "assistant") this.owners.set(thread, { name: project, freshIfBusy: false, staysHere: true });
-    else if (role === "lead") this.owners.set(thread, { name: project, freshIfBusy: true, staysHere: false });
+    if (role === "assistant") this.owners.set(thread, { name: project, staysHere: true });
+    else if (role === "lead") this.owners.set(thread, { name: project, staysHere: false });
   }
 
   /** Whether the agent session's browser runs on this machine whatever the hub would pick: a lead that does its own
-   * work, whose kept profile is here. */
+   * work. */
   staysHere(thread: string): boolean {
     return this.owners.get(thread)?.staysHere ?? false;
   }
 
-  /** Whether the session's browser runs here on its project's kept profile: a project's lead's, or a person's screen. */
+  /** Whether the session is a project's lead's, or a person's screen. */
   hasKept(thread: string): boolean {
     return this.owners.has(thread);
   }
 
-  /** The session ended: its browser no longer runs on a kept profile. */
+  /** The session ended: it is no project's lead's or screen now. */
   dropKept(thread: string): void {
     this.owners.delete(thread);
   }
@@ -717,6 +740,10 @@ export class BrowserBroker {
     for (const [thread, open] of this.sessions) {
       if (open.session.control() === "human" || open.session.idleFor(now) < minutes * 60_000) continue;
       await this.end(thread, `no browser command for ${minutes} minutes`).catch(() => {});
+    }
+    // A long session saves the bot's sign-ins as it goes (only what changed), so a crash loses little.
+    for (const open of [...this.sessions.values()]) {
+      if (open.signins && now - (open.savedAt ?? 0) >= SAVE_EVERY_MS) await this.saveSignins(open);
     }
     const live = [...this.sessions.values()].map((o) => o.session.id).concat([...this.ending]);
     await this.host.recordings.sweep?.(live, now);
@@ -835,7 +862,6 @@ export class BrowserBroker {
       handle: open.browser.handle,
       owned: open.session.cdp.owned(),
       gen: open.gen,
-      ...(open.kept ? { kept: open.kept } : {}),
       filled: this.credentials.filledSince(thread, 0) ?? [],
       waiting: [...this.waiting].filter(([key]) => key.startsWith(`${open.session.id}/`)).map(([, w]) => ({ ...w })),
     };
@@ -898,9 +924,12 @@ export class BrowserBroker {
     const session = Session.restore(state, browser.cdp);
     const entry: Open = { session, browser: { ...browser, handle: snapshot.handle }, purpose: snapshot.purpose, gen: snapshot.gen + 1, box, ...(here ? { here: true } : {}) };
     if (snapshot.note) entry.note = snapshot.note;
-    if (snapshot.kept) {
-      const kept = await this.keptFor(thread, snapshot.handle.profile).catch(() => undefined);
-      if (kept) Object.assign(entry, { kept: kept.project, release: kept.release });
+    // Its browser has the bot's sign-ins already: what it holds of them is what its saves are measured against. A
+    // profile from before it ran on is imported by the next session that runs on it.
+    const fetched = await this.fetchSignins(thread);
+    if (fetched) {
+      const signins = await SessionSignins.adopt(browser.cdp, fetched).catch(() => undefined);
+      if (signins) Object.assign(entry, { signins, savedAt: Date.now() });
     }
     let recording: Recording;
     try {
@@ -908,7 +937,6 @@ export class BrowserBroker {
     } catch (e) {
       // Its Chrome waits on in its grace for a try again; only this connection goes.
       browser.cdp.shut();
-      await entry.release?.().catch(() => {});
       throw new Error(`the browser session's recording didn't go on: ${(e as Error).message}`);
     }
     this.attach(thread, entry, recording);

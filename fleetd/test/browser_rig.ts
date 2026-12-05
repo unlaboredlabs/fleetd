@@ -11,6 +11,8 @@ import { Broker, start } from "../src/node/browser/index.ts";
 import type { Vault, VaultFor } from "../src/node/browser/onepassword.ts";
 import { TOKEN_ENV } from "../src/node/browser/onepassword.ts";
 import { Masker } from "../src/node/mask.ts";
+import { openSealed, publicKeyOf, seal } from "../src/shared/sealed_box_core.ts";
+import { capSignins, hasSignins, mergeSignins, parseSignins, type SavedSignins } from "../src/shared/signins.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -191,4 +193,42 @@ export function uploaded(link: { calls: { op: string; args: Record<string, unkno
 export async function eventually(fn: () => boolean, ms = 10_000): Promise<void> {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(20)) if (fn()) return;
   throw new Error("it never happened");
+}
+
+const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
+const unb64 = (s: string) => new Uint8Array(Buffer.from(s, "base64"));
+
+/** The workspace's half of a bot's saved browser sign-ins (hub/browser/signins.ts), as a stand-in: its set, its epoch, its box key; every put it took. */
+export function signinsWorkspace() {
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+  const state = { set: undefined as SavedSignins | undefined, epoch: 0, puts: 0, gets: 0 };
+  return {
+    state,
+    get(machineKey: string): Record<string, unknown> {
+      state.gets += 1;
+      const out = { sealTo: b64(publicKeyOf(secret)), epoch: state.epoch };
+      if (!hasSignins(state.set)) return out;
+      return { ...out, sealed: b64(seal(unb64(machineKey), new TextEncoder().encode(JSON.stringify(state.set)))) };
+    },
+    put(args: Record<string, unknown>): Record<string, unknown> {
+      if (args.epoch !== state.epoch) return { saved: false, cookies: 0, stale: true };
+      const plain = openSealed(secret, unb64(String(args.sealed)));
+      if (!plain) throw new Error("not sealed to the workspace");
+      state.puts += 1;
+      state.set = capSignins(mergeSignins(state.set, parseSignins(JSON.parse(new TextDecoder().decode(plain))), Date.now()));
+      return { saved: true, cookies: state.set.cookies.length };
+    },
+    forget() {
+      state.set = undefined;
+      state.epoch += 1;
+    },
+  };
+}
+
+export type SigninsWorkspace = ReturnType<typeof signinsWorkspace>;
+
+/** Points a machine's broker at the workspace's sign-ins. */
+export function wireSignins(r: Rig, ws: SigninsWorkspace) {
+  r.answers.set("browser_signins_get", () => ws.get(r.broker.boxKey().publicKey()));
+  r.answers.set("browser_signins_put", (args) => ws.put(args));
 }

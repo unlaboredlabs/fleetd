@@ -1,9 +1,7 @@
-// A project's kept browser sign-ins (sessions/mod.rs
-// `forget_signins`, D221, D310): the profile its lead's browser sessions keep, under `<node home>/browser/kept/<id>`
-// (or where it was before, until the node's start moves it: own_homes.ts), deleted when the person forgets them or the
-// project goes. With a
-// browser broker on this node, forgetting goes through it (browser/index.ts `forgetSignins`: the browser on the
-// profile ends first); without one it is deleting that folder. None to forget is fine.
+// A project's browser profile from before its sign-ins were kept in the workspace (D221, D310): the profile its lead's
+// browser sessions kept, under `<node home>/browser/kept/<id>` (or where it was before, until the node's start moves
+// it: own_homes.ts). The next session of its lead or a person's screen of it imports it and it goes
+// (browser/index.ts `legacy`); it goes too when the project does.
 import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { unmovedProfile } from "../own_homes.ts";
@@ -21,13 +19,15 @@ export function signinsKept(home: string, projectId: string): boolean {
   return !!dir && existsSync(dir) && statSync(dir).isDirectory();
 }
 
-/** Forgets a project's kept sign-ins; throws why they stay. */
-export function forgetSignins(home: string, projectId: string): void {
+/** Deletes a project's kept profile from before, where it is and where it was before it moved; throws why it stays. */
+export function dropLegacyProfile(home: string, projectId: string): void {
   const dir = keptDir(home, projectId);
   if (!dir) return;
-  try {
-    rmSync(dir, { recursive: true, force: true });
-  } catch (error) {
-    throw new Error(`bot ${projectId}'s browser sign-ins were not forgotten: cannot delete ${dir}: ${(error as Error).message}`);
+  for (const d of new Set([dir, join(home, "browser", "kept", projectId)])) {
+    try {
+      rmSync(d, { recursive: true, force: true });
+    } catch (error) {
+      throw new Error(`bot ${projectId}'s browser profile from before stays: cannot delete ${d}: ${(error as Error).message}`);
+    }
   }
 }

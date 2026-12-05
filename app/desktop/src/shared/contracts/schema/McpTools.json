@@ -19728,7 +19728,7 @@
           "description": "What runs in each new worktree before its agent starts; no commands when none are set."
         },
         "signinsKept": {
-          "description": "Whether its machine keeps a browser profile of its sign-ins now, so Forget sign-ins has something to forget.\nAbsent when its machine can't say (offline, or an older node).",
+          "description": "Whether the workspace keeps browser sign-ins of the bot now (or its machine a browser profile from before, waiting\nto be imported), so Forget browser sign-ins has something to forget. Absent from an older workspace.",
           "type": "boolean"
         },
         "title": {
@@ -20332,7 +20332,7 @@
           "type": "string"
         },
         "signinsKept": {
-          "description": "Whether the node keeps a browser profile of the project's sign-ins (D221) now. Absent from an older node; the\nhub moves it to `ProjectSettings.signinsKept`.",
+          "description": "Whether the node still keeps a browser profile of the project's sign-ins from before they were kept in the\nworkspace (D221), not imported yet. The workspace folds it into `ProjectSettings.signinsKept`.",
           "type": "boolean"
         },
         "worktrees": {

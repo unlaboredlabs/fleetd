@@ -92,6 +92,69 @@ export const AGENT_BROWSER_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Of those, the ones that read the browser's cookies back, values and httpOnly ones included: refused in every session.
+ * Every session starts with its bot's saved sign-ins (browser/signins.ts), and they never go to an agent's transcript.
+ * A page still reads its own cookies as a page does; agent-browser's other commands don't need these.
+ */
+export const COOKIE_READS: ReadonlySet<string> = new Set(["Network.getAllCookies", "Network.getCookies"]);
+
+/** What a cookie's value says to the driver in place of it. */
+export const COOKIE_HIDDEN = "***cookie***";
+
+const COOKIE_HEADER = /^(set-)?cookie2?$/i;
+const COOKIE_LINE = /^((?:set-)?cookie2?)[ \t]*:.*$/gim;
+const COOKIE_LISTS = new Set(["associatedCookies", "blockedCookies", "exemptedCookies", "cookies"]);
+
+/**
+ * A message from the browser with the cookies it carries hidden, for every session: the bot's saved sign-ins are in its
+ * browser, and the network events a driver may enable (Network.*, Fetch.*, Audits.*) name them in headers (Cookie,
+ * Set-Cookie, raw header text) and cookie lists (associatedCookies, blockedCookies, cookieLine). Their names, domains
+ * and flags stay. The same message when it carries none; a copy otherwise.
+ */
+export function scrubCookies(message: Record<string, unknown>): Record<string, unknown> {
+  const method = typeof message.method === "string" ? message.method : "";
+  if (!/^(Network|Fetch|Audits)\./.test(method) || message.params === undefined) return message;
+  let changed = false;
+  const hide = () => {
+    changed = true;
+    return COOKIE_HIDDEN;
+  };
+  const cookie = (c: unknown): unknown => {
+    if (!c || typeof c !== "object" || Array.isArray(c)) return c;
+    const o = { ...(c as Record<string, unknown>) };
+    if ("value" in o) o.value = hide();
+    if (o.cookie !== undefined) o.cookie = cookie(o.cookie);
+    if (typeof o.cookieLine === "string") o.cookieLine = hide();
+    return o;
+  };
+  const walk = (v: unknown, key: string): unknown => {
+    if (typeof v === "string") {
+      if (!/headers?text$/i.test(key)) return v;
+      const out = v.replace(COOKIE_LINE, (_line, name: string) => `${name}: ${hide()}`);
+      return out;
+    }
+    if (Array.isArray(v)) {
+      if (COOKIE_LISTS.has(key)) return v.map(cookie);
+      // Fetch's headers: [{ name, value }].
+      if (/headers$/i.test(key)) {
+        return v.map((h) => (h && typeof h === "object" && COOKIE_HEADER.test(String((h as { name?: unknown }).name)) ? { ...(h as object), value: hide() } : walk(h, "")));
+      }
+      return v.map((x) => walk(x, ""));
+    }
+    if (!v || typeof v !== "object") return v;
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (/headers$/i.test(key) && COOKIE_HEADER.test(k) && typeof x === "string") out[k] = hide();
+      else if (k === "cookieLine" && typeof x === "string") out[k] = hide();
+      else out[k] = walk(x, k);
+    }
+    return out;
+  };
+  const params = walk(message.params, "params");
+  return changed ? { ...message, params } : message;
+}
+
+/**
  * Of those, what a session that filled a login from 1Password keeps: nothing that reads a page's contents back in
  * another form (a PDF, a response body, a trace), changes what a page runs or where it sends, rewrites traffic, or
  * grants a page more. Its scripts and selectors are checked too (`sealedRefusal`).
@@ -147,6 +210,9 @@ export function refusal(session: GuardSession, command: Command): string | undef
   }
   if (!AGENT_BROWSER_METHODS.has(method)) {
     return `${method || "A command with no method"} is refused here: this browser session takes the commands agent-browser sends. Drive it with agent-browser.`;
+  }
+  if (COOKIE_READS.has(method)) {
+    return `${method} is refused here: this browser session has its bot's saved sign-ins, and their cookies are never read back. Sign in or out on the site itself.`;
   }
   return session.sealed() ? sealedRefusal(method, params) : undefined;
 }

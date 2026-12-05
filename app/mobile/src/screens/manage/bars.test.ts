@@ -45,9 +45,9 @@ describe("a page pushed with a large title of its own", () => {
 
 describe("New Screen", () => {
   const sheet = readFileSync(join(import.meta.dirname, "NewScreen.tsx"), "utf8");
-  it("reads at a glance, as the desktop's: no explaining line under the kinds, the browser's row says its profile", () => {
+  it("reads at a glance, as the desktop's: no explaining line under the kinds, each kind's own line under it", () => {
     expect(sheet).toContain('<ListSection header="Kind">');
     expect(sheet).not.toMatch(/own browser profile|Yours from the start/u);
-    expect(sheet).toContain("kindLine(k, busyProfile)");
+    expect(sheet).toContain("k.line");
   });
 });

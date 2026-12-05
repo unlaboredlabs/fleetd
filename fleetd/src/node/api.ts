@@ -242,8 +242,6 @@ export type ScreenHooks = {
   /** Every value filled into the session's browsers, when there are more than `known`. */
   filledSince(thread: string, known: number): [string, string][] | undefined;
   holdsScreen(thread: string): boolean;
-  /** Forgets a project's sign-ins: the browser on its kept profile ends, then the profile goes. Throws why not. */
-  forgetSignins(projectId: string): Promise<void>;
 };
 
 /** What the screens' sessions read of an agent's session on this node. */

@@ -93,6 +93,8 @@ export const MACHINE_TABLES = [
   "artifact_versions",
   "artifact_seen",
   "browser_sessions",
+  // Its saved browser sign-ins (hub/browser/signins.ts).
+  "browser_signins",
   "screen_waits",
   "vault_deliveries",
   "vault_imports",

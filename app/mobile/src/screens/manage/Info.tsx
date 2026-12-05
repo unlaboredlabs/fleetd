@@ -6,7 +6,7 @@
 // merges with their PRs, read-only; then its name, the profiles its agents may run on, where it lives and its Computer
 // (Computer.tsx: its setup and the image its agents start from). Then its Daily check-in switch (CheckIn.tsx), and the
 // desktop's sections, each pushed: Who merges (WhoMerges.tsx), Approvals, Payments, its Vault, Skills and the chat's Artifacts
-// (screens/artifacts); its named MCP servers (Paper: Named.tsx), connected with one tap; Forget Sign-ins; New Screen, a screen of your own for it, where the hub opens them; Archive.
+// (screens/artifacts); its named MCP servers (Paper: Named.tsx), connected with one tap; Forget Browser Sign-ins; New Screen, a screen of your own for it, where the hub opens them; Archive.
 // Delete last, red, in a sheet that erases everything fleetd keeps for it, with a tickbox for its folder, once its
 // name is typed (TypedDelete).
 import { StackActions, useFocusEffect } from "@react-navigation/native";
@@ -220,14 +220,14 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
 
   const forget = () =>
     confirmDestructive({
-      title: "Forget sign-ins?",
-      message: `${p.title} is signed out of every site, and its browser profile is deleted from ${machine}. A browser session it has open now ends. Its chat, memory, folder and allowed sites stay.`,
-      button: "Forget Sign-ins",
+      title: "Forget browser sign-ins?",
+      message: `${p.title}'s next browser session, on any computer, starts signed out of every site. Its chat, memory, folder, vault logins and allowed sites stay.`,
+      button: "Forget Browser Sign-ins",
       onConfirm: () => {
         setBusy("forget");
         void forgetSignins(session, p).then((r) => {
           setBusy(null);
-          if (!r.ok) return Alert.alert("Couldn't forget its sign-ins", errorWords(r.error));
+          if (!r.ok) return Alert.alert("Couldn't forget its browser sign-ins", errorWords(r.error));
           haptics.success();
           setForgot(true);
         });
@@ -372,10 +372,14 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
 
 
       <ListSection
-        header="Sign-ins"
-        footer={forgot ? "Forgotten. Its next browser session starts signed out of every site." : `Signs its browser out of every site. Its cookies are on ${machine} until then.`}
+        header="Browser Sign-ins"
+        footer={
+          forgot
+            ? "Forgotten. Its next browser session starts signed out of every site."
+            : "Its browser sessions start signed in to the sites it signed into before, on every computer. The workspace keeps them sealed, for this bot alone."
+        }
       >
-        <ListRow title="Forget Sign-ins…" destructive chevron={false} {...(busy === null && live ? { onPress: forget } : {})} {...(busy === "forget" ? { accessory: spinner } : {})} />
+        <ListRow title="Forget Browser Sign-ins…" destructive chevron={false} {...(busy === null && live ? { onPress: forget } : {})} {...(busy === "forget" ? { accessory: spinner } : {})} />
       </ListSection>
 
       {live && state.hub.phase === "live" && state.hub.features?.includes(NEW_SCREEN) === true ? (

@@ -3,7 +3,7 @@
 // checklist_get, pr_list, profiles_list, skills_list, agent_messages' count), Rename (project_settings_set's title),
 // Who merges and its risk rules (project_settings_get, project_settings_set), Archive, its bot's shape and color (avatarShape, avatarColor) or picture (attachment_put, then project_avatar_set), the person's own picture
 // and name (person_avatar_set, person_name_set), Agent Profiles (project_set), Approvals, its Computer (project_settings_get for each repo's setup and image, project_image_rebuild), Forget
-// Sign-ins and Delete (project_settings_get for its worktrees, then project_remove with them).
+// Browser Sign-ins and Delete (project_settings_get for its worktrees, then project_remove with them).
 // A project's own tools go by the desktop's names for them (PROJECT_TOOLS); Payments' calls are its own (Payments.tsx).
 import { allowedAfter, APPROVED_FIRST_PAGE, APPROVED_PAGE, discovery, PROJECT_TOOLS, secondOpinionInput, type ApprovedPages, type CreateCall, type ApprovalMode, type ApprovalsOutput, type AttachmentMime, type ComputerImage, type ComputerPick, type AvatarCrop, type AgentRow, type Discovery, type HubError, type Merger, type MergeMode, type MergeShared, type ReviewLevel, type OrderCard, type PrRow, type ProfilesListOutput, type ProjectRef, type ProjectSettings, type ProjectSummary, type RiskRules, type SkillSummary, type UpToDateRule, type TodoItem } from "../../desktop";
 import type { Session } from "../../session";
@@ -16,8 +16,6 @@ export type Result<T> = { readonly ok: true; readonly value: T } | { readonly ok
 
 const ref = (p: ProjectRef): ProjectRef => ({ machineId: p.machineId, projectId: p.projectId });
 
-/** Ending its open browser session, then deleting its profile, can take a while (as the desktop's). */
-export const FORGET_MS = 60_000;
 /** The hub gives the node 70 s to stop a project's processes, end its previews and browser, then remove it. */
 export const REMOVE_MS = 80_000;
 
@@ -165,8 +163,9 @@ export const restartLead = async (hub: Hub, p: ProjectRef): Promise<Result<null>
   return r.ok ? { ok: true, value: null } : r;
 };
 
+/** Forget Browser Sign-ins: the workspace drops the bot's saved sign-ins at once, with no machine online. */
 export const forgetSignins = async (hub: Hub, p: ProjectRef): Promise<Result<null>> => {
-  const r = await hub.call(PROJECT_TOOLS.signinsForget, ref(p), FORGET_MS);
+  const r = await hub.call(PROJECT_TOOLS.signinsForget, ref(p));
   return r.ok ? { ok: true, value: null } : r;
 };
 

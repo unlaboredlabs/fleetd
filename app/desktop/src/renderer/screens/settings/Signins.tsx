@@ -1,11 +1,11 @@
-// A project's sign-ins (its Projects page): its browser keeps the sites it signed into between sessions, in a browser
-// profile of its own on its machine, never shared with another project. Forget sign-ins is project_signins_forget,
-// which ends its open browser session and deletes that profile; deleting the project deletes it too. It is offered
-// only while its machine says it keeps one (project_settings_get's signinsKept), or can't say. Its skills
+// A bot's browser sign-ins (its Projects page): every browser session of the bot, its lead's, its agents' and a
+// person's screen of it, on any computer, starts signed in to the sites it signed into before. The workspace keeps
+// them, sealed, for this bot alone. Forget browser sign-ins is project_signins_forget: the workspace drops them at once,
+// with no machine online; a session open now keeps its browser but saves nothing back. Deleting the bot deletes them
+// too. It is offered unless the workspace says the bot has none (project_settings_get's signinsKept). Its skills
 // (Skills) are in its panel; the page links there.
 import { useState } from "react";
 import { Button, Dialog, Text } from "../../ui";
-import { useData } from "../../src/data/react";
 import { errorText, useHubCall, useLive } from "./hub";
 import { navigate } from "../shell/navigation";
 import { projectSkills } from "../shell/routes";
@@ -15,19 +15,15 @@ import { PROJECT_TOOLS } from "../projects/model";
 
 type Ref = { machineId: string; projectId: string };
 
-/** Ending a browser session that is open, then deleting its profile, can take a while. */
-const FORGET_MS = 60_000;
-
 export function SigninsSetting({ projectRef, kept }: { projectRef: Ref; kept: boolean | undefined }) {
   const live = useLive();
-  const machine = useData((d) => d.machines[projectRef.machineId]?.name) ?? projectRef.machineId;
   const [asking, setAsking] = useState(false);
   const [done, setDone] = useState(false);
   return (
     <SettingsRow
       reveal="projects.signins"
-      title="Sign-ins"
-      hint={`Its browser stays signed in to the sites it signed into, on ${machine}, for this bot alone.`}
+      title="Browser sign-ins"
+      hint="Its browser sessions start signed in to the sites it signed into before, on every computer. The workspace keeps them sealed, for this bot alone."
       line={done ? <span role="status">Forgotten. Its next browser session starts signed out.</span> : kept === false ? "None kept yet." : null}
       control={
         kept === false || done ? undefined : (
@@ -38,7 +34,7 @@ export function SigninsSetting({ projectRef, kept }: { projectRef: Ref; kept: bo
               setAsking(true);
             }}
           >
-            Forget sign-ins…
+            Forget browser sign-ins…
           </DangerButton>
         )
       }
@@ -46,7 +42,6 @@ export function SigninsSetting({ projectRef, kept }: { projectRef: Ref; kept: bo
       {asking ? (
         <ForgetDialog
           projectRef={projectRef}
-          machine={machine}
           onClose={(forgotten) => {
             setAsking(false);
             setDone(forgotten);
@@ -57,14 +52,14 @@ export function SigninsSetting({ projectRef, kept }: { projectRef: Ref; kept: bo
   );
 }
 
-function ForgetDialog(props: { projectRef: Ref; machine: string; onClose: (forgotten: boolean) => void }) {
+function ForgetDialog(props: { projectRef: Ref; onClose: (forgotten: boolean) => void }) {
   const hubCall = useHubCall();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const go = () => {
     setBusy(true);
     setProblem(null);
-    hubCall(PROJECT_TOOLS.signinsForget, props.projectRef, { timeoutMs: FORGET_MS }).then(
+    hubCall(PROJECT_TOOLS.signinsForget, props.projectRef).then(
       () => {
         setBusy(false);
         props.onClose(true);
@@ -79,15 +74,15 @@ function ForgetDialog(props: { projectRef: Ref; machine: string; onClose: (forgo
     <Dialog
       open
       onOpenChange={(o) => !o && !busy && props.onClose(false)}
-      title="Forget sign-ins?"
-      description={`It is signed out of every site, and its browser profile is deleted from ${props.machine}. A browser session it has open now ends. Its chat, memory, folder and allowed sites stay.`}
+      title="Forget browser sign-ins?"
+      description="Its next browser session, on any computer, starts signed out of every site. Its chat, memory, folder, vault logins and allowed sites stay."
       footer={
         <>
           <Button onClick={() => props.onClose(false)} disabled={busy}>
             Cancel
           </Button>
           <Button variant="danger" disabled={busy} onClick={go}>
-            {busy ? "Forgetting…" : "Forget sign-ins"}
+            {busy ? "Forgetting…" : "Forget browser sign-ins"}
           </Button>
         </>
       }

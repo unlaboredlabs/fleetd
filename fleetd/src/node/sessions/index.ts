@@ -55,7 +55,7 @@ import * as mcp from "../actions/mcp.ts";
 import * as reach from "../mcp_reach.ts";
 import { fallback as onepasswordFallback } from "../actions/onepassword.ts";
 import { CallRefusal } from "../actions/refusal.ts";
-import { forgetSignins, signinsKept } from "../actions/signins.ts";
+import { dropLegacyProfile, signinsKept } from "../actions/signins.ts";
 import * as skills from "../actions/skills.ts";
 import * as state from "./state.ts";
 import { Steers } from "./steers.ts";
@@ -663,7 +663,6 @@ export class SessionService {
       sessionScratch: (sessionId) => this.sessionScratch(sessionId),
       runnerEnv: () => runnerEnv(this.config),
       send: (frame) => this.#outlet?.(frame),
-      forgetSignins: (projectId) => this.forgetSignins(projectId),
       accountChanged: () => this.reprobe(),
     };
   }
@@ -1142,8 +1141,13 @@ export class SessionService {
       }
     })();
     if (erase) this.store.forgetSessions(projectId);
-    // Its kept browser profile goes with it, before the project does.
-    await this.forgetSignins(projectId);
+    // Its browser profile from before, not imported yet, goes with it (its sign-ins in the workspace go with the bot
+    // there).
+    try {
+      dropLegacyProfile(this.home, projectId);
+    } catch (error) {
+      console.warn(`${nowIso()} WARN ${(error as Error).message} {"project":"${projectId}"}`);
+    }
     await images()?.removeProject(projectId);
     forgetProjectEnv(this.home, projectId);
     mcp.forgetSecrets(this.home, projectId);
@@ -1152,17 +1156,6 @@ export class SessionService {
     const frame = this.store.removeProject(projectId);
     if (frame) this.#machine(frame);
     return { kind: "done" };
-  }
-
-  /** Forgets a project's sign-ins (D221): its browser session ends and the profile it keeps goes. */
-  async forgetSignins(projectId: string): Promise<void> {
-    try {
-      if (this.screens) await this.screens.forgetSignins(projectId);
-      else forgetSignins(this.home, projectId);
-    } catch (error) {
-      const why = (error as Error).message;
-      throw invalid(why.includes("were not forgotten") ? why : `bot ${projectId}'s browser sign-ins were not forgotten: ${why}`);
-    }
   }
 
   async #folderMake(path: string, gitInit: boolean, dryRun: boolean): Promise<SessionOutput> {
