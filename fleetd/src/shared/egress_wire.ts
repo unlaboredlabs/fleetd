@@ -60,9 +60,10 @@ export const readU32 = (payload: Uint8Array): number | undefined =>
 /** `host:port` as OPEN carries it. */
 export const target = (host: string, port: number): string => `${host.includes(":") ? `[${host}]` : host}:${port}`;
 
-/** OPEN's payload read back; undefined when it names no host and port. */
+/** OPEN's payload read back; undefined when it names no host and port. A name may hold underscores, as real
+ * subdomains do (`my_app.example.com`): browsers reach them. */
 export function parseTarget(text: string): { host: string; port: number } | undefined {
-  const m = /^(?:\[([0-9A-Fa-f:.]{2,45})\]|([A-Za-z0-9.-]{1,253})):(\d{1,5})$/.exec(text);
+  const m = /^(?:\[([0-9A-Fa-f:.]{2,45})\]|([A-Za-z0-9._-]{1,253})):(\d{1,5})$/.exec(text);
   if (!m) return undefined;
   const port = Number(m[3]);
   if (port < 1 || port > 65535) return undefined;

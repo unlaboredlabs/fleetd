@@ -40,8 +40,8 @@ export const LEAD_FRESH_AFTER_MS = 3_600_000;
 /** The chat rows a fresh lead session's recap reads (recap.ts bounds what it keeps). */
 const RECENT_CHAT_ROWS = 200;
 /**
- * How long a person's Restart lead waits for the turn it stopped to end and the chat to follow that end (its message
- * tags settled, its working state cleared) before the new session takes over: past it, the new session starts anyway.
+ * How long a person's Restart lead waits for the turn it stopped to end and the chat to follow that end (its closing
+ * reply stamped, its working state cleared) before the new session takes over: past it, the new session starts anyway.
  */
 const SETTLE_MS = 10_000;
 
@@ -438,7 +438,7 @@ export class Leads {
   /**
    * Stops the lead thread's turn and waits, at most `settleMs`, for the chat to follow its end: the new session takes
    * the lead's record over, and the chat follows only the current lead's thread, so a stopped turn ended after it would
-   * leave its tags unsettled and its working state shown.
+   * leave its closing reply unstamped and its working state shown.
    */
   private async stopped(thread: ThreadRef): Promise<void> {
     const key = threadKey(thread);

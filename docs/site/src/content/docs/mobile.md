@@ -109,7 +109,8 @@ Tap your picture at the top of Chats:
 
 Admins also get **Usage** (the desktop's [Usage page](/docs/desktop-app#usage), read-only), **Machines**, **Providers**
 (the workspace's Anthropic key, Google sign-in per machine, and each provider's profiles), **Update** (updates the
-workspace and every machine), **Restart Workspace**, and **Billing** on a cloud workspace.
+workspace and every machine), **Restart Workspace**, and on a cloud workspace **Billing** and **Browser Address**
+([the address sites see](/docs/browser-sessions#address)).
 
 ### Devices {#devices}
 

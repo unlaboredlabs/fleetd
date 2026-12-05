@@ -51,6 +51,12 @@ const SAMPLE_EVERY = 5_000;
 /** After a boot fails the pool waits this long before the next, doubling with each failure in a row up to BACKOFF_MAX. */
 const BACKOFF_FIRST = 60_000;
 export const BACKOFF_MAX = 30 * 60_000;
+/**
+ * How many boots the pool runs at once. A booting simulator isn't idle: its hundreds of iOS daemons start together, and
+ * on the agents' Mac (12 cores) three at once took about 70 s each against about 28 s alone, so the start waiting for
+ * the first of them waited longest. Two at once still refill a burst without slowing either much.
+ */
+export const BOOTS_AT_ONCE = 2;
 /** What a boot is guessed to take before one has been timed. */
 const BOOT_GUESS = 30_000;
 /** The shortest wait a start is told. */
@@ -304,7 +310,7 @@ export type Waiting = { secs: number; failing?: string; retryIn?: number };
 export type Boot = { readonly since: number };
 
 /**
- * How the pool's boots have gone: those under way (several at once, each a simulator of the Mac's), how long the last
+ * How the pool's boots have gone: those under way (up to BOOTS_AT_ONCE, each a simulator of the Mac's), how long the last
  * good one took, failures in a row and their backoff.
  */
 export class Refill {
@@ -541,14 +547,14 @@ class Job {
 /**
  * The simulators booted ahead for agents: `slots` of them at most, of the kinds agents start most (demand.ts `plan`),
  * each a clone of its kind's source (the golden, or its template) with its XCTest runner started. Taking one costs no
- * boot, and the pool clones and boots the next behind it: as many at once as the Mac's simulators at once and its
- * memory allow (`room`), so a burst of starts doesn't wait for one boot after another. A simulator an agent gave back
+ * boot, and the pool clones and boots the next behind it: up to BOOTS_AT_ONCE at once, as the Mac's simulators at once and
+ * its memory allow (`room`), so a burst of starts doesn't wait for one boot after another. A simulator an agent gave back
  * is never lent again: it is deleted with its data and its agent-device home (Lent `discard`), and the next one is a
  * fresh clone, so nothing of one agent's (its apps, data, keychain, sign-ins) reaches another's.
  */
 export class Pool {
   private readonly warmClones: Lent[] = [];
-  /** The boots under way, several at once: a drain throws them away too, daemon and all. */
+  /** The boots under way, up to BOOTS_AT_ONCE: a drain throws them away too, daemon and all. */
   private readonly jobs = new Set<Job>();
   private filling = false;
   /** A refill was asked for while one ran: that one looks again before it ends. */
@@ -757,9 +763,9 @@ export class Pool {
 
   /**
    * Clones and boots in the background until the pool holds what `plan` asks: each one missing starts at once beside
-   * those under way, while the Mac has room for one more (its simulators at once, those agents hold counted, and for
-   * one booted ahead its memory). A kind without a template has it made first, one template at a time. With the pool's
-   * plan or the Mac's budget full, a warm clone of a kind wanted less gives way to one wanted more.
+   * those under way, up to BOOTS_AT_ONCE, while the Mac has room for one more (its simulators at once, those agents hold
+   * counted, and for one booted ahead its memory). A kind without a template has it made first, one template at a time.
+   * With the pool's plan or the Mac's budget full, a warm clone of a kind wanted less gives way to one wanted more.
    */
   refill(): void {
     if (this.filling) {
@@ -802,7 +808,8 @@ export class Pool {
         await spare.discard();
         continue;
       }
-      if (!this.refills.mayBoot(now)) return;
+      // The next boot starts when one under way ends (run's refill); a start waiting takes whichever clone is first warm.
+      if (this.booting() >= BOOTS_AT_ONCE || !this.refills.mayBoot(now)) return;
       const key = kindKey(next);
       const source = this.source(key);
       const job = new Job(next, key, this.refills.started(now), source === undefined);
