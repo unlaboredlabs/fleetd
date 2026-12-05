@@ -3944,25 +3944,6 @@
       ],
       "type": "string"
     },
-    "ChatAbout": {
-      "description": "What a chat message or bubble is about: an order, by its id and its short title (the tag's words). Set by the hub, only\nwhile the project's chat tags are on (`ProjectSummary.chatTags`).",
-      "properties": {
-        "title": {
-          "maxLength": 200,
-          "minLength": 1,
-          "pattern": "^[^\\r\\n]*$",
-          "type": "string"
-        },
-        "workstreamId": {
-          "$ref": "#/$defs/WorkstreamId"
-        }
-      },
-      "required": [
-        "workstreamId",
-        "title"
-      ],
-      "type": "object"
-    },
     "ChatAnswers": {
       "description": "The person's message a lead bubble answers, set by the hub from the bubble's `[m12]` marker only when it isn't the\nperson's latest message before the reply: its id, to jump to, and its first line, to show without loading it.",
       "properties": {
@@ -3985,42 +3966,6 @@
       "required": [
         "messageId",
         "quote"
-      ],
-      "type": "object"
-    },
-    "ChatAboutSetInput": {
-      "properties": {
-        "messageId": {
-          "$ref": "#/$defs/ChatMessageId"
-        },
-        "projectRef": {
-          "$ref": "#/$defs/ProjectRef"
-        },
-        "workstreamId": {
-          "$ref": "#/$defs/WorkstreamId",
-          "description": "The open order it is about now; absent: about no order."
-        }
-      },
-      "required": [
-        "projectRef",
-        "messageId"
-      ],
-      "type": "object"
-    },
-    "ChatAboutSetOutput": {
-      "properties": {
-        "message": {
-          "$ref": "#/$defs/ChatMessage"
-        },
-        "next": {
-          "type": "string"
-        },
-        "truncated": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "message"
       ],
       "type": "object"
     },
@@ -4638,10 +4583,6 @@
     },
     "ChatMessage": {
       "properties": {
-        "about": {
-          "$ref": "#/$defs/ChatAbout",
-          "description": "The order it is about; absent: none, or the project's chat tags are off."
-        },
         "answers": {
           "$ref": "#/$defs/ChatAnswers",
           "description": "A final lead message of one bubble (no `parts`): the person's message it answers (see `ChatAnswers`)."
@@ -5069,10 +5010,6 @@
     "ChatPart": {
       "description": "One bubble of a lead message: `text.slice(start, end)` (UTF-16 offsets, like `ChatDelta.offset`), shown as\nmarkdown, or as `block` when it has one (the slice is then the block's fence, its readable fallback).",
       "properties": {
-        "about": {
-          "$ref": "#/$defs/ChatAbout",
-          "description": "This bubble's own order, when the lead's message names more than one (each bubble opening with `[W12]`)."
-        },
         "answers": {
           "$ref": "#/$defs/ChatAnswers",
           "description": "The person's message this bubble answers (see `ChatAnswers`)."
@@ -5275,10 +5212,6 @@
     },
     "ChatSendInput": {
       "properties": {
-        "about": {
-          "$ref": "#/$defs/WorkstreamId",
-          "description": "Sent from a lens on one order: the message is about it. Kept only while the project's chat tags are on."
-        },
         "attachments": {
           "description": "From attachment_put.",
           "items": {
@@ -12786,12 +12719,6 @@
         "changes_list.output": {
           "$ref": "#/$defs/ChangesListOutput"
         },
-        "chat_about_set.input": {
-          "$ref": "#/$defs/ChatAboutSetInput"
-        },
-        "chat_about_set.output": {
-          "$ref": "#/$defs/ChatAboutSetOutput"
-        },
         "chat_find.input": {
           "$ref": "#/$defs/ChatFindInput"
         },
@@ -14098,8 +14025,6 @@
         "cap_set.output",
         "changes_list.input",
         "changes_list.output",
-        "chat_about_set.input",
-        "chat_about_set.output",
         "chat_find.input",
         "chat_find.output",
         "chat_history.input",
@@ -19980,10 +19905,6 @@
           "$ref": "#/$defs/BotShape",
           "description": "Its bot's body, from the shapes; pebble is the default."
         },
-        "chatTags": {
-          "description": "Turns its chat's tags on or off (a trial; off by default).",
-          "type": "boolean"
-        },
         "issueOrders": {
           "description": "Turns on or off whether a GitHub issue labelled `fleetd` in its repos opens an order (on by default). A person's\nalone.",
           "type": "boolean"
@@ -20400,10 +20321,6 @@
         "avatarShape": {
           "$ref": "#/$defs/BotShape",
           "description": "Its bot's body, from the hub, the one a person picked or a new bot got from its id (`project_settings_set`).\nAbsent: pebble, the default."
-        },
-        "chatTags": {
-          "description": "Its chat's tags are on (a trial): the hub tags each message with its order (`ChatMessage.about`). Absent: off.",
-          "type": "boolean"
         },
         "issueOrders": {
           "description": "Whether a GitHub issue labelled `fleetd` in its repos opens an order (on unless a person turned it off), from the\nhub. Absent for a bot with no repo on GitHub, and from an older hub.",

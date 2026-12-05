@@ -24,7 +24,8 @@ test("a stored fold goes, from the message and its chat event", () => {
     `INSERT INTO events (created_ms, type, machine_id, data) VALUES (2, 'chat.message', 'devbox', ?1), (3, 'workstream.done', 'devbox', ?2)`,
     [JSON.stringify({ message: folded }), JSON.stringify({ workstreamId: "W3", fold: "kept" })],
   );
-  migrate(conn, MIGRATIONS);
+  // Up to its own: a later one strips the tags too (test/chat_tags_gone.test.ts).
+  migrate(conn, MIGRATIONS.slice(0, AT + 1));
 
   const messages = conn.query<{ data: string }, []>("SELECT data FROM chat_messages ORDER BY n").all().map((r) => JSON.parse(r.data) as unknown);
   const { fold: _f, ...unfolded } = folded;

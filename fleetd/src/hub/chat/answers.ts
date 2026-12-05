@@ -1,21 +1,19 @@
 // Which of the person's messages a lead bubble answers (`ChatAnswers`), for a burst of separate asks: the lead opens
-// the bubble with that message's id in brackets, `[m12]` (after its `[W12]` when it has one). The hub always strips
+// the bubble with that message's id in brackets, `[m12]`. The hub always strips
 // the marker, and keeps the answer only when the message answered isn't the person's latest before the reply: a reply
 // to the last thing they said needs no quote.
 import type { ChatAnswers, ChatMessage, ChatPart } from "../../shared/contracts.ts";
 
-/** A bubble's opening: an optional `[W12]`, which stays for the chat's tags, then the `[m12]` that goes. */
-const MARKER = /^(\[W[1-9][0-9]*\][ \t]*)?\[(m[1-9][0-9]*)\][ \t]*/;
+/** A bubble's opening `[m12]`, which goes. */
+const MARKER = /^\[(m[1-9][0-9]*)\][ \t]*/;
 
 /** The longest quote, in characters; a longer first line is cut between words. */
 export const ANSWER_QUOTE_MAX = 90;
 
-/** A bubble's `[m12]` marker: where it starts in the bubble, its length with the spaces after it, and the id. */
-export function answerMarker(bubble: string): { at: number; cut: number; messageId: string } | undefined {
+/** A bubble's `[m12]` marker: its length with the spaces after it, and the id. */
+export function answerMarker(bubble: string): { cut: number; messageId: string } | undefined {
   const hit = MARKER.exec(bubble);
-  if (!hit) return undefined;
-  const at = hit[1]?.length ?? 0;
-  return { at, cut: hit[0].length - at, messageId: hit[2] as string };
+  return hit ? { cut: hit[0].length, messageId: hit[1] as string } : undefined;
 }
 
 /**
@@ -88,8 +86,8 @@ export function markAnswers(m: ChatMessage, find: (messageId: string) => ChatAns
     const out: ChatPart = { ...p, start: p.start - shift };
     delete out.answers;
     if (f) {
-      text += m.text.slice(at, p.start + f.at);
-      at = p.start + f.at + f.cut;
+      text += m.text.slice(at, p.start);
+      at = p.start + f.cut;
       shift += f.cut;
       const answers = find(f.messageId);
       if (answers) out.answers = answers;

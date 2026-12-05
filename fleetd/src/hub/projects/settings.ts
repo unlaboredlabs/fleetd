@@ -48,7 +48,6 @@ import { link } from "../link/server.ts";
 import { issueOrders } from "../issues/index.ts";
 import {
   archived,
-  chatTagsOn,
   issueOrdersOn,
   mergeModeOf,
   mergesOf,
@@ -57,7 +56,6 @@ import {
   riskRulesOf,
   setAvatarColor,
   setAvatarShape,
-  setChatTags,
   setIssueOrders,
   setMergeMode,
   setMerges,
@@ -605,10 +603,6 @@ export function register(tools: Registry): void {
     // An older app's onlyMe is dropped as the call is decoded: every project is everyone's on the hub (D491).
     if (input.avatarColor !== undefined) setColor(hub, project, input.avatarColor);
     if (input.avatarShape !== undefined) setShape(hub, store(hub).projectGet(r) ?? project, input.avatarShape);
-    if (input.chatTags !== undefined && input.chatTags !== chatTagsOn(hub.db.conn, r)) {
-      setChatTags(hub.db.conn, r, input.chatTags);
-      announce(hub, r, `${project.title}'s chat tags are ${input.chatTags ? "on" : "off"}`, { chatTags: input.chatTags });
-    }
     if (input.issueOrders !== undefined && input.issueOrders !== issueOrdersOn(hub.db.conn, r)) {
       // Only a person flips it: an order's text (an issue's, among others) never reaches a bot's settings.
       if (!isHuman(caller)) throw new ToolError("forbidden", "Only a person turns issues as orders on or off.", "Ask the person to flip it in Settings › Bots.");

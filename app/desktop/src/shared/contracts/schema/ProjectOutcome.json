@@ -324,25 +324,6 @@
       ],
       "type": "string"
     },
-    "ChatAbout": {
-      "description": "What a chat message or bubble is about: an order, by its id and its short title (the tag's words). Set by the hub, only\nwhile the project's chat tags are on (`ProjectSummary.chatTags`).",
-      "properties": {
-        "title": {
-          "maxLength": 200,
-          "minLength": 1,
-          "pattern": "^[^\\r\\n]*$",
-          "type": "string"
-        },
-        "workstreamId": {
-          "$ref": "#/$defs/WorkstreamId"
-        }
-      },
-      "required": [
-        "workstreamId",
-        "title"
-      ],
-      "type": "object"
-    },
     "ChatAnswers": {
       "description": "The person's message a lead bubble answers, set by the hub from the bubble's `[m12]` marker only when it isn't the\nperson's latest message before the reply: its id, to jump to, and its first line, to show without loading it.",
       "properties": {
@@ -535,10 +516,6 @@
     "ChatPart": {
       "description": "One bubble of a lead message: `text.slice(start, end)` (UTF-16 offsets, like `ChatDelta.offset`), shown as\nmarkdown, or as `block` when it has one (the slice is then the block's fence, its readable fallback).",
       "properties": {
-        "about": {
-          "$ref": "#/$defs/ChatAbout",
-          "description": "This bubble's own order, when the lead's message names more than one (each bubble opening with `[W12]`)."
-        },
         "answers": {
           "$ref": "#/$defs/ChatAnswers",
           "description": "The person's message this bubble answers (see `ChatAnswers`)."
@@ -1046,10 +1023,6 @@
         "avatarShape": {
           "$ref": "#/$defs/BotShape",
           "description": "Its bot's body, from the hub, the one a person picked or a new bot got from its id (`project_settings_set`).\nAbsent: pebble, the default."
-        },
-        "chatTags": {
-          "description": "Its chat's tags are on (a trial): the hub tags each message with its order (`ChatMessage.about`). Absent: off.",
-          "type": "boolean"
         },
         "issueOrders": {
           "description": "Whether a GitHub issue labelled `fleetd` in its repos opens an order (on unless a person turned it off), from the\nhub. Absent for a bot with no repo on GitHub, and from an older hub.",

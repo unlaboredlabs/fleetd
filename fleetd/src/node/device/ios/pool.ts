@@ -300,44 +300,62 @@ export const backoff = (failures: number) => Math.min(BACKOFF_FIRST * 2 ** Math.
 /** Why a start has no clone now, and about how long until it has one (in seconds). */
 export type Waiting = { secs: number; failing?: string; retryIn?: number };
 
-/** How the pool's boots have gone: one under way, how long the last good one took, failures in a row and their backoff. */
+/** A boot of the pool's under way, from when it started. */
+export type Boot = { readonly since: number };
+
+/**
+ * How the pool's boots have gone: those under way (several at once, each a simulator of the Mac's), how long the last
+ * good one took, failures in a row and their backoff.
+ */
 export class Refill {
-  bootingSince: number | undefined;
+  readonly under = new Set<Boot>();
   lastBoot = BOOT_GUESS;
   failures = 0;
   retryAt: number | undefined;
   lastError: string | undefined;
 
-  /** Whether a boot may start now: none under way, and no backoff running. */
+  /** How many boots are under way. */
+  get booting(): number {
+    return this.under.size;
+  }
+
+  /** Whether another boot may start now: no backoff running, and while boots keep failing none other under way (one
+   * tries at a time until one works). */
   mayBoot(now: number): boolean {
-    return this.bootingSince === undefined && (this.retryAt === undefined || now >= this.retryAt);
+    if (this.retryAt !== undefined && now < this.retryAt) return false;
+    return this.failures === 0 || this.under.size === 0;
   }
-  started(now: number): void {
-    this.bootingSince = now;
+  started(now: number): Boot {
+    const boot = { since: now };
+    this.under.add(boot);
+    return boot;
   }
-  succeeded(now: number): void {
-    if (this.bootingSince !== undefined) this.lastBoot = now - this.bootingSince;
-    this.bootingSince = undefined;
+  succeeded(boot: Boot, now: number): void {
+    if (this.under.delete(boot)) this.lastBoot = now - boot.since;
     this.failures = 0;
     this.retryAt = undefined;
     this.lastError = undefined;
   }
   /** Records a failure; returns the backoff it set. */
-  failed(now: number, why: string): number {
-    this.bootingSince = undefined;
+  failed(boot: Boot, now: number, why: string): number {
+    this.under.delete(boot);
     this.failures += 1;
     this.retryAt = now + backoff(this.failures);
     this.lastError = why;
     return backoff(this.failures);
   }
-  /** A boot that ended without an outcome: the slot is free again, and nothing counts as a failure. */
-  released(): void {
-    this.bootingSince = undefined;
+  /** A boot that ended without an outcome: its place is free again, and nothing counts as a failure. */
+  released(boot: Boot): void {
+    this.under.delete(boot);
   }
-  /** About how long until a clone is ready, with none warm. */
+  /** What each boot under way has left, about, soonest first (ms). */
+  left(now: number): number[] {
+    return [...this.under].map((b) => Math.max(this.lastBoot - (now - b.since), 0)).sort((a, b) => a - b);
+  }
+  /** About how long until a clone is ready, with none warm: the boot under way that ends first, else one from now. */
   wait(now: number): Waiting {
-    const retryIn = this.bootingSince === undefined && this.retryAt !== undefined && this.retryAt > now ? this.retryAt - now : undefined;
-    const left = this.bootingSince !== undefined ? Math.max(this.lastBoot - (now - this.bootingSince), 0) : (retryIn ?? 0) + this.lastBoot;
+    const retryIn = this.under.size === 0 && this.retryAt !== undefined && this.retryAt > now ? this.retryAt - now : undefined;
+    const left = this.under.size > 0 ? this.left(now)[0]! : (retryIn ?? 0) + this.lastBoot;
     return {
       secs: Math.floor(Math.max(left, WAIT_MIN) / 1000),
       ...(this.failures > 0 ? { failing: this.lastError ?? "" } : {}),
@@ -496,27 +514,49 @@ export class Templates {
 }
 
 /**
+ * A boot of the pool's under way: a clone of its kind's source cloned, booted and its runner started, or for a kind
+ * without a template that template made first. `shed` and `shedOver` cancel it; a drain throws it away.
+ */
+class Job {
+  /** Shed: its clone goes instead of waiting warm, a template it makes is deleted. */
+  cancelled = false;
+  /** Shed, and its simulator is down: it no longer counts in the Mac's simulators at once. */
+  down = false;
+  /** Its `simctl clone`, to its end: a clone made once it was cancelled, or the pool drained, is deleted there. */
+  cloning: Promise<void> | undefined;
+  /** Its clone, from the moment simctl made it. */
+  lent: Lent | undefined;
+  /** The template it makes, booted in the node's set until it settles. */
+  template: string | undefined;
+
+  constructor(
+    readonly kind: Kind,
+    readonly key: string,
+    readonly boot: Boot,
+    /** It makes its kind's template first: one at a time, those boot from nothing for minutes. */
+    readonly templating: boolean,
+  ) {}
+}
+
+/**
  * The simulators booted ahead for agents: `slots` of them at most, of the kinds agents start most (demand.ts `plan`),
  * each a clone of its kind's source (the golden, or its template) with its XCTest runner started. Taking one costs no
- * boot, and the pool clones and boots the next behind it. A simulator an agent gave back is never lent again: it is
- * deleted with its data and its agent-device home (Lent `discard`), and the next one is a fresh clone, so nothing of
- * one agent's (its apps, data, keychain, sign-ins) reaches another's.
+ * boot, and the pool clones and boots the next behind it: as many at once as the Mac's simulators at once and its
+ * memory allow (`room`), so a burst of starts doesn't wait for one boot after another. A simulator an agent gave back
+ * is never lent again: it is deleted with its data and its agent-device home (Lent `discard`), and the next one is a
+ * fresh clone, so nothing of one agent's (its apps, data, keychain, sign-ins) reaches another's.
  */
 export class Pool {
   private readonly warmClones: Lent[] = [];
-  /** Clones still booting or starting their runner: a drain throws them away too, daemon and all. */
-  private readonly booting = new Set<Lent>();
-  /** A refill's `simctl clone` under way, to its end: a clone made after a drain is deleted there. */
-  private cloning: Promise<void> | undefined;
+  /** The boots under way, several at once: a drain throws them away too, daemon and all. */
+  private readonly jobs = new Set<Job>();
   private filling = false;
+  /** A refill was asked for while one ran: that one looks again before it ends. */
+  private again = false;
   /** Drained (the node stops): a boot still under way deletes its clone instead of keeping it. */
   private closed = false;
-  /** The boot under way was shed (`shed`): its clone goes instead of waiting warm. */
-  private cancelled = false;
   /** Simulators `make` is making for an agent, from simctl's create until the agent has it. */
   private readonly making = new Set<string>();
-  /** A kind's template being made: booted in the node's set until it settles. */
-  private templating: string | undefined;
   /** Kinds a start found none of and waits for, since its last ask: booted first, beyond the slots and through memory
    * pressure, and kept warm for it until it takes one or stops asking (ASKED_FOR). */
   private readonly asked: { kind: Kind; at: number }[] = [];
@@ -538,8 +578,8 @@ export class Pool {
     private readonly slots: number,
     private readonly runner: RunnerStarter = startRunner,
     /** Whether `pooled` of the pool's simulators fit beside the Mac's others (those held, and those being lent): a warm
-     * one counts in the Mac's simulators at once. `ahead`: one booted ahead of any start, which the Mac's memory must
-     * allow too; one a start waits for needs only the room. */
+     * one counts in the Mac's simulators at once, and so does each one booting. `ahead`: one booted ahead of any start,
+     * which the Mac's memory must allow too; one a start waits for needs only the room. */
     private readonly room: (pooled: number, ahead: boolean) => boolean = () => true,
     readonly demand: Demand = new Demand(undefined),
     readonly templates: Templates = new Templates(undefined),
@@ -562,14 +602,14 @@ export class Pool {
 
   /**
    * The kinds the pool keeps warm now, in the order it boots them: those a start waits for first, then while the Mac
-   * has room for any ahead (its memory isn't under pressure) the slots' (demand.ts `plan`).
+   * has room for any ahead (its memory isn't under pressure) the slots' (demand.ts `plan`). One a start waits for comes
+   * beyond the slots: the slots' boots replace the clones agents took, and its own boots beside them.
    */
   plan(now = Date.now()): Kind[] {
     const asked = this.waitedFor(now);
     if (!this.room(0, true)) return asked;
     const weights = this.demand.weights(now).filter((w) => (this.broken.get(kindKey(w.kind))?.until ?? 0) <= now);
-    const planned = plan(weights, this.slots, this.goldenKind);
-    return [...asked, ...planned].slice(0, Math.max(this.slots, asked.length));
+    return [...asked, ...plan(weights, this.slots, this.goldenKind)];
   }
 
   /** The kinds starts wait for now: those that asked within ASKED_FOR. */
@@ -592,67 +632,64 @@ export class Pool {
   }
 
   /**
-   * A clone of `source`, or none when the pool was drained while simctl cloned: that clone is deleted unbooted. A drain
-   * waits for it, since until simctl answers nothing names the clone to delete.
+   * A clone of `source` for `job`, or none when the pool was drained or the job shed while simctl cloned: that clone is
+   * deleted unbooted. A drain or a shed waits for it, since until simctl answers nothing names the clone to delete.
    */
-  private async clone(kind: Kind, source: string): Promise<Lent | undefined> {
+  private async clone(job: Job, source: string): Promise<Lent | undefined> {
     const udid = await this.simctl.cloneDevice(source, cloneName(this.home, shortId()), this.clones.set);
     const lent = new Lent(udid, cloneHome(this.home, udid), this.clones);
-    lent.scale = kind.scale;
-    lent.kind = kindKey(kind);
-    if (this.closed || this.cancelled) {
+    lent.scale = job.kind.scale;
+    lent.kind = job.key;
+    job.lent = lent;
+    if (this.closed || job.cancelled) {
       await lent.discard();
       return undefined;
     }
-    this.booting.add(lent);
     return lent;
   }
 
   /** Clones `source`, boots the clone and starts its runner. A runner that doesn't start leaves it to its agent. */
-  private async boot(kind: Kind, source: string): Promise<Lent | undefined> {
-    const cloning = this.clone(kind, source);
-    this.cloning = cloning.then(
+  private async boot(job: Job, source: string): Promise<Lent | undefined> {
+    const cloning = this.clone(job, source);
+    job.cloning = cloning.then(
       () => {},
       () => {},
     );
     const lent = await cloning;
-    if (!lent || this.closed) return undefined;
+    if (!lent || this.closed || lent.discarded) return undefined;
     try {
-      try {
-        await this.clones.boot(lent.udid, BOOT_TIMEOUT);
-      } catch (e) {
-        // Shed while it booted: no failure of the Mac's.
-        const shed = lent.discarded;
-        void lent.discard();
-        if (shed) return undefined;
-        throw e;
-      }
-      try {
-        await this.runner(this.home, lent);
-        lent.runner = true;
-      } catch (e) {
-        console.warn(`iOS clone ${lent.udid}: runner did not start ahead; its agent's first command starts it: ${(e as Error).message}`);
-      }
-      // Drained or shed while its runner started: the daemon that came up after the clone was thrown away goes too.
-      if (this.closed || lent.discarded) await stopDaemon(join(lent.home, "state"));
-      return lent.discarded ? undefined : lent;
-    } finally {
-      this.booting.delete(lent);
+      await this.clones.boot(lent.udid, BOOT_TIMEOUT);
+    } catch (e) {
+      // Shed while it booted: no failure of the Mac's.
+      const shed = lent.discarded;
+      void lent.discard();
+      if (shed) return undefined;
+      throw e;
     }
+    try {
+      await this.runner(this.home, lent);
+      lent.runner = true;
+    } catch (e) {
+      console.warn(`iOS clone ${lent.udid}: runner did not start ahead; its agent's first command starts it: ${(e as Error).message}`);
+    }
+    // Drained or shed while its runner started: the daemon that came up after the clone was thrown away goes too.
+    if (this.closed || lent.discarded) await stopDaemon(join(lent.home, "state"));
+    return lent.discarded ? undefined : lent;
   }
 
-  /** Makes `kind`'s template: created in the node's set, booted until it settles, shut down. Whether it was kept (a
-   * shed or a drain meanwhile deletes it). */
-  private async makeTemplate(kind: Kind): Promise<boolean> {
+  /** Makes `job`'s kind's template: created in the node's set, booted until it settles, shut down. Whether it was kept
+   * (a shed or a drain meanwhile deletes it). */
+  private async makeTemplate(job: Job): Promise<boolean> {
+    const { kind } = job;
     const udid = await this.simctl.create(`fleetd-template-${shortId()}`, kind.deviceType, kind.runtime);
-    this.templating = udid;
+    job.template = udid;
     try {
-      if (!this.closed && !this.cancelled) {
+      if (!this.closed && !job.cancelled) {
         await this.simctl.boot(udid, FIRST_BOOT);
-        if (!this.closed && !this.cancelled) await this.settleTemplate(udid);
+        if (!this.closed && !job.cancelled) await this.settleTemplate(udid);
       }
       await this.simctl.shutdown(udid);
-      if (this.closed || this.cancelled) {
+      if (this.closed || job.cancelled) {
         await this.simctl.delete(udid).catch(() => {});
         return false;
       }
@@ -661,10 +698,10 @@ export class Pool {
     } catch (e) {
       await this.simctl.shutdown(udid).catch(() => {});
       await this.simctl.delete(udid).catch(() => {});
-      if (this.closed || this.cancelled) return false;
+      if (this.closed || job.cancelled) return false;
       throw e;
     } finally {
-      this.templating = undefined;
+      job.template = undefined;
     }
   }
 
@@ -698,8 +735,9 @@ export class Pool {
 
   /**
    * A booted clone of `kind` (absent: the golden's); the pool refills behind it. With none warm of the golden's kind, a
-   * boot of it starts first (unless one is under way or the pool is backing off), and the answer says about how long it
-   * takes: a boot can outlast the agent's wait for its call. With none warm of another kind, undefined: `make` it.
+   * boot of it starts first beside those under way (unless the pool is backing off, or the Mac has no room), and the
+   * answer says about how long until the first is ready: a boot can outlast the agent's wait for its call. With none
+   * warm of another kind, undefined: `make` it.
    */
   take(kind: Kind = this.goldenKind): { lent: Lent } | { waiting: Waiting } | undefined {
     const key = kindKey(kind);
@@ -718,81 +756,121 @@ export class Pool {
   }
 
   /**
-   * Clones and boots in the background until the pool holds what `plan` asks, one boot at a time: a kind without a
-   * template has it made first. With the pool's slots or the Mac's budget full, a warm clone of a kind wanted less gives
-   * way to one wanted more.
+   * Clones and boots in the background until the pool holds what `plan` asks: each one missing starts at once beside
+   * those under way, while the Mac has room for one more (its simulators at once, those agents hold counted, and for
+   * one booted ahead its memory). A kind without a template has it made first, one template at a time. With the pool's
+   * plan or the Mac's budget full, a warm clone of a kind wanted less gives way to one wanted more.
    */
   refill(): void {
-    if (this.filling) return;
+    if (this.filling) {
+      this.again = true;
+      return;
+    }
     this.filling = true;
     void (async () => {
       try {
-        for (;;) {
-          if (this.closed) return;
-          const now = Date.now();
-          const warmKinds = this.warmClones.map((l) => l.kind);
-          const { missing, surplus } = gaps(this.plan(now), warmKinds);
-          const next = missing[0];
-          if (!next) return;
-          // One a start waits for (asked first, so `next` when any is missing) boots beyond the slots, whatever the
-          // memory: the start would boot one of its own otherwise.
-          const ahead = gaps(this.waitedFor(now), warmKinds).missing.length === 0;
-          if ((ahead && this.warmClones.length >= this.slots) || !this.room(this.pooled() + 1, ahead)) {
-            const spare = surplus.length > 0 && this.room(this.pooled(), ahead) ? this.warmClones.findLast((l) => l.kind === surplus.at(-1)) : undefined;
-            if (!spare) return;
-            this.warmClones.splice(this.warmClones.indexOf(spare), 1);
-            await spare.discard();
-            continue;
-          }
-          if (!this.refills.mayBoot(now)) return;
-          this.refills.started(now);
-          this.cancelled = false;
-          const key = kindKey(next);
-          const source = this.source(key);
-          if (source === undefined) {
-            try {
-              const kept = await this.makeTemplate(next);
-              this.refills.released();
-              this.broken.delete(key);
-              if (!kept) return;
-            } catch (e) {
-              this.refills.released();
-              const failures = (this.broken.get(key)?.failures ?? 0) + 1;
-              this.broken.set(key, { until: Date.now() + backoff(failures), failures });
-              this.dropAsked(key);
-              console.warn(`iOS simulator template for ${kindName(next)} not made (again in ${Math.round(backoff(failures) / 1000)} s): ${(e as Error).message}`);
-            }
-            continue;
-          }
-          let lent: Lent | undefined;
-          try {
-            lent = await this.boot(next, source);
-          } catch (e) {
-            // A template that doesn't clone or boot any more (its runtime went with an Xcode update) is made again.
-            if (key !== kindKey(this.goldenKind)) this.forgetTemplate(key);
-            const wait = this.refills.failed(Date.now(), (e as Error).message);
-            console.warn(`iOS simulator pool not refilled (again in ${Math.round(wait / 1000)} s): ${(e as Error).message}`);
-            return;
-          }
-          // Drained while simctl cloned (that clone went unbooted), or shed while it booted.
-          if (!lent) {
-            this.refills.released();
-            return;
-          }
-          this.refills.succeeded(Date.now());
-          if (this.closed) {
-            void lent.discard();
-            return;
-          }
-          // An asked one stays asked until its start takes it: `plan` keeps it, and `shedOver` leaves it.
-          this.warmClones.push(lent);
-        }
-      } catch {
-        this.refills.released();
+        do {
+          this.again = false;
+          await this.fill();
+        } while (this.again && !this.closed);
+      } catch (e) {
+        console.warn(`iOS simulator pool not refilled: ${(e as Error).message}`);
       } finally {
         this.filling = false;
       }
     })();
+  }
+
+  /** Starts the boots `plan` misses that the Mac has room for; sheds a warm clone wanted less for one wanted more. */
+  private async fill(): Promise<void> {
+    for (;;) {
+      if (this.closed) return;
+      const now = Date.now();
+      const planned = this.plan(now);
+      const have = this.have();
+      const { missing, surplus } = gaps(planned, have);
+      const templating = [...this.jobs].some((j) => j.templating && !j.cancelled);
+      const next = missing.find((k) => !templating || this.source(kindKey(k)) !== undefined);
+      if (!next) return;
+      // One a start waits for (asked first, so `next` when any is missing) boots beyond the slots, whatever the
+      // memory: the start would boot one of its own otherwise.
+      const ahead = gaps(this.waitedFor(now), have).missing.length === 0;
+      if ((ahead && this.pooled() >= planned.length) || !this.room(this.pooled() + 1, ahead)) {
+        const spare = this.room(this.pooled(), ahead) ? this.surplusWarm(surplus) : undefined;
+        if (!spare) return;
+        this.warmClones.splice(this.warmClones.indexOf(spare), 1);
+        await spare.discard();
+        continue;
+      }
+      if (!this.refills.mayBoot(now)) return;
+      const key = kindKey(next);
+      const source = this.source(key);
+      const job = new Job(next, key, this.refills.started(now), source === undefined);
+      this.jobs.add(job);
+      void this.run(job, source);
+    }
+  }
+
+  /** One boot, to its end: its clone waits warm, or its kind's template is made for the next. */
+  private async run(job: Job, source: string | undefined): Promise<void> {
+    try {
+      if (source === undefined) {
+        try {
+          await this.makeTemplate(job);
+          this.refills.released(job.boot);
+          this.broken.delete(job.key);
+        } catch (e) {
+          this.refills.released(job.boot);
+          const failures = (this.broken.get(job.key)?.failures ?? 0) + 1;
+          this.broken.set(job.key, { until: Date.now() + backoff(failures), failures });
+          this.dropAsked(job.key);
+          console.warn(`iOS simulator template for ${kindName(job.kind)} not made (again in ${Math.round(backoff(failures) / 1000)} s): ${(e as Error).message}`);
+        }
+        return;
+      }
+      let lent: Lent | undefined;
+      try {
+        lent = await this.boot(job, source);
+      } catch (e) {
+        // A template that doesn't clone or boot any more (its runtime went with an Xcode update) is made again.
+        if (job.key !== kindKey(this.goldenKind)) this.forgetTemplate(job.key);
+        const wait = this.refills.failed(job.boot, Date.now(), (e as Error).message);
+        console.warn(`iOS simulator pool not refilled (again in ${Math.round(wait / 1000)} s): ${(e as Error).message}`);
+        return;
+      }
+      // Drained while simctl cloned (that clone went unbooted), or shed while it booted.
+      if (!lent) {
+        this.refills.released(job.boot);
+        return;
+      }
+      this.refills.succeeded(job.boot, Date.now());
+      if (this.closed) {
+        void lent.discard();
+        return;
+      }
+      // An asked one stays asked until its start takes it: `plan` keeps it, and `shedOver` leaves it.
+      this.warmClones.push(lent);
+    } catch {
+      this.refills.released(job.boot);
+    } finally {
+      // Its place is free: the next boot may take it (a template made, a failure's backoff, a kind still missing).
+      this.jobs.delete(job);
+      this.refill();
+    }
+  }
+
+  /** The kinds the pool holds or boots now: warm, then under way (those shed not). */
+  private have(): string[] {
+    return [...this.warmClones.map((l) => l.kind), ...[...this.jobs].filter((j) => !j.cancelled).map((j) => j.key)];
+  }
+
+  /** A warm clone of a kind over the plan (`surplus`), the one planned last first. */
+  private surplusWarm(surplus: string[]): Lent | undefined {
+    for (const kind of [...surplus].reverse()) {
+      const found = this.warmClones.findLast((l) => l.kind === kind);
+      if (found) return found;
+    }
+    return undefined;
   }
 
   private dropAsked(key: string): void {
@@ -816,10 +894,15 @@ export class Pool {
     return this.warmClones.map((l) => l.kind);
   }
 
-  /** The pool's simulators up now, or on their way: warm, and the one a refill clones, boots, starts the runner of, or
-   * makes a template of. */
+  /** How many boots are under way now, those being shed counted until their simulators are down. */
+  booting(): number {
+    return [...this.jobs].filter((j) => !j.down).length;
+  }
+
+  /** The pool's simulators up now, or on their way: warm, and each a boot clones, boots, starts the runner of, or makes a
+   * template of (one shed counts until it is down). */
   pooled(): number {
-    return this.warmClones.length + (this.refills.bootingSince !== undefined ? 1 : 0);
+    return this.warmClones.length + this.booting();
   }
 
   /** The warm clone wanted least: one over the plan, else one of the kind planned last. */
@@ -835,36 +918,48 @@ export class Pool {
     return this.warmClones.at(-1);
   }
 
+  /** The boot under way wanted least: one of a kind over the plan, else the one started last. */
+  private spareJob(): Job | undefined {
+    const live = [...this.jobs].filter((j) => !j.cancelled);
+    const { surplus } = gaps(this.plan(), this.have());
+    for (const kind of [...surplus].reverse()) {
+      const found = live.findLast((j) => j.key === kind);
+      if (found) return found;
+    }
+    return live.at(-1);
+  }
+
   /**
-   * Deletes a simulator the pool holds beyond its plan now: a warm clone of a kind over the plan, else the boot under
-   * way when the warm ones fill the plan already. So under memory pressure all go but those starts wait for, and with
-   * no slots (`ios.warm` 0) one booted for a start that stopped asking. Whether one went.
+   * Deletes a simulator the pool holds beyond its plan now: a warm clone of a kind over the plan, else a boot under way
+   * when the warm ones and the other boots fill the plan already. So under memory pressure all go but those starts wait
+   * for, and with no slots (`ios.warm` 0) one booted for a start that stopped asking. Whether one went.
    */
   async shedOver(): Promise<boolean> {
     const planned = this.plan();
     if (this.pooled() <= planned.length) return false;
-    const { surplus } = gaps(planned, this.warmClones.map((l) => l.kind));
-    const spare = surplus.length > 0 ? this.warmClones.findLast((l) => l.kind === surplus.at(-1)) : undefined;
+    const spare = this.surplusWarm(gaps(planned, this.have()).surplus);
     if (spare) {
       this.warmClones.splice(this.warmClones.indexOf(spare), 1);
       await spare.discard();
       return true;
     }
-    if (this.refills.bootingSince === undefined) return false;
-    await this.cancelBoot();
+    const job = this.spareJob();
+    if (!job) return false;
+    await this.cancel(job);
     return true;
   }
 
-  /** The boot under way goes: made unbooted when simctl still clones it, a template being made shut down. */
-  private async cancelBoot(): Promise<void> {
-    this.cancelled = true;
-    const template = this.templating;
-    await Promise.all([this.cloning, ...[...this.booting].map((l) => l.discard()), ...(template ? [this.simctl.shutdown(template).catch(() => {})] : [])]);
+  /** A boot under way goes: its clone made unbooted when simctl still clones it, a template being made shut down. */
+  private async cancel(job: Job): Promise<void> {
+    job.cancelled = true;
+    const template = job.template;
+    await Promise.all([job.cloning, job.lent?.discard(), ...(template ? [this.simctl.shutdown(template).catch(() => {})] : [])]);
+    job.down = true;
   }
 
   /**
-   * Deletes the warm clone wanted least, or with none the one still booting (made unbooted when simctl still clones it,
-   * a template being made shut down and deleted), to make room for a simulator the pool doesn't make (one for an agent
+   * Deletes the warm clone wanted least, or with none a boot under way (made unbooted when simctl still clones it, a
+   * template being made shut down and deleted), to make room for a simulator the pool doesn't make (one for an agent
    * alone), for the Mac's budget, or for its memory.
    */
   async shed(): Promise<void> {
@@ -873,30 +968,33 @@ export class Pool {
       this.warmClones.splice(this.warmClones.indexOf(spare), 1);
       return spare.discard();
     }
-    if (this.refills.bootingSince === undefined) return;
-    await this.cancelBoot();
+    const job = this.spareJob();
+    if (job) await this.cancel(job);
   }
 
-  /** The simulators in the sets that are the pool's: the golden and the templates, warm and booting clones, a template
+  /** The simulators in the sets that are the pool's: the golden and the templates, warm and booting clones, templates
    * being made, and those `make` is making. */
   own(): Set<string> {
     return new Set([
       this.golden.udid,
       ...this.templates.udids(),
-      ...(this.templating ? [this.templating] : []),
       ...this.warmClones.map((l) => l.udid),
-      ...[...this.booting].map((l) => l.udid),
+      ...[...this.jobs].flatMap((j) => [j.lent?.udid, j.template].filter((u): u is string => u !== undefined)),
       ...this.making,
     ]);
   }
 
-  /** About how long until the `nth` clone from now (1 is the next) is ready, in seconds: a warm one at once, the rest
-   * one boot after another behind the one under way. */
+  /** About how long until the `nth` clone from now (1 is the next) is ready, in seconds: a warm one at once, then the
+   * boots under way as each ends, the rest a boot each after those, as many at once as are under way. */
   readyIn(nth: number): number {
     const warm = this.warm();
     if (nth <= warm) return 0;
-    const behind = nth - warm - 1;
-    return this.refills.wait(Date.now()).secs + behind * Math.max(Math.floor(this.refills.lastBoot / 1000), 1);
+    const now = Date.now();
+    const left = this.refills.left(now);
+    const each = Math.max(Math.floor(this.refills.lastBoot / 1000), 1);
+    if (left.length === 0) return this.refills.wait(now).secs + (nth - warm - 1) * each;
+    const k = nth - warm - 1;
+    return Math.floor(Math.max(left[k % left.length]!, WAIT_MIN) / 1000) + Math.floor(k / left.length) * each;
   }
 
   /** The last boot's error, while the pool's boots keep failing. */
@@ -904,14 +1002,16 @@ export class Pool {
     return this.refills.lastError;
   }
 
-  /** Deletes every waiting clone, those still booting and one simctl is still making: each one's agent-device daemon
+  /** Deletes every waiting clone, those still booting and those simctl is still making: each one's agent-device daemon
    * (with the XCTest runner it starts) is stopped first, so none outlives the node, and none boots after it. A template
    * being made is shut down and deleted. */
   drain(): Promise<void> {
     this.closed = true;
-    const all = [...this.warmClones.splice(0), ...this.booting];
-    this.booting.clear();
-    const template = this.templating;
-    return Promise.all([this.cloning, ...all.map((l) => l.discard()), ...(template ? [this.simctl.shutdown(template).catch(() => {})] : [])]).then(() => {});
+    const warm = this.warmClones.splice(0);
+    const jobs = [...this.jobs];
+    return Promise.all([
+      ...warm.map((l) => l.discard()),
+      ...jobs.flatMap((j) => [j.cloning, j.lent?.discard(), ...(j.template ? [this.simctl.shutdown(j.template).catch(() => {})] : [])]),
+    ]).then(() => {});
   }
 }

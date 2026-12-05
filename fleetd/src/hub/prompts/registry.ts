@@ -46,7 +46,7 @@ export const ENTRIES: RegistryEntry[] = [
     title: "Lead",
     sentWhen: "lead start and every fresh lead start, followed by the state block",
     default: d0,
-    placeholders: "project!=the bot's title; projectRef!=<machineId>/<projectId>; people=nothing, or a sentence naming the workspace's people when it has more than one; tags=nothing, or the tagged chat's lines when the bot's chat tags are on",
+    placeholders: "project!=the bot's title; projectRef!=<machineId>/<projectId>; people=nothing, or a sentence naming the workspace's people when it has more than one",
     rules: [
       { id: "never-write-code", label: "the lead never writes code", needle: "never write code", enforced: "prompt" },
       { id: "ask-big-calls", label: "asks the human only for product, money or irreversible calls", needle: "product, money or irreversible calls", enforced: "prompt" },
@@ -176,7 +176,7 @@ export const ENTRIES: RegistryEntry[] = [
     title: "Chat: the human",
     sentWhen: "with each chat message the human sends the lead",
     default: d7,
-    placeholders: "text!=the human's words; files=the attached files' paths, or nothing; writer=\"the human\", or the writer's name when the workspace has more than one person, on one line, with where it came from when not an app or the CLI (via Shortcuts, via the share sheet); about=nothing, or while the bot's chat tags are on \" about <order title> (W12)\" or \", not about an order\"; when=when they wrote it, on their clock: \"Tue 3 Nov 2026, 18:05 Europe/Berlin\" (their device's zone, else policy.tz, else the workspace's machine's, which it then names); id=the message's id, m12, which a bubble answering it opens with",
+    placeholders: "text!=the human's words; files=the attached files' paths, or nothing; writer=\"the human\", or the writer's name when the workspace has more than one person, on one line, with where it came from when not an app or the CLI (via Shortcuts, via the share sheet); when=when they wrote it, on their clock: \"Tue 3 Nov 2026, 18:05 Europe/Berlin\" (their device's zone, else policy.tz, else the workspace's machine's, which it then names); id=the message's id, m12, which a bubble answering it opens with",
     rules: [],
   },
   {

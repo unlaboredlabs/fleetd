@@ -195,7 +195,6 @@ function withRepos(conn: Database, stored: ProjectSummary): ProjectSummary {
     avatar: _avatar,
     avatarColor: _avatarColor,
     avatarShape: _avatarShape,
-    chatTags: _chatTags,
     issueOrders: _issueOrders,
     merges: _merges,
     mergeMode: _mergeMode,
@@ -211,7 +210,6 @@ function withRepos(conn: Database, stored: ProjectSummary): ProjectSummary {
   if (kept.archivedAt !== undefined) out.archivedAt = kept.archivedAt;
   if (kept.avatarColor !== undefined) out.avatarColor = kept.avatarColor;
   if (kept.avatarShape !== undefined) out.avatarShape = kept.avatarShape;
-  if (kept.chatTags) out.chatTags = true;
   // Its issues-as-orders switch, shown once it has a repo on GitHub to watch.
   if (held.some((x) => x.repoKey?.startsWith("github.com/"))) out.issueOrders = kept.issueOrdersOff !== true;
   // A project with no row of its own is new: people merge its PRs.
@@ -234,7 +232,6 @@ function nodeRow(machineId: MachineId, project: ProjectSummary): ProjectSummary 
     avatar: _avatar,
     avatarColor: _avatarColor,
     avatarShape: _avatarShape,
-    chatTags: _chatTags,
     issueOrders: _issueOrders,
     merges: _merges,
     mergeMode: _mergeMode,

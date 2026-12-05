@@ -2,9 +2,15 @@
 // are cards (a pull request, a checklist, a table, an ask with its buttons, a file, a share link's preview; a chart, diff or clip is for the desktop,
 // said in words). Messages from one side in a burst group, tight; a time line goes between
 // bursts; and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
-import { agentName, type Tag } from "./chatTags";
 import { emptyChat, holds, openWindow, pageWindow, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
 import { isBlockFence, parseMarkdown, previewText, UNSHOWN } from "./markdown";
+
+/**
+ * Who an agent message is from: another bot's lead texting this one ("Lead of Shop"), this bot's lead texting
+ * another's ("Lead to Shop"), or the agent that wrote it.
+ */
+export const agentName = (m: ChatMessage | undefined): string =>
+  m?.lead === undefined ? (m?.by ?? "Agent") : m.lead.to !== undefined ? `Lead to ${m.lead.to}` : `Lead of ${m.by ?? "another bot"}`;
 
 export type Bubble =
   | { readonly kind: "text"; readonly text: string }
@@ -27,7 +33,7 @@ const BLOCK_WORDS: Readonly<Record<string, string>> = {
 
 export const bubbles = (item: Pick<ChatItem, "text" | "message">): readonly Bubble[] => partBubbles(item).map((b) => b.bubble);
 
-/** A message's bubbles, each with the part it came from (a tagged chat's per-bubble order is the part's). */
+/** A message's bubbles, each with the part it came from. */
 export const partBubbles = (item: Pick<ChatItem, "text" | "message">): ReadonlyArray<{ readonly bubble: Bubble; readonly part: number }> => {
   const parts = item.message?.parts;
   if (parts === undefined || parts.length === 0 || item.message?.state === "streaming") {
@@ -38,8 +44,8 @@ export const partBubbles = (item: Pick<ChatItem, "text" | "message">): ReadonlyA
   return parts.flatMap((p, part) => partBubble(item.text, p).map((bubble) => ({ bubble, part })));
 };
 
-/** Streamed words without the `[m12]` (after any `[W3]`) that opens a paragraph, which the final message has as `answers`. */
-export const unmarked = (text: string): string => text.replace(/(^|\n)([ \t]*)(\[W[1-9][0-9]*\][ \t]*)?\[m[1-9][0-9]*\][ \t]*/gu, "$1$2$3");
+/** Streamed words without the `[m12]` that opens a paragraph, which the final message has as `answers`. */
+export const unmarked = (text: string): string => text.replace(/(^|\n)([ \t]*)\[m[1-9][0-9]*\][ \t]*/gu, "$1$2");
 
 const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]>["parts"]>[number]): Bubble[] => {
   const block = p.block;
@@ -303,9 +309,8 @@ export type ThreadRow =
   | { readonly t: "day"; readonly id: string; readonly at: string }
   /**
    * `worked`: the reply a turn ended with, how long the turn took ("4m 12s"), shown with its time (ui/Reveal.tsx).
-   * `tag`: the tagged chat's line over a run of bubbles (chatTags.ts), on its first.
    */
-  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly tag?: Tag }
+  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string }
   /** Where what you haven't read starts, as chat apps' "Unread Messages" bar. */
   | { readonly t: "unread"; readonly id: string }
   /** A screen asking for the person now, where it asked: its card (screens/ScreenCards.tsx). */
@@ -318,7 +323,7 @@ export type ThreadRow =
 export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
   if (a === b) return true;
   if (a.t !== b.t || a.id !== b.id) return false;
-  if (a.t === "item" && b.t === "item") return a.side === b.side && a.first === b.first && a.worked === b.worked && a.tag?.key === b.tag?.key && a.tag?.order?.title === b.tag?.order?.title && sameItem(a.item, b.item);
+  if (a.t === "item" && b.t === "item") return a.side === b.side && a.first === b.first && a.worked === b.worked && sameItem(a.item, b.item);
   if (a.t === "day" && b.t === "day") return a.at === b.at;
   return true;
 };
@@ -395,7 +400,6 @@ export const threadRows = (
   worked?: { readonly since: number; readonly until: number; readonly ms?: number },
   readSeq?: number,
   clock: Pick<Clock, "timeZone"> = {},
-  tagOf?: (item: ChatItem) => Tag | undefined,
 ): ThreadRow[] => {
   const rows: ThreadRow[] = [];
   const reply =
@@ -405,7 +409,6 @@ export const threadRows = (
   // How long it worked toward the reply, the cut runs it carried on from included (store.ts turnWorked.ms).
   const stamp = worked === undefined ? undefined : workedFor(worked.ms ?? worked.until - worked.since);
   let prev: ChatItem | undefined;
-  let prevTag: Tag | undefined;
   let prevDay = 0;
   let any = false;
   const firstUnread = readSeq === undefined ? -1 : items.findIndex((i) => i.author !== "human" && i.kind === "message" && (i.message?.seq ?? 0) > readSeq);
@@ -416,10 +419,7 @@ export const threadRows = (
     any = true;
     prevDay = day;
     const side = sideOf(item);
-    const tag = tagOf?.(item);
-    // A new tag starts a run of its own, its line over its first bubble.
-    // Compared with the line as the message before left it: its last bubble's order.
-    const first = i === firstUnread || !joins(prev, item) || tag?.key !== prevTag?.endKey;
+    const first = i === firstUnread || !joins(prev, item);
     // The reply that closed an order, whenever it was: the order's whole time, as the hub stored it with the message, never
     // the last turn's seconds. A duration, as every stamp in the time column is: the column is as wide as "12:59 PM"
     // (reveal.ts), too narrow for the desktop's words.
@@ -432,10 +432,8 @@ export const threadRows = (
       side,
       first,
       ...(worn !== undefined ? { worked: worn } : {}),
-      ...(first && tag !== undefined ? { tag } : {}),
     });
     prev = item;
-    prevTag = tag;
   }
   return rows;
 };
@@ -660,7 +658,7 @@ export const farPageFrom = (f: FarWindow, end: "older" | "newer"): number | unde
 export const farJoins = (f: FarWindow, chat: Chat): boolean => f.window !== undefined && f.window.messages.length > 0 && chat.loaded && windowJoins(f.window, chat);
 
 /**
- * A live message that is also in the window (an edit, a retag, a stream's end): the window's copy follows, so the
+ * A live message that is also in the window (an edit, a stream's end): the window's copy follows, so the
  * thread shows it as it is now.
  */
 export const followLive = (f: FarWindow, message: ChatMessage): FarWindow => {

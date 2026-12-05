@@ -162,7 +162,7 @@ export interface State {
   readonly screens: Readonly<Record<Key, readonly BrowserSession[]>>;
   /** Each project's agents at work, its lead not counted, from the open orders (orders_board): its bot works while any do, as the desktop's does. */
   readonly running: Readonly<Record<Key, number>>;
-  /** The open orders (orders_board): a tagged chat's tags, lens and About… menu (chatTags.ts). */
+  /** The open orders (orders_board): the names of the agents at work in them (ui/Names.tsx). */
   readonly orders: readonly OrderCard[];
 }
 
@@ -227,8 +227,6 @@ export type Action =
   | { readonly t: "board"; readonly orders: readonly OrderCard[] }
   /** Status's rows: which bots are blocked, and why. */
   | { readonly t: "status"; readonly rows: readonly ProjectStatusRow[] }
-  /** A message moved to another order (chat_about_set's answer), before its event comes. */
-  | { readonly t: "retagged"; readonly key: Key; readonly message: ChatMessage }
   | { readonly t: "screens"; readonly key: Key; readonly sessions: readonly BrowserSession[] }
   /** One screen as the hub answered a change of control with it. */
   | { readonly t: "screen"; readonly session: BrowserSession }
@@ -436,10 +434,6 @@ export const reduce = (s: State, a: Action): State => {
       const moved = Object.fromEntries(a.rows.filter((r) => r.leadMoved === true).map((r) => [keyOf(r.projectRef), true as const]));
       return JSON.stringify(blocked) === JSON.stringify(s.blocked ?? {}) && JSON.stringify(moved) === JSON.stringify(s.moved ?? {}) ? s : { ...s, blocked, moved };
     }
-    case "retagged": {
-      const chat = s.chats[a.key];
-      return chat === undefined ? s : withChat(s, a.key, mergeMessages(chat, [a.message]));
-    }
     case "requests": {
       const answering = Object.keys(s.cut).length === 0 ? s.answering : Object.fromEntries(Object.entries(s.answering).filter(([id]) => s.cut[id] === undefined));
       // Read from the workspace: an answer that failed for want of it ("Not connected", timed out) no longer holds.
@@ -633,7 +627,7 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean): State => {
   }
   const sends = base.sends[key];
   const settled = sends === undefined ? undefined : settleSends(sends, [message]);
-  // A message the open window holds too (a stream's end, a retag): its copy there follows.
+  // A message the open window holds too (a stream's end, an edit): its copy there follows.
   const w = base.windows[key];
   if (w !== undefined) base = { ...base, windows: { ...base.windows, [key]: followLive(w, message) } };
   // Its newest few too: a chat held from an earlier link keeps new messages aside, and the list's preview reads these.

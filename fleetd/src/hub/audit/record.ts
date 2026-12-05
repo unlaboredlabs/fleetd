@@ -49,7 +49,6 @@ const MERGE_MODES: Record<string, string> = { test_first: "Test, then merge", ve
 /** project_settings_set's fields, as the bot's Settings names them; its look (colour, shape) isn't audited. */
 const BOT_SETTINGS: Record<string, string> = {
   title: "name",
-  chatTags: "chat tags",
   issueOrders: "issues as orders",
   computer: "computer",
   computerDefault: "computer",

@@ -209,7 +209,6 @@ export const TOOLS = {
   chat_message_pins: { scope: "read", module: "src/hub/chat" },
   chat_message_pin: { scope: "operate", module: "src/hub/chat" },
   chat_nudge_clear: { scope: "operate", module: "src/hub/chat" },
-  chat_about_set: { scope: "operate", module: "src/hub/chat" },
   project_stop: { scope: "operate", module: "src/hub/chat" },
   hub_info: { scope: "read", module: "src/hub/info" },
   hub_update: { scope: "admin", module: "src/hub/update" },

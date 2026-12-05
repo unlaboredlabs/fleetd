@@ -2,7 +2,7 @@
 // picture (Picture.tsx), its bot's shape and color (BotLook.tsx), its name, its repos with their computer (RepoSetting.tsx, SetupSetting.tsx),
 // its agents' environment variables (on a hub with a vault, a line linking to its Vault tab), who merges its PRs (WhoMerges.tsx), how (MergeMode.tsx) and how deeply they're reviewed (Review.tsx), approvals (Approvals.tsx), what it uses of
 // Connections (connections/BotConnections.tsx), on fleetd's computers its spend limit (an admin's, admin/Limits.tsx), its browser's sign-ins and a way to its skills
-// (Signins.tsx), its card and purchases (Payments.tsx), archiving it and deleting it, and the tagged chat's trial switch. Its memory refresh is on its
+// (Signins.tsx), its card and purchases (Payments.tsx), and archiving it and deleting it. Its memory refresh is on its
 // Instructions & memory. Reads project_settings_get; writes project_settings_set, project_env_set (through main, which
 // seals each secret to the project machine's key), project_archive and project_remove. A secret's value is write-only: typed here once,
 // sealed in main, and only its fingerprint ever comes back.
@@ -227,9 +227,6 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
         <SkillsSetting projectRef={ref} />
         <PaymentsSetting projectRef={ref} locked={locked} />
       </SettingsSection>
-      <SettingsSection title="Trial">
-        <ChatTagsSetting projectRef={ref} on={summary?.chatTags === true} />
-      </SettingsSection>
       <SettingsSection title="Archive or delete">
         <ArchiveSetting projectRef={ref} title={project.title} archivedAt={summary?.archivedAt} />
         <SettingsRow
@@ -359,32 +356,6 @@ function IssueOrdersSetting({ projectRef, on }: { projectRef: Ref; on: boolean }
     <SwitchRow
       title="Issues are orders"
       hint="A GitHub issue in its repos that someone with write access labels fleetd opens an order. fleetd comments on the issue when it starts and when its PR lands."
-      checked={shown}
-      line={problem !== null ? <span role="alert">{problem}</span> : null}
-      lineTone="danger"
-      onCheckedChange={flip}
-    />
-  );
-}
-
-/** The tagged chat's trial (`chatTags`, off by default): the hub tags each chat message with the order it is about. */
-function ChatTagsSetting({ projectRef, on }: { projectRef: Ref; on: boolean }) {
-  const hubCall = useHubCall();
-  const [picked, setPicked] = useState<{ on: boolean; over: boolean } | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const shown = picked !== null && picked.over === on ? picked.on : on;
-  const flip = (next: boolean) => {
-    const mine = { on: next, over: on };
-    setPicked(mine);
-    setProblem(null);
-    hubCall("project_settings_set", { ...projectRef, chatTags: next }).catch((e: unknown) => {
-      setPicked((p) => (p === mine ? null : p));
-      setProblem(errorText(e));
-    });
-  };
-  return (
-    <SwitchRow
-      title="Tagged chat"
       checked={shown}
       line={problem !== null ? <span role="alert">{problem}</span> : null}
       lineTone="danger"

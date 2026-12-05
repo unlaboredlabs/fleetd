@@ -8,11 +8,9 @@
 // picture and name, which opens and closes the project's panel (its agents, PRs, checklist and a way to its settings);
 // an empty chat asks what to do. It opens where you stopped reading, under a "New" divider.
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { BubbleActionsContext, type BubbleActions, type ReplyTarget, type TagActions } from "./actions";
+import { BubbleActionsContext, type BubbleActions, type ReplyTarget } from "./actions";
 import { Square } from "lucide-react";
 import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, StatusChip, Text, toast } from "../../ui";
-import type { ChatAbout } from "../../../shared/contracts";
-import { LensCapsule } from "./lens/Lens";
 import { hubKey, useData, useDataLayer } from "../../src/data/react";
 import { selectCanStop, selectLeadAtWork, selectNeedsYou } from "../../src/data/selectors";
 import { seenOf } from "../../src/data/seen";
@@ -101,25 +99,7 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   // Blocked for billing on fleetd's computers: an admin's way out, Billing, and a machine of their own, which runs free.
   const fixes = useBlockedFixes(data.blocked !== undefined && down === undefined, admin);
   const names = usePersonNames();
-  // The tagged chat (the project's trial): tags name its open orders, a lens shows one order.
-  const tagsOn = useData((d) => d.projects[key]?.chatTags === true);
-  const board = useData((d) => d.orders);
-  const orders = useMemo(
-    (): readonly ChatAbout[] =>
-      tagsOn
-        ? Object.values(board ?? {})
-            .filter((o) => projectKey(o.projectRef) === key && o.state === "open")
-            .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
-            .map((o) => ({ workstreamId: o.workstreamId, title: o.title }))
-        : [],
-    [tagsOn, board, key],
-  );
-  /** The lens, and the message whose tag opened it: closing it goes back there. Never kept: a reload drops it. */
-  const [looking, setLooking] = useState<{ about: ChatAbout; from: string }>();
-  const lens = tagsOn ? looking?.about : undefined;
-  const phase = useData((d) => (lens === undefined ? undefined : d.orders?.[lens.workstreamId]?.phaseDetail));
   const openItems = useData((d) => d.chatStates[key]?.openItems);
-  const tags = useMemo(() => (tagsOn ? { named: orders.length >= 2, lens: lens?.workstreamId } : undefined), [tagsOn, orders, lens]);
   if (view !== undefined && (arrived?.items !== view.items || arrived.live !== live)) {
     // Stamped as it comes in: a row mounted much later shows still.
     // eslint-disable-next-line react-hooks/purity
@@ -141,27 +121,26 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
             newer: view.window?.hasNewer === true ? { loading: view.window.loadingNewer } : undefined,
             me,
             names,
-            tags,
             // "Today" is read against the clock when the chat changes; nothing ticks while it's idle.
             // eslint-disable-next-line react-hooks/purity
             nowMs: Date.now(),
           }),
-    [view, worked, seenSeq, me, names, tags],
+    [view, worked, seenSeq, me, names],
   );
   // Rows that say what they said keep their object, so a streamed word draws its own row and not the whole list.
   const [kept, setKept] = useState<{ from?: readonly Row[] | undefined; rows?: readonly Row[] | undefined }>({});
   const next = kept.from === built ? kept : { from: built, rows: built === undefined ? undefined : keepRows(kept.rows, built) };
   if (next !== kept) setKept(next);
   // The bot's screens that asked for you, each a card where it asked (screens.ts); the rest are in the pill over the
-  // composer, not the chat. Not in a lens, which shows one order's messages.
+  // composer, not the chat.
   const { times: screenTimes, live: screensLive } = useScreenTimes(project);
   const older = view?.hasOlder === true;
   const windowedRows = view?.window?.hasNewer === true;
   // A run of lines that aren't messages folds into one row here, so every index into the rows (where it opens, the
   // list's) counts the rows as drawn.
   const rows = useMemo(
-    () => (next.rows === undefined ? undefined : foldRuns(lens !== undefined ? next.rows : withScreens(next.rows, screenTimes, { hasOlder: older, newer: windowedRows }))),
-    [next.rows, lens, screenTimes, older, windowedRows],
+    () => (next.rows === undefined ? undefined : foldRuns(withScreens(next.rows, screenTimes, { hasOlder: older, newer: windowedRows }))),
+    [next.rows, screenTimes, older, windowedRows],
   );
   // The chat's first rows are what the app opened on: what waits for them (Settings' chunk, the web's side panel) may
   // load now. So may it when the chat couldn't be read: what the screen shows then is its error.
@@ -195,17 +174,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const target = shown?.id ?? (sent === 0 ? message : undefined);
   const newAt = sent === 0 ? rows?.findIndex((r) => r.kind === "new") : undefined;
   const openAt = rows === undefined ? undefined : target !== undefined ? rowIndexOf(rows, target) : newAt === -1 ? undefined : newAt;
-  // A jump to a message a lens on another order hides (a notification's, Show, a quote, a link to a card): out of the
-  // lens, so the message has a row to open at. Once per jump: a lens you open later stays as you left it.
-  const [jumped, setJumped] = useState<string>();
-  const jump = target === undefined ? undefined : `${target} ${String(shown?.n ?? 0)}`;
-  if (tags !== undefined && rows !== undefined && target !== undefined && jump !== jumped) {
-    if (rowIndexOf(rows, target) !== undefined) setJumped(jump);
-    else if (items?.some((i) => i.id === target) === true) {
-      if (looking !== undefined) setLooking(undefined);
-      else setJumped(jump);
-    }
-  }
   // A chat known to hold nothing (a bot just made: its state says no message yet) is empty before its first read too,
   // not "Loading the conversation…" for one that can't have anything.
   const empty = (view !== undefined && view.items.length === 0 && !view.hasOlder) || (view === undefined && lastSeq === 0);
@@ -256,7 +224,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const goTo = useCallback(
     (id: string, remember: boolean) => {
       if (remember && back.current === null) back.current = { id: place.current?.() };
-      setLooking(undefined);
       void layer.chat.jump(key, id).then((error) => {
         if (error !== undefined) {
           toast({ title: "Couldn’t open that message", description: error.message, key: `jump:${id}` });
@@ -330,8 +297,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const showNext = () => {
     const next = targets?.[(showing + 1) % targets.length];
     if (next === undefined) return;
-    // What it waits on may be about another order: the whole chat shows it.
-    setLooking(undefined);
     const at = Date.now();
     setShown((p) => ({ id: next.id, part: next.part, n: (p?.n ?? 0) + 1, at }));
   };
@@ -379,7 +344,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const showLook = () => {
     const next = looks[0];
     if (next === undefined) return;
-    setLooking(undefined);
     const at = Date.now();
     setShown((p) => ({ id: next.id, part: next.part, n: (p?.n ?? 0) + 1, at }));
     clear(next, false);
@@ -388,45 +352,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
     const next = looks[0];
     if (next !== undefined) clear(next, true);
   };
-  const closeLens = useCallback(() => {
-    const from = looking?.from;
-    setLooking(undefined);
-    // Back to the whole chat where the lens was opened from.
-    if (from !== undefined) setShown((p) => ({ id: from, n: (p?.n ?? 0) + 1 }));
-  }, [looking]);
-  const tagActions = useMemo(
-    (): TagActions | undefined =>
-      tagsOn
-        ? {
-            named: orders.length >= 2,
-            lens: lens?.workstreamId,
-            open: orders,
-            look: (about, from) => {
-              setShown(undefined);
-              setLooking({ about, from });
-            },
-            retag: (messageId, workstreamId) => {
-              void layer.chat.retag(key, messageId, workstreamId).then((error) => {
-                if (error !== undefined) toast({ title: "Couldn’t move the message", description: error.message, key: `retag:${messageId}` });
-              });
-            },
-          }
-        : undefined,
-    [tagsOn, orders, lens, layer, key],
-  );
-  // Esc closes the lens, unless something in the chat took it first (a reply over the box) or the focus is elsewhere.
-  const screen = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (lens === undefined) return;
-    const onKey = (e: KeyboardEvent) => {
-      const at = document.activeElement;
-      if (e.key !== "Escape" || e.defaultPrevented || (at !== null && at !== document.body && screen.current?.contains(at) !== true)) return;
-      e.preventDefault();
-      closeLens();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [lens, closeLens]);
   const actions = useMemo(
     (): BubbleActions => ({
       project,
@@ -439,10 +364,9 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
       shown: mark,
       lookAt,
       seen,
-      tags: tagActions,
       pins: pinActions,
     }),
-    [project, onSent, layer, key, mark, lookAt, seen, tagActions, pinActions],
+    [project, onSent, layer, key, mark, lookAt, seen, pinActions],
   );
 
   const panel = usePanelHandle();
@@ -479,7 +403,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
 
   return (
     <div
-      ref={screen}
       className={s.screen}
       // The conversation scrolls on under the top row's glass and leaves its room itself; anything else starts below.
       data-under={under || undefined}
@@ -514,13 +437,12 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
               }
         }
       >
-        {lens === undefined ? null : <LensCapsule about={lens} phase={phase} onClose={closeLens} />}
         {/* In the top row, which floats over the conversation: search at its end, the newest pin under the pill. */}
         {finding > 0 ? (
           <Suspense fallback={null}>
             <Find focus={finding} project={project} bot={title} who={who} names={names} onJump={(id) => goTo(id, true)} onClose={closeFind} />
           </Suspense>
-        ) : findPins && !data.missing && lens === undefined ? (
+        ) : findPins && !data.missing ? (
           <PinCapsule pins={pins} onOpen={openPins} />
         ) : null}
       </FrameTitle>
@@ -566,7 +488,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
         ) : (
           <BubbleActionsContext.Provider value={actions}>
             <ChatList
-              key={lens?.workstreamId ?? ""}
               rows={rows}
               project={project}
               under={under}
@@ -629,7 +550,6 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
               onSent={onSent}
               replyTo={replyTo}
               onCancelReply={() => setReplyTo(undefined)}
-              about={lens}
             />
           </div>
         )}
