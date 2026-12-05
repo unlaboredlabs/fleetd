@@ -357,15 +357,24 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: xvfb-run -a -s "-screen 0 1920x1200x24" node perf/record-smoke.ts
 
-  desktop-budgets:
-    # app/desktop's Linux perf budgets on the test build, on each PR and batch (.fleetd/train.json fastChecks), so a PR
-    # that regresses them never merges. The start is gated over a bare Electron window's and the composer's key presses
-    # over a bare textarea's, each scaled to its reference on this runner (perf/budgets.ts scaledBy), which keeps a slow
-    # shared runner from reading as a regression. The start counts by its fastest warm launches (startTimes) and is
-    # timed again once before a regression counts; keypress by the median of 10 rounds' p50s, in one pass, no retry.
+  desktop-budgets-parts:
+    # app/desktop's Linux perf budgets on the test build, on each PR and batch, so a PR that regresses them never merges:
+    # perf/run.ts's parts on runners of their own, side by side (one runner took them in turn in 7 to 9 minutes), each
+    # failing on a regression in what it measures. desktop-budgets below is the check the train waits for. The start is
+    # gated over a bare Electron window's and the composer's key presses over a bare textarea's, each scaled to its
+    # reference measured in the same part on the same runner (perf/budgets.ts scaledBy), which keeps a slow shared
+    # runner from reading as a regression. The start counts by its fastest warm launches (startTimes) and is timed again
+    # once before a regression counts; keypress by the median of 10 rounds' p50s, in one pass, no retry.
     # Same scope as desktop.
     # The image perf/baseline-linux.json was measured on. The same app reads ~15 MB more idle memory and ~25 ms more
     # "app over bare" on ubuntu-26.04 (ubuntu-latest from Nov 18), so a new image means new baselines, not a regression.
+    name: desktop-budgets (${{ matrix.parts }})
+    strategy:
+      # Every part reports, so a red one's numbers sit beside the others'.
+      fail-fast: false
+      matrix:
+        # Keys alone take 4.4 minutes (22 rounds of 164 keys, each held 60 ms); the rest share two runners, about 2 each.
+        parts: [keys, "start,open", "scroll,stream"]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -422,16 +431,40 @@ jobs:
         id: fixtures
         uses: actions/cache@v5
         with:
-          path: app/desktop/fixtures/*.json
-          key: fixtures-${{ runner.os }}-${{ steps.fixtures-key.outputs.key }}
+          # Only the three the budgets launch on, under a key of their own: desktop-qa.yml's (fixtures-<os>-<key>)
+          # holds every fixture.
+          path: |
+            app/desktop/fixtures/chat-long.json
+            app/desktop/fixtures/stream-in-long.json
+            app/desktop/fixtures/scroll-open.json
+          key: fixtures-perf-${{ runner.os }}-${{ steps.fixtures-key.outputs.key }}
       - name: Fixtures
+        # Those three alone, as the whole build makes them, in a fraction of its time.
         if: steps.scope.outputs.run == 'true' && steps.fixtures.outputs.cache-hit != 'true'
-        run: pnpm fixtures
+        run: node fixtures/build.ts chat-long stream-in-long scroll-open
       - name: Budgets (Linux)
         # Measured on this runner, not the budget machine (an M-series Mac: scripts/perf-mac.sh), so this fails on a
         # regression from perf/baseline-linux.json and only reports the budgets. The numbers go to the job summary.
         if: steps.scope.outputs.run == 'true'
-        run: xvfb-run -a -s "-screen 0 1920x1200x24" node perf/run.ts --baseline perf/baseline-linux.json --json "$RUNNER_TEMP/perf.json"
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" node perf/run.ts --parts "$PARTS" --baseline perf/baseline-linux.json
+        env:
+          PARTS: ${{ matrix.parts }}
+
+  desktop-budgets:
+    # The check the train waits for (.fleetd/train.json fastChecks): green when every part above is, which each is at
+    # once when app/desktop didn't change. Each part's numbers are in its own job's summary.
+    needs: desktop-budgets-parts
+    # Also when a part failed, to fail itself; not when the run was cancelled by a newer push.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        run: |
+          echo "desktop-budgets parts: $PARTS"
+          test "$PARTS" = success
+        env:
+          PARTS: ${{ needs.desktop-budgets-parts.result }}
 
   desktop-mac-layout:
     # The mac app packed on Linux, as the edge build packs it on macOS but unsigned and arm64 only (electron-builder
