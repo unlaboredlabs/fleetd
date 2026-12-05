@@ -49,6 +49,26 @@ export interface Drafts {
   retry(key: string, local: number): void;
   /** A message that didn't go, back in the box: its words after any already there, and its files, already uploaded. */
   restore(key: string, text: string, files: readonly AttachmentRef[]): void;
+  /**
+   * A message sent while some of `attached` still uploaded, its files once each has: all uploaded, their references in
+   * order; else undefined, and the message is back in the box (`text` and its files, a failed one with Try again)
+   * saying which didn't upload.
+   */
+  whenUploaded(key: string, text: string, attached: readonly Attached[]): Promise<readonly AttachmentRef[] | undefined>;
+  /** Whether a file is still uploading, in a box or for a message sent. */
+  busy(): boolean;
+}
+
+/** A message's files, taken from the box while some still upload: each with its upload, or why it failed. */
+export function uploadsDone(attached: readonly Attached[], ups: readonly (Upload | undefined)[]): { readonly ok: true; readonly refs: readonly AttachmentRef[] } | { readonly ok: false; readonly error: string } {
+  const refs: AttachmentRef[] = [];
+  for (const [i, a] of attached.entries()) {
+    const up = ups[i];
+    if (up === undefined) return { ok: false, error: `${a.name} can't be sent: chats take ${TAKES}.` };
+    if (!up.ok) return { ok: false, error: `${a.name} didn’t upload: ${up.message} Remove it to send.` };
+    refs.push(up.ref);
+  }
+  return { ok: true, refs };
 }
 
 const isEmpty = (d: Draft) => d.text === "" && d.attached.length === 0 && d.error === undefined;
@@ -73,6 +93,16 @@ export async function upload(layer: Pick<DataLayer, "call">, file: File, mime: A
 export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Record<string, string>> = {}): Drafts {
   const store = createStore<State>(() => Object.fromEntries(Object.entries(saved).map(([k, text]) => [k, { text, attached: [] }])));
   let nextLocal = 0;
+  // Each file's upload under way, by its local id, with the file, for a message sent before it finished.
+  const uploading = new Map<number, { readonly done: Promise<Upload | undefined>; readonly file: File }>();
+  const track = (local: number, file: File, done: Promise<Upload | undefined>) => {
+    const entry = { done, file };
+    uploading.set(local, entry);
+    const over = () => {
+      if (uploading.get(local) === entry) uploading.delete(local);
+    };
+    done.then(over, over);
+  };
   const set = (key: string, next: (now: Draft) => Draft) =>
     store.setState((s) => {
       const d = next(s[key] ?? emptyDraft);
@@ -85,9 +115,10 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       ...(error === undefined ? {} : { error }),
     }));
   // A failed upload says why at once, not only when Send is pressed, and keeps its file for Try again.
-  const send = async (key: string, local: number, file: File, mime: AttachmentMime) => {
+  const send = async (key: string, local: number, file: File, mime: AttachmentMime): Promise<Upload> => {
     const up = await upload(layer, file, mime);
     settle(key, local, up, up.ok ? undefined : `${file.name} didn’t upload: ${up.message}`, file);
+    return up;
   };
   return {
     store,
@@ -126,11 +157,16 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
             if (src !== undefined) set(key, (d) => ({ ...d, attached: d.attached.map((a) => (a.local === local ? { ...a, thumb: { src, picture: file } } : a)) }));
           });
         }
-        void file.slice(0, TEXT_HEAD).arrayBuffer().then(async (head) => {
-          const mime = mimeFor(file.name, looksText(head));
-          if (!mime) return settle(key, local, undefined, `${file.name} can't be sent: chats take ${TAKES}.`);
-          await send(key, local, file, mime);
-        });
+        track(
+          local,
+          file,
+          file.slice(0, TEXT_HEAD).arrayBuffer().then(async (head) => {
+            const mime = mimeFor(file.name, looksText(head));
+            if (mime) return send(key, local, file, mime);
+            settle(key, local, undefined, `${file.name} can't be sent: chats take ${TAKES}.`);
+            return undefined;
+          }),
+        );
       }
     },
     retry: (key, local) => {
@@ -142,10 +178,38 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
         // Uploading again, as it first did; a picture keeps its square.
         return { ...rest, attached: d.attached.map((x) => (x.local === local ? { local, name: x.name, bytes: x.bytes, ...(x.thumb === undefined ? {} : { thumb: x.thumb }) } : x)) };
       });
-      void file.slice(0, TEXT_HEAD).arrayBuffer().then(async (head) => {
-        const mime = mimeFor(file.name, looksText(head));
-        if (mime) await send(key, local, file, mime);
-      });
+      track(
+        local,
+        file,
+        file.slice(0, TEXT_HEAD).arrayBuffer().then(async (head) => {
+          const mime = mimeFor(file.name, looksText(head));
+          return mime ? send(key, local, file, mime) : undefined;
+        }),
+      );
+    },
+    busy: () => uploading.size > 0,
+    whenUploaded: async (key, text, attached) => {
+      const files = new Map(attached.map((a) => [a.local, uploading.get(a.local)?.file ?? a.file] as const));
+      // An upload that threw rather than answered failed like one the workspace refused, its file kept to try again.
+      const ups = await Promise.all(attached.map(async (a) => a.upload ?? uploading.get(a.local)?.done.catch((): Upload => ({ ok: false, message: "It stopped before the workspace had it." }))));
+      const done = uploadsDone(attached, ups);
+      if (done.ok) return done.refs;
+      // Back in the box as it was sent, each file with how its upload went; one the hub refused keeps its file for Try again.
+      set(key, (d) => ({
+        ...d,
+        text: d.text.trim() === "" ? text : `${d.text}\n\n${text}`,
+        attached: [
+          ...d.attached,
+          ...attached.flatMap((a, i): Attached[] => {
+            const up = ups[i];
+            if (up === undefined) return [];
+            const file = files.get(a.local);
+            return [{ ...a, upload: up, ...(!up.ok && file !== undefined ? { file } : {}) }];
+          }),
+        ].slice(0, MAX_ATTACHMENTS),
+        error: done.error,
+      }));
+      return undefined;
     },
   };
 }
@@ -233,9 +297,9 @@ export function useDrafts(): Drafts {
     flushes.add(persistDrafts(d, window.localStorage));
     followDrafts(d, window);
     all.set(layer, d);
-    const { store } = d;
-    // Files outlive no reload: the web page waits for them before it switches builds.
-    holdOnReload(() => Object.values(store.getState()).some((x) => x.attached.length > 0));
+    const made = d;
+    // Files outlive no reload: the web page waits for them, and a message waiting on one, before it switches builds.
+    holdOnReload(() => made.busy() || Object.values(made.store.getState()).some((x) => x.attached.length > 0));
   }
   return d;
 }

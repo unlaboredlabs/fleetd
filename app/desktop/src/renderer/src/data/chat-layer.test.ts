@@ -481,6 +481,33 @@ describe("sending", () => {
     expect(fake.of("chat_send")[1]?.input["clientRequestId"]).toBe("c1");
   });
 
+  it("a message whose file still uploads shows as sending at once, and goes with all its files once they are up", async () => {
+    const { fake, layer } = await connected();
+    const up = { attachmentId: "F1", name: "a.png", mime: "image/png", bytes: 1 } as const;
+    const later = { attachmentId: "F2", name: "shot.png", mime: "image/png", bytes: 113_051 } as const;
+    layer.chat.hold(KEY, { text: "look", attachments: [up] }, "c1");
+    expect(items(layer)?.at(-1)).toEqual(["c1", "pending"]);
+    expect(fake.of("chat_send")).toHaveLength(0);
+    // A snapshot meanwhile (a reconnect) sends nothing: its files aren't up yet.
+    fake.send(snapshot(9));
+    await Promise.resolve();
+    expect(fake.of("chat_send")).toHaveLength(0);
+    const sent = layer.chat.release(KEY, "c1", [up, later]);
+    expect(fake.of("chat_send")[0]?.input).toMatchObject({ clientRequestId: "c1", text: "look", attachments: ["F1", "F2"] });
+    fake.of("chat_send")[0]?.answer({ ok: true, output: { message: msg(3, { author: "human", text: "look", clientRequestId: "c1" }) } });
+    expect(await sent).toBe("sent");
+    expect(items(layer)?.some(([id]) => id === "c1")).toBe(false);
+  });
+
+  it("a held message taken back before its files are up never goes", async () => {
+    const { fake, layer } = await connected();
+    layer.chat.hold(KEY, { text: "look" }, "c1");
+    layer.chat.discard(KEY, "c1");
+    expect(await layer.chat.release(KEY, "c1", [])).toBeUndefined();
+    expect(fake.of("chat_send")).toHaveLength(0);
+    expect(items(layer)?.some(([id]) => id === "c1")).toBe(false);
+  });
+
   it("a refusal fails and keeps its row until discarded", async () => {
     const { fake, layer } = await connected();
     const refused = layer.chat.send(KEY, { text: "x".repeat(10) }, "c2");
