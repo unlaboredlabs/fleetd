@@ -327,8 +327,15 @@ function writeJson(name: string, value: unknown): void {
   gh(["release", "upload", TAG, path, "--clobber"]);
 }
 
-/** How long a write waits before it reads back what it wrote (a test's stand-in `gh` sets it lower). */
-const SETTLE_MS = Number(process.env.ROLLOUT_SETTLE_MS ?? 3000);
+/** How long a write waits before it reads back what it wrote: 3 s, or ROLLOUT_SETTLE_MS (a test's stand-in `gh` sets it
+ * lower). A value that isn't a whole number of milliseconds stops the script before any write rather than drop the wait. */
+export function settleMs(raw: string | undefined): number {
+  if (raw === undefined) return 3000;
+  const ms = Number(raw);
+  if (raw.trim() === "" || !Number.isSafeInteger(ms) || ms < 0) throw new Error(`ROLLOUT_SETTLE_MS is ${JSON.stringify(raw)}, not a whole number of milliseconds`);
+  return ms;
+}
+const SETTLE_MS = settleMs(process.env.ROLLOUT_SETTLE_MS);
 
 /** Applies `change` to a JSON file on the edge release and writes it, until a read back holds it (`holds`); what it
  * wrote. */
