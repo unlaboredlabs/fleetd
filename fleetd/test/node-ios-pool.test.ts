@@ -278,8 +278,8 @@ test("a simulator an agent gives back is wiped: deleted with its home, and the n
     lent.push(started.udid);
     expect(existsSync(join(cloneHome(m.home, started.udid), "session.json"))).toBe(true);
     m.sims.end(t);
-    await until(() => !m.stand.all().some((d) => d.udid === started.udid), "the given-back clone's delete");
-    expect(existsSync(cloneHome(m.home, started.udid))).toBe(false);
+    // The clone goes, then its home.
+    await until(() => !m.stand.all().some((d) => d.udid === started.udid) && !existsSync(cloneHome(m.home, started.udid)), "the given-back clone's delete");
   }
   // Never the same simulator twice: each agent's apps, data, keychain and sign-ins went with the one it gave back.
   expect(new Set(lent).size).toBe(3);
@@ -363,4 +363,52 @@ test("templates outlive the node: the next node keeps them, and a start of their
   expect(await third.sims.start(agent("T2"), "iPhone Duo")).toMatchObject({ device: "iPhone Duo on iOS 27.2" });
   expect(third.stand.log().match(/ create /g)?.length ?? 0).toBe(creates);
   expect(third.stand.log().trim().split("\n").filter((l) => l.includes(`clone ${tpl!.udid}`)).length).toBeGreaterThan(1);
+});
+
+/** A plain `mac sim start` that waits, asked again as `mac sim start` does while its answer is a place in line. */
+const startWaiting = async (m: Awaited<ReturnType<typeof mac>>, name: string) => {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const out = await m.sims.start(agent(name), undefined, true);
+    if ((out as { step: string }).step !== "sim_queued") return out;
+    if (Date.now() > deadline) throw new Error(`${name}'s start never got a simulator: ${JSON.stringify(out)}`);
+    await Bun.sleep(10);
+  }
+};
+
+test("with no warm slots a plain start still gets one, booted for it, and none stays booted after", async () => {
+  const m = await mac({ warm: 0 });
+  cleanups.push(() => m.sims.shutdown());
+  expect(m.simulators.pooled()).toBe(0);
+  const started = (await startWaiting(m, "T1")) as { step: string; udid: string };
+  expect(started).toMatchObject({ step: "sim_start", device: "iPhone 17 on iOS 27.2" });
+  m.simulators.refill();
+  await m.sims.enforce();
+  expect(m.simulators.pooled()).toBe(0);
+  m.sims.end("T1");
+  await until(() => m.stand.booted().length === 0, "the given-back clone's delete");
+  await m.sims.enforce();
+  expect(m.simulators.pooled()).toBe(0);
+});
+
+test("under memory pressure a plain start still gets one booted for it, and the sweep leaves it to its start", async () => {
+  let level = 1;
+  const m = await mac({ pressure: () => level });
+  cleanups.push(() => m.sims.shutdown());
+  await until(() => m.simulators.warm() === 2);
+  level = 2;
+  await m.sims.enforce();
+  await until(() => m.simulators.pooled() === 0, "the warm ones' shed");
+
+  // The start finds none warm: the one booted for it boots through the pressure, and a sweep meanwhile keeps it.
+  expect(await m.sims.start(agent("T1"), undefined, true)).toMatchObject({ step: "sim_queued" });
+  await until(() => m.simulators.warm() === 1, "the one booted for the start");
+  await m.sims.enforce();
+  expect(m.simulators.warm()).toBe(1);
+  expect(await startWaiting(m, "T1")).toMatchObject({ step: "sim_start", device: "iPhone 17 on iOS 27.2" });
+  // Nothing boots ahead behind it while the pressure lasts.
+  m.simulators.refill();
+  await m.sims.enforce();
+  expect(m.simulators.pooled()).toBe(0);
+  expect(m.stand.booted()).toHaveLength(1);
 });

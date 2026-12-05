@@ -23,6 +23,9 @@ export const RUNNER_START = 300_000;
 export const BOOT_TIMEOUT = 300_000;
 /** How long startRunner gives a clone's runner: agent-device's whole start, and a minute for it to exit. */
 const RUNNER_START_MAX = RUNNER_START + 60_000;
+/** How long a start that found none warm keeps one booted for it: `mac sim start` asks again within 2 minutes to keep
+ * its place in line. */
+const ASKED_FOR = 300_000;
 /** A simulator of a type the agent named boots from nothing (a first boot), within the agent's wait for `mac`'s answer. */
 export const OWN_BOOT = 150_000;
 /** The golden's first boot: it migrates data and builds caches. */
@@ -514,8 +517,9 @@ export class Pool {
   private readonly making = new Set<string>();
   /** A kind's template being made: booted in the node's set until it settles. */
   private templating: string | undefined;
-  /** Kinds a start found none of and waits for: booted first. */
-  private readonly asked: Kind[] = [];
+  /** Kinds a start found none of and waits for, since its last ask: booted first, beyond the slots and through memory
+   * pressure, and kept warm for it until it takes one or stops asking (ASKED_FOR). */
+  private readonly asked: { kind: Kind; at: number }[] = [];
   /** Kinds whose template wasn't made, until when: the pool warms the others meanwhile. */
   private readonly broken = new Map<string, { until: number; failures: number }>();
   readonly refills = new Refill();
@@ -533,9 +537,10 @@ export class Pool {
     /** How many the pool keeps warm at most. */
     private readonly slots: number,
     private readonly runner: RunnerStarter = startRunner,
-    /** Whether `pooled` of the pool's simulators fit beside the Mac's others (those held, and those being lent) and in
-     * its memory: a warm one counts in the Mac's simulators at once. */
-    private readonly room: (pooled: number) => boolean = () => true,
+    /** Whether `pooled` of the pool's simulators fit beside the Mac's others (those held, and those being lent): a warm
+     * one counts in the Mac's simulators at once. `ahead`: one booted ahead of any start, which the Mac's memory must
+     * allow too; one a start waits for needs only the room. */
+    private readonly room: (pooled: number, ahead: boolean) => boolean = () => true,
     readonly demand: Demand = new Demand(undefined),
     readonly templates: Templates = new Templates(undefined),
     /** Waits for a new template to settle before it is shut down (`settle`), or a test's. */
@@ -555,11 +560,22 @@ export class Pool {
     return key === kindKey(this.goldenKind) ? this.golden.udid : this.templates.get(key)?.udid;
   }
 
-  /** The kinds the pool keeps warm now, in the order it boots them: those a start waits for first. */
+  /**
+   * The kinds the pool keeps warm now, in the order it boots them: those a start waits for first, then while the Mac
+   * has room for any ahead (its memory isn't under pressure) the slots' (demand.ts `plan`).
+   */
   plan(now = Date.now()): Kind[] {
+    const asked = this.waitedFor(now);
+    if (!this.room(0, true)) return asked;
     const weights = this.demand.weights(now).filter((w) => (this.broken.get(kindKey(w.kind))?.until ?? 0) <= now);
     const planned = plan(weights, this.slots, this.goldenKind);
-    return [...this.asked, ...planned].slice(0, Math.max(this.slots, this.asked.length));
+    return [...asked, ...planned].slice(0, Math.max(this.slots, asked.length));
+  }
+
+  /** The kinds starts wait for now: those that asked within ASKED_FOR. */
+  private waitedFor(now: number): Kind[] {
+    for (let i = this.asked.length - 1; i >= 0; i--) if (now - this.asked[i]!.at >= ASKED_FOR) this.asked.splice(i, 1);
+    return this.asked.map((a) => a.kind);
   }
 
   /**
@@ -689,7 +705,12 @@ export class Pool {
     const key = kindKey(kind);
     const at = this.warmClones.findIndex((l) => l.kind === key);
     const warm = at >= 0 ? this.warmClones.splice(at, 1)[0] : undefined;
-    if (!warm && key === kindKey(this.goldenKind) && !this.asked.some((k) => kindKey(k) === key)) this.asked.push(kind);
+    if (warm) this.dropAsked(key);
+    else if (key === kindKey(this.goldenKind)) {
+      const asked = this.asked.find((a) => kindKey(a.kind) === key);
+      if (asked) asked.at = Date.now();
+      else this.asked.push({ kind, at: Date.now() });
+    }
     // The refill asks for room at once: the clone lent counts as its agent's from here (MacSims `starting`).
     this.refill();
     if (warm) return { lent: warm };
@@ -709,11 +730,15 @@ export class Pool {
         for (;;) {
           if (this.closed) return;
           const now = Date.now();
-          const { missing, surplus } = gaps(this.plan(now), this.warmClones.map((l) => l.kind));
+          const warmKinds = this.warmClones.map((l) => l.kind);
+          const { missing, surplus } = gaps(this.plan(now), warmKinds);
           const next = missing[0];
           if (!next) return;
-          if (this.warmClones.length >= this.slots || !this.room(this.pooled() + 1)) {
-            const spare = surplus.length > 0 && this.room(this.pooled()) ? this.warmClones.findLast((l) => l.kind === surplus.at(-1)) : undefined;
+          // One a start waits for (asked first, so `next` when any is missing) boots beyond the slots, whatever the
+          // memory: the start would boot one of its own otherwise.
+          const ahead = gaps(this.waitedFor(now), warmKinds).missing.length === 0;
+          if ((ahead && this.warmClones.length >= this.slots) || !this.room(this.pooled() + 1, ahead)) {
+            const spare = surplus.length > 0 && this.room(this.pooled(), ahead) ? this.warmClones.findLast((l) => l.kind === surplus.at(-1)) : undefined;
             if (!spare) return;
             this.warmClones.splice(this.warmClones.indexOf(spare), 1);
             await spare.discard();
@@ -759,8 +784,8 @@ export class Pool {
             void lent.discard();
             return;
           }
+          // An asked one stays asked until its start takes it: `plan` keeps it, and `shedOver` leaves it.
           this.warmClones.push(lent);
-          this.dropAsked(key);
         }
       } catch {
         this.refills.released();
@@ -771,7 +796,7 @@ export class Pool {
   }
 
   private dropAsked(key: string): void {
-    const i = this.asked.findIndex((k) => kindKey(k) === key);
+    const i = this.asked.findIndex((a) => kindKey(a.kind) === key);
     if (i >= 0) this.asked.splice(i, 1);
   }
 
@@ -811,6 +836,33 @@ export class Pool {
   }
 
   /**
+   * Deletes a simulator the pool holds beyond its plan now: a warm clone of a kind over the plan, else the boot under
+   * way when the warm ones fill the plan already. So under memory pressure all go but those starts wait for, and with
+   * no slots (`ios.warm` 0) one booted for a start that stopped asking. Whether one went.
+   */
+  async shedOver(): Promise<boolean> {
+    const planned = this.plan();
+    if (this.pooled() <= planned.length) return false;
+    const { surplus } = gaps(planned, this.warmClones.map((l) => l.kind));
+    const spare = surplus.length > 0 ? this.warmClones.findLast((l) => l.kind === surplus.at(-1)) : undefined;
+    if (spare) {
+      this.warmClones.splice(this.warmClones.indexOf(spare), 1);
+      await spare.discard();
+      return true;
+    }
+    if (this.refills.bootingSince === undefined) return false;
+    await this.cancelBoot();
+    return true;
+  }
+
+  /** The boot under way goes: made unbooted when simctl still clones it, a template being made shut down. */
+  private async cancelBoot(): Promise<void> {
+    this.cancelled = true;
+    const template = this.templating;
+    await Promise.all([this.cloning, ...[...this.booting].map((l) => l.discard()), ...(template ? [this.simctl.shutdown(template).catch(() => {})] : [])]);
+  }
+
+  /**
    * Deletes the warm clone wanted least, or with none the one still booting (made unbooted when simctl still clones it,
    * a template being made shut down and deleted), to make room for a simulator the pool doesn't make (one for an agent
    * alone), for the Mac's budget, or for its memory.
@@ -822,9 +874,7 @@ export class Pool {
       return spare.discard();
     }
     if (this.refills.bootingSince === undefined) return;
-    this.cancelled = true;
-    const template = this.templating;
-    await Promise.all([this.cloning, ...[...this.booting].map((l) => l.discard()), ...(template ? [this.simctl.shutdown(template).catch(() => {})] : [])]);
+    await this.cancelBoot();
   }
 
   /** The simulators in the sets that are the pool's: the golden and the templates, warm and booting clones, a template

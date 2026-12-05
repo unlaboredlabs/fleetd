@@ -182,10 +182,11 @@ in a second or two rather than booting one for half a minute or more.
 - The first `--device` start of a model makes the Mac a template of it: a clean simulator booted once and shut down,
   about 3 GB on disk. From then on that model boots as a clone of its template, in a few seconds, rather than from
   nothing in half a minute or more.
-- Each booted simulator takes about 3 GB of memory. While macOS reports memory pressure, the pool boots none and shuts
-  ready ones down, the least wanted first, never one an agent holds. It boots them again once the pressure eases.
-- Set how many it keeps ready in node.json, `"ios": {"warm": N}` (0 keeps none). It never keeps more than **iOS
-  simulators at once** allows beside the agents' own.
+- Each booted simulator takes about 3 GB of memory. While macOS reports memory pressure, the pool boots none ahead and
+  shuts ready ones down, the least wanted first, never one an agent holds. A `mac sim start` still gets one, booted for
+  it. The pool boots ready ones again once the pressure eases.
+- Set how many it keeps ready in node.json, `"ios": {"warm": N}`. With 0 it keeps none ready, and each `mac sim start`
+  waits for one booted for it. It never keeps more than **iOS simulators at once** allows beside the agents' own.
 
 ### Watch or take over a simulator {#sim-screens}
 

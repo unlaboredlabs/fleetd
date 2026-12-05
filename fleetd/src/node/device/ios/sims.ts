@@ -136,8 +136,8 @@ export class MacSims {
   ) {
     this.helpers = new Helpers(home);
     // The warm clones are of the Mac's simulators at once: they boot only while there is room for them beside those
-    // held and those being lent, and none stays while the Mac is short of memory.
-    simulators.room = (pooled) => this.inUse() + pooled <= this.budget() && (pooled === 0 || this.pressure() < PRESSURE_SHED);
+    // held and those being lent, and none boots ahead of a start while the Mac is short of memory.
+    simulators.room = (pooled, ahead) => this.inUse() + pooled <= this.budget() && (!ahead || this.pressure() < PRESSURE_SHED);
   }
 
   /** The Mac's simulators agents have: held, or being lent now. */
@@ -308,11 +308,13 @@ export class MacSims {
    * the node's by name (a person's own, another node's). What went, by udid.
    */
   async enforce(): Promise<string[]> {
-    // One at a time, each the one wanted least, until the rest fit: under memory pressure, all of them.
-    for (let n = this.simulators.pooled(); n > 0 && !this.simulators.room(n); n--) {
+    // One at a time, each the one wanted least, until the rest fit.
+    for (let n = this.simulators.pooled(); n > 0 && !this.simulators.room(n, false); n--) {
       await this.simulators.shed();
       if (this.simulators.pooled() >= n) break;
     }
+    // Then those beyond the pool's plan: under memory pressure every one no start waits for.
+    for (let n = this.simulators.pooled(); n > 0 && (await this.simulators.shedOver()); n--);
     const sets = new Map<string, Simctl>();
     try {
       for (const d of await this.simulators.simctl.devices()) if (d.state !== "Shutdown") sets.set(d.udid, this.simulators.simctl);

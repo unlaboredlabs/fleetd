@@ -187,8 +187,8 @@ export class Simulators {
   /** Told when simulators start answering here. */
   onReady: (() => void) | undefined;
   /** Whether `pooled` of the pool's simulators fit in the Mac's at once beside the others (MacSims: those held, and
-   * those being lent). */
-  room: (pooled: number) => boolean = () => true;
+   * those being lent); `ahead`, one booted ahead of any start, in its memory too. */
+  room: (pooled: number, ahead: boolean) => boolean = () => true;
 
   constructor(
     readonly home: string,
@@ -266,7 +266,7 @@ export class Simulators {
       golden,
       slots,
       this.options.runner ?? startRunner,
-      (pooled) => this.room(pooled),
+      (pooled, ahead) => this.room(pooled, ahead),
       this.demand,
       this.templates,
       ...(this.options.settle ? [this.options.settle] : []),
@@ -401,7 +401,7 @@ export class Simulators {
     }
     // One booted for the agent counts in the Mac's simulators at once as a clone does (MacSims counts it as being lent):
     // the warm clone wanted least, or the one still booting, gives way to it.
-    if (!this.room(pool.pooled())) await pool.shed();
+    if (!this.room(pool.pooled(), false)) await pool.shed();
     let lent;
     try {
       lent = await pool.make(kind);
@@ -441,6 +441,11 @@ export class Simulators {
   /** The pool's simulators up or on their way (Pool.pooled). */
   pooled(): number {
     return this.prep.at === "ready" ? this.prep.pool.pooled() : 0;
+  }
+
+  /** One the pool holds beyond its plan goes (Pool.shedOver): whether one went. */
+  async shedOver(): Promise<boolean> {
+    return this.prep.at === "ready" ? this.prep.pool.shedOver() : false;
   }
 
   /** The warm clone, or the one booting, goes (Pool.shed). */
