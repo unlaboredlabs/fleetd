@@ -7,6 +7,7 @@ import { MAX_CALL_INPUT_BYTES } from "../../../shared/ipc";
 import { FIRST_PIECE_BYTES } from "../../../shared/transfer";
 import type { DataLayer } from "../../src/data/queries";
 import { pastedName } from "./attachments";
+import { UPLOAD_CUT } from "../../src/data/chat";
 import { checkMessage, placeholder, recallsOn, receiptFor, receiptMark, type Sendable, sendsOn, stopFailed } from "./composerModel";
 import { createDrafts, emptyDraft, followDrafts, persistDrafts, readSaved } from "./drafts";
 
@@ -100,6 +101,11 @@ describe("receipts", () => {
     expect(receiptFor(m({ state: "queued" }), false)).toEqual({ kind: "quiet", line: "queued; sends when the connection is back", acts: ["edit", "dismiss"] });
     const refused = receiptFor(m({ state: "failed", error: { code: "forbidden", message: "This key can't send." } }), false);
     expect(refused).toEqual({ kind: "bad", line: "not sent: the workspace refused it", detail: "This key can't send.", acts: ["resend", "edit", "dismiss"] });
+  });
+
+  it("say a message the app closed on mid-upload wasn't sent, with Edit to put it back and attach the rest", () => {
+    const cut = receiptFor(m({ state: "failed", error: { code: UPLOAD_CUT, message: "the app closed…" } }), false);
+    expect(cut).toEqual({ kind: "bad", line: "not sent: the app closed before its files finished uploading", acts: ["edit", "dismiss"] });
   });
 });
 
@@ -218,6 +224,61 @@ describe("a bot's draft", () => {
     const e = createDrafts({ call: call as unknown as DataLayer["call"] });
     e.attach("devbox/web", [new File([new Uint8Array(ATTACHMENT_MAX_BYTES + 1)], "huge.pdf")]);
     expect(e.store.getState()["devbox/web"]?.error).toBe("huge.pdf is 25.0 MB; a file is at most 25 MB.");
+  });
+
+  it("gives a message sent mid-upload its files once they are up, in order, with the box left empty", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const d = createDrafts(layer(() => new Promise((resolve) => (answer = resolve))));
+    d.attach("devbox/api", [new File(["png"], "shot.png", { type: "image/png" })]);
+    const ref = { attachmentId: "F1", name: "done.png", mime: "image/png", bytes: 1 } as const;
+    d.restore("devbox/api", "", [ref]);
+    const attached = d.store.getState()["devbox/api"]?.attached ?? [];
+    expect(attached.map((a) => a.upload === undefined)).toEqual([true, false]);
+    // Send: the box empties, the files go on uploading.
+    d.set("devbox/api", () => emptyDraft);
+    expect(d.busy()).toBe(true);
+    const files = d.whenUploaded("devbox/api", "look", attached);
+    await vi.waitFor(() => {
+      answer({ ok: true, output: { attachmentId: "F2", bytes: 3, sha256: "x" } });
+      expect(d.busy()).toBe(false);
+    });
+    expect(await files).toEqual([{ attachmentId: "F2", name: "shot.png", mime: "image/png", bytes: 3 }, ref]);
+    expect(d.store.getState()["devbox/api"]).toBeUndefined();
+  });
+
+  it("puts a message back in the box when a file sent mid-upload fails, saying which, with Try again", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const d = createDrafts(layer(() => new Promise((resolve) => (answer = resolve))));
+    d.attach("devbox/api", [new File(["notes"], "notes.txt", { type: "text/plain" })]);
+    const attached = d.store.getState()["devbox/api"]?.attached ?? [];
+    d.set("devbox/api", () => emptyDraft);
+    const files = d.whenUploaded("devbox/api", "read this", attached);
+    await vi.waitFor(() => {
+      answer({ ok: false, error: { code: "unavailable", message: "The workspace's file store didn't answer." } });
+      expect(d.busy()).toBe(false);
+    });
+    expect(await files).toBeUndefined();
+    const back = d.store.getState()["devbox/api"];
+    expect(back?.text).toBe("read this");
+    expect(back?.error).toBe("notes.txt didn’t upload: The workspace's file store didn't answer. Remove it to send.");
+    expect(back?.attached.map((a) => [a.name, a.upload?.ok, a.file?.name])).toEqual([["notes.txt", false, "notes.txt"]]);
+  });
+
+  it("puts a message back, the file kept to try again, when its upload threw rather than answered", async () => {
+    let fail: (e: Error) => void = () => undefined;
+    const d = createDrafts(layer(() => new Promise((_, reject) => (fail = reject))));
+    d.attach("devbox/api", [new File(["notes"], "notes.txt", { type: "text/plain" })]);
+    const attached = d.store.getState()["devbox/api"]?.attached ?? [];
+    d.set("devbox/api", () => emptyDraft);
+    const files = d.whenUploaded("devbox/api", "read this", attached);
+    await vi.waitFor(() => {
+      fail(new Error("socket gone"));
+      expect(d.busy()).toBe(false);
+    });
+    expect(await files).toBeUndefined();
+    const back = d.store.getState()["devbox/api"];
+    expect(back?.error).toBe("notes.txt didn’t upload: It stopped before the workspace had it. Remove it to send.");
+    expect(back?.attached.map((a) => [a.name, a.upload?.ok, a.file?.name])).toEqual([["notes.txt", false, "notes.txt"]]);
   });
 
   it("counts a file the hub refused as not uploaded", async () => {

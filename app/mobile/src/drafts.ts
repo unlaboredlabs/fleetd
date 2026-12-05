@@ -40,14 +40,34 @@ export const emptyDraft: Draft = { text: "", files: [], reply: undefined };
 const isEmpty = (d: Draft): boolean => d.text === "" && d.files.length === 0 && d.reply === undefined;
 
 /**
- * The composer's round button: Send once there's something to send and nothing still uploading; Stop while the lead
- * works (`canStop`) and nothing is written or picked, since anything written goes as a message it reads at its next
- * step; else none.
+ * The composer's round button: Send once there's something to send, a file still uploading included (the message
+ * shows as sending and goes once it is up); Stop while the lead works (`canStop`) and nothing is written or picked,
+ * since anything written goes as a message it reads at its next step; else none.
  */
 export const sendSlot = (d: Draft, canStop: boolean): "send" | "stop" | "none" => {
-  const uploading = d.files.some((f) => f.ref === undefined && f.error === undefined);
-  if ((d.text.trim() !== "" || d.files.some((f) => f.ref !== undefined)) && !uploading) return "send";
+  if (d.text.trim() !== "" || d.files.some((f) => f.error === undefined)) return "send";
   return canStop && d.text.trim() === "" && d.files.length === 0 ? "stop" : "none";
+};
+
+/** A file's upload, settled: its name as sent and the workspace's reference, or why not. */
+export type FileDone = { readonly name: string } & ({ readonly ref: AttachmentRef; readonly uploadedAt: number } | { readonly error: string });
+
+/**
+ * A message's files, sent while some still uploaded, once each has settled (`done`, in order): their references; or
+ * the files to put back in the box with the message, each as it went, and why it didn't go.
+ */
+export const settled = (
+  files: readonly DraftFile[],
+  done: readonly FileDone[],
+): { readonly ok: true; readonly refs: readonly AttachmentRef[] } | { readonly ok: false; readonly files: readonly DraftFile[]; readonly why: string } => {
+  const back = files.map((f, i): DraftFile => {
+    const d = done[i];
+    if (d === undefined) return { id: f.id, name: f.name, image: f.image, progress: 0, error: `${f.name} didn't upload.` };
+    return "ref" in d ? { ...f, name: d.name, ref: d.ref, uploadedAt: d.uploadedAt, progress: 1 } : { id: f.id, name: d.name, image: f.image, progress: 0, error: d.error };
+  });
+  const failed = back.filter((f) => f.error !== undefined);
+  if (failed.length === 0) return { ok: true, refs: back.flatMap((f) => (f.ref === undefined ? [] : [f.ref])) };
+  return { ok: false, files: back, why: failed.map((f) => f.error).join("\n") };
 };
 
 /** How long a draft's upload stays sendable: the hub's 24 h for an unused upload, less an hour for a slow send. */

@@ -3,7 +3,8 @@
 // sends, Shift+Enter is a new line, and while the lead works ⌘Enter stops its current step and delivers at once
 // (chat_send's `now`; Send's hint says so); either way it is a chat message like any other. ↑ in an empty box brings
 // back your last message. Files attach by the box's clip, drop or paste (images included); a long paste becomes a
-// file. While the lead works on your message, Stop beside Send ends its turn now and the box says it reads what you
+// file. Send never waits on an upload: a message whose files are still going up shows as sending and goes once they
+// are; one that fails puts the message back in the box, saying which. While the lead works on your message, Stop beside Send ends its turn now and the box says it reads what you
 // type at its next step; its own turns change neither (they stop from the chat's title). The words, the files and an unsent message's error stay per project across navigation, and the words across
 // quitting (drafts.ts). Sent with no hub, a message is queued and goes when the link is back. Replying to a bubble puts its quote over the words; what you send then answers it
 // (Esc lets go).
@@ -119,21 +120,22 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
   );
 
   const attach = (files: readonly File[]) => drafts.attach(projectKey, files);
-  const uploading = draft.attached.some((a) => a.upload === undefined);
   const checked = checkMessage(draft.text, draft.attached.length);
-  const sendable = checked.ok && !uploading;
+  // A file still uploading holds nothing up: the message shows as sending and goes once it is up.
+  const sendable = checked.ok;
 
   const send = (now = false) => {
     if (!checked.ok) {
       if (checked.reason !== "") setDraft((d) => ({ ...d, error: checked.reason }));
       return;
     }
+    // As the drafts have them now, not as last drawn: an upload that ended since is up, not lost between the two.
+    const attached = (drafts.store.getState()[projectKey] ?? draft).attached;
     const files: AttachmentRef[] = [];
-    for (const a of draft.attached) {
+    for (const a of attached) {
       const up = a.upload;
-      if (!up) return setDraft((d) => ({ ...d, error: `${a.name} is still uploading.` }));
-      if (!up.ok) return setDraft((d) => ({ ...d, error: `${a.name} didn’t upload: ${up.message} Remove it to send.` }));
-      files.push(up.ref);
+      if (up?.ok === false) return setDraft((d) => ({ ...d, error: `${a.name} didn’t upload: ${up.message} Remove it to send.` }));
+      if (up?.ok === true) files.push(up.ref);
     }
     // The words leave the box at once; the layer's item holds them (queued when offline, with Edit to take back).
     setDraft(() => ({ text: "", attached: [] }));
@@ -142,7 +144,16 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
     const text = replyTo === undefined || replyTo.quote === "" ? checked.text : replyText(replyTo.quote, checked.text);
     const reply = replyTo === undefined ? {} : { replyTo: { messageId: replyTo.id, part: replyTo.part } };
     const named = skills.named(checked.text);
-    void chat.send(projectKey, { text, ...reply, ...(files.length > 0 ? { attachments: files } : {}), ...(now ? { now } : {}), ...(named.length > 0 ? { skills: named } : {}), ...(about === undefined ? {} : { about: about.workstreamId }) });
+    const input = { text, ...reply, ...(now ? { now } : {}), ...(named.length > 0 ? { skills: named } : {}), ...(about === undefined ? {} : { about: about.workstreamId }) };
+    if (files.length === attached.length) return void chat.send(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) });
+    // Some still upload: it shows as sending with the files up so far, and goes once the rest are; if one fails, it is
+    // back in the box saying so.
+    const id = crypto.randomUUID();
+    chat.hold(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) }, id);
+    void drafts.whenUploaded(projectKey, checked.text, attached).then((all) => {
+      if (all === undefined) chat.discard(projectKey, id);
+      else void chat.release(projectKey, id, all);
+    });
   };
 
   // A reply goes to the box: the cursor follows it.
