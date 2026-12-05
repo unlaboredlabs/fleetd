@@ -383,6 +383,17 @@ const noVideo: RecordingStore = {
     ({ key: meta.sessionId, note: "no video", append: () => {}, filled: () => {}, end: async () => ({ files: [], note: "no video" }) }) as unknown as Recording,
 };
 
+/** The page's text once it no longer says "waiting" (a script of its own is still at work), or after 5 s. */
+const SETTLED = `new Promise((done) => {
+  const until = Date.now() + 5000;
+  const look = () => {
+    const text = document.body ? document.body.innerText : "";
+    if (text !== "waiting" || Date.now() > until) done(text);
+    else setTimeout(look, 50);
+  };
+  look();
+})`;
+
 /** A broker as fleetd cloud runs one, its box's Chrome a real one on this machine, its gate on a port of its own. */
 async function routedBroker(route: () => EgressRoute) {
   const thread = "t-routed";
@@ -415,10 +426,12 @@ async function routedBroker(route: () => EgressRoute) {
     return (await launch(realChrome!, dir, false, undefined, extra)) as never;
   };
   const call = (op: string, args: Record<string, unknown> = {}) => broker.call(thread, { id: op, cwd: "/", call: { op, ...args } as never });
-  /** The text of `url` as the session's Chrome loads it, or the error page's. */
-  const load = async (url: string): Promise<string> => {
+  /** The text of `url` as the session's Chrome loads it (once it no longer says "waiting"), or the error page's; in a
+   * browser context of its own with `newContext`. */
+  const load = async (url: string, o: { newContext?: boolean } = {}): Promise<string> => {
     const cdp = broker.live(thread)!.cdp;
-    const { targetId } = (await cdp.call(undefined, "Target.createTarget", { url: "about:blank" })) as { targetId: string };
+    const context = o.newContext ? ((await cdp.call(undefined, "Target.createBrowserContext", {})) as { browserContextId: string }).browserContextId : undefined;
+    const { targetId } = (await cdp.call(undefined, "Target.createTarget", { url: "about:blank", ...(context ? { browserContextId: context } : {}) })) as { targetId: string };
     const s = await cdp.attach(targetId);
     await cdp.call(s, "Page.enable");
     const loaded = new Promise<void>((resolve) => {
@@ -431,8 +444,9 @@ async function routedBroker(route: () => EgressRoute) {
     });
     await cdp.call(s, "Page.navigate", { url });
     await Promise.race([loaded, Bun.sleep(5_000)]);
-    const r = (await cdp.call(s, "Runtime.evaluate", { expression: "document.body ? document.body.innerText : ''", returnByValue: true })) as { result: { value: string } };
+    const r = (await cdp.call(s, "Runtime.evaluate", { expression: SETTLED, awaitPromise: true, returnByValue: true })) as { result: { value: string } };
     await cdp.call(undefined, "Target.closeTarget", { targetId });
+    if (context) await cdp.call(undefined, "Target.disposeBrowserContext", { browserContextId: context });
     return r.result.value;
   };
   return { broker, call, load, launched, gatePort: broker.egressPort };
@@ -482,4 +496,32 @@ test.skipIf(!realChrome)("a real Chrome through a pasted proxy, then through the
   await t.call("session_start", { purpose: "off" });
   expect(t.launched[1]).toEqual([]);
   expect(await ask(t.gatePort, `CONNECT ip.test:80 HTTP/1.1\r\nProxy-Authorization: ${basic(GATE_USER, TOKEN)}\r\n\r\n`)).toStartWith("HTTP/1.1 403");
+}, 30_000);
+
+test.skipIf(!realChrome)("a page on the box's own loopback reaches the internet through the gate, in a new browser context too", async () => {
+  // An agent's own dev server, in its box: the page goes direct, and what it fetches from the internet goes through the gate.
+  const page = `<body>waiting<script>fetch("http://api.test/sub").then((r) => r.text()).then((t) => { document.body.innerText = "page " + t; }, (e) => { document.body.innerText = "page failed: " + e; });</script></body>`;
+  const site = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) => {
+      const path = new URL(req.url).pathname;
+      return path === "/page" ? new Response(page, { headers: { "content-type": "text/html" } }) : new Response(`ok ${path}`, { headers: { "access-control-allow-origin": "*" } });
+    },
+  });
+  cleanups.push(() => void site.stop(true));
+  const sitePort = site.port;
+  if (sitePort === undefined) throw new Error("the site has no port");
+  const opened: string[] = [];
+  const t = await routedBroker(() => ({ kind: "via", open: async (host, port) => (opened.push(`${host}:${port}`), dial(sitePort)) }));
+  await t.call("session_start", { purpose: "its own dev server" });
+
+  // The browser's first page is on loopback, so its fetch is the first request through the gate: answered all the same.
+  expect(await t.load(`http://127.0.0.1:${sitePort}/page`)).toBe("page ok /sub");
+  expect(opened).toEqual(["api.test:80"]);
+  // A new browser context keeps credentials of its own; its first request through the gate is a fetch too.
+  expect(await t.load(`http://localhost:${sitePort}/page`, { newContext: true })).toBe("page ok /sub");
+  expect(opened.length).toBeGreaterThan(1);
+  expect(new Set(opened)).toEqual(new Set(["api.test:80"]));
+  await t.call("session_end");
 }, 30_000);
