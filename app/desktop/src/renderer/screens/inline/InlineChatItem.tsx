@@ -7,7 +7,7 @@ import { ChevronDown, ChevronRight, Eye, EyeOff, KeyRound } from "lucide-react";
 import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { ChatItem, CommandApprovalItem, Machine, SecretRequestItem, SecureInput, SignInField, SignInForm, ToolPreview } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
-import { Button, Checkbox, Code, cx, Dialog, Field, InlineCode, Input, Text } from "../../ui";
+import { Button, Checkbox, Code, cx, Dialog, Field, InlineCode, Input, SecretInput, Text } from "../../ui";
 import { useData, useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
 import { Exact, HiddenWarning, marks } from "./Exact";
 import { patchLocal, useLocal, type Failed } from "./local";
@@ -30,7 +30,11 @@ import {
   secretTitle,
   shellLine,
   shellWord,
+  authenticatorProblem,
   signInAsks,
+  signInReady,
+  signInSend,
+  type SignInDraft,
   withRequest,
   type Action,
   type Outcome,
@@ -340,15 +344,14 @@ function SecretItem({ item, read, asker }: { item: SecretRequestItem; read: numb
   );
 }
 
-type SignInValues = Partial<Record<SignInField, string>>;
-
 const FIELD_WORDS: Record<SignInField, string> = { username: "Email or username", password: "Password", otp: "Code" };
 
 /**
  * A sign-in form (request_sign_in): a card naming the site, and a form it opens. What is typed goes from the form to
  * main, which seals it to the workspace's key, and is dropped once it is sent; it never enters the chat or this item.
  * "Securely save to Vault" is on by default: the workspace keeps the login for that site, and the next sign-in fills
- * by itself.
+ * by itself. The person may add the login's authenticator secret: saved with it, fleetd fills the site's codes itself;
+ * in a code's form it stands in for the code, and is saved to the site's login.
  */
 function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; input: SecureInput; signIn: SignInForm; read: number | undefined }) {
   const layer = useDataLayer();
@@ -363,10 +366,10 @@ function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; in
   const code = codeOnly(signIn.fields);
   const sealTo = item.sealTo;
 
-  const submit = (values: SignInValues, save: boolean): void => {
+  const submit = (values: SignInDraft, save: boolean): void => {
     if (sealTo === undefined || !live || busy) return;
     run("fill", async () => {
-      const out = await window.fleetd.secret.submit(layer.hub, { requestId: item.requestId, boxPubKey: sealTo, value: JSON.stringify(values), save: save && !code });
+      const out = await window.fleetd.secret.submit(layer.hub, { requestId: item.requestId, boxPubKey: sealTo, value: JSON.stringify(values), save });
       if (!out.ok) return out;
       setOpen(false);
       return { ok: true, sent: { state: "stored", fingerprint: out.fingerprint } };
@@ -446,7 +449,8 @@ function SignInItem({ item, input, signIn, read }: { item: SecretRequestItem; in
   );
 }
 
-/** The form a sign-in card opens: the fields, a show toggle on the password, the vault box, Submit. */
+/** The form a sign-in card opens: the fields, a show toggle on the password, the authenticator secret, the vault box,
+ * Submit. */
 function SignInForm(props: {
   title: string;
   domain: string;
@@ -456,17 +460,19 @@ function SignInForm(props: {
   busy: boolean;
   failed: string | undefined;
   onClose: () => void;
-  onSubmit: (values: SignInValues, save: boolean) => void;
+  onSubmit: (values: SignInDraft, save: boolean) => void;
 }) {
-  const [values, setValues] = useState<SignInValues>({});
+  const [values, setValues] = useState<SignInDraft>({});
   const [shown, setShown] = useState(false);
   const [save, setSave] = useState(true);
-  const ready = props.asks.every((f) => (values[f] ?? "").trim() !== "");
+  const ready = signInReady(props.asks, values);
+  const secretProblem = authenticatorProblem(values.totp ?? "");
   const send = (): void => {
     if (!ready || props.busy) return;
-    props.onSubmit(Object.fromEntries(props.asks.map((f) => [f, values[f] ?? ""])), save);
+    const out = signInSend(props.asks, values, save, props.code);
+    props.onSubmit(out.values, out.save);
   };
-  const set = (f: SignInField) => (e: { target: { value: string } }) => setValues((v) => ({ ...v, [f]: e.target.value }));
+  const set = (f: SignInField | "totp") => (e: { target: { value: string } }) => setValues((v) => ({ ...v, [f]: e.target.value }));
   return (
     <Dialog
       open
@@ -531,6 +537,17 @@ function SignInForm(props: {
             )}
           </Field>
         ))}
+        <Field
+          label="Authenticator secret (optional)"
+          description={
+            props.code
+              ? "The setup key or otpauth:// link from the site's two-factor settings, instead of the code: saved to Vault with this site's login, so fleetd fills codes itself."
+              : "The setup key or otpauth:// link from the site's two-factor settings: saved with the login, so fleetd fills codes itself."
+          }
+          error={secretProblem}
+        >
+          <SecretInput aria-label="authenticator secret" disabled={props.busy} value={values.totp ?? ""} onChange={set("totp")} />
+        </Field>
         {props.code ? null : <Checkbox label="Securely save to Vault" checked={save} disabled={props.busy} onCheckedChange={(c) => setSave(c === true)} />}
         {props.failed === undefined ? null : (
           <p role="alert" className={s.outcome}>
