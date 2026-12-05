@@ -14,8 +14,10 @@
 // and the box is the agent's (it may be root there), so the token never goes in: not on Chrome's command line, its
 // profile, the box's disk or environment. The broker answers the challenge itself, from outside the box, over a CDP
 // session of its own on the browser target, hidden from the driver like its other sessions (cdp.ts): Fetch's auth
-// handling, on navigations only (`PATTERNS`), since Chrome keeps a proxy's credentials for the browser's life once one
-// authenticated and sends them ahead on every later request, WebSockets, workers and other browser contexts included.
+// handling, on every request (`PATTERNS`). Chrome only hands a challenge to Fetch for a request it paused, and keeps the
+// credentials it was given per browser context, so a request of any kind may be the first through the gate: a page on
+// the box's own loopback (which never goes through it) fetching from the internet, a new browser context's first
+// request, a worker's, or one with a token from before a new holder made a new one (`adopt`). Each is continued at once.
 // Only the gate's own challenge is answered: one from a site gets Chrome's own handling. The proxy's credentials, when
 // the admin pasted one, stay with the cloud, which opens each connection itself (`EgressRoute` `via`); the token is
 // never logged, recorded or snapshotted.
@@ -47,9 +49,10 @@ export const GATE_USER = "fleetd";
 /** The gate's origin as Chrome names it in a challenge, at the box's `port`. */
 export const gateOrigin = (port = EGRESS_PORT) => `http://127.0.0.1:${port}`;
 
-/** The requests the broker's session pauses, to be there for the gate's challenge: navigations, each continued at
- * once. The rest go on unpaused, on the credentials Chrome keeps. */
-export const PATTERNS = [{ urlPattern: "*", resourceType: "Document" }];
+/** The requests the broker's session pauses, to be there for the gate's challenge: all of them, each continued at once.
+ * Navigations alone aren't enough: a page on the box's loopback goes direct, so its fetches from the internet would be
+ * its context's first through the gate, with a challenge nobody answers. */
+export const PATTERNS = [{ urlPattern: "*" }];
 
 /** A new session's token: 32 random bytes, hex. */
 export const newToken = () => randomBytes(32).toString("hex");
