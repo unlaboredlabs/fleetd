@@ -5,10 +5,11 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
+import { SessionService } from "../../src/node/sessions/index.ts";
 import { scan } from "../../src/node/repos/index.ts";
 import type { NodeFrame } from "../../src/node/wire.ts";
 import { tempHome } from "../helpers.ts";
+import { hubCalls, sessionConfig, until } from "./session-kit.ts";
 
 const home = tempHome();
 const repo = join(home.dir, "repo");
@@ -17,37 +18,13 @@ let service: SessionService;
 // How far the node's clock is ahead of the real one: a test moves it past a Monitor's time rather than wait that out.
 let skew = 0;
 
-const config = (): SessionConfig => ({
-  home: join(home.dir, "node"),
-  claudeEnv: join(home.dir, "claude.env"),
-  baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin", BUN_BIN: process.execPath },
-  claudeBin: "/bin/true",
-  fleetd: [join(import.meta.dir, "fake-host.sh")],
-  retryScheduleMs: [50, 50, 50],
-  idleReapMs: 60_000,
-  now: () => Date.now() + skew,
-});
+const config = () => sessionConfig(home.dir, { now: () => Date.now() + skew });
 
 const git = (...args: string[]) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
-let calls = 0;
-const call = (op: string, args: Record<string, unknown> = {}) => service.handle({ id: `c${++calls}`, call: { op, ...args } as never });
-const ok = async (op: string, args: Record<string, unknown> = {}) => {
-  const reply = await call(op, args);
-  if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
-  return reply.result.ok as Record<string, any>;
-};
+const { call, ok } = hubCalls(() => service);
 // Each launch starts a host process (sh, then bun), and a run goes through it: a loaded machine (CI, or a busy devbox)
 // takes longer than bun's 5 s default.
 setDefaultTimeout(30_000);
-const until = async <T>(what: string, fn: () => T | undefined, ms = 20_000): Promise<T> => {
-  const end = Date.now() + ms;
-  for (;;) {
-    const got = fn();
-    if (got !== undefined && got !== false) return got;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(20);
-  }
-};
 const summary = (id: string) => service.store.session(id)?.summary;
 
 beforeAll(async () => {

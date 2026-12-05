@@ -3,11 +3,11 @@
 // (its argv, environment and ACP spec: model, thinking level, MCP servers, fences), a turn through to the thread, and
 // the refusal of a hosted sandbox.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
+import { gitRepo, hubCalls, until as waitFor } from "./session-kit.ts";
 
 const home = tempHome();
 const repo = join(home.dir, "repo");
@@ -26,28 +26,12 @@ const config = (): SessionConfig => ({
   retryScheduleMs: [50, 50, 50],
   idleReapMs: 60_000,
 });
-let calls = 0;
-const call = (op: string, args: Record<string, unknown> = {}) => service.handle({ id: `c${++calls}`, call: { op, ...args } as never });
-const ok = async (op: string, args: Record<string, unknown> = {}) => {
-  const reply = await call(op, args);
-  if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
-  return reply.result.ok as Record<string, any>;
-};
-const until = async <T>(what: string, fn: () => T | undefined, ms = 30_000): Promise<T> => {
-  const end = Date.now() + ms;
-  for (;;) {
-    const got = fn();
-    if (got !== undefined && got !== false) return got;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(20);
-  }
-};
+const { call, ok } = hubCalls(() => service);
+const until = <T>(what: string, fn: () => T | undefined, ms = 30_000) => waitFor(what, fn, ms);
 const summary = (id: string) => service.store.session(id)?.summary;
 
 beforeAll(async () => {
-  mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
-  spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+  gitRepo(repo);
   const bin = join(home.dir, "agy");
   writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${join(import.meta.dir, "fake-agy.ts")}' "$@"\n`);
   chmodSync(bin, 0o755);

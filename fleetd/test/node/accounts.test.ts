@@ -13,20 +13,15 @@ import { NodeTailnet, setNodeTailnet } from "../../src/node/sandbox/tailnet.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { fingerprintOf } from "../../src/node/secrets/files.ts";
 import { tempHome } from "../helpers.ts";
+import { hubCalls, sealer } from "./session-kit.ts";
 
 const home = tempHome();
 const nodeHome = join(home.dir, "node");
 const boxKey = loadOrCreateBoxKey(nodeHome);
-const sealed = (value: string) => Buffer.from(boxKey.seal(Buffer.from(value))).toString("base64");
+const sealed = sealer(boxKey);
 const claude = join(home.dir, "claude");
 let service: SessionService;
-let calls = 0;
-const call = (op: string, args: Record<string, unknown> = {}) => service.handle({ id: `c${++calls}`, call: { op, ...args } as never });
-const ok = async (op: string, args: Record<string, unknown> = {}) => {
-  const reply = await call(op, args);
-  if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
-  return reply.result.ok as Record<string, any>;
-};
+const { call, ok } = hubCalls(() => service);
 const alice = { kind: "person", personId: "p_aaaaaaaa" };
 
 beforeAll(async () => {

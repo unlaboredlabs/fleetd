@@ -6,21 +6,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
+import { untilTruthy } from "./session-kit.ts";
 
 // The session host starts twice (sh, then bun), and the repo takes a git process a step: a loaded machine (CI, or a
 // busy devbox) takes longer than bun's 5 s default.
 setDefaultTimeout(30_000);
 
 const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
-const until = async <T>(what: string, fn: () => T | undefined | false, ms = 10_000): Promise<T> => {
-  const end = Date.now() + ms;
-  for (;;) {
-    const got = fn();
-    if (got) return got;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(20);
-  }
-};
+const until = <T>(what: string, fn: () => T | undefined | false, ms = 10_000) => untilTruthy(what, fn, ms);
 
 test("a task whose worktree and branch were lost in a crash resumes from origin/fleetd/T1-…, in a worktree at the same path", async () => {
   const home = tempHome();

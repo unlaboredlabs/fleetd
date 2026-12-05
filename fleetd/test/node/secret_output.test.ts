@@ -4,30 +4,22 @@
 // claude exits) show only the marker, and the session resumes from that file as before. Live text streamed in small
 // pieces leaks none of it either, nor a private key the session doesn't hold. Made-up values only.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { appendAction, Scrub, Steps } from "../../src/node/browser/record.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
+import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
 
 setDefaultTimeout(30_000);
 const home = tempHome();
 const nodeHome = join(home.dir, "node");
 const repo = join(home.dir, "repo");
 const boxKey = loadOrCreateBoxKey(nodeHome);
-const sealed = (value: string) => Buffer.from(boxKey.seal(Buffer.from(value))).toString("base64");
+const sealed = sealer(boxKey);
 let service: SessionService;
-let calls = 0;
-const ok = async (op: string, args: Record<string, unknown> = {}) => {
-  const reply = await service.handle({ id: `c${++calls}`, call: { op, ...args } as never });
-  if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
-  return reply.result.ok as Record<string, any>;
-};
-const until = async (what: string, fn: () => boolean) => {
-  for (const end = Date.now() + 20_000; !fn(); await Bun.sleep(20)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-};
+const { ok } = hubCalls(() => service);
 
 const TOKEN = "made-up-token-Qx7Lw2Vb9Rt4";
 // A made-up key: base64 of filler text, armored as a PEM private key, its last line ending in `=` padding.
@@ -49,19 +41,8 @@ const pieceLeaks = (text: string) =>
 beforeAll(async () => {
   expect(BODY_LINES.length).toBeGreaterThan(3);
   expect(BODY_LINES.at(-1)).toMatch(/=$/);
-  mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
-  spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
-  service = await SessionService.start({
-    home: nodeHome,
-    claudeEnv: join(home.dir, "claude.env"),
-    baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin", BUN_BIN: process.execPath },
-    claudeBin: "/bin/true",
-    fleetd: [join(import.meta.dir, "fake-host.sh")],
-    retryScheduleMs: [50, 50, 50],
-    idleReapMs: 60_000,
-    boxKey,
-  });
+  gitRepo(repo);
+  service = await SessionService.start({ ...sessionConfig(home.dir), boxKey });
   await ok("project_upsert", { projectId: "p1", title: "p1", workspaceRoot: repo });
   await ok("project_env", { projectId: "p1", set: [{ name: "DEPLOY_TOKEN", sealed: sealed(TOKEN) }, { name: "APP_KEY", sealed: sealed(KEY) }, { name: "OTHER_KEY", value: OTHER_KEY }], remove: [] });
 });

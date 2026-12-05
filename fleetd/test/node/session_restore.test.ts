@@ -4,7 +4,6 @@
 // that session's own, so claude starts with --resume. A launch with restore and nothing staged doesn't start a
 // conversation afresh. Made-up values only.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
@@ -14,6 +13,7 @@ import { stagedPath } from "../../src/node/sessions/copy.ts";
 import { CAPABILITIES } from "../../src/node/index.ts";
 import { CAP_SESSION_RESTORE } from "../../src/shared/node_link.ts";
 import { tempHome } from "../helpers.ts";
+import { gitRepo, until } from "./session-kit.ts";
 
 setDefaultTimeout(30_000);
 const home = tempHome();
@@ -27,9 +27,7 @@ const nodes: Node[] = [];
 async function node(name: string, env: [string, string][] = []): Promise<Node> {
   const nodeHome = join(home.dir, name, "node");
   const repo = join(home.dir, name, "repo");
-  mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
-  spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+  gitRepo(repo);
   const boxKey = loadOrCreateBoxKey(nodeHome);
   const service = await SessionService.start({
     home: nodeHome,
@@ -55,9 +53,6 @@ async function ok(n: Node, op: string, args: Record<string, unknown> = {}) {
   if (!("ok" in reply.result)) throw new Error(`${op}: ${JSON.stringify(reply.result)}`);
   return reply.result.ok as Record<string, any>;
 }
-const until = async (what: string, fn: () => boolean) => {
-  for (const end = Date.now() + 20_000; !fn(); await Bun.sleep(20)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-};
 const launch = (n: Node, id: string, extra: Record<string, unknown> = {}) =>
   call(n, "launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "go on", runId: `${id}-r1`, role: "lead", ...extra });
 const fileOf = (n: Node, id: string) => {
