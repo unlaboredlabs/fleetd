@@ -18,6 +18,13 @@ describe("the cache", () => {
     ]);
   });
 
+  it("keeps no message still waiting for its files to upload: the upload is gone with the app", () => {
+    const s = { ...initial(hub), sends: { "m1/inbox": [{ ...row("a", { t: "sending" }), uploading: true as const }, row("b", { t: "queued" })], "m1/other": [{ ...row("c", { t: "sending" }), uploading: true as const }] } };
+    const kept = cachedOf(HUB, s).sends;
+    expect(kept["m1/inbox"]?.map((r) => r.clientRequestId)).toEqual(["b"]);
+    expect(kept["m1/other"]).toBeUndefined();
+  });
+
   it("shows no lead working until the hub says so again", () => {
     const kept = cachedOf(HUB, { ...initial(hub), projects: {}, chatStates: { "m1/inbox": { projectRef: REF, lastSeq: 3, leadWorking: true, needsYou: true } } });
     expect(withCached(initial(hub), kept).chatStates["m1/inbox"]).toMatchObject({ leadWorking: false, needsYou: true, lastSeq: 3 });

@@ -77,6 +77,15 @@ describe("the disk cache", () => {
     expect(out?.asOf).toBe(AT);
   });
 
+  it("keeps no message still waiting on its files: their uploads end with the app", () => {
+    const s: DataState = {
+      ...initialState(),
+      projects: { "devbox/p0": project("p0") },
+      chatSends: { "devbox/p0": [send("c1", { t: "sending" }), { ...send("c2", { t: "sending" }), uploading: true }], "devbox/p1": [{ ...send("c3", { t: "sending" }), uploading: true }] },
+    };
+    expect(toCache(s, HUB, 0, null)?.sends).toEqual({ "devbox/p0": [send("c1", { t: "queued" })] });
+  });
+
   it("is written only with bots to show, and is cut to fit", () => {
     expect(toCache(initialState(), HUB, 0, null)).toBeUndefined();
     const huge = cache({ chats: Array.from({ length: 6 }, (_, i) => ({ key: `devbox/p${String(i)}`, messages: [msg(1, { text: "x".repeat(600_000) })], hasOlder: false })) });

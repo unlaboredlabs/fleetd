@@ -61,7 +61,7 @@ import { bubble as metrics, jumbo } from "../bubble";
 import { Bubble, Jumbo } from "../ui/Bubble";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
-import { Composer } from "../ui/Composer";
+import { Composer, type PendingFiles } from "../ui/Composer";
 import { announce } from "../ui/announce";
 import { EdgeEffect } from "../ui/EdgeEffect";
 import { Glass } from "../ui/Glass";
@@ -656,14 +656,22 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // What you send shows at once, as in Messages, at the newest end; a reply from further up keeps the place, so the
   // next older bubble can be answered too. The composer's words go as a reply while its banner shows; a quick answer or
   // a starter never does, and leaves the banner for what you type. In a lens, it is about the lens's order.
-  const send = (body: string, files: readonly AttachmentRef[] = [], reply?: DraftReply) => {
-    const out = outgoing(body, files.length, reply);
+  const send = (body: string, files: readonly AttachmentRef[] = [], reply?: DraftReply, pending?: PendingFiles) => {
+    const out = outgoing(body, pending?.count ?? files.length, reply);
     if (out === null) return;
+    // A file still uploading: the message shows as sending with what's up, and goes once the rest are; one that fails
+    // takes it back (the composer has put it in the box again).
+    const go = () => {
+      const extra = { attachments: files, replyTo: out.replyTo, about: lensId };
+      if (pending === undefined) return session.send(chatKey, out.text, extra);
+      const id = session.hold(chatKey, out.text, extra);
+      void pending.files.then((all) => (all === undefined ? session.discard(chatKey, id) : session.release(chatKey, id, all)));
+    };
     // A reply from further up goes in under the view, held still there, and the button down shows to go to it.
     if (sendStays(out.replyTo !== undefined, heldAt !== null || awayFrom !== null || state.windows[chatKey] !== undefined)) {
       setAwayFrom((a) => a ?? heldAt ?? heldFrom);
       setSentFrom(chatState?.lastSeq ?? newestSeq);
-      session.send(chatKey, out.text, { attachments: files, replyTo: out.replyTo, about: lensId });
+      go();
       return;
     }
     setAwayFrom(null);
@@ -674,7 +682,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     if (far) closeWindow();
     // In a frame, once the hold above is off: on, the list would keep its place as your message went in under it.
     requestAnimationFrame(() => {
-      session.send(chatKey, out.text, { attachments: files, replyTo: out.replyTo, about: lensId });
+      go();
       if (far) list.current?.scrollToOffset({ offset: newestEnd(), animated: false });
       else toNewest();
       // Already there, no glide comes to end the follow.
@@ -1007,7 +1015,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           >
             <Composer
               chatKey={chatKey}
-              onSend={(text, files, reply) => send(text, files, reply)}
+              onSend={(text, files, reply, pending) => send(text, files, reply, pending)}
               {...(lens === null ? {} : { placeholder: `Message about ${lens.title}` })}
               upload={(bytes, name, mime, progress) => upload((tool, input, timeoutMs) => session.call(tool, input, timeoutMs), bytes, name, mime, progress)}
               bottomInset={insets.bottom}

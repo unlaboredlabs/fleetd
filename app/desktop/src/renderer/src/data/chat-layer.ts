@@ -63,6 +63,17 @@ export interface ChatActions {
     input: { text: string; attachments?: readonly AttachmentRef[]; now?: boolean; replyTo?: ChatReplyTo; skills?: readonly string[]; about?: string },
     clientRequestId?: string,
   ): Promise<SendOutcome>;
+  /**
+   * Shows the person's message as sending while a file of it still uploads, under `clientRequestId`, with the files up
+   * so far; nothing is called. `release` sends it once all are up, `discard` takes it back.
+   */
+  hold(
+    key: ProjectKey,
+    input: { text: string; attachments?: readonly AttachmentRef[]; now?: boolean; replyTo?: ChatReplyTo; skills?: readonly string[]; about?: string },
+    clientRequestId: string,
+  ): void;
+  /** A held message's files are all up: it goes with them, in its place. Undefined when it was taken back meanwhile. */
+  release(key: ProjectKey, clientRequestId: string, attachments: readonly AttachmentRef[]): Promise<SendOutcome | undefined>;
   /** Sends a row again under its own id. */
   retry(key: ProjectKey, clientRequestId: string): Promise<SendOutcome | undefined>;
   discard(key: ProjectKey, clientRequestId: string): void;
@@ -261,21 +272,30 @@ export const createChatActions = (
     }
   };
 
+  const rowFor = (id: string, input: Parameters<ChatActions["send"]>[1]): ChatSend => ({
+    clientRequestId: id,
+    text: input.text,
+    attachments: input.attachments ?? [],
+    at: new Date(now()).toISOString(),
+    state: { t: "sending" },
+    ...(input.now === true ? { now: true } : {}),
+    ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }),
+    ...(input.skills !== undefined && input.skills.length > 0 ? { skills: input.skills } : {}),
+    ...(input.about === undefined ? {} : { about: input.about }),
+  });
+
+  const hold: ChatActions["hold"] = (key, input, clientRequestId) => putRow(key, { ...rowFor(clientRequestId, input), uploading: true });
+
+  const release: ChatActions["release"] = async (key, id, attachments) => {
+    const held = rowOf(key, id);
+    if (held?.uploading !== true) return undefined;
+    const { uploading: _, ...row } = held;
+    return sendRow(key, { ...row, attachments });
+  };
+
   const send: ChatActions["send"] = async (key, input, clientRequestId) => {
     const id = clientRequestId ?? crypto.randomUUID();
-    const prior = rowOf(key, id);
-    const row: ChatSend = prior ?? {
-      clientRequestId: id,
-      text: input.text,
-      attachments: input.attachments ?? [],
-      at: new Date(now()).toISOString(),
-      state: { t: "sending" },
-      ...(input.now === true ? { now: true } : {}),
-      ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }),
-      ...(input.skills !== undefined && input.skills.length > 0 ? { skills: input.skills } : {}),
-      ...(input.about === undefined ? {} : { about: input.about }),
-    };
-    return sendRow(key, row);
+    return sendRow(key, rowOf(key, id) ?? rowFor(id, input));
   };
 
   const retry: ChatActions["retry"] = async (key, id) => {
@@ -416,6 +436,8 @@ export const createChatActions = (
     close,
     loadOlder,
     send,
+    hold,
+    release,
     retry,
     discard: dropRow,
     probeStop,

@@ -257,6 +257,11 @@ export interface ChatSend {
   readonly about?: string;
   /** An earlier call was cut off: the hub may hold it, so it is never called "not sent". */
   readonly reached?: boolean;
+  /**
+   * Sent while a file of it still uploaded: shown as sending with the files up so far, and called once the rest are
+   * (the composer does, under this row's id). Never resent nor kept on disk meanwhile: its files aren't the hub's yet.
+   */
+  readonly uploading?: true;
 }
 
 export type CallResult = { readonly ok: true; readonly message: ChatMessage } | { readonly ok: false; readonly error: HubError };
@@ -286,10 +291,13 @@ export const upsertSend = (rows: readonly ChatSend[], row: ChatSend): readonly C
 
 /** Rows to send again, under their own ids, once the link is back after it was really lost. */
 export const toResend = (rows: readonly ChatSend[]): readonly ChatSend[] =>
-  rows.filter((r) => r.state.t === "queued" || r.state.t === "reconnecting" || r.state.t === "unanswered");
+  rows.filter((r) => r.uploading !== true && (r.state.t === "queued" || r.state.t === "reconnecting" || r.state.t === "unanswered"));
+
+/** The rows worth keeping across a restart: not one still waiting on its files, whose uploads end with the app. */
+export const keptRows = (rows: readonly ChatSend[]): readonly ChatSend[] => (rows.some((r) => r.uploading === true) ? rows.filter((r) => r.uploading !== true) : rows);
 
 /** Rows that go as soon as there is a connection, whether or not one was lost first. */
-export const queued = (rows: readonly ChatSend[]): readonly ChatSend[] => rows.filter((r) => r.state.t === "queued");
+export const queued = (rows: readonly ChatSend[]): readonly ChatSend[] => rows.filter((r) => r.uploading !== true && r.state.t === "queued");
 
 /**
  * The clientRequestId a message's chat_send carried. The hub keeps it under the key that sent it, "key_…:<id>" (one
