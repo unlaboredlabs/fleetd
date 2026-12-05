@@ -38,6 +38,8 @@ export class WriteError extends Error {
     readonly kind: "MachineNotConnected" | "ThreadNotFound" | "NodeRequestFailed",
     message: string,
     readonly fix?: string,
+    /** A MachineNotConnected whose request went out before the link dropped: the node may have taken it. */
+    readonly handed = false,
   ) {
     super(message);
     this.name = "WriteError";
@@ -71,6 +73,8 @@ type Row = {
   expires_ms: number;
   mode: string | null;
   steer_id: string | null;
+  /** When it was last handed to the node: from then on the node may have it, so it never expires undelivered. */
+  sent_ms: number | null;
 };
 
 const optsOf = (r: Row): SendOpts => ({
@@ -166,19 +170,22 @@ export class WriteQueue {
     try {
       sent = await within(SEND_TIMEOUT_MS, this.writer.sendWith(target, message, clientRequestId, opts));
     } catch (error) {
-      if (error instanceof WriteError && error.kind === "MachineNotConnected") return this.enqueue(target, message, clientRequestId, wakeId, opts);
+      if (error instanceof WriteError && error.kind === "MachineNotConnected") return this.enqueue(target, message, clientRequestId, wakeId, opts, error.handed);
       throw error;
     }
-    if (sent === TIMED_OUT) return this.enqueue(target, message, clientRequestId, wakeId, opts);
+    // No answer in time: the node may have it all the same.
+    if (sent === TIMED_OUT) return this.enqueue(target, message, clientRequestId, wakeId, opts, true);
     return { ...(sent.runId === undefined ? {} : { runId: sent.runId }), queued: false, ...(sent.behindRun ? { behindRun: true as const } : {}) };
   }
 
-  private enqueue(target: ThreadRef, message: string, clientRequestId: string, wakeId: string | undefined, opts: SendOpts): SendResult {
+  /** Queues a write; `handed` when it was handed to the node already (a send that got no answer). */
+  private enqueue(target: ThreadRef, message: string, clientRequestId: string, wakeId: string | undefined, opts: SendOpts, handed = false): SendResult {
     const now = this.now();
     const c = this.hub.db.conn;
     c.query(
-      `INSERT INTO queued_writes (machine_id, thread_id, client_request_id, message, wake_id, queued_ms, expires_ms, mode, steer_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (client_request_id) DO NOTHING`,
+      `INSERT INTO queued_writes (machine_id, thread_id, client_request_id, message, wake_id, queued_ms, expires_ms, mode, steer_id, sent_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (client_request_id) DO UPDATE SET sent_ms = COALESCE(queued_writes.sent_ms, excluded.sent_ms)`,
     ).run(
       target.machineId,
       target.threadId,
@@ -189,6 +196,7 @@ export class WriteQueue {
       now + this.ttlMs,
       opts.mode === "boundary" || opts.mode === "now" ? opts.mode : null,
       opts.steer ?? null,
+      handed ? now : null,
     );
     const expires =
       c.query<{ expires_ms: number }, [string]>("SELECT expires_ms FROM queued_writes WHERE client_request_id = ?").get(clientRequestId)
@@ -246,33 +254,39 @@ export class WriteQueue {
     }
   }
 
+  // The row goes and its final event comes in one transaction: a hub that dies between them must neither lose the event
+  // nor leave the row to end a second time.
   private delivered(row: Row, runId: string | undefined): void {
-    if (!this.take(row)) return;
-    const now = this.now();
-    this.emit({
-      at: isoMs(now),
-      type: "write.delivered",
-      machineId: row.machine_id,
-      threadId: row.thread_id,
-      summary: `Queued message to thread ${row.thread_id} on ${row.machine_id} delivered after ${ago(now - row.queued_ms)}`,
-      data: { ...this.fields(row), ...(runId === undefined ? {} : { runId }) },
+    this.hub.db.transaction(() => {
+      if (!this.take(row)) return;
+      const now = this.now();
+      this.emit({
+        at: isoMs(now),
+        type: "write.delivered",
+        machineId: row.machine_id,
+        threadId: row.thread_id,
+        summary: `Queued message to thread ${row.thread_id} on ${row.machine_id} delivered after ${ago(now - row.queued_ms)}`,
+        data: { ...this.fields(row), ...(runId === undefined ? {} : { runId }) },
+      });
     });
   }
 
   private expired(row: Row, reason: "ttl" | "refused"): void {
-    if (!this.take(row)) return;
-    const now = this.now();
-    const [t, m] = [row.thread_id, row.machine_id];
-    const summary =
-      reason === "ttl"
-        ? `Queued message to thread ${t} on ${m} expired undelivered after ${ago(now - row.queued_ms)}`
-        : `Queued message to thread ${t} on ${m} dropped: the node refused it`;
-    const data: Record<string, unknown> = { ...this.fields(row), reason };
-    if (row.steer_id !== null) {
-      data.steerId = row.steer_id;
-      this.steerExpired?.(row.steer_id, reason);
-    }
-    this.emit({ at: isoMs(now), type: "write.expired", machineId: m, threadId: t, summary, data });
+    this.hub.db.transaction(() => {
+      if (!this.take(row)) return;
+      const now = this.now();
+      const [t, m] = [row.thread_id, row.machine_id];
+      const summary =
+        reason === "ttl"
+          ? `Queued message to thread ${t} on ${m} expired undelivered after ${ago(now - row.queued_ms)}`
+          : `Queued message to thread ${t} on ${m} dropped: the node refused it`;
+      const data: Record<string, unknown> = { ...this.fields(row), reason };
+      if (row.steer_id !== null) {
+        data.steerId = row.steer_id;
+        this.steerExpired?.(row.steer_id, reason);
+      }
+      this.emit({ at: isoMs(now), type: "write.expired", machineId: m, threadId: t, summary, data });
+    });
   }
 
   private startFlusher(machineId: string): void {
@@ -304,12 +318,16 @@ export class WriteQueue {
           signal.removeEventListener("abort", stop);
           continue;
         }
-        if (row.expires_ms <= this.now()) {
+        // One handed to the node before may have reached it: it goes again (the node answers for a run it has), never
+        // expired as undelivered.
+        if (row.expires_ms <= this.now() && row.sent_ms === null) {
           this.expired(row, "ttl");
           continue;
         }
         // Withdrawn between the read and now: nothing to send.
         if (!this.stillQueued(row.write_id)) continue;
+        // Stored before the node can have it, so a hub that dies during the send still knows it may have gone.
+        this.hub.db.conn.query("UPDATE queued_writes SET sent_ms = ? WHERE write_id = ?").run(this.now(), row.write_id);
         this.inFlight.add(row.write_id);
         let result: Sent | typeof TIMED_OUT | WriteError | Error;
         try {
@@ -322,7 +340,11 @@ export class WriteQueue {
         if (result === TIMED_OUT) await sleep(RETRY_DELAY_MS, signal);
         else if (result instanceof Error) {
           // Lost the connection mid-send: wait for it again. Refused on a live connection: retrying won't help.
-          if (result instanceof WriteError && result.kind === "MachineNotConnected") continue;
+          if (result instanceof WriteError && result.kind === "MachineNotConnected") {
+            // It never left: as unsent as before.
+            if (!result.handed && row.sent_ms === null) this.hub.db.conn.query("UPDATE queued_writes SET sent_ms = NULL WHERE write_id = ?").run(row.write_id);
+            continue;
+          }
           if (!this.writer.isConnected(machineId, row.thread_id)) continue;
           console.warn(`write queue: the node on ${machineId} refused a queued message to ${row.thread_id}: ${result.message}`);
           this.expired(row, "refused");
@@ -340,18 +362,21 @@ export class WriteQueue {
     }
   }
 
-  /** Expires rows as their TTL passes, so a write to a machine that stays away is reported on time. */
+  /**
+   * Expires rows as their TTL passes, so a write to a machine that stays away is reported on time. One handed to the node
+   * before never expires here: the node may have it, and says so when it is sent again.
+   */
   private async expiryLoop(): Promise<void> {
     const signal = this.stopped.signal;
     while (!signal.aborted) {
       const now = this.now();
-      for (const row of this.hub.db.all<Row>("SELECT * FROM queued_writes WHERE expires_ms <= ? ORDER BY write_id", [now])) {
+      for (const row of this.hub.db.all<Row>("SELECT * FROM queued_writes WHERE expires_ms <= ? AND sent_ms IS NULL ORDER BY write_id", [now])) {
         if (this.inFlight.has(row.write_id)) continue;
         this.expired(row, "ttl");
         this.changed(row.machine_id);
       }
       const next = this.hub.db.conn
-        .query<{ next: number | null }, [number]>("SELECT MIN(expires_ms) AS next FROM queued_writes WHERE expires_ms > ?")
+        .query<{ next: number | null }, [number]>("SELECT MIN(expires_ms) AS next FROM queued_writes WHERE expires_ms > ? AND sent_ms IS NULL")
         .get(now)?.next;
       await new Promise<void>((resolve) => {
         this.expiryWake = resolve;
@@ -414,8 +439,8 @@ export function executorWriter(hub: Hub): ThreadWriter {
       try {
         return await sendWith.call(ex(), target, message, clientRequestId, opts);
       } catch (error) {
-        const e = error as { kind?: string; message?: string; extra?: { fix?: string } };
-        if (e.kind === "not_connected") throw new WriteError("MachineNotConnected", e.message ?? "");
+        const e = error as { kind?: string; message?: string; extra?: { fix?: string; handed?: boolean } };
+        if (e.kind === "not_connected") throw new WriteError("MachineNotConnected", e.message ?? "", undefined, e.extra?.handed === true);
         if (e.kind === "thread_not_found") throw new WriteError("ThreadNotFound", e.message ?? "");
         throw new WriteError("NodeRequestFailed", e.message ?? String(error), e.extra?.fix);
       }

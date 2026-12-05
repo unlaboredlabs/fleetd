@@ -22,7 +22,7 @@ import { leadSocketPath } from "../lead/index.ts";
 import { peerSession, type PeerSession } from "../lead/peer.ts";
 import { Masker } from "../mask.ts";
 import { scrubTranscript } from "./scrub.ts";
-import { COPIED_ROLES, copyOf, placeRestored, stagePiece, staged } from "./copy.ts";
+import { COPIED_ROLES, copyOf, dropStaged, placeRestored, stagePiece, staged } from "./copy.ts";
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
 import * as antigravity from "../runner/antigravity.ts";
@@ -791,30 +791,34 @@ export class SessionService {
 
   /** Loads a session and its runs, applies `f`, settles the summary and commits, then sends what changed. */
   update<R>(id: string, f: (c: Change) => R): R {
-    const row = this.#session(id);
-    const runs = this.store.runs(id);
-    const before = { summary: JSON.stringify({ ...row.summary, updatedAt: "" }), runs: runs.map((r) => JSON.stringify(r)), updatedAt: row.summary.updatedAt };
-    const c: Change = { row, runs, events: [], at: nowIso(), announce: false };
-    const out = f(c);
-    // The hub reads the session's armed Monitors off its summary: an order with a finished agent one may wake stays open.
-    const until = Math.max(...(c.row.local.monitors ?? []).map((m) => m.untilMs));
-    if (Number.isFinite(until)) {
-      c.row.summary.watchingUntil = new Date(until).toISOString();
-      c.row.summary.watching = (c.row.local.monitors ?? []).map((m) => m.description ?? "a Monitor");
-    } else {
-      delete c.row.summary.watchingUntil;
-      delete c.row.summary.watching;
-    }
-    state.settle(c.row.summary, c.runs, c.at);
-    if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
-    const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
-    const sameSummary = JSON.stringify({ ...c.row.summary, updatedAt: "" }) === before.summary;
-    const progress = !c.announce && changed.length === 0 && sameSummary;
-    const quiet = progress && c.events.length === 0;
-    if (quiet) c.row.summary.updatedAt = before.updatedAt;
-    // Progress alone, soon after the last summary went out: stored now, its summary sent with the next change.
-    const held = progress && !quiet && Date.now() - (this.#announced.get(id) ?? 0) < PROGRESS_EVERY_MS;
-    const frame = this.store.commit(c.row, changed, !quiet && !held);
+    // One transaction: the change's own rows (a message, an item) and the session's with its runs land together, so a
+    // node that dies part way through finds the change made or not, never a message whose run was never stored.
+    const { c, out, changed, frame } = this.store.tx(() => {
+      const row = this.#session(id);
+      const runs = this.store.runs(id);
+      const before = { summary: JSON.stringify({ ...row.summary, updatedAt: "" }), runs: runs.map((r) => JSON.stringify(r)), updatedAt: row.summary.updatedAt };
+      const c: Change = { row, runs, events: [], at: nowIso(), announce: false };
+      const out = f(c);
+      // The hub reads the session's armed Monitors off its summary: an order with a finished agent one may wake stays open.
+      const until = Math.max(...(c.row.local.monitors ?? []).map((m) => m.untilMs));
+      if (Number.isFinite(until)) {
+        c.row.summary.watchingUntil = new Date(until).toISOString();
+        c.row.summary.watching = (c.row.local.monitors ?? []).map((m) => m.description ?? "a Monitor");
+      } else {
+        delete c.row.summary.watchingUntil;
+        delete c.row.summary.watching;
+      }
+      state.settle(c.row.summary, c.runs, c.at);
+      if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
+      const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
+      const sameSummary = JSON.stringify({ ...c.row.summary, updatedAt: "" }) === before.summary;
+      const progress = !c.announce && changed.length === 0 && sameSummary;
+      const quiet = progress && c.events.length === 0;
+      if (quiet) c.row.summary.updatedAt = before.updatedAt;
+      // Progress alone, soon after the last summary went out: stored now, its summary sent with the next change.
+      const held = progress && !quiet && Date.now() - (this.#announced.get(id) ?? 0) < PROGRESS_EVERY_MS;
+      return { c, out, changed, frame: this.store.commit(c.row, changed, !quiet && !held) };
+    });
     for (const e of c.events) this.#thread(id, e);
     for (const r of changed) this.#thread(id, { type: "run", ...r });
     if (frame) this.#machine(frame);
@@ -953,7 +957,7 @@ export class SessionService {
       case "answer":
         return this.#answer(c.sessionId, c.requestId, c.decision, c.by);
       case "subscribe":
-        return this.#subscribe(c.after, c.spansAfter, !!c.caughtUp);
+        return this.#subscribe(c.after, c.spansAfter, !!c.caughtUp, c.receiptsAfter);
       case "follow": {
         const snapshot = this.#snapshot(c.sessionId, c.since);
         this.#followed.add(c.sessionId);
@@ -1220,7 +1224,11 @@ export class SessionService {
     const id = launch.sessionId;
     const stages = new Stages("node launch", id);
     const existing = this.store.session(id);
-    if (existing) return { kind: "launched", summary: existing.summary };
+    if (existing) {
+      // A launch sent again: one that stored its session and died before it let its staged copy go lets it go now.
+      if (launch.restore) dropStaged(this.home, id);
+      return { kind: "launched", summary: existing.summary };
+    }
     if (!pathSafe(id)) throw invalid(`session id ${id} has characters a path can't hold`);
     // A lead moved from another computer resumes the copy staged for it, or doesn't start: never a conversation afresh.
     if (launch.restore && !staged(this.home, id)) throw invalid(`no copy of a session is staged for ${id}: send it with session_restore first`);
@@ -1347,6 +1355,7 @@ export class SessionService {
       stages.done("restore");
     }
     this.store.commit(row, [], false);
+    if (launch.restore) dropStaged(this.home, id);
     stages.done("store");
     const dir = join(this.home, "sessions", id);
     if (launch.mcpRole && launch.mcp) this.#keepMcp(id, { role: launch.mcpRole, config: launch.mcp });
@@ -2791,18 +2800,21 @@ export class SessionService {
     return { kind: "done" };
   }
 
-  #subscribe(after: number | undefined, spansAfter: number | undefined, caughtUp: boolean): SessionOutput {
+  #subscribe(after: number | undefined, spansAfter: number | undefined, caughtUp: boolean, receiptsAfter?: number): SessionOutput {
     this.#subscribed = true;
     // After the replay below: the hub reads the wakes' runs as they start.
     queueMicrotask(() => this.#wakeHeld());
     const replay = after === undefined || after === null ? undefined : this.store.eventsAfter(after);
     if (replay) for (const f of replay) this.#machine(f);
-    else
+    else {
+      // A snapshot carries no steer receipts: those stored past the hub's cursor go first.
+      if (receiptsAfter !== undefined && receiptsAfter !== null) for (const f of this.store.steerEventsAfter(receiptsAfter)) this.#machine(f);
       this.#machine({
         seq: this.store.latestSeq(),
         at: nowIso(),
         event: { type: "snapshot", projects: this.store.projects(), sessions: this.store.sessions().map((r) => r.summary) },
       });
+    }
     if (caughtUp) this.#machine({ seq: this.store.latestSeq(), at: nowIso(), event: { type: "caught_up" } });
     if (spansAfter !== undefined && spansAfter !== null) {
       // A cursor past every row this outbox ever had is from a reset database: send all of it.

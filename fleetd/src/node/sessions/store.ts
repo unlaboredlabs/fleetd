@@ -380,6 +380,16 @@ export class NodeStore {
     return this.db.query<{ seq: number }, []>("SELECT seq FROM sqlite_sequence WHERE name = 'machine_events'").get()?.seq ?? 0;
   }
 
+  /** The steer receipts stored past `after` that are still kept, oldest first. */
+  steerEventsAfter(after: number): MachineEventFrame[] {
+    return this.db
+      .query<{ seq: number; at: string; json: string }, [number]>(
+        "SELECT seq, at, json FROM machine_events WHERE seq > ? AND json_extract(json, '$.type') = 'steer' ORDER BY seq",
+      )
+      .all(after)
+      .map((r) => ({ seq: r.seq, at: r.at, event: JSON.parse(r.json) as MachineEvent }));
+  }
+
   /** The events after `after`, or undefined when some are no longer kept (or `after` is from another database). */
   eventsAfter(after: number): MachineEventFrame[] | undefined {
     const latest = this.latestSeq();
