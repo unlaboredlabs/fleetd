@@ -48,7 +48,7 @@ describe("browser address on the phone", () => {
     expect(JSON.stringify(bad)).not.toContain("hunter2");
     expect(proxyChange("socks5://u:p@proxy.example.com", "box-key", seal)).toMatchObject({ ok: false });
     expect(sealed).toHaveLength(1);
-    expect(proxyChange("http://proxy.example.com", "bad-key", () => null)).toEqual({ ok: false, problem: "The workspace's key didn't come through. Try again." });
+    expect(proxyChange("http://proxy.example.com:3128", "bad-key", () => null)).toEqual({ ok: false, problem: "The workspace's key didn't come through. Try again." });
   });
 
   it("names the kept proxy without its password, or says what to paste", () => {
