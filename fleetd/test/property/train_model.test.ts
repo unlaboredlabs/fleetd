@@ -3,7 +3,7 @@
 // real git origin. Each sequence costs a fraction of a second, so a PR runs a few, seeded; the nightly deep run more.
 import { afterEach, beforeAll, setDefaultTimeout, spyOn, test } from "bun:test";
 import fc from "fast-check";
-import { checkAsync } from "./fc.ts";
+import { checkAsync, DEEP, DEEP_FACTOR } from "./fc.ts";
 import { Model, type Op, type Setup } from "./train_model.ts";
 
 setDefaultTimeout(120_000);
@@ -68,10 +68,21 @@ test("main moving on inside the window before a batch's merge: the landing is wa
   await holds({ mode: "test_first", upToDate: false, prs: [plain, plain] }, [{ k: "window" }]);
 });
 
-test("the train's rules hold under random events, in both merge modes", async () => {
-  try {
-    await checkAsync(fc.asyncProperty(setup, fc.array(op, { maxLength: 30 }), holds), { runs: 12, endOnFailure: true });
-  } finally {
-    if (process.env.TRAIN_STATS === "1") process.stderr.write(`${JSON.stringify(Object.fromEntries([...Model.stats].sort()), null, 1)}\n`);
-  }
-});
+/** Sequences on a PR; the nightly runs DEEP_FACTOR times as many, and FC_RUNS any number. */
+const runs = 12;
+const given = Number(process.env.FC_RUNS);
+const sequences = Number.isInteger(given) && given > 0 ? given : DEEP ? runs * DEEP_FACTOR : runs;
+
+// The test's time grows with its sequences (about half a second each, five allowed), so a deep run is never cut off
+// mid-sequence: a cut would tear the model down under it and read as a counterexample that passes on replay.
+test(
+  "the train's rules hold under random events, in both merge modes",
+  async () => {
+    try {
+      await checkAsync(fc.asyncProperty(setup, fc.array(op, { maxLength: 30 }), holds), { runs, endOnFailure: true });
+    } finally {
+      if (process.env.TRAIN_STATS === "1") process.stderr.write(`${JSON.stringify(Object.fromEntries([...Model.stats].sort()), null, 1)}\n`);
+    }
+  },
+  60_000 + sequences * 5_000,
+);
