@@ -550,6 +550,13 @@ test.skipIf(!realChrome)("a page the route can't reach says why, not a blank pag
   route = { kind: "down", message: "Your computer studio-mac is offline, so this browser can't go out through it." };
   expect(await t.load("https://ip.test/")).toContain("studio-mac is offline");
 
+  // A page on the box's own loopback never goes through the gate: nothing listening there fails as Chrome would, and
+  // never blames the workspace's address.
+  const free = createServer();
+  const closed = await listen(free);
+  await new Promise<void>((resolve) => free.close(() => resolve()));
+  expect(await t.load(`http://127.0.0.1:${closed}/`)).not.toContain("workspace's own address");
+
   // Back up: the page as the site sends it, and a host name with an underscore is no different.
   route = { kind: "via", open: async () => dial(sitePort) };
   expect(await t.load("http://ip.test/")).toBe("hello ip.test");

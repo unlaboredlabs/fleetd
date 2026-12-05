@@ -19,8 +19,9 @@
 // the box's own loopback (which never goes through it) fetching from the internet, a new browser context's first
 // request, a worker's, or one with a token from before a new holder made a new one (`adopt`). Each is continued at once.
 // Only the gate's own challenge is answered: one from a site gets Chrome's own handling. A page that can't go out says
-// why: Chrome shows nothing of a refused CONNECT, and its headless shell draws its own error page blank, so the broker
-// fills a failed navigation with a plain page of its own, with the gate's reason for that host (`refused`). The proxy's credentials, when
+// why: Chrome shows nothing of a refused CONNECT, and its headless shell draws its own error page blank, so when the
+// gate just refused a page's host, the broker fills the failed load with a plain page of its own and the gate's reason
+// (`refused`). Any other failure (a loopback page with nothing listening, a site that reset) is Chrome's, as it was. The proxy's credentials, when
 // the admin pasted one, stay with the cloud, which opens each connection itself (`EgressRoute` `via`); the token is
 // never logged, recorded or snapshotted.
 import { randomBytes } from "node:crypto";
@@ -160,16 +161,17 @@ export class EgressAuth {
   }
 
   /**
-   * A page's load that failed with `reason` (Chrome's): a plain page that says why, the gate's reason for its host when
-   * it gave one lately, in place of the error page the headless shell draws blank. One the page or its driver stopped
-   * itself fails as it would.
+   * A page's load that failed with `reason` (Chrome's). When the gate just refused its host, a plain page with the
+   * gate's reason, in place of the error page the headless shell draws blank. Any other failure fails as it would: the
+   * page never went through the gate (its box's loopback), the page or its driver stopped it, or the site failed it.
    */
   private failed(requestId: string, reason: string, url: string | undefined): void {
-    if (KEPT_FAILURES.has(reason)) return void this.cdp.post(this.session, "Fetch.failRequest", { requestId, errorReason: reason });
     const host = hostOf(url);
     const said = host === undefined ? undefined : this.refusals.get(host);
     if (host !== undefined) this.refusals.delete(host);
-    const why = said && Date.now() - said.at < REFUSAL_FRESH_MS ? said.message : `Chrome said: ${reason}.`;
+    if (host === undefined || !said || Date.now() - said.at > REFUSAL_FRESH_MS || KEPT_FAILURES.has(reason)) {
+      return void this.cdp.post(this.session, "Fetch.failRequest", { requestId, errorReason: reason });
+    }
     this.cdp.post(this.session, "Fetch.fulfillRequest", {
       requestId,
       responseCode: 502,
@@ -177,7 +179,7 @@ export class EgressAuth {
         { name: "Content-Type", value: "text/html; charset=utf-8" },
         { name: "Cache-Control", value: "no-store" },
       ],
-      body: Buffer.from(failurePage(host ?? "This page", why)).toString("base64"),
+      body: Buffer.from(failurePage(host, said.message)).toString("base64"),
     });
   }
 
@@ -205,8 +207,9 @@ type Paused = { request?: { url?: string }; resourceType?: string; responseStatu
 
 /** Failures a page or its driver made itself (a navigation stopped, a request blocked): they fail as they would. */
 const KEPT_FAILURES = new Set(["Aborted", "BlockedByClient", "BlockedByResponse"]);
-/** How long the gate's reason for a host answers for a page's failure there. */
-const REFUSAL_FRESH_MS = 60_000;
+/** How long the gate's reason for a host answers for a page's failure there: the gate tells it just before it
+ * answers Chrome, so a few seconds is plenty, and an older one may be another failure's. */
+const REFUSAL_FRESH_MS = 10_000;
 /** The hosts whose reasons are kept. */
 const REFUSALS_KEPT = 100;
 
