@@ -441,10 +441,12 @@ async function routedBroker(route: () => EgressRoute) {
 test.skipIf(!realChrome)("a real Chrome through a pasted proxy, then through the person's machine, and refused when it's offline", async () => {
   const site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => new Response(`hello ${new URL(req.url).pathname}`) });
   cleanups.push(() => void site.stop(true));
-  const proxy = await throwawayProxy(site.port);
+  const sitePort = site.port;
+  if (sitePort === undefined) throw new Error("the site has no port");
+  const proxy = await throwawayProxy(sitePort);
   // The person's machine: its exit, dialled back to a stand-in workspace, which maps the test's names to the site.
   const ws = await workspace();
-  const exit = dialExit(ws.url, TOKEN, async () => dial(site.port));
+  const exit = dialExit(ws.url, TOKEN, async () => dial(sitePort));
   cleanups.push(() => exit.close());
   const machine = await ws.ready();
 
