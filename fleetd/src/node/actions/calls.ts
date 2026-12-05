@@ -24,7 +24,6 @@ import { routeFetch, viaHub } from "./mcp_tailnet.ts";
 import { spawnGroup } from "./mcp_spawn.ts";
 import { applyToken, importedFields, importKind, OnePassword, readToken, TOKEN_ENV } from "./onepassword.ts";
 import { CallRefusal, invalid, notFound } from "./refusal.ts";
-import { forgetSignins } from "./signins.ts";
 import { repoSkills } from "./skills.ts";
 import { hostDir, isRunner, placeAt } from "../place/index.ts";
 import { hostedHint, PROBE_SEC, privateByName } from "../place/endpoint.ts";
@@ -51,8 +50,6 @@ export type CallContext = {
   runnerEnv(): Env;
   /** A frame on the link that is up, if any. */
   send(frame: NodeFrame): void;
-  /** Forgets a project's sign-ins: its browser ends, then its kept profile goes (sessions' `forgetSignins`). */
-  forgetSignins?(projectId: string): Promise<void>;
   /** The Claude account the node holds changed: the runner is probed again before the call answers, so the workspace
    * hears what its runner says now first (a login Claude refused on the old key is usable on the new one). */
   accountChanged?(): Promise<unknown>;
@@ -61,7 +58,6 @@ export type CallContext = {
 export const OPS = [
   "mcp_secrets",
   "mcp_test",
-  "signins_forget",
   "claude_account_secret",
   "gemini_key",
   "claude_account_reseal",
@@ -197,11 +193,6 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
         return { kind: "mcp_tested", tools: [], error: `this machine doesn't hold its ${error.message}: save the server again` };
       }
     }
-    case "signins_forget":
-      ctx.projectRoot(call.projectId);
-      if (ctx.forgetSignins) await ctx.forgetSignins(call.projectId);
-      else asInvalid(() => forgetSignins(home, call.projectId));
-      return { kind: "done" };
     case "claude_account_secret": {
       const fingerprint = asInvalid(() => applyAccount(home, call.account, call.set, ctx.boxKey));
       await ctx.accountChanged?.().catch(() => {});

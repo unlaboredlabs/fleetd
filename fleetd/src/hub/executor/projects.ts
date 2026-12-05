@@ -5,8 +5,6 @@ import type { EnvSecretSaved } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
 import { ExecutorError, executors, READ_TIMEOUT_MS, REMOVE_TIMEOUT_MS, STOP_TIMEOUT_MS } from "./index.ts";
 
-/** Forgetting a project's sign-ins: the node waits up to 20 s for the browser on its profile to close. */
-export const SIGNINS_TIMEOUT_MS = 30_000;
 
 function nonEmpty(machineId: MachineId, what: string, value: string): string {
   if (value === "") throw ExecutorError.failed(machineId, "project", `the ${what} is empty`);
@@ -42,10 +40,6 @@ export async function projectRemove(
     },
     REMOVE_TIMEOUT_MS,
   );
-}
-
-export async function signinsForget(hub: Hub, m: MachineId, projectId: ProjectId): Promise<void> {
-  await executors(hub).call(m, "project", { op: "signins_forget", projectId }, SIGNINS_TIMEOUT_MS);
 }
 
 /** Sets and removes the project's variables on its node; the fingerprint of each secret it saved. */

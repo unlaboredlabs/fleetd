@@ -12,7 +12,6 @@ import {
   hostsFor,
   idleFor,
   idleWords,
-  kindLine,
   newScreenOf,
   openingLine,
   openWord,
@@ -20,7 +19,6 @@ import {
   pickModel,
   pickRuntime,
   prChoices,
-  profileBusy,
   simModels,
   slotLine,
   startingLine,
@@ -224,39 +222,14 @@ describe("newScreenOf", () => {
   });
 });
 
-describe("the browser tile's profile", () => {
-  const row = (sessionId: string, more: Partial<BrowserSession> = {}): BrowserSession => ({
-    sessionId,
-    control: "agent",
-    projectRef: { machineId: "devbox", projectId: "p" },
-    purpose: "Lead's browser",
-    startedAt: "2026-10-31T11:00:10.000Z",
-    state: "live",
-    threadId: "t",
-    ...more,
-  });
+describe("the browser tile's line", () => {
   const browser = KINDS.find((k) => k.kind === "browser");
   const android = KINDS.find((k) => k.kind === "android");
   if (browser === undefined || android === undefined) throw new Error("no browser or android kind");
 
-  it("says saved sign-ins while the bot's profile is free", () => {
-    expect(profileBusy([], "devbox")).toBe(false);
-    expect(kindLine(browser, profileBusy([], "devbox"))).toBe("Saved sign-ins");
-  });
-
-  it("says a fresh profile while the lead's browser or a person's screen holds it on the bot's machine", () => {
-    expect(profileBusy([row("B1")], "devbox")).toBe(true);
-    expect(profileBusy([row("B1", { openedBy: { personId: "u1", name: "Sam" }, machineId: "devbox" })], "devbox")).toBe(true);
-    expect(kindLine(browser, true)).toBe("Fresh profile");
-    // Other kinds keep their own line.
-    expect(kindLine(android, true)).toBe(android.line);
-  });
-
-  it("ignores an agent's browser, an ended one, another kind and another machine's", () => {
-    expect(profileBusy([row("B1", { taskId: "T1" })], "devbox")).toBe(false);
-    expect(profileBusy([row("B1", { state: "uploading" })], "devbox")).toBe(false);
-    expect(profileBusy([row("B1", { kind: "android" })], "devbox")).toBe(false);
-    expect(profileBusy([row("B1", { openedBy: { personId: "u1", name: "Sam" }, machineId: "mac" })], "devbox")).toBe(false);
+  it("says saved sign-ins, whatever else of the bot's is open: every browser session of it gets them", () => {
+    expect(browser.line).toBe("Saved sign-ins");
+    expect(android.line).toBe("Emulator");
   });
 });
 

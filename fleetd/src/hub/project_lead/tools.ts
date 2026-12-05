@@ -1,17 +1,14 @@
 // A project's archive, asks, sites, approvals and sign-ins tools (tools.rs). The purchases come with purchases.ts.
 import type { ProjectRef, ProjectSummary } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { CAP_SIGNINS_FORGET } from "../../shared/node_link.ts";
 import { requireBotAdmin } from "../api/bot_admin.ts";
+import { forgetSignins } from "../browser/signins.ts";
 import { isHuman, requireRole, whoOf } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
-import { offline, unknownProject } from "../api/refusals.ts";
+import { unknownProject } from "../api/refusals.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { allows } from "../auth/index.ts";
-import { executors } from "../executor/index.ts";
-import { interruptNow, signinsForget, stop } from "../executor/projects.ts";
-import { fromExecutor } from "../executor/tools.ts";
-import { link } from "../link/server.ts";
+import { interruptNow, stop } from "../executor/projects.ts";
 import { anyMerged } from "../orders/sources.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { events } from "../store/events.ts";
@@ -184,20 +181,10 @@ export function register(tools: Registry): void {
     const r = refOf(input);
     requireRole(caller, "operate", r.machineId);
     const project = summaryOf(hub, r);
-    if (!executors(hub).isConnected(r.machineId)) throw offline(r.machineId);
-    if (!link(hub).can(r.machineId, CAP_SIGNINS_FORGET)) {
-      throw new ToolError(
-        "invalid",
-        `${r.machineId}'s node is too old to forget a bot's sign-ins`,
-        `Run fleetd update on ${r.machineId}, then forget them again`,
-      );
-    }
-    try {
-      await signinsForget(hub, r.machineId, r.projectId);
-    } catch (error) {
-      throw fromExecutor(error);
-    }
-    changed(hub, project, `${project.title}'s sign-ins forgotten`);
-    return { ok: true, next: "Its next browser session starts signed out of every site." };
+    // The workspace keeps them (hub/browser/signins.ts), so no machine needs to be online: a session open now keeps
+    // its browser but saves nothing back, and a kept profile from before is dropped, not imported.
+    forgetSignins(hub, r);
+    changed(hub, project, `${project.title}'s browser sign-ins forgotten`);
+    return { ok: true, next: "Its next browser session, on any computer, starts signed out of every site." };
   });
 }

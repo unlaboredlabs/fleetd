@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Cdp, type Transport } from "../src/node/browser/cdp.ts";
 import { findChrome } from "../src/node/browser/chrome.ts";
-import { AGENT_BROWSER_METHODS, cssPlain, refusal, revealingSelector } from "../src/node/browser/guard.ts";
+import { AGENT_BROWSER_METHODS, COOKIE_HIDDEN, cssPlain, refusal, revealingSelector, scrubCookies } from "../src/node/browser/guard.ts";
 import { Broker, start } from "../src/node/browser/index.ts";
 import { findFfmpeg, readMeta, recordingsDir, VideoSink } from "../src/node/browser/record.ts";
 import { TAKING_OVER } from "../src/node/browser/broker.ts";
@@ -35,6 +35,46 @@ test("the proxy lets through only the commands agent-browser sends", () => {
   expect(refusal(own, { method: "Target.detachFromTarget", params: { sessionId: "mine" } })).toBe("No session with given id");
   expect(refusal(own, { method: "Target.detachFromTarget", params: { targetId: "T" } })).toContain("by targetId is refused");
   expect(AGENT_BROWSER_METHODS.size).toBe(78);
+  // The bot's saved sign-ins are in every session: their cookies aren't read back, sealed or not.
+  for (const method of ["Network.getCookies", "Network.getAllCookies"]) {
+    expect(refusal(plain, { method })).toContain("saved sign-ins");
+    expect(refusal({ ...plain, sealed: () => true }, { method })).toContain("saved sign-ins");
+  }
+  expect(refusal(plain, { method: "Network.setCookies", params: { cookies: [] } })).toBeUndefined();
+});
+
+test("the cookies a network event carries are hidden from the driver; the rest of it stays", () => {
+  const S = "s3cret-c00kie";
+  const sent = {
+    method: "Network.requestWillBeSentExtraInfo",
+    sessionId: "drv",
+    params: {
+      requestId: "1",
+      associatedCookies: [{ blockedReasons: [], cookie: { name: "sid", value: S, domain: "a.example", httpOnly: true } }],
+      headers: { Cookie: `sid=${S}`, accept: "text/html" },
+      headersText: `GET / HTTP/1.1\r\ncookie: sid=${S}\r\nHost: a.example\r\n`,
+    },
+  };
+  const out = scrubCookies(sent) as typeof sent;
+  expect(JSON.stringify(out)).not.toContain(S);
+  expect(out.params.associatedCookies[0]!.cookie).toEqual({ name: "sid", value: COOKIE_HIDDEN, domain: "a.example", httpOnly: true });
+  expect(out.params.headers).toEqual({ Cookie: COOKIE_HIDDEN, accept: "text/html" });
+  expect(out.params.headersText).toContain("Host: a.example");
+  expect(sent.params.headers.Cookie).toBe(`sid=${S}`);
+  const back = {
+    method: "Network.responseReceivedExtraInfo",
+    params: { headers: { "Set-Cookie": `sid=${S}; HttpOnly` }, blockedCookies: [{ blockedReasons: ["x"], cookieLine: `sid=${S}`, cookie: { name: "sid", value: S } }], headersText: `HTTP/1.1 200\nSet-Cookie: sid=${S}\n` },
+  };
+  expect(JSON.stringify(scrubCookies(back))).not.toContain(S);
+  const paused = { method: "Fetch.requestPaused", params: { request: { headers: { Cookie: `a=${S}` } }, responseHeaders: [{ name: "set-cookie", value: `a=${S}` }, { name: "x", value: "y" }] } };
+  const p = scrubCookies(paused) as typeof paused;
+  expect(JSON.stringify(p)).not.toContain(S);
+  expect(p.params.responseHeaders[1]).toEqual({ name: "x", value: "y" });
+  // Anything else goes as it came, the same message.
+  const other = { method: "Page.frameNavigated", params: { frame: { url: `https://a.example/?c=${S}` } } };
+  expect(scrubCookies(other)).toBe(other);
+  const plainNet = { method: "Network.requestWillBeSent", params: { request: { headers: { accept: "x" } } } };
+  expect(scrubCookies(plainNet)).toBe(plainNet);
 });
 
 test("a session that filled a login keeps a narrower list, and its selectors may not test a field's state", () => {
@@ -149,7 +189,9 @@ test("the agent's driver reaches its browser through the proxy, and waits while 
   const browser = fakeBrowser();
   const { link, local } = nodeWith(async () => ({ cdp: new Cdp(browser) }));
   const started = (await local.call("session_start", { purpose: "look" }, "t1")) as { sessionId: string; cdp: string };
-  expect(link.calls[0]).toMatchObject({ op: "browser_session", args: { threadId: "t1", state: "live", control: "agent", purpose: "look" } });
+  // The bot's saved sign-ins first (none here: the workspace answers nothing), then the session's report.
+  expect(link.calls[0]!.op).toBe("browser_signins_get");
+  expect(link.calls[1]).toMatchObject({ op: "browser_session", args: { threadId: "t1", state: "live", control: "agent", purpose: "look" } });
   const d = await driver(started.cdp);
   // Under the proxy's own id, answered under the driver's.
   expect(await d.call(41, "Page.navigate", { url: "https://example.com" }, "driver-s")).toEqual({ id: 41, result: { echo: "Page.navigate" } });
@@ -549,8 +591,8 @@ test("an agent's request_takeover reaches the hub after its session, and the ses
   const started = (await local.call("session_start", { purpose: "sign up" }, "t9")) as { sessionId: string };
   const asked = await broker.call("t9", { id: "2", cwd: "/", call: { op: "request_takeover", reason: "Solve the captcha" } as never });
   expect(String(asked.message)).toStartWith("Asked: it shows under waiting on you.");
-  expect(link.calls.map((c) => c.op)).toEqual(["browser_session", "browser_takeover"]);
-  expect(link.calls[1]!.args).toEqual({ sessionId: started.sessionId, reason: "Solve the captcha" });
+  expect(link.calls.map((c) => c.op)).toEqual(["browser_signins_get", "browser_session", "browser_takeover"]);
+  expect(link.calls[2]!.args).toEqual({ sessionId: started.sessionId, reason: "Solve the captcha" });
   expect(broker.live("t9")!.idleFor(Date.now() + 3_600_000)).toBe(0);
   // Not a browser's: the desktop tool.
   await expect(broker.call("t9", { id: "3", cwd: "/", call: { op: "desktop", action: "screenshot" } as never })).rejects.toThrow("The desktop tool drives desktop sessions, not browsers.");

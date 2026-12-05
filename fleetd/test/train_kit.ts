@@ -2,7 +2,7 @@
 // it rebases a PR's branch, merges heads into a batch branch, serves diffs, and
 // runs CI (red iff the head has a file FAIL). An author's clone pushes to it, and a fake host stands in for tasks,
 // workstreams, events and wakes. Never GitHub itself.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HubDb } from "../src/hub/store/db.ts";
 import type { GhOut, GhRunner } from "../src/hub/train/gh.ts";
@@ -37,6 +37,43 @@ export function git(cwd: string, args: string[]): string {
   const out = gitOut(cwd, args);
   if (out === undefined) throw new Error(`git ${args.join(" ")} failed in ${cwd}`);
   return out;
+}
+
+/** A ref's sha as git keeps it in a repo's files: its loose ref file, else its line in packed-refs; undefined when
+ * neither has it (a reftable repo's too: the caller asks git). The train asks for heads on every poll, and a
+ * `git rev-parse` process each was most of a test's time (3,500 in one CI-timeout test). */
+function refSha(gitDir: string, ref: string): string | undefined {
+  try {
+    const loose = readFileSync(join(gitDir, ref), "utf8").trim();
+    if (/^[0-9a-f]{40}$/.test(loose)) return loose;
+  } catch {
+    // No loose file (or a directory of refs below it): packed-refs, if any, has it.
+  }
+  let packed: string;
+  try {
+    packed = readFileSync(join(gitDir, "packed-refs"), "utf8");
+  } catch {
+    return undefined;
+  }
+  for (const line of packed.split("\n")) {
+    const [sha, name] = line.split(" ");
+    if (name === ref && sha !== undefined && /^[0-9a-f]{40}$/.test(sha)) return sha;
+  }
+  return undefined;
+}
+
+const held = new Map<string, boolean>();
+
+/** Whether commit `sha` in `gitDir` holds `path`, asked of git once per commit and path once the commit is there: a
+ * commit's files never change, and the train asks a CI stand-in about each head on every poll (2,000 `git cat-file`
+ * processes in one batch test). A ref (main) is asked each time. */
+export function commitHas(gitDir: string, sha: string, path: string): boolean {
+  const key = `${gitDir}\u0000${sha}\u0000${path}`;
+  const known = held.get(key);
+  if (known !== undefined) return known;
+  const has = gitOut(gitDir, ["cat-file", "-e", `${sha}:${path}`]) !== undefined;
+  if (/^[0-9a-f]{40}$/.test(sha) && (has || gitOut(gitDir, ["cat-file", "-e", `${sha}^{commit}`]) !== undefined)) held.set(key, has);
+  return has;
 }
 
 export type FakePull = {
@@ -140,7 +177,7 @@ export class FakeGh implements GhRunner {
   ) {}
 
   headOf(branch: string): string | undefined {
-    return gitOut(this.origin, ["rev-parse", `refs/heads/${branch}`]);
+    return refSha(this.origin, `refs/heads/${branch}`) ?? (existsSync(join(this.origin, "reftable")) ? gitOut(this.origin, ["rev-parse", `refs/heads/${branch}`]) : undefined);
   }
 
   pullJson(n: number, p: FakePull): Record<string, unknown> {
@@ -175,8 +212,17 @@ export class FakeGh implements GhRunner {
     return [...runs, ...again];
   }
 
+  private mainLog: { head: string; shas: Set<string> } | undefined;
+
+  /** main's commits, read again only once main moved: a status read asks on every poll. */
+  private mainCommits(): Set<string> {
+    const head = this.headOf("main") ?? "";
+    if (this.mainLog?.head !== head) this.mainLog = { head, shas: new Set(git(this.origin, ["log", "--format=%H", "main"]).split("\n")) };
+    return this.mainLog.shas;
+  }
+
   private red(sha: string): boolean {
-    return gitOut(this.origin, ["cat-file", "-e", `${sha}:FAIL`]) !== undefined;
+    return commitHas(this.origin, sha, "FAIL");
   }
 
   /** `git merge-tree` of `ours` and `theirs` as a commit with `parents`: undefined on a conflict. */
@@ -550,7 +596,7 @@ export class FakeGh implements GhRunner {
     }
     if (a === "commits" && c === "status") {
       const own = this.statuses.filter(([s]) => s === b).map(([, context, state]) => ({ context, state }));
-      const onMain = this.mainProvider.length > 0 && git(this.origin, ["log", "--format=%H", "main"]).split("\n").includes(b!);
+      const onMain = this.mainProvider.length > 0 && this.mainCommits().has(b!);
       const theirs = [...(this.provider?.(b!) ?? []), ...(onMain ? this.mainProvider : [])].map(([context, state]) => ({ context, state, target_url: `https://ci.example.invalid/${context}` }));
       return ok({ statuses: [...own, ...theirs] });
     }

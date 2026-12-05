@@ -193,6 +193,7 @@ export const LEFT_OUT: Record<string, string> = {
   app_builds: "the phone app each device key last reported: it says so again when it links to the new workspace",
   artifact_seen: "the version of each report an agent last read: it reads the newest again before it publishes",
   attachment_uploads: "uploads that hadn't finished; their pieces stay behind too",
+  browser_signins: "the bots' saved browser sign-ins, sealed under the old workspace's vault key: each bot's browser signs in again",
   enroll_tokens: "open join codes for machines",
   hosted_removed: "which bots were told, once, that fleetd removed hosted sandboxes and local VMs",
   node_keys: "the machines' keys: each machine joins again",

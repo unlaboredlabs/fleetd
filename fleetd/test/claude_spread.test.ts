@@ -29,8 +29,10 @@ const ENV = { FLEETD_HOME: join(tmp, "fleetd"), HOME: join(tmp, "home") };
 const before = Object.fromEntries(Object.keys(ENV).map((k) => [k, process.env[k]]));
 Object.assign(process.env, ENV);
 mkdirSync(ENV.HOME, { recursive: true });
-// A gateway, as a company's might be: nothing here dials it.
-const ENDPOINT = "http://100.100.1.1:8317";
+// A gateway, as a company's might be, on loopback with no model list: the key's trial before it is saved (the
+// endpoint's model list) gets its 404 at once, which is no refusal, rather than waiting out a dial nothing answers.
+const gateway = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("not found", { status: 404 }) });
+const ENDPOINT = `http://127.0.0.1:${gateway.port}`;
 
 const cleanups: (() => unknown)[] = [];
 afterAll(async () => {
@@ -40,6 +42,7 @@ afterAll(async () => {
     else process.env[k] = v;
   }
   rmSync(tmp, { recursive: true, force: true });
+  await gateway.stop(true);
 });
 
 async function until<T>(what: string, f: () => T | undefined | Promise<T | undefined>, ms = 60_000): Promise<T> {

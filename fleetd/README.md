@@ -8,11 +8,12 @@ cd fleetd
 bun install                # tsc-rs and Bun's types, pinned in bun.lock
 bun run gen                # src/gen/migrations.ts, the docs pages generated from the code, the app's setup steps
 bun run typecheck          # tsc-rs -p tsconfig.json
-bun test
+bun run test               # every test file, one worker per core, slowest files first (test/timings.json)
+bun run test:shard 1/3     # a third of them on 4 workers, as each of CI's `fleetd tests` runners does (1/3, 2/3, 3/3)
 bun run compile            # dist/fleetd, one binary: fleetd hub start, fleetd node …, every other command
 bun run smoke              # the binary end to end: version, hub start on a fresh home, /healthz, SIGTERM
 bun run blackbox           # the binary as a user runs it (test/blackbox): closed pipes, homes, the installer, restarts
-bun run check              # gen:check, typecheck, test, compile and smoke, as CI's `fleetd` job runs them
+bun run check              # gen:check, typecheck, test, compile and smoke, as CI's `fleetd` jobs run them
 bun src/main.ts hub start --home "$TMPDIR/hub" --listen 127.0.0.1:4795   # from source
 ```
 
@@ -69,7 +70,7 @@ Never point it at the live hub's home or database: tests and runs use a fresh `-
 - The CLI (`src/cli/`) loads each command with a dynamic import, and `bun run compile` builds with `--bytecode` (so
   `src/main.ts` has no top-level await): `fleetd version` starts in 4.4 ms against 9.3 ms for the eager, parsed
   binary; an empty compiled Bun binary takes 1.4 ms (`bun scripts/startup.ts <binary>`).
-- `test/cli/golden.test.ts` runs the CLI on fixed inputs, the hub ones against a hub on a scratch home, and compares
+- `test/cli/golden.test.ts` runs the CLI on fixed inputs (`golden_hub.test.ts` the hub ones, against a hub on a scratch home) and compares
   each with `test/cli/fixtures/`, recorded with `RECORD=1`. Every call gets a scratch `FLEETD_HOME`, `HOME` and hub URL.
 - `fleetd build-slot` takes flock(2) locks (through bun:ffi), so builds started by any fleetd on the machine wait for
   each other.

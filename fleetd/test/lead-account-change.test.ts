@@ -21,6 +21,7 @@ import { isoMs } from "../src/hub/store/time.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
 import { RUNNER_ID } from "../src/shared/sandbox.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { quickWakes } from "./quick_wakes.ts";
 
 const ADMIN = caller("admin", true, { personId: "p_ada", name: "Ada" });
 
@@ -32,6 +33,7 @@ afterEach(() => {
 function withLead(r: ProjectRef) {
   const t = testHub();
   cleanups.push(t.done);
+  quickWakes(t.hub);
   const at = isoMs(t.hub.clock.now());
   t.hub.db.conn.query("INSERT INTO machines (machine_id, data) VALUES (?, ?)").run(r.machineId, JSON.stringify({ machineId: r.machineId, name: r.machineId, status: "online", lastSeenAt: at }));
   const launches: string[] = [];
