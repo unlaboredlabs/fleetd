@@ -4637,6 +4637,10 @@
           "$ref": "#/$defs/VaultImportCard",
           "description": "A system line with an import card: a lead proposed importing items from 1Password into the vault\n(`vault_import_propose`); the person answers with `vault_import`."
         },
+        "waitingOn": {
+          "$ref": "#/$defs/MachineId",
+          "description": "A person's message the lead's machine may already have, still without word of it a day after it was sent: the\nmachine it waits on to come back online. Gone once it is delivered."
+        },
         "worktreesKept": {
           "$ref": "#/$defs/WorktreesKept",
           "description": "A system line \"Cleanup kept 6 worktrees with unsaved work\": the worktrees one nightly cleanup kept for work only\nthey hold."
@@ -8986,6 +8990,11 @@
         {
           "const": "write.expired",
           "description": "A queued write outlived its TTL and was dropped.",
+          "type": "string"
+        },
+        {
+          "const": "write.waiting",
+          "description": "A queued write the machine may already have outlived its TTL: it waits for the machine to come back, never dropped.",
           "type": "string"
         },
         {

@@ -129,6 +129,7 @@ export function serialize(m: ChatMessage): string {
     "vaultImport",
     "nudge",
     "about",
+    "waitingOn",
   ];
   for (const k of rest) if (m[k] !== undefined && m[k] !== null) o[k] = m[k];
   return JSON.stringify(o);

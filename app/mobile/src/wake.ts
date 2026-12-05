@@ -5,7 +5,7 @@
 // Status's blocked reason); whether this turn began with a start and has no reply yet is held
 // here, one record for the app, so the thread's row, the turn line and every list's bot agree. Pure, so it is
 // unit-tested.
-import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, replied, START_STALE_MS, startOf, waitingFor, wakeOf, type Wake, type WakeIn } from "./desktop";
+import { askedAt, chatWake, ColdTurns, endedAt, followUpUntil, heldWords, leadWaitingFor, replied, START_STALE_MS, startOf, waitingFor, wakeOf, type Wake, type WakeIn } from "./desktop";
 import type { Key, State } from "./store";
 import { leadActivityOf, leadActivitySinceOf } from "./turn";
 
@@ -45,7 +45,7 @@ const waitIn = (s: WaitState, key: Key, writing: boolean, nowMs: number): WakeIn
   // Off the hub, whether the lead started can't be known: only a start already seen shows.
   const waiting = s.hub?.phase === "live" && waitingFor(messages, sending);
   const newest = messages?.findLast((m) => m.author === "human" || m.author === "lead");
-  const leadWaiting = newest?.author === "human" ? s.chats?.[key]?.leadWaiting?.[newest.messageId] : undefined;
+  const leadWaiting = newest?.author === "human" ? leadWaitingFor(newest, s.chats?.[key]?.leadWaiting?.[newest.messageId]) : undefined;
   const stale = asked !== undefined && nowMs + (s.skewMs ?? 0) - asked >= START_STALE_MS;
   const ended = endedAt(chat?.leadIdleAt, s.turnEnded?.[key]);
   // A quiet turn on your message: the hub asks the lead again, due until FOLLOW_UP_MS on the hub's clock.

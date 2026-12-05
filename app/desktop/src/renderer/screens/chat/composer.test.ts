@@ -91,6 +91,8 @@ describe("receipts", () => {
 
   it("leave why the lead can't take it yet to the bot in the reply's place: the receipt says it is sent", () => {
     expect(receiptFor(m({ delivery: "queued" }), true)).toEqual({ kind: "quiet", line: "sent; the lead takes it when it’s free" });
+    // One its machine may already have, a day on: what it waits on.
+    expect(receiptFor(m({ delivery: "queued", waitingOn: "devbox" }), true)).toEqual({ kind: "quiet", line: "sent; it waits for devbox to come back online" });
   });
 
   it("tell a cut-off link, no answer, no hub and a refusal apart, each with its way out", () => {

@@ -181,6 +181,11 @@
           "type": "string"
         },
         {
+          "const": "write.waiting",
+          "description": "A queued write the machine may already have outlived its TTL: it waits for the machine to come back, never dropped.",
+          "type": "string"
+        },
+        {
           "const": "workstream.running",
           "description": "The brief was set and the work started.",
           "type": "string"

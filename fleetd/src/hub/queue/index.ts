@@ -75,6 +75,8 @@ type Row = {
   steer_id: string | null;
   /** When it was last handed to the node: from then on the node may have it, so it never expires undelivered. */
   sent_ms: number | null;
+  /** When such a write passed its TTL, and `write.waiting` said it waits for its machine to come back online. */
+  overdue_ms: number | null;
 };
 
 const optsOf = (r: Row): SendOpts => ({
@@ -107,6 +109,8 @@ function within<T>(ms: number, p: Promise<T>): Promise<T | typeof TIMED_OUT> {
 }
 
 export type SteerExpired = (steer: string, reason: "ttl" | "refused") => void;
+/** A queued steer the node may have passed its TTL: it waits for `machineId` to come back online. */
+export type SteerWaiting = (steer: string, machineId: string) => void;
 
 export class WriteQueue {
   /** Rows a flusher is sending right now; the expiry timer leaves them to it. */
@@ -119,6 +123,8 @@ export class WriteQueue {
   private expiryWake: (() => void) | undefined;
   /** Told when a queued steer expires or is refused, so its receipt says so. */
   private steerExpired: SteerExpired | undefined;
+  /** Told when a queued steer the node may have passed its TTL, so its receipt says what it waits on. */
+  private steerWaiting: SteerWaiting | undefined;
 
   constructor(
     private readonly hub: Hub,
@@ -134,6 +140,10 @@ export class WriteQueue {
 
   onSteerExpired(fn: SteerExpired): void {
     this.steerExpired = fn;
+  }
+
+  onSteerWaiting(fn: SteerWaiting): void {
+    this.steerWaiting = fn;
   }
 
   /** Resumes delivery of writes queued before a restart and starts the expiry timer. */
@@ -289,6 +299,28 @@ export class WriteQueue {
     });
   }
 
+  /**
+   * A write the node may have passed its TTL: it never expires (the node may have it), so the person is told, once, that
+   * it waits for its machine to come back online. `write.delivered` (or `write.expired`, refused) still ends it.
+   */
+  private overdue(row: Row): void {
+    this.hub.db.transaction(() => {
+      const now = this.now();
+      const marked = this.hub.db.conn
+        .query("UPDATE queued_writes SET overdue_ms = ? WHERE write_id = ? AND overdue_ms IS NULL AND sent_ms IS NOT NULL")
+        .run(now, row.write_id);
+      if (marked.changes === 0) return;
+      const [t, m] = [row.thread_id, row.machine_id];
+      const data: Record<string, unknown> = { ...this.fields(row) };
+      if (row.steer_id !== null) {
+        data.steerId = row.steer_id;
+        this.steerWaiting?.(row.steer_id, m);
+      }
+      const summary = `Queued message to thread ${t} on ${m} waits for ${m} to come back online after ${ago(now - row.queued_ms)}`;
+      this.emit({ at: isoMs(now), type: "write.waiting", machineId: m, threadId: t, summary, data });
+    });
+  }
+
   private startFlusher(machineId: string): void {
     if (this.flushers.has(machineId) || this.stopped.signal.aborted) return;
     this.flushers.add(machineId);
@@ -364,7 +396,8 @@ export class WriteQueue {
 
   /**
    * Expires rows as their TTL passes, so a write to a machine that stays away is reported on time. One handed to the node
-   * before never expires here: the node may have it, and says so when it is sent again.
+   * before never expires here: the node may have it, and says so when it is sent again. Past its TTL it is reported as
+   * waiting for its machine instead (`overdue`).
    */
   private async expiryLoop(): Promise<void> {
     const signal = this.stopped.signal;
@@ -375,8 +408,15 @@ export class WriteQueue {
         this.expired(row, "ttl");
         this.changed(row.machine_id);
       }
+      for (const row of this.hub.db.all<Row>(
+        "SELECT * FROM queued_writes WHERE expires_ms <= ? AND sent_ms IS NOT NULL AND overdue_ms IS NULL ORDER BY write_id",
+        [now],
+      )) {
+        this.overdue(row);
+      }
+      // Every row not yet expired or reported overdue: one unsent now may be handed over before its TTL passes.
       const next = this.hub.db.conn
-        .query<{ next: number | null }, [number]>("SELECT MIN(expires_ms) AS next FROM queued_writes WHERE expires_ms > ? AND sent_ms IS NULL")
+        .query<{ next: number | null }, [number]>("SELECT MIN(expires_ms) AS next FROM queued_writes WHERE expires_ms > ? AND overdue_ms IS NULL")
         .get(now)?.next;
       await new Promise<void>((resolve) => {
         this.expiryWake = resolve;
