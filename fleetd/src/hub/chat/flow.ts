@@ -977,7 +977,7 @@ async function onEvent(hub: Hub, event: HubEvent): Promise<void> {
   }
 }
 
-/** A lead run's end or other move: its message lands, an unanswered message is asked for, an end's tags settle. */
+/** A lead run's end or other move: its message lands, an unanswered message is asked for, the reply that closed an order is stamped. */
 async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent): Promise<void> {
   const read = await mirror(hub, r, thread);
   // A person's message the turn left with no reply asks the lead once, with every reply it made landed first; not
