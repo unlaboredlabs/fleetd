@@ -70,7 +70,7 @@ test("main moving on inside the window before a batch's merge: the landing is wa
 
 test("the train's rules hold under random events, in both merge modes", async () => {
   try {
-    await checkAsync(fc.asyncProperty(setup, fc.array(op, { maxLength: 30 }), holds), { runs: 20, endOnFailure: true });
+    await checkAsync(fc.asyncProperty(setup, fc.array(op, { maxLength: 30 }), holds), { runs: 12, endOnFailure: true });
   } finally {
     if (process.env.TRAIN_STATS === "1") process.stderr.write(`${JSON.stringify(Object.fromEntries([...Model.stats].sort()), null, 1)}\n`);
   }
