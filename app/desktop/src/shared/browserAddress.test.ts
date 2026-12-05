@@ -2,13 +2,16 @@ import { expect, test } from "vitest";
 import { choiceOf, nowLine, proxyUrlProblem } from "./browserAddress";
 
 test("a pasted proxy URL: http, https or socks5, a host and a port, credentials optional, nothing after the port", () => {
-  for (const ok of ["http://user:pa%40ss@proxy.example.com:8080", "https://proxy.example.com:443/", "http://proxy.example.com:80", "socks5://u:p@10.0.0.1:1080", " http://p.example:3128 "]) {
+  for (const ok of ["http://user:pa%40ss@proxy.example.com:8080", "https://proxy.example.com:443/", "https://proxy.example.com", "http://proxy.example.com:443", "socks5://u:p@10.0.0.1:1080", " http://p.example:3128 ", "http://p.example:65535"]) {
     expect(proxyUrlProblem(ok), ok).toBeUndefined();
   }
   expect(proxyUrlProblem("")).toBe("Paste the proxy's URL.");
   expect(proxyUrlProblem("proxy.example.com:8080")).toContain("starts with http://");
   expect(proxyUrlProblem("ftp://proxy.example.com:21")).toContain("starts with http://");
-  expect(proxyUrlProblem("http://proxy.example.com")).toBeUndefined(); // its default port, 80
+  // fleetd's computers reach a proxy only on 443 or 1024 to 65535: http's default port, 80, isn't one.
+  for (const port of ["http://proxy.example.com", "http://proxy.example.com:80", "socks5://proxy.example.com:1023", "https://proxy.example.com:22"]) {
+    expect(proxyUrlProblem(port), port).toBe("fleetd reaches a proxy on port 443 or 1024 to 65535: paste its URL with one, as http://user:password@host:port.");
+  }
   expect(proxyUrlProblem("socks5://proxy.example.com")).toContain("names no port");
   expect(proxyUrlProblem("http://proxy.example.com:8080/path")).toContain("no path");
   expect(proxyUrlProblem("http://:secret@proxy.example.com:8080")).toContain("no user name");

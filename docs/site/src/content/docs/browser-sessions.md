@@ -183,8 +183,8 @@ admins can change this in **Settings › Workspace › Browser address**:
   no port opens on it. It only reaches public internet addresses, never your own network. While it's offline,
   browser sessions don't start and say why. They never fall back to fleetd's computers' own addresses.
 - **My own proxy**: browsers go out through a proxy you paste, as `http://`, `https://` or `socks5://` with its
-  user name and password. It's sealed on your device for the workspace, like a vault value, and nobody sees its
-  password again.
+  user name and password, and its port: 443, or 1024 to 65535 (fleetd's computers reach no other). It's sealed on
+  your device for the workspace, like a vault value, and nobody sees its password again.
 
 The page shows the address sites see now. A change applies to each new connection, in sessions already running
 too. A session that was running when you turned it off can't go out any more, so start a new one.

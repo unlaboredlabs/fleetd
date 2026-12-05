@@ -15,6 +15,11 @@ export type EgressChoice = (typeof EGRESS_CHOICES)[number]["value"];
 /** The schemes a pasted proxy may have: what the workspace speaks to one with. */
 export const PROXY_SCHEMES = ["http", "https", "socks5"] as const;
 
+/** fleetd's computers reach a pasted proxy only on 443 or an unprivileged port (the cloud's hosts let no other TCP
+ * out); the cloud refuses the rest when the setting is saved, in these words. */
+export const proxyPortReached = (port: number): boolean => port === 443 || (port >= 1024 && port <= 65535);
+export const PROXY_PORT_WORDS = "fleetd reaches a proxy on port 443 or 1024 to 65535: paste its URL with one, as http://user:password@host:port.";
+
 /** Why `text` isn't a proxy URL the workspace can use, in plain words; undefined when it is. Never echoes it. */
 export function proxyUrlProblem(text: string): string | undefined {
   const t = text.trim();
@@ -31,6 +36,7 @@ export function proxyUrlProblem(text: string): string | undefined {
   if (url.hostname === "") return "The proxy's URL names no host.";
   // An http or https URL's default port (80, 443) reads as none: only socks5 has no default.
   if (url.port === "" && scheme === "socks5") return "The proxy's URL names no port: add it after the host, like :1080.";
+  if (!proxyPortReached(Number(url.port || (scheme === "https" ? 443 : 80)))) return PROXY_PORT_WORDS;
   if ((url.pathname !== "" && url.pathname !== "/") || url.search !== "" || url.hash !== "") return "The proxy's URL is only its address: no path after the port.";
   if (url.username === "" && url.password !== "") return "The proxy's URL has a password but no user name.";
   return undefined;
