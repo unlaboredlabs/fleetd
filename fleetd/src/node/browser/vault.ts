@@ -8,7 +8,7 @@
 import type { AddressSecret, CardSecret, VaultFillPlain } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
-import { type Card, hostOf } from "./logins.ts";
+import { type Card, hostOf, overHttps } from "./logins.ts";
 import type { Session } from "./session.ts";
 
 /** Hosting suffixes whose subdomains belong to different people: a site on one matches only as its whole host
@@ -38,10 +38,11 @@ export function onSite(host: string, site: string): boolean {
   return under(h, s);
 }
 
-/** Whether the document at `url` is on one of `sites`. */
+/** Whether the document at `url` is on one of `sites`, over https: the hub fills only over https (calls.ts
+ * `pageHost`), and the node checks it again when it types, as a page can drop to http after it asked. */
 export const onSites = (url: string, sites: string[]) => {
   const host = hostOf(url);
-  return host !== undefined && sites.some((s) => onSite(host, s));
+  return overHttps(url) && host !== undefined && sites.some((s) => onSite(host, s));
 };
 
 /** How a vault value is named where it's masked: `vault:Amazon/password`. */

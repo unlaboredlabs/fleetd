@@ -12,7 +12,7 @@
 import { ToolError } from "../../shared/errors.ts";
 import { FOCUS, HIDE, pageUrl, scrubbed, seal } from "./credentials.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
-import { type Card, hostOf } from "./logins.ts";
+import { type Card, hostOf, overHttps } from "./logins.ts";
 import { PAUSED, type Session } from "./session.ts";
 import { openCard } from "./vault.ts";
 
@@ -175,6 +175,7 @@ async function fillClaimed(broker: Broker, session: Session, domain: string, ref
   const page = (await pageUrl(session)) ?? "";
   const host = hostOf(page) ?? "";
   if (!onDomain(host, domain)) throw notTyped(`the page is on ${host || "no website"}, not the approved shop's ${domain}`);
+  if (!overHttps(page)) throw notTyped("the page isn't https: fleetd types a card only over https");
   let card: Card;
   // How the card's details are masked: `***vault:card/number***`, or by the 1Password reference.
   const masked = reference.startsWith("vault:") ? "vault:card/" : `${reference} `;
@@ -206,7 +207,7 @@ async function typeCard(broker: Broker, session: Session, domain: string, card: 
   seal(broker, session, `${masked}number`, card.number);
   const allowed = (url: string) => {
     const h = hostOf(url);
-    return h !== undefined && (onDomain(h, domain) || paymentFrame(h, broker.extraPaymentFrames));
+    return h !== undefined && overHttps(url) && (onDomain(h, domain) || paymentFrame(h, broker.extraPaymentFrames));
   };
   try {
     return await fillCard(session, card, allowed);

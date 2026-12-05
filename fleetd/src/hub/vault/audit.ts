@@ -137,6 +137,19 @@ export class VaultAudit {
       .filter((x): x is { site: string; field: string } => typeof x.site === "string" && typeof x.field === "string");
   }
 
+  /** The logins browser session `sessionId` filled a username or password from, on which site, when: newest first. */
+  loginItemsIn(sessionId: string): { itemId: string; site: string; atMs: number }[] {
+    return this.db
+      .query<{ item_id: unknown; site: unknown; at_ms: unknown }, [string]>(
+        `SELECT item_id, json_extract(data, '$.site') AS site, MAX(at_ms) AS at_ms FROM vault_audit
+           WHERE action = 'fill' AND outcome IN ('pending', 'ok') AND json_extract(data, '$.sessionId') = ?
+           AND json_extract(data, '$.fields[0]') IN ('username', 'password')
+           GROUP BY item_id, site ORDER BY MAX(at_ms) DESC`,
+      )
+      .all(sessionId)
+      .flatMap((x) => (typeof x.item_id === "string" && typeof x.site === "string" && typeof x.at_ms === "number" ? [{ itemId: x.item_id, site: x.site, atMs: x.at_ms }] : []));
+  }
+
   /** Refusals one browser session drew in the last ten minutes. */
   refusalsIn(sessionId: string, now: number): number {
     return (

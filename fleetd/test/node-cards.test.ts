@@ -7,7 +7,7 @@ import { cardLabel, paymentFrame, secretForms, selectValues, valueFor } from "..
 import type { Card } from "../src/node/browser/onepassword.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
-import { chrome, driver, eventually, fakeVault, forms, rig, THREAD } from "./browser_rig.ts";
+import { chrome, driver, eventually, fakeVault, forms, rig, testTls, THREAD } from "./browser_rig.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -46,6 +46,7 @@ function checkout() {
   let port = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
+    tls: testTls(),
     port: 0,
     async fetch(req): Promise<Response> {
       const path = new URL(req.url).pathname;
@@ -82,13 +83,13 @@ for (const f of [passport, code]) f.addEventListener('input', () => fetch('/type
       }
       if (path === "/form") {
         return html(`<html><head><title>Visa form</title></head><body><h1>Visa application</h1>
-<iframe id=decoy src='http://localhost:${port}/passport'></iframe>
+<iframe id=decoy src='https://localhost:${port}/passport'></iframe>
 <iframe id=own src='/passport'></iframe><script>let ready = 0;
 addEventListener('message', (e) => { if (e.data && e.data.ready && ++ready === 2) document.title = 'Form ready'; });</script></body></html>`);
       }
       return html(`<html><head><title>Checkout</title></head><body><h1>Hotel Devbox</h1><p>Total 129.90 EUR</p>
 <label>Name on card <input id=holder name=holder autocomplete=cc-name></label>
-<iframe id=card src='http://localhost:${port}/card' style='width:420px;height:120px'></iframe>
+<iframe id=card src='https://localhost:${port}/card' style='width:420px;height:120px'></iframe>
 <button id=pay style='display:block;width:200px;height:40px'>Pay 129.90 EUR</button>
 <script>
 document.getElementById('pay').onclick = () => document.getElementById('card').contentWindow.postMessage({ pay: document.getElementById('holder').value }, '*');
@@ -100,7 +101,7 @@ addEventListener('message', (e) => {
   });
   port = server.port ?? 0;
   cleanups.push(() => void server.stop(true));
-  return { site: `http://127.0.0.1:${port}`, charges, typed };
+  return { site: `https://127.0.0.1:${port}`, charges, typed };
 }
 
 const purchase = (domain: string) => ({

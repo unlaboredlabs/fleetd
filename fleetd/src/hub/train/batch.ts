@@ -15,7 +15,7 @@ import { landedBase, restack } from "./restack.ts";
 import { type Fast, isRed, short } from "./rules.ts";
 import type { Between, Train } from "./service.ts";
 import { rerunStale } from "./stale.ts";
-import { watchMerge } from "./watch.ts";
+import { landedUntested, watchMerge } from "./watch.ts";
 
 const BATCH_MAX = 8;
 
@@ -803,8 +803,9 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
   // Batches form only in "Test, then merge": a base moved outside the train since the batch was built on it would get
   // the batch squashed onto it, a tree no CI ran on, where the base doesn't require branches up to date. Every stage of
   // the chain was built on that base, so none lands: its PRs go back in line and form again on the base as it is now.
+  let baseSha: string;
   try {
-    const baseSha = await t.github.branchSha(repo, base);
+    baseSha = await t.github.branchSha(repo, base);
     if (!(await t.github.contains(repo, baseSha, sha))) {
       console.info(`train: ${base} of ${repo} moved to ${short(baseSha)} after batch #${pr}'s CI passed; its PRs form again on it`);
       return { kind: "moved", why: `${BASE_MOVED}${base}` };
@@ -839,7 +840,9 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
       console.info(`train: batch #${pr} refused (HTTP ${out.status}): ${out.message}; each member goes alone`);
       return back({ kind: "refused", why: `GitHub refused batch #${pr} (HTTP ${out.status}): ${out.message}; each of its PRs goes alone` });
     }
-    watchMerge(t, repo, base, out.sha, `https://github.com/${repo}/pull/${pr}`);
+    // A person's merge to the base after the check above lands the batch on it all the same: a tree no CI ran on.
+    const untested = await landedUntested(t, repo, out.sha, baseSha, sha);
+    watchMerge(t, repo, base, out.sha, `https://github.com/${repo}/pull/${pr}`, untested);
     const landed: Landed = { prNumber: pr, mergedSha: out.sha, members: numbers };
     for (const m of merging) await finishBatchMember(t, m.change, landed);
     return undefined;

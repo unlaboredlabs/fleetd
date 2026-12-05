@@ -3,7 +3,8 @@
 // (none: the tests skip), a fake 1Password
 // in place of the SDK helper, and a CDP driver that reaches the browser only through the node's proxy, as an agent's
 // agent-browser does. Never a real vault or a real card.
-import { homedir } from "node:os";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { findChrome, launch } from "../src/node/browser/chrome.ts";
 import { Broker, start } from "../src/node/browser/index.ts";
@@ -20,6 +21,29 @@ export const playwrightDirs = [process.env.PLAYWRIGHT_BROWSERS_PATH, join(homedi
 /** FLEETD_TEST_CHROME (CI's own Chrome), else Playwright's headless shell. */
 export const chrome = process.env.FLEETD_TEST_CHROME || playwrightDirs.map(findChrome).find((c) => c !== undefined);
 export const THREAD = "t-fill";
+
+let certificate: { key: string; cert: string } | undefined;
+/**
+ * A throwaway self-signed certificate for 127.0.0.1 and localhost, made once with openssl, for the test sites'
+ * `Bun.serve({ tls })`: a value is typed only over https (credentials.ts `typingRefusal`). The rig's Chrome takes any
+ * certificate.
+ */
+export function testTls(): { key: string; cert: string } {
+  if (certificate) return certificate;
+  const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "fleetd-tls-"));
+  try {
+    const [key, cert] = [join(dir, "key.pem"), join(dir, "cert.pem")];
+    const made = Bun.spawnSync(
+      ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"],
+      { stderr: "pipe", stdout: "ignore" },
+    );
+    if (made.exitCode !== 0) throw new Error(`openssl made no test certificate: ${made.stderr.toString()}`);
+    certificate = { key: readFileSync(key, "utf8"), cert: readFileSync(cert, "utf8") };
+    return certificate;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 export const TOKEN = "ops_fake-service-account-token-0123456789";
 
 export type Rig = Awaited<ReturnType<typeof rig>>;
@@ -41,7 +65,10 @@ export async function rig(secrets: [string, string][] = [[TOKEN_ENV, TOKEN]], co
     const answer = answers.get(op);
     return answer ? answer(args) : {};
   };
-  const broker = start(t.node, new Broker(t.node, (kept) => launch(chrome!, join(home.dir, "profiles"), true, kept)));
+  const broker = start(t.node, new Broker(t.node, (kept) => launch(chrome!, join(home.dir, "profiles"), true, kept, [
+    // The test sites are https on a self-signed certificate (testTls).
+    "--ignore-certificate-errors",
+  ])));
   const done = async () => {
     await broker.shutdown();
     t.done();

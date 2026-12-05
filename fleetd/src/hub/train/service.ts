@@ -60,7 +60,7 @@ import type { TrainError } from "./tools.ts";
 import { labelBrief, stoppedComment, TRAIN_LABEL, trainLabelled } from "./label.ts";
 import { behind } from "./up_to_date.ts";
 import { repoVerifying, verifying } from "./verify.ts";
-import { fixing, rerunning, watchMerge, watchPass } from "./watch.ts";
+import { fixing, landedUntested, rerunning, watchMerge, watchPass } from "./watch.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
 import { openBlocking } from "../reviews/read.ts";
 import type { HubDb } from "../store/db.ts";
@@ -194,6 +194,10 @@ const CI_CONFIG_TTL_MS = 10 * 60_000;
 const CI_HISTORY = 10;
 /** The error code of a task result's PR that already merged: nothing to enqueue, and nothing to tell the lead. */
 const MERGED = "merged";
+/** What `baseSinceCi` answers for a base that moved past the head since its CI, and for one it doesn't check ("Merge,
+ * then verify", or a repo with no CI): never a sha. */
+const MOVED = "moved";
+const NOT_CHECKED = "";
 /** The `lastError` of a Change whose PR was closed on GitHub. */
 const CLOSED = "was closed";
 const CI_FIRST_WAIT_MS = 2000;
@@ -1684,10 +1688,13 @@ export class Train {
     for (;;) {
       // Read again right before the merge: a `hold` label, a close or a push since its CI started keeps it out.
       if (await this.leftBeforeMerge(merging)) return;
-      if (!noCi && (await this.baseMovedSinceCi(merging, base))) return;
+      const checked = noCi ? NOT_CHECKED : await this.baseSinceCi(merging, base);
+      if (checked === MOVED) return;
       const out = await this.github.merge(repo, inCi.prNumber, headSha, [title, body], method);
       if (out.kind === "merged") {
-        watchMerge(this, repo, base, out.sha, merging.prUrl);
+        // A person's merge to the base after the check above lands it on that merge all the same: a tree no CI ran on.
+        const untested = checked !== NOT_CHECKED && (await landedUntested(this, repo, out.sha, checked, headSha));
+        watchMerge(this, repo, base, out.sha, merging.prUrl, untested);
         await this.finishMerged(merging, out.sha);
         if (noCi) this.tellPerson(merging.projectRef, noCiMerged(merging.prUrl, repo));
         return;
@@ -1769,19 +1776,19 @@ export class Train {
   }
 
   /**
-   * In "Test, then merge": whether `base` moved past the head of `change`, in `merging`, since its CI ran there; then it
-   * goes back in line, its place kept, to be rebased and tested again (take). GitHub refuses such a merge only where the
-   * base requires branches up to date; elsewhere it would squash the head onto the new base, a tree no CI ran on.
-   * "Merge, then verify" lands it as it is, and its base's own CI finds what the two break together. Thrown when GitHub
-   * doesn't answer: no merge unread.
+   * In "Test, then merge": where `base` is, read right before the merge of `change`, in `merging`; MOVED when it moved
+   * past the head since its CI ran there: then it goes back in line, its place kept, to be rebased and tested again
+   * (take). GitHub refuses such a merge only where the base requires branches up to date; elsewhere it would squash the
+   * head onto the new base, a tree no CI ran on. "Merge, then verify" lands it as it is (NOT_CHECKED), and its base's
+   * own CI finds what the two break together. Thrown when GitHub doesn't answer: no merge unread.
    */
-  private async baseMovedSinceCi(change: Change, base: string): Promise<boolean> {
-    if (repoVerifying(this, change.repo, change.projectRef)) return false;
+  private async baseSinceCi(change: Change, base: string): Promise<string> {
+    if (repoVerifying(this, change.repo, change.projectRef)) return NOT_CHECKED;
     const baseSha = await this.github.branchSha(change.repo, base);
-    if (await this.github.contains(change.repo, baseSha, change.headSha)) return false;
+    if (await this.github.contains(change.repo, baseSha, change.headSha)) return baseSha;
     console.info(`train: ${base} of ${change.repo} moved to ${short(baseSha)} after ${change.changeId}'s CI passed; rebasing it again`);
     this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(`${BASE_MOVED}${base}`) }));
-    return true;
+    return MOVED;
   }
 
   /** Changes waiting on something outside the train: a patch id to read, reviews, or the author's next push. */

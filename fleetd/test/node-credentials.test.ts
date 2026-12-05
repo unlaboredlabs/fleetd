@@ -10,7 +10,7 @@ import { sealedRefusal } from "../src/node/browser/guard.ts";
 import { Cache, CredError, expiry, hostOf, originAllowed, RATE_LIMIT_COOLDOWN_MS, type Vault } from "../src/node/browser/onepassword.ts";
 import { Scrub } from "../src/node/browser/record.ts";
 import { Masker } from "../src/node/mask.ts";
-import { chrome, driver, eventually, fakeVault, forms, formValue, rig, THREAD, TOKEN, uploaded } from "./browser_rig.ts";
+import { chrome, driver, eventually, fakeVault, forms, formValue, rig, testTls, THREAD, TOKEN, uploaded } from "./browser_rig.ts";
 import { tempHome } from "./helpers.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -202,6 +202,7 @@ function shop() {
   let port = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
+    tls: testTls(),
     port: 0,
     async fetch(req): Promise<Response> {
       const path = new URL(req.url).pathname;
@@ -217,13 +218,13 @@ function shop() {
         }
         return html("<html><head><title>Verified</title></head><body><h1>Verified</h1></body></html>");
       }
-      if (path === "/elsewhere") return html(signIn(`http://localhost:${port}/login`));
+      if (path === "/elsewhere") return html(signIn(`https://localhost:${port}/login`));
       return html(signIn("/login"));
     },
   });
   port = server.port ?? 0;
   cleanups.push(() => void server.stop(true));
-  return { site: `http://127.0.0.1:${port}`, bodies };
+  return { site: `https://127.0.0.1:${port}`, bodies };
 }
 
 test.skipIf(!chrome)("a login filled from 1Password never reaches the agent, the recording or what the node reports", async () => {
