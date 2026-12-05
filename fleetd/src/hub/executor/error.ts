@@ -10,14 +10,21 @@ export class ExecutorError extends Error {
     readonly kind: "not_connected" | "thread_not_found" | "node_failed",
     readonly machineId: MachineId,
     message: string,
-    readonly extra: { threadId?: ThreadId; operation?: NodeOperation; nodeMessage?: string; fix?: string } = {},
+    readonly extra: {
+      threadId?: ThreadId;
+      operation?: NodeOperation;
+      nodeMessage?: string;
+      fix?: string;
+      /** A not_connected whose request went out before its link dropped: the node may have taken it. */
+      handed?: boolean;
+    } = {},
   ) {
     super(message);
     this.name = "ExecutorError";
   }
 
-  static notConnected(machineId: MachineId): ExecutorError {
-    return new ExecutorError("not_connected", machineId, `machine ${machineId} has no live node link`);
+  static notConnected(machineId: MachineId, handed = false): ExecutorError {
+    return new ExecutorError("not_connected", machineId, `machine ${machineId} has no live node link`, handed ? { handed } : {});
   }
 
   static threadNotFound(machineId: MachineId, threadId: ThreadId): ExecutorError {
