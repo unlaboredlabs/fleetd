@@ -4,7 +4,8 @@
 // MCPs), the person's Devices on it (Devices.tsx), the hubs this phone keeps to switch between and the fleetd account
 // (Cloud.tsx), for an admin Restart Hub and its update, Machines (the machines, the team's providers and what runs where) and
 // Providers (what agents run on: Anthropic, Google; Providers.tsx), on a
-// fleetd cloud team Billing once fleetd's computers are on for it (Billing.tsx), the Vault (screens/vault) on a
+// fleetd cloud team Billing once fleetd's computers are on for it (Billing.tsx) and Browser Address (where its browsers on
+// fleetd's computers go out: BrowserAddress.tsx), the Vault (screens/vault) on a
 // hub that has one, Memory (the person's own, with Import Memory), this phone (its notifications, name and app), fleetd.sh's
 // Privacy Policy, Terms of Service and Support in Safari (App Store 5.1.1(i)) and the Open Source Licences, and Disconnect, which asks first, where it
 // does something the account's Sign Out doesn't (team.ts disconnectShown).
@@ -38,6 +39,7 @@ import { merelyCurrent, UpdateFleetd, useUpdateStatus } from "./UpdateFleetd";
 import { vaultShown } from "./vault/model";
 import { machinesShown } from "../machines";
 import { billingShown, readTeamBilling, type BillingState } from "../billing";
+import { browserAddressShown } from "../browserAddress";
 import { claudeShown } from "../claude";
 import { deleteTeam, deleteTeamShown, disconnectShown } from "../team";
 import { inAppPage, LEGAL_PAGES } from "../accountDelete";
@@ -241,6 +243,7 @@ export function Settings() {
           <ListRow title="Machines" onPress={() => navigation.navigate("Machines")} />
           {claudeShown(state.admin) ? <ListRow title="Providers" onPress={() => navigation.navigate("Providers")} /> : null}
           {billingShown(paired, state.admin, billing) ? <ListRow title="Billing" onPress={() => navigation.navigate("Billing")} /> : null}
+          {browserAddressShown(paired, state.admin) ? <ListRow title="Browser Address" onPress={() => navigation.navigate("BrowserAddress")} /> : null}
         </ListSection>
       ) : null}
       {vaultShown(hub) ? (
