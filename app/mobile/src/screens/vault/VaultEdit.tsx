@@ -137,7 +137,7 @@ export function VaultEdit() {
             {row("password", "Password", { autoCapitalize: "none", secureTextEntry: true, textContentType: "oneTimeCode", autoComplete: "off" })}
           </ListSection>
           <ListSection footer="The setup key or otpauth:// link a site shows for an authenticator app. fleetd makes the codes, and agents fill them in.">
-            {row("totp", "Verification code setup key", { autoCapitalize: "none", secureTextEntry: true, textContentType: "oneTimeCode", autoComplete: "off" })}
+            {row("totp", "Authenticator secret", { autoCapitalize: "none", secureTextEntry: true, textContentType: "oneTimeCode", autoComplete: "off" })}
           </ListSection>
           <ListSection>
             {label("Label")}

@@ -67,6 +67,10 @@ Each bot also picks how the train merges, under **Safety › How it merges**:
 - **Merge, then verify**: each PR merges as soon as its own CI passes on the latest main, up to 4 at a time. If main
   then goes red, fleetd finds the PR that broke it and reverts it.
 
+In **Test, then merge**, a PR someone merges by hand on GitHub just as the train merges can leave main with code no CI
+ran on. The train notices: it watches main's CI on that merge as it does in **Merge, then verify**, and reverts the
+merge that turns it red.
+
 Pick **Merge, then verify** when CI is slow and many PRs land each day. Pick **Test, then merge** when main must never
 be red, even briefly.
 
