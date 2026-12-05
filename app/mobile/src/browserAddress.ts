@@ -3,7 +3,7 @@
 // own machines) or My own proxy (a URL an admin pastes, sealed here to the workspace's key before it leaves the phone).
 // The words and the URL's check are the desktop's (shared/browserAddress.ts); nothing here keeps or shows its password.
 import type { BrowserEgressSetInput, BrowserEgressState } from "../../desktop/src/shared/contracts";
-import { choiceOf, EGRESS_CHOICES, type EgressChoice, proxyUrlProblem } from "../../desktop/src/shared/browserAddress";
+import { choiceOf, EGRESS_CHOICES, type EgressChoice, proxyShown, proxyUrlProblem } from "../../desktop/src/shared/browserAddress";
 import type { HubError } from "../../desktop/src/shared/hub";
 import { ago } from "../../desktop/src/shared/workspaces";
 
@@ -39,7 +39,7 @@ export function proxyChange(url: string, hubBoxKey: string, seal: (value: unknow
 /** The line under the proxy's field: the one kept now, or what to paste. */
 export const proxyLine = (state: BrowserEgressState): string =>
   choiceOf(state) === "proxy" && state.proxy !== undefined
-    ? `Now ${state.proxy.scheme}://${state.proxy.host}:${state.proxy.port}. Paste a new URL to change it.`
+    ? `Now ${proxyShown(state.proxy)}. Paste a new URL to change it.`
     : "http, https or socks5, with its user name and password. It's kept sealed, and nobody sees its password again.";
 
 /** When it was last changed and by whom, as Last Changed says it; undefined when the workspace doesn't say. */

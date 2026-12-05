@@ -7,7 +7,7 @@
 // self-hosted workspace has no such page: its browsers run on its own machines.
 import { useEffect, useState } from "react";
 import type { BrowserEgressState } from "../../../shared/contracts";
-import { choiceOf, EGRESS_CHOICES, type EgressChoice, nowLine, proxyUrlProblem } from "../../../shared/browserAddress";
+import { choiceOf, EGRESS_CHOICES, type EgressChoice, nowLine, proxyShown, proxyUrlProblem } from "../../../shared/browserAddress";
 import { CallError } from "../../src/data/queries";
 import { lacksTool } from "../../src/data/errors";
 import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
@@ -172,7 +172,7 @@ function Body({ state }: { state: BrowserEgressState }) {
             title="Proxy URL"
             line={
               kept === "proxy" && state.proxy !== undefined
-                ? `Now ${state.proxy.scheme}://${state.proxy.host}:${state.proxy.port}. Paste a new URL to change it.`
+                ? `Now ${proxyShown(state.proxy)}. Paste a new URL to change it.`
                 : "http, https or socks5, with its user name and password. It's kept sealed, and nobody sees its password again."
             }
           >

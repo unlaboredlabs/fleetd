@@ -209,6 +209,14 @@ it("seals a pasted proxy URL in main, after checking it, and never sends it thro
   expect(host.querySelector<HTMLInputElement>("input[aria-label='Proxy URL']")?.value).toBe("");
 });
 
+it("shows a kept proxy at an IPv6 address in brackets, so its port doesn't read as part of the address", async () => {
+  // The workspace sends the host bare, as the contract has it.
+  state = { ...state, mode: "proxy", proxy: { scheme: "http", host: "2a02:a46c:fae8:0:3a05:25ff:fe3a:f7bd", port: 28473 } };
+  await render();
+  expect(host.textContent).toContain("Now http://[2a02:a46c:fae8:0:3a05:25ff:fe3a:f7bd]:28473. Paste a new URL to change it.");
+  expect(host.textContent).toContain("Browsers go out through your proxy at [2a02:a46c:fae8:0:3a05:25ff:fe3a:f7bd]:28473.");
+});
+
 it("says so on a workspace without the tools yet", async () => {
   missing = true;
   await render();
