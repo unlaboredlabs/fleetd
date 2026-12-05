@@ -2,6 +2,9 @@
 // The shared fixtures come from kit/shared.ts, every fixtures/<group>/index.ts may extend them and add its own, and
 // every payload is checked against the hub's JSON Schemas. Any problem fails the build before a fixture is replaced;
 // only a crash while the checked files move into place could leave a mix of old and new.
+//
+// `node fixtures/build.ts <name>...` builds only the fixtures named, the same as the whole build makes them (every group
+// still extends the shared ones), and leaves the others' files as they are: the desktop budgets' CI jobs need three.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,6 +17,9 @@ import { loadFixture } from "../src/main/hub/fixture.ts";
 import { buildShared } from "./kit/shared.ts";
 
 const DIR = import.meta.dirname;
+/** The fixtures to build, when named on the command line; otherwise all of them. */
+const only = process.argv.length > 2 ? new Set(process.argv.slice(2)) : undefined;
+const wanted = (name: string) => only === undefined || only.has(name);
 const NOT_GROUPS = new Set(["kit", "recorded"]);
 
 const groups: Array<[string, FixtureGroup]> = [];
@@ -98,15 +104,19 @@ const finish = (f: Fixture) => {
   written.push(`${f.name}${pending}`);
 };
 for (const [group, { fixtures }] of groups) {
+  // A group's fixtures are all named "<group>-<what>", so a group with none of those asked for is never built.
+  if (only !== undefined && ![...only].some((name) => name.startsWith(`${group}-`))) continue;
   for (const f of fixtures?.(base) ?? []) {
     if (!f.name.startsWith(`${group}-`)) throw new Error(`fixtures/${group}: "${f.name}" must be named "${group}-<what>"`);
-    finish(f);
+    if (wanted(f.name)) finish(f);
   }
 }
 for (const name of SHARED) {
-  finish(get(name));
+  if (wanted(name)) finish(get(name));
   shared.delete(name);
 }
+const missing = [...(only ?? [])].filter((name) => !names.has(name));
+if (missing.length > 0) problems.push(`no fixture is named ${missing.join(", ")}`);
 
 // The committed recordings too: a hand edit must not bring back what the sanitizer took out.
 const RECORDED = path.join(DIR, "recorded");
@@ -119,7 +129,7 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-// Only build output lives at the top level, so anything not rebuilt is stale.
-for (const file of fs.readdirSync(DIR)) if (file.endsWith(".json") && !names.has(file.slice(0, -5))) fs.rmSync(path.join(DIR, file));
+// Only build output lives at the top level, so anything not rebuilt by a whole build is stale.
+if (only === undefined) for (const file of fs.readdirSync(DIR)) if (file.endsWith(".json") && !names.has(file.slice(0, -5))) fs.rmSync(path.join(DIR, file));
 for (const name of names) fs.renameSync(path.join(STAGING, `${name}.json`), path.join(DIR, `${name}.json`));
 for (const line of written) console.log(line);

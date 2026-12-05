@@ -4,6 +4,7 @@
 //
 //   --json FILE          also write the numbers as JSON
 //   --baseline FILE      exit 1 when a number regressed past budgets.ts's limit from FILE (the Linux CI job)
+//   --parts A,B          measure only these parts (start, open, stream, scroll, keys), as CI's jobs side by side do
 //   (CI gates first paint only over a bare Electron window, perf/reference, which moves with the runner too, and times
 //   the start again once before a regression in it counts: a runner's slow spell can outlast a set; keypress only over
 //   a bare textarea typed in turn with the composer, in one pass)
@@ -17,13 +18,27 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { type Browser, chromium, type Locator, type Page } from "@playwright/test";
-import { devtoolsPort, launch, type Memory, openChat, sleep } from "./app.ts";
+import { devtoolsPort, launch, type Launched, type Memory, openChat, sleep } from "./app.ts";
 import { frameStats, type KeyRound, keyTimes, type Launches, median, type Metric, METRICS, quantile, regressions, type Results, RULES, START, startTimes, withinBudget } from "./budgets.ts";
 import { chatButtons, chatTitle, type Open, openFromSidebar } from "./frames.ts";
 import { keyLatencies, traced } from "./trace.ts";
 import { STREAM_IN_LONG_ARRIVE_MS, STREAM_IN_LONG_FROM_MS, STREAM_IN_LONG_TO_MS } from "../fixtures/stream/index.ts";
 
-const { values: flags } = parseArgs({ options: { json: { type: "string" }, baseline: { type: "string" } } });
+const { values: flags } = parseArgs({ options: { json: { type: "string" }, baseline: { type: "string" }, parts: { type: "string" } } });
+/**
+ * What a run measures, in this order unless --parts names some (CI runs them on runners of their own, side by side).
+ * Each part launches the app afresh, and each metric scaled to a reference on the runner (budgets.ts scaledBy) is
+ * measured in the same part as it: the start beside a bare window, the composer's keys beside a bare textarea.
+ */
+const PARTS = ["start", "open", "stream", "scroll", "keys"] as const;
+type Part = (typeof PARTS)[number];
+const parts: ReadonlyArray<Part> =
+  flags.parts === undefined
+    ? PARTS
+    : flags.parts.split(",").map((p) => {
+        if (!(PARTS as ReadonlyArray<string>).includes(p)) throw new Error(`--parts: "${p}" is none of ${PARTS.join(", ")}`);
+        return p as Part;
+      });
 /** Launches timed for first paint after an untimed first one; the fastest counts (budgets.ts startTimes). */
 const RUNS = 5;
 const IDLE_MS = 10_000;
@@ -299,91 +314,159 @@ const bareKeys = async () => {
   }
 };
 
-const main = async () => {
-  const baseline = flags.baseline === undefined ? undefined : (JSON.parse(readFileSync(flags.baseline, "utf8")) as Results);
-  let paints = await firstPaint();
-  const streamed = await streaming();
-  const opened = await chatOpens();
+type Measured = { results: Partial<Results>; detail: Partial<Record<Metric, string>> };
 
+/**
+ * The app on the chat-long fixture with a DevTools port: `before` run on it once it has started, before anything
+ * connects to that port, then `use` on its window's page over CDP.
+ */
+const withApp = async <T>(use: (browser: Browser, page: Page) => Promise<T>, before?: (app: Launched) => Promise<void>): Promise<T> => {
   const app = launch({ debug: true });
-  let results: Results;
-  let detail: Record<Metric, string>;
   try {
     const port = await devtoolsPort(app);
     await app.waitFor(/^FLEETD_PERF launch /u, 30_000);
-    await sleep(IDLE_MS);
-    const samples: Array<Memory> = [];
-    for (let i = 0; i < 3; i++) {
-      samples.push(app.memory());
-      await sleep(1000);
-    }
+    await before?.(app);
     const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
     try {
       const page = browser.contexts().flatMap((c) => c.pages()).find((p) => new URL(p.url()).pathname.endsWith("/index.html"));
       if (page === undefined) throw new Error("no app window over CDP");
-      const chat = await openChat(page);
-      const scrolled = await scroll(page, chat.log);
-      const typedApp = { browser, page, box: (await openChat(page)).composer };
-      const bare = await bareKeys();
-      let typed: Awaited<ReturnType<typeof keys>>;
-      try {
-        typed = await keys(typedApp, bare.typed);
-        results = {
-          ...startTimes(paints),
-          idleMemoryMb: median(samples.map((m) => m.uniqueMb)),
-          idleRssMb: median(samples.map((m) => m.rssMb)),
-          scrollFps: scrolled.fps,
-          streamFps: streamed.fps,
-          ...keyTimes(typed),
-          chatOpenBlankFrames: opened.blank,
-          chatOpenMovedPx: opened.moved,
-        };
-      } finally {
-        await bare.typed.browser.close();
-        await bare.ref.stop();
-      }
-      detail = {
-        ...startDetail(paints, 1),
-        firstPaintOverMs: "what the app adds to Electron's own start; CI gates this, not the runner-bound first paint",
-        chatOverMs: "what the app adds before its chat reads, over Electron's own start; CI gates this",
-        idleRssMb: "summed RSS of the same processes; counts the shared Electron pages once per process, never gated",
-        idleMemoryMb: `${process.platform === "linux" ? "PSS" : "physical footprint"} summed over all ${samples[0]?.processes ?? 0} processes read (${[...new Set(samples[0]?.kinds ?? [])].join(", ")}) after ${IDLE_MS / 1000} s idle`,
-        scrollFps: `the chat-long fixture's chat; median of ${scrolled.rounds.length} rounds of ${SCROLL_MS / 1000} s from a reload, fps (long frames, px): ${scrolled.rounds.map((r) => `${r.fps.toFixed(1)} (${(r.dropped * 100).toFixed(1)}%, ${(r.moved / 1000).toFixed(0)}k)`).join(", ")}; display ${scrolled.rounds[0]?.refreshHz.toFixed(0) ?? "?"} Hz`,
-        streamFps: `the stream-in-long fixture's chat (1,550 messages) while a reply streams in at 10 deltas a second; median of ${streamed.rounds.length} rounds of ${STREAM_MS / 1000} s from a reload, fps (worst frame): ${streamed.rounds.map((r) => `${r.fps.toFixed(1)} (${r.worstMs.toFixed(0)} ms)`).join(", ")}`,
-        keyP95Ms: `the chat's composer; EventLatency, key press to presentation; median of ${typed.rounds.length} rounds of ${KEYS.length} keys, p95/p50 (keys at 16 ms or more): ${keyRounds(typed.rounds)} ms`,
-        keyRefP50Ms: `p50 of a bare textarea's key presses in a bare Electron window, a round each in turn with the composer; p95/p50: ${keyRounds(typed.bareRounds)} ms`,
-        keyOverMs: "the composer's p50 over the bare textarea's, by round pairs: what the app adds to a key press; CI gates this",
-        chatOpenBlankFrames: `summed over the scroll-open fixture's chats opened from the sidebar, first then again (first frame with messages, ms; blank frames): ${opened.opens.map((o) => `${o.chat}${o.again ? " again" : ""} ${String(o.firstMs)} (${String(o.blank)})`).join(", ")}`,
-        chatOpenMovedPx: `the most anything on screen moved from an open's first frame with messages, px (the last message): ${opened.opens.map((o) => `${o.chat}${o.again ? " again" : ""} ${String(o.movedPx)} (${String(o.lastPx)})`).join(", ")}`,
-      };
+      return await use(browser, page);
     } finally {
       await browser.close();
     }
   } finally {
     await app.stop();
   }
+};
 
-  // A start past its limit is timed again, a fresh set pooled with the first, before it counts: the fastest launch
-  // already drops a slow one, but a slow spell can outlast a set, and a real regression slows every launch of both.
-  if (baseline !== undefined && regressions(results, baseline).some((r) => START.includes(r.metric))) {
-    console.log(`the start read ${results.firstPaintOverMs.toFixed(0)} ms over bare Electron, ${results.chatOverMs.toFixed(0)} ms before the chat; timing it again`);
+/**
+ * The start, timed again once when a baseline is given and a gated start metric regressed past it: a fresh set pooled
+ * with the first. The fastest launch already drops a slow one, but a slow spell can outlast a set, and a real
+ * regression slows every launch of both.
+ */
+const startPart = async (baseline: Results | undefined): Promise<Measured> => {
+  let paints = await firstPaint();
+  let results: Partial<Results> = startTimes(paints);
+  let sets = 1;
+  if (baseline !== undefined && regressed(results, baseline).some((r) => START.includes(r.metric))) {
+    console.log(`the start read ${results.firstPaintOverMs?.toFixed(0)} ms over bare Electron, ${results.chatOverMs?.toFixed(0)} ms before the chat; timing it again`);
     const again = await firstPaint();
     paints = { coldApp: paints.coldApp, app: [...paints.app, ...again.app], chat: [...paints.chat, ...again.chat], bare: [...paints.bare, ...again.bare] };
-    results = { ...results, ...startTimes(paints) };
-    detail = { ...detail, ...startDetail(paints, 2) };
+    results = startTimes(paints);
+    sets = 2;
+  }
+  return {
+    results,
+    detail: {
+      ...startDetail(paints, sets),
+      firstPaintOverMs: "what the app adds to Electron's own start; CI gates this, not the runner-bound first paint",
+      chatOverMs: "what the app adds before its chat reads, over Electron's own start; CI gates this",
+    },
+  };
+};
+
+const streamPart = async (): Promise<Measured> => {
+  const streamed = await streaming();
+  return {
+    results: { streamFps: streamed.fps },
+    detail: {
+      streamFps: `the stream-in-long fixture's chat (1,550 messages) while a reply streams in at 10 deltas a second; median of ${streamed.rounds.length} rounds of ${STREAM_MS / 1000} s from a reload, fps (worst frame): ${streamed.rounds.map((r) => `${r.fps.toFixed(1)} (${r.worstMs.toFixed(0)} ms)`).join(", ")}`,
+    },
+  };
+};
+
+const openPart = async (): Promise<Measured> => {
+  const opened = await chatOpens();
+  return {
+    results: { chatOpenBlankFrames: opened.blank, chatOpenMovedPx: opened.moved },
+    detail: {
+      chatOpenBlankFrames: `summed over the scroll-open fixture's chats opened from the sidebar, first then again (first frame with messages, ms; blank frames): ${opened.opens.map((o) => `${o.chat}${o.again ? " again" : ""} ${String(o.firstMs)} (${String(o.blank)})`).join(", ")}`,
+      chatOpenMovedPx: `the most anything on screen moved from an open's first frame with messages, px (the last message): ${opened.opens.map((o) => `${o.chat}${o.again ? " again" : ""} ${String(o.movedPx)} (${String(o.lastPx)})`).join(", ")}`,
+    },
+  };
+};
+
+/** Idle memory, read after IDLE_MS on a fresh launch with nothing connected to it yet, then scrolling in the same window. */
+const scrollPart = (): Promise<Measured> => {
+  const samples: Array<Memory> = [];
+  const idle = async (app: Launched) => {
+    await sleep(IDLE_MS);
+    for (let i = 0; i < 3; i++) {
+      samples.push(app.memory());
+      await sleep(1000);
+    }
+  };
+  return withApp(async (_browser, page) => {
+    const scrolled = await scroll(page, (await openChat(page)).log);
+    return {
+      results: { idleMemoryMb: median(samples.map((m) => m.uniqueMb)), idleRssMb: median(samples.map((m) => m.rssMb)), scrollFps: scrolled.fps },
+      detail: {
+        idleRssMb: "summed RSS of the same processes; counts the shared Electron pages once per process, never gated",
+        idleMemoryMb: `${process.platform === "linux" ? "PSS" : "physical footprint"} summed over all ${samples[0]?.processes ?? 0} processes read (${[...new Set(samples[0]?.kinds ?? [])].join(", ")}) after ${IDLE_MS / 1000} s idle`,
+        scrollFps: `the chat-long fixture's chat; median of ${scrolled.rounds.length} rounds of ${SCROLL_MS / 1000} s from a reload, fps (long frames, px): ${scrolled.rounds.map((r) => `${r.fps.toFixed(1)} (${(r.dropped * 100).toFixed(1)}%, ${(r.moved / 1000).toFixed(0)}k)`).join(", ")}; display ${scrolled.rounds[0]?.refreshHz.toFixed(0) ?? "?"} Hz`,
+      },
+    };
+  }, idle);
+};
+
+/**
+ * The composer typed in turn with the bare textarea, on a chat read back once from its newest message first: the state
+ * scrolling leaves it in, where the keys were typed when one launch measured both (the chat's rows are the DOM a
+ * style rule over the page, like #2250's :has(), has to match on each key).
+ */
+const keysPart = (): Promise<Measured> =>
+  withApp(async (browser, page) => {
+    await scrollOnce(page, (await openChat(page)).log);
+    const typedApp = { browser, page, box: (await openChat(page)).composer };
+    const bare = await bareKeys();
+    try {
+      const typed = await keys(typedApp, bare.typed);
+      return {
+        results: keyTimes(typed),
+        detail: {
+          keyP95Ms: `the chat's composer; EventLatency, key press to presentation; median of ${typed.rounds.length} rounds of ${KEYS.length} keys, p95/p50 (keys at 16 ms or more): ${keyRounds(typed.rounds)} ms`,
+          keyRefP50Ms: `p50 of a bare textarea's key presses in a bare Electron window, a round each in turn with the composer; p95/p50: ${keyRounds(typed.bareRounds)} ms`,
+          keyOverMs: "the composer's p50 over the bare textarea's, by round pairs: what the app adds to a key press; CI gates this",
+        },
+      };
+    } finally {
+      await bare.typed.browser.close();
+      await bare.ref.stop();
+    }
+  });
+
+const PART_RUNS: Record<Part, (baseline: Results | undefined) => Promise<Measured>> = { start: startPart, open: openPart, stream: streamPart, scroll: scrollPart, keys: keysPart };
+
+/** The regressions among the metrics `results` has: a run of some parts measures only theirs. */
+const regressed = (results: Partial<Results>, baseline: Results) => regressions(results as Results, baseline).filter((r) => results[r.metric] !== undefined);
+
+const main = async () => {
+  const baseline = flags.baseline === undefined ? undefined : (JSON.parse(readFileSync(flags.baseline, "utf8")) as Results);
+  // A fresh runner's first launch fills the OS page cache (5-8 s on CI): the start's own untimed launch takes it, and
+  // a run that begins with another part launches once, untimed, first.
+  if (parts[0] !== "start") await timeLaunch();
+  let results: Partial<Results> = {};
+  let detail: Partial<Record<Metric, string>> = {};
+  for (const part of parts) {
+    const began = Date.now();
+    const measured = await PART_RUNS[part](baseline);
+    results = { ...results, ...measured.results };
+    detail = { ...detail, ...measured.detail };
+    console.log(`${part}: ${((Date.now() - began) / 1000).toFixed(0)} s`);
   }
 
   const electron = `Electron ${electronVersion()}`;
   const header = `fleetd desktop budgets: ${os.platform()} ${os.arch()}, ${os.cpus()[0]?.model.trim() ?? "unknown cpu"}, ${electron}`;
-  const rows = METRICS.map((metric) => {
+  const rows = METRICS.flatMap((metric) => {
     const rule = RULES[metric];
     const value = results[metric];
+    if (value === undefined) return [];
     const ok = withinBudget(metric, value);
     // Frame rates to a tenth: 56.7 fps misses a budget of 57, and printed whole it would read 57 next to MISS.
     const shown = metric === "keyP95Ms" || metric === "keyRefP50Ms" || metric === "keyOverMs" || metric === "scrollFps" || metric === "streamFps" ? value.toFixed(1) : value.toFixed(0);
     const gate = rule.limit !== undefined ? `budget ${rule.higher ? "≥" : "<"} ${rule.limit} ${rule.unit}` : rule.regress !== undefined ? "CI regression" : "information";
     const verdict = ok === undefined ? "    " : ok ? "ok  " : "MISS";
-    return { ok, line: `  ${rule.label.padEnd(19)} ${`${shown} ${rule.unit}`.padStart(8)}   ${gate.padEnd(17)} ${verdict}  ${detail[metric]}` };
+    return [{ ok, line: `  ${rule.label.padEnd(19)} ${`${shown} ${rule.unit}`.padStart(8)}   ${gate.padEnd(17)} ${verdict}  ${detail[metric] ?? ""}` }];
   });
   const definitions = [
     "  first paint: from spawning the app until its window is shown and has painted its first content (the later of ready-to-show and FCP)",
@@ -394,23 +477,23 @@ const main = async () => {
     "  chat open: a chat clicked in the sidebar, every frame from the click: frames drawn without its messages, and how far anything moved once they were on",
     `  keypress to screen: Chromium's EventLatency per key press, from the OS input timestamp to the presentation of the frame that shows it${process.platform === "linux" && process.env["WAYLAND_DISPLAY"] === undefined ? " (on X11/Xvfb, presentation is the swap, with no wait for a display's vsync)" : ""}`,
   ];
-  const report = [header, ...rows.map((r) => r.line), ...definitions].join("\n");
+  const report = [`${header}; ${parts.join(", ")}`, ...rows.map((r) => r.line), ...definitions].join("\n");
   console.log(report);
   if (flags.json !== undefined) writeFileSync(flags.json, `${JSON.stringify(results, null, 2)}\n`);
 
   let failed = false;
   if (baseline !== undefined) {
-    const worse = regressions(results, baseline);
+    const worse = regressed(results, baseline);
     for (const r of worse) {
       const by = RULES[r.metric].scaledBy;
-      const scaled = by === undefined ? "" : `, ${baseline[r.metric]} at ${RULES[by].label} ${baseline[by]} ms scaled to this runner's ${results[by].toFixed(1)}`;
+      const scaled = by === undefined ? "" : `, ${baseline[r.metric]} at ${RULES[by].label} ${baseline[by]} ms scaled to this runner's ${results[by]?.toFixed(1) ?? "?"}`;
       console.log(`REGRESSION ${RULES[r.metric].label}: ${r.value.toFixed(1)} past ${r.limit.toFixed(1)} (baseline ${r.base.toFixed(1)}${scaled})`);
     }
     failed ||= worse.length > 0;
     if (worse.length === 0) console.log(`no regression from ${flags.baseline}`);
   }
   const summary = process.env["GITHUB_STEP_SUMMARY"];
-  if (summary !== undefined) appendFileSync(summary, `### Desktop budgets\n\n\`\`\`\n${report}\n\`\`\`\n`);
+  if (summary !== undefined) appendFileSync(summary, `### Desktop budgets: ${parts.join(", ")}\n\n\`\`\`\n${report}\n\`\`\`\n`);
   process.exitCode = failed ? 1 : 0;
 };
 
