@@ -18,6 +18,7 @@ import { withFleet } from "./fleet.ts";
 import { openTarget } from "./hubBuild.ts";
 import { arg, has, REPO, scratch } from "./lib.ts";
 import type { Team } from "./target.ts";
+import { SHARED_DEFS, selfContained } from "../../app/desktop/src/shared/contracts/schema/defs.ts";
 
 const require = createRequire(import.meta.url);
 const Ajv2020 = require("ajv/dist/2020") as new (o: object) => { compile: (s: object) => ((x: unknown) => boolean) & { errors?: unknown } };
@@ -27,7 +28,9 @@ const ajv = new Ajv2020({ strict: false, allErrors: false, validateFormats: true
 addFormats(ajv);
 // schemars' integer formats: the type and bounds already say it.
 for (const format of ["uint", "uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64", "double", "float"]) (ajv as unknown as { addFormat: (n: string, v: boolean) => void }).addFormat(format, true);
-const schemaFile = (name: string) => JSON.parse(fs.readFileSync(path.join(SCHEMA, `${name}.json`), "utf8")) as Record<string, any>;
+const readSchema = (file: string) => JSON.parse(fs.readFileSync(path.join(SCHEMA, file), "utf8")) as Record<string, any>;
+/** A schema file joined to the shared defs it reaches (schema/defs.json), as one document ajv compiles alone. */
+const schemaFile = (name: string) => selfContained(readSchema(`${name}.json`), readSchema(SHARED_DEFS));
 const tools = schemaFile("McpTools");
 const validator = (file: Record<string, any>, ref: string) => ajv.compile({ ...file, $ref: ref });
 const toolOutput = (tool: string) => {

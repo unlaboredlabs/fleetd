@@ -45,7 +45,7 @@
           "description": "Stream HubEvents after `cursor` as they happen.",
           "properties": {
             "cursor": {
-              "$ref": "#/$defs/EventSeq"
+              "$ref": "defs.json#/$defs/EventSeq"
             },
             "t": {
               "const": "events",
@@ -96,7 +96,7 @@
               "type": "boolean"
             },
             "focus": {
-              "$ref": "#/$defs/WorkstreamId"
+              "$ref": "defs.json#/$defs/WorkstreamId"
             },
             "t": {
               "const": "live",
@@ -113,7 +113,7 @@
           "description": "Subscribe to `chat_delta` frames of one project's chat, replacing any earlier one; without `project`, stop.\nSend it again after a reconnect.",
           "properties": {
             "project": {
-              "$ref": "#/$defs/ProjectRef"
+              "$ref": "defs.json#/$defs/ProjectRef"
             },
             "t": {
               "const": "chat",
@@ -141,7 +141,7 @@
               "type": "boolean"
             },
             "project": {
-              "$ref": "#/$defs/ProjectRef"
+              "$ref": "defs.json#/$defs/ProjectRef"
             },
             "t": {
               "const": "presence",
@@ -175,7 +175,7 @@
               "type": "string"
             },
             "session": {
-              "$ref": "#/$defs/BrowserSessionId"
+              "$ref": "defs.json#/$defs/BrowserSessionId"
             },
             "t": {
               "const": "browser_watch",
@@ -217,7 +217,7 @@
               "$ref": "#/$defs/BrowserInput"
             },
             "session": {
-              "$ref": "#/$defs/BrowserSessionId"
+              "$ref": "defs.json#/$defs/BrowserSessionId"
             },
             "t": {
               "const": "browser_input",
@@ -246,7 +246,7 @@
               "type": "string"
             },
             "session": {
-              "$ref": "#/$defs/BrowserSessionId"
+              "$ref": "defs.json#/$defs/BrowserSessionId"
             },
             "t": {
               "const": "browser_rtc",
@@ -453,25 +453,11 @@
         }
       ]
     },
-    "BrowserSessionId": {
-      "pattern": "^B[0-9a-f]{32}$",
-      "type": "string"
-    },
-    "EventSeq": {
-      "maximum": 9007199254740991,
-      "minimum": 0,
-      "type": "integer"
-    },
     "KeyAction": {
       "enum": [
         "down",
         "up"
       ],
-      "type": "string"
-    },
-    "MachineId": {
-      "description": "Machine slug, [a-z0-9-]{1,32}",
-      "pattern": "^[a-z0-9-]{1,32}$",
       "type": "string"
     },
     "MouseAction": {
@@ -491,29 +477,6 @@
         "middle",
         "right"
       ],
-      "type": "string"
-    },
-    "ProjectId": {
-      "type": "string"
-    },
-    "ProjectRef": {
-      "description": "A project: a workspace with a lead and its own directory, on its home machine, where the lead runs. Its\n`projectId` is the node's id for that directory, so the ref also addresses the files; the directory may be a git\nrepo or a plain folder. A project holds zero or more repos (`ProjectRepo`), each in a node directory of its\nown or in the project's.",
-      "properties": {
-        "machineId": {
-          "$ref": "#/$defs/MachineId"
-        },
-        "projectId": {
-          "$ref": "#/$defs/ProjectId"
-        }
-      },
-      "required": [
-        "machineId",
-        "projectId"
-      ],
-      "type": "object"
-    },
-    "WorkstreamId": {
-      "pattern": "^W[1-9][0-9]*$",
       "type": "string"
     }
   },

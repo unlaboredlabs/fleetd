@@ -11,6 +11,7 @@ import mcpToolsText from "../../../app/desktop/src/shared/contracts/schema/McpTo
 import { areasContract, seed } from "../../../tests/compare/areas.ts";
 import { openSession } from "../../../tests/compare/mcp.ts";
 import type { Team } from "../../../tests/compare/target.ts";
+import type { Contract } from "../../../tests/compare/twoTeams.ts";
 import { decodeOutput } from "../../src/hub/api/decode.ts";
 import { doctor } from "../../src/hub/doctor/index.ts";
 import { githubApps } from "../../src/hub/github_app/index.ts";
@@ -24,9 +25,9 @@ import { vault } from "../../src/hub/vault/index.ts";
 import type { ProjectSummary } from "../../src/shared/contracts.ts";
 import { openSealed, publicKeyOf } from "../../src/shared/sealed_box_core.ts";
 import { hubHome } from "../helpers.ts";
-import { importedText } from "../../src/shared/imported_text.ts";
+import { contractSchema } from "../../src/shared/contract_schema.ts";
 
-const contract = JSON.parse(importedText(mcpToolsText));
+const contract = contractSchema<Contract>(mcpToolsText);
 // GitHub, as it answers a code it never gave: every call is Not Found.
 const github = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ message: "Not Found" }, { status: 404 }) });
 const done: Array<() => Promise<void>> = [];

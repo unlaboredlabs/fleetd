@@ -105,7 +105,7 @@
           "type": "string"
         },
         "role": {
-          "$ref": "#/$defs/HubRole"
+          "$ref": "defs.json#/$defs/HubRole"
         }
       },
       "required": [
@@ -120,7 +120,7 @@
       "description": "An open invite by email: sent, not yet used, revoked or run out.",
       "properties": {
         "createdAt": {
-          "$ref": "#/$defs/Timestamp"
+          "$ref": "defs.json#/$defs/Timestamp"
         },
         "email": {
           "description": "Lowercased by the service.",
@@ -129,7 +129,7 @@
           "type": "string"
         },
         "expiresAt": {
-          "$ref": "#/$defs/Timestamp"
+          "$ref": "defs.json#/$defs/Timestamp"
         },
         "inviteId": {
           "description": "`inv_` and ten hex digits.",
@@ -137,7 +137,7 @@
           "type": "string"
         },
         "role": {
-          "$ref": "#/$defs/HubRole"
+          "$ref": "defs.json#/$defs/HubRole"
         }
       },
       "required": [
@@ -159,7 +159,7 @@
           "type": "string"
         },
         "role": {
-          "$ref": "#/$defs/HubRole",
+          "$ref": "defs.json#/$defs/HubRole",
           "description": "Absent: member."
         }
       },
@@ -467,20 +467,6 @@
         "team"
       ],
       "type": "object"
-    },
-    "HubRole": {
-      "description": "What a person may do on the hub. Owners and admins invite people, change roles and change hub-wide settings;\nmembers work in projects. Each device is still capped by its own grants.",
-      "enum": [
-        "owner",
-        "admin",
-        "member"
-      ],
-      "type": "string",
-      "x-open": true
-    },
-    "Timestamp": {
-      "format": "date-time",
-      "type": "string"
     }
   },
   "$ref": "#/$defs/AccountsSignInOutput",

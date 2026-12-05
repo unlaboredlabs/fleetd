@@ -32,7 +32,7 @@
           "type": "integer"
         },
         "modifiedAt": {
-          "$ref": "#/$defs/Timestamp",
+          "$ref": "defs.json#/$defs/Timestamp",
           "description": "When the file last changed, which is when a memory or a skill says it was last written. Absent: when it is imported."
         },
         "name": {
@@ -82,7 +82,7 @@
       "description": "The first entry of a hub's export (`fleetd-export.json`): what a reader needs before the rest. The file is one uncompressed tar, read front to back: this header, each table's rows (`tables/<table>/<n>.jsonl.gz`, one HubExportRow a line), the hub's files (`files/<n>`), then HubExportManifest (`manifest.json`) and the manifest's SHA-256 in hex (`manifest.sha256`).",
       "properties": {
         "createdAt": {
-          "$ref": "#/$defs/Timestamp",
+          "$ref": "defs.json#/$defs/Timestamp",
           "description": "When the export's snapshot of the hub was taken."
         },
         "fleetd": {
@@ -150,7 +150,7 @@
       "description": "A machine the exported hub had. Machines aren't carried: each joins the new hub again under its id.",
       "properties": {
         "machineId": {
-          "$ref": "#/$defs/MachineId"
+          "$ref": "defs.json#/$defs/MachineId"
         },
         "name": {
           "type": "string"
@@ -166,7 +166,7 @@
       "description": "What a hub's export holds (`manifest.json`, after everything it names): every part with its size and checksum. A reader checks them all, and the manifest against `manifest.sha256`, before it changes anything.",
       "properties": {
         "createdAt": {
-          "$ref": "#/$defs/Timestamp"
+          "$ref": "defs.json#/$defs/Timestamp"
         },
         "files": {
           "description": "The carried files of the hub's home, by area.",
@@ -397,15 +397,6 @@
         }
       ],
       "description": "A database value in a row of a hub's export: NULL, INTEGER or REAL, TEXT, a BLOB, or a secret."
-    },
-    "MachineId": {
-      "description": "Machine slug, [a-z0-9-]{1,32}",
-      "pattern": "^[a-z0-9-]{1,32}$",
-      "type": "string"
-    },
-    "Timestamp": {
-      "format": "date-time",
-      "type": "string"
     }
   },
   "$ref": "#/$defs/HubExportManifest",

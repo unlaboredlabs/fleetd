@@ -35,6 +35,7 @@
   "exports": {
     "./contracts": "./app/desktop/src/shared/contracts/contracts.ts",
     "./contracts/schema/*.json": "./app/desktop/src/shared/contracts/schema/*.json",
+    "./contracts/schema/defs": "./app/desktop/src/shared/contracts/schema/defs.ts",
     "./apps/pairing": "./app/desktop/src/shared/pairing.ts",
     "./apps/pair_link": "./app/mobile/src/hub/pairLink.ts",
     "./apps/accounts": "./app/desktop/src/shared/accounts.ts",
