@@ -645,6 +645,10 @@ export async function take(hub: Hub, caller: Caller, id: AttachmentId): Promise<
   return { bytes, mime: r.mime };
 }
 
+/** A file's name as its line for the lead lists it: a control character or a line or paragraph separator becomes `_`,
+ * so no name breaks its line, not even a row a move brought from another hub, which never went through safeName. */
+export const listedName = (name: string) => name.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, "_");
+
 /**
  * Writes the attachments into the project under `.fleetd/attachments/<folder>/` (the order's id, or `chat`), marks
  * them as the project's, and returns the lines for the lead, one per file. A file the machine could not take says so
@@ -738,8 +742,7 @@ export async function place(
   for (const id of ids) {
     const r = row(hub, id);
     if (!r) continue;
-    // A row a move brought from another hub never went through safeName: its name lists on one line all the same.
-    const base = r.name.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, "_");
+    const base = listedName(r.name);
     let name = base;
     for (let k = 1; used.has(name); ) {
       k++;

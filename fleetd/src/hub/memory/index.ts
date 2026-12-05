@@ -23,7 +23,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import type { HubDb } from "../store/db.ts";
 import { isoMs } from "../store/time.ts";
-import { redact } from "./redact.ts";
+import { redact } from "../../shared/redact.ts";
 import { CAP_MIN, coreOf, DEFAULT_CAPS, FILE_CAP_MAX, type ForgetCall, INDEX_FILE, isTopic, linesOf, nameOf, PEOPLE_DIR, PROJECT_CAP_MAX, projectDirName, projectTarget, type RememberCall, scopeOf, SHARED_TOPICS_DIR, type Target, USER_FILE, userTarget, type You, youTarget } from "./target.ts";
 import type { Snapshot } from "./tidy_rules.ts";
 import { askTidy, noteOutsideWrite } from "./tidy_store.ts";

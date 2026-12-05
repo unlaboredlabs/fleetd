@@ -85,7 +85,7 @@ const escape = (c: string) => c.replace(/[.+^$()|\\]/g, "\\$&");
 
 /**
  * A glob as a regular expression on a path, case folded: `**` any folders, `*` and `?` within one name, `{a,b}` either,
- * `[...]` a class. A glob with no `/` matches a file's name in any folder, as in a .gitignore.
+ * `[...]` a class of one character within a name. A glob with no `/` matches a file's name in any folder, as in a .gitignore.
  */
 export function globRegex(glob: string): RegExp {
   const g = glob.trim().replace(/^\/+/, "");
@@ -106,7 +106,8 @@ export function globRegex(glob: string): RegExp {
       const end = g.indexOf("]", i + 1);
       if (end < 0) out += "\\[";
       else {
-        out += `[${g.slice(i + 1, end).replace(/^!/, "^").replace(/\\/g, "\\\\")}]`;
+        // A class takes one character of a name, never the `/` between folders, negated or not.
+        out += `(?!/)[${g.slice(i + 1, end).replace(/^!/, "^").replace(/\\/g, "\\\\")}]`;
         i = end;
       }
     } else if (c === "{") {

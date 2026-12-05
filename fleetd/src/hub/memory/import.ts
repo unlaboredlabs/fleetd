@@ -22,7 +22,7 @@ import type { LaunchInput, LaunchOptions } from "../executor/sessions.ts";
 import { Owner, type Turn, turn } from "../executor/turn.ts";
 import { profiles } from "../projects/profiles.ts";
 import { prompts } from "../prompts/store.ts";
-import { redact } from "../redact.ts";
+import { redact } from "../../shared/redact.ts";
 import { changed } from "./calls.ts";
 import { activePeople, Memory, type RememberCall, type You, userTarget, youTarget } from "./index.ts";
 import {

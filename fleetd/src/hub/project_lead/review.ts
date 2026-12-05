@@ -16,7 +16,7 @@
 // Rust's regex classes are Unicode (`\w`, `\d`, `\b`) and its `str::len` counts UTF-8 bytes: both are kept here.
 import type { CheckerNote, CheckerVerdict } from "../../shared/contracts.ts";
 import { called, gateway, never, neverWhy, sortedValue, words } from "../integrations/policy.ts";
-import { redact } from "../redact.ts";
+import { redact } from "../../shared/redact.ts";
 import { siteOf } from "./sites.ts";
 
 /** More recipients than this in one send asks. */
