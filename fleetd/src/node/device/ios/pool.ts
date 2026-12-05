@@ -4,12 +4,16 @@
 // it in CoreSimulator's default set (simctl.ts `defaultSet`, where Instruments finds it), booted ahead of time in a
 // warm pool with agent-device's runner already started in it (from an agent-device home
 // made for that clone alone), and the clone is deleted with everything done in it, its home too, when it is given
-// back; the pool clones, boots and starts the next behind it.
+// back; the pool clones, boots and starts the next behind it. No clone is lent twice.
+// The pool keeps up to `slots` warm, of the kinds (device type and runtime) agents start most (demand.ts). A kind
+// other than the golden's gets a template in the node's set, made from nothing once (booted, settled, shut down), so
+// its clones boot in seconds like the golden's rather than through a first boot.
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { mkdirPrivate } from "../../config.ts";
 import { writeAtomic } from "../../secrets/files.ts";
 import { daemonPid, findAgentDevice, install as installAgentDevice, VERSION } from "../agent_device.ts";
+import { Demand, gaps, type Kind, kindKey, kindName, plan } from "./demand.ts";
 import { cloneName, defaultSet, isPlainIphone, ownClone, pick, scale, Simctl, type Device } from "./simctl.ts";
 import { binDir, builtXctestrun, findWrapper, installWrapper, iosDir, SET_ENV, setDir, writeDevice } from "./wrapper.ts";
 
@@ -131,6 +135,8 @@ export async function prepare(
   const [runtime, type] = pick(await simctl.runtimes(), deviceType);
   await toolchain();
   rmSync(goldenPath(home), { force: true });
+  // Every template goes with the set: each is made again from the new golden's Xcode when its kind is wanted.
+  rmSync(templatesPath(home), { force: true });
   await clear(simctl);
   await clear(clones, [], (d) => ownClone(home, d.name));
   await clearHomes(home);
@@ -362,6 +368,9 @@ export class Lent {
   scale = 3;
   private gone = false;
 
+  /** Its kind's key (demand.ts `kindKey`); empty for one the pool didn't make (a stray, one taken over). */
+  kind = "";
+
   constructor(
     readonly udid: string,
     /** The clone's own agent-device home (cloneHome). */
@@ -421,7 +430,75 @@ export const startRunner: RunnerStarter = async (home, lent) => {
   if (out.code !== 0) throw new Error([...out.err.trim()].slice(0, 300).join(""));
 };
 
-/** Booted clones waiting for an agent: taking one costs no boot, and the pool clones and boots another behind it. */
+
+/** How many simulators the pool keeps booted for agents unless node.json's `ios.warm` says otherwise: always within the
+ * Mac's simulators at once (warm ones count in them), and none while the Mac is short of memory. */
+export const WARM_DEFAULT = 2;
+
+export const templatesPath = (home: string) => join(iosDir(home), "templates.json");
+
+type Template = { udid: string; kind: Kind };
+
+/**
+ * A simulator of each kind agents start but the golden's, booted once until it settled and shut down, in the node's own
+ * set: a clone of one boots in seconds (2.4 s for an iPhone 17 on the agents' Mac, Dec 2026), where one made from
+ * nothing boots for 18 to 21 s, its first boot building its data. Kept in `<ios dir>/templates.json`.
+ */
+export class Templates {
+  private readonly byKey = new Map<string, Template>();
+
+  constructor(private readonly path: string | undefined) {
+    if (!path) return;
+    try {
+      for (const t of JSON.parse(readFileSync(path, "utf8")) as Template[]) {
+        if (typeof t?.udid === "string" && typeof t.kind?.deviceType === "string" && typeof t.kind.runtime === "string") this.byKey.set(kindKey(t.kind), t);
+      }
+    } catch {
+      // None yet.
+    }
+  }
+
+  get(key: string): Template | undefined {
+    return this.byKey.get(key);
+  }
+
+  udids(): string[] {
+    return [...this.byKey.values()].map((t) => t.udid);
+  }
+
+  set(t: Template): void {
+    this.byKey.set(kindKey(t.kind), t);
+    this.save();
+  }
+
+  delete(key: string): void {
+    if (this.byKey.delete(key)) this.save();
+  }
+
+  /** Keeps only the templates simctl still lists in the node's set (`present`). */
+  keepOnly(present: Set<string>): void {
+    for (const [key, t] of this.byKey) if (!present.has(t.udid)) this.byKey.delete(key);
+    this.save();
+  }
+
+  private save(): void {
+    if (!this.path) return;
+    try {
+      mkdirPrivate(dirname(this.path));
+      writeAtomic(this.path, JSON.stringify([...this.byKey.values()], null, 2));
+    } catch (e) {
+      console.warn(`${new Date().toISOString()} WARN the iOS simulator templates were not written {"error":${JSON.stringify(String(e))}}`);
+    }
+  }
+}
+
+/**
+ * The simulators booted ahead for agents: `slots` of them at most, of the kinds agents start most (demand.ts `plan`),
+ * each a clone of its kind's source (the golden, or its template) with its XCTest runner started. Taking one costs no
+ * boot, and the pool clones and boots the next behind it. A simulator an agent gave back is never lent again: it is
+ * deleted with its data and its agent-device home (Lent `discard`), and the next one is a fresh clone, so nothing of
+ * one agent's (its apps, data, keychain, sign-ins) reaches another's.
+ */
 export class Pool {
   private readonly warmClones: Lent[] = [];
   /** Clones still booting or starting their runner: a drain throws them away too, daemon and all. */
@@ -435,31 +512,78 @@ export class Pool {
   private cancelled = false;
   /** Simulators `make` is making for an agent, from simctl's create until the agent has it. */
   private readonly making = new Set<string>();
+  /** A kind's template being made: booted in the node's set until it settles. */
+  private templating: string | undefined;
+  /** Kinds a start found none of and waits for: booted first. */
+  private readonly asked: Kind[] = [];
+  /** Kinds whose template wasn't made, until when: the pool warms the others meanwhile. */
+  private readonly broken = new Map<string, { until: number; failures: number }>();
   readonly refills = new Refill();
+  /** The golden's kind: its clones need no template. */
+  readonly goldenKind: Kind;
 
   constructor(
-    /** The golden's set's. */
+    /** The golden's set's: the templates' too. */
     readonly simctl: Simctl,
     /** The set the clones go in, and are lent from: CoreSimulator's default set (simctl.ts `defaultSet`). */
     readonly clones: Simctl,
     /** The node's home: the wrapper, and the clones' agent-device homes. */
     private readonly home: string,
     readonly golden: Golden,
-    private readonly size: number,
+    /** How many the pool keeps warm at most. */
+    private readonly slots: number,
     private readonly runner: RunnerStarter = startRunner,
-    /** Whether `pooled` of the pool's simulators fit beside the Mac's others (those held, and those being lent): the
-     * warm one counts in the Mac's simulators at once. */
+    /** Whether `pooled` of the pool's simulators fit beside the Mac's others (those held, and those being lent) and in
+     * its memory: a warm one counts in the Mac's simulators at once. */
     private readonly room: (pooled: number) => boolean = () => true,
-  ) {}
+    readonly demand: Demand = new Demand(undefined),
+    readonly templates: Templates = new Templates(undefined),
+    /** Waits for a new template to settle before it is shut down (`settle`), or a test's. */
+    private readonly settleTemplate: (udid: string) => Promise<void> = settle,
+  ) {
+    this.goldenKind = {
+      deviceType: golden.deviceType,
+      runtime: golden.runtime,
+      deviceTypeName: golden.deviceTypeName,
+      runtimeName: golden.runtimeName,
+      scale: golden.scale,
+    };
+  }
+
+  /** The simulator a kind's clones are cloned from: the golden, or its template once made. */
+  private source(key: string): string | undefined {
+    return key === kindKey(this.goldenKind) ? this.golden.udid : this.templates.get(key)?.udid;
+  }
+
+  /** The kinds the pool keeps warm now, in the order it boots them: those a start waits for first. */
+  plan(now = Date.now()): Kind[] {
+    const weights = this.demand.weights(now).filter((w) => (this.broken.get(kindKey(w.kind))?.until ?? 0) <= now);
+    const planned = plan(weights, this.slots, this.goldenKind);
+    return [...this.asked, ...planned].slice(0, Math.max(this.slots, this.asked.length));
+  }
 
   /**
-   * The golden's clone, or none when the pool was drained while simctl cloned: that clone is deleted unbooted. A drain
+   * The kind a start names (`mac sim start --device`, a person's model and runtime): the golden's, or the device type
+   * `wanted` on the newest runtime that has it (`on`: that runtime). Undefined `wanted`: the golden's.
+   */
+  async kindOf(wanted?: string, on?: string): Promise<Kind> {
+    const g = this.golden;
+    if ((wanted === undefined || wanted === g.deviceTypeName || wanted === g.deviceType) && (on === undefined || on === g.runtime)) return this.goldenKind;
+    const runtimes = await this.simctl.runtimes();
+    const [runtime, type] = pick(on === undefined ? runtimes : runtimes.filter((r) => r.identifier === on || r.name === on), wanted ?? g.deviceType);
+    if (type.identifier === g.deviceType && runtime.identifier === g.runtime) return this.goldenKind;
+    return { deviceType: type.identifier, runtime: runtime.identifier, deviceTypeName: type.name, runtimeName: runtime.name, scale: await scale(type) };
+  }
+
+  /**
+   * A clone of `source`, or none when the pool was drained while simctl cloned: that clone is deleted unbooted. A drain
    * waits for it, since until simctl answers nothing names the clone to delete.
    */
-  private async clone(): Promise<Lent | undefined> {
-    const udid = await this.simctl.cloneDevice(this.golden.udid, cloneName(this.home, shortId()), this.clones.set);
+  private async clone(kind: Kind, source: string): Promise<Lent | undefined> {
+    const udid = await this.simctl.cloneDevice(source, cloneName(this.home, shortId()), this.clones.set);
     const lent = new Lent(udid, cloneHome(this.home, udid), this.clones);
-    lent.scale = this.golden.scale;
+    lent.scale = kind.scale;
+    lent.kind = kindKey(kind);
     if (this.closed || this.cancelled) {
       await lent.discard();
       return undefined;
@@ -468,9 +592,9 @@ export class Pool {
     return lent;
   }
 
-  /** Clones the golden, boots the clone and starts its runner. A runner that doesn't start leaves it to its agent. */
-  private async boot(): Promise<Lent | undefined> {
-    const cloning = this.clone();
+  /** Clones `source`, boots the clone and starts its runner. A runner that doesn't start leaves it to its agent. */
+  private async boot(kind: Kind, source: string): Promise<Lent | undefined> {
+    const cloning = this.clone(kind, source);
     this.cloning = cloning.then(
       () => {},
       () => {},
@@ -501,55 +625,126 @@ export class Pool {
     }
   }
 
+  /** Makes `kind`'s template: created in the node's set, booted until it settles, shut down. Whether it was kept (a
+   * shed or a drain meanwhile deletes it). */
+  private async makeTemplate(kind: Kind): Promise<boolean> {
+    const udid = await this.simctl.create(`fleetd-template-${shortId()}`, kind.deviceType, kind.runtime);
+    this.templating = udid;
+    try {
+      if (!this.closed && !this.cancelled) {
+        await this.simctl.boot(udid, FIRST_BOOT);
+        if (!this.closed && !this.cancelled) await this.settleTemplate(udid);
+      }
+      await this.simctl.shutdown(udid);
+      if (this.closed || this.cancelled) {
+        await this.simctl.delete(udid).catch(() => {});
+        return false;
+      }
+      this.templates.set({ udid, kind });
+      return true;
+    } catch (e) {
+      await this.simctl.shutdown(udid).catch(() => {});
+      await this.simctl.delete(udid).catch(() => {});
+      if (this.closed || this.cancelled) return false;
+      throw e;
+    } finally {
+      this.templating = undefined;
+    }
+  }
+
   /**
-   * A simulator of the device type `wanted` for one agent (`mac sim start --device`), on the newest runtime that has
-   * it, and its device and runtime's names: made and booted from nothing, since a clone keeps the golden's type.
+   * A simulator of `kind` for one agent, booted for it now: a clone of its source where it has one (seconds), else one
+   * made from nothing (`mac sim start --device` of a kind the pool never made a template of: a minute or two).
    */
-  async make(wanted: string, on?: string): Promise<[Lent, string]> {
-    const runtimes = await this.simctl.runtimes();
-    const [runtime, type] = pick(on === undefined ? runtimes : runtimes.filter((r) => r.identifier === on || r.name === on), wanted);
-    const udid = await this.clones.create(cloneName(this.home, shortId()), type.identifier, runtime.identifier);
+  async make(kind: Kind): Promise<Lent> {
+    const source = this.source(kindKey(kind));
+    const name = cloneName(this.home, shortId());
+    let udid: string | undefined;
+    if (source !== undefined) udid = await this.simctl.cloneDevice(source, name, this.clones.set).catch(() => undefined);
+    const cloned = udid !== undefined;
+    udid ??= await this.clones.create(name, kind.deviceType, kind.runtime);
     this.making.add(udid);
     try {
       const lent = new Lent(udid, cloneHome(this.home, udid), this.clones);
-      lent.scale = await scale(type);
+      lent.scale = kind.scale;
+      lent.kind = kindKey(kind);
       try {
-        await this.clones.boot(udid, OWN_BOOT);
+        await this.clones.boot(udid, cloned ? BOOT_TIMEOUT : OWN_BOOT);
       } catch (e) {
         void lent.discard();
         throw e;
       }
-      return [lent, `${type.name} on ${runtime.name}`];
+      return lent;
     } finally {
       this.making.delete(udid);
     }
   }
 
   /**
-   * A booted clone; the pool refills behind it. With none warm, a boot starts (unless one is under way or the pool is
-   * backing off), and the answer says about how long it takes: a boot can outlast the agent's wait for its call.
+   * A booted clone of `kind` (absent: the golden's); the pool refills behind it. With none warm of the golden's kind, a
+   * boot of it starts first (unless one is under way or the pool is backing off), and the answer says about how long it
+   * takes: a boot can outlast the agent's wait for its call. With none warm of another kind, undefined: `make` it.
    */
-  take(): { lent: Lent } | { waiting: Waiting } {
-    const warm = this.warmClones.shift();
+  take(kind: Kind = this.goldenKind): { lent: Lent } | { waiting: Waiting } | undefined {
+    const key = kindKey(kind);
+    const at = this.warmClones.findIndex((l) => l.kind === key);
+    const warm = at >= 0 ? this.warmClones.splice(at, 1)[0] : undefined;
+    if (!warm && key === kindKey(this.goldenKind) && !this.asked.some((k) => kindKey(k) === key)) this.asked.push(kind);
     // The refill asks for room at once: the clone lent counts as its agent's from here (MacSims `starting`).
     this.refill();
-    return warm ? { lent: warm } : { waiting: this.refills.wait(Date.now()) };
+    if (warm) return { lent: warm };
+    return key === kindKey(this.goldenKind) ? { waiting: this.refills.wait(Date.now()) } : undefined;
   }
 
-  /** Clones and boots in the background until the pool holds its size. */
+  /**
+   * Clones and boots in the background until the pool holds what `plan` asks, one boot at a time: a kind without a
+   * template has it made first. With the pool's slots or the Mac's budget full, a warm clone of a kind wanted less gives
+   * way to one wanted more.
+   */
   refill(): void {
     if (this.filling) return;
     this.filling = true;
     void (async () => {
       try {
-        while (this.warmClones.length < this.size && !this.closed && this.room(this.pooled() + 1)) {
-          if (!this.refills.mayBoot(Date.now())) return;
-          this.refills.started(Date.now());
+        for (;;) {
+          if (this.closed) return;
+          const now = Date.now();
+          const { missing, surplus } = gaps(this.plan(now), this.warmClones.map((l) => l.kind));
+          const next = missing[0];
+          if (!next) return;
+          if (this.warmClones.length >= this.slots || !this.room(this.pooled() + 1)) {
+            const spare = surplus.length > 0 && this.room(this.pooled()) ? this.warmClones.findLast((l) => l.kind === surplus.at(-1)) : undefined;
+            if (!spare) return;
+            this.warmClones.splice(this.warmClones.indexOf(spare), 1);
+            await spare.discard();
+            continue;
+          }
+          if (!this.refills.mayBoot(now)) return;
+          this.refills.started(now);
           this.cancelled = false;
+          const key = kindKey(next);
+          const source = this.source(key);
+          if (source === undefined) {
+            try {
+              const kept = await this.makeTemplate(next);
+              this.refills.released();
+              this.broken.delete(key);
+              if (!kept) return;
+            } catch (e) {
+              this.refills.released();
+              const failures = (this.broken.get(key)?.failures ?? 0) + 1;
+              this.broken.set(key, { until: Date.now() + backoff(failures), failures });
+              this.dropAsked(key);
+              console.warn(`iOS simulator template for ${kindName(next)} not made (again in ${Math.round(backoff(failures) / 1000)} s): ${(e as Error).message}`);
+            }
+            continue;
+          }
           let lent: Lent | undefined;
           try {
-            lent = await this.boot();
+            lent = await this.boot(next, source);
           } catch (e) {
+            // A template that doesn't clone or boot any more (its runtime went with an Xcode update) is made again.
+            if (key !== kindKey(this.goldenKind)) this.forgetTemplate(key);
             const wait = this.refills.failed(Date.now(), (e as Error).message);
             console.warn(`iOS simulator pool not refilled (again in ${Math.round(wait / 1000)} s): ${(e as Error).message}`);
             return;
@@ -565,6 +760,7 @@ export class Pool {
             return;
           }
           this.warmClones.push(lent);
+          this.dropAsked(key);
         }
       } catch {
         this.refills.released();
@@ -574,30 +770,74 @@ export class Pool {
     })();
   }
 
+  private dropAsked(key: string): void {
+    const i = this.asked.findIndex((k) => kindKey(k) === key);
+    if (i >= 0) this.asked.splice(i, 1);
+  }
+
+  /** A template that failed: deleted, and made again when its kind is wanted next. */
+  private forgetTemplate(key: string): void {
+    const t = this.templates.get(key);
+    this.templates.delete(key);
+    if (t) void this.simctl.delete(t.udid).catch(() => {});
+  }
+
   warm(): number {
     return this.warmClones.length;
   }
 
-  /** The pool's simulators up now, or on their way: warm, and the one a refill clones, boots or starts the runner of. */
+  /** The warm clones' kind keys, in the order they were booted. */
+  warmKinds(): string[] {
+    return this.warmClones.map((l) => l.kind);
+  }
+
+  /** The pool's simulators up now, or on their way: warm, and the one a refill clones, boots, starts the runner of, or
+   * makes a template of. */
   pooled(): number {
     return this.warmClones.length + (this.refills.bootingSince !== undefined ? 1 : 0);
   }
 
-  /**
-   * Deletes a warm clone, or with none the one still booting (made unbooted when simctl still clones it), to make room
-   * for a simulator the pool doesn't make (a device type of an agent's), or for the Mac's budget.
-   */
-  async shed(): Promise<void> {
-    const warm = this.warmClones.shift();
-    if (warm) return warm.discard();
-    if (this.refills.bootingSince === undefined) return;
-    this.cancelled = true;
-    await Promise.all([this.cloning, ...[...this.booting].map((l) => l.discard())]);
+  /** The warm clone wanted least: one over the plan, else one of the kind planned last. */
+  private spare(): Lent | undefined {
+    if (this.warmClones.length === 0) return undefined;
+    const planned = this.plan();
+    const { surplus } = gaps(planned, this.warmClones.map((l) => l.kind));
+    if (surplus.length > 0) return this.warmClones.findLast((l) => l.kind === surplus.at(-1));
+    for (const k of [...planned].reverse()) {
+      const found = this.warmClones.findLast((l) => l.kind === kindKey(k));
+      if (found) return found;
+    }
+    return this.warmClones.at(-1);
   }
 
-  /** The simulators in the set that are the pool's: the golden, warm and booting clones, and those `make` is making. */
+  /**
+   * Deletes the warm clone wanted least, or with none the one still booting (made unbooted when simctl still clones it,
+   * a template being made shut down and deleted), to make room for a simulator the pool doesn't make (one for an agent
+   * alone), for the Mac's budget, or for its memory.
+   */
+  async shed(): Promise<void> {
+    const spare = this.spare();
+    if (spare) {
+      this.warmClones.splice(this.warmClones.indexOf(spare), 1);
+      return spare.discard();
+    }
+    if (this.refills.bootingSince === undefined) return;
+    this.cancelled = true;
+    const template = this.templating;
+    await Promise.all([this.cloning, ...[...this.booting].map((l) => l.discard()), ...(template ? [this.simctl.shutdown(template).catch(() => {})] : [])]);
+  }
+
+  /** The simulators in the sets that are the pool's: the golden and the templates, warm and booting clones, a template
+   * being made, and those `make` is making. */
   own(): Set<string> {
-    return new Set([this.golden.udid, ...this.warmClones.map((l) => l.udid), ...[...this.booting].map((l) => l.udid), ...this.making]);
+    return new Set([
+      this.golden.udid,
+      ...this.templates.udids(),
+      ...(this.templating ? [this.templating] : []),
+      ...this.warmClones.map((l) => l.udid),
+      ...[...this.booting].map((l) => l.udid),
+      ...this.making,
+    ]);
   }
 
   /** About how long until the `nth` clone from now (1 is the next) is ready, in seconds: a warm one at once, the rest
@@ -615,12 +855,13 @@ export class Pool {
   }
 
   /** Deletes every waiting clone, those still booting and one simctl is still making: each one's agent-device daemon
-   * (with the XCTest runner it starts) is stopped first, so none outlives the node, and none boots after it. */
+   * (with the XCTest runner it starts) is stopped first, so none outlives the node, and none boots after it. A template
+   * being made is shut down and deleted. */
   drain(): Promise<void> {
     this.closed = true;
     const all = [...this.warmClones.splice(0), ...this.booting];
     this.booting.clear();
-    return Promise.all([this.cloning, ...all.map((l) => l.discard())]).then(() => {});
+    const template = this.templating;
+    return Promise.all([this.cloning, ...all.map((l) => l.discard()), ...(template ? [this.simctl.shutdown(template).catch(() => {})] : [])]).then(() => {});
   }
 }
-
