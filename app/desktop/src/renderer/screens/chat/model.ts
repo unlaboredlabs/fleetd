@@ -10,7 +10,6 @@ import { shortClock } from "./format";
 import { turnStamp } from "../../../shared/stamp";
 import { workedFor } from "../../../shared/turnWords";
 import { nameNow, type PersonNames } from "../admin/names";
-import { stepsOf, tagKey, tagOf, type Step, type Tag, type Tags } from "./lens/tags";
 
 export type Row =
   /**
@@ -47,10 +46,6 @@ export type Row =
        * run closed an order, whenever it was: the order's whole time and agents ("Done in 3m 10s · 3 agents"), as stored.
        */
       readonly worked?: string | undefined;
-      /** The tagged chat's line over a run: its order and whom it is for (lens/tags.ts). */
-      readonly tag?: Tag | undefined;
-      /** In a lens, of a message about several orders, the bubbles shown, by key. */
-      readonly parts?: readonly string[] | undefined;
     }
   /** Above the first message from before the chat existed. */
   | { readonly kind: "history"; readonly key: string }
@@ -206,8 +201,6 @@ export interface RowsInput {
   readonly names?: PersonNames | undefined;
   readonly nowMs: number;
   readonly timeZone?: string;
-  /** The project's chat is tagged (its trial is on): tags and the lens, as lens/tags.ts lays them out. */
-  readonly tags?: Tags | undefined;
   /** A window far back with more after it (ChatView.window): its last row reads on. */
   readonly newer?: { readonly loading: boolean } | undefined;
 }
@@ -247,13 +240,7 @@ export function chatRows(i: RowsInput): Row[] {
     seen === undefined || (i.hasOlder && !i.items.some((item) => (item.message?.seq ?? Infinity) <= seen))
       ? -1
       : i.items.findIndex((item) => !isMine(item, i.me) && (item.message?.seq ?? -Infinity) > seen);
-  const tags = i.tags;
-  const steps: readonly Step[] = tags === undefined ? i.items.map((item, n) => ({ item, n })) : stepsOf(i.items, tags);
-  const nameOf = (p: { personId: string; name: string }) => nameNow(p, i.names);
-  /** Whom the lead's last run was to, in a lens. */
-  let lensFor: string | undefined;
-  steps.forEach((step) => {
-    const { item, n } = step;
+  i.items.forEach((item, n) => {
     const history = isHistory(item);
     if (history && !inHistory) out.push({ kind: "history", key: `history:${item.id}` });
     inHistory = history;
@@ -283,14 +270,7 @@ export function chatRows(i: RowsInput): Row[] {
         // After a text with another bot (a label, SystemLine.tsx), a new turn: the label sits in the gap between turns.
         prev.message?.lead !== undefined ||
         authorLabel(prev, i.me, i.names) !== label ||
-        Date.parse(item.at) - Date.parse(prev.at) > GROUP_MS ||
-        (tags?.named === true && tagKey(prev) !== tagKey(item));
-      const named = run && tags !== undefined ? tagOf(item, tags, i.me, nameOf) : undefined;
-      // In a lens, whom the lead writes to shows once, and again only when that changes: its runs are mostly to one person.
-      const whom = item.author === "lead" ? (item.message?.for?.personId ?? "") : undefined;
-      const tag = tags?.lens !== undefined && whom !== undefined && run && whom === lensFor ? (named?.order === undefined ? undefined : { order: named.order }) : named;
-      if (whom !== undefined && run) lensFor = whom;
-      const parts = step.parts;
+        Date.parse(item.at) - Date.parse(prev.at) > GROUP_MS;
       const closed = item.message?.closed;
       out.push({
         kind: "message",
@@ -303,8 +283,6 @@ export function chatRows(i: RowsInput): Row[] {
         ...(by === undefined ? {} : { by }),
         ...extras(i.items, n),
         ...(closed !== undefined ? { worked: turnStamp({ ms: 0, order: closed }) } : n === reply ? { worked } : {}),
-        ...(tag === undefined ? {} : { tag }),
-        ...(parts === undefined ? {} : { parts }),
       });
     }
     prev = item;

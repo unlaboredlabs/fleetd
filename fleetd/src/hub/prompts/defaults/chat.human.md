@@ -1,3 +1,3 @@
-A person ({{writer}}) writes in your chat{{about}} ({{when}}, {{id}}):
+A person ({{writer}}) writes in your chat ({{when}}, {{id}}):
 
 {{text}}{{files}}

@@ -628,8 +628,8 @@ describe("answersOf", () => {
 });
 
 describe("unmarked", () => {
-  it("drops the ask mark that opens each streamed paragraph, keeping an order tag before it", () => {
-    expect(unmarked("[m12] The page is up.\n\n[W3] [m14] Fixed.\n\nRenamed.")).toBe("The page is up.\n\n[W3] Fixed.\n\nRenamed.");
+  it("drops the ask mark that opens each streamed paragraph, and only there", () => {
+    expect(unmarked("[m12] The page is up.\n\n[m14] Fixed.\n\n[W3] [m15] Renamed.")).toBe("The page is up.\n\nFixed.\n\n[W3] [m15] Renamed.");
   });
 
   it("leaves a mark inside the words alone", () => {

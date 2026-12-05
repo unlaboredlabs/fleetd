@@ -2,7 +2,7 @@
 // lists a message's links among its actions. A bubble is one element (holding it is its menu), so its links and code
 // blocks, which a finger taps inside it, are actions too. Pure, so it is unit-tested.
 import { rowKeyOf, type Arrival } from "./arrivals";
-import { agentName } from "./chatTags";
+import { agentName } from "./chatView";
 import type { ChatItem } from "./desktop";
 import { parseMarkdown, plainText, type Block, type Inline } from "./markdown";
 

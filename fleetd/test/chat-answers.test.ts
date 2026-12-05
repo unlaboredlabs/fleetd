@@ -3,17 +3,16 @@
 import { expect, test } from "bun:test";
 import { chat } from "../src/hub/chat/index.ts";
 import { ANSWER_QUOTE_MAX, answerFor, answerIds, answerMarker, answerQuote, answerShown, firstName, markAnswers } from "../src/hub/chat/answers.ts";
-import { setChatTags } from "../src/hub/project_lead/store.ts";
 import type { ChatMessage } from "../src/shared/contracts.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const msg = (m: Partial<ChatMessage>) =>
   ({ messageId: "m1", projectRef: PROJECT, seq: 1, author: "human", text: "", createdAt: "2026-11-29T10:00:00Z", ...m }) as ChatMessage;
 
-test("the marker opens a bubble, alone or after its order's [W12], and nowhere else", () => {
-  expect(answerMarker("[m12] Done, it's merged.")).toEqual({ at: 0, cut: 6, messageId: "m12" });
-  expect(answerMarker("[W3] [m12] Done.")).toEqual({ at: 5, cut: 6, messageId: "m12" });
-  expect(answerMarker("[m12][W3] Done.")).toEqual({ at: 0, cut: 5, messageId: "m12" });
+test("the marker opens a bubble, and nowhere else", () => {
+  expect(answerMarker("[m12] Done, it's merged.")).toEqual({ cut: 6, messageId: "m12" });
+  expect(answerMarker("[W3] [m12] Done.")).toBeUndefined();
+  expect(answerMarker("[m12][W3] Done.")).toEqual({ cut: 5, messageId: "m12" });
   expect(answerMarker("Done [m12].")).toBeUndefined();
   expect(answerMarker("[m0] Done.")).toBeUndefined();
   expect(answerMarker("[M12] Done.")).toBeUndefined();
@@ -50,12 +49,12 @@ test("a quote shows only for a person's earlier message of the same chat that is
 });
 
 test("markers are stripped from every bubble, offsets kept, and each found answer lands on its bubble", () => {
-  const text = "[m3] Merged.\n\n[W4] [m5] In review.\n\nAnything else?";
-  const m = msg({ author: "lead", text, parts: [{ start: 0, end: 12 }, { start: 14, end: 34 }, { start: 36, end: 50 }] });
+  const text = "[m3] Merged.\n\n[m5] In review.\n\nAnything else?";
+  const m = msg({ author: "lead", text, parts: [{ start: 0, end: 12 }, { start: 14, end: 29 }, { start: 31, end: 45 }] });
   expect(answerIds(m)).toEqual(["m3", "m5"]);
   markAnswers(m, (id) => (id === "m3" ? { messageId: "m3", quote: "merge it" } : undefined));
-  expect(m.text).toBe("Merged.\n\n[W4] In review.\n\nAnything else?");
-  expect(m.parts?.map((p) => m.text.slice(p.start, p.end))).toEqual(["Merged.", "[W4] In review.", "Anything else?"]);
+  expect(m.text).toBe("Merged.\n\nIn review.\n\nAnything else?");
+  expect(m.parts?.map((p) => m.text.slice(p.start, p.end))).toEqual(["Merged.", "In review.", "Anything else?"]);
   expect(m.parts?.[0]?.answers).toEqual({ messageId: "m3", quote: "merge it" });
   expect(m.parts?.[1]?.answers).toBeUndefined();
   const one = msg({ author: "lead", text: "[m3] Merged." });
@@ -64,20 +63,14 @@ test("markers are stripped from every bubble, offsets kept, and each found answe
   expect(one.parts).toBeUndefined();
 });
 
-test("in the hub: a burst of asks answered at once quotes each but the latest, streamed or not, tags kept", () => {
+test("in the hub: a burst of asks answered at once quotes each but the latest, streamed or not", () => {
   const { hub, done } = testHub();
   try {
-    setChatTags(hub.db.conn, PROJECT, true);
-    hub.db.conn.run("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (4, ?1, ?2, 'open', ?3)", [
-      PROJECT.machineId,
-      PROJECT.projectId,
-      JSON.stringify({ workstreamId: "W4", projectRef: PROJECT, title: "Price filter", state: "open" }),
-    ]);
     const say = (text: string) => chat(hub).add(PROJECT, { author: "human", text, request: text }).message;
     const a = say("fix the login page");
     const b = say("> Ship it?\n\nyes, ship the filter");
     const c = say("and what's the CI status");
-    const text = `[${a.messageId}] Login's fixed.\n\n[W4] [${b.messageId}] Filter shipped.\n\n[${c.messageId}] CI is green.`;
+    const text = `[${a.messageId}] Login's fixed.\n\n[${b.messageId}] Filter shipped.\n\n[${c.messageId}] CI is green.`;
     const reply = chat(hub).add(PROJECT, { author: "lead", text, source: "lead:1" }).message;
     expect(reply.text).toBe("Login's fixed.\n\nFilter shipped.\n\nCI is green.");
     expect(reply.parts?.map((p) => p.answers)).toEqual([
@@ -85,7 +78,6 @@ test("in the hub: a burst of asks answered at once quotes each but the latest, s
       { messageId: b.messageId, quote: "yes, ship the filter" },
       undefined,
     ]);
-    expect(reply.parts?.[1]?.about?.workstreamId).toBe("W4");
     expect(chat(hub).byId(reply.messageId)?.parts?.[0]?.answers?.messageId).toBe(a.messageId);
 
     // Streamed, and of one bubble: answering the latest shows nothing, an earlier one shows, a lead's id never does.

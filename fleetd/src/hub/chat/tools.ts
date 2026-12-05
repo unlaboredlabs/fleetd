@@ -1,5 +1,5 @@
 // The lead chat's tools (nudges.rs): chat_send, chat_history, chat_find, chat_stop,
-// project_stop, chat_nudge_clear and chat_about_set; pins.ts serves the pins.
+// project_stop and chat_nudge_clear; pins.ts serves the pins.
 import type { ChatFindHit, ChatMessage, ChatNudgeCleared, ChatStopInput } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { requireRole } from "../api/grants.ts";
@@ -12,7 +12,6 @@ import { chatStop, ensure, projectStop, send, startNow, state } from "./flow.ts"
 import { chat } from "./index.ts";
 import { FIND_LIMIT, hitText, parseWords, type Term } from "./find_rules.ts";
 import { register as registerPins } from "./pins.ts";
-import { retag } from "./tags.ts";
 
 export function register(tools: Registry): void {
   registerPins(tools);
@@ -66,15 +65,6 @@ export function register(tools: Registry): void {
     });
     const { messages, ...rest } = found;
     return { hits: messages.map((m) => hitOf(m, terms)), ...rest };
-  });
-
-  // A person moves a message to another order, or to none, while the project's chat tags are on.
-  tools.add("chat_about_set", (hub, caller, input) => {
-    requireHuman(caller, "chat_about_set");
-    const r = input.projectRef;
-    requireRole(caller, "operate", r.machineId);
-    const message = retag(hub, r, input.messageId, input.workstreamId, caller.person?.name ?? caller.name);
-    return { message, next: "The lead hears of it with its next wake." };
   });
 
   tools.add("project_stop", (hub, caller, input) => projectStop(hub, caller, input));

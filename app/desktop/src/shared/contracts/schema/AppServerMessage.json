@@ -2524,10 +2524,6 @@
           "$ref": "#/$defs/BotShape",
           "description": "Its bot's body, from the hub, the one a person picked or a new bot got from its id (`project_settings_set`).\nAbsent: pebble, the default."
         },
-        "chatTags": {
-          "description": "Its chat's tags are on (a trial): the hub tags each message with its order (`ChatMessage.about`). Absent: off.",
-          "type": "boolean"
-        },
         "issueOrders": {
           "description": "Whether a GitHub issue labelled `fleetd` in its repos opens an order (on unless a person turned it off), from the\nhub. Absent for a bot with no repo on GitHub, and from an older hub.",
           "type": "boolean"

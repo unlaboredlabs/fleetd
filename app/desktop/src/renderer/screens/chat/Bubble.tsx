@@ -4,7 +4,7 @@
 // lead's, Reply; right-clicking one copies it, and on the lead's replies to it too. A reply of yours
 // shows the bubble it answers above it, and a lead's bubble the message of yours it answers, when the hub says so. A text
 // between this bot's lead and another's is one quiet row ("To Shop", its first words) that opens to the whole text.
-import { Check, Paperclip, Pin, PinOff, Reply, Send, Tag } from "lucide-react";
+import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
 import { lazy, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { AttachmentRef, ChatAnswers, ChatClosed } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
@@ -17,7 +17,6 @@ import {
   ContextMenuCopy,
   ContextMenuItem,
   ContextMenuSeparator,
-  ContextMenuSub,
   cx,
   preloadable,
   preloadWhenIdle,
@@ -42,8 +41,6 @@ import { markOf, useShown } from "./shown";
 import type { ProjectRef } from "./slots";
 import { Message } from "./text";
 import { LinkedReports } from "../artifacts/ArtifactCard";
-import { TagLine } from "./lens/Lens";
-import { aboutOf, partAbout } from "./lens/tags";
 import s from "./view.module.css";
 
 // A turn's stamp and its list, loaded with the first reply that has one: the chat's first load stays as it was.
@@ -182,11 +179,6 @@ function BubbleLine(props: {
   const reply = () => actions?.reply({ id: item.id, part: Number(bubble.key), quote: quoteOf(bubble.text) });
   const words = bubble.text.trim() !== "";
   const answers = lead && actions !== undefined;
-  // A tagged chat's About…: any message the hub has, moved to an open order or to none.
-  const tags = actions?.tags;
-  const retags = tags !== undefined && item.message !== undefined && item.state !== "streaming";
-  // Of a message about several orders, this bubble's.
-  const about = partAbout(item, bubble.key)?.workstreamId ?? aboutOf(item);
   // Any message the hub has, yours or the lead's, once its words are final.
   const pins = actions?.pins;
   const pinnable = pins !== undefined && item.message !== undefined && item.state === "sent";
@@ -207,21 +199,7 @@ function BubbleLine(props: {
           </ContextMenuItem>
         </>
       ) : null}
-      {retags && (words || answers) ? <ContextMenuSeparator /> : null}
-      {retags ? (
-        <ContextMenuSub label="About…" icon={<Tag />}>
-          {tags.open.map((o) => (
-            <ContextMenuItem key={o.workstreamId} hint={about === o.workstreamId ? <Check aria-label="On" /> : undefined} onSelect={() => tags.retag(item.id, o.workstreamId)}>
-              {o.title}
-            </ContextMenuItem>
-          ))}
-          {tags.open.length > 0 ? <ContextMenuSeparator /> : null}
-          <ContextMenuItem hint={about === undefined ? <Check aria-label="On" /> : undefined} onSelect={() => tags.retag(item.id, undefined)}>
-            Nothing
-          </ContextMenuItem>
-        </ContextMenuSub>
-      ) : null}
-      {pinnable && (words || answers || retags) ? <ContextMenuSeparator /> : null}
+      {pinnable && (words || answers) ? <ContextMenuSeparator /> : null}
       {pinnable ? (
         <ContextMenuItem icon={pinned ? <PinOff /> : <Pin />} onSelect={() => pins.set(item.id, !pinned)}>
           {pinned ? "Unpin" : "Pin"}
@@ -231,7 +209,7 @@ function BubbleLine(props: {
   );
   return (
     <div className={cx(s.line, wide && s.wide, enter.className)} style={enter.style} data-line="">
-      <ContextMenu menu={menu} disabled={!words && !answers && !retags && !pinnable}>
+      <ContextMenu menu={menu} disabled={!words && !answers && !pinnable}>
         <div
           ref={box}
           // Focusable from script (Show, and the list's arrow keys: keys.ts), never a Tab stop of its own.
@@ -322,13 +300,7 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
   const mine = isMineRow(r);
   const lead = i.author === "lead" && !r.history;
   const body = r.reply?.body;
-  // In a lens, of a message about several orders, only the lens's bubbles.
-  const only = r.parts;
-  const bubbles = useMemo((): readonly Bubble[] => {
-    const all: readonly Bubble[] = body !== undefined ? [{ kind: "text", key: "0", text: body }] : bubblesOf(i);
-    return only === undefined ? all : all.filter((b) => only.includes(b.key));
-  }, [i, body, only]);
-  const tags = actions?.tags;
+  const bubbles = useMemo((): readonly Bubble[] => (body !== undefined ? [{ kind: "text", key: "0", text: body }] : bubblesOf(i)), [i, body]);
   const typing = i.state === "streaming";
   const files = i.attachments.length > 0;
   const target = r.reply?.target;
@@ -351,10 +323,7 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
         data-mine={mine ? "" : undefined}
         data-glide="row"
       >
-        {r.tag !== undefined || (tags !== undefined && r.head && !mine && i.author !== "lead") ? (
-          // A tagged chat's names sit as its tags do, level with the bubbles' words.
-          <TagLine by={r.head && !mine && i.author !== "lead" ? (r.by ?? authorLabel(i)) : undefined} tag={r.tag ?? {}} mine={mine} from={i.id} />
-        ) : r.head && !mine && i.author !== "lead" ? (
+        {r.head && !mine && i.author !== "lead" ? (
           <div className={s.head} data-head>
             <Text size="xs" tone="quiet">
               {r.by ?? authorLabel(i)}
@@ -371,16 +340,12 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
         {/* Streaming, nothing yet: the bot stands in the reply's place saying it writes (WakeRow.tsx), never dots. */}
         {typing ? null : (
           bubbles.map((b, n) => {
-            // A message about several orders: a bubble whose order isn't the one before it says which, as a run would.
-            const own = n > 0 && tags?.named === true ? partAbout(i, b.key) : undefined;
-            const turns = own !== undefined && own.workstreamId !== tags?.lens && own.workstreamId !== partAbout(i, bubbles[n - 1]?.key ?? "")?.workstreamId;
             const answers = lead ? answersOf(i, b.key) : undefined;
             // A quote between two bubbles ends the stack above it and starts the one below.
-            const quoted = answers !== undefined || turns;
+            const quoted = answers !== undefined;
             const nextKey = bubbles[n + 1]?.key;
             const breaksAfter = lead && nextKey !== undefined && answersOf(i, nextKey) !== undefined;
             return [
-              turns ? <TagLine key={`tag:${b.key}`} tag={{ order: own }} mine={mine} from={i.id} inner /> : null,
               answers !== undefined ? <AnswersQuote key={`answers:${b.key}`} answers={answers} after={n > 0} enter={quote} /> : null,
               <BubbleLine
                 key={b.key}
