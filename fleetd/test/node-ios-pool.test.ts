@@ -226,7 +226,9 @@ class Gate {
 }
 
 /** The agents' Mac's simulators on a stand-in: `budget` at once, macOS's memory pressure as `pressure` says. */
-async function mac(opts: { budget?: number; warm?: number; pressure?: () => number; home?: string; gate?: Gate } = {}) {
+async function mac(
+  opts: { budget?: number; warm?: number; pressure?: () => number; home?: string; gate?: Gate; settle?: (udid: string) => Promise<void> } = {},
+) {
   let home = opts.home;
   if (!home) {
     const made = tempHome();
@@ -248,7 +250,8 @@ async function mac(opts: { budget?: number; warm?: number; pressure?: () => numb
       runners.push(lent.udid);
       await opts.gate?.pass();
     },
-    settle: async () => {},
+    // A template settles at once, or as the test holds it: a real one's first boot takes minutes.
+    settle: opts.settle ?? (async () => {}),
   });
   const sims = new MacSims(home, simulators, opts.budget ?? 4, () => 64 * 2 ** 30, opts.pressure ?? (() => 1));
   await simulators.start();
@@ -479,6 +482,37 @@ test("a start that finds none warm takes the boot under way of its kind; one of 
   expect(await startWaiting(m, "T4")).toMatchObject({ step: "sim_start", device: "iPhone 17 on iOS 27.2" });
   // Then the Duo boots again.
   await until(() => warmTypes(m).join() === DUO.deviceType, "the Duo again");
+});
+
+test("a template being made is never given way: the starts that wait meanwhile get theirs booted beside it", async () => {
+  let held: (() => void) | undefined;
+  let settling = 0;
+  const m = await mac({
+    warm: 3,
+    budget: 6,
+    settle: () => {
+      settling++;
+      return new Promise<void>((r) => (held = r));
+    },
+  });
+  cleanups.push(() => m.sims.shutdown());
+  await until(() => m.simulators.warm() === 3);
+  // Agents start Duos mostly now: the pool makes the Duo's template, a first boot of minutes, and holds the one boot.
+  for (let i = 0; i < 8; i++) m.simulators.demand.record(DUO, Date.now());
+  for (let i = 0; i < 2; i++) m.simulators.demand.record(IPHONE, Date.now());
+  m.simulators.refill();
+  await until(() => settling === 1, "the Duo template being made");
+  const duoCreates = () => m.stand.log().split("\n").filter((l) => l.includes(" create ") && l.includes(DUO.deviceType)).length;
+  // Plain starts keep coming: those that find none warm get one booted beside the template, which goes on.
+  for (let i = 0; i < 6; i++) {
+    const name = `B${i}`;
+    expect(await startWaiting(m, name)).toMatchObject({ step: "sim_start", device: "iPhone 17 on iOS 27.2" });
+    m.sims.end(name);
+  }
+  expect([duoCreates(), settling]).toEqual([1, 1]);
+  held!();
+  await until(() => warmTypes(m).includes(DUO.deviceType), "a warm Duo from the template");
+  expect(duoCreates()).toBe(1);
 });
 
 test("a start a Mac full of warm clones of another kind keeps waiting gets its boot: they give way, held ones not", async () => {

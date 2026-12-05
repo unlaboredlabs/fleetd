@@ -552,15 +552,16 @@ class Job {
  * The simulators booted ahead for agents: `slots` of them at most, of the kinds agents start most (demand.ts `plan`),
  * each a clone of its kind's source (the golden, or its template) with its XCTest runner started. Taking one costs no
  * boot, and the pool clones and boots the next behind it: one at a time (BOOTS_AT_ONCE), as the Mac's simulators at once
- * and its memory allow (`room`). A start that finds none of its kind warm comes first: a clone kept warm or a boot under
- * way that no start waits for gives way to the boot for it. A simulator an agent gave back
+ * and its memory allow (`room`). A start that finds none of its kind warm comes first: a clone kept warm or a clone's boot
+ * under way that no start waits for gives way to the boot for it, which runs beside a template being made. A simulator
+ * an agent gave back
  * is never lent again: it is deleted with its data and its agent-device home (Lent `discard`), and the next one is a
  * fresh clone, so nothing of one agent's (its apps, data, keychain, sign-ins) reaches another's.
  */
 export class Pool {
   private readonly warmClones: Lent[] = [];
-  /** The boots under way, BOOTS_AT_ONCE at most (and those shed until their simulators are down): a drain throws them
-   * away too, daemon and all. */
+  /** The boots under way, BOOTS_AT_ONCE at most (and those shed until their simulators are down), beside a template a
+   * start's boot: a drain throws them away too, daemon and all. */
   private readonly jobs = new Set<Job>();
   private filling = false;
   /** A refill was asked for while one ran: that one looks again before it ends. */
@@ -823,9 +824,9 @@ export class Pool {
         continue;
       }
       if (!this.refills.mayBoot(now)) return;
-      if (this.booting() >= BOOTS_AT_ONCE) {
-        // The next boot starts when the one under way ends (run's refill), unless a start waits and that one is ahead
-        // of any start: it gives way.
+      // The next boot starts when the one under way ends (run's refill), unless a start waits for it: then a clone's boot
+      // ahead of any start gives way, and a template being made (its first boot, minutes) goes on beside the start's.
+      if ((ahead ? this.booting() : this.cloning()) >= BOOTS_AT_ONCE) {
         if (ahead || !(await this.giveWay(now, false))) return;
         continue;
       }
@@ -885,10 +886,16 @@ export class Pool {
     }
   }
 
+  /** How many clones boot now: the boots under way but templates being made (`booting`). */
+  private cloning(): number {
+    return [...this.jobs].filter((j) => !j.down && !j.templating).length;
+  }
+
   /**
-   * Makes way for the boot a start waits for: the warm clone (`warm`), else the boot under way, that no start waits for
-   * and the pool wants least goes. With `warm`, for the Mac's room, and only when that is enough; else for the boot's
-   * place. Whether one went.
+   * Makes way for the boot a start waits for: the warm clone (`warm`), else the clone's boot under way, that no start
+   * waits for and the pool wants least goes. With `warm`, for the Mac's room, and only when that is enough; else for the
+   * boot's place. A template being made never goes: each start would throw its first boot away again, and its kind's
+   * starts would boot from nothing for good. Whether one went.
    */
   private async giveWay(now: number, warm: boolean): Promise<boolean> {
     const need = this.waitedFor(now).map(kindKey);
@@ -899,7 +906,7 @@ export class Pool {
     };
     // Warm ones first, as `have` counts them: one boot under way of a kind a start waits for is its.
     const clones = this.warmClones.filter((l) => unasked(l.kind));
-    const jobs = [...this.jobs].filter((j) => !j.cancelled && unasked(j.key));
+    const jobs = [...this.jobs].filter((j) => !j.cancelled && !j.templating && unasked(j.key));
     if (warm && !this.room(this.pooled() - clones.length - jobs.length + 1, false)) return false;
     const order = this.plan(now).map(kindKey);
     // Wanted least: over the plan, else planned last; of those alike, the one booted last.

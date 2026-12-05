@@ -179,7 +179,7 @@ in a second or two rather than booting one for half a minute or more.
   about 45 s with two at once. Three ready ones meet a burst of three starts instead, with no boot.
 - An agent's start comes before keeping simulators ready. A start that finds none of its model ready takes the one
   booting if it is that model; otherwise ready ones of other models, or the boot under way, give way to one booted for
-  it. Ready and booting ones count within **iOS simulators at once**, and give way to an agent's start of another model
+  it. A template being made never gives way: the start's simulator boots beside it. Ready and booting ones count within **iOS simulators at once**, and give way to an agent's start of another model
   when there's no room.
 - No agent gets a simulator another agent used. `mac sim end` (or 30 idle minutes) shuts the agent's simulator down and
   deletes it with its apps, data, keychain and sign-ins, and the agent-device files that drove it. The next one is a
