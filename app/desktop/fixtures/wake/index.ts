@@ -19,6 +19,9 @@
 //   bot's slot comes with your message, the bot in it 0.4 s on, and the reply takes its place.
 // - wake-writing: you asked, and the lead's reply streams with its words counted ("Writing… 48 words") for 4 s, then
 //   lands: the count changes in place, and the row turns into the reply where it stood.
+// - wake-machine-away: your ask went out a day ago as its machine dropped off, so the machine may have it; past the
+//   offline queue's day the hub says it waits for that machine (ChatMessage.waitingOn), and the bot in the reply's
+//   place says so, never a "queued" that says nothing.
 import { firstProject, fromLines, writeChat, type Ref } from "../kit/chat.ts";
 import { QUESTION } from "../kit/chatText.ts";
 import { Fixture } from "../kit/fixture.ts";
@@ -180,6 +183,18 @@ const moment = (base: Fixture, name: string, note: string, lane: (iso: (ms: numb
   return f;
 };
 
+/** Your ask from a day ago, which its machine may have, waiting for the machine to come back online. */
+const away = (base: Fixture, name: string, note: string): Fixture => {
+  const { f, ref, frame } = scene(base, name, note);
+  writeChat(f, ref, [
+    { author: "human", text: "Morning. Is the receipts fix out?", minutesAgo: 26 * 60 },
+    { author: "lead", text: "Yes, #84 merged at 9:12 and receipts show the VAT number under the total.", minutesAgo: 26 * 60 - 1 },
+    { author: "human", text: ASK, minutesAgo: 25 * 60, extra: { delivery: "queued", waitingOn: ref.machineId } },
+  ]);
+  f.live = [frame({ status: "idle" })];
+  return f;
+};
+
 /** The lead's background turns in wake-quiet, ms after the chat opens: when each starts and ends, a step read midway. */
 export const QUIET_TURNS: readonly (readonly [number, number])[] = [
   [1_500, 2_700],
@@ -301,6 +316,7 @@ export default defineGroup({
     quiet(base("typical"), "wake-quiet-asks", "The lead's question waits on you, its agents have DMed each other, and four background turns wake it and end quietly.", true),
     reply(base("typical"), "wake-reply", "A chat in use: send the ask and the lead thinks, reads a file, and replies 3 s later."),
     writing(base("typical"), "wake-writing", "You asked, and the lead's reply streams with its words counted for 4 s, then lands."),
+    away(base("typical"), "wake-machine-away", "Your ask from a day ago, which its machine may have: it waits for that machine to come back online."),
     moment(base("typical"), "wake-stale", "A cloud bot waking for an ask sent 3 s ago, whose workspace says its start began 42 min before.", (iso) => starting(iso, "box", -(42 * 60 + 40) * 1000, -3_000), 0.05),
   ],
 });

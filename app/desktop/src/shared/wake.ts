@@ -413,6 +413,13 @@ export const carriesOnWords = (why: string | undefined): string => {
   return `${reason === "" ? "Its machine is offline" : reason}. The lead carries on when it’s back.`;
 };
 
+/**
+ * Why the lead doesn't have your newest message, as the hub last said: one its machine may already have, a day on,
+ * waits for that machine to come back online (`ChatMessage.waitingOn`); else chat_send's word (`said`), if any.
+ */
+export const leadWaitingFor = (newest: { readonly waitingOn?: string | undefined }, said: string | undefined): string | undefined =>
+  newest.waitingOn !== undefined ? `Waiting for ${newest.waitingOn} to come back online.` : said;
+
 export const heldWords = (why: { readonly leadWaiting?: string | undefined; readonly blocked?: string | undefined }): string | undefined => {
   if (why.leadWaiting !== undefined) {
     const said = why.leadWaiting.trim();

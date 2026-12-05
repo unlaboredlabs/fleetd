@@ -375,6 +375,17 @@ export function expired(hub: Hub, id: string, reason: "ttl" | "refused"): void {
   }
 }
 
+/** A queued steer the node may have, past the queue's limit: it waits for its machine to come back online. */
+export function waitingOn(hub: Hub, id: string, machineId: string): void {
+  const got = steers.get(hub.db, id);
+  if (!got || got.steer.stage !== "queued") return;
+  try {
+    steers.put(hub.db, { ...got.steer, detail: `waiting for ${machineId} to come back online` });
+  } catch {
+    // A steer not stored stays as it was.
+  }
+}
+
 function fail(hub: Hub, steer: Steer, why: string): void {
   const { detail: _, ...rest } = steer;
   const failed: Steer = { ...rest, stage: "failed", ...(why ? { detail: jsTake(why, 400) } : {}) };

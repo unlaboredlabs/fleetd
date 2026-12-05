@@ -104,6 +104,9 @@ describe("a cloud bot waking on the phone", () => {
     // Why the lead doesn't have it, in its first sentence.
     const held = { ...s, chats: { [k]: { messages: [ask], leadWaiting: { m1: "devbox is offline: its node isn't connected. It goes in when devbox is back." } } } } as never;
     expect(wakeIn(held, k, false, t0 + 200)).toEqual({ phase: "held", reason: "devbox is offline: its node isn't connected." });
+    // The hub's later word that it waits for its machine, a day on, shows instead; its delivery clears it.
+    const overdue = { ...s, chats: { [k]: { messages: [{ ...ask, waitingOn: "devbox" }], leadWaiting: {} } } } as never;
+    expect(wakeIn(overdue, k, false, t0 + 200)).toEqual({ phase: "held", reason: "Waiting for devbox to come back online." });
     // The lead works on it, an awake bot's turn: thinking, with the dots.
     const event = (leadWorking: boolean, at: string) =>
       ({ t: "frame", frame: { t: "event", event: { seq: 2, at, type: "chat.waiting", summary: "", data: { projectRef: r, needsYou: false, leadWorking, lastSeq: 1 } } }, nowMs: t0 }) as never;
