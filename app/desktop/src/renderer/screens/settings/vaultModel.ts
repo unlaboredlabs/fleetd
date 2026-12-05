@@ -263,7 +263,7 @@ export const FIELDS: Readonly<Record<string, readonly FieldSpec[]>> = {
   login: [
     { key: "username", label: "User name", masked: false },
     { key: "password", label: "Password", masked: true },
-    { key: "totp", label: "One-time code seed", masked: true },
+    { key: "totp", label: "Authenticator secret", masked: true },
     { key: "notes", label: "Notes", masked: true, multiline: true },
   ],
   card: [
