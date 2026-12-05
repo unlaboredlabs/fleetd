@@ -259,7 +259,8 @@ export interface ChatSend {
   readonly reached?: boolean;
   /**
    * Sent while a file of it still uploaded: shown as sending with the files up so far, and called once the rest are
-   * (the composer does, under this row's id). Never resent nor kept on disk meanwhile: its files aren't the hub's yet.
+   * (the composer does, under this row's id). Never resent meanwhile: its files aren't the hub's yet. Kept on disk as
+   * not sent (keptRows), its words and the files that were up, as the uploads end with the app.
    */
   readonly uploading?: true;
 }
@@ -293,8 +294,19 @@ export const upsertSend = (rows: readonly ChatSend[], row: ChatSend): readonly C
 export const toResend = (rows: readonly ChatSend[]): readonly ChatSend[] =>
   rows.filter((r) => r.uploading !== true && (r.state.t === "queued" || r.state.t === "reconnecting" || r.state.t === "unanswered"));
 
-/** The rows worth keeping across a restart: not one still waiting on its files, whose uploads end with the app. */
-export const keptRows = (rows: readonly ChatSend[]): readonly ChatSend[] => (rows.some((r) => r.uploading === true) ? rows.filter((r) => r.uploading !== true) : rows);
+/** The error of a message whose files were still uploading when the app closed: the shell's own code. */
+export const UPLOAD_CUT = "upload_cut";
+
+/**
+ * The rows as kept across a restart. One still waiting on its files is kept as not sent, with its words and the files
+ * that were up: its uploads end with the app, and the words are never lost (Edit puts them back in the box).
+ */
+export const keptRows = (rows: readonly ChatSend[]): readonly ChatSend[] =>
+  rows.some((r) => r.uploading === true)
+    ? rows.map(({ uploading, ...r }) =>
+        uploading === true ? { ...r, state: { t: "failed", error: { code: UPLOAD_CUT, message: "the app closed before its files finished uploading. Try again sends it with those that were up." } } } : r,
+      )
+    : rows;
 
 /** Rows that go as soon as there is a connection, whether or not one was lost first. */
 export const queued = (rows: readonly ChatSend[]): readonly ChatSend[] => rows.filter((r) => r.uploading !== true && r.state.t === "queued");

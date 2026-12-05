@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cachedOf, openChatOf, parseCached, WARM_KEPT, withCached, type Cached } from "./cache";
-import { emptyChat, type ChatMessage, type ChatSend, type HumanRequest } from "./desktop";
+import { emptyChat, UPLOAD_CUT, type ChatMessage, type ChatSend, type HumanRequest } from "./desktop";
 import { initial, LATEST, WARM } from "./store";
 
 const HUB = "http://devbox:4790";
@@ -18,11 +18,18 @@ describe("the cache", () => {
     ]);
   });
 
-  it("keeps no message still waiting for its files to upload: the upload is gone with the app", () => {
+  it("keeps a message still waiting for its files as not sent, with its words: the upload is gone with the app", () => {
     const s = { ...initial(hub), sends: { "m1/inbox": [{ ...row("a", { t: "sending" }), uploading: true as const }, row("b", { t: "queued" })], "m1/other": [{ ...row("c", { t: "sending" }), uploading: true as const }] } };
     const kept = cachedOf(HUB, s).sends;
-    expect(kept["m1/inbox"]?.map((r) => r.clientRequestId)).toEqual(["b"]);
-    expect(kept["m1/other"]).toBeUndefined();
+    expect(kept["m1/inbox"]?.map((r) => [r.clientRequestId, r.text, r.state.t, r.uploading])).toEqual([
+      ["a", "hi", "failed", undefined],
+      ["b", "hi", "queued", undefined],
+    ]);
+    const cut = kept["m1/other"]?.[0]?.state;
+    expect(cut?.t === "failed" ? [cut.error.code, cut.error.message] : cut).toEqual([UPLOAD_CUT, expect.stringMatching(/^the app closed before its files finished uploading\. Try again sends it with those that were up\.$/)]);
+    // Read back as the app starts again, it is still there, not sent, never sent by itself.
+    const back = parseCached(JSON.parse(JSON.stringify(cachedOf(HUB, s))), HUB);
+    expect(back?.sends["m1/other"]?.map((r) => r.state.t)).toEqual(["failed"]);
   });
 
   it("shows no lead working until the hub says so again", () => {

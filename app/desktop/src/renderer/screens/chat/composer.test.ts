@@ -7,6 +7,7 @@ import { MAX_CALL_INPUT_BYTES } from "../../../shared/ipc";
 import { FIRST_PIECE_BYTES } from "../../../shared/transfer";
 import type { DataLayer } from "../../src/data/queries";
 import { pastedName } from "./attachments";
+import { UPLOAD_CUT } from "../../src/data/chat";
 import { checkMessage, placeholder, recallsOn, receiptFor, receiptMark, type Sendable, sendsOn, stopFailed } from "./composerModel";
 import { createDrafts, emptyDraft, followDrafts, persistDrafts, readSaved } from "./drafts";
 
@@ -100,6 +101,11 @@ describe("receipts", () => {
     expect(receiptFor(m({ state: "queued" }), false)).toEqual({ kind: "quiet", line: "queued; sends when the connection is back", acts: ["edit", "dismiss"] });
     const refused = receiptFor(m({ state: "failed", error: { code: "forbidden", message: "This key can't send." } }), false);
     expect(refused).toEqual({ kind: "bad", line: "not sent: the workspace refused it", detail: "This key can't send.", acts: ["resend", "edit", "dismiss"] });
+  });
+
+  it("say a message the app closed on mid-upload wasn't sent, with Edit to put it back and attach the rest", () => {
+    const cut = receiptFor(m({ state: "failed", error: { code: UPLOAD_CUT, message: "the app closed…" } }), false);
+    expect(cut).toEqual({ kind: "bad", line: "not sent: the app closed before its files finished uploading", acts: ["edit", "dismiss"] });
   });
 });
 
