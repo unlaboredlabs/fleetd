@@ -119,31 +119,27 @@ export type RunJob = { name: string; conclusion?: string | null };
 /** The latest run of each check in `runs`, first-seen order. */
 export function latest(runs: CheckRun[]): CheckRun[] {
   const order: string[] = [];
-  const newest = new Map<string, CheckRun>();
+  const twins = new Map<string, CheckRun[]>();
   for (const r of runs) {
-    const seen = newest.get(r.name);
+    const seen = twins.get(r.name);
     if (seen === undefined) {
       order.push(r.name);
-      newest.set(r.name, r);
-    } else if (supersedes(r, seen)) {
-      newest.set(r.name, r);
-    }
+      twins.set(r.name, [r]);
+    } else seen.push(r);
   }
-  return order.map((n) => newest.get(n)!);
+  return order.map((n) => standing(twins.get(n)!));
 }
 
 /**
- * Whether `next` replaces `seen`, a run of the same check: the newer one does, except that a cancelled twin never
- * stands in for a run that is still going, and a skipped twin never stands in for a run that ran.
+ * The run that stands for a check among its runs: the newest, except that a cancelled twin never stands in for a run
+ * that is still going, and a skipped twin never stands in for a run that ran. Chosen from them all at once, not pairwise,
+ * so the order GitHub lists them in doesn't change it.
  */
-function supersedes(next: CheckRun, seen: CheckRun): boolean {
-  const cancelled = (r: CheckRun) => r.conclusion === "cancelled";
-  const skipped = (r: CheckRun) => r.conclusion === "skipped";
-  const running = (r: CheckRun) => r.status !== "completed";
-  if (cancelled(next) && running(seen)) return false;
-  if (cancelled(seen) && running(next)) return true;
-  if (skipped(next) !== skipped(seen)) return skipped(seen);
-  return next.id > seen.id;
+function standing(twins: CheckRun[]): CheckRun {
+  let pool = twins;
+  if (pool.some((r) => r.status !== "completed")) pool = pool.filter((r) => r.conclusion !== "cancelled");
+  if (pool.some((r) => r.conclusion !== "skipped")) pool = pool.filter((r) => r.conclusion !== "skipped");
+  return pool.reduce((newest, r) => (r.id > newest.id ? r : newest));
 }
 
 /** An open PR as the list answers it. */
