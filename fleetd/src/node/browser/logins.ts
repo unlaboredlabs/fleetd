@@ -111,15 +111,37 @@ export class Cache {
   }
 }
 
-/** The host of a URL, without a port: `https://shop.example.com:8443/x` → `shop.example.com`. */
+/**
+ * The host of a URL, without a port, as WHATWG URL (and so Chrome) reads it: `https://shop.example.com:8443/x` →
+ * `shop.example.com`, and `https://evil.com\@github.com` → `evil.com`, never the text after its last `@`. An address
+ * with no scheme (an item's site as a person writes it: `shop.example.com/login`) reads as the https one.
+ */
 export function hostOf(url: string): string | undefined {
-  const scheme = url.indexOf("://");
-  const rest = scheme >= 0 ? url.slice(scheme + 3) : url;
-  const authority = rest.split(/[/?#]/)[0] ?? "";
-  const at = authority.lastIndexOf("@");
-  const host = at >= 0 ? authority.slice(at + 1) : authority;
-  const plain = host.startsWith("[") ? host.slice(1).split("]")[0] : host.split(":")[0];
+  return parsedHost(url) ?? (SCHEME.test(url) ? undefined : parsedHost(`https://${url}`));
+}
+
+/** An address that names its scheme: `https://…`, `chrome-error://…`. */
+const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+function parsedHost(url: string): string | undefined {
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return undefined;
+  }
+  const plain = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
   return plain ? plain.toLowerCase() : undefined;
+}
+
+/** Whether the document at `url` is https, the one scheme a value from the vault or 1Password is typed into or sent
+ * over (as the workspace fills only over https: hub/vault/calls.ts `pageHost`). */
+export function overHttps(url: string): boolean {
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 /** Whether the page at `page` is on one of the item's sites: the same host, or a subdomain of it. */

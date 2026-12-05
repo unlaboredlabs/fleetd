@@ -9,7 +9,7 @@ import { seal } from "../src/shared/sealed_box.ts";
 import { addressValue } from "../src/node/browser/address.ts";
 import { refField } from "../src/node/browser/credentials.ts";
 import { maskName, notInVault, onSite } from "../src/node/browser/vault.ts";
-import { chrome, driver, eventually, fakeVault, forms, formValue, type Rig, rig, THREAD, uploaded } from "./browser_rig.ts";
+import { chrome, driver, eventually, fakeVault, forms, formValue, type Rig, rig, testTls, THREAD, uploaded } from "./browser_rig.ts";
 
 // Each test drives a real Chrome and waits for its recording: past bun's 5 s default on a loaded machine.
 setDefaultTimeout(30_000);
@@ -105,6 +105,7 @@ function shop() {
   let port = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
+    tls: testTls(),
     port: 0,
     async fetch(req): Promise<Response> {
       const path = new URL(req.url).pathname;
@@ -132,7 +133,7 @@ addEventListener('message', async (e) => { if (!e.data || e.data.pay === undefin
   parent.postMessage(await r.json(), '*'); });</script></body></html>`);
       }
       if (path === "/checkout") {
-        return html(`<html><head><title>Checkout</title></head><body><iframe id=card src='http://localhost:${port}/card'></iframe>
+        return html(`<html><head><title>Checkout</title></head><body><iframe id=card src='https://localhost:${port}/card'></iframe>
 <button id=pay>Pay</button><script>
 pay.onclick = () => card.contentWindow.postMessage({ pay: true }, '*');
 addEventListener('message', (e) => { if (e.data && e.data.ready) document.title = 'Checkout ready'; if (e.data && e.data.charged) document.title = 'Paid'; });
@@ -157,7 +158,7 @@ addEventListener('message', (e) => { if (e.data && e.data.ready) document.title 
   });
   port = server.port ?? 0;
   cleanups.push(() => void server.stop(true));
-  return { site: `http://127.0.0.1:${port}`, bodies, charges };
+  return { site: `https://127.0.0.1:${port}`, bodies, charges };
 }
 
 const LOGIN: Item = { itemId: `V${"a".repeat(32)}`, label: "Shop", kind: "login", sites: ["127.0.0.1"], fields: { username: USER, password: PASSWORD, ref: "op://Team/Shop" } };
@@ -265,6 +266,61 @@ test.skipIf(!chrome)("a fill on a wrong domain is refused, by the hub or by the 
   ]) {
     expect((await r.call("fill_credential", call)).error?.code).toBe("invalid");
   }
+});
+
+/** The shop's sign-in page served over plain http on 127.0.0.1 too, as a page that dropped to http; each POST kept. */
+function plainShop() {
+  const bodies: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req): Promise<Response> {
+      if (req.method === "POST") bodies.push(await req.text());
+      const page = `<html><head><title>Sign in</title></head><body><form method=post action=/login><input id=user name=user><input id=pw name=pw type=password><button>Sign in</button></form></body></html>`;
+      return new Response(page, { headers: { "content-type": "text/html" } });
+    },
+  });
+  cleanups.push(() => void server.stop(true));
+  return { site: `http://127.0.0.1:${server.port}`, bodies };
+}
+
+test.skipIf(!chrome)("a vault login is typed only over https: not on its site over http, nor into a form that sends to http on the same host", async () => {
+  const r = await rig([]);
+  cleanups.push(r.done);
+  const secure = shop();
+  const plain = plainShop();
+  // A hub that answered anyway, as one did for the page before it dropped to http: the node checks the scheme itself.
+  const hub = fakeHub(r, [LOGIN], { lenient: true });
+  const opened = await r.call("session_start", { purpose: "Sign in" });
+  const session = r.broker.live(THREAD)!;
+  const d = await driver(String(opened.result!.cdp));
+  cleanups.push(d.close);
+  const page = await d.page();
+  await d.ok("Page.navigate", { url: plain.site }, page);
+  await d.until(page, "document.title", "Sign in");
+  const overHttp = await r.call("fill_credential", { item: "Shop", field: "password", target: "#pw" });
+  expect(overHttp.error).toMatchObject({ code: "forbidden", message: "This page isn't https (http): fleetd fills only over https." });
+  expect(hub.filled).toEqual([{ auditId: 1, ok: false, typed: false, message: "refused: the page isn't https (http)" }]);
+  expect(session.sealed()).toBe(false);
+  expect(await d.evaluate(page, "document.querySelector('#pw').value")).toBe("");
+
+  // The item's own https page, whose form sends to http on the same host: nothing typed, submitted or not.
+  await d.ok("Page.navigate", { url: secure.site }, page);
+  await d.until(page, "document.title", "Sign in");
+  await d.evaluate(page, `document.forms[0].action = ${JSON.stringify(`${plain.site}/login`)}`);
+  for (const submit of [true, false]) {
+    const toHttp = await r.call("fill_credential", { item: "Shop", field: "password", target: "#pw", submit });
+    expect(toHttp.error?.code).toBe("invalid");
+    expect(toHttp.error!.message).toContain("its form sends to 127.0.0.1 over http, which isn't https");
+    expectClean("the refusal", JSON.stringify(toHttp));
+  }
+  expect(hub.filled.slice(1).map((f) => [f.ok, f.typed])).toEqual([
+    [false, false],
+    [false, false],
+  ]);
+  expect(await d.evaluate(page, "document.querySelector('#pw').value")).toBe("");
+  expect(plain.bodies).toEqual([]);
+  expect(secure.bodies).toEqual([]);
 });
 
 test.skipIf(!chrome)("a 1Password reference fills the vault item imported from it, and reads 1Password only while the vault lacks it", async () => {

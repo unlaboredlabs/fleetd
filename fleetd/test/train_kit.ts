@@ -129,6 +129,8 @@ export class FakeGh implements GhRunner {
   oldGh = false;
   /** The base requires a PR's branch up to date with it before a merge; false: a PR behind it squashes onto it. */
   upToDate = true;
+  /** Run once at the next merge call, before GitHub merges: a person's merge to the base in the train's window. */
+  beforeMerge?: () => void;
   /** The revert PRs GitHub opened (`revertPullRequest`), each the PR it reverts. */
   readonly reverted: number[] = [];
 
@@ -216,6 +218,9 @@ export class FakeGh implements GhRunner {
   }
 
   private merge(n: number, p: FakePull, fields: Map<string, string>): GhOut {
+    const before = this.beforeMerge;
+    this.beforeMerge = undefined;
+    before?.();
     const sha = fields.get("sha") ?? "";
     const title = fields.get("commit_title");
     const body = fields.get("commit_message");
@@ -486,6 +491,12 @@ export class FakeGh implements GhRunner {
     if (a === "git" && b === "ref" && c === "heads") {
       const sha = this.headOf(parts.slice(3).join("/"));
       return sha ? ok({ object: { sha } }) : httpError(404, "Not Found");
+    }
+    if (a === "git" && b === "commits" && c !== undefined && method === "GET") {
+      const tree = gitOut(this.origin, ["rev-parse", `${c}^{tree}`]);
+      if (tree === undefined) return httpError(404, "Not Found");
+      const parents = git(this.origin, ["log", "-1", "--format=%P", c]).split(" ").filter(Boolean);
+      return ok({ sha: c, tree: { sha: tree }, parents: parents.map((sha) => ({ sha })) });
     }
     if (a === "git" && b === "matching-refs") {
       const prefix = parts.slice(3).join("/");

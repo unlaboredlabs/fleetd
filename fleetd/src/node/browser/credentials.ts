@@ -14,7 +14,7 @@
 // never passes the proxy, and every answer to the driver is scrubbed of it.
 import { ToolError } from "../../shared/errors.ts";
 import type { BrowserBroker as Broker } from "./broker.ts";
-import { Cache, CredError, type Credential, hostOf, isOtp, originAllowed, TOKEN_ENV, type Vault, type VaultFor } from "./logins.ts";
+import { Cache, CredError, type Credential, hostOf, isOtp, originAllowed, overHttps, TOKEN_ENV, type Vault, type VaultFor } from "./logins.ts";
 import { PAUSED, type Session } from "./session.ts";
 import { maskName, notInVault, onSites, vaultFill, vaultFilled } from "./vault.ts";
 import { isHostKey } from "../secrets/sink.ts";
@@ -213,6 +213,11 @@ export async function fillCredential(broker: Broker, thread: string, call: FillC
       ),
     );
   }
+  // A page with no website at all is refused below, as off the item's sites.
+  if (hostOf(page) !== undefined && !overHttps(page)) {
+    await report(false, false, `refused: the page isn't https (${schemeOf(page)})`);
+    throw failed(new ToolError("forbidden", `This page isn't https (${schemeOf(page)}): fleetd fills only over https.`, "open the site over https, then fill"));
+  }
   if (!source.allowed(page)) {
     await report(false, false, `refused: the page is on ${hostOf(page) ?? "no website"}`);
     throw failed(
@@ -347,11 +352,34 @@ export async function sentItself(session: Session, on: (fn: string) => Promise<R
 
 const message = (e: unknown) => (e as Error).message;
 
+/** What an address's scheme is called in a refusal: `http`, or `no scheme` for one that isn't a URL. */
+const schemeOf = (url: string) => {
+  try {
+    return new URL(url).protocol.replace(/:$/, "");
+  } catch {
+    return "no scheme";
+  }
+};
+
+/**
+ * Why a value isn't typed into a field of the document at `url` whose form sends to `action` ('' when it is in no
+ * form), the node `submit`ting it or not; undefined when it may be. Only over https: the page, and its form's address
+ * whoever submits it, as an http one sends the value in the clear. And only on the item's site (`allowed`): the page,
+ * and the form's address when the node submits it.
+ */
+export function typingRefusal(url: string, action: string, submit: boolean, allowed: (url: string) => boolean): string | undefined {
+  if (!overHttps(url)) return `the page isn't https (${schemeOf(url)}): fleetd types a value only over https`;
+  if (!allowed(url)) return "the page left the item's website";
+  if (action && !overHttps(action)) return `its form sends to ${hostOf(action) ?? "an address"} over ${schemeOf(action)}, which isn't https: fleetd types a value only over https`;
+  if (submit && action && !allowed(action)) return `its form sends to ${hostOf(action) ?? "another address"}, not to the item's website`;
+  return undefined;
+}
+
 /**
  * Types `value` into the field `target` (a CSS selector) of the followed page over the node's own connection, then
  * submits its form (or presses Enter in it) when `submit`, so the value sits in the page as briefly as it can. The
- * field's document, and its form's address when it submits, must be `allowed`: checked here, just before typing, so a
- * page that moved since the caller looked gets nothing. The value never passes the proxy.
+ * field's document, and its form's address when it submits, must be `allowed`, and both https (typingRefusal): checked
+ * here, just before typing, so a page that moved since the caller looked gets nothing. The value never passes the proxy.
  */
 export async function fill(session: Session, target: string, value: string, submit: boolean, allowed: (url: string) => boolean): Promise<void> {
   let typed = false;
@@ -385,9 +413,9 @@ export async function fill(session: Session, target: string, value: string, subm
   }
   if (field.field !== true) throw fail(`${target} is not a text or password field`, false);
   const url = typeof field.url === "string" ? field.url : "";
-  if (!allowed(url)) throw fail("the page left the item's website", false);
   const action = typeof field.action === "string" ? field.action : "";
-  if (submit && action && !allowed(action)) throw fail(`its form sends to ${hostOf(action) ?? "another address"}, not to the item's website`, false);
+  const refused = typingRefusal(url, action, submit, allowed);
+  if (refused !== undefined) throw fail(refused, false);
   if (field.type !== "password") {
     try {
       await on(HIDE);
