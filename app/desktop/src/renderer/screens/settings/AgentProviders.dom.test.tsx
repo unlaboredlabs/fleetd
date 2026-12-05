@@ -14,6 +14,7 @@ import { UiProvider } from "../../ui";
 import { ProvidersPage } from "./AgentProviders";
 import { GOOGLE_REVEAL } from "./GoogleSignIn";
 import { revealNext } from "./reveal";
+import { click } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -113,13 +114,6 @@ const render = async () => {
 
 const settle = async () => {
   for (let i = 0; i < 4; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
-};
-const click = async (el: HTMLElement) => {
-  await act(async () => {
-    el.click();
-    await Promise.resolve();
-  });
-  await settle();
 };
 const button = (text: string) => {
   const b = [...host.querySelectorAll("button")].find((x) => x.textContent.trim() === text);

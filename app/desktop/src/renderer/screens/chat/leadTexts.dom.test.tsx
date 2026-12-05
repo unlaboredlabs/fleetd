@@ -3,7 +3,6 @@
 // text, that opens to the whole text and folds again; and a lead bubble quotes the message of yours it answers, where the hub set one, the
 // quote going to that message when pressed.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatItem } from "../../src/data/chat";
 import type { ChatMessage } from "../../src/data/chat-contract";
@@ -16,11 +15,10 @@ import { MessageView } from "./Bubble";
 import { answersOf } from "./bubbles";
 import { SystemLine } from "./SystemLine";
 import { textLabel } from "./systemLines";
+import { domRoot } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-let host: HTMLDivElement;
-let root: Root;
 const shown: string[] = [];
 const actions: BubbleActions = { project: PROJECT, send: () => undefined, reply: () => undefined, show: (id) => shown.push(id) };
 const HUB: HubApi = {
@@ -34,15 +32,11 @@ const HUB: HubApi = {
 beforeEach(() => {
   shown.length = 0;
   vi.stubGlobal("fleetd", { platform: "linux", fixture: null });
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   vi.unstubAllGlobals();
 });
+const dom = domRoot();
 
 const mount = (i: ChatItem) => {
   const row = { kind: "message", key: i.id, item: i, run: true, end: true, head: true, history: false } as const;
@@ -50,7 +44,7 @@ const mount = (i: ChatItem) => {
   // As the chat draws it (ChatList.tsx): a lead text as its label, opening to its bubbles.
   const view = <MessageView row={label === undefined ? row : { ...row, head: false, run: false }} mineLatest={false} />;
   act(() =>
-    root.render(
+    dom.root.render(
       <DataProvider layer={createDataLayer(HUB)}>
         <TooltipProvider>
           <BubbleActionsContext.Provider value={actions}>
@@ -91,18 +85,18 @@ it("names whom a lead text went to or came from, and nothing else", () => {
 
 it("folds a lead text to a label with none of its words, which opens to the whole text and folds again", () => {
   mount(sent);
-  const row = host.querySelector<HTMLButtonElement>("[data-system-line] button[aria-expanded]");
+  const row = dom.host.querySelector<HTMLButtonElement>("[data-system-line] button[aria-expanded]");
   expect(row?.getAttribute("aria-expanded")).toBe("false");
   expect(row?.textContent).toBe("Sent to Company9:00 AM");
-  expect(host.textContent).not.toContain("Hand-off");
-  expect(host.querySelector("[data-bubble]")).toBeNull();
-  expect(host.textContent).not.toContain("FACTS");
+  expect(dom.host.textContent).not.toContain("Hand-off");
+  expect(dom.host.querySelector("[data-bubble]")).toBeNull();
+  expect(dom.host.textContent).not.toContain("FACTS");
   act(() => row?.click());
   expect(row?.getAttribute("aria-expanded")).toBe("true");
-  expect(host.querySelectorAll("[data-bubble]")).toHaveLength(1);
-  expect(host.textContent).toContain("FACTS. Registered in Delaware.");
+  expect(dom.host.querySelectorAll("[data-bubble]")).toHaveLength(1);
+  expect(dom.host.textContent).toContain("FACTS. Registered in Delaware.");
   act(() => row?.click());
-  expect(host.querySelector("[data-bubble]")).toBeNull();
+  expect(dom.host.querySelector("[data-bubble]")).toBeNull();
 });
 
 it("quotes the message of yours a lead bubble answers, and goes to it when pressed", () => {
@@ -133,7 +127,7 @@ it("quotes the message of yours a lead bubble answers, and goes to it when press
   expect(answersOf(reply, "0")).toEqual({ messageId: "m6", quote: "is the dates PR merged?" });
   expect(answersOf(reply, "1")).toBeUndefined();
   mount(reply);
-  const quotes = host.querySelectorAll<HTMLButtonElement>("[data-answers]");
+  const quotes = dom.host.querySelectorAll<HTMLButtonElement>("[data-answers]");
   expect(quotes).toHaveLength(1);
   expect(quotes[0]?.textContent).toBe("is the dates PR merged?");
   act(() => quotes[0]?.click());
@@ -141,8 +135,8 @@ it("quotes the message of yours a lead bubble answers, and goes to it when press
   // In a chat more than one person writes in, the hub names the writer: their first name goes before the quote.
   const named: ChatMessage = { ...message, parts: [{ start: 0, end: 19, answers: { by: "Dana", messageId: "m6", quote: "is the dates PR merged?" } }, { start: 21, end: 33 }] };
   mount({ ...reply, message: named });
-  expect(host.querySelector("[data-answers]")?.textContent).toBe("Danais the dates PR merged?");
-  expect(host.querySelector("[data-answers]")?.getAttribute("aria-label")).toBe("Answering Dana: is the dates PR merged?");
+  expect(dom.host.querySelector("[data-answers]")?.textContent).toBe("Danais the dates PR merged?");
+  expect(dom.host.querySelector("[data-answers]")?.getAttribute("aria-label")).toBe("Answering Dana: is the dates PR merged?");
   // A message of one bubble carries it on the message itself.
   const { parts: _, ...whole } = message;
   const one: ChatItem = { ...reply, text: "Merged.", message: { ...whole, text: "Merged.", answers: { messageId: "m6", quote: "is the dates PR merged?" } } };

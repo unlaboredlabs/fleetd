@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatMessage, MemoryRefreshed } from "../../../shared/contracts";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { useWanted } from "../settings/reveal";
 import { RefreshedChanges, RememberedUndo, tidied } from "./Remembered";
+import { domRoot } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -31,20 +31,12 @@ const message = {
   memoryRefreshed: refreshed,
 } as ChatMessage;
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: { tool: string; input: unknown }[];
 
 beforeEach(() => {
-  host = document.createElement("div");
-  document.body.append(host);
-  root = createRoot(host);
   calls = [];
 });
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-});
+const dom = domRoot();
 
 const render = async () => {
   const hub: HubApi = {
@@ -58,7 +50,7 @@ const render = async () => {
     chat: () => Promise.resolve(),
   };
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
           <RefreshedChanges project={project} message={message} refreshed={refreshed} at="04:30" />
@@ -170,7 +162,7 @@ describe("a Memory refreshed line with more changes than it lists", () => {
       chat: () => Promise.resolve(),
     };
     await act(async () => {
-      root.render(
+      dom.root.render(
         <UiProvider>
           <DataProvider layer={createDataLayer(hub)}>
             <RefreshedChanges project={project} message={{ ...message, memoryRefreshed: big }} refreshed={big} at="04:30" />
@@ -188,7 +180,7 @@ describe("a Memory refreshed line with more changes than it lists", () => {
   it("keeps Undo all while a change it doesn't list is left, after each listed one was undone", async () => {
     const shown = (line: MemoryRefreshed) =>
       act(async () => {
-        root.render(
+        dom.root.render(
           <UiProvider>
             <DataProvider layer={createDataLayer({ call: () => Promise.resolve({ ok: true, output: { ok: true } }), subscribe: () => () => undefined, resync: () => Promise.resolve(), focus: () => Promise.resolve(), chat: () => Promise.resolve() })}>
               <RefreshedChanges project={project} message={{ ...message, memoryRefreshed: line }} refreshed={line} at="04:30" />
@@ -230,7 +222,7 @@ describe("a line held for an admin's OK", () => {
       return null;
     }
     await act(async () => {
-      root.render(
+      dom.root.render(
         <UiProvider>
           <DataProvider layer={createDataLayer({ call: () => Promise.resolve({ ok: true, output: {} }), subscribe: () => () => undefined, resync: () => Promise.resolve(), focus: () => Promise.resolve(), chat: () => Promise.resolve() })}>
             <RememberedUndo project={project} message={held} />
@@ -240,7 +232,7 @@ describe("a line held for an admin's OK", () => {
       );
       await Promise.resolve();
     });
-    act(() => [...host.querySelectorAll("button")].find((b) => b.textContent === "Review")?.click());
+    act(() => [...dom.host.querySelectorAll("button")].find((b) => b.textContent === "Review")?.click());
     expect(location.hash).toBe("#/settings/instructions?for=devbox/shop");
     expect(wanted).toBe("memory-held");
   });

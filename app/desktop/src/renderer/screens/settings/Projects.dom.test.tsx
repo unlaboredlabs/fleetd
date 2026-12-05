@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectRepo, ProjectSettings as Settings, ProjectSummary } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
@@ -13,6 +12,7 @@ import { ProjectSettings } from "./Projects";
 import { sectionRead } from "./projectReads.test-util";
 import { chooseFromAdd } from "./rowMenu.testing";
 import { PROJECT_TOOLS } from "../projects/model";
+import { domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // Settings search reads the platform when it loads, before any test runs.
@@ -72,8 +72,6 @@ let others: ProjectSummary[] = [];
 /** The project the page opens for. */
 let routeFor = "devbox/p1";
 
-let host: HTMLDivElement;
-let root: Root;
 let calls: Array<{ tool: string; input: unknown }>;
 /** A project's approvals as its approvals read answers them, and what ran without asking. */
 let approvals: { mode: string; model: string; effort: string; defaults: boolean };
@@ -111,9 +109,6 @@ let readMs: number;
 let summaryExtra: Record<string, unknown>;
 
 beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
   calls = [];
   answers = [settings];
   approvals = { mode: "checker", model: "claude-sonnet-5-5", effort: "medium", defaults: true };
@@ -138,14 +133,11 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const dom = domRoot();
 
 /** `page`: the Project page, or the project's Instructions & memory (its nightly refresh). */
 const render = async (page: "project" | "instructions" = "project") => {
@@ -224,7 +216,7 @@ const render = async (page: "project" | "instructions" = "project") => {
   send = (frame) => listener(frame);
   const layer = createDataLayer(hub);
   await act(async () => {
-    root.render(
+    dom.root.render(
       <UiProvider>
         <DataProvider layer={layer}>
           {page === "project" ? (
@@ -245,7 +237,6 @@ const render = async (page: "project" | "instructions" = "project") => {
   // project_settings_get's answer.
   await settle();
 };
-
 
 const button = (text: string) => {
   const b = [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === text || x.getAttribute("aria-label") === text);
@@ -405,8 +396,7 @@ describe("Settings → Bots", () => {
   it("refreshes memory every night with no switch, and runs it now beside the bot's memory", async () => {
     await render();
     expect(document.body.textContent).not.toContain("Refresh now");
-    act(() => root.unmount());
-    root = createRoot(host);
+    dom.remount();
     await render("instructions");
     const section = [...document.querySelectorAll<HTMLElement>("section")].find((x) => x.textContent.includes("Refresh now"));
     if (section === undefined) throw new Error("no memory refresh");
@@ -681,8 +671,7 @@ describe("Settings → Bots", () => {
     await render();
     expect(button("Delete bot…").disabled).toBe(true);
     expect(document.body.textContent).toContain("devbox is offline.");
-    act(() => root.unmount());
-    root = createRoot(host);
+    dom.remount();
 
     // Listed when the page loaded, gone by the time Delete is clicked: no dialog, and why.
     answers = [settings, { ...offline, worktreesUnknown: "devbox's node did not answer." }];

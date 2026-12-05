@@ -4,118 +4,26 @@
 // once and saves it with project_settings_set; the Icon's bot wears the color the hub's summary names; the arrow keys
 // move the pick; a refusal says why and goes back to the saved color.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ProjectSettings as Settings } from "../../../shared/contracts";
-import type { HubFrame } from "../../../shared/hub";
-import { createDataLayer, type HubApi } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
-import { UiProvider } from "../../ui";
-import { sectionRead } from "./projectReads.test-util";
-import { ProjectSettings } from "./Projects";
+import { expect, it, vi } from "vitest";
+import { settle } from "../dom.test-util";
+import { projectPage, projectSnapshot } from "./projectPage.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
   (globalThis as { fleetd?: unknown }).fleetd = { platform: "linux" };
 });
 
-const AT = "2026-11-09T10:00:00.000Z";
-const settings: Settings = {
-  machineId: "devbox",
-  projectId: "p1",
-  title: "storefront",
-  workspaceRoot: "/home/w/src/storefront",
-  setup: { commands: [], inputs: [] },
-  env: [],
-};
+const snapshot = (avatarColor: string | undefined, cursor = 1, avatarShape?: string) =>
+  projectSnapshot({ ...(avatarColor === undefined ? {} : { avatarColor }), ...(avatarShape === undefined ? {} : { avatarShape }) }, cursor);
 
-const snapshot = (avatarColor: string | undefined, cursor = 1, avatarShape?: string): HubFrame => ({
-  t: "snapshot",
-  snapshot: {
-    cursor,
-    attention: [],
-    machines: [{ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: AT, tags: [] }],
-    projects: [
-      {
-        machineId: "devbox",
-        projectId: "p1",
-        title: "storefront",
-        workspaceRoot: "/home/w/src/storefront",
-        threads: { running: 0, waiting: 0, idle: 0, failed: 0 },
-        lastActivityAt: AT,
-        ...(avatarColor === undefined ? {} : { avatarColor }),
-        ...(avatarShape === undefined ? {} : { avatarShape }),
-      },
-    ],
+let refuse = false;
+const page = projectPage({
+  answer: (tool) => (tool === "project_settings_set" && refuse ? Promise.resolve({ ok: false, error: { code: "forbidden", message: "Only its owner changes it." } }) : undefined),
+  before: () => {
+    refuse = false;
   },
 });
-
-let host: HTMLDivElement;
-let root: Root;
-let calls: Array<{ tool: string; input: unknown }>;
-let refuse: boolean;
-
-beforeEach(() => {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  calls = [];
-  refuse = false;
-  window.location.hash = "#/settings/projects?for=devbox/p1";
-  vi.stubGlobal("fleetd", { platform: "linux" });
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  document.body.innerHTML = "";
-  vi.unstubAllGlobals();
-});
-
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
-
-const render = async (avatarColor: string | undefined) => {
-  let listener: (frame: HubFrame) => void = () => undefined;
-  const hub: HubApi = {
-    call: (tool, input) => {
-      calls.push({ tool, input });
-      if (tool === "project_settings_set" && refuse) {
-        return Promise.resolve({ ok: false, error: { code: "forbidden", message: "Only its owner changes it." } });
-      }
-      if (tool === "mcp_servers_get") return Promise.resolve({ ok: true, output: { global: [], project: [] } });
-      const section = sectionRead(tool);
-      if (section !== undefined) return Promise.resolve(section);
-      return Promise.resolve({ ok: true, output: { settings } });
-    },
-    subscribe: (l) => ((listener = l), () => undefined),
-    resync: () => Promise.resolve(),
-    focus: () => Promise.resolve(),
-    chat: () => Promise.resolve(),
-  };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          <ProjectSettings route={{ tab: "projects", prompt: null, for: "devbox/p1" }} />
-        </DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
-  await act(async () => {
-    listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1 } });
-    listener(snapshot(avatarColor));
-    await new Promise((r) => setTimeout(r, 0));
-  });
-  await settle();
-  await settle();
-  return async (frame: HubFrame) => {
-    await act(async () => {
-      listener(frame);
-      await new Promise((r) => setTimeout(r, 0));
-    });
-    await settle();
-  };
-};
+const render = (avatarColor: string | undefined) => page.render(snapshot(avatarColor));
 
 const group = (label: "Color" | "Shape") => {
   const el = document.querySelector<HTMLElement>(`section[aria-label="Look"] [role="radiogroup"][aria-label="${label}"]`);
@@ -137,7 +45,7 @@ const checked = () => [...row().querySelectorAll('[role="radio"][aria-checked="t
 const checkedShape = () => [...group("Shape").querySelectorAll('[role="radio"][aria-checked="true"]')].map((el) => el.getAttribute("aria-label"));
 const iconBot = () => document.querySelector('section[aria-label="Icon"] [data-bot][data-color]')?.getAttribute("data-color");
 const iconShape = () => document.querySelector('section[aria-label="Icon"] [data-bot][data-shape]')?.getAttribute("data-shape");
-const sets = () => calls.filter((c) => c.tool === "project_settings_set").map((c) => c.input);
+const sets = page.sets;
 
 it("offers the palette, grey picked while the hub names none, and the Icon's bot in it", async () => {
   await render(undefined);

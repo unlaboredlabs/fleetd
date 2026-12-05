@@ -3,95 +3,40 @@
 // the island over the composer doesn't say it again; once its lead thinks, the bot says so, then its step in plain words
 // for the rest of the turn (W949), never typing dots; a failed try says why, and Try again asks the hub to start now.
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { Activity } from "../../../shared/contracts";
 import { HOLD_MS } from "../../../shared/steady";
 import { MIN_SHOWN_MS } from "../../../shared/wakeHold";
-import type { HubApi } from "../../src/data/queries";
-import { createDataLayer } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
-import { AT, event, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
+import { AT, event, liveLane, project } from "../../src/data/fixtures.test-util";
 import { leadLaneId } from "../../src/data/selectors";
-import { projectKey } from "../../src/data/store";
-import { AppFrame, TopBar } from "../../ui/layout/Layout";
-import { TooltipProvider } from "../../ui/primitives/Tooltip";
-import { ChatScreen } from "./ChatScreen";
+import { chatScreen, flush, layout } from "./chatScreen.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "darwin", fixture: null }));
 
-let root: Root | undefined;
-const host = document.createElement("div");
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  vi.restoreAllMocks();
-});
-
-// happy-dom has no layout: the list's scroller is 600 px tall and each row 50 px, so every row renders.
-const layout = () => {
-  const heightOf = (el: Element) => (el.getAttribute("role") === "list" ? 600 : el instanceof HTMLElement && el.dataset["index"] !== undefined ? 50 : 0);
-  const proto = HTMLElement.prototype;
-  const realRect = proto.getBoundingClientRect.bind(proto);
-  vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    const h = heightOf(this);
-    return h ? new DOMRect(0, 0, 400, h) : realRect.call(this);
-  });
-  vi.spyOn(proto, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    return heightOf(this);
-  });
-};
+const { host, mount: open, unmount } = chatScreen();
 
 const ASK = { messageId: "m1", projectRef: project, seq: 1, author: "human", state: "final", text: "Why is checkout slow on phones?", createdAt: AT };
 const later = (s: number) => new Date(Date.parse(AT) + s * 1000).toISOString();
-const flush = async () => {
-  for (let i = 0; i < 5; i++) await act(() => new Promise((done) => setTimeout(done, 0)));
-};
 
 /** The chat of a cloud bot whose lead's computer starts: you asked, and its lead is at work. */
 const mount = async (
   startNow: { ok: true; output: unknown } | { ok: false; error: { code: string; message: string } } = { ok: true, output: { started: true } },
   chatState: Record<string, unknown> = { leadWorking: true },
 ) => {
-  let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
   const calls: string[] = [];
   const answers: Readonly<Record<string, unknown>> = {
     status_get: { rows: [{ projectRef: project, title: "storefront", asOf: AT, agentsRunning: 0, state: "working" }] },
     orders_board: { orders: [] },
     chat_history: { messages: [ASK], moreBefore: false, moreAfter: false, state: { projectRef: project, needsYou: false, lastSeq: 1, ...chatState } },
   };
-  const hub: HubApi = {
+  const send = await open({
+    answers,
     call: (tool) => {
       calls.push(tool);
-      if (tool === "chat_start_now") return Promise.resolve(startNow as never);
-      return Promise.resolve({ ok: true, output: answers[tool] ?? {} } as never);
+      return tool === "chat_start_now" ? Promise.resolve(startNow as never) : undefined;
     },
-    subscribe: (l) => ((send = l), () => undefined),
-    resync: () => Promise.resolve(),
-    focus: () => Promise.resolve(),
-    chat: () => Promise.resolve(),
-  };
-  const layer = createDataLayer(hub);
-  layer.chat.open(projectKey(project));
-  document.body.appendChild(host);
-  root = createRoot(host);
-  act(() => {
-    root?.render(
-      <DataProvider layer={layer}>
-        <TooltipProvider>
-          <AppFrame topBar={<TopBar />}>
-            <ChatScreen project={project} />
-          </AppFrame>
-        </TooltipProvider>
-      </DataProvider>,
-    );
   });
-  act(() => {
-    send(live());
-    send(snapshot(1));
-  });
-  await flush();
   const lead = async (activity: Activity, at = AT) => {
     act(() => send({ t: "live", frame: { at, full: true, lanes: [liveLane(leadLaneId(project), "working", { activity: { activity, since: at } })] } }));
     await flush();
@@ -170,8 +115,7 @@ it("Try again that starts nothing says why in the row: the hub's word, or that n
     act(() => button?.click());
     await flush();
     expect(wake()?.textContent).toContain(says);
-    act(() => root?.unmount());
-    root = undefined;
+    unmount();
   }
 });
 
