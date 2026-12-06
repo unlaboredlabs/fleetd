@@ -602,7 +602,12 @@ test("Tailscale: the check reads the node's own half-minute reading, its state a
     setLocalTailscale(async () => fromStatus({ BackendState: "Running", Self: { DNSName: "mac-mini.example.ts.net." } }));
     await readTailscale();
     expect(lastTailscale()).toEqual({ running: true, state: "Running", device: "mac-mini.example.ts.net" });
-    expect((await readMac(undefined, { kind: "ready", versions: versions() }, lastTailscale())).tailscale()).toEqual(lastTailscale());
+    // The Mac's own commands answer nothing here: on mac.yml's runner a real xcodebuild or simctl took past this test's
+    // 5 s (Dec 6), and what is tested is only that the reading is handed on.
+    const asked: string[] = [];
+    const answer = async (program: string, args: string[]) => (asked.push(program), { out: "" });
+    expect((await readMac(undefined, { kind: "ready", versions: versions() }, lastTailscale(), answer)).tailscale()).toEqual(lastTailscale());
+    expect(asked).toContain("xcode-select");
   } finally {
     setLocalTailscale(localTailscale);
     if (before) await readTailscale();
