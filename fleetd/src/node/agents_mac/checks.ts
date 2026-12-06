@@ -443,13 +443,14 @@ const isDir = (path: string) => {
 /**
  * Reads the Mac for the checks, every command an async spawn with a timeout, so the node's link, heartbeats and the
  * screens it hosts never wait on one (the Rust node runs them on its blocking threads). As `run` asks: xcodebuild only
- * once an Xcode is selected, and simctl only once its licence and first launch are done.
+ * once an Xcode is selected, and simctl only once its licence and first launch are done. `exec` is a test's own
+ * commands, so a test about what readMac hands on never waits on this Mac's xcodebuild or simctl.
  */
-export async function readMac(held: string | undefined, tools: ToolsState, tailscale?: LocalTailscale): Promise<Probe> {
+export async function readMac(held: string | undefined, tools: ToolsState, tailscale?: LocalTailscale, exec: typeof ran = ran): Promise<Probe> {
   const who = user();
   const runs = new Map<string, Ran>();
   const go = async (program: string, args: string[], env?: Record<string, string | undefined>) => {
-    const r = await ran(program, args, env);
+    const r = await exec(program, args, env);
     runs.set(key(program, args), r);
     return r;
   };
@@ -461,9 +462,9 @@ export async function readMac(held: string | undefined, tools: ToolsState, tails
     go("xcode-select", ["-p"]),
     go("dseditgroup", ["-o", "checkmember", "-m", who, "_developer"]),
     go("DevToolsSecurity", ["-status"]),
-    ran("stat", ["-f", "%Su", "/dev/console"]),
+    exec("stat", ["-f", "%Su", "/dev/console"]),
     // CocoaPods refuses to run outside UTF-8, and a launchd service gets no LANG.
-    pod ? ran(pod, ["--version"], { ...process.env, LANG: "en_US.UTF-8" }) : Promise.resolve(undefined),
+    pod ? exec(pod, ["--version"], { ...process.env, LANG: "en_US.UTF-8" }) : Promise.resolve(undefined),
   ]);
   await settings;
   const xcodes = inApplications("/Applications");
