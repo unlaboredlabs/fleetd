@@ -15,12 +15,15 @@ import { pairCodes } from "../pair/codes.ts";
 import { people } from "../people/store.ts";
 import { store } from "../store/hub_store.ts";
 import { cardLabelOf } from "../vault/aliases.ts";
+import { providerFor } from "../model_accounts/providers.ts";
 import { vault } from "../vault/index.ts";
+import type { AuditedTool } from "./audited.ts";
 import { auditLog, type NewAuditRow } from "./store.ts";
 
 type Input = Record<string, unknown>;
-/** What a call would write: its summary as done ("Set approvals to YOLO"); `done` may say it better from the output. */
-type Planned = Omit<NewAuditRow, "actor" | "outcome" | "summary"> & { summary: string; done?: (output: Input) => string | undefined };
+/** What a call would write: its summary as done ("Set approvals to YOLO"); `done` may say it better from the output, and
+ * `did` says from the output whether the call did it at all (model_signin's first call only starts a sign-in). */
+type Planned = Omit<NewAuditRow, "actor" | "outcome" | "summary"> & { summary: string; done?: (output: Input) => string | undefined; did?: (output: Input) => boolean };
 type Plan = (hub: Hub, input: Input, caller: Caller) => Planned | undefined;
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
@@ -106,10 +109,12 @@ const connection = (added: boolean, what: string): Planned => ({
   target: what,
   summary: `${added ? "Connected" : "Disconnected"} ${what}`,
 });
+/** A person's own sign-in on a provider beside Claude, as Claude's subscription is said: "their OpenAI subscription". */
+const subscriptionOf = (provider: unknown) => `their ${providerFor(provider)?.title ?? "model"} subscription`;
 const scopeName = (scope: unknown) => ((scope as { kind?: string } | undefined)?.kind === "person" ? "their own" : "the workspace's");
 
-/** Each audited tool's row, made before it runs (a deleted thing's name is gone after). */
-const PLANS: Partial<Record<ToolName, Plan>> = {
+/** Each audited tool's row, made before it runs (a deleted thing's name is gone after): one for each of AUDITED_TOOLS. */
+const PLANS: Record<AuditedTool, Plan> = {
   memory_hold_answer: (hub, input) => ({
     kind: "bot.settings",
     bot: botOf(hub, input.projectRef as ProjectRef),
@@ -235,6 +240,8 @@ const PLANS: Partial<Record<ToolName, Plan>> = {
   github_app_remove: () => connection(false, "the workspace's GitHub App"),
   claude_subscription_set: () => connection(true, "their Claude subscription"),
   claude_subscription_remove: () => connection(false, "their Claude subscription"),
+  model_signin: (_hub, input) => ({ ...connection(true, subscriptionOf(input.provider)), did: (output) => typeof output.signedIn === "string" }),
+  model_signin_remove: (_hub, input) => connection(false, subscriptionOf(input.provider)),
   claude_hub_api_set: () => connection(true, "the workspace's Anthropic API key"),
   claude_hub_api_remove: () => connection(false, "the workspace's Anthropic API key"),
   gemini_key_set: () => connection(true, "the workspace's Gemini key"),
@@ -301,19 +308,21 @@ export function tried(summary: string): string {
 
 /** The registry's observer: plans the row before the call, writes it once the call ends. */
 export const observeCall: CallObserver = (hub, caller, tool, input) => {
-  const plan = PLANS[tool];
+  const plan = (PLANS as Partial<Record<ToolName, Plan>>)[tool];
   if (!plan) return undefined;
   const planned = plan(hub, (input ?? {}) as Input, caller);
   if (!planned) return undefined;
   const actor = actorOf(hub, caller);
   return (ended) => {
-    const { done, summary, ...row } = planned;
+    const { done, did, summary, ...row } = planned;
     if ("error" in ended) {
       if ((ended.error as ToolError).code !== "forbidden") return;
       auditLog(hub).record({ ...row, actor, outcome: "refused", summary: tried(summary) });
       return;
     }
-    const better = done?.((ended.output ?? {}) as Input);
+    const output = (ended.output ?? {}) as Input;
+    if (did !== undefined && !did(output)) return;
+    const better = done?.(output);
     auditLog(hub).record({ ...row, actor, outcome: "ok", summary: better ?? summary });
   };
 };

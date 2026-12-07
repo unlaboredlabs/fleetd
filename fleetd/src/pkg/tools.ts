@@ -1,6 +1,7 @@
 // The package's `fleetd/tools` (docs/CONTRIBUTING.md "The package"): the hub's MCP tools as a second server lists and
 // decodes them, joined from where the hub keeps them: each tool's role (src/hub/api/tool_roles.ts), its description
-// (src/hub/mcp/descriptions.ts) and its schemas (the contracts' McpTools.json). Nothing in the hub imports this file.
+// (src/hub/mcp/descriptions.ts), its schemas (the contracts' McpTools.json) and whether the audit log records its calls
+// (src/hub/audit/audited.ts). Nothing in the hub imports this file.
 // Read as text and joined to the shared defs, as the hub reads it (src/shared/contract_schema.ts says why).
 import schemaText from "../../../app/desktop/src/shared/contracts/schema/McpTools.json" with { type: "text" };
 import type { Role } from "../shared/contracts.ts";
@@ -11,6 +12,7 @@ import { contractSchema } from "../shared/contract_schema.ts";
 export { TOOLS, type ToolName } from "../hub/api/tool_roles.ts";
 export { DESCRIPTIONS } from "../hub/mcp/descriptions.ts";
 export { DecodeError, decodeInput, hasInput } from "../hub/api/decode.ts";
+export { AUDITED_TOOLS, type AuditedTool } from "../hub/audit/audited.ts";
 
 export type JsonSchema = { [key: string]: unknown };
 
