@@ -7,10 +7,10 @@ import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { reviewLevelOf } from "../src/hub/project_lead/store.ts";
-import { NO_SECOND } from "../src/hub/reviews/second.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { store } from "../src/hub/store/hub_store.ts";
+import { HubHost } from "../src/hub/train/hub_host.ts";
 import { isoMs } from "../src/hub/store/time.ts";
 import type { ProjectSettingsSetOutput } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
@@ -44,12 +44,16 @@ test("project_settings_set: a person sets any level and the second opinion; a le
   };
   // Made after the migration: Auto.
   expect(store(t.hub).projectGet(PROJECT)?.review).toBe("auto");
-  // With no profile on another provider, the panel runs without a second opinion and says so.
+  // With no profile on another provider, the second opinion runs on the strongest on the reviewer's own.
   const first = await call({ ...PROJECT, review: "thorough" }, false);
   expect(first.next).toContain("a breaker and a second opinion");
   expect(store(t.hub).projectGet(PROJECT)?.review).toBe("thorough");
-  expect(first.settings.secondOpinion).toEqual({ picked: false, line: NO_SECOND });
-  expect(first.settings.secondOpinionChoices).toEqual([]);
+  expect(first.settings.secondOpinion).toEqual({
+    profile: "high",
+    picked: false,
+    line: "Picked automatically: high, the strongest coding profile on Claude, as no other provider has one.",
+  });
+  expect(first.settings.secondOpinionChoices).toEqual(["high", "medium"]);
   await expect(call({ ...PROJECT, review: "standard" }, false)).rejects.toThrow("Only a person makes a bot's review lighter");
   await call({ ...PROJECT, review: "standard" });
   expect(reviewLevelOf(t.hub.db.conn, PROJECT)).toBe("standard");
@@ -60,13 +64,25 @@ test("project_settings_set: a person sets any level and the second opinion; a le
   const at = isoMs(t.clock.now());
   profiles(t.hub).create({ name: "neon", model: "gemini-4-neon", effort: "high", default: false }, at);
   profiles(t.hub).create({ name: "flash", model: "gemini-3.8-flash", effort: "high", default: false }, at);
+  profiles(t.hub).create({ name: "sol", model: "gpt-6.2-sol", effort: "high", default: false }, at);
   const read = await call({ ...PROJECT, review: "auto" });
-  expect(read.settings.secondOpinion).toEqual({ profile: "neon", picked: false, line: "Picked automatically: the strongest coding profile on Google." });
-  expect(read.settings.secondOpinionChoices).toEqual(["neon", "flash"]);
+  expect(read.settings.secondOpinion).toEqual({
+    profile: "neon",
+    picked: false,
+    line: "Picked automatically: neon, the strongest coding profile on Google, as the reviewer runs on Claude.",
+  });
+  // Every profile, whatever its provider: another provider's first, then the reviewer's own.
+  expect(read.settings.secondOpinionChoices).toEqual(["neon", "sol", "flash", "high", "medium"]);
   await expect(call({ ...PROJECT, reviewSecondOpinion: "flash" }, false)).rejects.toThrow("Only a person picks");
   await expect(call({ ...PROJECT, reviewSecondOpinion: "nope" })).rejects.toThrow("can't give a second opinion");
-  const picked = await call({ ...PROJECT, reviewSecondOpinion: "flash" });
-  expect(picked.settings.secondOpinion).toEqual({ profile: "flash", picked: true, line: "Your pick." });
+  // A pick on any provider is the one the train's panel runs its second opinion on.
+  const host = new HubHost(t.hub);
+  for (const name of ["sol", "medium"]) {
+    const picked = await call({ ...PROJECT, reviewSecondOpinion: name });
+    expect(picked.settings.secondOpinion).toEqual({ profile: name, picked: true, line: "Your pick." });
+    expect(host.secondOpinion(PROJECT).profile).toBe(name);
+  }
   const auto = await call({ ...PROJECT, reviewSecondOpinionAuto: true });
   expect(auto.settings.secondOpinion?.profile).toBe("neon");
+  expect(host.secondOpinion(PROJECT).profile).toBe("neon");
 });

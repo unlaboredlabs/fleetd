@@ -548,8 +548,8 @@ export function setSecondOpinion(hub: Hub, caller: Caller, project: ProjectSumma
   if (profile !== undefined) {
     const options = choices(profiles(hub).list()).map((p) => p.name);
     if (!options.includes(profile)) {
-      const fix = options.length > 0 ? `Pick one of ${options.join(", ")}.` : "Add a profile on another provider first.";
-      throw new ToolError("invalid", `${profile} can't give a second opinion: it isn't a usable profile on another provider than the reviewer's.`, fix);
+      const fix = options.length > 0 ? `Pick one of ${options.join(", ")}.` : "Add a profile first.";
+      throw new ToolError("invalid", `${profile} can't give a second opinion: it isn't a usable profile.`, fix);
     }
   }
   if (reviewSecondOf(hub.db.conn, r) === profile) return;
