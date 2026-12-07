@@ -27,6 +27,11 @@ export const MIN_GAP = 100;
 export const RECORD_FPS = 30;
 /** A simulator's picture's longer side at most, in pixels: a phone's whole screen, sharp at a desktop window's size. */
 export const SIM_SIDE = 1600;
+/** A stream started again (`again`) that fails again isn't started again for this long, doubling with each failure up
+ * to AGAIN_MAX, and back to none once it sends a frame: a phone on its cable whose capture keeps failing (macOS's
+ * Camera prompt unanswered) isn't restarted, and its Camera asked for again, at every look at the phone. */
+export const AGAIN_FIRST = 30_000;
+export const AGAIN_MAX = 10 * 60_000;
 /** How often a stream looks whether someone still watches: it stops this long after the last one left. */
 const WATCHED_EVERY = 250;
 /** After a failed screenshot, the next comes this much later. */
@@ -83,6 +88,9 @@ export class Shooter {
   private streaming: LiveRun | undefined;
   /** Why the stream failed, once it has: screenshots from then on. */
   private liveFailed: string | undefined;
+  /** When `again` may start the failed stream again (performance.now() ms), and the wait after its next failure. */
+  private againAt = 0;
+  private againGap = 0;
   /** What the watchers take: H.264 (every one decodes it), their links' budget, and the frame rate they asked for. */
   private wants: { video: boolean; kbps: number | undefined; fps?: number } = { video: false, kbps: undefined };
   /** The screen's size in pixels, as the stream's last frame said. */
@@ -137,9 +145,10 @@ export class Shooter {
   }
 
   /** The stream, failed and screenshots since, may start again (a real iPhone back on its cable): it runs from now, as
-   * someone watches or the video keeps it, and the screenshots stop. Nothing while it runs. */
+   * someone watches or the video keeps it, and the screenshots stop. Nothing while it runs, or within its wait after a
+   * failure (AGAIN_FIRST). */
   again(): void {
-    if (this.stopped || this.liveFailed === undefined) return;
+    if (this.stopped || this.liveFailed === undefined || performance.now() < this.againAt) return;
     this.liveFailed = undefined;
     // A screenshot loop running sees it and hands over.
     if (!this.looping && this.running()) this.run();
@@ -202,6 +211,8 @@ export class Shooter {
       const onDisplay = (d: Display) => this.kept.onDisplay?.(d);
       run = await live((f) => {
         if (this.stopped) return;
+        // It works: a failure from here on may start again at once.
+        this.againGap = 0;
         const [width, height] = f.screen;
         this.screen = f.screen;
         const atMs = Math.round(performance.now() - this.start);
@@ -216,9 +227,7 @@ export class Shooter {
         this.onFrame({ seq: ++this.seq, jpeg: f.data, width, height, atMs });
       }, onDisplay);
     } catch (e) {
-      this.liveFailed = (e as Error).message;
-      console.warn(`iOS live view: screenshots instead of a stream: ${this.liveFailed}`);
-      return this.loop();
+      return this.failed((e as Error).message);
     }
     this.streaming = run;
     this.tellWants();
@@ -227,11 +236,16 @@ export class Shooter {
     while (this.running() && !this.stopped && ended === undefined) await this.sleep(WATCHED_EVERY);
     this.streaming = undefined;
     run.stop();
-    if (ended !== undefined && !this.stopped) {
-      this.liveFailed = ended;
-      console.warn(`iOS live view: screenshots instead of a stream: ${ended}`);
-      return this.loop();
-    }
+    if (ended !== undefined && !this.stopped) return this.failed(ended);
+  }
+
+  /** The stream failed: screenshots from now, until `again` starts it, no sooner than its wait. */
+  private failed(why: string): Promise<void> {
+    this.liveFailed = why;
+    this.againAt = performance.now() + this.againGap;
+    this.againGap = Math.min(Math.max(this.againGap * 2, AGAIN_FIRST), AGAIN_MAX);
+    console.warn(`iOS live view: screenshots instead of a stream: ${why}`);
+    return this.loop();
   }
 
   private async loop(): Promise<void> {

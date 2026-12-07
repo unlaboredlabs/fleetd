@@ -73,3 +73,25 @@ test("a phone back on its cable streams again, for watchers and the video, and i
   expect(phone.state.started).toBe(2);
   shooter.stop();
 });
+
+test("a capture that keeps failing on the cable isn't started again at every look, only after its wait", async () => {
+  const phone = capture();
+  let tries = 0;
+  const failing: Live = async (onFrame, onDisplay) => {
+    tries++;
+    if (phone.state.usb) throw new Error("waiting for the Camera permission");
+    return phone.live(onFrame, onDisplay);
+  };
+  const shooter = new Shooter(async () => jpeg(1), performance.now(), () => true, () => {}, () => Bun.sleep(1), failing, { keep: () => true });
+  await Bun.sleep(10);
+  expect(tries).toBe(1);
+  // On the cable, the capture fails: tried once more, then not at the next looks.
+  phone.state.usb = true;
+  shooter.again();
+  await Bun.sleep(10);
+  expect(tries).toBe(2);
+  for (let i = 0; i < 5; i++) shooter.again();
+  await Bun.sleep(10);
+  expect(tries).toBe(2);
+  shooter.stop();
+});
