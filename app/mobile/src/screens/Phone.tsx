@@ -118,7 +118,7 @@ function MacPhone({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<HubError | null>(null);
   const status = phoneStatus(phone, mac.online);
-  const words = [phone.model, phone.os === undefined ? undefined : `iOS ${phone.os}`, connectionWords(phone), `on ${mac.name}`].filter((w) => w !== undefined).join(" · ");
+  const words = [phone.model, phone.os === undefined ? undefined : `iOS ${phone.os}`, connectionWords(phone)].filter((w) => w !== undefined).join(" · ");
   const left = phone.checks.filter((c) => !c.ok);
   const holder = phone.holder;
   const mine = holder?.you === true;
@@ -140,7 +140,7 @@ function MacPhone({
 
   return (
     <>
-      <ListSection header={phone.name ?? "iPhone"} {...(phone.problem === undefined ? {} : { footer: phone.problem })}>
+      <ListSection header={mac.name} {...(phone.problem === undefined ? {} : { footer: phone.problem })}>
         <ListRow icon="phone" title={phone.name ?? "No iPhone plugged in"} detail={words} value={status.word} valueDot={toneOf(t, status.tone)} />
         {holder === undefined ? null : <Holder holder={holder} now={now} sessionId={watchable(holder.sessionId)} onOpen={onOpen} />}
         {holder === undefined || mine ? null : <ListRow title="End the lend" detail="The next in line gets the iPhone." onPress={() => void act("end")} chevron={false} off={busy} />}
@@ -161,11 +161,22 @@ function MacPhone({
       {left.length === 0 ? null : (
         <ListSection header="Setup left" footer="The Mac checks again within a minute of each change.">
           {left.map((c) => (
-            <ListRow key={c.id} title={c.label} detail={c.fix ?? c.detail} />
+            <Step key={c.id} label={c.label} fix={c.fix ?? c.detail} />
           ))}
         </ListSection>
       )}
     </>
+  );
+}
+
+/** A setup step left, its label whole (a step says what it is in a sentence), its fix under it. */
+function Step({ label, fix }: { label: string; fix: string | undefined }) {
+  const t = useTheme();
+  return (
+    <View style={styles.step} accessible>
+      <Text style={[type.body, { color: t.label }]}>{label}</Text>
+      {fix === undefined ? null : <Text style={[type.footnote, { color: t.secondary }]}>{fix}</Text>}
+    </View>
   );
 }
 
@@ -221,5 +232,6 @@ const styles = StyleSheet.create({
   holder: { flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.lg, paddingVertical: space.md },
   picture: { width: 52, aspectRatio: 9 / 19.5, borderRadius: 8, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", alignItems: "center", justifyContent: "center" },
   grow: { flex: 1 },
+  step: { gap: 2, paddingHorizontal: space.lg, paddingVertical: 11 },
   pressed: { opacity: PRESSED_OPACITY },
 });

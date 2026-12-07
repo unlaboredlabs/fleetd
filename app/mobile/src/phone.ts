@@ -14,13 +14,17 @@ export const phoneMacs = (machines: readonly MachineRolesEntry[] | undefined): r
 export const connectionWords = (phone: MachinePhone): string | undefined =>
   phone.name === undefined ? undefined : phone.connection === "usb" ? "USB" : phone.connection === "wifi" ? "Wi-Fi" : "not connected";
 
+/** The setup a lend waits on (the Mac's problemOf, phone.ts): the test runner builds at the first lend by itself, and
+ * the camera only makes the live view smooth. */
+const NEEDED = new Set(["trusted", "developer_mode", "signing"]);
+
 export type PhoneTone = "success" | "warning" | "danger" | "secondary";
 
 /** The phone's state in a word: what stands in the way first, then who has it. */
 export const phoneStatus = (phone: MachinePhone, online: boolean): { word: string; tone: PhoneTone } => {
   if (!online) return { word: "Mac offline", tone: "warning" };
   if (phone.name === undefined || phone.connection === "none") return { word: "Unplugged", tone: "warning" };
-  if (phone.checks.some((c) => !c.ok && c.id !== "camera")) return { word: "Setup left", tone: "warning" };
+  if (phone.checks.some((c) => !c.ok && NEEDED.has(c.id))) return { word: "Setup left", tone: "warning" };
   if (phone.locked === true) return { word: "Locked", tone: "warning" };
   if (phone.holder !== undefined) return phone.holder.person === true ? { word: "In use", tone: "secondary" } : { word: "Lent", tone: "success" };
   return { word: "Free", tone: "success" };

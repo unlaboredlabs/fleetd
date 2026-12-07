@@ -90,7 +90,7 @@ mac() {
   local home code
   home=$(lab_field fleetdHome)
   # A worker's code from the lab hub itself, never the real hub's.
-  code=$(FLEETD_HOME=$home HOME=$home/hub-user "$(cat "$DIR/fleetd.bin")" pair --worker lab-mac | sed -n 's/.*--code \([^ ]*\).*/\1/p' | head -n1)
+  code=$(FLEETD_HOME=$home HOME=$home/hub-user "$(cat "$DIR/fleetd.bin")" pair --worker lab-mac | sed -n 's/.*\(--code \|FLEETD_JOIN_CODE=\)\([^ ]*\).*/\2/p' | head -n1)
   [[ -n $code ]] || { echo "phone-lab: the lab hub gave no enrolment code" >&2; exit 1; }
   setsid bun "$REPO/fleetd/scripts/screen-lab.ts" --hub "$(lab_field hubUrl)" --code "$code" --fallback "$REPO/app/desktop/fixtures/sessions/media" ${1:+--frames "$1"} ${PHONE_LAB_WATCH:+--watch} ${PHONE_LAB_CYCLE:+--cycle "$PHONE_LAB_CYCLE"} ${PHONE_LAB_IPHONE:+--phone} >"$DIR/mac.log" 2>&1 </dev/null &
   echo $! >"$DIR/mac.pid"
