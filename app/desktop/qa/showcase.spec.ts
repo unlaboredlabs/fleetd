@@ -33,7 +33,7 @@ import { DIGIT_MS, REQUEST, STEPS } from "../fixtures/showcase/index.ts";
 import { TEAM_REQUEST, TEAM_STEPS } from "../fixtures/showcase/more.ts";
 import { type Box, type Direction, direct, type Step } from "./camera.ts";
 import { appMain, desktopDir, fixtureMeta, fixturesDir, launch, scale, settle, setView, show } from "./harness.ts";
-import { screens } from "./registry.ts";
+import { screens, siteScreens } from "./registry.ts";
 
 const repo = path.resolve(desktopDir, "../..");
 const STOREFRONT = "devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22";
@@ -676,7 +676,7 @@ const STILLS = [
 for (const { still, screen, variant, fixture, part, holds } of STILLS) {
   for (const theme of ["light", "dark"] as const) {
     test(`showcase still ${still} ${theme}`, async () => {
-      const entry = screens.find((s) => s.id === screen && s.variant === variant && s.fixtures.some((f) => f === fixture));
+      const entry = [...screens, ...siteScreens].find((s) => s.id === screen && s.variant === variant && s.fixtures.some((f) => f === fixture));
       if (!entry) throw new Error(`${screen}~${variant} × ${fixture} isn't registered in qa/registry.ts`);
       const { app, page, settled, close } = await launch(fixture);
       try {

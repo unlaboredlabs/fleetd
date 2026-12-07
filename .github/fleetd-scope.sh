@@ -15,8 +15,7 @@ paths=(
   # endpoint the CLI's setup imports; the desktop's package manager a test matches the sandbox image to.
   app/desktop/src/shared/contracts app/desktop/fixtures/setup site/install.sh app/desktop/src/shared/claudeEndpoint.ts
   app/desktop/package.json
-  # The lab scenarios; the two-team cases a test proves (fleetd/test/compare); the bad-network proxy they and
-  # fleetd/test/netem.test.ts run.
+  # The lab scenarios; the two-team cases a test proves (fleetd/test/compare); the bad-network proxy they run.
   tests/lab tests/compare scripts/netem.ts
   # The pre-push check, which runs itself under fleetd's check slot.
   scripts/check.sh

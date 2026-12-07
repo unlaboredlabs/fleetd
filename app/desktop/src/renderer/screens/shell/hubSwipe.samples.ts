@@ -1,5 +1,5 @@
-// A Mac trackpad's scrolls as macOS posts them, for the swipe's tests (hubSwipe.test.ts, hubs.dom.test.tsx) and the
-// macOS runner's QA test, which posts them as CGEvents at the real app (qa/swipe.spec.ts): each event's deltas as the
+// A Mac trackpad's scrolls as macOS posts them, for the swipe's tests (hubSwipe.test.ts) and the swipe's clips on a
+// Mac, which post them as CGEvents at the real app (qa/swipeClip.spec.ts): each event's deltas as the
 // page reads them (deltaX + when the fingers go left), the fingers' phase or the momentum's after they lift, numbered
 // as CGScrollPhase and CGMomentumScrollPhase number them, and the wait after it (ms). The fingers' events come every
 // 16 ms or so; the momentum's decay for a second or more after they lift, and stop when fingers touch again.

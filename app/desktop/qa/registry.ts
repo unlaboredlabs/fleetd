@@ -16,6 +16,7 @@
 // qa-results/index.html.
 
 import { type ElectronApplication, expect, type Page } from "@playwright/test";
+import { AGENT } from "../fixtures/agents/route.ts";
 import { SESSION } from "../fixtures/sessions/ids.ts";
 import { CHAT_SENDS } from "../fixtures/composer/sends.ts";
 import { OFFLINE_SENDS } from "../fixtures/offline/sends.ts";
@@ -496,4 +497,77 @@ export const screens: readonly Screen[] = [
     },
   },
   { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
+];
+
+const AGENT_ROUTE = `#/project/${AGENT.machineId}/${AGENT.projectId}/agents/${AGENT.laneId}`;
+
+const addRepo = async (page: Page, text: string) => {
+  await page.getByRole("button", { name: "Add a repo" }).click();
+  await page.getByRole("combobox", { name: "Repo to add" }).fill(text);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("combobox", { name: "Repo to add" })).toHaveCount(0);
+};
+
+/**
+ * The screens the docs site's shots (qa/site.ts, `pnpm site:shots`) and the landing page's stills (`pnpm site:showcase`)
+ * open. The screens run doesn't shoot or check them.
+ */
+export const siteScreens: readonly Screen[] = [
+  // The island over the composer.
+  { id: "chat", route: CHAT, fixtures: ["live-3"], variant: "island" },
+  // The top of a long chat, scrolled back through every page to the past orders the migration reads back.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["chat-long"],
+    variant: "history",
+    open: async (page) => {
+      const log = page.getByLabel("Conversation with the lead");
+      const start = page.getByText("This is the start of the conversation.");
+      for (let i = 0; i < 30 && !(await start.isVisible()); i++) {
+        // A wheel releases the chat's pin to the newest message; then each top reached loads the page before it.
+        await log.hover();
+        await page.mouse.wheel(0, -50_000);
+        await log.evaluate((el) => el.scrollTo({ top: 0 }));
+        await page.getByText("Loading earlier messages…").waitFor({ state: "hidden", timeout: 5_000 });
+      }
+      // The last page lands with the start line rendered but already out of view: the list keeps the place below it,
+      // and drops that line on its next frame. Back at the top, the start and the past orders under it stay.
+      await log.evaluate((el) => el.scrollTo({ top: 0 }));
+      await page.getByText("From before this chat").waitFor({ timeout: 10_000 });
+    },
+  },
+  // An inline item in a longer conversation.
+  { id: "chat", route: CHAT, fixtures: ["chat-secret", "chat-gated"], variant: "inline-chat" },
+  // Made: the bot's chat opens behind, and the dialog shows each repo coming in: a clone at git's 42%, and one whose
+  // folder already holds that repo, offering to use that copy or make a separate one.
+  {
+    id: "projects.add.cloning",
+    route: "#/projects/add",
+    fixtures: ["projects-cloning"],
+    open: async (page) => {
+      await page.getByRole("textbox", { name: "Name" }).fill("Checkout");
+      await addRepo(page, "acme/checkout-v2");
+      await addRepo(page, "acme/ledger-ui");
+      await page.getByRole("button", { name: "Create", exact: true }).click();
+      await page.getByRole("button", { name: "Use the same copy" }).waitFor();
+      // The fixture's progress events are timed; shoot once the bar shows git's 42%.
+      await page.locator('[role="progressbar"][aria-valuenow="42"]').waitFor();
+    },
+  },
+  // The time inspector: an order's timeline.
+  { id: "time.timeline", route: "#/factory/time/order/W8", fixtures: ["typical"] },
+  // The DMs an agent sent and got, as cards among its steps.
+  { id: "agents.work", route: AGENT_ROUTE, fixtures: ["dms-relays"], variant: "dms" },
+  // Activity's DMs log, with a DM to three and the guard's refused wake opened.
+  {
+    id: "activity",
+    route: `${CHAT}/activity/dms`,
+    fixtures: ["dms-relays"],
+    variant: "dms",
+    open: async (page) => {
+      for (const id of ["M5", "M1"]) await page.locator(`[data-dm="${id}"] > button`).click();
+      await expect(page.getByRole("definition").filter({ hasText: "wasn’t woken" })).toBeVisible();
+    },
+  },
 ];

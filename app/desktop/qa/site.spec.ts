@@ -2,7 +2,7 @@
 import path from "node:path";
 import { type Page, test } from "@playwright/test";
 import { desktopDir, launch, settle, setView, show } from "./harness.ts";
-import { type FixtureName, screens } from "./registry.ts";
+import { type FixtureName, screens, siteScreens } from "./registry.ts";
 import { siteShots } from "./site.ts";
 
 const repo = path.resolve(desktopDir, "../..");
@@ -20,7 +20,7 @@ const only = process.env["SITE_SHOTS"]?.split(",");
 
 for (const shot of siteShots.filter((s) => only === undefined || only.includes(s.file))) {
   test(shot.file, async () => {
-    const entry = screens.find((s) => s.id === shot.screen && s.variant === shot.variant && s.fixtures.some((f) => f === shot.fixture));
+    const entry = [...screens, ...siteScreens].find((s) => s.id === shot.screen && s.variant === shot.variant && s.fixtures.some((f) => f === shot.fixture));
     if (!entry) throw new Error(`${shot.screen}${shot.variant === undefined ? "" : `~${shot.variant}`} × ${shot.fixture} isn't registered in qa/registry.ts`);
     const { app, page, settled, close } = await launch(shot.fixture as FixtureName);
     try {
