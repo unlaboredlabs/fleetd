@@ -1,6 +1,6 @@
 // The reorder's arithmetic: where a lifted row drops, how far the rows it passes slide aside, and the run of its group.
 import { describe, expect, it } from "vitest";
-import { dropIndex, moved, nearest } from "./reorder";
+import { blockOver, dropIndex, moved, nearest } from "./reorder";
 
 describe("a lifted row", () => {
   // Four 28 px rows: centres at 14, 42, 70, 98.
@@ -21,6 +21,24 @@ describe("a lifted row", () => {
   it("takes its new place in the list", () => {
     expect(moved(["a", "b", "c", "d"], 0, 2)).toEqual(["b", "c", "a", "d"]);
     expect(moved(["a", "b", "c", "d"], 3, 0)).toEqual(["d", "a", "b", "c"]);
+  });
+});
+
+describe("a lifted block", () => {
+  // A 56 px block, a 24 px one and a 56 px one, 12 px apart: from 0, 68 and 104; middles at 28, 80 and 132.
+  const tops = [0, 68, 104];
+  const heights = [56, 24, 56];
+
+  it("passes a block once its leading edge is past that block's middle, the gaps the nearer block's", () => {
+    expect(blockOver(tops, heights, 0, 0)).toBe(0);
+    // Going down, its bottom: past 80 (24 px down), then past 132.
+    expect(blockOver(tops, heights, 0, 24)).toBe(0);
+    expect(blockOver(tops, heights, 0, 25)).toBe(1);
+    expect(blockOver(tops, heights, 0, 77)).toBe(2);
+    // Going up, its top: under 80, then under 28.
+    expect(blockOver(tops, heights, 2, -25)).toBe(1);
+    expect(blockOver(tops, heights, 2, -77)).toBe(0);
+    expect(blockOver(tops, heights, 1, 0)).toBe(1);
   });
 });
 

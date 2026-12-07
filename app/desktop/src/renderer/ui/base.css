@@ -321,9 +321,12 @@ ol {
     box-shadow var(--dur-fast) var(--ease-out),
     background-color var(--dur-fast) var(--ease-out);
 }
-[data-reorder] [data-reorder-row]:not([data-lifted]) {
+[data-reorder] [data-reorder-row]:not([data-lifted]):not([data-carried]) {
   transition: transform var(--dur-base) var(--ease-out);
 }
+/* The rows riding under a lifted block's head (a section's chats under its label) are in the hand with it, raised as
+   it is: the rows gliding aside pass under them, as under a lifted row, and stay see-through themselves. */
+[data-reorder-row][data-carried],
 [data-reorder-row][data-lifted] {
   position: relative;
   z-index: 1;
@@ -332,6 +335,7 @@ ol {
   box-shadow: 0 2px 8px var(--shadow), 0 0 0 1px var(--hairline);
   cursor: grabbing;
 }
+[data-reorder-row][data-carried] *,
 [data-reorder-row][data-lifted] * {
   cursor: grabbing;
 }
