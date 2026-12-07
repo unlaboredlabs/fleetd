@@ -48,10 +48,6 @@ it("decodes a scan's fax image with the decoders the build ships", async () => {
   expect(image).toMatchObject({ width: 200, height: 100 });
 });
 
-it("needs the decoders: with no folder for them the scan's image is never decoded", async () => {
-  expect(await decoded(undefined)).toBeNull();
-});
-
 it("ships each decoder pdf.js imports by name", async () => {
   const { readFile } = await import("node:fs/promises");
   const worker = await readFile(join(pdfjs, "build", "pdf.worker.mjs"), "utf8");

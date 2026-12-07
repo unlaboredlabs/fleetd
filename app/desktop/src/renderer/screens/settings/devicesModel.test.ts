@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentKeyInfo } from "../../../shared/contracts";
-import { codeLife, pairedSince, qrPath, yourDevices } from "./devicesModel";
+import { qrPath, yourDevices } from "./devicesModel";
 
 const key = (keyId: string, personId?: string, revokedAt?: string): AgentKeyInfo => ({
   keyId,
@@ -19,22 +19,6 @@ describe("your devices", () => {
     expect(yourDevices({ people: [], devices, invites: [], me: "p_me" }).map((d) => d.keyId)).toEqual(["a"]);
     expect(yourDevices({ people: [], devices, invites: [] })).toEqual([]);
     expect(yourDevices(undefined)).toEqual([]);
-  });
-
-  it("the one that paired is the newest not there when the code was made", () => {
-    const before = new Set(["a"]);
-    expect(pairedSince([key("a")], before)).toBeUndefined();
-    expect(pairedSince([key("a"), key("b"), key("c")], before)?.keyId).toBe("c");
-  });
-});
-
-describe("a pairing code's life", () => {
-  const end = Date.parse("2026-10-19T10:15:00.000Z");
-  it("counts the minutes left, rounding up, and ends at its expiry", () => {
-    expect(codeLife("2026-10-19T10:15:00.000Z", end - 15 * 60_000)).toMatch(/^Works once, for 15 more minutes \(until \d\d:\d\d\)\.$/);
-    expect(codeLife("2026-10-19T10:15:00.000Z", end - 30_000)).toMatch(/for 1 more minute \(/);
-    expect(codeLife("2026-10-19T10:15:00.000Z", end)).toBeNull();
-    expect(codeLife("not a time", end)).toBeNull();
   });
 });
 

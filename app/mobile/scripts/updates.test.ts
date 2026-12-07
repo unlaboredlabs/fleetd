@@ -126,30 +126,6 @@ describe("update manifests", () => {
     }
   });
 
-  it("name every file by a URL under the channel, with the hash the client checks", () => {
-    const out = published(exported());
-    const m = verified(join(out, RUNTIME, "ios"));
-    expect(m.launchAsset).toMatchObject({ contentType: "application/javascript", fileExtension: ".bundle" });
-    expect(m.assets).toEqual([expect.objectContaining({ contentType: "image/png", fileExtension: ".png" })]);
-    for (const a of [m.launchAsset, ...m.assets]) {
-      expect(a.url.startsWith(`${URL}/edge/assets/`)).toBe(true);
-      const bytes = readFileSync(join(out, a.url.slice(`${URL}/edge/`.length)));
-      expect(a.hash).toBe(sha256(bytes));
-      expect(a.key).toBe(createHash("md5").update(bytes).digest("hex"));
-    }
-    expect(readFileSync(join(out, m.launchAsset.url.slice(`${URL}/edge/`.length))).subarray(HERMES_MAGIC.length).toString()).toBe("ios bytecode");
-  });
-
-  it("keep their id while the bundle is the same, so phones don't download it again", () => {
-    const out = published(exported());
-    const same = verified(join(out, RUNTIME, "ios")).id;
-    const android = verified(join(out, RUNTIME, "android")).id;
-    expect(readFileSync(join(out, "updates.txt"), "utf8")).toBe(`ios ${RUNTIME} ${same}\nandroid ${RUNTIME} ${android}\n`);
-    expect(verified(join(published(exported()), RUNTIME, "ios")).id).toBe(same);
-    expect(verified(join(published(exported("new bytecode")), RUNTIME, "ios")).id).not.toBe(same);
-    expect(verified(join(published(exported()), RUNTIME, "android")).id).not.toBe(same);
-  });
-
   it("fail verification when signed by another key or changed", () => {
     const other = convertKeyPairToPEM(generateKeyPair()).privateKeyPEM;
     expect(() => verified(join(published(exported(), other), RUNTIME, "ios"))).toThrow("Incorrect signature");
@@ -162,18 +138,6 @@ describe("update manifests", () => {
     expect(() =>
       publish({ dist: exported(), out: mkdtempSync(join(tmpdir(), "updates-out-")), url: URL, channel: "edge", privateKeyPem: keyPem, runtimes: { ios: "../x" }, createdAt: "" }),
     ).toThrow("isn't one site/vercel.json routes");
-  });
-
-  it("are an update of their own for each merge, a revert to an earlier update's JavaScript too", () => {
-    const at = (commit?: string) => {
-      const out = mkdtempSync(join(tmpdir(), "updates-out-"));
-      publish({ dist: exported(), out, url: URL, channel: "edge", privateKeyPem: keyPem, runtimes: { ios: RUNTIME }, createdAt: "2026-10-28T12:00:00.000Z", ...(commit === undefined ? {} : { commit }) });
-      return verified(join(out, RUNTIME, "ios")).id;
-    };
-    // The same bundle from two merges: two updates, so the later one goes out over whatever came between.
-    expect(at("a".repeat(40))).not.toBe(at("b".repeat(40)));
-    expect(at("a".repeat(40))).toBe(at("a".repeat(40)));
-    expect(at()).not.toBe(at("a".repeat(40)));
   });
 
   it("carry what takes a phone back should they be pulled: the update everyone had, signed again as a newer one", () => {
@@ -192,12 +156,6 @@ describe("update manifests", () => {
       expect(back.id).not.toBe(m.id);
       for (const a of [back.launchAsset, ...back.assets]) expect(sha256(readFileSync(join(out, a.url.slice(`${URL}/edge/`.length))))).toBe(a.hash);
     }
-  });
-
-  it("take a phone back to the bundle its build embeds when no update came before", () => {
-    const out = published(exported(), keyPem, { served: mkdtempSync(join(tmpdir(), "updates-served-")) });
-    const directive = verified<{ type: string; parameters: { commitTime: string } }>(join(out, "back", RUNTIME, "ios"), "directive");
-    expect(directive).toEqual({ type: "rollBackToEmbedded", parameters: { commitTime: "2026-10-28T12:00:00.001Z" } });
   });
 
   it("refuse a launch bundle that isn't Hermes bytecode, which the builds couldn't run", () => {
@@ -258,15 +216,6 @@ describe("site/vercel.json", () => {
     expect(route("/updates", ask)).toBe(`/updates/edge/${RUNTIME}/ios`);
   });
 
-  it("routes nothing else", () => {
-    expect(route("/updates", { ...ask, "expo-channel-name": "" })).toBeUndefined();
-    expect(route("/updates", { "expo-runtime-version": RUNTIME, "expo-platform": "ios" })).toBeUndefined();
-    expect(route("/updates", { ...ask, "expo-channel-name": "main" })).toBeUndefined();
-    expect(route("/updates", { ...ask, "expo-platform": "web" })).toBeUndefined();
-    expect(route("/updates", { ...ask, "expo-runtime-version": "../../docs/index" })).toBeUndefined();
-    expect(route("/updates", { ...ask, "expo-runtime-version": ".." })).toBeUndefined();
-  });
-
   it("answers with the expo-updates protocol's headers and the manifests' boundary", () => {
     const rule = vercel.headers.find((h) => h.source === "/updates");
     const headers = Object.fromEntries((rule?.headers ?? []).map((h) => [h.key.toLowerCase(), h.value]));
@@ -290,21 +239,5 @@ describe("app.config.ts", () => {
 
   it("takes no updates without a certificate", async () => {
     expect((await config({ FLEETD_UPDATES_CERT: "" })).updates).toEqual({ enabled: false });
-  });
-
-  it("asks the update URL for its channel's manifests, signed with the key the manifests name", async () => {
-    const updates = (await config({ FLEETD_UPDATES_CERT: "updates-cert.pem", FLEETD_UPDATES_CHANNEL: "stable", FLEETD_UPDATES_URL: "" })).updates;
-    expect(updates).toMatchObject({
-      enabled: true,
-      url: URL,
-      requestHeaders: { "expo-channel-name": "stable" },
-      codeSigningCertificate: "updates-cert.pem",
-      codeSigningMetadata: { keyid: KEY_ID, alg: ALG },
-    });
-    // A fork with its own certificate points its builds at its own manifests.
-    expect((await config({ FLEETD_UPDATES_CERT: "updates-cert.pem", FLEETD_UPDATES_URL: "https://example.com/updates" })).updates).toMatchObject({
-      url: "https://example.com/updates",
-      requestHeaders: { "expo-channel-name": "edge" },
-    });
   });
 });

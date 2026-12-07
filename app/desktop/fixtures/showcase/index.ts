@@ -602,53 +602,6 @@ const build = (base: Fixture, other: Fixture, extra: Extra = { agents: [], order
   return f.settleAt(0);
 };
 
-/** Storefront's own picture in the pinned showcase, where a pin's working cue shows beside the name. */
-const STOREFRONT_PICTURE = "5f0e7a1c2b3d4e6f";
-
-/**
- * The showcase with three chats pinned (design exploration: the sidebar's pinned grid). Storefront, whose lead works,
- * has a picture of its own, so its pin says so beside the name; billing and Ada keep their bots.
- */
-const pinned = (base: Fixture): Fixture => {
-  const f = Fixture.from(base, "showcase-pins", "The showcase with storefront (its own picture), billing and Ada pinned.");
-  const projects = arr(f.snapshot?.["projects"]).filter(isObject);
-  const ref = (title: string) => {
-    const p = projects.find((x) => x["title"] === title);
-    return { machineId: p?.["machineId"] ?? "", projectId: p?.["projectId"] ?? "" };
-  };
-  const storefront = projects.find((x) => x["title"] === "storefront");
-  if (storefront !== undefined) storefront["avatar"] = STOREFRONT_PICTURE;
-  f.answer("project_avatar_get", ref("storefront"), { avatar: STOREFRONT_PICTURE, mime: "image/jpeg", dataB64: b64("storefrontPicture") });
-  return f.answer("chat_pins_get", {}, { pins: [ref("storefront"), ref("billing"), ref("Ada")], set: true });
-};
-
-/**
- * The showcase with only billing pinned: a lone pin sits in the sidebar's middle. Ada dragged up beside it pins it
- * after billing, Ada dropped on billing's place goes first, billing dragged back down unpins it, and Ada too; then Ada
- * dragged into the first pin's place pins it.
- */
-const pinnedOne = (base: Fixture): Fixture => {
-  const f = Fixture.from(base, "showcase-pin", "The showcase with only billing pinned.");
-  const projects = arr(f.snapshot?.["projects"]).filter(isObject);
-  const ref = (title: string) => {
-    const p = projects.find((x) => x["title"] === title);
-    return { machineId: p?.["machineId"] ?? "", projectId: p?.["projectId"] ?? "" };
-  };
-  for (const pins of [[ref("billing"), ref("Ada")], [ref("Ada"), ref("billing")], [ref("Ada")], []]) f.answer("chat_pins_set", { pins }, { pins });
-  return f.answer("chat_pins_get", {}, { pins: [ref("billing")], set: true });
-};
-
-/** The showcase with billing and Ada pinned: two pins side by side, their pictures 16 px apart at every sidebar width. */
-const pinnedTwo = (base: Fixture): Fixture => {
-  const f = Fixture.from(base, "showcase-pins-two", "The showcase with billing and Ada pinned.");
-  const projects = arr(f.snapshot?.["projects"]).filter(isObject);
-  const ref = (title: string) => {
-    const p = projects.find((x) => x["title"] === title);
-    return { machineId: p?.["machineId"] ?? "", projectId: p?.["projectId"] ?? "" };
-  };
-  return f.answer("chat_pins_get", {}, { pins: [ref("billing"), ref("Ada")], set: true });
-};
-
 /** The hero's busier storefront: five more agents in its orders, each a step into its work. (In its own orders: the
  * board holds each order once per step, at most 60 rows, so a new order would overflow it.) */
 const HERO_EXTRA: Extra = {
@@ -738,6 +691,6 @@ const simple = (base: (name: SharedName) => Fixture): Fixture => {
 export default defineGroup({
   fixtures: (base) => {
     const order = build(base("typical"), base("chat-empty"));
-    return [order, pinned(order), pinnedOne(order), pinnedTwo(order), hero(base), simple(base)];
+    return [order, hero(base), simple(base)];
   },
 });

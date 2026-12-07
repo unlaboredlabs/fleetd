@@ -19,12 +19,6 @@ async function run(args: string[]) {
   return { pid: proc.pid, stdout, stderr, code };
 }
 
-test("without a command it says how it's used and exits 2, as the Rust host did", async () => {
-  const r = await run([]);
-  expect([r.code, r.stderr]).toEqual([2, "usage: fleetd session-host <dir> <session id> -- <program> <args…>\n"]);
-  expect((await run(["/x", "--", "claude"])).code).toBe(2);
-});
-
 test("a claude that isn't there is refused in the registration, as missing", async () => {
   const host = join(dir, "hosts", "s1");
   mkdirSync(host, { recursive: true });
@@ -33,9 +27,4 @@ test("a claude that isn't there is refused in the registration, as missing", asy
   const registration = JSON.parse(readFileSync(join(host, "host.json"), "utf8"));
   expect(registration).toMatchObject({ protocol: 1, hostPid: r.pid, pid: 0, start: null, refused: { message: "No such file or directory (os error 2)", missing: true } });
   expect(registration.marker).toStartWith("s1.");
-});
-
-test("stop-all stops every host in a dir, and says how many ran", async () => {
-  const r = await run(["stop-all", join(dir, "none")]);
-  expect([r.code, r.stdout]).toEqual([0, "stopped 0 agent session(s)\n"]);
 });

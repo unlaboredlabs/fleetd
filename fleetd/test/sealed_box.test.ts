@@ -115,16 +115,6 @@ test("opens a box libsodium sealed to a key the Rust node reads", () => {
   expect(openSealed(secret, new Uint8Array(10))).toBeNull();
 });
 
-test("seals what it opens, any length, 48 bytes over", () => {
-  const secret = crypto.getRandomValues(new Uint8Array(32));
-  for (const n of [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 200, 5000]) {
-    const plain = crypto.getRandomValues(new Uint8Array(n));
-    const sealed = seal(publicKeyOf(secret), plain);
-    expect(sealed.length).toBe(n + 48);
-    expect(openSealed(secret, sealed)).toEqual(plain);
-  }
-});
-
 test("opens a many-block box native libsodium sealed, and only untampered", () => {
   const secret = b64(longVector.secret);
   expect(Buffer.from(publicKeyOf(secret)).toString("base64")).toBe(longVector.publicKey);

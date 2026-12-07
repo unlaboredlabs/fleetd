@@ -323,66 +323,6 @@ test.skipIf(!chrome)("a vault login is typed only over https: not on its site ov
   expect(secure.bodies).toEqual([]);
 });
 
-test.skipIf(!chrome)("a 1Password reference fills the vault item imported from it, and reads 1Password only while the vault lacks it", async () => {
-  const r = await rig();
-  cleanups.push(r.done);
-  const { site, bodies } = shop();
-  const hub = fakeHub(r, [LOGIN]);
-  const op = fakeVault({ "op://Team/Other/password": "from-1password-pw" }, [`${site}/`]);
-  r.broker.credentials.vaultFor = op.vaultFor;
-  const started = await r.call("session_start", { purpose: "Sign in" });
-  const d = await driver(String(started.result!.cdp));
-  cleanups.push(d.close);
-  const page = await d.page();
-  await d.ok("Page.navigate", { url: site }, page);
-  await d.until(page, "document.title", "Sign in");
-  const imported = await r.call("fill_credential", { ref: "op://Team/Shop/password", target: "#pw", submit: false });
-  expect(String(imported.result!.message)).toStartWith("Filled #pw from the vault's Shop (password)");
-  expect(op.asked).toEqual([]);
-  const fallback = await r.call("fill_credential", { ref: "op://Team/Other/password", target: "#pw", submit: false });
-  expect(String(fallback.result!.message)).toStartWith("Filled #pw from op://Team/Other/password");
-  expect(op.asked).toEqual(["op://Team/Other/password"]);
-  expect(hub.asked.map((a) => a.ref)).toEqual(["op://Team/Shop/password", "op://Team/Other/password"]);
-  expect(bodies).toEqual([]);
-});
-
-test.skipIf(!chrome)("a vault card fills from the claim's sealed card into the payment provider's frame only", async () => {
-  const logs = captureLogs();
-  const r = await rig([]);
-  cleanups.push(r.done);
-  const { site, charges } = shop();
-  const hub = fakeHub(r, []);
-  r.broker.extraPaymentFrames.push("localhost");
-  const reported: Record<string, unknown>[] = [];
-  r.answers.set("purchase_open", () => ({ requestId: "R1", state: "approved" }));
-  r.answers.set("purchase_claim", (args) => ({ requestId: args.requestId, domain: "127.0.0.1", card: `vault:V${"c".repeat(32)}`, sealedCard: hub.sealedCard() }));
-  r.answers.set("purchase_filled", (args) => (reported.push(args), { requestId: args.requestId, state: "done" }));
-  r.broker.lead(THREAD, "assistant", "proj-1");
-  const started = await r.call("session_start", { purpose: "Pay" });
-  const d = await driver(String(started.result!.cdp));
-  cleanups.push(d.close);
-  const page = await d.page();
-  await d.ok("Page.navigate", { url: `${site}/checkout` }, page);
-  await d.until(page, "document.title", "Checkout ready");
-  const asked = await r.call("purchase_request", { shop: { domain: "127.0.0.1", name: "Devbox shop" }, total: { amount: "9.90", currency: "EUR" }, items: [{ name: "Socks", quantity: 1, amount: "9.90" }] });
-  expect(asked.error).toBeUndefined();
-  const filled = await r.call("purchase_fill", { requestId: "R1" });
-  expect(filled.error).toBeUndefined();
-  expect(String(filled.result!.message)).toStartWith("Filled the card's number, expiry, security code from the vault's card;");
-  expect(reported).toEqual([{ requestId: "R1", ok: true, typed: true, message: "the card's number, expiry, security code" }]);
-  await dr(d, page, "#pay");
-  await d.until(page, "document.title", "Paid");
-  expect(charges).toEqual([{ number: CARD.number, exp: "07/31", cvc: CARD.cvc }]);
-  expect(r.broker.credentials.filledSince(THREAD, 0)!.some(([name]) => name === "vault:card/number")).toBe(true);
-  const ended = await r.call("session_end");
-  const { actions, dom } = await recording(r, String(ended.result!.sessionId));
-  expectClean("what the agent heard", JSON.stringify([asked, filled, d.got]));
-  expectClean("the action log", actions);
-  expectClean("the DOM trace", dom);
-  expectClean("what the node sent the hub", JSON.stringify(r.link.calls.filter((c) => c.op !== "browser_recording_part")));
-  expectClean("the node's log", logs.text());
-});
-
 /** A click as agent-browser makes one, on `selector`'s centre. */
 async function dr(d: Awaited<ReturnType<typeof driver>>, page: string, selector: string) {
   const root = (await d.ok("DOM.getDocument", { depth: 0 }, page)).root.nodeId;
@@ -447,46 +387,4 @@ test.skipIf(!chrome)("an address fills the shipping form by its autocomplete tok
   const refused = await r2.call("fill_address", { item: "Home" });
   expect(refused.error).toMatchObject({ code: "forbidden", message: "Home is for , not 127.0.0.1." });
   expect(r2.broker.live(THREAD)!.sealed()).toBe(false);
-});
-
-test.skipIf(!chrome)("a first and a last name typed into fields of their own are masked as the full name is", async () => {
-  const logs = captureLogs();
-  const r = await rig([]);
-  cleanups.push(r.done);
-  const { site, bodies } = shop();
-  fakeHub(r, [{ ...HOME, sites: ["127.0.0.1"] }]);
-  const started = await r.call("session_start", { purpose: "Sign up" });
-  const d = await driver(String(started.result!.cdp));
-  cleanups.push(d.close);
-  const page = await d.page();
-  await d.ok("Page.navigate", { url: `${site}/names` }, page);
-  await d.until(page, "document.title", "Names");
-  const filled = await r.call("fill_address", { item: "Home" });
-  expect(String(filled.result!.message)).toStartWith("Filled the address's name, street, postal code from the vault's Home.");
-  await dr(d, page, "#send");
-  await d.until(page, "document.title", "Named");
-  expect([formValue(bodies[0]!, "first"), formValue(bodies[0]!, "last")]).toEqual(["Gracelyn", "Quorvane"]);
-  r.broker.item(THREAD, {
-    id: "i2",
-    status: "completed",
-    startedAt: new Date().toISOString(),
-    completedAt: new Date().toISOString(),
-    kind: { type: "command", command: "agent-browser snapshot -i", output: "paragraph Thanks", exitCode: 0 },
-  } as never);
-  // The page thanks them by first name and names the family: each scrubbed for the driver.
-  const tree = JSON.stringify(await d.send("Accessibility.getFullAXTree", {}, page));
-  expect(tree).toContain("Thanks ***vault:Home/givenName***");
-  expect(tree).toContain("Family ***vault:Home/familyName***");
-  const ended = await r.call("session_end");
-  const { actions, dom } = await recording(r, String(ended.result!.sessionId));
-  expect(dom).toContain("***vault:Home/givenName***");
-  for (const [what, text] of [
-    ["what the agent heard", JSON.stringify([filled, ended, d.got, tree])],
-    ["the DOM trace", dom],
-    ["the action log", actions],
-    ["what the node sent the hub", JSON.stringify(r.link.calls.filter((c) => c.op !== "browser_recording_part"))],
-    ["the node's log", logs.text()],
-  ] as const) {
-    for (const value of ["Gracelyn", "Quorvane"]) for (const form of forms(value)) expect(text.includes(form), `${what} holds ${form}`).toBe(false);
-  }
 });

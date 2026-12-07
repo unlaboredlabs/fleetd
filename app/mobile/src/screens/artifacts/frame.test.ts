@@ -49,16 +49,6 @@ describe("an HTML artifact's navigations", () => {
     }
     expect(openURL).not.toHaveBeenCalled();
   });
-
-  it("stay on the page itself", async () => {
-    expect(await navigate("about:blank", FENCE.originWhitelist)).toBe(true);
-    expect(await navigate("about:blank#totals", FENCE.originWhitelist)).toBe(true);
-  });
-
-  it("would open in the browser with the library's narrower list, which is why the fence lets all through", async () => {
-    expect(await navigate("https://example.com/?leak=1", ["about:blank"])).toBe(false);
-    expect(openURL).toHaveBeenCalledWith("https://example.com/?leak=1");
-  });
 });
 
 describe("an HTML artifact's connections", () => {

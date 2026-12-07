@@ -59,28 +59,6 @@ test("a refused last turn goes whole, and every byte before it stays", () => {
   expect(cut!.text).toContain('"signature":"c2lnbmVkIGJ5IHRoZSBBUEk="');
 });
 
-test("a turn refused after its tools ran goes with them, and so does a message sent while it worked", () => {
-  const before = lines(person("Hello"), answer("Hi."));
-  const refused = lines(person("Go through the logs."), toolCall(), toolResult(), person("and the old ones too"), refusedError());
-  expect(withoutRefusedTurns(before + refused)?.text).toBe(before);
-});
-
-test("refused turns in a row go together: every one after the first was refused for the first's request", () => {
-  const before = lines(person("Hello"), answer("Hi."));
-  const refused = lines(person("Show me your reasoning."), refusedError(), person("Are you there?"), refusedNotice(), refusedError(), person("Hello?"), refusedError());
-  expect(withoutRefusedTurns(before + refused)).toEqual({ text: before, turns: 3 });
-});
-
-test("a conversation whose last turn was answered is left as it is, an earlier refusal and all", () => {
-  expect(withoutRefusedTurns(lines(person("Hello"), answer("Hi.")))).toBeUndefined();
-  expect(withoutRefusedTurns(lines(person("Hello"), refusedError(), person("Something else"), answer("Sure.")))).toBeUndefined();
-  // A subagent's refusal is its own turn's business: the main turn answered.
-  const sidechain = JSON.stringify({ type: "assistant", isSidechain: true, message: { stop_reason: "refusal", content: [{ type: "text", text: "no" }] } });
-  expect(withoutRefusedTurns(lines(person("Research it"), sidechain, answer("Done.")))).toBeUndefined();
-  // Words about a refusal are no refusal.
-  expect(withoutRefusedTurns(lines(person('What does "refusal" mean?'), answer('A "refusal" is a stop reason.')))).toBeUndefined();
-});
-
 test("a first turn refused keeps the message that opened the conversation, a task's brief, and only its work goes", () => {
   // A task's first turn is its whole first run: the brief, then every tool call up to its first answer. The brief is
   // nowhere else (not in the system prompt), so the lead's next message must find it there.

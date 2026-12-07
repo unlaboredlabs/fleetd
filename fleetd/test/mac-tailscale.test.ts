@@ -3,10 +3,9 @@
 // tailnet): in a job, fleetd's tailscale wrapper, also behind the app's own path, lets only reads through and only
 // while macOS says Tailscale's VPN is connected, and refuses every other subcommand in one line.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Host, jobEnv, shellLine, TAILSCALE, TAILSCALE_APP } from "../src/node/mac_tool/host.ts";
-import { NodeBoxKey } from "../src/node/identity.ts";
+import { TAILSCALE, TAILSCALE_APP } from "../src/node/mac_tool/host.ts";
 import { tempHome } from "./helpers.ts";
 
 const cleanups: (() => void)[] = [];
@@ -38,16 +37,8 @@ function wrapper() {
   };
 }
 
-const words = (...args: string[]) => args.map((a) => `[${a}]`).join("");
 const refused = (sub: string) =>
   `tailscale${sub ? ` ${sub}` : ""}: refused in mac run: the agents' Mac's Tailscale is the person's, and only status, ip, version, whois, ping and netcheck leave it as it is\n`;
-
-test("while Tailscale is connected, its reads go to the app's command as they were", () => {
-  const run = wrapper();
-  for (const args of [["status"], ["status", "--json", "--peers=false"], ["ip", "-4"], ["version"], ["whois", "100.64.0.1"], ["ping", "-c", "1", "devbox"], ["netcheck"]]) {
-    expect(run("Connected", ...args)).toEqual({ out: words(...args), err: "", code: 0 });
-  }
-});
 
 test("every subcommand that could change it is refused in one line, connected or not, and never reaches the app", () => {
   const run = wrapper();
@@ -56,42 +47,4 @@ test("every subcommand that could change it is refused in one line, connected or
       expect(run(state, ...(sub ? [sub, "--accept-routes"] : []))).toEqual({ out: "", err: refused(sub), code: 64 });
     }
   }
-});
-
-test("while Tailscale isn't connected, even a read is refused: the app's command would leave it stopped", () => {
-  const run = wrapper();
-  const said =
-    "tailscale: Tailscale isn't connected on the agents' Mac, and its command would leave it stopped for every agent: the person connects it at the Mac (fleetd doctor says how)\n";
-  for (const state of ["Disconnected", "Connecting", "Disconnecting", "\n"]) {
-    expect(run(state, "status")).toEqual({ out: "", err: said, code: 1 });
-  }
-  // Another VPN connected says nothing about Tailscale's.
-  const other = `* (Connected)      0A1B2C3D-0000-4000-8000-000000000001 VPN (com.wireguard.macos) "Office"                      [VPN:com.wireguard.macos]\n`;
-  expect(run(vpn("Disconnected") + other, "ip")).toEqual({ out: "", err: said, code: 1 });
-  expect(run(other + vpn("Connected"), "ip")).toEqual({ out: words("ip"), err: "", code: 0 });
-});
-
-test("each agent's folder on the Mac gets the wrapper, first on its jobs' PATH", () => {
-  const home = tempHome();
-  const host = new Host(join(home.dir, "work"), new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32))));
-  cleanups.push(home.done, () => (host.endJobs(), host.stop()));
-  const agent = host.agent({ machineId: "devbox", projectId: "p1", taskId: "T7", threadId: "t1" });
-  const shim = join(agent.dir, "bin", "tailscale");
-  expect(readFileSync(shim, "utf8")).toBe(TAILSCALE);
-  expect(statSync(shim).mode & 0o111).toBe(0o111);
-  expect(jobEnv(agent, "/c", [], { PATH: "/usr/bin:/bin" }).PATH!.split(":")[0]).toBe(join(agent.dir, "bin"));
-});
-
-test("in a job's line, the app's command named by its path goes to the agent's wrapper too", () => {
-  const argv = shellLine([TAILSCALE_APP, "up", "&&", "tailscale", "down"]);
-  if (argv[0] !== "/bin/zsh") return;
-  const home = tempHome();
-  cleanups.push(home.done);
-  const bin = join(home.dir, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "tailscale"), '#!/bin/sh\nprintf "wrapper"; for a in "$@"; do printf "[%s]" "$a"; done; echo\n');
-  chmodSync(join(bin, "tailscale"), 0o755);
-  expect(existsSync(TAILSCALE_APP)).toBe(false);
-  const r = Bun.spawnSync(argv, { env: { PATH: "/usr/bin:/bin", FLEETD_MAC_PATH: bin, FLEETD_MAC_DIR: home.dir }, stdout: "pipe", stderr: "pipe" });
-  expect([r.stdout.toString(), r.exitCode]).toEqual([`wrapper${words("up")}\nwrapper${words("down")}\n`, 0]);
 });

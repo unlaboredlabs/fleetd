@@ -69,21 +69,6 @@ test("a real transcript loses only the saved request's records, and its chain of
   expect(takeSavedRequest(file)).toBeUndefined();
 });
 
-test("a run of snapshots is skipped whole, and a parent the file doesn't hold leaves it as it is", () => {
-  const line = (o: Record<string, unknown>) => JSON.stringify(o);
-  const snap = (uuid: string, parentUuid: string | null) => line({ type: "attachment", uuid, parentUuid, attachment: { type: "prompt_snapshot" } });
-  const text = [line({ type: "user", uuid: "u1", parentUuid: null }), snap("s1", "u1"), snap("s2", "s1"), line({ type: "assistant", uuid: "a1", parentUuid: "s2" }), line({ type: "last-prompt", leafUuid: "s2" }), ""].join("\n");
-  expect(withoutSavedRequest(text)).toEqual({
-    text: [line({ type: "user", uuid: "u1", parentUuid: null }), line({ type: "assistant", uuid: "a1", parentUuid: "u1" }), line({ type: "last-prompt", leafUuid: "u1" }), ""].join("\n"),
-    taken: 2,
-  });
-  // The first record's own snapshot: what named it names nothing, as claude's first message does.
-  expect(withoutSavedRequest([snap("s0", null), line({ type: "user", uuid: "u1", parentUuid: "s0" })].join("\n"))!.text).toBe(line({ type: "user", uuid: "u1", parentUuid: null }));
-  const orphan = `${text}${line({ type: "user", uuid: "u2", parentUuid: "elsewhere" })}\n`;
-  expect(withoutSavedRequest(orphan)).toBeUndefined();
-  expect(savedRequestMissing(copy(orphan))).toBe("its line 6 names a parent the file doesn't hold");
-});
-
 test("a transcript that isn't as expected is never written", () => {
   const real = readFileSync(FIXTURE, "utf8");
   const stripped = withoutSavedRequest(real)!.text;

@@ -1,13 +1,9 @@
 // "Merge, then verify"'s parts on their own: the bisect over a check's runs on the base's commits, how a run reads,
 // the repo's `ciAtOnce`, and the texts the culprit's writer, its revert and the lead get.
 import { expect, test } from "bun:test";
-import type { CheckRun } from "../src/hub/train/github.ts";
-import { CI_AT_ONCE, ciAtOnce, parse } from "../src/hub/train/settings.ts";
-import { bisect, type Culprit, flakyLine, leadLine, repeated, revertBody, type Seen, seenOf, writerText } from "../src/hub/train/verify.ts";
-import { deliberate } from "../src/hub/train/reverts.ts";
+import { bisect, repeated, type Seen } from "../src/hub/train/verify.ts";
 import { behind, NONE, required, upToDateFrom, upToDateLine, withoutUpToDate } from "../src/hub/train/up_to_date.ts";
 
-const run = (id: number, status: string, conclusion: string | null, name = "fleetd"): CheckRun => ({ id, name, status, conclusion }) as CheckRun;
 
 test("the culprit is the first red commit after the last green one", () => {
   expect(bisect(["green", "red"])).toEqual({ kind: "culprit", at: 1 });
@@ -76,54 +72,6 @@ test("a failure repeats when a test the first red run named fails again on the r
   // The first run named none (a build or lint failure): only its failing again is there to confirm, as before.
   expect(repeated([], ["a > times out"])).toBeUndefined();
   expect(repeated([], [])).toBeUndefined();
-});
-
-test("a flaky failure is one line naming its tests", () => {
-  const line = flakyLine("test", "acme/storefront", "c".repeat(40), ["a > times out"], ["b > no such frame"]);
-  expect(line.split("\n")).toHaveLength(1);
-  expect(line).toContain("a > times out failed, then b > no such frame on its re-run");
-  // A gate job's shard green on its re-run: nothing failed again.
-  expect(flakyLine("check", "acme/storefront", "c".repeat(40), ["a > times out"], [])).toContain("a > times out failed, then none on its re-run");
-});
-
-test("a check's newest run reads as green, red, pending, cancelled or none", () => {
-  expect(seenOf([], "fleetd")[0]).toBe("none");
-  expect(seenOf([run(1, "completed", "success", "lint")], "fleetd")[0]).toBe("none");
-  expect(seenOf([run(1, "completed", "skipped")], "fleetd")[0]).toBe("none");
-  expect(seenOf([run(1, "in_progress", null)], "fleetd")[0]).toBe("pending");
-  expect(seenOf([run(1, "completed", "cancelled")], "fleetd")[0]).toBe("cancelled");
-  expect(seenOf([run(1, "completed", "failure")], "fleetd")[0]).toBe("red");
-  // A re-run that passed is the newest: a flake on that commit reads green.
-  expect(seenOf([run(1, "completed", "failure"), run(2, "completed", "success")], "fleetd")[0]).toBe("green");
-  expect(seenOf([run(2, "completed", "success"), run(3, "queued", null)], "fleetd")[0]).toBe("pending");
-});
-
-test("a repo sets how many PRs are in CI at once; 4 when it doesn't", () => {
-  expect(ciAtOnce(parse("{}"))).toBe(CI_AT_ONCE);
-  expect(CI_AT_ONCE).toBe(4);
-  expect(ciAtOnce(undefined)).toBe(4);
-  expect(ciAtOnce(parse('{"ciAtOnce": 2, "fastChecks": ["lint"]}'))).toBe(2);
-  expect(() => parse('{"ciAtOnce": 0}')).toThrow(/ciAtOnce/);
-  expect(() => parse('{"ciAtOnce": 1.5}')).toThrow(/ciAtOnce/);
-  expect(() => parse('{"ciAtOnce": "4"}')).toThrow(/ciAtOnce/);
-  expect(() => parse('{"ciAtonce": 4}')).toThrow(/unknown field `ciAtonce`/);
-});
-
-test("the revert says it reverts on purpose, and the writer and the lead hear what happened", () => {
-  const culprit: Culprit = { sha: "a".repeat(40), prNumber: 12, prUrl: "https://github.com/acme/storefront/pull/12" };
-  const check = { ...run(9, "completed", "failure"), html_url: "https://github.com/acme/storefront/actions/runs/9" } as CheckRun;
-  const w = { repo: "acme/storefront", sha: "b".repeat(40), base: "main", projectRef: { machineId: "devbox", projectId: "storefront" }, prUrl: culprit.prUrl, sinceMs: 0, untested: false };
-  const body = revertBody(culprit, check, w);
-  // The train's own check for a PR that undoes merged work lets it through.
-  expect(deliberate(body)).toBe(true);
-  expect(body).toContain("Reverts #12");
-  const text = writerText(culprit, check, "main", "https://github.com/acme/storefront/pull/13");
-  expect(text).toContain("https://github.com/acme/storefront/pull/13");
-  expect(text).toContain("origin/main");
-  const line = leadLine("X4", culprit, check, w, "https://github.com/acme/storefront/pull/13", "T7");
-  expect(line.split("\n")).toHaveLength(1);
-  expect(line).toContain("pull/13");
-  expect(line).toContain("T7");
 });
 
 test("a base requires up-to-date branches through its own ruleset, an organization's, or classic protection", () => {

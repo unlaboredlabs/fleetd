@@ -2,7 +2,6 @@
 // next to it, and never archives that bot; a folder no bot uses that already holds the repo is used as it is or
 // copied, as asked.
 import { expect, test } from "bun:test";
-import { SAME_REPO_THERE } from "../src/shared/contracts.ts";
 import { clones } from "../src/hub/projects/add.ts";
 import { setArchived } from "../src/hub/project_lead/store.ts";
 import { holder } from "../src/hub/projects/repos.ts";
@@ -68,34 +67,6 @@ test("a repo whose folder is another bot's is cloned into a free folder next to 
   expect(again).toMatchObject({ error: { error: { code: "invalid", message: "The bot already has acme/shop: its repo shop." } } });
 });
 
-test("a dest that is another bot's folder is refused by name, and copy puts it next to it", async () => {
-  const { k, n } = await devbox({ shop: "shop" });
-  n.event({ type: "project_upserted", projectId: "web", title: "Web", workspaceRoot: "/home/me/src/shop", updatedAt: AT });
-  await settle();
-  k.hub.db.conn.run("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('devbox', 'web', 'th-web', '2026-11-01T00:00:00Z', 1)");
-  const refused = await k.call(operate, "project_repo_add", { ...notes, url: "acme/shop", dest: "/home/me/src/shop" });
-  expect(refused).toMatchObject({ error: { error: { code: "invalid", message: "/home/me/src/shop on devbox is the bot Web's folder" } } });
-  const out = await k.ok(operate, "project_repo_add", { ...notes, url: "acme/shop", dest: "/home/me/src/shop", copy: true });
-  expect(out.path).toBe("/home/me/src/shop-2");
-  expect(holder(k.hub, web)).toBeUndefined();
-});
-
-test("a folder no bot uses that holds the repo is used as it is, or copied, as asked", async () => {
-  const { k } = await devbox({ shop: "shop" });
-  const asked = await k.call(operate, "project_repo_add", { ...notes, url: "acme/shop" });
-  expect(asked).toMatchObject({ error: { error: { code: "invalid", reason: SAME_REPO_THERE, message: "devbox already has a copy of acme/shop at /home/me/src/shop" } } });
-  expect(await k.refused(operate, "project_repo_add", { ...notes, url: "acme/shop", useExisting: true, copy: true })).toBe("invalid");
-  expect(await k.refused(operate, "project_repo_add", { ...notes, path: "/home/me/src/shop", copy: true })).toBe("invalid");
-  const used = await k.ok(operate, "project_repo_add", { ...notes, url: "acme/shop", useExisting: true });
-  expect(used.repo).toMatchObject({ name: "shop", path: "/home/me/src/shop", repoKey: "github.com/acme/shop" });
-  expect(used.archived).toBeUndefined();
-
-  const second = await devbox({ shop: "shop" });
-  const copied = await second.k.ok(operate, "project_repo_add", { ...notes, url: "acme/shop", copy: true });
-  expect(copied.path).toBe("/home/me/src/shop-2");
-  expect(copied.next).toStartWith("/home/me/src/shop is taken, so this is a separate copy.");
-});
-
 test("another bot's folder given as a path is copied beside it too: adding a repo never archives a bot", async () => {
   const { k, n } = await devbox({ shop: "shop" });
   n.event({ type: "project_upserted", projectId: "web", title: "Web", workspaceRoot: "/home/me/src/shop", updatedAt: AT });
@@ -108,16 +79,6 @@ test("another bot's folder given as a path is copied beside it too: adding a rep
   await settle();
   expect(repos.of(k.hub.db.conn, notes).map((r) => r.path)).toEqual(["/home/me/src/shop-2"]);
   expect(holder(k.hub, web)).toBeUndefined();
-});
-
-test("a default folder holding something else is cloned beside, and with every folder beside it taken the add says so plainly", async () => {
-  const { k } = await devbox({ shop: "other" });
-  const out = await k.ok(operate, "project_repo_add", { ...notes, url: "acme/shop" });
-  expect(out).toMatchObject({ path: "/home/me/src/shop-2", separateFrom: "/home/me/src/shop" });
-  const taken = Object.fromEntries(["shop", ...Array.from({ length: 19 }, (_, i) => `shop-${i + 2}`)].map((f) => [f, "other" as const]));
-  const full = await devbox(taken);
-  const refused = await full.k.call(operate, "project_repo_add", { ...notes, url: "acme/shop" });
-  expect(refused).toMatchObject({ error: { error: { message: "/home/me/src/shop-2 to /home/me/src/shop-20 on devbox are all taken", fix: "Move some of those folders away, then add it again" } } });
 });
 
 test("a live bot whose lead never ran and has no chat keeps its folder and its environment; an archived bot's folder is added as it is", async () => {

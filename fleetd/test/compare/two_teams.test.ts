@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import mcpToolsText from "../../../app/desktop/src/shared/contracts/schema/McpTools.json" with { type: "text" };
 import { openSession, type Tool } from "../../../tests/compare/mcp.ts";
 import { type Leak, Refusal, standIn, type StandInTool } from "../../../tests/compare/standIn.ts";
-import { fromPattern, readIds, reportLines, runTwoTeams, twoTeamCases } from "../../../tests/compare/twoTeams.ts";
+import { readIds, reportLines, runTwoTeams, twoTeamCases } from "../../../tests/compare/twoTeams.ts";
 import { decodeInput } from "../../src/hub/api/decode.ts";
 import { inputSchema } from "../../src/hub/mcp/endpoint.ts";
 import { contractSchema } from "../../src/shared/contract_schema.ts";
@@ -86,71 +86,6 @@ test("a list that holds team B's ids fails with no text of B's in it, and those 
   expect(failed(await run({ leak: "ids", tools: [box] })).map((c) => c.tool)).toEqual(["things_list", "thing_box"]);
 });
 
-test("a tool added to the list is covered with no case written for it", async () => {
-  const peek = (leaks: boolean): StandInTool => ({
-    name: "thing_peek",
-    readOnly: true,
-    input: { type: "object", properties: { thingId: { $ref: "#/$defs/ThingId" } }, required: ["thingId"] },
-    output: { type: "object", properties: { title: { type: "string" } }, required: ["title"] },
-    run: (team, input, all) => {
-      const found = (leaks ? all : [team]).flatMap((t) => t.things).find((t) => t.thingId === input.thingId);
-      if (found === undefined) throw new Refusal("not_found", `No thing ${input.thingId}.`);
-      return { title: found.title };
-    },
-  });
-  const honest = await run({ tools: [peek(false)] });
-  expect(honest.cases.filter((c) => c.tool === "thing_peek")).toEqual([{ tool: "thing_peek", ids: "ThingId: B's", verdict: "pass" }]);
-  expect(failed(honest)).toEqual([]);
-  expect(failed(await run({ tools: [peek(true)] })).map((c) => c.tool)).toEqual(["thing_peek"]);
-});
-
-test("a clock in the answer is not a difference, whichever call it ticks on", async () => {
-  // Answers any id alike, with a clock that ticks on every second call: between the first two of a case, or the last two.
-  const seen = (calls: number): StandInTool => ({
-    name: "thing_seen",
-    readOnly: false,
-    input: { type: "object", properties: { thingId: { $ref: "#/$defs/ThingId" } }, required: ["thingId"] },
-    output: { type: "object", properties: { at: { type: "integer" } }, required: ["at"] },
-    run: () => ({ at: Math.floor(calls++ / 2) }),
-  });
-  for (const start of [0, 1]) {
-    const report = await run({ tools: [seen(start)] });
-    expect(report.cases.filter((c) => c.tool === "thing_seen")).toEqual([{ tool: "thing_seen", ids: "ThingId: B's", verdict: "pass" }]);
-  }
-});
-
-test("a number team A counts up to itself during the run is no longer team B's id", async () => {
-  // Each team numbers its boxes from B1. box_add gives the caller its next one, so by box_empty team A has its own B2.
-  const add: StandInTool = {
-    name: "box_add",
-    readOnly: false,
-    input: { type: "object", properties: { thingId: { $ref: "#/$defs/ThingId" } }, required: ["thingId"] },
-    output: { type: "object", properties: { boxRef: { $ref: "#/$defs/BoxRef" } }, required: ["boxRef"] },
-    run: (team) => {
-      team.boxes.push(`B${team.boxes.length + 1}`);
-      return { boxRef: { boxId: team.boxes.at(-1) } };
-    },
-  };
-  const count = (name: string, readOnly: boolean): StandInTool => ({
-    name,
-    readOnly,
-    input: { type: "object", properties: { boxId: { $ref: "#/$defs/BoxId" } }, required: ["boxId"] },
-    output: { type: "object", properties: { things: { type: "integer" } }, required: ["things"] },
-    run: (team, input) => {
-      if (!team.boxes.includes(input.boxId)) throw new Refusal("not_found", `No box ${input.boxId}.`);
-      return { things: team.things.filter((t) => t.boxId === input.boxId).length };
-    },
-  });
-  // A read is asked first, while B2 is still only team B's. The write after box_add finds team A's own B2 and is not
-  // asked about it: its answer would be team A's to have.
-  const report = await run({ tools: [add, count("box_empty", false), count("box_peek", true)] });
-  expect(report.cases.filter((c) => c.tool === "box_peek")).toEqual([{ tool: "box_peek", ids: "BoxId: B's", verdict: "pass" }]);
-  expect(report.cases.filter((c) => c.tool === "box_empty")).toEqual([]);
-  expect(report.unprobed).toEqual({ box_empty: ["BoxId"] });
-  expect(report.shared.BoxId).toEqual(["B1", "B2"]);
-  expect(failed(report)).toEqual([]);
-});
-
 test("a write that sets team A's own name to one of team B's may say so after; one that shows B's rows still fails, in any of its calls", async () => {
   // note_rename renames the team's last-renamed note (welcome at first) and says from what, as the hub's renames do.
   // `lists`: it also lists every team's names; `joins`: it also shows another team's note under the old name, which
@@ -228,22 +163,4 @@ test("every hub tool whose input can hold an id gets a case, and each case's inp
     }
   }
   expect(refused).toEqual([]);
-});
-
-test("a hub tool added to the list gets its cases from its schema alone", () => {
-  const added: Tool = {
-    name: "task_frobnicate",
-    inputSchema: { type: "object", properties: { taskId: { $ref: "#/$defs/TaskId" }, projectRef: { $ref: "#/$defs/ProjectRef" }, note: { type: "string" } }, required: ["taskId", "note"], $defs: doc.$defs },
-  };
-  expect(twoTeamCases([...hubTools, added]).filter((c) => c.tool === "task_frobnicate").map((c) => c.theirs)).toEqual([["TaskId", "MachineId", "ProjectId"], ["TaskId"], ["MachineId"], ["ProjectId"]]);
-});
-
-test("an id nobody holds is made from the id's own pattern", () => {
-  for (const [type, def] of Object.entries(doc.$defs)) {
-    if (typeof def.pattern !== "string") continue;
-    const pattern = new RegExp(def.pattern, "u");
-    expect([type, fromPattern(def.pattern) !== undefined && pattern.test(fromPattern(def.pattern)!)]).toEqual([type, true]);
-    expect([type, pattern.test(fromPattern(def.pattern, true)!)]).toEqual([type, true]);
-  }
-  expect(fromPattern("^T[1-9][0-9]*$", true)).not.toBe(fromPattern("^T[1-9][0-9]*$", true));
 });

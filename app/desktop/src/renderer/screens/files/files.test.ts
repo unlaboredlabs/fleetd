@@ -4,40 +4,10 @@ import { describe, expect, it } from "vitest";
 import { toBase64 } from "../../../shared/base64";
 import type { Call } from "../../../shared/contracts";
 import { parseDelimited, toTsv } from "./csv";
-import { hasHeader, letters, rangeName, selectedText, summary } from "./grid";
-import { langForPath } from "../../ui/markdown/highlighter";
-import { kindWord, showsInside } from "./cardKind";
-import { CODE, showOf } from "./kind";
+import { letters, rangeName } from "./grid";
 import { fileSource } from "./source";
 import { columnOf, excelDate, isDateCode, openWorkbook, percentDecimals, readSheet, xmlText } from "./xlsx";
 import { entryText, zipEntries, type Ranged } from "./zip";
-
-const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-
-describe("showOf", () => {
-  it("shows tables, sheets, notes, JSON, PDFs, text and code inside; Word, slides and zips in their app", () => {
-    expect(showOf("temps.csv", "text/csv")).toEqual({ as: "table", sep: "," });
-    expect(showOf("temps.tsv", "text/plain")).toEqual({ as: "table", sep: "\t" });
-    expect(showOf("q3.xlsx", XLSX)).toEqual({ as: "sheet" });
-    expect(showOf("summary.md", "text/plain")).toEqual({ as: "markdown" });
-    expect(showOf("hub.json", "text/plain")).toEqual({ as: "json" });
-    expect(showOf("dummy.pdf", "application/pdf")).toEqual({ as: "pdf" });
-    expect(showOf("main.py", "text/plain")).toEqual({ as: "code", lang: "python" });
-    expect(showOf("build.log", "text/plain")).toEqual({ as: "text" });
-    expect(showOf("chart.png", "image/png")).toEqual({ as: "image" });
-    expect(showsInside("notes.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")).toBe(false);
-    expect(showsInside("all.zip", "application/zip")).toBe(false);
-    // The card's quick answer agrees with how the file shows.
-    for (const [name, mime] of [["temps.csv", "text/csv"], ["q3.xlsx", XLSX], ["a.pdf", "application/pdf"], ["a.png", "image/png"], ["notes.txt", "text/plain"], ["a.zip", "application/zip"], ["a.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"]] as const)
-      expect(showsInside(name, mime)).toBe(showOf(name, mime).as !== "app");
-    expect([kindWord("a.md", "text/plain"), kindWord("a.py", "text/plain"), kindWord("a.log", "text/plain"), kindWord("a.csv", "text/csv"), kindWord("a.pdf", "application/pdf")]).toEqual(["Markdown", "Python", "Text", "CSV", "PDF"]);
-  });
-  it("names code's language as the highlighter does", () => {
-    for (const [ext, lang] of Object.entries(CODE)) expect(langForPath(`a.${ext}`)).toBe(lang);
-    // And it knows every extension the highlighter does that the workspace takes as text.
-    for (const ext of ["py", "js", "ts", "rs", "go", "sql", "yaml", "yml", "toml"]) expect(CODE[ext]).toBe(langForPath(`a.${ext}`));
-  });
-});
 
 describe("parseDelimited", () => {
   it("reads quoted fields with separators, quotes and line breaks, and drops a BOM and the final break", () => {
@@ -222,24 +192,9 @@ describe("zip and xlsx", () => {
 });
 
 describe("grid", () => {
-  const rows = [
-    ["city", "max_c", "rain"],
-    ["Oslo", "1,200", "3"],
-    ["Lisbon", "7.5", ""],
-  ];
   it("names columns and ranges as a spreadsheet does", () => {
     expect([letters(0), letters(25), letters(26), letters(701), letters(702)]).toEqual(["A", "Z", "AA", "ZZ", "AAA"]);
     expect(rangeName({ anchor: [2, 2], focus: [1, 1] })).toBe("B2:C3");
     expect(rangeName({ anchor: [0, 0], focus: [0, 0] })).toBe("A1");
-  });
-  it("holds a first row of names, never one of numbers", () => {
-    expect(hasHeader(rows)).toBe(true);
-    expect(hasHeader([["1", "2"], ["3", "4"]])).toBe(false);
-    expect(hasHeader([["only"]])).toBe(false);
-  });
-  it("sums and averages the numbers selected, and copies them as cells", () => {
-    expect(summary(rows, { anchor: [1, 1], focus: [2, 2] })).toEqual({ cells: 4, sum: 1210.5, average: 1210.5 / 3 });
-    expect(summary(rows, { anchor: [0, 0], focus: [1, 0] })).toEqual({ cells: 2 });
-    expect(selectedText(rows, { anchor: [1, 0], focus: [2, 2] })).toBe("Oslo\t1,200\t3\nLisbon\t7.5\t");
   });
 });

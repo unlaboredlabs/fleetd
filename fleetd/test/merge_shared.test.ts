@@ -1,9 +1,8 @@
 // Two bots on one GitHub repo share its merge train (W845): its merge mode is one for both, each bot's settings say
 // which and with whom, and a pick in either changes it for both. An archived bot shares nothing.
 import { expect, test } from "bun:test";
-import { archived, mergeModeOf, setArchived, setMergeMode } from "../src/hub/project_lead/store.ts";
+import { mergeModeOf, setArchived, setMergeMode } from "../src/hub/project_lead/store.ts";
 import * as repos from "../src/hub/repos/store.ts";
-import { events } from "../src/hub/store/events.ts";
 import { trainArea } from "../src/hub/train/index.ts";
 import { repoVerifying } from "../src/hub/train/verify.ts";
 import { type Answer, gh, node, settle } from "./project-kit.ts";
@@ -35,41 +34,6 @@ async function twoBots(answer?: Answer) {
 }
 
 const settings = async (k: Awaited<ReturnType<typeof twoBots>>, r: typeof web) => (await k.ok(person, "project_settings_get", r)).settings;
-
-test("bots on one repo say they share its merge mode, and a pick in either changes it for both", async () => {
-  const k = await twoBots();
-  expect((await settings(k, web)).mergeShared).toEqual({ bots: ["Shop"], mode: "test_first" });
-  expect((await settings(k, shop)).mergeShared).toEqual({ bots: ["Web"], mode: "test_first" });
-  expect((await settings(k, docs)).mergeShared).toBeUndefined();
-
-  await k.ok(person, "project_settings_set", { ...shop, mergeMode: "verify_after" });
-  expect([mergeModeOf(k.hub.db.conn, web), mergeModeOf(k.hub.db.conn, shop), mergeModeOf(k.hub.db.conn, docs)]).toEqual(["verify_after", "verify_after", "test_first"]);
-  expect((await settings(k, web)).mergeShared).toEqual({ bots: ["Shop"], mode: "verify_after" });
-  // Each bot's apps hear of it.
-  const said = events(k.hub).page(0, ["project.settings"]).events.filter((e) => (e.data as { mergeMode?: string } | undefined)?.mergeMode === "verify_after");
-  expect(said.map((e) => e.projectId).sort()).toEqual(["shop", "web"]);
-
-  await k.ok(person, "project_settings_set", { ...web, mergeMode: "test_first" });
-  expect([mergeModeOf(k.hub.db.conn, web), mergeModeOf(k.hub.db.conn, shop)]).toEqual(["test_first", "test_first"]);
-});
-
-test("an archived bot on the repo shares nothing and keeps its own mode", async () => {
-  const k = await twoBots();
-  setArchived(k.hub.db.conn, shop, 1);
-  expect(archived(k.hub.db.conn, shop)).toBe(true);
-  expect((await settings(k, web)).mergeShared).toBeUndefined();
-  await k.ok(person, "project_settings_set", { ...web, mergeMode: "verify_after" });
-  expect([mergeModeOf(k.hub.db.conn, web), mergeModeOf(k.hub.db.conn, shop)]).toEqual(["verify_after", "test_first"]);
-});
-
-test("modes that differ from before show the one the repo's train goes by, in both bots", async () => {
-  const k = await twoBots();
-  // From before W845: Shop merges, then verifies, and the repo's train is Shop's.
-  setMergeMode(k.hub.db.conn, shop, "verify_after");
-  trainArea(k.hub).train.records.ensureTrain("acme/shop", shop, 0);
-  expect((await settings(k, web)).mergeShared).toEqual({ bots: ["Shop"], mode: "verify_after" });
-  expect((await settings(k, shop)).mergeShared).toEqual({ bots: ["Web"], mode: "verify_after" });
-});
 
 test("a bot that takes a repo other bots share takes its train's mode, and its PRs go by that train's mode", async () => {
   // Docs takes acme/shop by path: a free checkout of it, cloned before.

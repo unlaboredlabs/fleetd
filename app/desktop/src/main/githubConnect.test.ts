@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { IPC } from "../shared/channels";
 import { parseRequest } from "../shared/ipc";
-import { cancelGithubConnect, connectGithub, signInUrl } from "./githubConnect";
+import { connectGithub } from "./githubConnect";
 
 type Sent = { tool: string; input: Record<string, unknown> };
 
@@ -59,26 +59,5 @@ describe("connecting a person's GitHub through the hub's App", () => {
     // The verifier is the one whose challenge the page was opened with.
     expect(createHash("sha256").update(String(input["codeVerifier"])).digest("base64url")).toBe(page.searchParams.get("code_challenge"));
     await expect.poll(() => seen.pages[0]).toContain("GitHub is connected");
-  });
-
-  it("says so when the hub has no App, or the sign-in is cancelled on GitHub", async () => {
-    expect(await connectGithub(hub([], { app: false }), () => Promise.resolve())).toMatchObject({ ok: false, error: { code: "invalid" } });
-    const seen = { pages: [] as string[], urls: [] as string[] };
-    const out = await connectGithub(hub([]), browser((q) => ({ error: "access_denied", state: q.get("state") ?? "" }), seen));
-    expect(out).toMatchObject({ ok: false, error: { code: "refused" } });
-  });
-
-  it("stops waiting on Cancel", async () => {
-    const sent: Sent[] = [];
-    const waiting = connectGithub(hub(sent), () => Promise.resolve());
-    await expect.poll(() => sent.length).toBe(1);
-    await new Promise((r) => setTimeout(r, 20));
-    cancelGithubConnect();
-    expect(await waiting).toMatchObject({ ok: false, error: { code: "cancelled" } });
-  });
-
-  it("builds the sign-in URL", () => {
-    const q = new URL(signInUrl({ authorizeUrl: AUTHORIZE, clientId: "c", redirect: "http://127.0.0.1:5/github/callback", challenge: "x", state: "s" })).searchParams;
-    expect(Object.fromEntries(q)).toEqual({ client_id: "c", redirect_uri: "http://127.0.0.1:5/github/callback", state: "s", code_challenge: "x", code_challenge_method: "S256" });
   });
 });

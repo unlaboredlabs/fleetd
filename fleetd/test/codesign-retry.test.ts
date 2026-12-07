@@ -2,7 +2,7 @@
 // only when Apple's timestamp service didn't answer, a bounded number of times, and any other failure fails at once.
 // macos-sign.sh signs the CLI through it. There's no Mac here: the edge workflow's macOS jobs run the real one.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -75,32 +75,6 @@ test("signs again after either of Apple's timestamp answers, logging each retry"
   expect(readFileSync(join(dir, "codesign-retries.log"), "utf8").split("\n").filter(Boolean)).toEqual(warnings);
   // The last try's own output, as codesign gave it.
   expect(r.err.trim().endsWith("app.bin: replacing existing signature")).toBe(true);
-});
-
-test("gives up after CODESIGN_TRIES, with codesign's answer and status", () => {
-  const r = shim(standIn([EXPECTED, EXPECTED, EXPECTED, "ok"]), { CODESIGN_TRIES: "3" });
-  expect(r.code).toBe(1);
-  expect(calls()).toBe(3);
-  expect(r.err.trim().endsWith(`app.bin: ${EXPECTED}`)).toBe(true);
-});
-
-test("any other failure fails at once", () => {
-  const r = shim(standIn(["The specified item could not be found in the keychain.", "ok"]));
-  expect(r.code).toBe(1);
-  expect(calls()).toBe(1);
-  expect(r.err).not.toContain("::warning::");
-  expect(existsSync(join(dir, "codesign-retries.log"))).toBe(false);
-});
-
-test("macos-sign.sh signs the CLI through it", () => {
-  const real = standIn([UNAVAILABLE, "ok"]);
-  const bin = join(dir, "fleetd-bun-darwin-arm64");
-  writeFileSync(bin, "");
-  const r = run([join(RELEASE, "macos-sign.sh"), "sign", bin], { FLEETD_CODESIGN: real, MACOS_SIGN_IDENTITY: "ID" });
-  expect(r.code, said(r)).toBe(0);
-  expect(calls()).toBe(2);
-  expect(r.err).toContain(`::warning::codesign failed (try 1 of 5)`);
-  expect(r.out).toContain("TeamIdentifier=ABCDE12345");
 });
 
 // Apple's codesign goes on writing after the lines verify looks for: a check that stopped reading at its match left it

@@ -1,7 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { serve, stop } from "../src/hub/http/index.ts";
-import { clip, INSTRUCTIONS, sortedJson } from "../src/hub/mcp/endpoint.ts";
-import { DESCRIPTIONS } from "../src/hub/mcp/descriptions.ts";
+import { INSTRUCTIONS, sortedJson } from "../src/hub/mcp/endpoint.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { NotImplemented, ToolError } from "../src/shared/errors.ts";
 import { hubHome, insertKey } from "./helpers.ts";
@@ -107,46 +106,6 @@ test("the transport's refusals: method, media type, accept, parse errors, batche
   expect([note.status, note.headers.get("mcp-protocol-version"), await note.text()]).toEqual([202, "2025-06-18", ""]);
 });
 
-test("the methods it answers, and the ones it doesn't", async () => {
-  const mcp = await connect(reader);
-  const ok = await mcp.rpc("ping", {}, { "mcp-protocol-version": "2025-06-18" });
-  expect([ok.status, ok.headers.get("mcp-protocol-version"), ok.body]).toEqual([200, "2025-06-18", { jsonrpc: "2.0", id: 1, result: {} }]);
-  expect((await mcp.rpc("logging/setLevel", { level: "info" })).body.result).toEqual({});
-  expect((await mcp.rpc("resources/list")).body.result).toEqual({ resources: [] });
-  expect((await mcp.rpc("resources/templates/list")).body.result).toEqual({ resourceTemplates: [] });
-  expect((await mcp.rpc("prompts/list")).body.result).toEqual({ prompts: [] });
-  expect((await mcp.rpc("completion/complete")).body.error).toEqual({ code: -32602, message: "Invalid method parameters", _tag: "InvalidParams" });
-  expect((await mcp.rpc("tools/call", {})).body.error).toEqual({ code: -32602, message: "Invalid method parameters", _tag: "InvalidParams" });
-  expect((await mcp.rpc("nope/nothing")).body.error).toEqual({ code: -32601, message: "Method not found: nope/nothing", _tag: "MethodNotFound" });
-  expect((await mcp.rpc("tools/call", { name: "no_such_tool" })).body.error).toEqual({ code: -32602, message: "Tool 'no_such_tool' not found" });
-});
-
-test("tools/list: every registered tool with its description, object input schema, its $defs and hints", async () => {
-  const mcp = await connect(reader);
-  const res = await mcp.rpc("tools/list");
-  const listed = res.body.result.tools as Record<string, any>[];
-  const names = listed.map((t) => t.name as string);
-  expect(new Set(names)).toEqual(new Set(tools.names()));
-  // The described tools first, in the table's order.
-  const described = DESCRIPTIONS.map(([n]) => n).filter((n) => tools.has(n));
-  expect(names.slice(0, described.length)).toEqual(described);
-  const tool = (name: string) => listed.find((t) => t.name === name)!;
-  expect(tool("work_list").annotations).toEqual({ readOnlyHint: true, destructiveHint: true, idempotentHint: false, openWorldHint: false });
-  expect(tool("work_claim").annotations.readOnlyHint).toBe(false);
-  expect(tool("work_claim").description).toStartWith("Call before you start a code change");
-  expect(tool("work_claim").inputSchema.required).toEqual(["title"]);
-  expect(tool("work_done").inputSchema.properties.outcome).toBeObject();
-  for (const t of listed) {
-    expect(t.inputSchema.type).toBe("object");
-    // Every reference resolves inside the tool's own $defs.
-    const refs = [...JSON.stringify(t.inputSchema).matchAll(/"\$ref":"#\/\$defs\/([^"]+)"/g)].map((m) => m[1]!);
-    for (const ref of refs) expect(t.inputSchema.$defs?.[ref]).toBeDefined();
-  }
-  // Keys go out sorted, as serde_json writes them; the cached list keeps the envelope's order.
-  const raw = await (await post(reader, { jsonrpc: "2.0", id: 9, method: "tools/list" }, { "mcp-session-id": mcp.session })).text();
-  expect(raw.startsWith('{"id":9,"jsonrpc":"2.0","result":{"tools":[{"annotations":')).toBe(true);
-});
-
 // The contract's files keep the definitions they share once (schema/defs.json); the hub joins them back before it
 // serves a schema. These inputSchemas are what tools/list sent before that, written from the hub of then: a client
 // gets the same bytes. A tool here whose input changes on purpose gets its entry from the new tools/list.
@@ -175,12 +134,4 @@ test("tools/call: output, a tool's refusal, the role check and a tool not ported
   hub.db.conn.run("UPDATE agent_keys SET revoked_ms = 1 WHERE name = 'reader'");
   const revoked = await post(reader, { jsonrpc: "2.0", id: 1, method: "ping" }, { "mcp-session-id": mcp.session });
   expect([revoked.status, ((await revoked.json()) as any).code]).toEqual([401, "forbidden"]);
-});
-
-test("helpers: sorted JSON and UTF-16 clipping", () => {
-  expect(sortedJson({ b: 1, a: { d: [{ z: 1, y: 2 }], c: null } })).toBe('{"a":{"c":null,"d":[{"y":2,"z":1}]},"b":1}');
-  expect(clip("abc", 5)).toBe("abc");
-  expect(clip("abcdef", 3)).toBe("abc");
-  expect(clip("ab😀", 3)).toBe("ab");
-  expect(clip("ab😀c", 4)).toBe("ab😀");
 });

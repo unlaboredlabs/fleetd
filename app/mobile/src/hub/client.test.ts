@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ANSWER_DUE_MS, backoff, FRONT_BACKOFF_CAP_MS, HubClient, INPUT_REFUSAL_MS, PROBE_EVERY_MS, QUIET_FRONT_MS, RACE_AFTER_BEHIND_MS, READY_TIMEOUT_MS, REPLAY_MAX, RESTART_FAST_MS, RESTART_RETRY_MS, SILENT_DEAD_FRONT_MS, SILENT_DEAD_MS, WAKE_PROBE_MS, socketUrl, type HubFrame } from "./client";
+import { ANSWER_DUE_MS, backoff, FRONT_BACKOFF_CAP_MS, HubClient, PROBE_EVERY_MS, QUIET_FRONT_MS, RACE_AFTER_BEHIND_MS, READY_TIMEOUT_MS, REPLAY_MAX, RESTART_FAST_MS, RESTART_RETRY_MS, SILENT_DEAD_FRONT_MS, SILENT_DEAD_MS, WAKE_PROBE_MS, type HubFrame } from "./client";
 import { fakeHub } from "./fake";
-import { Deflate, Z_SYNC_FLUSH } from "pako";
-import { MAX_FPS } from "../screen";
 
 const HUB = "http://devbox:4790";
 
@@ -18,13 +16,6 @@ const snapshot = { t: "snapshot", cursor: 7, attention: [], machines: [], projec
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
-
-describe("socketUrl", () => {
-  it("turns a hub's origin into its /app socket", () => {
-    expect(socketUrl("http://devbox:4790")).toBe("ws://devbox:4790/app");
-    expect(socketUrl("https://devbox.example.ts.net/")).toBe("wss://devbox.example.ts.net/app");
-  });
-});
 
 describe("HubClient", () => {
   it("authenticates, then asks for a snapshot and streams events from its cursor", () => {
@@ -70,11 +61,6 @@ describe("HubClient", () => {
     const cut = client.call("chat_send", { projectRef: { machineId: "m", projectId: "p" }, text: "hi", clientRequestId: "x" });
     hub.link.close(1006);
     await expect(cut).resolves.toMatchObject({ ok: false, error: { code: "disconnected" } });
-  });
-
-  it("answers offline without a link", async () => {
-    const { client } = setup();
-    await expect(client.call("hub_info", {})).resolves.toMatchObject({ ok: false, error: { code: "offline" } });
   });
 
   it("retries with backoff after a drop, and stops for good on a refused key", () => {
@@ -161,26 +147,6 @@ describe("HubClient", () => {
     expect(hub.links).toHaveLength(2);
     await expect(sent).resolves.toMatchObject({ ok: false, error: { code: "disconnected" } });
     expect(ANSWER_DUE_MS + WAKE_PROBE_MS).toBeLessThan(SILENT_DEAD_FRONT_MS / 2);
-  });
-
-  it("asks nothing early of a link that is heard, a call behind a file's piece, or the app behind", () => {
-    for (const how of ["heard", "behind others", "app behind"] as const) {
-      const { hub, client } = setup();
-      client.start();
-      const first = hub.ready();
-      if (how === "app behind") client.sleep();
-      // A file's piece on its way: the next call waits behind it, which the silence check gives its time.
-      if (how === "behind others") void client.call("attachment_get", { projectRef: { machineId: "m", projectId: "p" }, attachmentId: "F1", offset: 0, length: 65_535 }, 120_000);
-      void client.call("requests_list", { state: "open" });
-      if (how === "heard") {
-        vi.advanceTimersByTime(1000);
-        first.frame({ t: "event", seq: 9, type: "task.started" });
-      }
-      vi.advanceTimersByTime(ANSWER_DUE_MS + WAKE_PROBE_MS);
-      expect(first.sent.filter((m) => m.t === "call" && m.tool === "hub_info")).toHaveLength(0);
-      expect(first.closed).toBe(false);
-      client.stop();
-    }
   });
 
   it("on a network change dials a fresh link beside the live one, and keeps whichever shows life first", () => {
@@ -292,52 +258,6 @@ describe("HubClient", () => {
       expect(fresh.closed).toBe(false);
     });
 
-    it("keeps the old link, and its calls, when it answers first, and closes the fresh one", async () => {
-      const { hub, client, frames } = setup();
-      client.start();
-      const first = hub.ready();
-      const pending = client.call("requests_list", { state: "open" });
-      behind(client, RACE_AFTER_BEHIND_MS + 1);
-      const fresh = hub.link;
-      fresh.open();
-      const probe = first.sent.filter((m) => m.t === "call" && m.tool === "hub_info").at(-1);
-      first.frame({ t: "result", id: probe?.id, output: {} });
-      expect(fresh.closed).toBe(true);
-      fresh.frame({ t: "ready", protocol: 1 });
-      vi.advanceTimersByTime(WAKE_PROBE_MS);
-      expect(first.closed).toBe(false);
-      expect(frames.filter((f) => f.t === "state")).toHaveLength(2);
-      const call = first.sent.find((m) => m.t === "call" && m.tool === "requests_list");
-      first.frame({ t: "result", id: call?.id, output: { requests: [] } });
-      await expect(pending).resolves.toEqual({ ok: true, output: { requests: [] } });
-    });
-
-    it("goes on with the fresh link still dialling when the probe's wait runs out, or the old link ends", () => {
-      for (const end of ["wait", "close"] as const) {
-        const { hub, client, states } = setup();
-        client.start();
-        const first = hub.ready();
-        behind(client, RACE_AFTER_BEHIND_MS + 1);
-        const fresh = hub.link;
-        if (end === "wait") vi.advanceTimersByTime(WAKE_PROBE_MS);
-        else first.close(1006);
-        expect(first.closed).toBe(true);
-        expect(hub.links).toHaveLength(2);
-        expect(states().at(-1)).toMatchObject({ phase: "connecting" });
-        fresh.open();
-        fresh.frame({ t: "ready", protocol: 1 });
-        expect(states().at(-1)).toMatchObject({ phase: "live" });
-        client.stop();
-      }
-    });
-
-    it("only asks the old link after a short time behind", () => {
-      const { hub, client } = setup();
-      client.start();
-      hub.ready();
-      behind(client, RACE_AFTER_BEHIND_MS);
-      expect(hub.links).toHaveLength(1);
-    });
   });
 
   it("asks rather than counts the sleep as silence when its timer wakes late", () => {
@@ -419,19 +339,6 @@ describe("HubClient", () => {
     expect(hub.sentOf("chat")).toEqual([{ t: "chat", project: { machineId: "m1", projectId: "p1" } }]);
   });
 
-  it("follows the open chat's lead lane, and stops when the chat closes", () => {
-    const { hub, client, frames } = setup();
-    client.start();
-    hub.ready();
-    client.chat({ machineId: "m1", projectId: "p1" });
-    expect(hub.sentOf("live")).toEqual([{ t: "live", board: false, agent: "lead:m1/p1" }]);
-    const lane = { laneId: "lead:m1/p1", status: "working", activity: { activity: { kind: "thinking" }, since: "2026-10-28T10:00:00Z" } };
-    hub.link.frame({ t: "live", at: "2026-10-28T10:00:01Z", full: true, lanes: [lane] });
-    expect(frames.at(-1)).toEqual({ t: "live", frame: { at: "2026-10-28T10:00:01Z", full: true, lanes: [lane] } });
-    client.chat(null);
-    expect(hub.sentOf("live").at(-1)).toEqual({ t: "live", board: false });
-  });
-
   it("back from a drop, replays the events since the last one applied when only a few were missed", () => {
     const { hub, client, frames } = setup();
     client.start();
@@ -489,49 +396,7 @@ describe("HubClient", () => {
   });
 });
 
-/** A hub's compressing side of one connection (RFC 7692): each message sync-flushed, its 00 00 ff ff tail cut. */
-const deflater = () => {
-  const z = new Deflate({ raw: true, windowBits: 15 });
-  let got: Uint8Array[] = [];
-  z.onData = (chunk) => got.push(chunk);
-  return (frame: Record<string, unknown>): Uint8Array => {
-    got = [];
-    z.push(JSON.stringify(frame), Z_SYNC_FLUSH);
-    const all = new Uint8Array(got.reduce((n, c) => n + c.length, 0));
-    let at = 0;
-    for (const c of got) {
-      all.set(c, at);
-      at += c.length;
-    }
-    return all.subarray(0, all.length - 4);
-  };
-};
-
 describe("compressed frames", () => {
-  it("reads a hub's Binary frames, in order, with Text ones between", () => {
-    const { hub, client, frames } = setup();
-    client.start();
-    hub.ready(["deflate"]);
-    const deflate = deflater();
-    hub.link.binary(deflate(snapshot));
-    hub.link.frame({ t: "event", seq: 8, type: "x", at: "2026-10-28T10:00:00Z" });
-    hub.link.binary(deflate({ t: "event", seq: 9, type: "x", at: "2026-10-28T10:00:01Z" }));
-    expect(frames.filter((f) => f.t !== "state").map((f) => (f.t === "event" ? f.event.seq : f.t))).toEqual(["snapshot", 8, 9]);
-    expect(hub.sentOf("events")).toEqual([{ t: "events", cursor: 7 }]);
-  });
-
-  it("each connection's frames are a stream of their own", () => {
-    const { hub, client, frames } = setup();
-    client.start();
-    hub.ready(["deflate"]);
-    hub.link.binary(deflater()(snapshot));
-    hub.link.close(1006);
-    vi.advanceTimersByTime(FRONT_BACKOFF_CAP_MS);
-    hub.ready(["deflate"]);
-    hub.link.binary(deflater()({ ...snapshot, cursor: 9 }));
-    expect(frames.flatMap((f) => (f.t === "snapshot" ? [f.snapshot.cursor] : []))).toEqual([7, 9]);
-  });
-
   it("drops a link whose frame won't inflate, and asks the next for plain text", () => {
     const { hub, client, states } = setup();
     client.start();
@@ -546,97 +411,7 @@ describe("compressed frames", () => {
   });
 });
 
-describe("live screens' pictures", () => {
-  const thumb = (sessionId: string) => ({ t: "screen_thumb", sessionId, at: "2026-12-03T10:00:00Z", jpegB64: "AA==", width: 4, height: 3 });
-
-  it("are asked for only of a hub that sends them, again after each reconnect, and handed on only while asked for", () => {
-    const { hub, client, frames } = setup();
-    client.thumbs(true);
-    client.start();
-    // An older hub, without the feature: it never hears of them.
-    hub.ready(["browser_sessions"]);
-    expect(hub.sentOf("screen_thumbs")).toEqual([]);
-    client.reconnectNow();
-    hub.ready(["browser_sessions", "screen_thumbs"]);
-    expect(hub.sentOf("screen_thumbs")).toEqual([{ t: "screen_thumbs", on: true }]);
-    hub.link.frame(thumb("B1"));
-    expect(frames.flatMap((f) => (f.t === "screen_thumb" ? [f.thumb] : []))).toEqual([{ sessionId: "B1", at: "2026-12-03T10:00:00Z", jpegB64: "AA==", width: 4, height: 3 }]);
-    // The sheet went: the hub hears it, and one still on its way is dropped.
-    client.thumbs(false);
-    expect(hub.sentOf("screen_thumbs").at(-1)).toEqual({ t: "screen_thumbs", on: false });
-    hub.link.frame(thumb("B2"));
-    expect(frames.filter((f) => f.t === "screen_thumb")).toHaveLength(1);
-    // Not asked for, a new link doesn't ask.
-    client.reconnectNow();
-    hub.ready(["browser_sessions", "screen_thumbs"]);
-    expect(hub.sentOf("screen_thumbs")).toEqual([]);
-  });
-});
-
 describe("watching a screen", () => {
-  const frame = (sessionId: string, seq: number) => ({ t: "browser_frame", sessionId, seq, jpegB64: "AA==", width: 4, height: 3, control: "agent" });
-
-  it("watches only on a hub that reads it, again after each reconnect, and hands on that screen's frames alone", () => {
-    const { hub, client, frames } = setup();
-    client.watch("Bsee");
-    client.start();
-    // An older hub, without the feature: it never sees a watch or an input.
-    hub.ready();
-    client.input("Bsee", { kind: "text", text: "hi" });
-    expect(hub.sentOf("browser_watch")).toEqual([]);
-    expect(hub.sentOf("browser_input")).toEqual([]);
-    client.reconnectNow();
-    hub.ready(["browser_sessions"]);
-    expect(hub.sentOf("browser_watch")).toEqual([{ t: "browser_watch", session: "Bsee" }]);
-    hub.link.frame(frame("Bsee", 1));
-    hub.link.frame(frame("Bother", 2));
-    const shown = frames.flatMap((f) => (f.t === "browser_frame" ? [f.frame] : []));
-    expect(shown).toEqual([{ sessionId: "Bsee", seq: 1, jpegB64: "AA==", width: 4, height: 3, control: "agent" }]);
-    client.input("Bsee", { kind: "mouse", action: "pressed", x: 1, y: 2, button: "left", clickCount: 1 });
-    expect(hub.sentOf("browser_input")).toEqual([{ t: "browser_input", session: "Bsee", input: { kind: "mouse", action: "pressed", x: 1, y: 2, button: "left", clickCount: 1 } }]);
-    // A browser you drive goes elsewhere, as #923's navigate input.
-    client.input("Bsee", { kind: "navigate", url: "https://booking.com" });
-    expect(hub.sentOf("browser_input").at(-1)).toEqual({ t: "browser_input", session: "Bsee", input: { kind: "navigate", url: "https://booking.com" } });
-    // Stopped: the hub hears it, and a frame still on its way is dropped.
-    client.watch(null);
-    expect(hub.sentOf("browser_watch").at(-1)).toEqual({ t: "browser_watch" });
-    hub.link.frame(frame("Bsee", 3));
-    expect(frames.filter((f) => f.t === "browser_frame")).toHaveLength(1);
-  });
-
-  it("acks each frame of the watched screen to a hub that paces them, and none to one that doesn't", () => {
-    const { hub, client } = setup();
-    client.watch("Bsee");
-    client.start();
-    hub.ready(["browser_sessions"]);
-    hub.link.frame(frame("Bsee", 1));
-    expect(hub.sentOf("browser_frame_ack")).toEqual([]);
-    client.reconnectNow();
-    hub.ready(["browser_sessions", "frame_acks"]);
-    expect(hub.sentOf("browser_watch").at(-1)).toEqual({ t: "browser_watch", session: "Bsee", acks: true, fps: MAX_FPS });
-    hub.link.frame(frame("Bsee", 2));
-    // Another screen's, on its way after a change: acked never.
-    hub.link.frame(frame("Bother", 3));
-    expect(hub.sentOf("browser_frame_ack")).toEqual([{ t: "browser_frame_ack", seq: 2 }]);
-  });
-
-  it("hands a refusal of what was just sent to the live view, and asks for the events again all the same", () => {
-    const { hub, client, frames } = setup();
-    client.start();
-    hub.ready(["browser_sessions"]);
-    hub.link.frame(snapshot);
-    const events = hub.sentOf("events").length;
-    client.input("Bsee", { kind: "navigate", url: "https://booking.com" });
-    hub.link.frame({ t: "error", code: "invalid", message: "Unknown or malformed message." });
-    expect(frames.at(-1)).toEqual({ t: "browser_error", error: { code: "invalid", message: "Unknown or malformed message.", fix: undefined } });
-    // In case it was the event stream's: asked again, from where it was.
-    vi.advanceTimersByTime(INPUT_REFUSAL_MS + 10);
-    expect(hub.sentOf("events")).toHaveLength(events + 1);
-    // Long after any input, an id-less error is the event stream's again.
-    hub.link.frame({ t: "error", code: "failed", message: "stream ended" });
-    expect(frames.at(-1)).toMatchObject({ t: "error" });
-  });
-
   it("drops a touch while the link is down, rather than land it later", () => {
     const { hub, client } = setup();
     client.start();

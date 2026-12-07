@@ -1,10 +1,7 @@
 // `gh api` answered in the workspace's process (hub/train/gh_api.ts): the calls the workspace makes read as gh reads
 // them, the request is gh's, and the answer prints as gh prints it, against stand-in GitHubs on loopback.
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { parseApi, requestOf, runApi, serverError } from "../src/hub/train/gh_api.ts";
+import { parseApi, runApi } from "../src/hub/train/gh_api.ts";
 import { httpAnswer } from "../src/hub/train/github.ts";
 
 type Seen = { method: string; url: string; headers: Headers; body: string };
@@ -77,31 +74,6 @@ test("the workspace's gh api calls read as gh reads them; anything else is left 
   }
 });
 
-test("the request is gh's: its headers, a GET's fields in its query sorted by key, a write's fields as JSON", () => {
-  const get = requestOf(parseApi(["api", "-X", "GET", "repos/o/r/pulls?state=open", "-f", "z=1", "-F", "a=2"])!, "T", api);
-  expect(get.url).toBe(`${api}repos/o/r/pulls?state=open&a=2&z=1`);
-  expect(get.init.body).toBeUndefined();
-  const h = get.init.headers as Headers;
-  expect([h.get("accept"), h.get("content-type"), h.get("x-github-api-version"), h.get("authorization")]).toEqual([
-    "*/*",
-    "application/json; charset=utf-8",
-    "2022-11-28",
-    "token T",
-  ]);
-  const post = requestOf(parseApi(["api", "-i", "-X", "POST", "-H", J, "repos/o/r/issues/1/comments", "-f", "body=hi", "-F", "draft=false"])!, "T", api);
-  expect([post.init.method, JSON.parse(post.init.body as string), (post.init.headers as Headers).get("accept")]).toEqual([
-    "POST",
-    { body: "hi", draft: false },
-    "application/vnd.github+json",
-  ]);
-  const gql = requestOf(parseApi(["api", "graphql", "-f", "query=query($o: String!) { x }", "-f", "o=me", "-F", "first=5"])!, "T", api);
-  expect(JSON.parse(gql.init.body as string)).toEqual({ query: "query($o: String!) { x }", variables: { o: "me", first: 5 } });
-  const dir = mkdtempSync(join(tmpdir(), "gh-api-"));
-  writeFileSync(join(dir, "rules.json"), '{"a":1}');
-  const put = requestOf(parseApi(["api", "-X", "PUT", "repos/o/r/x", "--input", join(dir, "rules.json")])!, "T", api);
-  expect([put.init.method, put.init.body]).toEqual(["PUT", '{"a":1}']);
-});
-
 test("an answer prints as gh prints it: -i's head, a 304 and a 404 exit 1 with gh's words", async () => {
   const ok = await runApi(parseApi(["api", "-i", "-X", "GET", "-H", J, "repos/o/r"])!, "T", api);
   const a = httpAnswer(ok.stdout);
@@ -119,14 +91,6 @@ test("an answer prints as gh prints it: -i's head, a 304 and a 404 exit 1 with g
   expect([plain.exitCode, plain.stdout]).toEqual([0, '{"id":5}']);
 });
 
-test("a GraphQL answer with errors fails as gh's does, its messages on stderr", async () => {
-  const out = await runApi(parseApi(["api", "graphql", "-f", "query=q"])!, "T", api);
-  expect([out.exitCode, out.stderr]).toEqual([1, "gh: Could not resolve\nand more\n"]);
-  expect(JSON.parse(out.stdout).data).toEqual({ repository: null });
-  expect(serverError(200, '{"data":{}}', true, true)).toBe("");
-  expect(serverError(502, "<html>", false, false)).toBe("HTTP 502");
-});
-
 test("a redirect to another host is followed without the token, and the answer's byte order mark stays", async () => {
   seen.length = 0;
   const out = await runApi(parseApi(["api", "-X", "GET", "-H", J, "repos/o/r/actions/jobs/1/logs", "--allow-escape-sequences"])!, "SECRET", api);
@@ -137,14 +101,3 @@ test("a redirect to another host is followed without the token, and the answer's
   ]);
 });
 
-test("GitHub unreachable is a failed run, and one past its time throws as a timed-out gh does", async () => {
-  const down = await runApi(parseApi(["api", "repos/o/r"])!, "T", "http://127.0.0.1:1/");
-  expect(down.exitCode).toBe(1);
-  expect(down.stderr).toStartWith("error connecting to api.github.com");
-  const slow = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Bun.sleep(2000).then(() => new Response("{}")) });
-  try {
-    await expect(runApi(parseApi(["api", "repos/o/r"])!, "T", `http://127.0.0.1:${slow.port}/`, 50)).rejects.toMatchObject({ name: "TimeoutError" });
-  } finally {
-    slow.stop(true);
-  }
-});

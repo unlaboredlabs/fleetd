@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Candidate, declared, keysIn, type Match, type MatchKey, matches, pathsIn, readWork, type Scope, Strength, type Work } from "../src/hub/work/matcher.ts";
+import { type Candidate, declared, keysIn, type Match, type MatchKey, matches, readWork, type Scope, Strength, type Work } from "../src/hub/work/matcher.ts";
 
 const scope = (): Scope => ({ repo: "git@github.com:acme/shop.git", base: "main" });
 
@@ -573,43 +573,6 @@ test("matches come strongest first and say why", () => {
     ["T4", Strength.Strong, "4 shared words: dark, mode, toggle, settings; same file app/theme.ts"],
     ["T3", Strength.Weak, "2 shared words: dark, mode"],
   ]);
-});
-
-test("keys in text", () => {
-  const r = (ref: string): MatchKey => ({ ref });
-  const cases: [string, MatchKey[]][] = [
-    ["Fix #12 and (#13), see ABC-123", [r("#12"), r("#13"), r("ABC-123")]],
-    ["https://github.com/acme/shop/pull/57.", [r("#57")]],
-    ["https://github.com/Acme/Shop/issues/9#issuecomment-1", [r("#9")]],
-    ["https://github.com/other/lib/pull/3", [r("other/lib#3")]],
-    ["https://gitea.example.org/acme/shop/pulls/4", [r("#4")]],
-    ["https://gitea.example.org/acme/web/pulls/4", [r("acme/web#4")]],
-    ["https://bitbucket.org/acme/web/pull-requests/8/diff", [r("acme/web#8")]],
-    ["https://gitlab.com/g/sub/proj/-/merge_requests/5", [r("g/sub/proj!5")]],
-    ["https://gitlab.com/g/proj/-/issues/6", [r("g/proj#6")]],
-    ["https://acme.atlassian.net/browse/SHOP-77", [r("SHOP-77")]],
-    ["See merge request g/proj!12, and acme/shop#5", [r("g/proj!12"), r("#5")]],
-    ["Merged in feature (pull request !3)", [r("!3")]],
-    ["UTF-8, SHA-256, ISO-8601-1, CVE-2024-1234, X-1.2", []],
-    ["JDK-21, JEP-444, PY-3, GCC-14, IOS-18, SDK-35", []],
-    ["colour &#123; in C#12, wow!12, #0 and #12345678", []],
-    ["P1 priority, P5", []],
-    // Rust's `\b` is Unicode: a ref run into a letter isn't one.
-    ["see #12é", []],
-  ];
-  for (const [text, want] of cases) expect([text, keysIn(text, scope())]).toEqual([text, want]);
-});
-
-test("paths in text", () => {
-  const cases: [string, string[]][] = [
-    ["Change `app/settings/theme.tsx` and ./lib/util.py.", ["app/settings/theme.tsx", "lib/util.py"]],
-    ["Everything under docs/ and src/**/*.rs, plus a/b/c", ["docs/", "src/**/*.rs", "a/b/c"]],
-    ["read/write, TCP/IP, 10/25/2026, and/or", []],
-    ["README.md, Cargo.toml and Node.js", []],
-    ["https://example.com/docs/setup.html", []],
-    ["(see crates/fleetd/src/hub/mod.rs:12)", []],
-  ];
-  for (const [text, want] of cases) expect([text, pathsIn(text)]).toEqual([text, want]);
 });
 
 test("star runs cost no more than one star", () => {

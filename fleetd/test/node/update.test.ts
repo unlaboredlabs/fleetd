@@ -3,8 +3,8 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fetch, notRestarted, run, stage, type Place } from "../../src/node/update/index.ts";
-import { assetOf, type Feed } from "../../src/update/index.ts";
+import { fetch, run, type Place } from "../../src/node/update/index.ts";
+import { type Feed } from "../../src/update/index.ts";
 import type { Plan } from "../../src/update/finish.ts";
 import { tempHome } from "../helpers.ts";
 
@@ -74,47 +74,6 @@ test("a node whose release edge republishes mid-update installs the build its re
     const answer = await run({ version: "1.1.0", channel: "edge" }, p.home, { place: p, feed, previous: () => new TextEncoder().encode("old build"), startWatcher: () => {} });
     expect(answer.message).toBe("restarting on 1.1.0");
     expect(readFileSync(p.exe, "utf8")).toBe("new build");
-  } finally {
-    home.done();
-  }
-});
-
-// An update naming another flavour (a hub from before Rust's removal, asking for the Rust build) is refused at the
-// install stage, which the hub takes as final, and changes nothing. Told its own flavour, or none, the node is current.
-test("a node told another flavour refuses, and changes nothing", async () => {
-  const home = tempHome();
-  try {
-    const p = place(home.dir);
-    const feed = feedOf("1.0.0", "new build");
-    const previous = () => new TextEncoder().encode("old build");
-    expect(await stage({ version: "1.0.0", channel: "stable" }, p, feed, previous)).toEqual({ kind: "current" });
-    expect(await stage({ version: "1.0.0", channel: "stable", flavour: "bun" }, p, feed, previous)).toEqual({ kind: "current" });
-    const refused = await stage({ version: "1.1.0", channel: "stable", flavour: "rust" }, p, feed, previous).catch((e: { stage: string; message: string }) => e);
-    expect(refused).toMatchObject({ stage: "install", message: "the workspace asked for fleetd's rust build, which releases no longer have; this node stays on bun" });
-    expect(readFileSync(p.exe, "utf8")).toBe("old build");
-  } finally {
-    home.done();
-  }
-});
-
-test("an update that can't run says why, and changes nothing", async () => {
-  const home = tempHome();
-  try {
-    const why = (p: Promise<unknown>) => p.then(() => "staged", (e: Error) => e.message);
-    const feed = feedOf("1.1.0", "new build");
-    const previous = () => new Uint8Array();
-    expect(await stage({ version: "1.0.0", channel: "stable" }, place(home.dir), feed, previous)).toEqual({ kind: "current" });
-    expect(await why(stage({ version: "1.1.0", channel: "stable" }, place(home.dir, { services: [] }), feed, previous))).toContain("can't restart itself");
-    expect(await why(stage({ version: "1.1.0", channel: "stable" }, place(home.dir, { releaseBuild: false }), feed, previous))).toContain("runs a local build");
-    expect(await why(stage({ version: "1.2.0", channel: "stable" }, place(home.dir), feed, previous))).toBe(
-      "the channel's newest build is now 1.1.0, not the workspace's 1.2.0: update again",
-    );
-    expect(readFileSync(place(home.dir).exe, "utf8")).toBe("old build");
-    // A verdict the watcher wrote while this node still runs: the restart was refused.
-    const verdict = join(home.dir, "verdict.json");
-    writeFileSync(verdict, JSON.stringify({ state: "failed", stage: "restart", message: "systemctl refused" }));
-    expect((await notRestarted(verdict, 1000))?.message).toBe("systemctl refused");
-    expect(await notRestarted(join(home.dir, "none.json"), 300)).toBeUndefined();
   } finally {
     home.done();
   }

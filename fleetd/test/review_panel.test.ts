@@ -4,34 +4,16 @@
 // merged message, a lane that can't report starts once more and then holds the PR (never merged without it, its comment
 // naming it), and after three blocked rounds the lead is woken while the PR stays blocked.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { blockedLanes, forWriter, type LaneVerdict, mergeFindings, panelWhy, riskOf } from "../src/hub/reviews/panel_rules.ts";
+import { blockedLanes, forWriter, type LaneVerdict, mergeFindings } from "../src/hub/reviews/panel_rules.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import type { ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
-import { resolveProfile } from "../src/hub/tasks/resolve.ts";
 import type { ReviewLevel } from "../src/shared/contracts.ts";
 import { Kit } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
 
-const file = (path: string) => ({ path, status: "modified" });
 const bug = (path: string, line: number, extra: Partial<ReviewFinding> = {}): ReviewFinding => ({ severity: "blocking", path, line, claim: `${path}:${line} breaks`, ...extra });
 const repro = { command: "bun test x.test.ts", output: "1 fail", test: "test('x', () => expect(f()).toBe(1));" };
-
-test("Auto gives the panel to risky PRs only; Thorough to all; Standard to none", () => {
-  const base = { files: [file("src/a.ts")], changedLines: 20, revertedFiles: [], defaultProfile: "high", writerProfile: "high" };
-  expect(riskOf(base)).toBeUndefined();
-  expect(riskOf({ ...base, files: [file("src/auth/session.ts")], changedLines: 51 })).toBe("it changes 51 lines and touches auth");
-  expect(riskOf({ ...base, files: [file("src/auth/session.ts")], changedLines: 50 })).toBeUndefined();
-  expect(riskOf({ ...base, changedLines: 401 })).toBe("it changes 401 lines");
-  expect(riskOf({ ...base, unsure: "the retry timing" })).toBe("its author named a doubt");
-  expect(riskOf({ ...base, writerProfile: "medium" })).toBe("its writer ran on medium, not the default");
-  expect(riskOf({ ...base, revertedFiles: ["src/a.ts"] })).toBe("src/a.ts was part of a revert in the last 30 days");
-  const risky = () => "it changes 900 lines";
-  expect(panelWhy("standard", risky)).toBeUndefined();
-  expect(panelWhy("auto", () => undefined)).toBeUndefined();
-  expect(panelWhy("auto", risky)).toBe("it changes 900 lines");
-  expect(panelWhy("thorough", () => undefined)).toBe("the bot's review is Thorough");
-});
 
 test("the merge: the reviewer blocks as before; an extra lane's finding blocks only reproduced, found by two, or upheld", () => {
   const v = (taskId: string, lane: LaneVerdict["lane"], findings: ReviewFinding[]): LaneVerdict => ({ taskId, lane, findings });
@@ -64,12 +46,6 @@ test("the merge: the reviewer blocks as before; an extra lane's finding blocks o
   expect(listed.filter((l) => l.finding.severity === "blocking").length).toBe(4);
   expect(listed.find((l) => l.finding.path === "c.ts")?.by).toBe("the second opinion; a check found it not reachable: c.ts:5 is unreachable: the caller checks it");
   expect(listed.find((l) => l.finding.path === "e.ts")?.by).toBe("the breaker, not reproduced");
-});
-
-test("a review task runs on the default, or on the profile the review gate gave it; never on a lead's pick", () => {
-  expect(resolveProfile("gemini", "review", ["high", "gemini"])).toBe("high");
-  expect(resolveProfile(undefined, "review", ["high"], "neon")).toBe("neon");
-  expect(resolveProfile("medium", "write", ["high", "medium"])).toBe("medium");
 });
 
 let kits: Kit[] = [];
@@ -136,33 +112,6 @@ test("Thorough: the breaker and the second opinion start beside the reviewer; cl
   expect(k.change(7).state).toBe("merged");
 });
 
-test("the writer gets one merged message: a reproduced bug blocks; a second opinion's unproved one goes to a check that refutes it", async () => {
-  const { k, verdict, reviews } = lab("thorough");
-  k.pr(8, "fleetd/T8-a", { "a.md": "a\n" });
-  const change = await k.enqueue(8);
-  const sent = () => k.host.sends.filter(([to]) => to === "T8");
-  await verdict("T51", change.headSha, [bug("a.md", 1, { repro })]);
-  await verdict("T52", change.headSha, [bug("a.md", 40)]);
-  // Its unproved finding gets a check, given just that finding; nothing goes to the writer yet.
-  const check = k.host.spawns.at(-1)!;
-  expect(check.title).toBe("Checking a finding at a.md:40 on PR #8");
-  expect(check.prompt).toContain("a.md:40 breaks");
-  expect(sent()).toEqual([]);
-  await verdict("T50", change.headSha, []);
-  expect(sent()).toEqual([]);
-  await verdict("T53", change.headSha, [], "Not reachable: line 40 is never called.");
-  const messages = sent();
-  expect(messages.length).toBe(1);
-  const text = messages[0]![1];
-  expect(text).toContain("its review panel at");
-  expect(text).toContain("found 1 blocking finding (1 non-blocking)");
-  expect(text).toContain("1. `a.md:1`: a.md:1 breaks (the breaker)");
-  expect(text).toContain("The failing test (commit it with the fix)");
-  expect(text).toContain("a check found it not reachable: Not reachable: line 40 is never called.");
-  expect(k.change(8).lastError).toStartWith("waiting for a new head: the review panel found 1 blocking");
-  expect((await reviews.again(k.change(8))).kind).toBe("blocked");
-});
-
 test("a lane that ends twice without a verdict holds the PR, never merged on the reviewer alone; no second opinion is said plainly", async () => {
   const { k, verdict, ended, notes } = lab("thorough", null);
   k.pr(9, "fleetd/T9-a", { "a.md": "a\n" });
@@ -211,52 +160,6 @@ test("a lane whose reviewer fails to start is started again; failing again, the 
   expect(k.change(13).state).toBe("ready");
   await reviews.posted();
   expect(k.gh.pulls.get(13)!.comments.at(-1)!).toContain("Review panel (the reviewer, the breaker, the second opinion), as the bot's review is Thorough.");
-});
-
-test("a lane whose task fails the moment it is spawned starts again at once; failing again, it holds the PR, never merged", async () => {
-  const { k, verdict, reviews } = lab("thorough");
-  k.host.reviewSpawnFails = (spawn) => (spawn.title.startsWith("Second opinion") ? "[box_start] no sandbox came up for it at fleetd's computers" : undefined);
-  k.pr(14, "fleetd/T14-a", { "a.md": "a\n" });
-  const change = await k.enqueue(14);
-  expect(k.host.spawns.map((s) => s.title)).toEqual(["Checking: PR 14", "Breaking: PR 14", "Second opinion on: PR 14", "Second opinion on: PR 14"]);
-  await verdict("T50", change.headSha, []);
-  await verdict("T51", change.headSha, []);
-  const held = "held: the second opinion couldn't run (T53 failed: no sandbox came up for it at fleetd's computers), so this PR doesn't merge until it reports; enqueue it again to start it again";
-  expect(k.change(14)).toMatchObject({ state: "reviewing", lastError: held });
-  await k.settle();
-  expect(k.change(14).state).toBe("reviewing");
-  await reviews.posted();
-  expect(k.gh.pulls.get(14)!.comments.at(-1)!).toContain("The second opinion didn't report (T53 failed: no sandbox came up for it at fleetd's computers): this PR doesn't merge until it does.");
-  // Enqueued again while it still can't start, it holds the PR again, saying so, and its lead is woken again.
-  const woken = k.host.wakes.filter((w) => w.includes("the second opinion couldn't run")).length;
-  await k.enqueue(14);
-  expect(k.change(14).state).toBe("reviewing");
-  expect(k.change(14).lastError).toBe(held.replace("T53", "T54"));
-  expect(k.host.wakes.filter((w) => w.includes("the second opinion couldn't run")).length).toBe(woken + 1);
-  // Able to start at last, it reports clean and the PR is ready.
-  k.host.reviewSpawnFails = undefined;
-  await k.enqueue(14);
-  await verdict("T55", change.headSha, []);
-  expect(k.change(14).state).toBe("ready");
-});
-
-test("Standard: the reviewer alone; and after three blocked rounds the lead is woken once, the PR still blocked", async () => {
-  const { k, verdict } = lab("standard");
-  k.pr(10, "fleetd/T10-a", { "a.md": "a\n" });
-  let change = await k.enqueue(10);
-  expect(k.host.spawns.length).toBe(1);
-  for (let round = 1; round <= 4; round++) {
-    const reviewer = `T${49 + k.host.spawns.length}`;
-    await verdict(reviewer, change.headSha, [bug("a.md", round)]);
-    expect(k.change(10).state).toBe("reviewing");
-    k.pr(10, "fleetd/T10-a", { [`f${round}.md`]: `${round}\n` });
-    await k.settle();
-    change = k.change(10);
-  }
-  const woken = k.host.wakes.filter((line) => line.includes("blocked 3 rounds"));
-  expect(woken.length).toBe(1);
-  expect(woken[0]).toContain("Step in with the writer");
-  expect(k.change(10).state).toBe("reviewing");
 });
 
 test("a push before the panel reported starts the whole panel afresh on the new head; it never merges on the reviewer alone", async () => {

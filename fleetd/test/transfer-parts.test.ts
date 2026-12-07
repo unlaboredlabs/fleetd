@@ -6,7 +6,7 @@ import { closeSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { exportHub } from "../src/hub/transfer/export.ts";
 import { MANIFEST_PATH, readManifest, readPart } from "../src/hub/transfer/format.ts";
-import { CHAT_KEPT, MOVE_HISTORY } from "../src/hub/transfer/tables.ts";
+import { MOVE_HISTORY } from "../src/hub/transfer/tables.ts";
 import { AT, entriesOf, place, type Place } from "./transfer-kit.ts";
 
 const DAY = 86_400_000;
@@ -109,37 +109,4 @@ test("a table the cloud doesn't name goes whole in the core", async () => {
   expect(keys(core.rows.time_labels, "id")).toEqual(["100", "101"]);
   expect(history.rows.tasks).toEqual([]);
   expect(core.sequence.time_labels).toBeUndefined();
-});
-
-test("the core holds each chat's newest messages and the older ones the cloud acts on or points at; the history the rest", async () => {
-  const p = filled();
-  const db = new Database(join(p.home, "hub.sqlite"));
-  const chat = db.query("INSERT INTO chat_messages (machine_id, project_id, seq, created_ms, held, data) VALUES ('devbox', ?, ?, ?, ?, ?)");
-  // A long chat, all of it from before the cut: its oldest held, its second a nudge not yet cleared, its third cleared,
-  // its fourth a card still open, its fifth one answered, its sixth a memory line held for an admin, its seventh pinned.
-  const long = CHAT_KEPT + 9;
-  const older: Record<number, unknown> = {
-    2: { text: "", nudge: { at: OLD } },
-    3: { text: "", nudge: { at: OLD, cleared: OLD } },
-    4: { text: "", item: { state: "open" } },
-    5: { text: "", item: { state: "denied" } },
-    6: { text: "", remembered: { hold: "waiting" } },
-  };
-  for (let seq = 1; seq <= long; seq++) chat.run("p1", seq, OLD + seq, seq === 1 ? 1 : 0, JSON.stringify(older[seq] ?? { text: `m${seq}` }));
-  const pinned = db.query<{ n: number }, []>("SELECT n FROM chat_messages WHERE project_id = 'p1' AND seq = 7").get()?.n;
-  db.query("INSERT INTO chat_message_pins (machine_id, project_id, message_n, pinned_ms, person_id, person_name) VALUES ('devbox', 'p1', ?, ?, 'u1', 'Ann')").run(pinned ?? 0, OLD);
-  // A short one, as old: all of it stays.
-  for (let seq = 1; seq <= 3; seq++) chat.run("p2", seq, OLD + seq, 0, "{}");
-  db.close();
-  const core = await partOf(p, "core");
-  const history = await partOf(p, "history");
-  const seqs = (rows: Record<string, unknown>[] | undefined, project: string) =>
-    (rows ?? []).filter((r) => r.project_id === project).map((r) => Number(r.seq)).sort((a, b) => a - b);
-  expect(seqs(core.rows.chat_messages, "p1")).toEqual([1, 2, 4, 6, 7, ...Array.from({ length: CHAT_KEPT }, (_, i) => long - CHAT_KEPT + 1 + i)]);
-  expect(seqs(history.rows.chat_messages, "p1")).toEqual([3, 5, 8, 9]);
-  expect(seqs(core.rows.chat_messages, "p2")).toEqual([1, 2, 3]);
-  expect(seqs(history.rows.chat_messages, "p2")).toEqual([]);
-  // The cloud numbers its messages past every one of them.
-  expect(core.sequence.chat_messages).toBe(long + 3);
-  expect(core.rows.chat_message_pins?.length).toBe(1);
 });

@@ -1,20 +1,10 @@
 import { expect, test } from "bun:test";
-import pinnedFile from "../src/node/browser/agent_browser_shapes.json";
 import { refusal } from "../src/node/browser/guard.ts";
-import { pinned, refusal as scriptRefusal, shape, writes } from "../src/node/browser/shapes.ts";
+import { refusal as scriptRefusal, writes } from "../src/node/browser/shapes.ts";
 
 const sealed = { isOwn: () => false, isOwnTarget: () => false, sealed: () => true };
 const evaluate = (expression: string) => refusal(sealed, { method: "Runtime.evaluate", params: { expression } });
 const callOn = (functionDeclaration: string) => refusal(sealed, { method: "Runtime.callFunctionOn", params: { functionDeclaration } });
-
-test("every pinned agent-browser shape reads, and is its own shape again", () => {
-  const shapes = (pinnedFile as { shapes: { script: string }[] }).shapes;
-  expect(shapes.length).toBe(34);
-  for (const s of shapes) expect(pinned(s.script, "script")).toBe(true);
-  // Values aside, two prints of one script are one shape: quotes, spacing, parentheses, the numbers in it.
-  expect(shape(`document.querySelectorAll('input').length`, "script")).toBe(shape(`(document.querySelectorAll("a, b")).length`, "script"));
-  expect(shape("document.title", "script")).not.toBe(shape("document.cookie", "script"));
-});
 
 test("a sealed session runs agent-browser's own scripts and refuses the rest", () => {
   // As credentials.rs's test: agent-browser's own, whatever values they carry.

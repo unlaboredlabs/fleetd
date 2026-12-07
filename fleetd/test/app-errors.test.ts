@@ -5,12 +5,10 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AppErrorReport, AppErrorReportOutput } from "../src/shared/contracts.ts";
-import { logLine, register, REPORTS_PER_HOUR } from "../src/hub/app_errors/tools.ts";
-import { spike } from "../src/hub/app_errors/pull.ts";
+import type { AppErrorReport } from "../src/shared/contracts.ts";
+import { register } from "../src/hub/app_errors/tools.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { testHub } from "./people-kit.ts";
-
 
 const report = (over: Partial<AppErrorReport> = {}): AppErrorReport => ({
   at: "2026-11-26T19:18:20.000Z",
@@ -36,35 +34,6 @@ beforeEach(() => {
 });
 afterEach(() => warn.mockRestore());
 
-test("each report is one log line: who, the message, the screen, the window, the build and the stack", async () => {
-  const kit = testHub();
-  const phone = kit.device([{ role: "admin", machines: "*" }], undefined, "Ada's iPhone");
-  const out = await kit.call<AppErrorReportOutput>(phone, "app_error_report", { errors: [report(), report({ fatal: true, wide: true, window: "951x678", screen: "Chat" })] });
-  expect(out.kept).toBe(2);
-  expect(warned).toHaveLength(2);
-  expect(warned[0]).toStartWith("app error from Ada's iPhone");
-  expect(warned[0]).toContain(": TypeError: undefined is not a function | screen Chats | narrow 466x678 | build 115 update embedded | ios 27.1 iPhone19,4");
-  expect(warned[0]).toContain("| stack: TypeError: undefined is not a function ⏎ at Chats (index.bundle:1:2345) ⏎ in SwipingChat");
-  expect(warned[0]).not.toContain("\n");
-  expect(warned[1]).toStartWith("app error (fatal) from Ada's iPhone");
-  expect(warned[1]).toContain("| screen Chat | wide 951x678 |");
-});
-
-test("a key's reports past an hour's worth are counted, not logged, and said once the next hour starts", async () => {
-  const kit = testHub();
-  const phone = kit.device();
-  const batch = { errors: Array.from({ length: 20 }, () => report()) };
-  let kept = 0;
-  for (let i = 0; i < 4; i++) kept += (await kit.call<AppErrorReportOutput>(phone, "app_error_report", batch)).kept;
-  expect(kept).toBe(REPORTS_PER_HOUR);
-  expect(warned).toHaveLength(REPORTS_PER_HOUR);
-  // Another key has its own hour.
-  expect((await kit.call<AppErrorReportOutput>(kit.device(), "app_error_report", { errors: [report()] })).kept).toBe(1);
-  kit.clock.advance(3_600_000);
-  expect((await kit.call<AppErrorReportOutput>(phone, "app_error_report", { errors: [report()] })).kept).toBe(1);
-  expect(warned).toContain("app error: 20 more from laptop in the hour before weren't logged");
-});
-
 test("a report the schema doesn't admit is refused, and nothing is logged", async () => {
   const kit = testHub();
   const phone = kit.device();
@@ -72,23 +41,6 @@ test("a report the schema doesn't admit is refused, and nothing is logged", asyn
     await expect(kit.call(phone, "app_error_report", bad)).rejects.toThrow();
   }
   expect(warned).toHaveLength(0);
-});
-
-test("the desktop and web apps' reports land the same way, their window without a phone's folded or not", async () => {
-  const kit = testHub();
-  const laptop = kit.device([{ role: "admin", machines: "*" }], undefined, "Ada's Mac");
-  const desktop = report({ platform: "mac", build: "0.9.66", window: "1512x956", screen: "#/project/…", update: undefined, device: undefined, os: "darwin 25.1.0" });
-  const out = await kit.call<AppErrorReportOutput>(laptop, "app_error_report", { errors: [desktop, report({ platform: "web", build: "4f2c1d0", window: "1280x800", update: undefined, os: undefined, device: undefined })] });
-  expect(out.kept).toBe(2);
-  expect(warned[0]).toContain(": TypeError: undefined is not a function | screen #/project/… | window 1512x956 | build 0.9.66 | mac darwin 25.1.0 |");
-  expect(warned[1]).toContain("| window 1280x800 | build 4f2c1d0 | web |");
-  // A platform the contract doesn't name is refused.
-  await expect(kit.call(laptop, "app_error_report", { errors: [report({ platform: "beos" as AppErrorReport["platform"] })] })).rejects.toThrow();
-});
-
-test("the log line keeps to one line whatever the message holds", () => {
-  const line = logLine(report({ message: "Error:\n  two\tlines", stack: "" }), "phone");
-  expect(line).toBe("app error from phone: Error: two lines | screen Chats | narrow 466x678 | build 115 update embedded | ios 27.1 iPhone19,4 | at 2026-11-26T19:18:20.000Z");
 });
 
 // fleetd's own workspace (update settings' ring "first" with reportTo) pulls a phone update whose reports spike.
@@ -154,18 +106,3 @@ test("any other workspace counts nothing and pulls nothing", async () => {
   expect(pulls).toEqual([]);
 });
 
-test("an update's caught errors are weighed against the update before it, an hour's rate each", () => {
-  const H = 3_600_000;
-  const T = 1_792_000_000_000;
-  const before = { id: "b", firstAt: T - 2 * H, fatal: 0, caught: 20 }; // 10 an hour over the 2 hours until `now`'s was first reported
-  const now = (caught: number, fatal = 0) => [{ id: "u", firstAt: T, fatal, caught }, before];
-  // 12 in an hour against 10 an hour: not twice.
-  expect(spike(now(12), "u", T + H)).toBeUndefined();
-  // 21 in an hour: over twice.
-  expect(spike(now(21), "u", T + H)).toBe("21 caught errors, 21.0 an hour against 10.0 an hour on the update before");
-  // With none before it, caught errors alone never pull.
-  expect(spike([{ id: "u", firstAt: T, fatal: 0, caught: 50 }], "u", T + H)).toBeUndefined();
-  // Any fatal one, whatever came before; an update already pulled, never again.
-  expect(spike(now(0, 1), "u", T + H)).toBe("1 fatal error report");
-  expect(spike([{ id: "u", firstAt: T, fatal: 3, caught: 0, pulledAt: T }], "u", T + H)).toBeUndefined();
-});

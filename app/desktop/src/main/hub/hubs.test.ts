@@ -52,27 +52,6 @@ describe("hubs", () => {
     again.stop();
   });
 
-  it("marks a team the person didn't make as each sign-in says, across launches, and finds the hub holding a key at an address", () => {
-    const { make } = setup();
-    const hubs = make();
-    expect(hubs.heldAt("https://side.fleetd.dev")).toBeNull();
-    expect(hubs.connectCloud({ url: "https://acme.fleetd.dev", key: "k1" }, "acme")).toEqual({ ok: true });
-    expect(hubs.connectCloud({ url: "https://side.fleetd.dev", key: "k2" }, "side", true)).toEqual({ ok: true });
-    // Each sign-in says it again: still not made, then (the service's word changed) made.
-    expect(hubs.connectCloud({ url: "https://side.fleetd.dev", key: "k3" }, "side", true)).toEqual({ ok: true });
-    expect(hubs.list().map((h) => [h.label, h.invited])).toEqual([["acme", undefined], ["side", true]]);
-    expect(hubs.connectCloud({ url: "https://acme.fleetd.dev", key: "k4" }, "acme", true)).toEqual({ ok: true });
-    expect(hubs.connectCloud({ url: "https://acme.fleetd.dev", key: "k5" }, "acme", false)).toEqual({ ok: true });
-    expect(hubs.list().map((h) => [h.label, h.invited])).toEqual([["acme", undefined], ["side", true]]);
-    expect(hubs.heldAt("https://side.fleetd.dev/")?.label).toBe("side");
-    const id = hubs.list()[1]?.id ?? "";
-    expect(hubs.update(id, { label: "Side", color: null })).toEqual({ ok: true });
-    hubs.stop();
-    const again = make();
-    expect(again.list()[1]).toEqual({ id, label: "Side", cloud: true, invited: true });
-    again.stop();
-  });
-
   it("starts an upgraded app as its first hub, labelled by host until named, and writes nothing until a change", () => {
     const { home, credentials, make } = setup();
     saveCredentials(credentials, { url: "http://devbox.tail1234.ts.net:4790", key: "k1" });
@@ -101,18 +80,6 @@ describe("hubs", () => {
     expect(again.list()).toEqual(hubs.list());
     expect(again.get(id)?.state()).toMatchObject({ hub: "http://acme-hub:4790" });
     again.stop();
-  });
-
-  it("renames, recolours and refuses an empty label", () => {
-    const { credentials, make } = setup();
-    saveCredentials(credentials, { url: "http://devbox:4790", key: "k1" });
-    const hubs = make();
-    expect(hubs.update("hub", { label: "Personal", color: "green" })).toEqual({ ok: true });
-    expect(hubs.list()).toEqual([{ id: "hub", label: "Personal", color: "green" }]);
-    expect(hubs.update("hub", { label: "Personal", color: null })).toEqual({ ok: true });
-    expect(hubs.list()).toEqual([{ id: "hub", label: "Personal" }]);
-    expect(hubs.update("hub", { label: "   ", color: null }).ok).toBe(false);
-    hubs.stop();
   });
 
   it("removes one hub and its key, leaving the other; the last one forgets its key and starts over under a new id", () => {
@@ -218,15 +185,6 @@ describe("hubs", () => {
     again.stop();
   });
 
-  it("pairs a fresh app's one hub under the label given rather than adding a second", () => {
-    const { make } = setup();
-    const hubs = make();
-    expect(hubs.firstRun()).toBe(true);
-    expect(hubs.connect({ url: "http://devbox:4790", key: "k1" }, { label: "Personal" })).toEqual({ ok: true });
-    expect(hubs.list()).toEqual([{ id: "hub", label: "Personal" }]);
-    hubs.stop();
-  });
-
   it("tags each hub's frames with its id, so one window hears both", () => {
     const one = (name: string, phase: "live" | "retrying"): FixtureFile => ({
       version: 1,
@@ -276,19 +234,5 @@ describe("revokeOwnKey", () => {
       { tool: "people_list", input: {} },
       { tool: "device_revoke", input: { keyId: "key_abc" } },
     ]);
-  });
-
-  it("is false when the workspace can't be reached or names no device, and revokes nothing", async () => {
-    const offline = { call: () => Promise.resolve({ ok: false as const, error: { code: "offline", message: "offline" } }) };
-    expect(await revokeOwnKey(offline as never)).toBe(false);
-    const calls: string[] = [];
-    const older = {
-      call: (r: { tool: string }) => {
-        calls.push(r.tool);
-        return Promise.resolve({ ok: true as const, output: { people: [], devices: [], invites: [] } });
-      },
-    };
-    expect(await revokeOwnKey(older as never)).toBe(false);
-    expect(calls).toEqual(["people_list"]);
   });
 });

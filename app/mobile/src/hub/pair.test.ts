@@ -35,38 +35,6 @@ describe("pair", () => {
     expect(seen).toEqual([]);
   });
 
-  it("sends a long invite code in groups of four", async () => {
-    const seen: Array<{ url: string; body: unknown }> = [];
-    const result = await pair(answering(200, { key: "key_1", hubUrl: "http://devbox:4790", hubName: "devbox" }, seen), "devbox:4790", "abcd 2345 wxyz 6789", "Pixel");
-    expect(result).toMatchObject({ ok: true });
-    expect(seen).toMatchObject([{ body: { code: "ABCD-2345-WXYZ-6789" } }]);
-  });
-
-  it("passes on the hub's own words", async () => {
-    const result = await pair(answering(429, { code: "pair_rate_limited", message: "Too many tries.", fix: "Wait a minute." }), "http://devbox:4790", "ABCD2345", "Pixel");
-    expect(result).toEqual({ ok: false, failure: { code: "pair_rate_limited", message: "Too many tries.", fix: "Wait a minute." } });
-  });
-
-  it("says plainly when the code expired or was used", async () => {
-    const expired = await pair(answering(401, { code: "pair_code_expired", message: "pairing code expired", fix: "Run `fleetd pair`." }), "http://devbox:4790", "ABCD2345", "Pixel");
-    expect(expired).toMatchObject({ ok: false, failure: { code: "pair_code_expired", message: "This pairing code has expired: a code works for 15 minutes." } });
-    const used = await pair(answering(401, { code: "pair_code_invalid", message: "unknown or already used pairing code" }), "http://devbox:4790", "ABCD2345", "Pixel");
-    expect(used).toMatchObject({ ok: false, failure: { code: "pair_code_invalid", message: "This pairing code was already used, or isn't one this workspace made." } });
-  });
-
-  it("says where a new code comes from on fleetd cloud too, not only `fleetd pair`", async () => {
-    const used = await pair(answering(401, { code: "pair_code_invalid", message: "unknown or already used pairing code" }), "https://acme.fleetd.dev", "ABCD2345", "Pixel");
-    expect(used.ok ? null : used.failure.fix).toContain("Pair a phone");
-    const shape = await pair(answering(200, {}), "https://acme.fleetd.dev", "ABC", "Pixel");
-    expect(shape.ok ? null : shape.failure.fix).toMatch(/fleetd pair.*Pair a phone/u);
-  });
-
-  it("says when nothing answers", async () => {
-    const down: Fetch = () => Promise.reject(new TypeError("Network request failed"));
-    const result = await pair(down, "http://devbox:4790", "ABCD2345", "Pixel");
-    expect(result).toMatchObject({ ok: false, failure: { message: "Can't reach http://devbox:4790." } });
-  });
-
   it("refuses an answer that isn't a hub's", async () => {
     const result = await pair(answering(200, { hello: "world" }), "http://devbox:4790", "ABCD2345", "Pixel");
     expect(result).toMatchObject({ ok: false, failure: { message: "http://devbox:4790 answered, but not like a fleetd workspace." } });

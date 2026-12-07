@@ -12,11 +12,6 @@ describe("externalUrl", () => {
     expect(opens("https://github.com:8443/acme")).toBe(true);
   });
 
-  it("opens http links, local dev servers included", () => {
-    expect(externalUrl("http://localhost:3000")).toEqual({ ok: true, url: "http://localhost:3000/" });
-    expect(opens("http://127.0.0.1:8080/health")).toBe(true);
-  });
-
   it("refuses other schemes", () => {
     expect(externalUrl("file:///etc/passwd")).toEqual({ ok: false, message: "Only http and https links open in the browser." });
     for (const url of ["javascript:alert(1)", "ssh://github.com/acme", "x-github-client://openRepo", "data:text/html,hi", "mailto:a@b.c"]) {

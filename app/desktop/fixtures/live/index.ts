@@ -1,8 +1,4 @@
-// The live strip's fixtures: the typical lab hub with one order in its first project, and 0, 1, 3 or 20 agents at
-// work on it (writers, then one reviewer per PR and QA on two PRs), with their live activity. The chat above the strip
-// names a PR the way the lead and the hub do: an event line, then "#10" (live-3) or its GitHub URL (live-20). The
-// agents have sent each other DMs (the count at the strip's end): 132 at 1, 1,284 at 20, none at 0 or 3.
-import { firstProject, writeChat } from "../kit/chat.ts";
+
 import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
 import type { JsonObject, JsonValue } from "../kit/json.ts";
@@ -156,57 +152,6 @@ const fromBase = (base: Fixture, agents: number, dms = agents > 3 ? 1284 : agent
 };
 
 /**
- * live-1-lead, live-20-lead: the strip with the lead's turn line as its first item, the lead mid-turn reading a file
- * with a long name.
- */
-const withLead = (f: Fixture): Fixture => {
-  const led = Fixture.from(f, `${f.name}-lead`, `${f.note} The lead's turn runs: its line is the strip's first item.`);
-  const now = Date.parse(led.now);
-  const at = (ms: number) => new Date(now + ms).toISOString();
-  const projects = led.snapshot?.["projects"];
-  const first = Array.isArray(projects) ? (projects[0] as JsonObject | undefined) : undefined;
-  const machineId = typeof first?.["machineId"] === "string" ? first["machineId"] : "devbox";
-  const projectId = typeof first?.["projectId"] === "string" ? first["projectId"] : "storefront";
-  const lanes = led.live[0]?.["lanes"];
-  const activity = { kind: "read", path: "src/checkout/summary/rounding/half-cent-edge-cases.ts" };
-  led.live = [{ ...led.live[0], lanes: [...(Array.isArray(lanes) ? lanes : []), { laneId: `lead:${machineId}/${projectId}`, status: "working", activity: { activity, since: at(-3_000) } }] }];
-  // The chat says so too, with no agent at work as well.
-  for (const a of led.answers("chat_history")) {
-    const state = (a.output as JsonObject)["state"];
-    if (typeof state === "object" && state !== null && !Array.isArray(state)) state["leadWorking"] = true;
-  }
-  const seq = Math.max(Number(led.snapshot?.["cursor"] ?? 0), ...led.events.map((e) => Number(e["seq"] ?? 0)));
-  led.events.push({
-    seq: seq + 1,
-    at: at(-42_000),
-    type: "chat.waiting",
-    summary: "The lead is working",
-    machineId,
-    projectId,
-    data: { projectRef: { machineId, projectId }, needsYou: false, leadWorking: true, lastSeq: 3, lastMessageAt: at(-540_000) },
-  });
-  return led;
-};
-
-/**
- * live-1-question: the strip beside the band's other capsule, the lead waiting on you with a question (Show, and × to
- * hide it), as one row.
- */
-const withQuestion = (f: Fixture): Fixture => {
-  const asked = Fixture.from(f, `${f.name}-question`, `${f.note} The lead asked a question and waits on you: its capsule sits beside the strip.`);
-  writeChat(
-    asked,
-    firstProject(asked),
-    [
-      { author: "human", text: "Round the cart totals once, in one place." },
-      { author: "lead", text: "On it: one writer, and a review once its PR opens. One call before it ships:\n\n1. Round a half cent up, or to even?\n   Rec: to even, as the invoices do." },
-    ],
-    { needsYou: true },
-  );
-  return asked;
-};
-
-/**
  * live-turn: three agents thinking in the strip while the lead's turn line before it comes, changes step, says "Worked for"
  * and goes, over and over (every CYCLE_MS from 1.5 s), so the band's motion can be recorded frame by frame.
  */
@@ -252,73 +197,9 @@ const withTurns = (f: Fixture): Fixture => {
   return turn;
 };
 
-/**
- * live-band-quiet, live-band-crowded, live-band-long (W651, the island over the composer): the lead writing with two
- * agents at work (the island says only the agents); the lead reading with twenty agents while main is red with a long
- * reason; and the same reading a file whose name is too long for any band, cut in the middle. live-band-dms (W685): the
- * lead writing on its own turn with no agent at work and the agents' DMs counted: nothing over the composer (D855).
- */
-const LONG_RED = "`staple`, `rust (darwin)` are red on main, fix in progress for `staple` in acme/storefront#231, `rust (darwin)` re-running once";
-const forBand = (f: Fixture, name: string, warning: string | undefined, activity: JsonObject): Fixture => {
-  const band = Fixture.from(f, name, `${f.note} For the island over the composer.`);
-  const lanes = band.live[0]?.["lanes"];
-  band.live = [
-    {
-      ...band.live[0],
-      lanes: (Array.isArray(lanes) ? lanes : []).map((l) => {
-        const lane = l as JsonObject;
-        return typeof lane["laneId"] === "string" && lane["laneId"].startsWith("lead:") ? { ...lane, activity: { ...(lane["activity"] as JsonObject), activity } } : lane;
-      }),
-    },
-  ];
-  // The hub can stop the lead, so Stop shows beside Send, as it does on a real hub.
-  band.fail("chat_stop", undefined, { code: "invalid", message: "chat_stop: missing field `projectRef`." });
-  if (warning !== undefined) {
-    for (const a of band.answers("status_get")) {
-      const rows = (a.output as JsonObject)["rows"];
-      if (Array.isArray(rows) && rows[0] !== undefined) rows[0] = { ...(rows[0] as JsonObject), warning };
-    }
-  }
-  return band;
-};
-
-/** The first agent's lane as its hosted computer starts: "Cloning the repo". */
-const starting = (f: Fixture): Fixture => {
-  const lanes = f.live[0]?.["lanes"];
-  let first = true;
-  f.live = [
-    {
-      ...f.live[0],
-      lanes: (Array.isArray(lanes) ? lanes : []).map((l) => {
-        const lane = l as JsonObject;
-        if (!first || typeof lane["laneId"] !== "string" || lane["laneId"].startsWith("lead:")) return lane;
-        first = false;
-        return { ...lane, activity: { ...(lane["activity"] as JsonObject), activity: { kind: "starting", text: "Cloning the repo" } } };
-      }),
-    },
-  ];
-  return f;
-};
-
 export default defineGroup({
   fixtures: (base) => [
-    fromBase(base("typical"), 0),
-    fromBase(base("typical"), 1),
     fromBase(base("typical"), 3),
-    fromBase(base("typical"), 20),
-    withLead(fromBase(base("typical"), 1)),
-    withLead(fromBase(base("typical"), 20)),
-    withQuestion(fromBase(base("typical"), 1)),
     withTurns(fromBase(base("typical"), 3)),
-    forBand(withLead(fromBase(base("typical"), 2)), "live-band-quiet", undefined, { kind: "writing" }),
-    // W743: a lead's hosted computer starting for the first time, the line under its "working", and an agent's
-    // cloning its repo into its own, on the agent in the panel.
-    starting(forBand(withLead(fromBase(base("typical"), 2)), "live-band-starting", undefined, { kind: "starting", text: "Starting its computer (first time: a few minutes)" })),
-    forBand(withLead(fromBase(base("typical"), 0, 1071)), "live-band-dms", undefined, { kind: "writing" }),
-    forBand(withLead(fromBase(base("typical"), 20)), "live-band-crowded", LONG_RED, { kind: "read", path: "src/checkout/summary/rounding/half-cent-edge-cases.ts" }),
-    forBand(withLead(fromBase(base("typical"), 20)), "live-band-long", LONG_RED, {
-      kind: "read",
-      path: "src/checkout/summary/rounding/half-cent-edge-cases-for-every-currency-and-locale-the-storefront-supports-today-and-tomorrow.ts",
-    }),
   ],
 });

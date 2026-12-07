@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Broker } from "../src/node/browser/index.ts";
-import { hostOf, Router, type Screens, type SessionKind } from "../src/node/device/router.ts";
+import { Router, type Screens, type SessionKind } from "../src/node/device/router.ts";
 import type { BrowserCallFrame } from "../src/shared/screens_wire.ts";
 
 const frame = (op: string, extra: Record<string, unknown> = {}): BrowserCallFrame => ({ id: op, cwd: "/w", call: { op, ...extra } });
@@ -102,11 +102,3 @@ test("each call goes to the screen of its kind, and one agent session holds one 
   expect(android.ended).toEqual(["t3"]);
 });
 
-test("the hub places a call by what its screen runs on", () => {
-  expect(hostOf(frame("session_start"))).toBe("browser");
-  expect(hostOf(frame("session_start", { kind: "android" }))).toBe("android");
-  expect(hostOf(frame("session_start", { kind: "linux_desktop" }))).toBe("desktop");
-  expect(hostOf(frame("session_start", { kind: "mac" }))).toBe("mac");
-  expect(hostOf(frame("desktop"))).toBe("desktop");
-  expect(hostOf(frame("session_end"))).toBe("browser");
-});

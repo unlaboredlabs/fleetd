@@ -16,7 +16,6 @@ export const SHARED = [
   // The lead chat (lead-chat spec): one project's conversation in each state, and the per-project rows.
   "chat-long",
   "chat-streaming",
-  "chat-attachments",
   "chat-secret",
   "chat-gated",
   "chat-waiting",

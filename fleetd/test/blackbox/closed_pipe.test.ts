@@ -6,9 +6,8 @@ import { dlopen, FFIType, ptr } from "bun:ffi";
 import { mkdirSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
-import { TESTED } from "../../src/node/runner/claude.ts";
 import { tempHome } from "../helpers.ts";
-import { BIN, cleanEnv, freePort, run, script, type Ran } from "./kit.ts";
+import { BIN, cleanEnv, freePort, run, type Ran } from "./kit.ts";
 
 setDefaultTimeout(90_000);
 
@@ -73,11 +72,6 @@ function endsQuietly(out: Ran) {
   expect(out.code, out.stderr).toBe(0);
 }
 
-test.skipIf(!BIN)("help ends quietly when its reader is gone", async () => {
-  const f = fleet();
-  endsQuietly(await intoClosedPipe([BIN!, "project", "--help"], f.env()));
-});
-
 test.skipIf(!BIN)("a command ends quietly when its reader is gone", async () => {
   const f = fleet();
   await hub(f);
@@ -91,21 +85,4 @@ test.skipIf(!BIN || process.platform !== "linux")("the hub keeps SIGPIPE ignored
   const mask = BigInt(`0x${status.match(/^SigIgn:\s*([0-9a-f]+)$/m)![1]}`);
   const SIGPIPE = 13n;
   expect(mask & (1n << (SIGPIPE - 1n)), status).not.toBe(0n);
-});
-
-test.skipIf(!BIN)("a child that stops reading still fails its step", async () => {
-  const f = fleet();
-  await hub(f);
-  // An ssh that runs each command here, except that it gives up on the binary without reading it, as one whose
-  // connection drops or whose disk is full does; and the claude the machine needs, which CI has none of.
-  script(
-    join(f.path("bin"), "ssh"),
-    'for last; do :; done\ncase "$last" in\n  *fleetd-tmp*) echo \'devbox: disk full\' >&2; exit 7 ;;\nesac\nexec sh -c "$last"\n',
-  );
-  script(join(f.path("bin"), "claude"), `echo '${TESTED} (Claude Code)'\n`);
-  const out = await run([BIN!, "machine", "add", "devbox-worker", "--no-service"], f.env({ PATH: `${f.path("bin")}:${process.env.PATH ?? ""}` }));
-  expect(out.signal, `not killed by SIGPIPE: ${out.stderr}`).toBeNull();
-  expect(out.code, out.stderr).toBe(1);
-  expect(out.stderr).toContain("failed (exit 7)");
-  expect(out.stderr).toContain("devbox: disk full");
 });

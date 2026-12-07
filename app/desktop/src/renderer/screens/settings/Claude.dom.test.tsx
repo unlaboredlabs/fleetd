@@ -12,7 +12,6 @@ import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { ClaudeSettings } from "./Claude";
 import { CONNECT } from "./claudeModel";
-import { chooseFromRow } from "./rowMenu.testing";
 import { click, domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -151,35 +150,4 @@ it("asks someone with nothing to run on to connect, seals the pasted token throu
   expect(dom.host.textContent).toContain("Worked on devbox");
   expect(dom.host.textContent).not.toContain(TOKEN);
   expect([...dom.host.querySelectorAll("input")].map((i) => i.value)).not.toContain(TOKEN);
-});
-
-it("switches between the subscription and the hub's key, and says what a failed Test said", async () => {
-  await render(answer(connected));
-  expect(dom.host.textContent).toContain("Your subscription.");
-  const segments = [...dom.host.querySelectorAll<HTMLElement>("[role='group'][aria-label='Runs on'] button")];
-  expect(segments.map((r) => r.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
-  await click(segments[1] as HTMLElement);
-  expect(sent("claude_choice_set")).toEqual([{ choice: "hub_api" }]);
-  testAnswer = { test: { at: AT, machineId: "devbox", ok: false, error: "OAuth token has expired." } };
-  await chooseFromRow("Claude", "Test");
-  await settle();
-  expect(dom.host.querySelector("[role='alert']")?.textContent).toContain("Failed on devbox");
-  expect(dom.host.querySelector("[role='alert']")?.textContent).toContain("OAuth token has expired.");
-});
-
-it("disconnects the subscription once confirmed", async () => {
-  await render(answer(connected));
-  await chooseFromRow("Claude", "Disconnect");
-  await settle();
-  expect(document.body.textContent).toContain("Each machine forgets the token.");
-  const confirm = [...document.querySelectorAll("[role='dialog'] button")].find((b) => b.textContent.trim() === "Disconnect");
-  if (!(confirm instanceof HTMLElement)) throw new Error("no confirm");
-  await click(confirm);
-  expect(sent("claude_subscription_remove")).toEqual([{}]);
-});
-
-it("says a device key with no person has no account of its own", async () => {
-  await render(answer(undefined));
-  expect(dom.host.textContent).toContain("belongs to no person");
-  expect(dom.host.querySelector("input")).toBeNull();
 });

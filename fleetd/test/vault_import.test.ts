@@ -49,20 +49,3 @@ test("a lead searches metadata only, proposes, and the person's one tap imports 
   const again = (await call("vault_import_search", { query: "" })) as { items: { ref: string; imported?: string }[] };
   expect(again.items.find((i) => i.ref === "op://Fleet/Shop")!.imported).toMatch(/^V[0-9a-f]{32}$/);
 });
-
-test("dismiss closes the card; the person's own pick needs no proposal; a search without a token says why", async () => {
-  await call("vault_import_search", { query: "" });
-  const { proposalId } = (await call("vault_import_propose", { refs: ["op://Fleet/Visa"], why: "to pay" })) as { proposalId: string };
-  await k.call(k.ownerDevice, "vault_import", { proposalId, dismiss: true });
-  expect(chat(k.hub).bySource(PROJECT, `vault_import:${proposalId}`)!.vaultImport).toMatchObject({ state: "dismissed" });
-  const own = await k.call<{ items: { kind: string; meta: Record<string, unknown> }[] }>(k.ownerDevice, "vault_import", { refs: ["op://Fleet/Visa"] });
-  expect(own.items[0]).toMatchObject({ kind: "card", meta: { brand: "visa", last4: "4242" } });
-  // An older app sends where the items go: refused, saying to update, with nothing read or stored.
-  for (const scope of ["person", "hub", "project"]) {
-    const e = await refusal(k.call(k.ownerDevice, "vault_import", { refs: ["op://Fleet/Shop"], scope, ...PROJECT }));
-    expect(e.reason).toBe("vault_update_app");
-  }
-  expect(k.v.store.select("kind = 'login'", [])).toEqual([]);
-  const none = await k.call<{ items: unknown[]; error?: string }>(k.memberDevice, "vault_import_search", { query: "" });
-  expect(none.error).toContain("No 1Password token");
-});

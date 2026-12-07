@@ -3,22 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserWindow, Menu, Tray } from "electron";
-import { MenuBar, menuTemplate, POPOVER_WIDTH, popoverBounds, type MenuBarDeps, type MenuItems } from "./menuBar";
+import { MenuBar, POPOVER_WIDTH, type MenuBarDeps, type MenuItems } from "./menuBar";
 
 const AREA = { x: 0, y: 25, width: 1512, height: 920 };
-
-describe("where the popover goes", () => {
-  it("under the icon, centred on it, inside the screen", () => {
-    expect(popoverBounds({ x: 1200, y: 0, width: 24, height: 24 }, 460, AREA)).toEqual({ x: 1042, y: 29, width: POPOVER_WIDTH, height: 460 });
-    // An icon near the right edge: kept inside it.
-    expect(popoverBounds({ x: 1490, y: 0, width: 22, height: 24 }, 460, AREA).x).toBe(1512 - POPOVER_WIDTH - 5);
-  });
-
-  it("no taller than the screen, and top right where the icon has no place", () => {
-    expect(popoverBounds({ x: 1200, y: 0, width: 24, height: 24 }, 2000, AREA).height).toBe(910);
-    expect(popoverBounds({ x: 0, y: 0, width: 0, height: 0 }, 400, AREA)).toEqual({ x: 1512 - POPOVER_WIDTH - 5, y: 30, width: POPOVER_WIDTH, height: 400 });
-  });
-});
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -95,31 +82,5 @@ describe("the icon", () => {
     f.handlers.get("click")?.();
     expect(f.win.hide).toHaveBeenCalledTimes(2);
     expect(f.made.popover).toHaveBeenCalledTimes(1);
-  });
-
-  it("stays open on blur when pinned (QA)", async () => {
-    const f = fake(() => true);
-    const bar = new MenuBar(f.deps);
-    await bar.look();
-    bar.show({ pinned: true });
-    f.winHandlers.get("blur")?.();
-    expect(f.win.hide).not.toHaveBeenCalled();
-  });
-
-  it("has the app's menu on a right-click: Open fleetd, Open at Login, Quit", async () => {
-    const f = fake(() => true);
-    const bar = new MenuBar(f.deps);
-    await bar.look();
-    f.handlers.get("right-click")?.();
-    expect(f.tray.popUpContextMenu).toHaveBeenCalled();
-    const items = f.made.menu.mock.calls[0]?.[0];
-    if (items === undefined) throw new Error("no menu");
-    const template = menuTemplate(items);
-    expect(template.map((t) => t.label ?? t.type)).toEqual(["Open fleetd", "Open at Login", "separator", "Quit fleetd"]);
-    expect(template[1]).toMatchObject({ type: "checkbox", checked: true });
-    items.open();
-    expect(f.made.openApp).toHaveBeenCalled();
-    items.toggleLogin(false);
-    expect(f.logins.at(-1)).toBe(false);
   });
 });

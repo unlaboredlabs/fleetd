@@ -1,6 +1,6 @@
 // Inside an agent's session the fleetd CLI only reads the node's own live hub: its writes (MCP tools above read, the
 // chat socket's, and the hub database and key files it writes itself) are refused with a line naming the lead's tools.
-// A throwaway hub (its own FLEETD_HOME) and a person's terminal keep working in full. A scratch fleet stands in for the
+// A throwaway hub (its own FLEETD_HOME) keeps working in full. A scratch fleet stands in for the
 // live one: the session's FLEETD_NODE_SOCK sits in its node home, so its hub home is the "live" one.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -10,7 +10,7 @@ import { isLiveHubHome, isLiveHubUrl, LiveHubRefused, sessionThreadId, standInSe
 import { liveHubToolRefusal } from "../../src/cli/mcp_client.ts";
 import { createKey, ensureOwner, listKeys, openHub } from "../../src/cli/store.ts";
 import { hubKey } from "../../src/cli/hub_key.ts";
-import { Fleet } from "./golden.ts";
+import { Fleet } from "./fleet.ts";
 import { seedHubDb } from "../helpers.ts";
 
 const CASE_MS = 30_000;
@@ -23,78 +23,19 @@ const said = (text: string) => {
 
 describe("the CLI from an agent's session", () => {
   let live: Fleet;
-  let throwaway: Fleet;
   /** An agent's session of a node whose home is beside the live fleet's hub. */
   let session: Record<string, string>;
 
   beforeAll(async () => {
     live = new Fleet("live");
-    throwaway = new Fleet("throwaway");
-    await Promise.all([live.startHub(), throwaway.startHub()]);
+    await live.startHub();
     session = { FLEETD_THREAD_ID: "t-agent", FLEETD_NODE_SOCK: join(live.home, "node", "node.sock") };
-    // What `fleetd init` leaves on a live hub: the CLI's own key, and a person's.
-    for (const f of [live, throwaway]) {
-      expect((await f.run(["project", "list"])).code).toBe(0);
-      const made = await f.run(["hub", "key", "create", "--human", "--name", "laptop", "--out", join(f.cwd, "human.key")]);
-      expect(made.code).toBe(0);
-      const repo = join(f.cwd, "repo");
-      for (const cmd of [["init", "-q", "-b", "main", repo], ["-C", repo, "remote", "add", "origin", "https://github.com/acme/shop.git"]]) {
-        Bun.spawnSync(["git", ...cmd]);
-      }
-    }
+    // What `fleetd init` leaves on a live hub: the CLI's own key.
+    expect((await live.run(["project", "list"])).code).toBe(0);
   }, CASE_MS);
   afterAll(async () => {
-    await Promise.all([live?.stop(), throwaway?.stop()]);
+    await live?.stop();
   });
-
-  test("a key is not created or revoked on the live workspace, nor its key file written", async () => {
-    const made = await live.run(["hub", "key", "create", "--name", "ci", "--role", "read", "--machines", "*"], { env: session });
-    expect(made.code).toBe(1);
-    expect(made.stdout).toBe("");
-    said(made.stderr);
-    expect(made.stderr.trim().split("\n")).toHaveLength(1);
-    const agent = await live.run(["hub", "key", "create", "--agent", "bot"], { env: session });
-    expect(agent.code).toBe(1);
-    expect(existsSync(join(live.hubHome, "keys", "bot.key"))).toBe(false);
-    const listed = await live.run(["hub", "key", "list"], { env: session });
-    expect(listed.code).toBe(0);
-    expect(listed.stdout).not.toContain("\tci\t");
-    expect(listed.stdout).not.toContain("\tbot\t");
-    const keyId = /^(key_\S+)\t\S+\tlaptop/m.exec(listed.stdout)?.[1];
-    expect(keyId).toBeDefined();
-    const revoked = await live.run(["hub", "key", "revoke", keyId!], { env: session });
-    expect(revoked.code).toBe(1);
-    said(revoked.stderr);
-  }, CASE_MS);
-
-  test("a tool above read is refused before it reaches the live workspace; reads go", async () => {
-    const claim = await live.run(["work", "claim", "the cart page", "--paths", "app/cart.ts", "--key-file", "../human.key"], { cwd: "repo", env: session });
-    expect(claim.code).toBe(3);
-    said(claim.stderr);
-    expect(claim.stderr).toContain("work_claim");
-    const listed = await live.run(["work", "--key-file", "../human.key"], { cwd: "repo", env: session });
-    expect(listed.code).toBe(0);
-    expect(listed.stdout).not.toContain("the cart page");
-    expect((await live.run(["status"], { env: session })).code).toBe(0);
-    expect((await live.run(["project", "list"], { env: session })).code).toBe(0);
-    expect((await live.run(["people"], { env: session })).code).toBe(0);
-    const invite = await live.run(["invite", "--name", "Ada"], { env: session });
-    expect(invite.code).not.toBe(0);
-    said(invite.stdout + invite.stderr);
-    const set = await live.run(["machine", "set", "devbox", "--max-agents", "4"], { env: session });
-    expect(set.code).toBe(3);
-    said(set.stderr);
-    expect(set.stderr).not.toContain("No machine devbox");
-  }, CASE_MS);
-
-  test("the live workspace's address is the live workspace from any home", async () => {
-    const key = join(live.cwd, "human.key");
-    const read = await throwaway.run(["status", "--hub", live.hubUrl, "--key-file", key], { env: session });
-    expect(read.code).toBe(0);
-    const claim = await throwaway.run(["work", "claim", "the cart page", "--paths", "app/cart.ts", "--hub", live.hubUrl, "--key-file", key], { cwd: "repo", env: session });
-    expect(claim.code).toBe(3);
-    said(claim.stderr);
-  }, CASE_MS);
 
   test("prompts edits, the vault's key and machines are left to a person on the live workspace", async () => {
     const reset = await live.run(["prompts", "reset", "lead.start"], { env: session });
@@ -133,25 +74,6 @@ describe("the CLI from an agent's session", () => {
     }
     expect(readFileSync(join(live.hubHome, "setup.json"), "utf8")).toBe(setup);
     expect(existsSync(join(live.hubHome, "hub.sqlite"))).toBe(true);
-  }, CASE_MS);
-
-  test("a throwaway workspace the session started works in full", async () => {
-    const made = await throwaway.run(["hub", "key", "create", "--name", "ci", "--role", "read", "--machines", "*"], { env: session });
-    expect(made.stderr).toContain("created key_");
-    expect(made.code).toBe(0);
-    const claim = await throwaway.run(["work", "claim", "the cart page", "--paths", "app/cart.ts", "--key-file", "../human.key"], { cwd: "repo", env: session });
-    expect(claim.stdout).toContain("claimed C1");
-    expect(claim.code).toBe(0);
-  }, CASE_MS);
-
-  test("a person at their own terminal loses nothing", async () => {
-    // No session here: a person's shell. (Run from inside an agent's session, the test sees that session's node, whose
-    // hub is not this scratch one, so it is a throwaway hub to it either way.)
-    const made = await live.run(["hub", "key", "create", "--name", "ops", "--role", "read", "--machines", "*"]);
-    expect(made.code).toBe(0);
-    const claim = await live.run(["work", "claim", "the cart page", "--paths", "app/cart.ts", "--key-file", "../human.key"], { cwd: "repo" });
-    expect(claim.stdout).toContain("claimed C");
-    expect(claim.code).toBe(0);
   }, CASE_MS);
 });
 

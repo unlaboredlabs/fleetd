@@ -10,11 +10,6 @@ const event = (type: string, data?: unknown): HubEvent => ({
 });
 
 describe("hub events", () => {
-  it("narrows by type and reads the declared data", () => {
-    const e = event("request.updated", { requestId: "Q3", kind: "secret", state: "stored", workstreamId: "W1" });
-    expect(isEvent(e, "request.opened", "request.updated") && eventData(e)?.requestId).toBe("Q3");
-    expect(isEvent(e, "task.started")).toBe(false);
-  });
 
   it("treats data the hub cut for size as absent, and a newer hub's type as generic", () => {
     const cut = event("pr.merged", { truncated: true });

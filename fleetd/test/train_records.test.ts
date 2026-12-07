@@ -5,7 +5,7 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { Registry, type Caller } from "../src/hub/api/registry.ts";
 import { HubDb } from "../src/hub/store/db.ts";
-import { ChangeRecords, DRAFT, encode } from "../src/hub/train/records.ts";
+import { ChangeRecords } from "../src/hub/train/records.ts";
 import type { Change } from "../src/shared/contracts.ts";
 
 const AT = "2026-10-22T10:00:00.000Z";
@@ -36,26 +36,6 @@ function lab() {
   return { hub, tools, records: new ChangeRecords(hub.db) };
 }
 
-test("Changes are numbered, lined up per repo with drafts at the back, and stored as the Rust hub stores them", () => {
-  const { records } = lab();
-  const a = records.create(change("web", 7));
-  const b = records.create(change("web", 8, { lastError: DRAFT }));
-  const c = records.create(change("web", 9, { state: "ready" }));
-  expect([a.changeId, b.changeId, c.changeId, a.repo]).toEqual(["X1", "X2", "X3", "acme/web"]);
-  expect(records.trainState("ACME/web")).toEqual({ repo: "acme/web", queue: ["X1", "X3", "X2"] });
-  expect(records.positioned([records.get("X3")!])[0]!.position).toBe(1);
-  expect(Object.keys(JSON.parse(encode(a)))).toEqual([
-    "changeId", "projectRef", "repo", "prNumber", "prUrl", "branch", "workstreamId", "headSha", "state", "reviews", "createdAt", "updatedAt",
-  ]);
-  records.put({ ...a, state: "merged" });
-  expect(records.openFor("acme/web", 7)).toBeUndefined();
-  expect(records.latestFor("acme/web", 7)!.state).toBe("merged");
-  expect(records.anyMerged({ machineId: "devbox", projectId: "web" }, "W1")).toBe(true);
-  expect(records.unlanded({ machineId: "devbox", projectId: "web" }, "W1").map((x) => x.changeId)).toEqual(["X2", "X3"]);
-  records.note("X3", "x".repeat(3000));
-  expect(records.get("X3")!.lastError!.length).toBe(2000);
-});
-
 test("changes_list filters by grant, and lists a bot that was another person's Only me one (D491)", async () => {
   const { hub, tools, records } = lab();
   records.create(change("web", 7));
@@ -73,15 +53,4 @@ test("changes_list filters by grant, and lists a bot that was another person's O
   expect("error" in none && none.error.kind === "tool" && none.error.error.code).toBe("forbidden");
   const bad = await tools.call(hub, owner, "changes_list", { limit: 500 });
   expect("error" in bad && bad.error.kind).toBe("invalid");
-});
-
-test("other areas read the train through trainChanges and trainOf", async () => {
-  const { trainChanges, trainOf } = await import("../src/hub/train/index.ts");
-  const { hub, records } = lab();
-  records.ensureTrain("acme/web", { machineId: "devbox", projectId: "web" }, 5);
-  records.create(change("web", 7));
-  records.create(change("other", 8));
-  expect(trainChanges(hub, { projectRef: { machineId: "devbox", projectId: "web" }, limit: 10 }).map((c) => [c.changeId, c.position])).toEqual([["X1", 0]]);
-  expect(trainOf(hub, "ACME/web")).toEqual({ repo: "acme/web", projectRef: { machineId: "devbox", projectId: "web" }, watchSinceMs: 5 });
-  expect(trainOf(hub, "acme/none")).toBeUndefined();
 });

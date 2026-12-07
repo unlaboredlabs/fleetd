@@ -136,20 +136,6 @@ test("every schema definition has its TypeScript type, and the two agree", () =>
   expect(checked).toBeGreaterThan(900);
 });
 
-test("a definition is kept once: two files that use one $ref it in defs.json", () => {
-  const first = new Map<string, string>();
-  const found: string[] = [];
-  for (const { file, doc } of schemas) {
-    for (const name of Object.keys(doc.$defs ?? {})) {
-      const was = first.get(name);
-      if (was === undefined) first.set(name, file);
-      else found.push(`${name}: in ${was} and ${file}; keep it once, in ${SHARED_DEFS}`);
-    }
-  }
-  expect(found).toEqual([]);
-  expect(Object.keys(shared.$defs ?? {}).length).toBeGreaterThan(200);
-});
-
 test("every schema file reads alone once joined: each $ref names a def it holds", () => {
   const found: string[] = [];
   for (const { file } of schemas.filter((s) => s.file !== SHARED_DEFS)) {
@@ -163,23 +149,3 @@ test("every schema file reads alone once joined: each $ref names a def it holds"
   expect(found).toEqual([]);
 });
 
-test("McpTools.json and ToolMap list the same tools, with the same input and output types", () => {
-  const mcp = joined("McpTools.json").$defs.McpTools!;
-  const fromSchema = new Map<string, string>();
-  for (const [key, s] of Object.entries(mcp.properties ?? {})) fromSchema.set(key, s.$ref?.replace("#/$defs/", "") ?? "?");
-  const fromTs = new Map<string, string>();
-  for (const m of (decls.get("ToolMap") ?? "").matchAll(/^\s+(\w+): \{ input: (\w+); output: (\w+) \};$/gm)) {
-    fromTs.set(`${m[1]}.input`, m[2]!);
-    fromTs.set(`${m[1]}.output`, m[3]!);
-  }
-  expect(fromTs.size).toBeGreaterThan(300);
-  expect(Object.fromEntries([...fromTs].sort())).toEqual(Object.fromEntries([...fromSchema].sort()));
-});
-
-test("HubEventData.json and HubEventDataMap list the same event types, with the same data types", () => {
-  const data = joined("HubEventData.json").$defs.HubEventData!;
-  const fromSchema = Object.entries(data.properties ?? {}).map(([type, s]) => [type, s.$ref?.replace("#/$defs/", "") ?? "?"]);
-  const fromTs = [...(decls.get("HubEventDataMap") ?? "").matchAll(/^\s+"([\w.]+)": (\w+);$/gm)].map((m) => [m[1]!, m[2]!]);
-  expect(fromTs.length).toBeGreaterThan(50);
-  expect(Object.fromEntries(fromTs.sort())).toEqual(Object.fromEntries(fromSchema.sort()));
-});

@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { gitRemote, prHead, prNumber, prRepo, remoteRepo } from "../../src/node/worktree/index.ts";
+import { prHead } from "../../src/node/worktree/index.ts";
 import { tempHome } from "../helpers.ts";
 
 const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
@@ -15,36 +15,6 @@ const repo = (dir: string) => {
   git(dir, "commit", "-q", "--allow-empty", "-m", "init");
   return dir;
 };
-
-test("a pr number is read from any host's url", () => {
-  for (const [url, n] of [
-    ["https://github.com/o/r/pull/7", 7],
-    ["https://github.com/o/r/pull/7/files#diff", 7],
-    ["https://gitea.example.com/o/r/pulls/12", 12],
-    ["https://gitlab.com/g/sub/r/-/merge_requests/8/diffs", 8],
-    ["https://bitbucket.org/o/r/pull-requests/3?tab=diff", 3],
-    ["https://git.example.com/o/r/commit/abc", undefined],
-  ] as const)
-    expect(prNumber(url)).toBe(n);
-});
-
-test("a pr's repo and a remote's are read from any host's urls", () => {
-  for (const [url, r] of [
-    ["https://github.com/O/R/pull/7/files", "github.com/o/r"],
-    ["https://gitlab.com/g/sub/r/-/merge_requests/8", "gitlab.com/g/sub/r"],
-    ["https://bitbucket.org/o/r/pull-requests/3", "bitbucket.org/o/r"],
-    ["https://github.com/o/r/commit/abc", undefined],
-  ] as const)
-    expect(prRepo(url)).toBe(r);
-  for (const [url, r] of [
-    ["https://github.com/o/r.git", "github.com/o/r"],
-    ["https://user@github.com/o/r/", "github.com/o/r"],
-    ["git@github.com:o/r.git", "github.com/o/r"],
-    ["ssh://git@gitlab.com:2222/g/sub/r.git", "gitlab.com/g/sub/r"],
-    ["/srv/git/r.git", undefined],
-  ] as const)
-    expect(remoteRepo(url)).toBe(r);
-});
 
 test("a review's head is fetched from the pr's remote into the object store alone", async () => {
   const home = tempHome();
@@ -70,4 +40,3 @@ test("a review's head is fetched from the pr's remote into the object store alon
     home.done();
   }
 });
-

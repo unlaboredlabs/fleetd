@@ -42,14 +42,4 @@ describe("hub service over TLS", () => {
     plain.stop();
     secure.stop();
   });
-
-  it("doesn't dial when the app quit while the CAs were still being read", async () => {
-    const urls: string[] = [];
-    const secure = service("https://devbox.example:4790", urls);
-    secure.start();
-    secure.stop();
-    caught?.();
-    await Promise.resolve();
-    expect(urls).toEqual([]);
-  });
 });

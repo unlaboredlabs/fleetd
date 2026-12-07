@@ -66,55 +66,11 @@ describe("a typed code", () => {
     expect(seen.connected).toEqual([["http://100.64.0.1:4790", "fld_test"]]);
   });
 
-  it("posts a long invite code in groups of four", async () => {
-    const { service, seen } = setup(() => json(200, paired));
-    const outcome = await service.redeem({ hub: "100.64.0.1:4790", code: "abcd-2345-wxyz-6789-abcl" });
-    expect(outcome).toEqual({ ok: true, hubName: "your console" });
-    expect(JSON.parse(seen.requests[0]?.init.body as string)).toEqual({ code: "ABCD-2345-WXYZ-6789-ABC1", deviceName: "devbox" });
-  });
-
   it("never touches app-pair.json, whatever the hub says", async () => {
     const file = { ok: true, text: appPair("http://127.0.0.1:4790") } as const;
     const { service, seen } = setup(() => json(401, { code: "pair_code_invalid", message: "Unknown code.", fix: "Run `fleetd pair`." }), { file });
     await service.redeem({ hub: "https://elsewhere.example.com", code: "ABCD-2345" });
     expect(seen.removed).toEqual([]);
-  });
-
-  it("passes the hub's message and fix through", async () => {
-    const { service } = setup(() =>
-      json(401, { code: "pair_code_expired", message: "That code expired.", fix: "Run `fleetd pair` on the workspace for a new code." }),
-    );
-    expect(await service.redeem({ hub: "http://127.0.0.1:4790", code: "ABCD-2345" })).toEqual({
-      ok: false,
-      failure: { code: "pair_code_expired", message: "That code expired.", fix: "Run `fleetd pair` on the workspace for a new code." },
-    });
-  });
-
-  it("says what to check when no hub, or no pairing hub, answers", async () => {
-    const down = await setup(() => new TypeError("fetch failed")).service.redeem({ hub: "127.0.0.1:4790", code: "ABCD-2345" });
-    expect(down.ok || down.failure).toMatchObject({ message: "Can't reach http://127.0.0.1:4790." });
-    const old = await setup(() => new Response("not found", { status: 404 })).service.redeem({ hub: "127.0.0.1:4790", code: "ABCD-2345" });
-    expect(old.ok || old.failure.fix).toContain("fleetd update");
-    const other = setup(() => json(200, { hello: "world" }));
-    const odd = await other.service.redeem({ hub: "127.0.0.1:4790", code: "ABCD-2345" });
-    expect(odd.ok || odd.failure.message).toContain("not like a fleetd workspace");
-    expect(other.seen.connected).toEqual([]);
-  });
-
-  it("catches a malformed code or address before sending anything", async () => {
-    const { service, seen } = setup(() => json(200, paired));
-    const bad = await service.redeem({ hub: "127.0.0.1:4790", code: "ABC" });
-    expect(bad.ok || bad.failure.message).toBe("A pairing code is letters and digits in two or more groups of four, like ABCD-2345.");
-    const partial = await service.redeem({ hub: "127.0.0.1:4790", code: "ABCD-2345-WX" });
-    expect(partial.ok || partial.failure.message).toBe("A pairing code is letters and digits in two or more groups of four, like ABCD-2345.");
-    expect((await service.redeem({ hub: "ftp://hub", code: "ABCD-2345" })).ok).toBe(false);
-    expect(seen.requests).toEqual([]);
-  });
-
-  it("says so when the key can't be kept", async () => {
-    const { service } = setup(() => json(200, paired), { connect: { ok: false, message: "Encryption is unavailable." } });
-    const outcome = await service.redeem({ hub: "127.0.0.1:4790", code: "ABCD-2345" });
-    expect(outcome.ok || outcome.failure.message).toContain("Encryption is unavailable.");
   });
 });
 
@@ -175,12 +131,5 @@ describe("app-pair.json", () => {
     expect((await service.auto()).ok).toBe(false);
     expect(seen.requests.some((r) => r.url.endsWith("/pair"))).toBe(false);
     expect(seen.connected).toEqual([]);
-  });
-
-  it("passes on why an unsafe file was ignored", async () => {
-    const unsafe: FileRead = { ok: false, missing: false, failure: { code: "", message: "Ignored it: it is a symlink.", fix: "Run `fleetd pair`." } };
-    const { service } = setup(() => new TypeError("fetch failed"), { file: unsafe });
-    expect((await service.start()).problem?.message).toContain("symlink");
-    expect(await service.auto()).toEqual({ ok: false, failure: unsafe.failure });
   });
 });

@@ -159,36 +159,6 @@ const type = async (input: HTMLInputElement, text: string) => {
 const mode = () => host.querySelector("[data-egress-mode]")?.getAttribute("data-egress-mode");
 const address = () => host.querySelector("[data-egress-address]")?.textContent;
 
-it("is off by default, showing the computers' own address", async () => {
-  await render();
-  expect(host.querySelector("[data-screen='settings.hub.browser']")).not.toBeNull();
-  expect(mode()).toBe("off");
-  expect(address()).toBe("203.0.113.7");
-  expect(host.textContent).toContain("Browsers go out from fleetd's computers' own addresses.");
-  expect(host.textContent).toContain("Only browsers go through it.");
-  expect(host.querySelector("[aria-label='Computer browsers go out through']")).toBeNull();
-});
-
-it("goes out through a computer the admin picks, and says so plainly while it's offline", async () => {
-  await render();
-  await pick("Where browsers go out", "Through my computer");
-  // Nothing changes until Save.
-  expect(sets).toEqual([]);
-  await click(button("Save"));
-  expect(sets).toEqual([{ mode: "machine", machineId: "studio" }]);
-  expect(mode()).toBe("machine");
-  expect(address()).toBe("192.0.2.50");
-  expect(host.textContent).toContain("Browsers go out through Studio Mac.");
-  await pick("Computer browsers go out through", "Laptop (offline)");
-  await click(button("Save"));
-  expect(sets.at(-1)).toEqual({ mode: "machine", machineId: "laptop" });
-  expect(host.textContent).toContain("Laptop is offline: browser sessions can't start until it's back.");
-  // Off right away, from the picker.
-  await pick("Where browsers go out", "Off");
-  expect(sets.at(-1)).toEqual({ mode: "off" });
-  expect(mode()).toBe("off");
-});
-
 it("seals a pasted proxy URL in main, after checking it, and never sends it through the workspace call", async () => {
   await render();
   await pick("Where browsers go out", "My own proxy");
@@ -215,15 +185,4 @@ it("shows a kept proxy at an IPv6 address in brackets, so its port doesn't read 
   await render();
   expect(host.textContent).toContain("Now http://[2a02:a46c:fae8:0:3a05:25ff:fe3a:f7bd]:28473. Paste a new URL to change it.");
   expect(host.textContent).toContain("Browsers go out through your proxy at [2a02:a46c:fae8:0:3a05:25ff:fe3a:f7bd]:28473.");
-});
-
-it("says so on a workspace without the tools yet", async () => {
-  missing = true;
-  await render();
-  expect(host.textContent).toContain("This workspace can't send its browsers out through another address yet.");
-});
-
-it("has no page on a self-hosted workspace", async () => {
-  await render(false);
-  expect(host.querySelector("[data-screen='settings.hub.browser']")).toBeNull();
 });

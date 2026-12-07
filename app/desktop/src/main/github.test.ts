@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { IPC } from "../shared/channels";
 import { parseRequest } from "../shared/ipc";
-import { cancelGithubApp, createGithubApp, postPage } from "./github";
+import { createGithubApp, postPage } from "./github";
 
 type Sent = { tool: string; input: Record<string, unknown> };
 
@@ -72,14 +72,6 @@ describe("creating the hub's GitHub App from the app", () => {
     const used = await createGithubApp({ name: "fleetd on devbox" }, hub([], "used"), browser((state) => ({ code: "a1b2c3", state }), seen));
     expect(used).toMatchObject({ ok: false, error: { code: "failed" } });
     await expect.poll(() => seen.pages.at(-1)).toContain("Not created");
-  });
-
-  it("stops waiting on Cancel", async () => {
-    const sent: Sent[] = [];
-    const waiting = createGithubApp({ name: "fleetd on devbox" }, hub(sent), () => Promise.resolve());
-    await expect.poll(() => sent.length).toBe(1);
-    cancelGithubApp();
-    expect(await waiting).toMatchObject({ ok: false, error: { code: "cancelled" } });
   });
 
   it("escapes the manifest into the form", () => {

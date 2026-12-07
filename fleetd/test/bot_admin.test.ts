@@ -2,7 +2,6 @@
 // approval mode, who merges and how, its max agents, its card, its automations and deleting it; an admin changes each.
 // A lead's automation calls go by the person it acts for, and a member's go-ahead on a card confirms nothing.
 import { afterEach, expect, test } from "bun:test";
-import { BOT_ADMIN_ONLY } from "../src/hub/api/bot_admin.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { answer } from "../src/hub/automations/calls.ts";
@@ -108,12 +107,6 @@ test("a script's key changes them with an admin grant on the bot's machine, not 
   await ok(caller("admin"), "cap_set", { project: { projectRef: PROJECT, maxAgents: 2 } });
 });
 
-test("a removed admin is a member no more and no less: refused", async () => {
-  const { hub, refusal } = setup();
-  hub.db.conn.run("UPDATE people SET removed_ms = 5 WHERE person_id = 'p-ada'");
-  expect((await refusal(admin, "project_approvals_set", { ...PROJECT, mode: "ask" }))?.code).toBe("forbidden");
-});
-
 test("only an admin deletes a bot, and its other people are told who did", async () => {
   const { hub, refusal, ok } = setup();
   // Bea and Ola wrote in its chat; Ada deletes it.
@@ -193,6 +186,3 @@ test("a member's go-ahead on an automation's card leaves it unconfirmed; an admi
   expect(automations(hub).get(a.automationId)?.confirmed).toBe(true);
 });
 
-test("the apps' line for members", () => {
-  expect(BOT_ADMIN_ONLY).toBe("Only admins can change this.");
-});

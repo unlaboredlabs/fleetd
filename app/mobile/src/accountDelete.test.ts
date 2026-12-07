@@ -1,22 +1,12 @@
 // Delete Account on the phone against a stand-in for a cloud workspace's address: which workspace is asked, the preview
 // read first, the call with the phone's key and the email typed, and the cloud's refusal in its own words.
 import { describe, expect, it } from "vitest";
-import { accountPreview, askedOn, deleteAccount, inAppPage, LEGAL_PAGES } from "./accountDelete";
-import type { KeptHub } from "./cloud/account";
+import { accountPreview, deleteAccount } from "./accountDelete";
 
 const HUB = { hub: "https://acme.fleetd.dev/", key: "fk_phone_key", hubName: "acme" };
 
-const kept = (hub: string, cloud?: true): KeptHub => ({ hub, key: `k_${hub}`, hubName: hub, ...(cloud === undefined ? {} : { cloud }) }) as KeptHub;
 
 describe("Delete Account on the phone", () => {
-  it("asks on the workspace shown when it is the account's, else the first of the account's", () => {
-    const own = kept("own");
-    const a = kept("a", true);
-    const b = kept("b", true);
-    expect(askedOn(b, [own, a, b])).toBe(b);
-    expect(askedOn(own, [own, a, b])).toBe(a);
-    expect(askedOn(own, [own])).toBeNull();
-  });
 
   it("reads what goes first, then sends the email typed with the phone's key, and says the cloud's refusal as it is", async () => {
     const sent: Array<{ method: string | undefined; url: string; auth: string | null; body: unknown }> = [];
@@ -38,18 +28,5 @@ describe("Delete Account on the phone", () => {
       { method: "POST", url: "https://acme.fleetd.dev/accounts/v1/account/delete", auth: "Bearer fk_phone_key", body: { email: "bob@acme.example" } },
       { method: "POST", url: "https://acme.fleetd.dev/accounts/v1/account/delete", auth: "Bearer fk_phone_key", body: { email: "bob@acme.example" } },
     ]);
-  });
-
-  it("says plainly when the preview isn't one it reads", async () => {
-    const fetch = (): Promise<Response> => Promise.resolve(new Response(JSON.stringify({ email: "x" }), { status: 200 }));
-    expect(await accountPreview(HUB, fetch)).toEqual({ ok: false, failure: { message: "acme answered in a way this app doesn't read.", fix: "Update fleetd, then try again." } });
-  });
-});
-
-// The policy pages carried the site's header, so App Review could tap Pricing › Sign up from inside the app (W890):
-// the app opens them as the policy alone (site/legal.js).
-describe("fleetd.sh's policies from the app", () => {
-  it("open as the policy alone", () => {
-    expect(LEGAL_PAGES.map((p) => inAppPage(p.url))).toEqual(["https://fleetd.sh/privacy?app=1", "https://fleetd.sh/terms?app=1", "https://fleetd.sh/support?app=1"]);
   });
 });

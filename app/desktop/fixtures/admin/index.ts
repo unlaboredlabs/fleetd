@@ -1,8 +1,6 @@
-// The Hub group's fixtures: an owner's hub with three people and an invite waiting, seen by its owner (`admin-owner`),
-// by an admin (`admin-admin`, who may not touch the owner) and by a member (`admin-member`, who sees no Hub group
-// at all). The people calls follow contracts PR #640 (people_list, invite_create, invite_revoke, person_set,
-// person_remove); hub_info names who this app's person is. `admin-claude-member`: Bob on a hub that keeps its Claude API key
-// for leads, with no subscription of his own.
+// The Hub group's fixtures: an owner's hub with three people and an invite waiting, seen by a member (`admin-member`,
+// who sees no Hub group at all). The people calls follow contracts PR #640 (people_list, invite_create, invite_revoke,
+// person_set, person_remove); hub_info names who this app's person is.
 import { defineGroup } from "../kit/group.ts";
 import { Fixture, HUB } from "../kit/fixture.ts";
 import { asText, type JsonObject } from "../kit/json.ts";
@@ -289,100 +287,10 @@ export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, member
   return f;
 }
 
-/** A hub from before people: an admin key, and no people tools, which it says as it says of any unknown tool. */
-function oldHub(from: Fixture): Fixture {
-  const f = Fixture.from(from, "admin-old-hub", "A workspace from before people: its admin key reaches the Workspace group, and People and Invites ask for an update");
-  f.answer("hub_info", undefined, { version: "0.8.0", protocol: 1, busy: [], admin: true });
-  for (const tool of ["people_list", "invite_create", "invite_revoke", "person_set", "person_remove", "audit_list", "share_links_list"]) {
-    f.fail(tool, undefined, { code: "not_found", message: `No tool ${tool}.`, fix: "Use a tool name from the workspace's MCP tool list." });
-  }
-  // Its MCP servers are older than people: Every project shows them, none here.
-  f.answer("mcp_servers_get", undefined, { global: [], project: [] });
-  return f;
-}
-
-// Each is built on chat-empty (three projects, two machines, their slots and roles; a few hundred KB), not on typical:
-// every fixture stays in memory until the build writes them all, and typical's chats are megabytes a copy.
-/**
- * Two hubs Sam administers, Personal and Acme, and a third, Club, where Sam is a member:
- * the Hub group names the hub it manages and switches between the first two only.
- */
-function hubs(base: (name: "chat-empty") => Fixture): Fixture {
-  const f = hub(base("chat-empty"), "admin-hubs", "Sam owns Personal, is an admin on Acme and a member on Club; the Workspace group manages one at a time", sam, true);
-  f.label = "Personal";
-  f.color = "green";
-  const acme = hub(base("chat-empty"), "admin-hubs-acme", "Acme, where Sam is an admin", { ...sam, role: "admin" }, true);
-  acme.state = { phase: "live", hub: "https://hub.acme.example", protocol: f.state.phase === "live" ? f.state.protocol : 1 };
-  const club = hub(base("chat-empty"), "admin-hubs-club", "Club, where Sam is a member", { ...sam, role: "member" }, true);
-  club.state = { phase: "live", hub: "http://club-hub:4790", protocol: f.state.phase === "live" ? f.state.protocol : 1 };
-  f.hubs = [
-    { label: "Acme", color: "amber", fixture: acme },
-    { label: "Club", fixture: club },
-  ];
-  return f;
-}
-
-/**
- * Five workspaces Sam administers, with long names, as a team that rehearses moves keeps them: the Managing line holds
- * them on one line, each long name ending in an ellipsis, and "Managing" stays whole beside them.
- */
-function manyHubs(base: (name: "chat-empty") => Fixture): Fixture {
-  const f = hub(base("chat-empty"), "admin-hubs-many", "Sam administers five workspaces with long names; the Managing line keeps them on one line", sam, true);
-  f.label = "QA Sweep fleetd's workspace";
-  f.color = "green";
-  const others = [
-    { label: "qa-sweep", color: "amber" as const },
-    { label: "Move rehearsal, a long workspace name" },
-    { label: "move-rehearsal-2 for the second region" },
-    { label: "move-rehearsal-3 for the third region" },
-  ];
-  f.hubs = others.map(({ label, ...rest }, i) => {
-    const other = hub(base("chat-empty"), `admin-hubs-many-${i + 1}`, `${label}, where Sam is an admin`, { ...sam, role: "admin" }, true);
-    other.state = { phase: "live", hub: `https://hub-${i + 1}.example`, protocol: f.state.phase === "live" ? f.state.protocol : 1 };
-    return { label, ...rest, fixture: other };
-  });
-  return f;
-}
-
-/** The same workspace on this computer's loopback only (127.0.0.1, no tailnet): the invite made there names that address. */
-function ownerHere(f: Fixture): Fixture {
-  const eve = person("p_eeeeeeee", "Eve Park", "member", f.now);
-  const here = "http://127.0.0.1:4790";
-  return f.answer("invite_create", undefined, {
-    invite: { inviteId: "inv_bbbbbbbb", person: ref(eve), state: "open", createdAt: f.now, expiresAt: "2026-10-26T10:30:00.000Z", createdBy: ref(sam) },
-    code: "K7QM-4XWD",
-    link: `fleetd://pair?hub=${encodeURIComponent(here)}&code=K7QM-4XWD`,
-    hubUrl: here,
-  });
-}
-
 export default defineGroup({
   fixtures: (base) => [
-    hubs(base),
-    manyHubs(base),
-    oldHub(base("chat-empty")),
-    hub(base("chat-empty"), "admin-owner", "Sam owns the workspace: Alice is an admin, Bob a member, and Dana's invite waits", sam, true),
-    hub(base("chat-empty"), "admin-admin", "The same workspace as Alice, an admin: Sam the owner is out of her reach", alice, true),
-    // A workspace only this computer reaches (127.0.0.1, no tailnet): an invite made there can't be opened elsewhere.
-    ownerHere(hub(base("chat-empty"), "admin-owner-here", "Sam's workspace listening on 127.0.0.1 only: an invite says a teammate can't open it", sam, true)),
     // Bob's device holds admin on every machine, as every paired device did before people: his role alone hides it.
     hub(base("chat-empty"), "admin-member", "The same workspace as Bob, a member: no Workspace group anywhere", bob, true),
-    // Members may not use the hub's key there, and Bob has connected no subscription: nothing to run his orders on.
-    // Providers with Google connected: devbox signed in on a Google AI Pro plan, the team's Gemini key on devbox and
-    // buildbox through a gateway, and storefront holding a key of its own.
-    answerGoogle(hub(base("chat-empty"), "admin-google", "Sam's workspace with Google connected: devbox signed in, the workspace's Gemini key, and storefront's own", sam, true), {
-      machines: [{ machineId: "devbox", checked: true, signedIn: "Google AI Pro" }],
-      keyIn: [{ machineId: "devbox", projectId: "dcffccea-c5a7-40a6-940d-7f70239ffa22" }],
-      teamKey: {
-        endpoint: "https://gemini-gw.devbox.example",
-        sealedOn: [
-          { machineId: "buildbox", fingerprint: "7c41aa02" },
-          { machineId: "devbox", fingerprint: "7c41aa02" },
-        ],
-        updatedAt: "2026-10-19T09:30:00.000Z",
-      },
-    }),
-    hub(base("chat-empty"), "admin-claude-member", "The same workspace as Bob, with the workspace's key kept for leads: Bob must connect his own Claude", bob, true, false),
   ],
 });
 

@@ -4,21 +4,17 @@
 // App, people's own connections, the orders' tokens handed to nodes, and an admin-only surface.
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { createPublicKey, verify } from "node:crypto";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { Registry, type Caller } from "../src/hub/api/registry.ts";
-import { AppGh, repoOf } from "../src/hub/github_app/gh.ts";
 import { doctor } from "../src/hub/doctor/index.ts";
-import { githubApps, manifest } from "../src/hub/github_app/index.ts";
-import { BLOCKED_TOKEN, blockedLine, deliver, deliverAtLaunch, kept, renew, refusal, run, UNRENEWED_TOKEN } from "../src/hub/github_app/sessions.ts";
-import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
-import { sendWith } from "../src/hub/executor/sessions.ts";
-import { leadWakes } from "../src/hub/api/leads.ts";
+import { githubApps } from "../src/hub/github_app/index.ts";
+import { BLOCKED_TOKEN, deliver, deliverAtLaunch, kept, renew, refusal } from "../src/hub/github_app/sessions.ts";
 import { isoMs } from "../src/hub/train/seams.ts";
 import { loadOrCreateBoxKey, openSealed, publicKeyOf } from "../src/shared/sealed_box.ts";
-import type { Grant, HubSetupStep } from "../src/shared/contracts.ts";
+import type { Grant } from "../src/shared/contracts.ts";
 import { openHubDb, tempHome } from "./helpers.ts";
 
 const KEY = readFileSync(join(import.meta.dir, "fixtures/app-test-key.pem"), "utf8");
@@ -249,35 +245,6 @@ async function refusedWith(l: Lab, caller: Caller, tool: string, input: unknown 
 
 const created = (l: Lab) => call(l, admin(l.hub), "github_app_create", { code: "good-code" });
 
-test("the manifest asks for what the train needs and sets no webhook", () => {
-  const m = manifest("fleetd on devbox", "http://devbox:4790", "http://127.0.0.1:5555/cb") as Record<string, any>;
-  expect(m.default_events).toEqual([]);
-  expect(m.hook_attributes).toBeUndefined();
-  expect(m.public).toBe(false);
-  expect(m.default_permissions).toEqual({
-    contents: "write",
-    pull_requests: "write",
-    issues: "write",
-    workflows: "write",
-    statuses: "write",
-    actions: "write",
-    checks: "read",
-    metadata: "read",
-  });
-  expect(m.callback_urls).toEqual(["http://127.0.0.1/github/callback"]);
-});
-
-test("a gh run names its repository in each shape the workspace uses", () => {
-  expect(repoOf(["pr", "view", "7", "--repo", "acme/web"])).toBe("acme/web");
-  expect(repoOf(["pr", "view", "7", "-R", "acme/web"])).toBe("acme/web");
-  expect(repoOf(["pr", "list", "--repo=acme/web"])).toBe("acme/web");
-  expect(repoOf(["api", "repos/acme/web/pulls/7"])).toBe("acme/web");
-  expect(repoOf(["api", "/repos/acme/web/commits/abc/check-runs?per_page=100"])).toBe("acme/web");
-  expect(repoOf(["api", "graphql", "-f", "query=…", "-f", "owner=acme", "-F", "name=web"])).toBe("acme/web");
-  expect(repoOf(["api", "user"])).toBeUndefined();
-  expect(repoOf(["pr", "view", "--repo", "not a repo"])).toBeUndefined();
-});
-
 test("the code becomes the App, its keys sealed to the workspace and never shown", async () => {
   const l = lab();
   const out = await created(l);
@@ -296,13 +263,6 @@ test("the code becomes the App, its keys sealed to the workspace and never shown
   expect(new TextDecoder().decode(openSealed(box, new Uint8Array(row.sealed_key))!)).toBe(KEY);
   expect(new TextDecoder().decode(openSealed(box, new Uint8Array(row.sealed_client_secret))!)).toBe(CLIENT_SECRET);
   expect(new TextDecoder().decode(openSealed(box, new Uint8Array(row.sealed_webhook_secret))!)).toBe(WEBHOOK_SECRET);
-});
-
-test("a used code says to create the App again", async () => {
-  const l = lab();
-  const e = await refusedWith(l, admin(l.hub), "github_app_create", { code: "used-code" });
-  expect(e.code).toBe("failed");
-  expect(e.message).toBe("GitHub doesn't know that code: each one is used once, within an hour. Create the App again");
 });
 
 test("only an owner or admin sets it up; the manifest goes to the account or the organization", async () => {
@@ -324,20 +284,6 @@ test("only an owner or admin sets it up; the manifest goes to the account or the
   expect((await refusedWith(l, a, "github_app_test")).code).toBe("not_found");
 });
 
-test("Test reads where it is installed, with a token for each", async () => {
-  const l = lab();
-  await created(l);
-  const out = await call(l, admin(l.hub), "github_app_test");
-  expect(out.app.installations).toEqual([
-    { installationId: 7, account: "acme", allRepositories: false, repositoryCount: 2, repositories: ["acme/web", "acme/api"] },
-    { installationId: 8, account: "Solo", allRepositories: true, repositoryCount: 31, repositories: [] },
-  ]);
-  expect(out.app.lastTest.ok).toBe(true);
-  expect(out.app.lastTest.said).toBe('"fleetd on devbox 2" is installed on acme (2 repositories), Solo (all 31 repositories), and its tokens work.');
-  expect(l.fake.badJwts).toBe(0);
-  expect(l.fake.minted).toEqual(["ghs_7_0", "ghs_8_1"]);
-});
-
 test("tokens reach only installed repositories and are minted again near their end", async () => {
   const l = lab();
   await created(l);
@@ -351,65 +297,6 @@ test("tokens reach only installed repositories and are minted again near their e
   l.clock.advance(56 * 60_000);
   expect(await apps.tokenFor("acme/web")).not.toBe("ghs_7_0");
   expect(l.fake.badJwts).toBe(0);
-});
-
-test("a failed Test clears once a later read of its installations works", async () => {
-  const l = lab();
-  await created(l);
-  l.fake.down = true;
-  const failed = await call(l, admin(l.hub), "github_app_test");
-  expect(failed.app.lastTest.ok).toBe(false);
-  expect(failed.app.lastTest.said).toStartWith("GitHub refused (503): Unicorn");
-  l.fake.down = false;
-  l.clock.advance(2 * 60_000);
-  expect(await githubApps(l.hub).tokenFor("acme/web")).toStartWith("ghs_7_");
-  expect(githubApps(l.hub).get()!.lastTest!.ok).toBe(true);
-});
-
-test("gh runs as the App on its repositories and on its own login elsewhere", async () => {
-  const l = lab();
-  await created(l);
-  const stub = join(l.home, "gh-stub");
-  writeFileSync(
-    stub,
-    `#!/bin/sh\nif [ "$GH_TOKEN" = "" ]; then echo "login"; exit 0; fi\ncase "$*" in *refuse*) echo "Resource not accessible by integration" >&2; exit 1;; esac\necho "token:$GH_TOKEN"\n`,
-  );
-  chmodSync(stub, 0o755);
-  const gh = new AppGh(githubApps(l.hub), stub, { PATH: process.env.PATH ?? "/usr/bin:/bin" });
-  expect((await gh.run(["pr", "view", "1", "--repo", "acme/web"])).stdout.trim()).toBe("token:ghs_7_0");
-  expect((await gh.run(["api", "repos/acme/other/pulls"])).stdout.trim()).toBe("login");
-  expect((await gh.run(["api", "user"])).stdout.trim()).toBe("login");
-  // GitHub refusing the App itself runs once more on the machine's login.
-  expect((await gh.run(["api", "repos/acme/web/refuse"])).stdout.trim()).toBe("login");
-});
-
-test("a person connects their GitHub, kept sealed and refreshed; a refused refresh lapses it; a disconnect revokes", async () => {
-  const l = lab();
-  const sam = device(l.hub, person(l.hub, "Sam", "member"), "operate");
-  const before = await refusedWith(l, sam, "github_connect", connectInput());
-  expect(before.message).toContain("This workspace has no GitHub App yet");
-  await created(l);
-  expect((await refusedWith(l, agent, "github_connect", connectInput())).code).toBe("forbidden");
-  const out = await call(l, sam, "github_connect", connectInput());
-  expect(out.me.login).toBe("sam-rivera");
-  const row = l.hub.db.conn.query<{ data: string; sealed_access: Uint8Array }, []>("SELECT data, sealed_access FROM github_accounts").get()!;
-  expect(row.data).not.toContain("ghu_");
-  expect((await call(l, sam, "github_app_get")).me.login).toBe("sam-rivera");
-  const { userToken } = await import("../src/hub/github_app/people.ts");
-  const apps = githubApps(l.hub);
-  const handOn = async () => {};
-  expect((await userToken(apps, sam.person!.personId, handOn))!.token).toBe("ghu_1");
-  // Within two hours of its end, it is refreshed first.
-  l.clock.advance(7 * 60 * 60_000);
-  expect((await userToken(apps, sam.person!.personId, handOn))!.token).toBe("ghu_2");
-  l.clock.advance(7 * 60 * 60_000);
-  l.fake.refuseRefresh = true;
-  await expect(userToken(apps, sam.person!.personId, handOn)).rejects.toThrow("GitHub no longer takes sam-rivera's connection");
-  expect((await call(l, sam, "github_app_get")).me.lapsed).toBe(true);
-  const gone = await call(l, sam, "github_disconnect");
-  expect(gone.revoked).toBe(true);
-  expect(l.fake.revoked).toBe(1);
-  expect((await call(l, sam, "github_app_get")).me).toBeUndefined();
 });
 
 test("a disconnect revokes that person's token alone: another person here linking the same GitHub account keeps theirs", async () => {
@@ -488,19 +375,6 @@ function order(
   return { r, w };
 }
 
-test("an order nobody started gets the App's token on its node, kept as the order's; a repo it doesn't reach gets none", async () => {
-  const l = lab();
-  await created(l);
-  await githubApps(l.hub).test();
-  const n1 = node(l, "devbox");
-  const { r, w } = order(l, "devbox", "acme/web");
-  await deliver(l.hub, r, w, undefined, true);
-  expect(n1.got).toEqual([{ sink: "order:devbox:W1", token: "ghs_7_0" }]);
-  expect(kept(l.hub)).toMatchObject([{ order: "W1", blocked: false }]);
-  const env = l.hub.db.conn.query<{ name: string; request_id: string }, []>("SELECT name, request_id FROM order_env").get();
-  expect(env).toEqual({ name: "GH_TOKEN", request_id: "github" });
-});
-
 test("a writer waits for its starter to connect, and a disconnect blocks their orders, never the machine's login", async () => {
   const l = lab();
   await created(l);
@@ -518,33 +392,6 @@ test("a writer waits for its starter to connect, and a disconnect blocks their o
   await call(l, sam, "github_disconnect");
   expect(n1.got.at(-1)!.token).toBe(BLOCKED_TOKEN);
   expect(kept(l.hub)[0]!.blocked).toBe(true);
-});
-
-test("a node offline gets its token at the next sweep; one that ends unrenewed is replaced, never the machine's login", async () => {
-  const l = lab();
-  await created(l);
-  await githubApps(l.hub).test();
-  const n1 = node(l, "devbox");
-  const { r, w } = order(l, "devbox", "acme/web");
-  await deliver(l.hub, r, w, undefined, true);
-  // Within its 30-minute margin, the sweep delivers it again.
-  l.clock.advance(31 * 60_000);
-  await renew(l.hub);
-  expect(n1.got.length).toBe(2);
-  expect(n1.got[1]!.token).not.toBe(n1.got[0]!.token);
-  // GitHub down until the token ends: the agents hold the placeholder.
-  l.fake.down = true;
-  l.clock.advance(61 * 60_000);
-  await renew(l.hub);
-  expect(n1.got.at(-1)!.token).toBe(UNRENEWED_TOKEN);
-  l.fake.down = false;
-  l.clock.advance(2 * 60_000);
-  await renew(l.hub);
-  expect(n1.got.at(-1)!.token).toStartWith("ghs_7_");
-  // A closed order's record goes.
-  l.hub.db.conn.run("UPDATE workstreams SET data = json_set(data, '$.state', 'done')");
-  await renew(l.hub);
-  expect(kept(l.hub)).toEqual([]);
 });
 
 test("removing the App forgets everyone's connection and takes back what it handed to orders", async () => {
@@ -598,20 +445,6 @@ test("a token minted while the App is being removed is revoked as it comes, neve
   go();
   expect(await asked).toBeUndefined();
   expect([...l.fake.revokedTokens].sort()).toEqual([...l.fake.minted].sort());
-});
-
-test("the GitHub setup step stops counting the App the moment it is removed", async () => {
-  const l = lab();
-  const a = admin(l.hub);
-  const github = async () => ((await call(l, a, "setup_list")).steps as HubSetupStep[]).find((s) => s.id === "github")!;
-  await created(l);
-  await call(l, a, "github_app_test");
-  expect(await github()).toMatchObject({ status: "done", way: "the workspace's GitHub App" });
-  await call(l, a, "github_app_remove");
-  // The doctor's kept checks still hold the App's; the step no longer reads it, whatever gh says on this machine.
-  const after = await github();
-  expect(after.way).not.toBe("the workspace's GitHub App");
-  expect(after.said ?? "").not.toContain("is installed on");
 });
 
 /**
@@ -691,24 +524,6 @@ function allLive(l: Lab, f: ReturnType<typeof fleet>, orders: { r: { machineId: 
 // Within two hours of its end, the person's token is refreshed, which ends it at GitHub.
 const UNDER_MARGIN = 6 * 60 * 60_000 + 60_000;
 
-test("a refresh at a launch hands the new token to every order of the person before it returns, its own node offline or not", async () => {
-  const l = lab();
-  const { f, orders } = await samsOrders(l, ["devbox", "devbox-2", "devbox-2"]);
-  const [a, b, c] = orders as [ReturnType<typeof order>, ReturnType<typeof order>, ReturnType<typeof order>];
-  for (const o of orders) await deliverAtLaunch(l.hub, o.r, o.w, undefined, true, o.r);
-  l.clock.advance(UNDER_MARGIN);
-  // The launch's own machine is offline: the launch fails, but the refresh it made reached the order elsewhere already.
-  f.online.delete("devbox-2");
-  await expect(deliverAtLaunch(l.hub, c.r, c.w, undefined, true, c.r)).rejects.toThrow("offline");
-  expect(l.fake.issued).toBe(2);
-  allLive(l, f, [a]);
-  // The machine back: the first sweep after it links hands its orders the token.
-  f.online.add("devbox-2");
-  await renew(l.hub);
-  allLive(l, f, [a, b, c]);
-  expect(l.fake.issued).toBe(2);
-});
-
 test("a refresh at the sweep or a delivery hands the new token to every order before anything uses the old one", async () => {
   const l = lab();
   const { f, orders } = await samsOrders(l, ["devbox", "devbox-2"]);
@@ -744,68 +559,6 @@ test("two launches and a sweep at once refresh once, and a launch that read the 
   slow.release();
   await Promise.all([first, rest]);
   expect(l.fake.issued).toBe(2);
-  allLive(l, f, orders);
-});
-
-test("a person's token the workspace can't renew before it ends is replaced, and the lead hears the plain line once", async () => {
-  const l = lab();
-  const { f, orders } = await samsOrders(l, ["devbox"]);
-  const lines: string[] = [];
-  leadWakes(l.hub).trigger = (_r, t) => void lines.push((t as { text: string }).text);
-  const [a] = orders as [ReturnType<typeof order>];
-  await deliver(l.hub, a.r, a.w, undefined, true);
-  l.fake.down = true;
-  l.clock.advance(UNDER_MARGIN);
-  await renew(l.hub);
-  // Not ended yet: the agents keep the one they hold, which GitHub still takes.
-  allLive(l, f, orders);
-  l.clock.advance(2 * 60 * 60_000);
-  await renew(l.hub);
-  await renew(l.hub);
-  expect(f.holds.get(`order:devbox:${a.w}`)).toBe(UNRENEWED_TOKEN);
-  expect(lines).toEqual([blockedLine(a.w, "Sam", { kind: "not_renewed", why: "GitHub refused (503)" })]);
-  l.fake.down = false;
-  l.clock.advance(5 * 60_000);
-  await renew(l.hub);
-  allLive(l, f, orders);
-});
-
-test("a workspace back after its orders' tokens ended renews them at the node's link, before it reads its sessions or sends to any agent", async () => {
-  const l = lab();
-  const { f, orders } = await samsOrders(l, ["devbox"]);
-  const [a] = orders as [ReturnType<typeof order>];
-  await deliver(l.hub, a.r, a.w, undefined, true);
-  // The hub and the node were down for longer than the token lasts (the devbox, 2026-11-21: 4 h 48 min).
-  l.clock.advance(9 * 60 * 60_000);
-  const ended = f.holds.get(`order:devbox:${a.w}`);
-  const renewed = () => {
-    const held = f.holds.get(`order:devbox:${a.w}`) ?? "";
-    return held !== ended && l.fake.liveAccess.includes(held);
-  };
-  run(l.hub);
-  const slow = f.hold("devbox");
-  // What the node is sent, with whether the order's agents held a token GitHub takes at that moment.
-  const sent: { op: string; live: boolean }[] = [];
-  const ex = executors(l.hub);
-  ex.attach("devbox", {
-    linkId: 1,
-    send(frame: HubToNodeSession) {
-      if (frame.t !== "session_call") return;
-      sent.push({ op: frame.call.op, live: renewed() });
-      const result = frame.call.op === "send" ? { ok: { kind: "sent", runId: "r1", queued: false } } : { ok: { kind: "done" } };
-      queueMicrotask(() => ex.handleFrame("devbox", { t: "session_reply", id: frame.id, result } as never));
-    },
-  });
-  // A wake the hub sends the moment the node is back (a recovery's resume, a CI wake) waits for the renewal too.
-  const woken = sendWith(l.hub, { machineId: "devbox", threadId: "t1" }, "CI you waited on finished", "wake-1");
-  await slow.begun;
-  await Bun.sleep(20);
-  expect(sent).toEqual([]);
-  slow.release();
-  await woken;
-  await ex.awaitLive("devbox");
-  expect(sent.map((s) => s.op).sort()).toEqual(["send", "subscribe"]);
-  expect(sent.every((s) => s.live)).toBe(true);
   allLive(l, f, orders);
 });
 

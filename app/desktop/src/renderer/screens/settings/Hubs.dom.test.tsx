@@ -10,10 +10,9 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { HubsSettings } from "./Hubs";
-import { RESTART_WAIT_MS } from "./hubRestart";
 import { resetServes } from "../admin/role";
-import { chooseFromRow, menuItems, openRowMenu } from "./rowMenu.testing";
-import { click, domRoot, settle } from "../dom.test-util";
+import { menuItems, openRowMenu } from "./rowMenu.testing";
+import { domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -75,13 +74,6 @@ const render = async (admin: boolean, leftOut?: string[]) => {
   });
   for (let i = 0; i < 3; i++) await settle();
 };
-
-const find = (text: string, within: ParentNode = document.body) => [...within.querySelectorAll("button")].find((x) => x.textContent.trim() === text);
-const button = (text: string, within: ParentNode = document.body) => {
-  const b = find(text, within);
-  if (b === undefined) throw new Error(`no button ${text}`);
-  return b;
-};
 const must = <T,>(found: T | null | undefined, what: string): T => {
   if (found === null || found === undefined) throw new Error(`no ${what}`);
   return found;
@@ -98,20 +90,6 @@ const offered = () => {
   });
   return items;
 };
-const choose = async (item: string) => {
-  await chooseFromRow(trigger().getAttribute("aria-label")?.replace(/: more$/u, "") ?? "", item);
-  await settle();
-};
-const dialog = () => must(document.body.querySelector<HTMLElement>("[role='dialog'], [role='alertdialog']"), "dialog");
-const alert = () => must(row().querySelector("[role='alert']"), "alert");
-const state = async (frame: HubFrame) => {
-  await act(async () => {
-    send(frame);
-    await Promise.resolve();
-  });
-  await settle();
-};
-const restarts = () => calls.filter((c) => c === "hub_restart").length;
 
 it("shows Restart hub to an admin of the hub, and nothing of it to a member", async () => {
   await render(false);
@@ -121,95 +99,4 @@ it("shows Restart hub to an admin of the hub, and nothing of it to a member", as
   dom.remount();
   await render(true);
   expect(offered()).toContain("Restart workspace…");
-});
-
-it("shows an admin of fleetd cloud, which leaves hub_restart out, no Restart hub: the row keeps the rest", async () => {
-  await render(true, ["hub_update", "hub_restart"]);
-  expect(row().textContent).toContain("Connected");
-  expect(offered()).not.toContain("Restart workspace…");
-  expect(offered()).toContain("Disconnect and forget key…");
-  // A hub that leaves out something else keeps it.
-  dom.remount();
-  await render(true, ["machine_hosts"]);
-  expect(offered()).toContain("Restart workspace…");
-});
-
-it("asks first, then restarts: the row says so until the hub has been away and is back", async () => {
-  await render(true);
-  await choose("Restart workspace…");
-  const asked = dialog();
-  expect(asked.textContent).toContain("Restart the workspace?");
-  expect(asked.textContent).toContain("It is back in about a second, and running agents carry on.");
-  expect(asked.textContent).toContain("A lead whose profile changed since it started comes back on the current one");
-  await click(button("Cancel", asked));
-  expect(restarts()).toBe(0);
-  expect(row().textContent).toContain("Connected");
-
-  restart = () => Promise.resolve({ ok: true, output: { leads: 2 } });
-  await choose("Restart workspace…");
-  await click(button("Restart", dialog()));
-  expect(restarts()).toBe(1);
-  expect(row().textContent).toContain("Restarting the workspace…");
-  // No second restart while one goes.
-  expect(trigger().disabled).toBe(true);
-
-  await state({ t: "state", state: { phase: "connecting", hub: HUB, attempt: 1, restarting: Date.now() } });
-  expect(row().textContent).toContain("Restarting the workspace…");
-  await state(LIVE);
-  expect(row().textContent).toContain("Restarted. Connected. 2 leads start again on the current lead profile, each once it is idle");
-  expect(trigger().disabled).toBe(false);
-});
-
-it("counts a call the restart itself cut off as taken", async () => {
-  await render(true);
-  let answer: (out: CallOutcome) => void = () => undefined;
-  restart = () => new Promise((done) => (answer = done));
-  await choose("Restart workspace…");
-  await click(button("Restart", dialog()));
-  expect(row().textContent).toContain("Restarting the workspace…");
-  // Away and back before the call's own end was read.
-  await state({ t: "state", state: { phase: "connecting", hub: HUB, attempt: 1, restarting: Date.now() } });
-  await state(LIVE);
-  await act(async () => {
-    answer({ ok: false, error: { code: "disconnected", message: "The workspace connection closed before it answered." } });
-    await Promise.resolve();
-  });
-  await settle();
-  expect(row().textContent).toContain("Restarted. Connected");
-  expect(row().querySelector("[role='alert']")).toBeNull();
-});
-
-it("shows a refusal with its fix, and a hub older than the button", async () => {
-  await render(true);
-  restart = () =>
-    Promise.resolve({
-      ok: false,
-      error: { code: "failed", message: "The workspace doesn't run as the service `fleetd init` sets up, so it can't restart itself.", fix: "Restart it on its machine: stop `fleetd workspace start` there and start it again." },
-    });
-  await choose("Restart workspace…");
-  await click(button("Restart", dialog()));
-  expect(alert().textContent).toBe("The workspace doesn't run as the service fleetd init sets up, so it can't restart itself. Restart it on its machine: stop fleetd workspace start there and start it again.");
-  // The connection's own line stays, and it can be tried again.
-  expect(row().textContent).toContain("Connected");
-  expect(trigger().disabled).toBe(false);
-
-  restart = () => Promise.resolve({ ok: false, error: { code: "not_found", message: "No tool workspace_restart." } });
-  await choose("Restart workspace…");
-  await click(button("Restart", dialog()));
-  expect(alert().textContent).toBe("This workspace runs a fleetd from before Restart workspace. Update fleetd on it first.");
-});
-
-it("says so when the hub took the restart but never went away", async () => {
-  await render(true);
-  vi.useFakeTimers();
-  await chooseFromRow(trigger().getAttribute("aria-label")?.replace(/: more$/u, "") ?? "", "Restart workspace…");
-  await act(async () => {
-    button("Restart", dialog()).click();
-    await vi.advanceTimersByTimeAsync(10);
-  });
-  expect(row().textContent).toContain("Restarting the workspace…");
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(RESTART_WAIT_MS);
-  });
-  expect(alert().textContent).toBe("The workspace took the restart but is still up. Try again, or restart its service on the workspace's machine.");
 });

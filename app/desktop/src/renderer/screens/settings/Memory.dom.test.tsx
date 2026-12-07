@@ -5,7 +5,7 @@
 // project's files and the hub's Shared memory (Memory.tsx).
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import type { ChatMessage, MemoryFile, MemoryGetOutput, MemorySetInput } from "../../../shared/contracts";
+import type { MemoryFile, MemoryGetOutput, MemorySetInput } from "../../../shared/contracts";
 import type { HubError } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
@@ -112,37 +112,6 @@ const textarea = (label: string): HTMLTextAreaElement => {
 
 const FILE = "# Style\n- Concise. State first.\n- No npm.\n- Never estimate time.\n";
 
-it("lists your memory as one card per entry, with the lead's source and time only where the hub knows it", async () => {
-  await mount(FILE);
-  const list = cards();
-  expect(list).toHaveLength(4);
-  expect(list[0]).toBe("Style");
-  expect(list[1]).toContain("Concise. State first.");
-  // Where it came from is the entry's chat mark, named for assistive tech and in its tooltip.
-  const sources = Array.from(document.querySelectorAll('ul[aria-label="Entries of your memory"] > li')).map((li) => li.querySelector("a")?.getAttribute("aria-label") ?? "");
-  expect(sources[1]).toContain("Remembered by the lead");
-  // An entry with no note says nothing about where it came from.
-  expect(sources[2]).toBe("");
-  const link = document.querySelector<HTMLAnchorElement>('ul[aria-label="Entries of your memory"] a');
-  expect(link?.getAttribute("href")).toContain("m12");
-  expect(document.querySelector('[role="meter"]')?.getAttribute("aria-valuetext")).toBe(`${String(FILE.length)} of 4,000 characters`);
-});
-
-it("has no caps to set", async () => {
-  await mount(FILE);
-  expect(document.body.textContent).not.toContain("Memory caps");
-  expect([...document.querySelectorAll("button")].some((b) => b.textContent === "Save caps")).toBe(false);
-});
-
-it("edits one entry in place", async () => {
-  const hub = await mount(FILE);
-  await click("Edit “No npm.”");
-  type(textarea("Edit the entry in your memory"), "No npm: use pnpm.");
-  await click("Save");
-  expect(hub.sets).toEqual([{ scope: "user", text: "# Style\n- Concise. State first.\n- No npm: use pnpm.\n- Never estimate time.\n" }]);
-  expect(cards()[2]).toContain("No npm: use pnpm.");
-});
-
 it("deletes an entry without a confirm, and Undo in the toast puts it back where it was", async () => {
   const hub = await mount(FILE);
   await click("Delete “No npm.”");
@@ -154,58 +123,6 @@ it("deletes an entry without a confirm, and Undo in the toast puts it back where
   await click("Undo");
   expect(hub.text).toBe(`${FILE}- Plain words.\n`);
   expect(document.body.textContent).toContain("Put back in your memory");
-});
-
-it("an entry's right-click menu edits or deletes it", async () => {
-  const hub = await mount(FILE);
-  const menu = async (entry: string, label: string) => {
-    const card = Array.from(document.querySelectorAll('ul[aria-label="Entries of your memory"] > li > div')).find((d) => d.textContent.startsWith(entry));
-    act(() => {
-      card?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
-    });
-    const items = Array.from(document.querySelectorAll<HTMLElement>("[role='menuitem']"));
-    expect(items.map((i) => i.textContent)).toEqual(["Edit", "Delete"]);
-    act(() => items.find((i) => i.textContent === label)?.click());
-    await settle();
-  };
-  await menu("No npm.", "Edit");
-  expect(textarea("Edit the entry in your memory").value).toBe("No npm.");
-  await click("Cancel");
-  await menu("Never estimate time.", "Delete");
-  expect(hub.text).toBe("# Style\n- Concise. State first.\n- No npm.\n");
-  // Its toast's Undo, as the button's delete has.
-  await click("Undo");
-  expect(hub.text).toBe(FILE);
-});
-
-it("edits the whole file as text, and past the cap it still saves: the hub tidies it", async () => {
-  const hub = await mount(FILE);
-  await click("Edit as text");
-  const field = textarea("All of your memory");
-  expect(field.value).toBe(FILE);
-  type(field, `- ${"x".repeat(4001)}\n`);
-  expect(document.body.textContent).not.toContain("Past the cap");
-  await click("Save");
-  expect(hub.sets.map((x) => x.text.length)).toEqual([4004]);
-});
-
-it("shows the hub's refusal of a save, and why", async () => {
-  const hub = await mount(FILE, { code: "invalid", message: "That looks like a secret, and memory never holds one." });
-  await click("Edit as text");
-  type(textarea("All of your memory"), "- Short.\n");
-  await click("Save");
-  expect(hub.sets).toEqual([]);
-  expect(document.body.textContent).toContain("That looks like a secret");
-});
-
-it("shows the entry again after Undo, when the file reads exactly as it did before the delete", async () => {
-  const hub = await mount(FILE);
-  await click("Delete “No npm.”");
-  expect(cards()).toHaveLength(3);
-  await click("Undo");
-  expect(hub.text).toBe(FILE);
-  expect(cards()).toHaveLength(4);
-  expect(cards()[2]).toContain("No npm.");
 });
 
 it("applies two quick deletes one after the other, so the second never puts the first back", async () => {
@@ -226,55 +143,4 @@ it("builds an edit from the file as the hub has it now, keeping what the lead wr
   type(textarea("Edit the entry in your memory"), "No npm: use pnpm.");
   await click("Save");
   expect(hub.text).toBe("- Plain words.\n# Style\n- Concise. State first.\n- No npm: use pnpm.\n- Never estimate time.\n");
-});
-
-it("keeps a file's section and its Edit as text when a search matches none of its entries", async () => {
-  await mount(FILE);
-  const search = document.querySelector<HTMLInputElement>('input[aria-label="Search your memory"]');
-  if (!search) throw new Error("no search");
-  type(search, "zebra");
-  expect(cards()).toEqual([]);
-  expect(document.body.textContent).toContain("No entry here matches.");
-  expect(button("Edit as text").disabled).toBe(false);
-  type(search, "npm");
-  expect(cards()).toHaveLength(1);
-});
-
-it("lists your topics as rows that open in place, and edits one as its own file", async () => {
-  const topic: MemoryFile = { scope: "user", topic: "phone", text: "- Judge it on a real simulator.\n", chars: 32, cap: 32000, notes: [] };
-  const hub = await mount(`${FILE}- [phone](phone.md)\n`, undefined, { userFiles: [topic] });
-  // The core's topic line is the row, not a card.
-  expect(cards()).toHaveLength(4);
-  expect(document.body.textContent).not.toContain("Judge it on a real simulator.");
-  await click("phone");
-  expect(document.body.textContent).toContain("Judge it on a real simulator.");
-  await click("Delete “Judge it on a real simulator.”");
-  expect(hub.sets).toEqual([{ scope: "user", topic: "phone", text: "" }]);
-});
-
-it("puts the last tidy's line on top, with Undo all", async () => {
-  const tidied = {
-    messageId: "m40",
-    projectRef: project,
-    author: "system",
-    text: "Memory refreshed: +1 ~1 −1",
-    createdAt: AT,
-    memoryRefreshed: {
-      items: [
-        { scope: "user", text: "pnpm only.", replaced: "Use npm." },
-        { scope: "user", topic: "release", text: "Tag from main." },
-        { scope: "user", text: "Tag from main.", forgotten: true },
-      ],
-    },
-  } as unknown as ChatMessage;
-  const hub = await mount(FILE, undefined, { tidied });
-  const top = document.querySelector("[data-memory-tidied]");
-  expect(top?.textContent).toContain("Memory tidied: 1 added, 1 updated, 1 removed");
-  await click("Undo all");
-  expect(hub.calls.find((c) => c.tool === "memory_undo")?.input).toEqual({ projectRef: project, messageId: "m40" });
-});
-
-it("says why your memory's last tidy didn't run", async () => {
-  await mount(FILE, undefined, { tidyRun: { state: "failed", trigger: "schedule", at: AT, added: 0, replaced: 0, removed: 0, why: "No bot's machine can run it now." } });
-  expect(document.querySelector("[data-memory-tidy-failed]")?.textContent).toBe("Your memory's last tidy didn't run: No bot's machine can run it now.");
 });

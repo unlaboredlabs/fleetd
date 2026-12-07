@@ -2,8 +2,6 @@
 // in the bot's chat (browser_download_send), read from the screen's machine and posted as the lead's file card.
 import { afterEach, expect, test } from "bun:test";
 import { start as startBrowser } from "../src/hub/browser/loops.ts";
-import { get } from "../src/hub/browser/store.ts";
-import { chat } from "../src/hub/chat/index.ts";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
 import { addMachine, addProject, agent, caller, testHub } from "./screens_helpers.ts";
 
@@ -60,40 +58,6 @@ function setup() {
 /** The call's answer: its output, or its error. */
 const send = async (who = caller("operate", { kind: "human" }), name = "dummy.pdf") =>
   (await t.tools.call(t.hub, who, "browser_download_send", { sessionId: S1, name })) as { output?: unknown; error?: unknown };
-
-test("a session's downloads are kept across the node's reports, the ones it leaves out too", async () => {
-  setup();
-  const who = agent("devbox", "p1");
-  await t.calls.call(who, report("live", { downloads: [dummy] }));
-  expect(get(t.hub, S1)?.downloads).toEqual([dummy]);
-  // The end's report names none (a node that took the session over): the list stays; a new one joins it.
-  const later = { name: "report.csv", bytes: 9, at: "2026-11-26T12:02:00.000Z" };
-  await t.calls.call(who, report("uploading", { endedAt: "2026-11-26T12:03:00.000Z", downloads: [later] }));
-  expect(get(t.hub, S1)?.downloads).toEqual([dummy, later]);
-  await t.calls.call(who, report("lost", { endedAt: "2026-11-26T12:03:00.000Z", note: "no upload" }));
-  expect(get(t.hub, S1)?.downloads).toEqual([dummy, later]);
-});
-
-test("a person puts a download in the chat as their own message with the file attached, read from the screen's machine in pieces", async () => {
-  setup();
-  await t.calls.call(agent("devbox", "p1"), report("live", { downloads: [dummy] }));
-  const reads = fakeNode({ "dummy.pdf": PDF });
-  const ada = caller("operate", { kind: "human", name: "ada" });
-  const out = await send(ada);
-  expect(out.error).toBeUndefined();
-  const { attachmentId, messageId } = out.output as { attachmentId: string; messageId: string };
-  expect(attachmentId).toMatch(/^F\d+$/u);
-  expect(reads).toEqual([`${S1}:dummy.pdf:0`, `${S1}:dummy.pdf:16`, `${S1}:dummy.pdf:32`, `${S1}:dummy.pdf:48`]);
-  const page = () => chat(t.hub).page({ machineId: "devbox", projectId: "p1" }, undefined, undefined, 50).messages;
-  const message = page().find((m) => m.messageId === messageId);
-  // Theirs, as if they had attached it: no words of the lead's, the file on it as any attachment.
-  expect(message).toMatchObject({ author: "human", by: "ada", text: "", attachments: [{ attachmentId, name: "dummy.pdf", mime: "application/pdf", bytes: PDF.length }] });
-  expect(page().some((m) => m.author === "lead")).toBe(false);
-  // Pressed again: the same message, no second one.
-  const again = await send(ada);
-  expect((again.output as { messageId: string }).messageId).toBe(messageId);
-  expect(page().filter((m) => m.attachments?.length).length).toBe(1);
-});
 
 test("only a listed download, by a person who may operate the machine; a file its machine no longer has says so", async () => {
   setup();

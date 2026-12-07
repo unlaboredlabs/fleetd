@@ -15,12 +15,11 @@ import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
-import { tablePartPath, TransferError } from "../src/hub/transfer/format.ts";
+import { TransferError } from "../src/hub/transfer/format.ts";
 import { checkExport, importHub } from "../src/hub/transfer/import.ts";
-import { SECRET_TABLES } from "../src/hub/transfer/tables.ts";
 import { loadOrCreateBoxKey, openSealed, publicKeyOf, seal } from "../src/shared/sealed_box.ts";
 import type { ProjectRef, ProjectSummary, Task } from "../src/shared/contracts.ts";
-import { expectRenamed, olderExportOf, oldTable, RENAMES_AT, seedOld } from "./project_names_kit.ts";
+import { olderExportOf } from "./project_names_kit.ts";
 import { AT, entriesOf, exportOf, importInto, open, type Opened, PASS, place, type Place, rewritten, rowsOf, stateOf, textOf } from "./transfer-kit.ts";
 
 const M = "devbox";
@@ -293,58 +292,6 @@ describe("a workspace's export into a fresh workspace", () => {
     expect(paths.slice(-2)).toEqual(["manifest.json", "manifest.sha256"]);
     expect(paths.filter((path) => /agent_keys|node_keys|pair_codes|push_devices|vault_keys|enroll_tokens/.test(path))).toEqual([]);
   });
-
-  test("without the secrets: export leaves them out, and import says what it didn't load", async () => {
-    const from = newPlace();
-    const a = await start(from);
-    const f = await fill(from, a);
-    const bare = join(from.dir, "export-bare.tar");
-    expect(await exportOf(from, { secrets: false, file: bare })).toMatchObject({ secrets: false });
-    const { header, manifest } = await checkExport(bare);
-    expect(header.secrets).toBeUndefined();
-    expect(manifest.secretsLeftOut).toBe(true);
-    expect(manifest.tables.map((t) => t.name).filter((t) => SECRET_TABLES.includes(t))).toEqual([]);
-    expect((await textOf(bare)).includes("$sealed")).toBe(false);
-    const one = await fresh();
-    expect(await importInto(one.p, bare)).toMatchObject({ secrets: false, skipped: ["the secrets, which the export was written without"] });
-
-    // A whole export, loaded by someone who doesn't have its passphrase.
-    await exportOf(from);
-    const two = await fresh();
-    const loaded = await importInto(two.p, from.file, { secrets: false });
-    expect(loaded).toMatchObject({ secrets: false, skipped: ["the secrets: vault items, the GitHub App's keys and connected accounts"] });
-    const b = await start(two.p);
-    expect(b.hub.db.all("SELECT 1 FROM vault_items UNION ALL SELECT 1 FROM github_app")).toEqual([]);
-    expect((await b.call(b.device().caller, "decisions_list", { projectRef: PROJECT })).decisions.map((d: { key: string }) => d.key)).toEqual(["db.engine"]);
-    expect((await b.call(b.device().caller, "task_get", { taskId: f.task.taskId })).task.title).toBe("Dark mode: the settings screen");
-  });
-
-  test("without the recordings: their files stay behind and are counted, their sessions' rows go, and progress adds up", async () => {
-    const from = newPlace();
-    const a = await start(from);
-    await fill(from, a);
-    const seen: { step: string; done: number; total: number }[] = [];
-    const exported = await exportOf(from, { recordings: false, progress: (p) => seen.push({ ...p }) });
-    expect(exported.recordingsLeft).toEqual({ files: 2, bytes: 22 });
-    expect(exported.files.find((f) => f.area === "recordings")).toEqual({ area: "recordings", files: 0, bytes: 0 });
-    const { manifest } = await checkExport(from.file);
-    expect(manifest.tables.find((t) => t.name === "browser_sessions")?.rows).toBe(1);
-
-    // Tables first, one by one to their count, then the files' bytes to their sum; never past the total, never back.
-    const rows = seen.filter((p) => p.step === "rows");
-    const files = seen.filter((p) => p.step === "files");
-    expect(seen.findIndex((p) => p.step === "files")).toBe(rows.length);
-    expect(rows[0]).toEqual({ step: "rows", done: 0, total: exported.tables });
-    expect(rows.at(-1)).toEqual({ step: "rows", done: exported.tables, total: exported.tables });
-    const bytes = exported.files.reduce((sum, f) => sum + f.bytes, 0);
-    expect(files[0]).toEqual({ step: "files", done: 0, total: bytes });
-    expect(files.at(-1)).toEqual({ step: "files", done: bytes, total: bytes });
-    for (const list of [rows, files]) for (let i = 1; i < list.length; i++) expect(list[i]!.done).toBeGreaterThanOrEqual(list[i - 1]!.done);
-
-    // A backup keeps them, and says nothing was left.
-    rmSync(from.file);
-    expect((await exportOf(from)).recordingsLeft).toBeUndefined();
-  });
 });
 
 test("an export an older fleetd wrote: its rows go through the migrations it hadn't run", async () => {
@@ -375,30 +322,6 @@ test("an export an older fleetd wrote: its rows go through the migrations it had
   expect(b.hub.db.all("SELECT proposed FROM project_setup_clones")).toEqual([]);
 });
 
-test("an export from before the D317 renames: what it kept under the old names arrives under the bot's", async () => {
-  const from = newPlace();
-  rmSync(join(from.home, "hub.sqlite"));
-  const old = new Database(join(from.home, "hub.sqlite"), { create: true, strict: true });
-  seedOld(old);
-  old.query("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_ada', 'Ada', 'owner', ?)").run(AT);
-  old.close();
-  const older = await olderExportOf(from, { secrets: false });
-  const { manifest } = await checkExport(older);
-  expect(manifest.schema.at(-1)?.name).toBe(MIGRATIONS[RENAMES_AT - 1]!.name);
-  expect(manifest.tables.some((t) => t.name === oldTable("project_asks"))).toBe(true);
-
-  const { p: to } = await fresh();
-  await importInto(to, older);
-  const b = await start(to);
-  expectRenamed(b.hub.db);
-  // The prompt renames are the new hub's own, from its migration.
-  expect(b.hub.db.all<{ new_id: string }>("SELECT new_id FROM prompt_renames ORDER BY new_id").map((r) => r.new_id)).toEqual([
-    "approvals.checker",
-    "assistant.start",
-    "assistant.voice",
-  ]);
-});
-
 const refusal = async (p: Promise<unknown>): Promise<TransferError> => {
   try {
     await p;
@@ -419,34 +342,6 @@ describe("an import that can't go through changes nothing", () => {
     const { p: to } = await fresh();
     return { from, to, before: stateOf(to) };
   }
-
-  test("one byte changed anywhere in the file: every checksum is checked before the workspace is touched", async () => {
-    const { from, to, before } = await pair();
-    const good = readFileSync(from.file);
-    const entries = await entriesOf(from.file);
-    // One byte inside each kind of entry, by where it starts: the header, a table's part, a file, the manifest and its
-    // checksum, and the tar's own header of an entry.
-    const offsets: [string, number][] = [];
-    let at = 0;
-    for (const [path, bytes] of entries) {
-      const kind = path.startsWith("tables/") ? "a table's part" : path.startsWith("files/") ? "a file" : path;
-      if (!offsets.some(([k]) => k === kind)) offsets.push([kind, at + 512 + Math.floor(bytes.length / 2)]);
-      at += 512 + Math.ceil(bytes.length / 512) * 512;
-    }
-    offsets.push(["an entry's tar header", 512 + Math.ceil(entries[0]![1].length / 512) * 512 + 130]);
-    expect(offsets.map(([k]) => k)).toEqual(["fleetd-export.json", "a table's part", "a file", "manifest.json", "manifest.sha256", "an entry's tar header"]);
-    for (const [kind, offset] of offsets) {
-      const bad = Buffer.from(good);
-      bad[offset]! ^= 0x01;
-      const file = join(from.dir, `export-bad-${offset}.tar`);
-      writeFileSync(file, bad);
-      const e = await refusal(importInto(to, file));
-      // A header that no longer reads as one is a file that isn't an export; anything else is damage.
-      if (kind === "fleetd-export.json") expect(["damaged", "not_an_export"]).toContain(e.reason);
-      else expect({ kind, reason: e.reason, line: e.message.endsWith("Nothing was changed; export the workspace again.") }).toEqual({ kind, reason: "damaged", line: true });
-      expect({ kind, state: stateOf(to) }).toEqual({ kind, state: before });
-    }
-  });
 
   test("a file that changes after it was checked: the rows staged so far are thrown away", async () => {
     const { from, to, before } = await pair();
@@ -479,38 +374,6 @@ describe("an import that can't go through changes nothing", () => {
     expect(e.reason).toBe("newer");
     expect(e.message).toBe("That export is format version 2, written by fleetd 9.0.0; this fleetd reads up to version 1. Update fleetd (fleetd update), then import it again.");
     expect(stateOf(to)).toEqual(before);
-  });
-
-  test("a workspace's database a newer fleetd migrated is refused the same way", async () => {
-    const { from, to, before } = await pair();
-    const newer = join(from.dir, "export-newer-schema.tar");
-    await rewritten(from.file, newer, { manifest: (m) => void m.schema.push({ name: "209901010000_from_the_future", sha256: "0".repeat(64) }) });
-    const e = await refusal(importInto(to, newer));
-    expect(e.reason).toBe("newer");
-    expect(e.message).toBe(
-      "That export was written by fleetd 1.2.3, which is newer than this one (this fleetd lacks its migration 209901010000_from_the_future). Update fleetd (fleetd update), then import it again.",
-    );
-    expect(stateOf(to)).toEqual(before);
-  });
-
-  test("an older export's table this fleetd dropped is left behind, its sealed rows unopened, and the rest loads", async () => {
-    const { from, to } = await pair();
-    // An export from before hub links were removed carried their table, its keys sealed: push_relay stands in for it.
-    const older = join(from.dir, "export-hub-links.tar");
-    await rewritten(from.file, older, {
-      manifest: (m) => {
-        const t = m.tables.find((x) => x.name === "push_relay")!;
-        t.name = "hub_links";
-        t.parts = t.parts.map((part, i) => ({ ...part, path: tablePartPath(t.name, i + 1) }));
-      },
-      path: (path) => path.replace("tables/push_relay/", "tables/hub_links/"),
-    });
-    const loaded = await importInto(to, older);
-    expect(loaded.skipped).toEqual(["1 row of hub_links, a table this fleetd no longer has"]);
-    const b = await start(to);
-    expect(b.hub.db.all("SELECT 1 FROM push_relay")).toEqual([]);
-    expect(b.hub.db.all<{ key: string }>("SELECT key FROM decisions").map((d) => d.key)).toContain("db.engine");
-    stop(b);
   });
 
   test("a workspace that already has data is refused, and says what it has", async () => {

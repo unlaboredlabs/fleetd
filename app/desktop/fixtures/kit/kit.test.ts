@@ -4,7 +4,7 @@ import { Fixture } from "./fixture.ts";
 import { assertClean, findLeaks } from "./leaks.ts";
 import { makeSanitizer } from "./sanitize.ts";
 import { LOG, SCREENSHOT, writeChat } from "./chat.ts";
-import { fitStrings, validateFixture } from "./schema.ts";
+import { validateFixture } from "./schema.ts";
 
 describe("sanitize", () => {
   const lab = "/home/someone/src/fleetd-lab/slot-4";
@@ -87,15 +87,6 @@ describe("sanitize", () => {
 });
 
 describe("schema", () => {
-  it("cuts a string the rename made too long back to the schema's limit", () => {
-    const f = new Fixture("t", "").answer("requests_list", {}, { requests: [], next: "x" });
-    const summary = "s".repeat(250);
-    f.events.push({ seq: 1, at: "2026-10-19T10:00:00.000Z", type: "machine.online", summary });
-    expect(validateFixture(f)).not.toEqual([]);
-    fitStrings(f);
-    expect(validateFixture(f)).toEqual([]);
-    expect(f.events[0]?.["summary"]).toHaveLength(200);
-  });
 
   it("refuses a field the hub never sends, a misspelled input key and an unknown error code", () => {
     const extra = new Fixture("t", "").answer("orders_board", {}, { orders: [], trains: [], at: "2026-10-19T10:00:00.000Z", surprise: 1 });

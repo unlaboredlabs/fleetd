@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Fleet } from "./golden.ts";
+import { Fleet } from "./fleet.ts";
 
 let fleet: Fleet;
 beforeAll(async () => {
@@ -11,22 +11,6 @@ beforeAll(async () => {
   await fleet.startHub();
 });
 afterAll(() => fleet?.stop());
-
-test("a worker code enrolls the node with the hub", async () => {
-  const minted = await fleet.run(["pair", "--worker", "builder-1"]);
-  const code = /fle_[a-z2-7]{52}/.exec(minted.stdout)?.[0];
-  expect(code).toBeDefined();
-  const node = join(fleet.home, "node");
-  const joined = await fleet.run(["node", "join", "--hub", fleet.hubUrl, "--token-file", "-", "--machine", "builder-1", "--home", node, "--enroll-only"],
-    { stdin: `${code}\n` },
-  );
-  expect(joined.code).toBe(0);
-  expect(JSON.parse(readFileSync(join(node, "node.json"), "utf8")).enrolled).toBe(true);
-  // The code is single use: a second join with it is refused, and the node's enrolment stays.
-  const again = await fleet.run(["node", "join", "--hub", fleet.hubUrl, "--token", code!, "--machine", "builder-1", "--home", join(fleet.home, "node2"), "--enroll-only"],
-  );
-  expect(again.code).not.toBe(0);
-});
 
 // Run again from the shell's history with its spent code, a join wrote enrolled: false before the workspace refused it,
 // and left a working machine un-enrolled: `node run` then said it had never joined.

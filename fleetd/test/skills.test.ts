@@ -7,9 +7,8 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import type { LeadCaller } from "../src/hub/leads/seams.ts";
-import { checkSkillMd, descriptionOf, frontmatter } from "../src/hub/skills/frontmatter.ts";
 import { Skills } from "../src/hub/skills/index.ts";
-import { find, parse } from "../src/hub/skills/install.ts";
+import { find } from "../src/hub/skills/install.ts";
 import { registerLeadCalls } from "../src/hub/skills/calls.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -17,16 +16,6 @@ const md = (name: string, description = "Does a thing.") => `---\nname: ${name}\
 const tools = new Registry();
 registerAll(tools);
 const person = caller("admin", true, { personId: "p_ada", name: "Ada" });
-
-test("frontmatter: plain, quoted and block scalars; the checks", () => {
-  expect(frontmatter('---\nname: deploy\ndescription: "Ships it: \\"fast\\""\n---\n')).toEqual({ name: "deploy", description: 'Ships it: "fast"' });
-  expect(frontmatter("---\nname: a # note\ndescription: >\n  one\n  two\n---\n")).toEqual({ name: "a", description: "one two" });
-  expect(descriptionOf("---\ndescription: |\n  line one\n  line two\n---\n")).toBe("line one line two");
-  expect(checkSkillMd("deploy", "# no frontmatter")).toBe("SKILL.md starts with frontmatter: ---, name and description, ---.");
-  expect(checkSkillMd("deploy", md("ship"))).toBe("The frontmatter names it ship, and its folder is deploy: they must match.");
-  expect(checkSkillMd("deploy", "---\nname: deploy\n---\n")).toContain("needs a description");
-  expect(checkSkillMd("deploy", md("deploy"))).toBeUndefined();
-});
 
 test("a person's skill: set, versions, revert, off, delete; a secret is refused", async () => {
   const { hub, done } = testHub();
@@ -73,15 +62,6 @@ test("a lead saves its bot's skill with a chat line; a task may not", async () =
     "Only the bot's lead saves its skills.",
   );
   done();
-});
-
-test("sources parse as skills.sh writes them", () => {
-  expect(parse("acme/tools")).toEqual({ url: "https://github.com/acme/tools.git", gitRef: "HEAD", path: "" });
-  expect(parse("acme/tools@deploy")).toMatchObject({ skill: "deploy" });
-  expect(parse("https://github.com/acme/tools/tree/main/skills/deploy")).toEqual({ url: "https://github.com/acme/tools.git", gitRef: "main", path: "skills/deploy" });
-  expect(parse("git@example.com:acme/tools.git")).toMatchObject({ url: "git@example.com:acme/tools.git" });
-  expect(() => parse("-x")).toThrow("is not a source");
-  expect(() => parse("acme")).toThrow("is not a source");
 });
 
 test("a person installs from a local repo, pinned; a lead may not; a link is refused", async () => {

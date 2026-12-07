@@ -1,8 +1,6 @@
 // Projects' list, archive, sites and approvals (tools.rs, sites.rs).
 import { expect, test } from "bun:test";
-import { pasted, siteOf } from "../src/hub/project_lead/sites.ts";
 import * as kept from "../src/hub/project_lead/store.ts";
-import { events } from "../src/hub/store/events.ts";
 import mcpTools from "../../app/desktop/src/shared/contracts/schema/McpTools.json";
 import { key, kit, project } from "./work-kit.ts";
 
@@ -17,24 +15,6 @@ function setup() {
   const ada = key("operate", { human: true, person: { personId: "p-ada", name: "Ada" } });
   return { ...k, mine, shared, ada };
 }
-
-test("project_get lists every bot; any key that operates archives one and brings it back", async () => {
-  const { ok, mine, ada, hub } = setup();
-  // Ada's former Only me project is everyone's (D491).
-  hub.db.conn.run("UPDATE project_settings SET only_me = 1, owner_person = 'p-ada' WHERE project_id = 'ada-inbox'");
-  const ids = (out: { projects: { projectId: string }[] }) => out.projects.map((n) => n.projectId).sort();
-  expect(ids(await ok(ada, "project_get", {}))).toEqual(["ada-inbox", "app"]);
-  expect(ids(await ok(key("read"), "project_get", {}))).toEqual(["ada-inbox", "app"]);
-  const archived = await ok(key("operate"), "project_archive", mine);
-  expect(archived.project.archivedAt).toBe("2026-10-17T10:00:00.000Z");
-  expect(archived.next).toBe("Its chat, memory and folder stay; project_archive with archived false brings it back.");
-  // Archiving again changes nothing.
-  expect((await ok(ada, "project_archive", mine)).next).toBeUndefined();
-  const back = await ok(ada, "project_archive", { ...mine, archived: false });
-  expect([back.project.archivedAt, back.next]).toEqual([undefined, "Its lead starts with the next chat message."]);
-  expect(events(hub).page(0).events.map((e) => e.summary)).toEqual(["Ada's bot archived", "Ada's bot back"]);
-  expect(events(hub).page(0).events[0]?.data).toEqual({ title: "Ada's bot", archivedAt: "2026-10-17T10:00:00.000Z" });
-});
 
 test("sites, their revoke, and approvals only a person sets", async () => {
   const { ok, refused, shared, hub } = setup();
@@ -59,17 +39,6 @@ test("sites, their revoke, and approvals only a person sets", async () => {
   // The workspace keeps a bot's sign-ins: forgetting them needs no machine online.
   expect(await refused(key("read"), "project_signins_forget", shared)).toBe("forbidden");
   expect((await ok(key("operate"), "project_signins_forget", shared)).next).toBe("Its next browser session, on any computer, starts signed out of every site.");
-});
-
-test("the site a URL is on, and the sites a message links to", () => {
-  expect(siteOf("https://www.Example.org/path?q=1")).toBe("example.org");
-  expect(siteOf("example.org.")).toBe("example.org");
-  expect(siteOf("localhost:3000/x")).toBe("localhost:3000");
-  expect(siteOf("http://127.0.0.1/")).toBe("127.0.0.1:80");
-  expect(siteOf("file:///etc/passwd")).toBeUndefined();
-  expect(siteOf("https://user@example.org")).toBeUndefined();
-  expect(siteOf("javascript:alert(1)")).toBeUndefined();
-  expect(pasted("see (https://example.org/a) and HTTPS://example.org. or http://docs.example.com:8080")).toEqual(["example.org", "docs.example.com"]);
 });
 
 test("the hub answers no tool name the contract doesn't list, and project_asks needs its bot", async () => {

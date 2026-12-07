@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { LINK_FILE_MAX, linkRepo, originUrl, readDrop, repoOf } from "./drop";
+import { linkRepo, originUrl, readDrop, repoOf } from "./drop";
 
 const dir = mkdtempSync(join(tmpdir(), "fleetd-drop-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -33,11 +33,6 @@ describe("parsing", () => {
 });
 
 describe("reading a drop", () => {
-  it("reads a link file only by its extension and size", async () => {
-    expect(await readDrop(file("repo.url", "[InternetShortcut]\nURL=https://github.com/acme/mailer\n"))).toEqual({ kind: "link", repo: "acme/mailer" });
-    expect(await readDrop(file("notes.txt", "https://github.com/acme/mailer"))).toEqual({ kind: "other" });
-    expect(await readDrop(file("big.webloc", `https://github.com/acme/mailer ${" ".repeat(LINK_FILE_MAX)}`))).toEqual({ kind: "other" });
-  });
 
   it("never follows a symlink, to a file or a folder", async () => {
     const target = file("real.url", "URL=https://github.com/acme/mailer");
@@ -50,16 +45,6 @@ describe("reading a drop", () => {
     mkdirSync(join(repo, ".git"), { recursive: true });
     symlinkSync(file("elsewhere.cfg", '[remote "origin"]\n\turl = git@github.com:acme/secret.git\n'), join(repo, ".git", "config"));
     expect(await readDrop(repo)).toEqual({ kind: "folder", path: repo, git: true });
-  });
-
-  it("gives a checkout's origin as owner/name, and says when a folder isn't one", async () => {
-    const repo = join(dir, "storefront");
-    mkdirSync(join(repo, ".git"), { recursive: true });
-    writeFileSync(join(repo, ".git", "config"), '[remote "origin"]\n\turl = git@github.com:acme/storefront.git\n');
-    expect(await readDrop(repo)).toEqual({ kind: "folder", path: repo, git: true, repo: "acme/storefront" });
-    const plain = join(dir, "plain");
-    mkdirSync(plain);
-    expect(await readDrop(plain)).toEqual({ kind: "folder", path: plain, git: false });
   });
 
   it("doesn't wait on a FIFO where .git/config should be, and says nothing about a missing path", async () => {

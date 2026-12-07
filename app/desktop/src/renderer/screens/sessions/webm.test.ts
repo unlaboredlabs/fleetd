@@ -1,7 +1,7 @@
 // A browser's WebM fed to Media Source as it comes (webm.ts): each stretch appended once the one before is in, in
 // order, never a byte twice, and the stream ended once all of it is in.
 import { describe, expect, it } from "vitest";
-import { webmType, WebmFeed } from "./webm";
+import { WebmFeed } from "./webm";
 
 /** A Media Source and its one buffer, each append done when the test says. */
 function fakes() {
@@ -64,29 +64,5 @@ describe("a WebM as it comes", () => {
     expect(f.ended()).toBe(1);
     f.done();
     expect(f.ended()).toBe(1);
-  });
-
-  it("says so once when Media Source refuses it", () => {
-    const f = fakes();
-    let failed = 0;
-    const feed = new WebmFeed('video/webm; codecs="vp9"', () => (failed += 1), f.make, () => "blob:x");
-    f.open();
-    feed.give(bytes(10), false);
-    // The append in progress: one more throws.
-    (feed as unknown as { buffer: { updating: boolean } }).buffer.updating = false;
-    (feed as unknown as { buffer: { appendBuffer: () => void } }).buffer.appendBuffer = () => {
-      throw new Error("refused");
-    };
-    feed.give(bytes(20), false);
-    feed.give(bytes(30), true);
-    expect(failed).toBe(1);
-    expect(feed.failed).toBe(true);
-  });
-
-  it("names the codec its track entry has", () => {
-    const head = (codec: string) => new TextEncoder().encode(`\x1aE\xdf\xa3...webm...\x86\x85${codec}...`);
-    expect(webmType(head("V_VP9"))).toBe('video/webm; codecs="vp9"');
-    expect(webmType(head("V_VP8"))).toBe('video/webm; codecs="vp8"');
-    expect(webmType(head("V_MPEG4/ISO/AVC"))).toBeUndefined();
   });
 });

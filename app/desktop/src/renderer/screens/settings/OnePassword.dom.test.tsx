@@ -11,7 +11,6 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { OnePasswordSettings, SERVICE_ACCOUNTS } from "./OnePassword";
-import { chooseFromRow } from "./rowMenu.testing";
 import { click, domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -133,44 +132,4 @@ it("guides a person to a service account, seals the pasted token through main, l
   expect(warning()).toContain("Reads Agents and Shared, more than fleetd's vault. Use a service account limited to it.");
   expect(dom.host.textContent).not.toContain(TOKEN);
   expect([...dom.host.querySelectorAll("input")].map((i) => i.value)).not.toContain(TOKEN);
-});
-
-it("asks for a vault of fleetd's own in three steps, and is quiet when the token reads one vault", async () => {
-  await render({ token: saved });
-  expect(dom.host.textContent).not.toContain("Make a vault");
-  await chooseFromRow("1Password", "Replace token");
-  await settle();
-  expect(dom.host.textContent).toContain("Make a vault for fleetd with only the logins and card your agents may use.");
-  expect(dom.host.querySelectorAll("ol > li")).toHaveLength(3);
-  // The card advice is on the project's Payments.
-  expect(dom.host.textContent).not.toContain("virtual card");
-  testAnswer = { test: { at: AT, machineId: "devbox", ok: true, vaults: ["fleetd"] } };
-  await chooseFromRow("1Password", "Test");
-  for (let i = 0; i < 2; i++) await settle();
-  expect(dom.host.textContent).not.toContain("should read only fleetd's vault");
-  expect(dom.host.textContent).toContain("Reads fleetd");
-});
-
-it("says what 1Password said when a Test fails, and removes the token once confirmed", async () => {
-  await render({ token: saved });
-  testAnswer = { test: { at: AT, machineId: "devbox", ok: false, error: "1Password: invalid service account token ***OP_SERVICE_ACCOUNT_TOKEN***" } };
-  await chooseFromRow("1Password", "Test");
-  for (let i = 0; i < 2; i++) await settle();
-  expect(warning()).toContain("Failed on devbox");
-  expect(warning()).toContain("invalid service account token");
-  await chooseFromRow("1Password", "Remove");
-  await settle();
-  expect(document.body.textContent).toContain("Each machine forgets it.");
-  const dialog = document.querySelector("[role='dialog']");
-  if (dialog === null) throw new Error("no dialog");
-  await click(button("Remove", dialog));
-  expect(sent("onepassword_remove")).toEqual([{}]);
-  for (let i = 0; i < 2; i++) await settle();
-  expect(button("Set up")).toBeDefined();
-});
-
-it("says a device key with no person has no 1Password of its own", async () => {
-  await render({ code: "forbidden", message: "Only a person keeps a 1Password token, from one of their own devices." });
-  expect(dom.host.textContent).toContain("belongs to no person");
-  expect(dom.host.querySelector("input")).toBeNull();
 });

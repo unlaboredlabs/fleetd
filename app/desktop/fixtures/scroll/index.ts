@@ -27,8 +27,6 @@ export const RESTART_AT_MS = 30_000;
 const RESTART_DOWN_MS = 1_500;
 /** scroll-drop's: once QA has opened the chat and scrolled up (settled at SETTLE_MS), long enough to see. */
 const SETTLE_MS = 3_000;
-const DROP_AT_MS = 9_000;
-const DROP_DOWN_MS = 3_000;
 /** An older page's answer time. */
 const OLDER_MS = 300;
 
@@ -201,7 +199,6 @@ export default defineGroup({
   fixtures: (base) => [
     busy(base("chat-long"), "scroll-busy", "A busy bot's long chat: pictures, image blocks and code in its history, older pages answering after 300 ms; new messages, edits and agents' lines arrive, and the workspace restarts at 30 s.", { arrive: true, restart: { at: RESTART_AT_MS, down: RESTART_DOWN_MS } }),
     busy(base("chat-long"), "scroll-still", "The busy chat's history alone: pictures, image blocks and code, older pages answering after 300 ms, nothing arriving.", { arrive: false }),
-    busy(base("chat-long"), "scroll-drop", "The busy chat's history; the link drops 9 s in and comes back 3 s later unable to resume, every read made again.", { arrive: false, restart: { at: DROP_AT_MS, down: DROP_DOWN_MS } }),
     opening(base("chat-long")),
   ],
 });

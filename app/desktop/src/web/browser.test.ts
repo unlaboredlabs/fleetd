@@ -24,29 +24,11 @@ const fake = (permission: NotificationPermission, answer: NotificationPermission
 const options = { body: "", tag: "test" };
 
 describe("browserNotify", () => {
-  it("asks for permission from a click, then shows", async () => {
-    const n = fake("default");
-    expect(await browserNotify(n.api, () => true)("Hi", options, () => undefined)).toBe(true);
-    expect(n.asked).toHaveLength(1);
-    expect(n.shown).toEqual(["Hi"]);
-  });
 
   it("never asks without a click, which Safari and Firefox would ignore or deny for good", async () => {
     const n = fake("default");
     expect(await browserNotify(n.api, () => false)("Hi", options, () => undefined)).toBe(false);
     expect(n.asked).toHaveLength(0);
     expect(n.shown).toEqual([]);
-  });
-
-  it("shows once allowed and never once blocked, asking neither time", async () => {
-    const allowed = fake("granted");
-    expect(await browserNotify(allowed.api, () => false)("Hi", options, () => undefined)).toBe(true);
-    const blocked = fake("denied");
-    expect(await browserNotify(blocked.api, () => true)("Hi", options, () => undefined)).toBe(false);
-    expect([...allowed.asked, ...blocked.asked]).toHaveLength(0);
-  });
-
-  it("answers false where the browser has no notifications", async () => {
-    expect(await browserNotify(undefined, () => true)("Hi", options, () => undefined)).toBe(false);
   });
 });

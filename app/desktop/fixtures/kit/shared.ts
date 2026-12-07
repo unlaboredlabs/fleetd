@@ -9,7 +9,7 @@ import { at } from "./ids.ts";
 import { isObject, type JsonObject, asText } from "./json.ts";
 import { arr, longText, manyAgents, manyPrompts, NODE_TOO_OLD } from "./stress.ts";
 import { explainLoss } from "../../src/main/hub/explain.ts";
-import { agentsAt, answerRows, commandApproval, LOG, SCREENSHOT, type Draft, firstProject, fromLines, liveStrip, migrated, type Ref, type SceneAgent, sceneStrip, secretRequest, statusRow, streamReply, writeChat } from "./chat.ts";
+import { agentsAt, answerRows, commandApproval, type Draft, firstProject, fromLines, liveStrip, migrated, type Ref, type SceneAgent, sceneStrip, secretRequest, statusRow, streamReply, writeChat } from "./chat.ts";
 import { longChat, QUESTION, STREAMING_REST, STREAMING_SO_FAR, TERSE } from "./chatText.ts";
 import { uuid } from "./ids.ts";
 import { LONG_TITLES, ofLength } from "./text.ts";
@@ -127,12 +127,6 @@ const chatFixtures = (copy: (name: SharedName, note: string) => Fixture): Array<
       );
       return streamReply(f, firstProject(f), STREAMING_REST);
     })(),
-    withChat(copy("chat-attachments", "A screenshot and a log file sent to the lead, and its reply."), [
-      ...fromLines(QUESTION),
-      { author: "human", text: "the receipt looks off on mobile, see screenshot + log", attachments: [SCREENSHOT, LOG] },
-      { author: "human", text: "", attachments: [SCREENSHOT] },
-      { author: "lead", text: "Got both. The date wraps under the total on narrow screens; a writer is fixing the layout." },
-    ]),
     // The agents beside each item work on what its chat asked for, so the panel and the strip fit the scene (the
     // site's approve and secret shots are these chats).
     scene(

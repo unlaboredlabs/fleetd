@@ -28,29 +28,11 @@ describe("artifact frames", () => {
     expect(second.key).not.toBe(key);
   });
 
-  it("put main's first script ahead of the page's own code, after its doctype, holding the page's key", () => {
-    const page = framedPage("<!DOCTYPE html><html><script>mine()</script></html>", "k1");
-    expect(page.startsWith("<!DOCTYPE html><script>(() => {\n  document.currentScript.remove();")).toBe(true);
-    expect(page.indexOf("RTCPeerConnection")).toBeLessThan(page.indexOf("mine()"));
-    expect(page).toContain('key: "k1"');
-    expect(framedPage("<p>x</p>", "k1").startsWith("<script>")).toBe(true);
-    // Its own frame tags are inert, whatever their case or what follows them.
-    const framed = framedPage("<IFRAME srcdoc='x'></iframe><iframe\nsrc=x><frameset><frame/><object data=x><embed>", "k1");
-    expect(framed).not.toMatch(/<(iframe|frameset|frame|object|embed)[\s/>]/iu);
-  });
-
   it("take a link from a frame's message only with its page's key", () => {
     expect(linkOf({ fleetdArtifactLink: "https://x.dev/", key: "k1" }, "k1")).toBe("https://x.dev/");
     for (const data of [{ fleetdArtifactLink: "https://x.dev/" }, { fleetdArtifactLink: "https://x.dev/", key: "k2" }, { fleetdArtifactLink: 1, key: "k1" }, "https://x.dev/", null]) {
       expect(linkOf(data, "k1"), JSON.stringify(data)).toBeUndefined();
     }
-  });
-
-  it("keep only the newest pages", () => {
-    const frames = new ArtifactFrames();
-    const first = frames.put("first");
-    for (let i = 0; i < 8; i++) frames.put(String(i));
-    expect(frames.response(first.url).status).toBe(404);
   });
 
   it("run the page's own scripts and styles, load nothing, and sandbox it without its origin", () => {

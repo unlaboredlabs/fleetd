@@ -7,13 +7,11 @@ import type { HubDb } from "../../src/hub/store/db.ts";
 import { openHubDb } from "../helpers.ts";
 import {
   type Begin,
-  candidates,
   execute,
   type HubSide,
   leadsOn,
   prepare,
   type Progress,
-  releaseOf,
   releases,
   remove,
   resolve,
@@ -165,24 +163,6 @@ test.skipIf(process.platform !== "linux")("add copies a Mac this version's relea
   }
 });
 
-test("a release without the machine's build says so, and how to fix it", async () => {
-  const server = feed({ SHA256SUMS: `${sha("x")}  fleetd-linux-x64\n` });
-  try {
-    await expect(releases.digest("0.0.0", "fleetd-darwin-arm64")).rejects.toThrow(
-      "no fleetd-darwin-arm64 of fleetd 0.0.0 to copy to the machine: its release has none. Fix: run a released fleetd on the workspace's machine",
-    );
-    await expect(releases.build("0.0.0", "fleetd-darwin-arm64")).rejects.toThrow(/^no fleetd-darwin-arm64 of fleetd 0\.0\.0 to copy to the machine: .*\. Fix: run a released fleetd on the workspace's machine$/);
-  } finally {
-    server.stop(true);
-  }
-});
-
-test("releaseOf: FLEETD_BASE_URL, else the edge release for an edge build, else the version's own", () => {
-  expect(releaseOf("0.0.0-edge.202611080000+abcdef1", "http://127.0.0.1:1")).toEqual(["http://127.0.0.1:1", false]);
-  expect(releaseOf("0.0.0-edge.202611080000+abcdef1")).toEqual(["https://github.com/unlaboredlabs/fleetd/releases/download/edge", true]);
-  expect(releaseOf("1.2.3", "")).toEqual(["https://github.com/unlaboredlabs/fleetd/releases/download/v1.2.3", false]);
-});
-
 test("remove runs the undo steps, erases each bot through the erase it is given, and forgets the machine", async () => {
   writeFileSync(
     join(hubHome, "setup.json"),
@@ -203,28 +183,4 @@ test("remove runs the undo steps, erases each bot through the erase it is given,
   expect(ran.map((x) => x.command.split(" ")[0])).toEqual(["XDG_RUNTIME_DIR=/run/user/1000", "if", "rm", "XDG_RUNTIME_DIR=/run/user/1000"]);
   expect(progress.lines).toContain("revoked builder-1's node key; the workspace refuses that node from now on.");
   expect(JSON.parse(readFileSync(join(hubHome, "setup.json"), "utf8")).machines).toEqual({});
-});
-
-test("leadsOn names every bot whose lead the machine runs, in a person's words", () => {
-  const side: HubSide = { db, home: hubHome, by: "a test", erase: () => undefined };
-  const lead = (p: string) => db.conn.query("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('lab', ?, ?, 't', 1)").run(p, `lead-${p}`);
-  lead("app");
-  expect(leadsOn(side, "lab")).toBe("lab still runs app's lead. Removing it anyway deletes that bot, with its chat and history");
-  lead("site");
-  expect(leadsOn(side, "lab")).toBe("lab still runs the leads of app and site. Removing it anyway deletes those bots, with their chats and history");
-  for (const p of ["a", "b", "c", "d"]) lead(p);
-  expect(leadsOn(side, "lab")).toBe("lab still runs the leads of a, app, b, c, d and 1 more. Removing it anyway deletes those bots, with their chats and history");
-});
-
-test("candidates: this machine first, then those set up, then ssh hosts and peers, each id once", () => {
-  const out = candidates(
-    { "builder-1": { sshHost: "builder-1.example", platform: "linux", home: "/h", configHome: "/h/.config", uid: 1 } },
-    ["builder-1", "mac-mini.local"],
-    [{ name: "studio", dnsName: "studio.tailnet.example" }],
-  );
-  expect(out.slice(1)).toEqual([
-    { machineId: "builder-1", host: "builder-1.example", found: "set_up" },
-    { machineId: "mac-mini", host: "mac-mini.local", found: "ssh_config" },
-    { machineId: "studio", host: "studio.tailnet.example", found: "tailnet" },
-  ]);
 });

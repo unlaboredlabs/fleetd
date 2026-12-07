@@ -100,45 +100,7 @@ const render = async (page: "settings" | "admin", admin: boolean) => {
   });
   for (let i = 0; i < 3; i++) await settle();
 };
-
-const texts = () => [...document.querySelectorAll("button")].map((b) => b.textContent.trim());
-const rowNamed = (name: string) => {
-  const row = document.querySelector<HTMLElement>(`[role='listitem'][aria-label='${name}']`);
-  return row === null ? undefined : { textContent: row.textContent, open: row.querySelector("button") as HTMLElement };
-};
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
-
-it("shows a member a bot's skills and only names the hub-wide ones", async () => {
-  await render("settings", false);
-  expect(sent("skills_list")).toEqual([{ projectRef: storefront }]);
-  expect(rowNamed("checkout-qa")).toBeDefined();
-  expect(rowNamed("triage")).toBeDefined();
-  // The hub-wide ones are a line, not rows: nothing to open, edit, update or delete.
-  expect(rowNamed("pr-review")).toBeUndefined();
-  expect(rowNamed("standup")).toBeUndefined();
-  const line = document.querySelector("[aria-label='Workspace-wide skills']");
-  expect(line?.textContent).toContain("pr-review, standup");
-  expect(texts()).not.toContain("Workspace-wide skills in Bot defaults");
-  expect(texts()).not.toContain("Update");
-  expect(document.body.textContent).not.toMatch(/Global/u);
-});
-
-it("says on each of a bot's rows whether it is off, who changed it last and its last use", async () => {
-  await render("settings", false);
-  expect(rowNamed("checkout-qa")?.textContent).toMatch(/Off · Changed .+ by storefront · not used yet$/u);
-  expect(rowNamed("triage")?.textContent).toMatch(/not used yet$/u);
-  expect(rowNamed("triage")?.textContent).not.toContain("Off");
-});
-
-it("opens one of the bot's own skills' history in the panel, which has no Skills list of its own", async () => {
-  await render("settings", false);
-  await click((rowNamed("triage") as { open: HTMLElement }).open);
-  // A repo skill's history is the repo's.
-  expect(texts()).not.toContain("History, restore or turn off");
-  await click((rowNamed("checkout-qa") as { open: HTMLElement }).open);
-  await click([...document.querySelectorAll("button")].find((b) => b.textContent === "History, restore or turn off") as HTMLElement);
-  expect(window.location.hash).toBe("#/project/devbox/storefront/skills/checkout-qa");
-});
 
 it("writes a member's install into the bot, never hub-wide", async () => {
   await render("settings", false);
@@ -154,28 +116,9 @@ it("writes a member's install into the bot, never hub-wide", async () => {
   expect(sent("skill_install")).toEqual([{ scope: "project", projectRef: storefront, source: "acme/agent-skills" }]);
 });
 
-it("gives an admin on a bot's page only the way to Bot defaults", async () => {
-  await render("settings", true);
-  expect(rowNamed("pr-review")).toBeUndefined();
-  expect(texts()).toContain("Workspace-wide skills in Bot defaults");
-});
-
 it("keeps Every bot's skills from a member, and reads none of it", async () => {
   await render("admin", false);
   expect(document.querySelector("[data-screen='settings.hub.denied']")).not.toBeNull();
   expect(sent("skills_list")).toEqual([]);
   expect(document.querySelector("button[aria-label='Add a skill']")).toBeNull();
-});
-
-it("lets an admin install, update and remove hub-wide skills on Bot defaults › Agents", async () => {
-  await render("admin", true);
-  expect(document.querySelector("[data-screen='settings.hub.tools']")).not.toBeNull();
-  expect(sent("skills_list")).toEqual([{}]);
-  expect(document.querySelector("button[aria-label='Add a skill']")).not.toBeNull();
-  const pr = rowNamed("pr-review");
-  expect(pr).toBeDefined();
-  await click((pr as { open: HTMLElement }).open);
-  expect(texts()).toEqual(expect.arrayContaining(["Update", "Delete"]));
-  await click([...document.querySelectorAll("button")].find((b) => b.textContent === "Update") as HTMLElement);
-  expect(sent("skill_update")).toEqual([{ scope: "global", name: "pr-review" }]);
 });

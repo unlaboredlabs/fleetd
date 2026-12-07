@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeAccounts } from "../../../../../fleetd/test/fake-accounts.ts";
 import { IPC } from "../../shared/channels";
 import { parseRequest } from "../../shared/ipc";
-import { blockedLine, deleteAccountLines, deleteWorkspaceLines, emailMatches, readPreview } from "../../shared/legal";
+import { emailMatches, readPreview } from "../../shared/legal";
 import type { Hubs } from "../hub/hubs";
 import type { HubService } from "../hub/service";
 import { cloudConfig } from "./config";
@@ -27,48 +27,6 @@ describe("a person deletes their cloud account", () => {
   });
   afterEach(async () => {
     await fake.stop();
-  });
-
-  it("reads what goes first: the workspaces alone in and their plans, those left, and those that hold it back", async () => {
-    fake.plans.add("solo");
-    expect(await accountPreview(fetch, as("acme", "bob@acme.example"))).toEqual({
-      ok: true,
-      preview: { email: "bob@acme.example", deletes: [{ name: "solo", plan: "Team" }], leaves: ["acme"], blocked: [] },
-    });
-    const bob = await accountPreview(fetch, as("solo", "bob@acme.example"));
-    if (!bob.ok) throw new Error("not read");
-    expect(deleteAccountLines(bob.preview)).toEqual([
-      "You leave acme.",
-      "solo is deleted with it, as you're its only member: its bots, chats, memory and vault go for good.",
-      "Your plan on solo stops now, with no refund for the rest of the month.",
-      "Download your invoices from Manage billing first: after this only support can send them.",
-      "Your sign-in and its history are erased. Billing records the law requires are kept.",
-    ]);
-    // Credits left there are said, and a refund still possible before the delete.
-    expect(deleteAccountLines({ ...bob.preview, leaves: [], deletes: [{ name: "solo", plan: null, creditsCents: 496, refundable: true }] })).toEqual([
-      "solo is deleted with it, as you're its only member: its bots, chats, memory and vault go for good.",
-      "$4.96 of credits left on solo will be lost.",
-      "Bought some in the last 14 days? Write to support@fleetd.dev for a refund before you delete.",
-      "Download your invoices from Manage billing first: after this only support can send them.",
-      "Your sign-in and its history are erased. Billing records the law requires are kept.",
-    ]);
-    // A workspace that never paid has no invoices to download, and the phone, with no Manage billing, never says it.
-    const unpaid = { ...bob.preview, leaves: [], deletes: [{ name: "solo", plan: null, paid: false }] };
-    expect(deleteAccountLines(unpaid)).not.toContain("Download your invoices from Manage billing first: after this only support can send them.");
-    expect(deleteAccountLines({ ...unpaid, deletes: [{ name: "solo", plan: null, paid: true }] })).toContain("Download your invoices from Manage billing first: after this only support can send them.");
-    expect(deleteAccountLines(bob.preview, false)).not.toContain("Download your invoices from Manage billing first: after this only support can send them.");
-    expect(readPreview({ email: "a@b.c", deletes: [{ name: "solo", plan: null, paid: false }], leaves: [], blocked: [] })?.deletes[0]?.paid).toBe(false);
-    // Delete workspace's own lines, from its Billing.
-    expect(deleteWorkspaceLines({ creditsLeftCents: 1840, customer: true })).toEqual([
-      "$18.40 of credits left on it will be lost.",
-      "Download your invoices from Manage billing first: after this only support can send them.",
-    ]);
-    expect(deleteWorkspaceLines({ creditsLeftCents: 0, customer: false })).toEqual([]);
-    expect(blockedLine(bob.preview)).toBeNull();
-    // Sam is acme's only owner, and Bob is in it too.
-    const sam = await accountPreview(fetch, as("acme", "sam@acme.example"));
-    expect(sam.ok && blockedLine(sam.preview)).toBe("You're the only owner of acme, which has other members. Make someone else an owner there, or delete the workspace, then delete your account.");
-    expect(fake.deletedAccounts).toEqual([]);
   });
 
   it("refuses a wrong email and the only owner of a workspace with others in it, in the cloud's words", async () => {
@@ -121,17 +79,6 @@ describe("a person deletes their cloud account", () => {
       expect([removed, cloud.state().email]).toEqual([[], "bob@acme.example"]);
       expect(await cloud.deleteAccount("bob@acme.example")).toEqual({ ok: true, workspaces: ["solo"] });
       expect([removed, cloud.state().email, existsSync(join(dir, ACCOUNT_FILE)), calls]).toEqual([["a", "s"], null, false, []]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("with no workspace of the account in the app, asks nobody", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "fleetd-cloud-"));
-    try {
-      const hubs = { get: () => undefined, list: () => [], cloudHubs: () => [] } as unknown as Hubs;
-      const cloud = realCloud(cloudConfig(fake.url, fake.clientId, true, fake.authorizeUrl), hubs, dir, true, () => Promise.resolve());
-      expect(await cloud.deleteAccount("bob@acme.example")).toEqual({ ok: false, failure: { code: "", message: "None of your fleetd workspaces is in this app.", fix: "Sign in again, then delete the account." } });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

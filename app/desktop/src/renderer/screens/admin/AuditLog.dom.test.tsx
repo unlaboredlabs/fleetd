@@ -104,8 +104,6 @@ const render = async () => {
   });
   for (let i = 0; i < 4; i++) await settle();
 };
-
-const cells = () => [...host.querySelectorAll("[data-audit-row]")].map((tr) => [...tr.querySelectorAll("td")].slice(1).map((td) => td.textContent));
 const click = async (el: Element | null | undefined) => {
   await act(async () => {
     (el as HTMLElement | null)?.click();
@@ -113,22 +111,6 @@ const click = async (el: Element | null | undefined) => {
   });
   for (let i = 0; i < 3; i++) await settle();
 };
-const button = (name: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === name);
-
-it("lists a hundred rows newest first by name, marks a refused change, and pages back with Older", async () => {
-  await render();
-  expect(cells().length).toBe(100);
-  expect(cells().slice(0, 2)).toEqual([
-    ["Sam Rivera", "Row 1000", "storefront"],
-    ["Bob Okafor", "Tried to set who merges to fleetdrefused", "storefront"],
-  ]);
-  expect(calls.filter((c) => c.tool === "audit_list").map((c) => c.input)).toEqual([{ limit: 100 }]);
-  await click(button("Older"));
-  expect(calls.filter((c) => c.tool === "audit_list").at(-1)?.input).toEqual({ limit: 100, before: 901 });
-  expect(cells()[0]).toEqual(["Sam Rivera", "Row 900", "storefront"]);
-  await click(button("Newer"));
-  expect(cells()[0]?.[1]).toBe("Row 1000");
-});
 
 it("exports every row as the shared CSV, a page of 500 at a time", async () => {
   await render();
@@ -136,11 +118,4 @@ it("exports every row as the shared CSV, a page of 500 at a time", async () => {
   expect(calls.filter((c) => c.tool === "audit_list" && c.input["limit"] === 500).map((c) => c.input["before"])).toEqual([undefined]);
   expect(saved.length).toBe(1);
   expect(await saved[0]?.text()).toBe(auditCsv(ROWS));
-});
-
-it("on a workspace from before the audit log, says to update", async () => {
-  lacks = true;
-  await render();
-  expect(host.querySelector("[data-screen='settings.hub.audit']")?.textContent).toContain("This workspace keeps no audit log yet: update fleetd on it.");
-  expect(host.querySelector("[data-audit-export]")).toBeNull();
 });

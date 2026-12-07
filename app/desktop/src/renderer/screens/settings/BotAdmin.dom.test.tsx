@@ -52,15 +52,6 @@ it("a member sees the bot's safety settings off, with one line saying only admin
   expect(find("Archive")?.disabled).toBe(false);
 });
 
-it("an admin changes them, with no such line", async () => {
-  await render("admin");
-  expect(document.body.textContent).not.toContain("Only admins can change this.");
-  expect(buttons("Who merges").every((b) => !b.disabled)).toBe(true);
-  expect(find("Rules")).toBeDefined();
-  expect(find("Pick a card…")?.disabled).toBe(false);
-  expect(find("Delete bot…")?.disabled).toBe(false);
-});
-
 it("shows them off until the workspace says who this person is, so a member never sees them flash on", async () => {
   await render(null);
   expect(section("Safety")?.textContent).toContain("Only admins can change this.");

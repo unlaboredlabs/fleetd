@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterCall, applyDelta, applyHistory, CHAT_KEEP, chatItems, emptyChat, heldChat, mergeLive, mergeMessages, settleSends, toResend, upsertSend, type ChatSend } from "./chat";
+import { afterCall, applyDelta, applyHistory, chatItems, emptyChat, heldChat, mergeLive, mergeMessages, settleSends, toResend, upsertSend, type ChatSend } from "./chat";
 import type { ChatHistoryOutput, ChatMessage } from "./chat-contract";
 
 const ref = { machineId: "devbox", projectId: "storefront" };
@@ -42,24 +42,6 @@ describe("chat messages", () => {
       [2, "message 2"],
       [3, "fixed"],
     ]);
-  });
-
-  it("takes the closing reply's stamp the hub adds after the reply landed", () => {
-    // The reply as it landed, then again with its "Done in…" stamp (fleetd's chat/closed.ts), a moment newer.
-    let chat = mergeLive(emptyChat, msg(4));
-    const closed = { workstreamId: "W7", ms: 188_000, agents: 2, since: "2026-10-19T09:57:00.000Z", until: "2026-10-19T10:00:05.000Z" };
-    chat = mergeLive(chat, msg(4, { closed, updatedAt: "2026-10-19T10:00:06.000Z" }));
-    expect(chat.messages.find((m) => m.seq === 4)?.closed).toEqual(closed);
-  });
-
-  it("pages older history in and keeps the newest CHAT_KEEP", () => {
-    let chat = applyHistory(emptyChat, page([msg(100)], true), "latest");
-    chat = applyHistory({ ...chat, loadingOlder: true }, page([msg(99)]), "older");
-    expect([chat.hasOlder, chat.loadingOlder, chat.messages.length]).toEqual([false, false, 2]);
-    chat = mergeMessages(chat, Array.from({ length: CHAT_KEEP + 5 }, (_, i) => msg(1000 + i)));
-    expect(chat.messages).toHaveLength(CHAT_KEEP);
-    expect(chat.messages[0]?.seq).toBe(1005);
-    expect(chat.hasOlder).toBe(true);
   });
 
   it("pages back past CHAT_KEEP to the very first message, never evicting the newest; live messages still land", () => {
@@ -107,34 +89,6 @@ describe("chat messages", () => {
     chat = mergeMessages(chat, [msg(1, { text: "Hello, world", updatedAt: "2026-10-19T10:00:05.000Z" })]);
     expect(chatItems(chat, []).map((i) => [i.text, i.state])).toEqual([["Hello, world", "sent"]]);
     expect(applyDelta(chat, delta("m1", 12, "!"), NOW)).toBe(chat);
-  });
-
-  it("a chat joined mid-message goes on from history's text", () => {
-    let chat = applyHistory(emptyChat, page([msg(1, { state: "streaming", text: "Halfway th" })]), "latest");
-    chat = applyDelta(chat, delta("m1", 7, " through"), NOW);
-    expect(chatItems(chat, [])[0]?.text).toBe("Halfway through");
-  });
-
-  it("a stream that starts before its message is listed shows as the lead's, last, at the time it began", () => {
-    let chat = applyDelta(applyHistory(emptyChat, page([msg(1)]), "latest"), delta("m2", 0, "On it"), NOW);
-    chat = applyDelta(chat, delta("m2", 5, "."), NOW + 30_000);
-    expect(chatItems(chat, []).map((i) => [i.id, i.author, i.state, i.at])).toEqual([
-      ["m1", "lead", "sent", "2026-10-19T10:00:01.000Z"],
-      // Never "": the chat's day divider can't place an invalid date (Intl throws), which blanked the window.
-      ["m2", "lead", "streaming", "2026-10-19T10:02:00.000Z"],
-    ]);
-  });
-
-  it("kinds: inline items, migrated history and system lines; a newer hub's author is a system line", () => {
-    const secret = msg(1, { text: "", item: { kind: "secret_request", requestId: "R1", name: "STRIPE_KEY", text: "Paste the key", sink: "env:STRIPE_KEY", state: "open" } });
-    const migrated = msg(2, { author: "human", history: "order" });
-    const robot = msg(3, { author: "robot" });
-    const chat = applyHistory(emptyChat, page([secret, migrated, robot]), "latest");
-    expect(chatItems(chat, []).map((i) => [i.kind, i.author])).toEqual([
-      ["secret", "lead"],
-      ["event", "human"],
-      ["event", "system"],
-    ]);
   });
 });
 

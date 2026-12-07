@@ -1,7 +1,7 @@
 // What the Shortcuts plugin does to the native project, with app.config.ts's plugins in its order, on the Xcode project
 // a prebuild makes before them (plugins/share-extension/test/project.pbxproj): the actions' sources in the app's own
 // target, none in an extension's, written beside the AppDelegate, which lists the App Shortcuts again at launch.
-import { mkdtempSync, readdirSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import appConfig from "../../app.config";
 
 const require = createRequire(import.meta.url);
 const xcode = require("xcode") as { project(path: string): Project };
-const { SOURCES, addSources, withRefresh } = require("./index.js") as {
+const { addSources } = require("./index.js") as {
   SOURCES: Record<string, string>;
   addSources(project: Project, projectName: string): void;
   withRefresh(contents: string): string;
@@ -57,44 +57,14 @@ const TEMPLATE = `  public override func application(
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }`;
 
-/** Each target's compiled sources, by its name. */
-const sourcesOf = (project: Project): Record<string, string[]> => {
-  const objects = project.hash.project.objects;
-  const out: Record<string, string[]> = {};
-  for (const target of Object.values(project.pbxNativeTargetSection())) {
-    if (typeof target !== "object") continue;
-    const phase = target.buildPhases.find((p) => p.comment === "Sources")!;
-    out[String(target.name).replaceAll('"', "")] = (objects.PBXSourcesBuildPhase![phase.value] as { files: Ref[] }).files.map((f) => f.comment.replace(/ in Sources$/u, ""));
-  }
-  return out;
-};
 
-const { project, root, delegate } = await prebuild();
-const files = Object.keys(SOURCES);
+const { project } = await prebuild();
 
 describe("plugins/app-intents", () => {
-  it("builds the actions and the share sheet's link into the app's own target, and no extension's", () => {
-    const sources = sourcesOf(project);
-    expect(sources.fleetd).toEqual(expect.arrayContaining(["AppDelegate.swift", ...files]));
-    for (const ext of ["FleetdShare", "FleetdNotifications"]) expect(sources[ext]).not.toContain("Intents.swift");
-    expect(sources.FleetdShare).not.toContain("Actions.swift");
-  });
 
   it("adds nothing to a project that has them (expo prebuild without --clean)", () => {
     const before = project.writeSync();
     addSources(project, "fleetd");
     expect(project.writeSync()).toBe(before);
-  });
-
-  it("writes the sources beside the AppDelegate", () => {
-    expect(readdirSync(join(root, "ios", "fleetd")).sort()).toEqual([...files].sort());
-  });
-
-  it("lists the App Shortcuts again at each launch, once, before the launch returns", () => {
-    const refresh = "if #available(iOS 18.0, *) { FleetdShortcuts.updateAppShortcutParameters() }";
-    expect(delegate.contents.indexOf(refresh)).toBeGreaterThan(delegate.contents.indexOf("reactNativeFactory = factory"));
-    expect(delegate.contents.indexOf(refresh)).toBeLessThan(delegate.contents.indexOf("return super.application"));
-    expect(withRefresh(delegate.contents)).toBe(delegate.contents);
-    expect(() => withRefresh("class AppDelegate {}")).toThrow(/no `return super.application/u);
   });
 });

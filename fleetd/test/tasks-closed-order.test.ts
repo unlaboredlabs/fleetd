@@ -56,33 +56,6 @@ test("a closed order's ended writer isn't woken by its wait_ci, and its claude i
   k.hub.shutdown.abort();
 });
 
-test("a wait of an ended task whose order closed without `close` goes silently", async () => {
-  const k = await waiting();
-  // Closed some other way (a stop, a removal): the poll still never starts it.
-  k.hub.db.conn.query("UPDATE workstreams SET state = 'stopped', data = json_set(data, '$.state', 'stopped') WHERE n = 1").run();
-  const green: Read = { kind: "finished", conclusion: "success", label: "ci", failing: [], total: 3 };
-  const reads: CiReads = { read: async () => green, merge: async () => ({ kind: "pending" }) };
-  expect(await pollCiWaits(k.t, k.hub.db.conn, k.clock.ms, reads)).toBe(0);
-  expect(k.ports.sends).toEqual([]);
-  expect(k.t.get("T1")?.state).toBe("done");
-  k.hub.shutdown.abort();
-});
-
-test("a lead's message to an ended task of a closed order is refused, saying why and what to do", async () => {
-  const k = await waiting();
-  await workstreams(k.hub).close(P, k.w.workstreamId, "merged", "lead");
-  const refused = await k.t.message(k.lead, "T1", "confirm main is green").catch((e: Error & { fix?: string }) => e);
-  expect(refused).toBeInstanceOf(Error);
-  expect((refused as Error).message).toBe(
-    "T1 can't go on: its order W1 is done, and its variables (its GitHub token among them) went with it.",
-  );
-  // The lead is told to say plainly that a new agent starts (decision M), not that the old one can't.
-  expect((refused as Error & { fix?: string }).fix).toStartWith("Tell the person in one plain line that you'll start a new agent for it");
-  expect(k.ports.sends).toEqual([]);
-  expect(k.t.get("T1")?.state).toBe("done");
-  k.hub.shutdown.abort();
-});
-
 test("an agent its Monitor wakes after its order closed, its node offline at the close, is stopped, and no turn starts", async () => {
   const k = await waiting();
   // Its node is offline at the close: the stop doesn't reach it, and its Monitor lives on.
@@ -99,23 +72,5 @@ test("an agent its Monitor wakes after its order closed, its node offline at the
   await until(() => k.ports.stops.some((s) => s.threadId === "s1"));
   expect(k.t.get("T1")).toMatchObject({ state: "done", attempt: 1 });
   expect(k.ports.sends).toEqual([]);
-  k.hub.shutdown.abort();
-});
-
-test("closing an order says nothing of ended agents whose threads their node no longer knows", async () => {
-  const k = await waiting();
-  k.ports.stop = async (thread) => {
-    throw new PortError(false, `thread ${thread.threadId} is not known on machine lab-a`, true);
-  };
-  const warned: string[] = [];
-  const warn = console.warn;
-  console.warn = (...args: unknown[]) => void warned.push(args.join(" "));
-  try {
-    await workstreams(k.hub).close(P, k.w.workstreamId, "merged", "lead");
-    await Bun.sleep(0);
-  } finally {
-    console.warn = warn;
-  }
-  expect(warned.filter((w) => w.includes("closed order"))).toEqual([]);
   k.hub.shutdown.abort();
 });

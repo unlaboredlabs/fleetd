@@ -1,5 +1,0 @@
-{
-  "code": 4,
-  "stdout": "",
-  "stderr": "fleetd steer: no workspace is set up on this machine ($HOME/hub); pass --workspace <url>\n"
-}

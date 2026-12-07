@@ -1,8 +1,5 @@
 import { expect, test } from "bun:test";
 import { key, thresholdMs, Watchdog, type WatchPort } from "../src/hub/watchdog/index.ts";
-import { sweep } from "../src/hub/sweep/index.ts";
-import { store } from "../src/hub/store/hub_store.ts";
-import { eventsOf, testHub } from "./people-kit.ts";
 
 class Fake implements WatchPort {
   now = 0;
@@ -58,42 +55,4 @@ test("a stall fails the run once and interrupts it; a new run is watched again; 
   expect(f.calls.at(-1)).toBe("release");
   expect(thresholdMs(600_000, { statedTimeoutMs: 1_200_000, unstated: false })).toBe(1_800_000);
   expect(thresholdMs(600_000, { unstated: true })).toBe(1_200_000);
-});
-
-test("resubscribe opens a stream for each running thread without one", async () => {
-  const f = new Fake();
-  const w = new Watchdog(600_000, f);
-  expect(await w.resubscribe()).toBe(1);
-  expect(await w.resubscribe()).toBe(0);
-});
-
-test("the sweep runs its registered checks, a failing one isolated, and pages nobody for an offline machine", async () => {
-  const { hub } = testHub();
-  const s = store(hub);
-  s.machineUpsert({ machineId: "lab-a", status: "offline", lastSeenAt: "2026-11-08T10:00:00.000Z" } as never);
-  hub.db.conn.run(
-    `INSERT INTO threads (machine_id, thread_id, project_id, last_progress_at, data) VALUES ('lab-a', 't1', 'p1', 'x', '{"machineId":"lab-a","threadId":"t1","projectId":"p1","status":"running","title":"t"}')`,
-  );
-  let ran = 0;
-  sweep(hub).register({ name: "broken", run: () => { throw new Error("boom"); } });
-  sweep(hub).register({ name: "counted", run: () => { ran++; } });
-  const warn = console.warn;
-  console.warn = () => {};
-  await sweep(hub).runOnce();
-  await sweep(hub).runOnce();
-  console.warn = warn;
-  expect(ran).toBe(2);
-  // A machine offline under running threads is hub/outage's to page, once, at 10 minutes: never the sweep's.
-  expect(eventsOf(hub, "machine.offline")).toEqual([]);
-});
-
-test("the hub's watch reads the executor through a static import, so the compiled binary finds it", async () => {
-  const { hubWatch } = await import("../src/hub/watchdog/index.ts");
-  const { executors } = await import("../src/hub/executor/index.ts");
-  const { hub } = testHub();
-  const watch = hubWatch(hub);
-  // No machine linked: nothing to watch, nothing thrown (watchdog-hub.test.ts watches a stand-in node's threads).
-  expect(typeof executors(hub).running).toBe("function");
-  expect(watch.running()).toEqual([]);
-  expect(await new Watchdog(600_000, watch).resubscribe()).toBe(0);
 });

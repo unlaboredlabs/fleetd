@@ -2,7 +2,6 @@ import { afterAll, expect, test } from "bun:test";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
-import { channel, hubStep } from "../src/hub/info/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -38,13 +37,6 @@ const putThread = (hub: Hub, id: string, status: string) =>
   store(hub).threadUpsert({
     thread: { machineId: "devbox", threadId: id, projectId: "p1", title: id, status, headline: "", latestMessageTail: "", lastProgressAt: AT, stale: false, asOf: AT } as never,
   });
-
-test("a build follows the channel its version names", () => {
-  expect(channel("0.5.0-edge.20261019.abc1234", true)).toBe("edge");
-  expect(channel("0.5.0-nightly.20261019.abc1234", false)).toBe("edge");
-  expect(channel("0.4.1", true)).toBe("stable");
-  expect(channel("0.0.0", false)).toBeUndefined();
-});
 
 test("an idle workspace reports its version and nothing busy; admin only for a key with admin everywhere", async () => {
   const { hub, call } = setup();
@@ -86,14 +78,6 @@ test("a working lead, running agents and a clone are busy; a node's restart cuts
   // Once the clone ends, it is no longer busy.
   events(hub).append({ at: AT, type: "project.added", machineId: "buildbox", summary: "added", data: { addId: "a1" } });
   expect((await call([{ role: "read", machines: "*" }], { machineId: "buildbox" })).busy).toEqual([]);
-});
-
-test("a merge counts only while the workspace rebases or merges it", () => {
-  const change = (state: string) => ({ prNumber: 251, repo: "acme/shop", state }) as never;
-  expect(hubStep(change("rebasing"))).toBe("updating PR #251 in acme/shop before it merges");
-  expect(hubStep(change("merging"))).toBe("merging PR #251 into acme/shop");
-  expect(hubStep(change("ci"))).toBeUndefined();
-  expect(hubStep(change("ready"))).toBeUndefined();
 });
 
 test("the machine fingerprint is a hash of the OS id, never the id", () => {

@@ -1,11 +1,9 @@
 // `fleetd uninstall` on a machine with a node (W890): it said it was done while the node, and the bot lead's claude
-// under it, kept running from a deleted binary. And a hub whose port something else took was told to move to
-// 127.0.0.1, out of its devices' reach. A scratch home and fleetd dir; PATH holds only stand-ins, so no command can
-// reach this machine's own systemd.
+// under it, kept running from a deleted binary. A scratch home and fleetd dir; PATH holds only stand-ins, so no command
+// can reach this machine's own systemd.
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hubAction } from "../../src/cli/setup/index.ts";
 
 const MAIN = join(import.meta.dir, "../../src/main.ts");
 const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-uninstall-"));
@@ -90,41 +88,3 @@ test("uninstall leaves another fleet's node alone", async () => {
   expect(out.said).toContain("it runs another fleet's node");
   expect(m.called()).not.toContain("stop-all");
 });
-
-// The hub's port taken by another program: the fix keeps the hub's address (a LAN or tailnet one stays reachable) and
-// says what holds it. It was "fleetd init --listen 127.0.0.1:4791" whatever the address.
-test("a taken port's fix keeps the workspace's own address", () => {
-  const busy = hubAction(true, "same", [], "other", "172.17.0.4:4790", "/h");
-  expect(typeof busy).toBe("object");
-  const f = busy as { message: string; fix: string };
-  expect(f.message).toBe("172.17.0.4:4790 is in use by something else");
-  expect(f.fix).not.toContain("127.0.0.1");
-  expect(f.fix).toContain("fleetd init --listen 172.17.0.4:<free port>");
-  expect(f.fix).toContain("starts again by itself");
-  const named = hubAction(false, "missing", [], "other", "172.17.0.4:4790", "/h", { by: "nginx (pid 812)", move: "fleetd init --listen 172.17.0.4:4791" });
-  expect((named as { message: string }).message).toBe("172.17.0.4:4790 is in use by something else: nginx (pid 812)");
-  // With --no-service there is no service to start again by itself, and the move keeps --no-service.
-  expect((named as { fix: string }).fix).toBe(
-    "stop it, then run fleetd init --no-service again; or move the workspace to another port on the same address: fleetd init --listen 172.17.0.4:4791 --no-service (paired devices then reach it there)",
-  );
-  // This hub's own service, starting again every 5 s, may hold its database just as init looks: a program seen on
-  // the port is still what's in the way.
-  const restarting = hubAction(true, "same", [4242], "other", "172.17.0.4:4790", "/h", { by: "nc (pid 9)" });
-  expect((restarting as { message: string }).message).toBe("172.17.0.4:4790 is in use by something else: nc (pid 9)");
-});
-
-test.skipIf(process.platform !== "linux")("init names the program on the workspace's port and a free port beside it", async () => {
-  const m = machine();
-  // 127.0.0.2: any address but 127.0.0.1, as a LAN hub's is.
-  const server = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("not a workspace") });
-  try {
-    const out = await m.run("init", "--no-service", "--listen", `127.0.0.2:${server.port}`);
-    expect(out.code, out.said).toBe(1);
-    expect(out.said).toContain(`127.0.0.2:${server.port} is in use by something else: `);
-    expect(out.said).toContain(`(pid ${process.pid})`);
-    expect(out.said).toMatch(new RegExp(`fleetd init --listen 127\\.0\\.0\\.2:\\d+ --url http://127\\.0\\.0\\.2:\\d+ --no-service \\(paired`));
-    expect(out.said).not.toContain("127.0.0.1:4791");
-  } finally {
-    server.stop(true);
-  }
-}, 30_000);

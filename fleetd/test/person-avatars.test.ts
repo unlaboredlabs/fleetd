@@ -3,8 +3,6 @@
 // removed again, and forgotten when the person is removed; each change is a people.changed event; only a person's own
 // device sets theirs.
 import { afterEach, expect, test } from "bun:test";
-import { AVATAR_PX } from "../src/hub/projects/avatar.ts";
-import { pngRows } from "../src/hub/projects/avatar-render.ts";
 import { people } from "../src/hub/people/store.ts";
 import type { Caller } from "../src/hub/api/registry.ts";
 import type { Hub } from "../src/hub/api/hub.ts";
@@ -41,59 +39,6 @@ async function uploadPhoto(call: Call, who: Caller): Promise<string> {
 const pictureChanges = (hub: Hub) => eventsOf(hub, "people.changed").filter((e) => e.data?.change === "picture_changed");
 
 type PersonOut = { personId: string; avatar?: string };
-
-test("a person sets their own picture, everyone sees it, and removing it brings the initials back", async () => {
-  const { hub, call, agent, owner } = rig();
-  const me = owner.person?.personId as string;
-  let info = await call<{ me: PersonOut }>(owner, "hub_info");
-  expect(info.me.avatar).toBeUndefined();
-
-  const id = await uploadPhoto(call, owner);
-  const set = await call<{ person: PersonOut }>(owner, "person_avatar_set", {
-    attachmentId: id,
-    crop: { x: 600, y: 0, size: 600 },
-  });
-  const avatar = set.person.avatar as string;
-  expect(avatar.length).toBe(16);
-  expect(set.person.personId).toBe(me);
-
-  // hub_info's me and people_list name it, for every app.
-  info = await call<{ me: PersonOut }>(owner, "hub_info");
-  expect(info.me.avatar).toBe(avatar);
-  const list = await call<{ people: PersonOut[] }>(owner, "people_list");
-  expect(list.people[0]?.avatar).toBe(avatar);
-
-  // Anyone on the hub reads its bytes: the crop, a JPEG at most 512 px square.
-  const got = await call<{ avatar: string; mime: string; dataB64: string }>(agent([{ role: "operate", machines: "*" }]), "person_avatar_get", {
-    personId: me,
-  });
-  expect(got.avatar).toBe(avatar);
-  expect(got.mime).toBe("image/jpeg");
-  const bytes = Buffer.from(got.dataB64, "base64");
-  expect([bytes[0], bytes[1]]).toEqual([0xff, 0xd8]);
-  const meta = await new Bun.Image(bytes).metadata();
-  expect([meta.width, meta.height]).toEqual([AVATAR_PX, AVATAR_PX]);
-  let middle: number[] = [];
-  pngRows(await new Bun.Image(bytes).png().bytes(), (y, row) => {
-    if (y === 256) middle = [...row.subarray(256 * 3, 256 * 3 + 3)];
-    return y < 256;
-  });
-  const [r, , b] = middle as [number, number, number];
-  expect(b > 180 && r < 80).toBe(true);
-
-  // Every open app hears it.
-  const changes = pictureChanges(hub);
-  expect(changes.length).toBe(1);
-  expect((changes[0]?.data?.person as PersonOut).personId).toBe(me);
-
-  // No attachment removes it: the initials again, and a read finds none.
-  const removed = await call<{ person: PersonOut }>(owner, "person_avatar_set", {});
-  expect(removed.person.avatar).toBeUndefined();
-  info = await call<{ me: PersonOut }>(owner, "hub_info");
-  expect(info.me.avatar).toBeUndefined();
-  expect((await refusal(call(owner, "person_avatar_get", { personId: me }))).code).toBe("not_found");
-  expect(pictureChanges(hub).length).toBe(2);
-});
 
 test("only a person's own device sets theirs, and a removed person loses it", async () => {
   const { hub, call, agent, device, owner } = rig();

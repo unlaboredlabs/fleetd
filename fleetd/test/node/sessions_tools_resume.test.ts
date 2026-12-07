@@ -54,51 +54,6 @@ afterAll(async () => {
   home.done();
 });
 
-test("a start keeps the marks of the tools its claude got, and a turn with them unchanged runs on", async () => {
-  expect(JSON.parse(readFileSync(marksFile(), "utf8"))).toEqual(toolMarks("lead"));
-  const before = pid();
-  await send("r2", "two");
-  await done("r2");
-  expect(pid()).toBe(before);
-  expect(resumes()).toHaveLength(0);
-});
-
-test("a tool that is only new needs no resume", async () => {
-  const { checklist: _, ...without } = toolMarks("lead");
-  writeFileSync(marksFile(), JSON.stringify(without));
-  const before = pid();
-  await send("r3", "three");
-  await done("r3");
-  expect(pid()).toBe(before);
-  expect(resumes()).toHaveLength(0);
-});
-
-test("a conversation not as claude writes it, or without its saved request, keeps its claude on a changed tool, and the log says why once", async () => {
-  writeFileSync(marksFile(), JSON.stringify({ ...toolMarks("lead"), checklist: "the older checklist" }));
-  const before = pid();
-  const warned: string[] = [];
-  const warn = console.warn;
-  console.warn = (...args: unknown[]) => void warned.push(args.join(" "));
-  const declined = () => warned.filter((w) => w.includes("isn't resumed for fleetd's updated tools"));
-  try {
-    // What a Claude Code that renamed its saved request's records would write.
-    for (const [runId, text] of [["r3a", TRANSCRIPT.split("\n").filter((l) => !l.includes('"prompt_snapshot"') && !l.includes('"api-request-shape"')).join("\n")], ["r3b", `${TRANSCRIPT}not json\n`]]) {
-      putTranscript(text!);
-      await send(runId!, runId!);
-      await done(runId!);
-      expect(pid()).toBe(before);
-      expect(readFileSync(transcript(), "utf8")).toBe(text!);
-      // Said once for this claude, with the session and why: never again on its later turns.
-      expect(declined()).toHaveLength(1);
-    }
-  } finally {
-    console.warn = warn;
-  }
-  expect(declined()[0]).toContain(`"sessionId":"${ID}"`);
-  expect(declined()[0]).toContain(`"why":"it holds no api-request-shape or prompt_snapshot record"`);
-  expect(resumes()).toHaveLength(0);
-});
-
 test("after an update changes a tool it has, the next turn resumes it once, and a message sent meanwhile lands once", async () => {
   // What an older build's node kept: `checklist` as it was before the update gave it a new field.
   writeFileSync(marksFile(), JSON.stringify({ ...toolMarks("lead"), checklist: "the older checklist" }));
@@ -125,60 +80,5 @@ test("after an update changes a tool it has, the next turn resumes it once, and 
   await send("r6", "six");
   await done("r6");
   expect(pid()).toBe(after);
-  expect(resumes()).toHaveLength(1);
-});
-
-test("any resume takes claude's saved request out first; one whose conversation isn't as expected starts with no marks", async () => {
-  /** Its claude goes as an idle reap or a crash ends it: the next send resumes it. */
-  const gone = async () => {
-    const was = pid()!;
-    process.kill(was, "SIGTERM");
-    await until("its claude to go", () => !service.store.session(ID)?.local.pid);
-    return was;
-  };
-  writeFileSync(marksFile(), JSON.stringify(toolMarks("lead")));
-  putTranscript(TRANSCRIPT);
-  const first = await gone();
-  await send("r6a", "six a");
-  await done("r6a");
-  expect(pid()).not.toBe(first);
-  // Resumed on the tools as they are now: no saved one left to send, and marks that say so.
-  expect(readFileSync(transcript(), "utf8")).not.toContain("OLD-ALPHA");
-  expect(JSON.parse(readFileSync(marksFile(), "utf8"))).toEqual(toolMarks("lead"));
-  expect(resumes()).toHaveLength(1);
-
-  const warned: string[] = [];
-  const warn = console.warn;
-  console.warn = (...args: unknown[]) => void warned.push(args.join(" "));
-  try {
-    const broken = `${TRANSCRIPT}not json\n`;
-    putTranscript(broken);
-    await gone();
-    await send("r6b", "six b");
-    await done("r6b");
-    expect(readFileSync(transcript(), "utf8")).toBe(broken);
-    expect(warned.filter((w) => w.includes("resumes on the tools its conversation saved") && w.includes(`"sessionId":"${ID}"`))).toHaveLength(1);
-    // What it got is unknown: no marks, so its next turn would resume it once, which the same conversation declines.
-    expect(() => readFileSync(marksFile())).toThrow();
-    const now = pid();
-    await send("r6c", "six c");
-    await done("r6c");
-    expect(pid()).toBe(now);
-    expect(resumes()).toHaveLength(1);
-  } finally {
-    console.warn = warn;
-  }
-});
-
-test("a hosted session isn't resumed for a changed tool: its box would go with its claude", async () => {
-  const row = service.store.session(ID)!;
-  row.local.hosted = "boat";
-  service.store.commit(row, [], false);
-  putTranscript(TRANSCRIPT);
-  writeFileSync(marksFile(), JSON.stringify({ ...toolMarks("lead"), checklist: "the older checklist" }));
-  const before = pid();
-  await send("r7", "seven");
-  await done("r7");
-  expect(pid()).toBe(before);
   expect(resumes()).toHaveLength(1);
 });

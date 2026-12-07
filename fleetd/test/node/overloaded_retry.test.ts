@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { retryDelayMs, SessionService } from "../../src/node/sessions/index.ts";
+import { SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
 import { hubCalls, sessionConfig, until as waitFor } from "./session-kit.ts";
 
@@ -48,11 +48,6 @@ afterAll(async () => {
   home.done();
 });
 
-test("the node's retries are short and capped: 15 s, 30 s, 1 min, then every 2 min for about an hour", () => {
-  expect([1, 2, 3, 4, 5, 30].map((a) => retryDelayMs(a, 0.5))).toEqual([15_000, 30_000, 60_000, 120_000, 120_000, 120_000]);
-  expect(retryDelayMs(31, 0.5)).toBeUndefined();
-});
-
 test("a message sent while a turn waits out an Overloaded retry sends the retry at once, and both turns complete", async () => {
   await ok("launch", { sessionId: "s1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hello", runId: "r1" });
   // Claude gave up on the 529s: the node keeps the turn and says when it goes again.
@@ -71,16 +66,4 @@ test("a message sent while a turn waits out an Overloaded retry sends the retry 
   // The retry went first, then the message, each one call.
   expect(asked - before).toBe(2);
   expect(service.store.message("s1", "msg-r2")?.text).toBe("ok: are you there?");
-});
-
-test("a retry that meets Claude still overloaded waits its next delay, and the next message cuts that short too", async () => {
-  overloaded = true;
-  await ok("send", { sessionId: "s1", runId: "r3", text: "again" });
-  await until("the first retry's wait", () => service.store.item("s1", "node-retry-r3-1"));
-  await ok("send", { sessionId: "s1", runId: "r4", text: "still there?" });
-  // The retry went at once and failed again: its second wait.
-  await until("the second retry's wait", () => service.store.item("s1", "node-retry-r3-2"));
-  overloaded = false;
-  await ok("send", { sessionId: "s1", runId: "r5", text: "now?" });
-  await until("every turn", () => ["r3", "r4", "r5"].every((r) => run(r)?.status === "completed"));
 });

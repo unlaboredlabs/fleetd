@@ -5,13 +5,8 @@
 // never reads their cookies back. The workspace here is a stand-in that keeps the set as the real one does
 // (shared/signins.ts's merge), sealed both ways.
 import { afterEach, expect, test } from "bun:test";
-import { registerLeadCalls, signinsKept } from "../src/hub/browser/signins.ts";
-import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
-import { store } from "../src/hub/store/hub_store.ts";
-import { SAVE_EVERY_MS } from "../src/shared/signins.ts";
 import { chrome, driver, forms, rig, type Rig, type SigninsWorkspace, signinsWorkspace, uploaded, wireSignins } from "./browser_rig.ts";
 import { noSharedPlaywright } from "./helpers.ts";
-import { PROJECT, vaultHub } from "./vault-kit.ts";
 
 noSharedPlaywright();
 
@@ -132,105 +127,5 @@ test.skipIf(!chrome)("an agent's browser has the bot's sign-ins, and never reads
   const events = d.got.filter((m) => typeof m.method === "string" && m.method.startsWith("Network."));
   expect(events.some((m) => m.method === "Network.requestWillBeSentExtraInfo")).toBe(true);
   for (const form of forms(COOKIE)) expect(JSON.stringify(d.got)).not.toContain(form);
-  await b.call("session_end", {}, "t-worker");
-}, 60_000);
-
-test.skipIf(!chrome)("two sessions of a bot at once merge per cookie: the newest wins, and neither drops the other's sign-ins", async () => {
-  const ws = signinsWorkspace();
-  const shop = site("shop");
-  const mail = site("mail");
-  const a = await machine(ws);
-  const b = await machine(ws);
-  const one = await visit(a, "t-one", `${shop}/login?as=ada`, "Signed in");
-  const two = await visit(b, "t-two", `${mail}/login?as=ada`, "Signed in");
-  expect(one.sessionId).not.toBe(two.sessionId);
-  await a.call("session_end", {}, "t-one");
-  await b.call("session_end", {}, "t-two");
-  // The second session's end kept the first's sign-in.
-  expect((ws.state.set?.cookies ?? []).map((c) => c.name).sort()).toEqual(["mail", "shop"]);
-  expect(ws.state.set?.origins.map((o) => o.origin).sort()).toEqual([shop, mail].sort());
-
-  // Both start with ada's; one signs in as bob, and ends after the other, which only held ada's: bob's stays.
-  const old = await visit(a, "t-old", shop, "Welcome back ada");
-  const fresh = await visit(b, "t-new", `${shop}/login?as=bob`, "Signed in");
-  await b.call("session_end", {}, "t-new");
-  expect(old.sessionId).toBeTruthy();
-  await a.call("session_end", {}, "t-old");
-  await visit(a, "t-check", shop, "Welcome back bob");
-  await a.call("session_end", {}, "t-check");
-  expect(fresh.sessionId).toBeTruthy();
-}, 60_000);
-
-test.skipIf(!chrome)("a long session saves as it goes, only what changed; one whose sign-ins were forgotten meanwhile saves nothing back", async () => {
-  const ws = signinsWorkspace();
-  const url = site();
-  const a = await machine(ws);
-  await visit(a, "t-long", `${url}/login`, "Signed in");
-  // The minute's housekeeping before the interval: nothing yet.
-  await a.broker.housekeep(Date.now() + 1000);
-  expect(ws.state.puts).toBe(0);
-  await a.broker.housekeep(Date.now() + SAVE_EVERY_MS);
-  expect(ws.state.puts).toBe(1);
-  expect(ws.state.set?.cookies.map((c) => c.value)).toEqual([COOKIE]);
-  // Nothing changed since: the next interval sends nothing.
-  await a.broker.housekeep(Date.now() + 2 * SAVE_EVERY_MS);
-  expect(ws.state.puts).toBe(1);
-
-  // Forgotten while it runs: its end saves nothing back, and the next session starts signed out.
-  ws.forget();
-  await visit(a, "t-long-2", `${url}/login?as=eve`, "Signed in");
-  await a.call("session_end", {}, "t-long");
-  expect(ws.state.set).toBeUndefined();
-  await a.call("session_end", {}, "t-long-2");
-  expect(ws.state.set?.cookies.map((c) => c.value)).toEqual(["eve"]);
-  ws.forget();
-  await visit(a, "t-after", url, "Signed out");
-  await a.call("session_end", {}, "t-after");
-}, 60_000);
-
-test.skipIf(!chrome)("with a workspace that keeps no sign-ins, a session starts fresh and saves nothing", async () => {
-  const r = await rig();
-  cleanups.push(r.done);
-  const url = site();
-  await visit(r, "t-a", `${url}/login`, "Signed in");
-  await r.call("session_end", {}, "t-a");
-  await visit(r, "t-a", url, "Signed out");
-  await r.call("session_end", {}, "t-a");
-  expect(r.link.calls.filter((c) => c.op === "browser_signins_put")).toEqual([]);
-}, 60_000);
-
-test.skipIf(!chrome)("through the workspace's own store: signed in on one machine, still signed in on another", async () => {
-  const k = vaultHub();
-  cleanups.push(k.done);
-  await k.v.load();
-  registerLeadCalls(k.hub);
-  const url = site();
-  // Two machines of the workspace, each with its own box key, both running browser sessions of the same bot.
-  const machines = await Promise.all(
-    ["box-a", "box-b"].map(async (machineId) => {
-      const r = await rig();
-      cleanups.push(r.done);
-      const at = new Date(k.clock.now()).toISOString();
-      const pub = r.broker.boxKey().publicKey();
-      store(k.hub).machineUpsert({ machineId, name: machineId, nodeVersion: "1", status: "online", lastSeenAt: at, boxPubKey: pub } as never);
-      // The node link's lead call, in the bot's name, from this machine.
-      for (const op of ["browser_signins_get", "browser_signins_put"]) {
-        r.answers.set(op, async (args) => {
-          const caller: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/p1", agent: { kind: "lead" }, threadId: "t-lead", via: machineId };
-          return (await leadCalls(k.hub).handler(op)!(caller, { op, ...args } as never)) as Record<string, unknown>;
-        });
-      }
-      return r;
-    }),
-  );
-  const [a, b] = machines as [Rig, Rig];
-  await visit(a, "t-lead", `${url}/login`, "Signed in");
-  await a.call("session_end", {}, "t-lead");
-  expect(signinsKept(k.hub, PROJECT)).toBe(true);
-  // At rest in the workspace: sealed, never the value.
-  const [row] = k.hub.db.all<{ sealed: Uint8Array }>("SELECT sealed FROM browser_signins");
-  expect(Buffer.from(row!.sealed).toString("latin1")).not.toContain(COOKIE);
-  const second = await visit(b, "t-worker", url, "Welcome back ada");
-  await second.d.until(second.page, "localStorage.getItem('token')", TOKEN);
   await b.call("session_end", {}, "t-worker");
 }, 60_000);

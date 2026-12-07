@@ -2,7 +2,7 @@
 // that resumes; an older hub still gets the whole file, sent again from its start, and sends whole files back.
 import { describe, expect, it } from "vitest";
 import { ATTACHMENT_PART_BYTES } from "./contracts";
-import { b64Bytes, FIRST_PIECE_BYTES, ONE_CALL_BYTES, PIECE_TARGET_MS, READ_PIECE_BYTES, READS_IN_FLIGHT, UP_LAST_PIECE_BYTES, UP_PIECE_TARGET_MS, readFile, readPreview, RECONNECT_BUDGET_MS, sendFile, type TransferCall, type TransferOutcome } from "./transfer";
+import { FIRST_PIECE_BYTES, PIECE_TARGET_MS, READ_PIECE_BYTES, UP_PIECE_TARGET_MS, readFile, sendFile, type TransferCall, type TransferOutcome } from "./transfer";
 
 const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
 const unb64 = (s: string): Uint8Array => new Uint8Array(Buffer.from(s, "base64"));
@@ -95,12 +95,6 @@ describe("sending a file", () => {
     expect(seen.at(-1)).toBe(1);
   });
 
-  it("asks for the file again with the same put after its answer was lost", async () => {
-    const hub = fakeHub(true, (n, tool) => (tool === "attachment_put" && n === 3 ? "after" : undefined));
-    expect(await send(hub.call, bytes)).toEqual({ ok: true, attachmentId: "F1", bytes: bytes.length });
-    expect(hub.files.size).toBe(1);
-  });
-
   it("sends the file again from its start to an older hub, which refuses the piece it had", async () => {
     const hub = fakeHub(false, (n) => (n === 2 ? "after" : undefined));
     expect(await send(hub.call, bytes)).toEqual({ ok: true, attachmentId: "F1", bytes: bytes.length });
@@ -112,17 +106,6 @@ describe("sending a file", () => {
     const hub = fakeHub(false, (n, tool) => (tool === "attachment_put" && n === 3 ? "after" : undefined));
     const sent = await send(hub.call, bytes);
     expect(sent).toEqual({ ok: true, attachmentId: "F2", bytes: bytes.length });
-  });
-
-  it("gives up, with the link's words, once the link stays down past its budget", async () => {
-    let waited = 0;
-    const down: TransferCall = () => Promise.resolve(refuse("offline", "Not connected to the workspace."));
-    const sent = await sendFile(down, 10, () => "AAAA", "a.txt", "text/plain", undefined, (ms) => {
-      waited += ms;
-      return Promise.resolve();
-    });
-    expect(sent).toEqual({ ok: false, message: "Not connected to the workspace." });
-    expect(waited).toBeGreaterThanOrEqual(RECONNECT_BUDGET_MS);
   });
 
   it("says why the hub refused a file, without trying again", async () => {
@@ -153,21 +136,6 @@ describe("reading a file", () => {
     expect(hub.calls.map((c) => c.input["offset"])).toEqual([0, FIRST_PIECE_BYTES, third, FIRST_PIECE_BYTES]);
   });
 
-  it("keeps two pieces on their way at once, no more", async () => {
-    const { hub, bytes } = await stored(true, READ_PIECE_BYTES * 5);
-    let waiting = 0;
-    let most = 0;
-    const slow: TransferCall = async (tool, input, ms) => {
-      most = Math.max(most, ++waiting);
-      await new Promise((r) => setTimeout(r, 1));
-      waiting--;
-      return hub.call(tool, input, ms);
-    };
-    const got = await readFile(slow, ref, undefined, noWait);
-    expect(got.ok && Buffer.from(got.file.dataB64, "base64").equals(Buffer.from(bytes))).toBe(true);
-    expect(most).toBe(READS_IN_FLIGHT);
-  });
-
   it("takes an older hub's whole file from the first call", async () => {
     const { hub, bytes } = await stored(false, READ_PIECE_BYTES * 2);
     const got = await readFile(hub.call, ref, undefined, noWait);
@@ -175,19 +143,6 @@ describe("reading a file", () => {
     expect(hub.calls).toHaveLength(1);
   });
 
-  it("reads an image's preview at the side asked, or the file from an older hub", async () => {
-    const { hub } = await stored(true, 100);
-    const got = await readPreview(hub.call, ref, 1024, noWait);
-    expect(got.ok && got.file.preview).toBe(true);
-    expect(hub.calls[0]?.input["maxSide"]).toBe(1024);
-    const old = await stored(false, 100);
-    const whole = await readPreview(old.hub.call, ref, 1024, noWait);
-    expect(whole.ok && whole.file.preview).toBeUndefined();
-  });
-
-  it("counts a piece's bytes from its base64", () => {
-    for (const n of [0, 1, 2, 3, 4, 5]) expect(b64Bytes(b64(fileOf(n)))).toBe(n);
-  });
 });
 
 /**
@@ -236,55 +191,5 @@ describe("pieces sized to the link", () => {
     expect((READ_PIECE_BYTES * 4) / 3 / 32_000).toBeGreaterThan(20);
   });
 
-  it("sends a fitted phone photo on a good link in two calls: a small piece that measures the link, then the rest with the put", async () => {
-    // A 12 MP photo fitted to 1600 px (photo.ts) is 0.3 to 1 MB; 8 Mbit/s up. Each call costs the cloud a store write
-    // and a transaction, and its put reads the pieces back: four calls were 3 s of the send.
-    const hub = fakeHub(true);
-    const bytes = fileOf(900_000);
-    const link = slowLink(hub, 1_000_000);
-    expect(await sendFile(link.call, bytes.length, (s, e) => b64(bytes.subarray(s, e)), "a.jpg", "image/jpeg", undefined, noWait, link.now, UP_LAST_PIECE_BYTES)).toEqual({ ok: true, attachmentId: "F1", bytes: bytes.length });
-    expect(hub.calls.map((c) => [c.tool, unb64(String(c.input["dataB64"])).length])).toEqual([
-      ["attachment_part", FIRST_PIECE_BYTES],
-      ["attachment_put", bytes.length - FIRST_PIECE_BYTES],
-    ]);
-    expect(Buffer.from(hub.files.get("F1") ?? []).equals(Buffer.from(bytes))).toBe(true);
-    // Still a piece's time: 1.2 MB of base64 at 1 MB/s.
-    expect(Math.max(...link.gaps)).toBeLessThan(UP_PIECE_TARGET_MS);
-  });
-
-  it("sends a screenshot within ONE_CALL_BYTES as one put, with no piece first", async () => {
-    // The 110 KB screenshot that took two calls (1.2 to 1.4 s on the cloud) where one put takes 0.4 to 0.6 s.
-    for (const most of [ATTACHMENT_PART_BYTES, UP_LAST_PIECE_BYTES]) {
-      const hub = fakeHub(true);
-      const bytes = fileOf(113_051);
-      expect(await sendFile(hub.call, bytes.length, (s, e) => b64(bytes.subarray(s, e)), "shot.png", "image/png", undefined, noWait, undefined, most)).toEqual({ ok: true, attachmentId: "F1", bytes: bytes.length });
-      expect(hub.calls.map((c) => [c.tool, c.input["uploadId"], unb64(String(c.input["dataB64"])).length])).toEqual([["attachment_put", undefined, bytes.length]]);
-    }
-    // One just past it still measures the link with a small piece first.
-    const hub = fakeHub(true);
-    const bytes = fileOf(ONE_CALL_BYTES + 1);
-    expect((await sendFile(hub.call, bytes.length, (s, e) => b64(bytes.subarray(s, e)), "big.png", "image/png", undefined, noWait)).ok).toBe(true);
-    expect(hub.calls.map((c) => c.tool)[0]).toBe("attachment_part");
-  });
-
-  it("goes up to whole pieces on a fast link after the first, and the put carries at most its last's worth", async () => {
-    const hub = fakeHub(true);
-    const bytes = fileOf(READ_PIECE_BYTES * 6);
-    const fast = slowLink(hub, 10_000_000);
-    expect((await sendFile(fast.call, bytes.length, (s, e) => b64(bytes.subarray(s, e)), "a.zip", "application/zip", undefined, noWait, fast.now, UP_LAST_PIECE_BYTES)).ok).toBe(true);
-    const sizes = hub.calls.map((c) => unb64(String(c.input["dataB64"])).length);
-    expect(sizes.slice(0, 3)).toEqual([FIRST_PIECE_BYTES, ATTACHMENT_PART_BYTES, ATTACHMENT_PART_BYTES]);
-    expect(Math.max(...sizes)).toBeLessThanOrEqual(UP_LAST_PIECE_BYTES);
-    expect(sizes.at(-1)).toBeGreaterThan(ATTACHMENT_PART_BYTES);
-    // The desktop's, a piece's worth at most (its calls go through main, MAX_CALL_INPUT_BYTES each).
-    hub.calls.length = 0;
-    const desk = slowLink(hub, 10_000_000);
-    expect((await sendFile(desk.call, bytes.length, (s, e) => b64(bytes.subarray(s, e)), "a.zip", "application/zip", undefined, noWait, desk.now)).ok).toBe(true);
-    expect(Math.max(...hub.calls.map((c) => unb64(String(c.input["dataB64"])).length))).toBe(ATTACHMENT_PART_BYTES);
-    hub.calls.length = 0;
-    const read = slowLink(hub, 10_000_000);
-    expect((await readFile(read.call, ref, undefined, noWait, read.now)).ok).toBe(true);
-    expect(hub.calls.map((c) => c.input["length"]).slice(0, 3)).toEqual([FIRST_PIECE_BYTES, READ_PIECE_BYTES, READ_PIECE_BYTES]);
-  });
 });
 

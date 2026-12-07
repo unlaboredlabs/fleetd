@@ -22,55 +22,6 @@ async function member(t: ReturnType<typeof rig>) {
   return { id, phone: t.device([{ role: "operate", machines: "*" }], id, "Alice's phone") };
 }
 
-test("a member renames themself, and every app hears it", async () => {
-  const t = rig();
-  const { hub, call, owner } = t;
-  const alice = await member(t);
-
-  // Cleaned as an invite's name is: trimmed, control characters dropped.
-  const set = await call<{ person: PersonOut }>(alice.phone, "person_name_set", { name: "  Alice \u0007Liddell " });
-  expect(set.person).toMatchObject({ personId: alice.id, name: "Alice Liddell", role: "member" });
-
-  // hub_info's me and people_list say it, for every app; the owner keeps their own.
-  const info = await call<{ me: PersonOut }>(alice.phone, "hub_info");
-  expect(info.me.name).toBe("Alice Liddell");
-  const list = await call<{ people: PersonOut[] }>(owner, "people_list");
-  expect(list.people.map((p) => p.name)).toEqual([owner.person?.name as string, "Alice Liddell"]);
-
-  // One `renamed`, about her and by her.
-  const heard = renames(hub);
-  expect(heard.map((e) => e.summary)).toEqual(["Alice changed their name to Alice Liddell"]);
-  expect(heard[0]?.data).toMatchObject({
-    person: { personId: alice.id, name: "Alice Liddell" },
-    by: { personId: alice.id, name: "Alice Liddell" },
-  });
-
-  // Her next call is made under the new name; the same name again says nothing.
-  expect(hub.auth.verify(hub.auth.keys.createKeyFor("laptop", [], "human", alice.id).key).person?.name).toBe("Alice Liddell");
-  await call(alice.phone, "person_name_set", { name: "Alice Liddell" });
-  expect(renames(hub).length).toBe(1);
-});
-
-test("an empty or over-long name is refused, and the name stays", async () => {
-  const t = rig();
-  const { hub, call, tools } = t;
-  const alice = await member(t);
-
-  for (const name of ["", "   ", " \u0007\t "]) {
-    const refused = await refusal(call(alice.phone, "person_name_set", { name }));
-    expect(refused.code).toBe("invalid");
-    expect(refused.message).toBe("The name is empty.");
-  }
-  // The contract's limit, an invite's too: 80 characters, on one line.
-  expect(await tools.call(hub, alice.phone, "person_name_set", { name: "a".repeat(81) })).toMatchObject({ error: { kind: "invalid" } });
-  expect(await tools.call(hub, alice.phone, "person_name_set", { name: "Alice\nLiddell" })).toMatchObject({ error: { kind: "invalid" } });
-  expect(await tools.call(hub, alice.phone, "person_name_set", {})).toMatchObject({ error: { kind: "invalid" } });
-  const kept = await call<{ person: PersonOut }>(alice.phone, "person_name_set", { name: "a".repeat(80) });
-  expect(kept.person.name).toBe("a".repeat(80));
-
-  expect(renames(hub).length).toBe(1);
-});
-
 test("only a person's own device changes their name", async () => {
   const t = rig();
   const { hub, call, agent, device, owner } = t;

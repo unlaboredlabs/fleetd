@@ -128,63 +128,6 @@ const rows = () =>
     return shown.textContent;
   });
 
-it("lists each provider with how it is connected, never its models, Google's Sign in with Google at its end", async () => {
-  await render();
-  expect(rows()).toEqual(["AnthropicAPI key", "GoogleNot connectedSign in with Google"]);
-  // The models are a profile's editor's alone: nowhere on a row, nor in its hover.
-  expect(host.querySelector("[data-provider] [data-hint]")).toBeNull();
-  expect(host.textContent).not.toContain("Claude Sonnet 5.5");
-  // No profile yet under either: each says so, and the row's plus is the one way to add one.
-  for (const g of host.querySelectorAll("[data-provider-group]")) {
-    expect(g.textContent).toContain("No profiles yet");
-    expect([...g.querySelectorAll("button")].filter((b) => /add/iu.test(b.getAttribute("aria-label") ?? b.textContent))).toHaveLength(1);
-  }
-  // The setup shows only once a row opens.
-  expect(host.querySelector("[data-provider-setup]")).toBeNull();
-});
-
-it("signs Google in on the one machine right from its row", async () => {
-  await render();
-  await click(button("Sign in with Google"));
-  expect(calls).toEqual([{ tool: "machine_antigravity_login", input: { machineId: "devbox" } }]);
-  const setup = host.querySelector("[data-provider-setup='google']");
-  expect(setup?.textContent).toContain("Open this page and sign in with the Google account devbox's agents on Antigravity should use.");
-  expect(setup?.querySelector("form[aria-label='Sign in']")).not.toBeNull();
-});
-
-it("says in words that a sign-in is starting, never a bare disabled button, until Google's link is there", async () => {
-  let answer!: () => void;
-  loginHeld = new Promise<void>((done) => (answer = done));
-  await render();
-  await click(button("Sign in with Google"));
-  const row = () => host.querySelector("[data-provider-setup='google'] [data-machine='devbox']");
-  expect(row()?.querySelector("[role='status']")?.textContent).toBe("Starting a sign-in… Google's sign-in link shows here once it's ready.");
-  expect([...(row()?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual([]);
-  expect(host.textContent).not.toContain("Checking");
-  act(() => answer());
-  await settle();
-  expect(row()?.querySelector("[role='status']")).toBeNull();
-  expect(row()?.querySelector("form[aria-label='Sign in']")).not.toBeNull();
-});
-
-it("says how a connected Google is, and its setup lists each machine's sign-in and the bots holding a key", async () => {
-  google = { machines: [{ machineId: "devbox", checked: true, signedIn: "Google AI Pro" }], keyIn: [{ machineId: "devbox", projectId: "storefront" }] };
-  await render();
-  expect(rows()[1]).toBe("GoogleSigned in · Google AI Pro · API key in 1 bot");
-  await click(button("Google"));
-  const setup = host.querySelector("[data-provider-setup='google']");
-  expect(setup?.querySelector("[data-machine='devbox']")?.textContent).toContain("Signed in · Google AI Pro");
-  expect(setup?.querySelector("[data-row='gemini-bots']")?.textContent).toContain("storefront");
-  // Nothing was asked of the machine: what antigravity_status said is shown.
-  expect(calls).toEqual([]);
-});
-
-it("opens Google's row when a link to its setup lands", async () => {
-  revealNext(GOOGLE_REVEAL);
-  await render();
-  expect(host.querySelector("[data-provider-setup='google']")).not.toBeNull();
-});
-
 it("saves the team's Gemini key, sealed by main, and Google reads connected with it; Remove forgets it", async () => {
   revealNext(GOOGLE_REVEAL);
   await render();

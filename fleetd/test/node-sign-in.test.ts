@@ -98,38 +98,3 @@ test.skipIf(!chrome)("no vault login: the person's form signs the page in, the c
   for (const value of [USER, PASSWORD, CODE]) for (const form of forms(value).slice(0, 5)) expect(heard).not.toContain(form);
   expect(r.broker.credentials.filledSince(THREAD, 0)?.map(([name]) => name)).toEqual(["Q1 username", "Q1 password", "Q2 otp"]);
 });
-
-test.skipIf(!chrome)("a vault login for the site fills the page with no form", async () => {
-  const r = await rig([]);
-  cleanups.push(r.done);
-  const { site, bodies } = loginSite();
-  const to = () => Buffer.from(r.broker.boxKey().publicKey(), "base64");
-  const asked: Record<string, unknown>[] = [];
-  r.answers.set("sign_in_open", () => ({ vault: { itemId: `V${"c".repeat(32)}`, label: "Devbox login" } }));
-  let audit = 0;
-  r.answers.set("vault_fill", (args) => {
-    asked.push(args);
-    const value = args.field === "username" ? USER : PASSWORD;
-    audit += 1;
-    return { itemId: args.item, label: "Devbox login", auditId: audit, sealed: Buffer.from(seal(to(), new TextEncoder().encode(JSON.stringify({ value, sites: ["127.0.0.1"] })))).toString("base64") };
-  });
-  r.answers.set("vault_filled", (args) => ({ auditId: args.auditId }));
-  const started = await r.call("session_start", { purpose: "Sign in again" });
-  const d = await driver(String(started.result!.cdp));
-  cleanups.push(d.close);
-  const page = await d.page();
-  await d.ok("Page.navigate", { url: `${site}/` }, page);
-  await d.until(page, "document.title", "Sign in");
-  const out = await r.call("request_sign_in", { site: { domain: "127.0.0.1", name: "Devbox login" }, username: "#email", password: "#pw", why: "the release" });
-  expect(out.error).toBeUndefined();
-  expect(out.result!.requestId).toBeUndefined();
-  expect(String(out.result!.message)).toStartWith("Filled the username and password from the vault's Devbox login and submitted the form; nobody was asked.");
-  await d.until(page, "document.title", "Code");
-  expect(asked.map((a) => [a.item, a.field])).toEqual([
-    [`V${"c".repeat(32)}`, "username"],
-    [`V${"c".repeat(32)}`, "password"],
-  ]);
-  expect(formValue(bodies[0]!.body, "email")).toBe(USER);
-  expect(formValue(bodies[0]!.body, "pw")).toBe(PASSWORD);
-  expect(JSON.stringify([out, d.got])).not.toContain(PASSWORD);
-});

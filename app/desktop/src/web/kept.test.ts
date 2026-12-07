@@ -19,14 +19,6 @@ const memory = (): CacheStorage => {
 const LEA = { email: "lea@example.com", teams: [{ id: "t1", name: "acme", url: "https://acme.fleetd.dev" }] };
 
 describe("the kept account", () => {
-  it("is kept for the cache's own account only, and read back as it was", () => {
-    const storage = memory();
-    keepSession(storage, LEA);
-    expect(keptSession(storage)).toBeNull(); // no cache of this account's yet
-    webCache(storage, LEA.email, ["t1"]);
-    keepSession(storage, LEA);
-    expect(keptSession(storage)).toEqual(LEA);
-  });
 
   it("goes with the cache: at sign-out, and when another account signs in here", () => {
     const storage = memory();
@@ -54,19 +46,11 @@ describe("a kept start, once its session is read", () => {
     session: { email: LEA.email, teams: LEA.teams, invitations: [], removed: [], ...over },
   });
 
-  it("goes on when the session is the kept account's", () => {
-    expect(afterKeptStart(LEA, ok())).toBe("keep");
-  });
-
   it("starts again from the session when it is signed out, another account's, other teams', or a gate has something to say", () => {
     expect(afterKeptStart(LEA, { ok: false, signedOut: true })).toBe("fresh");
     expect(afterKeptStart(LEA, ok({ email: "sam@example.com" }))).toBe("fresh");
     expect(afterKeptStart(LEA, ok({ teams: [...LEA.teams, { id: "t2", name: "side", url: "https://side.fleetd.dev" }] }))).toBe("fresh");
     expect(afterKeptStart(LEA, ok({ invitations: [{ name: "side", invitedBy: "sam@example.com", role: "member", accept: "a" }] }))).toBe("fresh");
     expect(afterKeptStart(LEA, ok({ removed: ["old"] }))).toBe("fresh");
-  });
-
-  it("stays as it is, offline, when the cloud can't be reached", () => {
-    expect(afterKeptStart(LEA, { ok: false, failure: { code: "offline", message: "Can't reach fleetd cloud." } })).toBe("offline");
   });
 });

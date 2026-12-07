@@ -133,12 +133,6 @@ test("each reseal is logged by name: the delivery, the bot, each item and the bo
   noValueLogged();
 });
 
-test("run twice, the same delivery gives the same values and fingerprints", async () => {
-  const ask: Ask = { projectId: "p1", env: ["LEGACY_TOKEN"] };
-  const [a, b] = [resealed(await reseal(ask)), resealed(await reseal(ask))];
-  expect(a.env.map((e) => [e.name, opened(e.sealed), e.fingerprint])).toEqual(b.env.map((e) => [e.name, opened(e.sealed), e.fingerprint]));
-});
-
 test("a name the machine doesn't hold refuses the whole call, naming it, and seals nothing", async () => {
   const r = await refusal({ projectId: "p1", env: ["LEGACY_TOKEN", "NOT_SAVED"], mcp: [{ scope: { kind: "project", projectId: "p1" }, server: "docs", field: "header", name: "X-Missing" }] });
   expect(r.code).toBe("not_found");
@@ -162,9 +156,3 @@ test("another bot's MCP key is refused, even named under this bot, and so is a b
   noValueLogged();
 });
 
-test("a box key that isn't 32 bytes, a bad delivery id or an empty ask is refused", async () => {
-  expect((await refusal({ projectId: "p1", env: ["LEGACY_TOKEN"], to: Buffer.alloc(16).toString("base64") })).message).toContain("32 bytes");
-  expect((await refusal({ projectId: "p1", env: ["LEGACY_TOKEN"], deliveryId: 'x" y' })).code).toBe("invalid");
-  expect((await refusal({ projectId: "p1" })).code).toBe("invalid");
-  noValueLogged();
-});

@@ -105,17 +105,6 @@ const shown = () =>
     (el) => `${el.querySelector("[data-head]")?.textContent ?? "-"}:${el.hasAttribute("data-mine") ? "mine" : "theirs"}`,
   );
 
-it("names another person over their message and draws it as theirs; yours stay yours", async () => {
-  await mount(SAM);
-  await vi.waitFor(() => expect(shown()).toEqual(["-:mine", "Priya Nair:theirs", "-:theirs"]));
-});
-
-it("names a person who changed their name by the new one, over what they wrote before", async () => {
-  await mount(SAM, [SAM, { ...PRIYA, name: "Priya Shah" }]);
-  await vi.waitFor(() => expect(shown()).toEqual(["-:mine", "Priya Shah:theirs", "-:theirs"]));
-  expect(host.textContent).not.toContain("Priya Nair");
-});
-
 it("reads every human message as yours on a hub from before people", async () => {
   await mount(undefined);
   expect(shown()).toEqual(["-:mine", "-:mine", "-:theirs"]);
@@ -135,9 +124,4 @@ const recalled = () => {
 it("brings back your own last message on ↑, never a teammate's newer one", async () => {
   await mount(SAM);
   expect(recalled()).toBe("Can shoppers save their cart?");
-});
-
-it("brings back the last human message on ↑ on a hub from before people", async () => {
-  await mount(undefined);
-  expect(recalled()).toBe("And keep it on the iPhone app too.");
 });

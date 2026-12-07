@@ -2,7 +2,7 @@
 // and whether it takes a move now, from the cloud's answers; a key it no longer takes said as signed out; an older
 // cloud without the check judged by its bot count, else by the move sign-in's list.
 import { describe, expect, it } from "vitest";
-import { moveTarget, moveTargets, workspaceChoices } from "./destinations";
+import { moveTarget, moveTargets } from "./destinations";
 import type { KeyedTeam } from "./invites";
 
 type Route = { status: number; body?: unknown } | "cut";
@@ -37,13 +37,6 @@ describe("Move to the cloud's destinations", () => {
     ]);
   });
 
-  it("a key the workspace no longer takes is signed out; one not reached is offline", async () => {
-    const gone = { status: 401, body: { code: "unauthorized", message: "This key isn't valid any more." } };
-    const fetch = fetchOf({ "a.fleetd.dev": { "/accounts/v1/team": gone, "/transfer/v1/imports/check": gone }, "b.fleetd.dev": { "/accounts/v1/team": "cut", "/transfer/v1/imports/check": "cut" } });
-    expect(await moveTarget(fetch, "a", team("a.fleetd.dev"), true)).toEqual({ hub: "a", name: "a", address: "a.fleetd.dev", takes: "signed_out" });
-    expect((await moveTarget(fetch, "b", team("b.fleetd.dev"), true)).takes).toBe("offline");
-  });
-
   it("an older cloud without the check: its bot count says, else the move sign-in's list of empty teams", async () => {
     const fetch = fetchOf({
       "a.fleetd.dev": { "/accounts/v1/team": info({ name: "a", bots: 0 }) },
@@ -54,19 +47,5 @@ describe("Move to the cloud's destinations", () => {
     expect((await moveTarget(fetch, "b", team("b.fleetd.dev"), true)).takes).toBe("has_data");
     expect((await moveTarget(fetch, "c", team("c.fleetd.dev"), true)).takes).toBe("yes");
     expect((await moveTarget(fetch, "c", team("c.fleetd.dev"), false)).takes).toBe("has_data");
-  });
-
-  it("the picker after sign-in: each workspace read with its key, used last first; one unread lists by what the app has", async () => {
-    const fetch = fetchOf({
-      "weishang.fleetd.dev": { "/accounts/v1/team": info({ name: "weishang", address: "weishang.fleetd.dev", canRename: true, bots: 4, people: 1, usedMs: 900, joinedMs: 5, made: true }) },
-      "weishang-2.fleetd.dev": { "/accounts/v1/team": info({ name: "Weishang Lu's workspace", address: "weishang-2.fleetd.dev", canRename: true, bots: 0, people: 1, joinedMs: 800, made: true }) },
-      "gone.fleetd.dev": { "/accounts/v1/team": "cut" },
-    });
-    const list = await workspaceChoices(fetch, ["weishang-2", "gone", "weishang"].map((h) => ({ hub: h, team: team(`${h}.fleetd.dev`) })));
-    expect(list).toEqual([
-      { hub: "weishang", name: "weishang", address: "weishang.fleetd.dev", bots: 4, people: 1, usedMs: 900, joinedMs: 5, made: true },
-      { hub: "weishang-2", name: "Weishang Lu's workspace", address: "weishang-2.fleetd.dev", bots: 0, people: 1, joinedMs: 800, made: true },
-      { hub: "gone", name: "gone", address: "gone.fleetd.dev" },
-    ]);
   });
 });

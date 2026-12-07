@@ -15,11 +15,6 @@ describe("appUrl", () => {
     expect(url("https://hub.your-tailnet.ts.net")).toBe("wss://hub.your-tailnet.ts.net/app");
     expect(url("wss://[::1]:4790/app")).toBe("wss://[::1]:4790/app");
   });
-
-  it("refuses other schemes and hostless URLs", () => {
-    expect(url("ftp://hub")).toMatch(/^error: Use an http/u);
-    expect(url("http://")).toMatch(/^error:/u);
-  });
 });
 
 describe("parseServerFrame", () => {

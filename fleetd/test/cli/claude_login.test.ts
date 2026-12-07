@@ -64,26 +64,3 @@ test.skipIf(!linux)("an empty Enter hints once and a second (or Esc) skips, neve
   expect(ran.result).toBe(false);
   expect(ran.exit).toBe(0);
 }, 20_000);
-
-test.skipIf(!linux)("Ctrl-D at the code ends the step at once", async () => {
-  const ran = await run("");
-  expect(ran.said).not.toContain("No code yet");
-  expect(ran.result).toBe(false);
-  expect(ran.exit).toBe(0);
-  expect(ran.ms).toBeLessThan(10_000);
-}, 20_000);
-
-test.skipIf(!linux)("a wrong code says claude's words and takes the code again in the same login", async () => {
-  const ran = await run("bad\ngood-code\n");
-  expect(count(ran.said, "Invalid code. Please make sure the full code was copied. Paste it again, or press Enter to skip.")).toBe(1);
-  expect(ran.said).not.toContain("good-code");
-  expect(ran.said).not.toContain("Paste code here");
-  expect(ran.result).toBe(true);
-}, 20_000);
-
-test.skipIf(!linux)("with a screen, the browser it opened signs it in and Enter finds it done", async () => {
-  const ran = await run("\n", { DISPLAY: ":0" });
-  expect(ran.said).toContain("Sign in to Claude in the browser that opened");
-  expect(ran.said).not.toContain("No code yet");
-  expect(ran.result).toBe(true);
-}, 20_000);

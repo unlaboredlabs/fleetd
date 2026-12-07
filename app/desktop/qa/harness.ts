@@ -129,7 +129,7 @@ export async function launch(
   app.on("console", (m) => note(`main ${m.type()}: ${m.text()}`));
   // With `trace`, kept only for a test that fails (keep): no screenshots or DOM snapshots in it, which would slow every
   // screen, but each call the test made, with its time and how it ended, shows where one hung. A spec that traces a
-  // test itself (platform.spec.ts) launches without it: a context traces once at a time.
+  // test itself launches without it: a context traces once at a time.
   if (trace) await app.context().tracing.start({ title: fixture ?? "stand-in" });
   // Entry animations of the first screen play reduced too.
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -487,8 +487,7 @@ async function loaded(page: Page) {
 
 // On macOS the sidebar is the window's own vibrancy under a clear page (main/index.ts), which a page screenshot
 // can't see: it would come out empty, or Chromium's dark canvas in the dark theme. Page shots drop the page's
-// data-vibrancy, so the sidebar paints its --sidebar tone: how it looks with Reduce transparency and on Linux. The
-// native window shot (platform.spec.ts) never comes through here, so it shows the real material.
+// data-vibrancy, so the sidebar paints its --sidebar tone: how it looks with Reduce transparency and on Linux.
 // Shots also show the glass as a GPU draws it: under Xvfb Chromium composites in software, where the page's glass goes
 // solid (tokens.css data-compositing), and a screen's look is judged as it is on a Mac.
 async function opaqueSidebar(page: Page) {

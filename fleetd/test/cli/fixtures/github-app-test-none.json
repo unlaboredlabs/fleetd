@@ -1,5 +1,0 @@
-{
-  "code": 1,
-  "stdout": "",
-  "stderr": "fleetd: this workspace has no GitHub App yet: `fleetd github-app create`\n"
-}

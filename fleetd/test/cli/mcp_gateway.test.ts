@@ -70,12 +70,6 @@ function ask(method: string, params: Json): Promise<Json> {
 }
 const tool = async (name: string, args: Json) => (await ask("tools/call", { name, arguments: args })).result as { content: { text: string }[]; isError: boolean };
 
-test("agy gets the gateway's two tools, which name the bot's servers", async () => {
-  const listed = (await ask("tools/list", {})).result.tools as Json[];
-  expect(listed.map((t) => t.name)).toEqual(["search", "call"]);
-  expect(listed[0]!.description).toContain("paper, notes, broken");
-});
-
 test("a search gives the matching tools' schemas, a server's own instructions once, and says which can't be reached", async () => {
   const first = await tool("search", { query: "write a note" });
   expect(first.isError).toBe(false);

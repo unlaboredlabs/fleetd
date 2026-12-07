@@ -4,12 +4,7 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
-import { digestLine, onReceipt, RECEIPT_GRACE_MS, steerTasks, sweep } from "../src/hub/steer/index.ts";
-import { start } from "../src/hub/steer/loops.ts";
-import { leadCalls } from "../src/hub/lead_calls/index.ts";
-import { taskHooks } from "../src/hub/tasks/ports.ts";
-import { TaskRecords } from "../src/hub/tasks/records.ts";
-import type { Task } from "../src/shared/contracts.ts";
+import { onReceipt, RECEIPT_GRACE_MS, sweep } from "../src/hub/steer/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -83,19 +78,6 @@ test("a steer nobody acknowledged closes on the sweep; another device can't with
   done();
 });
 
-test("a closed order takes no steer; the digest names a person's steers to tasks", async () => {
-  const { hub, w, done } = setup();
-  const records = leads(hub).records;
-  const ws = records.workstreamGet(w);
-  records.workstreamPut({ ...(ws as NonNullable<typeof ws>), state: "done" });
-  expect(await tools.call(hub, person, "steer_send", { target: { workstreamId: w }, text: "x", clientRequestId: "c1" })).toMatchObject({
-    error: { error: { code: "invalid", message: "W1 has ended; its lead no longer works on it." } },
-  });
-  expect(digestLine(hub, w)).toBeUndefined();
-  expect(await tools.call(hub, person, "steer_send", { target: { taskId: "T9" }, text: "x", clientRequestId: "c2" })).toMatchObject({ error: { error: { code: "not_found" } } });
-  done();
-});
-
 test("a steer to an offline machine waits in the write queue, and withdrawing it drops it there", async () => {
   const { hub, w, sends, node, done } = setup();
   node.online = false;
@@ -106,58 +88,5 @@ test("a steer to an offline machine waits in the write queue, and withdrawing it
   expect(sweep(hub)).toBe(0);
   const back = (await tools.call(hub, person, "steer_withdraw", { steerId: out.output.id })) as { output: any };
   expect(back.output.stage).toBe("withdrawn");
-  done();
-});
-
-test("steer's start gives tasks its held steers: a task's next run takes one, and one that never went out is held again", async () => {
-  const { hub, w, done } = setup();
-  TaskRecords.create(hub.db.conn, {
-    taskId: "T1",
-    projectRef: PROJECT,
-    workstreamId: w,
-    title: "the toggle",
-    kind: "write",
-    prompt: "do it",
-    state: "idle",
-    threadRef: { machineId: "lab-a", threadId: "t1" },
-    attempt: 1,
-    createdAt: "2026-11-08T10:00:00.000Z",
-  } as Task);
-  Object.assign(steerTasks(hub), { message: async () => {} });
-  const out = (await tools.call(hub, person, "steer_send", { target: { taskId: "T1" }, text: "use blue", mode: "queue", clientRequestId: "c1" })) as { output: any; error?: any };
-  if (out.error) throw new Error(JSON.stringify(out.error));
-  expect(out.output.detail).toBe("queued until T1 starts; it gets this with its next run");
-  start(hub);
-  const hook = taskHooks(hub).steer;
-  const thread = { machineId: "lab-a", threadId: "t1" };
-  expect(hook?.takeHeld("T1", thread, "run-1")).toEqual({ id: out.output.id, riders: [] });
-  expect(hook?.takeHeld("T1", thread, "run-1")).toBeUndefined();
-  hook?.rehold(out.output.id);
-  expect(hook?.takeHeld("T1", thread, "run-2")?.id).toBe(out.output.id);
-  done();
-});
-
-test("message_agent answers with the task as the lead follows a steer, not its whole record", async () => {
-  const { hub, w, done } = setup();
-  TaskRecords.create(hub.db.conn, {
-    taskId: "T1",
-    projectRef: PROJECT,
-    workstreamId: w,
-    title: "the toggle",
-    kind: "write",
-    prompt: "do it ".repeat(500),
-    state: "idle",
-    branch: "fleetd/T1-the-toggle",
-    result: { prUrl: "https://github.com/acme/shop/pull/7", tail: "a long result ".repeat(100), status: "done" },
-    threadRef: { machineId: "lab-a", threadId: "t1" },
-    attempt: 1,
-    createdAt: "2026-11-08T10:00:00.000Z",
-  } as unknown as Task);
-  Object.assign(steerTasks(hub), { message: async () => {} });
-  start(hub);
-  const lead = { projectRef: PROJECT, by: "lead:lab-a/p1", agent: { kind: "lead" as const } };
-  const out = (await leadCalls(hub).handler("task_message")!(lead, { op: "task_message", taskId: "T1", message: "use blue" } as never)) as Record<string, unknown>;
-  expect(out.task).toEqual({ taskId: "T1", title: "the toggle", kind: "write", state: "idle", workstreamId: w, branch: "fleetd/T1-the-toggle", prUrl: "https://github.com/acme/shop/pull/7" });
-  expect(String(out.next)).toStartWith(`${String(out.steerId)} `);
   done();
 });

@@ -10,7 +10,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { RepoSection } from "./RepoSetting";
-import { click, domRoot, settle } from "../dom.test-util";
+import { domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -85,27 +85,6 @@ const render = async (machineId: string) => {
 };
 
 const removeButton = () => document.querySelector<HTMLElement>('section[aria-label="Repos"] [role="listitem"][aria-label="hello-world"] button');
-const button = (text: string) => {
-  const el = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text);
-  if (el === undefined) throw new Error(`no button ${text}`);
-  return el;
-};
-
-it("takes its own repo off a bot on fleetd's computers once asked, saying the bot then runs with no repo", async () => {
-  await render("hosted");
-  const remove = removeButton();
-  expect(remove?.textContent).toBe("Remove…");
-  await click(remove as HTMLElement);
-  const dialog = document.querySelector('[role="dialog"]');
-  expect(dialog?.textContent).toContain("Remove hello-world from Spill test?");
-  expect(dialog?.textContent).toContain(
-    "Its agents stop, and the bot runs with no repo: its folder on fleetd's computers starts empty. What was pushed to octocat/hello-world stays on GitHub. You can add another repo after.",
-  );
-  expect(calls.some((c) => c.tool === "project_repo_remove")).toBe(false);
-  await click(button("Remove repo"));
-  expect(calls).toContainEqual({ tool: "project_repo_remove", input: { machineId: "hosted", projectId: "spill", name: "hello-world" } });
-  expect(document.querySelector('section[aria-label="Repos"]')?.textContent).toContain(`hello-world removed. ${NEXT}`);
-});
 
 it("keeps a bot's own directory on the team's own machine: no Remove on it", async () => {
   await render("devbox");

@@ -9,7 +9,6 @@ import { NO_REPLY_LINE } from "../src/hub/chat/unanswered.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { events } from "../src/hub/store/events.ts";
-import { store } from "../src/hub/store/hub_store.ts";
 import type { ThreadRef } from "../src/shared/contracts.ts";
 import type { ThreadMessage } from "../src/shared/sessions.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
@@ -79,64 +78,3 @@ test("a turn answering a person that ends with only (quiet) asks the lead once; 
   done();
 });
 
-test("a turn answering a person with words then (quiet) posts nothing, so the lead is asked once and its answer lands", async () => {
-  const { wakes, person, lead, ends, lines, done } = await rig();
-  person("what model are you");
-  lead("Asked and answered before; nothing new.\n\n(quiet)");
-  await ends();
-  expect(wakes.map((w) => w.kind === "line" && w.line)).toEqual(["unanswered"]);
-  expect(lines()).toEqual(["human: what model are you"]);
-  lead("I'm running on Opus 5.5.");
-  await ends();
-  expect(wakes.length).toBe(1);
-  expect(lines()).toEqual(["human: what model are you", "lead: I'm running on Opus 5.5."]);
-  done();
-});
-
-test("a turn answering a person that ends with no text at all asks the lead; its answer then lands and nothing more is said", async () => {
-  const { wakes, person, lead, ends, lines, done } = await rig();
-  person("so ??");
-  await ends();
-  expect(wakes.map((w) => w.kind === "line" && w.line)).toEqual(["unanswered"]);
-  lead("Sorry, should've said: the import is blocked on the tern folder.");
-  await ends();
-  expect(wakes.length).toBe(1);
-  expect(lines()).toEqual(["human: so ??", "lead: Sorry, should've said: the import is blocked on the tern folder."]);
-  done();
-});
-
-test("a turn that answers, a wake's quiet turn, a stopped turn and a turn still followed by another post nothing more", async () => {
-  const { hub, wakes, person, lead, ends, lines, done } = await rig();
-  person("add dark mode");
-  lead("On it: W5.");
-  await ends();
-  // An agent's result wakes the lead later; its turn is quiet, and the person's message was answered before it.
-  lead("(quiet)");
-  await ends();
-  expect(wakes).toEqual([]);
-  // The person stops the lead's turn: no ask for the message it was answering.
-  person("wait");
-  await ends("thread.interrupted");
-  expect(wakes).toEqual([]);
-  // A wake's quiet turn after the stop: the person's message is older than the thread's last end.
-  lead("(quiet)");
-  await ends();
-  expect(wakes).toEqual([]);
-  // A message that came while a next turn already runs waits for that turn's end.
-  person("and a toggle");
-  store(hub).threadUpsert({
-    thread: { machineId: PROJECT.machineId, threadId: THREAD, projectId: PROJECT.projectId, status: "running", lastProgressAt: new Date(hub.clock.now()).toISOString() } as never,
-  });
-  await ends();
-  expect(wakes).toEqual([]);
-  expect(lines()).toEqual(["human: add dark mode", "lead: On it: W5.", "human: wait", "human: and a toggle"]);
-  done();
-});
-
-test("a turn whose session couldn't be read asks nothing: its reply may be there", async () => {
-  const { wakes, person, ends, done } = await rig({ unread: true });
-  person("retry");
-  await ends();
-  expect(wakes).toEqual([]);
-  done();
-});

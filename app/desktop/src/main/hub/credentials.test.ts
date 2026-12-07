@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, existsSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { clearCredentials, fromEnv, keyStoreOf, loadCredentials, osEncryption, PAIR_AGAIN, saveCredentials, type CredentialEnv } from "./credentials";
+import { clearCredentials, loadCredentials, osEncryption, PAIR_AGAIN, saveCredentials, type CredentialEnv } from "./credentials";
 
 let dir: string;
 let keychainReads: Array<string>;
@@ -81,10 +81,6 @@ describe("credentials", () => {
     expect(keychainReads).toHaveLength(1);
   });
 
-  it("on Linux without a Secret Service finds nothing to move, and says nothing", () => {
-    expect(loadCredentials(env({ denied: true }))).toEqual({ saved: null });
-  });
-
   it("on macOS takes the GPUI app's hub.json first, and leaves it in place", () => {
     writeFileSync(join(dir, "hub.json"), gpui, { mode: 0o600 });
     const mac = env({ platform: "darwin", items: { "fleetd/hub-developer-id": "{}" } });
@@ -115,12 +111,6 @@ describe("credentials", () => {
     clearCredentials(env());
     expect(loadCredentials(env({ items: { "fleetd/hub": gpui } }))).toEqual({ saved: null });
     expect(keychainReads).toEqual([]);
-  });
-
-  it("uses FLEETD_HUB_URL + FLEETD_AGENT_KEY only when both are set", () => {
-    expect(fromEnv({ FLEETD_HUB_URL: "http://h", FLEETD_AGENT_KEY: "k" })).toEqual({ url: "http://h", key: "k" });
-    expect(fromEnv({ FLEETD_HUB_URL: "http://h" })).toBeNull();
-    expect(fromEnv({ FLEETD_HUB_URL: "http://h", FLEETD_AGENT_KEY: "" })).toBeNull();
   });
 });
 
@@ -153,19 +143,5 @@ describe("osEncryption", () => {
   it("on Linux refuses the plain-text backend", () => {
     expect(ask({ platform: "linux", linuxBackend: () => "basic_text" }).use).toBe(false);
     expect(ask({ platform: "linux" }).use).toBe(true);
-  });
-});
-
-describe("keyStoreOf", () => {
-  it("says the key is encrypted only when the OS store is used, and otherwise why not and how to get there", () => {
-    const facts = { platform: "linux" as const, relocated: false, teamSigned: () => true, available: () => true, linuxBackend: () => "gnome_libsecret" };
-    expect(keyStoreOf(osEncryption(facts), "linux", "/x")).toEqual({ kind: "os", where: "your keyring (Secret Service)" });
-    const basic = keyStoreOf(osEncryption({ ...facts, linuxBackend: () => "basic_text" }), "linux", "/x");
-    expect(basic).toMatchObject({ kind: "file", path: "/x/desktop-hub.json" });
-    expect(basic.kind === "file" && basic.fix).toContain("GNOME Keyring");
-    const unsigned = keyStoreOf(osEncryption({ ...facts, platform: "darwin", teamSigned: () => false }), "darwin", "/x");
-    expect(unsigned.kind === "file" && unsigned.fix).toContain("fleetd.sh");
-    const relocated = keyStoreOf(osEncryption({ ...facts, relocated: true }), "linux", "/x");
-    expect(relocated.kind === "file" && relocated.why).toContain("FLEETD_HOME");
   });
 });

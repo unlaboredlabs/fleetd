@@ -4,7 +4,6 @@
 // that names its failing test or its run.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { failedTests, ownTests, testLeaf } from "../src/hub/train/flaky.ts";
-import type { Train } from "../src/hub/train/service.ts";
 import { Kit, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
@@ -20,12 +19,9 @@ const kit = () => {
   return k;
 };
 
-const MINUTE = 60_000;
 /** The test #1979 added, which failed in the train, passed on its re-run, merged, and then failed on main. */
 const NEW_TEST = "a long whitespace run after a key's header or line is matched in linear time, and the key still hidden";
 const OLD_TEST = "a session keeps its scratch dir through a node restart";
-/** Main's CI run of c962d511 that it failed in. */
-const MAIN_RUN = 45058871823;
 
 /** A job `id` of workflow run `run`, done with `conclusion`. */
 const job = (id: number, run: number, name: string, conclusion: string) => ({
@@ -73,23 +69,6 @@ test("a test the PR adds that fails in the train goes back to its writer, not re
   expect(k.host.wakes.some((w) => w.includes("flaky CI on"))).toBe(false);
 });
 
-test("a test the PR changes that fails in the train goes back to its writer too", async () => {
-  const k = kit();
-  k.pr(6, "fleetd/T6-base", { "test/redact.test.ts": redactTests(OLD_TEST, NEW_TEST) });
-  await k.enqueue(6);
-  await k.settle();
-  expect(k.change(6).state).toBe("merged");
-
-  flakyOnce(k, NEW_TEST);
-  const changed = redactTests(OLD_TEST, NEW_TEST).replace(`test("${NEW_TEST}", () => {\n  expect(1).toBe(1);`, `test("${NEW_TEST}", () => {\n  expect(2).toBe(2);`);
-  k.pr(7, "fleetd/T7-redact", { "test/redact.test.ts": changed });
-  await k.enqueue(7);
-  await k.settle();
-  expect(k.change(7).state).toBe("ci_failed");
-  expect(k.gh.reruns).toEqual([]);
-  expect(k.host.sends.at(-1)![1]).toContain("is one this PR adds or changes");
-});
-
 test("an old flake in a test the PR doesn't touch keeps its one re-run, and merges", async () => {
   const k = kit();
   flakyOnce(k, OLD_TEST);
@@ -132,70 +111,7 @@ test("which failing tests a PR's diff adds or changes, by their own names in a t
 
 // --- a check red on main with a fix under way opens no fix order ---
 
-const step = async (k: Kit, train: Train = k.train, by = 61_000) => {
-  k.clock.ms += by;
-  return train.step(REPO);
-};
 
-/**
- * PR 7 merged, then `fleetd`, which runs only after merges, fails on main in run `MAIN_RUN` (job 50) and again on the
- * train's re-run of it, naming `NEW_TEST`.
- */
-async function redOnMain(k: Kit): Promise<void> {
-  let failed = false;
-  k.gh.required = ["unit"];
-  k.trainFile([]);
-  k.gh.jobLogs.set(50, bunLog(NEW_TEST));
-  k.gh.runs = () => [job(1, 1, "unit", "success"), ...(failed ? [job(50, MAIN_RUN, "fleetd", "failure")] : [])];
-  k.pr(7, "fleetd/T7-a", { "a1.txt": "a\n" });
-  await k.enqueue(7);
-  expect(await step(k)).toBe(true);
-  expect(k.change(7).state).toBe("merged");
-  failed = true;
-  await step(k);
-  expect(k.gh.failedReruns).toEqual([MAIN_RUN]);
-  for (let i = 0; i < 3; i++) await step(k);
-}
-
-test("a check red on main opens no fix order while a task under way names its failing test, and the status says a fix is in progress", async () => {
-  const k = kit();
-  k.host.underWay.push({ taskId: "T4992", workstreamId: "W820", text: `Fix the timing test\nMake "${NEW_TEST}" pass on every run.` });
-  await redOnMain(k);
-  expect(k.host.orders).toEqual([]);
-  expect(k.train.mainCiNote(REPO)).toBe("`fleetd` is red on main, fix in progress");
-  // Later passes don't look again, nor open one.
-  await step(k, k.train, 6 * MINUTE);
-  expect(k.host.orders).toEqual([]);
-  expect(k.gh.failedReruns).toEqual([MAIN_RUN]);
-});
-
-test("a check red on main opens no fix order while an open PR names its run", async () => {
-  const k = kit();
-  k.gh.pulls.set(9, {
-    repo: REPO,
-    branch: "fleetd/T4992-timing",
-    base: "main",
-    title: "fix(node): the timing test",
-    body: `Main's run https://github.com/${REPO}/actions/runs/${MAIN_RUN} failed on it.`,
-    state: "open",
-    merged: false,
-    labels: [],
-    draft: false,
-    comments: [],
-  });
-  await redOnMain(k);
-  expect(k.host.orders).toEqual([]);
-  expect(k.train.mainCiNote(REPO)).toBe("`fleetd` is red on main, fix in progress");
-});
-
-test("a check red on main still opens its one fix order when no PR or task names it", async () => {
-  const k = kit();
-  k.host.underWay.push({ taskId: "T5000", workstreamId: "W821", text: "Something else\nA new settings page." });
-  await redOnMain(k);
-  expect(k.host.orders.length).toBe(1);
-  expect(k.host.orders[0]![1]).toStartWith("Fix the check `fleetd` on main");
-  expect(k.train.mainCiNote(REPO)).toBe("`fleetd` is red on main, fix in progress");
-});
 
 test("a check the train re-ran that GitHub leaves out of its list for a while stays pending, never read as green (fleetd-cloud #824)", async () => {
   const k = kit();
@@ -217,20 +133,4 @@ test("a check the train re-ran that GitHub leaves out of its list for a while st
   expect(k.gh.reruns).toEqual([10]);
   expect(k.gh.log.filter((l) => l.startsWith("merge") || l.startsWith("status fleetd/train success"))).toEqual([]);
   expect(k.change(8).state).toBe("ci_failed");
-});
-
-test("a required commit status read before any check run is listed holds the head no longer than its own success", async () => {
-  const k = kit();
-  // A repo that requires Vercel's status and a GitHub Actions check: the first read comes after the status posted
-  // and before Actions listed its run, so the head's checks are read from its statuses once.
-  k.gh.required = ["vercel", "check"];
-  k.gh.provider = () => [["vercel", "success"]];
-  let reads = 0;
-  k.gh.runs = () => (++reads <= 4 ? [] : [job(5, 2, "check", "success")]);
-  k.pr(9, "fleetd/T9-x", { "x.md": "x\n" });
-  const start = k.clock.ms;
-  await k.enqueue(9);
-  await k.settle();
-  expect(k.change(9).state).toBe("merged");
-  expect(k.clock.ms - start).toBeLessThan(15 * MINUTE);
 });

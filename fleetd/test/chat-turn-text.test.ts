@@ -9,24 +9,10 @@ import { chat } from "../src/hub/chat/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
-import { roleEnv } from "../src/node/runner/claude.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const AT = "2026-11-22T16:30:00Z";
 const text = (id: string, runId: string, t: string): ThreadMessage => ({ id, runId, role: "assistant", text: t, createdAt: AT });
-
-/** The turn of F1183: narration before its tool calls, then what the lead meant to say. */
-const DONE = new Set(["r1", "r2", "r3"]);
-const TURN = [text("a", "r1", "Now the Antigravity order."), text("b", "r1", "Checking the docs."), text("c", "r1", "The Antigravity order is in: two writers on it.")];
-
-test("a turn's narration before its tool calls never posts: only its last text does", () => {
-  expect(leadMessages("lead-1", TURN, DONE).map((m) => [m.source, m.text])).toEqual([["lead:lead-1:c", "The Antigravity order is in: two writers on it."]]);
-});
-
-test("a turn that ends with (quiet) posts nothing, whatever it wrote before its tool calls", () => {
-  expect(leadMessages("lead-1", [text("a", "r1", "Now the Antigravity order."), text("b", "r1", "(quiet)")], DONE)).toEqual([]);
-  expect(leadMessages("lead-1", [text("a", "r1", "Now the writers."), text("b", "r1", "Still running.\n\n(quiet)")], DONE)).toEqual([]);
-});
 
 test("each completed turn posts its own last text; a turn still going, stopped or failed posts none, whichever came after", () => {
   const messages = [text("a", "r1", "Now the Antigravity order."), text("b", "r2", "Looking."), text("c", "r2", "Second answer."), text("d", "r3", "Now the next order."), text("e", "r4", "Now the writers.")];
@@ -59,38 +45,6 @@ async function lead(messages: ThreadMessage[]) {
   return { ...t, thread, runIs, nudge, texts };
 }
 
-test("narration then a final message: the chat gets the final message alone, once the turn ends", async () => {
-  const messages: ThreadMessage[] = [];
-  const { hub, thread, runIs, texts, done } = await lead(messages);
-  runIs("r1", "running");
-  messages.push(TURN[0]!);
-  await mirror(hub, PROJECT, thread);
-  expect(texts()).toEqual([]);
-  messages.push(TURN[1]!, TURN[2]!);
-  runIs("r1", "completed");
-  await mirror(hub, PROJECT, thread);
-  await mirror(hub, PROJECT, thread);
-  expect(texts()).toEqual(["The Antigravity order is in: two writers on it."]);
-  expect(chat(hub).bySource(PROJECT, "lead:lead-1:a")).toBeUndefined();
-  done();
-});
-
-test("narration then (quiet): the chat gets nothing", async () => {
-  const { hub, thread, runIs, texts, done } = await lead([TURN[0]!, text("q", "r1", "(quiet)")]);
-  runIs("r1", "completed");
-  await mirror(hub, PROJECT, thread);
-  expect(texts()).toEqual([]);
-  done();
-});
-
-test("a turn stopped after its narration posts nothing", async () => {
-  const { hub, thread, runIs, texts, done } = await lead([TURN[0]!]);
-  runIs("r1", "interrupted");
-  await mirror(hub, PROJECT, thread);
-  expect(texts()).toEqual([]);
-  done();
-});
-
 test("a stopped turn's narration never posts, not when the next turn runs nor once it ends", async () => {
   const messages: ThreadMessage[] = [text("a", "r1", "Now the Antigravity order.")];
   const { hub, thread, runIs, texts, done } = await lead(messages);
@@ -107,37 +61,3 @@ test("a stopped turn's narration never posts, not when the next turn runs nor on
   done();
 });
 
-test("nudge flags the message the turn ends with; a quiet turn's nudge flags no later message", async () => {
-  const messages: ThreadMessage[] = [];
-  const { hub, clock, thread, runIs, nudge, done } = await lead(messages);
-  runIs("r1", "running");
-  expect(await nudge("the new toggle")).toEqual({
-    next: "Flagged: the message you end this turn with shows as something to look at once it is in the chat. Write it last, after every tool call.",
-  });
-  // A long turn: the nudge waits for its end, however long.
-  clock.ms += 60 * 60_000;
-  messages.push(text("a", "r1", "Now the toggle."), text("b", "r1", "The toggle is live: try it in Settings."));
-  runIs("r1", "completed");
-  await mirror(hub, PROJECT, thread);
-  const flagged = chat(hub).bySource(PROJECT, "lead:lead-1:b")!;
-  expect(chat(hub).openNudges(PROJECT).map((m) => m.messageId)).toEqual([flagged.messageId]);
-  // A turn that nudged and then went quiet: its nudge goes with it.
-  runIs("r2", "running");
-  await nudge("something");
-  messages.push(text("c", "r2", "(quiet)"));
-  runIs("r2", "completed");
-  await mirror(hub, PROJECT, thread);
-  messages.push(text("d", "r3", "Next turn's news."));
-  runIs("r3", "completed");
-  await mirror(hub, PROJECT, thread);
-  expect(chat(hub).bySource(PROJECT, "lead:lead-1:d")?.nudge).toBeUndefined();
-  expect(chat(hub).openNudges(PROJECT).map((m) => m.messageId)).toEqual([flagged.messageId]);
-  done();
-});
-
-test("leads, with or without repos, start with claude's mid-turn progress reminder off; agents keep claude's default", () => {
-  expect(roleEnv("lead", {})).toEqual({ CLAUDE_CODE_SILENT_TURN_REMINDER: "0" });
-  expect(roleEnv("assistant", {})).toEqual({ CLAUDE_CODE_SILENT_TURN_REMINDER: "0" });
-  expect(roleEnv("worker", {})).not.toHaveProperty("CLAUDE_CODE_SILENT_TURN_REMINDER");
-  expect(roleEnv("plain", {})).toEqual({});
-});

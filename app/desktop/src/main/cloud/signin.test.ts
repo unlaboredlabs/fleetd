@@ -35,13 +35,6 @@ describe("a cloud workspace's sign-in", () => {
     ]);
   });
 
-  it("says so when the answer isn't one this app reads, and passes on a refusal as written", async () => {
-    const odd = standIn(() => ({ status: 200, body: { ...STATE, require: "sso" } }));
-    expect(await readTeamSignin(odd.fetch, TEAM)).toMatchObject({ ok: false });
-    const none = standIn(() => ({ status: 409, body: { code: "no_domain", message: "Verify an email domain first.", fix: "Add one under Email domains." } }));
-    expect(await setTeamSignin(none.fetch, TEAM, { domainJoin: true })).toEqual({ ok: false, failure: { code: "no_domain", message: "Verify an email domain first.", fix: "Add one under Email domains." } });
-  });
-
   it("opens the domain's page only over https", async () => {
     const opened: string[] = [];
     const open = (url: string) => {

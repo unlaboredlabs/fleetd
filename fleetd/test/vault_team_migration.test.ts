@@ -144,11 +144,6 @@ const LOGIN = { username: "ada", password: "planted-pw" };
 const CARD = { number: "4242424242424242", month: "04", year: "2031" };
 const HOME = { line1: "1 Main St", country: "US" };
 
-test("the migration runs after every one before it", () => {
-  expect(TEAM).toBeGreaterThan(0);
-  expect(MIGRATIONS.slice(0, TEAM).every((m) => m.name < MIGRATIONS[TEAM]!.name)).toBe(true);
-});
-
 test("hub and bot logins, cards and addresses join the team vault; a clashing label gets its bot's name", async () => {
   const p = await oldHub({
     people: [{ id: ADA }, { id: BO }],

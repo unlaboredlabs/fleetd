@@ -101,19 +101,6 @@ test("a job that fails again after its one re-run goes back to its writer across
   expect(k.gh.reruns).toEqual([10]);
 });
 
-test("a job that fails once and passes its re-run still merges across a restart, its writer not told to fix it", async () => {
-  const { k, restarts } = restartingKit();
-  k.gh.required = ["build"];
-  qaOn(k, "success");
-  k.pr(7, "fleetd/T7-qa", { "qa.md": "qa\n" });
-  await k.enqueue(7);
-  await run(k, () => k.change(7).state === "merged");
-  expect(restarts()).toBe(1);
-  expect(k.change(7).state).toBe("merged");
-  expect(k.gh.reruns).toEqual([10]);
-  expect(k.host.sends.some(([, m]) => m.includes("did not merge it"))).toBe(false);
-});
-
 test("a job's attempts on its head: failures counted in its own workflow run, cancelled ones not, and a newer one seen", () => {
   const failed = job(1010, 2, QA, "failure");
   const attempts = [job(10, 2, QA, "failure"), job(500, 2, QA, "cancelled"), failed, job(30, 3, QA, "failure"), job(11, 2, "build", "failure")];

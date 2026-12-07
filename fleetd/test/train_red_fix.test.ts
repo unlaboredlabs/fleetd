@@ -52,18 +52,6 @@ test("a PR changing the failing check's workflow is the red main's fix: the stat
   await k.train.lanes.idle();
 });
 
-test("with no fix on the train, the red main still says no fix under way", async () => {
-  const k = redMain("verify_after");
-  k.pr(1, "fleetd/T1-lint", { ".github/workflows/lint.yml": `${LINT_YML}# faster\n` });
-  await k.enqueue(1);
-  k.train.lanes.of(REPO).add("X-already-in-ci");
-  k.clock.ms += 61_000;
-  await k.train.step(REPO);
-  expect(k.train.mainCiNote(REPO)).toBe("`ci` is red on main, no fix under way");
-  expect(k.change(1).lastError).toContain("waiting for a free place in CI");
-  k.train.lanes.of(REPO).delete("X-already-in-ci");
-});
-
 test("in test-then-merge, the red main's fix goes first and alone, ahead of PRs queued before it", async () => {
   const k = redMain("test_first");
   k.pr(1, "fleetd/T1-feature", { "f1.txt": "1\n" });

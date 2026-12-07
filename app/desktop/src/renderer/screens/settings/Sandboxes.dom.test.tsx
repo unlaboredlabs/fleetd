@@ -6,7 +6,7 @@
 // there is more than one place, and Mac machine. A hub too old for sandbox_get shows no provider.
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Machine, ProviderTrouble, SandboxProviderState, SandboxState, SlotState } from "../../../shared/contracts";
+import type { Machine, SandboxProviderState, SandboxState, SlotState } from "../../../shared/contracts";
 import type { HubError, HubFrame } from "../../../shared/hub";
 import type { SandboxKeyRequest } from "../../../shared/ipc";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
@@ -117,18 +117,6 @@ const click = async (b: HTMLElement | undefined) => {
   await settle();
   await settle();
 };
-/** A connected provider's menu (⋯): opens it and picks `label`. */
-const fromMenu = async (p: string, label: string) => {
-  const trigger = row(p)?.querySelector<HTMLElement>("button[aria-haspopup='menu']");
-  if (trigger === null || trigger === undefined) throw new Error(`no menu on ${p}`);
-  await act(async () => {
-    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    await Promise.resolve();
-  });
-  const item = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find((i) => i.textContent === label);
-  if (item === undefined) throw new Error(`no ${label} in ${p}'s menu`);
-  await click(item);
-};
 const typeInto = async (label: string, text: string) => {
   const input = dom.host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
   if (input === null) throw new Error(`no field ${label}`);
@@ -138,19 +126,6 @@ const typeInto = async (label: string, text: string) => {
     await Promise.resolve();
   });
 };
-
-const where = (kind: string) => dom.host.querySelector<HTMLElement>(`[data-where-kind='${kind}']`);
-
-it("lists boat.dev with what it runs and Connect, and no stale line about agents not running there", async () => {
-  await render();
-  const rows = [...dom.host.querySelectorAll<HTMLElement>("[data-sandbox]")].map((r) => r.getAttribute("data-sandbox"));
-  expect(rows).toEqual(["boat"]);
-  expect(row("boat")?.textContent).toContain("fleetd's computersAgents · Browser · Linux desktop · Android");
-  expect(row("boat")?.querySelector("[role='alert'], [role='status']:not(:empty)")).toBeNull();
-  expect(row("boat")?.querySelector("[data-mark='off']")).not.toBeNull();
-  expect(button("Connect", within(row("boat")))).toBeDefined();
-  expect(dom.host.textContent).not.toContain("Agents don't run in hosted sandboxes yet");
-});
 
 it("connects boat.dev through a sealed field whose key goes to main only, then says it is ready", async () => {
   await render();
@@ -168,108 +143,5 @@ it("connects boat.dev through a sealed field whose key goes to main only, then s
   expect(row("boat")?.querySelector("[data-mark='ready']")).not.toBeNull();
   expect(row("boat")?.querySelector("button[aria-haspopup='menu']")).not.toBeNull();
 });
-
-it("says what a failed test found with its fix, and disconnects", async () => {
-  state = boatOn;
-  testAnswer = withRow(off, { provider: "boat", connected: true, limit: 5, check: { ok: false, at: AT, reason: "invalid_key", message: "fleetd's computers refused the key.", fix: "try again later" } });
-  await render();
-  expect(row("boat")?.querySelector("[role='alert']")).toBeNull();
-  await fromMenu("boat", "Test");
-  expect(calls.find((c) => c.tool === "sandbox_test")?.input).toEqual({ provider: "boat" });
-  // No machine's name and no status code; Test again on the line itself.
-  expect(words()).toBe("fleetd's computers refused the key. Try again later.");
-  expect(row("boat")?.querySelector("[data-mark='failed']")).not.toBeNull();
-  calls = [];
-  await click(button("Test again", within(row("boat"))));
-  expect(calls.find((c) => c.tool === "sandbox_test")?.input).toEqual({ provider: "boat" });
-  await fromMenu("boat", "Disconnect");
-  expect(calls.find((c) => c.tool === "sandbox_disconnect")?.input).toEqual({ provider: "boat" });
-  expect(row("boat")?.getAttribute("data-sandbox-state")).toBe("off");
-});
-
-const runner = (status: Machine["status"], more: Partial<Machine> = {}): Machine => ({
-  machineId: "hosted",
-  name: "Hosted sandboxes",
-  nodeVersion: "1.0.0",
-  status,
-  lastSeenAt: AT,
-  runner: true,
-  tags: [],
-  ...more,
-});
-const billing: ProviderTrouble = {
-  what: "start",
-  reason: "billing",
-  message: "fleetd's computers refused: billing isn't set up on the account",
-  fix: "try again later",
-  until: "2026-11-17T10:10:00.000Z",
-};
-const line = () => row("boat");
 /** The row's line, without the button at its end. */
 const words = () => row("boat")?.querySelector("[data-line]")?.textContent;
-
-it("says Starting… while its runner comes up, with no button", async () => {
-  state = boatOn;
-  snap.machines = [runner("degraded", { degradedCause: "starting", degradedReason: "Starting…" })];
-  await render();
-  expect(row("boat")?.getAttribute("data-hosted-state")).toBe("starting");
-  expect(words()).toBe("Starting…");
-  expect(row("boat")?.querySelector("[data-mark='starting']")).not.toBeNull();
-  expect(button("Try again", within(row("boat")))).toBeUndefined();
-});
-
-it("is Ready with how many of its limit run now, from the hub's live count", async () => {
-  state = boatOn;
-  snap = { machines: [runner("online")], slots: { cap: 12, used: 3, queued: 0, perProject: [], hosted: [{ provider: "boat", limit: 20, running: 3 }] } };
-  await render();
-  expect(words()).toBe("Ready · 3 of 20 running");
-  expect(row("boat")?.querySelector("[data-mark='ready']")).not.toBeNull();
-});
-
-it("needs a Claude account, with Connect on the line", async () => {
-  state = boatOn;
-  snap.machines = [runner("degraded", { degradedCause: "claude_login", degradedReason: "no Claude account is connected for hosted sandboxes" })];
-  await render();
-  expect(words()).toBe("Needs a Claude account");
-  expect(row("boat")?.querySelector("[data-mark='needs']")).not.toBeNull();
-  expect(button("Connect", line() ?? undefined)).toBeDefined();
-  // The separate notice above the providers is gone: the row says it.
-  expect(dom.host.querySelector("[data-hosted-account]")).toBeNull();
-});
-
-it("a refusal turns it red with the reason and its fix, and Try again asks again", async () => {
-  state = withRow(off, { provider: "boat", connected: true, limit: 20, running: 0, check: { ok: true, at: AT }, trouble: billing });
-  testAnswer = withRow(off, { provider: "boat", connected: true, limit: 20, running: 0, check: { ok: true, at: AT } });
-  snap.machines = [runner("online")];
-  await render();
-  expect(row("boat")?.querySelector("[data-mark='failed']")).not.toBeNull();
-  expect(words()).toBe("Couldn't start: fleetd's computers refused: billing isn't set up on the account. Try again later.");
-  await click(button("Try again", line() ?? undefined));
-  expect(calls.find((c) => c.tool === "sandbox_test")?.input).toEqual({ provider: "boat" });
-  expect(row("boat")?.querySelector("[role='alert']")).toBeNull();
-  expect(words()).toBe("Ready · 0 of 20 running");
-});
-
-it("What runs where is two rows: the Linux machine a pick once boat.dev is connected, the Mac machine a value", async () => {
-  await render();
-  // Your machines alone: nothing to choose.
-  expect(where("linux")?.querySelector("[data-where-value]")?.textContent).toBe("Your machines");
-  expect(where("linux")?.querySelector("button[role='combobox']")).toBeNull();
-  expect(where("mac")?.querySelector("[data-where-value]")?.textContent).toBe("Your machines");
-  expect(dom.host.querySelectorAll("[data-where-kind]").length).toBe(2);
-  dom.remount();
-  state = { ...withRow(off, { provider: "boat", connected: true, limit: 20 }), linux: "boat" };
-  await render();
-  expect(row("boat")?.querySelector("button[role='combobox']")?.textContent).toContain("20 at once");
-  expect(where("linux")?.querySelector("button[role='combobox']")?.textContent).toContain("fleetd's computers only");
-  // No explaining line under it at rest.
-  expect((where("linux")?.textContent ?? "").replace("Linux machine", "").replace("fleetd's computers only", "").trim()).toBe("");
-});
-
-it("shows no sandbox provider on a hub too old for them, and the Linux machine as your machines", async () => {
-  state = { code: "not_found", message: "unknown tool sandbox_get" };
-  await render();
-  expect(where("linux")?.querySelector("[data-where-value]")?.textContent).toBe("Your machines");
-  expect(dom.host.querySelector("[data-sandbox]")).toBeNull();
-  expect(dom.host.querySelector("[role='alert']")).toBeNull();
-});

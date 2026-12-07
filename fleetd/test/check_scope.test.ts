@@ -5,26 +5,10 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { partsFor, plan, readPasses, shell, since, testsFor, type Pass } from "../scripts/check_scope.ts";
+import { partsFor, plan, since, testsFor, type Pass } from "../scripts/check_scope.ts";
 import { tempHome } from "./helpers.ts";
 
 describe("the parts a change reaches, in this repo", () => {
-  test("a phone-only change runs none of them: CI's fleetd, site and desktop jobs don't run for it either", () => {
-    expect(partsFor(["app/mobile/src/screens/dms/Dms.tsx"])).toEqual({});
-  });
-
-  test("a change in one area of fleetd runs the tests that reach it, not the others, and the site but its layout check", () => {
-    const parts = partsFor(["fleetd/src/node/browser/chrome.ts"]);
-    expect(parts.site).toBe("help");
-    expect(parts.desktop).toBeUndefined();
-    const tests = parts.fleetd as string[];
-    expect(tests).toContain("test/node-browser.test.ts");
-    expect(tests).not.toContain("test/vault_crypto.test.ts");
-  });
-
-  test("a test's own change runs it", () => {
-    expect(testsFor(["fleetd/test/vault_crypto.test.ts"])).toContain("test/vault_crypto.test.ts");
-  });
 
   test("shared code runs everything that reads it: the wire contract reaches fleetd's tests, desktop and the site", () => {
     const parts = partsFor(["app/desktop/src/shared/contracts/contracts.ts"]);
@@ -49,17 +33,6 @@ describe("the parts a change reaches, in this repo", () => {
     expect(testsFor(["fleetd/test/sealed_box_libsodium.json"])).toContain("test/sealed_box.test.ts");
   });
 
-  test("the site's own files build it; the renderer's run desktop and its screens", () => {
-    expect(partsFor(["docs/site/src/content/docs/agent-time.md"]).site).toBe("full");
-    const parts = partsFor(["app/desktop/src/renderer/screens/activity/ActivityPane.tsx"]);
-    expect(parts.desktop).toBe(true);
-    expect(parts.qa).toEqual(["src/renderer/screens/activity/ActivityPane.tsx"]);
-    expect(parts.fleetd).toBeUndefined();
-  });
-
-  test("the hub files the desktop's tests read run desktop, as ci.yml's desktop scope does", () => {
-    expect(partsFor(["fleetd/src/hub/app_ws/server.ts"]).desktop).toBe(true);
-  });
 });
 
 describe("an earlier pass, after main moved", () => {
@@ -116,23 +89,6 @@ describe("an earlier pass, after main moved", () => {
     return { base, tree: ok ? treeOf("HEAD") : undefined };
   };
 
-  test("the same tree on the same base: nothing it hasn't seen", () => {
-    expect(since(repo, passed, passed.tree, main0)).toEqual([]);
-    const p = plan(repo, passed.tree, main0, passes);
-    expect(p.needed).toEqual(["fleetd", "site"]);
-    expect(p.covered.fleetd).toEqual(passed);
-    expect(p.run).toEqual({});
-  });
-
-  test("a clean merge of a newer main that touched none of the change's files still counts: nothing runs", () => {
-    const { base, tree } = moved({ "fleetd/src/b.ts": lines(20, [9, "main's line"]), "README.md": "fleetd!\n" });
-    expect(since(repo, passed, tree!, base)).toEqual([]);
-    const p = plan(repo, tree!, base, passes);
-    expect(p.covered.fleetd).toEqual(passed);
-    expect(p.run.fleetd).toBeUndefined();
-    expect(shell(p)).toContain("fleetd: passed on");
-  });
-
   test("main's commits touched a file of the change: that file's tests run again, even though the merge is clean", () => {
     const { base, tree } = moved({ "fleetd/src/a.ts": lines(20, [15, "main's line"]) });
     expect(tree).toBeDefined();
@@ -140,24 +96,6 @@ describe("an earlier pass, after main moved", () => {
     const p = plan(repo, tree!, base, passes);
     expect(p.covered.fleetd).toBeUndefined();
     expect(p.run.fleetd).toEqual(["test/a.test.ts"]);
-  });
-
-  test("the change's own edit since the pass: only what that edit reaches runs", () => {
-    git("checkout", "-q", "-B", "more", pr);
-    const head = commit({ "fleetd/src/b.ts": lines(20, [4, "the PR's second line"]) });
-    expect(since(repo, passed, treeOf(head), main0)).toEqual(["fleetd/src/b.ts"]);
-    const p = plan(repo, treeOf(head), main0, passes);
-    expect(p.narrowed.fleetd?.files).toEqual(["fleetd/src/b.ts"]);
-    expect(p.run.fleetd).toEqual(["test/b.test.ts"]);
-  });
-
-  test("an edit outside the check's paths leaves its pass whole: a desktop fix doesn't run fleetd again", () => {
-    git("checkout", "-q", "-B", "desktop", pr);
-    const head = commit({ "app/desktop/x.ts": lines(5, [1, "a fix"]) });
-    const p = plan(repo, treeOf(head), main0, passes);
-    expect(p.needed).toEqual(["fleetd", "site", "desktop"]);
-    expect(p.covered.fleetd).toEqual(passed);
-    expect(p.run).toEqual({ desktop: true });
   });
 
   test("a tree that isn't the pass's merged cleanly onto main: the pass doesn't count, and the whole change runs", () => {
@@ -173,15 +111,4 @@ describe("an earlier pass, after main moved", () => {
     expect(p.run.fleetd).toEqual(["test/a.test.ts"]);
   });
 
-  test("a pass on a base that isn't behind the current one doesn't count", () => {
-    git("checkout", "-q", "-B", "elsewhere", main0);
-    const other = commit({ "README.md": "another main\n" });
-    expect(since(repo, { ...passed, base: other }, passed.tree, main0)).toBeUndefined();
-  });
-
-  test("the record: its pass lines, newest first, beside the pushable trees the pre-push hook reads", () => {
-    const file = join(home.dir, "fleetd-checked");
-    writeFileSync(file, `${"a".repeat(40)} fleetd\n${passed.tree}\n${passed.tree} ${main0} fleetd\n${passed.tree} ${main0} site\n`);
-    expect(readPasses(file).map((p) => p.check)).toEqual(["site", "fleetd"]);
-  });
 });

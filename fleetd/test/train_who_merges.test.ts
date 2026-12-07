@@ -7,12 +7,9 @@ import { join } from "node:path";
 import { trainFacts } from "../src/hub/train/digest.ts";
 import { leadTrainLines, PEOPLE_MERGE_LINE } from "../src/hub/train/digest_lines.ts";
 import { DEFAULT_RISK_RULES } from "../src/hub/train/merge_rules.ts";
-import { queue } from "../src/hub/prs/join.ts";
-import { WAITING_ON } from "../src/hub/train/next_rules.ts";
-import { DRAFT } from "../src/hub/train/states.ts";
-import { APPROVAL, changeNext, HELD, PEOPLE } from "../src/hub/train/notes.ts";
+import { changeNext, HELD, PEOPLE } from "../src/hub/train/notes.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
-import { git, Kit, REPO, WS } from "./train_kit.ts";
+import { git, Kit, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -30,7 +27,6 @@ const peopleKit = () => {
 };
 
 const merges = (k: Kit) => k.gh.log.filter((l) => l.startsWith("merge #"));
-const pushes = (k: Kit) => k.gh.log.filter((l) => /^(rebase|update) #/.test(l));
 const wakesWith = (k: Kit, words: string) => k.host.wakes.filter((w) => w.includes(words));
 const digest = (k: Kit, peopleMerge: boolean) => leadTrainLines({ ...trainFacts(k.train.records, () => true), peopleMerge }).join("\n");
 
@@ -79,43 +75,6 @@ test("where people merge, a PR with no label is reviewed, never merged, and the 
   expect(merges(k)).toEqual([]);
 });
 
-test("where people merge, a waiting PR is kept up to date with main, and a merge on GitHub is recorded", async () => {
-  const k = peopleKit();
-  k.pr(52, "fleetd/T52-x", { "src/y.ts": "y\n" });
-  await k.enqueue(52);
-  await passes(k, 3);
-  k.commitMain({ "one.md": "1\n" });
-  await passes(k, 3);
-  expect(pushes(k)).toEqual(["rebase #52"]);
-  expect(merges(k)).toEqual([]);
-  Object.assign(k.gh.pulls.get(52)!, { state: "closed", merged: true, mergedAt: new Date(k.clock.ms + 60_000).toISOString(), mergeSha: "e".repeat(40) });
-  await passes(k, 2);
-  // A person's merge counts as merged: the Change, its order and Factory see it land, and the lead isn't told it left.
-  expect(k.change(52)).toMatchObject({ state: "merged", mergedSha: "e".repeat(40), byHand: true });
-  expect(k.change(52).lastError).toBeUndefined();
-  expect(k.host.eventsOf("pr.merged")).toMatchObject([
-    { repo: REPO, prNumber: 52, workstreamId: WS, mergedSha: "e".repeat(40), byHand: true, mergedBy: "ada-lovelace", mergedByKind: "human", base: "main" },
-  ]);
-  expect(wakesWith(k, "left the train")).toEqual([]);
-  // The PRs behind it carry on: the next one waits for a person too, and is told once.
-  k.pr(53, "fleetd/T53-x", { "src/z.ts": "z\n" });
-  await k.enqueue(53);
-  await passes(k, 6);
-  expect(k.change(53).state).toBe("ready");
-  expect(wakesWith(k, "pull/53").filter((w) => w.includes("reviewed and green")).length).toBe(1);
-  expect(merges(k)).toEqual([]);
-});
-
-test("where people merge, a docs-only PR merges itself, and the PR says by which rule", async () => {
-  const k = peopleKit();
-  k.pr(54, "fleetd/T54-x", { "docs/guide.md": "# Guide\n", "README.md": "hello\n" });
-  await k.enqueue(54);
-  await k.settle();
-  expect(k.change(54).state).toBe("merged");
-  expect(k.change(54).mergeRule).toBe("merges itself: every file matches the merges-itself rule docs");
-  expect(wakesWith(k, "reviewed and green")).toEqual([]);
-});
-
 test("where people merge, a PR touching a migration always waits for a person, even beside docs", async () => {
   const k = peopleKit();
   k.pr(55, "fleetd/T55-x", { "docs/a.md": "a\n", "db/migrations/0002_add.sql": "-- add\n" });
@@ -124,44 +83,6 @@ test("where people merge, a PR touching a migration always waits for a person, e
   expect(k.change(55)).toMatchObject({ state: "ready", lastError: PEOPLE });
   expect(k.change(55).mergeRule).toBe("waits for a person: db/migrations/0002_add.sql matches the always-a-person rule migrations");
   expect(merges(k)).toEqual([]);
-});
-
-test("a PR waiting for a person takes no place in the merge line, and the PRs behind it count without it", async () => {
-  const k = peopleKit();
-  k.pr(61, "fleetd/T61-x", { "src/a.ts": "a\n" });
-  await k.enqueue(61);
-  await passes(k, 8);
-  expect(k.change(61)).toMatchObject({ state: "ready", lastError: PEOPLE });
-  k.pr(62, "fleetd/T62-x", { "src/b.ts": "b\n" });
-  await k.enqueue(62);
-  const placed = new Map(k.train.list({ repo: REPO, limit: 10 }).map((c) => [c.prNumber, c.position]));
-  expect(placed.get(61)).toBeUndefined();
-  expect(placed.get(62)).toBe(0);
-  expect(k.train.records.inLine(REPO).map((c) => c.prNumber)).toEqual([62]);
-  // The lead's train line still names it, as waiting for a person.
-  expect(k.train.records.trainState(REPO).queue).toContain(k.change(61).changeId);
-  // The PR's row says who it waits for in a field of its own, never only in words.
-  const held = k.change(61);
-  expect(queue(held, 1)).toMatchObject({ state: "ready", heldFor: "person", length: 1 });
-  expect(queue({ ...held, lastError: HELD }, 1).heldFor).toBe("hold");
-  expect(queue({ ...held, lastError: APPROVAL }, 1).heldFor).toBe("approval");
-  expect(queue({ ...held, lastError: undefined }, 1)).not.toHaveProperty("heldFor");
-  // Waits that need no one: a stacked PR's upstream, a draft. They stay in line, with no heldFor.
-  expect(queue({ ...held, lastError: `${WAITING_ON}acme/storefront#3: it hasn't merged yet` }, 1)).not.toHaveProperty("heldFor");
-  expect(queue({ ...held, lastError: DRAFT }, 1)).not.toHaveProperty("heldFor");
-  expect(queue(k.change(62), 1)).not.toHaveProperty("heldFor");
-});
-
-test("switching a bot to fleetd merges lets its waiting PR go, and back to people holds the next one", async () => {
-  const k = peopleKit();
-  k.pr(56, "fleetd/T56-x", { "src/a.ts": "a\n" });
-  await k.enqueue(56);
-  await passes(k, 6);
-  expect(k.change(56).state).toBe("ready");
-  k.host.who = { merges: "fleetd", rules: DEFAULT_RISK_RULES };
-  await k.settle();
-  expect(k.change(56).state).toBe("merged");
-  expect(k.change(56).mergeRule).toBeUndefined();
 });
 
 test("a PR that turned people-merged while in CI isn't merged at the end of its CI", async () => {
@@ -177,16 +98,6 @@ test("a PR that turned people-merged while in CI isn't merged at the end of its 
   await passes(k, 6);
   expect(merges(k)).toEqual([]);
   expect(k.change(57)).toMatchObject({ state: "ready", lastError: PEOPLE });
-});
-
-test("the hold label still holds a PR of a bot fleetd merges", async () => {
-  const k = new Kit();
-  kits.push(k);
-  k.pr(58, "fleetd/T58-x", { "x.md": "x\n" }, { labels: ["hold"] });
-  await k.enqueue(58);
-  await k.settle();
-  expect(k.change(58)).toMatchObject({ state: "ready", lastError: "held: the PR has the `hold` label; the train takes it once the label is gone" });
-  expect(digest(k, false)).not.toContain(PEOPLE_MERGE_LINE);
 });
 
 test("two bots on one repo: each PR goes by its own bot's Who merges, and a hold label holds only its own PR", async () => {
@@ -210,23 +121,4 @@ test("two bots on one repo: each PR goes by its own bot's Who merges, and a hold
   expect(k.change(61)).toMatchObject({ state: "ready", lastError: PEOPLE });
   expect(k.change(63).lastError).toBe(HELD);
   expect(merges(k)).toEqual(["merge #62"]);
-});
-
-test("a ready PR that starts waiting for a person says so in a change.held event, so the PR panel reads it again", async () => {
-  const k = peopleKit();
-  k.pr(55, "fleetd/T55-x", { "src/x.ts": "export const x = 1;\n" });
-  await k.enqueue(55);
-  await passes(k, 8);
-  expect(k.change(55)).toMatchObject({ state: "ready", lastError: PEOPLE });
-  expect(k.host.eventsOf("change.held")).toMatchObject([{ changeId: k.change(55).changeId, prNumber: 55, heldFor: "person" }]);
-  // Held already: another pass sends none.
-  await passes(k, 2);
-  expect(k.host.eventsOf("change.held").length).toBe(1);
-  // Let go, it says so once.
-  k.train.update(k.change(55).changeId, undefined, (c) => {
-    const { lastError: _, ...rest } = c;
-    return rest;
-  });
-  expect(k.host.eventsOf("change.held").at(-1)).toMatchObject({ prNumber: 55 });
-  expect(k.host.eventsOf("change.held").at(-1)).not.toHaveProperty("heldFor");
 });

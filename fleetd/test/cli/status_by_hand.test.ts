@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { Fleet } from "./golden.ts";
+import { Fleet } from "./fleet.ts";
 
 let fleet: Fleet;
 beforeAll(async () => {

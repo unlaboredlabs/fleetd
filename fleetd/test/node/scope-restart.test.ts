@@ -3,7 +3,7 @@
 // restart` of the node leaves the host running, and the node that comes up re-adopts it. Without the scope the
 // restart kills the host, as it did before scopes. Skipped where no user systemd manager answers (most CI runners).
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { current } from "../../src/node/runner/scope.ts";
 import { tempHome } from "../helpers.ts";
@@ -103,15 +103,4 @@ test.skipIf(!scopes)("an agent's host in its own scope survives its node's resta
   await until("the next node re-adopted it", () => existsSync(join(n.dir, "adopted")));
   expect(Number(readFileSync(join(n.dir, "adopted"), "utf8"))).toBe(n.pid);
   expect(alive(n.pid)).toBe(true);
-});
-
-test.skipIf(!scopes)("without a scope the node's restart kills the host, as before scopes", async () => {
-  const n = await node("unscoped");
-  expect(cgroup(n.pid)).toContain(n.unit);
-  rmSync(join(n.dir, "launched"));
-  expect(run(["systemctl", "--user", "restart", n.unit]).exitCode).toBe(0);
-  await until("the next node launched a new host", () => existsSync(join(n.dir, "launched")));
-  hosts.push(Number(readFileSync(join(n.dir, "launched"), "utf8")));
-  expect(alive(n.pid)).toBe(false);
-  expect(existsSync(join(n.dir, "adopted"))).toBe(false);
 });

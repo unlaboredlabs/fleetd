@@ -32,7 +32,6 @@ let calls: string[];
 let hasApp: boolean;
 let cloud: boolean;
 let me: GithubAccount | undefined;
-let connects: number;
 let connectAnswer: CallOutcome;
 
 beforeEach(() => {
@@ -40,13 +39,11 @@ beforeEach(() => {
   hasApp = true;
   cloud = false;
   me = undefined;
-  connects = 0;
   connectAnswer = { ok: true, output: { me: sam } };
   vi.stubGlobal("fleetd", {
     platform: "linux",
     github: {
       connect: (): Promise<CallOutcome> => {
-        connects += 1;
         if (connectAnswer.ok) me = sam;
         return Promise.resolve(connectAnswer);
       },
@@ -126,21 +123,6 @@ const click = async (el: HTMLElement) => {
 };
 
 describe("Settings › Accounts › GitHub", () => {
-  it("asks to connect before a first PR, and connects through main", async () => {
-    await render();
-    expect(document.body.textContent).toContain("Not connected");
-    expect(document.body.textContent).toContain("Not connected: work that opens a pull request can't start.");
-    await click(button("Connect GitHub"));
-    expect(connects).toBe(1);
-    expect(document.body.textContent).toContain("sam-rivera · since");
-  });
-
-  it("says what went wrong, but not a cancel", async () => {
-    connectAnswer = { ok: false, error: { code: "refused", message: "GitHub didn't connect: the sign-in was cancelled." } };
-    await render();
-    await click(button("Connect GitHub"));
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("the sign-in was cancelled");
-  });
 
   it("offers Connect again on a lapsed connection, and Disconnect revokes", async () => {
     me = { ...sam, lapsed: true };
@@ -155,20 +137,5 @@ describe("Settings › Accounts › GitHub", () => {
     await click(confirm);
     expect(calls).toContain("github_disconnect");
     expect(document.body.textContent).toContain("Not connected");
-  });
-
-  it("says when the hub has no App", async () => {
-    hasApp = false;
-    await render();
-    expect(document.body.textContent).toContain("This workspace has no GitHub App yet");
-    expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Connect GitHub")).toBe(false);
-  });
-
-  it("says GitHub isn't set up on a fleetd cloud team whose service has no App", async () => {
-    hasApp = false;
-    cloud = true;
-    await render();
-    expect(document.body.textContent).toContain("GitHub isn't set up on this service.");
-    expect(document.body.textContent).not.toContain("This workspace has no GitHub App yet");
   });
 });

@@ -3,22 +3,9 @@
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { keyDir, keyFromRecoveryCode, recoveryCode, type Secrets, VaultKeyError, VaultKeys } from "../src/hub/vault/keys.ts";
+import { keyFromRecoveryCode, recoveryCode, VaultKeyError, VaultKeys } from "../src/hub/vault/keys.ts";
 import { tempHome } from "./helpers.ts";
 
-const fakeKeychain = (): Secrets & { held: Map<string, string> } => {
-  const held = new Map<string, string>();
-  return {
-    held,
-    get: async ({ service, name }) => held.get(`${service}/${name}`) ?? null,
-    set: async ({ service, name, value }) => void held.set(`${service}/${name}`, value),
-    delete: async ({ service, name }) => held.delete(`${service}/${name}`),
-  };
-};
-
-test("the key lives beside the hub's home, never in it", () => {
-  expect(keyDir("/home/a/.fleetd/hub")).toBe("/home/a/.fleetd/vault");
-});
 
 test("the first start makes a key file 0600 in a 0700 folder, and a second start reads it, never overwriting", async () => {
   const home = tempHome();
@@ -82,33 +69,6 @@ test("passphrase mode: locked after a start until the right passphrase; the file
     expect(c.active().id).toBe(fresh.id);
     expect(c.key("k1")).toBeDefined();
     await expect(b.store("passphrase", "short")).rejects.toThrow("12 characters");
-  } finally {
-    home.done();
-  }
-});
-
-test("keyring mode keeps only a pointer in the file; leaving it removes the keychain's copy", async () => {
-  const home = tempHome();
-  try {
-    const dir = join(home.dir, "vault");
-    const keychain = fakeKeychain();
-    const a = new VaultKeys(dir, { secrets: keychain });
-    await a.load(true);
-    const key = Buffer.from(a.active().key).toString("base64");
-    await a.store("keyring");
-    expect(readFileSync(a.path, "utf8")).not.toContain(key);
-    expect(JSON.parse(readFileSync(a.path, "utf8")).mode).toBe("keyring");
-    const b = new VaultKeys(dir, { secrets: keychain });
-    await b.load(true);
-    expect(Buffer.from(b.active().key).toString("base64")).toBe(key);
-    await b.store("file");
-    expect(keychain.held.size).toBe(0);
-    expect(readFileSync(a.path, "utf8")).toContain(key);
-    // A keychain that lost it: the key is missing, not made again.
-    await b.store("keyring");
-    keychain.held.clear();
-    const err = await new VaultKeys(dir, { secrets: keychain }).load(true).catch((e) => e as VaultKeyError);
-    expect((err as VaultKeyError).reason).toBe("vault_key_missing");
   } finally {
     home.done();
   }

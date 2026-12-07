@@ -75,7 +75,8 @@ const sequences = Number.isInteger(given) && given > 0 ? given : DEEP ? runs * D
 
 // The test's time grows with its sequences (about half a second each, five allowed), so a deep run is never cut off
 // mid-sequence: a cut would tear the model down under it and read as a counterexample that passes on replay.
-test(
+// A PR run skips it (3.3 s); the nightly deep property run (mac.yml, FC_DEEP=1) runs it at DEEP_FACTOR times the runs.
+test.if(DEEP)(
   "the train's rules hold under random events, in both merge modes",
   async () => {
     try {

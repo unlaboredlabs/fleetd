@@ -8,9 +8,10 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { act, type Reached, run } from "./delivery-model.ts";
-import { checkAsync } from "./fc.ts";
+import { checkAsync, DEEP } from "./fc.ts";
 
-test("every message reaches exactly one turn, in order, across restarts, relinks and box moves", async () => {
+// A PR run skips it (2 s in CI); the nightly deep property run (mac.yml, FC_DEEP=1) runs it.
+test.if(DEEP)("every message reaches exactly one turn, in order, across restarts, relinks and box moves", async () => {
   const reached: Reached[] = [];
   await checkAsync(
     fc.asyncProperty(fc.array(act, { minLength: 3, maxLength: 18 }), async (acts) => {

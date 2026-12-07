@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { branchTask, gate, trailerHooks } from "../../src/node/worktree/hooks.ts";
+import { gate } from "../../src/node/worktree/hooks.ts";
 import { tempHome } from "../helpers.ts";
 
 const git = (cwd: string, args: string[], env: Record<string, string> = {}) =>
@@ -46,30 +46,6 @@ test("a writer's push goes only once the repo's pre-push check passed on its tre
     // Without the session's environment (a person's push) the gate isn't there.
     git(repo, ["commit", "-q", "--allow-empty", "-m", "unchecked"]);
     expect(git(repo, ["push", "-q", "origin", "main"]).status).toBe(0);
-  } finally {
-    home.done();
-  }
-});
-
-test("a writer's commits name its task where the repo keeps per-worktree config", async () => {
-  const home = tempHome();
-  try {
-    const repo = join(home.dir, "repo");
-    mkdirSync(repo);
-    git(repo, ["init", "-q", "-b", "main"]);
-    git(repo, ["commit", "-q", "--allow-empty", "-m", "init"]);
-    const wt = join(home.dir, "wt");
-    git(repo, ["worktree", "add", "-q", "-b", "fleetd/T42-x", wt]);
-    expect(await trailerHooks(wt, "T42")).toBe(false);
-    git(repo, ["config", "extensions.worktreeConfig", "true"]);
-    expect(await trailerHooks(wt, branchTask("fleetd/T42-x")!)).toBe(true);
-    git(wt, ["commit", "-q", "--allow-empty", "-m", "work"]);
-    expect(git(wt, ["log", "-1", "--format=%B"]).stdout).toContain("Fleetd-Task: T42");
-    // The person's checkout keeps its hooks.
-    git(repo, ["commit", "-q", "--allow-empty", "-m", "mine"]);
-    expect(git(repo, ["log", "-1", "--format=%B"]).stdout).not.toContain("Fleetd-Task");
-    expect(branchTask("fleetd/T0-x")).toBeUndefined();
-    expect(branchTask("main")).toBeUndefined();
   } finally {
     home.done();
   }

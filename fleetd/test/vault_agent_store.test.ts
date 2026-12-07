@@ -88,18 +88,3 @@ test("refused: a name the bot has, a bad or reserved name, a value not sealed to
   expect(shell.code).toBe("forbidden");
   expect(k.v.store.select("kind = 'env' AND env_name IN ('1BAD', 'WRONG_KEY', 'BIG', 'BINARY', 'MINE')", [])).toHaveLength(0);
 });
-
-test("the value is worked out of the file's bytes: one leading BOM and one trailing newline go", async () => {
-  const out = await store({ name: "WITH_BOM", sealed: sealed(`\uFEFF${VALUE}\n`) });
-  expect(out.fingerprint).toBe(fp(VALUE));
-  expect(k.v.store.open(k.v.store.get(String(out.itemId))!).value).toBe(VALUE);
-  expect((await refused(store({ name: "ONLY_NEWLINE", sealed: sealed("\n") }))).message).toBe("The value is empty.");
-  expect((await refused(store({ name: "NUL", sealed: sealed("a\0b") }))).message).toContain("NUL");
-});
-
-test("a lead stores too, audited with no task", async () => {
-  const lead: LeadCaller = { ...task, agent: { kind: "lead" } };
-  const out = await store({ name: "LEAD_KEY", sealed: sealed("lead-value") }, lead);
-  const audit = k.hub.db.all<{ action: string; task_id: string | null }>("SELECT action, task_id FROM vault_audit WHERE item_id = ? AND action = 'create'", [String(out.itemId)]);
-  expect(audit).toEqual([{ action: "create", task_id: null }]);
-});

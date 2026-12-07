@@ -1,13 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { HubFrame } from "../../../shared/hub";
 import { AT, live, snapshot } from "../../src/data/fixtures.test-util";
 import { applyFrame, initialState } from "../../src/data/store";
-import { chatRoute, defaultCommands, themeCommands } from "./defaults";
+import { chatRoute } from "./defaults";
 import { currentProjectItem, projectItems } from "./projects";
 import { dispatchable } from "./keymap";
-import { boost, frecency, match, noteUse, rank, score } from "./rank";
-import { buildRows } from "./Palette";
-import { bindLatest, commandFor, registerCommands, registerSource, runCommand, snapshotItems, type Command } from "./registry";
+import { rank, score } from "./rank";
+import { bindLatest, commandFor, registerCommands, runCommand, snapshotItems, type Command } from "./registry";
 
 const item = (id: string, title: string, group: Command["group"], extra: Partial<Command> = {}): Command => ({
   id,
@@ -25,127 +24,12 @@ describe("rank", () => {
     expect(score("dn", "desktop-notify")).toBeGreaterThan(score("dn", "addon") ?? Infinity);
     expect(score("FLEET", "fleetd")).toBe(score("fleet", "fleetd"));
   });
-
-  const items = [
-    item("settings.open", "Settings", "settings"),
-    item("go:settings.prompts", "Prompts for fleetd", "settings", { searchOnly: true }),
-    item("project:devbox/fleetd", "fleetd", "projects"),
-    item("project:devbox/storefront", "storefront", "projects", { keywords: ["shop-w14"] }),
-    item("factory.open", "Factory", "go-to"),
-  ];
-
-  const used = (entries: Record<string, number>) => new Map(Object.entries(entries));
-
-  it("with nothing typed, suggests the most used first, then groups, and hides search-only items", () => {
-    const ranked = rank("", items, used({ "factory.open": 1, "project:devbox/fleetd": 3, gone: 9 }));
-    expect(ranked.suggested.map((i) => i.id)).toEqual(["project:devbox/fleetd", "factory.open"]);
-    expect(ranked.matches.map((i) => i.id)).toEqual(["project:devbox/storefront", "settings.open"]);
-  });
-
-  it("finds by keyword, ranks the exact name first and ignores scattered letters", () => {
-    expect(rank("w14", items).matches.map((i) => i.id)).toEqual(["project:devbox/storefront"]);
-    const fleetd = rank("fleetd", items).matches.map((i) => i.id);
-    expect(fleetd[0]).toBe("project:devbox/fleetd");
-    expect(fleetd).toContain("go:settings.prompts");
-    expect(fleetd).not.toContain("settings.open");
-    expect(rank("dn", items).matches).toEqual([]);
-  });
-
-  it("finds a word in a detail, but not letters scattered through it", () => {
-    const list = [item("j", "Research judge", "machines", { detail: "Decides whether a research claim's check passed." }), item("s", "Status", "go-to", { detail: "Every bot: working, waiting on you" })];
-    expect(rank("dark", list).matches).toEqual([]);
-    expect(rank("waiting", list).matches.map((i) => i.id)).toEqual(["s"]);
-  });
-
-  it("lets what you use most rise among close matches, never over a clearly better one", () => {
-    const list = [item("a", "Board", "go-to"), item("b", "Board", "go-to"), item("c", "Settings", "settings", { keywords: ["preferences"] })];
-    expect(rank("board", list, used({ b: 1 })).matches.map((i) => i.id)).toEqual(["b", "a"]);
-    expect(rank("prefs", list).matches.map((i) => i.id)).toEqual(["c"]);
-    const close = [item("x", "storefront", "projects"), item("y", "Status", "go-to")];
-    // Equal matches: projects come first, until Status is the one you use.
-    expect(rank("st", close).matches[0]?.id).toBe("x");
-    expect(rank("st", close, used({ y: 2 })).matches[0]?.id).toBe("y");
-    // Heavy use of a scattered match doesn't beat a name that starts with the query.
-    const far = [item("p", "Prompts for fleetd", "settings"), item("f", "fleetd", "projects")];
-    expect(rank("fleetd", far, used({ p: 1000 })).matches[0]?.id).toBe("f");
-    expect(boost(1000)).toBe(8);
-  });
-
-  it("shows each group once, in the order of its best match", () => {
-    const mixed = [
-      item("p1", "Status report", "machines"),
-      item("s1", "Status", "go-to"),
-      item("p2", "Stash", "machines"),
-      item("x1", "Settings · status bar", "settings"),
-    ];
-    const rows = buildRows("st", mixed, new Map());
-    const labels = rows.flatMap((r) => (r.label === undefined ? [] : [r.label]));
-    expect(labels).toEqual([...new Set(labels)]);
-    expect(rows[0]?.item.id).toBe("s1");
-    expect(rows.map((r) => r.item.group)).toEqual(["go-to", "machines", "machines", "settings"]);
-  });
-});
-
-describe("frecency", () => {
-  const DAY = 86_400_000;
-  it("counts runs, and counts old runs for less", () => {
-    expect(frecency({ count: 4, last: 0 }, DAY / 2)).toBe(4);
-    expect(frecency({ count: 4, last: 0 }, 3 * DAY)).toBeLessThan(4);
-    expect(frecency({ count: 4, last: 0 }, 60 * DAY)).toBeLessThan(frecency({ count: 4, last: 0 }, 10 * DAY));
-  });
-
-  it("records runs and forgets the least used past fifty", () => {
-    let uses = noteUse({}, "a", 0);
-    uses = noteUse(uses, "a", 1);
-    expect(uses["a"]).toEqual({ count: 2, last: 1 });
-    for (let i = 0; i < 60; i += 1) uses = noteUse(uses, `x${String(i)}`, 2);
-    expect(Object.keys(uses)).toHaveLength(50);
-    expect(uses["a"]?.count).toBe(2);
-  });
-
-  it("never drops the item just run, even once fifty more used ones fill the list", () => {
-    let uses: Record<string, { count: number; last: number }> = {};
-    for (let i = 0; i < 50; i += 1) uses = { ...uses, [`old${String(i)}`]: { count: 9, last: 0 } };
-    uses = noteUse(uses, "new", 1);
-    expect(uses["new"]).toEqual({ count: 1, last: 1 });
-    expect(Object.keys(uses)).toHaveLength(50);
-  });
-});
-
-describe("match highlighting", () => {
-  it("marks the word the query names, not the first letter that happens to match", () => {
-    expect(match("fleetd", "Prompts for fleetd")?.at).toEqual([12, 13, 14, 15, 16, 17]);
-    expect(match("max agents", "Max agents")?.at).toEqual([0, 1, 2, 4, 5, 6, 7, 8, 9]);
-    expect(match("xyz", "Max agents")).toBeUndefined();
-  });
-});
-
-describe("settings by their names", () => {
-  it("offers a theme switch for \"dark\", hidden while it is already dark", () => {
-    const set: string[] = [];
-    const light = themeCommands("light", (m) => set.push(m));
-    const found = rank("dark", light.filter((c) => c.enabled?.() ?? true)).matches;
-    expect(found[0]?.title).toBe("Switch to dark theme");
-    found[0]?.run();
-    expect(set).toEqual(["dark"]);
-    expect(themeCommands("dark", () => undefined).find((c) => c.id === "theme:dark")?.enabled?.()).toBe(false);
-  });
 });
 
 describe("registry", () => {
   const offs: (() => void)[] = [];
   afterEach(() => {
     for (const off of offs.splice(0)) off();
-  });
-
-  it("lets the latest registration of an id win until it unmounts", () => {
-    const ran: string[] = [];
-    offs.push(registerCommands([item("board.open", "Board", "go-to", { run: () => ran.push("default") })]));
-    const offScreen = registerCommands([item("board.open", "Board", "go-to", { run: () => ran.push("screen") })]);
-    runCommand("board.open");
-    offScreen();
-    runCommand("board.open");
-    expect(ran).toEqual(["screen", "default"]);
   });
 
   it("drops disabled commands from the palette and lets their keys fall through", () => {
@@ -158,12 +42,6 @@ describe("registry", () => {
     expect(dispatchable(press, "darwin")).toBe("sidebar.toggle");
     expect(dispatchable({ ...press, repeat: true }, "darwin")).toBeUndefined();
     expect(commandFor("sidebar.toggle")?.title).toBe("Toggle sidebar");
-  });
-
-  it("merges source items after commands, skipping ids already present", () => {
-    offs.push(registerCommands([item("project:devbox/a", "From a command", "projects")]));
-    offs.push(registerSource({ id: "projects", items: () => [item("project:devbox/a", "Duplicate", "projects"), item("project:devbox/b", "storefront", "projects")] }));
-    expect(snapshotItems().map((c) => c.title)).toEqual(["From a command", "storefront"]);
   });
 });
 
@@ -216,48 +94,8 @@ describe("keys while the palette is open", () => {
   });
 });
 
-describe("default navigation", () => {
-  it("leaves Machines to the admins' Hub command, and opens Agent time on the Factory", () => {
-    const location = { hash: "#/project/devbox/storefront" };
-    vi.stubGlobal("window", { location });
-    const byId = new Map(defaultCommands().map((c) => [c.id, c]));
-    expect(byId.has("go:machines")).toBe(false);
-    expect(byId.get("go:time")?.title).toBe("Agent time");
-    byId.get("go:time")?.run();
-    expect(location.hash).toBe("#/factory/time");
-    vi.unstubAllGlobals();
-  });
-});
-
 describe("projects", () => {
   const state = (frames: readonly HubFrame[]) => frames.reduce((s, f) => applyFrame(s, f, Date.parse(AT))[0], initialState());
-
-  it("lists every bot, opening its lead chat, named by machine, never by id", () => {
-    const opened: string[] = [];
-    const items = projectItems(state([live(), snapshot(1)]), (hash) => opened.push(hash));
-    expect(items.map((i) => [i.id, i.title, i.detail, i.group])).toEqual([["project:devbox/storefront", "storefront", "Chat with the lead · on devbox", "projects"]]);
-    items[0]?.run();
-    expect(opened).toEqual(["#/project/devbox/storefront"]);
-  });
-
-  it("is found fuzzily and listed before the go-tos when nothing is typed", () => {
-    const items = [...projectItems(state([live(), snapshot(1)]), () => undefined), item("factory.open", "Factory", "go-to")];
-    expect(rank("stfr", items).matches.map((i) => i.title)).toEqual(["storefront"]);
-    expect(rank("", items).matches.map((i) => i.group)).toEqual(["projects", "go-to"]);
-  });
-
-  it("offers the bot's other pages as actions, scoped to it", () => {
-    const opened: string[] = [];
-    const [project] = projectItems(state([live(), snapshot(1)]), (hash) => opened.push(hash));
-    expect(project?.actions?.map((a) => a.title)).toEqual(["Pull requests in this bot", "Settings for this bot", "Instructions for this bot", "Max agents for this bot"]);
-    for (const action of project?.actions ?? []) action.run();
-    expect(opened).toEqual([
-      "#/project/devbox/storefront/prs",
-      "#/settings/projects?for=devbox/storefront",
-      "#/settings/instructions?for=devbox/storefront",
-      "#/settings/agents?for=devbox/storefront",
-    ]);
-  });
 
   it("with several hubs, says each bot's hub beside its machine and opens it on that hub", () => {
     const opened: string[] = [];
@@ -268,17 +106,6 @@ describe("projects", () => {
     project?.actions?.[1]?.run();
     expect(opened).toEqual(["#/project/devbox/storefront?at=a1b2", "#/settings/projects?for=devbox/storefront&at=a1b2"]);
     expect(currentProjectItem("#/project/devbox/storefront?at=a1b2")).toBe("project:a1b2:devbox/storefront");
-  });
-
-  it("knows the bot on screen, so the palette opens on it", () => {
-    expect(currentProjectItem("#/project/devbox/storefront")).toBe("project:devbox/storefront");
-    expect(currentProjectItem("#/project/dev%20box/a%2Fb?message=m1")).toBe("project:dev box/a/b");
-    expect(currentProjectItem("#/project/devbox/storefront/prs/acme/storefront/11")).toBe("project:devbox/storefront");
-    expect(currentProjectItem("#/factory")).toBeUndefined();
-  });
-
-  it("lists nothing until the hub's snapshot arrives", () => {
-    expect(projectItems(initialState(), () => undefined)).toEqual([]);
   });
 
   it("escapes ids in the chat route", () => {

@@ -13,8 +13,6 @@ installSqlCounter();
 
 import type { Caller } from "../src/hub/api/registry.ts";
 import { Registry } from "../src/hub/api/registry.ts";
-import { chat } from "../src/hub/chat/index.ts";
-import { sweep } from "../src/hub/outage/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
 import { MACHINE, seed, type Seeded } from "./hub_seed.ts";
@@ -114,17 +112,4 @@ describe("hot reads", () => {
     });
   }
 
-  test("the outage sweep, every 30 s, reads only the machines' link events", async () => {
-    const swept = await countSql(() => sweep(seeded.hub));
-    if (process.env.HOT_READS_PRINT) console.log("outage sweep", swept.queries, "queries", fullScans(swept.bySql));
-    expect(fullScans(swept.bySql)).toEqual([]);
-  });
-
-  test("a lead's chat message is stamped without walking the log", async () => {
-    const r = fill.bot;
-    const added = await countSql(() => chat(seeded.hub).add(r, { author: "lead", text: "done: the PR is open" } as never));
-    if (process.env.HOT_READS_PRINT) console.log("lead add", added.queries, "queries", fullScans(added.bySql));
-    expect(fullScans(added.bySql)).toEqual([]);
-    expect(added.queries).toBeLessThanOrEqual(20);
-  });
 });

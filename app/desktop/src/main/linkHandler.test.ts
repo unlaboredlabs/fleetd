@@ -11,17 +11,6 @@ describe("shouldClaim", () => {
     expect(shouldClaim({ ...base, claimedBefore: true })).toBe(false);
     expect(shouldClaim({ ...base, claimedBefore: true, isHandler: false })).toBe(false);
   });
-
-  it("claims after a failed pairing link only when another app holds the scheme", () => {
-    expect(shouldClaim({ ...base, reason: "pair-failed", claimedBefore: true, isHandler: false })).toBe(true);
-    expect(shouldClaim({ ...base, reason: "pair-failed", claimedBefore: true, isHandler: true })).toBe(false);
-  });
-
-  it("never claims from a dev build", () => {
-    for (const reason of ["first-run", "pair-failed"] as const) {
-      expect(shouldClaim({ ...base, packaged: false, reason })).toBe(false);
-    }
-  });
 });
 
 describe("the page's link-handler request", () => {

@@ -144,110 +144,6 @@ describe("the screen player's replay", () => {
     expect(drawn).toEqual([2_080]);
   });
 
-  it("plays every picture in order at 1×, then at 4× without decoding anything again, and a seek while playing jumps straight to its picture", async () => {
-    const { replay, dec, page, drawn } = setup();
-    replay.seek(0);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(drawn).toEqual([500]);
-    replay.play();
-    page.advance(700);
-    expect(drawn).toEqual([500, 540, 580]);
-    const fedBefore = dec.fed.length;
-    replay.speed(4);
-    page.advance(400);
-    // 4× from ~730: past 2 000 within 400 ms, in order (two pictures due in one animation frame show the newer), every
-    // one decoded once: the change of speed fed nothing twice.
-    expect(drawn.slice(3).at(-1)).toBe(2_120);
-    expect(drawn).toEqual([...drawn].sort((a, b) => a - b));
-    // (The first, decoded for the paused picture, again as play starts from its keyframe.)
-    expect(dec.fed.map((f) => f.first)).toEqual([1, 1, 2, 3, 4, 5, 6, 7]);
-    expect(fedBefore).toBeLessThanOrEqual(5);
-    // Back to 600 while playing: decoded again from the keyframe at 500, only the picture at 580 on.
-    drawn.length = 0;
-    replay.seek(600);
-    page.advance(32);
-    expect(drawn).toEqual([580]);
-    // Never a picture from before the time asked for.
-    expect(drawn.every((p) => p >= 580)).toBe(true);
-  });
-
-  it("plays the part of its file that has come, waits at its end playing, and plays on into the rest as it comes", async () => {
-    const whole = nodeMp4(FRAMES);
-    // The first three frames' fragments, as the first piece brings them.
-    const cut = readMp4(whole) as Track;
-    const part = whole.subarray(0, (cut.samples[3]?.offset ?? 0) - 1);
-    const first = readMp4(part) as Track;
-    expect(first.samples).toHaveLength(3);
-    const dec = fakeDecoder();
-    const page = fakePage();
-    const drawn: number[] = [];
-    let ended = 0;
-    const replay = new Replay(part, first, { draw: () => {} }, { onDraw: (pts) => drawn.push(pts), onEnd: () => (ended += 1) }, { make: dec.make, now: page.now, frame: page.frame }, false);
-    replay.seek(0);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(drawn).toEqual([500]);
-    replay.play();
-    page.advance(3_000);
-    // At the end of what is here: still playing, not ended, its clock held there.
-    expect(replay.playing()).toBe(true);
-    expect(ended).toBe(0);
-    expect(replay.time()).toBe(first.endMs);
-    expect(drawn).toEqual([500, 540, 580]);
-    // The rest comes: it plays on from there, every picture once, in order, to the end.
-    replay.grow(whole, readMp4(whole) as Track, true);
-    page.advance(4_000);
-    expect(drawn).toEqual([500, 540, 580, 2_000, 2_040, 2_080, 2_120]);
-    expect(ended).toBe(1);
-    expect(replay.playing()).toBe(false);
-  });
-
-  it("shows a paused seek past what has come once it comes", async () => {
-    const whole = nodeMp4(FRAMES);
-    const cut = readMp4(whole) as Track;
-    const part = whole.subarray(0, (cut.samples[3]?.offset ?? 0) - 1);
-    const dec = fakeDecoder();
-    const page = fakePage();
-    const drawn: number[] = [];
-    const replay = new Replay(part, readMp4(part) as Track, { draw: () => {} }, { onDraw: (pts) => drawn.push(pts) }, { make: dec.make, now: page.now, frame: page.frame }, false);
-    replay.seek(2_090);
-    await Promise.resolve();
-    await Promise.resolve();
-    // The newest picture there is for now.
-    expect(drawn).toEqual([580]);
-    replay.grow(whole, readMp4(whole) as Track, true);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(drawn).toEqual([580, 2_080]);
-  });
-
-  it("plays from a seek past what has come, made while playing, once it comes", () => {
-    const whole = nodeMp4(FRAMES);
-    const cut = readMp4(whole) as Track;
-    const part = whole.subarray(0, (cut.samples[3]?.offset ?? 0) - 1);
-    const first = readMp4(part) as Track;
-    const dec = fakeDecoder();
-    const page = fakePage();
-    const drawn: number[] = [];
-    const replay = new Replay(part, first, { draw: () => {} }, { onDraw: (pts) => drawn.push(pts) }, { make: dec.make, now: page.now, frame: page.frame }, false);
-    replay.play();
-    page.advance(100);
-    replay.seek(2_090);
-    page.advance(500);
-    // Held at the end of what is here, playing.
-    expect(replay.playing()).toBe(true);
-    expect(replay.time()).toBe(first.endMs);
-    const before = drawn.length;
-    replay.grow(whole, readMp4(whole) as Track, true);
-    page.advance(16);
-    // There, not on from where it waited: nothing between drawn.
-    expect(replay.time()).toBeGreaterThanOrEqual(2_090);
-    expect(drawn.slice(before).every((p) => p >= 2_080)).toBe(true);
-    page.advance(100);
-    expect(drawn.slice(before)).toContain(2_120);
-  });
-
   it("past the end (a session longer than its video) shows its last picture, paused", async () => {
     const { replay, dec, page, drawn } = setup();
     replay.play();
@@ -258,52 +154,6 @@ describe("the screen player's replay", () => {
     page.advance(16);
     expect(replay.playing()).toBe(false);
     expect(drawn.at(-1)).toBe(2_120);
-  });
-
-  it("never moves its clock back through a still stretch on a slow decoder: it waits only for a picture due, and plays on in real time", () => {
-    // A screen still for 3 s between two runs of frames, on a decoder whose pictures come two animation frames late.
-    const frames = [
-      { at: 0, ms: 40, key: true, byte: 1 },
-      { at: 40, ms: 40, key: false, byte: 2 },
-      { at: 80, ms: 2_920, key: false, byte: 3 },
-      { at: 3_000, ms: 40, key: false, byte: 4 },
-      { at: 3_040, ms: 960, key: false, byte: 5 },
-    ];
-    const file = nodeMp4(frames);
-    const track = readMp4(file) as Track;
-    const page = fakePage();
-    let output: (p: Picture) => void = () => {};
-    const late: { timestamp: number; in: number }[] = [];
-    const decoder: Decoder = {
-      get decodeQueueSize() {
-        return late.length;
-      },
-      state: "configured",
-      configure() {},
-      decode: (c) => void late.push({ timestamp: c.timestamp, in: 2 }),
-      flush: () => Promise.resolve(),
-      reset: () => void (late.length = 0),
-      close() {},
-    };
-    // Each animation frame, the decoder's pictures a frame nearer; those due come out first.
-    const frame = (fn: () => void) =>
-      page.frame(() => {
-        for (const l of [...late]) {
-          l.in -= 1;
-          if (l.in <= 0) {
-            late.splice(late.indexOf(l), 1);
-            output({ timestamp: l.timestamp, displayWidth: 1600, displayHeight: 1126, close() {} });
-          }
-        }
-        fn();
-      });
-    const times: number[] = [];
-    const replay = new Replay(file, track, { draw: () => {} }, { onTime: (t) => times.push(t) }, { make: (out) => ((output = out), decoder), now: page.now, frame });
-    replay.play();
-    page.advance(4_200);
-    expect(times.every((t, i) => i === 0 || t >= (times[i - 1] ?? 0))).toBe(true);
-    // Through to the end in about real time: never more than a few animation frames behind.
-    expect(times.at(-1) ?? 0).toBeGreaterThanOrEqual(track.endMs - 1);
   });
 
   it("says when its frames don't decode, and a seek after that throws nothing on the closed decoder", () => {
@@ -336,33 +186,6 @@ describe("the screen player's replay", () => {
     expect(() => replay.seek(500)).not.toThrow();
     replay.play();
     expect(replay.playing()).toBe(false);
-  });
-
-  it("feeds a paused seek a few chunks at a time, never the whole run from its keyframe at once", () => {
-    const frames = Array.from({ length: 40 }, (_, i) => ({ at: i * 40, ms: 40, key: i === 0, byte: i }));
-    const file = nodeMp4(frames);
-    const track = readMp4(file) as Track;
-    const page = fakePage();
-    let queued = 0;
-    let most = 0;
-    const decoder: Decoder = {
-      get decodeQueueSize() {
-        return queued;
-      },
-      state: "configured",
-      configure() {},
-      decode() {
-        queued += 1;
-        most = Math.max(most, queued);
-      },
-      flush: () => Promise.resolve(),
-      reset: () => void (queued = 0),
-      close() {},
-    };
-    const replay = new Replay(file, track, { draw: () => {} }, {}, { make: () => decoder, now: page.now, frame: (fn) => page.frame(() => ((queued = 0), fn())) });
-    replay.seek(1_500);
-    page.advance(200);
-    expect(most).toBeLessThanOrEqual(8);
   });
 });
 

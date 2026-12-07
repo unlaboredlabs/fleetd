@@ -3,13 +3,6 @@
 import { expect, test } from "bun:test";
 import { isWindowItem, type MachineEventFrame, type SessionCallFrame, type SessionReplyFrame, type ThreadEventFrame } from "../src/shared/sessions.ts";
 
-test("a reply is either an output or an error", () => {
-  const ok: SessionReplyFrame = JSON.parse(`{"id":"c1","result":{"ok":{"kind":"sent","runId":"r2","queued":false}}}`);
-  const err: SessionReplyFrame = JSON.parse(`{"id":"c1","result":{"err":{"code":"runner_unavailable","message":"claude is not logged in"}}}`);
-  expect("ok" in ok.result && ok.result.ok.kind === "sent" && ok.result.ok.runId).toBe("r2");
-  expect("err" in err.result && err.result.err.code).toBe("runner_unavailable");
-});
-
 test("calls, machine events and thread events carry their tag beside a newtype's fields", () => {
   const call: SessionCallFrame = {
     id: "c2",

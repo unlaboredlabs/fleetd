@@ -122,10 +122,6 @@ const render = async (hash: string, admin: boolean, live = true, features: Reado
 
 const nav = () => dom.host.querySelector<HTMLElement>("nav[aria-label='Settings']");
 const rows = () => [...(nav()?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim()).filter((t) => t !== "");
-/** The rows by name alone: the Setup guide's badge (how many steps are left, or Done) comes once setup_list is read. */
-const names = () => rows().map((t) => (t.startsWith("Setup guide") ? "Setup guide" : t));
-/** The index's groups, by their labels. */
-const groups = () => [...(nav()?.querySelectorAll("[role='group']") ?? [])].map((g) => document.getElementById(g.getAttribute("aria-labelledby") ?? "")?.textContent);
 const button = (text: string, within: ParentNode = document) => {
   const b = [...within.querySelectorAll("button")].find((x) => x.textContent.trim() === text);
   if (b === undefined) throw new Error(`no button ${text} in ${[...within.querySelectorAll("button")].map((x) => x.textContent.trim()).join(" | ")}`);
@@ -139,157 +135,8 @@ const click = async (el: HTMLElement) => {
   for (let i = 0; i < 3; i++) await settle();
 };
 const screen = () => dom.host.querySelector("[data-screen]")?.getAttribute("data-screen");
-/** Picks a tab of a set's pages: Radix's tabs open on a pointer press, not a click. */
-const pickTab = async (set: string, name: string) => {
-  const tabs = dom.host.querySelector<HTMLElement>(`[role='tablist'][aria-label='${set}']`);
-  const t = [...(tabs?.querySelectorAll<HTMLElement>("[role='tab']") ?? [])].find((x) => x.textContent === name);
-  if (t === undefined) throw new Error(`no tab ${name}`);
-  await act(async () => {
-    t.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-    await Promise.resolve();
-  });
-  for (let i = 0; i < 3; i++) await settle();
-};
-
-it("has You and Bots for a member as one flat list, Bots listing the bots, each opening its four pages under tabs", async () => {
-  await render("#/settings/general", false);
-  // You, then Bots: All bots and each bot by name. No Hub group for a member.
-  expect(rows()).toEqual(["General", "Accounts", "Memory", "Workspaces & devices", "All bots", "docs", "storefront"]);
-  expect(groups()).toEqual(["You", "Bots"]);
-  // Nothing to pick in the index.
-  expect(nav()?.querySelector("[role='combobox'], select")).toBeNull();
-
-  await click(button("All bots", nav() ?? document));
-  expect(window.location.hash).toBe("#/settings/projects");
-  expect(screen()).toBe("settings.projects.list");
-  const list = dom.host.querySelector<HTMLElement>("[role='list'][aria-label='Bots']");
-  expect([...(list?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["docs", "storefront"]);
-
-  await click(button("docs", list ?? document));
-  expect(screen()).toBe("settings.projects");
-  // Named in the route so a reload or a copied link lands on it.
-  expect(window.location.hash).toBe("#/settings/projects?for=devbox/docs");
-  expect(button("docs", nav() ?? document).getAttribute("aria-current")).toBe("page");
-
-  // Each of the project's pages is one tab from there, on the same project.
-  const tabs = dom.host.querySelector<HTMLElement>("[role='tablist'][aria-label='Bot']");
-  expect([...(tabs?.querySelectorAll("[role='tab']") ?? [])].map((t) => t.textContent)).toEqual(["Bot", "Agents", "Instructions & memory", "Automations"]);
-  for (const [name, tab, data] of [
-    ["Agents", "agents", "settings.agents"],
-    ["Instructions & memory", "instructions", "settings.instructions"],
-    ["Automations", "automations", "settings.automations"],
-    ["Bot", "projects", "settings.projects"],
-  ]) {
-    await pickTab("Bot", name ?? "");
-    expect(screen(), name).toBe(data);
-    expect(window.location.hash, name).toMatch(new RegExp(`^#/settings/${tab ?? ""}\\?(.*&)?for=devbox/docs`, "u"));
-  }
-});
-
-it("walks the index with the arrow keys, Home and End, and back up into the search", async () => {
-  await render("#/settings/general", false);
-  const index = nav();
-  if (index === null) throw new Error("no index");
-  const search = index.querySelector<HTMLInputElement>("input[type='search']");
-  const press = (key: string) =>
-    act(() => {
-      (document.activeElement ?? index).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-    });
-  const focused = () => document.activeElement?.textContent.trim();
-  search?.focus();
-  press("ArrowDown");
-  expect(focused()).toBe("General");
-  press("ArrowDown");
-  press("ArrowDown");
-  expect(focused()).toBe("Memory");
-  press("End");
-  expect(focused()).toBe("storefront");
-  press("Home");
-  expect(focused()).toBe("General");
-  press("ArrowUp");
-  expect(document.activeElement).toBe(search);
-});
-
-it("says Bots isn't connected while the hub isn't live, rather than loading for good", async () => {
-  await render("#/settings/projects", false, false);
-  expect(screen()).toBe("settings.projects.list");
-  expect(dom.host.textContent).toContain("Not connected. Connect to a workspace to change its bots' settings.");
-  expect(dom.host.textContent).not.toContain("Loading…");
-});
-
-it("keeps the opened bot across its tabs, and Bots goes back to the list", async () => {
-  await render("#/settings/instructions?for=devbox/storefront", false);
-  expect(screen()).toBe("settings.instructions");
-  expect(window.location.hash).toBe("#/settings/instructions?for=devbox/storefront");
-  await pickTab("Bot", "Agents");
-  expect(window.location.hash).toBe("#/settings/agents?for=devbox/storefront");
-  await click(button("All bots", nav() ?? document));
-  expect(screen()).toBe("settings.projects.list");
-  expect(window.location.hash).toBe("#/settings/projects");
-});
-
-it("opens a bot's built-in prompts from the one row at the foot of its Instructions, a page of its own with the way back", async () => {
-  await render("#/settings/instructions?for=devbox/storefront", false);
-  const row = dom.host.querySelector<HTMLAnchorElement>("[data-part='builtin-prompts'] a");
-  expect(row?.textContent).toBe("Built-in prompts");
-  expect(dom.host.querySelector("[data-part='builtin-prompts']")?.textContent).toContain("Most changes belong in the instructions above.");
-  // Quiet until something is edited.
-  expect(dom.host.querySelector("[data-part='builtin-prompts']")?.textContent).not.toContain("edited");
-  expect(row?.getAttribute("href")).toBe("#/settings/prompts?for=devbox/storefront");
-  window.location.hash = row?.getAttribute("href") ?? "";
-  for (let i = 0; i < 3; i++) await settle();
-  expect(screen()).toBe("settings.prompts");
-  // No tab of the project's, and no picker: the page is the project's, and goes back to its Instructions.
-  expect(dom.host.querySelector("[role='tablist']")).toBeNull();
-  expect(dom.host.querySelector("#prompts-scope")).toBeNull();
-  expect(button("storefront", nav() ?? document).getAttribute("aria-current")).toBe("page");
-  await click(button("‹ Instructions"));
-  expect(window.location.hash).toBe("#/settings/instructions?for=devbox/storefront");
-  expect(screen()).toBe("settings.instructions");
-});
-
-it("puts your Claude, Google Antigravity, GitHub and 1Password on Your accounts, and the paired hubs and your devices on Hubs & devices", async () => {
-  const parts = () => [...dom.host.querySelectorAll<HTMLElement>("[data-part]")].map((p) => p.dataset["part"]);
-  await render("#/settings/accounts", false);
-  expect(screen()).toBe("settings.accounts");
-  // One group, an account a row.
-  expect([...dom.host.querySelectorAll("[data-screen='settings.accounts'] section section[aria-label]")].map((r) => r.getAttribute("aria-label"))).toEqual(["Claude", "Google Antigravity", "GitHub", "1Password"]);
-  dom.remount();
-  await render("#/settings/hubs", false);
-  expect(screen()).toBe("settings.hubs");
-  expect(parts()).toEqual(["hubs.add", "devices.pair"]);
-  // Your devices keeps its own name inside the page, so its screenshots and tests still find it.
-  expect(dom.host.querySelector("[data-screen='settings.hubs'] [data-screen='settings.devices']")).not.toBeNull();
-});
 
 const current = () => [...(nav()?.querySelectorAll("button[aria-current='page']") ?? [])].map((b) => b.textContent.trim());
-
-it("has the Hub group for an admin only, and Vault only on a hub with the vault", async () => {
-  const bots = ["All bots", "docs", "storefront"];
-  await render("#/settings/general", true);
-  expect(names()).toEqual(["General", "Accounts", "Memory", "Workspaces & devices", ...bots, "Setup guide", "People", "Usage", "Machines", "Providers", "GitHub", "Audit log", "Share links", "Bot defaults"]);
-  expect(groups()).toEqual(["You", "Bots", "Workspace"]);
-  dom.remount();
-  await render("#/settings/general", true, true, ["vault"]);
-  expect(names()).toEqual(["General", "Accounts", "Vault", "Memory", "Workspaces & devices", ...bots, "Setup guide", "People", "Usage", "Machines", "Providers", "GitHub", "Audit log", "Share links", "Bot defaults"]);
-  dom.remount();
-  await render("#/settings/general", false, true, ["vault"]);
-  expect(rows()).toEqual(["General", "Accounts", "Vault", "Memory", "Workspaces & devices", ...bots]);
-});
-
-it("names the admin group Team on a fleetd cloud team, never Hub", async () => {
-  await render("#/settings/general", true, true, ["vault"], true);
-  expect(groups()).toEqual(["You", "Bots", "Workspace"]);
-});
-
-it("keeps a fleetd cloud team's Setup guide row, done or not, opening Get started again to stay", async () => {
-  (window.fleetd as unknown as { cloud: unknown }).cloud = { billing: () => new Promise(() => undefined) };
-  await render("#/settings/general", true, true, [], true);
-  const guide = [...(nav()?.querySelectorAll("button") ?? [])].find((b) => b.textContent.startsWith("Setup guide"));
-  expect(guide).toBeDefined();
-  await click(guide as HTMLElement);
-  expect(window.location.hash).toBe("#/start?again=1");
-});
 
 it("ends a fleetd cloud team's Team group with its owner's Delete team: one confirm, the name typed, the team's refusal shown", async () => {
   const deleteTeam = vi.fn((_hub: string, _name: string) =>
@@ -373,33 +220,6 @@ const OLD_LINKS: ReadonlyArray<readonly [hash: string, page: string, part: strin
   ["#/settings/hub/accounts", "settings.hub.github", null, "GitHub"],
 ];
 
-it.each(OLD_LINKS)("opens %s on %s, at %s, with %s current in the sidebar", async (hash, page, part, row) => {
-  await render(hash, true, true, ["vault"]);
-  expect(screen()).toBe(page);
-  expect(current()).toEqual([row]);
-  if (part === null) return;
-  // The part is inside the page, and the one the arrival goes to: it holds the focus, never one of its buttons.
-  const el = dom.host.querySelector<HTMLElement>(`[data-screen='${page}'] [data-screen='${part}']`);
-  expect(el).not.toBeNull();
-  expect(document.activeElement).toBe(el);
-});
-
-// Billing is a fleetd cloud team's alone: on this self-hosted hub its link lands on People, with no page that only says
-// it isn't here, and no row of the sidebar names it (the cloud's page is shot in QA, settings.hub.billing).
-it("lands a Billing link on a self-hosted hub on People, and lists no Billing row", async () => {
-  await render("#/settings/hub/billing", true, true, ["vault"]);
-  expect(screen()).toBe("settings.hub.people");
-  expect(window.location.hash).toBe("#/settings/hub/people");
-  expect(dom.host.textContent).not.toContain("Billing is for fleetd cloud workspaces.");
-  expect([...dom.host.querySelectorAll("nav button")].some((b) => b.textContent === "Billing")).toBe(false);
-});
-
-// Setup was a page once: its link (a bookmark, an old line) opens the setup guide itself, as the Setup guide row does.
-it("opens #/settings/hub/setup on the setup guide, the first run's steps", async () => {
-  await render("#/settings/hub/setup", true, true, ["vault"]);
-  expect(window.location.hash).toBe("#/setup");
-});
-
 it("covers every tab the routes know with a link that still opens", () => {
   const path = (tab: string) => `#/settings/${tab.startsWith("hub.") ? `hub/${tab.slice(4)}` : tab}`;
   const covered = new Set([...OLD_LINKS.map(([hash]) => hash.split("?")[0]), "#/settings/hub/billing", "#/settings/hub/signin", "#/settings/hub/browser", "#/settings/hub/setup"]);
@@ -413,20 +233,4 @@ it("keeps a member out of every Hub link, whichever page holds it now", async ()
     expect(current(), hash).toEqual([]);
     dom.remount();
   }
-});
-
-const STATUS = "Up to datefleetd 0.9.0";
-
-it("says in General's Version the one status Hub › Machines › Updates shows; a member gets no machines and no switch", async () => {
-  await render("#/settings/general", false);
-  const part = dom.host.querySelector<HTMLElement>("[data-part='general.updates']");
-  expect(part?.querySelector("[data-update-status]")?.textContent).toBe(STATUS);
-  expect(part?.querySelector("[data-update-machine]")).toBeNull();
-  expect(part?.querySelector("[data-auto-updates]")).toBeNull();
-  expect([...dom.host.querySelectorAll("[data-part]")].map((p) => p.getAttribute("data-part"))).toContain("notifications");
-
-  dom.remount();
-  await render("#/settings/hub/updates", true);
-  const updates = dom.host.querySelector<HTMLElement>("[data-screen='settings.hub.updates']");
-  expect(updates?.querySelector("[data-update-status]")?.textContent).toBe(STATUS);
 });

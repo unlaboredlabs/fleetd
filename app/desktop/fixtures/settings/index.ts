@@ -348,59 +348,6 @@ function agents(from: Fixture): Fixture {
   return f;
 }
 
-/**
- * A machine past its memory estimate: devbox fits 22 on its 60 GB (45 after the reserve, at 2 GB an agent) under a fleet
- * cap of 50, storefront is set to 30 there and runs 22 with 8 queued, and a second machine is set to 40. A machine
- * change answers with the slot state it asked for, every number the slider reaches and back to auto.
- */
-function machines(from: Fixture): Fixture {
-  const f = Fixture.from(from, "settings-machines", "devbox at its auto 22 under a fleet cap of 50, storefront set to 30 there; a second machine set to 40");
-  f.agentsFromSlots = true;
-  f.answer("hub_info", undefined, { version: "0.9.0", protocol: 1, busy: [], admin: true });
-  const projects = isObject(f.snapshot) && Array.isArray(f.snapshot["projects"]) ? f.snapshot["projects"].filter(isObject) : [];
-  const [first] = projects;
-  const home = first === undefined ? "devbox" : asText(first["machineId"]);
-  const other = projects.map((p) => asText(p["machineId"])).find((m) => m !== home);
-  const devbox: JsonObject = { machineId: home, cap: 22, auto: 22, running: 22, why: "memory 60 GB, about 2 GB an agent" };
-  const perMachine: JsonObject[] = [devbox];
-  if (other !== undefined) perMachine.push({ machineId: other, cap: 40, maxAgents: 40, auto: 28, running: 0, why: "28 of 32 CPUs" });
-  const rows: JsonObject[] = [];
-  if (first) rows.push({ projectRef: { machineId: home, projectId: asText(first["projectId"]) }, maxAgents: 30, own: true, running: 22, queued: 8 });
-  const slots: JsonObject = { cap: 50, fleetCap: 50, used: 22, queued: 8, perMachine, perProject: rows };
-  if (f.snapshot) f.snapshot["slots"] = clone(slots);
-  for (const frame of f.live) if (frame["slots"] !== undefined) frame["slots"] = clone(slots);
-  for (const m of perMachine) {
-    const machineId = asText(m["machineId"]);
-    const at = (row: JsonObject) => ({ slots: { ...clone(slots), perMachine: perMachine.map((x) => (x === m ? row : clone(x))) } });
-    const auto = typeof m["auto"] === "number" ? m["auto"] : 1;
-    const { maxAgents: _set, ...unset } = clone(m);
-    f.answer("cap_set", { machine: { machineId, auto: true } }, at({ ...unset, cap: auto }));
-    for (let n = 1; n <= 50; n++) f.answer("cap_set", { machine: { machineId, maxAgents: n } }, at({ ...clone(m), cap: n, maxAgents: n }));
-  }
-  f.answer("mcp_servers_get", undefined, { global: [], project: [] });
-  return f;
-}
-
-/**
- * Settings › Hub › Machines › Screens with the fleet's second machine as the agents' Mac, ready and on a current
- * fleetd: the hub lists only its own screen there, and it needs no one, so its Screens part is At once and how many
- * iOS simulators it runs at once (the default, 2).
- */
-function agentsMac(from: Fixture): Fixture {
-  const f = Fixture.from(from, "settings-agents-mac", "The fleet's second machine is the agents' Mac, ready: its Screens part needs no one");
-  f.answer("hub_info", undefined, { version: "0.9.0", protocol: 1, busy: [], admin: true });
-  const mac: JsonObject = { host: "mac", ready: true, detail: "the node's session is on the Mac's screen, unlocked, with Screen Recording and Accessibility", idleMinutes: 5 };
-  f.update("machine_roles", (out) => {
-    if (!isObject(out) || !Array.isArray(out["machines"])) return out;
-    const machines = out["machines"].filter(isObject).map((m, i): JsonObject => {
-      if (i !== 1) return m;
-      return { ...m, roles: ["sessions"], mac: { on: true, ready: true }, hosts: [mac], sims: { max: 2 } };
-    });
-    return { ...out, machines };
-  });
-  return f;
-}
-
 export default defineGroup({
   extend: {
     ...Object.fromEntries(SHARED.map((name) => [name, shared])),
@@ -414,31 +361,5 @@ export default defineGroup({
       }
     },
   },
-  fixtures: (base) => {
-    const hub = new PromptHub(registry);
-    const f = Fixture.from(
-      base("typical"),
-      "settings-prompts",
-      "Every prompt of this fleetd with its real text, edits workspace-wide and for acme/storefront, one default changed under an edit",
-    );
-    f.drop("prompt_get");
-    f.drop("project_get");
-    basics(f);
-    // Hub-wide, and acme/storefront (which has its own edits); the picker's other projects read as hub-wide.
-    for (const projectRef of [undefined, { machineId: "devbox", projectId: "storefront" }]) {
-      const scope = projectRef ? { projectRef } : {};
-      const list = hub.answer("prompt_get", scope);
-      if (list.ok) f.answer("prompt_get", projectRef ? scope : undefined, json(list.output));
-      for (const { id } of hub.prompts) {
-        const got = hub.answer("prompt_get", { id, ...scope });
-        if (got.ok) f.answer("prompt_get", { id, ...scope }, json(got.output));
-      }
-    }
-    const withAgents = agents(base("typical"));
-    // storefront allows the default alone: every one of its tasks runs high.
-    const off = Fixture.from(withAgents, "settings-default-profile-only", "Max agents as in settings-agents, with storefront allowing only the default profile");
-    const storefront = isObject(off.snapshot) && Array.isArray(off.snapshot["projects"]) ? off.snapshot["projects"].filter(isObject)[0] : undefined;
-    projectSettings(off, new Set(storefront === undefined ? [] : [asText(storefront["projectId"])]));
-    return [f, withAgents, off, machines(base("typical")), agentsMac(base("typical"))];
-  },
+  fixtures: (base) => [agents(base("typical"))],
 });

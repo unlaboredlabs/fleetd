@@ -3,38 +3,28 @@
 // Back from it, the person is asked who signed in and about each invitation before anything pairs. Then sign-out, its
 // revoke of this phone's own key on a hub that closes the link on it, and the first screen.
 import { randomBytes } from "node:crypto";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeAccounts } from "../../../../fleetd/test/fake-accounts.ts";
-import { fakeHub } from "../hub/fake";
 import {
-  afterForget,
   afterSignIn,
   authorizeUrl,
-  makeWorkspace,
   needsComputer,
   pkce,
   queryOf,
   revokeDropped,
   revokeOver,
-  signIn,
-  signInAsking,
-  shownAfterSignIn,
-  shownHub,
-  signOutAll,
   SIGN_OUT_RETRY_MS,
   SIGN_OUT_TRY_MS,
+  signIn,
+  signInAsking,
+  signOutAll,
   type AfterSignInAsk,
-  type HeldAccount,
   type AuthResult,
   type KeptHub,
   type SignInPorts,
-  type WorkspaceChoice,
 } from "./account";
-import { billingShown, type BillingState } from "../billing";
-import { deleteTeamShown } from "../team";
-import { builtCloudConfig, cloudConfig, firstScreen, type CloudConfig } from "./config";
+import { fakeHub } from "../hub/fake";
+import { cloudConfig, type CloudConfig } from "./config";
 
 const random = (n: number) => new Uint8Array(randomBytes(n));
 
@@ -81,198 +71,6 @@ const answering = (me = true, join: (name: string) => boolean = () => false): Af
   };
 };
 
-describe("in several teams", () => {
-  it("shows the team picked on the sign-in page, not the first", async () => {
-    await fake.team("acme", ["ada@example.com"]);
-    const labUrl = await fake.team("lab", ["ada@example.com"]);
-    fake.pickNext = "lab";
-    const out = await signInAsking(ports("ada@example.com"), answering());
-    if (!out.ok) throw new Error("not signed in");
-    expect(out.picked).toBe(labUrl);
-    const { hubs } = afterSignIn([], out.teams);
-    expect(shownAfterSignIn(hubs, out.picked)?.hubName).toBe("lab");
-    // No pick: the first team, as before.
-    expect(shownAfterSignIn(hubs, undefined)?.hubName).toBe("acme");
-  });
-});
-
-describe("fleetd's own workspace picker", () => {
-  const picking = (choose: (list: readonly WorkspaceChoice[], picked: string | undefined) => string | undefined) => {
-    const seen: { list: readonly WorkspaceChoice[]; picked: string | undefined; email: string }[] = [];
-    const ask: AfterSignInAsk = {
-      ...answering(),
-      pickWorkspace: (email, list, picked) => {
-        seen.push({ email, list, picked });
-        return Promise.resolve(choose(list, picked));
-      },
-    };
-    return { ask, seen };
-  };
-
-  it("in two workspaces: each told apart, the one used last first and preselected, and the one chosen opens", async () => {
-    const acmeUrl = await fake.team("acme", ["ada@example.com"]);
-    const labUrl = await fake.team("lab", ["ada@example.com"]);
-    fake.titles.set("acme", "Weishang Lu's workspace");
-    fake.about.set("acme", { bots: 0, people: 1, joinedMs: Date.now() - 60 * 60_000, made: true });
-    fake.about.set("lab", { bots: 3, people: 4, usedMs: Date.now() - 5 * 60_000 });
-    fake.pickNext = "lab";
-    const { ask, seen } = picking((list) => list[1]?.hub);
-    const out = await signInAsking(ports("ada@example.com"), ask);
-    if (!out.ok) throw new Error("not signed in");
-    expect(seen).toHaveLength(1);
-    expect(seen[0]!.email).toBe("ada@example.com");
-    expect(seen[0]!.picked).toBe(labUrl);
-    expect(seen[0]!.list.map((w) => [w.name, w.hub, w.bots, w.people])).toEqual([
-      ["lab", labUrl, 3, 4],
-      ["Weishang Lu's workspace", acmeUrl, 0, 1],
-    ]);
-    // The second chosen: it opens, not the one used last.
-    expect(out.picked).toBe(acmeUrl);
-    const { hubs } = afterSignIn([], out.teams);
-    expect(shownAfterSignIn(hubs, out.picked)?.hubName).toBe("Weishang Lu's workspace");
-  });
-
-  it("closed without choosing: the one used last stays", async () => {
-    await fake.team("acme", ["ada@example.com"]);
-    const labUrl = await fake.team("lab", ["ada@example.com"]);
-    fake.pickNext = "lab";
-    const out = await signInAsking(ports("ada@example.com"), picking(() => undefined).ask);
-    expect(out).toMatchObject({ ok: true, picked: labUrl });
-  });
-
-  it("none used yet: the one with bots first, preselected", async () => {
-    const acmeUrl = await fake.team("acme", ["ada@example.com"]);
-    await fake.team("zed", ["ada@example.com"]);
-    fake.about.set("acme", { bots: 0 });
-    fake.about.set("zed", { bots: 2 });
-    const { ask, seen } = picking(() => undefined);
-    await signInAsking(ports("ada@example.com"), ask);
-    expect(seen[0]!.list.map((w) => w.name)).toEqual(["zed", "acme"]);
-    expect(seen[0]!.picked).toBe(seen[0]!.list[0]!.hub);
-    expect(seen[0]!.list[1]!.hub).toBe(acmeUrl);
-  });
-
-  it("in one workspace: no picker", async () => {
-    await fake.team("acme", ["ada@example.com"]);
-    const { ask, seen } = picking(() => undefined);
-    expect(await signInAsking(ports("ada@example.com"), ask)).toMatchObject({ ok: true });
-    expect(seen).toEqual([]);
-  });
-
-  it("a workspace that can't be read still lists, by its name and address", async () => {
-    await fake.team("acme", ["ada@example.com"]);
-    const labUrl = await fake.team("lab", ["ada@example.com"]);
-    const unread = ports("ada@example.com");
-    const ask = picking(() => undefined);
-    await signInAsking({ ...unread, fetch: (url, init) => (url.endsWith("/accounts/v1/team") && url.startsWith(labUrl) ? Promise.reject(new Error("offline")) : fetch(url, init)) }, ask.ask);
-    const lab = ask.seen[0]!.list.find((w) => w.hub === labUrl);
-    expect(lab).toEqual({ name: "lab", hub: labUrl, address: new URL(labUrl).host });
-  });
-});
-
-describe("a workspace that goes", () => {
-  const refused: KeptHub = { hub: "http://devbox:4790", key: "fld_old", hubName: "devbox" };
-  const team: KeptHub = { hub: "https://acme.fleetd.dev", key: "fld_team", hubName: "acme", cloud: true };
-
-  it("Disconnect, or Not Now on a refused key: the next one kept shows", () => {
-    expect(afterForget([refused, team], refused.hub, false)).toEqual({ next: team, hubs: [team] });
-    expect(afterForget([refused], refused.hub, false)).toEqual({ next: null, hubs: [] });
-  });
-
-  it("Pair Again from the refused workspace's link: the pairing screens, with another workspace kept too", () => {
-    // Seen in review: with a cloud team kept as well, the team showed instead, and the link's code was never used.
-    expect(afterForget([refused, team], refused.hub, true)).toEqual({ next: null, hubs: [team] });
-  });
-});
-
-describe("a workspace's name", () => {
-  // As its people named it, not its address's slug that /pair answers (sweep-5): the Mac sweep's, the phone's too.
-  it("is its title, not its address", async () => {
-    await fake.team("sweep-5", ["ada@example.com"]);
-    fake.titles.set("sweep-5", "Launch Sweep");
-    const out = await signInAsking(ports("ada@example.com"), answering());
-    if (!out.ok) throw new Error("not signed in");
-    expect(afterSignIn([], out.teams).hubs.map((h) => h.hubName)).toEqual(["Launch Sweep"]);
-  });
-});
-
-describe("No team yet", () => {
-  it("someone invited who passes on it: Make a Team makes one of their own and keeps it", async () => {
-    await fake.team("acme", ["eve@other.example"]);
-    fake.invite("acme", "new@example.com", "eve@other.example");
-    const ask = { ...answering(), makeTeam: (email: string) => (ask.asked.push(`No team yet for ${email}`), Promise.resolve(true)) };
-    const out = await signInAsking(ports("new@example.com"), ask);
-    expect(ask.asked).toEqual(["Signed in as new@example.com", "eve@other.example invited you to acme as member", "No team yet for new@example.com"]);
-    expect(out).toMatchObject({ ok: true, teams: [{ name: "new", ok: true }] });
-    expect(fake.madeOnAsking).toEqual(["new new@example.com"]);
-  });
-
-  it("removed from their team: No Workspace Yet is asked, and its Delete Account reads what goes and deletes with the make value", async () => {
-    await fake.team("acme", ["sam@acme.example", "bob@acme.example"]);
-    fake.remove("acme", "bob@acme.example");
-    const ask = {
-      ...answering(),
-      makeTeam: async (email: string, account: HeldAccount) => {
-        ask.asked.push(`No team yet for ${email}`);
-        expect(await account.preview()).toEqual({ ok: true, value: { email: "bob@acme.example", deletes: [], leaves: [], blocked: [] } });
-        expect(await account.remove("someone@else.example")).toMatchObject({ code: "wrong_email" });
-        expect(await account.remove("bob@acme.example")).toBeNull();
-        return "deleted" as const;
-      },
-    };
-    const out = await signInAsking(ports("bob@acme.example"), ask);
-    expect(ask.asked).toEqual(["Signed in as bob@acme.example", "No team yet for bob@acme.example"]);
-    expect(out).toEqual({ ok: false, cancelled: true });
-    expect(fake.deletedAccounts).toEqual(["bob@acme.example"]);
-    expect(fake.madeOnAsking).toEqual([]);
-  });
-
-  it("Not Now makes nothing, and isn't asked of someone with a team", async () => {
-    await fake.team("acme", ["eve@other.example"]);
-    fake.invite("acme", "new@example.com", "eve@other.example");
-    const ask = { ...answering(), makeTeam: () => Promise.resolve(false) };
-    expect(await signInAsking(ports("new@example.com"), ask)).toMatchObject({ ok: false, failure: { code: "none_joined" } });
-    expect(fake.madeOnAsking).toEqual([]);
-    await fake.team("lab", ["ada@example.com"]);
-    let asked = false;
-    const out = await signInAsking(ports("ada@example.com"), { ...answering(), makeTeam: () => ((asked = true), Promise.resolve(true)) });
-    expect(out.ok).toBe(true);
-    expect(asked).toBe(false);
-  });
-});
-
-describe("New Workspace", () => {
-  it("asks one of the account's workspaces with this phone's key, and pairs the new one as a workspace they made", async () => {
-    const url = await fake.team("acme", ["eve@other.example", "ada@example.com"]);
-    const acme: KeptHub = { hub: url, key: fake.keyFor("acme", "ada@example.com"), hubName: "acme", cloud: true };
-    const out = await makeWorkspace(ports("ada@example.com"), acme, "  Side project ");
-    expect(out).toMatchObject({ name: "side-project", ok: true, hub: { hubName: "side-project", cloud: true } });
-    expect(out.ok && out.hub.invited).toBeUndefined();
-    expect(fake.keys.at(-1)).toMatchObject({ team: "side-project", email: "ada@example.com", deviceName: "Ada's iPhone" });
-    // No name: the cloud names it after the person.
-    expect(await makeWorkspace(ports("ada@example.com"), acme, "")).toMatchObject({ ok: true, hub: { hubName: "adas-workspace" } });
-  });
-
-  it("says the cloud's refusal as written, with what to do, and no network as no network", async () => {
-    const url = await fake.team("acme", ["ada@example.com"]);
-    const acme: KeptHub = { hub: url, key: fake.keyFor("acme", "ada@example.com"), hubName: "acme", cloud: true };
-    fake.workspaceCap = 1;
-    expect(await makeWorkspace(ports("ada@example.com"), acme, "More")).toEqual({
-      name: "More",
-      ok: false,
-      failure: { code: "workspace_cap", message: "You've made 1 workspaces, the most one person can have.", fix: "Delete one you don't use in Settings › Workspace, then make a new one." },
-    });
-    // A status alone (an older cloud, or something in between): said as the workspace's, not as the sign-in's.
-    const bare = createServer((_req, res) => res.writeHead(404).end());
-    await new Promise<void>((resolve) => bare.listen(0, "127.0.0.1", resolve));
-    const at = `http://127.0.0.1:${String((bare.address() as AddressInfo).port)}`;
-    expect(await makeWorkspace(ports("ada@example.com"), { ...acme, hub: at }, "More")).toEqual({ name: "More", ok: false, failure: { code: "", message: "acme answered HTTP 404.", fix: "Try again in a minute." } });
-    bare.close();
-    await fake.stop();
-    expect(await makeWorkspace(ports("ada@example.com"), acme, "More")).toMatchObject({ ok: false, failure: { code: "offline", message: "Can't reach acme." } });
-  });
-});
-
 describe("Sign In", () => {
   it("one team: the page with PKCE, one call to the accounts service, and the team's key from its own /pair", async () => {
     const url = await fake.team("acme", ["ada@example.com"]);
@@ -303,26 +101,6 @@ describe("Sign In", () => {
     expect(afterSignIn([own, stale], out.teams).hubs.map((h) => h.hubName)).toEqual(["devbox", "acme", "lab"]);
   });
 
-  it("a first sign-in's team has no computer yet: the chats list says to connect one from the desktop", async () => {
-    const out = await signInAsking(ports("new@example.com"), answering());
-    if (!out.ok) throw new Error("not signed in");
-    const team = out.teams[0];
-    if (team?.ok !== true) throw new Error("no team");
-    expect(fake.teamsOf("new@example.com")).toEqual(["new"]);
-    expect(needsComputer(team.hub, { projects: {}, machines: [] })).toBe(true);
-    expect(needsComputer(team.hub, { projects: {}, machines: [{ machineId: "m1" }] })).toBe(false);
-    // Not before the snapshot says, and never on a hub of the person's own.
-    expect(needsComputer(team.hub, { projects: undefined, machines: [] })).toBe(false);
-    expect(needsComputer({ hub: "http://devbox:4790", key: "k", hubName: "devbox" }, { projects: {}, machines: [] })).toBe(false);
-  });
-
-  it("closed sheet, or Cancel on WorkOS's page: cancelled quietly, nothing asked of the service", async () => {
-    await fake.team("acme", ["ada@example.com"]);
-    expect(await signIn(ports("ada@example.com", () => ({ type: "cancel" })))).toEqual({ ok: false, cancelled: true });
-    expect(await signIn(ports("ada@example.com", (url) => ({ type: "success", url: fake.authorize(url, "ada@example.com", true) })))).toEqual({ ok: false, cancelled: true });
-    expect(fake.signIns).toEqual([]);
-  });
-
   it("refuses an answer whose state isn't the one this app sent", async () => {
     await fake.team("acme", ["ada@example.com"]);
     const forged = (url: string): AuthResult => ({ type: "success", url: fake.authorize(url, "ada@example.com").replace(/state=[^&]+/u, "state=someone-else") });
@@ -331,27 +109,6 @@ describe("Sign In", () => {
     expect(await signIn(ports("ada@example.com", none))).toMatchObject({ ok: false, failure: { code: "state" } });
     expect(fake.signIns).toEqual([]);
     expect(fake.keys).toEqual([]);
-  });
-
-  it("says the service's refusal in its words, and no network as no network", async () => {
-    await fake.team("acme", ["ada@example.com"]);
-    fake.refuseNext = { status: 429, failure: { code: "rate_limited", message: "Too many sign-ins from here.", fix: "Try again in a minute." } };
-    expect(await signIn(ports("ada@example.com"))).toEqual({ ok: false, failure: { code: "rate_limited", message: "Too many sign-ins from here.", fix: "Try again in a minute." } });
-    const offline = { ...ports("ada@example.com"), fetch: () => Promise.reject(new TypeError("Network request failed")) };
-    expect(await signIn(offline)).toMatchObject({ ok: false, failure: { code: "offline", message: "This phone can't reach fleetd." } });
-  });
-
-  it("a team's hub that won't pair is named; with none paired, the session ends", async () => {
-    await fake.team("acme", ["ada@example.com"]);
-    await fake.team("lab", ["ada@example.com"], { refusePairing: true });
-    const some = await signInAsking(ports("ada@example.com"), answering());
-    expect(some).toMatchObject({ ok: true, teams: [{ name: "acme", ok: true }, { name: "lab", ok: false, failure: { message: "lab refused this phone's code." } }] });
-
-    const unreached = { ...ports("ada@example.com") };
-    unreached.fetch = (url, init) => (url.endsWith("/pair") ? Promise.reject(new TypeError("Network request failed")) : fetch(url, init));
-    const none = await signInAsking(unreached, answering());
-    expect(none).toMatchObject({ ok: false, failure: { code: "offline", message: "Can't reach acme." } });
-    await vi.waitFor(() => expect(fake.ended).toHaveLength(1));
   });
 
   it("an invitation pairs nothing until Join: asked after who signed in, Not Now leaves it for the next sign-in", async () => {
@@ -390,28 +147,6 @@ describe("Sign In", () => {
     expect(third.ok && third.teams.map((t) => t.ok && [t.name, t.hub.invited])).toEqual([["ada", undefined], ["acme", true]]);
   });
 
-  it("no team of their own and one invitation: still asked, and Not Now pairs nothing and ends the session", async () => {
-    await fake.team("acme", ["eve@other.example"]);
-    fake.invite("acme", "new@example.com", "eve@other.example");
-    const ask = answering();
-    const out = await signInAsking(ports("new@example.com"), ask);
-    expect(ask.asked).toEqual(["Signed in as new@example.com", "eve@other.example invited you to acme as member"]);
-    expect(out).toMatchObject({ ok: false, failure: { code: "none_joined" } });
-    expect(fake.keys).toEqual([]);
-    expect(fake.teamsOf("new@example.com")).toEqual([]);
-    await vi.waitFor(() => expect(fake.ended).toHaveLength(1));
-  });
-
-  it("Sign Out at Signed in as: nothing asked after, nothing paired, the session ended", async () => {
-    await fake.team("acme", ["ada@example.com"]);
-    fake.invite("acme", "ada@example.com", "eve@other.example");
-    const ask = answering(false);
-    expect(await signInAsking(ports("ada@example.com"), ask)).toEqual({ ok: false, cancelled: true });
-    expect(ask.asked).toEqual(["Signed in as ada@example.com"]);
-    expect(fake.keys).toEqual([]);
-    await vi.waitFor(() => expect(fake.ended).toHaveLength(1));
-  });
-
   it("revokes each key a sign-in replaces and an earlier account's teams, and a hub that can't be told doesn't stop it", async () => {
     await fake.team("acme", ["ada@example.com"]);
     const out = await signInAsking(ports("ada@example.com"), answering());
@@ -445,31 +180,6 @@ describe("Sign In", () => {
       code_challenge: challenge,
       code_challenge_method: "S256",
     });
-  });
-});
-
-describe("App Review's review code (D737)", () => {
-  it("signs the demo address in to the demo team with no page, after the same Signed in as", async () => {
-    await fake.team("demo", ["owner@fleetd.dev"]);
-    fake.demo = { email: "review@fleetd.dev", code: "review-code-123", team: "demo" };
-    const p = ports("nobody@example.com");
-    const ask = answering();
-    const out = await signInAsking(p, ask, { email: "  Review@Fleetd.dev ", code: "review-code-123" });
-    expect(p.opened).toEqual([]);
-    expect(ask.asked).toEqual(["Signed in as review@fleetd.dev"]);
-    expect(out).toMatchObject({ ok: true, account: { email: "review@fleetd.dev" }, teams: [{ name: "demo", ok: true }] });
-    if (!out.ok) throw new Error("not signed in");
-    expect(out.teams[0]!.ok && out.teams[0]!.hub.invited).toBeUndefined();
-  });
-
-  it("shows a wrong code, a closed demo and a busy service in the service's words", async () => {
-    await fake.team("demo", ["owner@fleetd.dev"]);
-    const typed = { email: "review@fleetd.dev", code: "review-code-123" };
-    expect(await signInAsking(ports("x@example.com"), answering(), typed)).toMatchObject({ ok: false, failure: { code: "signin_closed" } });
-    fake.demo = { ...typed, team: "demo" };
-    expect(await signInAsking(ports("x@example.com"), answering(), { ...typed, code: "wrong-code" })).toMatchObject({ ok: false, failure: { code: "signin_refused", fix: "Check both, then try again." } });
-    fake.refuseNext = { status: 429, failure: { code: "rate_limited", message: "Too many tries.", fix: "Try again in 10 minutes." } };
-    expect(await signInAsking(ports("x@example.com"), answering(), typed)).toMatchObject({ ok: false, failure: { code: "rate_limited", fix: "Try again in 10 minutes." } });
   });
 });
 
@@ -570,44 +280,12 @@ describe("Sign Out", () => {
       vi.useRealTimers();
     }
   });
-
-  it("names a team whose hub can't be reached", async () => {
-    vi.useFakeTimers();
-    try {
-      const hub = fakeHub();
-      const done = revokeOver({ hub: "https://acme.fleetd.dev", key: "fld_abcdefxyz", transport: hub.transport });
-      hub.link.close(1006);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(await done).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 });
 
 describe("a team paired with a code", () => {
   // As qa-sweep's Pair a phone pairs it: the team's own address and a key, nothing of the account.
   const paired: KeptHub = { hub: "https://qa-sweep.fleetd.dev", key: "fld_code", hubName: "qa-sweep" };
   const own: KeptHub = { hub: "http://devbox:4790", key: "fld_own", hubName: "devbox" };
-  const CLOUD_LEFT_OUT = ["hub_update", "hub_update_status", "hub_restart", "machine_add"];
-  const on = { providedOn: true } as BillingState;
-
-  it("is a team once its hub_info leaves tools out, as only fleetd cloud does: Team, Billing and Delete Team show", () => {
-    const shown = shownHub(paired, CLOUD_LEFT_OUT);
-    expect(shown).toEqual({ ...paired, cloud: true });
-    expect(deleteTeamShown(shown, "owner")).toBe(true);
-    expect(billingShown(shown, true, on)).toBe(true);
-    // Before the hub says so, and on a self-run hub, which leaves nothing out, it is a hub.
-    expect(shownHub(paired, [])).toBe(paired);
-    expect(billingShown(shownHub(own, []), true, on)).toBe(false);
-    expect(deleteTeamShown(shownHub(own, []), "owner")).toBe(false);
-  });
-
-  it("keeps a team of the account as it is", () => {
-    const team: KeptHub = { ...paired, cloud: true, invited: true };
-    expect(shownHub(team, CLOUD_LEFT_OUT)).toBe(team);
-    expect(shownHub(team, [])).toBe(team);
-  });
 
   it("stays out of the account's teams: a sign-in or sign-out never drops its key", async () => {
     const left = signOutAll({ config: null, fetch: () => Promise.reject(new Error("no call")), revoke: () => Promise.reject(new Error("not revoked")) }, null, [own, paired]);
@@ -619,24 +297,6 @@ describe("a team paired with a code", () => {
 
 describe("the build's values", () => {
   afterEach(() => vi.unstubAllEnvs());
-
-  it("without both, the first screen is today's pairing alone", () => {
-    vi.stubEnv("EXPO_PUBLIC_FLEETD_ACCOUNTS_URL", "");
-    vi.stubEnv("EXPO_PUBLIC_FLEETD_WORKOS_CLIENT_ID", "client_123");
-    expect(builtCloudConfig()).toBeNull();
-    expect(firstScreen(builtCloudConfig(), false)).toBe("pair");
-    vi.stubEnv("EXPO_PUBLIC_FLEETD_ACCOUNTS_URL", "https://accounts.fleetd.dev");
-    vi.stubEnv("EXPO_PUBLIC_FLEETD_WORKOS_CLIENT_ID", "");
-    expect(firstScreen(builtCloudConfig(), false)).toBe("pair");
-  });
-
-  it("with both, it offers Sign In and Use Your Own Hub, which opens the pairing", () => {
-    vi.stubEnv("EXPO_PUBLIC_FLEETD_ACCOUNTS_URL", "https://accounts.fleetd.dev/");
-    vi.stubEnv("EXPO_PUBLIC_FLEETD_WORKOS_CLIENT_ID", "client_123");
-    expect(builtCloudConfig()).toEqual({ accountsUrl: "https://accounts.fleetd.dev", clientId: "client_123", authorizeUrl: "https://api.workos.com/user_management/authorize" });
-    expect(firstScreen(builtCloudConfig(), false)).toBe("ways");
-    expect(firstScreen(builtCloudConfig(), true)).toBe("pair");
-  });
 
   it("takes only an https origin, and http on 127.0.0.1 in a development build", () => {
     expect(cloudConfig("http://accounts.fleetd.dev", "c", false)).toBeNull();

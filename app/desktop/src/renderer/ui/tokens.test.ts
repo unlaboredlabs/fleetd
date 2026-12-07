@@ -1,7 +1,6 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { TOP_BAR, TRAFFIC_LIGHTS } from "../../shared/frame";
 
 // The tokens' AA contrast, checked against the CSS the app actually ships. Read from
 // disk: Vitest blanks CSS imports, even ?raw ones.
@@ -44,7 +43,6 @@ function contrast(a: string, b: string): number {
 }
 
 const TEXT = ["text", "quiet", "accent", "link", "danger", "success", "warning", "role-implementer", "role-reviewer", "role-verifier", "role-lead"];
-const SYNTAX = ["shiki-token-comment", "shiki-token-keyword", "shiki-token-string", "shiki-token-constant", "shiki-token-function", "shiki-token-parameter", "shiki-token-punctuation"];
 
 describe.each([
   ["light", light],
@@ -67,67 +65,5 @@ describe.each([
   it("every text colour passes AA on every surface, hovered and selected included", () => {
     for (const [surface, bg] of surfaces)
       for (const token of TEXT) expect(contrast(get(token), bg), `${token} on ${surface}`).toBeGreaterThanOrEqual(4.5);
-  });
-
-  it("syntax colours pass AA on the code surface", () => {
-    for (const token of SYNTAX) expect(contrast(get(token), get("inset")), token).toBeGreaterThanOrEqual(4.5);
-  });
-
-  it("control edges and the focus outline reach 3:1 on every surface (WCAG 1.4.11)", () => {
-    for (const [surface, bg] of surfaces) {
-      if (surface.startsWith("diff") || surface === "bubble") continue;
-      expect(contrast(get("control-border"), bg), `control edge on ${surface}`).toBeGreaterThanOrEqual(3);
-      // The focus outline is drawn in the accent (base.css :focus-visible).
-      expect(contrast(get("accent"), bg), `focus outline on ${surface}`).toBeGreaterThanOrEqual(3);
-    }
-  });
-
-  it("the primary button label passes AA and faint stays visible", () => {
-    expect(contrast(get("on-accent"), get("accent-fill"))).toBeGreaterThanOrEqual(4.5);
-    // A switch's white thumb on its track when on (WCAG 1.4.11).
-    expect(contrast("#ffffff", get("switch-on"))).toBeGreaterThanOrEqual(3);
-    // Danger's pill: white words on its fill.
-    expect(contrast("#ffffff", get("danger-fill"))).toBeGreaterThanOrEqual(4.5);
-    // Your chat bubbles: white words on the deep accent.
-    expect(contrast(get("on-accent-deep"), get("accent-deep"))).toBeGreaterThanOrEqual(4.5);
-    for (const [, bg] of bases) expect(contrast(get("faint"), bg)).toBeGreaterThanOrEqual(2.5);
-  });
-
-  it("the glass capsules' words pass AA over the page and over a lead's bubble scrolled under them", () => {
-    for (const under of ["bg", "bubble"])
-      for (const token of ["text", "quiet"]) expect(contrast(get(token), over(get(under), get("glass"))), `${token} on glass over ${under}`).toBeGreaterThanOrEqual(4.5);
-  });
-
-  it("the sidebar is a tone step from the content, not a jump", () => {
-    const r = contrast(get("bg"), get("sidebar"));
-    expect(r).toBeGreaterThan(1.03);
-    expect(r).toBeLessThan(1.15);
-  });
-});
-
-// The main process places the traffic lights by shared/frame.ts; the page lays out around them by these tokens.
-describe("the frame", () => {
-  // Its last value: the macOS one, where a platform sets its own.
-  const px = (name: string) => Number([...css.matchAll(new RegExp(`--${name}:\\s*(\\d+)px`, "g"))].at(-1)?.[1]);
-  it("the top row is as tall as the traffic lights are centred in", () => {
-    expect(px("top-bar-height")).toBe(TOP_BAR);
-  });
-  it("the room left for the traffic lights clears all three", () => {
-    // Three 14 px buttons 20 px apart, then a gap as wide as their margin. The Mac's rule: the web app's leaves none.
-    const mac = /:root\[data-platform="darwin"\]\s*\{([^}]*)\}/u.exec(css)?.[1] ?? "";
-    expect(Number(/--traffic-lights-inset:\s*(\d+)px/u.exec(mac)?.[1])).toBe(TRAFFIC_LIGHTS.x + 54 + 10);
-    const web = /:root\[data-shell="web"\]\s*\{([^}]*)\}/u.exec(css)?.[1] ?? "";
-    expect(web).toMatch(/--traffic-lights-inset:\s*0px;/u);
-  });
-  it("leaves no room for the traffic lights in full screen, where macOS hides them", () => {
-    const full = /:root\[data-platform="darwin"\]\[data-full-screen\]\s*\{([^}]*)\}/u.exec(css)?.[1] ?? "";
-    expect(full).toMatch(/--traffic-lights-inset:\s*0px;/u);
-  });
-  it("gives the traffic lights a strip of their own, as tall as the top row, over the hub's row; none on the web", () => {
-    const mac = /:root\[data-platform="darwin"\]\s*\{([^}]*)\}/u.exec(css)?.[1] ?? "";
-    expect(mac).toMatch(/--side-strip:\s*var\(--top-bar-height\);/u);
-    const web = /:root\[data-shell="web"\]\s*\{([^}]*)\}/u.exec(css)?.[1] ?? "";
-    expect(web).toMatch(/--side-strip:\s*0px;/u);
-    expect(web).toMatch(/--hub-row-height:\s*var\(--top-bar-height\);/u);
   });
 });

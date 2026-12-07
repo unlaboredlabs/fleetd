@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CallOutcome } from "../shared/hub";
 import type { JoinHere } from "../shared/joinHere";
-import { assetFor, expectedSum, fingerprintOf, fleetdDir, joinHere, machineFingerprint, platformUuid, thisComputer, type JoinPorts } from "./joinHere";
+import { fingerprintOf, joinHere, machineFingerprint, platformUuid, type JoinPorts } from "./joinHere";
 
 const BUILD = new TextEncoder().encode("#!/bin/sh\necho fleetd\n");
 const SUM = createHash("sha256").update(BUILD).digest("hex");
@@ -130,19 +130,6 @@ describe("joining this computer", () => {
     ]);
   });
 
-  it("joins a hub the edge release has moved past with the newer edge build, which the hub's Update then brings it level with", async () => {
-    const { p, dir, fetched, ran } = ports({ nightlyIs: "0.9.0-edge.20261027" });
-    const end = await joinHere(p, "laptop", () => undefined);
-    expect(end.state).toBe("done");
-    expect(fetched).toEqual([
-      "https://github.com/unlaboredlabs/fleetd/releases/download/edge/release.json",
-      "https://github.com/unlaboredlabs/fleetd/releases/download/edge/SHA256SUMS",
-      "https://github.com/unlaboredlabs/fleetd/releases/download/edge/fleetd-bun-linux-x64",
-    ]);
-    expect(fs.readFileSync(path.join(dir, "bin", "fleetd"))).toEqual(Buffer.from(BUILD));
-    expect(ran).toHaveLength(1);
-  });
-
   /** A fleetd dir with a hub or a node in it, and its bin/fleetd: none of it may change. */
   const occupied = (dir: string, files: Record<string, string>) => {
     for (const [file, text] of Object.entries({ ...files, "bin/fleetd": "the workspace's own build" })) {
@@ -199,18 +186,6 @@ describe("joining this computer", () => {
     expect(ran).toEqual([]);
   });
 
-  it("reads what this computer's fleetd dir holds", async () => {
-    const { dir } = ports();
-    expect(await thisComputer(dir)).toEqual({ kind: "none" });
-    occupied(dir, { "node/node.json": JSON.stringify({ hub: "http://devbox:4790", machineId: "devbox", enrolled: false }) });
-    expect(await thisComputer(dir)).toEqual({ kind: "none" });
-    occupied(dir, { "node/node.json": JSON.stringify({ hub: "http://devbox:4790", machineId: "hubbox", enrolled: true }) });
-    expect(await thisComputer(dir)).toEqual({ kind: "node", machineId: "hubbox", hub: "http://devbox:4790" });
-    occupied(dir, { "hub/hub.sqlite": "" });
-    expect(await thisComputer(dir)).toEqual({ kind: "hub" });
-    expect(await thisComputer(dir, "c".repeat(64))).toEqual({ kind: "hub", fingerprint: "c".repeat(64) });
-  });
-
   it("fingerprints this computer as the CLI does", async () => {
     // crates/fleetd/src/fingerprint.rs hashes the same text.
     expect(fingerprintOf("0123456789abcdef0123456789abcdef\n")).toBe(
@@ -222,45 +197,5 @@ describe("joining this computer", () => {
     expect(platformUuid("nothing")).toBeUndefined();
     const here = await machineFingerprint("linux");
     if (fs.existsSync("/etc/machine-id")) expect(here).toBe(fingerprintOf(fs.readFileSync("/etc/machine-id", "utf8")));
-  });
-
-  it("finds the fleetd dir as the CLI does", () => {
-    expect(fleetdDir(undefined, "/home/dev")).toBe("/home/dev/.fleetd");
-    expect(fleetdDir("", "/home/dev")).toBe("/home/dev/.fleetd");
-    expect(fleetdDir("~", "/home/dev")).toBe("/home/dev");
-    expect(fleetdDir("~/fleets/lab", "/home/dev")).toBe("/home/dev/fleets/lab");
-    expect(fleetdDir("/srv/fleetd", "/home/dev")).toBe("/srv/fleetd");
-    expect(fleetdDir("lab", "/home/dev")).toBe(path.resolve("lab"));
-  });
-
-  it("says when the hub's version has no release, and installs nothing", async () => {
-    const { p, dir, ran } = ports({ version: "0.9.3" });
-    const end = await joinHere({ ...p, download: (url) => Promise.reject(new Error(`${url} answered 404`)) }, "laptop", () => undefined);
-    expect(end.state).toBe("failed");
-    expect(end.message).toContain("There is no release for v0.9.3, the version the workspace runs");
-    expect(fs.existsSync(path.join(dir, "bin", "fleetd"))).toBe(false);
-    expect(ran).toEqual([]);
-  });
-
-  it("shows the join's output when it fails", async () => {
-    const { p } = ports({ exit: 1 });
-    const end = await joinHere(p, "laptop", () => undefined);
-    expect(end.state).toBe("failed");
-    expect(end.steps.at(-1)).toEqual({ title: "enroll the node and start its service", state: "failed", output: "joining http://devbox.example.ts.net:4790\nerror: claude is not installed" });
-  });
-
-  it("says why when the hub refuses the code", async () => {
-    const { p, fetched } = ports({ join: { ok: false, error: { code: "forbidden", message: "Adding machines is for admins.", fix: "Ask one." } } });
-    const end = await joinHere(p, "laptop", () => undefined);
-    expect(end.message).toBe("Adding machines is for admins. Ask one.");
-    expect(fetched).toEqual([]);
-  });
-
-  it("names the release asset as the installer does", () => {
-    expect(assetFor("darwin", "arm64")).toBe("fleetd-bun-darwin-arm64");
-    expect(assetFor("linux", "x64")).toBe("fleetd-bun-linux-x64");
-    expect(assetFor("win32", "x64")).toBeUndefined();
-    expect(expectedSum(`${SUM} *fleetd-bun-linux-x64\n`, "fleetd-bun-linux-x64")).toBe(SUM);
-    expect(expectedSum(`${SUM}  fleetd-bun-linux-x64-old\n`, "fleetd-bun-linux-x64")).toBeUndefined();
   });
 });

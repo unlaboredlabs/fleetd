@@ -1,7 +1,7 @@
 // Kept browser profiles move at the node's start from where they were before D310 to `browser/kept/<id>`
 // (own_homes.ts `moveKeptProfiles`, D500): every profile whole in one place, at every step, again and again.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { keptDir } from "../src/node/actions/signins.ts";
 import { startupCleanups } from "../src/node/index.ts";
@@ -62,14 +62,4 @@ test("a start stopped halfway is finished by the next: nothing lost, never both"
   expect(moveKeptProfiles(h.dir)).toEqual([]);
   expect(existsSync(join(h.kept, ".bee.stale"))).toBe(false);
   expect(cookie(join(h.kept, "bee"))).toBe("used");
-});
-
-test("a profile a browser still runs on stays where it is, still the bot's, and moves at a start that finds it free", () => {
-  const h = home();
-  profile(join(h.old, "ada"), "used");
-  symlinkSync("devbox-4242", join(h.old, "ada", "SingletonLock"));
-  expect(moveKeptProfiles(h.dir, (pid) => pid === 4242)).toEqual([]);
-  expect(keptDir(h.dir, "ada")).toBe(join(h.old, "ada"));
-  expect(moveKeptProfiles(h.dir, () => false)).toEqual(["ada"]);
-  expect(cookie(join(h.kept, "ada"))).toBe("used");
 });

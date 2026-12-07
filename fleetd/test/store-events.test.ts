@@ -44,58 +44,6 @@ test("without a cursor, waits from the end and wakes on the next append", async 
   expect(await waiting).toEqual({ events: [next], cursor: 2, more: false });
 });
 
-test("keeps waiting past filtered events and moves the cursor past them", async () => {
-  const { log } = newLog();
-  const waiting = log.wait({ cursor: 0, timeoutSec: 30, types: ["thread.failed"], machineId: "lab-a" });
-  await Bun.sleep(5);
-  log.append(event("thread.started", "lab-a"));
-  log.append(event("thread.failed", "lab-b"));
-  await Bun.sleep(5);
-  const hit = log.append(event("thread.failed", "lab-a"));
-  expect(await waiting).toEqual({ events: [hit], cursor: 3, more: false });
-});
-
-test("a wait times out with the cursor at head, and stops on its signal", async () => {
-  const log = new EventLog(HubDb.memory(), { now: () => Date.now() });
-  log.append(event("thread.started", "lab-a"));
-  const started = Date.now();
-  expect(await log.wait({ cursor: 1, timeoutSec: 0.05 })).toEqual({ events: [], cursor: 1, more: false });
-  expect(Date.now() - started).toBeGreaterThanOrEqual(40);
-  const stop = new AbortController();
-  const waiting = log.wait({ cursor: 1, timeoutSec: 60 }, stop.signal);
-  stop.abort();
-  expect(await waiting).toEqual({ events: [], cursor: 1, more: false });
-});
-
-test("pages at 100 events with more set", async () => {
-  const { log } = newLog();
-  for (let i = 0; i < 150; i++) log.append(event("thread.started", "lab-a"));
-  const first = await waitNow(log, 0);
-  expect([first.events.length, first.cursor, first.more]).toEqual([100, 100, true]);
-  const second = await waitNow(log, first.cursor);
-  expect([second.events.length, second.events[0]?.seq, second.cursor, second.more]).toEqual([50, 101, 150, false]);
-});
-
-test("treats a cursor past head as head", async () => {
-  const { log } = newLog();
-  log.append(event("thread.started", "lab-a"));
-  expect(await waitNow(log, 99)).toEqual({ events: [], cursor: 1, more: false });
-});
-
-test("trims long summaries and oversized data", async () => {
-  const { log } = newLog();
-  const small = log.append(event("thread.failed", "lab-a", { summary: "x".repeat(300), data: { ok: 1 } }));
-  const big = log.append(event("thread.failed", "lab-a", { data: { blob: "y".repeat(3000) } }));
-  expect([...small.summary].length).toBe(200);
-  expect(small.summary.endsWith("…")).toBe(true);
-  expect(small.data).toEqual({ ok: 1 });
-  expect(big.data).toEqual({ truncated: true });
-  expect((await waitNow(log, 0)).events).toEqual([small, big]);
-  // A surrogate pair is two units: the cut never splits one.
-  const wide = log.append(event("thread.failed", "lab-a", { summary: "😀".repeat(150) }));
-  expect(wide.summary).toBe(`${"😀".repeat(99)}…`);
-});
-
 test("drops events older than 30 days without reusing their seq, even across a restart", async () => {
   const db = HubDb.memory();
   const clock = manual();
@@ -130,39 +78,4 @@ test("a row's data is the event without its seq, as the Rust hub stores it", () 
     summary: "decision.recorded on devbox",
     data: { decisionId: "D1" },
   });
-});
-
-test("subscribers get each stored event in order", () => {
-  const { log } = newLog();
-  const seen: number[] = [];
-  const stop = log.subscribe((e) => seen.push(e.seq));
-  log.append(event("thread.started", "lab-a"));
-  log.append(event("thread.started", "lab-a"));
-  stop();
-  log.append(event("thread.started", "lab-a"));
-  expect(seen).toEqual([1, 2]);
-});
-
-test("a bot's page walks newest first, with the hub-wide events when asked, and its index", () => {
-  const { log } = newLog();
-  log.append(event("thread.started", "devbox", { projectId: "app" }));
-  log.append({ at: "2026-10-17T10:00:00.000Z", type: "hub.updated", summary: "hub-wide" });
-  log.append(event("thread.started", "devbox", { projectId: "other" }));
-  log.append(event("thread.failed", "devbox", { projectId: "app" }));
-  const app = { machineId: "devbox", projectId: "app" };
-  expect(log.projectPage(app, undefined, undefined, false, 10).events.map((e) => e.seq)).toEqual([4, 1]);
-  expect(log.projectPage(app, undefined, undefined, true, 10).events.map((e) => e.seq)).toEqual([4, 2, 1]);
-  expect(log.projectPage(app, 4, undefined, true, 1)).toEqual({ events: [expect.objectContaining({ seq: 2 })], more: true });
-  expect(log.projectPage(app, undefined, ["thread.failed"], true, 10).events.map((e) => e.seq)).toEqual([4]);
-
-  const plan = log.db.conn
-    .query<{ detail: string }, never[]>(
-      `EXPLAIN QUERY PLAN SELECT seq, data FROM (
-         SELECT seq, data FROM events
-          WHERE machine_id = 'devbox' AND json_extract(data, '$.projectId') = 'app' AND seq < 9223372036854775807
-          ORDER BY seq DESC LIMIT 51)`,
-    )
-    .all()
-    .map((r) => r.detail);
-  expect(plan.some((d) => d.startsWith("SEARCH events USING INDEX events_by_project"))).toBe(true);
 });

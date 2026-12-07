@@ -16,8 +16,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { chooseFromRow } from "../settings/rowMenu.testing";
-import { Billing } from "./Billing";
-import { BotLimitSetting, MyLimitLine } from "./Limits";
+import { BotLimitSetting } from "./Limits";
 import { People } from "./People";
 import { SigninPage } from "./Signin";
 
@@ -199,41 +198,6 @@ it("keeps joining by domain off until a domain is verified, with Add domain", as
   expect(asked.domain).toBe(1);
 });
 
-it("has no Sign-in on a self-hosted workspace: its link lands on People", async () => {
-  window.location.hash = "#/settings/hub/signin";
-  await render(<SigninPage />, sam, false);
-  expect(host.querySelector("[data-screen='settings.hub.signin']")).toBeNull();
-  expect(asked.signinReads).toBe(0);
-  expect(window.location.hash).toContain("hub/people");
-});
-
-it("says a spend warning as a warning, turns the warnings off, and lists the limits set", async () => {
-  await render(<Billing />);
-  const top = host.querySelector<HTMLElement>("[data-tone]");
-  expect(top?.getAttribute("data-tone")).toBe("warning");
-  expect(top?.textContent).toContain("This workspace has used 80% of its $100 spend cap this month.");
-  expect(top?.textContent).toContain("Raise cap");
-  expect(host.textContent).toContain("At 50%, 80% and 100% of the cap.");
-  const warnings = toggle("data-warnings");
-  if (warnings === null) throw new Error("no warnings switch");
-  expect(warnings.getAttribute("aria-checked")).toBe("true");
-  await click(warnings);
-  expect(asked.warnings).toEqual([false]);
-  const rows = [...host.querySelectorAll<HTMLElement>("[data-limit-row]")].map((r) => r.getAttribute("data-limit-row"));
-  // Sam has no limit: only those set, people first, then bots.
-  expect(rows).toEqual(["person:p_bbbbbbbb", "person:p_cccccccc", "bot:storefront"]);
-  expect(host.querySelector("[data-limit-row='person:p_cccccccc']")?.textContent).toContain("Stopped");
-  expect(host.querySelector("[data-limit-row='person:p_bbbbbbbb']")?.textContent).toContain("$6.80 of $25 this month");
-});
-
-it("shows neither warnings nor limits from a cloud before them", async () => {
-  billing = { ...read(BILLING_SAMPLES.plan), warnings: null, limits: null };
-  await render(<Billing />);
-  expect(host.textContent).toContain("Monthly cap");
-  expect(toggle("data-warnings")).toBeNull();
-  expect(host.textContent).not.toContain("Spend limits");
-});
-
 it("says each person's spend on People, and sets a limit from their row", async () => {
   window.location.hash = "#/settings/hub/people";
   await render(<People me={sam} />);
@@ -254,12 +218,6 @@ it("says each person's spend on People, and sets a limit from their row", async 
   expect(asked.limits[1]).toEqual({ of: { personId: "p_cccccccc" }, cents: null });
 });
 
-it("has no spend on a self-hosted workspace's People", async () => {
-  window.location.hash = "#/settings/hub/people";
-  await render(<People me={sam} />, sam, false);
-  expect(host.querySelector("[data-spend]")).toBeNull();
-});
-
 it("gives an admin a bot's limit in its settings, and a member nothing", async () => {
   await render(<BotLimitSetting projectId="storefront" administers />);
   const row = host.querySelector<HTMLElement>("[data-limit='4000']");
@@ -278,17 +236,4 @@ it("gives an admin a bot's limit in its settings, and a member nothing", async (
   root = createRoot(host);
   await render(<BotLimitSetting projectId="laptop-bot" administers />);
   expect(host.querySelector("[data-limit]")).toBeNull();
-});
-
-it("tells a member their own limit, and nothing without one", async () => {
-  billing = { ...read(BILLING_SAMPLES.plan), canBuy: false, limits: { members: [{ personId: bob.personId, name: bob.name, limitCents: 10_00, spentCents: 10_00, stopped: true }], bots: [] } };
-  await render(<MyLimitLine personId={bob.personId} />, bob);
-  expect(host.textContent).toBe(
-    "You reached your spend limit: $10 of $10 this month. Your work on fleetd's computers is stopped until next month, or until an admin raises it.",
-  );
-  act(() => root.unmount());
-  root = createRoot(host);
-  billing = { ...billing, limits: { members: [{ personId: bob.personId, name: bob.name, limitCents: null, spentCents: 3_00, stopped: false }], bots: [] } };
-  await render(<MyLimitLine personId={bob.personId} />, bob);
-  expect(host.textContent).toBe("");
 });

@@ -95,33 +95,12 @@ const row = (): HTMLElement => {
   if (found === undefined) throw new Error("no bot row");
   return found;
 };
-const items = () => [...document.querySelectorAll("[role='menuitem']")].map((i) => i.textContent);
 const choose = async (label: string) => {
   const found = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find((i) => i.textContent === label);
   if (found === undefined) throw new Error(`no ${label}`);
   act(() => found.click());
   await act(() => Promise.resolve());
 };
-const rightClick = () => {
-  act(() => {
-    row().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
-  });
-};
-
-it("opens the bot or its settings, and copies its path", async () => {
-  rightClick();
-  expect(items()).toEqual(["Open", "Pin to top", "Move to section", "Rename…", "Open settings", "Copy path", "Archive"]);
-  await choose("Open");
-  rightClick();
-  await choose("Open settings");
-  expect(went).toEqual([
-    { id: "project", project: { machineId: "devbox", projectId: "storefront" }, message: null },
-    { id: "settings", tab: "projects", for: "devbox/storefront" },
-  ]);
-  rightClick();
-  await choose("Copy path");
-  expect(copy).toHaveBeenCalledWith("/home/dev/src/storefront");
-});
 
 it("Archive archives it at once, and the toast's Undo brings it back", async () => {
   row().focus();

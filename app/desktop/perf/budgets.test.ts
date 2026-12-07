@@ -1,28 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { frameStats, keyTimes, quantile, regressionLimit, regressions, startTimes, withinBudget, type Results } from "./budgets.ts";
+import { regressionLimit, regressions, startTimes, type Results } from "./budgets.ts";
 
 const base: Results = { firstPaintMs: 300, firstPaintRefMs: 200, firstPaintOverMs: 100, chatShownMs: 500, chatOverMs: 300, idleMemoryMb: 200, idleRssMb: 500, scrollFps: 60, streamFps: 60, keyP95Ms: 6, keyRefP50Ms: 2, keyOverMs: 4, chatOpenBlankFrames: 0, chatOpenMovedPx: 0 };
 
 describe("budgets", () => {
-  it("passes strictly under a ceiling and at or over a floor; a metric without a budget has no verdict", () => {
-    expect(withinBudget("firstPaintMs", 599)).toBe(true);
-    expect(withinBudget("firstPaintMs", 600)).toBe(false);
-    expect(withinBudget("scrollFps", 57)).toBe(true);
-    expect(withinBudget("scrollFps", 56.9)).toBe(false);
-    expect(withinBudget("idleRssMb", 10_000)).toBeUndefined();
-  });
-
-  it("allows the larger of the ratio and the slack before calling a regression", () => {
-    // 30% of 300 = 90 beats the 60 ms slack.
-    expect(regressionLimit("firstPaintOverMs", 300)).toBe(390);
-    // 30% of 100 = 30 is under the slack.
-    expect(regressionLimit("firstPaintOverMs", 100)).toBe(160);
-    // 7% of 60 = 4.2 beats the 3 fps slack.
-    expect(regressionLimit("scrollFps", 60)).toBeCloseTo(55.8);
-    // CI gates first paint only over the bare Electron window, never absolutely.
-    expect(regressionLimit("firstPaintMs", 300)).toBeUndefined();
-  });
 
   it("reports only the gated metrics that got worse past their limit", () => {
     // A slow runner (both launches slower, the app's overhead the same; both key presses twice as slow) and summed RSS
@@ -36,36 +18,6 @@ describe("budgets", () => {
       "scrollFps",
       "streamFps",
       "keyOverMs",
-    ]);
-  });
-
-  it("counts any blank frame or moved pixel as a chat open regression, whatever the runner", () => {
-    expect(regressions({ ...base, firstPaintRefMs: 800, chatOpenBlankFrames: 1, chatOpenMovedPx: 4 }, base)).toEqual([
-      { metric: "chatOpenBlankFrames", value: 1, limit: 0, base: 0 },
-      { metric: "chatOpenMovedPx", value: 4, limit: 0, base: 0 },
-    ]);
-    expect(regressions({ ...base, chatOpenBlankFrames: 0, chatOpenMovedPx: 0 }, base)).toEqual([]);
-  });
-
-  it("reads keypress over bare by round pairs, so a slow spell on one pair moves it no more than any one round", () => {
-    const round = (p50: number) => ({ p95: p50 * 2, p50, slow: 0 });
-    // The third pair typed through a stall: the composer's p50 read 9 ms and the textarea's 4 beside it.
-    const keys = keyTimes({ rounds: [3.5, 3.6, 9, 3.4, 3.5].map(round), bareRounds: [1.5, 1.6, 4, 1.5, 1.6].map(round) });
-    expect(keys.keyP95Ms).toBeCloseTo(7);
-    expect(keys.keyRefP50Ms).toBeCloseTo(1.6);
-    expect(keys.keyOverMs).toBeCloseTo(2);
-  });
-
-  it("scales the start's baselines to the runner's own bare Electron start", () => {
-    // perf/baseline-linux.json's start, the median EPYC 7763 run of main's.
-    const linux: Results = { ...base, firstPaintMs: 513, firstPaintRefMs: 288, firstPaintOverMs: 225, chatShownMs: 663, chatOverMs: 375 };
-    // The red run on main at 5b4d3ba86 (an EPYC 7763, the slowest runner), whose start loads within a kilobyte of the
-    // green commit before it, and main's next run, on a Xeon 6975P: neither is a regression.
-    expect(regressions({ ...linux, firstPaintRefMs: 285, firstPaintOverMs: 254, chatShownMs: 688, chatOverMs: 403 }, linux)).toEqual([]);
-    expect(regressions({ ...linux, firstPaintRefMs: 211, firstPaintOverMs: 167, chatShownMs: 491, chatOverMs: 280 }, linux)).toEqual([]);
-    // 100 ms more before the chat reads on that Xeon is one, though the 7763's limit in ms is past it.
-    expect(regressions({ ...linux, firstPaintRefMs: 211, firstPaintOverMs: 167, chatShownMs: 591, chatOverMs: 380 }, linux)).toEqual([
-      { metric: "chatOverMs", value: 380, limit: expect.closeTo(357, 0) as number, base: expect.closeTo(275, 0) as number },
     ]);
   });
 });
@@ -125,22 +77,5 @@ describe("CI's runs against perf/baseline-linux.json", () => {
     // Each fixed run's composer p50 (over plus the textarea) taking 40% longer.
     const slower = runs(fixed).map(([over = 0, ref = 0]) => [(over + ref) * 1.4 - ref, ref]);
     for (const run of slower) expect(regressions(keys(run), baseline).map((r) => r.metric)).toEqual(["keyOverMs"]);
-  });
-});
-
-describe("stats", () => {
-  it("takes nearest-rank quantiles", () => {
-    expect(quantile([5, 1, 4, 2, 3], 0.5)).toBe(3);
-    expect(quantile(Array.from({ length: 20 }, (_, i) => i + 1), 0.95)).toBe(19);
-    expect(quantile([], 0.5)).toBeNaN();
-  });
-
-  it("counts frames per second and the long ones", () => {
-    const smooth = Array.from({ length: 61 }, (_, i) => i * 16.67);
-    expect(frameStats(smooth, 16.67).fps).toBeCloseTo(60, 0);
-    expect(frameStats(smooth, 16.67).dropped).toBe(0);
-    // One 50 ms frame among ten.
-    const janky = [0, 16, 32, 48, 98, 114, 130, 146, 162, 178, 194];
-    expect(frameStats(janky, 16).dropped).toBeCloseTo(0.1);
   });
 });

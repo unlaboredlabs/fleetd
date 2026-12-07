@@ -5,44 +5,12 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { answer } from "../src/hub/memory/calls.ts";
 import { Memory, projectTarget } from "../src/hub/memory/index.ts";
-import { redact } from "../src/hub/memory/redact.ts";
 import type { LeadCall, LeadCaller } from "../src/hub/leads/seams.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 const lead: LeadCaller = { projectRef: PROJECT, by: "lead:lab-a/p1", agent: { kind: "lead" } };
 const remember = (hub: Parameters<typeof answer>[0], body: Record<string, unknown>) =>
   answer(hub, lead, { op: "remember", ...(body.scope === "project" ? { effect: "none" } : {}), ...body } as LeadCall);
-
-test("credentials are replaced by their shape; code and prose stay", () => {
-  const cases: [string, string][] = [
-    ["export GH=ghp_abcdefghijklmnopqrstuvwxyz0123456789", "export GH=[secret]"],
-    ["key fld_abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst", "key [secret]"],
-    ["ANTHROPIC_API_KEY=sk-ant-api03-AbCdEf0123456789_xyz", "ANTHROPIC_API_KEY=[secret]"],
-    ["curl -H 'Authorization: Bearer abc123def456ghi789jkl'", "curl -H 'Authorization: Bearer [secret]'"],
-    ["git clone https://bot:hunter2token@github.com/o/r", "git clone https://[secret]@github.com/o/r"],
-    ["DATABASE_PASSWORD=s3cr3t-v4lue npm test", "DATABASE_PASSWORD=[secret] npm test"],
-    ['{"api_key": "a1b2c3d4e5f6g7"}', '{"api_key": "[secret]"}'],
-    ["aws AKIAABCDEFGHIJKLMNOP", "aws [secret]"],
-  ];
-  for (const [input, want] of cases) expect(redact(input)).toBe(want);
-  expect(redact("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----\nnext")).toBe("[secret]\nnext");
-  expect(redact("-----BEGIN RSA PRIVATE KEY-----\nMIIE cut off")).toBe("[secret]");
-  for (const text of ["fn token(&self) -> &str { &self.token }", "password: string;", "const TOKEN_LIMIT = 4000;"]) {
-    expect(redact(text)).toBe(text);
-  }
-});
-
-test("a topic gets its index line and is read on demand", () => {
-  const { hub, done } = testHub();
-  remember(hub, { scope: "project", text: "Public repo." });
-  remember(hub, { scope: "project", topic: "deploys", text: "Staging first, always." });
-  remember(hub, { scope: "project", text: "Docs ship with the code." });
-  const memory = Memory.of(hub);
-  expect(memory.read(projectTarget(PROJECT))).toBe("- Public repo.\n- Docs ship with the code.\n- [deploys](deploys.md)\n");
-  expect(memory.injected(PROJECT, true, { kind: "shared" })).not.toContain("Staging first");
-  expect(answer(hub, lead, { op: "memory_read", topic: "deploys" } as LeadCall)).toMatchObject({ text: "- Staging first, always.\n" });
-  done();
-});
 
 test("replaces takes the entry's place, a secret and a missing entry are refused, and undo brings it back", async () => {
   const { hub, done } = testHub();

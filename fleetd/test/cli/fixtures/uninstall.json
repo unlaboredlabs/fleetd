@@ -1,5 +1,0 @@
-{
-  "code": 0,
-  "stdout": "",
-  "stderr": "no workspace service at $HOME/.config/systemd/user/fleetd-hub.service\n"
-}

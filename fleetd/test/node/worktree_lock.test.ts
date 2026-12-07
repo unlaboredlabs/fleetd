@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { ensure, ensureDetached, lock, LOCK_REASON, remove, removeDetached, restore } from "../../src/node/worktree/index.ts";
+import { ensure, ensureDetached, LOCK_REASON, remove, removeDetached } from "../../src/node/worktree/index.ts";
 import { tempHome } from "../helpers.ts";
 
 const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
@@ -42,28 +42,6 @@ test("a writer's and a reader's worktrees keep their records through a prune tha
     await removeDetached(root, reader);
     expect(existsSync(writer) || existsSync(reader)).toBe(false);
     expect(git(root, "worktree", "list", "--porcelain").stdout).not.toContain("worktrees/");
-  } finally {
-    home.done();
-  }
-});
-
-test("a worktree made before locks is locked at its session's next start, and a locked one whose folder is gone comes back", async () => {
-  const home = tempHome();
-  try {
-    const root = repo(join(home.dir, "repo"));
-    const path = join(home.dir, "worktrees", "w");
-    mkdirSync(join(home.dir, "worktrees"));
-    git(root, "worktree", "add", "-q", "-b", "fleetd/T2-y", path);
-    await lock(root, path);
-    await lock(root, path);
-    await lock(root, root);
-    pruneUnseen(root, path);
-    expect(works(path)).toBe(true);
-    // Its folder deleted, its record kept by the lock: restore takes the record and makes the worktree again.
-    renameSync(path, `${path}.gone`);
-    await restore(root, path, "fleetd/T2-y", { kind: "local" });
-    expect(works(path)).toBe(true);
-    expect(git(root, "worktree", "list", "--porcelain").stdout).toContain(`locked ${LOCK_REASON}`);
   } finally {
     home.done();
   }

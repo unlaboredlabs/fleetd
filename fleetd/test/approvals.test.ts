@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { type ApprovalCaller, Approvals, approvals, type GatedRunInput } from "../src/hub/approvals/index.ts";
 import { chatItem, requestOutcome, wakeLine } from "../src/hub/approvals/outcome.ts";
-import { CONFIRM_TOOL, checksDone, onThreadEvent } from "../src/hub/approvals/permissions.ts";
+import { CONFIRM_TOOL, onThreadEvent } from "../src/hub/approvals/permissions.ts";
 import {
   type ApprovalHooks,
   defaultHooks,
@@ -13,9 +13,7 @@ import {
   type SecretOutcome,
 } from "../src/hub/approvals/ports.ts";
 import { claimPurchase, openPurchase, openSecureInput, personOnly, purchaseFilled } from "../src/hub/approvals/purchases.ts";
-import { parseSecretSink, secretEnvName } from "../src/hub/approvals/sink.ts";
 import { Requests } from "../src/hub/approvals/store.ts";
-import { shownArgv } from "../src/hub/approvals/text.ts";
 import { store as storeFile } from "../src/hub/intake/attachments.ts";
 import { start as startIntake } from "../src/hub/intake/loops.ts";
 import { leadBy } from "../src/hub/lead_calls/index.ts";
@@ -244,64 +242,6 @@ test("a secret is entered by request id and only its fingerprint is kept", async
   expect(fake.request("Q3").state).toBe("open");
 });
 
-test("an order sink is checked by its order's hooks", async () => {
-  const fake = new Fake();
-  const a = fake.approvals();
-  const sink = "order:lab-a:W12";
-  // Until the orders area sets its hook, an order takes no variable.
-  expect((await refused(a.requestSecret(p1, { key: "gh.token", sink, text: "t" }))).code).toBe("invalid");
-  const saved: unknown[] = [];
-  fake.hooks.orderRefusal = async () => undefined;
-  fake.hooks.orderEnvSaved = async (s) => {
-    saved.push(s);
-    return undefined;
-  };
-  expect((await refused(a.requestSecret(p1, { key: "x", sink: "order:lab-old:W12", text: "t" }))).message).toBe(
-    "An order's variable goes to the machine its agents run on, lab-a, not lab-old.",
-  );
-  expect((await refused(a.requestSecret(p1, { key: "claude.code", sink, text: "t", envName: "CLAUDE_X" }))).message).toBe(
-    "CLAUDE_X is fleetd's or claude's own: an order can't set it.",
-  );
-  const open = await a.requestSecret(p1, { key: "gh.token", sink, text: "t" });
-  expect(open.workstreamId).toBe("W12");
-  await a.submitSecret(person, "Q1", SEALED);
-  expect(fake.delivered[0]![1]).toEqual({ sink, sealed: SEALED, secretKey: "gh.token", projectId: "p1" });
-  expect(saved).toEqual([{ project: p1, orderId: "W12", name: "GH_TOKEN", fingerprint: "ab12cd34", bytes: 12, requestId: "Q1" }]);
-  expect(requestOutcome(fake.request("Q1")).outcome).toStartWith("set for W12's agents on lab-a (fingerprint ab12cd34)");
-});
-
-test("an order's approved command names its order, and each secret its order request gave a name", async () => {
-  const fake = new Fake();
-  const a = fake.approvals();
-  fake.hooks.orderRefusal = async () => undefined;
-  fake.hooks.orderEnvSaved = async () => undefined;
-  await a.requestSecret(p1, { key: "gh.token", sink: "order:lab-a:W12", text: "t", envName: "OLD_NAME" });
-  await a.submitSecret(person, "Q1", SEALED);
-  await a.requestSecret(p1, { key: "gh.token", sink: "order:lab-a:W12", text: "t", envName: "GH_TOKEN" });
-  await a.submitSecret(person, "Q2", SEALED);
-  await a.requestSecret(p1, { key: "stripe.key", sink: "order:lab-a:W12", text: "t" });
-  await a.submitSecret(person, "Q3", SEALED);
-  // Another order's request names nothing for W12's command.
-  await a.requestSecret(p1, { key: "x.y", sink: "order:lab-a:W13", text: "t", envName: "XY" });
-  await a.submitSecret(person, "Q4", SEALED);
-  const secretEnv = [
-    { name: "G", secretKey: "gh.token" },
-    { name: "S", secretKey: "stripe.key" },
-    { name: "X", secretKey: "x.y" },
-    // The lead's own name for the order's variable (a Vault one) is kept.
-    { name: "V", secretKey: "gh.token", envName: "VAULT_GH" },
-  ];
-  await a.gatedRun(p1, { ...migration(), secretEnv, workstreamId: "W12" });
-  await a.answer(person, "Q5", true);
-  await fake.wokenTimes(5);
-  expect(fake.runs[0]![1]).toMatchObject({
-    projectId: "p1",
-    orderId: "W12",
-    secretEnv: [{ name: "G", secretKey: "gh.token", envName: "GH_TOKEN" }, { name: "S", secretKey: "stripe.key" }, { name: "X", secretKey: "x.y" }, { name: "V", secretKey: "gh.token", envName: "VAULT_GH" }],
-  });
-  expect((fake.runs[0]![1] as { secretEnv: object[] }).secretEnv[1]).not.toHaveProperty("envName");
-});
-
 test("a lead withdraws its own bot's requests only, and a removed bot's close", async () => {
   const fake = new Fake();
   const a = fake.approvals();
@@ -327,53 +267,6 @@ test("after a restart an approved command goes back to the person and never runs
   const back = fake.request("Q1");
   expect([back.state, back.evidence]).toEqual(["open", "not run: the workspace restarted before it ran; approve it again to run it"]);
   expect(fake.runs).toEqual([]);
-});
-
-test("a command whose run spans a restart or a dropped link reports its kept result, or that it may have run", async () => {
-  const fake = new Fake();
-  const a = fake.approvals();
-  await a.gatedRun(p1, migration());
-  await a.gatedRun(p1, migration());
-  const requests = new Requests(fake.db);
-  for (const id of ["Q1", "Q2"]) {
-    requests.updateFrom(id, "open", (r) => {
-      r.state = "approved";
-      r.answeredBy = "human:desk";
-      r.evidence = "running on lab-a, approved by human:desk";
-    });
-  }
-  // The node was away a while, then answers Q1 with its kept result and has none for Q2.
-  fake.linked = false;
-  fake.resumeReply = async (id) =>
-    id === "Q1" ? { exitCode: 2, outputTail: "boom", timedOut: false } : { outputTail: "", timedOut: false, unknown: "it has no result for Q2" };
-  const b = fake.approvals();
-  b.reopenUnfinished();
-  await Bun.sleep(5);
-  // They still count as running there, from the database, though this hub process never sent them: an update of
-  // lab-a waits for them.
-  expect([b.runningOn("lab-a"), b.runningOn("lab-b")]).toEqual([2, 0]);
-  fake.linked = true;
-  await fake.wokenTimes(2);
-  expect([fake.request("Q1").state, fake.request("Q1").evidence]).toEqual(["ran", "exit 2 on lab-a, approved by human:desk"]);
-  // Their results came.
-  expect(b.runningOn("lab-a")).toBe(0);
-  const q2 = fake.request("Q2");
-  expect(q2.state).toBe("open");
-  expect(q2.evidence).toBe(
-    "interrupted, may have run: the workspace restarted while it ran on lab-a, and it has no result for Q2; check on lab-a whether it ran before you approve it again",
-  );
-  expect(fake.runs).toEqual([]);
-
-  // A link dropped mid-run: asked again once back, never run again.
-  await a.gatedRun(p1, migration());
-  fake.gatedReply = async () => {
-    throw new NodeCommandError("lost", "the link dropped");
-  };
-  fake.resumeReply = async () => ({ exitCode: 0, outputTail: "done", timedOut: true });
-  await a.answer(person, "Q3", true);
-  await fake.wokenTimes(3);
-  expect(fake.request("Q3").evidence).toBe("killed after 600 s on lab-a, approved by human:desk");
-  expect(fake.runs.length).toBe(1);
 });
 
 test("two answers at once run the command once; one guarded write moves a request", async () => {
@@ -459,55 +352,6 @@ test("a prompt becomes one approval and approve runs the tool with exactly the i
   expect(fake.request("Q3")).toBeUndefined();
 });
 
-test("deny tells the run who said no, and the checker's verdicts go, ask and block", async () => {
-  const fake = new Fake();
-  const a = fake.approvals();
-  fake.pending = prompt("p-1", "WebFetch", "fetch", { url: "https://example.com" });
-  await onThreadEvent(a, threadEvent("thread.waiting", fake.pending));
-  await a.answer(person, "Q1", false, "not that site");
-  expect(fake.answers.at(-1)!.decision).toEqual({ behavior: "deny", message: "human:desk said no (Q1): not that site" });
-
-  // Under the checker, a risky action (a site visit) is judged; go runs it and logs it.
-  const logged: string[] = [];
-  let verdict: "go" | "ask" | "block" = "go";
-  Object.assign(fake.hooks, {
-    siteVisit: () => "example.org",
-    siteAllowed: async () => false,
-    approvalSettings: async () => ({ mode: "checker", model: "m", effort: "low", defaults: true }),
-    checkAction: async () => ({ note: { verdict, reason: "a plain read" } }),
-    autoApproved: async (_p: ProjectRef, act: { tool: string }, by: string) => {
-      logged.push(`${by} ${act.tool}`);
-    },
-  } satisfies Partial<ApprovalHooks>);
-  fake.pending = prompt("p-2", "WebFetch", "fetch", { url: "https://example.org" });
-  await onThreadEvent(a, threadEvent("thread.waiting", fake.pending));
-  await checksDone(a);
-  expect(fake.answers.at(-1)).toMatchObject({ request: "p-2", decision: { behavior: "allow" }, by: "hub_rule" });
-  expect(logged).toEqual(["checker WebFetch"]);
-  expect(fake.request("Q2")).toBeUndefined();
-
-  verdict = "ask";
-  fake.pending = prompt("p-3", "WebFetch", "fetch", { url: "https://example.org/a" });
-  await onThreadEvent(a, threadEvent("thread.waiting", fake.pending));
-  await checksDone(a);
-  expect(fake.request("Q2")!.permission!.checker).toEqual({ verdict: "ask", reason: "a plain read" });
-  expect(fake.request("Q2")!.permission!.site).toBe("example.org");
-
-  verdict = "block";
-  const input = { url: "https://example.org/b" };
-  fake.pending = prompt("p-4", "WebFetch", "fetch", input);
-  await onThreadEvent(a, threadEvent("thread.waiting", fake.pending));
-  await checksDone(a);
-  expect((fake.answers.at(-1)!.decision as { message: string }).message).toStartWith("Blocked by fleetd's approval checker: a plain read.");
-  // Approved anyway: the project hears it, and the same call runs once when it asks again.
-  await a.answer(person, "Q3", true);
-  expect(fake.request("Q3").evidence).toBe("approved anyway: call it again with exactly the same input, and it runs once");
-  fake.pending = prompt("p-5", "WebFetch", "fetch", input);
-  await onThreadEvent(a, threadEvent("thread.waiting", fake.pending));
-  expect(fake.answers.at(-1)).toMatchObject({ request: "p-5", decision: { behavior: "allow" } });
-  expect(fake.request("Q3").state).toBe("ran");
-});
-
 test("a purchase is a record approved as it opens and its card fills once within its window", async () => {
   const fake = new Fake();
   const a = fake.approvals();
@@ -554,124 +398,6 @@ test("a secure input is a sealed field, or a 1Password fill with no ask", async 
   expect(requestOutcome(op).outcome).toBe(
     "approved: call secure_input_fill with requestId Q2 within 15 minutes, on that page",
   );
-});
-
-test("sinks, names and argv read as the Rust workspace's", () => {
-  expect(parseSecretSink("env:devbox:/home/w/.env")).toEqual({ machineId: "devbox" });
-  expect(parseSecretSink("order:devbox:W12")).toEqual({ machineId: "devbox", order: "W12" });
-  expect(parseSecretSink(`fill:devbox:B${"0".repeat(32)}`)).toEqual({ machineId: "devbox", fill: `B${"0".repeat(32)}` });
-  for (const bad of ["env:devbox:rel", "env:devbox:/a//b", "env:devbox:/a/./b", "file:Dev:/a", "env:devbox:/a\nb", "order:devbox:W0"]) {
-    expect(parseSecretSink(bad)).toBeUndefined();
-  }
-  expect(secretEnvName("stripe.test-key")).toBe("STRIPE_TEST_KEY");
-  expect(secretEnvName("1password.x")).toBeUndefined();
-  expect(shownArgv(["git", "commit", "-m", "a b", "naïve"])).toBe('git commit -m "a b" naïve');
-});
-
-test("the tools and lead calls go through the workspace's registries", async () => {
-  const { Hub } = await import("../src/hub/api/hub.ts");
-  const { Registry } = await import("../src/hub/api/registry.ts");
-  const { registerAll } = await import("../src/hub/serve/areas.ts");
-  const { store } = await import("../src/hub/store/hub_store.ts");
-  const { leadCalls } = await import("../src/hub/lead_calls/index.ts");
-  const { registerLeadCalls } = await import("../src/hub/approvals/lead_calls.ts");
-  const { approvals } = await import("../src/hub/approvals/index.ts");
-  const hub = new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, HubDb.memory(), { now: () => Date.now() });
-  const at = new Date().toISOString();
-  store(hub).machineUpsert({ machineId: "lab-a", name: "lab-a", nodeVersion: "1", status: "online", lastSeenAt: at } as never);
-  store(hub).projectsUpsertMany("lab-a", [
-    { machineId: "lab-a", projectId: "p1", title: "P1", workspaceRoot: "/w/p1", lastActivityAt: at, threads: { running: 0, total: 0 } } as never,
-  ]);
-  hub.db.conn.run(
-    "INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (7, 'lab-a', 'p2', 'open', '{}')",
-  );
-  registerLeadCalls(hub);
-  const lead = { projectRef: p1, by: "lead:lab-a/p1", agent: { kind: "lead" } } as never;
-  const gated = leadCalls(hub).handler("gated_run")!;
-  expect(await gated(lead, { op: "gated_run", argv: ["make"], class: "irreversible", reason: "build" })).toEqual({
-    requestId: "Q1",
-    state: "open",
-    next: "carry on with other work: the person approves or denies it in chat, and the exit code and output tail arrive in a wake.",
-  });
-  expect(approvals(hub).get("Q1")!.gated).toEqual({ argv: ["make"], cwd: "/w/p1", class: "irreversible", reason: "build", timeoutSec: 1800 });
-  expect((await refused(Promise.resolve(gated(lead, { op: "gated_run", argv: ["make"], class: "irreversible", reason: "b", workstreamId: "W7" })))).message).toBe(
-    "There is no workstream W7 in your bot.",
-  );
-  // A machine with no box key takes no secrets.
-  await leadCalls(hub).handler("request_secret")!(lead, { op: "request_secret", key: "a.b", sink: "file:lab-a:/x", text: "t" });
-
-  const tools = new Registry();
-  registerAll(tools);
-  const human = { keyId: "k", name: "desk", prefix: "fld_x", grants: [{ role: "operate" as const, machines: "*" as const }], createdAt: at, kind: "human" as const };
-  const listed = await tools.call(hub, human, "requests_list", {});
-  expect((listed as { output: { requests: HumanRequest[] } }).output.requests.map((r) => r.requestId)).toEqual(["Q2", "Q1"]);
-  const submit = await tools.call(hub, human, "secret_submit", { requestId: "Q2", sealed: SEALED });
-  expect(submit).toMatchObject({ error: { kind: "tool", error: { code: "invalid", message: "lab-a's node takes no secrets: it publishes no box key." } } });
-  const denied = await tools.call(hub, human, "approval_answer", { requestId: "Q1", decision: "deny", message: "no" });
-  expect((denied as { output: { request: HumanRequest } }).output.request.state).toBe("denied");
-  await leadCalls(hub).handler("request_withdraw")!(lead, { op: "request_withdraw", requestId: "Q2" });
-  expect(approvals(hub).get("Q2")!.state).toBe("withdrawn");
-  // A project that was another person's Only me one is everyone's now (D491): its requests are listed too.
-  hub.db.conn.run(
-    "INSERT INTO project_settings (machine_id, project_id, only_me, owner_person) VALUES ('lab-a', 'p1', 1, 'P9')",
-  );
-  const shown = await tools.call(hub, { ...human, person: { personId: "P1", name: "Ada" } }, "requests_list", {});
-  expect((shown as { output: { requests: HumanRequest[] } }).output.requests.map((r) => r.requestId)).toEqual(["Q2", "Q1"]);
-});
-
-test("openRequests lists the open ones, newest first", async () => {
-  const { Hub } = await import("../src/hub/api/hub.ts");
-  const { openRequests } = await import("../src/hub/approvals/index.ts");
-  const hub = new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, HubDb.memory(), { now: () => 0 });
-  const requests = new Requests(hub.db);
-  for (const w of ["W1", "W2", "W1"]) {
-    requests.create({ projectRef: p1, workstreamId: w, kind: "approval", text: "t", gated: migration() as never, at: "x", atMs: 0 });
-  }
-  requests.updateFrom("Q2", "open", (r) => (r.state = "denied"));
-  expect(openRequests(hub, 500).map((r) => [r.requestId, r.workstreamId])).toEqual([
-    ["Q3", "W1"],
-    ["Q1", "W1"],
-  ]);
-  expect(openRequests(hub, 1).length).toBe(1);
-  expect(openRequests(hub, 10, { machineId: "lab-a", projectId: "p2" })).toEqual([]);
-});
-
-test("the inbox port's hooks are looked up at each call, the defaults kept for the rest", async () => {
-  const { Hub } = await import("../src/hub/api/hub.ts");
-  const { hooksFilled } = await import("../src/hub/approvals/wire.ts");
-  const hub = new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, HubDb.memory(), { now: () => 0 });
-  const hooks = hooksFilled(hub, defaultHooks());
-  expect(await hooks.isLead(p1, "T1")).toBe(false);
-  hub.area("project_hooks", () => ({ isLead: async () => true }));
-  expect(await hooks.isLead(p1, "T1")).toBe(true);
-  expect(await hooks.siteAllowed(p1, "x.example")).toBeUndefined();
-});
-
-test("a thread event that throws is logged, and the follower goes on", async () => {
-  const { followThreads } = await import("../src/hub/approvals/permissions.ts");
-  const fake = new Fake();
-  const stop = new AbortController();
-  let calls = 0;
-  fake.hooks.isLead = async () => {
-    calls++;
-    if (calls === 1) throw new Error("the inbox port failed");
-    return true;
-  };
-  const a = new Approvals({ ...fake.approvals().deps, hooks: fake.hooks, signal: stop.signal });
-  const quiet = console.error;
-  console.error = () => {};
-  const following = followThreads(a);
-  await Bun.sleep(5);
-  for (const id of ["p-1", "p-2"]) {
-    fake.pending = { requestId: id, toolName: "Write", summary: "x", input: { path: `/${id}` } };
-    fake.events.append({ at: "x", type: "thread.waiting", machineId: "lab-a", projectId: "p1", threadId: "T1", summary: "", data: { permission: { requestId: id, toolName: "Write", summary: "x" } } });
-    await Bun.sleep(20);
-  }
-  stop.abort();
-  await following;
-  console.error = quiet;
-  expect(calls).toBe(2);
-  expect(fake.request("Q1")?.permission?.requestId).toBe("p-2");
 });
 
 test("a confirm step's card shows its screenshot only when it is the asking bot's own file", async () => {

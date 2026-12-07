@@ -23,9 +23,6 @@ export const LONG_PROMPT_KEY = "lead.wake.answers_since_last_wake.with_decisions
 /** A long branch name, as the hub derives them (`fleetd/<task>-<slug>`). */
 export const LONG_BRANCH = "fleetd/T14-move-invoice-and-receipt-date-formatting-from-moment-to-intl";
 
-/** A deep file path. */
-export const LONG_PATH = "apps/storefront/src/features/checkout/summary/components/receipt-line-items/format-receipt-date.test.ts";
-
 /** A paragraph that must wrap (a question's context, a long message). */
 export const LONG_PARAGRAPH =
   "The share card's copy-link button needs a URL people can open without the console's key. The plan: when you click Copy link, the card is saved on the console and served at /share/<id>.png with no login, showing only that frozen image with account names masked unless you turned them on. It only works for viewers who can reach your console's address.";

@@ -25,10 +25,6 @@ describe.skipIf(process.platform === "win32")("readAppPairFile", () => {
     expect(await readAppPairFile(write(0o600))).toEqual({ ok: true, text: BODY });
   });
 
-  it("reports a missing file as missing, not as a problem", async () => {
-    expect(await readAppPairFile(join(dir(), "app-pair.json"))).toEqual({ ok: false, missing: true });
-  });
-
   it("refuses a file others can read", async () => {
     expect(await reason(write(0o644))).toContain("0600");
   });

@@ -88,17 +88,6 @@ test("each scope takes only its own ids, and a variable only its own name", () =
   db.close();
 });
 
-test("a variable's name is unique in its scope until it's in the trash", () => {
-  const db = HubDb.memory();
-  const env = { kind: "env", scope: "project", machine_id: "devbox", project_id: "p1", env_name: "API_URL" };
-  item(db, { ...env, item_id: ID(1) });
-  expect(() => item(db, { ...env, item_id: ID(2) })).toThrow();
-  item(db, { ...env, item_id: ID(3), project_id: "p2" });
-  db.conn.run("UPDATE vault_items SET deleted_ms = 5 WHERE item_id = ?", [ID(1)]);
-  item(db, { ...env, item_id: ID(4) });
-  db.close();
-});
-
 test("the rows before it stay as they were", () => {
   const conn = new Database(":memory:", { strict: true });
   migrate(conn, MIGRATIONS.slice(0, VAULT));

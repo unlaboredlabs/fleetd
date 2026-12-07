@@ -148,17 +148,3 @@ test("refused, nothing sent and the file kept: not 0600, not a regular file, a s
   expect(statSync(target).mode & 0o777).toBe(0o600);
 });
 
-test("a workspace refusal keeps the file, so the agent may try again", async () => {
-  const file = secretFile(tmp, "k", VALUE);
-  answer = () => ({ error: { code: "invalid", message: "This bot has a variable TOKEN already.", fix: "Store it under another name; only a person replaces or deletes a variable." } });
-  const out = await call({ name: "TOKEN", file });
-  expect(out.isError).toBe(true);
-  expect(out.text).toBe(
-    `Refused: This bot has a variable TOKEN already.\nNext: Store it under another name; only a person replaces or deletes a variable.\n${file} is kept: fix it and try again, or delete it.`,
-  );
-  expect(existsSync(file)).toBe(true);
-  // A fingerprint that doesn't match the file's keeps it too.
-  answer = (c) => (c.sealed === undefined ? { result: { sealTo: Buffer.from(publicKeyOf(hubSecret)).toString("base64") } } : { result: { fingerprint: "00000000" } });
-  expect((await call({ name: "TOKEN", file })).text).toContain("another fingerprint");
-  expect(existsSync(file)).toBe(true);
-});

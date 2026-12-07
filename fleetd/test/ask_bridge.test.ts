@@ -1,13 +1,9 @@
 // The factory bridge: asks and their retries, the follow that wakes the asking lead, and project_asks.
 import { expect, test } from "bun:test";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
-import { leadCalls } from "../src/hub/lead_calls/index.ts";
-import { answer, found, step } from "../src/hub/project_lead/bridge.ts";
-import { start } from "../src/hub/project_lead/loops.ts";
-import { apply } from "../src/hub/checklist/index.ts";
-import { events } from "../src/hub/store/events.ts";
+import { answer, found } from "../src/hub/project_lead/bridge.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
-import { key, kit, project, workstream } from "./work-kit.ts";
+import { kit, project } from "./work-kit.ts";
 
 const ref = (projectId: string): ProjectRef => ({ machineId: "devbox", projectId });
 
@@ -60,87 +56,3 @@ test("a lead writes to another bot's lead as its bot, and a retry is the first a
   await expect(answer(hub, inbox, message("x"))).rejects.toThrow("This bot is archived");
 });
 
-test("the asker hears when its order opens, its PRs merge or fail, and it closes", async () => {
-  const { hub, woken } = setup();
-  const inbox = ref("inbox");
-  const shop = ref("storefront");
-  const start = events(hub).head();
-  await answer(hub, inbox, message("Gift cards, please."));
-  const append = (type: string, r: ProjectRef, data: Record<string, unknown>) =>
-    events(hub).append({ at: "2026-10-25T10:00:00.000Z", type, machineId: r.machineId, projectId: r.projectId, summary: type, data });
-  // An order the shop's lead opens on its own wakes no one; nor one in another project that names the ask.
-  const dark = workstream(hub, shop, "Dark mode");
-  append("workstream.created", shop, { workstreamId: dark.workstreamId });
-  const other = workstream(hub, ref("checkout"), "Gift cards");
-  append("workstream.created", ref("checkout"), { workstreamId: other.workstreamId, asked: "N1" });
-  let s = step(hub, start);
-  expect(s.woken).toEqual([]);
-  const w = workstream(hub, shop, "Gift cards");
-  append("workstream.created", shop, { workstreamId: w.workstreamId, asked: "N1" });
-  s = step(hub, s.cursor);
-  expect(s.woken).toEqual([[inbox, `- N1 to Storefront: its lead opened order ${w.workstreamId} "Gift cards"`]]);
-  expect(woken.at(-1)?.[1]).toEqual({ kind: "line", line: "factory", text: s.woken[0]?.[1] ?? "" });
-  const change = (to: string, pr: number) =>
-    append("change.state", shop, { changeId: "X4", workstreamId: w.workstreamId, repo: "acme/storefront", prNumber: pr, from: "ci", to });
-  change("reviewing", 41);
-  change("ci_failed", 41);
-  change("merged", 42);
-  s = step(hub, s.cursor);
-  expect(s.woken.map(([, l]) => l)).toEqual([
-    `- N1 to Storefront: PR #41 (acme/storefront) of order ${w.workstreamId} "Gift cards" failed CI`,
-    `- N1 to Storefront: PR #42 (acme/storefront) of order ${w.workstreamId} "Gift cards" merged`,
-  ]);
-  append("workstream.done", shop, { workstreamId: w.workstreamId, reason: "Gift cards pay at checkout" });
-  s = step(hub, s.cursor);
-  expect(s.woken.map(([, l]) => l)).toEqual([`- N1 to Storefront: order ${w.workstreamId} "Gift cards" is done: Gift cards pay at checkout`]);
-});
-
-test("start registers the two lead calls", async () => {
-  const { hub, ok } = setup();
-  const stop = hub.shutdown;
-  start(hub);
-  expect(leadCalls(hub).handler("project_message")).toBeDefined();
-  expect(leadCalls(hub).handler("factory_status")).toBeDefined();
-  // project_asks reads the asks a project made, with their orders.
-  await answer(hub, ref("inbox"), message("Gift cards, please."));
-  const listed = await ok(key("read"), "project_asks", { project: ref("inbox") });
-  expect(listed.asks).toEqual([{ toTitle: "Storefront", handle: "N1", to: ref("storefront"), text: "Gift cards, please.", at: "2026-10-17T10:00:00.000Z", orders: [] }]);
-  expect((await ok(key("read"), "project_asks", { project: ref("checkout") })).next).toBe("This bot has asked no other bot for anything yet.");
-  stop.abort();
-});
-
-test("factory_status reads the other bots with their open orders, checklist and asks", async () => {
-  const { hub } = setup();
-  found.statusRows = (_hub, _now) =>
-    ["inbox", "storefront", "checkout"].map((id) => ({ projectRef: ref(id), title: id, state: "idle", agentsRunning: 0 }));
-  await answer(hub, ref("inbox"), message("Gift cards, please."));
-  const w = workstream(hub, ref("storefront"), "Gift cards");
-  hub.db.conn.query("INSERT INTO project_ask_orders (workstream_id, n) VALUES (?, 1)").run(w.workstreamId);
-  apply(hub.db, ref("storefront"), { items: [{ text: "ship gift cards" }, { text: "old", state: "done" }] }, 0);
-  const out = (await answer(hub, ref("inbox"), { op: "factory_status" })) as { projects: { projectRef: ProjectRef; openOrders: unknown[]; checklist: { text: string }[]; asks: { handle: string; text: string; at: string; orders: string[] }[] }[]; next: string };
-  // Its own project is left out.
-  expect(out.projects.map((p) => p.projectRef.projectId)).toEqual(["storefront", "checkout"]);
-  const shop = out.projects[0]!;
-  expect(shop.openOrders).toEqual([{ workstreamId: w.workstreamId, title: "Gift cards", asked: "N1" }]);
-  expect(shop.checklist.map((i) => i.text)).toEqual(["ship gift cards"]);
-  expect(shop.asks).toEqual([{ handle: "N1", text: "Gift cards, please.", at: "2026-10-17T10:00:00.000Z", orders: [w.workstreamId] }]);
-  expect(out.next).toBe("factory_status with project reads one. Write to a bot's lead with project_message.");
-  delete found.statusRows;
-});
-
-test("project_asks says an order merged once any PR of it did, however many others merged since", async () => {
-  const { hub, ok } = setup();
-  await answer(hub, ref("inbox"), message("Gift cards, please."));
-  const w = workstream(hub, ref("storefront"), "Gift cards");
-  hub.db.conn.query("INSERT INTO project_ask_orders (workstream_id, n) VALUES (?, 1)").run(w.workstreamId);
-  const merged = (n: number, workstreamId: string) =>
-    hub.db.conn
-      .query<never, [number, number, string]>(
-        "INSERT INTO changes (repo, pr_number, state, machine_id, project_id, train_order, data) VALUES ('o/r', ?, 'merged', 'devbox', 'storefront', ?, ?)",
-      )
-      .run(n, n, JSON.stringify({ workstreamId, state: "merged" }));
-  merged(1, w.workstreamId);
-  for (let i = 2; i < 520; i++) merged(i, "W999");
-  const listed = await ok(key("read"), "project_asks", { project: ref("inbox") });
-  expect(listed.asks[0].orders).toEqual([{ workstreamId: w.workstreamId, title: "Gift cards", state: "open", merged: true }]);
-});

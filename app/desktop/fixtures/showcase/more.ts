@@ -11,8 +11,7 @@ import { writeChat, type Ref } from "../kit/chat.ts";
 import { asText, isObject, type JsonObject } from "../kit/json.ts";
 import { arr, obj } from "../kit/stress.ts";
 import { PEOPLE } from "../admin/index.ts";
-import { ownProject, toolApproval, type ToolCall } from "../no-repo/index.ts";
-import { ADA, HOME } from "../no-repo/ids.ts";
+import { ADA, HOME, ownProject, toolApproval, type ToolCall } from "./noRepo.ts";
 import { PROJECT_TOOLS } from "../../src/renderer/screens/projects/model.ts";
 import { retitle } from "../sidebar/index.ts";
 

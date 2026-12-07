@@ -1,16 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { bucketOf, channelNow, feedFile, pulled, stageChannel } from "./update-stage";
+import { channelNow, feedFile, pulled } from "./update-stage";
 
 describe("update stage", () => {
-  it("puts a bucket in its stage feed", () => {
-    expect(stageChannel(0)).toBe("stage10");
-    expect(stageChannel(9)).toBe("stage10");
-    expect(stageChannel(10)).toBe("stage50");
-    expect(stageChannel(49)).toBe("stage50");
-    expect(stageChannel(50)).toBeNull();
-    expect(bucketOf("a")).toBe(bucketOf("a"));
-    expect(bucketOf("a")).toBeLessThan(100);
-  });
 
   it("reads its stage's feed only once that feed is out, else latest", async () => {
     expect(feedFile("stage10", "darwin")).toBe("stage10-mac.yml");

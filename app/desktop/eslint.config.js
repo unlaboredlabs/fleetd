@@ -32,8 +32,4 @@ export default defineConfig(
     files: ["src/main/**/*.ts", "src/preload/**/*.ts", "*.config.ts", "qa/**/*.{ts,js}", "fixtures/**/*.ts", "perf/**/*.{ts,mjs}"],
     languageOptions: { globals: globals.node },
   },
-  {
-    files: ["qa/selftest/app/pages.js"],
-    languageOptions: { globals: globals.browser },
-  },
 );
