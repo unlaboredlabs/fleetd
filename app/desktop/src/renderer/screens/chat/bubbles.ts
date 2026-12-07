@@ -3,6 +3,7 @@
 // A lead message the hub split (`parts`) is one bubble per part, a block where the part has one this build knows;
 // any other text is one bubble. A reply travels as plain chat text, a one-line quote of the bubble then a blank line,
 // so every client (the CLI too) shows it as it is, and names the bubble (`replyTo`), which the lead reads whole.
+import { blockText } from "../../../shared/blockText";
 import type { ChatAnswers, ChatBlock } from "../../../shared/contracts";
 import type { ChatItem } from "../../src/data/chat";
 
@@ -84,12 +85,16 @@ export function answersOf(item: ChatItem, key: string): ChatAnswers | undefined 
   return m.parts === undefined || m.parts.length === 0 ? (key === "0" ? m.answers : undefined) : m.parts[Number(key)]?.answers;
 }
 
-/** A bubble that is only a lead's block that didn't show (its fence as written): its chip stands alone, unbubbled. */
+/**
+ * A bubble that is only a lead's block that didn't show (its fence as written) and holds no words to show instead
+ * (`blockText`): its chip stands alone, unbubbled. One with words shows them in its bubble.
+ */
 export function unshownOnly(text: string): boolean {
   const lines = text.trim().split("\n");
   const fences = lines.filter((l) => FENCE_LINE.test(l)).length;
   const closed = lines.length > 1 && /^ {0,3}(`{3,}|~{3,})\s*$/.test(lines.at(-1) ?? "");
-  return /^(`{3,}|~{3,})[ \t]*fleetd-block[ \t]*$/.test(lines[0] ?? "") && (fences === 1 || (fences === 2 && closed));
+  const only = /^(`{3,}|~{3,})[ \t]*fleetd-block[ \t]*$/.test(lines[0] ?? "") && (fences === 1 || (fences === 2 && closed));
+  return only && blockText(lines.slice(1, closed ? -1 : undefined).join("\n")) === undefined;
 }
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
 

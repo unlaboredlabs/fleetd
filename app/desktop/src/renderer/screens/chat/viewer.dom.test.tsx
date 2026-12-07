@@ -2,7 +2,8 @@
 // A chat image opens large when clicked: the lead's image blocks and the images you send. The viewer shows the
 // caption, closes with Esc, a click beside the image or the X, and steps through a message's images with ← and →, on
 // into the chat's other pictures. A click zooms in and fits again, as + and 0 do; Copy copies it. A clip still plays
-// where it is.
+// where it is. A lead's block shows as itself (a table with a blank corner header too), one that broke a rule as its
+// words, and only one whose JSON doesn't parse as the "couldn't show this" chip.
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatItem } from "../../src/data/chat";
@@ -104,4 +105,36 @@ it("shows a fleetd-block fence in your own message as the code you wrote, never 
   await mount({ ...mine, text, attachments: [] });
   expect(dom.host.querySelector("[data-unshown]")).toBeNull();
   expect(dom.host.textContent).toContain('"kind":"ask"');
+});
+
+/** The lead's: a message whose one part is `text`, with `block` where the hub made one. */
+const lead = (text: string, block?: unknown): ChatItem => ({
+  id: "m3",
+  author: "lead",
+  kind: "message",
+  text,
+  at: "2026-10-30T09:02:00.000Z",
+  attachments: [],
+  state: "sent",
+  message: { parts: [{ start: 0, end: text.length, ...(block === undefined ? {} : { block }) }] } as ChatItem["message"],
+});
+
+it("shows a lead's table with a blank corner header as a table", async () => {
+  const table = { v: 1, kind: "table", columns: ["", "Before", "After"], rows: [["Tests", "4,120", "3,870"]] };
+  await mount(lead(`\`\`\`fleetd-block\n${JSON.stringify(table)}\n\`\`\``, table));
+  expect([...dom.host.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["", "Before", "After"]);
+  expect([...dom.host.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["Tests", "4,120", "3,870"]);
+});
+
+it("shows a lead's block that broke a rule as its words, not the chip", async () => {
+  const short = { v: 1, kind: "table", columns: ["", "Before", "After"], rows: [["Tests", "4,120"]] };
+  await mount(lead(`\`\`\`fleetd-block\n${JSON.stringify(short)}\n\`\`\``));
+  expect(dom.host.querySelector("[data-unshown]")).toBeNull();
+  expect(dom.host.querySelector("[data-block-text]")?.textContent).toBe("Before · After\nTests · 4,120");
+  expect(dom.host.textContent).not.toContain('"kind"');
+});
+
+it("shows the chip for a lead's block whose JSON doesn't parse", async () => {
+  await mount(lead('```fleetd-block\n{"v":1,"kind":\n```'));
+  expect(dom.host.querySelector("[data-unshown]")?.textContent).toBe("Couldn't show this");
 });
