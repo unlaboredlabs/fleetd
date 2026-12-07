@@ -935,8 +935,12 @@ export class Chat {
     );
   }
 
-  /** Announces `chat.waiting` when the needs-you, working or asleep state, open items or waiting nudges changed. */
-  tellState(state: ProjectChatState): void {
+  /**
+   * Announces `chat.waiting` when the needs-you, working or asleep state, open items or waiting nudges changed; with
+   * `always`, whatever changed: the lead's end (`leadIdleAt`, not in the key) is news of its own when the apps never
+   * heard it start (a turn refused within a second), which only this event tells them.
+   */
+  tellState(state: ProjectChatState, always = false): void {
     const now = JSON.stringify([
       state.needsYou,
       state.needsYouFor ?? null,
@@ -949,7 +953,7 @@ export class Chat {
     const k = key(state.projectRef);
     const before = this.said.get(k);
     this.said.set(k, now);
-    if (before === now) return;
+    if (before === now && !always) return;
     const r = state.projectRef;
     events(this.hub).append({
       at: this.nowTs(),

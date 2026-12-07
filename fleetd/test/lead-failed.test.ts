@@ -3,12 +3,14 @@
 // out of credit failed in a second and the chat said nothing, so the app showed "Waiting for the lead to start" for good.
 import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
+import { chatState } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { failedLine } from "../src/hub/leads/cut_off.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { start } from "../src/hub/leads/loops.ts";
 import { events } from "../src/hub/store/events.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
+import { eventsOf } from "./people-kit.ts";
 
 const THREAD = "lead-1";
 const CREDIT = 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}';
@@ -33,6 +35,12 @@ test("a lead's turn refused for a key out of credit says so in its chat, once pe
   const { hub, wakes, failed, lines, done } = await rig();
   try {
     chat(hub).add(PROJECT, { author: "human", text: "Reply with just the word pong.", delivery: "turn" });
+    // As a message sent does: the apps hear the chat's state with it, the lead idle since before it.
+    chat(hub).tellState(chatState(hub, PROJECT));
+    const asked = Date.parse(chatState(hub, PROJECT).leadIdleAt ?? "") + 1;
+    /** What the apps last heard of the lead's end: `chat.waiting`'s leadIdleAt, the only event that carries it. */
+    const heard = () => Date.parse(String((eventsOf(hub, "chat.waiting").at(-1)?.data as { leadIdleAt?: string } | undefined)?.leadIdleAt ?? ""));
+    expect(heard()).toBeLessThan(asked);
     const refused = { endCause: "failed", runId: "run-1", error: { class: "invalid_request", message: CREDIT } };
     await failed(refused);
     // The same run's end again, and another thread's, say nothing more.
@@ -43,6 +51,9 @@ test("a lead's turn refused for a key out of credit says so in its chat, once pe
     ]);
     expect(lines()[0]?.text).toContain("out of credit");
     expect(wakes).toEqual([]);
+    // The app's wait ends on it: the apps heard the lead stopped after the person's message, though nothing else of the
+    // chat's state changed, and a line ended the wait.
+    expect(heard()).toBeGreaterThanOrEqual(asked);
     // Another run refused for something else says its own words; a usage limit is the usage layer's to say.
     await failed({ endCause: "failed", runId: "run-2", error: { class: "invalid_request", message: "model: gpt-x is not a model" } });
     await failed({ endCause: "failed", runId: "run-3", error: { class: "usage_limit", message: "usage limit reached" } });

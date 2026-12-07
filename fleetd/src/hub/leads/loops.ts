@@ -8,6 +8,7 @@ import { leadWakes } from "../api/leads.ts";
 import type { Hub } from "../api/hub.ts";
 import { registerLeadCalls as artifactCalls } from "../artifacts/calls.ts";
 import { registerLeadCalls as checklistCalls } from "../checklist/calls.ts";
+import { chatState } from "../chat/flow.ts";
 import { chat } from "../chat/index.ts";
 import { latestRun } from "../executor/sessions.ts";
 import { link } from "../link/server.ts";
@@ -248,7 +249,10 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       if (!failed) return;
       const thread = area.records.leadGet(failed.project)?.threadId;
       const account = thread ? accounts(hub).threadAccount(failed.project.machineId, thread) : undefined;
-      chat(hub).add(failed.project, { author: "system", text: failedLine(failed.message, account?.kind === "hub"), source: `lead_failed:${failed.runId ?? e.seq}`, endsWait: true });
+      const said = chat(hub).add(failed.project, { author: "system", text: failedLine(failed.message, account?.kind === "hub"), source: `lead_failed:${failed.runId ?? e.seq}`, endsWait: true });
+      // The apps hear the lead stopped (`leadIdleAt`) only in `chat.waiting`, which a turn refused within a second, never
+      // said to be working, changes nothing of: told whatever its key, or the reply's place still waits under this line.
+      if (said.created) chat(hub).tellState(chatState(hub, failed.project), true);
       return;
     }
     const key = `${found.project.machineId}/${found.project.projectId}`;
