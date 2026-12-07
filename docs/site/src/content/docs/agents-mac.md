@@ -245,6 +245,11 @@ The page then shows a checklist that fills in from what the Mac sees: the iPhone
 on, a signing team found in Xcode, and the test runner built. Each step that is missing says how to fix it. The first
 agent that borrows the phone builds the test runner, which takes a few minutes.
 
+The checklist's last step is the Camera permission: macOS counts the iPhone's screen as a camera, so the smooth live
+view needs it. The first time the phone's live view opens with the phone on its cable, the Mac asks whether
+fleetd-frames may use the camera: click **Allow** at the Mac, once. Without it the live view shows screenshots, and
+agents can still borrow the phone. A fleetd update that rebuilds fleetd-frames asks again.
+
 Keep the iPhone unlocked while agents use it: set **Settings › Display & Brightness › Auto-Lock** to Never, and keep it
 on its cable.
 
@@ -263,8 +268,16 @@ agent-device doesn't see the phone. Agents on other machines reach it through `m
 ### The Phone tab {#iphone-tab}
 
 While a Mac's phone is turned on, the right sidebar has a **Phone** tab, apart from **Screens**. It shows whether the
-phone is ready, who holds it and who waits, with **End** to end a lend. It shows the phone live, at screenshot rate,
-and recent uses with their replays. In the phone app, open a chat's **Info** and tap **Phone**.
+phone is ready, who holds it and who waits, with **End** to end a lend. It shows the phone live, and recent uses with
+their replays. In the phone app, open a chat's **Info** and tap **Phone**.
+
+- On its cable, the live view is smooth video of the phone's screen, as a simulator's is, and each lend is recorded for
+  its replay.
+- Over Wi-Fi (a phone that trusted the Mac once on its cable), agents keep using it and the live view shows a few
+  screenshots a second; the replay has no video for that time. Back on its cable, the video starts again within a
+  minute.
+- Take a lend over, as a simulator's screen: your taps, swipes and typing go to the phone through agent-device, each
+  in about half a second to a second, and the agent waits until you hand it back.
 
 ## Turn it off {#switch}
 

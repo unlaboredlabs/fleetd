@@ -16,8 +16,10 @@
 // (`report`, sent with the node's heartbeat), each step with its fix in a plain line.
 //
 // Each lend is a screen of the agent's (sim_screen.ts), which the hub made for the step that lent it and marks as the
-// phone's: the Phone tab shows it live (screenshots through the holder's agent-device; a smooth stream where the Mac
-// has one, `live`), it is taken over and recorded as a simulator's screen is, and it ends with the lend.
+// phone's: the Phone tab shows it live (a smooth stream of its screen while it is on its cable, phone_live.ts, and
+// screenshots through the holder's agent-device over Wi-Fi), it is taken over and recorded as a simulator's screen is,
+// and it ends with the lend. The stream needs macOS's Camera permission (macOS counts the phone's screen as a camera):
+// the checklist's last step, which never holds a lend back.
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +31,8 @@ import { writeAtomic } from "../../secrets/files.ts";
 import { Queue } from "../../mac_tool/queue.ts";
 import { agentEnv, binDir as androidBin, controlPath, entry, PAUSED, release, sessionDir, VERSION } from "../agent_device.ts";
 import { locked as readLocked, type Run, run as runDefault, seenPhones, type SeenPhone, signingTeams, type Team, xcodePrefs } from "./devicectl.ts";
-import { runCommand, type Live, type Runner } from "./screen.ts";
+import { type CameraAccess, cameraCheck, phoneLive, type PhoneSeen } from "./phone_live.ts";
+import { runCommand, type Runner } from "./screen.ts";
 import type { SimScreens, SimTools } from "./sim_screen.ts";
 import { iosDir, writeDevice } from "./wrapper.ts";
 
@@ -102,10 +105,12 @@ export function runnerBuilt(dir: string): boolean {
 }
 
 /** What the Mac saw at its last look. */
-export type Seen = { phone?: SeenPhone; locked?: boolean; teams: Team[]; runner: boolean; atMs: number; lastSeenMs?: number };
+export type Seen = { phone?: SeenPhone; locked?: boolean; teams: Team[]; runner: boolean; camera?: CameraAccess; atMs: number; lastSeenMs?: number };
 
-/** The setup checklist from what the Mac sees, each step with its fix. Only the first three stop a lend. */
+/** The setup checklist from what the Mac sees, each step with its fix. Only the first three stop a lend; the Camera
+ * permission's (phone_live.ts) only makes the live view smooth. */
 export function checksOf(seen: Seen): PhoneCheck[] {
+  const camera = cameraCheck(seen.camera);
   const p = seen.phone;
   const team = seen.teams[0];
   const how = p?.connection === "usb" ? "by cable" : p?.connection === "wifi" ? "over Wi-Fi" : "not connected now";
@@ -146,6 +151,7 @@ export function checksOf(seen: Seen): PhoneCheck[] {
       label: "Test runner built",
       ...(seen.runner ? {} : { fix: "Nothing to do: the first agent that borrows the iPhone builds it, which takes a few minutes." }),
     },
+    ...(camera ? [camera] : []),
   ];
 }
 
@@ -194,6 +200,9 @@ export class MacPhone {
     private readonly prefs: string = xcodePrefs(homedir()),
   ) {}
 
+  /** Whether macOS lets the phone's screen be captured (phone_live.ts cameraAccess); undefined: it can't be read here. */
+  camera: () => Promise<CameraAccess | undefined> = async () => undefined;
+
   /** What the Mac is called in what agents read. */
   called = "The Mac";
 
@@ -204,6 +213,8 @@ export class MacPhone {
       const phone = phones.find((p) => p.udid === this.holder?.udid) ?? phones[0];
       const lockedNow = phone && phone.connection !== "none" && phone.paired ? await readLocked(phone, this.exec) : undefined;
       const teams = await signingTeams(this.prefs, this.exec);
+      // Once allowed, it stays so: a capture refused later shows as screenshots, not as a look every CHECK_EVERY.
+      const camera = this.seen.camera === "authorized" ? "authorized" : await this.camera().catch(() => undefined);
       const now = this.clock();
       const lastSeenMs = phone && phone.connection !== "none" ? now : this.seen.lastSeenMs;
       this.seen = {
@@ -211,10 +222,14 @@ export class MacPhone {
         ...(lockedNow !== undefined ? { locked: lockedNow } : {}),
         teams,
         runner: runnerBuilt(phoneRunner(this.home)),
+        ...(camera !== undefined ? { camera } : {}),
         atMs: now,
         ...(lastSeenMs !== undefined ? { lastSeenMs } : {}),
       };
       this.writeState();
+      // Back on its cable, the holder's screen streams again (after its wait, where the stream failed before).
+      const h = this.holder;
+      if (h && h.person === undefined && phone?.udid === h.udid && phone.connection === "usb") this.screens?.of(h.agent)?.liveAgain();
       return this.seen;
     })().finally(() => (this.looking = undefined));
     return this.looking;
@@ -458,6 +473,12 @@ export class MacPhone {
     };
   }
 
+  /** The phone as its stream is told it: by cable or not, as the Mac last saw it, and its name; undefined: not seen. */
+  cable(udid: string): PhoneSeen | undefined {
+    const p = this.seen.phone;
+    return p?.udid === udid ? { udid, name: p.name, usb: p.connection === "usb" } : undefined;
+  }
+
   /** The node stops: a lend ends with it (the phone's runner and daemon go with the node's sessions' state). */
   async shutdown(): Promise<void> {
     if (this.holder) this.end(this.holder.agent, "the Mac's fleetd node stopped");
@@ -468,12 +489,14 @@ export class MacPhone {
 const started = (h: Holder): Started => ({ step: "phone_start", udid: h.udid, device: h.device, ...(h.app !== undefined ? { app: h.app } : {}) });
 
 /**
- * What a lend's screen does to the phone: a screenshot through the holder's agent-device (the live view at screenshot
- * rate, and a person's input through its commands), and `live`, a stream where the Mac can capture the phone's screen.
+ * What a lend's screen does to the phone: a screenshot through the holder's agent-device (the live view over Wi-Fi,
+ * and a person's input through its commands), and with `frames` (where fleetd-frames is built: a Mac) the stream of
+ * its screen while it is on its cable, which never takes input itself: a person's goes through agent-device at once.
  */
-export function phoneTools(phone: MacPhone, shots: string, live?: (udid: string) => Live): SimTools {
+export function phoneTools(phone: MacPhone, shots: string, frames?: string): SimTools {
   return {
-    ...(live ? { live } : {}),
+    ...(frames !== undefined ? { live: phoneLive(frames, (udid) => phone.cable(udid)) } : {}),
+    noDirect: true,
     async shoot(udid) {
       const h = phone.holder;
       if (!h || h.udid !== udid || h.person !== undefined) throw new Error("nobody holds the iPhone");
