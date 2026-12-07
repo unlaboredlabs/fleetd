@@ -2018,7 +2018,7 @@
    "lead": true,
    "worker": true,
    "browser": true,
-   "description": "Open a browser session: a fresh Chrome, signed in to the sites your bot signed into before (its saved sign-ins, kept sealed in the workspace for this bot alone, on any computer), thrown away at session_end, recorded. Drive it with the agent-browser CLI in Bash, already pointed at it: no --cdp, no browser of your own. purpose: one line on what for. kind android: a fresh Android 15 emulator, driven with agent-device (no --serial or --platform). kind linux_desktop: a fresh Linux desktop (1280x800, xterm), driven with desktop. kind mac: the agents' Mac's own screen, shared, driven with desktop and agent-desktop; it ends after 5 idle minutes. An iOS simulator runs on a Mac: `mac sim start` (mac --help); kind ios says how, or how to add a Mac.",
+   "description": "Open a browser session: a fresh Chrome, signed in to the sites your bot signed into before (its saved sign-ins, kept sealed in the workspace for this bot alone, on any computer), thrown away at session_end, recorded. Drive it with the agent-browser CLI in Bash, already pointed at it: no --cdp, no browser of your own. purpose: one line on what for. kind android: a fresh Android 15 emulator, driven with agent-device (no --serial or --platform). kind linux_desktop: a fresh Linux desktop (1280x800, xterm), driven with desktop. kind mac: the agents' Mac's own screen, shared, driven with desktop and agent-desktop; it ends after 5 idle minutes. An iOS simulator runs on a Mac: `mac sim start` (mac --help); kind ios says how, or how to add a Mac. A real iPhone plugged into the Mac, where a person allowed it: `mac phone start`, one agent at a time.",
    "inputSchema": {
     "properties": {
      "kind": {

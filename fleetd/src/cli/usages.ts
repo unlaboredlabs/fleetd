@@ -409,6 +409,19 @@ gives you one of its own simulators. mac run, mac push and mac sim start say on 
   mac sim screenshot [to]          the lit panel's PNG, into your worktree (an iPhone Duo's too, which agent-device
                                    screenshot can't pick)
   mac sim end                      ends it, or leaves the line (30 minutes with no mac command ends it too)
+  mac phone start [--app <bundle id>] [--no-wait]
+                                   the real iPhone plugged into the Mac, where a person turned that on for it: one
+                                   agent holds it at a time, in the order they asked (a person using it comes
+                                   first). It waits its turn and prints its place, as mac sim start does; while the
+                                   phone is locked or unplugged it waits too, saying so. --no-wait says why not
+                                   instead. While you hold it agent-device drives the phone, not your simulator (the
+                                   first use builds its test runner: a few minutes); in mac run, $FLEETD_MAC_PHONE is
+                                   its udid (xcodebuild -destination "id=$FLEETD_MAC_PHONE"). It is a real person's
+                                   phone: touch nothing outside the app you test (--app names it). The person watches
+                                   it live in the Phone tab and may take it over (agent-device refuses until they
+                                   hand it back)
+  mac phone end                    gives it back at once, or leaves the line; your task's end, or 10 minutes with
+                                   no mac command, ends it too
 
 Your folder there is $FLEETD_MAC_DIR, the pushed worktree $FLEETD_MAC_REPO; xcodebuild builds into your own
 $FLEETD_MAC_DERIVED_DATA, and $FLEETD_MAC_CACHE is shared by every agent; pod (CocoaPods) and the Mac's other

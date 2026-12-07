@@ -37,6 +37,7 @@ import { ToolError } from "../../shared/errors.ts";
 import { inTurn } from "../util.ts";
 import { type Activity, clipCommand, type JobActivity, type SimActivity } from "./activity.ts";
 import type { MacSims } from "../device/ios/sims.ts";
+import type { MacPhone } from "../device/ios/phone.ts";
 import type { MacCaller, MacCallFrame, MacResultFrame, McpToolError, SimScreen } from "../../shared/screens_wire.ts";
 import {
   type Answer,
@@ -236,7 +237,7 @@ const failed = (what: string, e: unknown) => new ToolError("failed", `${what}: $
 
 /** An agent's folder on the Mac, by task (else by session), and the project it works on; on its own Mac, the
  * worktree its jobs run in (`repo`). */
-export type Agent = { dir: string; project: string; name: string; repo?: string };
+export type Agent = { dir: string; project: string; name: string; repo?: string; machine?: string };
 const repoOf = (a: Agent) => a.repo ?? join(a.dir, "repo");
 
 /** `argv`, awaited off the event loop: a checkout of a whole tree never stalls the Mac's link or its other jobs. */
@@ -310,6 +311,8 @@ export class Host {
   private readonly jobs = new Map<string, { project: string; next: number; jobs: Map<number, Job> }>();
   /** The Mac's iOS simulators, where it has them (node/device/ios). */
   sims: MacSims | undefined;
+  /** The real iPhone plugged into the Mac, lent to one agent at a time once its machine page's switch is on. */
+  phone: MacPhone | undefined;
   /** On a Mac that runs agents: its machine's id, whose agents' steps name their worktree. */
   own: string | undefined;
   /** How many simulators at once the machine's screens settings say, as the hub's last `mac_call` carried it. */
@@ -376,8 +379,10 @@ export class Host {
       if (WRITES.has(envelope.step.step)) await this.room();
       const agent = this.agent(frame.caller, this.worktree(frame.caller, envelope.worktree));
       if (frame.sims !== undefined) this.setSims(frame.sims);
-      // Any step of the agent's keeps its simulator.
+      if (frame.phone !== undefined) this.phone?.setOn(frame.phone);
+      // Any step of the agent's keeps its simulator, and its lend of the phone.
       this.sims?.touch(agent.name);
+      this.phone?.touch(agent.name);
       const [done, after] = await this.step(agent, envelope.step, raw, frame.screen);
       answer = { done };
       out = after;
@@ -436,7 +441,7 @@ export class Host {
     } catch (e) {
       throw failed("the agent's folder on the Mac was not made", e);
     }
-    return { dir, project, name, ...(repo === undefined ? {} : { repo }) };
+    return { dir, project, name, machine: caller.machineId, ...(repo === undefined ? {} : { repo }) };
   }
 
   private mirror(project: string): string {
@@ -503,7 +508,19 @@ export class Host {
         return [{ step: "sim_control", device, path, width: shot.width, height: shot.height }, none];
       }
       case "sim_end":
-        return [{ step: "sim_end", ended: this.sims?.end(agent.name) ?? false }, none];
+        return [{ step: "sim_end", ended: this.sims?.end(agent.name) ?? false, ...(this.phone?.holder?.agent === agent.name ? { phone: true } : {}) }, none];
+      case "phone_start":
+        if (!this.phone) {
+          throw new ToolError(
+            "failed",
+            `${this.called()} can't lend a real iPhone: only a Mac lends one.`,
+            "do without a real iPhone and say so",
+          );
+        }
+        this.phone.called = this.called();
+        return [await this.phone.start({ name: agent.name, project: agent.project, ...(agent.machine ? { machine: agent.machine } : {}) }, step.app, step.wait ?? false, screen), none];
+      case "phone_end":
+        return [{ step: "phone_end", ended: this.phone?.end(agent.name, "the agent ended its lend") ?? false, ...(this.sims?.held.has(agent.name) ? { sim: true } : {}) }, none];
       default:
         throw refuse(`the Mac doesn't know the step ${(step as { step: string }).step}`);
     }
@@ -547,7 +564,7 @@ export class Host {
         cwd,
         env: {
           ...(this.builds ? { FLEETD_MAC_BUILD_SLOT: this.builds.slot, FLEETD_MAC_BUILD_JOBS: String(this.builds.jobs) } : {}),
-          ...jobEnv(agent, this.cache(), named, process.env, (path) => this.sims?.env(agent.name, path)),
+          ...jobEnv(agent, this.cache(), named, process.env, (path) => this.phone?.env(agent.name, path) ?? this.sims?.env(agent.name, path)),
         },
         stdin: "pipe",
         stdout: "ignore",
@@ -682,6 +699,8 @@ export class Host {
   async ended(tasks: string[], now = Date.now()): Promise<string[]> {
     const names: string[] = [];
     for (const t of tasks) {
+      // The phone is the Mac's only one: a task that ended lets it go at once, however lately it used it.
+      this.phone?.end(t, "its task ended");
       if (safePart(t) !== t || !existsSync(join(this.root, t))) continue;
       if ((usedAt(join(this.root, t)) ?? 0) > now - ENDED_QUIET) continue;
       for (const job of this.jobs.get(t)?.jobs.keys() ?? []) this.kill(t, job);

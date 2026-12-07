@@ -3,7 +3,7 @@
 // session frames (session_call, session_reply, machine_event, thread_event, clone_progress) are src/shared/sessions.ts's.
 // Fields are camelCase on the wire unless a type says otherwise.
 import type { HubToNodeTag, NodeToHubTag } from "./wire_tags.ts";
-import type { HubChannel, NodeSandboxTrouble, SleptSpan, Timestamp } from "./contracts.ts";
+import type { HubChannel, NodeSandboxTrouble, PhoneCheck, PhoneConnection, SleptSpan, Timestamp } from "./contracts.ts";
 
 /** Any frame, by its tag: the JSON object as it travels. The typed frames below narrow the ones the link reads. */
 export type NodeFrame<T extends NodeToHubTag = NodeToHubTag> = { t: T } & Record<string, unknown>;
@@ -262,6 +262,25 @@ export type NodeLoad = {
    * Where the machine's agents ran: in a VM of their own each, or as plain processes and why. */
   sandbox?: { kind: "microvm"; why?: string; fix?: string; accountsOnly?: true } | { kind: "process"; why: string; fix?: string; expected?: true; detail?: string };
   mac?: MacHealth;
+  /** A Mac whose real iPhone agents may borrow (its machine page's switch is on): what it sees of it, and who has it. */
+  phone?: PhoneReport;
+};
+
+/** Who holds a Mac's real iPhone or waits for it, as the Mac names them: an agent as it names its folder (its task, else
+ * its session) with its project, or a person (`person`, their name) by the key the hub gave them. */
+export type PhoneParty = { agent: string; projectId?: string; machineId?: string; person?: string };
+
+/** A Mac's real iPhone, with each heartbeat while its switch is on (node/device/ios/phone.ts `report`). */
+export type PhoneReport = {
+  phone?: { name: string; udid: string; model?: string; os?: string };
+  connection: PhoneConnection;
+  locked?: boolean;
+  lastSeen?: string;
+  /** Why it can't be lent now; absent while it can. */
+  problem?: string;
+  checks: PhoneCheck[];
+  holder?: PhoneParty & { since: string; app?: string; sessionId?: string; paused?: boolean };
+  line: PhoneParty[];
 };
 
 /** Hub -> node: run a `cmd` check. argv only, never through a shell. */
@@ -326,7 +345,8 @@ export type NodeActionKind =
   | "tailnet"
   | "rejoin"
   | "mac_ended"
-  | "mac_sims";
+  | "mac_sims"
+  | "mac_phone";
 
 /** The build a node updates to. With `build` and `sha256`, the build's own release and its checksums (the rollout's
  * pick, D701), which a node from before rollouts ignores, taking the channel's newest. Edge goes out as `nightly`, its name before D203. `flavour` is the hub's own: a node on
@@ -356,6 +376,12 @@ export type NodeAction = {
   /** `mac_sims`, to a Mac that lends iOS simulators: how many it runs at once, as its screens settings say (null: its
    * own default), when they change and as it links. */
   sims?: number | null;
+  /** `mac_sims`, too: whether agents may borrow the iPhone plugged into the Mac (its machine page's switch). An older hub
+   * sends none: off. */
+  phone?: boolean;
+  /** `mac_phone`: what a person does with the Mac's real iPhone (the Phone tab), and who (`key` names them to the Mac,
+   * `name` as people read it, `projectId` the project they act from). */
+  act?: { act: "use" | "hand_back" | "end"; key: string; name: string; projectId: string };
   /**
    * `hold` only: when the node's sessions carry on through its restart (its answer's `hosted`), hold nothing, and count
    * only the sessions mid-step that aren't hosted (a project's); else hold every one, as without it. An older node ignores

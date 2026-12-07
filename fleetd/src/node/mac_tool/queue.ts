@@ -56,6 +56,12 @@ export class Queue {
     return { now: true };
   }
 
+  /** Who waits at `now`, first first. */
+  names(now: number): string[] {
+    this.prune(now);
+    return this.waiting.map(([a]) => a);
+  }
+
   /** The agent leaves the line (it got its simulator, ran `mac sim end`, or failed); whether it was in it. */
   leave(agent: string): boolean {
     const before = this.waiting.length;

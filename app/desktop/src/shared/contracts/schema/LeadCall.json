@@ -2723,12 +2723,16 @@
         "machineId": {
           "$ref": "defs.json#/$defs/MachineId"
         },
+        "phone": {
+          "description": "The step is a `mac phone start`: the screen the hub makes for it is the real iPhone's, which the Phone tab shows.",
+          "type": "boolean"
+        },
         "sealed": {
           "minLength": 1,
           "type": "string"
         },
         "sim": {
-          "description": "The step is a `mac sim start`: the hub makes the screen the simulator it lends shows as.",
+          "description": "The step may lend a screen (`mac sim start`, `mac phone start`): the hub makes the screen it shows as.",
           "type": "boolean"
         },
         "threadId": {

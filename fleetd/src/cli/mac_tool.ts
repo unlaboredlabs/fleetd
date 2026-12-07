@@ -63,6 +63,13 @@ export async function run(args: string[]): Promise<number> {
         return parsed instanceof Error ? usage(parsed.message) : printDone(await call({ step: "sim_control", ...parsed }, STEP_WAIT_MS));
       }
       return usage(`mac sim start [--device <type>] [--no-wait] | mac sim end | mac sim ${SIM_CONTROLS.join("|")} ...`);
+    case "phone":
+      if (rest[0] === "start") {
+        const parsed = phoneStartArgs(rest.slice(1));
+        return parsed instanceof Error ? usage(parsed.message) : phoneStart(...parsed);
+      }
+      if (rest[0] === "end") return printDone(await call({ step: "phone_end" }, STEP_WAIT_MS));
+      return usage("mac phone start [--app <bundle id>] [--no-wait] | mac phone end");
     case "agent-device":
       return runCommand(["agent-device", ...rest.map(shQuote)], [], false, false);
     default:
@@ -84,6 +91,37 @@ async function simStart(device: string | undefined, wait: boolean): Promise<numb
   for (;;) {
     const a = await call({ step: "sim_start", device: device ?? null, wait }, STEP_WAIT_MS);
     if (!("ok" in a) || a.ok?.step !== "sim_queued") return printDone(a);
+    const now = JSON.stringify([u64OrNull(a.ok.place), a.ok.why ?? null]);
+    if (said !== now) {
+      await new Promise<void>((r) => process.stdout.write(shown(a.ok), () => r()));
+      said = now;
+    }
+    await Bun.sleep(ASK_EVERY);
+  }
+}
+
+/** `mac phone start`'s arguments: the app it tests (`--app <bundle id>`), and whether it waits its turn (all but
+ * `--no-wait`). */
+export function phoneStartArgs(args: string[]): [string | undefined, boolean] | Error {
+  let app: string | undefined;
+  let wait = true;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--no-wait") wait = false;
+    else if (a === "--app" && args[i + 1] !== undefined && !args[i + 1]!.startsWith("-")) app = args[++i];
+    else if (a.startsWith("--app=") && a.length > 6) app = a.slice(6);
+    else return new Error("mac phone start [--app <bundle id>] [--no-wait]");
+  }
+  return [app, wait];
+}
+
+/** `mac phone start`: the iPhone, asked for again every ASK_EVERY while it waits in the Mac's line (a person, or the
+ * agents ahead, or the phone locked or unplugged), its place printed each time it changes. */
+async function phoneStart(app: string | undefined, wait: boolean): Promise<number> {
+  let said: string | undefined;
+  for (;;) {
+    const a = await call({ step: "phone_start", app: app ?? null, wait }, STEP_WAIT_MS);
+    if (!("ok" in a) || a.ok?.step !== "phone_queued") return printDone(a);
     const now = JSON.stringify([u64OrNull(a.ok.place), a.ok.why ?? null]);
     if (said !== now) {
       await new Promise<void>((r) => process.stdout.write(shown(a.ok), () => r()));
@@ -281,6 +319,12 @@ export function shown(result: any): string {
     }
     case "sim_end":
       return result.ended === true ? "your simulator ended\n" : "you had no simulator on the Mac\n";
+    case "phone_start":
+      return `you hold the real iPhone: ${typeof result.device === "string" ? result.device : "?"} (${typeof result.udid === "string" ? result.udid : "?"})${typeof result.app === "string" ? `, testing ${result.app}` : ""}. The person can watch it in the Phone tab and take it over. Drive it with agent-device (it runs on the Mac now and sees only this phone; the first use builds its test runner, a few minutes); xcodebuild: -destination "id=$FLEETD_MAC_PHONE". It is a person's real phone: touch nothing outside the app you test. End it with mac phone end as soon as you are done: the next in line waits, and 10 minutes without a mac step ends it.\n`;
+    case "phone_queued":
+      return `${ordinal(u64(result.place))} in line for the iPhone: ${typeof result.why === "string" ? result.why : "waiting"}\n`;
+    case "phone_end":
+      return result.ended === true ? "you gave the iPhone back\n" : "you held no iPhone on the Mac\n";
     case "sim_control":
       return typeof result.path === "string"
         ? `screenshot of your ${typeof result.device === "string" ? result.device : "simulator"}: ${result.path} (${u64(result.width)}x${u64(result.height)})\n`
@@ -298,7 +342,7 @@ export function ordinal(n: number): string {
 
 function printDone(a: Answer): number {
   if ("ok" in a) {
-    if (a.ok.step === "push" || a.ok.step === "sim_start") process.stderr.write(which(a.ok));
+    if (a.ok.step === "push" || a.ok.step === "sim_start" || a.ok.step === "phone_start") process.stderr.write(which(a.ok));
     process.stdout.write(shown(a.ok));
     return 0;
   }

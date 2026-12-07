@@ -36,7 +36,11 @@ export type Step =
   | { step: "sim_start"; device?: string; wait?: boolean; person?: string; runtime?: string }
   /** A device control on the agent's simulator (`mac sim rotate left`, …): `value` as screen_control's. */
   | { step: "sim_control"; control: ScreenControl; value?: string }
-  | { step: "sim_end" };
+  | { step: "sim_end" }
+  /** The iPhone plugged into the Mac, lent to one agent at a time (node/device/ios/phone.ts): `app`, the bundle id it
+   * tests, shown to people; `wait` as sim_start's. */
+  | { step: "phone_start"; app?: string; wait?: boolean }
+  | { step: "phone_end" };
 
 export type Done =
   | { step: "have"; snapshots: string[]; raw: boolean }
@@ -49,9 +53,14 @@ export type Done =
   | { step: "get"; dataB64: string; total: number; folder: boolean }
   | { step: "sim_start"; udid: string; device: string }
   | { step: "sim_queued"; place: number; secs?: number | null; why: string }
-  | { step: "sim_end"; ended: boolean }
+  // `phone`: the agent still holds the iPhone, so its forwarding agent-device stays.
+  | { step: "sim_end"; ended: boolean; phone?: boolean }
   /** `path`: a screenshot, in the agent's folder on the Mac. */
-  | { step: "sim_control"; device: string; path?: string; width?: number; height?: number };
+  | { step: "sim_control"; device: string; path?: string; width?: number; height?: number }
+  | { step: "phone_start"; udid: string; device: string; app?: string }
+  | { step: "phone_queued"; place: number; why: string }
+  /** `sim`: the agent still holds a simulator, whose agent-device the forwarder keeps driving. */
+  | { step: "phone_end"; ended: boolean; sim?: boolean };
 
 /** What goes inside the sealed box. `worktree`: on the agent's own Mac, the worktree its jobs run in (no push). */
 export type Envelope = { thread: string; atMs: number; nonce: string; answerKey: string; step: Step; worktree?: string };
