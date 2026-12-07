@@ -8,7 +8,8 @@
 // node. The person signs in on their own device and pastes the code the page shows; the token stays on the machine.
 // A machine whose checks all pass shows nothing about them. A machine just joined, which the hub hasn't checked yet,
 // is checked as its page opens. Then its role
-// (settings/MachineRoles.tsx), its screens and how many it hosts at once (settings/Screens.tsx), and its max agents
+// (settings/MachineRoles.tsx), its screens and how many it hosts at once (settings/Screens.tsx), on a Mac its real
+// iPhone's switch and setup (settings/Phone.tsx), and its max agents
 // (settings/Agents.tsx), all read from machine_roles and the hub's slot state. Last, Remove (RemoveMachine.tsx): once
 // the hub's resync has dropped the machine, the page goes back to the list.
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -28,6 +29,7 @@ import { MachineRole } from "../settings/MachineRoles";
 import { DangerButton, GroupNote, PageFrame, PageHead, PlaceMark, SettingsRow, SettingsSection } from "../settings/parts";
 import { AntigravityRow, SignInForm } from "../settings/GoogleSignIn";
 import { machineMark } from "../settings/placesModel";
+import { MachinePhoneRows } from "../settings/Phone";
 import { MachineScreens } from "../settings/Screens";
 import { toHash } from "../shell/routes";
 import { fixPlace, MACHINE_WAIT_MS, needsOf, problemsOf, removeHint, REPAIR_LINE, repairOf, statusWords, type Problem } from "./machines";
@@ -177,6 +179,12 @@ export function MachinePage({ machineId }: { machineId: string }) {
           {machine !== undefined && roles !== undefined && (roles.mac !== undefined || roles.sims !== undefined || roles.roles.includes("sessions")) ? (
             <SettingsSection title="Screens" reveal="hub.screens">
               <MachineScreens machine={roles} />
+            </SettingsSection>
+          ) : null}
+          {/* A Mac that lends simulators may lend the iPhone plugged into it too, once an admin turns it on. */}
+          {machine !== undefined && roles?.phone !== undefined ? (
+            <SettingsSection title="iPhone">
+              <MachinePhoneRows machine={roles} />
             </SettingsSection>
           ) : null}
           {machine === undefined ? null : (

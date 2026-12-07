@@ -2,14 +2,15 @@
 // they and you have open); Shipping (what merges now, the line behind it, and the other pull requests); Plan (the
 // lead's checklist, and under it the work it asked other projects for); History (what happened, with the decisions a
 // row away); and Artifacts (the reports published in its chat, and the files sent in it), which joins the row once the
-// project has one of either and the hub serves them, or while it is open. One skill (`skills/<name>`, from a chat line
+// project has one of either and the hub serves them, or while it is open; and Phone (the real iPhone agents borrow, apart
+// from the Agents tab's screens), which joins it only while a Mac in the workspace has its phone turned on. One skill (`skills/<name>`, from a chat line
 // or Settings › Agents › Skills, where the list is) opens in the panel with no tab of its own. One compact row: each
 // tab its word with its count on the word's baseline, and what it is in its tooltip (hover or keyboard focus), never
 // in a line under the row. A tab is one list (ui/DESIGN.md): no tab has tabs of its own. The views are tabs.ts's, each
 // with its route; several land in one tab, the first of them its list and the others a place in it. A view the hub
 // doesn't serve (tabs.ts `feature`) isn't there: Agents without Sessions has no Screens group, and a tab whose every
 // view needs a feature shows once it is served.
-import { BookOpen, Bot, FileText, History, ListChecks, Pin, Ship, type LucideIcon } from "lucide-react";
+import { BookOpen, Bot, FileText, History, ListChecks, Pin, Ship, Smartphone, type LucideIcon } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 import { Tab, TabList, Tooltip } from "../../ui";
 import { forgetFolds } from "./folds";
@@ -28,7 +29,8 @@ export interface Section {
   /** The views that land in it: the first is its list, the others a place in that list or a row away. */
   readonly views: readonly PanelTab[];
   readonly pane: () => Promise<ComponentType<PaneProps>>;
-  /** Off the row unless the panel asks for it (`shownSections`' `extra`): Artifacts, once it has something or is open. */
+  /** Off the row unless the panel asks for it (`shownSections`' `extra`): Artifacts, once it has something or is open;
+   * Phone, while a Mac's phone is turned on. */
   readonly tucked?: true;
 }
 
@@ -74,6 +76,15 @@ export const SECTIONS: readonly Section[] = [
     line: "The messages pinned in this chat, the same for everyone in it.",
     views: ["pinned"],
     pane: () => import("./panes").then((m) => m.PinnedTab),
+    tucked: true,
+  },
+  {
+    id: "phone",
+    label: "Phone",
+    icon: Smartphone,
+    line: "The real iPhone plugged into a Mac, which agents borrow one at a time: who holds it, live, and its earlier uses.",
+    views: ["phone"],
+    pane: () => import("../phone/PhonePane").then((m) => m.PhoneTab),
     tucked: true,
   },
   {

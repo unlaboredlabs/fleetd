@@ -12,6 +12,7 @@ import { projectKey } from "../../src/data/store";
 import { Button, preloadable, preloadWhenIdle, TabPanel, Tabs, Tooltip, cx, type Preloadable } from "../../ui";
 import { navigate } from "../shell/navigation";
 import { backView, hasItem, listView, panelRoute, projectSkills, type PanelView, type ProjectKey } from "../shell/routes";
+import { usePhoneMacs } from "../phone/usePhones";
 import { listOf, sectionOf, SECTIONS, SectionTabs, servedSection, SKILL } from "./Sections";
 import { PANEL_TABS, served, tabEntry, type CountProps, type PanelTab, type PanelTabEntry, type PaneProps } from "./tabs";
 import s from "./panel.module.css";
@@ -39,10 +40,12 @@ export function ProjectPanel({ project, view: routed, onWide }: { project: Proje
   // chat.message read the list again), or while it's open.
   const artifacts = useToolQuery("artifacts_list", { projectRef: { machineId: project.machineId, projectId: project.projectId } }, { enabled: served("artifacts", features) });
   const has = (artifacts.data?.artifacts.length ?? 0) + (artifacts.data?.files.length ?? 0) > 0;
-  const extra = has ? [section.id, "artifacts"] : [section.id];
+  // Phone joins it while a Mac in the workspace lends its real iPhone (an admin turned it on on the Mac's page).
+  const phones = (usePhoneMacs()?.length ?? 0) > 0;
+  const extra = [section.id, ...(has ? ["artifacts"] : []), ...(phones && served("phone", features) ? ["phone"] : [])];
   const count = (tab: PanelTab) => <Count id={tab} project={project} />;
   // One screen has the tab's height to itself: its own line has the way back (sessions/SessionView.tsx).
-  const alone = hasItem(view) && view.tab === "sessions";
+  const alone = hasItem(view) && (view.tab === "sessions" || view.tab === "phone");
   const back = backView(view);
   const body = (
     <div className={cx(s.body, alone && s.flush)}>
