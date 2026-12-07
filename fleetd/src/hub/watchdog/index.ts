@@ -2,8 +2,11 @@
 // run with no frame for longer than its threshold is stalled. The hub emits thread.failed{reason:"stalled"} and
 // interrupts the run, once. Its task is then resumed (`tasks/recovery.ts`), or failed for its lead to decide when it
 // stalled the same way twice or ran out of recoveries; a lead's own stalled turn carries on once by itself
-// (`leads/cut_off.ts`). A run's clock starts once it runs: one still queued or starting (its computer at capacity, say)
-// is never stalled, so such a wait uses up no recovery. Deterministic, no LLM.
+// (`leads/cut_off.ts`). A run still starting is timed the same way: each step of its start (its computer, its files,
+// setup) says itself, so a start quiet for as long is stopped, saying its computer was starting. Its image step is
+// passed over: an account's first image build says so once and is quiet for up to 15 minutes, each of the build's
+// own steps under a deadline of its own, and the step after it says itself as it begins. A wait for a free slot is no
+// run yet (the slot board's), so it is never timed. Deterministic, no LLM.
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { interrupt, latestRun } from "../executor/sessions.ts";
@@ -13,7 +16,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { every } from "../sweep/index.ts";
-import { STALL_MS, stallWhy, thresholdMs } from "./rules.ts";
+import { STALL_MS, startWhy, stallWhy, thresholdMs } from "./rules.ts";
 
 export type { OpenTool };
 export { STALL_MS, thresholdMs } from "./rules.ts";
@@ -29,7 +32,7 @@ export interface WatchPort {
   /**
    * `[key, runId, starting]` of threads whose shell row says running, on machines with a live node link. Not one
    * waiting on a person (a tool prompt): its node sends nothing until they answer. `starting`: its run hasn't started
-   * yet (queued, or starting while it waits for a computer, at capacity too), and a wait for a computer is no stall.
+   * yet (its computer still coming up), which only changes how a stall is told.
    */
   running(): [Key, string, boolean?][];
   /** `{ runId, running }` as last seen, running while its run is on (waiting on a person too); undefined for an unknown thread. */
@@ -37,7 +40,7 @@ export interface WatchPort {
   /** Opens the thread's stream if needed and keeps it open; false when it could not. */
   follow(k: Key): Promise<boolean>;
   release(k: Key): void;
-  /** `{ lastFrameMs, tool }`; undefined when no stream is open. */
+  /** `{ lastFrameMs, tool, building }`; undefined when no stream is open. */
   progress(k: Key): Progress | undefined;
   interrupt(k: Key): Promise<void>;
   /** Appends a thread event; the port fills in the thread's title and project from the store. */
@@ -49,10 +52,6 @@ export class Watchdog {
   private readonly stalled = new Map<Key, string>();
   /** Threads this watchdog has pinned a stream for. */
   private readonly followed = new Set<Key>();
-  /** The run each thread was last seen waiting to start in: not watched while it waits. */
-  private readonly starting = new Map<Key, string>();
-  /** When a run seen waiting to start was first seen running: its clock starts there, the wait not counted. */
-  private readonly since = new Map<Key, { runId: string; ms: number }>();
   /** One pass at a time (the Rust state's mutex). */
   private lock: Promise<unknown> = Promise.resolve();
 
@@ -87,27 +86,18 @@ export class Watchdog {
   }
 
   private async checkRunning(k: Key, runId: string, starting: boolean, now: number): Promise<void> {
-    if (starting) {
-      this.starting.set(k, runId);
-      this.since.delete(k);
-      return;
-    }
-    if (this.starting.get(k) === runId) this.since.set(k, { runId, ms: now });
-    this.starting.delete(k);
     if (this.stalled.get(k) === runId) return;
     this.stalled.delete(k);
-    const seen = this.since.get(k);
-    const since = seen?.runId === runId ? seen.ms : 0;
     const progress = this.port.progress(k);
     if (!progress) {
       await this.follow(k);
       return;
     }
+    if (progress.building) return;
     const limit = thresholdMs(this.stallMs, progress.tool);
-    // A run that waited long to start (a computer at capacity) may have sent nothing new as it starts: quiet from then.
-    const idle = Math.max(0, now - Math.max(progress.lastFrameMs, since));
+    const idle = Math.max(0, now - progress.lastFrameMs);
     if (idle < limit) return;
-    const why = stallWhy(idle, progress.tool !== undefined);
+    const why = starting ? startWhy(idle) : stallWhy(idle, progress.tool !== undefined);
     const data = {
       status: "failed",
       runId,
@@ -143,7 +133,6 @@ export class Watchdog {
       const running = this.port.running();
       for (const [k, runId, starting] of running) await this.checkRunning(k, runId, starting === true, now);
       const listed = new Set(running.map(([k]) => k));
-      for (const k of [...this.since.keys(), ...this.starting.keys()]) if (!listed.has(k)) (this.since.delete(k), this.starting.delete(k));
       const ended = [...new Set([...this.followed, ...this.stalled.keys()])].filter((k) => !listed.has(k));
       for (const k of ended) this.checkEnded(k);
     });
@@ -180,8 +169,7 @@ export function hubWatch(hub: Hub): WatchPort {
         .flatMap(({ thread }) => {
           // `running()` lists a waiting thread too, which the watchdog leaves to the person it waits on.
           const run = latestRun(hub, thread);
-          // One whose run is still queued or starting (its computer not up yet) is said so: its start's own tries look
-          // after it, and its clock starts once it runs.
+          // One whose run is still queued or starting (its computer not up yet) is said so, for its stall's words.
           const starting = waitsToStart(thread);
           return run?.running && run.runId !== undefined ? [[key(thread.machineId, thread.threadId), run.runId, starting] as [Key, string, boolean]] : [];
         }),

@@ -74,7 +74,8 @@ class Watch {
 }
 
 /** Set while the session is followed: when its last frame came, and the open tool calls of its active run. */
-export type Progress = { lastFrameMs: number; tool?: OpenTool };
+/** `building`: its run's start is at its image step (an account's first image build, quiet for up to 15 minutes). */
+export type Progress = { lastFrameMs: number; tool?: OpenTool; building?: true };
 
 export type Tail = { items: TailRow[]; thread: Summary; truncated: boolean };
 export type Work = { rows: [string, TailRow][]; more: boolean; running: boolean };
@@ -397,7 +398,9 @@ export class Views {
   progress(r: ThreadRef): Progress | undefined {
     const w = this.watches.get(keyOf(r));
     if (!w || !w.view.ready) return undefined;
-    const tool = openTool(w.view, this.ex.tracked(r)?.activeRunId);
-    return { lastFrameMs: w.lastFrameMs, ...(tool ? { tool } : {}) };
+    const runId = this.ex.tracked(r)?.activeRunId;
+    const tool = openTool(w.view, runId);
+    const building = runId !== undefined && [...w.view.items.values()].some((i) => i.runId === runId && i.status === "running" && i.kind.type === "starting" && i.kind.step === "image");
+    return { lastFrameMs: w.lastFrameMs, ...(tool ? { tool } : {}), ...(building ? { building: true as const } : {}) };
   }
 }

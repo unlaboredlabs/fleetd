@@ -17,3 +17,6 @@ export function minutes(ms: number): string {
 /** Why a run quiet for `idle` ms stalled, as its `thread.failed` says it. */
 export const stallWhy = (idle: number, inTool: boolean) =>
   `no progress for ${minutes(idle)} ${inTool ? "inside a tool" : "outside a tool"}, so fleetd interrupted it`;
+
+/** Why a run quiet for `idle` ms while its computer started (no step of its start said anything) was stopped. */
+export const startWhy = (idle: number) => `no progress for ${minutes(idle)} while its computer started, so fleetd stopped it`;

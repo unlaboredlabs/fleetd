@@ -182,47 +182,46 @@ test("a run waiting on a person is never stalled, and the wait doesn't count onc
   n.end();
 });
 
-test("a run waiting for a computer at capacity is never stalled, and its clock starts once it runs", async () => {
+test("a start whose steps keep saying themselves is left alone; one quiet for 10 minutes is stopped, saying its computer was starting", async () => {
   const n = await standIn();
-  // A new agent's run and a resumed one's, each queued behind its start: fleetd's computers are at capacity.
+  // A new agent's computer starting, and another's with a message from its lead queued behind its start (the latest run
+  // is then that message's, while the start's run is still the active one).
   await n.set("s1", { status: "running", activeRunId: "r1", latestRun: runOf("r1", "starting") });
-  await n.set("s2", { status: "running", activeRunId: "r2", latestRun: runOf("r2", "queued") });
+  await n.set("s2", { status: "running", activeRunId: "r2", latestRun: runOf("r2", "starting") });
+  await n.set("s2", { status: "running", activeRunId: "r2", latestRun: runOf("r3", "queued", { ordinal: 2 }) });
   await n.link();
-  const line = "fleetd's computers are at capacity; this agent starts at about 17:11 UTC";
-  n.item("s1", "r1", "start-r1", "running", { type: "starting", text: line });
-  n.item("s2", "r2", "start-r2", "running", { type: "starting", text: line });
-  // Nothing comes while it waits in line: an hour of it.
-  await n.minutes(60);
-  expect([n.stalls().length, n.interrupts().length]).toEqual([0, 0]);
-  // Its computer is up and the agent runs: watched from then on, the wait not counted.
-  await n.set("s1", running("r1"));
-  await n.watchdog.check();
-  await n.minutes(9);
+  const steps = ["Starting its computer", "Cloning the repo", "Running setup"];
+  n.item("s1", "r1", "start-r1", "running", { type: "starting", text: steps[0]! });
+  n.item("s2", "r2", "start-r2", "running", { type: "starting", text: steps[0]! });
+  // Each step says itself within ten minutes: a slow start, not a hung one.
+  await n.minutes(27, (m) => {
+    if (m % 9 === 0) for (const [id, run] of [["s1", "r1"], ["s2", "r2"]] as const) n.item(id, run, `start-${run}`, "running", { type: "starting", text: steps[m / 9 - 1]! });
+  });
   expect(n.stalls()).toEqual([]);
-  await n.minutes(1);
-  expect(n.stalls().map((e) => e.data?.runId)).toEqual(["r1"]);
-  // The other still waits in line, untouched.
-  expect(n.interrupts().map((c) => c.sessionId)).toEqual(["s1"]);
+  // Then nothing: its setup hangs.
+  await n.minutes(10);
+  expect(n.stalls().map((e) => [e.data?.runId, e.summary])).toEqual([
+    ["r1", '"work s1" on devbox stalled: no progress for 10 min while its computer started, so fleetd stopped it'],
+    ["r2", '"work s2" on devbox stalled: no progress for 10 min while its computer started, so fleetd stopped it'],
+  ]);
+  expect(n.interrupts().map((c) => c.sessionId)).toEqual(["s1", "s2"]);
   n.end();
 });
 
-test("a message sent to an agent waiting for a computer queues behind its run, and the wait is still never stalled", async () => {
+test("a start at its image step, an account's first build, is never stalled, and the step after it is timed from when it begins", async () => {
   const n = await standIn();
   await n.set("s1", { status: "running", activeRunId: "r1", latestRun: runOf("r1", "starting") });
-  // A message from its lead queues a second run: the latest is now that one, while r1 still waits for its computer.
-  await n.set("s1", { status: "running", activeRunId: "r1", latestRun: runOf("r2", "queued", { ordinal: 2 }) });
   await n.link();
-  n.item("s1", "r1", "start-r1", "running", { type: "starting", text: "fleetd's computers are at capacity; this agent starts at about 17:11 UTC" });
-  await n.minutes(60);
-  expect([n.stalls().length, n.interrupts().length]).toEqual([0, 0]);
-
-  // Its computer is up and r1 runs: its clock starts then.
-  n.thread("s1", { type: "run", ...runOf("r1", "running") });
-  await n.watchdog.check();
+  // The first build says it takes minutes, once, and nothing more until it is done.
+  n.item("s1", "r1", "starting-r1", "running", { type: "starting", text: "Starting its computer (first time: a few minutes)", step: "image" });
+  await n.minutes(14);
+  expect(n.stalls()).toEqual([]);
+  // Built: the repo goes in, and then nothing more is heard.
+  n.item("s1", "r1", "starting-r1", "running", { type: "starting", text: "Cloning the repo", step: "files" });
   await n.minutes(9);
   expect(n.stalls()).toEqual([]);
   await n.minutes(1);
-  expect(n.stalls().map((e) => e.data?.runId)).toEqual(["r1"]);
+  expect(n.stalls().map((e) => e.summary)).toEqual(['"work s1" on devbox stalled: no progress for 10 min while its computer started, so fleetd stopped it']);
   n.end();
 });
 
