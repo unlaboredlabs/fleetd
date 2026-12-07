@@ -9,7 +9,7 @@ import { getRandomBytes } from "expo-crypto";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
-import type { AntigravityStatusOutput, ClaudeAccountsGetOutput, GeminiKey, Profile, ProfileModel } from "../../../desktop/src/shared/contracts";
+import type { AntigravityStatusOutput, ClaudeAccountsGetOutput, GeminiKey, ModelAccountsGetOutput, OpenaiStatusOutput, Profile, ProfileModel } from "../../../desktop/src/shared/contracts";
 import { boxesOf, endpointOk, geminiKeyWords, keyOf as keyOfTyped, sealEach } from "../claude";
 import { AGENT_PROVIDERS, googleConnected, googleWords, leadOf, providerOf, runsLine, type AgentProviderId } from "../desktop";
 import { useHub, type SettingsProps } from "../hubContext";
@@ -38,6 +38,8 @@ export function Providers({ navigation }: SettingsProps<"Providers">) {
   const models = useRead(() => session.call("profiles_list", {}), [session]);
   const claude = useRead(() => session.call("claude_accounts_get", {}), [session]);
   const google = useGoogle();
+  const openai = useRead(() => session.call("openai_status", {}), [session]);
+  const mine = useRead(() => session.call("model_accounts_get", { provider: "openai" }), [session]);
   // Back from a profile's editor: read again (the first focus is the mount's read).
   const { reload } = models;
   const shown = useRef(false);
@@ -52,11 +54,15 @@ export function Providers({ navigation }: SettingsProps<"Providers">) {
   const accounts = claude.value?.ok === true ? (claude.value.output as ClaudeAccountsGetOutput) : undefined;
   const anthropic = [accounts?.hubApi === undefined ? null : "API Key", (accounts?.people ?? []).some((p) => p.subscription !== undefined) ? "Subscriptions" : null].filter((w) => w !== null).join(" · ");
   const connected = googleConnected(google.status);
+  const openaiKey = openai.value?.ok === true ? (openai.value.output as OpenaiStatusOutput).teamKey : undefined;
+  const signedIn = mine.value?.ok === true && (mine.value.output as ModelAccountsGetOutput).me?.subscription !== undefined;
+  const openaiWords = [openaiKey === undefined ? null : "API Key", signedIn ? "Your Subscription" : null].filter((w) => w !== null).join(" · ");
   if (models.value === undefined) return <ActivityIndicator style={styles.loading} color={t.secondary} />;
   const lead = leadOf(profiles)?.id;
   // Each provider's connection, as its first row: its words, and whether its profiles can't be used until it connects.
   const connection: Record<AgentProviderId, { value: string | undefined; off: boolean; open: () => void }> = {
     anthropic: { value: anthropic === "" ? "Sign-In" : anthropic, off: false, open: () => navigation.navigate("Claude") },
+    openai: { value: openaiWords === "" ? "Sign-In" : openaiWords, off: false, open: () => navigation.navigate("OpenAI") },
     google: { value: googleWords(google.status) ?? (connected === "no" ? "Not Connected" : undefined), off: connected === "no", open: () => navigation.navigate("Google") },
   };
   return (
@@ -64,7 +70,7 @@ export function Providers({ navigation }: SettingsProps<"Providers">) {
       style={{ backgroundColor: t.grouped }}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: space.xxl }}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={() => (models.reload(), claude.reload(), google.reload())} tintColor={t.secondary} />}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={() => (models.reload(), claude.reload(), google.reload(), openai.reload(), mine.reload())} tintColor={t.secondary} />}
     >
       {AGENT_PROVIDERS.map((p) => {
         const c = connection[p.id];

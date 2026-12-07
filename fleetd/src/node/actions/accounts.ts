@@ -16,6 +16,7 @@ import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { Masker } from "../mask.ts";
 import { ENDPOINT_ENV as GEMINI_ENDPOINT_ENV, KEY_ENV as GEMINI_KEY_ENV } from "../runner/antigravity_spec.ts";
+import { DEFAULT_ENDPOINT as OPENAI_API, ENDPOINT_ENV as OPENAI_ENDPOINT_ENV, KEY_ENV as OPENAI_KEY_ENV } from "../runner/fx_spec.ts";
 import { AUTO_MEMORY_OFF_ENV, AUTO_MEMORY_OFF_SETTINGS, FLEETD_ENV_SOURCE } from "../runner/claude.ts";
 import type { Fetcher } from "../sandbox/tailnet_fetch.ts";
 import type { Vars } from "../secrets/env.ts";
@@ -381,4 +382,48 @@ export async function tryGeminiKey(home: string, fetcher: Fetcher = fetch): Prom
     said = (JSON.parse(body) as { error?: { message?: unknown } }).error?.message as string | undefined;
   } catch {}
   throw new EndpointRefused(mask(`Google refused the key (HTTP ${response.status}): ${typeof said === "string" ? said : body.slice(0, 300)}`), response.status);
+}
+
+/** The workspace's OpenAI API key, as the hub sealed it to this node (`openai_key`): `<node home>/openai-key.json`, with
+ * the endpoint its admins saved with it. Agents on OpenAI whose bot has no OPENAI_API_KEY of its own run on it. */
+const OPENAI_FILE = "openai-key.json";
+const OPENAI_SHOWN = "the workspace's OpenAI API key";
+
+export const applyOpenaiKey = (home: string, set: ClaudeSecretSet | undefined, boxKey: NodeBoxKey | undefined): string | undefined =>
+  applySecret(join(home, OPENAI_FILE), OPENAI_SHOWN, set, boxKey);
+
+/** The workspace's OpenAI key this node holds; undefined for none. */
+export const openaiKey = (home: string): string | undefined => readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN)?.value;
+
+/** The workspace's OpenAI key as a session's variables (`OPENAI_API_KEY`, and `OPENAI_BASE_URL` with an endpoint);
+ * none while this node holds none. */
+export function openaiVars(home: string): Vars {
+  const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
+  if (!file) return [];
+  return [[OPENAI_KEY_ENV, file.value], ...(file.endpoint !== undefined ? ([[OPENAI_ENDPOINT_ENV, file.endpoint]] as Vars) : [])];
+}
+
+/**
+ * Whether OpenAI (or the endpoint saved with the key) takes the workspace's OpenAI key this node holds: one model list,
+ * which costs nothing and runs no model. Throws in the endpoint's words, the key never in them: EndpointRefused when it
+ * answered with an error (401 for a key it doesn't know, 403).
+ */
+export async function tryOpenaiKey(home: string, fetcher: Fetcher = fetch): Promise<void> {
+  const file = readSecret(join(home, OPENAI_FILE), OPENAI_SHOWN);
+  if (!file) throw new Error("this machine holds no OpenAI key: save it again while it is online");
+  const base = (file.endpoint ?? OPENAI_API).replace(/\/+$/, "");
+  const mask = (text: string) => text.split(file.value).join("…");
+  let response: Response;
+  try {
+    response = await fetcher(`${base}/models`, { headers: { authorization: `Bearer ${file.value}` }, signal: AbortSignal.timeout(GEMINI_TRY_MS) });
+  } catch (error) {
+    throw new Error(`${base} didn't answer: ${mask((error as Error).message)}`);
+  }
+  if (response.ok) return;
+  const body = await response.text();
+  let said: string | undefined;
+  try {
+    said = (JSON.parse(body) as { error?: { message?: unknown } }).error?.message as string | undefined;
+  } catch {}
+  throw new EndpointRefused(mask(`OpenAI refused the key (HTTP ${response.status}): ${typeof said === "string" ? said : body.slice(0, 300)}`), response.status);
 }

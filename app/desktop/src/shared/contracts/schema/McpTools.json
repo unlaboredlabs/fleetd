@@ -5977,6 +5977,149 @@
       ],
       "type": "object"
     },
+    "OpenaiKey": {
+      "description": "The workspace's OpenAI API key as the hub keeps it (openai_key_set): never the key, only where it is.",
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/ClaudeEndpoint",
+          "description": "An OpenAI-compatible endpoint of its own (OPENAI_BASE_URL): https, or http on localhost; absent: OpenAI's own."
+        },
+        "lastTest": {
+          "$ref": "#/$defs/ClaudeTest",
+          "description": "Its last openai_key_test: whether OpenAI took it."
+        },
+        "sealedOn": {
+          "description": "Each machine whose node holds the key.",
+          "items": {
+            "$ref": "#/$defs/ClaudeSealedOn"
+          },
+          "type": "array"
+        },
+        "updatedAt": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "updatedBy": {
+          "$ref": "defs.json#/$defs/PersonRef"
+        }
+      },
+      "required": [
+        "sealedOn",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "OpenaiKeyRemoveInput": {
+      "type": "object"
+    },
+    "OpenaiKeyRemoveOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "ok": {
+          "enum": [
+            true
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "OpenaiKeyTestInput": {
+      "type": "object"
+    },
+    "OpenaiKeyTestOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "test": {
+          "$ref": "#/$defs/ClaudeTest"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "test"
+      ],
+      "type": "object"
+    },
+    "OpenaiKeySetInput": {
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/ClaudeEndpoint",
+          "description": "An OpenAI-compatible endpoint of its own (OPENAI_BASE_URL): https, or http on localhost; absent: OpenAI's own."
+        },
+        "sealed": {
+          "default": [],
+          "description": "The key sealed to each machine agents run on; empty keeps the saved key, for an endpoint change alone.",
+          "items": {
+            "$ref": "#/$defs/ClaudeSeal"
+          },
+          "maxItems": 500,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "OpenaiKeySetOutput": {
+      "properties": {
+        "missingOn": {
+          "description": "Machines whose node doesn't hold the key (offline when it was saved): save it again while they are online.",
+          "items": {
+            "$ref": "defs.json#/$defs/MachineId"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "openaiKey": {
+          "$ref": "#/$defs/OpenaiKey"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "openaiKey"
+      ],
+      "type": "object"
+    },
+    "OpenaiStatusInput": {
+      "type": "object"
+    },
+    "OpenaiStatusOutput": {
+      "properties": {
+        "keyIn": {
+          "description": "The bots whose Vault holds an OPENAI_API_KEY: their agents on OpenAI run on it.",
+          "items": {
+            "$ref": "defs.json#/$defs/ProjectRef"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "teamKey": {
+          "$ref": "#/$defs/OpenaiKey",
+          "description": "The workspace's OpenAI key, once an admin saved one (openai_key_set)."
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "keyIn"
+      ],
+      "type": "object"
+    },
     "GitHost": {
       "description": "Where a repo's merges are read from.",
       "oneOf": [
@@ -9892,6 +10035,30 @@
         "onepassword_test.output": {
           "$ref": "#/$defs/OnePasswordTestOutput"
         },
+        "openai_key_remove.input": {
+          "$ref": "#/$defs/OpenaiKeyRemoveInput"
+        },
+        "openai_key_remove.output": {
+          "$ref": "#/$defs/OpenaiKeyRemoveOutput"
+        },
+        "openai_key_set.input": {
+          "$ref": "#/$defs/OpenaiKeySetInput"
+        },
+        "openai_key_set.output": {
+          "$ref": "#/$defs/OpenaiKeySetOutput"
+        },
+        "openai_key_test.input": {
+          "$ref": "#/$defs/OpenaiKeyTestInput"
+        },
+        "openai_key_test.output": {
+          "$ref": "#/$defs/OpenaiKeyTestOutput"
+        },
+        "openai_status.input": {
+          "$ref": "#/$defs/OpenaiStatusInput"
+        },
+        "openai_status.output": {
+          "$ref": "#/$defs/OpenaiStatusOutput"
+        },
         "order_get.input": {
           "$ref": "#/$defs/OrderGetInput"
         },
@@ -10868,6 +11035,14 @@
         "onepassword_set.output",
         "onepassword_test.input",
         "onepassword_test.output",
+        "openai_key_remove.input",
+        "openai_key_remove.output",
+        "openai_key_set.input",
+        "openai_key_set.output",
+        "openai_key_test.input",
+        "openai_key_test.output",
+        "openai_status.input",
+        "openai_status.output",
         "order_get.input",
         "order_get.output",
         "orders_board.input",
@@ -12729,9 +12904,10 @@
       ]
     },
     "ModelProvider": {
-      "description": "A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity).",
+      "description": "A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity), `openai` (fx.sh).",
       "enum": [
-        "google"
+        "google",
+        "openai"
       ],
       "type": "string",
       "x-open": true

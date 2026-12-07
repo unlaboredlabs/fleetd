@@ -3595,6 +3595,60 @@ export type GeminiKeySetOutput = {
   truncated?: boolean;
 };
 
+/** The workspace's OpenAI API key as the hub keeps it (openai_key_set): never the key, only where it is. */
+export type OpenaiKey = {
+  /** An OpenAI-compatible endpoint of its own (OPENAI_BASE_URL): https, or http on localhost; absent: OpenAI's own. */
+  endpoint?: ClaudeEndpoint;
+  /** Its last openai_key_test: whether OpenAI took it. */
+  lastTest?: ClaudeTest;
+  /** Each machine whose node holds the key. */
+  sealedOn: ClaudeSealedOn[];
+  updatedAt: Timestamp;
+  updatedBy?: PersonRef;
+};
+
+export type OpenaiKeyRemoveInput = { [key: string]: unknown };
+
+export type OpenaiKeyRemoveOutput = {
+  next?: string;
+  ok: true;
+  truncated?: boolean;
+};
+
+export type OpenaiKeyTestInput = { [key: string]: unknown };
+
+export type OpenaiKeyTestOutput = {
+  next?: string;
+  test: ClaudeTest;
+  truncated?: boolean;
+};
+
+export type OpenaiKeySetInput = {
+  /** An OpenAI-compatible endpoint of its own (OPENAI_BASE_URL): https, or http on localhost; absent: OpenAI's own. */
+  endpoint?: ClaudeEndpoint;
+  /** The key sealed to each machine agents run on; empty keeps the saved key, for an endpoint change alone. */
+  sealed?: ClaudeSeal[];
+};
+
+export type OpenaiKeySetOutput = {
+  /** Machines whose node doesn't hold the key (offline when it was saved): save it again while they are online. */
+  missingOn?: MachineId[];
+  next?: string;
+  openaiKey: OpenaiKey;
+  truncated?: boolean;
+};
+
+export type OpenaiStatusInput = { [key: string]: unknown };
+
+export type OpenaiStatusOutput = {
+  /** The bots whose Vault holds an OPENAI_API_KEY: their agents on OpenAI run on it. */
+  keyIn: ProjectRef[];
+  next?: string;
+  /** The workspace's OpenAI key, once an admin saved one (openai_key_set). */
+  teamKey?: OpenaiKey;
+  truncated?: boolean;
+};
+
 export type GitHost = KnownGitHost | (string & {});
 
 /** A repository `gh repo list` returned, for the user or one of their orgs. */
@@ -6164,8 +6218,8 @@ export type ModelChoiceSetOutput = {
 
 export type ModelName = string;
 
-/** A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity). */
-export type KnownModelProvider = "google";
+/** A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity), `openai` (fx.sh). */
+export type KnownModelProvider = "google" | "openai";
 /** KnownModelProvider, or a value from a newer hub. */
 export type ModelProvider = KnownModelProvider | (string & {});
 
@@ -12101,6 +12155,10 @@ export interface ToolMap {
   onepassword_remove: { input: OnePasswordRemoveInput; output: OnePasswordRemoveOutput };
   onepassword_set: { input: OnePasswordSetInput; output: OnePasswordSetOutput };
   onepassword_test: { input: OnePasswordTestInput; output: OnePasswordTestOutput };
+  openai_key_remove: { input: OpenaiKeyRemoveInput; output: OpenaiKeyRemoveOutput };
+  openai_key_set: { input: OpenaiKeySetInput; output: OpenaiKeySetOutput };
+  openai_key_test: { input: OpenaiKeyTestInput; output: OpenaiKeyTestOutput };
+  openai_status: { input: OpenaiStatusInput; output: OpenaiStatusOutput };
   order_get: { input: OrderGetInput; output: OrderGetOutput };
   orders_board: { input: OrdersBoardInput; output: OrdersBoardOutput };
   pair_code_create: { input: PairCodeCreateInput; output: PairCodeCreateOutput };

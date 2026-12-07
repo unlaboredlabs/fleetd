@@ -1,7 +1,8 @@
-// Settings › Accounts › Google Antigravity: which Google account the orders a person starts run on, as Claude's row
-// (Claude.tsx) says it for Claude, by the same rules (D200, D842): their own subscription, signed in here with Google
-// (the sign-in stays on the workspace's machines; only the code the page shows passes through the hub, once), or the
-// workspace's API key (the team's Gemini key) when an admin saved one and lets them use it. The workspace's key and
+// Settings › Accounts › Google Antigravity and › OpenAI: which account the orders a person starts run on there, as
+// Claude's row (Claude.tsx) says it for Claude, by the same rules (D200, D842): their own subscription, signed in here
+// with Google or ChatGPT (the sign-in stays on the workspace's machines; only the code the page shows, or the address
+// ChatGPT's page ends on, passes through the hub, once), or the workspace's API key (the team's Gemini or OpenAI key)
+// when an admin saved one and lets them use it. The workspace's key and
 // who may use it are Settings › Hub › Providers', never here.
 import { useState } from "react";
 import type { ClaudeChoice, ClaudeRunsOn, KnownModelProvider, ModelAccountsGetOutput, PersonModel, ToolName } from "../../../shared/contracts";
@@ -19,12 +20,20 @@ import { Notice, RowMenu, SettingsRow } from "./parts";
 import s from "./settings.module.css";
 
 /** Each provider's row as a person reads it; Claude's own row is Claude.tsx. */
-const PROVIDERS: Record<KnownModelProvider, { title: string; signIn: string; machineLogin: string }> = {
+const PROVIDERS: Record<KnownModelProvider, { title: string; signIn: string; machineLogin: string; code?: { label: string; placeholder: string } }> = {
   google: { title: "Google Antigravity", signIn: "the Google account you want your work to use", machineLogin: "Each machine's own Google sign-in." },
+  // ChatGPT's page sends the browser on to an address on the machine that started the sign-in, which doesn't load
+  // here: that address, pasted, finishes it.
+  openai: {
+    title: "OpenAI",
+    signIn: "the ChatGPT account you want your work to use",
+    machineLogin: "Each machine's own ChatGPT sign-in.",
+    code: { label: "The address your browser ends on (it won't load)", placeholder: "http://localhost:1455/auth/callback?code=…" },
+  },
 };
 
 const HINT = "What the agents of the orders you start run on from their next start. Nobody else's work uses it.";
-const READS: readonly ToolName[] = ["model_accounts_get", "antigravity_status", "setup_list"];
+const READS: readonly ToolName[] = ["model_accounts_get", "antigravity_status", "openai_status", "setup_list"];
 
 /** One provider beside Claude, as one row of Your accounts: its state as a dot and one line, its actions behind its "…". */
 /** `reveal`: where Settings search lands on the row. */
@@ -135,6 +144,7 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
         <SignInForm
           url={sign.url}
           account={p.signIn}
+          {...(p.code ? { codeLabel: p.code.label, placeholder: p.code.placeholder } : {})}
           code={code}
           onCode={setCode}
           finishing={sign.step === "finishing"}

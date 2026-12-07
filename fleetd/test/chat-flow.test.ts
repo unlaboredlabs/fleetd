@@ -2,6 +2,7 @@
 // lead, chat_stop and project_stop, nudge, chat_search and chat_read, chat_nudge_clear.
 import { expect, test } from "bun:test";
 import { registerAll } from "../src/hub/serve/areas.ts";
+import { accounts } from "../src/hub/claude_accounts/tools.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { registerLeadCalls } from "../src/hub/chat/calls.ts";
 import { chat } from "../src/hub/chat/index.ts";
@@ -12,6 +13,8 @@ import { leadWiring } from "../src/hub/leads/ports.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { workstreams } from "../src/hub/leads/workstreams.ts";
 import { events } from "../src/hub/store/events.ts";
+import { store } from "../src/hub/store/hub_store.ts";
+import { KEY_TEXT, SIGNIN_TEXT } from "../src/node/runner/fx_spec.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 import { quickWakes } from "./quick_wakes.ts";
 
@@ -75,6 +78,48 @@ test("chat_send starts the lead with the message, then sends the next into its s
   expect(history.moreBefore).toBe(false);
   done();
 });
+
+test("a lead on OpenAI whose key or sign-in was refused reads OpenAI's words and where to fix it, never Claude's", async () => {
+  const { hub, clock, call, done } = withFlow();
+  await call(human, "chat_send", { projectRef: PROJECT, text: "hello", clientRequestId: "c1" });
+  accounts(hub).setThreadAccountKey(PROJECT.machineId, "lead-1", "openai:hub");
+  events(hub).append({
+    at: new Date(clock.ms).toISOString(),
+    type: "thread.failed",
+    machineId: PROJECT.machineId,
+    projectId: PROJECT.projectId,
+    threadId: "lead-1",
+    summary: "failed",
+    // The node's words, then what fx itself said, which stays in the run's record.
+    data: { runId: "r1", endCause: "failed", error: { class: "auth", message: `${KEY_TEXT}\nconfigured provider authentication failed · HTTP 401` } },
+  });
+  const lines = async () =>
+    (await call(caller("read"), "chat_history", { projectRef: PROJECT })).messages.filter((m: { author: string }) => m.author === "system").map((m: { text: string }) => m.text);
+  for (let i = 0; i < 200 && (await lines()).length === 0; i++) await Bun.sleep(10);
+  expect(await lines()).toEqual([`${KEY_TEXT} The lead carries on by itself once that's done.`]);
+  done();
+}, 30_000);
+
+test("a lead on OpenAI through the machine's own fx sign-in reads fx's words when it is refused, never Claude's", async () => {
+  const { hub, clock, call, done } = withFlow();
+  await call(human, "chat_send", { projectRef: PROJECT, text: "hello", clientRequestId: "c1" });
+  store(hub).threadUpsert({ thread: { machineId: PROJECT.machineId, threadId: "lead-1", projectId: PROJECT.projectId, status: "failed", model: "gpt-6-luna", lastProgressAt: new Date(clock.ms).toISOString() } as never });
+  events(hub).append({
+    at: new Date(clock.ms).toISOString(),
+    type: "thread.failed",
+    machineId: PROJECT.machineId,
+    projectId: PROJECT.projectId,
+    threadId: "lead-1",
+    summary: "failed",
+    data: { runId: "r1", endCause: "failed", error: { class: "auth", message: SIGNIN_TEXT } },
+  });
+  const lines = async () =>
+    (await call(caller("read"), "chat_history", { projectRef: PROJECT })).messages.filter((m: { author: string }) => m.author === "system").map((m: { text: string }) => m.text);
+  for (let i = 0; i < 200 && (await lines()).length === 0; i++) await Bun.sleep(10);
+  expect(await lines()).toEqual([`${SIGNIN_TEXT} The lead carries on by itself once that's done.`]);
+  done();
+}, 30_000);
+
 
 test("chat_send refuses an empty message, an agent's `now`, and an unknown bot", async () => {
   const { call, done } = withFlow();

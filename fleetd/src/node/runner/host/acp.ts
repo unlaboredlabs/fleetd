@@ -1,4 +1,4 @@
-// An Agent Client Protocol agent's stdio (Antigravity's `agy acp`), both ways, as a pure state machine like
+// An Agent Client Protocol agent's stdio (Antigravity's `agy acp`, fx.sh's `fx acp`), both ways, as a pure state machine like
 // ./mapper.ts: JSON-RPC lines in, RunnerEvents out, and the lines fleetd writes back. No I/O and no clock: the session
 // feeds it lines and the time.
 //
@@ -10,18 +10,25 @@
 // its `session/prompt` answer, or from the process exit. A plain send while a turn runs waits for it (Queued). A
 // mode-`boundary` send steers it: its prompt goes at once, agy answers the running prompt (`end_turn`) and carries the
 // turn on as the new one, so the running run ends superseded by it, as Claude's turn does at its next
-// tool call. A mode-`now` send cancels the turn, which ends superseded by it too.
+// tool call. fx takes no prompt while one runs, so there a mode-`boundary` send waits as a plain one. A mode-`now` send
+// cancels the turn, which ends superseded by it too.
+//
+// A ChatGPT plan's limit fx never ends a turn on: it tries again and again, saying so (`modelResponseRecovery`). Past
+// LIMIT_TRIES tries or LIMIT_WAIT_MS the turn is cancelled and ends Failed as the plan's limit, as Claude's does.
 import type { ItemKind, ItemStatus, PermissionDecision, RunFailure, RunUsage, SendMode, ThreadItem, ToolClass } from "../../../shared/sessions.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
 import type { ExitInfo, RunOutcome, RunnerEvent } from "./events.ts";
 import { evidence, type FailureEvidence } from "./failure.ts";
-import type { Now } from "./mapper.ts";
+import { systemNow, type Now } from "./mapper.ts";
 import { type AcpSpec, FLEETD, GATEWAY } from "../antigravity_spec.ts";
+import { classify as fxClassify, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT } from "../fx_spec.ts";
 
 export type { AcpSpec };
 
 /** What one line or command produced: events, and the lines to write to the agent. */
-export type AcpOut = { events: RunnerEvent[]; replies: unknown[] };
+/** `close`: the agent can take no turn any more (it refused its start), so its input closes and it exits; the next
+ * message starts another. */
+export type AcpOut = { events: RunnerEvent[]; replies: unknown[]; close?: true };
 export type Classify = (e: FailureEvidence) => RunFailure | undefined;
 
 const STDERR_TAIL = 4000;
@@ -44,19 +51,20 @@ const firstLine = (s: string) => (s.split("\n")[0] ?? "").replace(/\r$/, "");
 /** A glob as Claude's permission rules read one: `*` is any run of characters. */
 const glob = (pattern: string, text: string) => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`, "s").test(text);
 
-/** The MCP tool an agy call runs, with its arguments. agy 1.5 names one `mcp_<server>_<tool>`, its input the tool's
- * arguments (and a `toolSummary` of its own); a session's agy has only fleetd's own server and fleetd's gateway
- * (../antigravity_spec.ts `mcpServers`), so the name says which. An input naming `ServerName` and `ToolName` says so
- * outright. Through the gateway, `call` names the server's own tool, which is what the rules, the asks and the thread
- * name. */
-function mcpTool(call: Record<string, any>): { server: string; tool: string; args: unknown } | undefined {
+/** The MCP tool an agent's call runs, with its arguments. agy 1.5 and fx name one `mcp_<server>_<tool>`, its input the
+ * tool's arguments (and agy's a `toolSummary` of its own); a session's agent has fleetd's own server and fleetd's
+ * gateway (../antigravity_spec.ts `mcpServers`), or the session's servers, `servers`, so the name says which. An input
+ * naming `ServerName` and `ToolName` (agy), or fx's `_meta.fx.toolCall.mcp`, says so outright. Through the gateway,
+ * `call` names the server's own tool, which is what the rules, the asks and the thread name. */
+function mcpTool(call: Record<string, any>, servers: string[] = []): { server: string; tool: string; args: unknown } | undefined {
   const input = rec(call.rawInput) ?? rec(call.args) ?? {};
-  let server = str(input.ServerName);
-  let tool = str(input.ToolName);
-  let args: unknown = input.Arguments;
+  const fx = rec(call._meta?.fx?.toolCall?.mcp);
+  let server = str(input.ServerName) ?? str(fx?.server);
+  let tool = str(input.ToolName) ?? str(fx?.tool);
+  let args: unknown = str(fx?.server) ? input : input.Arguments;
   if (!server || !tool) {
     const name = str(call.name) ?? "";
-    const own = [FLEETD, GATEWAY].find((s) => name.startsWith(`mcp_${s}_`));
+    const own = [FLEETD, GATEWAY, ...servers].sort((a, b) => b.length - a.length).find((s) => name.startsWith(`mcp_${s}_`));
     if (!own) return undefined;
     const { toolSummary: _, ...rest } = input;
     [server, tool, args] = [own, name.slice(own.length + 5), rest];
@@ -72,16 +80,17 @@ function mcpTool(call: Record<string, any>): { server: string; tool: string; arg
 }
 
 /** The tool's name in Claude's rule words, and what a `Name(pattern)` rule matches. */
-export function ruleName(call: Record<string, any>): [string, string | undefined] {
+export function ruleName(call: Record<string, any>, servers: string[] = []): [string, string | undefined] {
   const input = rec(call.rawInput) ?? {};
-  const mcp = mcpTool(call);
+  const mcp = mcpTool(call, servers);
   if (mcp) return [`mcp__${mcp.server}__${mcp.tool}`, undefined];
   const name = str(call.name) ?? "";
-  if (call.kind === "execute" || name === "run_command") return ["Bash", str(input.CommandLine) ?? ""];
-  if (name === "write_file") return ["Write", str(input.Path)];
-  // view_file, list_dir and the rest of agy's reads: Claude's Read, which a lead's allowed rules name.
-  if (call.kind === "read") return ["Read", str(input.Path) ?? str(input.AbsolutePath) ?? str(input.DirectoryPath) ?? str(rec(call.locations?.[0])?.path)];
-  if (call.kind === "edit") return ["Edit", str(input.Path) ?? str(input.TargetFile)];
+  // agy's run_command (`CommandLine`), fx's shell (`command`).
+  if (call.kind === "execute" || name === "run_command" || name === "shell") return ["Bash", str(input.CommandLine) ?? str(input.command) ?? ""];
+  if (name === "write_file") return ["Write", str(input.Path) ?? str(input.path)];
+  // view_file, list_dir, read_file and the rest of agy's and fx's reads: Claude's Read, which a lead's allowed rules name.
+  if (call.kind === "read") return ["Read", str(input.Path) ?? str(input.path) ?? str(input.AbsolutePath) ?? str(input.DirectoryPath) ?? str(rec(call.locations?.[0])?.path)];
+  if (call.kind === "edit") return ["Edit", str(input.Path) ?? str(input.path) ?? str(input.TargetFile)];
   if (call.kind === "fetch") return ["WebFetch", str(input.Url) ?? str(input.url)];
   if (name.includes("search_web") || name === "web_search") return ["WebSearch", str(input.query) ?? str(input.Query)];
   return [name, undefined];
@@ -89,8 +98,8 @@ export function ruleName(call: Record<string, any>): [string, string | undefined
 
 /** True when one of `rules` names the call, as Claude reads them: `Edit`, `Bash(git *)`, and `mcp__fleetd` for every
  * tool of the server. */
-export function fenced(rules: string[], call: Record<string, any>): boolean {
-  const [name, target] = ruleName(call);
+export function fenced(rules: string[], call: Record<string, any>, servers: string[] = []): boolean {
+  const [name, target] = ruleName(call, servers);
   return rules.some((rule) => {
     const open = rule.indexOf("(");
     if (open < 0) return rule === name || (rule.startsWith("mcp__") && !rule.slice(5).includes("__") && name.startsWith(`${rule}__`));
@@ -98,19 +107,19 @@ export function fenced(rules: string[], call: Record<string, any>): boolean {
   });
 }
 
-function toolKind(call: Record<string, any>): [ItemKind, string] {
+function toolKind(call: Record<string, any>, servers: string[]): [ItemKind, string] {
   const input = rec(call.rawInput) ?? rec(call.args) ?? {};
   const name = str(call.name) ?? str(call.kind) ?? "tool";
   const title = str(call.title) ?? name;
-  const path = str(rec(call.locations?.[0])?.path) ?? str(input.Path);
-  const mcp = mcpTool(call);
+  const path = str(rec(call.locations?.[0])?.path) ?? str(input.Path) ?? str(input.path);
+  const mcp = mcpTool(call, servers);
   if (mcp) {
     const { server, tool } = mcp;
     return [{ type: "tool", toolName: `mcp__${server}__${tool}`, input: mcp.args, outputOmitted: false, class: { type: "mcp", server, tool } }, `${server} ${tool}`];
   }
   switch (call.kind) {
     case "execute":
-      return [{ type: "command", command: str(input.CommandLine) ?? title, outputOmitted: false }, str(input.toolSummary) ?? title];
+      return [{ type: "command", command: str(input.CommandLine) ?? str(input.command) ?? title, outputOmitted: false }, str(input.toolSummary) ?? str(input.command) ?? title];
     case "edit":
     case "delete":
     case "move":
@@ -164,6 +173,14 @@ export class AcpDriver {
   #stderrTail = "";
   #runStderr = "";
   #startError: string | undefined;
+  /** fx's tries on a limit in the running turn: how many, since when, and what it last said. */
+  #limit: { tries: number; since: number; said: string } | undefined;
+  /** The turn was cancelled on a limit fx kept trying: it ends Failed with this, never Interrupted. */
+  #limited: string | undefined;
+  readonly #fx: boolean;
+  readonly #name: string;
+  /** The session's MCP servers' names, which name its tools (`mcp_<server>_<tool>`). */
+  readonly #servers: string[];
 
   constructor(
     readonly spec: AcpSpec,
@@ -171,7 +188,11 @@ export class AcpDriver {
     readonly classify: Classify,
     readonly keep: (sessionId: string) => void = () => {},
     readonly warn: (message: string) => void = () => {},
-  ) {}
+  ) {
+    this.#fx = spec.agent === "fx";
+    this.#name = this.#fx ? "fx" : "Antigravity";
+    this.#servers = spec.mcpServers.map((s) => str(rec(s)?.name)).filter((n): n is string => n !== undefined);
+  }
 
   /** The lines that start the agent: its `initialize`. */
   start(): AcpOut {
@@ -185,10 +206,15 @@ export class AcpDriver {
     const out: AcpOut = { events: [], replies: [] };
     this.#open.push(runId);
     this.#waiting.push({ runId, text });
+    // The agent refused its start before this came: the send fails at once in its words rather than wait forever.
+    if (this.#startError !== undefined) {
+      this.#startFailed(this.#startError, now ?? systemNow(), out);
+      return out;
+    }
     if (this.#active !== undefined) {
       out.events.push({ Queued: { run_id: runId } });
       // A turn the agent woke into by itself has no prompt of fleetd's to steer: the send waits for it, as a plain one.
-      if (mode === "boundary" && !this.#cancelled && this.#steering === undefined && this.#sessionId !== undefined && this.#active !== this.#woken) {
+      if (mode === "boundary" && !this.#fx && !this.#cancelled && this.#steering === undefined && this.#sessionId !== undefined && this.#active !== this.#woken) {
         this.#waiting.pop();
         this.#steering = runId;
         out.replies.push(this.#prompt(runId, text));
@@ -347,7 +373,7 @@ export class AcpDriver {
         this.#openSession(out);
         return;
       case "resume":
-        // A conversation Antigravity no longer has starts anew.
+        // A conversation the agent no longer has starts anew.
         if (failed) {
           this.warn(`session/resume refused, starting a new conversation: ${failed}`);
           out.replies.push(this.#newSession());
@@ -356,14 +382,14 @@ export class AcpDriver {
         this.#sessionId = this.resumeId;
         return this.#ready(result, out);
       case "new":
-        if (failed && error?.code === -32000) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
-        if (failed) return this.#startFailed(`Antigravity didn't start a session: ${failed}`, now, out);
+        if (failed && error?.code === -32000 && !this.#fx) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
+        if (failed) return this.#startFailed(`${this.#name} didn't start a session: ${failed}`, now, out);
         this.#sessionId = str(result?.sessionId);
-        if (!this.#sessionId) return this.#startFailed("Antigravity started a session with no id", now, out);
+        if (!this.#sessionId) return this.#startFailed(`${this.#name} started a session with no id`, now, out);
         this.keep(this.#sessionId);
         return this.#ready(result, out);
       case "config":
-        if (failed) this.warn(`Antigravity refused a session option: ${failed}`);
+        if (failed) this.warn(`${this.#name} refused a session option: ${failed}`);
         return;
       case "prompt":
         return this.#promptEnded(p.runId, result, failed, now, out);
@@ -376,7 +402,13 @@ export class AcpDriver {
   }
 
   #newSession(): unknown {
-    const meta = this.spec.systemPrompt ? { _meta: { antigravity: { systemPrompt: { append: this.spec.systemPrompt } } } } : {};
+    // agy appends it through its `_meta`; fx through ACP's own `systemPrompt`.
+    const prompt = this.spec.systemPrompt;
+    const meta = !prompt
+      ? {}
+      : this.#fx
+        ? { systemPrompt: [{ type: "text", text: prompt }], systemPromptMode: "append" }
+        : { _meta: { antigravity: { systemPrompt: { append: prompt } } } };
     return this.#request("session/new", { what: "new" }, { ...this.#setup(), ...meta });
   }
 
@@ -385,21 +417,26 @@ export class AcpDriver {
     const options: Record<string, any>[] = Array.isArray(result?.configOptions) ? result!.configOptions : [];
     const option = (id: string) => options.find((o) => o?.id === id || o?.category === id);
     const values = (o: Record<string, any> | undefined) => (Array.isArray(o?.options) ? o!.options.flatMap((v: any) => (Array.isArray(v?.options) ? v.options : [v])).map((v: any) => v?.value) : []);
-    const set = (configId: string, value: string) =>
-      out.replies.push(this.#request("session/set_config_option", { what: "config" }, { sessionId: this.#sessionId, configId, value }));
+    // By the option's own id: fx's thinking level is `effort`, of the category `thought_level`.
+    const set = (o: Record<string, any>, value: string) =>
+      out.replies.push(this.#request("session/set_config_option", { what: "config" }, { sessionId: this.#sessionId, configId: str(o.id) ?? str(o.category), value }));
     const model = option("model");
     if (this.spec.model && model && model.currentValue !== this.spec.model) {
-      if (values(model).includes(this.spec.model)) set("model", this.spec.model);
+      if (values(model).includes(this.spec.model)) set(model, this.spec.model);
       else this.warn(`model ${this.spec.model} isn't offered to this account; it runs on ${model.currentValue}`);
     }
     const thought = option("thought_level");
-    if (this.spec.effort && thought && thought.currentValue !== this.spec.effort && values(thought).includes(this.spec.effort)) set("thought_level", this.spec.effort);
+    if (this.spec.effort && thought && thought.currentValue !== this.spec.effort && values(thought).includes(this.spec.effort)) set(thought, this.spec.effort);
     out.events.push({ Init: { version: this.#version, model: this.spec.model || str(model?.currentValue) || "", cwd: this.spec.cwd, agent_tools: null } });
     this.#next(out);
   }
 
+  /** The agent refused its start: each waiting send fails in its words, then its input closes so the next message
+   * starts it afresh. With none waiting yet it stays until one comes, which then fails the same: fx answers in a
+   * moment, and gone before the node's first send reached it, that send would only read "the agent exited". */
   #startFailed(message: string, now: Now, out: AcpOut): void {
     this.#startError = message;
+    if (this.#waiting.length > 0) out.close = true;
     for (const w of this.#waiting.splice(0)) {
       this.#end(w.runId, { Failed: this.#failure(evidence({ isError: true, text: message, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) }, undefined, now, out);
     }
@@ -424,6 +461,8 @@ export class AcpDriver {
     this.#cancelled = false;
     this.#runStderr = "";
     this.#reply = "";
+    this.#limit = undefined;
+    this.#limited = undefined;
     out.events.push({ RunStarted: { run_id: runId } });
   }
 
@@ -454,14 +493,18 @@ export class AcpDriver {
       ...emptyUsage(),
       inputTokens: Number(u.inputTokens) || 0,
       outputTokens: Number(u.outputTokens) || 0,
-      cacheReadInputTokens: Number(u.cachedReadTokens) || 0,
-      cacheCreationInputTokens: Number(u.cachedWriteTokens) || 0,
+      // agy's `cachedReadTokens`, fx's `cacheReadTokens`.
+      cacheReadInputTokens: Number(u.cachedReadTokens ?? u.cacheReadTokens) || 0,
+      cacheCreationInputTokens: Number(u.cachedWriteTokens ?? u.cacheWriteTokens) || 0,
     };
     const reason = str(result?.stopReason);
     let outcome: RunOutcome;
-    if (reason === "cancelled" || (failed && this.#cancelled)) outcome = this.#superseding ? { Superseded: { by: this.#superseding } } : "Interrupted";
+    if (this.#limited !== undefined && this.#active === runId && !this.#superseding) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#limited, nowMs: now.ms })) };
+    else if (reason === "cancelled" || (failed && this.#cancelled)) outcome = this.#superseding ? { Superseded: { by: this.#superseding } } : "Interrupted";
     else if (failed) outcome = { Failed: this.#failure(evidence({ isError: true, text: failed, stderr: tailUtf16(this.#runStderr, STDERR_TAIL), nowMs: now.ms })) };
     else if (reason === "refusal") outcome = { Failed: this.#failure(evidence({ isError: true, text: "The model refused the request.", nowMs: now.ms })) };
+    // fx ends a turn its provider refused (a key it wouldn't take, no credit left) `refused`, its reply saying why.
+    else if (reason === "refused" && this.#fx) outcome = { Failed: this.#failure(evidence({ isError: true, text: this.#reply || "OpenAI refused the request.", nowMs: now.ms })) };
     else outcome = { Completed: { text: this.#reply } };
     // The running prompt answered because a steer took its turn over: the turn goes on as the steer's.
     const steer = this.#steering !== runId ? this.#steering : undefined;
@@ -493,10 +536,12 @@ export class AcpDriver {
   }
 
   #failure(e: FailureEvidence): RunFailure {
+    const fx = this.#fx ? fxClassify(`${e.text}\n${e.stderr}`) : undefined;
+    if (fx) return { ...fx, message: headUtf16(fx.message, MESSAGE_MAX) };
     return (
       this.classify(e) ?? {
         class: e.exit ? "process_exited" : "other",
-        message: headUtf16(e.text.trim(), MESSAGE_MAX) || "Antigravity ended the run with an error",
+        message: headUtf16(e.text.trim(), MESSAGE_MAX) || `${this.#name} ended the run with an error`,
         retries: 0,
       }
     );
@@ -546,7 +591,7 @@ export class AcpDriver {
         const status = str(u.status);
         let tool = this.#tools.get(id);
         if (!tool) {
-          const [k, title] = toolKind(u);
+          const [k, title] = toolKind(u, this.#servers);
           tool = { runId, title, startedAt: now.at, kind: k, toolName: str(u.name) ?? "tool" };
           this.#tools.set(id, tool);
           if (status !== "completed" && status !== "failed") out.events.push({ Item: { ...this.#item(id, "running", tool.title, now.at, undefined, tool.kind), runId } });
@@ -554,8 +599,11 @@ export class AcpDriver {
         if (status === "completed" || status === "failed") {
           this.#tools.delete(id);
           const text = outputOf(u);
-          const exit = typeof u.rawOutput?.exit_code === "number" ? u.rawOutput.exit_code : undefined;
-          const itemStatus: ItemStatus = status === "completed" ? "completed" : this.#cancelled ? "cancelled" : "failed";
+          // agy's `rawOutput.exit_code`, fx's `command_result.exit_code`: a command that ran and exited non-zero
+          // completed, as Claude's Bash does; fx marks it failed.
+          const exit = [u.rawOutput?.exit_code, u.command_result?.exit_code].find((c): c is number => typeof c === "number");
+          const ran = exit !== undefined && u.command_result?.timed_out !== true && u.command_result?.signal == null;
+          const itemStatus: ItemStatus = status === "completed" || (this.#fx && ran) ? "completed" : this.#cancelled ? "cancelled" : "failed";
           let k = tool.kind;
           const capped = text === undefined ? undefined : headUtf16(text, OUTPUT_MAX);
           if (k.type === "command") k = { ...k, ...(capped !== undefined ? { output: capped } : {}), outputOmitted: false, ...(exit !== undefined ? { exitCode: exit } : {}) };
@@ -564,6 +612,9 @@ export class AcpDriver {
         }
         return;
       }
+      case "session_info_update":
+        this.#recovery(u, now, out);
+        return;
       case "usage_update":
         // A woken turn has no prompt whose answer ends it: its reply ends with the usage that follows it.
         if (this.#woken !== undefined && this.#woken === runId && (this.#text.text || this.#reply)) {
@@ -573,6 +624,25 @@ export class AcpDriver {
         }
         return;
     }
+  }
+
+  /** fx trying a request again (`_meta.fx.modelResponseRecovery`, null once one went through): on a limit, past
+   * LIMIT_TRIES tries or LIMIT_WAIT_MS, the turn is cancelled and ends as the limit (#promptEnded). */
+  #recovery(u: Record<string, any>, now: Now, out: AcpOut): void {
+    const fx = rec(rec(u._meta)?.fx);
+    if (!fx || !("modelResponseRecovery" in fx)) return;
+    const r = rec(fx.modelResponseRecovery);
+    if (!r || r.cause !== "rate_limited") {
+      this.#limit = undefined;
+      return;
+    }
+    if (this.#active === undefined || this.#cancelled || this.#limited !== undefined) return;
+    const said = str(r.message) ?? "";
+    const tries = typeof r.attempt === "number" ? r.attempt : (this.#limit?.tries ?? 0) + (r.state === "retrying" ? 1 : 0);
+    this.#limit = { tries, since: this.#limit?.since ?? now.ms, said };
+    if (tries < LIMIT_TRIES && now.ms - this.#limit.since < LIMIT_WAIT_MS) return;
+    this.#limited = `${PLAN_LIMIT_TEXT}\n${said || "fx: rate limited"}`;
+    this.#cancel(out, now);
   }
 
   #flush(now: Now, out: AcpOut): void {
@@ -606,17 +676,17 @@ export class AcpDriver {
     const pick = (kinds: string[]) => str(options.find((o) => kinds.includes(o?.kind))?.optionId);
     const allow = pick(["allow_once", "allow_always"]) ?? "allow";
     const deny = pick(["reject_once", "reject_always"]) ?? "deny";
-    if (fenced(this.spec.deny, call)) {
+    if (fenced(this.spec.deny, call, this.#servers)) {
       out.replies.push(this.#selected(rpcId, deny));
       return;
     }
     // Claude's order: deny, then ask, then allow.
-    if (!fenced(this.spec.ask, call) && (!this.spec.approval || fenced(this.spec.allow, call))) {
+    if (!fenced(this.spec.ask, call, this.#servers) && (!this.spec.approval || fenced(this.spec.allow, call, this.#servers))) {
       out.replies.push(this.#selected(rpcId, allow));
       return;
     }
     this.#flush(now, out);
-    const [toolName, target] = ruleName(call);
+    const [toolName, target] = ruleName(call, this.#servers);
     const requestId = `acp-${String(rpcId)}`;
     const input = call.rawInput ?? null;
     const summary = target ?? str(call.title) ?? "";

@@ -11,6 +11,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { linked, nodeCan, offline, sessionCall } from "../link/node_port.ts";
 import { resumeAllIntros } from "../projects/intro.ts";
+import { signedInAgain } from "../leads/signed_in.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { administrator, refOf } from "./people.ts";
@@ -45,6 +46,8 @@ export function register(tools: Registry): void {
     }
     const key = { ...(endpoint !== undefined ? { endpoint } : {}), sealedOn: held, updatedAt: isoMs(hub.clock.now()), updatedBy: refOf(by) };
     s.putGeminiKey(key);
+    // A lead refused for the account it ran on carries on with this one.
+    signedInAgain(hub);
     // A machine the app didn't seal to (one joined since its list was read) gets it from one that holds it.
     void spread(hub);
     const missing = missingOn(hub, held);

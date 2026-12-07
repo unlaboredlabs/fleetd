@@ -9,6 +9,8 @@ type Env = Record<string, string>;
 
 /** What the node gives an ACP session's host, as JSON in the file `FLEETD_ACP` names (`spec` writes it). */
 export type AcpSpec = {
+  /** The agent it drives: Antigravity's `agy acp` (none: the specs written before fx), or fx.sh's `fx acp`. */
+  agent?: "antigravity" | "fx";
   cwd: string;
   addDirs: string[];
   /** ACP `mcpServers`: fleetd's own server and the project's of the session's role. */

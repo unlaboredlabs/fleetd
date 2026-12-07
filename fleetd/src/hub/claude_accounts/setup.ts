@@ -65,6 +65,15 @@ export const GOOGLE_WORDS: SetupWords = {
   place: "Settings › Accounts › Google Antigravity",
 };
 
+export const OPENAI_WORDS: SetupWords = {
+  account: (a) => (a.kind === "hub" ? "The workspace's OpenAI key" : "The ChatGPT sign-in this runs on"),
+  connect: (a) =>
+    a.kind === "hub" ? "Save the workspace's OpenAI key on the Workspace pages of the app's Settings" : "Sign in with ChatGPT in Settings › Accounts › OpenAI",
+  refusal: "Connect your OpenAI to start this order.",
+  subscribe: "sign in with ChatGPT in Settings › Accounts › OpenAI",
+  place: "Settings › Accounts › OpenAI",
+};
+
 /** A thread's account as thread_accounts and usage key it: Claude's `hub` or person id as they were, another
  * provider's under its name (`google:hub`, `google:p_abcdefgh`), so a limit on one pauses only that account. */
 export const modelAccountKey = (provider: string, a: ClaudeAccount) => (provider === "claude" ? accountKey(a) : `${provider}:${accountKey(a)}`);

@@ -116,9 +116,11 @@ function place(login: string): string {
   const [machine, account] = splitLogin(login);
   if (account === undefined) return machine;
   if (account === "hub") return `the workspace's API key on ${machine}`;
-  // Google's (model_accounts' `google:hub`, `google:p_…`): a limit there holds only Antigravity's work.
+  // Google's and OpenAI's (model_accounts' `google:hub`, `openai:p_…`): a limit there holds only that provider's work.
   if (account === "google:hub") return `the workspace's Gemini key on ${machine}`;
   if (account.startsWith("google:")) return `${account.slice(7)}'s Google sign-in on ${machine}`;
+  if (account === "openai:hub") return `the workspace's OpenAI key on ${machine}`;
+  if (account.startsWith("openai:")) return `${account.slice(7)}'s ChatGPT sign-in on ${machine}`;
   return `${account}'s subscription on ${machine}`;
 }
 
