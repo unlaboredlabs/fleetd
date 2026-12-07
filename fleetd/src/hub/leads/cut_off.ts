@@ -113,12 +113,20 @@ export function signedOutLine(account: ClaudeAccount | undefined, machineId?: st
 
 /** The chat's line when another provider (Google's, OpenAI's) refused the account the lead runs on (`account`, as
  * thread_accounts keeps it) in its node's words (`why`), and where it is set up again (`words`, model_accounts'), after
- * which the lead carries on by itself, as with Claude's. */
-export function modelSignedOutLine(words: { account: (a: ClaudeAccount) => string; connect: (a: ClaudeAccount) => string }, account: ClaudeAccount, why?: string): string {
+ * which the lead carries on by itself, as with Claude's. A person's sign-in made on each machine for itself (OpenAI's) is
+ * made again on the one the lead ran on (`machineId`): "Sign in again" alone may make it on another. */
+export function modelSignedOutLine(
+  words: { account: (a: ClaudeAccount) => string; connect: (a: ClaudeAccount) => string; signInAgainOn?: (machine: string) => string },
+  account: ClaudeAccount,
+  why?: string,
+  machineId?: string,
+): string {
   // The node's words name the fix when they can (OpenAI's do, node/runner/fx_spec.ts); else where it is set up again.
   const said = why?.trim() ? why.trim().replace(/([^.!?])$/, "$1.") : `${words.account(account)} stopped working for this bot.`;
   const fix = said.includes("Settings") ? "" : ` ${words.connect(account)}.`;
-  return `${said}${fix} The lead carries on by itself once that's done.`;
+  // fleetd's computers (RUNNER_ID) aren't a machine a person picks: Sign in again makes it there.
+  const where = account.kind === "person" && machineId !== undefined && machineId !== RUNNER_ID && words.signInAgainOn ? ` ${words.signInAgainOn(machineId)}` : "";
+  return `${said}${fix}${where} The lead carries on by itself once that's done.`;
 }
 
 /** The chat's line when another provider refused the sign-in of the machine itself (no account the workspace chose):

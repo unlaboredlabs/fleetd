@@ -317,5 +317,9 @@ test("OpenAI: each machine gets the person's ChatGPT sign-in by its own sign-in 
   expect(both.me.subscription.sealedOn.map((x) => x.machineId)).toEqual(["lab", "mac"]);
   expect(gpt(other)).toEqual(bobs);
   expect(gpt(first)).toEqual(bobs);
+  // A refused sign-in on the second machine is made again there, never on the first one "Sign in again" picks.
+  await call(bob, "model_signin", { provider: "openai", machineId: other });
+  await call(bob, "model_signin", { provider: "openai", code: callback });
+  expect(signedInOn.slice(4)).toEqual([other, other]);
   await expect(call(bob, "model_signin", { provider: "openai", machineId: "nowhere" })).rejects.toMatchObject({ code: "invalid" });
 });

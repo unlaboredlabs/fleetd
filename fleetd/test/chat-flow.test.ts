@@ -100,6 +100,27 @@ test("a lead on OpenAI whose key or sign-in was refused reads OpenAI's words and
   done();
 }, 30_000);
 
+test("a lead on a person's ChatGPT sign-in that was refused says which machine to sign in on again, as each machine holds its own", async () => {
+  const { hub, clock, call, done } = withFlow();
+  await call(human, "chat_send", { projectRef: PROJECT, text: "hello", clientRequestId: "c1" });
+  accounts(hub).setThreadAccountKey(PROJECT.machineId, "lead-1", "openai:p_aaaaaaaa");
+  events(hub).append({
+    at: new Date(clock.ms).toISOString(),
+    type: "thread.failed",
+    machineId: PROJECT.machineId,
+    projectId: PROJECT.projectId,
+    threadId: "lead-1",
+    summary: "failed",
+    data: { runId: "r1", endCause: "failed", error: { class: "auth", message: SIGNIN_TEXT } },
+  });
+  const lines = async () =>
+    (await call(caller("read"), "chat_history", { projectRef: PROJECT })).messages.filter((m: { author: string }) => m.author === "system").map((m: { text: string }) => m.text);
+  for (let i = 0; i < 200 && (await lines()).length === 0; i++) await Bun.sleep(10);
+  const m = PROJECT.machineId;
+  expect(await lines()).toEqual([`${SIGNIN_TEXT} This ran on ${m}, so pick Sign in on ${m} there. The lead carries on by itself once that's done.`]);
+  done();
+}, 30_000);
+
 test("a lead on OpenAI through the machine's own fx sign-in reads fx's words when it is refused, never Claude's", async () => {
   const { hub, clock, call, done } = withFlow();
   await call(human, "chat_send", { projectRef: PROJECT, text: "hello", clientRequestId: "c1" });

@@ -136,10 +136,11 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
             label={p.title}
             items={[
               { label: "Sign in again", onSelect: () => start() },
-              // The machines agents run on that don't hold this sign-in yet: work there is refused until it is made there too.
-              ...(p.perMachine === true && !team
+              // Each machine agents run on: one without this sign-in gets it, and one whose sign-in was refused makes it again
+              // (Sign in again alone makes it on one machine). A cloud team's own computers too; fleetd's are Sign in again's.
+              ...(p.perMachine === true
                 ? Object.values(machines)
-                    .filter((m) => m.agentsMac !== true && m.runner !== true && !sub.sealedOn.some((x) => x.machineId === m.machineId))
+                    .filter((m) => m.agentsMac !== true && m.runner !== true)
                     .map((m) => ({ label: `Sign in on ${m.machineId}`, onSelect: () => start(m.machineId) }))
                 : []),
               { label: "Disconnect", onSelect: () => setRemoving(true), danger: true },

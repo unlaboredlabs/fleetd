@@ -46,6 +46,8 @@ export type SetupWords = {
   /** How a person's own sign-in gets onto one machine, for a provider whose sign-ins are made on each machine for
    * itself rather than spread (OpenAI's). */
   signInOn?: (machine: string) => string;
+  /** For the same provider: a sign-in of that machine's refused, how the person makes it again there. */
+  signInAgainOn?: (machine: string) => string;
 };
 
 export const CLAUDE_WORDS: SetupWords = {
@@ -76,6 +78,7 @@ export const OPENAI_WORDS: SetupWords = {
   subscribe: "sign in with ChatGPT in Settings › Accounts › OpenAI",
   place: "Settings › Accounts › OpenAI",
   signInOn: (machine) => `Sign in with ChatGPT on ${machine} too: in Settings › Accounts › OpenAI, pick Sign in on ${machine}, while ${machine} is online.`,
+  signInAgainOn: (machine) => `This ran on ${machine}, so pick Sign in on ${machine} there.`,
 };
 
 /** A thread's account as thread_accounts and usage key it: Claude's `hub` or person id as they were, another
