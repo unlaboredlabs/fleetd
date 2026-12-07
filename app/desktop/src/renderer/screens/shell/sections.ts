@@ -73,6 +73,20 @@ export const moveSection = (sections: readonly ChatSection[], id: string, by: -1
   return next;
 };
 
+/**
+ * The section dragged by its label and let go on another (`onto`): it takes that one's place, which moves a place
+ * toward where the dragged one was (down past it going up, up past it going down).
+ */
+export const moveSectionOnto = (sections: readonly ChatSection[], id: string, onto: string): readonly ChatSection[] => {
+  const from = sections.findIndex((s) => s.id === id);
+  const to = sections.findIndex((s) => s.id === onto);
+  if (from === -1 || to === -1 || from === to) return sections;
+  const next = [...sections];
+  const [section] = next.splice(from, 1);
+  if (section !== undefined) next.splice(to, 0, section);
+  return next;
+};
+
 /** Why the hub would refuse `name` for a section (`except`: the one being renamed); undefined when it would take it. */
 export const sectionNameProblem = (sections: readonly ChatSection[], name: string, except?: string): string | undefined => {
   const trimmed = name.trim();
