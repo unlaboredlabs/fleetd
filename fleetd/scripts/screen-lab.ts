@@ -227,11 +227,21 @@ const phoneHome = values.phone === true ? mkdtempSync(join(tmpdir(), "screen-lab
 const phone = phoneHome === undefined ? undefined : new MacPhone(phoneHome, labMac, Date.now, join(phoneHome, "Xcode.plist"));
 /** The screen the lend shows as: the iPhone a person opened last. */
 let lent: Screen | undefined;
+/** The lend's screen as MacPhone sees it: a person's I'm using it takes it over, Hand back gives it back. */
+const lendScreen = (s: Screen) => ({
+  id: s.sessionId,
+  control: () => s.control,
+  setControl: (c: "agent" | "human") => {
+    s.control = c;
+    report(s);
+  },
+  liveAgain: () => undefined,
+});
 if (phone !== undefined) {
   phone.called = "The lab's Mac";
   phone.camera = async () => "undetermined";
   phone.screens = {
-    of: (agent: string) => (agent === LAB_AGENT && lent !== undefined ? { id: lent.sessionId, control: () => lent?.control ?? "agent", liveAgain: () => undefined } : undefined),
+    of: (agent: string) => (agent === LAB_AGENT && lent !== undefined ? lendScreen(lent) : undefined),
     open: () => undefined,
     close: async () => {
       lent = undefined;

@@ -123,6 +123,8 @@ function MacPhone({
   const holder = phone.holder;
   const mine = holder?.you === true;
   const waiting = phone.line.some((p) => p.you === true);
+  // A person took the agent's lend over (I'm using it): Hand back gives it back to the agent.
+  const taken = holder?.paused === true;
 
   const act = async (what: PhoneAct) => {
     if (busy) return;
@@ -144,8 +146,8 @@ function MacPhone({
         <ListRow icon="phone" title={phone.name ?? "No iPhone plugged in"} detail={words} value={status.word} valueDot={toneOf(t, status.tone)} />
         {holder === undefined ? null : <Holder holder={holder} now={now} sessionId={watchable(holder.sessionId)} onOpen={onOpen} />}
         {holder === undefined || mine ? null : <ListRow title="End the lend" detail="The next in line gets the iPhone." onPress={() => void act("end")} chevron={false} off={busy} />}
-        {mine || waiting ? (
-          <ListRow title={mine ? "Hand back" : "Leave the line"} onPress={() => void act("hand_back")} chevron={false} off={busy} />
+        {mine || taken || waiting ? (
+          <ListRow title={mine || taken ? "Hand back" : "Leave the line"} onPress={() => void act("hand_back")} chevron={false} off={busy} />
         ) : (
           <ListRow title="I’m using it" detail="Agents wait until you hand it back." onPress={() => void act("use")} chevron={false} off={busy} />
         )}
