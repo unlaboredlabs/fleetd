@@ -1820,7 +1820,7 @@ export class Train {
       }
       // On a branch that landed: pointed at its base and rebased onto it first, never bounced for the old branch's conflict.
       else if (await restack(this, change, pull)) continue;
-      else if (change.state === "queued" && pull.draft) this.holdDraft(change);
+      else if (change.state === "queued" && pull.draft) this.holdDraft(change, pull);
       else if (inLine && conflicts(pull)) {
         // On the branch of a PR it waits on, which the train rebased: it moves onto that one's base once it lands.
         if (!(await waitsBelow(this, change, pull))) await conflicted(this, change, pull, `conflicts with ${pull.base.ref}, so GitHub runs no CI on it`);
@@ -1915,9 +1915,38 @@ export class Train {
     await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
   }
 
-  /** A queued Change whose PR is a draft waits there, saying so, until the PR is marked ready. */
-  private holdDraft(change: Change): void {
-    if (!isDraft(change)) this.update(change.changeId, ["queued"], (c) => ({ ...c, lastError: DRAFT }));
+  /**
+   * A queued Change whose PR is a draft waits there, saying so, until the PR is marked ready: at its PR's head, so a
+   * draft pushed to shows the head it is at, and is reviewed there once it is ready.
+   */
+  private holdDraft(change: Change, pull: Pull): void {
+    const headSha = pull.head.sha.toLowerCase();
+    if (isDraft(change) && change.headSha === headSha) return;
+    this.update(change.changeId, ["queued"], (c) => ({ ...c, headSha, lastError: DRAFT }));
+  }
+
+  /**
+   * A queued Change enqueued again: its PR read from GitHub now, not what the train last saw. Still a draft, it waits
+   * at its new head; marked ready, or no draft, it goes on to review as a new one does. Merged or closed, it is the
+   * next pass's (refresh) to take off. Orvo's #202 sat as a draft at its first head after it was marked ready.
+   */
+  private async rereadQueued(change: Change): Promise<void> {
+    let pull: Pull;
+    try {
+      pull = await this.github.pull(change.repo, change.prNumber);
+    } catch (error) {
+      return this.warnHourly([`train: reread of ${change.changeId} failed`], ghMessage(error), `train: reread of ${change.changeId} failed: ${ghMessage(error)}`);
+    }
+    const now = this.records.get(change.changeId);
+    if (now?.state !== "queued" || pull.merged || pull.state !== "open") return;
+    if (pull.draft) return this.holdDraft(now, pull);
+    try {
+      await this.admit(now, pull);
+    } catch (error) {
+      if (!(error instanceof GhError)) throw error;
+      const why = errorText(githubWhy(error));
+      this.update(now.changeId, ["queued"], (c) => ({ ...c, lastError: why }));
+    }
   }
 
   /** A Change whose CI timed out, at the same head: green goes back in the queue; red fails as red CI does (D128). */
@@ -2445,6 +2474,8 @@ export class Train {
             });
           }
           const existing = next.addAfter(this, existing0, after);
+          // Enqueued again while it waits queued (a draft, or GitHub not answering its admit): read from GitHub now.
+          if (existing.state === "queued") await this.rereadQueued(existing);
           // Enqueued again while its review's findings block it, or after its reviewers stalled: the lead resolved them
           // without a new patch.
           const resolved = !result && existing.state === "reviewing" ? await this.gate.resolved(existing) : undefined;
@@ -2553,7 +2584,7 @@ export class Train {
           repo,
           prNumber: change.prNumber,
         });
-        if (pull.draft) this.holdDraft(change);
+        if (pull.draft) this.holdDraft(change, pull);
         else {
           try {
             await this.admit(change, pull);
