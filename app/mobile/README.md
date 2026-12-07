@@ -55,3 +55,6 @@ opens one, its pictures real simulator screenshots that follow its rotation, pos
 your own (`scripts/phone-lab.sh mac <dir>` with `closed.jpg`, `half-open.jpg`, `open.jpg`, `laptop.jpg`, `iphone.jpg`,
 `iphone-left.jpg`) to change them. The lab hub runs this checkout's fleetd: set `FLEETD_BIN=fleetd/dist/fleetd` after
 `bun run compile` in `fleetd/` when a change reaches the hub.
+
+To try the Phone sheet (a chat's **Info › Phone**), `scripts/phone-lab.sh iphone` starts that Mac with a stand-in for a
+real iPhone plugged into it and turns its switch on: the next **New Screen › iPhone** stands for an agent's lend of it.

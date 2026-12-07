@@ -8,6 +8,7 @@ import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useHub, type RootParams } from "../hubContext";
+import { notPhone } from "../phone";
 import { cardOf, cardTitle, inChat, liveOf, screenCards, type ScreenCard } from "../screen";
 import type { Key } from "../store";
 import { shape, space, type, useTheme } from "../theme";
@@ -25,7 +26,7 @@ export const ICON: Readonly<Record<ScreenCard["kind"], IconName>> = { browser: "
 export const ScreensLive = memo(function ScreensLive({ chatKey }: { chatKey: Key }) {
   const t = useTheme();
   const { state } = useHub();
-  const live = liveOf(screenCards(state.screens[chatKey]));
+  const live = liveOf(screenCards(notPhone(state.screens[chatKey])));
   const nav = useNavigation<NavigationProp<RootParams>>();
   if (live === undefined) return null;
   const open = () => {
