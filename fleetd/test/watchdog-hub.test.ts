@@ -180,6 +180,30 @@ test("a run waiting on a person is never stalled, and the wait doesn't count onc
   n.end();
 });
 
+test("a run waiting for a computer at capacity is never stalled, and its clock starts once it runs", async () => {
+  const n = await standIn();
+  // A new agent's run and a resumed one's, each queued behind its start: fleetd's computers are at capacity.
+  await n.set("s1", { status: "running", activeRunId: "r1", latestRun: runOf("r1", "starting") });
+  await n.set("s2", { status: "running", activeRunId: "r2", latestRun: runOf("r2", "queued") });
+  await n.link();
+  const line = "fleetd's computers are at capacity; this agent starts at about 17:11 UTC";
+  n.item("s1", "r1", "start-r1", "running", { type: "starting", text: line });
+  n.item("s2", "r2", "start-r2", "running", { type: "starting", text: line });
+  // Nothing comes while it waits in line: an hour of it.
+  await n.minutes(60);
+  expect([n.stalls().length, n.interrupts().length]).toEqual([0, 0]);
+  // Its computer is up and the agent runs: watched from then on, the wait not counted.
+  await n.set("s1", running("r1"));
+  await n.watchdog.check();
+  await n.minutes(9);
+  expect(n.stalls()).toEqual([]);
+  await n.minutes(1);
+  expect(n.stalls().map((e) => e.data?.runId)).toEqual(["r1"]);
+  // The other still waits in line, untouched.
+  expect(n.interrupts().map((c) => c.sessionId)).toEqual(["s1"]);
+  n.end();
+});
+
 test("a turn that ended waiting on a person, a usage reset, a Monitor or CI is left alone, and its next run is watched afresh", async () => {
   const n = await standIn();
   await n.set("s1", running("r1"));
