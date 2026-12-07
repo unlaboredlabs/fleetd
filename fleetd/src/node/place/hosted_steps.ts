@@ -34,12 +34,14 @@ export function stepped(session: string, step: HostedStep): void {
 /** The step `session`'s start said last, if it said any. */
 export const stepNow = (session: string): HostedStep | undefined => latest.get(session);
 
-/** The step as the apps draw it (the contracts' StartStep): its computer starting, its files going in, getting ready. */
+/** The step as the apps draw it (the contracts' StartStep): its image first built, its computer starting, its files
+ * going in, getting ready. The hub's watchdog passes over the image step: a first build is quiet for up to 15 minutes. */
 export function startStep(step: HostedStep): StartStep {
   if (typeof step === "object") return "box";
   switch (step) {
-    case "computer":
     case "template":
+      return "image";
+    case "computer":
     case "again":
       return "box";
     case "clone":
