@@ -1,21 +1,19 @@
 // Review, pushed from a bot's screen, as the desktop's Settings › Bot › Review: Standard, Auto or Thorough, one checked,
-// what it means and its rough cost under them. While Auto or Thorough, Second opinion: Automatic (the hub's pick) or a
-// profile on another provider, profiles alone, under it the hub's own line; with none, an admin's Connect Google (or
-// Add Profile… once Google is connected) right there. Reads the bot's summary (`review`) and project_settings_get
+// what it means and its rough cost under them. While Auto or Thorough, Second opinion: Automatic (the hub's pick) or any
+// profile, whatever its provider, profiles alone, under it the hub's own line; with none, an admin's Add Profile… right
+// there. Reads the bot's summary (`review`) and project_settings_get
 // (`secondOpinion`, `secondOpinionChoices`); writes project_settings_set.
 import { useState } from "react";
 import { RefreshControl, ScrollView } from "react-native";
 import {
   autoLabel,
   BOT_ADMIN_ONLY,
-  googleConnected,
   REVIEW_GATE,
   REVIEW_LEVELS,
   REVIEW_WORDS,
   reviewOf,
   SECOND_AUTO,
   secondOpinionOf,
-  type AntigravityStatusOutput,
   type HubError,
   type ReviewLevel,
 } from "../../desktop";
@@ -34,8 +32,6 @@ export function Review({ navigation, route }: ChatInfoProps<"Review">) {
   const ref = refOf(key);
   const saved = reviewOf(state.projects?.[key]);
   const read = useRead(() => readSecondOpinion(session, ref), [session, key, saved]);
-  const google = useRead(() => session.call("antigravity_status", {}), [session]);
-  const status = google.value?.ok === true ? (google.value.output as AntigravityStatusOutput) : undefined;
   const view = secondOpinionOf(read.value?.ok === true ? read.value.value : undefined);
   // A pick shows at once, until the hub's own word on it comes back (as the desktop's).
   const [picked, setPicked] = useState<{ to: ReviewLevel; over: ReviewLevel } | null>(null);
@@ -76,7 +72,6 @@ export function Review({ navigation, route }: ChatInfoProps<"Review">) {
     read.reload();
   };
 
-  const hasGoogle = googleConnected(status) === "yes";
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -96,9 +91,9 @@ export function Review({ navigation, route }: ChatInfoProps<"Review">) {
             admin && !locked ? (
               <ListRow
                 icon="plus"
-                title={hasGoogle ? "Add Profile…" : "Connect Google"}
+                title="Add Profile…"
                 chevron={false}
-                {...(live ? { onPress: () => navigation.navigate("Settings", { screen: hasGoogle ? "Providers" : "Google" }) } : {})}
+                {...(live ? { onPress: () => navigation.navigate("Settings", { screen: "Providers" }) } : {})}
               />
             ) : null
           ) : (

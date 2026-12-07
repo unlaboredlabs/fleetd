@@ -136,7 +136,8 @@ Each bot's settings pick how deeply its PRs are reviewed:
 - **Thorough**: the panel on every PR.
 
 The panel runs side by side with the reviewer: a **breaker**, which tries to make the change fail and proves each bug
-with a failing test, and a **second opinion** from another provider's model (the bot's settings pick its profile).
+with a failing test, and a **second opinion** on the profile the bot's settings pick, any profile. Automatic, the
+default, picks the strongest coding profile on another provider than the reviewer's, else the strongest on its own.
 The reviewer keeps its full say. The others only add blocking findings, and one of theirs blocks only when it is
 reproduced, found by two of them, or upheld by a short check of that one finding. The agent that wrote the PR gets
 one message with every finding.

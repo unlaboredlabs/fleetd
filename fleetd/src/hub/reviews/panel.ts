@@ -278,7 +278,7 @@ export class Panel {
     let note: string | undefined;
     if (lanes.includes("second") && second?.profile === undefined) {
       lanes = lanes.filter((l) => l !== "second");
-      note = second?.line ?? "No profile on another provider, so no second opinion.";
+      note = second?.line ?? "No usable profile, so no second opinion.";
     }
     if (lanes.length === 0) return;
     this.db
