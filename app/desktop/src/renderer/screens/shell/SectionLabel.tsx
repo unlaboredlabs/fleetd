@@ -2,7 +2,7 @@
 // none the same, which a click folds to the label alone (W798): its name and a quiet chevron beside it, pointing down
 // while open and to the side folded, then how many chats it holds a step quieter, and a dot while one of them waits on
 // you or has a new message, the rows' own dot; and a row's Move to section, with a tick on its own. The small dialog that names a new section or renames one is SectionName.tsx, loaded on use.
-import { ChevronDown, Plus } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, Plus } from "lucide-react";
 import type { ComponentProps } from "react";
 import type { ChatSection, ProjectRef } from "../../../shared/contracts";
 import { ContextMenuItem, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuSub, toast, Truncate } from "../../ui";
@@ -14,10 +14,12 @@ interface LabelProps extends Omit<ComponentProps<"button">, "children"> {
   readonly line: Extract<SectionLine<unknown>, { t: "section" }>;
   /** A chat dragged over the section would join it if let go. */
   readonly taking: boolean;
+  /** Held by its label over another section: let go, it goes below that one (down) or above it (up), named here. */
+  readonly into?: { readonly way: "up" | "down"; readonly name: string } | undefined;
 }
 
 /** A section's label, a button that folds it. The menu's trigger props go on it. */
-export function SectionLabel({ line, taking, ...rest }: LabelProps) {
+export function SectionLabel({ line, taking, into, ...rest }: LabelProps) {
   const { section, folded, count, dot } = line;
   return (
     <button
@@ -38,7 +40,13 @@ export function SectionLabel({ line, taking, ...rest }: LabelProps) {
           {count}
         </span>
       ) : null}
-      {folded && dot !== undefined ? <span className={s.dot} data-section-dot="" aria-hidden /> : null}
+      {folded && dot !== undefined && into === undefined ? <span className={s.dot} data-section-dot="" aria-hidden /> : null}
+      {into === undefined ? null : (
+        <span className={s.into} data-section-into={into.way}>
+          {into.way === "down" ? <ArrowDown aria-hidden /> : <ArrowUp aria-hidden />}
+          <span>{into.name}</span>
+        </span>
+      )}
     </button>
   );
 }
