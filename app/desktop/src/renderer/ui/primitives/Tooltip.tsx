@@ -32,13 +32,15 @@ export interface TooltipProps {
   /** Controlled open state; Truncate uses it to show only when the text is cut. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** How long the pointer rests before it shows, when not the app's usual: a field of small marks names each at once. */
+  delay?: number;
 }
 
 /**
  * A plain-text hint. The trigger must be a single focusable element (or forward its ref); one that only holds what
  * takes focus shows the hint while focus is inside it.
  */
-export function Tooltip({ content, children, side = "top", align = "center", offset = 0, gap = 6, prose = false, open, onOpenChange }: TooltipProps) {
+export function Tooltip({ content, children, side = "top", align = "center", offset = 0, gap = 6, prose = false, open, onOpenChange, delay }: TooltipProps) {
   const [own, setOwn] = useState(false);
   const provided = useContext(Provided);
   if (content == null || content === "") return <>{children}</>;
@@ -48,7 +50,7 @@ export function Tooltip({ content, children, side = "top", align = "center", off
     onOpenChange?.(next);
   };
   const tip = (
-    <T.Root open={shown} onOpenChange={change} disableHoverableContent={prose}>
+    <T.Root open={shown} onOpenChange={change} disableHoverableContent={prose} {...(delay === undefined ? {} : { delayDuration: delay })}>
       <T.Trigger asChild>{children}</T.Trigger>
       {/* Gone the moment it closes. Left to Radix, a closed tooltip stays until its fade reports an end, and when the
           fade's start went unseen (a press, or reduced motion's 0 ms fade) that end never comes. */}
