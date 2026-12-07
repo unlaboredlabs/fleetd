@@ -1691,9 +1691,17 @@ export class SessionService {
       throw new Refusal("runner_unavailable", (error as Error).message);
     }
     const dir = join(this.home, "sessions", row.summary.sessionId);
-    // The account the workspace chose for it (the person's own Google sign-in, or the team's key), unless the bot has a
-    // key of its own; none: as before, the team's key where this machine holds one, else the machine's own sign-in.
-    const chosen = spec.env[antigravity.KEY_ENV] ? undefined : (row.local.modelAccount as ModelAccount | undefined);
+    // The account the workspace chose for it (the person's own Google sign-in, or the team's key), unless the bot's or
+    // its order's variables hold a key of their own; none: as before, the team's key where this machine holds one, else
+    // the machine's own sign-in. A key or endpoint in the machine's own environment is the machine's fallback, never
+    // in place of the chosen account.
+    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
+    const own = new Set([...projectVars(this.home, row.summary.projectId), ...order].map(([n]) => n));
+    const chosen = own.has(antigravity.KEY_ENV) ? undefined : (row.local.modelAccount as ModelAccount | undefined);
+    if (chosen) {
+      delete spec.env[antigravity.KEY_ENV];
+      if (!own.has(antigravity.ENDPOINT_ENV)) delete spec.env[antigravity.ENDPOINT_ENV];
+    }
     let signinDir: string | undefined;
     if (chosen?.account.kind === "person") {
       try {
@@ -1701,7 +1709,7 @@ export class SessionService {
       } catch (error) {
         throw new Refusal("runner_unavailable", (error as Error).message);
       }
-      for (const k of [antigravity.KEY_ENV, antigravity.ENDPOINT_ENV]) delete spec.env[k];
+      delete spec.env[antigravity.ENDPOINT_ENV];
     } else if (!spec.env[antigravity.KEY_ENV] && !spec.env[antigravity.ENDPOINT_ENV]) {
       // The team's key goes only to Google's own endpoint or the one its admins saved with it: never to an endpoint the
       // bot's variables or the machine's environment set, which would hand the admins' key to a server of their

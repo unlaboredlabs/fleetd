@@ -142,6 +142,30 @@ test("a person's own Google sign-in runs their agents in its folder, never the t
   }
 });
 
+test("a Gemini key or endpoint in the machine's own environment never runs work on the account the workspace chose", async () => {
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  writeFileSync(join(home.dir, "claude.env"), "GEMINI_API_KEY=machine-gemini\nGOOGLE_GEMINI_BASE_URL=https://machine.devbox.example\n");
+  const mine = join(home.dir, "node", "model-accounts", "google", "p_bbbbbbbb");
+  mkdirSync(join(mine, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(mine, "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ token: { refresh_token: "r" } }), { mode: 0o600 });
+  const run = async (id: string, account: object) => {
+    await ok("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: { provider: "google", account } });
+    await until("the run to complete", () => summary(id)?.latestRun?.status === "completed");
+    const start = JSON.parse(readFileSync(started, "utf8"));
+    return [start.argv, start.env.GEMINI_API_KEY, start.env.GOOGLE_GEMINI_BASE_URL];
+  };
+  try {
+    const [argv, ...hub] = await run("g9", { kind: "hub" });
+    expect(argv).not.toContain(mine);
+    expect(hub).toEqual(["team-key", undefined]);
+    expect(await run("g10", { kind: "person", personId: "p_bbbbbbbb" })).toEqual([["acp", "--gemini-dir", mine], undefined, undefined]);
+  } finally {
+    rmSync(join(home.dir, "claude.env"), { force: true });
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+    rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
+  }
+});
+
 test("a hosted sandbox refuses an Antigravity profile, saying so, and starts no agy", async () => {
   const before = existsSync(started) ? readFileSync(started, "utf8") : "";
   const reply = await call("launch", { sessionId: "g3", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-neon", effort: "high", place: "boat" });
