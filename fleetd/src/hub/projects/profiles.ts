@@ -48,14 +48,28 @@ export const ANTIGRAVITY_MODELS: [string, string][] = [
 ];
 const antigravityModels = (): ProfileModel[] => ANTIGRAVITY_MODELS.map(([id, name]) => ({ id, displayName: name, fast: false }) as ProfileModel);
 
+/** OpenAI's models: a profile on one runs its agents on `fx acp` (node/runner/fx.ts), on its person's ChatGPT
+ * subscription or the workspace's OpenAI key. Any other model fx offers runs too, named `openai/<model>`. */
+export const OPENAI_MODELS: [string, string][] = [
+  ["gpt-6.2-sol", "GPT-6.2 Sol (OpenAI)"],
+  ["gpt-6.2-astra", "GPT-6.2 Astra (OpenAI)"],
+  ["gpt-6.1-sol", "GPT-6.1 Sol (OpenAI)"],
+  ["gpt-6.1-terra", "GPT-6.1 Terra (OpenAI)"],
+  ["gpt-6-sol", "GPT-6 Sol (OpenAI)"],
+  ["gpt-6-astra", "GPT-6 Astra (OpenAI)"],
+  ["gpt-6-luna", "GPT-6 Luna (OpenAI)"],
+  ["gpt-5.6-luna", "GPT-5.6 Luna (OpenAI)"],
+];
+const openaiModels = (): ProfileModel[] => OPENAI_MODELS.map(([id, name]) => ({ id, displayName: name, fast: false }) as ProfileModel);
+
 /**
  * How a chat line names what a lead runs on: a profile a person named, by its name; one of fleetd's own, named after
  * its effort (`high`, `medium`), by its model and effort ("Opus 5.5, medium effort"), as a name like "medium" says little.
  */
 export const runsOnLabel = (c: { profile: string; model?: string | undefined; effort?: string | undefined; fast?: boolean | undefined }): string => {
   if (!(EFFORTS as string[]).includes(c.profile)) return c.profile;
-  const known = [...BUILTIN_MODELS, ...ANTIGRAVITY_MODELS].find(([id]) => id === c.model)?.[1];
-  const model = known?.replace(/^Claude /u, "").replace(/ \(Antigravity\)$/u, "") ?? c.model ?? "its default model";
+  const known = [...BUILTIN_MODELS, ...ANTIGRAVITY_MODELS, ...OPENAI_MODELS].find(([id]) => id === c.model)?.[1];
+  const model = known?.replace(/^Claude /u, "").replace(/ \((Antigravity|OpenAI)\)$/u, "") ?? c.model ?? "its default model";
   return `${model}${c.effort === undefined ? "" : `, ${c.effort} effort`}${c.fast === true ? ", fast mode" : ""}`;
 };
 
@@ -347,10 +361,10 @@ const modelCaches = new WeakMap<Hub, ModelCache>();
 
 const builtinModels = (): Listed => [BUILTIN_MODELS.map(([id, name]) => ({ id, displayName: name, fast: hasFast(id) }) as ProfileModel), "builtin"];
 
-/** The models a profile may pick: Claude's (`claudeModels`), then Antigravity's. */
+/** The models a profile may pick: Claude's (`claudeModels`), then Antigravity's, then OpenAI's. */
 export async function models(hub: Hub): Promise<Listed> {
   const [claude, from] = await claudeModels(hub);
-  return [[...claude, ...antigravityModels()], from];
+  return [[...claude, ...antigravityModels(), ...openaiModels()], from];
 }
 
 /**
@@ -440,7 +454,7 @@ const unknown = (id: number) => new ToolError("not_found", `No profile has id ${
 async function checkModel(hub: Hub, model: string | undefined, kept: string | undefined, fast: boolean): Promise<void> {
   if (model !== undefined && model !== kept) {
     const [offered] = await models(hub);
-    if (!offered.some((m) => m.id === model) && !/^antigravity\/\S+$/.test(model)) {
+    if (!offered.some((m) => m.id === model) && !/^(antigravity|openai)\/\S+$/.test(model)) {
       throw new ToolError("invalid", `${model} is not among the models this workspace offers.`, `Pick one of: ${offered.map((m) => m.id).join(", ")}.`);
     }
   }

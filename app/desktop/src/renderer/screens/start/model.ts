@@ -4,11 +4,12 @@
 //
 //   1. Repo: what fleetd should work on. On the cloud one trip to GitHub (fleetd's App, its repositories chosen there),
 //      then a pick; "Start without a repo" is the quiet way past it.
-//   2. Model: what the agents think with, Claude or Antigravity (Google), side by side as equals, the one already
-//      connected picked. Claude is a subscription (its token, or on the cloud once paid its own sign-in) or an API key;
-//      Antigravity is a Google sign-in on the computer agents run on, or a Gemini API key. Each is tested before the step
-//      ticks, and ticks by itself where the machine's own CLI is already logged in. No trip to Settings. Claude runs
-//      only inside Claude Code, Antigravity only in its own CLI; the bot's lead and agents run on the picked one's
+//   2. Model: what the agents think with, Claude, Antigravity (Google) or OpenAI, side by side as equals, the one
+//      already connected picked. Claude is a subscription (its token, or on the cloud once paid its own sign-in) or an
+//      API key; Antigravity is a Google sign-in on the computer agents run on, or a Gemini API key; OpenAI is the
+//      person's own ChatGPT sign-in or the workspace's OpenAI key. Each is tested before the step ticks, and ticks by
+//      itself where the machine's own CLI is already logged in. No trip to Settings. Claude runs only inside Claude
+//      Code, Antigravity only in its own CLI, OpenAI only in fx.sh; the bot's lead and agents run on the picked one's
 //      profile (Settings › Providers).
 //   3. Start: what happens next, in one line (the lead reads the repo and replies with what it would do first), who
 //      merges its PRs (You, and how to switch), and where it runs. On the cloud that is fleetd's computers on a plan,
@@ -22,8 +23,9 @@
 // The real dependencies (fleetd-cloud: accounts, github, billing, machines):
 //   - a workspace: made at the first sign-in, named from the person; a teammate joins one by its invite;
 //   - a repo: the person's own GitHub connection through fleetd's App and the App on the repos (D517);
-//   - a model: Claude (the workspace's API key, a person's subscription, or a computer's login) or Antigravity (a
-//     computer's Google sign-in, or the workspace's Gemini key);
+//   - a model: Claude (the workspace's API key, a person's subscription, or a computer's login), Antigravity (a
+//     computer's Google sign-in, or the workspace's Gemini key) or OpenAI (the workspace's key, or the owner's ChatGPT
+//     sign-in, which leads run on when there is no key);
 //   - where agents run (D558): fleetd's computers on a plan or credits (no trial, no grant), or a computer of their own.
 // Pure, so every state is unit-tested.
 import type { Profile } from "../../../shared/contracts";
@@ -126,17 +128,22 @@ export type GoogleStep =
   /** Google reaches the agents: what on, in a few words. */
   | { readonly at: "done"; readonly what: string };
 
-export type ModelProvider = "claude" | "google";
+/** OpenAI, through fx.sh: the person's own ChatGPT sign-in (on a computer agents run on), or the workspace's OpenAI key.
+ * The same shape as Google's. */
+export type OpenaiStep = GoogleStep;
+
+export type ModelProvider = "claude" | "google" | "openai";
 
 /** What each provider is called on Get started. */
-export const PROVIDER_NAMES: Record<ModelProvider, string> = { claude: "Claude", google: "Antigravity" };
+export const PROVIDER_NAMES: Record<ModelProvider, string> = { claude: "Claude", google: "Antigravity", openai: "OpenAI" };
 
-/** Step 2: the model the agents think with, Claude or Antigravity, each with its own way in. */
+/** Step 2: the model the agents think with, Claude, Antigravity or OpenAI, each with its own way in. */
 export interface ModelStep {
   /** The provider on show and used: picked by the person, else the one already connected, else Claude. */
   readonly picked: ModelProvider;
   readonly claude: ClaudeStep;
   readonly google: GoogleStep;
+  readonly openai: OpenaiStep;
   /** Opened again with Change after it ticked: it ticks again once a provider is used. */
   readonly open?: true;
   /** On the cloud before paying: the sign-in comes after Start's checkout, and Start is open meanwhile. */
@@ -144,7 +151,7 @@ export interface ModelStep {
 }
 
 /** The picked provider's own step. */
-export const pickedStep = (m: ModelStep): ClaudeStep | GoogleStep => (m.picked === "claude" ? m.claude : m.google);
+export const pickedStep = (m: ModelStep): ClaudeStep | GoogleStep => m[m.picked];
 
 /** Whether the step ticked: the picked provider reaches the agents (and the step wasn't opened again). */
 export const modelDone = (m: ModelStep): boolean => m.open !== true && pickedStep(m).at === "done";
@@ -159,11 +166,16 @@ export const modelWhat = (m: ModelStep): string => {
  * The provider shown first: the one connected when only one is, else the one the workspace's default profile runs on,
  * so Start changes nothing a person set; Claude only while the profiles aren't in yet.
  */
-export const defaultProvider = (claudeDone: boolean, googleDone: boolean, runsOn: ModelProvider | undefined): ModelProvider =>
-  googleDone && !claudeDone ? "google" : claudeDone && !googleDone ? "claude" : (runsOn ?? "claude");
+export const defaultProvider = (done: Readonly<Record<ModelProvider, boolean>>, runsOn: ModelProvider | undefined): ModelProvider => {
+  const connected = (Object.keys(done) as ModelProvider[]).filter((p) => done[p]);
+  return connected.length === 1 && connected[0] !== undefined ? connected[0] : (runsOn ?? "claude");
+};
 
-/** The provider a model runs on: Antigravity for Google's, Claude for the rest. */
-export const providerOfModel = (model: string): ModelProvider => (providerOf(model).id === "google" ? "google" : "claude");
+/** The provider a model runs on: Antigravity for Google's, OpenAI for OpenAI's, Claude for the rest. */
+export const providerOfModel = (model: string): ModelProvider => {
+  const id = providerOf(model).id;
+  return id === "google" ? "google" : id === "openai" ? "openai" : "claude";
+};
 
 /** The workspace's default profile's provider; undefined while there is none. */
 export const runsOnOf = (profiles: readonly Profile[] | undefined): ModelProvider | undefined => {
@@ -213,7 +225,7 @@ export const profilePlan = (profiles: readonly Profile[], models: readonly { rea
   if (have !== undefined) return workspace ? { kind: "use", id: have.id } : { kind: "bot", name: have.name };
   const offered = models.find((m) => providerOfModel(m.id) === provider);
   if (offered === undefined) return null;
-  return { kind: "make", name: profileNameFor(provider === "google" ? "antigravity" : "claude", profiles), model: offered.id, forBot: !workspace };
+  return { kind: "make", name: profileNameFor(provider === "google" ? "antigravity" : provider, profiles), model: offered.id, forBot: !workspace };
 };
 
 /** The facts of Google's step (state.ts reads them from antigravity_status and the page's own calls). */
@@ -452,9 +464,11 @@ export const goesHome = (view: StartView | null, again: boolean): boolean => !ag
 /** Whether a secret is being saved or a sign-in checked in the model step. */
 const modelBusy = (m: ModelStep): boolean => {
   const c = m.claude;
-  const g = m.google;
   const signing = (s: SignIn | undefined) => s?.login === "checking" || s?.login === "starting";
-  if (m.picked === "google") return g.at === "open" && (g.key?.busy === true || signing(g.signIn));
+  if (m.picked !== "claude") {
+    const g = m[m.picked];
+    return g.at === "open" && (g.key?.busy === true || signing(g.signIn));
+  }
   if (c.at === "login") return c.login === "checking" || c.key?.busy === true;
   return (c.at === "account" || c.at === "key") && (c.key?.busy === true || (c.at === "account" && (c.token?.busy === true || signing(c.signIn))));
 };

@@ -33,7 +33,6 @@ const signin = () => import("../main/cloud/signin");
 const github = () => import("../main/cloud/github");
 import { externalUrl } from "../main/external";
 import type { Transport } from "../main/hub/link";
-import { submitClaudeAccount, submitMcpOauthClient, submitMcpServer, submitOnePassword, submitProjectEnv, submitSandboxKey, submitSecret, submitBrowserProxy } from "../main/secret";
 import { sessionHash } from "../shared/sessionHash";
 import { ErrorReports, reportOf, routeHub } from "../shared/errorReport";
 import { saveVaultItem, unlockVault } from "../main/vault";
@@ -43,6 +42,8 @@ import { toHash } from "../renderer/screens/shell/routes";
 import { WebHub } from "./hub";
 import { clearEnded, markEnded } from "./ended";
 import { readSession, teamHubId, teamHubIds, teamPath, webCall, WEB_HEADER, type Fetch, type WebSession, type WebTeam } from "./session";
+
+const secrets = () => import("../main/secret");
 
 /** The address's word, after Delete account, that the welcome page says the account is deleted. */
 export const DELETED_PARAM = "deleted";
@@ -275,15 +276,16 @@ export const createWebShell = (session: WebSession, deps: WebDeps): { readonly a
       if (url === null) throw new Error("fleetd cloud answered with no address to show the report at.");
       return { url, key };
     },
+    // Loaded on the first secret, as libsodium is: the sign-in page never needs them.
     secret: {
-      submit: (hub, request) => submitSecret(request, call(hub)),
-      projectEnv: (hub, request) => submitProjectEnv(request, call(hub)),
-      mcpServer: (hub, request) => submitMcpServer(request, call(hub)),
-      sandboxKey: (hub, request) => submitSandboxKey(request, call(hub)),
-      browserProxy: (hub, request) => submitBrowserProxy(request, call(hub)),
-      mcpOauthClient: (hub, request) => submitMcpOauthClient(request, call(hub)),
-      claudeAccount: (hub, request) => submitClaudeAccount(request, call(hub)),
-      onePassword: (hub, request) => submitOnePassword(request, call(hub)),
+      submit: (hub, request) => secrets().then((s) => s.submitSecret(request, call(hub))),
+      projectEnv: (hub, request) => secrets().then((s) => s.submitProjectEnv(request, call(hub))),
+      mcpServer: (hub, request) => secrets().then((s) => s.submitMcpServer(request, call(hub))),
+      sandboxKey: (hub, request) => secrets().then((s) => s.submitSandboxKey(request, call(hub))),
+      browserProxy: (hub, request) => secrets().then((s) => s.submitBrowserProxy(request, call(hub))),
+      mcpOauthClient: (hub, request) => secrets().then((s) => s.submitMcpOauthClient(request, call(hub))),
+      claudeAccount: (hub, request) => secrets().then((s) => s.submitClaudeAccount(request, call(hub))),
+      onePassword: (hub, request) => secrets().then((s) => s.submitOnePassword(request, call(hub))),
     },
     vault: {
       save: (hub, request) => saveVaultItem(request, call(hub)),

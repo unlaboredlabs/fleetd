@@ -90,7 +90,7 @@ export function SettingsScreen() {
   );
 }
 
-/** The accounts your own work runs on: your Claude and Google Antigravity accounts, your GitHub and your 1Password. Nobody else's work uses them. */
+/** The accounts your own work runs on: your Claude, Google Antigravity and OpenAI accounts, your GitHub and your 1Password. Nobody else's work uses them. */
 function YourAccounts() {
   return (
     <div className={s.scroll} data-screen="settings.accounts">
@@ -99,6 +99,7 @@ function YourAccounts() {
         <SettingsSection>
           <ClaudeSettings />
           <ModelAccountSettings provider="google" reveal="model.google" />
+          <ModelAccountSettings provider="openai" reveal="model.openai" />
           <GithubSettings />
           <OnePasswordSettings />
         </SettingsSection>

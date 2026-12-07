@@ -13,6 +13,8 @@ import { latestRun } from "../executor/sessions.ts";
 import { link } from "../link/server.ts";
 import { CAP_LAUNCH_AHEAD } from "../../shared/node_link.ts";
 import { accounts } from "../claude_accounts/tools.ts";
+import { accountFromKey } from "../claude_accounts/setup.ts";
+import { providerFor, providerOf } from "../model_accounts/providers.ts";
 import { executors } from "../executor/index.ts";
 import { executorHooks } from "../executor/hooks.ts";
 import { start as promptsStart } from "../prompts/tools.ts";
@@ -28,7 +30,7 @@ import { wakes } from "../wakes/index.ts";
 import { registerLeadCalls as leadCallsOfLeads } from "./calls.ts";
 import { backLine, skippedLine } from "../../node/mcp_reach.ts";
 import type { McpStartChange } from "../../shared/sessions.ts";
-import { DECLINED_LINE, end, notStartedLine, signedOutLine } from "./cut_off.ts";
+import { DECLINED_LINE, end, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
 import { leadWiring } from "./ports.ts";
 import type { StoredLead } from "./stored.ts";
@@ -260,6 +262,21 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
     // (./signed_in.ts). No wake, which would be refused the same way.
     if (found.end.kind === "signed_out") {
       const thread = area.records.leadGet(found.project)?.threadId;
+      // Another provider's account (`openai:hub`): its node's words and where that one is set up again, never Claude's.
+      const other = /^([a-z]+):(.+)$/.exec((thread ? accounts(hub).threadAccountKey(found.project.machineId, thread) : undefined) ?? "");
+      const provider = other ? providerFor(other[1]) : undefined;
+      const theirs = other ? accountFromKey(other[2] ?? "") : undefined;
+      if (provider && theirs) {
+        chat(hub).add(found.project, { author: "system", text: modelSignedOutLine(provider.words, theirs, found.end.why, found.project.machineId), source: `lead_auth:${found.end.runId ?? e.seq}` });
+        return;
+      }
+      // Another provider on the machine's own sign-in: its words too.
+      const model = thread ? store(hub).threadGet({ machineId: found.project.machineId, threadId: thread })?.thread.model : undefined;
+      const off = providerOf(model);
+      if (off) {
+        chat(hub).add(found.project, { author: "system", text: machineSignedOutLine(off.title, found.end.why), source: `lead_auth:${found.end.runId ?? e.seq}` });
+        return;
+      }
       const account = thread ? accounts(hub).threadAccount(found.project.machineId, thread) : undefined;
       const loginFile = account ? undefined : executors(hub).cachedRunner(found.project.machineId)?.loginFile;
       chat(hub).add(found.project, { author: "system", text: signedOutLine(account, found.project.machineId, loginFile), source: `lead_auth:${found.end.runId ?? e.seq}` });

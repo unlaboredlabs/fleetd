@@ -11,7 +11,7 @@ export const PROFILES: JsonObject[] = [
   { id: 3, name: "quick", note: "Small, clear fixes where speed matters.", model: "claude-opus-5-5", effort: "low", fast: true, default: false, updatedAt: PROFILE_AT },
 ];
 
-/** fleetd's own model list, as a hub without an API key answers: Claude's, then Google Antigravity's. */
+/** fleetd's own model list, as a hub without an API key answers: Claude's, then Google Antigravity's and OpenAI's. */
 const MODELS: JsonObject[] = [
   ["claude-opus-5-5", "Claude Opus 5.5", true],
   ["claude-fable-5-1", "Claude Fable 5.1", false],
@@ -25,6 +25,9 @@ const MODELS: JsonObject[] = [
   ["gemini-4-argon", "Gemini 4 Argon (Antigravity)", false],
   ["gemini-4-hydrogen", "Gemini 4 Hydrogen (Antigravity)", false],
   ["gemini-3.8-flash", "Gemini 3.8 Flash (Antigravity)", false],
+  ["gpt-6.2-sol", "GPT-6.2 Sol (OpenAI)", false],
+  ["gpt-6.2-astra", "GPT-6.2 Astra (OpenAI)", false],
+  ["gpt-6-luna", "GPT-6 Luna (OpenAI)", false],
 ].map(([id, displayName, fast]) => ({ id, displayName, fast }) as JsonObject);
 
 export const profilesList = (allowed?: string[]): JsonObject => ({

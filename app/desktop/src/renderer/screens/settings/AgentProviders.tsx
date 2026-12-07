@@ -4,7 +4,8 @@
 // one whose provider isn't connected says it can't be used until it is. The models a provider offers
 // show only in a profile's editor, its Model picker. A row opens its setup under it: Anthropic's is the hub's Claude API key (admin/Claude.tsx, the only
 // place it is set: the setup guide's Claude step holds these same controls, and a link to them opens this row); Google's is a sign-in on each machine agents run on (GoogleSignIn.tsx), the team's
-// Gemini API key, and the bots whose Vault holds a key of their own, which wins there. A link to Google's setup (a model
+// Gemini API key, and the bots whose Vault holds a key of their own, which wins there; OpenAI's is the workspace's
+// OpenAI key (OpenAiKey.tsx) and the bots with their own, each person's ChatGPT subscription being their own row. A link to Google's setup (a model
 // picker's Sign in with Google, a search) lands with Google's row open. Every row reads the same way: a provider fleetd
 // adds is one more entry in AGENT_PROVIDERS and its setup here.
 import { Fragment, useState, type ReactNode } from "react";
@@ -15,6 +16,7 @@ import { Button } from "../../ui";
 import { ClaudeAdmin } from "../admin/Claude";
 import { AntigravityRow, GeminiKeyRow, useGoogle, useMachineName } from "./GoogleSignIn";
 import { errorText, useLive } from "./hub";
+import { OpenaiKeyRow, openaiWords, useOpenai } from "./OpenAiKey";
 import { AddButton, GroupNote, PageHead, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects, type Mark } from "./parts";
 import { ProviderProfiles, type Editing } from "./Profiles";
 import { useWanted } from "./reveal";
@@ -59,6 +61,7 @@ export function ProvidersPage({ me }: { me: Person | undefined }) {
   const projects = useProjects();
   const connected = googleConnected(google.status);
   const unsigned = google.machines.filter((m) => m.signedIn === undefined);
+  const openai = useOpenai();
 
   const views: Record<AgentProviderId, RowView> = {
     anthropic: {
@@ -85,11 +88,25 @@ export function ProvidersPage({ me }: { me: Person | undefined }) {
             ),
           }),
     },
+    // A person's own ChatGPT subscription is theirs to connect, so OpenAI is never off: it waits on the key or a sign-in.
+    openai: { words: openaiWords(openai) ?? "Subscriptions", mark: "ready" },
   };
 
   const setup = (id: AgentProviderId): ReactNode =>
     id === "anthropic" ? (
       <ClaudeAdmin me={me} />
+    ) : id === "openai" ? (
+      <SettingsSection title="OpenAI" reveal="hub.providers.openai" data={{ "data-provider-setup": "openai" }}>
+        <OpenaiKeyRow status={openai} />
+        {openai === undefined || openai.keyIn.length === 0 ? null : (
+          <SettingsRow
+            title="Bots with their own key"
+            hint="Their agents on OpenAI run on the OPENAI_API_KEY in the bot's Vault instead of the workspace's."
+            line={openai.keyIn.map((r) => projects?.find((p) => p.machineId === r.machineId && p.projectId === r.projectId)?.title ?? r.projectId).join(", ")}
+            data={{ "data-row": "openai-bots" }}
+          />
+        )}
+      </SettingsSection>
     ) : (
       <SettingsSection title="Google" reveal="hub.providers.google" data={{ "data-provider-setup": "google" }}>
         {google.machines.map((m) => (
