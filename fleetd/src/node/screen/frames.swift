@@ -10,6 +10,21 @@
 //                                            changed last (the lit one)
 //   fleetd-frames screen                     the Mac's main display through ScreenCaptureKit, which sends a frame only
 //                                            when something on it changed
+//   fleetd-frames phone <udid> [<name>]      a real iPhone's screen over its USB cable, as QuickTime shows it: iOS
+//                                            devices' screen-capture devices (CoreMediaIO's, hidden until a process
+//                                            asks for them) through AVFoundation, which sends a frame as the screen
+//                                            changes (none while it is still); the one whose id is the UDID, else the
+//                                            one named `name`, else the only one there. It ends when the phone's screen
+//                                            goes (unplugged), or if none comes within PHONE_WAIT seconds
+//   fleetd-frames camera [ask]               whether macOS lets the phone's capture use the camera: `authorized`,
+//                                            `denied`, `restricted` or `undetermined` on stdout (`ask`: asks first,
+//                                            macOS's prompt at the Mac, and says the answer)
+//
+// macOS counts an iPhone's screen as a camera: its capture needs the Camera permission, which the node can't hold (its
+// hardened runtime has no camera entitlement and it has no Info.plist to say why it asks). So `phone` and `camera` run
+// the helper as its own responsible process (it starts itself again, disclaimed), asking under its own name with the
+// reason in the Info.plist built into it (mac_frames.ts ensureHelper). macOS keys that grant to the helper's build: a
+// new build of it asks again.
 //
 // Each frame on stdout: a 28-byte header, little-endian: kind (u8: 1 JPEG, 2 H.264 access unit, Annex B, 3 a word
 // from the helper in UTF-8), key (u8: 1 for a keyframe or a JPEG), 2 bytes unused, the screen's own size (u32 width,
@@ -33,12 +48,17 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import AVFoundation
+import CoreMediaIO
 import ImageIO
 import IOSurface
 import ScreenCaptureKit
 import VideoToolbox
 import XPC
 
+/// The helper started again as its own responsible process (disclaimForCamera), while this one waits for it.
+var disclaimed: pid_t = 0
+disclaimForCamera()
 setvbuf(stdout, nil, _IOFBF, 1 << 20)
 
 func fail(_ why: String) -> Never {
@@ -96,7 +116,10 @@ let wants = Wants()
 var onCommand: () -> Void = {}
 /// A person's input (`touch`, `keyboard`, `button`), on the thread that reads stdin, so it goes in the order it came.
 var onInput: (_ words: [Substring]) -> Void = { _ in }
-Thread.detachNewThread {
+if CommandLine.arguments.dropFirst().first != "camera" {
+  Thread.detachNewThread { readCommands() }
+}
+func readCommands() {
   while let line = readLine() {
     let trimmed = line.trimmingCharacters(in: .whitespaces)
     let words = trimmed.split(separator: " ")
@@ -696,6 +719,169 @@ final class Display: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 }
 
+// MARK: a real iPhone on its cable
+
+/// `phone` and `camera` start the helper again as its own responsible process, so macOS asks for the Camera permission
+/// in its name and keeps the answer for it, not for the node (the file's header says why). This process passes a
+/// SIGTERM on, waits, and exits as the other does; it never reads stdin or writes stdout, which the other has.
+func disclaimForCamera() {
+  let argv = CommandLine.arguments
+  guard argv.count > 1, ["phone", "camera"].contains(argv[1]), getenv("FLEETD_FRAMES_DISCLAIMED") == nil else { return }
+  typealias Disclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+  // Not in the SDK's headers; libSystem has had it since macOS 10.14 (Chromium and LLDB disclaim their children so).
+  guard let sym = dlsym(dlopen(nil, RTLD_NOW), "responsibility_spawnattrs_setdisclaim") else { return }
+  var attr: posix_spawnattr_t?
+  posix_spawnattr_init(&attr)
+  defer { posix_spawnattr_destroy(&attr) }
+  guard unsafeBitCast(sym, to: Disclaim.self)(&attr, 1) == 0 else { return }
+  setenv("FLEETD_FRAMES_DISCLAIMED", "1", 1)
+  let cargs: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
+  defer { cargs.forEach { free($0) } }
+  var pid: pid_t = 0
+  // Spawned with this one's stdin, stdout and stderr.
+  guard posix_spawn(&pid, Bundle.main.executablePath ?? argv[0], nil, &attr, cargs, environ) == 0 else {
+    unsetenv("FLEETD_FRAMES_DISCLAIMED")
+    return
+  }
+  disclaimed = pid
+  signal(SIGTERM) { _ in if disclaimed > 0 { kill(disclaimed, SIGTERM) } }
+  var status: Int32 = 0
+  while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+  // Exited: its code; killed: 128 and its signal, as a shell says it.
+  exit(status & 0x7f == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f))
+}
+
+/// How long the phone's screen may take to show as a capture device: an iPhone comes back on USB as one a few seconds
+/// after a process first asks for screen-capture devices.
+let PHONE_WAIT = 12.0
+/// How long the phone's capture waits for the person's answer to macOS's Camera prompt before it ends (the node shows
+/// screenshots meanwhile; the prompt stays up at the Mac, and the next capture finds the answer).
+let CAMERA_WAIT = 3.0
+
+/// Lets this process see iOS devices' screens as capture devices, as QuickTime does.
+func allowScreenCaptureDevices() {
+  var prop = CMIOObjectPropertyAddress(
+    mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyAllowScreenCaptureDevices),
+    mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+    mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain))
+  var allow: UInt32 = 1
+  let set = CMIOObjectSetPropertyData(CMIOObjectID(kCMIOObjectSystemObject), &prop, 0, nil, UInt32(MemoryLayout<UInt32>.size), &allow)
+  if set != 0 { fail("macOS didn't show iOS devices' screens as capture devices (\(set))") }
+}
+
+func cameraWord(_ status: AVAuthorizationStatus) -> String {
+  switch status {
+  case .authorized: return "authorized"
+  case .denied: return "denied"
+  case .restricted: return "restricted"
+  default: return "undetermined"
+  }
+}
+
+/// The Camera permission, asked for where nobody has answered yet (macOS's prompt, at the Mac), waiting `seconds` at
+/// most for the answer.
+func askCamera(seconds: Double) -> AVAuthorizationStatus {
+  if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+    let answered = DispatchSemaphore(value: 0)
+    AVCaptureDevice.requestAccess(for: .video) { _ in answered.signal() }
+    _ = answered.wait(timeout: .now() + seconds)
+  }
+  return AVCaptureDevice.authorizationStatus(for: .video)
+}
+
+/// An id's hex digits alone, lowercased: a UDID with its dash or without.
+func bareId(_ id: String) -> String { String(id.lowercased().filter(\.isHexDigit)) }
+
+/// The phone's screen among the capture devices there are: the one whose id is its UDID, else the one with its name,
+/// else the only one (macOS may give an iPhone's screen an id of its own).
+func phoneDevice(udid: String, name: String?) -> AVCaptureDevice? {
+  let all = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .muxed, position: .unspecified).devices
+  if let d = all.first(where: { bareId($0.uniqueID) == bareId(udid) }) { return d }
+  if let name, let d = all.first(where: { $0.localizedName == name }) { return d }
+  return all.count == 1 ? all[0] : nil
+}
+
+/// An iPhone's screen, captured: each frame as it comes (iOS sends one as the screen changes, none while it is still),
+/// at its own size and the way its UI is turned.
+final class Phone: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+  private let session = AVCaptureSession()
+  private let device: AVCaptureDevice
+  private let lock = NSLock()
+  private var _last: CVPixelBuffer?
+  private var lastTold = ""
+
+  init(device: AVCaptureDevice) { self.device = device }
+
+  /// The newest frame: a still asked for on a screen that isn't changing sends it again.
+  var last: CVPixelBuffer? { lock.lock(); defer { lock.unlock() }; return _last }
+
+  func start() {
+    let input: AVCaptureDeviceInput
+    do { input = try AVCaptureDeviceInput(device: device) } catch { fail("the iPhone's screen can't be captured: \(error.localizedDescription)") }
+    let output = AVCaptureVideoDataOutput()
+    // The encoder's own format: VideoToolbox scales it without a conversion.
+    output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+    output.alwaysDiscardsLateVideoFrames = true
+    output.setSampleBufferDelegate(self, queue: DispatchQueue(label: "frames"))
+    session.beginConfiguration()
+    guard session.canAddInput(input) else { fail("the iPhone's screen is captured by another app") }
+    session.addInput(input)
+    guard session.canAddOutput(output) else { fail("the iPhone's screen gives no frames here") }
+    session.addOutput(output)
+    session.commitConfiguration()
+    let center = NotificationCenter.default
+    center.addObserver(forName: .AVCaptureSessionRuntimeError, object: session, queue: nil) { note in
+      let error = note.userInfo?[AVCaptureSessionErrorKey] as? Error
+      fail("the iPhone's screen capture stopped: \(error?.localizedDescription ?? "no reason given")")
+    }
+    center.addObserver(forName: .AVCaptureDeviceWasDisconnected, object: device, queue: nil) { _ in
+      fail("the iPhone's screen went: it was unplugged, or its cable stopped")
+    }
+    session.startRunning()
+  }
+
+  func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+    guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
+    let screen = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
+    // The picture comes the way the phone's UI is turned: wider than tall is landscape (which way, it doesn't say).
+    let told = "display - \(screen.0 > screen.1 ? 3 : 1) \(screen.0) \(screen.1)"
+    if told != lastTold { lastTold = told; tell(told) }
+    lock.lock(); _last = pixels; lock.unlock()
+    if !send(pixels, screen: screen) { later(pixels) }
+  }
+
+  /// A frame that wasn't due goes when it is, unless a newer one came meanwhile: the screen's last change always shows.
+  func later(_ pixels: CVPixelBuffer) {
+    DispatchQueue.global().asyncAfter(deadline: .now() + untilDue()) {
+      guard self.last === pixels else { return }
+      if !send(pixels, screen: (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))) { self.later(pixels) }
+    }
+  }
+}
+
+func phone(udid: String, name: String?) -> Never {
+  allowScreenCaptureDevices()
+  let until = Date().addingTimeInterval(PHONE_WAIT)
+  var device = phoneDevice(udid: udid, name: name)
+  while device == nil && Date() < until {
+    Thread.sleep(forTimeInterval: 0.25)
+    device = phoneDevice(udid: udid, name: name)
+  }
+  guard let device else { fail("no iPhone screen on a cable: the phone isn't plugged in, isn't trusted yet, or is on Wi-Fi only") }
+  switch askCamera(seconds: CAMERA_WAIT) {
+  case .authorized: break
+  case .notDetermined: fail("waiting for the Camera permission: press Allow in macOS's prompt at the Mac")
+  default: fail("macOS doesn't let fleetd capture the iPhone's screen: turn on fleetd-frames in System Settings › Privacy & Security › Camera")
+  }
+  let captured = Phone(device: device)
+  onCommand = {
+    guard wants.stillWaiting, let p = captured.last else { return }
+    DispatchQueue.global().async { send(p, screen: (CVPixelBufferGetWidth(p), CVPixelBufferGetHeight(p)), changed: false) }
+  }
+  captured.start()
+  dispatchMain()
+}
+
 let args = CommandLine.arguments
 switch args.count > 1 ? args[1] : "" {
 case "sim" where args.count == 4:
@@ -709,6 +895,12 @@ case "screen":
   }
   display.start()
   dispatchMain()
+case "phone" where args.count == 3 || args.count == 4:
+  phone(udid: args[2], name: args.count == 4 ? args[3] : nil)
+case "camera" where args.count == 2 || (args.count == 3 && args[2] == "ask"):
+  print(cameraWord(args.count == 3 ? askCamera(seconds: 120) : AVCaptureDevice.authorizationStatus(for: .video)))
+  fflush(stdout)
+  exit(0)
 default:
-  fail("usage: fleetd-frames sim <device set> <udid> | fleetd-frames screen")
+  fail("usage: fleetd-frames sim <device set> <udid> | fleetd-frames screen | fleetd-frames phone <udid> [<name>] | fleetd-frames camera [ask]")
 }

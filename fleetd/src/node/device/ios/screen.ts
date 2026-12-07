@@ -105,7 +105,7 @@ export class Shooter {
 
   /** Whether the stream runs: someone watches, or the video keeps it. */
   private running(): boolean {
-    return this.wanted() || (this.live !== undefined && this.liveFailed === undefined && this.kept.keep());
+    return this.wanted() || (this.streams() && this.kept.keep());
   }
 
   /** Watchers came or went, or the device's pose changed: the stream hears what it now makes. */
@@ -123,12 +123,26 @@ export class Shooter {
       return this.streaming?.still();
     }
     this.looping = true;
-    void (this.live && this.liveFailed === undefined ? this.stream(this.live) : this.loop()).finally(() => (this.looping = false));
+    void (this.streams() ? this.stream(this.live!) : this.loop()).finally(() => (this.looping = false));
   }
 
   stop(): void {
     this.stopped = true;
     this.streaming?.stop();
+  }
+
+  /** Whether the stream is to run rather than screenshots: there is one, and it hasn't failed (or may start again). */
+  private streams(): boolean {
+    return this.live !== undefined && this.liveFailed === undefined;
+  }
+
+  /** The stream, failed and screenshots since, may start again (a real iPhone back on its cable): it runs from now, as
+   * someone watches or the video keeps it, and the screenshots stop. Nothing while it runs. */
+  again(): void {
+    if (this.stopped || this.liveFailed === undefined) return;
+    this.liveFailed = undefined;
+    // A screenshot loop running sees it and hands over.
+    if (!this.looping && this.running()) this.run();
   }
 
   /** H.264 from now on (every watcher decodes it), or JPEG; with H.264, `kbps` (undefined: the links keep up) is its
@@ -142,7 +156,7 @@ export class Shooter {
 
   /** Whether straight input may still come: the stream runs, or starts, and its helper hasn't said either way. */
   directPending(): boolean {
-    if (this.stopped || !this.looping || !this.live || this.liveFailed !== undefined) return false;
+    if (this.stopped || !this.looping || !this.streams()) return false;
     return this.streaming === undefined || this.streaming.inputPending?.() === true;
   }
 
@@ -224,7 +238,7 @@ export class Shooter {
     let failing = false;
     // A watcher that comes back gets the screen at once, changed or not.
     this.last = undefined;
-    while (this.wanted() && !this.stopped) {
+    while (this.wanted() && !this.stopped && !this.streams()) {
       const began = performance.now();
       let gap = MIN_GAP;
       try {
@@ -245,6 +259,8 @@ export class Shooter {
       }
       await this.sleep(Math.max(gap - (performance.now() - began), 0));
     }
+    // The stream may start again (`again`): it takes over.
+    if (this.streams() && !this.stopped) return this.stream(this.live!);
   }
 }
 

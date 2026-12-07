@@ -1,0 +1,75 @@
+// A real iPhone's live view (node/device/ios/phone_live.ts, and screen.ts's Shooter): off its cable the screen shows
+// screenshots, and back on it the stream takes over again, for the live view and the video, the screenshots stopping.
+// No phone here: fleetd-frames' capture and the screenshots are stand-ins.
+import { expect, test } from "bun:test";
+import { OFF_CABLE } from "../src/node/device/ios/phone_live.ts";
+import { type Live, Shooter } from "../src/node/device/ios/screen.ts";
+import type { Frame } from "../src/node/device/scrcpy.ts";
+import type { StreamFrame } from "../src/node/screen/live.ts";
+
+/** A JPEG's start as far as its size: what a screenshot needs to count as one. */
+const jpeg = (n: number) => new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 20, 0, 10, 3, n]);
+
+/** The phone's capture as a stand-in: it fails while the phone is off its cable, else runs until stopped. */
+function capture() {
+  let push: ((f: StreamFrame) => void) | undefined;
+  let end: (why: string) => void = () => {};
+  const state = { usb: false, started: 0, stopped: 0 };
+  const live: Live = async (onFrame) => {
+    if (!state.usb) throw new Error(OFF_CABLE);
+    state.started++;
+    push = onFrame;
+    return {
+      still: () => {},
+      tell: () => {},
+      stop: () => {
+        state.stopped++;
+        push = undefined;
+      },
+      ended: new Promise<string | undefined>((r) => (end = r)),
+    };
+  };
+  return { live, state, frame: () => push?.({ kind: "h264", key: true, screen: [1179, 2556], data: new Uint8Array([0, 0, 0, 1, 0x67]) }), unplug: () => end("the iPhone's screen went") };
+}
+
+test("a phone back on its cable streams again, for watchers and the video, and its screenshots stop", async () => {
+  const phone = capture();
+  let shots = 0;
+  const frames: Frame[] = [];
+  let watched = true;
+  const shooter = new Shooter(
+    async () => jpeg(++shots),
+    performance.now(),
+    () => watched,
+    (f) => frames.push(f),
+    () => Bun.sleep(1),
+    phone.live,
+    { keep: () => true },
+  );
+  // On Wi-Fi from the start: screenshots.
+  await Bun.sleep(20);
+  expect(phone.state.started).toBe(0);
+  expect(shots).toBeGreaterThan(0);
+  // On its cable: the stream, and no more screenshots.
+  phone.state.usb = true;
+  shooter.again();
+  await Bun.sleep(20);
+  expect(phone.state.started).toBe(1);
+  const shotsThen = shots;
+  phone.frame();
+  await Bun.sleep(20);
+  expect(shots).toBe(shotsThen);
+  expect(frames.at(-1)?.video?.key).toBe(true);
+  // Unplugged: screenshots again; plugged in while nobody watches, the video alone brings the stream back.
+  phone.state.usb = false;
+  phone.unplug();
+  await Bun.sleep(300);
+  expect(shots).toBeGreaterThan(shotsThen);
+  watched = false;
+  await Bun.sleep(20);
+  phone.state.usb = true;
+  shooter.again();
+  await Bun.sleep(20);
+  expect(phone.state.started).toBe(2);
+  shooter.stop();
+});
