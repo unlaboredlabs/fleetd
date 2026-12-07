@@ -2,7 +2,7 @@
 // X25519 key, write the sink under the command roots (mode 0600, atomically) and answer with its fingerprint.
 // Approved commands (`gated_run`) read the values back from those sinks, so a value never crosses the hub in either
 // direction. `<node home>/secret-sinks.json` remembers which sink holds which secret key; it holds no values.
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { confine, runConfined } from "../cmd/index.ts";
 import type { NodeBoxKey } from "../identity.ts";
@@ -39,9 +39,14 @@ function readIndex(home: string): Record<string, SinkRecord> {
 }
 
 /** The real path a sink file may be written at: its directory is under one of `roots`, and the file, if it exists, is
- * a regular file rather than a symlink that could point anywhere. */
-export function confineSink(file: string, roots: string[]): string | { refused: string } {
+ * a regular file rather than a symlink that could point anywhere. With `create`, folders missing on the way are made
+ * (0700), only below the nearest one that exists and is itself under `roots`. */
+export function confineSink(file: string, roots: string[], create = false): string | { refused: string } {
   const parent = dirname(file) || "/";
+  if (create) {
+    const made = makeSinkDirs(parent, roots);
+    if (made !== undefined) return { refused: made.replace(" runs commands in ", " writes secrets in ") };
+  }
   const dir = confine(parent, roots);
   if (typeof dir !== "string") return { refused: dir.refused.replace(" runs commands in ", " writes secrets in ") };
   const target = join(dir, basename(file));
@@ -49,6 +54,33 @@ export function confineSink(file: string, roots: string[]): string | { refused: 
     if (!lstatSync(target).isFile()) return { refused: `${file} exists and is not a regular file` };
   } catch {}
   return target;
+}
+
+/** Makes `dir`'s missing folders (0700), one at a time below its nearest existing ancestor, once that ancestor is
+ * confined to `roots`; why not, else undefined. A sink path has no `.` or `..` part (parseSecretSink), so each folder
+ * made is inside that ancestor, and `confine` checks the whole path again after. */
+function makeSinkDirs(dir: string, roots: string[]): string | undefined {
+  const missing: string[] = [];
+  let at = dir;
+  while (!existsSync(at)) {
+    const up = dirname(at);
+    if (up === at) return `${dir} does not exist on this machine`;
+    missing.unshift(basename(at));
+    at = up;
+  }
+  if (missing.length === 0) return undefined;
+  const base = confine(at, roots);
+  if (typeof base !== "string") return base.refused;
+  let made = base;
+  for (const part of missing) {
+    made = join(made, part);
+    try {
+      mkdirSync(made, { mode: 0o700 });
+    } catch (error) {
+      if (ioCode(error) !== "EEXIST") return `could not make ${made}: ${ioCode(error)}`;
+    }
+  }
+  return undefined;
 }
 
 const linePrefix = (line: string, name: string) =>
@@ -102,8 +134,6 @@ export function deliverSecret(frame: SecretDeliver, ctx: SecretsContext): Secret
   }
   // A project's secure input goes to its browser session (node/browser), never to a file.
   if (sink.kind === "fill") return fail("this node has no browser session for that secure input");
-  const target = confineSink(sink.path, ctx.roots);
-  if (typeof target !== "string") return fail(target.refused);
   let name: string | undefined;
   if (sink.kind === "env") {
     name = frame.envName ?? secretEnvName(frame.secretKey);
@@ -114,6 +144,12 @@ export function deliverSecret(frame: SecretDeliver, ctx: SecretsContext): Secret
   if (plain.length === 0) return fail("the value is empty");
   if (sink.kind === "env" && plain.some((b) => b === 10 || b === 13 || b === 0))
     return fail("an env: sink takes a one-line value; ask with a file: sink for a multi-line secret");
+  // Only a value it will write makes the sink's folders.
+  const target = confineSink(sink.path, ctx.roots, true);
+  if (typeof target !== "string") {
+    plain.fill(0);
+    return fail(target.refused);
+  }
   const fingerprint = fingerprintOf(plain);
   try {
     if (name !== undefined) {

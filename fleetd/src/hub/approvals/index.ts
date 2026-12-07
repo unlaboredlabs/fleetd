@@ -14,7 +14,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { isoMs } from "../store/time.ts";
 import { AUTOMATION_CONFIRM_TOOL, PROJECT_PROPOSE_TOOL, projectOf } from "./names.ts";
-import { requestAttention } from "./outcome.ts";
+import { notDeliveredLine, requestAttention, undeliveredEvidence } from "./outcome.ts";
 import { SIGN_IN_SESSION_ENDED, signInDismissed } from "./sign_in_rules.ts";
 import { answerPrompt, refusePrompt } from "./permissions.ts";
 import {
@@ -363,7 +363,12 @@ export class Approvals {
             machines: [...new Set([sink.machineId, r.projectRef.machineId])],
           })
         : undefined;
-    if (kept !== undefined) return this.stored(caller, r, kept.fingerprint);
+    if (kept !== undefined) {
+      if (kept.undelivered === undefined) return this.stored(caller, r, kept.fingerprint);
+      // Told only once it lands: the lead hears why it hasn't, and again when a retry delivers it.
+      const next = `Kept in fleetd's vault, but ${notDeliveredLine(m, kept.undelivered)}. fleetd tries again by itself; you needn't enter it again.`;
+      return this.stored(caller, r, kept.fingerprint, next, undefined, kept.undelivered);
+    }
     if (box === null) {
       throw refuse("invalid", `fleetd on ${m} can't take secrets yet: it has no encryption key.`, `Update fleetd on ${m}, then try again.`);
     }
@@ -420,6 +425,7 @@ export class Approvals {
     fingerprint: string,
     savedNext?: string,
     signIn?: ReturnType<SignInRelay["save"]>,
+    undelivered?: string,
   ): Promise<Record<string, unknown>> {
     const id = r.requestId;
     const by = `human:${caller.name}`;
@@ -433,7 +439,12 @@ export class Approvals {
         if (isFingerprint(fingerprint)) r.secret.fingerprint = fingerprint;
         else delete r.secret.fingerprint;
       }
-      r.evidence = signIn?.notSaved !== undefined ? `not saved to the vault: ${clip(signIn.notSaved, 200)}` : `fingerprint ${fingerprint}`;
+      r.evidence =
+        signIn?.notSaved !== undefined
+          ? `not saved to the vault: ${clip(signIn.notSaved, 200)}`
+          : undelivered !== undefined
+            ? undeliveredEvidence(fingerprint, undelivered)
+            : `fingerprint ${fingerprint}`;
       if (r.secureInput) r.secureInput.filledAt = at;
       if (r.secureInput?.signIn && signIn?.saved) r.secureInput.signIn.saved = signIn.saved;
       r.answeredAt = at;
@@ -706,6 +717,7 @@ export class Approvals {
       if (spec.secretEnv !== undefined) input.secretEnv = this.orderNames(r, spec.secretEnv);
       try {
         ran = await this.runOnceLinked(machine, input);
+        if (ran.error !== undefined && spec.secretEnv !== undefined) ran = await this.undelivered(machine, spec.secretEnv, ran);
       } catch (e) {
         const err = e instanceof NodeCommandError ? e : new NodeCommandError("failed", String(e));
         if (err.reason === "offline") {
@@ -726,6 +738,26 @@ export class Approvals {
     }
     const done = this.quietly(() => this.settle(r, ran));
     if (done) await this.deps.hub.wakeRequest(done);
+  }
+
+  /**
+   * A command the node didn't run for want of a secret the vault holds for one of its sinks there: why that delivery
+   * failed, in place of the node's advice to ask the person for it, who already gave it.
+   */
+  private async undelivered(machine: string, env: { secretKey: string }[], ran: GatedOutcome): Promise<GatedOutcome> {
+    const error = ran.error ?? "";
+    for (const { secretKey } of env) {
+      if (!error.includes(`secret ${secretKey} `)) continue;
+      const held = await this.deps.hooks.undeliveredSecret(machine, secretKey);
+      if (held === undefined) continue;
+      const why =
+        held.why === undefined
+          ? `secret ${secretKey} is in fleetd's vault and had not reached ${machine}; it is delivered now: run this command again`
+          : `secret ${secretKey} is in fleetd's vault, but its delivery to ${machine} failed: ${held.why}. fleetd tries again ` +
+            "every few minutes and wakes you once it lands: run this command again then, and don't ask the person for it again";
+      return { ...ran, error: why };
+    }
+    return ran;
   }
 
   /** `secretEnv` with each entry that names no order variable itself, and that the command's order was given by an

@@ -1,6 +1,7 @@
 // The old APIs as aliases of the vault for one release: project_env_set, request_secret's env:/file:/order: sinks
 // and a project's card, which a purchase claim now carries sealed to the hosting node.
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { leadWakes } from "../src/hub/api/leads.ts";
 import { approvals } from "../src/hub/approvals/index.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { answer, start as startPurchases } from "../src/hub/project_lead/purchases.ts";
@@ -57,6 +58,52 @@ test("request_secret names the hub's key; a value sealed to it is kept in the va
   const row = items()[0]!;
   expect(row.meta.sink).toMatchObject({ kind: "env", machineId: M, path: "/srv/p1/.env", secretKey: "stripe.key" });
   expect(a.get(env.requestId)?.state).toBe("stored");
+});
+
+test("a sink delivery the node refuses: the lead hears why, never 'stored'; it is retried, and the lead hears when it lands", async () => {
+  const wakes: string[] = [];
+  leadWakes(k.hub).trigger = (_r, t) => void wakes.push(t.kind === "line" ? t.text : t.kind);
+  const a = approvals(k.hub);
+  const sink = `env:${M}:/srv/p1/.config/orvo/production.env`;
+  const asked = await a.requestSecret(PROJECT, { key: "orvo.key", sink, text: "Orvo's key" });
+  const why = "/srv/p1/.config/orvo does not exist on this machine";
+  k.node.refuseSinks = why;
+  const out = await k.call<{ next: string }>(k.ownerDevice, "secret_submit", { requestId: asked.requestId, sealed: b64(seal(k.hubPub(), Buffer.from("planted-orvo-1"))) });
+  expect(k.node.sinks.has(sink)).toBe(false);
+  expect(out.next).toContain(why);
+  expect(out.next).not.toContain("delivered to its machine");
+  expect(a.get(asked.requestId)?.state).toBe("stored");
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]).toContain(`not delivered to ${M}: ${why}`);
+  expect(wakes[0]).not.toContain("use it from its sink");
+
+  // An approved command reading it hears the delivery failed and why, not to ask the person again.
+  a.deps.nodes.runGated = async () => ({
+    outputTail: "",
+    timedOut: false,
+    error: `secret orvo.key was never delivered to ${M}: ask the person for it once with request_secret, to sink order:${M}:<this command's order>`,
+  });
+  const gated = await a.gatedRun(PROJECT, { argv: ["deploy"], class: "credential", reason: "ship", timeoutSec: 60, secretEnv: [{ name: "K", secretKey: "orvo.key" }] });
+  const approved = a.changeFrom(gated.requestId, "open", (r) => {
+    r.state = "approved";
+    r.answeredBy = "human:Ada";
+  });
+  await a.runApproved(approved);
+  const failed = a.get(gated.requestId)!;
+  expect(failed.state).toBe("failed");
+  expect(failed.evidence).toContain(`delivery to ${M} failed: ${why}`);
+  expect(failed.evidence).not.toContain("ask the person for it once");
+
+  // The same refusal again is no news; once the node takes it, the lead hears it is stored.
+  wakes.length = 0;
+  await deliveries(k.hub).reconcile(M);
+  expect(wakes).toEqual([]);
+  k.node.refuseSinks = undefined;
+  await deliveries(k.hub).reconcile(M);
+  expect(k.node.sinks.get(sink)).toBe("planted-orvo-1");
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]).toContain(`stored on ${M}`);
+  expect(wakes[0]).toContain("use it from its sink");
 });
 
 test("a vault card: picked for the bot, claimed once, sealed to the hosting node; its fill closes the audit row", async () => {

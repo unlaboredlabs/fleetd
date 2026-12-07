@@ -152,9 +152,19 @@ export type ApprovalHooks = {
   vaultSealTo(): string | undefined;
   /**
    * A secret sealed to the hub's key, kept in the vault and delivered from there: the node's fingerprint and the size.
-   * Undefined for one sealed to the sink machine's key, which goes the old way.
+   * Undefined for one sealed to the sink machine's key, which goes the old way. `undelivered`: an env: or file: sink's
+   * node hasn't taken it (why); the vault's fingerprint stands in until it does.
    */
-  vaultSecret(request: HumanRequest, sealed: string, by: { name: string; person?: PersonRef; machines: string[] }): Promise<{ fingerprint: string; bytes: number } | undefined>;
+  vaultSecret(
+    request: HumanRequest,
+    sealed: string,
+    by: { name: string; person?: PersonRef; machines: string[] },
+  ): Promise<{ fingerprint: string; bytes: number; undelivered?: string } | undefined>;
+  /**
+   * The vault's secret `secretKey` for an env: or file: sink on `machineId` that wasn't delivered there, sent once more:
+   * `why` it still isn't, none once it is; undefined when the vault holds no such secret or it was delivered.
+   */
+  undeliveredSecret(machineId: string, secretKey: string): Promise<{ why?: string } | undefined>;
   /**
    * An order's variable the node saved the old way (sealed to it, under the order's bot only) moves into the vault,
    * which then delivers it at each checkout of the bot's repos and lists it in vault_items. Never throws.
@@ -201,6 +211,7 @@ export const defaultHooks = (): ApprovalHooks => ({
   alwaysAsks: () => false,
   vaultSealTo: () => undefined,
   vaultSecret: async () => undefined,
+  undeliveredSecret: async () => undefined,
   vaultTakeIn: async () => {},
   signIn: () => {
     throw new ToolError("failed", "This workspace can't take a sign-in form yet.", "Update fleetd on the workspace's machine.");

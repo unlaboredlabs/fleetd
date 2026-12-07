@@ -2,7 +2,7 @@
 // commands that read them back (scrubbed from their output) and keep their result for a gated_resume, node actions,
 // and lead calls relayed over the link with the calling process's session named by the kernel.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GatedRuns } from "../../src/node/gated/index.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
@@ -42,6 +42,37 @@ test("a sealed secret lands in its env sink (0600) and an approved command reads
     expect((await gated.resume({ id: "g3", requestId: "Q1", timeoutSec: 10 }, "hub-2")).unknown).toContain("no record");
     const never = await gated.run({ ...run, id: "g4", requestId: "Q2", secretEnv: [{ name: "K", secretKey: "nope" }] }, "hub-1", ctx);
     expect(never.error).toContain("was never delivered to devbox");
+  } finally {
+    home.done();
+  }
+});
+
+test("a sink whose folders are missing gets them (0700) under the roots, never outside them", async () => {
+  const home = tempHome();
+  try {
+    const root = join(home.dir, "root");
+    const outside = join(home.dir, "outside");
+    mkdirSync(root);
+    mkdirSync(outside);
+    symlinkSync(outside, join(root, "link"));
+    const box = loadOrCreateBoxKey(home.dir);
+    const ctx: SecretsContext = { machineId: "devbox", roots: [root], home: home.dir, boxKey: box };
+    const sealed = Buffer.from(box.seal(new TextEncoder().encode("s3cr3t-value"))).toString("base64");
+    const env = join(root, ".config", "orvo", "production.env");
+    const result = deliverSecret({ id: "d1", sink: `env:devbox:${env}`, sealed, secretKey: "orvo.key" }, ctx);
+    expect(result.error).toBeUndefined();
+    expect(readFileSync(env, "utf8")).toBe("ORVO_KEY=s3cr3t-value\n");
+    expect(statSync(join(root, ".config")).mode & 0o777).toBe(0o700);
+    expect(statSync(join(root, ".config", "orvo")).mode & 0o777).toBe(0o700);
+    const ran = await runGated({ id: "g1", argv: ["sh", "-c", "echo key=$K"], cwd: root, timeoutSec: 10, secretEnv: [{ name: "K", secretKey: "orvo.key" }] }, ctx);
+    expect(ran).toMatchObject({ exitCode: 0, outputTail: "key=[secret]\n" });
+    // Outside the roots, through a symlink or not, nothing is created.
+    const viaLink = deliverSecret({ id: "d2", sink: `env:devbox:${join(root, "link", "new", "x.env")}`, sealed, secretKey: "orvo.key" }, ctx);
+    expect(viaLink.error).toContain("outside cmdRoots");
+    expect(existsSync(join(outside, "new"))).toBe(false);
+    const beside = deliverSecret({ id: "d3", sink: `file:devbox:${join(outside, "a", "b")}`, sealed, secretKey: "k" }, ctx);
+    expect(beside.error).toContain("outside cmdRoots");
+    expect(existsSync(join(outside, "a"))).toBe(false);
   } finally {
     home.done();
   }

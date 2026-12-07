@@ -28,6 +28,8 @@ export type FakeNode = {
   projectFiles: Map<string, Map<string, string>>;
   orderFiles: Map<string, Map<string, string>>;
   sinks: Map<string, string>;
+  /** Set: the node refuses each env:/file: sink delivery with this reason, as a real node does a path it can't write. */
+  refuseSinks?: string;
   calls: { op: string; input: Record<string, unknown> }[];
   /** What the node answers `vault_adopt` with, as it holds them. */
   adopt?: { vars: Record<string, unknown>[]; sinks: Record<string, unknown>[] };
@@ -93,6 +95,7 @@ export function vaultHub() {
       node.calls.push({ op: "secret_deliver", input: { sink: input.sink, envName: input.envName } });
       const value = open(String(input.sealed));
       const sink = String(input.sink);
+      if (node.refuseSinks !== undefined && !sink.startsWith("order:")) return { error: node.refuseSinks };
       if (sink.startsWith("order:")) {
         const key = `${input.projectId}/${sink.split(":")[2]}`;
         const file = node.orderFiles.get(key) ?? new Map<string, string>();
