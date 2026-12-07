@@ -215,6 +215,7 @@ import m211 from "../hub/store/migrations/202612051311_browser_signins.sql" with
 import m212 from "../hub/store/migrations/202612051321_queued_writes_overdue.sql" with { type: "text" };
 import m213 from "../hub/store/migrations/202612051400_chat_tags_gone.sql" with { type: "text" };
 import m214 from "../hub/store/migrations/202612071500_model_accounts.sql" with { type: "text" };
+import m215 from "../hub/store/migrations/202612071700_mac_phone.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -432,4 +433,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612051321_queued_writes_overdue", sql: m212 },
   { name: "202612051400_chat_tags_gone", sql: m213 },
   { name: "202612071500_model_accounts", sql: m214 },
+  { name: "202612071700_mac_phone", sql: m215 },
 ];

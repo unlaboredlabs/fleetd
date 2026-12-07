@@ -15,6 +15,7 @@ import {
 } from "../../shared/screens_wire.ts";
 import type { Hub } from "../api/hub.ts";
 import { opener } from "../machine_roles/screens.ts";
+import { isPhoneSession } from "../machine_roles/places.ts";
 import { partCall, sessionCall, takeoverCall } from "./check.ts";
 import { live } from "./live.ts";
 import type { HostedCaller, LeadCaller } from "../lead_calls/types.ts";
@@ -117,6 +118,7 @@ async function session(hub: Hub, caller: LeadCaller, call: BrowserSessionCall) {
     ...downloadsOf(stored, call),
     ...(call.note === undefined ? {} : { note: call.note }),
     ...(openedBy === undefined ? {} : { openedBy }),
+    ...(isPhoneSession(hub.db.conn, call.sessionId) ? { phone: true } : {}),
     ...deviceOf(call.device),
     // Which device it is holds for the session's life: the node's last reports (ended, uploading) name no device, and
     // a replay without it drew an iPad Pro in an iPhone Duo's frame (its picture is nearly the Duo cover's shape).

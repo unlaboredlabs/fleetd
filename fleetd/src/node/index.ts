@@ -8,7 +8,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { join } from "node:path";
 import { CAP } from "./wire.ts";
 import { runNodeAction } from "./actions/index.ts";
-import { ended as macEnded, host as macHost, isOwnMac } from "./mac_tool/index.ts";
+import { ended as macEnded, host as macHost, isOwnMac, phoneAct } from "./mac_tool/index.ts";
 import { Node } from "./api.ts";
 import { registerAreas, stopAreas } from "./areas.ts";
 import { agentsMac, isAgentsMac, mayJoin } from "./agents_mac/index.ts";
@@ -620,7 +620,13 @@ export async function startNode(
         if (frame.action === "mac_sims" && (isAgentsMac(config) || isOwnMac(node))) {
           const sims = (frame as unknown as NodeAction).sims;
           macHost(node).setSims(typeof sims === "number" && Number.isInteger(sims) && sims > 0 ? sims : null);
+          // And whether agents may borrow its iPhone (an older hub says nothing: off).
+          macHost(node).phone?.setOn((frame as unknown as NodeAction).phone === true);
           return void ctx.send({ t: "node_action_result", id: String(frame.id ?? ""), ok: true, message: `${sims ?? "the default number of"} simulators at once` });
+        }
+        // A Mac's real iPhone: a person's act from the Phone tab.
+        if (frame.action === "mac_phone" && (isAgentsMac(config) || isOwnMac(node))) {
+          return void ctx.send({ t: "node_action_result", ...phoneAct(node, frame as unknown as NodeAction) });
         }
         // A node where agents never run in sandboxes (macOS, the agents' Mac) answers below that it doesn't know them.
         if (frame.action === "sandbox_check" || frame.action === "sandbox_limits") {

@@ -52,8 +52,8 @@ export {
 
 export function rolesOn(c: Database, m: string): Roles {
   const row = c
-    .query<{ agents: number; sessions: number; max_sessions: number | null; max_sims: number | null }, [string]>(
-      "SELECT agents, sessions, max_sessions, max_sims FROM machine_roles WHERE machine_id = ?",
+    .query<{ agents: number; sessions: number; max_sessions: number | null; max_sims: number | null; phone: number }, [string]>(
+      "SELECT agents, sessions, max_sessions, max_sims, phone FROM machine_roles WHERE machine_id = ?",
     )
     .get(m);
   return row
@@ -62,6 +62,7 @@ export function rolesOn(c: Database, m: string): Roles {
         sessions: row.sessions !== 0,
         maxSessions: row.max_sessions ?? undefined,
         ...(row.max_sims === null ? {} : { maxSims: row.max_sims }),
+        ...(row.phone === 1 ? { phone: true } : {}),
       }
     : { agents: true, sessions: true, maxSessions: undefined };
 }
@@ -72,10 +73,10 @@ export const machineRoles = (hub: Hub) =>
 
 export function setRoles(c: Database, m: string, r: Roles): void {
   c.query(
-    `INSERT INTO machine_roles (machine_id, agents, sessions, max_sessions, max_sims) VALUES (?1, ?2, ?3, ?4, ?5)
+    `INSERT INTO machine_roles (machine_id, agents, sessions, max_sessions, max_sims, phone) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
      ON CONFLICT (machine_id) DO UPDATE SET agents = excluded.agents, sessions = excluded.sessions,
-       max_sessions = excluded.max_sessions, max_sims = excluded.max_sims`,
-  ).run(m, r.agents ? 1 : 0, r.sessions ? 1 : 0, r.maxSessions ?? null, r.maxSims ?? null);
+       max_sessions = excluded.max_sessions, max_sims = excluded.max_sims, phone = excluded.phone`,
+  ).run(m, r.agents ? 1 : 0, r.sessions ? 1 : 0, r.maxSessions ?? null, r.maxSims ?? null, r.phone === true ? 1 : 0);
 }
 
 function setting(c: Database, key: string): number | undefined {
@@ -240,12 +241,24 @@ export function openHosted(c: Database, origin: string, thread: string, now: num
  * on now (`mac sim start`): its key and session id, made now. The Mac reports it under the key once it lends one, and
  * a start that lent none leaves it to `prune`. Never the agent's open session (openHosted), nor a slot on the Mac.
  */
-export function simPlace(c: Database, runner: string, origin: { machineId: string; projectId: string }, thread: string, taskId: string | undefined, now: number): Place {
+export function simPlace(
+  c: Database,
+  runner: string,
+  origin: { machineId: string; projectId: string },
+  thread: string,
+  taskId: string | undefined,
+  now: number,
+  phone = false,
+): Place {
   const p: Place = { key: newKey(), runner, origin, originThread: thread, taskId, hosted: true, sessionId: `B${hex(16)}` };
   insertPlace(c, p, now);
-  c.query("UPDATE session_places SET sim = 1 WHERE place_id = ?1").run(p.key);
+  c.query("UPDATE session_places SET sim = 1, phone = ?2 WHERE place_id = ?1").run(p.key, phone ? 1 : 0);
   return p;
 }
+
+/** Whether session `sessionId` is a lend of a Mac's real iPhone (`mac phone start`). */
+export const isPhoneSession = (c: Database, sessionId: string) =>
+  c.query<{ phone: number }, [string]>("SELECT phone FROM session_places WHERE session_id = ?1 AND phone = 1 LIMIT 1").get(sessionId) !== null;
 
 /** A hosted session by its key. */
 export const hosted = (c: Database, key: string) =>

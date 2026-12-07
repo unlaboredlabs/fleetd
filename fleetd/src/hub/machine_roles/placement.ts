@@ -25,7 +25,7 @@ export const TURN_WAIT_MS = IDLE_MS;
 export const KEEP_HOSTED_MS = 7 * 86_400_000;
 
 /** `maxSims`: on a Mac that lends simulators, how many at once a person set; absent, the default. */
-export type Roles = { agents: boolean; sessions: boolean; maxSessions: number | undefined; maxSims?: number };
+export type Roles = { agents: boolean; sessions: boolean; maxSessions: number | undefined; maxSims?: number; phone?: boolean };
 
 export const rolesList = (r: Roles): MachineRole[] => [
   ...(r.agents ? (["agents"] as const) : []),

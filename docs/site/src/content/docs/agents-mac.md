@@ -222,6 +222,50 @@ While you have control, a toolbar beside the simulator offers these. Agents run 
 - Posture, on an iPhone Duo: Closed, Book (half-open), Open or Laptop (half-open on its side) (`mac sim fold laptop`)
 - Screenshot (`mac sim screenshot shot.png`)
 
+## Real iPhone {#iphone}
+
+Agents can test on a real iPhone plugged into the agents' Mac, or into a Mac that runs agents. It is off until an admin
+turns it on, and one agent holds the phone at a time.
+
+While an agent holds the phone, it can see and use anything on it. Use a spare test phone, not anyone's own.
+
+### Set it up {#iphone-setup}
+
+1. Plug the iPhone into the Mac with a cable and unlock it. Tap **Trust** when it asks about the Mac, then enter its
+   passcode.
+2. On the iPhone, open **Settings › Privacy & Security › Developer Mode**, turn it on, restart the iPhone and confirm.
+   The option shows once the iPhone trusts the Mac.
+3. On the Mac, open **Xcode › Settings › Accounts** and sign in with an Apple account: your team's, or a free one. With a
+   free account, the app agents install lasts 7 days, and after the first agent's use you trust it once on the iPhone
+   under **Settings › General › VPN & Device Management**.
+4. In the fleetd app, open the Mac's page in **Settings › Workspace › Machines** and turn on **Agents may use an iPhone
+   plugged into this Mac**. Only admins see the switch.
+
+The page then shows a checklist that fills in from what the Mac sees: the iPhone plugged in and trusted, Developer Mode
+on, a signing team found in Xcode, and the test runner built. Each step that is missing says how to fix it. The first
+agent that borrows the phone builds the test runner, which takes a few minutes.
+
+Keep the iPhone unlocked while agents use it: set **Settings › Display & Brightness › Auto-Lock** to Never, and keep it
+on its cable.
+
+### How agents use it {#iphone-use}
+
+`mac phone start` lends the phone to the agent, and `mac phone end` gives it back. `--app <bundle id>` names the app it
+tests. While the agent holds the phone, agent-device drives the phone instead of its simulator, and in `mac run`
+`$FLEETD_MAC_PHONE` is the phone's id, for `xcodebuild -destination "id=$FLEETD_MAC_PHONE"`. Outside a lend,
+agent-device doesn't see the phone. Agents on other machines reach it through `mac`, as they do simulators.
+
+- Agents get the phone in the order they asked. A person who clicks **I'm using it** goes ahead of every agent.
+- A lend ends at `mac phone end`, when the agent's task ends, or after 10 minutes with no `mac` command.
+- While the phone is locked or unplugged, or the Mac is asleep, `mac phone start` waits in line and says why, and
+  agent-device commands fail with a plain line saying so.
+
+### The Phone tab {#iphone-tab}
+
+While a Mac's phone is turned on, the right sidebar has a **Phone** tab, apart from **Screens**. It shows whether the
+phone is ready, who holds it and who waits, with **End** to end a lend. It shows the phone live, at screenshot rate,
+and recent uses with their replays. In the phone app, open a chat's **Info** and tap **Phone**.
+
 ## Turn it off {#switch}
 
 The Mac's page in **Settings › Workspace › Machines** has **Agents may use this Mac**. Turn it off and agents' `mac`

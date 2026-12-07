@@ -40,7 +40,9 @@ export type MacCall =
   | { step: "pull"; path: string; to?: string }
   | { step: "sim_start"; device?: string; wait?: boolean }
   | { step: "sim_control"; control: ScreenControl; value?: string; to?: string }
-  | { step: "sim_end" };
+  | { step: "sim_end" }
+  | { step: "phone_start"; app?: string; wait?: boolean }
+  | { step: "phone_end" };
 
 /** The Mac the agent's steps go to; `here`: the machine the agent runs on, `name` as people know it. */
 type Mac = { machineId: string; key: Uint8Array; here: boolean; name: string };
@@ -215,8 +217,9 @@ export class MacClient {
       ...(mac.here ? { worktree: cwd } : {}),
     };
     const sealed = sealStep(mac.key, envelope, raw);
-    // A simulator start goes with the screen the hub makes for it: the simulator it lends is the agent's screen.
-    const sim = step.step === "sim_start" ? { sim: true } : {};
+    // A simulator start goes with the screen the hub makes for it: the simulator it lends is the agent's screen. A lend
+    // of the real iPhone too, marked as the phone's: the Phone tab shows it, not Screens.
+    const sim = step.step === "sim_start" ? { sim: true } : step.step === "phone_start" ? { sim: true, phone: true } : {};
     const r = await this.side.call("mac_send", { machineId: mac.machineId, threadId: thread, sealed, ...sim }, { threadId: thread, cwd, waitMs: SEND_WAIT });
     const opened = openAnswer(answerKey, String(r.sealed ?? ""));
     answerKey.fill(0);
@@ -305,10 +308,30 @@ export class MacClient {
       }
       case "sim_end": {
         const done = one({ step: "sim_end" }, "sim_end");
-        // Whatever the Mac answers, agent-device is this machine's own again.
-        await done.catch(() => {});
-        removeForwarder(this.side.home, thread);
+        // Whatever the Mac answers, agent-device is this machine's own again, unless the agent still holds the iPhone.
+        const kept = await done.then((d) => d.phone === true, () => false);
+        if (!kept) removeForwarder(this.side.home, thread);
         return { step: "sim_end", ended: (await done).ended };
+      }
+      case "phone_start": {
+        const [done] = await this.send(thread, worktree, mac, {
+          step: "phone_start",
+          ...(call.app ? { app: call.app } : {}),
+          ...(call.wait ? { wait: true } : {}),
+        });
+        if (done.step === "phone_start") {
+          this.forward(thread);
+          return { step: "phone_start", udid: done.udid, device: done.device, ...(done.app ? { app: done.app } : {}) };
+        }
+        if (done.step === "phone_queued") return { step: "phone_queued", place: done.place, why: done.why };
+        throw failed("the Mac answered phone start with another step's");
+      }
+      case "phone_end": {
+        const done = one({ step: "phone_end" }, "phone_end");
+        // agent-device is this machine's own again, unless the agent still holds a simulator there.
+        const kept = await done.then((d) => d.sim === true, () => false);
+        if (!kept) removeForwarder(this.side.home, thread);
+        return { step: "phone_end", ended: (await done).ended };
       }
       default:
         throw refuse(`fleetd mac doesn't know ${(call as { step?: string }).step}`);

@@ -261,6 +261,7 @@ const REFUSALS: Readonly<Record<string, readonly [codes: ReadonlyArray<string>, 
   machine_antigravity_login: [["failed"], "no node joins, so no machine signs Antigravity in"],
   model_signin: [["machine_offline"], "no node joins, so no machine signs a person in to a provider"],
   project_image_rebuild: [["invalid", "machine_offline"], "a run's bots have no setup commands, and no node joins to build an image"],
+  phone_set: [["invalid", "not_found", "machine_offline"], "no Mac joins, so none has its iPhone turned on for agents"],
 };
 
 /**
