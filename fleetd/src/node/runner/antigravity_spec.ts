@@ -33,6 +33,9 @@ export type AcpSpec = {
   ask: string[];
   /** Where the agent's own session id is kept, for the next start's resume. */
   stateFile: string;
+  /** fx runs on an OpenAI API key, whose rate limit lasts seconds, rather than a ChatGPT sign-in, whose plan's limit
+   * lasts hours (./host/acp.ts waits for the one and cancels on the other). */
+  apiKey?: boolean;
 };
 
 

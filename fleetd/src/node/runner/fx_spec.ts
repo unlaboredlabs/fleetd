@@ -120,6 +120,7 @@ export function spec(o: {
   allow: string[];
   ask: string[];
   stateFile: string;
+  apiKey?: boolean;
 }): AcpSpec {
   return {
     agent: "fx",
@@ -134,6 +135,7 @@ export function spec(o: {
     allow: o.allow,
     ask: o.ask,
     stateFile: o.stateFile,
+    ...(o.apiKey ? { apiKey: true } : {}),
   };
 }
 
@@ -225,6 +227,9 @@ const MODEL_UNKNOWN = /model_not_found|does not exist or you do not have access|
 
 /** A ChatGPT plan's limit fx kept retrying on: the host cancels the turn and reports it, as fx never ends it alone. */
 export const PLAN_LIMIT_TEXT = "Your ChatGPT plan's usage limit is reached.";
+/** An API key's rate limit fx kept retrying on past KEY_LIMIT_WAIT_MS: the host cancels the turn and the workspace
+ * tries it again shortly, never as a plan's limit. */
+export const KEY_RATE_TEXT = "OpenAI is limiting how fast requests go on the API key this runs on; it runs again shortly.";
 export const SIGNIN_TEXT = "The ChatGPT sign-in this runs on has expired or was removed. Sign in to ChatGPT again in Settings › Accounts › OpenAI.";
 export const KEY_TEXT = `OpenAI refused the API key this runs on. Check the workspace's OpenAI key in ${settingsPath("Providers")}.`;
 /** fx's words are the same whether OpenAI is briefly down or refused the sign-in for good (fx 0.0.18 keeps it either
@@ -247,6 +252,7 @@ export function classify(text: string): RunFailure | undefined {
   const fail = (cls: RunFailure["class"], message: string): RunFailure => ({ class: cls, message: said && !said.startsWith(message) ? `${message}\n${said}` : message, retries: 0 });
   if (SIGNIN_GONE.test(said)) return fail("auth", SIGNIN_TEXT);
   if (RENEW_LATER.test(said)) return fail("auth", RENEW_TEXT);
+  if (said.startsWith(KEY_RATE_TEXT)) return fail("rate_limit", KEY_RATE_TEXT);
   if (said.startsWith(PLAN_LIMIT_TEXT) || PLAN_LIMIT.test(said)) return fail("usage_limit", PLAN_LIMIT_TEXT);
   if (OUT_OF_CREDIT.test(said)) return fail("usage_limit", CREDIT_TEXT);
   if (KEY_REFUSED.test(said)) return fail("auth", KEY_TEXT);
@@ -256,6 +262,8 @@ export function classify(text: string): RunFailure | undefined {
   return undefined;
 }
 
-/** How long a turn fx keeps retrying on a limit runs before the host cancels it: tries, or ms since the first. */
+/** How long a turn fx keeps retrying on a ChatGPT plan's limit runs before the host cancels it: tries, or ms since the first. */
 export const LIMIT_TRIES = 3;
 export const LIMIT_WAIT_MS = 90_000;
+/** On an API key, whose rate limit passes in seconds, fx retries on its own this long before the host cancels it. */
+export const KEY_LIMIT_WAIT_MS = 5 * 60_000;

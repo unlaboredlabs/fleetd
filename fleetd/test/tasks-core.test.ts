@@ -15,6 +15,8 @@ import { ToolError } from "../src/shared/errors.ts";
 import type { HubEventType, Task } from "../src/shared/contracts.ts";
 import { P, tasksKit, until } from "./tasks-kit.ts";
 import { key } from "./work-kit.ts";
+import { accounts } from "../src/hub/claude_accounts/tools.ts";
+import { SIGNIN_TEXT } from "../src/node/runner/fx_spec.ts";
 
 const typesOf = (k: ReturnType<typeof tasksKit>, type: HubEventType) => events(k.hub).page(0, [type]).events;
 
@@ -96,6 +98,19 @@ test("a node stop resumes the task in its thread with the recover note; a second
   await until(() => k.t.get("T1")?.state === "failed");
   expect(k.t.get("T1")?.result?.tail).toContain("Not resumed automatically: it died the same way twice: killed by signal 9.");
   expect(typesOf(k, "task.failed").at(-1)?.data).toMatchObject({ escalated: "it died the same way twice: killed by signal 9" });
+  k.hub.shutdown.abort();
+});
+
+test("a writer whose ChatGPT sign-in was refused says which machine to sign in on again, as each machine holds its own", async () => {
+  const k = tasksKit();
+  void k.t.run();
+  await k.spawn("Dark mode");
+  k.ports.runs.set("s1", "r1");
+  accounts(k.hub).setThreadAccountKey("lab-a", "s1", "openai:p_aaaaaaaa");
+  k.threadRow("s1", "failed", "", { lastError: { class: "auth", message: SIGNIN_TEXT } });
+  k.thread("thread.failed", "s1", { runId: "r1", endCause: "failed", error: { class: "auth", message: SIGNIN_TEXT } });
+  await until(() => k.t.get("T1")?.state === "failed");
+  expect(k.t.get("T1")?.result?.tail).toContain(`[auth] ${SIGNIN_TEXT} This ran on lab-a, so pick Sign in on lab-a there.`);
   k.hub.shutdown.abort();
 });
 
