@@ -18,4 +18,6 @@ export const SESSION = {
   duoReplay: "B6e8a0c2e4f6a8b0c2d4e6f8a0b2c4d6e",
   /** A person's own Android emulator on devbox, with its strip. */
   android: "B2a4c6e8f0b2d4a6c8e0f2b4d6a8c0e2f",
+  /** An agent's lend of the Mac's real iPhone (the Phone tab). */
+  lend: "B1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e",
 } as const;

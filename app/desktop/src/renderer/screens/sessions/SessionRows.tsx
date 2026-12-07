@@ -65,7 +65,8 @@ export const sessionDetail = (x: BrowserSession, now: number): string => [x.agen
  */
 export function SessionRow({ list, session: x, now, ...rest }: { list: string; session: BrowserSession; now: number } & ComponentProps<"a">) {
   const fresh = useArrived(list, x.id);
-  const href = toHash(panelRoute(x.projectRef, { tab: "sessions", session: x.id }));
+  // A real iPhone's lend opens in the Phone tab, any other screen in the Agents tab's.
+  const href = toHash(panelRoute(x.projectRef, { tab: x.phone === true ? "phone" : "sessions", session: x.id }));
   const ended = parseMs(x.endedAt);
   const asking = x.state === "asking";
   const live = isLive(x);

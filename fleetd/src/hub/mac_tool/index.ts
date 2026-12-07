@@ -43,7 +43,8 @@ export function registerLeadCalls(hub: Hub): void {
   });
 }
 
-/** Tells Mac `m` how many simulators it runs at once, as its screens settings say now: when they change, as it links. */
+/** Tells Mac `m` how many simulators it runs at once, and whether agents may borrow its iPhone, as its settings say now:
+ * when they change, as it links. */
 export function tellSims(hub: Hub, m: string): void {
   void request(hub, m, { t: "node_action", action: "mac_sims", ...sims(hub, m) }, 15_000).catch((e: unknown) =>
     console.info(`simulators at once not told to ${m}: ${(e as Error).message ?? String(e)}`),
@@ -120,7 +121,7 @@ async function send(hub: Hub, caller: LeadCaller, call: MacSendCall) {
   };
   const screen =
     call.sim === true
-      ? hub.db.transaction((c) => simPlace(c, machineId, caller.projectRef, call.threadId, who.taskId, hub.clock.now()))
+      ? hub.db.transaction((c) => simPlace(c, machineId, caller.projectRef, call.threadId, who.taskId, hub.clock.now(), call.phone === true))
       : undefined;
   let answer: MacResultFrame;
   try {
@@ -149,5 +150,9 @@ async function send(hub: Hub, caller: LeadCaller, call: MacSendCall) {
   throw new ToolError("failed", `${machineId}, ${named}, sent an empty answer.`);
 }
 
-/** The `mac_call`'s `sims`: how many simulators Mac `m` runs at once as its screens settings say, null for its default. */
-export const sims = (hub: Hub, m: string): { sims: number | null } => ({ sims: rolesOn(hub.db.conn, m).maxSims ?? null });
+/** The `mac_call`'s `sims`: how many simulators Mac `m` runs at once as its screens settings say, null for its default;
+ * and `phone`, whether agents may borrow the iPhone plugged into it (its machine page's switch). */
+export const sims = (hub: Hub, m: string): { sims: number | null; phone: boolean } => {
+  const roles = rolesOn(hub.db.conn, m);
+  return { sims: roles.maxSims ?? null, phone: roles.phone === true };
+};

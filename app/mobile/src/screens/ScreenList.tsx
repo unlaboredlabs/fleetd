@@ -7,6 +7,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStor
 import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { bubbleTime, listTime } from "../chatView";
 import { useHub, useSession, type RootParams } from "../hubContext";
+import { notPhone } from "../phone";
 import { cardOf, cardTitle, endedSessions, finishedCards, screenCards, thumbColumns, type ScreenCard } from "../screen";
 import { space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
@@ -27,7 +28,8 @@ export function ScreenList({ navigation, route }: NativeStackScreenProps<RootPar
   const { state, session } = useHub();
   const key = route.params.key;
   const who = state.projects?.[key]?.title ?? "Its agent";
-  const sessions = state.screens[key];
+  // The phone's lends are under Phone (Phone.tsx), not here.
+  const sessions = notPhone(state.screens[key]);
   const live = screenCards(sessions);
   const finished = finishedCards(sessions);
   const ended = endedSessions(sessions).slice(0, ENDED_SHOWN);

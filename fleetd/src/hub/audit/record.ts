@@ -260,6 +260,7 @@ const PLANS: Record<AuditedTool, Plan> = {
   profile_delete: () => workspace("Deleted a profile", "Profiles"),
   browser_retention_set: (_hub, input) => workspace(`Set screen recordings to stay ${String(input.retentionDays ?? "?")} days`, "Recordings"),
   machine_roles_set: () => workspace("Changed what each machine runs", "Machines"),
+  phone_set: () => workspace("Used a Mac's iPhone", "Machines"),
   machine_add: () => workspace("Added a machine", "Machines"),
   machine_remove: (_hub, input) => workspace(`Removed the machine ${str(input.machineId) ?? ""}`.trim(), "Machines"),
   hub_update_settings: () => workspace("Changed how the workspace updates", "Updates"),

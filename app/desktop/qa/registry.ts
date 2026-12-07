@@ -97,6 +97,8 @@ export const fixtures = [
   "sessions-preview",
   // D305: the Screens page, across projects, one with no repo among them, and three machines (fixtures/sessions).
   "sessions-page",
+  // The Phone tab: the agents' Mac lends its real iPhone to an agent, with a line (fixtures/sessions).
+  "sessions-phone",
   // A lead reply streaming in after a send (fixtures/stream).
   "stream-reply",
   // UX [7]: no hub, and the last launch's disk cache on screen with a message queued (fixtures/offline).
@@ -496,6 +498,10 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("tabpanel", { name: "Agents" }).getByText("handed back", { exact: true })).toBeVisible();
     },
   },
+  // The agents' Mac lends its real iPhone: the Phone tab, and the switch with its setup checklist on the Mac's page.
+  { id: "phone", route: `${CHAT}/phone`, fixtures: ["sessions-phone"] },
+  { id: "sessions", route: `${CHAT}/phone/${SESSION.lend}`, fixtures: ["sessions-phone"], variant: "phone" },
+  { id: "settings.hub.machine", route: "#/settings/hub/machines/mac", fixtures: ["sessions-phone"] },
   { id: "settings.hub.denied", route: "#/settings/hub/people", fixtures: ["admin-member", "cloud-people-member"] },
 ];
 

@@ -2661,6 +2661,10 @@
           "$ref": "defs.json#/$defs/ScreenOrientation",
           "description": "Which way the phone is turned, as its machine last set it. A hint: the live frames' own size flips a moment after\nit does."
         },
+        "phone": {
+          "description": "A lend of a real iPhone (`mac phone start`): the Phone tab shows it, not Screens.",
+          "type": "boolean"
+        },
         "projectRef": {
           "$ref": "defs.json#/$defs/ProjectRef"
         },
@@ -5977,6 +5981,63 @@
       ],
       "type": "object"
     },
+    "MachinePhone": {
+      "description": "A Mac's real iPhone, for agents to borrow (`mac phone start`): its switch and, while on, what the Mac sees.",
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/PhoneCheck"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "connection": {
+          "$ref": "#/$defs/PhoneConnection"
+        },
+        "holder": {
+          "$ref": "#/$defs/PhoneHolder"
+        },
+        "lastSeen": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "When the Mac last saw the phone connected."
+        },
+        "line": {
+          "items": {
+            "$ref": "#/$defs/PhoneHolder"
+          },
+          "maxItems": 100,
+          "type": "array",
+          "description": "Who waits, next first: people, then agents in the order they asked."
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "name": {
+          "description": "The phone's own name (\"Ada's iPhone\"); absent while none is plugged in.",
+          "type": "string"
+        },
+        "on": {
+          "description": "\"Agents may use an iPhone plugged into this Mac\": off until an admin turns it on.",
+          "type": "boolean"
+        },
+        "os": {
+          "type": "string"
+        },
+        "problem": {
+          "description": "Why it can't be lent now, in a line; absent while it can.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "on",
+        "checks",
+        "line"
+      ],
+      "type": "object"
+    },
     "OpenaiKey": {
       "description": "The workspace's OpenAI API key as the hub keeps it (openai_key_set): never the key, only where it is.",
       "properties": {
@@ -8557,6 +8618,10 @@
           "description": "The caller may work there (operate): make a project, start agents. Absent from a hub before it.",
           "type": "boolean"
         },
+        "phone": {
+          "$ref": "#/$defs/MachinePhone",
+          "description": "A Mac that lends iOS simulators: its real iPhone."
+        },
         "roles": {
           "items": {
             "$ref": "#/$defs/MachineRole"
@@ -8665,6 +8730,10 @@
           "maximum": 8,
           "minimum": 1,
           "type": "integer"
+        },
+        "phone": {
+          "description": "On a Mac that lends iOS simulators: \"Agents may use an iPhone plugged into this Mac\".",
+          "type": "boolean"
         },
         "roles": {
           "items": {
@@ -10119,6 +10188,12 @@
         "person_set.output": {
           "$ref": "#/$defs/PersonSetOutput"
         },
+        "phone_set.input": {
+          "$ref": "#/$defs/PhoneSetInput"
+        },
+        "phone_set.output": {
+          "$ref": "#/$defs/PhoneSetOutput"
+        },
         "pr_diff.input": {
           "$ref": "#/$defs/PrDiffInput"
         },
@@ -11063,6 +11138,8 @@
         "person_remove.output",
         "person_set.input",
         "person_set.output",
+        "phone_set.input",
+        "phone_set.output",
         "pr_diff.input",
         "pr_diff.output",
         "pr_files.input",
@@ -13991,6 +14068,133 @@
       },
       "required": [
         "person"
+      ],
+      "type": "object"
+    },
+    "PhoneAct": {
+      "oneOf": [
+        {
+          "const": "use",
+          "description": "I'm using it: the phone is the caller's (or its holder's screen is), ahead of every agent.",
+          "type": "string"
+        },
+        {
+          "const": "hand_back",
+          "description": "The caller's own use ends: the phone goes to the next in line.",
+          "type": "string"
+        },
+        {
+          "const": "end",
+          "description": "The holder's lend ends now, whoever holds it.",
+          "type": "string"
+        }
+      ]
+    },
+    "PhoneCheck": {
+      "description": "One step of a real iPhone's setup on its Mac, as the Mac sees it now.",
+      "properties": {
+        "detail": {
+          "description": "What the Mac sees, when it is done: \"Ada's iPhone, iPhone 15, iOS 18.1, by cable\".",
+          "type": "string"
+        },
+        "fix": {
+          "description": "What a person does about it, in a plain line; absent when there is nothing to do.",
+          "type": "string"
+        },
+        "id": {
+          "description": "trusted, developer_mode, signing, runner, camera; others may come.",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "ok",
+        "label"
+      ],
+      "type": "object"
+    },
+    "PhoneConnection": {
+      "description": "How the real iPhone reaches its Mac now: by cable, over the network, or not at all (unplugged, asleep).",
+      "enum": [
+        "usb",
+        "wifi",
+        "none"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "PhoneHolder": {
+      "description": "Who holds a real iPhone, or waits for it.",
+      "properties": {
+        "app": {
+          "description": "The app the agent said it tests (`mac phone start --app`).",
+          "type": "string"
+        },
+        "paused": {
+          "description": "A person has control of the agent's lend now.",
+          "type": "boolean"
+        },
+        "person": {
+          "description": "A person's own use (\"I'm using it\"), not an agent's.",
+          "type": "boolean"
+        },
+        "sessionId": {
+          "$ref": "defs.json#/$defs/BrowserSessionId",
+          "description": "The lend's screen, when the caller may watch it (its own bot's agent)."
+        },
+        "since": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "Since when it holds the phone; absent in the line."
+        },
+        "title": {
+          "description": "Who, as the caller may read it: a task's title, a person's name, or \"An agent of another bot\".",
+          "type": "string"
+        },
+        "you": {
+          "description": "It is the caller themselves.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "PhoneSetInput": {
+      "properties": {
+        "act": {
+          "$ref": "#/$defs/PhoneAct"
+        },
+        "machineId": {
+          "$ref": "defs.json#/$defs/MachineId"
+        }
+      },
+      "required": [
+        "machineId",
+        "act"
+      ],
+      "type": "object"
+    },
+    "PhoneSetOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "phone": {
+          "$ref": "#/$defs/MachinePhone"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "next"
       ],
       "type": "object"
     },

@@ -61,6 +61,9 @@ export type SimTools = {
   /** The screen as a stream of frames, where the Mac can make one: the live view and the video. */
   live?: (udid: string) => Live;
   run?: (runner: Runner, args: string[]) => Promise<Ran>;
+  /** Its stream never takes a person's input itself (a real iPhone's): input goes through agent-device at once, not
+   * after waiting for the stream to say whether it does. */
+  noDirect?: boolean;
 };
 
 /** The tools on the Mac's own simulators: fleetd-frames' stream (built beside `shots`) and simctl's screenshot (through
@@ -187,7 +190,7 @@ export class SimScreen {
           : this.step("agent-device", { command: `agent-device ${args.join(" ")}`, by: "person" }, ran.ok, ran.ok ? undefined : ran.said, ran.ms),
       tools.run,
       () => this.shooter.direct(),
-      () => this.shooter.directPending(),
+      () => !tools.noDirect && this.shooter.directPending(),
     );
   }
 
@@ -319,9 +322,9 @@ export class SimScreen {
   }
 
   /** Its stream may start again where it failed (a real iPhone back on its cable): the live view and the video go on
-   * from it, the screenshots meanwhile stop. */
-  liveAgain(): void {
-    if (!this.closed) this.shooter.again();
+   * from it, the screenshots meanwhile stop. `fresh`: at once, whatever its wait after a failure (Shooter `again`). */
+  liveAgain(fresh = false): void {
+    if (!this.closed) this.shooter.again(fresh);
   }
 
   watched(): boolean {
@@ -430,6 +433,9 @@ export class SimScreens {
   changed: () => void = () => {};
   /** A person used the agent's simulator (its input or a control): it isn't idle. */
   used: ((agent: string) => void) | undefined;
+  /** The screens another SimScreens records in the same folder has open (the Mac's iPhone's beside its simulators'):
+   * the sweep leaves their recordings, which it would take for a stopped node's once a few minutes old. */
+  others: (() => string[]) | undefined;
 
   constructor(
     private readonly home: string,
@@ -449,6 +455,11 @@ export class SimScreens {
 
   count(): number {
     return this.screens.size;
+  }
+
+  /** Its screens' ids, open or closing: their recordings are going on. */
+  recording(): string[] {
+    return [...this.screens.values()].map((s) => s.id).concat([...this.ending]);
   }
 
   /** Opens the screen of a simulator just lent, and tells the hub it is live. */
@@ -561,7 +572,7 @@ export class SimScreens {
 
   /** Sends the recordings still waiting for the hub, a stopped node's among them. */
   async housekeep(now = Date.now()): Promise<void> {
-    const live = [...this.screens.values()].map((s) => s.id).concat([...this.ending]);
+    const live = this.recording().concat(this.others?.() ?? []);
     for (const dir of waitingIn(recordingsDir(this.home), live, now)) await this.send(dir);
   }
 

@@ -1790,6 +1790,8 @@ export type BrowserSession = {
    * it does.
    */
   orientation?: ScreenOrientation;
+  /** A lend of a real iPhone (`mac phone start`): the Phone tab shows it, not Screens. */
+  phone?: boolean;
   projectRef: ProjectRef;
   purpose: string;
   /**
@@ -5228,8 +5230,84 @@ export type MachineRolesEntry = {
   roles: MachineRole[];
   /** Its sessions live now, its own agents' and other machines'. */
   sessionsLive: number;
+  /** A Mac that lends iOS simulators: its real iPhone. */
+  phone?: MachinePhone;
   /** A Mac that lends iOS simulators (the agents' Mac, or one that runs agents): how many at once. */
   sims?: MachineSims;
+};
+
+/** A Mac's real iPhone, for agents to borrow (`mac phone start`): its switch and, while on, what the Mac sees. */
+export type MachinePhone = {
+  checks: PhoneCheck[];
+  connection?: PhoneConnection;
+  holder?: PhoneHolder;
+  /** When the Mac last saw the phone connected. */
+  lastSeen?: Timestamp;
+  /** Who waits, next first: people, then agents in the order they asked. */
+  line: PhoneHolder[];
+  locked?: boolean;
+  model?: string;
+  /** The phone's own name ("Ada's iPhone"); absent while none is plugged in. */
+  name?: string;
+  /** "Agents may use an iPhone plugged into this Mac": off until an admin turns it on. */
+  on: boolean;
+  os?: string;
+  /** Why it can't be lent now, in a line; absent while it can. */
+  problem?: string;
+};
+
+/** One step of a real iPhone's setup on its Mac, as the Mac sees it now. */
+export type PhoneCheck = {
+  /** What the Mac sees, when it is done: "Ada's iPhone, iPhone 15, iOS 18.1, by cable". */
+  detail?: string;
+  /** What a person does about it, in a plain line; absent when there is nothing to do. */
+  fix?: string;
+  /** trusted, developer_mode, signing, runner, camera; others may come. */
+  id: string;
+  label: string;
+  ok: boolean;
+};
+
+/** How the real iPhone reaches its Mac now: by cable, over the network, or not at all (unplugged, asleep). */
+export type KnownPhoneConnection = "usb" | "wifi" | "none";
+export type PhoneConnection = KnownPhoneConnection | (string & {});
+
+/** Who holds a real iPhone, or waits for it. */
+export type PhoneHolder = {
+  /** The app the agent said it tests (`mac phone start --app`). */
+  app?: string;
+  /** A person has control of the agent's lend now. */
+  paused?: boolean;
+  /** A person's own use ("I'm using it"), not an agent's. */
+  person?: boolean;
+  /** The lend's screen, when the caller may watch it (its own bot's agent). */
+  sessionId?: BrowserSessionId;
+  /** Since when it holds the phone; absent in the line. */
+  since?: Timestamp;
+  /** Who, as the caller may read it: a task's title, a person's name, or "An agent of another bot". */
+  title: string;
+  /** It is the caller themselves. */
+  you?: boolean;
+};
+
+/** What a person does with a Mac's real iPhone from the Phone tab. */
+export type PhoneAct =
+  /** I'm using it: the phone is the caller's (or its holder's screen is), ahead of every agent. */
+  | "use"
+  /** The caller's own use ends: the phone goes to the next in line. */
+  | "hand_back"
+  /** The holder's lend ends now, whoever holds it. */
+  | "end";
+
+export type PhoneSetInput = {
+  act: PhoneAct;
+  machineId: MachineId;
+};
+
+export type PhoneSetOutput = {
+  next: string;
+  phone?: MachinePhone;
+  truncated?: boolean;
 };
 
 /** How many iOS simulators a Mac runs at once. */
@@ -5267,6 +5345,8 @@ export type MachineRolesSetInput = {
   maxSessions?: number;
   /** On a Mac that lends iOS simulators: how many run at once, in place of its default (2). */
   maxSims?: number;
+  /** On a Mac that lends iOS simulators: "Agents may use an iPhone plugged into this Mac". */
+  phone?: boolean;
   roles?: MachineRole[];
 };
 
@@ -12172,6 +12252,7 @@ export interface ToolMap {
   person_name_set: { input: PersonNameSetInput; output: PersonNameSetOutput };
   person_remove: { input: PersonRemoveInput; output: PersonRemoveOutput };
   person_set: { input: PersonSetInput; output: PersonSetOutput };
+  phone_set: { input: PhoneSetInput; output: PhoneSetOutput };
   pr_diff: { input: PrDiffInput; output: PrDiffOutput };
   pr_files: { input: PrFilesInput; output: PrFilesOutput };
   pr_get: { input: PrGetInput; output: PrGetOutput };

@@ -18,8 +18,10 @@ import { hubCall, type Node, onHub, toHub } from "../browser/node.ts";
 import { loadOrCreateBoxKey } from "../identity.ts";
 import { type IosConfig, Simulators, supported as simulatorsHere } from "../device/ios/index.ts";
 import { MacSims, SIM_IDLE } from "../device/ios/sims.ts";
+import { CHECK_EVERY, MacPhone, PHONE_IDLE, phoneTools } from "../device/ios/phone.ts";
+import { cameraReader, framesDir } from "../device/ios/phone_live.ts";
 import { installNode, nodeBin } from "../agents_mac/tools.ts";
-import { SimScreens, simctlTools } from "../device/ios/sim_screen.ts";
+import { SimScreens, simctlTools, type SimTools } from "../device/ios/sim_screen.ts";
 import { iosDir } from "../device/ios/wrapper.ts";
 import { macDir } from "../desktop/mac/agent_desktop.ts";
 import { pinSelf } from "../self_exe.ts";
@@ -72,6 +74,7 @@ export function start(node: Node): void {
     // The agents' Mac lends iOS simulators while its tool is on (agents_mac.rs `ios_config`: opted in).
     const ios = { ...((node.config.ios ?? {}) as IosConfig), enabled: true };
     if (simulatorsHere() && !h.sims) startSims(node, h, new Simulators(node.home, ios), simSetting(node));
+    if (process.platform === "darwin" && !h.phone) startPhone(node, h);
     answerCalls(node, h);
     startHousekeeping(node, h);
     return;
@@ -133,6 +136,7 @@ function startOwnMac(node: Node): void {
     const ios = { ...((node.config.ios ?? {}) as IosConfig), enabled: true };
     startSims(node, h, new Simulators(node.home, ios, { lazy: true, beforePrepare: () => withNode(node.home) }), simSetting(node));
   }
+  if (!h.phone) startPhone(node, h);
   answerCalls(node, h);
   startHousekeeping(node, h, false);
 }
@@ -164,7 +168,7 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
   const sims = new MacSims(node.home, simulators, setting);
   h.sims = sims;
   sims.cap = h.simCap;
-  sims.screens = simScreens(node, simulators);
+  sims.screens = simScreens(node, simctlTools(simulators.clones, join(iosDir(node.home), "shots")));
   const screens = sims.screens;
   // A screen's video starting is kept at once: a node that dies without its stop still leaves it to the next.
   screens.changed = () => sims.save();
@@ -173,6 +177,8 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
   void sims.adopt();
   // A person's input and controls keep the simulator they use, as an agent's steps do.
   screens.used = (agent) => sims.touch(agent);
+  // The Mac's iPhone records its lends in the same folder: the sweep leaves them while they go on.
+  screens.others = () => h.phone?.screens?.recording() ?? [];
   void screens.housekeep();
   sweeps.set(
     h,
@@ -222,11 +228,11 @@ const sweeps = new WeakMap<Host, Timer>();
  * Each simulator's screen (sim_screen.ts): reported to the hub in its agent's name, and the hub's live view and
  * takeover for its ids; every other id goes on to the handler before (the Mac screen's, the browser broker's).
  */
-function simScreens(node: Node, simulators: Simulators): SimScreens {
+function simScreens(node: Node, tools: SimTools): SimScreens {
   const screens = new SimScreens(
     node.home,
     { hub: (thread, cwd, op, args) => hubCall(node, op, args, { threadId: thread, cwd }), send: (frame) => toHub(node, frame) },
-    simctlTools(simulators.clones, join(iosDir(node.home), "shots")),
+    tools,
   );
   const link = node.area("link");
   const ours = (f: unknown) => screens.byId(String((f as { sessionId?: unknown }).sessionId)) !== undefined;
@@ -251,6 +257,55 @@ function simScreens(node: Node, simulators: Simulators): SimScreens {
     hb.steps.push(...screens.steps.list());
   });
   return screens;
+}
+
+/**
+ * Gives the host the Mac's real iPhone (phone.ts): off until the hub says the Mac's switch is on (`mac_sims`' `phone`,
+ * each `mac_call`'s), then read every CHECK_EVERY, its lends' screens shown and taken over as the simulators' are, a
+ * lend nobody stepped in for PHONE_IDLE ended, and what the Mac sees of it sent with each heartbeat.
+ */
+export function startPhone(node: Node, h: Host): MacPhone {
+  const phone = new MacPhone(node.home);
+  h.phone = phone;
+  const frames = framesDir(node.home);
+  phone.camera = cameraReader(frames);
+  phone.screens = simScreens(node, phoneTools(phone, join(iosDir(node.home), "shots"), frames));
+  phone.screens.used = (agent) => phone.touch(agent);
+  phoneTimers.set(
+    h,
+    setInterval(() => {
+      if (!phone.on) return;
+      void phone.look().catch((e: unknown) => console.warn(`${new Date().toISOString()} WARN the Mac didn't read its iPhone {"error":${JSON.stringify(String(e))}}`));
+      phone.endIdle(PHONE_IDLE);
+    }, CHECK_EVERY),
+  );
+  node.area("hb").contribute((hb) => {
+    if (hb.load && phone.on) (hb.load as Record<string, unknown>).phone = phone.report();
+  });
+  return phone;
+}
+const phoneTimers = new WeakMap<Host, Timer>();
+
+/**
+ * `node_action` mac_phone: a person's act from the Phone tab (I'm using it, Hand back, End). Its message is JSON: what
+ * happened (`next`) and the phone as the Mac sees it now (`report`), which the hub shows before the next heartbeat.
+ */
+export function phoneAct(node: Node, action: NodeAction): NodeActionResult {
+  const phone = host(node).phone;
+  const act = action.act;
+  if (!phone || !act) return { id: action.id, ok: false, message: JSON.stringify({ next: "This Mac has no iPhone to lend." }) };
+  try {
+    let next: string;
+    if (act.act === "use") next = phone.use(act.key, act.name, act.projectId);
+    else if (act.act === "hand_back") next = phone.handBack(act.key, act.name) ? "You handed the iPhone back." : "You had nothing to hand back.";
+    else {
+      const holder = phone.holder;
+      next = holder && phone.end(holder.agent, `${act.name} ended the lend`) ? "The lend ended: the next in line has the iPhone." : "Nobody holds the iPhone.";
+    }
+    return { id: action.id, ok: true, message: JSON.stringify({ next, report: phone.report() }) };
+  } catch (e) {
+    return { id: action.id, ok: false, message: JSON.stringify({ next: (e as Error).message }) };
+  }
 }
 
 /** The answer to a control for a screen this node doesn't have. */
@@ -313,5 +368,7 @@ export async function stop(node: Node): Promise<void> {
   h.stop();
   clearInterval(sweeps.get(h));
   for (const t of housekeeping.get(h) ?? []) clearInterval(t);
+  clearInterval(phoneTimers.get(h));
   await h.sims?.stop();
+  await h.phone?.shutdown();
 }

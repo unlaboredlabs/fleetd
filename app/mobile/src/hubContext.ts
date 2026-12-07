@@ -100,6 +100,8 @@ export type RootParams = {
   Screen: { key: Key; sessionId: string };
   /** A chat's open screens, a sheet from its strip over the composer (screens/ScreenList.tsx). */
   ScreenList: { key: Key };
+  /** The Mac's real iPhone that agents borrow, a sheet from a chat's Info (screens/Phone.tsx). */
+  Phone: { key: Key };
 } & ManageParams;
 /** The chats list's own stack: `filter` picks one, each time `at` changes (a link opened again). */
 export type ChatsParams = {

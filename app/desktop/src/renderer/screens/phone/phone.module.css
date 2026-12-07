@@ -1,0 +1,117 @@
+/* The Phone tab (PhonePane.tsx): a card per Mac's phone, one thing that stands apart from the list under it (the
+   earlier uses), as a block in the chat is: a hairline, md corners, --raised. In it, rows separated by space. */
+.pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-4);
+}
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+}
+.head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* On the name's line, its middle on the words' middle. */
+.icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: calc((1lh - 16px) / 2);
+  color: var(--quiet);
+}
+.words {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.state {
+  flex: none;
+  font-weight: 500;
+}
+.problem {
+  margin: 0;
+}
+.steps,
+.line ol {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.steps li {
+  display: flex;
+  flex-direction: column;
+}
+.line {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.line ol {
+  gap: var(--space-1);
+  padding-left: var(--space-4);
+  list-style: decimal;
+  color: var(--quiet);
+}
+.holder {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.holderActions {
+  flex: none;
+  display: flex;
+  gap: var(--space-1);
+}
+/* The lend's small picture, a phone's shape, opening its screen. */
+.picture {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  aspect-ratio: 9 / 19.5;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--inset);
+  box-shadow: 0 0 0 1px var(--hairline);
+  cursor: pointer;
+}
+.picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.picture:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}

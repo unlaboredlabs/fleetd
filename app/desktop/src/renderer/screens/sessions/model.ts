@@ -130,6 +130,8 @@ export interface BrowserSession {
   readonly rtc?: true;
   /** The machine it runs on, where the hub says. */
   readonly machineId?: string;
+  /** A lend of a Mac's real iPhone (`mac phone start`): the Phone tab's, not the Screens lists'. */
+  readonly phone?: true;
 }
 
 /** A phone screen's device: the controls its machine checked work there, which way it is turned, folded, light or dark. */

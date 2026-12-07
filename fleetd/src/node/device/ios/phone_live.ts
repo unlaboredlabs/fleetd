@@ -7,7 +7,7 @@
 // macOS counts the phone's screen as a camera, so the capture needs the Camera permission: macOS asks at the Mac the
 // first time a capture starts, and `cameraCheck` says where it stands for the phone's setup checklist.
 import { join } from "node:path";
-import type { Live } from "./screen.ts";
+import { AGAIN_FIRST, AGAIN_MAX, type Live } from "./screen.ts";
 import { ensureHelper, stream } from "../../screen/mac_frames.ts";
 import { iosDir } from "./wrapper.ts";
 
@@ -37,18 +37,36 @@ export type CameraAccess = "authorized" | "denied" | "restricted" | "undetermine
 
 const ACCESS: CameraAccess[] = ["authorized", "denied", "restricted", "undetermined"];
 
-/** The Camera permission as fleetd-frames has it (`ask`: macOS's prompt first, where nobody has answered), or undefined
- * where it can't be read (not a Mac, or the helper doesn't build). It never prompts unless asked. */
-export async function cameraAccess(frames: string, ask = false): Promise<CameraAccess | undefined> {
-  if (process.platform !== "darwin") return undefined;
-  try {
-    const p = Bun.spawn([await ensureHelper(frames), "camera", ...(ask ? ["ask"] : [])], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-    const [said] = await Promise.all([new Response(p.stdout).text(), p.exited]);
-    const access = said.trim() as CameraAccess;
-    return ACCESS.includes(access) ? access : undefined;
-  } catch {
-    return undefined;
-  }
+/** The Camera permission as the built fleetd-frames has it, or undefined where it can't say. It never prompts. */
+async function readAccess(helper: string): Promise<CameraAccess | undefined> {
+  const p = Bun.spawn([helper, "camera"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+  const [said] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+  const access = said.trim() as CameraAccess;
+  return ACCESS.includes(access) ? access : undefined;
+}
+
+/**
+ * The Camera permission read at each look at the phone (MacPhone `camera`), on a Mac: a helper that didn't build isn't
+ * built again at every look, but after a wait as a failing capture's (AGAIN_FIRST, doubling to AGAIN_MAX), undefined
+ * meanwhile. `build`: ensureHelper, or a stand-in.
+ */
+export function cameraReader(frames: string, build: (dir: string) => Promise<string> = ensureHelper, clock = () => performance.now()): () => Promise<CameraAccess | undefined> {
+  let waitUntil = 0;
+  let gap = 0;
+  return async () => {
+    if (clock() < waitUntil) return undefined;
+    let helper: string;
+    try {
+      helper = await build(frames);
+    } catch (e) {
+      gap = Math.min(Math.max(gap * 2, AGAIN_FIRST), AGAIN_MAX);
+      waitUntil = clock() + gap;
+      console.warn(`${new Date().toISOString()} WARN the iPhone's Camera permission can't be read: ${(e as Error).message}`);
+      return undefined;
+    }
+    gap = 0;
+    return readAccess(helper).catch(() => undefined);
+  };
 }
 
 /** A step of the phone's setup checklist. The camera's never holds the phone back: without it the view is screenshots. */

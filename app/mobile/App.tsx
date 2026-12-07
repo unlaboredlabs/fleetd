@@ -68,6 +68,7 @@ import { OpenAI } from "./src/screens/OpenAI";
 import { ProfileEdit } from "./src/screens/ProfileEdit";
 import { Screen } from "./src/screens/Screen";
 import { ScreenList } from "./src/screens/ScreenList";
+import { Phone } from "./src/screens/Phone";
 import { Settings } from "./src/screens/Settings";
 import { Vault } from "./src/screens/vault/Vault";
 import { VaultEdit } from "./src/screens/vault/VaultEdit";
@@ -744,6 +745,7 @@ function Root() {
               />
               <RootStack.Screen name="Screen" component={Screen} getId={({ params }) => params.sessionId} options={{ headerShown: false, presentation: "fullScreenModal", gestureEnabled: false, contentStyle: { backgroundColor: t.dark ? "#000000" : t.grouped } }} />
               <RootStack.Screen name="ScreenList" component={ScreenList} layout={sheetRoom} options={{ ...sheet(t, "Screens"), headerLargeTitleEnabled: false }} />
+              <RootStack.Screen name="Phone" component={Phone} layout={sheetRoom} options={{ ...sheet(t, "Phone"), headerLargeTitleEnabled: false }} />
               {manageScreens(RootStack, t)}
             </RootStack.Navigator>
             </PaneSide.Provider>

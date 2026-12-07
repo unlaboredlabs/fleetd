@@ -127,7 +127,8 @@ export type MacCaller = { machineId: MachineId; projectId: ProjectId; taskId?: T
 export type SimScreen = { hostKey: string; sessionId: BrowserSessionId };
 /** `sims`: how many simulators the Mac runs at once, as its screens settings say; null, its own default (absent
  * from an older hub). */
-export type MacCallFrame = { id: string; caller: MacCaller; sealed: string; screen?: SimScreen; sims?: number | null };
+/** `phone`: whether agents may borrow the iPhone plugged into the Mac, as its machine page's switch says now. */
+export type MacCallFrame = { id: string; caller: MacCaller; sealed: string; screen?: SimScreen; sims?: number | null; phone?: boolean };
 /** A person's device control on a phone screen they have control of (`screen_control`). */
 export type ScreenControlFrame = { id: string; sessionId: BrowserSessionId; control: ScreenControl; value?: string; by: string };
 
@@ -228,8 +229,9 @@ export type SessionRouteResult = {
   relayOnly?: boolean;
 };
 export type SessionStepCall = { threadId: ThreadId; item: unknown };
-/** `sim`: the step is a `mac sim start`, so the hub makes the screen the simulator it lends shows as. */
-export type MacSendCall = { machineId: MachineId; threadId: ThreadId; sealed: string; sim?: boolean };
+/** `sim`: a step that may lend a screen (`mac sim start`, `mac phone start`), for which the hub makes one; `phone`: the
+ * phone's, a screen the Phone tab shows rather than Screens. */
+export type MacSendCall = { machineId: MachineId; threadId: ThreadId; sealed: string; sim?: boolean; phone?: boolean };
 
 /** A node's heartbeat fields this area reads (node_link.rs `Heartbeat`, `NodeLoad`). */
 export type HeartbeatLoad = {

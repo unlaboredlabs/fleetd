@@ -53,6 +53,7 @@ export const AUDITED_TOOLS = [
   "profile_delete",
   "browser_retention_set",
   "machine_roles_set",
+  "phone_set",
   "machine_add",
   "machine_remove",
   "hub_update_settings",
