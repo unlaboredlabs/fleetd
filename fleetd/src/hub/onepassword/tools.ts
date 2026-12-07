@@ -145,8 +145,8 @@ export function register(tools: Registry): void {
     if (!nodeCan(hub, machineId, CAP_ONEPASSWORD_CARDS)) {
       throw new ToolError(
         "invalid",
-        `${machineId}'s node is too old to list 1Password cards.`,
-        `Update fleetd on ${machineId} and restart its node.`,
+        `fleetd on ${machineId} is too old to list 1Password cards.`,
+        `Update fleetd on ${machineId}, then try again.`,
       );
     }
     const out = await sessionCall(hub, machineId, {
@@ -181,7 +181,7 @@ const me = (hub: Hub, caller: Caller) =>
 function nodeReady(hub: Hub, m: string): void {
   if (!linked(hub, m)) throw offline(m);
   if (!nodeCan(hub, m, CAP_ONEPASSWORD)) {
-    throw new ToolError("invalid", `${m}'s node is too old to keep a 1Password token.`, `Update fleetd on ${m} and restart its node.`);
+    throw new ToolError("invalid", `fleetd on ${m} is too old to keep a 1Password token.`, `Update fleetd on ${m}, then try again.`);
   }
 }
 
@@ -196,7 +196,7 @@ function holding(hub: Hub, held: ClaudeSealedOn[], asked: string | undefined): s
   } else {
     const found = held.map((s) => s.machineId).find((x) => linked(hub, x) && nodeCan(hub, x, CAP_ONEPASSWORD));
     if (found === undefined) {
-      throw new ToolError("machine_offline", "No machine holding it is online to read it on.", "Start a node, then try again.");
+      throw new ToolError("machine_offline", "No machine that has it is online to read it.", "Bring one online, then try again.");
     }
     m = found;
   }

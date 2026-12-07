@@ -176,7 +176,7 @@ export const waitLine = (w: ScreenWaiting, machine: string): { readonly title: s
       return { title, place: w.error ?? "didn’t open" };
     default: {
       const place = w.ahead === 0 ? "next in line" : `${String(w.ahead)} ${w.ahead === 1 ? "person" : "people"} ahead`;
-      return { title, place: `waiting for a free slot · ${place}` };
+      return { title, place: `waiting for a free screen · ${place}` };
     }
   }
 };

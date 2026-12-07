@@ -54,7 +54,7 @@ export function ShareLinks() {
             <SettingsSection>
               <SwitchRow
                 title="Share links"
-                hint="Agents and people turn a dev server's port into a link, to open the running app in a browser or on a phone. Only the workspace's signed-in members open one, and each ends after a few hours."
+                hint="Agents and people can share an app running on a dev server as a link, to open it in a browser or on a phone. Only the workspace's signed-in members can open one, and each link ends after a few hours."
                 checked={data.enabled}
                 disabled={!live}
                 onCheckedChange={(on) => void act(on ? "Share links didn’t turn on" : "Share links didn’t turn off", () => call("share_links_settings_set", { enabled: on }))}
@@ -82,8 +82,8 @@ function Address({ current, disabled, save }: { current: string | undefined; dis
   return (
     <SettingsRow
       title="Preview address"
-      hint="A name of its own whose every subdomain reaches this workspace, like https://preview.example.com with a wildcard DNS record and certificate. Never the workspace's own address."
-      line={current === undefined ? "None yet: links can't be made until one is set." : undefined}
+      hint="A web address just for share links, where every subdomain reaches this workspace, like https://preview.example.com (it needs a wildcard DNS record and certificate). Don't use the workspace's own address."
+      line={current === undefined ? "None yet. Set one before anyone can make links." : undefined}
       lineTone={current === undefined ? "warning" : undefined}
       control={
         <span style={{ display: "flex", gap: "var(--space-2)" }}>
@@ -148,7 +148,7 @@ function SharePort({ disabled, act }: { disabled: boolean; act: (what: string, r
   const n = Number(port);
   const ok = chosen !== undefined && Number.isInteger(n) && n >= 1 && n <= 65535;
   return (
-    <SettingsSection title="Share a port" hint="A dev server already running on one of the workspace's machines: its port becomes a link for two hours.">
+    <SettingsSection title="Share a port" hint="Pick a dev server already running on one of the workspace's machines: its port becomes a link that works for two hours.">
       <SettingsRow
         title="Machine and port"
         control={

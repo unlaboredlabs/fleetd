@@ -319,7 +319,7 @@ function Check({ row }: { row: HealthRow }) {
   );
 }
 
-const FIX_LABEL = { restart: "Restart the node", grant: "Allow in System Settings", open: "Open the App Store" } as const;
+const FIX_LABEL = { restart: "Restart fleetd", grant: "Allow in System Settings", open: "Open the App Store" } as const;
 
 function FixLine({ fix }: { fix: Fix }) {
   const [busy, setBusy] = useState(false);

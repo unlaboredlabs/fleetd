@@ -23,7 +23,7 @@ const said = (f: PairFailure): string => (f.fix === undefined ? f.message : `${f
 /** What a person who reached their limit reads. */
 export const STOPPED_PERSON = "Their work on fleetd's computers is stopped until next month, or until the limit is raised.";
 const STOPPED_BOT = "Its work on fleetd's computers is stopped until next month, or until the limit is raised.";
-const LIMIT_HINT = "This month's spend on fleetd's computers. Reaching the limit stops only this work; the rest of the workspace carries on. Empty: no limit.";
+const LIMIT_HINT = "This month's spend on fleetd's computers. Reaching the limit stops only this work; the rest of the workspace carries on. Leave it empty for no limit.";
 
 /** The workspace's billing where it has limits (a cloud workspace on fleetd's computers), else undefined. */
 export function useLimits(enabled = true): { state: BillingState; limits: BillingLimits } | undefined {

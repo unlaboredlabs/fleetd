@@ -310,7 +310,7 @@ export function startWatch(hub: Hub, caller: Caller, id: string, onFrame: (frame
   // watched all the same: it hears of the watch as it links (`rewatch`). An app whose watch was refused then would
   // wait for its next reconnect, frozen meanwhile.
   if (link(hub).lacks(machine, CAP_BROWSER)) {
-    throw new ToolError("machine_offline", `${machine}'s node is too old for live view.`, "Update fleetd on that machine.");
+    throw new ToolError("machine_offline", `fleetd on ${machine} is too old to show the screen live.`, "Update fleetd on that machine.");
   }
   return live(hub).watch(machine, id, onFrame, video, onWaiting);
 }
@@ -334,6 +334,6 @@ export function input(hub: Hub, caller: Caller, id: string, input: BrowserInput)
   const runner = runsOn(hub, s);
   live(hub).noteInput(id, hub.clock.now());
   if (!link(hub).send(runner, { t: "browser_input", sessionId: id, input })) {
-    throw new ToolError("machine_offline", `${runner}'s node isn't connected.`);
+    throw new ToolError("machine_offline", `${runner} isn't connected to the workspace.`);
   }
 }

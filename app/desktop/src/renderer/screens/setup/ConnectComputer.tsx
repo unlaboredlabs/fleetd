@@ -91,7 +91,7 @@ function HostedNotReady({ runner }: { runner: RunnerState }) {
         <div className={s.column}>
           <div className={s.head}>
             <Text as="h1" size="xl" strong>
-              Hosted sandboxes aren't ready
+              Cloud computers aren't ready
             </Text>
             <span role="alert">
               <Text as="p" tone="warning">
@@ -115,10 +115,10 @@ function HostedNotReady({ runner }: { runner: RunnerState }) {
       <div className={s.column}>
         <div className={s.head}>
           <Text as="h1" size="xl" strong>
-            Hosted sandboxes are connected
+            Cloud computers are connected
           </Text>
           <Text as="p" tone="quiet">
-            {claude ? "Connect Claude, so their agents can work." : "Getting the sandboxes ready…"}
+            {claude ? "Connect Claude, so their agents can work." : "Getting the cloud computers ready…"}
           </Text>
         </div>
         {claude ? (
@@ -184,7 +184,7 @@ function Connect() {
             label="Where agents run"
             options={[
               { value: "computer", label: "A computer" },
-              { value: "hosted", label: "Hosted sandboxes" },
+              { value: "hosted", label: "Cloud computers" },
             ]}
             value={way}
             onChange={setWay}
@@ -235,14 +235,14 @@ function Connect() {
               </span>
             ) : join === null ? (
               <Text size="sm" tone="quiet">
-                Making a line…
+                Making a command…
               </Text>
             ) : (
               <>
                 <div className={s.line} data-expired={expired || undefined}>
                   <code className={s.lineText}>{join.line}</code>
                   {expired ? (
-                    <Button onClick={make}>New line</Button>
+                    <Button onClick={make}>New command</Button>
                   ) : (
                     <Button onClick={() => void copyText(join.line).then(setCopied)} onBlur={() => setCopied(false)}>
                       {copied ? "Copied" : "Copy"}
@@ -251,7 +251,7 @@ function Connect() {
                 </div>
                 <Text size="sm" tone="quiet">
                   {expired
-                    ? "This line's code ran out. A code works once, for 15 minutes, so make a new line."
+                    ? "This command's code ran out. A code works once, for 15 minutes, so make a new command."
                     : `Paste it in a terminal there, on macOS or Linux. The computer shows up here by itself. ${untilLine(join.expiresAt)}`}
                 </Text>
               </>

@@ -90,7 +90,7 @@ export const NONE = "None yet";
 
 /** What runs where's two rows: where agents and every Linux screen run, and where the Mac's screens run. */
 export const LINUX = "Linux machine";
-export const MAC = "Mac machine";
+export const MAC = "Mac";
 
 /** A choice of the Linux machine (sandbox_where_set): its value and its words. */
 export type Choice = { readonly value: string; readonly label: string };
@@ -123,7 +123,7 @@ export const linuxValue = (providers: ReadonlyArray<{ provider: string; connecte
 };
 
 /** How to get a Linux machine, or a Mac machine, when there is none yet: the row's hover. */
-export const LINUX_NONE = "Add a machine with the plus above, or connect a provider.";
+export const LINUX_NONE = "Add a machine with the plus above, or connect a cloud provider.";
 export const MAC_NONE = "Add a Mac for agents with the plus above.";
 
 /** The machines a kind of screen can run on, as machine_roles has them. */

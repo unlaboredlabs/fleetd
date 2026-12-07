@@ -15,23 +15,23 @@ export const reviewOf = (summary: Pick<ProjectSummary, "review"> | undefined): R
 /** The picked level's one line, shown under the choice, its rough cost included; the hover keeps the longer words. */
 export const REVIEW_LINE: Readonly<Record<ReviewLevel, string>> = {
   standard: "Standard: one reviewer reads each PR.",
-  auto: "Auto: risky PRs also get a breaker and a second opinion. About 8–14% more tokens per merged PR.",
-  thorough: "Thorough: every PR gets the breaker and a second opinion. About 27–35% more tokens per merged PR.",
+  auto: "Auto: risky pull requests also get a bug hunter and a second opinion. About 8–14% more model usage per merged pull request.",
+  thorough: "Thorough: every pull request gets a bug hunter and a second opinion. About 27–35% more model usage per merged pull request.",
 };
 
 /** What each level means, in the words both apps' explanations use. */
 export const REVIEW_WORDS: Readonly<Record<ReviewLevel, string>> = {
-  standard: "One reviewer reads each PR, and its findings go back to the writer until it's clean.",
-  auto: "fleetd picks the risky PRs (auth, billing or migrations, large changes, a writer's stated doubt) and adds two reviewers beside the usual one: a breaker, whose bugs count only once it proves them with a failing test, and a second opinion from another provider's model. About 8–14% more tokens per merged PR on a busy repo, less where few PRs are risky.",
-  thorough: "The breaker and the second opinion on every PR. About 27–35% more tokens per merged PR.",
+  standard: "One reviewer reads each pull request, and its findings go back to the agent that wrote it until nothing is left to fix.",
+  auto: "fleetd picks the risky pull requests (sign-in, billing or database changes, large changes, or ones the writing agent was unsure of) and adds two reviewers beside the usual one: a bug hunter, whose bugs count only once it proves them with a failing test, and a second opinion from another provider's model. About 8–14% more model usage per merged pull request on a busy repo, less where few are risky.",
+  thorough: "The bug hunter and the second opinion on every pull request. About 27–35% more model usage per merged pull request.",
 };
 
 /** The extra reviewers only ever add findings: the gate never gets weaker. */
-export const REVIEW_GATE = "The extra reviewers can only add findings. A PR still merges only once it's reviewed and green.";
+export const REVIEW_GATE = "The extra reviewers can only add findings. A pull request still merges only once it's reviewed and its tests pass.";
 
 /** The second opinion's explanation. */
 export const SECOND_OPINION_WORDS =
-  "The profile the second opinion runs on, from a provider other than the reviewer's. Automatic picks the one that finds the most real bugs, the strongest coding profile there until fleetd has measured it.";
+  "The profile the second opinion runs on, from a provider other than the reviewer's. Automatic picks the one that finds the most real bugs; until fleetd has measured that, it picks the strongest coding profile.";
 
 /** The second opinion's picker option that follows the hub's pick; no profile can be named it. */
 export const SECOND_AUTO = "@auto";

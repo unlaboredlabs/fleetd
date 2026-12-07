@@ -134,7 +134,7 @@ export function Skill({ navigation, route }: ChatInfoProps<"Skill">) {
       ) : null}
 
       {can?.turnOff === true ? (
-        <ListSection footer={off ? `Off: ${p.title}'s sessions don't get it, from their next start. It stays here with its history.` : `${p.title} uses it when a task calls for it.`}>
+        <ListSection footer={off ? `Off: ${p.title}'s agents don't get it from their next start. It stays here with its history.` : `${p.title} uses it when a task calls for it.`}>
           <ListRow
             title="Use This Skill"
             accessory={<Switch value={!off} disabled={!live || busy !== null} onValueChange={(on) => setOff(!on)} accessibilityLabel="Use this skill" />}

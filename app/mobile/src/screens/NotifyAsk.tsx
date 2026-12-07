@@ -79,7 +79,7 @@ export function NotifyAsk() {
             Know when a bot needs you
           </Text>
           <Text style={[type.body, styles.center, { color: t.secondary }]}>
-            {`fleetd tells you when a bot asks you something, wants an approval or finishes its work. Each notification is sealed on the way, so only this ${DEVICE} reads it.`}
+            {`fleetd tells you when a bot asks you something, wants an approval or finishes its work. Each notification is encrypted on the way, so only this ${DEVICE} can read it.`}
           </Text>
         </View>
         <View style={styles.buttons}>

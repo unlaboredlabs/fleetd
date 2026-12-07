@@ -48,7 +48,7 @@
 <script type="application/ld+json">
 {"@context":"https://schema.org","@graph":[
 {"@type":"Organization","@id":"https://fleetd.sh/#org","name":"fleetd","legalName":"Unlabored Labs, Inc.","url":"https://fleetd.sh/","logo":"https://fleetd.sh/apple-touch-icon.png","email":"support@fleetd.dev","sameAs":["https://github.com/unlaboredlabs/fleetd"]},
-{"@type":"SoftwareApplication","name":"fleetd","url":"https://fleetd.sh/","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","license":"https://opensource.org/licenses/MIT","publisher":{"@id":"https://fleetd.sh/#org"},"image":"https://fleetd.sh/card.jpg","description":"A software factory: one lead agent for the whole team, which runs coding agents on your own machines or fleetd's computers and readies checked pull requests, or lands them."}
+{"@type":"SoftwareApplication","name":"fleetd","url":"https://fleetd.sh/","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","license":"https://opensource.org/licenses/MIT","publisher":{"@id":"https://fleetd.sh/#org"},"image":"https://fleetd.sh/card.jpg","description":"A software factory: one lead agent for the whole team, which runs coding agents on your own machines or fleetd's computers and readies checked pull requests, or merges them."}
 ]}
 </script>
 <link rel="icon" href="/favicon.ico" sizes="48x48">
@@ -513,7 +513,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 <!-- What fleetd is, against what else there is: one lead for the whole team. -->
 <section class="w phil" aria-labelledby="phil">
   <h2 class="say" id="phil"><span class="then">Other tools give developers more threads.</span> <span>fleetd gives the whole team one lead agent.</span></h2>
-  <p><span class="then">fleetd puts one lead on each bot.</span> It orchestrates thousands of agents, can land changes on its own and learns from all requests, retaining all context of your work.</p>
+  <p><span class="then">fleetd puts one lead on each bot.</span> It runs thousands of agents, can merge changes on its own and learns from every request, keeping all the context of your work.</p>
 </section>
 
 <!-- Each section's clip or still: `pnpm site:showcase` in app/desktop records them (site/README.md). Keep each alt text
@@ -521,8 +521,8 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 <section class="w sec" aria-labelledby="lead">
   <div>
     <div class="who"><span class="pb" data-bot="done"></span></div>
-    <h2 id="lead">Ask the lead; it readies or lands the PRs</h2>
-    <p>The lead splits your request between agents, each PR gets its own reviewer, and the merge train keeps them current and ready to merge.</p>
+    <h2 id="lead">Ask the lead; it readies or merges the PRs</h2>
+    <p>The lead splits your request between agents, each PR gets its own reviewer, and the merge train keeps them up to date and ready to merge.</p>
     <a class="more" href="/docs/merge-train">Merge train</a>
   </div>
   <figure class="shot" data-clip="lead">
@@ -562,13 +562,13 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
     <figure class="shot">
       <picture>
         <source data-light srcset="/showcase-dms-light-small.jpg 400w, /showcase-dms-light.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" media="not all">
-        <img src="/showcase-dms-dark.jpg" srcset="/showcase-dms-dark-small.jpg 400w, /showcase-dms-dark.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" width="800" height="1112" loading="lazy" decoding="async" alt="One agent’s work in the fleetd app: it asks another agent whether #214 keeps an old export, waits, is woken by the answer, edits and tests, then tells three other agents what changed: two read it at their next step, and one that has finished will read it if it runs again.">
+        <img src="/showcase-dms-dark.jpg" srcset="/showcase-dms-dark-small.jpg 400w, /showcase-dms-dark.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" width="800" height="1112" loading="lazy" decoding="async" alt="One agent’s work in the fleetd app: it asks another agent whether #214 keeps an old export, waits, picks up again when the answer comes, edits and tests, then tells three other agents what changed: two read it at their next step, and one that has finished will read it if it runs again.">
       </picture>
     </figure>
     <figure class="shot">
       <picture>
         <source data-light srcset="/showcase-dmlog-light-small.jpg 400w, /showcase-dmlog-light.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" media="not all">
-        <img src="/showcase-dmlog-dark.jpg" srcset="/showcase-dmlog-dark-small.jpg 400w, /showcase-dmlog-dark.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" width="800" height="1112" loading="lazy" decoding="async" alt="The bot’s log of agents’ messages, newest first: who sent each to whom, when each agent read it, and one that didn’t wake its agent because it had already finished.">
+        <img src="/showcase-dmlog-dark.jpg" srcset="/showcase-dmlog-dark-small.jpg 400w, /showcase-dmlog-dark.jpg 800w" sizes="(min-width: 1001px) 30vw, 50vw" width="800" height="1112" loading="lazy" decoding="async" alt="The bot’s log of agents’ messages, newest first: who sent each to whom, when each agent read it, and one its agent never read because it had already finished.">
       </picture>
     </figure>
   </div>
@@ -596,7 +596,7 @@ h1{font-weight:600;letter-spacing:-.045em;line-height:.98;font-size:clamp(40px,5
 <section class="w sec" aria-labelledby="models">
   <div>
     <h2 id="models">Bring the models you already pay for</h2>
-    <p>fleetd sells no tokens. Agents run on your own subscription or API key.</p>
+    <p>fleetd doesn’t resell model usage. Agents run on your own subscription or API key.</p>
   </div>
   <div>
     <table class="models">

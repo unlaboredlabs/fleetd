@@ -78,7 +78,7 @@ function phaseLine(state: HubState): { tone: TextTone; text: string } {
       return { tone: "warning", text: `Can't reach it: ${sentence(state.reason)} ${state.fix === undefined ? "" : `${state.fix} `}Trying again at ${at}.` };
     }
     case "refused":
-      return { tone: "danger", text: `It refused this app's key: ${sentence(state.message)} Pair again to get a new key.` };
+      return { tone: "danger", text: `It no longer accepts this app: ${sentence(state.message)} Pair again to reconnect.` };
     case "unpaired":
       return { tone: "quiet", text: state.note ?? "This app isn't paired with a workspace." };
   }
@@ -94,11 +94,11 @@ export function ForgetHubDialog({ open, onOpenChange, only = true }: { open: boo
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title={only ? "Disconnect and forget the key?" : `Remove ${hub.label}?`}
+      title={only ? "Disconnect from this workspace?" : `Remove ${hub.label}?`}
       description={
         only
-          ? "This app signs this device out of the workspace and stops showing its work until you pair it again with a code from fleetd pair, and drops messages still waiting to send. If the workspace can't be reached, it still accepts this device until an admin signs it out in People. Agents keep running."
-          : `This app signs this device out of ${hub.label} and stops showing its work, and drops messages to it still waiting to send. If ${hub.label} can't be reached, it still accepts this device until an admin signs it out in People. Your other workspaces stay as they are, and agents on ${hub.label} keep running.`
+          ? "This app signs this device out of the workspace and stops showing its work until you pair it again with a code from fleetd pair, and drops messages not sent yet. If the workspace can't be reached, it still accepts this device until an admin signs it out in People. Agents keep running."
+          : `This app signs this device out of ${hub.label} and stops showing its work, and drops messages to it not sent yet. If ${hub.label} can't be reached, it still accepts this device until an admin signs it out in People. Your other workspaces stay as they are, and agents on ${hub.label} keep running.`
       }
       footer={
         <>
@@ -262,7 +262,7 @@ function HubSetting({ only }: { only: boolean }) {
                 // Anyone in it may leave, while it is there to ask; its only owner is told what to do first.
                 ...(state.phase === "live" ? [{ label: "Leave workspace…", onSelect: () => setLeaving(true), danger: true }] : []),
                 ...(administers && restarts && (state.phase === "live" || busy) ? [{ label: "Restart workspace…", onSelect: () => setConfirmRestart(true) }] : []),
-                ...(hub && !onWeb() ? [{ label: only ? "Disconnect and forget key…" : "Remove…", onSelect: () => setConfirm(true), danger: true }] : []),
+                ...(hub && !onWeb() ? [{ label: only ? "Disconnect…" : "Remove…", onSelect: () => setConfirm(true), danger: true }] : []),
               ]}
             />
           ) : null}

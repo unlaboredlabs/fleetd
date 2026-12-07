@@ -475,7 +475,7 @@ export function executorWriter(hub: Hub): ThreadWriter {
     },
     sendWith: async (target, message, clientRequestId, opts) => {
       const sendWith = send();
-      if (!sendWith) throw new WriteError("MachineNotConnected", `machine ${target.machineId} has no live node link`);
+      if (!sendWith) throw new WriteError("MachineNotConnected", `${target.machineId} isn't connected to the workspace`);
       try {
         return await sendWith.call(ex(), target, message, clientRequestId, opts);
       } catch (error) {

@@ -202,7 +202,7 @@ export function Watcher({ navigation, route }: ChatInfoProps<"Watcher">) {
         </ListSection>
       ) : null}
       {w === undefined && kind === "other" ? (
-        <ListSection footer="One plain sentence. It looks with the bot's connections' read tools and the web.">
+        <ListSection footer="One plain sentence. It looks using the bot's connections, read-only, and the web.">
           <FieldRow
             value={sentence}
             onChangeText={setSentence}

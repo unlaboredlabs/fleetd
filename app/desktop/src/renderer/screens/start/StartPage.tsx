@@ -219,11 +219,11 @@ function Repo({ step, actions }: { step: RepoStep; actions: StartActions }) {
         </span>
       ) : step.none === true && step.local === true ? (
         <Text as="p" tone="quiet">
-          No repositories on this machine yet, and gh lists none. Clone one into ~/src, or start without one.
+          No repositories on this machine yet, and the GitHub CLI lists none. Clone one into ~/src, or start without one.
         </Text>
       ) : step.none === true ? (
         <div className={s.none}>
-          <Text tone="quiet">fleetd&apos;s GitHub App reaches no repositories yet.</Text>
+          <Text tone="quiet">fleetd&apos;s GitHub App can&apos;t see any of your repositories yet.</Text>
           <Button variant="link" onClick={actions.onGithubRepos}>
             Choose repositories
           </Button>
@@ -945,7 +945,7 @@ function Place({ step, actions }: { step: ComputerStep; actions: StartActions })
           <Waiting>Waiting for it to connect</Waiting>
         </>
       ) : step.error === undefined ? (
-        <Waiting>Making a line</Waiting>
+        <Waiting>Making the command to paste</Waiting>
       ) : (
         <Problem>{step.error}</Problem>
       )}

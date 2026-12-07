@@ -134,7 +134,7 @@ async function trade(ports: MacSetupPorts, origin: string, code: string, fingerp
     return {
       ok: false,
       status: 0,
-      failure: { message: `Can't reach a workspace at ${origin} from this Mac.`, fix: "Check the address under the code on your main machine, and that this Mac is on the same tailnet or network.", field: "hub", hub: origin },
+      failure: { message: `Can't reach a workspace at ${origin} from this Mac.`, fix: "Check the address under the code on your main machine, and that this Mac is on the same Tailscale network or local network.", field: "hub", hub: origin },
     };
   }
   let body: unknown;
@@ -245,13 +245,13 @@ export const cliFailure = (output: string): MacSetupFailure => {
 };
 
 const STEP_TITLES = (version: string) => [
-  isEdge(version) ? "download the workspace's own fleetd, an edge build" : `download fleetd ${version}, the workspace's own`,
+  isEdge(version) ? "download the same fleetd as the workspace (an Edge build)" : `download fleetd ${version}, the workspace's own`,
   "check it against the release's checksums",
   "put it in place",
-  "join the workspace and start the node in this login",
+  "join the workspace and start fleetd for this Mac's user",
 ];
 /** The first step once the edge release had moved on past the hub's build. */
-const NEWER_TITLE = "download the newest edge fleetd, newer than the workspace's";
+const NEWER_TITLE = "download the newest Edge build of fleetd, newer than the workspace's";
 /** How `fleetd init --join` begins its refusal of a hub on an older link protocol (crate::protocol_behind). */
 const HUB_PROTOCOL_BEHIND = "The workspace runs an older fleetd than this machine";
 
@@ -388,7 +388,7 @@ export const ASK_WAIT_S = 5;
 export async function askGrant(ports: MacSetupPorts, grant: "accessibility" | "screen_recording" | "screen_capture"): Promise<MacRestartOutcome> {
   const ran = await ports.run(path.join(ports.fleetdDir, "bin", "fleetd"), ["node", "grants", "--ask", grant, "--wait", String(ASK_WAIT_S), "--home", path.join(ports.fleetdDir, "node")]);
   if (ran.code === 0) return { ok: true };
-  return { ok: false, failure: { message: cliFailure(ran.output).message, fix: "Restart the node: it asks macOS once it runs." } };
+  return { ok: false, failure: { message: cliFailure(ran.output).message, fix: "Restart fleetd on this Mac: it asks macOS once it runs." } };
 }
 
 /** `fleetd node restart`: launchd starts the node again in this login. */
@@ -462,7 +462,7 @@ export const ASK_ROLE_AGAIN_MS = 10_000;
 
 const CANCELLED: MacSetupFailure = {
   message: "Cancelled: nothing changed on this Mac.",
-  fix: "The code you typed is spent. For a new one, open Add machine › A Mac for agents on your main machine.",
+  fix: "The code you typed is used up. For a new one, open Add machine › A Mac for agents on your main machine.",
 };
 const TOKEN_EXPIRED: MacSetupFailure = {
   message: "Your workspace took the code, but this Mac didn't join within 15 minutes, so it can't any more.",

@@ -44,11 +44,12 @@ export function keptWorktree(task: Pick<Task, "title">, machine: MachineId, mess
 }
 
 /** The text of a line listing `n` kept worktrees. */
-export const keptSummary = (n: number) => `Cleanup kept ${n} ${n === 1 ? "worktree" : "worktrees"} with unsaved work`;
+export const keptSummary = (n: number) =>
+  `Nightly cleanup kept ${n === 1 ? "1 agent's working copy that still holds" : `${n} agents' working copies that still hold`} unsaved work`;
 
 /** The person's line for the worktrees given up on: `ids` are `T12 on devbox`. */
 export const givenUpLine = (ids: string[]) =>
-  `Stopped trying to remove the worktrees of finished agents ${ids.join(", ")} after ${MAX_TRIES} nightly tries: the machine was offline or git refused. If the machine is still in use, delete them by hand under ~/.fleetd/node/worktrees.`;
+  `Stopped trying to delete the working copies of finished agents ${ids.join(", ")} after ${MAX_TRIES} nightly tries: the machine was offline or git refused. If the machine is still in use, delete them by hand under ~/.fleetd/node/worktrees.`;
 
 /** Why a task queued under a closed order was cancelled. */
 export const closedOrderReason = (workstreamId: string) => `Cancelled: its order ${workstreamId} is closed.`;

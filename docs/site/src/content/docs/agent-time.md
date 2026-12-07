@@ -26,8 +26,8 @@ Time falls into seven groups:
 |---|---|
 | model | Claude thinking and writing |
 | tools | Commands, edits, searches, web |
-| machine | Starting up, retries, compaction |
-| queue | Waiting for a free slot or a usage limit |
+| machine | Starting up, retries, shortening long conversations to fit |
+| queue | Waiting for room on a computer, or for a usage limit to reset |
 | you | Waiting on your reply or approval |
 | pipeline | CI, review and the merge train |
 | idle | Open but doing nothing (not counted) |

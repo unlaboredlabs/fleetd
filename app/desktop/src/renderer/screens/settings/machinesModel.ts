@@ -49,7 +49,7 @@ export const capChoices = (m: MachineRolesEntry): Array<{ value: string; label: 
 /** Why what it can host is unknown, or why other machines' agents can't use it, when either is so. */
 export const hostsNote = (m: MachineRolesEntry): string | null => {
   if (!m.roles.includes("sessions")) return null;
-  if ((m.hosts ?? []).length === 0) return m.online ? "Hasn't said what it can host yet." : "Offline: what it can host shows once it is back.";
+  if ((m.hosts ?? []).length === 0) return m.online ? "Hasn't said which screens it can run yet." : "Offline: what it can host shows once it is back.";
   // The hub says why in plain words: no key to seal to, an older fleetd, or offline.
   if (!m.hostsOthers) return m.hostsOthersNote ?? "It hosts only its own agents' screens.";
   return null;

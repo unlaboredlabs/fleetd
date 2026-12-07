@@ -212,13 +212,13 @@ export function sealedCardFor(hub: Hub, r: ProjectRef, ref: string, requestId: s
   const vt = vault(hub);
   vt.requireOpen();
   if (!nodeCan(hub, host, CAP_VAULT_FILL)) {
-    throw new ToolError("failed", `Update fleetd on ${host}: its node can't fill a vault card yet.`, "Tell the person; the purchase can be asked again after.");
+    throw new ToolError("failed", `Update fleetd on ${host}: its fleetd can't fill a vault card yet.`, "Tell the person; the purchase can be asked again after.");
   }
   const { personId, workstreamId } = vt.personFor(r, undefined);
   const row = vt.usable().find((x) => x.itemId === id);
   if (!row || row.kind !== "card") throw new ToolError("forbidden", "The bot's card is gone from the team vault.", "Ask the person to pick a card again in the bot's Settings › Payments.");
   const box = hubStore(hub).machineGet(host)?.boxPubKey;
-  if (!box) throw new ToolError("failed", `${host}'s node takes no sealed values.`, `Update fleetd on ${host}.`);
+  if (!box) throw new ToolError("failed", `fleetd on ${host} can't take encrypted values yet.`, `Update fleetd on ${host}.`);
   const secret = vt.store.open(row);
   const card = { number: secret.number, month: secret.month, year: secret.year, cvc: secret.cvc, name: secret.name };
   const bytes = Buffer.from(JSON.stringify(card), "utf8");

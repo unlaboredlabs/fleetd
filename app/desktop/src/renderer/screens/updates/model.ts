@@ -204,7 +204,7 @@ const going = (run: UpdateRun, flow: Flow, now: number, timeZone: string | undef
     return {
       kind: "failed",
       title: "The update stopped",
-      detail: flow.leftOver === true ? "Nothing in the workspace drives it any more." : `Nothing has changed for ${String(Math.floor((now - (flow.since ?? now)) / 60_000))} minutes.`,
+      detail: flow.leftOver === true ? "Nothing in the workspace is moving it forward any more." : `Nothing has changed for ${String(Math.floor((now - (flow.since ?? now)) / 60_000))} minutes.`,
       action: { label: "Start over", act: "startOver" },
     };
   }

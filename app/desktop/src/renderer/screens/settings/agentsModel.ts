@@ -104,10 +104,10 @@ export function projectAgents(slots: SlotState, project: ProjectRef, hold: Hold 
 export function sourceLine(slots: SlotState, a: ProjectAgents, machineId?: string, hold: Hold = NO_HOLD): string {
   if (a.own) return `Set for this bot. The default is ${a.cap}.`;
   const fleet = slots.fleetCap !== undefined && slots.fleetCap <= a.cap;
-  if (fleet) return "Follows the default: the workspace's fleet cap.";
-  if (hold.provided) return "Follows the default: the workspace's plan.";
+  if (fleet) return "Uses the default: the workspace's limit for all bots together.";
+  if (hold.provided) return "Uses the default: the workspace's plan.";
   const provider = providerHolding(machineId, hold);
-  return provider !== undefined ? `Follows the default: the limit of ${provider}.` : "Follows the default: its machine's cap.";
+  return provider !== undefined ? `Uses the default: the limit of ${provider}.` : "Uses the default: its machine's limit.";
 }
 
 /** The provider whose limit alone holds the bot: the one its Runs on picked, or on the hub's runner the hosted one. */
@@ -250,9 +250,9 @@ export function fleetCapInput(text: string): number | null {
  */
 export const fleetCapLine = (slots: SlotState): string | null => {
   const sum = (slots.perMachine ?? []).reduce((n, m) => n + m.cap, 0);
-  if (slots.fleetCap === undefined) return `Not set: a bot's Max agents goes up to ${sliderTop(slots)}, and each machine runs what it fits.`;
+  if (slots.fleetCap === undefined) return `Not set: a bot's Max agents goes up to ${sliderTop(slots)}, and each machine runs as many as it has room for.`;
   if (sum > 0 && slots.fleetCap >= sum) return null;
-  const fit = sum > 0 ? `, below the ${sum} the machines fit` : "";
+  const fit = sum > 0 ? `, below the ${sum} the machines have room for` : "";
   return `All bots together run at most ${slots.fleetCap} agents${fit}.`;
 };
 
@@ -263,7 +263,7 @@ export const fleetCapLine = (slots: SlotState): string | null => {
  */
 export function topLine(a: ProjectAgents, value: number, admin: boolean): string | null {
   if (value < a.top || a.top >= FLEET_CAP_MAX || value > a.machineCap) return null;
-  return admin ? `To go past ${a.top}, raise the workspace's fleet cap in` : `To go past ${a.top}, an admin raises the workspace's fleet cap in`;
+  return admin ? `To go past ${a.top}, raise the workspace's limit for all bots in` : `To go past ${a.top}, an admin raises the workspace's limit for all bots in`;
 }
 
 /** Where topLine sends a person: the fleet cap's page. */

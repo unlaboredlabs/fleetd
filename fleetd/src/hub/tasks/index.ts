@@ -2724,7 +2724,7 @@ export class Tasks {
         machineId: r.machineId,
         projectId: thread.projectId,
         threadId: r.threadId,
-        summary: renderSummary(`${r.machineId} runs "${thread.title}", a session no agent or lead of this workspace owns`),
+        summary: renderSummary(`${r.machineId} runs "${thread.title}", a Claude session that belongs to no agent or lead of this workspace`),
         data: { title: thread.title, since: isoMs(entry[1]) },
         attention: "loud",
       } as NewEvent);
@@ -2802,7 +2802,7 @@ export class Tasks {
       leads.set(key, entry);
       if (held.includes(taskId) && !entry[1].includes(taskId)) entry[1].push(taskId);
     }
-    const summary = `automatic recovery paused on ${machine}: ${opened.taskIds.length} agents died there within ${WINDOW_MS / 60_000} min (${list(opened.taskIds)})`;
+    const summary = `fleetd stopped restarting agents on ${machine}: ${opened.taskIds.length} agents stopped unexpectedly there within ${WINDOW_MS / 60_000} min (${list(opened.taskIds)})`;
     console.warn(`tasks: machine breaker open: ${summary}`);
     this.breakerEvent(machine, summary, { paused: true, taskIds: opened.taskIds, until: isoMs(opened.untilMs) });
     // Rust's BTreeMap: the leads in key order.
@@ -2817,9 +2817,9 @@ export class Tasks {
   private closeBreaker(machine: MachineId, completed: Task | undefined): void {
     const held = this.breakers.close(machine);
     if (!held) return;
-    const why = completed ? `${completed.taskId} completed there` : `no agent died there for ${QUIET_MS / 60_000} min`;
-    const resumes = held.length === 0 ? "" : `; ${list(held)} resume${held.length === 1 ? "s" : ""}`;
-    const summary = `automatic recovery resumes on ${machine}: ${why}${resumes}`;
+    const why = completed ? `${completed.taskId} finished there` : `no agent stopped unexpectedly there for ${QUIET_MS / 60_000} min`;
+    const resumes = held.length === 0 ? "" : `; ${list(held)} start${held.length === 1 ? "s" : ""} again`;
+    const summary = `fleetd restarts stopped agents on ${machine} again: ${why}${resumes}`;
     console.info(`tasks: machine breaker closed: ${summary}`);
     this.breakerEvent(machine, summary, { paused: false });
   }

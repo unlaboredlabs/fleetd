@@ -80,13 +80,13 @@ function Body({ t, usage, days, open }: { t: Palette; usage: WorkspaceUsageOutpu
     <>
       <ListSection header="Now">
         <ListRow title="Agents running" value={count(running)} {...(running > 0 ? { valueDot: t.success } : {})} chevron={false} />
-        <ListRow title="Waiting for a slot" value={count(queued)} chevron={false} />
+        <ListRow title="Agents waiting to start" value={count(queued)} chevron={false} />
         <ListRow title="Approvals waiting" value={count(waiting)} chevron={false} />
       </ListSection>
       <ListSection header={`Last ${days} days`}>
         {row("Orders started", count(tot.orders), vs(tot.orders, was.orders, "up", "count"))}
         {row("PRs merged", count(tot.merged), vs(tot.merged, was.merged, "up", "count"))}
-        {row("Ask to merge", tot.askToMergeMs === undefined ? "—" : wait(tot.askToMergeMs), vs(tot.askToMergeMs, was.askToMergeMs, "down", "wait"))}
+        {row("Time from ask to merge", tot.askToMergeMs === undefined ? "—" : wait(tot.askToMergeMs), vs(tot.askToMergeMs, was.askToMergeMs, "down", "wait"))}
         {cloud ? row("Spend", money(tot.spendCents ?? 0, currency), vs(tot.spendCents, was.spendCents, "none")) : null}
         {cloud ? row("Computer time", hours(tot.computerMs ?? 0), vs(tot.computerMs, was.computerMs, "none")) : null}
         {row("Agent hours", hours(tot.agentMs), vs(tot.agentMs, was.agentMs, "none"))}
@@ -222,7 +222,7 @@ export function UsageDetail({ route }: SettingsProps<"UsageDetail">) {
     ...(c.computerMs === undefined ? [] : ([["Computer time", hours(c.computerMs)]] as [string, string][])),
     ...(c.spendCents === undefined || currency === undefined ? [] : ([["Spend", money(c.spendCents, currency)]] as [string, string][])),
     ["PRs merged", count(c.merged)],
-    ["Ask to merge", c.askToMergeMs === undefined ? "—" : wait(c.askToMergeMs)],
+    ["Time from ask to merge", c.askToMergeMs === undefined ? "—" : wait(c.askToMergeMs)],
     ...(person ? ([["Approvals answered", count(c.approvals)]] as [string, string][]) : []),
     ["Failed or stopped", count(c.failed)],
   ];

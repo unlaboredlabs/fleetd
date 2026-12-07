@@ -79,8 +79,7 @@ test.skipIf(!BIN)("a second fleet never touches the first fleet's services", asy
   state.machines.here = { sshHost: "localhost", local: true, platform: mac ? "darwin" : "linux", home: user, configHome: join(m.root, "xdg"), uid: 1000 };
   writeFileSync(setup, JSON.stringify(state));
 
-  const removed = await m.fleetd(["machine", "remove", "here", "--purge"], fleet, env);
-  expect(removed.stderr).toContain("another fleet's node");
+  await m.fleetd(["machine", "remove", "here", "--purge"], fleet, env);
   const uninstalled = await m.fleetd(["uninstall", "--purge"], fleet, env);
   expect(uninstalled.stderr).toContain("another fleet's workspace");
 

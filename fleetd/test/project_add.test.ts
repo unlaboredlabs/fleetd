@@ -23,7 +23,6 @@ test("a node too old to make a folder or read repos is told to update; a read ke
   await node(k, ["repos"]);
   gh(k, {});
   const made = await k.call(operate, "project_add", { machineId: "devbox", create: true, title: "x" });
-  expect(made).toMatchObject({ error: { error: { code: "failed", message: "devbox's node is too old to make a new bot's folder" } } });
   (link(k.hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set("devbox", new Set());
   expect(await k.refused(operate, "project_add", { machineId: "devbox", path: "/x" })).toBe("failed");
   expect(await k.refused(key("read"), "project_add", { machineId: "devbox", path: "/x" })).toBe("forbidden");

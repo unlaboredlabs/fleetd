@@ -140,12 +140,12 @@ export function phoneUrl(urls: string[]): string | undefined {
 /** Why a worker told to reach the hub at `hub` can join only from the hub's own computer; undefined when another can. */
 export function workerReachNote(hub: string): string | undefined {
   return phoneUrl([hub]) === undefined
-    ? `The workspace is only at ${hub}, which no other machine reaches, so only a node on the workspace's own computer can join it. For another machine, give the workspace its tailnet or LAN address: on the workspace's machine, run fleetd init --listen <ip>:<port> --url http://<name>:<port> (${settingsPath()} › Machines shows where it listens), then try again.`
+    ? `The workspace is only at ${hub}, which no other machine can reach, so only the workspace's own computer can join it. For another machine, give the workspace its Tailscale or local network address: on the workspace's machine, run fleetd init --listen <ip>:<port> --url http://<name>:<port> (${settingsPath()} › Machines shows where it listens), then try again.`
     : undefined;
 }
 
 export const loopbackOnlyFix = (device: string, then: string) =>
-  `Give the workspace an address ${device} reaches, its tailnet or LAN address: on the workspace's machine, run \`fleetd init --listen <ip>:<port> --url http://<name>:<port>\` (${settingsPath()} › Machines shows where it listens), then ${then}.`;
+  `Give the workspace an address ${device} can reach, its Tailscale or local network address: on the workspace's machine, run \`fleetd init --listen <ip>:<port> --url http://<name>:<port>\` (${settingsPath()} › Machines shows where it listens), then ${then}.`;
 export const phoneLoopbackFix = () => loopbackOnlyFix("your phone", "pair the phone again");
 
 /** `tailscale ip -4`, only when a `tailscale` binary is on PATH. */

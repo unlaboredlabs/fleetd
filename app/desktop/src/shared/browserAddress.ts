@@ -5,8 +5,8 @@ import type { BrowserEgressProxy, BrowserEgressState } from "./contracts";
 
 /** The page's choices, in order. */
 export const EGRESS_CHOICES = [
-  { value: "off", label: "Off" },
-  { value: "machine", label: "Through my computer" },
+  { value: "off", label: "fleetd's computers" },
+  { value: "machine", label: "My computer" },
   { value: "proxy", label: "My own proxy" },
 ] as const;
 
@@ -18,7 +18,7 @@ export const PROXY_SCHEMES = ["http", "https", "socks5"] as const;
 /** fleetd's computers reach a pasted proxy only on 443 or an unprivileged port (the cloud's hosts let no other TCP
  * out); the cloud refuses the rest when the setting is saved, in these words. */
 export const proxyPortReached = (port: number): boolean => port === 443 || (port >= 1024 && port <= 65535);
-export const PROXY_PORT_WORDS = "fleetd reaches a proxy on port 443 or 1024 to 65535: paste its URL with one, as http://user:password@host:port.";
+export const PROXY_PORT_WORDS = "fleetd's computers reach a proxy only on port 443 or 1024 to 65535, as in http://user:password@host:port.";
 
 /** Why `text` isn't a proxy URL the workspace can use, in plain words; undefined when it is. Never echoes it. */
 export function proxyUrlProblem(text: string): string | undefined {
@@ -33,7 +33,7 @@ export function proxyUrlProblem(text: string): string | undefined {
   }
   const scheme = url.protocol.replace(/:$/, "");
   if (!(PROXY_SCHEMES as readonly string[]).includes(scheme)) return "The proxy's URL starts with http://, https:// or socks5://.";
-  if (url.hostname === "") return "The proxy's URL names no host.";
+  if (url.hostname === "") return "The proxy's URL has no host name.";
   // An http or https URL's default port (80, 443) reads as none: only socks5 has no default.
   if (url.port === "" && scheme === "socks5") return "The proxy's URL names no port: add it after the host, like :1080.";
   if (!proxyPortReached(Number(url.port || (scheme === "https" ? 443 : 80)))) return PROXY_PORT_WORDS;
@@ -56,14 +56,14 @@ export const choiceOf = (state: Pick<BrowserEgressState, "mode">): EgressChoice 
   return mode === "machine" ? "machine" : mode === "proxy" ? "proxy" : "off";
 };
 
-/** How the browsers go out now, in one plain line. */
+/** Where browser traffic goes now, in one plain line. */
 export function nowLine(state: BrowserEgressState): string {
   const choice = choiceOf(state);
-  if (choice === "off") return "Browsers go out from fleetd's computers' own addresses.";
+  if (choice === "off") return "Browser traffic goes through fleetd's computers, whose address changes.";
   if (choice === "machine") {
     const name = state.machineName ?? state.machineId ?? "the chosen computer";
-    return state.machineOnline === false ? `${name} is offline: browser sessions can't start until it's back.` : `Browsers go out through ${name}.`;
+    return state.machineOnline === false ? `${name} is offline, so agents can't open a browser until it's back.` : `Browser traffic goes through ${name}.`;
   }
   const p = state.proxy;
-  return p === undefined ? "Browsers go out through your proxy." : `Browsers go out through your proxy at ${proxyAddress(p)}.`;
+  return p === undefined ? "Browser traffic goes through your proxy." : `Browser traffic goes through your proxy at ${proxyAddress(p)}.`;
 }

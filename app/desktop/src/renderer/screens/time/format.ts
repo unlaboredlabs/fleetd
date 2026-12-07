@@ -177,7 +177,7 @@ export const KIND_WORD: Record<SpanKind, string> = {
   "tools.parallel": "parallel tools",
   git: "git",
   "wait.retry.api": "API retries",
-  "wait.retry.node": "node retries",
+  "wait.retry.node": "fleetd retries",
   "run.startup": "startup",
   compaction: "compaction",
   "runner.other": "agent overhead",
@@ -186,7 +186,7 @@ export const KIND_WORD: Record<SpanKind, string> = {
   "queue.lease": "waiting on another agent",
   "queue.usage": "usage limit",
   "queue.offline": "machine offline",
-  "run.queued": "behind a run",
+  "run.queued": "waiting for an earlier run",
   "wake.debounce": "lead start delay",
   "park.usage": "paused at usage limit",
   "wait.permission": "approvals",
@@ -222,7 +222,7 @@ export const WHY = {
     "Ran alongside other tools from the same message, so this call's own time is an upper bound. The group's time is exact.",
   ciCheck: "GitHub's own start and end, which are whole seconds.",
   human: "From when the ask was published to your answer; when you first saw it isn't known.",
-  lead: "One lead turn serves all the work it woke for; its time is split equally across it.",
+  lead: "One turn of the lead can serve several pieces of work; its time is split equally across them.",
 } as const;
 
 /** What a span's figure can't say exactly (spec §2f): the mark beside the number and the sentence behind it. */
@@ -317,8 +317,8 @@ export const gapText = (g: Gap): string => {
   const count = g.count === undefined ? "" : `${g.count} `;
   const what: Record<Gap["why"], string> = {
     node_older: "a machine runs a fleetd too old to record tool time",
-    node_dropped: `a machine dropped ${count}spans it couldn't send in time`,
-    hub_dropped: `the workspace was too busy to keep ${count}spans`,
+    node_dropped: `a machine dropped ${count}step timings it couldn't send in time`,
+    hub_dropped: `the workspace was too busy to keep ${count}step timings`,
     no_node_spans: "a session has no tool timeline",
     nothing_running: "the critical path found time with nothing running",
   };
@@ -333,7 +333,7 @@ export const gapWord = (why: Gap["why"]): string => {
       return "no tool timeline";
     case "node_dropped":
     case "hub_dropped":
-      return "spans lost";
+      return "timings lost";
     case "nothing_running":
       return "nothing running";
   }
@@ -343,7 +343,7 @@ export const gapWord = (why: Gap["why"]): string => {
 export const missingSentence = (m: Missing, c: Coverage): string | undefined => {
   if (isMissingEmpty(m)) return undefined;
   const reasons = c.gaps.map(gapText);
-  if (m.capped) reasons.push("capped: there are more spans than the workspace reads at once, so only the newest are drawn");
+  if (m.capped) reasons.push("capped: there are more steps than the workspace reads at once, so only the newest are drawn");
   if (m.detailSince !== undefined) reasons.push(`detail since ${m.detailSince}; totals before that come from daily roll-ups`);
   return reasons.join("; ");
 };

@@ -74,7 +74,7 @@ export function MergingNow({ moving, repo, project, nowMs }: { moving: Moving; r
         </Tooltip>
         {moving.prs.length > 1 ? (
           <Text size="xs" tone="quiet">
-            {`Batch of ${moving.prs.length}`}
+            {`${moving.prs.length} merging together`}
           </Text>
         ) : null}
         {repo === undefined ? null : (

@@ -18,7 +18,7 @@ import { MERGE_MODE_WORDS, MERGE_MODES, sharedText, upToDateText } from "./merge
 type Ref = { machineId: string; projectId: string };
 
 const HINT = [
-  "How the merge train lands the bot's reviewed PRs.",
+  "How the merge train, fleetd's own way of testing and merging reviewed pull requests, lands the bot's pull requests.",
   ["Test, then merge", MERGE_MODE_WORDS.test_first],
   ["Merge, then verify", MERGE_MODE_WORDS.verify_after],
 ] as const;

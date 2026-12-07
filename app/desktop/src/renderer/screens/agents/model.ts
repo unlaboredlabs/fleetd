@@ -162,11 +162,11 @@ const PR_WORD: Readonly<Record<ChangeState, string>> = {
   queued: "queued",
   reviewing: "in review",
   ready: "ready",
-  rebasing: "rebasing",
+  rebasing: "updating with the latest changes",
   ci: "in CI",
   merging: "merging",
   merged: "merged",
-  needs_rebase: "needs a rebase",
+  needs_rebase: "needs updating with the latest changes",
   ci_failed: "CI failed",
   refused: "refused",
   abandoned: "closed",
@@ -202,13 +202,13 @@ export interface ElsewhereRow {
 }
 
 const CHANGE_WORD: Readonly<Record<string, string>> = {
-  queued: "queued for the merge train",
+  queued: "waiting for the merge train",
   reviewing: "in review",
   ready: "ready to merge",
-  rebasing: "rebasing",
+  rebasing: "updating with the latest changes",
   ci: "in CI",
   merging: "merging",
-  needs_rebase: "needs a rebase",
+  needs_rebase: "needs updating with the latest changes",
   ci_failed: "CI failed",
   refused: "refused",
 };
@@ -261,7 +261,7 @@ export const nextExpiry = (out: WorkListAnswer, nowMs: number): number | undefin
 export const landedHow = (landing: RecentLanding, base: string): string => {
   if (landing.route === "direct_push") return `pushed straight to ${base}`;
   if (landing.route === "pr_outside") return landing.pr === undefined ? "merged outside fleetd" : `PR ${landing.pr} merged outside fleetd`;
-  return "merged by the train";
+  return "merged by the merge train";
 };
 
 const landingRow = (landing: RecentLanding, base: string, nowMs: number): ElsewhereRow => {

@@ -33,7 +33,7 @@ const guardWhy = (t: AgentMessageTo): string | undefined => {
 export const isNote = (m: AgentMessage): boolean => m.toBot === true;
 
 /** What became of a note, in the log and on its sender's card: there is no recipient to have a receipt. */
-export const NOTE_RECEIPT = "its agents read it at the top of their agent list while its sender runs, a day at most; nobody was woken";
+export const NOTE_RECEIPT = "its agents see it at the top of their agent list while its sender runs, for a day at most; it restarts no agent that has stopped";
 
 /** The recipient the guard didn't wake: it had finished and wasn't waiting on the sender. */
 export const notWoken = (m: AgentMessage): AgentMessageTo | undefined => m.to.find((t) => t.outcome === "not_woken");
@@ -52,10 +52,10 @@ export function cardReceipt(t: AgentMessageTo, received: boolean, fmt: (iso: str
     case "held":
       return `Held: ${why ?? "it isn’t running, and reads this when it runs again"}.`;
     case "woke":
-      return `Woke it${at === "" ? "" : `, ${at}`}${why === undefined ? "" : `: ${why}`}.`;
+      return `Started it again to read this${at === "" ? "" : `, ${at}`}${why === undefined ? "" : `: ${why}`}.`;
     case "not_woken": {
       const no = guardWhy(t);
-      return `Didn’t wake ${t.taskId}${no === undefined ? "" : `: ${no}`}. Held for its next run.`;
+      return `Didn’t start ${t.taskId} again${no === undefined ? "" : `: ${no}`}. Kept for its next run.`;
     }
     case "refused":
       return `Not sent${why === undefined ? "" : `: ${why}`}.`;
@@ -76,12 +76,12 @@ export function logReceipt(t: AgentMessageTo): string {
     case "delivered":
       return t.at === undefined ? "gets it at its next step" : "read it at its next step";
     case "held":
-      return why === undefined ? "isn’t running: held for its next run" : `held: ${why}`;
+      return why === undefined ? "isn’t running: kept for its next run" : `held: ${why}`;
     case "woke":
-      return why === undefined ? "was woken" : `was woken: ${why}`;
+      return why === undefined ? "was started again to read it" : `was started again: ${why}`;
     case "not_woken": {
       const no = guardWhy(t);
-      return `wasn’t woken${no === undefined ? "" : `: ${no}`}. Held for its next run`;
+      return `wasn’t started again${no === undefined ? "" : `: ${no}`}. Kept for its next run`;
     }
     case "refused":
       return `not sent${why === undefined ? "" : `: ${why}`}`;
@@ -95,11 +95,11 @@ export function logReceipt(t: AgentMessageTo): string {
 export function rowState(m: AgentMessage): { readonly text: string; readonly strong: boolean } {
   if (isNote(m)) return { text: "note", strong: false };
   const no = notWoken(m);
-  if (no !== undefined) return { text: `didn’t wake ${no.taskId}`, strong: true };
+  if (no !== undefined) return { text: `didn’t start ${no.taskId} again`, strong: true };
   const failed = m.to.find((t) => t.outcome === "refused");
   if (failed !== undefined) return { text: m.to.length === 1 ? "not sent" : `not sent to ${failed.taskId}`, strong: true };
   const woke = m.to.find((t) => t.outcome === "woke");
-  if (woke !== undefined) return { text: `woke ${woke.taskId}`, strong: true };
+  if (woke !== undefined) return { text: `started ${woke.taskId} again`, strong: true };
   const held = m.to.filter((t) => t.outcome === "held").length;
   const got = m.to.length - held;
   if (m.to.length === 1) return { text: held === 1 ? "held" : "delivered", strong: false };

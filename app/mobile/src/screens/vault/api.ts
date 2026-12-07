@@ -115,7 +115,7 @@ export const saveItem = async (hub: VaultHub, s: SaveItem): Promise<Result<Vault
     if (!status.ok) return status;
     if (status.value.locked) return failed("The vault is locked. An owner unlocks it in the desktop app.");
     sealed = sealToHub(s.fields, status.value.hubBoxKey) ?? undefined;
-    if (sealed === undefined) return failed("The workspace's key didn't come through. Try again.");
+    if (sealed === undefined) return failed("The workspace's encryption key didn't arrive, so nothing was sent. Try again.");
   }
   const r = await hub.call("vault_save", {
     ...(s.itemId === undefined ? {} : { itemId: s.itemId }),

@@ -35,7 +35,7 @@ const ENTRIES: Readonly<Record<string, Entry>> = {
   "lead.profiles": e("lead", "Task profiles", "How the lead picks a profile for a task; added to its first message with the bot's allowed profiles."),
   "task.brief.write": e("tasks", "Writer task", "First message of a task that changes code and opens a pull request."),
   "review.reviewer": e("reviews", "Reviewer", "Reviews a pull request each round, by the bot's review rules."),
-  "steer.message": e("messages", "Your steer, mid-run", "Your words (or the lead's) delivered straight to a running agent."),
+  "steer.message": e("messages", "Your message to a running agent", "Your words (or the lead's) delivered straight to a running agent."),
 };
 
 const ORDER: ReadonlyMap<string, number> = new Map(Object.keys(ENTRIES).map((id, ix) => [id, ix]));

@@ -19,8 +19,8 @@ rolled out.
 
 ## How a build reaches your workspace {#rings}
 
-1. **A throwaway workspace and the cloud.** After each build, a fresh workspace and machine on a GitHub runner, set up
-   from the build everyone may already run, update to the new build the way your workspace does. The build moves on
+1. **A throwaway workspace and the cloud.** After each build, a fresh workspace and machine, made just for this test on
+   GitHub's servers and set up from the build everyone may already run, update to the new build the way your workspace does. The build moves on
    only once that workspace passed its [self-check](#self-check), its machine updated too, and the cloud runs it. A
    build that fails stays held, and no workspace takes it.
 2. **Everyone, in stages.** Then it reaches 10% of workspaces, 50% an hour later, and every workspace after 3 hours.
@@ -53,8 +53,8 @@ After the workspace restarts on a new build, it checks itself before its machine
 2. Every machine that was online before the update reconnects within 3 minutes.
 3. Lead turns still work. Two failed turns with none finishing normally fail the check. A failure counts whether
    Claude exited, hit a fatal error or stalled, or the machine lost its link. Failures whose error the provider
-   reported don't count, because a new build can't cause them: a refused sign-in, a quota or rate limit, or an API
-   outage. The update's record notes them instead.
+   reported don't count, because a new build can't cause them: a refused sign-in, a usage limit, or the provider's
+   own outage. The update's record notes them instead.
 
 If any step fails, the workspace puts the previous build back by itself and restarts on it. Settings › Workspace › Machines ›
 Updates then says which step failed. Automatic updates skip that build until a newer one is out. **Update** still

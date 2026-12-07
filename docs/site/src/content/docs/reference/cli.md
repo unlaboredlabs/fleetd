@@ -31,7 +31,7 @@ fleetd help
 
 ### fleetd update {#update}
 
-Replace this fleetd with the build the rollout has for it, then restart its workspace at once and its node once its agents finish the step they're on (10 min at most; `--now` doesn't wait).
+Install the newest fleetd this machine should have, then restart it.
 
 ```text
 fleetd update [--check] [--speed fast|steady] [--now]
@@ -53,7 +53,7 @@ fleetd init [--yes] [--listen <host:port>] [--url <url>]
 
 ### fleetd init -\-join {#init-join}
 
-Make this machine a worker of that workspace, without SSH from the workspace's machine.
+Connect this machine to that workspace so it can run agents, without the workspace needing SSH to it.
 
 ```text
 fleetd init --join <workspace url> [--code <code>] [--machine-id <id>] [--git-identity "Name <email>"]
@@ -62,7 +62,7 @@ fleetd init --join <workspace url> [--code <code>] [--machine-id <id>] [--git-id
 
 ### fleetd init -\-step {#init-step}
 
-Open one of the workspace's setup steps: why, the values to paste and the pages to open, then Test it, or put it off for later.
+Open one of the workspace's setup steps: why it matters, the values to paste and the pages to open, then test it or put it off for later.
 
 ```text
 fleetd init --step <address|machines|claude|github|onepassword|people|mac>
@@ -86,7 +86,7 @@ fleetd uninstall [--purge]
 
 ### fleetd machine add {#machine-add}
 
-Set up a machine that runs agents, over SSH (`--local`: this machine).
+Set up a machine to run agents, over SSH (`--local`: this machine).
 
 ```text
 fleetd machine add <ssh-host> | --local [--machine-id <id>] [--dry-run] [--no-service]
@@ -96,7 +96,7 @@ fleetd machine add <ssh-host> | --local [--machine-id <id>] [--dry-run] [--no-se
 
 ### fleetd machine remove {#machine-remove}
 
-Stop and remove the node's service on the machine, revoke its key on the workspace and forget its rows there (run again, it clears what an older remove left).
+Stop and remove fleetd's service on the machine, cancel its key in the workspace and forget it there (run it again to clear what an older remove left).
 
 ```text
 fleetd machine remove <id> [--purge] [--force]
@@ -104,7 +104,7 @@ fleetd machine remove <id> [--purge] [--force]
 
 ### fleetd machine set {#machine-set}
 
-The most agents the machine runs at once (admin key), up to the fleet cap, in place of what it is measured to fit.
+The most agents the machine runs at once (admin key), up to the workspace's limit, instead of what fleetd measured it can handle.
 
 ```text
 fleetd machine set <id> --max-agents <n>|auto [--workspace <url>]
@@ -112,7 +112,7 @@ fleetd machine set <id> --max-agents <n>|auto [--workspace <url>]
 
 ### fleetd machine set -\-roles {#machine-set-roles}
 
-What the machine is for (admin key): agents, sessions (screens: browsers and devices) or both, and the most screens it hosts at once (1 to 64; auto: what it fits).
+What the machine is for (admin key): agents, sessions (screens: browsers and devices) or both, and the most screens it runs at once (1 to 64; auto: what it can handle).
 
 ```text
 fleetd machine set <id> --roles agents,sessions [--max-sessions <n>|auto] [--workspace <url>]
@@ -120,7 +120,7 @@ fleetd machine set <id> --roles agents,sessions [--max-sessions <n>|auto] [--wor
 
 ### fleetd pair {#pair}
 
-Print a one-time code (15 min) that pairs the fleetd app with this workspace, and a QR of its link for the phone app to scan (`--no-qr` leaves it out).
+Print a one-time code (good for 15 min) that connects the fleetd app to this workspace, and a QR code for the phone app to scan (`--no-qr` leaves it out).
 
 ```text
 fleetd pair [--name <device>] [--role <read|operate|admin>] [--no-qr]
@@ -128,7 +128,7 @@ fleetd pair [--name <device>] [--role <read|operate|admin>] [--no-qr]
 
 ### fleetd pair -\-worker {#pair-worker}
 
-Print the one command that makes another machine a worker of this workspace, with a one-time code (15 min).
+Print the one command that connects another machine to this workspace to run agents, with a one-time code (good for 15 min).
 
 ```text
 fleetd pair --worker <machine-id>
@@ -136,7 +136,7 @@ fleetd pair --worker <machine-id>
 
 ### fleetd pair -\-worker-codes {#pair-worker-codes}
 
-List the worker codes that can still be used, the agents' Mac's 6-digit setup code among them.
+List the join codes that still work, the agents' Mac's 6-digit setup code among them.
 
 ```text
 fleetd pair --worker-codes
@@ -144,7 +144,7 @@ fleetd pair --worker-codes
 
 ### fleetd pair -\-worker-revoke {#pair-worker-revoke}
 
-Take back the open worker code with that id (from `--worker-codes`).
+Cancel the unused join code with that id (from `--worker-codes`).
 
 ```text
 fleetd pair --worker-revoke <id>
@@ -152,7 +152,7 @@ fleetd pair --worker-revoke <id>
 
 ### fleetd invite {#invite}
 
-Invite someone to this workspace: prints a link and a code (single use, 7 days) that pair their app as a device of a new person, a member unless `--role`.
+Invite someone to this workspace: prints a link and a code (single use, good for 7 days) that connect their app as a new person, a member unless `--role`.
 
 ```text
 fleetd invite --name <name> [--role <member|admin|owner>]
@@ -167,7 +167,7 @@ fleetd invite list
 
 ### fleetd invite revoke {#invite-revoke}
 
-Takes back an open invite; someone it invited who never joined goes with it.
+Cancels an invite nobody has used yet; a person it added who never joined is removed with it.
 
 ```text
 fleetd invite revoke <inviteId>
@@ -189,7 +189,7 @@ fleetd people role <personId> <owner|admin|member>
 
 ### fleetd people remove {#people-remove}
 
-Signs out all their devices; one device: `fleetd workspace key revoke` \<keyId\>.
+Signs out all their devices; to sign out one device.
 
 ```text
 fleetd people remove <personId>
@@ -197,7 +197,7 @@ fleetd people remove <personId>
 
 ### fleetd audit {#audit}
 
-The workspace's audit log, newest first: who did what, when, on which bot or item (people, invites, devices, bots' safety settings, the vault, approvals, merges, the workspace's settings and connections).
+The workspace's activity log, newest first.
 
 ```text
 fleetd audit [--person <name|personId>] [--bot <name>] [--kind <kind|group>] [--since <7d|date>]
@@ -206,7 +206,7 @@ fleetd audit [--person <name|personId>] [--bot <name>] [--kind <kind|group>] [--
 
 ### fleetd github-app {#github-app}
 
-The workspace's own GitHub App: where it is installed and its last test.
+The workspace's own GitHub App: where it is installed and how its last test went.
 
 ```text
 fleetd github-app
@@ -214,7 +214,7 @@ fleetd github-app
 
 ### fleetd github-app create {#github-app-create}
 
-Make it on GitHub with nothing to paste: opens a page on this machine (127.0.0.1) that sends GitHub the App's manifest.
+Create the App on GitHub with nothing to copy.
 
 ```text
 fleetd github-app create [--org <org>] [--name <name>] [--port <port>]
@@ -222,7 +222,7 @@ fleetd github-app create [--org <org>] [--name <name>] [--port <port>]
 
 ### fleetd github-app test {#github-app-test}
 
-Mint a token for each installation and say where the App reaches.
+Check that the App can sign in to each place it is installed, and list the repos it reaches.
 
 ```text
 fleetd github-app test
@@ -230,7 +230,7 @@ fleetd github-app test
 
 ### fleetd github-app remove {#github-app-remove}
 
-Forget it; the workspace's gh goes back to this machine's own login.
+Forget the App; the workspace's gh goes back to this machine's own login.
 
 ```text
 fleetd github-app remove
@@ -241,7 +241,7 @@ fleetd github-app remove
 
 ### fleetd export {#export}
 
-Write this workspace's data to one file (default fleetd-export-\<time\>.tar here), beside the running workspace.
+Save this workspace's data to one file (default fleetd-export-\<time\>.tar here) while the workspace keeps running.
 
 ```text
 fleetd export [--out <file>] [--no-secrets] [--passphrase-file <file|->]
@@ -249,7 +249,7 @@ fleetd export [--out <file>] [--no-secrets] [--passphrase-file <file|->]
 
 ### fleetd import {#import}
 
-Load an export into this workspace, which must be fresh (no bots yet) and stopped.
+Load an export into this workspace, which must be new (no bots yet) and stopped.
 
 ```text
 fleetd import <file> [--no-secrets] [--passphrase-file <file|->]
@@ -260,7 +260,7 @@ fleetd import <file> [--no-secrets] [--passphrase-file <file|->]
 
 ### fleetd project add {#project-add}
 
-Add a bot: a checkout or a plain folder on a machine (this one by default), or a GitHub repo cloned onto one (the least busy worker by default), with progress.
+Add a bot: a checkout or a plain folder on a machine (this one by default), or a GitHub repo copied onto one (the least busy machine by default), showing progress.
 
 ```text
 fleetd project add [<path|github-url>] [--machine <id>] [--title <t>] [--dest <dir>]
@@ -269,7 +269,7 @@ fleetd project add [<path|github-url>] [--machine <id>] [--title <t>] [--dest <d
 
 ### fleetd project add -\-new {#project-add-new}
 
-Start a new, empty bot: the machine makes its folder (`~/fleetd/projects/<name>` by default, or `--dest`; one that holds files is refused).
+Start a new, empty bot: the machine makes its folder (`~/fleetd/projects/<name>` by default, or `--dest`; a folder that already holds files is refused).
 
 ```text
 fleetd project add --new <name> [--machine <id>] [--dest <dir>] [--no-git] [--workspace <url>]
@@ -277,7 +277,7 @@ fleetd project add --new <name> [--machine <id>] [--dest <dir>] [--no-git] [--wo
 
 ### fleetd project list {#project-list}
 
-Each bot as \<machine\>/\<bot\>, its folder; `--ids` adds each bot's id.
+Each bot as \<machine\>/\<bot\>, and its folder.
 
 ```text
 fleetd project list [--archived] [--machine <id>] [--ids] [--workspace <url>]
@@ -285,7 +285,7 @@ fleetd project list [--archived] [--machine <id>] [--ids] [--workspace <url>]
 
 ### fleetd project archive {#project-archive}
 
-Its lead stops and doesn't start again; its chat, memory and folder stay.
+Put the bot away: its lead stops and doesn't start again.
 
 ```text
 fleetd project archive <machine>/<bot> [--workspace <url>]
@@ -301,7 +301,7 @@ fleetd project unarchive <machine>/<bot> [--workspace <url>]
 
 ### fleetd project stop {#project-stop}
 
-Stop its lead's turn and its agents, as you.
+Stop what its lead and its agents are doing, as you.
 
 ```text
 fleetd project stop <machine>/<bot> --key-file <human key> [--yes] [--workspace <url>]
@@ -309,7 +309,7 @@ fleetd project stop <machine>/<bot> --key-file <human key> [--yes] [--workspace 
 
 ### fleetd project remove {#project-remove}
 
-Stop its agents and erase it: its chat, memory, skills, approvals, orders, automations and sign-ins.
+Stop its agents and delete the bot: its chat, memory, skills, approvals, orders, automations and sign-ins.
 
 ```text
 fleetd project remove <machine>/<bot> [--yes] [--workspace <url>]
@@ -323,7 +323,7 @@ fleetd project repo list <machine>/<bot> [--workspace <url>]
 
 ### fleetd project repo add {#project-repo-add}
 
-Add a repo to the bot: a checkout on its machine, or a GitHub repo cloned there, with progress.
+Add a repo to the bot: a checkout on its machine, or a GitHub repo copied there, showing progress.
 
 ```text
 fleetd project repo add <machine>/<bot> <path|github-url> [--name <n>] [--dest <dir>]
@@ -332,7 +332,7 @@ fleetd project repo add <machine>/<bot> <path|github-url> [--name <n>] [--dest <
 
 ### fleetd project repo remove {#project-repo-remove}
 
-Take the repo out of the bot and end its agents.
+Take the repo out of the bot and stop the agents working in it.
 
 ```text
 fleetd project repo remove <machine>/<bot> <name> [--yes] [--workspace <url>]
@@ -340,7 +340,7 @@ fleetd project repo remove <machine>/<bot> <name> [--yes] [--workspace <url>]
 
 ### fleetd project set {#project-set}
 
-The most agents the bot runs at once (its lead not counted), or the fleet's cap on running agents (admin key).
+The most agents the bot runs at once (its lead not counted), or the most agents the whole workspace runs at once (admin key).
 
 ```text
 fleetd project set <machine>/<bot> --max-agents <n>|default [--pause-extras] [--workspace <url>]
@@ -349,7 +349,7 @@ fleetd project set --fleet-cap <n> [--workspace <url>]
 
 ### fleetd project set -\-profiles {#project-set-profiles}
 
-The task profiles its lead may run agents on besides the workspace's default, which every bot allows.
+The task profiles its lead may run agents with besides the workspace's default, which every bot allows.
 
 ```text
 fleetd project set <machine>/<bot> --profiles <name>,...|none [--workspace <url>]
@@ -357,7 +357,7 @@ fleetd project set <machine>/<bot> --profiles <name>,...|none [--workspace <url>
 
 ### fleetd project set -\-merges {#project-set-merges}
 
-Who merges its PRs: you (the train reviews them and keeps them up to date, merges only those its merges-itself rules allow, and the lead says when each other one is ready) or fleetd (the train merges each one once it is reviewed and green).
+Who merges its PRs: you (fleetd's merge train, which tests and merges approved PRs one batch at a time, reviews them and keeps them up to date, merges only those its merge rules allow, and the lead tells you when each other one is ready) or fleetd (the merge train merges each one once it is reviewed and its checks pass).
 
 ```text
 fleetd project set <machine>/<bot> --merges you|fleetd --key-file <human key> [--workspace <url>]
@@ -365,7 +365,7 @@ fleetd project set <machine>/<bot> --merges you|fleetd --key-file <human key> [-
 
 ### fleetd project set -\-merge-mode {#project-set-merge-mode}
 
-How the train merges its PRs: test (ready PRs merge in batches whose combined tree passed CI) or verify (each PR merges on its own green CI, up to 4 side by side, and a red main is bisected and reverted).
+How the merge train merges its PRs: test (ready PRs merge in batches once their changes together pass CI) or verify (each PR merges once its own CI passes, up to 4 at a time, and when main breaks the train finds the PR that broke it and reverts it).
 
 ```text
 fleetd project set <machine>/<bot> --merge-mode test|verify --key-file <human key> [--workspace <url>]
@@ -373,7 +373,7 @@ fleetd project set <machine>/<bot> --merge-mode test|verify --key-file <human ke
 
 ### fleetd project profiles {#project-profiles}
 
-The workspace's task profiles: model, effort, fast mode and note, and which the bot allows.
+The workspace's task profiles: model, effort, fast mode and note, and which ones the bot allows.
 
 ```text
 fleetd project profiles [<machine>/<bot>] [--workspace <url>]
@@ -398,7 +398,7 @@ Run `fleetd init --no-service` before `fleetd workspace start`: it writes the se
 
 ### fleetd workspace start {#workspace-start}
 
-Run the workspace (default home `~/.fleetd/hub`, listen 127.0.0.1:4790, writes to an offline machine wait 24 h).
+Run the workspace (its files in `~/.fleetd/hub`, listening on 127.0.0.1:4790 by default; changes for a machine that is offline wait up to 24 h for it).
 
 ```text
 fleetd workspace start [--home <dir>] [--listen <host:port>]
@@ -406,7 +406,7 @@ fleetd workspace start [--home <dir>] [--listen <host:port>]
 
 ### fleetd workspace stop {#workspace-stop}
 
-Stop this machine's workspace service (systemd or launchd), as before `fleetd import`.
+Stop the workspace's service on this machine (systemd or launchd), as before `fleetd import`.
 
 ```text
 fleetd workspace stop
@@ -414,7 +414,7 @@ fleetd workspace stop
 
 ### fleetd workspace restart {#workspace-restart}
 
-Restart this machine's workspace service, or start it when stopped.
+Restart the workspace's service on this machine, or start it when stopped.
 
 ```text
 fleetd workspace restart
@@ -422,7 +422,7 @@ fleetd workspace restart
 
 ### fleetd workspace key create {#workspace-key-create}
 
-Create an agent key for the MCP endpoint.
+Create a key that lets an agent use the workspace's tools.
 
 ```text
 fleetd workspace key create --name <name> --role <read|operate|admin> --machines <'*'|id,id> [--out <file>]
@@ -430,7 +430,7 @@ fleetd workspace key create --name <name> --role <read|operate|admin> --machines
 
 ### fleetd workspace key create -\-agent {#workspace-key-create-agent}
 
-A named agent's key, to write in a bot's chat (`fleetd chat --key-file`).
+A key for a named agent to write in a bot's chat (`fleetd chat --key-file`).
 
 ```text
 fleetd workspace key create --agent <name> [--machines <'*'|id,id>] [--out <file>]
@@ -452,7 +452,7 @@ fleetd workspace key list
 
 ### fleetd workspace key revoke {#workspace-key-revoke}
 
-Takes effect at once, also on a running workspace.
+Works at once, also while the workspace is running.
 
 ```text
 fleetd workspace key revoke <keyId>
@@ -460,7 +460,7 @@ fleetd workspace key revoke <keyId>
 
 ### fleetd node join {#node-join}
 
-Enroll this machine with the workspace, then keep its link up (node home default `~/.fleetd/node`).
+Connect this machine to the workspace so it can run agents, then stay connected (fleetd's files for it in `~/.fleetd/node`).
 
 ```text
 fleetd node join --workspace <url> (--token <token> | --token-file <file|->) --machine <id>
@@ -469,7 +469,7 @@ fleetd node join --workspace <url> (--token <token> | --token-file <file|->) --m
 
 ### fleetd node run {#node-run}
 
-Keep the link up for a machine that has joined.
+Stay connected to the workspace, on a machine that has joined.
 
 ```text
 fleetd node run [--home <dir>]
@@ -477,7 +477,7 @@ fleetd node run [--home <dir>]
 
 ### fleetd node restart {#node-restart}
 
-Restart this machine's node service (launchd or systemd).
+Restart the service that runs agents on this machine (launchd or systemd).
 
 ```text
 fleetd node restart
@@ -485,7 +485,7 @@ fleetd node restart
 
 ### fleetd node grants {#node-grants}
 
-On the agents' Mac: the Accessibility and Screen Recording grants macOS gives a node started now.
+On the agents' Mac: whether macOS lets fleetd use Accessibility and Screen Recording.
 
 ```text
 fleetd node grants [--ask accessibility|screen_recording|screen_capture] [--wait <seconds>] [--home <dir>]
@@ -493,7 +493,7 @@ fleetd node grants [--ask accessibility|screen_recording|screen_capture] [--wait
 
 ### fleetd node leave {#node-leave}
 
-Stop being the agents' Mac: stops and removes the node's service, has the workspace remove this machine when it answers, and deletes the node's key and settings.
+Stop being the agents' Mac: stops and removes fleetd's service here, asks the workspace to remove this machine once it answers, and deletes this machine's key and settings.
 
 ```text
 fleetd node leave [--home <dir>]
@@ -501,7 +501,7 @@ fleetd node leave [--home <dir>]
 
 ### fleetd prompts list {#prompts-list}
 
-Every prompt fleetd sends a model, which text is in effect, and "update" where a release changed the default you edited.
+Every prompt fleetd sends a model, which text is in use, and "update" where a release changed the default you edited.
 
 ```text
 fleetd prompts list [--project <machine>/<bot>]
@@ -509,7 +509,7 @@ fleetd prompts list [--project <machine>/<bot>]
 
 ### fleetd prompts show {#prompts-show}
 
-The text in effect (or the shipped one), or exactly what a session was told.
+The text in use (or the one fleetd ships), or exactly what a session was told.
 
 ```text
 fleetd prompts show <id> [--project <machine>/<bot>] [--default]
@@ -532,7 +532,7 @@ fleetd prompts reset <id> [--project <machine>/<bot>]
 
 ### fleetd prompts diff {#prompts-diff}
 
-Shipped vs yours; after a release changed it, what changed in each.
+Fleetd's text against yours; after a release changed it, what changed in each.
 
 ```text
 fleetd prompts diff <id> [--project <machine>/<bot>]
@@ -540,7 +540,7 @@ fleetd prompts diff <id> [--project <machine>/<bot>]
 
 ### fleetd instructions {#instructions}
 
-Your custom instructions, appended to every lead and task.
+Your own instructions, added to the end of every lead's and agent's prompt.
 
 ```text
 fleetd instructions show|edit [--project <machine>/<bot>]
@@ -548,7 +548,7 @@ fleetd instructions show|edit [--project <machine>/<bot>]
 
 ### fleetd push-relay {#push-relay}
 
-Forward workspaces' sealed phone notifications to APNs and FCM with your own credentials.
+Run your own service that passes workspaces' encrypted phone notifications on to Apple (APNs) and Google (FCM) with your own credentials.
 
 ```text
 fleetd push-relay [--listen 127.0.0.1:4795]
@@ -556,7 +556,7 @@ fleetd push-relay [--listen 127.0.0.1:4795]
 
 ### fleetd push-relay set {#push-relay-set}
 
-Workspaces send phone notifications through https://push.fleetd.sh, the relay for the published app, without a key.
+Where the workspace sends phone notifications.
 
 ```text
 fleetd push-relay set <url|off> [--relay-key-file <path>] [--workspace <url> --key-file <path>]
@@ -564,7 +564,7 @@ fleetd push-relay set <url|off> [--relay-key-file <path>] [--workspace <url> --k
 
 ### fleetd time {#time}
 
-Where agents' time went: an order's critical path, agent time by category, the slowest commands and the findings.
+Where agents' time went: the steps that held up an order the longest, agent time by kind of work, the slowest commands and what could be faster.
 
 ```text
 fleetd time [<order>|<bot>] [--since 7d] [--json] [--workspace <url> --key-file <path>]
@@ -572,7 +572,7 @@ fleetd time [<order>|<bot>] [--since 7d] [--json] [--workspace <url> --key-file 
 
 ### fleetd metrics {#metrics}
 
-What the factory turned out: PRs merged per day by route, time from order to merged, your minutes per merged PR and the share through fleetd, over the last `--days` calendar days (1-400, today included) in this machine's zone.
+What got done: PRs merged per day and how they got there, time from order to merge, your minutes per merged PR and the share fleetd merged, over the last `--days` calendar days (1-400, today included) in this machine's time zone.
 
 ```text
 fleetd metrics [--project <p>] [--days 30] [--json] [--workspace <url> --key-file <path>]
@@ -588,7 +588,7 @@ fleetd status [<bot>] [--watch] [--json] [--ids] [--workspace <url> --key-file <
 
 ### fleetd usage {#usage}
 
-Each machine's Claude usage pause: open or not, why, until when, and how much is parked.
+Whether each machine's agents are paused because its Claude plan hit a usage limit.
 
 ```text
 fleetd usage [<machine>] [--json] [--workspace <url> --key-file <path>]
@@ -596,7 +596,7 @@ fleetd usage [<machine>] [--json] [--workspace <url> --key-file <path>]
 
 ### fleetd usage resume {#usage-resume}
 
-Lift the machine's usage pause now and send every parked agent "continue", like Resume in the app.
+End the machine's usage pause now and tell every waiting agent to continue, like Resume in the app.
 
 ```text
 fleetd usage resume <machine> [--json] [--workspace <url> --key-file <path>]
@@ -604,7 +604,7 @@ fleetd usage resume <machine> [--json] [--workspace <url> --key-file <path>]
 
 ### fleetd steer {#steer}
 
-Steer one agent (T88) mid-run. Plain: it lands at the agent's next step, after the tool it is running returns.
+Send a message to one agent (T88) while it works.
 
 ```text
 fleetd steer T<n> "<text>" [--now] [--wait] --key-file <human key> [--workspace <url>]
@@ -612,7 +612,7 @@ fleetd steer T<n> "<text>" [--now] [--wait] --key-file <human key> [--workspace 
 
 ### fleetd steer withdraw {#steer-withdraw}
 
-Take back a steer the agent has not taken in yet.
+Take back a message the agent has not read yet.
 
 ```text
 fleetd steer withdraw S<n> --key-file <human key> [--workspace <url>]
@@ -620,7 +620,7 @@ fleetd steer withdraw S<n> --key-file <human key> [--workspace <url>]
 
 ### fleetd steers {#steers}
 
-An order's (or one agent's) recent steers and their receipts.
+The messages recently sent to an order's agents (or one agent) and whether they were read.
 
 ```text
 fleetd steers <W|T> --key-file <human key> [--workspace <url>]
@@ -628,7 +628,7 @@ fleetd steers <W|T> --key-file <human key> [--workspace <url>]
 
 ### fleetd chat {#chat}
 
-Write to a bot's lead, as the app does: it starts the lead's next turn, or lands at its next step while it works.
+Write to a bot's lead, as the app does: it starts the lead's next turn, or the lead reads it after its current step while it works.
 
 ```text
 fleetd chat <machine>/<bot> "<text>" [--now] [--wait | --follow] --key-file <key> [--workspace <url>]
@@ -644,7 +644,7 @@ fleetd chat history <bot> [--page <n>] --key-file <key> [--workspace <url>]
 
 ### fleetd work {#work}
 
-What is in flight on this checkout's repo and base.
+What is being worked on in this checkout's repo and base branch.
 
 ```text
 fleetd work [list] --key-file <key> [--workspace <url>]
@@ -652,7 +652,7 @@ fleetd work [list] --key-file <key> [--workspace <url>]
 
 ### fleetd work claim {#work-claim}
 
-Check the intent against the work in flight and claim it, with the repo, branch, user.email and changed paths read from this checkout.
+Check what you mean to do against the work already going on and claim it, with the repo, branch, user.email and changed files read from this checkout.
 
 ```text
 fleetd work claim "<intent>" [--issue <key>]... [--paths <a,b>] [--anyway]
@@ -661,7 +661,7 @@ fleetd work claim "<intent>" [--issue <key>]... [--paths <a,b>] [--anyway]
 
 ### fleetd work done {#work-done}
 
-End your claim as landed (by default the one on this branch).
+End your claim as merged (by default the one on this branch).
 
 ```text
 fleetd work done [C<n>] [--landing <sha>] --key-file <key> [--workspace <url>]
@@ -677,7 +677,7 @@ fleetd work drop [C<n>] --key-file <key> [--workspace <url>]
 
 ### fleetd vault key {#vault-key}
 
-Move the vault's root key: a file beside the workspace (the default), this machine's keychain, or a file locked with a passphrase (read from stdin; the vault then stays locked after each restart until an owner or admin unlocks it in the app).
+Choose where the key that unlocks the vault is kept.
 
 ```text
 fleetd vault key --store <file|keyring|passphrase>
@@ -693,7 +693,7 @@ fleetd vault recovery-code
 
 ### fleetd vault restore-key {#vault-restore-key}
 
-Take the vault key back from its recovery code (read from stdin).
+Get the vault key back from its recovery code (read from stdin).
 
 ```text
 fleetd vault restore-key

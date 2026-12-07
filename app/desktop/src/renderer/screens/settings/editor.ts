@@ -114,7 +114,7 @@ export function insertAt(value: string, start: number, end: number, text: string
 /** A warning as one line: what is wrong, and for a safety rule, who still keeps it. */
 export function warningLine(w: PromptWarning): string {
   if (w.code !== "safety_rule_missing" || w.message.includes("enforces")) return w.message;
-  if (w.enforced === "code") return `${w.message} fleetd still enforces this; agents will hit refusals they were not warned about.`;
+  if (w.enforced === "code") return `${w.message} fleetd still enforces this, so agents will be refused without having been warned.`;
   if (w.enforced === "prompt") return `${w.message} Nothing else enforces this.`;
   return w.message;
 }

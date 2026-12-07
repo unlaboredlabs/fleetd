@@ -22,7 +22,7 @@ export function TranscriptSheet({ open, who, answer, onClose, onOpenInOrder }: T
     ) : !answer.ok ? (
       <Text tone="danger">{answer.error}</Text>
     ) : answer.value.focus === undefined ? (
-      <Text tone="quiet">The machine no longer has this item: its session was cleaned up. The span&apos;s numbers still stand.</Text>
+      <Text tone="quiet">That machine no longer has this item: its session was cleaned up. The step&apos;s timings still stand.</Text>
     ) : (
       <ol className={cx(s.transcript)}>
         {answer.value.items.map((it, ix) => {
@@ -103,15 +103,15 @@ export function LinkedSheet({ title, answer, names, nowMs, onClose, onSpan }: Li
   return (
     <Sheet open={title !== undefined} onOpenChange={(o) => !o && onClose()} title={title ?? ""}>
       {answer === undefined ? (
-        <Text tone="quiet">Asking the workspace for these spans…</Text>
+        <Text tone="quiet">Asking the workspace for these steps…</Text>
       ) : !answer.ok ? (
         <Text tone="danger">{answer.error}</Text>
       ) : spans.length === 0 ? (
-        <Text tone="quiet">No spans in this period.</Text>
+        <Text tone="quiet">No steps in this period.</Text>
       ) : (
         <div className={cx(s.linked)}>
           <Text size="xs" tone="quiet">
-            {spans.length} span{spans.length === 1 ? "" : "s"}
+            {spans.length} step{spans.length === 1 ? "" : "s"}
             {spans.length >= 500 ? " (the first 500)" : ""}
           </Text>
           <div className={cx(s.linkedList)}>

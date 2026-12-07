@@ -452,7 +452,7 @@ export async function withdrawAll(hub: Hub): Promise<void> {
 /** `token` sealed to machine `m`'s box key, standard base64: only its node opens it. */
 export function sealedTo(hub: Hub, m: MachineId, token: string): string {
   const key = seams.machine(hub.db.conn, m)?.boxPubKey;
-  if (key === undefined) throw new Error(`${m}'s node takes no secrets: it publishes no box key`);
+  if (key === undefined) throw new Error(`fleetd on ${m} can't take secrets yet: it has no encryption key`);
   const pub = new Uint8Array(Buffer.from(key, "base64"));
   if (pub.length !== 32) throw new Error(`${m}'s box key isn't one`);
   return Buffer.from(seal(pub, new TextEncoder().encode(token))).toString("base64");
@@ -466,9 +466,9 @@ async function put(hub: Hub, r: ProjectRef, order: WorkstreamId, token: string):
       `${m} isn't one of the workspace's machines now (removed, or enrolled again under another id): the token waits until it's back`,
     );
   }
-  if (seams.nodeLacks(hub, m, CAP_ORDER_ENV)) throw new Error(`${m}'s node is too old to hand agents a GitHub token: update fleetd there`);
+  if (seams.nodeLacks(hub, m, CAP_ORDER_ENV)) throw new Error(`fleetd on ${m} is too old to hand agents a GitHub token: update fleetd there`);
   if (!seams.nodeCan(hub, m, CAP_ORDER_ENV)) {
-    throw new Error(`${m}'s node is offline: it gets the token at the first sweep after it links again`);
+    throw new Error(`${m} is offline: it gets the token soon after it reconnects`);
   }
   let result: Record<string, unknown>;
   try {
@@ -480,13 +480,13 @@ async function put(hub: Hub, r: ProjectRef, order: WorkstreamId, token: string):
       projectId: r.projectId,
     })) as unknown as Record<string, unknown>;
   } catch (error) {
-    throw new Error(`${m}'s node didn't take the GitHub token: ${(error as Error).message}`);
+    throw new Error(`fleetd on ${m} didn't take the GitHub token: ${(error as Error).message}`);
   }
   const fingerprint = result.fingerprint;
   if (typeof fingerprint !== "string") {
     const e = result.error as { message?: string } | string | undefined;
     const words = e === undefined ? "" : typeof e === "string" ? e : (e.message ?? JSON.stringify(e));
-    throw new Error(`${m}'s node didn't keep the GitHub token: ${words}`);
+    throw new Error(`fleetd on ${m} didn't keep the GitHub token: ${words}`);
   }
   // Recorded as the order's other variables are, so it goes when the order closes.
   seams.orderEnv.save(hub.db.conn, r, order, {

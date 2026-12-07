@@ -24,7 +24,7 @@ export class ExecutorError extends Error {
   }
 
   static notConnected(machineId: MachineId, handed = false): ExecutorError {
-    return new ExecutorError("not_connected", machineId, `machine ${machineId} has no live node link`, handed ? { handed } : {});
+    return new ExecutorError("not_connected", machineId, `${machineId} isn't connected to the workspace`, handed ? { handed } : {});
   }
 
   static threadNotFound(machineId: MachineId, threadId: ThreadId): ExecutorError {
@@ -33,7 +33,7 @@ export class ExecutorError extends Error {
 
   /** `message` is the node's own words (or why no answer came); safe to show. */
   static failed(machineId: MachineId, operation: NodeOperation, message: string, fix?: string): ExecutorError {
-    return new ExecutorError("node_failed", machineId, `the node on ${machineId} refused or failed the ${operation} request: ${message}`, {
+    return new ExecutorError("node_failed", machineId, `fleetd on ${machineId} refused or failed the ${operation} request: ${message}`, {
       operation,
       nodeMessage: message,
       ...(fix !== undefined ? { fix } : {}),

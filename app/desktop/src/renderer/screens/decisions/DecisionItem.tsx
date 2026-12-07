@@ -168,7 +168,7 @@ function Overturn({ decision, mode, onCancel, onDone }: OverturnProps) {
           The lead stops relying on it, and asks you again when it comes up.
         </Text>
       )}
-      <Field label="Why" description="A few words; the lead reads them at its next wake." error={tried ? problem : undefined}>
+      <Field label="Why" description="A few words on why; the lead reads them the next time it runs." error={tried ? problem : undefined}>
         <Textarea value={why} minRows={1} maxRows={4} onChange={(e) => setWhy(e.currentTarget.value)} autoFocus={mode === "revoke"} />
       </Field>
       {failed !== null ? (

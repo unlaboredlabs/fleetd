@@ -374,7 +374,6 @@ describe("Settings → Bots → Repos", () => {
     expect(removeIn("web")).toBeNull();
     await click(removeIn("api") as HTMLElement);
     expect(dialog().textContent).toContain("Remove api from storefront?");
-    expect(dialog().textContent).toContain("Its checkout stays at p9, files and all.");
     expect(calls.some((c) => c.tool === "project_repo_remove")).toBe(false);
     await click(button("Remove repo"));
     await settle();

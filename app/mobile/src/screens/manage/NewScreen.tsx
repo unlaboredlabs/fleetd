@@ -103,7 +103,7 @@ export function NewScreen({ navigation, route }: NativeStackScreenProps<RootPara
     if (wait !== null) void session.call("screen_end", { waitId: wait.wait.waitId });
     navigation.goBack();
   };
-  const label = wait !== null ? "Waiting" : openWord(host) === "Wait for a slot" ? "Wait" : "Open";
+  const label = wait !== null ? "Waiting" : openWord(host) === "Wait for a free screen" ? "Wait" : "Open";
   useLayoutEffect(() => {
     navigation.setOptions(sheetOptions(t, cancel, { label, enabled: host !== undefined && host.online && wait === null, busy: busy || wait !== null, onPress: () => void start() }, true));
     // `start` and `cancel` read what these are.

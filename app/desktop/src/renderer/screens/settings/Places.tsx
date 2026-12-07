@@ -42,8 +42,8 @@ export function ProvidersGroup() {
 }
 
 const WHERE_HINT =
-  "Linux machine runs agents, and their browser, Linux desktop and Android where each agent runs. " +
-  "Mac machine runs Mac screens and iOS simulators.";
+  "The Linux machine runs agents, and their browser, Linux desktop and Android run where each agent runs. " +
+  "The Mac machine runs Mac screens and iOS simulators.";
 
 /** What runs where: Linux machine, Mac machine, then recordings. */
 export function WhatRunsWhere() {

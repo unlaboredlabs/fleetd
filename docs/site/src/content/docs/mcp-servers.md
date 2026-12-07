@@ -52,7 +52,7 @@ Agents on Google Antigravity reach every server too, through a search for the to
 
 ## Secrets {#secrets}
 
-Header and variable values come from the vault. The workspace seals them for each machine and never stores them in the
+Header and variable values come from the vault. The workspace encrypts them for each machine and never stores them in the
 clear. A secret is never shown again after you save it.
 
 If an agent prints a secret, fleetd masks it before the output leaves the machine.

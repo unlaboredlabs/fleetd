@@ -195,8 +195,8 @@ export function TimeScreen(props: TimeScreenProps) {
     ? offline
     : (data.spansError ??
       (data.spansDone
-        ? "No spans for this work yet. Spans start when its first agent starts; a machine running an older fleetd records none."
-        : "Loading its spans…"));
+        ? "No steps recorded for this work yet. Recording starts when its first agent starts; a machine running an older fleetd records none."
+        : "Loading its steps…"));
 
   // Esc closes the innermost thing: the sheets, menus and the palette close themselves, then the highlight, then the
   // zoom. On the document, not the screen: after a tab switch or a click on a sheet's row, focus sits on <body>.

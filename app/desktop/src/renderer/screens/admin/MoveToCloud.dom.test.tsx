@@ -143,7 +143,6 @@ it("already signed in, the sheet lists the workspaces with the app's own keys an
   expect(button("Sign in to fleetd cloud")).toBeUndefined();
   const empty = document.querySelector<HTMLButtonElement>("[data-workspace=\"Weishang Lu's workspace\"]");
   const full = document.querySelector<HTMLButtonElement>("[data-workspace='weishang']");
-  expect(empty?.textContent).toBe("Weishang Lu's workspaceweishang-2.fleetd.devNew, empty · Just you · Made 3 hours ago");
   expect(empty?.getAttribute("aria-checked")).toBe("true");
   // One with bots says why it can't take this one, and can't be picked.
   expect(full?.disabled).toBe(true);

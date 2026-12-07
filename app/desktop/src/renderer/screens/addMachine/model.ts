@@ -40,7 +40,7 @@ export const hereOf = (
 /** "This computer"'s line under its name. */
 export const hereLine = (here: Here | undefined): string => {
   if (here === undefined) return "Looking at this computer…";
-  if (here.kind === "other-hub") return "This computer runs a different workspace, so it can't be one of this workspace's machines.";
+  if (here.kind === "other-hub") return "This computer runs a different workspace, so it can't join this workspace too.";
   if (here.kind === "node") {
     return here.ours
       ? `This computer is already part of the workspace as ${here.machineId}.`
@@ -181,9 +181,9 @@ export const lineWords = (state: LineState, machineId: string): string =>
   state === "joined"
     ? `${machineId} joined.`
     : state === "online"
-      ? `${machineId} is online on its old enrollment. Run the line on it: it joins again once its node restarts.`
+      ? `${machineId} is online with its old setup. Run the command on it: it joins again once fleetd restarts there.`
       : state === "expired"
-        ? "The code expired before the line ran. Make a new one."
+        ? "The code expired before the command ran. Make a new one."
         : `Waiting for ${machineId}…`;
 
 /**
@@ -192,7 +192,7 @@ export const lineWords = (state: LineState, machineId: string): string =>
  */
 export const onlyHereLine = (hubUrl: string): string | undefined =>
   onlyHere(hubUrl)
-    ? `The workspace is only at ${hubUrl}, which no other machine reaches, so this line works only on the workspace's own computer. For another machine, give the workspace its tailnet or LAN address with fleetd init --listen on the workspace's computer (${settingsPath(false, "Machines")} shows where it listens), then make the line again.`
+    ? `The workspace is only at ${hubUrl}, which no other machine can reach, so this command works only on the workspace's own computer. For another machine, give the workspace its Tailscale or local network address with fleetd init --listen on the workspace's computer (${settingsPath(false, "Machines")} shows where it listens), then make the command again.`
     : undefined;
 
 /** Whether `hubUrl` is on this computer only (127.0.0.1, localhost, every interface), out of every other one's reach. */

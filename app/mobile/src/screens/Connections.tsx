@@ -164,7 +164,7 @@ function SigningIn({ state, reload }: { state: SignIns; reload: () => void }) {
     );
   }
   return (
-    <ListSection header="Signing In" footer={state.returnPage ? "Sign-ins that need https come back through fleetd.dev." : "Off: services that need https can't sign in."}>
+    <ListSection header="Signing In" footer={state.returnPage ? "Sign-ins that need https come back through fleetd.dev." : "While this is off, services that need https can't sign in."}>
       <ListRow
         title="Sign-in Return Page"
         icon="lock"
@@ -220,7 +220,7 @@ export function TailscaleRow({ state, admin, reload }: { state: TailnetState; ad
   const off = () =>
     confirmDestructive({
       title: state.status === "connected" ? "Disconnect Tailscale?" : "Stop connecting Tailscale?",
-      message: "Agents lose the tailnet at once, and so do the custom MCPs on it.",
+      message: "Agents lose access to your Tailscale network at once, and so do the custom MCP servers on it.",
       button: "Disconnect",
       onConfirm: () =>
         void session.call("tailnet_disconnect", {}).then((out) => {
@@ -308,7 +308,7 @@ function CustomRow({ server, line, tell, reload }: { server: McpServer; line: Li
   const remove = () =>
     confirmDestructive({
       title: `Disconnect ${server.name}?`,
-      message: "Every bot's agents lose it now. Its sign-in or keys leave every machine.",
+      message: "Every bot's agents lose it now, and its sign-in or keys are removed from every machine.",
       button: "Disconnect",
       onConfirm: () =>
         go(async () => {

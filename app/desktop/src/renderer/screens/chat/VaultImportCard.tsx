@@ -93,7 +93,7 @@ export function VaultImportCardView({ card, at }: { card: VaultImportCard; at: s
         ))}
       </div>
       <Text size="xs" tone="quiet">
-        Read on your machine and sealed there. The lead never sees a value.
+        Read on your machine and stored encrypted from there on. The lead never sees a value.
       </Text>
       {problem === null ? null : (
         <div role="alert">

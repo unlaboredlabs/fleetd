@@ -66,10 +66,10 @@ export const PANEL_TABS = [
   },
   {
     id: "train",
-    label: "Train",
+    label: "Merge train",
     icon: TrainFront,
-    detail: "This bot’s merge train: what merges now, what waits, what landed",
-    keywords: ["merge", "queue", "merging", "ci", "batch", "landed"],
+    detail: "This bot’s merge train, which tests and merges approved PRs one batch at a time: what merges now, what waits, what landed",
+    keywords: ["merge", "queue", "merging", "ci", "batch", "landed", "train"],
   },
   {
     id: "checklist",

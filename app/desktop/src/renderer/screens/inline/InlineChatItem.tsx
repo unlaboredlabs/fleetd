@@ -335,8 +335,8 @@ function SecretItem({ item, read, asker }: { item: SecretRequestItem; read: numb
           <FailureLine failed={failed} disabled={!live || busy} focus={refocus} onFocused={focused} onRetry={save} />
           <Text as="p" size="xs" tone="quiet" className={cx(s.line)}>
             {input === undefined
-              ? `Sealed on this computer to ${target.machine}'s key, so only ${target.machine} can open it. fleetd never shows it again. To skip it, say so in the chat.`
-              : `Sealed on this computer to ${target.machine}'s key. fleetd types it into the field once, and it never goes in the chat. To skip it, say so in the chat.`}
+              ? `Encrypted on this computer with ${target.machine}'s key, so only ${target.machine} can read it. fleetd never shows it again. To skip it, say so in the chat.`
+              : `Encrypted on this computer with ${target.machine}'s key. fleetd types it into the field once, and it never goes in the chat. To skip it, say so in the chat.`}
           </Text>
         </>
       )}
@@ -661,7 +661,7 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
   // The approval checker judged it first: why it asks, or why it refused it (the person may approve it anyway).
   const checker = permission?.checker;
   const blocked = checker?.verdict === "block";
-  const warning = blocked ? { text: "Blocked by the checker", tone: "danger" as const } : preview === undefined ? undefined : actionWarning(preview.action);
+  const warning = blocked ? { text: "Blocked by the safety check", tone: "danger" as const } : preview === undefined ? undefined : actionWarning(preview.action);
   // A lead's proposal for a new project: the card says what approving it makes.
   const made = preview === undefined ? undefined : proposal(preview);
   // A first visit to a site: approving it allows the site from then on.
@@ -799,7 +799,7 @@ function ApprovalItem({ item, read, asker }: { item: CommandApprovalItem; read: 
       />
       {checker === undefined ? null : (
         <Text as="p" size="sm" tone={blocked ? "danger" : "quiet"} className={cx(s.line)} data-checker={checker.verdict}>
-          {prose(blocked ? `The checker refused it: ${sentence(checker.reason)} Approve it anyway and ${asker ?? "the lead"} runs exactly this, once.` : `The checker asks you: ${checker.reason}`)}
+          {prose(blocked ? `The safety check refused it: ${sentence(checker.reason)} Approve it anyway and ${asker ?? "the lead"} runs exactly this, once.` : `The safety check asks you: ${checker.reason}`)}
         </Text>
       )}
       {permission?.screenshot === undefined ? null : <Media media={{ attachmentId: permission.screenshot, caption: "What the page shows" }} clip={false} />}

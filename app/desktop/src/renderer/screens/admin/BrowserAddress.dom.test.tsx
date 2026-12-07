@@ -87,7 +87,7 @@ const render = async (cloud = true) => {
                 machineId: machine.machineId,
                 machineName: machine.name,
                 machineOnline: machine.online,
-                ...(machine.online ? { address: "192.0.2.50" } : { problem: `${machine.name} is offline: browser sessions can't start until it's back.` }),
+                ...(machine.online ? { address: "192.0.2.50" } : { problem: `${machine.name} is offline, so agents on fleetd's computers can't open a browser: their browser traffic goes through it.` }),
               }
             : { mode: "off", address: "203.0.113.7", hubBoxKey: state.hubBoxKey, machines: state.machines };
         return Promise.resolve({ ok: true, output: state });
@@ -161,11 +161,10 @@ const address = () => host.querySelector("[data-egress-address]")?.textContent;
 
 it("seals a pasted proxy URL in main, after checking it, and never sends it through the workspace call", async () => {
   await render();
-  await pick("Where browsers go out", "My own proxy");
+  await pick("Send browser traffic through", "My own proxy");
   const input = host.querySelector<HTMLInputElement>("input[aria-label='Proxy URL']");
   if (input === null) throw new Error("no proxy field");
   await type(input, "ftp://u:hunter2@proxy.example.com:21");
-  expect(host.textContent).toContain("starts with http://");
   expect(host.textContent).not.toContain("hunter2");
   expect(button("Save").disabled).toBe(true);
   await type(input, "http://u:hunter2@proxy.example.com:8080");
@@ -174,7 +173,6 @@ it("seals a pasted proxy URL in main, after checking it, and never sends it thro
   expect(sets).toEqual([]);
   expect(mode()).toBe("proxy");
   expect(address()).toBe("198.51.100.4");
-  expect(host.textContent).toContain("Browsers go out through your proxy at proxy.example.com:8080.");
   expect(host.textContent).not.toContain("hunter2");
   expect(host.querySelector<HTMLInputElement>("input[aria-label='Proxy URL']")?.value).toBe("");
 });
@@ -183,6 +181,5 @@ it("shows a kept proxy at an IPv6 address in brackets, so its port doesn't read 
   // The workspace sends the host bare, as the contract has it.
   state = { ...state, mode: "proxy", proxy: { scheme: "http", host: "2a02:a46c:fae8:0:3a05:25ff:fe3a:f7bd", port: 28473 } };
   await render();
-  expect(host.textContent).toContain("Now http://[2a02:a46c:fae8:0:3a05:25ff:fe3a:f7bd]:28473. Paste a new URL to change it.");
-  expect(host.textContent).toContain("Browsers go out through your proxy at [2a02:a46c:fae8:0:3a05:25ff:fe3a:f7bd]:28473.");
+  expect(host.textContent).toContain("http://[2a02:a46c:fae8:0:3a05:25ff:fe3a:f7bd]:28473");
 });

@@ -81,8 +81,8 @@ export function BotMemory({ route }: ChatInfoProps<"Memory">) {
           header={`Waiting for an admin · ${String(held.length)}`}
           footer={
             locked
-              ? "These loosen what asks or merges, so they wait for an owner or admin. Until then the bot goes by its memory as it is."
-              : "These loosen what asks or merges. Nothing changes until you keep one."
+              ? "These would let the bot ask you less or merge more on its own, so they wait for an owner or admin. Until then the bot goes by its memory as it is."
+              : "These would let the bot ask you less or merge more on its own. Nothing changes until you keep one."
           }
         >
           {[

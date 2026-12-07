@@ -41,12 +41,12 @@ export function ago(ms: number, nowMs: number): string {
 }
 
 /**
- * The facts line, joined by " · ": "New, empty" or "N bots"; "Just you" or "N people"; "Used <ago>", else "Made <ago>"
+ * The facts line, joined by " · ": "New and empty" or "N bots"; "Just you" or "N people"; "Used <ago>", else "Made <ago>"
  * or "Joined <ago>". What the workspace doesn't say is left out.
  */
 export function workspaceFacts(w: WorkspaceFactsInput, nowMs: number): string {
   const parts: string[] = [];
-  if (w.bots !== undefined) parts.push(w.bots === 0 ? "New, empty" : plural(w.bots, "bot"));
+  if (w.bots !== undefined) parts.push(w.bots === 0 ? "New and empty" : plural(w.bots, "bot"));
   if (w.people !== undefined) parts.push(w.people <= 1 ? "Just you" : `${String(w.people)} people`);
   if (w.usedMs !== undefined) parts.push(`Used ${ago(w.usedMs, nowMs)}`);
   else if (w.joinedMs !== undefined) parts.push(`${w.made === true ? "Made" : "Joined"} ${ago(w.joinedMs, nowMs)}`);

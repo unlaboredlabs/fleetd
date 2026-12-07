@@ -17,7 +17,7 @@ An owner or admin does this once, in **Settings › Workspace › GitHub**.
    GitHub's form.
 3. Press **Create GitHub App**. GitHub's form opens, filled in. Press **Create GitHub App** there too.
 
-GitHub sends you back to fleetd. The workspace fetches the App's keys from GitHub and seals them. Nobody sees them.
+GitHub sends you back to fleetd. The workspace fetches the App's keys from GitHub and stores them encrypted. Nobody sees them.
 
 With no desktop app, run this on the workspace machine instead:
 
@@ -39,7 +39,7 @@ Add repositories later with **Install on more repositories**. The workspace sees
 1. Open **Settings › Accounts › GitHub**.
 2. Press **Connect GitHub** and allow the App on GitHub's page.
 
-Your PRs now open as you. The workspace keeps your token sealed and renews it. If GitHub stops taking it, the same row shows
+Your PRs now open as you. The workspace keeps your token encrypted and renews it. If GitHub stops taking it, the same row shows
 **Connect again**.
 
 ## Who agents act as {#who}
@@ -49,7 +49,7 @@ On a repository the App is installed on:
 - **Work you started, while you're connected**: agents act as you, and PRs open as you.
 - **Work you started, while you're not connected**: writers can't start. The lead asks you to connect, then starts
   them. Reviewers carry on.
-- **Work nobody started** (automations, fixes the train opens): agents act as the App.
+- **Work nobody started** (automations, fixes the merge train opens): agents act as the App.
 
 On a repository without the App, agents use the `gh` login of the machine they run on.
 
@@ -60,7 +60,7 @@ login.
 
 | Permission | Level | Used to |
 |---|---|---|
-| Contents | write | Rebase and merge branches |
+| Contents | write | Update and merge branches |
 | Pull requests | write | Read, update and merge PRs |
 | Issues | write | Label PRs, post review comments |
 | Workflows | write | Merge changes to workflow files |

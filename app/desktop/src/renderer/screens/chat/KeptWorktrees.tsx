@@ -33,12 +33,12 @@ export function KeptBody({ message, kept }: { message: ChatMessage; kept: Worktr
       <Text size="sm" tone="quiet">
         {message.text}
       </Text>
-      <div role="list" aria-label="Worktrees kept" className={cx(s.changes, s.keptList)}>
+      <div role="list" aria-label="Working copies kept" className={cx(s.changes, s.keptList)}>
         {kept.items.map((item) => (
           <Kept key={`${item.machineId}:${item.path}`} item={item} projectMachine={message.projectRef.machineId} />
         ))}
         <Text size="xs" tone="quiet">
-          Push or delete that work and the next cleanup removes the worktree.
+          Push or delete that work, and the next cleanup removes the working copy.
         </Text>
       </div>
     </div>

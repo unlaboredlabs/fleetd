@@ -28,13 +28,13 @@ export function wire(hub: Hub): void {
       if (role === "assistant" && !link(hub).can(machineId, CAP_ASSISTANT)) {
         throw new ToolError(
           "invalid",
-          `${machineId}'s node is too old to run a bot.`,
+          `fleetd on ${machineId} is too old to run a bot.`,
           `Run fleetd update on ${machineId}; the bot's message waits until then.`,
         );
       }
       // An older node would start a turn with the start text alone.
       if (input.ahead && !link(hub).can(machineId, CAP_LAUNCH_AHEAD)) {
-        throw new ToolError("invalid", `${machineId}'s node is too old to start a lead ahead of its first message.`, `Run fleetd update on ${machineId}.`);
+        throw new ToolError("invalid", `fleetd on ${machineId} is too old to start a lead ahead of its first message.`, `Run fleetd update on ${machineId}.`);
       }
       // A project's lead runs on the hub's account whoever writes to it, a project's on its owner's.
       const r = { machineId, projectId: input.projectId };

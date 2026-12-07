@@ -122,7 +122,7 @@ export async function vaultCommand(argv: string[]): Promise<CliResult> {
         } finally {
           db.conn.close();
         }
-        if (!hit) return fail(1, "that code isn't the key this vault was sealed with");
+        if (!hit) return fail(1, "that code isn't the key this vault was locked with");
         const found = hit;
         const keys = new VaultKeys(keyDir(home));
         // A key made in place of a lost one (an older workspace did, under the same id): what was saved under it since
@@ -141,7 +141,7 @@ export async function vaultCommand(argv: string[]): Promise<CliResult> {
         const resealed = stand ? reseal(home, found.key_id, stand, key) : 0;
         await keys.restore(found.key_id, key, found.created_ms);
         key.fill(0);
-        const kept = resealed > 0 ? ` ${resealed === 1 ? "1 item" : `${resealed} items`} saved while it was missing ${resealed === 1 ? "is" : "are"} sealed under it again.` : "";
+        const kept = resealed > 0 ? ` ${resealed === 1 ? "1 item" : `${resealed} items`} saved while it was missing ${resealed === 1 ? "is" : "are"} locked with it again.` : "";
         return ok(`The vault key ${found.key_id} is back in ${keys.path}.${kept} ${RESTART}\n`);
       }
       default:

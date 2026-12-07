@@ -32,7 +32,7 @@ So keep what those files open small:
    fleetd. A service account can't be given more vaults later, so the rest of your 1Password stays out of reach.
    `fleetd doctor` warns when a saved token reads more than one.
 2. **Use a card that can't cost much.** A virtual or low-limit card, never your main one.
-3. **Keep agent machines clean.** Nothing on them you'd mind an agent reading.
+3. **Keep agents' machines clean.** Nothing on them you'd mind an agent reading.
 
 ## How leads run {#how-leads-run}
 
@@ -52,8 +52,8 @@ unasked.
 ## Network {#network}
 
 - **The workspace isn't public.** `fleetd init` listens on your Tailscale address, or on `127.0.0.1` without Tailscale.
-- **Plain HTTP only on loopback or Tailscale**, whose tunnel is encrypted. Anywhere else, put HTTPS in front.
-- **Machines connect out.** Each proves itself with its own key pair, and none opens a port beyond loopback.
+- **Plain HTTP only on the machine itself or over Tailscale**, which encrypts it. Anywhere else, put HTTPS in front.
+- **Machines connect out.** Each proves who it is with its own key, and none opens a port to the network.
 - **Codes work once.** Pairing and machine codes expire after 15 minutes, invites after 7 days. The agents' Mac's
   6-digit setup code lasts 10 minutes and closes after 10 wrong tries.
 
@@ -102,7 +102,7 @@ your own. Whoever runs the workspace's machine, and any agent on it, can read th
 
 The workspace's API key and each person's [subscription token](/docs/people#claude) are handled like any other secret:
 
-- The app seals the value to each machine's key. The workspace only passes it on and never sees it.
+- The app encrypts the value so only each machine can open it. The workspace only passes it on and never sees it.
 - The machine passes it only to the agents on that account, and masks it in everything they report.
 - One person's subscription runs only work they started. Removing them forgets their token everywhere.
 
@@ -112,12 +112,13 @@ The value is in the agent's environment, so any process of that OS user can read
 
 The [vault](/docs/vault) keeps logins, cards, addresses and variables encrypted on the workspace.
 
-- **Stored encrypted.** Each item is sealed with AES-256-GCM under its own key, wrapped by the vault's root key. The
-  root key sits outside the workspace's folder, in your keychain, or behind a passphrase. A copy of the database alone opens
+- **Stored encrypted.** Each item is encrypted (AES-256-GCM) with its own key, itself encrypted with the vault's main
+  key, the root key. The root key sits outside the workspace's folder, in your keychain, or behind a passphrase. A copy of the database alone opens
   nothing.
-- **Sealed in transit.** What you type is sealed to the workspace. A fill is sealed to the one machine that uses it.
+- **Encrypted on the way.** What you type is encrypted for the workspace. A fill is encrypted for the one machine that
+  uses it.
 - **Filled, never shown.** Agents fill a login only on that login's own sites, and a card only at a checkout they
-  recorded first. They have no tool to show, change or delete an item. Fills are rate-limited and logged, never with a value.
+  recorded first. They have no tool to show, change or delete an item. Fills are limited in how often they can happen, and logged, never with a value.
 - **Revealed only by people.** An item's creator or an admin can reveal it, behind Touch ID, Face ID or a system
   confirm, at most 30 times an hour.
 - **Its limit.** An agent on the workspace's machine can read the root key file and the database, so the whole vault. Run
@@ -125,7 +126,7 @@ The [vault](/docs/vault) keeps logins, cards, addresses and variables encrypted 
 
 ## Secrets and commands {#secrets}
 
-- **Secrets never reach the workspace in plain text.** The app seals each value before sending it. Lists show only a
+- **Secrets never reach the workspace in plain text.** The app encrypts each value before sending it. Lists show only a
   fingerprint.
 - **Notifications** carry a one-line summary, never a secret.
 - **An approved command runs exactly as you saw it**, and only after you approve it.
@@ -150,12 +151,12 @@ The [agents' Mac](/docs/agents-mac) lends its screen to agents.
 
 On fleetd cloud, fleetd runs the workspace for you. What that means for who can see what:
 
-- **What fleetd staff see day to day.** fleetd's operator console shows counts only: people, machines, storage used
+- **What fleetd staff see day to day.** fleetd's staff tools show counts only: people, machines, storage used
   and last activity, never chats, files or secrets.
-- **What fleetd staff can download.** An operator can download a copy of a workspace's content: its chats, tasks,
+- **What fleetd staff can download.** A fleetd staff member can download a copy of a workspace's content: its chats, tasks,
   files and recordings, never its secrets (vault items, API keys, tokens). Each download is recorded in fleetd's own
   audit log. It isn't shown in the workspace.
-- **Who holds the vault's key.** The cloud seals each workspace's vault with a key of that workspace's own, and holds
+- **Who holds the vault's key.** The cloud encrypts each workspace's vault with a key of that workspace's own, and holds
   the master key that unlocks those keys. So fleetd could technically open a workspace's vault items. There's no key
   that only you hold. If that matters to you, [run the workspace yourself](/docs/install), where the root key stays on
   your machine.

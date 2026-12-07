@@ -26,7 +26,7 @@ const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
 
 function person(hub: Hub, caller: Caller): Viewer {
   if (!isHuman(caller)) {
-    throw new ToolError("forbidden", "The vault is a person's: only their own devices list and change it.", "Agents fill and get variables through their nodes.");
+    throw new ToolError("forbidden", "The vault is a person's: only their own devices list and change it.", "Agents fill and get variables through fleetd on their machines.");
   }
   return vault(hub).viewer(caller);
 }

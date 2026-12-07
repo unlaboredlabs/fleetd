@@ -145,7 +145,7 @@ function Page({ usage, days }: { usage: WorkspaceUsageOutput; days: Period }) {
 function NowLine({ usage }: { usage: WorkspaceUsageOutput }) {
   const { running, queued, waiting } = usage.now;
   const parts = [`${count(running)} ${running === 1 ? "agent" : "agents"} running now`];
-  if (queued > 0) parts.push(`${count(queued)} waiting for a slot`);
+  if (queued > 0) parts.push(`${count(queued)} waiting to start`);
   if (waiting > 0) parts.push(`${count(waiting)} ${waiting === 1 ? "approval" : "approvals"} waiting for an answer`);
   return (
     <div className={u.now} role="status">
@@ -193,11 +193,11 @@ function Tiles({ usage, days, cloud }: { usage: WorkspaceUsageOutput; days: Peri
       <Tile label="Orders started" value={count(t.orders)} delta={vs(t.orders, p.orders, "up", "count")} under={`${count(t.messages)} messages to leads`} hint={`Orders the workspace's people, automations and the merge train started, ${versus}.`} />
       <Tile label="PRs merged" value={count(t.merged)} delta={vs(t.merged, p.merged, "up", "count")} under={`${count(t.agents)} agents run`} hint={`Pull requests merged through fleetd, ${versus}.`} />
       <Tile
-        label="Ask to merge"
+        label="Time to merge"
         value={t.askToMergeMs === undefined ? "—" : wait(t.askToMergeMs)}
         delta={vs(t.askToMergeMs, p.askToMergeMs, "down", "wait")}
         under="median"
-        hint={`From a person's ask to its PR merged, the middle of the period's merges, ${versus}.`}
+        hint={`The median time from a person's request to its pull request merging, ${versus}.`}
       />
       {cloud ? (
         <Tile
@@ -208,7 +208,7 @@ function Tiles({ usage, days, cloud }: { usage: WorkspaceUsageOutput; days: Peri
           hint={`What time on fleetd's computers cost, ${versus}.`}
         />
       ) : null}
-      <Tile label="Agent hours" value={hours(t.agentMs)} delta={vs(t.agentMs, p.agentMs, "none")} under="working, not waiting" hint={`Agents thinking, running tools and starting up; not their waits. ${versus[0]?.toUpperCase()}${versus.slice(1)}.`} />
+      <Tile label="Agent hours" value={hours(t.agentMs)} delta={vs(t.agentMs, p.agentMs, "none")} under="working, not waiting" hint={`Time agents spent thinking, running tools and starting up, not waiting. ${versus[0]?.toUpperCase()}${versus.slice(1)}.`} />
       <Tile label="Approvals answered" value={count(t.approvals)} delta={vs(t.approvals, p.approvals, "none", "count")} under={usage.now.waiting > 0 ? `${count(usage.now.waiting)} waiting now` : "none waiting"} hint={`Approvals and secret requests people answered, ${versus}.`} />
       <Tile label="Failed or stopped" value={count(t.failed)} delta={vs(t.failed, p.failed, "down", "count")} under="agents and orders" hint={`Agents that failed, and orders stopped before they were done, ${versus}.`} />
     </div>
@@ -382,10 +382,10 @@ const all = (cloud: boolean, currency: string, who: "people" | "bots"): Col[] =>
   }
   return [
     { key: "orders", label: "Orders", hint: "Orders started on it.", cell: (c) => count(c.orders) },
-    { key: "agents", label: "Agents", hint: "Agents it ran, its lead's aside.", cell: (c) => count(c.agents) },
+    { key: "agents", label: "Agents", hint: "Agents it ran, not counting its lead.", cell: (c) => count(c.agents) },
     { ...time, hint: cloud ? time.hint : "Its agents and its lead working." },
     { key: "merged", label: "Merged", hint: "PRs merged.", cell: (c) => count(c.merged) },
-    { key: "ask", label: "To merge", hint: "From the ask to its PR merged, the median.", cell: (c) => (c.askToMergeMs === undefined ? "—" : wait(c.askToMergeMs)) },
+    { key: "ask", label: "Time to merge", hint: "The median time from a request to its pull request merging.", cell: (c) => (c.askToMergeMs === undefined ? "—" : wait(c.askToMergeMs)) },
     { key: "failed", label: "Failed", hint: "Agents failed and orders stopped.", cell: (c) => count(c.failed) },
     ...spend,
   ];
@@ -485,7 +485,7 @@ function People({ usage, cloud }: { usage: WorkspaceUsageOutput; cloud: boolean 
     });
   }
   return (
-    <SettingsSection title="People" hint="A person's orders, agents, agent hours and merges are those of the orders they started; their messages and approvals are their own. No one holds what automations and the merge train started, and the leads' time not spent on an order.">
+    <SettingsSection title="People" hint="A person's orders, agents, agent hours and merges are those of the orders they started; their messages and approvals are their own. Work that automations or the merge train started, and leads' time outside any order, belong to no one.">
       <Table label="People" columns={columns} rows={rows} />
     </SettingsSection>
   );

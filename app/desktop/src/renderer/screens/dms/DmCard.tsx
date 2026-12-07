@@ -46,7 +46,7 @@ export function DmCard({ dm, self, project }: { dm: AgentMessage; self: string; 
       <div className={s.foot}>
         {note ? (
           <Text size="xs" tone="quiet">
-            Note to the bot: its agents read it in their agent list. Nobody was woken.
+            Note to the bot: its agents see it at the top of their agent list. It doesn’t restart any agent that has stopped.
           </Text>
         ) : sent ? dm.to.map((t) => <Receipt key={t.taskId} t={t} several={dm.to.length > 1} received={false} />) : mine === undefined ? null : <Receipt t={mine} received />}
       </div>

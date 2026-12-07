@@ -255,7 +255,7 @@ export function Settings() {
         <ListRow title="Memory" onPress={() => navigation.navigate("Memory")} />
       </ListSection>
       <ListSection header={`This ${DEVICE}`}>
-        <ListRow title="Notifications" detail={`Sealed so only this ${DEVICE} reads them`} value={notifications} onPress={onNotifications} />
+        <ListRow title="Notifications" detail={`Encrypted so only this ${DEVICE} can read them`} value={notifications} onPress={onNotifications} />
         <ListRow title="Name" value={Device.deviceName ?? undefined} />
         {buildLine === undefined ? (
           <ListRow title="App version" value={appVersion()} selectable />

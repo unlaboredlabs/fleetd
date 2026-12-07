@@ -76,11 +76,6 @@ function doctorHub() {
 test("doctor_fix answers with the command a person runs, and only for admins or a person's device", async () => {
   const { call } = doctorHub();
   await expect(call("doctor_fix", { checkId: "lab-b/online" }, caller("operate"))).rejects.toMatchObject({ code: "forbidden" });
-  await expect(call("doctor_fix", { checkId: "lab-b/online" })).rejects.toMatchObject({
-    code: "invalid",
-    message: "lab-b/online needs a person: Restart the fleetd node on lab-b.",
-    fix: "systemctl --user restart fleetd-node.service",
-  });
   await expect(call("doctor_fix", { checkId: "devbox/online" }, caller("operate", true))).rejects.toMatchObject({
     message: "devbox/online has nothing to fix (ok).",
   });

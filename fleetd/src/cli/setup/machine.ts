@@ -109,7 +109,7 @@ export function sshFix(host: string, code: number, stderr: string): string {
     "host is down",
   ];
   if (any(silent)) {
-    return `${host} didn't answer: check it is on and awake, on this machine's network or tailnet, and has SSH on (a Mac: System Settings › General › Sharing › Remote Login); \`ssh ${host} true\` here tries it, `;
+    return `${host} didn't answer: check it is on and awake, on this machine's network or Tailscale network, and has SSH on (a Mac: System Settings › General › Sharing › Remote Login); \`ssh ${host} true\` here tries it, `;
   }
   return `make \`ssh ${host} true\` work here without a password, `;
 }
@@ -233,7 +233,7 @@ export type HubSide = { db: HubDb; home: string; by: string; erase?: Erase };
 function describeStdin(step: Step, what: string, len: number): string | undefined {
   if (step.stdin === undefined) return undefined;
   if (step.stdin.kind === "binary") return `stdin: the fleetd binary ${what} (${len} bytes)`;
-  if (step.stdin.kind === "enrollToken") return "stdin: one-time enroll token (not shown)";
+  if (step.stdin.kind === "enrollToken") return "stdin: one-time code (not shown)";
   return `stdin: ${step.stdin.label} (${Buffer.byteLength(step.stdin.text)} bytes)`;
 }
 
@@ -584,7 +584,7 @@ export async function prepare(
   // Never stop or re-enrol a joined node without a fresh code: that is what --join with --rejoin is for.
   if (r.enroll.kind === "keep" && plan.steps.some((s) => s.stdin?.kind === "enrollToken")) {
     throw Stop.fail(
-      `this machine's node is no longer enrolled with ${input.hubUrl} as ${r.machineId}. Fix: ${newJoinLine(r.machineId, input.hubUrl)}, then run it here with --rejoin`,
+      `this machine is no longer connected to ${input.hubUrl} as ${r.machineId}. Fix: ${newJoinLine(r.machineId, input.hubUrl)}, then run it here with --rejoin`,
     );
   }
   const prepared: Prepared = { facts, plan, input, ...(fetched === undefined ? {} : { fetched }) };
@@ -677,7 +677,7 @@ export async function execute(
   const machineId = await settledId(r, plan, runner);
   if (plan.runByHand !== undefined) {
     progress.say(
-      `${machineId} is enrolled; with --no-service, start its node yourself${r.local ? "" : ` on ${r.host}`}:\n  ${plan.runByHand}`,
+      `${machineId} is connected; with --no-service, start fleetd there yourself${r.local ? "" : ` on ${r.host}`}:\n  ${plan.runByHand}`,
     );
   } else if (hub !== undefined) {
     const m = new HubStore(hub.db).machineGet(r.machineId) as { status?: string } | undefined;
@@ -700,7 +700,7 @@ export async function execute(
   if (!ok) {
     const login = loginCommand(claude, r.claudeConfigDir);
     notes.push(
-      `claude on ${machineId} is not logged in, so its sessions can't start. Fix: ${r.local ? login : `ssh -t ${r.host} ${q(login)}`}`,
+      `claude on ${machineId} is not logged in, so agents can't start there. Fix: ${r.local ? login : `ssh -t ${r.host} ${q(login)}`}`,
     );
   }
   for (const n of notes) progress.say(`note: ${n}`);
@@ -796,7 +796,7 @@ export async function remove(
   let remoteOk = true;
   if (record === undefined) {
     progress.say(
-      `${machineId} was not set up by fleetd machine add from this workspace, so only its key is revoked here; its node stops when it next reaches the workspace.`,
+      `${machineId} was not set up by fleetd machine add from this workspace, so only its key is cancelled here; fleetd there stops when it next reaches the workspace.`,
     );
   } else {
     const target: SshTarget = {
@@ -813,7 +813,7 @@ export async function remove(
         text = readFileSync(unit, "utf8");
       } catch {}
       ownService = !foreignUnit(text, machineLayoutAt(record.home, fleetd).nodeHome);
-      if (!ownService) progress.say(`left ${unit} alone: it runs another fleet's node`);
+      if (!ownService) progress.say(`left ${unit} alone: it runs fleetd for another workspace`);
     }
     const steps = planMachineRemove(record.platform, record.home, fleetd, record.configHome, record.uid, ownService, purge);
     const begins = steps.map((s, i) => planStep(i + 1, steps.length, s, "", 0));
@@ -845,7 +845,7 @@ export async function remove(
     throw Stop.fail((error as Error).message);
   }
   progress.say(
-    revoked ? `revoked ${machineId}'s node key; the workspace refuses that node from now on.` : `the workspace held no node key for ${machineId}.`,
+    revoked ? `cancelled ${machineId}'s key; the workspace refuses that machine from now on.` : `the workspace held no key for ${machineId}.`,
   );
   if (erased === 1) progress.say(`erased ${machineId}'s bot: its chat, memory, skills, files, orders and tasks.`);
   else if (erased > 1) progress.say(`erased ${machineId}'s ${erased} bots: their chats, memory, skills, files, orders and tasks.`);
@@ -864,7 +864,7 @@ export async function remove(
     }
   }
   if (record !== undefined && !purge) {
-    progress.say(`fleetd's Claude login and the node's files stay on ${record.sshHost}; --purge deletes them.`);
+    progress.say(`fleetd's Claude login and its files stay on ${record.sshHost}; --purge deletes them.`);
   }
   return { revoked, remoteOk };
 }

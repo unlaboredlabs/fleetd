@@ -145,7 +145,7 @@ export async function installHub(plan: HubPlan, log: (line: string) => void): Pr
   if (plan.withService && platform === "linux" && !systemdHere()) {
     throw {
       message: "this machine has no systemd to run the workspace as a service (a container, or WSL without systemd)",
-      fix: "run fleetd init --no-service, then start the workspace and its node with the commands it prints",
+      fix: "run fleetd init --no-service, then start the workspace and fleetd's agent service with the commands it prints",
     } satisfies Failure;
   }
   const dirs = localDirs();
@@ -386,7 +386,7 @@ export async function uninstallCommand(argv: string[]): Promise<number> {
     .map(([id]) => id);
   if (elsewhere.length > 0) {
     say(
-      `${elsewhere.join(", ")} still ${elsewhere.length === 1 ? "runs" : "run"} this workspace's node: on each, run ${UNINSTALL_LINE} (or remove it from here first: fleetd machine remove <id>)`,
+      `${elsewhere.join(", ")} still ${elsewhere.length === 1 ? "runs" : "run"} agents for this workspace: on each, run ${UNINSTALL_LINE} (or remove it from here first: fleetd machine remove <id>)`,
     );
   }
   if (!purge) {
@@ -433,7 +433,7 @@ async function stopByHand(home: string): Promise<string | undefined> {
   const nodes = () => handStartedNodes(layout.nodeHome, fleetd === undefined).filter(ours);
   const held = () => processesHolding(join(home, "hub.sqlite")).filter(ours);
   for (const [what, find] of [
-    ["the node you started yourself", nodes],
+    ["the fleetd agent service you started yourself", nodes],
     ["the workspace you started yourself", held],
   ] as const) {
     const pids = find();
@@ -499,7 +499,7 @@ async function removeNode(platform: Platform, purge: boolean, worker: boolean): 
     text = readFileSync(file, "utf8");
   } catch {}
   if (text !== undefined && foreignUnit(text, layout.nodeHome)) {
-    say(`left ${file} alone: it runs another fleet's node`);
+    say(`left ${file} alone: it runs fleetd for another workspace`);
     return { removed: false };
   }
   if (text === undefined && !(purge && existsSync(layout.nodeHome))) return { removed: false };

@@ -276,7 +276,7 @@ const me = (hub: Hub, caller: Caller) =>
 function nodeReady(hub: Hub, m: string): void {
   if (!linked(hub, m)) throw offline(m);
   if (!nodeCan(hub, m, CAP_CLAUDE_ACCOUNTS)) {
-    throw new ToolError("invalid", `${m}'s node is too old to run work on a Claude account.`, `Update fleetd on ${m} and restart its node.`);
+    throw new ToolError("invalid", `fleetd on ${m} is too old to run work on a Claude account.`, `Update fleetd on ${m}, then try again.`);
   }
 }
 

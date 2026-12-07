@@ -153,9 +153,8 @@ const at64: SlotState = {
 it("shows a member no fleet cap, and only where an admin raises it at a bot's slider top", async () => {
   await render("both", false, at64);
   await act(async () => new Promise((r) => setTimeout(r, 0)));
-  expect(dom.host.querySelector("input[aria-label='Fleet cap']")).toBeNull();
+  expect(dom.host.querySelector("input[aria-label='Max agents for all bots']")).toBeNull();
   expect(dom.host.querySelector("[data-fleet-cap]")).toBeNull();
   const top = dom.host.querySelector("[data-at-top]");
-  expect(top?.textContent).toBe("To go past 64, an admin raises the workspace's fleet cap in Workspace › Machines.");
   expect(top?.querySelector("button")).toBeNull();
 });

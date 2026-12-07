@@ -331,7 +331,7 @@ async function remove(client: McpClient, out: Out, v: Parsed) {
     if (!sure) return;
   }
   await call(client, "project_remove", { machineId: machine, projectId: s(project, "/projectId") });
-  out.success(`${title} removed from ${machine} and erased; its files, branches and worktrees stay`);
+  out.success(`${title} removed from ${machine} and deleted; its files, branches and agents' working copies stay`);
 }
 
 const NEITHER = (text: string) =>

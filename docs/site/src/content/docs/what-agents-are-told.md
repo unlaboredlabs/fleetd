@@ -102,7 +102,7 @@ fleetd's built-in prompts tell agents to work like this. Your instructions can c
 
 **Everyone:**
 
-- waits for CI or long jobs without polling, and is woken when they finish;
+- waits for CI or long jobs without checking again and again, and is told when they finish;
 - is told when the machine can't reach GitHub, and carries on once it can.
 
 ### Your time zone {#your-time}

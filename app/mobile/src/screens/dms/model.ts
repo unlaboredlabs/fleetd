@@ -29,7 +29,7 @@ export const DM_PAGE = 50;
 export const isNote = (m: Pick<AgentMessage, "toBot">): boolean => m.toBot === true;
 
 /** What became of a note: there is no recipient to have a receipt. */
-export const NOTE_OUTCOME = "Its agents read it in their agent list. Nobody was woken.";
+export const NOTE_OUTCOME = "Its agents see it in their list of agents. It doesn't start any of them working.";
 
 /** Who to whom: "T2573 → T2577, T2580", or "T2573 → the bot" for a note. */
 export const route = (m: Pick<AgentMessage, "from" | "to" | "toBot">): string => `${m.from.taskId} → ${isNote(m) ? "the bot" : m.to.map((r) => r.taskId).join(", ")}`;
@@ -43,11 +43,11 @@ export const outcomeWord = (outcome: DmOutcome): string => {
     case "delivered":
       return "Delivered";
     case "held":
-      return "Held";
+      return "Waiting to be delivered";
     case "woke":
-      return "Woke it";
+      return "Got it working again";
     case "not_woken":
-      return "Didn't wake it";
+      return "It had finished, so it wasn't started again";
     case "refused":
       return "Not sent";
     default:
@@ -56,7 +56,7 @@ export const outcomeWord = (outcome: DmOutcome): string => {
 };
 
 /** The same, for several recipients that fared alike. */
-const outcomeWords = (outcome: DmOutcome, n: number): string => (n === 1 ? outcomeWord(outcome) : outcome === "woke" ? "Woke them" : outcome === "not_woken" ? "Didn't wake them" : outcomeWord(outcome));
+const outcomeWords = (outcome: DmOutcome, n: number): string => (n === 1 ? outcomeWord(outcome) : outcome === "woke" ? "Got them working again" : outcome === "not_woken" ? "They had finished, so they weren't started again" : outcomeWord(outcome));
 
 /** Its row's last line: one outcome for all, or each with whom it was for, by title ("Delivered to <title> · Didn't wake <title>"). */
 export const rowOutcome = (m: Pick<AgentMessage, "to" | "toBot">): string => {
@@ -71,10 +71,10 @@ export const rowOutcome = (m: Pick<AgentMessage, "to" | "toBot">): string => {
   return groups
     .map(({ outcome, ids }) => {
       const who = ids.join(", ");
-      if (outcome === "woke") return `Woke ${who}`;
-      if (outcome === "not_woken") return `Didn't wake ${who}`;
+      if (outcome === "woke") return `Got ${who} working again`;
+      if (outcome === "not_woken") return `${who} not started again`;
       if (outcome === "refused") return `Not sent to ${who}`;
-      if (outcome === "held") return `Held for ${who}`;
+      if (outcome === "held") return `Waiting to reach ${who}`;
       return `${outcomeWord(outcome)} to ${who}`;
     })
     .join(" · ");

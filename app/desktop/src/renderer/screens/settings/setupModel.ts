@@ -29,7 +29,7 @@ const lines = (text: string): string[] =>
 /** project_settings.rs SetupInput: relative to the worktree, no empty, `.` or `..` segment. */
 const inputProblem = (path: string): string | null => {
   if (path.length > 500) return `${path.slice(0, 40)}… is over 500 characters.`;
-  if (path.startsWith("/")) return `${path} is absolute: name it from the top of the repo, as pnpm-lock.yaml.`;
+  if (path.startsWith("/")) return `${path} is a full path: give it from the repo's top folder, like pnpm-lock.yaml.`;
   if (path.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) return `${path} has an empty, . or .. part.`;
   return null;
 };
@@ -89,7 +89,7 @@ export function imageLine(image: ComputerImage | undefined, commands: number, no
 
 // Open: a newer hub may keep it somewhere this build has no words for.
 const WHERE: Partial<Record<string, string>> = {
-  boat: `a snapshot at ${FLEETD}`,
+  boat: `saved on ${FLEETD}`,
 };
 
 /** Where the image is kept, for the row's hover: "a snapshot at fleetd's computers". */
@@ -102,7 +102,7 @@ export const AUTO = "auto";
  * (`name`), or on the hosted sandboxes, in a box of its own: on a fleetd cloud team (`cloud`), fleetd's computers.
  */
 export const runsOnHint = (machineId: string, name: string, cloud = false): string =>
-  `Where the agents the lead starts run. The lead itself runs ${machineId !== RUNNER_ID ? `on ${name}` : cloud ? `on ${FLEETD}` : `in a ${hostedProvider().name} sandbox`}.`;
+  `Where the agents the lead starts run. The lead itself runs ${machineId !== RUNNER_ID ? `on ${name}` : cloud ? `on ${FLEETD}` : `in a computer of its own on ${hostedProvider().name}`}.`;
 
 export const pickValue = (p: Pick<ComputerChoice, "kind" | "cpu" | "memGb"> | undefined): string => (p ? `${p.kind}:${p.cpu}:${p.memGb}` : AUTO);
 

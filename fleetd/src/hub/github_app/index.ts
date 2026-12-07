@@ -275,7 +275,7 @@ export class GithubApps {
     if (!kept) return undefined;
     const pem =
       this.open(kept.sealed) ??
-      fail("the App's key was sealed to another box key: the workspace's home changed. Create the App again");
+      fail("the App's key was encrypted with another key: the workspace's data folder changed. Create the App again");
     return { app: kept.app, pem };
   }
 

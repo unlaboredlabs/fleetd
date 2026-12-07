@@ -105,7 +105,7 @@ export function start(hub: Hub): void {
       at,
       type: "prompt.default_changed",
       ...(stale.project ? { machineId: stale.project.machineId, projectId: stale.project.projectId } : {}),
-      summary: `fleetd changed the default of ${e.id}, which you edited${project ? ` for ${project}` : ""}; yours stays in effect until you review it`,
+      summary: `fleetd changed its own text of the prompt ${e.id}, which you edited${project ? ` for ${project}` : ""}; your version stays in use until you review it`,
       data: {
         id: e.id,
         scope: project ? "project" : "global",

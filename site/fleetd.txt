@@ -20,14 +20,14 @@ Clip: showcase-simple-dark.webm, showcase-simple-light.webm (the app in a small
 window closing its sidebar, then its panel). Still: showcase-simple-folded-dark.jpg.
 
 OTHER TOOLS GIVE DEVELOPERS MORE THREADS. FLEETD GIVES THE WHOLE TEAM ONE LEAD AGENT.
-fleetd puts one lead on each project. It orchestrates thousands of agents,
-can land changes on its own and learns from all requests, retaining all
+fleetd puts one lead on each project. It runs thousands of agents, can
+merge changes on its own and learns from every request, keeping all the
 context of your work.
 
 
-ASK THE LEAD; IT READIES OR LANDS THE PRS
+ASK THE LEAD; IT READIES OR MERGES THE PRS
 The lead splits your request between agents, each PR gets its own reviewer,
-and the merge train keeps them current and ready to merge.
+and the merge train keeps them up to date and ready to merge.
 Clip: showcase-lead-dark.webm, showcase-lead-light.webm. Still:
 showcase-lead-dark.jpg. More: https://fleetd.sh/docs/merge-train
 
@@ -55,7 +55,7 @@ showcase-screens-dark.jpg. More: https://fleetd.sh/docs/browser-sessions
 
 
 BRING THE MODELS YOU ALREADY PAY FOR
-fleetd sells no tokens. Agents run on your own subscription or API key.
+fleetd doesn't resell model usage. Agents run on your own subscription or API key.
                  Subscription    API key
   Anthropic      Claude          Anthropic API
   Google         Antigravity     Gemini API
@@ -73,9 +73,10 @@ More: https://fleetd.sh/pricing
 
 
 PRICING (FLEETD CLOUD)
-fleetd cloud is ready to orchestrate thousands of agents. fleetd is open source
+fleetd cloud is ready to run thousands of agents. fleetd is open source
 and free to run yourself. On fleetd cloud you pay only for the computers we
-run. No seats and no tokens. Up to 50 people per workspace, more on request.
+run. No per-person seats, and no charge for model usage. Up to 50 people per
+workspace, more on request.
 Free when agents run on your own machines: sign up at https://app.fleetd.dev
 and connect your machine. Plans are for agents on our computers, and cover the
 whole workspace.
@@ -109,9 +110,9 @@ $69 past the $30 it includes paid from credits ($89 in all).
 SELF-HOSTED OR CLOUD
 The same product either way. The difference is who runs it.
                      Self-hosted                     fleetd cloud
-Who runs it          You, on your own machine        Unlabored Labs, Inc.,
+Who runs it          You, on your own machine       Unlabored Labs, Inc.,
                                                      on servers in the EU
-Agents run on        Your own machines               Our computers, or your own
+Agents run on        Your own machines              Our computers, or your own
 Apps                 Desktop and phone               Desktop, phone and web
 Models and GitHub    Your own accounts               Your own accounts
 Runs without us      Yes                             No

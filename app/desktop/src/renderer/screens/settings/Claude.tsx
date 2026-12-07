@@ -18,7 +18,7 @@ import s from "./settings.module.css";
 
 const noInput = {};
 
-const HINT = "What the agents of the orders you start run on from their next start. Nobody else's work uses it.";
+const HINT = "The Claude account the agents of your orders use, from their next start. Nobody else's work uses it.";
 
 /** Claude, as one row of Your accounts: its state as a dot and one line, its actions behind its "…". */
 export function ClaudeSettings() {
@@ -26,10 +26,10 @@ export function ClaudeSettings() {
   const read = useToolQuery("claude_accounts_get", noInput, { enabled: live });
   const note = (line: string, tone: "quiet" | "danger" = "quiet") => <SettingsRow reveal="claude" mark="off" title="Claude" hint={HINT} line={line} lineTone={tone} />;
   if (!live) return note("Not connected. Connect to a workspace to choose your Claude account.");
-  if (read.error instanceof CallError && lacksTool(read.error.error)) return note("This workspace runs every agent on each machine's own Claude login. Update fleetd on the workspace to choose your own account.");
+  if (read.error instanceof CallError && lacksTool(read.error.error)) return note("Every agent here uses the Claude login of the machine it runs on. Update fleetd on the workspace to choose your own account.");
   if (read.isLoadingError) return note(errorText(read.error), "danger");
   if (read.data === undefined) return note("Loading…");
-  if (read.data.me === undefined) return note("This device's key belongs to no person. Pair the app as yourself to choose one.");
+  if (read.data.me === undefined) return note("This device isn't signed in as a person. Pair the app as yourself to choose an account.");
   return <Mine data={read.data} me={read.data.me} />;
 }
 
@@ -106,7 +106,7 @@ function Mine({ data, me }: { data: ClaudeAccountsGetOutput; me: PersonClaude })
       </div>
     </div>
   );
-  const hint = [HINT, !offer && data.hubApi !== undefined ? `The workspace's API key is kept for leads and unrequested work.` : null, sub === undefined ? null : sealedLine(sub.sealedOn)]
+  const hint = [HINT, !offer && data.hubApi !== undefined ? `Leads, and work no person started, still use the workspace's API key.` : null, sub === undefined ? null : sealedLine(sub.sealedOn)]
     .filter((x) => x !== null)
     .join(" ");
   return (
@@ -147,8 +147,8 @@ function Mine({ data, me }: { data: ClaudeAccountsGetOutput; me: PersonClaude })
           title="Disconnect your subscription?"
           description={
             team
-              ? "Agents started from then on run on the workspace's API key if you may use it; otherwise you connect again before you start work."
-              : "Each machine forgets the token. Agents started from then on run on the workspace's API key if you may use it; otherwise you connect again before your next order."
+              ? "Agents started after this use the workspace's API key if you're allowed to; otherwise you connect again before you start work."
+              : "Every machine deletes the token. Agents started after this use the workspace's API key if you're allowed to; otherwise you connect again before your next order."
           }
           action="Disconnect"
           onRemove={() => hubCall("claude_subscription_remove", {})}
@@ -182,7 +182,7 @@ function Choice({ me }: { me: PersonClaude }) {
   };
   return (
     <>
-      <div className={s.subRow} title={`Your subscription: your plan's limits, and only your work runs on it. The workspace's API key: billed to the workspace's Claude account. Agents started after a switch use the new one.`}>
+      <div className={s.subRow} title={`Your subscription uses your plan's limits, and only your work runs on it. The workspace's API key is billed to the workspace's Claude account. Agents started after you switch use the new one.`}>
         <Text size="sm" tone="quiet">
           Runs on
         </Text>
@@ -206,7 +206,7 @@ function Choice({ me }: { me: PersonClaude }) {
             </Button>
           }
         >
-          The workspace&apos;s admins turned their API key off for members.
+          The workspace&apos;s admins don&apos;t let members use its API key.
         </Notice>
       ) : null}
       <Problem text={problem} />

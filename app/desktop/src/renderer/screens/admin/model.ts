@@ -14,7 +14,7 @@ export const roleWord = (role: HubRole): string => ROLE_WORD[role] ?? role;
 export const ROLE_HELP: Readonly<Record<string, string>> = {
   owner: "Everything an admin does, and makes or removes owners.",
   admin: "Invites and removes people, and changes workspace-wide settings.",
-  member: "Works in every bot. Sees no Workspace pages in Settings.",
+  member: "Works in every bot, but can't see the Workspace pages in Settings.",
 };
 
 export interface PersonRow {
@@ -98,7 +98,7 @@ export function accountsLine(claude: PersonClaude | undefined, github: { readonl
   }
   if (githubApp && github !== undefined) {
     const a = github.account;
-    parts.push(`GitHub: ${a === undefined ? "not connected" : a.lapsed === true ? `${a.login}, to connect again` : a.login}`);
+    parts.push(`GitHub: ${a === undefined ? "not connected" : a.lapsed === true ? `${a.login}, needs connecting again` : a.login}`);
   }
   return parts.length === 0 ? null : parts.join(" · ");
 }

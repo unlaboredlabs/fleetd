@@ -251,7 +251,7 @@ function Live({ session: x, windowed, back }: { session: BrowserSession; windowe
       {
         id: "session.perf",
         title: "Show or hide the screen’s performance",
-        detail: "Frames, delay and the machine behind the screen, beside it",
+        detail: "Frames, delay and the machine behind the screen, shown beside it",
         group: "actions",
         enabled: () => !away,
         run: () => setPerf(!perfOn),

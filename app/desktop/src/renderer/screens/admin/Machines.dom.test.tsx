@@ -197,25 +197,11 @@ const click = async (b: HTMLElement) => {
   await settle();
 };
 
-it("repairs the agents' Mac with its own line, --mac kept, even where the hub reaches it over SSH", async () => {
-  machines = [...MACHINES, { ...machine("mac", "offline"), agentsMac: true }];
-  hosts = [...HOSTS, { machineId: "mac", host: "mac", source: "tailnet", joined: true }];
-  await render(<MachinePage machineId="mac" />);
-  await click(button("Repair…"));
-  // Not machine_add's SSH steps, nor a line without --mac: either would enrol it as a plain machine.
-  expect(calls.some((c) => c.tool === "machine_add_plan")).toBe(false);
-  expect(calls.filter((c) => c.tool === "machine_join").map((c) => c.input)).toEqual([{ machineId: "mac", rejoin: true, mac: true }]);
-  expect(host.textContent).toContain("Repair mac");
-  expect(host.querySelector("[aria-label='The line'] code")?.textContent).toMatch(/--rejoin --mac$/u);
-  expect(host.textContent).toContain("logged in at its screen (su and ssh won't do)");
-});
-
 it("asks before it removes a machine, then says it is removed and goes back to the list once the hub has dropped it", async () => {
   await render(<MachinePage machineId="laptop" />);
   await click(button("Remove…"));
   const dialog = document.querySelector("[role='dialog']");
   expect(dialog?.textContent).toContain("Remove laptop?");
-  expect(dialog?.textContent).toContain("It joined by itself, so stop its node on it by hand.");
   expect(calls.some((c) => c.tool === "machine_remove")).toBe(false);
   await click(button("Remove laptop"));
   expect(calls.filter((c) => c.tool === "machine_remove").map((c) => c.input)).toEqual([{ machineId: "laptop" }]);

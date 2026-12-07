@@ -3,9 +3,10 @@ title: Merge train
 description: How fleetd reviews and merges pull requests, who merges, and how to hold a PR.
 ---
 
-The merge train reviews each agent's PR, runs CI, and merges it, or leaves the merge to you.
+fleetd's merge train tests and merges approved pull requests one batch at a time. It lines up each agent's pull
+request (PR), has it reviewed, runs its checks (CI), and merges it, or leaves the merge to you.
 
-Each repo has its own train. Every PR an agent opens goes on it by itself. PRs from forks or from people's own
+Each repo has its own merge train. Every PR an agent opens joins it by itself. PRs from forks or from people's own
 branches never do, unless a ready PR carries the `fleetd-train` label (Renovate, Dependabot or a workflow's PRs): it then
 gets its own order, briefed from its title and description, is reviewed and CI-gated like any other, and its order
 closes when it merges or closes.
@@ -16,7 +17,7 @@ Each bot picks who merges its PRs, in its settings under **Safety › Who merges
 
 - **You** (the default for new bots): fleetd reviews each PR and keeps it up to date. You merge it on GitHub. Only PRs
   your [risk rules](#risk-rules) allow merge by themselves.
-- **fleetd**: the train merges each PR once it's reviewed and CI is green.
+- **fleetd**: the merge train merges each PR once it's reviewed and CI is green.
 
 You can also set it from a terminal on the workspace: `fleetd project set <machine>/<bot> --merges you|fleetd --key-file
 <your key>`. Only a person can change it, never an agent.
@@ -26,7 +27,7 @@ You can also set it from a terminal on the workspace: `fleetd project set <machi
 - fleetd's reviewer still reviews each PR, and problems go back to the agent that wrote it.
 - The lead tells you once when a PR is reviewed and green, with its link.
 - The PR shows **Waiting for you to merge on GitHub**, and appears under **Needs a look**.
-- While it waits, the train updates it with the base branch at most once an hour.
+- While it waits, fleetd brings it up to date with the base branch at most once an hour.
 
 When you merge it on GitHub, fleetd records the merge, and the PRs behind it carry on.
 
@@ -54,7 +55,7 @@ Empty both lists and every PR waits for you. A PR whose files GitHub can't list 
 
 ## Hold a PR {#hold}
 
-Add the `hold` label to a PR to keep the train off it. Remove the label and it goes in its turn.
+Add the `hold` label to a PR to keep it out of the train. Remove the label and it merges in its turn.
 
 Use it for a one-off. To hold every PR of a bot, set **Who merges** to **You**.
 
@@ -62,35 +63,35 @@ Use it for a one-off. To hold every PR of a bot, set **Who merges** to **You**.
 
 Each bot also picks how the train merges, under **Safety › How it merges**:
 
-- **Test, then merge** (the default): ready PRs merge in batches, up to 8 at a time. CI runs on the combined code
-  first, so main stays green. If a batch fails, its PRs go one at a time.
+- **Test, then merge** (the default): ready PRs merge in groups of up to 8. CI runs on their combined code first, so
+  main stays green. If a group fails, its PRs go one at a time.
 - **Merge, then verify**: each PR merges as soon as its own CI passes on the latest main, up to 4 at a time. If main
   then goes red, fleetd finds the PR that broke it and reverts it.
 
-In **Test, then merge**, a PR someone merges by hand on GitHub just as the train merges can leave main with code no CI
-ran on. The train notices: it watches main's CI on that merge as it does in **Merge, then verify**, and reverts the
+In **Test, then merge**, a PR someone merges by hand on GitHub just as fleetd merges can leave main with code no CI
+ran on. fleetd notices: it watches main's CI on that merge as it does in **Merge, then verify**, and reverts the
 merge that turns it red.
 
 Pick **Merge, then verify** when CI is slow and many PRs land each day. Pick **Test, then merge** when main must never
 be red, even briefly.
 
-Bots on the same GitHub repo share its train, so they share this pick: their settings say so, and a change in one
+Bots on the same GitHub repo share its merge train, so they share this pick: their settings say so, and a change in one
 changes it for all of them. Who merges stays each bot's own, and a `hold` label holds only its own PR.
 
 ### Merge, then verify {#verify}
 
-1. The train rebases the PR on main and waits for its CI.
+1. fleetd updates the PR with the latest main and waits for its CI.
 2. It merges the moment CI passes.
 3. It then watches main's own CI.
 
-When a check fails on main, the train re-runs the failed jobs of its run once. If it passes, it was flaky and nothing
+When a check fails on main, fleetd re-runs the failed jobs of its run once. If it passes, it was flaky and nothing
 happens. If it fails again:
 
-1. The train finds the first merge where it went red, looking up to 30 merges back.
+1. fleetd finds the first merge where it went red, looking up to 30 merges back.
 2. It opens a revert PR and puts it first in line.
 3. The agent that wrote the change hears it was reverted, and brings it back with a fix.
 
-Before it opens a revert, the train checks that the same test fails again on its re-run of main; a failure that doesn't
+Before it opens a revert, fleetd checks that the same test fails again on its re-run of main; a failure that doesn't
 repeat, or a different test failing each time, is logged as flaky and reverts nothing.
 
 If it can't pin the failure on one merge, it opens a fix request for the bot's lead instead.
@@ -107,7 +108,7 @@ offers repo admins a button to turn just that rule off.
 ## What happens to each PR {#steps}
 
 1. **Review.** A fresh reviewer agent reads the PR. Blocking problems go back to the agent that wrote it.
-2. **Rebase.** The train updates the PR with its base branch.
+2. **Update.** fleetd brings the PR up to date with its base branch.
 3. **CI.** It waits for the repo's checks. A failed check is re-run once, to rule out a flaky test.
 4. **Merge.** It posts the `fleetd/train` status and squash-merges.
 
@@ -122,7 +123,7 @@ miss against what was asked. Smaller notes don't block.
 
 The verdict is posted on the PR as one comment, updated on each new review. It never counts as a GitHub approval.
 
-A new push gets a new review. If only a rebase changed it, the approval carries over.
+A new push gets a new review. If it only changed by catching up with the base branch, the approval carries over.
 
 ### The Review setting {#review-level}
 
@@ -158,22 +159,22 @@ Only reviews from the repo's owner, organization members or collaborators count.
 
 ## The repo's GitHub rules {#rules}
 
-The train follows the base branch's rules on GitHub. There's nothing to set in fleetd, and fleetd never gets around a
+The merge train follows the base branch's rules on GitHub. There's nothing to set in fleetd, and fleetd never gets around a
 rule.
 
 - **Required approval**: the PR waits for a person to approve it on GitHub, then merges in its turn. PRs go one at a
-  time, never in batches.
-- **Merge method**: squash if the repo allows it, then rebase, then a merge commit.
+  time, never in groups.
+- **Merge method**: squash if the repo allows it, then rebase (replay the commits on main), then a merge commit.
 - **A rule fleetd can't meet** (signed commits, push restrictions): the lead is told once, with GitHub's words.
 
 A base that requires GitHub's own merge queue isn't supported.
 
 ## After the merge {#after-merge}
 
-The train watches main's checks after each merge, including nightly scheduled runs. When one fails, fleetd opens a fix
+fleetd watches main's checks after each merge, including nightly scheduled runs. When one fails, fleetd opens a fix
 request for the bot's lead. One failure opens one request.
 
-PRs merged outside the train, by hand on GitHub, are noticed within a minute. The train carries on from the new base.
+PRs merged outside the train, by hand on GitHub, are noticed within a minute. The train carries on from the new main.
 
 ## One PR after another {#order}
 
@@ -184,11 +185,11 @@ A PR built on another agent's open PR waits for it without being told.
 
 ## Several repos {#repos}
 
-A bot with several repos has one train per repo. Each repo's PRs line up and merge on their own.
+A bot with several repos has one merge train per repo. Each repo's PRs line up and merge on their own.
 
 ## Set up your repo's CI {#ci}
 
-The train works with any CI. To pick which checks it waits for, skip slow jobs on batches, or have it regenerate
+The merge train works with any CI. To pick which checks it waits for, skip slow jobs on groups of PRs, or have it regenerate
 built files, see [CI for the merge train](/docs/merge-train-ci).
 
 ## What never changes {#guarantees}

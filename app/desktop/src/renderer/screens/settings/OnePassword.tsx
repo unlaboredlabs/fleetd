@@ -44,8 +44,8 @@ export function vaultsLine(test: OnePasswordTest, nowMs: number): { ok: boolean;
   const list = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}`;
   return {
     ok: false,
-    short: `Reads ${list}, more than fleetd's vault. Use a service account limited to it.`,
-    text: `Reads ${list} (${at}): an agent on a machine holding it could read every item in each. Make a service account that reads only fleetd's vault, paste its token here, and revoke this one in 1Password.`,
+    short: `It can read ${list}, more than the vault for fleetd. Use a service account that reads only that vault.`,
+    text: `Reads ${list} (${at}): an agent on any machine that has it could read every item in each. Make a service account that reads only fleetd's vault, paste its token here, and revoke this one in 1Password.`,
   };
 }
 
@@ -64,7 +64,7 @@ export function OnePasswordSettings() {
   const note = (line: string, tone: "quiet" | "danger" = "quiet") => <SettingsRow reveal="onepassword" mark="off" title="1Password" hint={hint} line={line} lineTone={tone} />;
   if (!live) return note("Not connected. Connect to a workspace to set up 1Password.");
   if (read.error instanceof CallError && lacksTool(read.error.error)) return note("This workspace reads 1Password only with a bot's OP_SERVICE_ACCOUNT_TOKEN variable. Update fleetd on the workspace to save your own.");
-  if (read.error instanceof CallError && read.error.error.code === "forbidden") return note("This device's key belongs to no person. Pair the app as yourself to set it up.");
+  if (read.error instanceof CallError && read.error.error.code === "forbidden") return note("This device isn't signed in as a person. Pair the app as yourself to set it up.");
   if (read.isLoadingError) return note(errorText(read.error), "danger");
   if (read.data === undefined) return note("Loading…");
   return <ServiceAccount token={read.data.token} hint={hint} />;
@@ -148,9 +148,9 @@ function ServiceAccount({ token, hint }: { token: OnePasswordToken | undefined; 
     <SettingsRow
       reveal="onepassword.token"
       mark={token === undefined ? "off" : failed ? "needs" : "ready"}
-      markLabel={token === undefined ? "1Password: not set up" : failed ? "1Password: needs a look" : "1Password: set up"}
+      markLabel={token === undefined ? "1Password: not set up" : failed ? "1Password: needs attention" : "1Password: set up"}
       title="1Password"
-      hint={`${hint} The token is kept encrypted on the workspace's machines. A bot's own 1Password token wins over it.${sealed}`}
+      hint={`${hint} The token is stored encrypted on the workspace's machines. Where a bot has its own 1Password token, that one is used instead.${sealed}`}
       line={
         testing ? (
           <span role="status">Testing…</span>
@@ -192,7 +192,7 @@ function ServiceAccount({ token, hint }: { token: OnePasswordToken | undefined; 
       {removing ? (
         <ConfirmRemove
           title="Remove your 1Password token?"
-          description="Each machine forgets it. Agents started from then on fill logins only where their bot has its own OP_SERVICE_ACCOUNT_TOKEN."
+          description="Every machine deletes it. Agents started after this fill in logins only where their bot has its own 1Password token (OP_SERVICE_ACCOUNT_TOKEN)."
           action="Remove"
           onRemove={() => hubCall("onepassword_remove", {}).then(() => (setTried(undefined), refetch(["onepassword_get"])))}
           onClose={() => setRemoving(false)}

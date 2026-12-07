@@ -83,10 +83,10 @@ function receiptOf(m: Sendable, latest: boolean): Receipt | undefined {
       // Written offline: it goes by itself, under its own id, when the link is back. Until then it can be taken back.
       return { kind: "quiet", line: "queued; sends when the connection is back", acts: ["edit", "dismiss"] };
     case "reconnecting":
-      return { kind: "quiet", line: "sending… the link to the workspace dropped; it goes again when the link is back" };
+      return { kind: "quiet", line: "sending… the connection to the workspace dropped; it sends again once the connection is back" };
     case "unanswered":
       // Safe to send again: the hub keeps one message per id.
-      return { kind: "warn", line: "no answer from the workspace yet; it may have it", acts: ["resend", "dismiss"] };
+      return { kind: "warn", line: "no answer from the workspace yet; it may still have received it", acts: ["resend", "dismiss"] };
     case "failed":
       // The app closed while its files uploaded: Edit puts the words and the files that were up back, to attach the rest.
       if (m.error?.code === UPLOAD_CUT) return { kind: "bad", line: "not sent: the app closed before its files finished uploading", acts: ["edit", "dismiss"] };
@@ -136,7 +136,7 @@ export function receiptMark(m: Sendable, latest: boolean): ReceiptMark | undefin
 export function stopFailed(code: string): string {
   switch (code) {
     case "forbidden":
-      return "This computer’s key can’t stop this bot’s work.";
+      return "This app isn’t allowed to stop this bot’s work.";
     case "offline":
     case "disconnected":
       return "Not connected to the workspace, so nothing was stopped.";

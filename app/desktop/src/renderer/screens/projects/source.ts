@@ -61,7 +61,7 @@ export const otherHost = (text: string): string | null => {
   if (prefix === undefined) return null;
   const host = (t.slice(prefix.length).split(/[/:]/u)[0] ?? "").replace(/^git@/u, "").toLowerCase();
   if (host === "github.com" || host === "www.github.com") return null;
-  return `fleetd clones from GitHub. For a repo on ${host}, clone it on a worker yourself, then type the folder's path here.`;
+  return `fleetd clones from GitHub. For a repo on ${host}, clone it yourself on a computer that runs agents, then type the folder's path here.`;
 };
 
 /** The GitHub address in dropped text or a link file (.webloc, .url, .desktop). */

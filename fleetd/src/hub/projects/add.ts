@@ -266,7 +266,7 @@ export async function add(hub: Hub, caller: Caller, input: ProjectAddInput, end?
 }
 
 const cantMake = (m: MachineId) =>
-  problemError(problem("node_too_old", `${m}'s node is too old to make a new bot's folder`, `Run fleetd update on ${m}, or pick another machine`));
+  problemError(problem("node_too_old", `fleetd on ${m} is too old to make a new bot's folder`, `Run fleetd update on ${m}, or pick another machine`));
 
 /**
  * Why the node didn't make the folder at `path`: it holds files already, or it can't be made there. The node names the

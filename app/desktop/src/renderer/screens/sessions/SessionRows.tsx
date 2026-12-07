@@ -34,7 +34,7 @@ export function WaitRow({ wait }: { wait: ScreenWaiting }) {
   return (
     <div className={s.wait} data-wait={wait.id} data-stage={wait.stage}>
       <span className={s.glyph}>
-        <StateGlyph state={failed ? "failed" : opening ? "working" : "queued"} label={failed ? "didn’t open" : opening ? "opening" : "waiting for a slot"} phase={2} />
+        <StateGlyph state={failed ? "failed" : opening ? "working" : "queued"} label={failed ? "didn’t open" : opening ? "opening" : "waiting for a free screen"} phase={2} />
       </span>
       <span className={s.purpose}>
         <Truncate size="sm" expand="none">

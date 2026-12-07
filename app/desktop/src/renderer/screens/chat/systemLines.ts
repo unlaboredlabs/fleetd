@@ -45,7 +45,7 @@ export function eventLabel(m: ChatMessage | undefined): SystemLabel | undefined 
   if (m.memoryRefreshed !== undefined) return { kind: "memory", label: "Memory tidied" };
   if (m.worktreesKept !== undefined) {
     const n = m.worktreesKept.items.length;
-    return { kind: "kept", label: `Kept ${String(n)} worktree${n === 1 ? "" : "s"}` };
+    return { kind: "kept", label: `Kept ${String(n)} working ${n === 1 ? "copy" : "copies"}` };
   }
   return undefined;
 }
@@ -99,7 +99,7 @@ function partOf(kind: SystemKind, labels: readonly SystemLabel[]): string {
     case "memory":
       return "Memory tidied";
     case "kept":
-      return "Worktrees kept";
+      return "Working copies kept";
   }
 }
 

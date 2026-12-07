@@ -170,14 +170,14 @@ function sealedFor(hub: Hub, runner: string): Sealed {
   const boxKey = store(hub).machineGet(runner)?.boxPubKey ?? "";
   const publicKey = Buffer.from(boxKey, "base64");
   if (publicKey.length !== 32) {
-    throw new ToolError("failed", `${runner} has no key to seal a screen to: its key is not 32 bytes of base64.`);
+    throw new ToolError("failed", `${runner} has no usable encryption key for a screen: its key is not 32 bytes of base64.`);
   }
   const relayKey = crypto.getRandomValues(new Uint8Array(32));
   const plain = JSON.stringify({ secrets: [], relayKey: Buffer.from(relayKey).toString("base64") });
   try {
     return { sealed: Buffer.from(seal(publicKey, new TextEncoder().encode(plain))).toString("base64"), relayKey };
   } catch (e) {
-    throw new ToolError("failed", `${runner} has no key to seal a screen to: ${(e as Error).message}.`);
+    throw new ToolError("failed", `${runner} has no usable encryption key for a screen: ${(e as Error).message}.`);
   }
 }
 

@@ -124,7 +124,7 @@ export const resetBillingReturn = (): void => {
 };
 
 /** What buying for a business changes at Stripe's checkout. */
-export const BUSINESS_HINT = "Stripe's checkout asks for your VAT number, business name and address, for a reverse-charge invoice. Off, it asks only your country and postcode.";
+export const BUSINESS_HINT = "Stripe's checkout asks for your VAT number, business name and address, for a reverse-charge invoice. When this is off, it asks only for your country and postcode.";
 
 /** Stripe's page for `what`, in the browser; a refusal is a toast in the team's words. A purchase for a business asks
  * its VAT number, name and address at checkout (`business`); a person's, country and postcode only. */
@@ -227,7 +227,7 @@ function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: numbe
         : top.fix === "cap"
             ? (
                 <Button size="sm" onClick={() => capField.current?.focus()}>
-                  Raise cap
+                  Raise spend cap
                 </Button>
               )
             : undefined;
@@ -256,7 +256,7 @@ function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: numbe
         <SettingsRow
           reveal="hub.billing.credits"
           title="Credits"
-          hint="Computer time paid ahead, in dollars. A plan's included time is used first and ends with its month; bought credits last a year."
+          hint="Money paid ahead for time on fleetd's computers. Your plan's included time is used first and runs out at the end of each month; credits you buy last a year."
           line={soon === null ? `${credits} left` : `${credits} left · ${money(soon.cents, state.currency)} expire ${dayWord(soon.at, nowMs)}`}
           control={can ? <TopUps state={state} busy={busy} open={open} label="Add credits" /> : undefined}
         />
@@ -269,7 +269,7 @@ function BillingBody({ state, nowMs, paid }: { state: BillingState; nowMs: numbe
             data={{ "data-row": "billing-business" }}
           />
         ) : null}
-        {can && paidBefore ? <SettingsRow title="Payment" hint="Card, invoices and VAT id, on Stripe's page." control={portal("Manage billing")} /> : null}
+        {can && paidBefore ? <SettingsRow title="Payment" hint="Change your card, get invoices and set your VAT number on Stripe's page." control={portal("Manage billing")} /> : null}
       </SettingsSection>
       <Usage state={state} nowMs={nowMs} />
       <Cap state={state} field={capField} can={state.canBuy} />
@@ -397,7 +397,7 @@ function Cap({ state, field, can }: { state: BillingState; field: RefObject<HTML
         <SettingsRow
           title={<label htmlFor={id}>Monthly cap</label>}
           label="Monthly cap"
-          hint="Bots on fleetd's computers stop when this month's spend reaches it, and start again next month or when it's raised. Empty: no cap."
+          hint="Bots on fleetd's computers stop when this month's spending reaches this amount, and start again next month or when you raise it. Leave it empty for no cap."
           line={line ?? (can ? undefined : "Only the workspace's owners and admins set it.")}
           lineTone={error !== null || (typed.trim() !== "" && cents === undefined) ? "danger" : undefined}
           control={
@@ -460,11 +460,11 @@ function Warnings({ state, can }: { state: BillingState; can: boolean }) {
     <SwitchRow
       reveal="hub.billing.warnings"
       title="Spend warnings"
-      hint="An email to the workspace's owners and admins, and a line in each bot's chat on fleetd's computers. Each spend cap warning goes once a month, and the credits warning once for each top-up or plan month."
+      hint="The workspace's owners and admins get an email, and each bot on fleetd's computers says so in its chat. Each spend cap warning is sent once a month, and the low-credits warning once per top-up or plan month."
       line={
         error ??
         (!w.on
-          ? "Off: nobody is told before the cap stops the bots."
+          ? "When this is off, nobody is warned before the cap stops the bots."
           : state.credits.capCents === null
             ? w.lowCredits
               ? `When credits run low. Set a cap to be warned at ${percentsWord(w)} of it too.`

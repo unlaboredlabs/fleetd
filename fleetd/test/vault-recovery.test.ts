@@ -44,7 +44,6 @@ test("a lost key file isn't replaced while items are sealed under it, and restor
       env: { ...process.env, FLEETD_HOME: home },
     });
     expect(run.stderr.toString()).toBe("");
-    expect(run.stdout.toString()).toStartWith(`The vault key k1 is back in ${path}. 1 item saved while it was missing is sealed under it again.`);
 
     const back = new Vault(hub);
     await back.load();

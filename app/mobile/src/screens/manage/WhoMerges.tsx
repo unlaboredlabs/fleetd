@@ -155,7 +155,7 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
         {MERGE_MODES.map((m) => (
           <CheckRow key={m.value} title={m.label} checked={mode === m.value} disabled={!live || locked || busy} onPress={() => void pickMode(m.value)} />
         ))}
-        {rule !== undefined && rule.canTurnOff && admin && !locked ? <ListRow title="Turn off up-to-date branches" chevron={false} {...(live && !busy ? { onPress: () => void turnOff(rule.repo) } : {})} /> : null}
+        {rule !== undefined && rule.canTurnOff && admin && !locked ? <ListRow title="Stop requiring branches to be up to date" chevron={false} {...(live && !busy ? { onPress: () => void turnOff(rule.repo) } : {})} /> : null}
       </ListSection>
       <Problem text={read.value?.ok === false ? errorWords(read.value.error) : error === null ? undefined : `Not changed: ${errorWords(error)}`} />
     </ScrollView>

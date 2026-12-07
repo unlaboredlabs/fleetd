@@ -1,15 +1,15 @@
 ---
 title: CI for the merge train
-description: Choose the checks the merge train waits for, skip slow jobs on batches, and let it regenerate built files.
+description: Choose the checks the merge train waits for, skip slow jobs when it tests several PRs together, and let it rebuild generated files.
 ---
 
 This page is for whoever maintains a repo's CI: how to tune what the [merge train](/docs/merge-train) waits for.
 
-Nothing here is required. With no setup, the train waits for every check and merges only on green CI.
+Nothing here is required. With no setup, the merge train waits for every check and merges only on green CI.
 
 ## Pick the checks it waits for {#fast-set}
 
-The train waits for:
+The merge train waits for:
 
 - the checks the base branch requires on GitHub;
 - the checks listed in `.fleetd/train.json` on the base branch.
@@ -34,14 +34,16 @@ If you rename a job, update the list in the same PR. The train warns when a list
 
 ## Time limits {#ci-time}
 
-- CI gets 45 minutes of running time per commit. Time waiting for runners doesn't count, up to 2 hours.
-- A failed check is re-run once. If it passes, the train calls it flaky and carries on.
+- CI gets 45 minutes of running time per commit. Time spent waiting for a free CI computer (runner) doesn't count, up
+  to 2 hours.
+- A failed check is re-run once. If it passes, the train counts it as flaky and carries on.
 - CI that runs out of time isn't sent back to the agent. If it finishes green later, the PR goes back in line.
 
-## Skip slow jobs on batches {#scarce-runners}
+## Skip slow jobs when PRs are tested together {#scarce-runners}
 
-Some runners are scarce. GitHub runs only 5 macOS jobs at once per account, for example. Run such a job on each PR,
-and skip it on the train's batches:
+In **Test, then merge**, the train tests several PRs together on one branch whose name ends in `train/batch`, called
+a batch. Some CI computers are scarce: GitHub runs only 5 macOS jobs at once per account, for example. Run such a job
+on each PR, and skip it on batches:
 
 ```yaml
 jobs:
@@ -53,7 +55,7 @@ jobs:
 The train reads this. A PR joins a batch only once that job passed on the PR itself. The job still runs on main after
 each merge, where a failure opens a fix request.
 
-To skip the job when a change doesn't touch it, decide on a cheap runner first:
+To skip the job when a change doesn't touch it, decide first in a cheap job:
 
 ```yaml
 jobs:
@@ -106,7 +108,7 @@ Adding a label must also start a run:
 
 ## Regenerate built files {#regenerate}
 
-Built files, such as a docs site or generated types, conflict on almost every rebase. Commit
+Built files, such as a docs site or generated types, conflict almost every time a PR catches up with main. Commit
 `.fleetd/regenerate.json` and the train rebuilds them instead of sending the PR back:
 
 ```json
@@ -126,7 +128,7 @@ Built files, such as a docs site or generated types, conflict on almost every re
 
 When a PR conflicts only in generated files, the train:
 
-1. Rebases it on one of the bot's machines, taking the base's side in generated files.
+1. Brings it up to date with main on one of the bot's machines, taking main's side in generated files.
 2. Runs the commands, commits the result, and runs them again to check nothing changes.
 3. Pushes to the PR's branch. The new commit is reviewed and tested like any other.
 

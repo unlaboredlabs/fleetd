@@ -119,6 +119,6 @@ export function stopLine(lead: boolean | undefined, cancelled: number, left: num
   if (lead === undefined) text += " The lead's turn could not be stopped: its machine didn't answer.";
   if (left === 1) text += " 1 agent could not be stopped and is still working.";
   else if (left > 1) text += ` ${left} agents could not be stopped and are still working.`;
-  if (offTrain.length > 0) text += ` Left open, off the train: ${offTrain.map((n) => `#${n}`).join(", ")}.`;
+  if (offTrain.length > 0) text += ` Left open and taken out of the merge train: ${offTrain.map((n) => `#${n}`).join(", ")}.`;
   return { any: what !== undefined, text };
 }

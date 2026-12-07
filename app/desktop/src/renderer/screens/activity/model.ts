@@ -192,7 +192,7 @@ export function describe(e: HubEvent): Line | undefined {
         ...base,
         icon: "sentBack",
         tone: "needs-you",
-        text: e.type === "change.ci_failed" ? "Sent back: CI failed" : "Sent back: needs a rebase",
+        text: e.type === "change.ci_failed" ? "Sent back: CI failed" : "Sent back: needs updating with the latest changes",
         detail: checks.length > 0 ? checks.join(", ") : tail(e.summary),
         link: prView(pr),
         ...(change === undefined ? {} : { run: { key: `train:${change}`, label: (n: number) => `Sent back ${plural(n, "time")}` } }),
@@ -205,7 +205,7 @@ export function describe(e: HubEvent): Line | undefined {
       return { ...base, icon: "merged", tone: "done", text: `Merged ${prWord}${into === undefined ? "" : ` into ${into}`}`, link: prView(pr) };
     }
     case "pr.merged_outside":
-      return { ...base, icon: "merged", tone: "quiet", text: `${prWord} merged outside the train`, detail: str(data["mergedBy"]), link: prView(pr) };
+      return { ...base, icon: "merged", tone: "quiet", text: `${prWord} merged outside the merge train`, detail: str(data["mergedBy"]), link: prView(pr) };
     case "request.opened":
     case "request.updated":
       return request(e, data, base);
@@ -257,7 +257,7 @@ function dm(e: HubEvent, data: Readonly<Record<string, unknown>>, base: Pick<Lin
     icon: "dm",
     tone: "quiet",
     text: `${from} → ${ids.join(", ")}`,
-    detail: woke === undefined ? words : `woke ${str(woke["taskId"]) ?? ""}${words === undefined ? "" : ` · ${words}`}`,
+    detail: woke === undefined ? words : `started ${str(woke["taskId"]) ?? ""} again${words === undefined ? "" : ` · ${words}`}`,
     link: dms,
     run: { key: `dm:${pair}@${hour}`, label: (n: number) => `${plural(n, "DM")} · ${pair}` },
   };

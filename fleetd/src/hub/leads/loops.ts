@@ -325,11 +325,11 @@ export const stalledLine = (carriesOn: boolean): string =>
 export const STALL_GRACE_MS = 60_000;
 
 /** The chat's line when a lead's stopped run never ended on its machine and fleetd started the lead again. */
-export const FROZEN_LINE = "Its machine didn't end the stopped turn, so fleetd started the lead again.";
+export const FROZEN_LINE = "The lead's machine didn't end the turn fleetd stopped, so fleetd started the lead again.";
 
 /** The same, for a lead that was to wait for the person but started with a turn: a message of theirs waited for an
  * answer, or its node can only start it with one. */
-export const FROZEN_CARRIES_LINE = "Its machine didn't end the stopped turn, so fleetd started the lead again, and it carries on.";
+export const FROZEN_CARRIES_LINE = "The lead's machine didn't end the turn fleetd stopped, so fleetd started the lead again, and it carries on.";
 
 /** How many times in a row a lead stalled on the same message of the person's is started again by itself. */
 export const STALL_RESTARTS_MAX = 2;

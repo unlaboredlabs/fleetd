@@ -17,7 +17,8 @@ from their card. Secrets, people and most workspace settings stay in the desktop
 No camera? Tap **Enter Code Manually**, enter the workspace's address (such as `http://devbox:4790`) and the code, then tap
 **Connect**. The code works once, for 15 minutes.
 
-The phone must reach the workspace. On a tailnet, turn Tailscale on in the phone and use the workspace's tailnet name.
+The phone must reach the workspace. On a Tailscale network (tailnet), turn Tailscale on in the phone and use the
+workspace's tailnet name.
 
 To sign the phone out, tap **Disconnect** at the end of Settings.
 
@@ -119,7 +120,7 @@ working at once.
 
 ## Build it yourself {#build}
 
-fleetd isn't in the App Store or Google Play yet. Build it on GitHub's runners from a fork:
+fleetd isn't in the App Store or Google Play yet. Build it on GitHub's servers (GitHub Actions) from a fork:
 
 1. Fork [unlaboredlabs/fleetd](https://github.com/unlaboredlabs/fleetd) and turn on Actions.
 2. Android: run **CI** and download `fleetd-android-apk`. Open it on the phone.

@@ -459,7 +459,7 @@ export const waitOutcome = (
 export const waitLine = (w: Wait, machine: string): string => {
   if (w.stage === "starting" || w.stage === "installing") return `Starting it on ${machine}…`;
   const ahead = w.ahead ?? 0;
-  return ahead === 0 ? `Waiting for a slot on ${machine}: you're next.` : `Waiting for a slot on ${machine}: ${String(ahead)} ${ahead === 1 ? "person" : "people"} ahead of you.`;
+  return ahead === 0 ? `${machine} has no room for another screen yet: you're next.` : `${machine} has no room for another screen yet: ${String(ahead)} ${ahead === 1 ? "person" : "people"} ahead of you.`;
 };
 
 // ---- the address bar: where a browser you drive goes ----

@@ -38,7 +38,7 @@ const sentence = (s: string): string => (/[.!?…]$/.test(s) ? s : `${s}.`);
 /** A trouble's few words after the provider's name, by its reason: short enough for the hub menu's one line, the
  * row having the whole of it. */
 const troubleWhy = (t: ProviderTrouble): string => {
-  if (t.what === "keep_alive") return "sandboxes can't stay running";
+  if (t.what === "keep_alive") return "its computers can't stay running";
   switch (t.reason) {
     case "invalid_key":
       return "it refused the key";
@@ -47,11 +47,11 @@ const troubleWhy = (t: ProviderTrouble): string => {
     case "limit":
       return "they can't start more right now";
     case "rate":
-      return "its start rate is reached for a minute";
+      return "it has started too many computers this minute";
     case "unreachable":
       return "it didn't answer";
     default:
-      return "a sandbox didn't start";
+      return "a computer didn't start";
   }
 };
 
