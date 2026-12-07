@@ -75,6 +75,7 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { adoptSoon, envIntoVault } from "../vault/aliases.ts";
+import { botSettingsPath } from "../../shared/settings_path.ts";
 
 export const PROJECT_ENV_MAX = 100;
 /** Largest value of one variable, plain or secret: 64 KiB. */
@@ -605,7 +606,7 @@ export function register(tools: Registry): void {
     if (input.avatarShape !== undefined) setShape(hub, store(hub).projectGet(r) ?? project, input.avatarShape);
     if (input.issueOrders !== undefined && input.issueOrders !== issueOrdersOn(hub.db.conn, r)) {
       // Only a person flips it: an order's text (an issue's, among others) never reaches a bot's settings.
-      if (!isHuman(caller)) throw new ToolError("forbidden", "Only a person turns issues as orders on or off.", "Ask the person to flip it in Settings › Bots.");
+      if (!isHuman(caller)) throw new ToolError("forbidden", "Only a person turns issues as orders on or off.", `Ask the person to flip it in ${botSettingsPath(project.title, "Start orders from GitHub issues")}.`);
       setIssueOrders(hub.db.conn, r, input.issueOrders);
       // Labels its repos got while it was off stay as they are: only a labelling from now on opens an order.
       if (input.issueOrders) issueOrders(hub).rewatch(r);
@@ -646,7 +647,7 @@ export function register(tools: Registry): void {
     const m = input.machineId;
     requireRole(caller, "operate", m);
     if (!isHuman(caller)) {
-      throw new ToolError("forbidden", "Only a person sets a bot's environment.", "Set it in the desktop app: Settings › Bots.");
+      throw new ToolError("forbidden", "Only a person sets a bot's environment.", `Set it in the app: ${botSettingsPath(undefined, "Environment variables")}.`);
     }
     const r = { machineId: m, projectId: input.projectId };
     if (!store(hub).projectGet(r)) throw unknownProject(r);

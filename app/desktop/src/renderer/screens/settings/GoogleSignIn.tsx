@@ -33,8 +33,8 @@ const DEFAULT_TITLE = "Google Antigravity";
 /** `lab's`, `fleetd's computers'`. */
 const whose = (name: string): string => (name.endsWith("s") ? `${name}'` : `${name}'s`);
 
-/** The row's words while a sign-in starts, until Google's link is there. */
-export const STARTING = "Starting a sign-in… Google's sign-in link shows here once it's ready.";
+/** A sign-in row's words while its sign-in starts, until the provider's link is there: `starting("OpenAI")`. */
+export const starting = (provider: string): string => `Starting a sign-in… ${provider}'s sign-in link shows here once it's ready.`;
 
 /** A first sign-in may install agy on the machine first. */
 export const AGY_SIGN_IN_WAIT_MS = 600_000;
@@ -185,7 +185,7 @@ export function AntigravityRow({
           "Not connected to the workspace."
         ) : sign.step === "starting" ? (
           // Words while it starts, never a bare disabled button: the machine may start a computer or install agy first.
-          <span role="status">{STARTING}</span>
+          <span role="status">{starting("Google")}</span>
         ) : undefined
       }
       lineTone={error === undefined ? "quiet" : "danger"}

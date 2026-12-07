@@ -5,7 +5,8 @@
 // New screen at the label's end, and the ones that ended under a fold. Then, folded, what is elsewhere: Also on this
 // repo (the live work on its repo and base that isn't the project's, read-only) and Other projects (their agents,
 // under their names). The rows come from the data layer (agents_list, browser_sessions and work_list, refetched on
-// events, merged with the live feed) and the orders' titles from the board, so nothing here polls.
+// events, merged with the live feed) and the orders' titles from the board, so nothing here polls. In compact mode
+// (Settings › General) the tab is only the swarm (Swarm.tsx): the project's agents and its live screens as marks.
 import { LayoutGrid } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
@@ -28,7 +29,7 @@ import { isOrderId, OrderView } from "./OrderView";
 import { agentDetail, alsoOnRepo, nextExpiry, otherProjects, projectGroups, type ElsewhereRow, type GroupLine, type OrderTitle } from "./model";
 import { useCompact } from "./compact";
 import { AgentMenu, StateDot } from "./parts";
-import { SwarmField, toSwarm, type SwarmChunk } from "./Swarm";
+import { screenKey, SwarmField } from "./Swarm";
 import s from "./agents.module.css";
 
 const ALL = {} as const;
@@ -45,7 +46,6 @@ interface Fold {
 type Item =
   | GroupLine
   | LiveAgent
-  | { readonly chunk: SwarmChunk }
   | Fold
   | { readonly row: ElsewhereRow; readonly other: true }
   | { readonly note: string }
@@ -55,7 +55,6 @@ type Item =
 
 const keyOf = (item: Item): string => {
   if ("fold" in item) return `fold:${item.fold}`;
-  if ("chunk" in item) return item.chunk.swarm;
   if ("other" in item) return `elsewhere:${item.row.id}`;
   if ("note" in item) return "note";
   if ("screens" in item) return "screens";
@@ -132,15 +131,14 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
   const [othersOpen, toggleOthers] = useFold(`agents:${project}:projects`);
   const [recentOpen, toggleRecent] = useFold(`agents:${project}:recent`);
   const toggles = { repo: toggleRepo, projects: toggleOthers, recent: toggleRecent };
-  // Compact mode (Settings › General): the agents as one swarm of marks, with no break between orders.
+  // Compact mode (Settings › General): the tab is one swarm of marks, the project's agents and its live screens.
   const compact = useCompact();
   const [stop, setStop] = useState<string>();
   const opened = { repo: repoOpen, projects: othersOpen, recent: recentOpen };
 
   const items = useMemo((): readonly Item[] | undefined => {
     if (agents === undefined) return undefined;
-    const fields = (list: readonly (GroupLine | LiveAgent)[], key: string): readonly Item[] => (compact ? toSwarm(list, key).map((chunk) => ({ chunk })) : list);
-    const out: Item[] = [...fields(agents, "mine")];
+    const out: Item[] = [...agents];
     if (screensOn) {
       const live = groups.filter((g) => g.group !== "recent").flatMap((g) => g.sessions);
       const recent = groups.find((g) => g.group === "recent")?.sessions ?? [];
@@ -151,12 +149,17 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
       out.push({ fold: "repo", label: "Also on this repo", count: repo.rows.length }, ...(repoOpen ? repo.rows.map((row) => ({ row, other: true as const })) : []));
     }
     const theirs = others.filter((a) => !isLine(a)).length;
-    if (theirs > 0) out.push({ fold: "projects", label: "Other bots", count: theirs }, ...(othersOpen ? fields(others, "others") : []));
+    if (theirs > 0) out.push({ fold: "projects", label: "Other bots", count: theirs }, ...(othersOpen ? others : []));
     // Nothing of its own at work, with something under it: one quiet line where its agents would be.
     return agents.length === 0 && out.length > 0 ? [{ note: "No agents are working." }, ...out] : out;
-  }, [agents, compact, screensOn, groups, waits, recentOpen, repo, repoOpen, others, othersOpen]);
+  }, [agents, screensOn, groups, waits, recentOpen, repo, repoOpen, others, othersOpen]);
+  // Compact: the project's agents, then its live screens (those asking you first), and nothing else of the list's.
+  const swarm = useMemo(() => {
+    const live = screensOn ? groups.filter((g) => g.group !== "recent").flatMap((g) => g.sessions) : [];
+    return { agents: (agents ?? []).filter((a): a is LiveAgent => !isLine(a)), screens: live };
+  }, [agents, screensOn, groups]);
   // The field's one Tab stop: the mark last focused while it is still there, else the first.
-  const marks = useMemo(() => (items ?? []).flatMap((x) => ("chunk" in x ? x.chunk.agents.map((a) => a.id) : [])), [items]);
+  const marks = useMemo(() => [...swarm.agents.map((a) => a.id), ...swarm.screens.map(screenKey)], [swarm]);
   const tabStop = stop !== undefined && marks.includes(stop) ? stop : marks[0];
   // Folding is a new view, not rows leaving: its rows go at once, with no fade.
   const shown = useLeavers(items, keyOf, `${project}:${String(repoOpen)}:${String(othersOpen)}:${String(recentOpen)}`);
@@ -197,6 +200,14 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
       ) : items === undefined ? (
         // A failed read says so above; the skeleton then waits for Retry, it doesn't claim to be loading.
         <Skeleton busy={!query.isError} />
+      ) : compact ? (
+        marks.length === 0 ? (
+          <PanelEmpty title="No agents are working" line="The agents the lead starts show here as they work." />
+        ) : (
+          <div className={s.list}>
+            <SwarmField agents={swarm.agents} screens={swarm.screens} stop={tabStop} onStop={setStop} />
+          </div>
+        )
       ) : items.length === 0 ? (
         <PanelEmpty title="No agents are working" line="The agents the lead starts show here as they work." />
       ) : (
@@ -207,9 +218,7 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
             virtualizerRef={list}
             renderItem={({ item: a, leaving }) => {
               const row =
-                "chunk" in a ? (
-                  <SwarmField chunk={a.chunk} fill={a.chunk.swarm === "swarm:mine"} stop={tabStop} onStop={setStop} />
-                ) : "fold" in a ? (
+                "fold" in a ? (
                   <FoldLine label={a.label} count={a.count} open={opened[a.fold]} onToggle={toggles[a.fold]} />
                 ) : "other" in a ? (
                   <ElsewhereRowView row={a.row} />

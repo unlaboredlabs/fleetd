@@ -101,7 +101,10 @@ breaks a rule changes this page in the same PR and says why.
 - **The swarm mark** (`screens/agents/SwarmMark`, the Agents panel's compact mode) is the glyph grown to 5×5 big
   cells, 1 px apart, so a lit cell reads as a solid block. With no words beside it, each state has its own shape and
   its own motion. Its cells sit on one lattice with the field's faint ground, so the swarm reads as one surface of
-  pixels. The marks flow as one swarm, edge to edge, with no break or header between orders.
+  pixels. The marks flow as one swarm, edge to edge, with no break or header between orders. Compact mode's Agents
+  tab is that field and nothing else: after the agents, each live screen is a square of the same cells showing its
+  small picture (a step dimmer at rest, darker on the light ground, so a white page sits at the marks' brightness),
+  edged amber while it asks you to take over; the Screens and Recent lists don't show.
   - working: solid bars across, sliding down a line a beat
   - thinking: square rings rippling out from the middle, in a dim frame
   - on its own job (a Monitor, CI): a quiet frame, one cell going round it as a clock's hand

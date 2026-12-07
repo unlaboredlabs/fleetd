@@ -1,8 +1,9 @@
-// The Agents list in compact mode (Settings › General): each agent a 5×5 mark (SwarmMark) in one dense field, its
-// state the mark's shape and motion, with no words at rest. The marks flow as one swarm, edge to edge, in the list's
-// order (an order's agents side by side) with no break between orders (swarmLayout.ts). A mark's hover, or its focus,
-// says the agent's title and what it is doing; a click opens it as its row would, and its right-click menu is the
-// row's. The field is one Tab stop: the arrow keys move through it as it lies on screen, Home and End to its ends.
+// The Agents tab in compact mode (Settings › General): one dense field and nothing else. Each agent is a 5×5 mark
+// (SwarmMark), its state the mark's shape and motion, with no words at rest; each live screen a square of the same
+// cells showing its small picture. The marks flow as one swarm, edge to edge, in the list's order (an order's agents
+// side by side, then the screens) with no break between orders (swarmLayout.ts). A mark's hover, or its focus, says
+// what it is and what it is doing; a click opens it as its row would, and an agent's right-click menu is its row's.
+// The field is one Tab stop: the arrow keys move through it as it lies on screen, Home and End to its ends.
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent } from "react";
 import type { AgentRow } from "../../../shared/contracts";
 import { useData } from "../../src/data/react";
@@ -11,24 +12,14 @@ import { ContextMenu, Tooltip, cx, useArrived } from "../../ui";
 import { useSteadyLine } from "../live/parts";
 import { describe, onOfflineMachine, type Line } from "../live/words";
 import { panelRoute, toHash } from "../shell/routes";
-import type { GroupLine } from "./model";
+import { useScreenFeed, useThumb } from "../sessions/feed";
+import { siteOf, STATE_WORD, type BrowserSession } from "../sessions/model";
+import { projectKey } from "../../src/data/store";
 import { AgentMenu } from "./parts";
 import { swarmPhase, type SwarmState } from "./swarmFrames";
 import { SIDE, swarmLayout, UNIT } from "./swarmLayout";
 import { SwarmMark } from "./SwarmMark";
 import s from "./swarm.module.css";
-
-/** The list's agents as one field, every order's in the list's order. None when there are no agents. */
-export interface SwarmChunk {
-  readonly swarm: string;
-  readonly agents: readonly LiveAgent[];
-}
-
-/** The list's agents as one field (`key` names it in the list), its order lines left out. */
-export const toSwarm = (items: readonly (GroupLine | LiveAgent)[], key: string): SwarmChunk[] => {
-  const agents = items.filter((item): item is LiveAgent => !("group" in item));
-  return agents.length === 0 ? [] : [{ swarm: `swarm:${key}`, agents }];
-};
 
 /** What a mark shows for an agent: its row's state, a working agent thinking or at a tool, an idle one on its own job. */
 export const swarmStateOf = (row: Pick<AgentRow, "status" | "statusReason">, thinking: boolean): SwarmState => {
@@ -55,54 +46,63 @@ export const swarmStateOf = (row: Pick<AgentRow, "status" | "statusReason">, thi
 };
 
 /**
- * One field of marks on the ground's lattice (swarmLayout.ts). `fill`: the ground reaches down through the list's
- * height left by its other rows (the list's own agents; another bot's don't). `stop`: the field's one Tab stop.
+ * The field: the project's agents, then its live screens, as one swarm of marks on the ground's lattice
+ * (swarmLayout.ts), and nothing else. It scrolls on its own, and its ground reaches down to the bottom of the view.
+ * `stop`: the field's one Tab stop, an agent's id or a screen's `screenKey`.
  */
-export function SwarmField({ chunk, fill, stop, onStop }: { chunk: SwarmChunk; fill: boolean; stop: string | undefined; onStop: (id: string) => void }) {
-  const { agents } = chunk;
+export function SwarmField({ agents, screens, stop, onStop }: { agents: readonly LiveAgent[]; screens: readonly BrowserSession[]; stop: string | undefined; onStop: (id: string) => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [space, setSpace] = useState({ px: 0, width: 0, room: 0 });
+  const [space, setSpace] = useState({ px: 0, room: 0 });
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el === null) return;
-    // In the list: the row it is in, the list's inner sizer (every row's height) and the scroller (its view).
-    const item = el.closest<HTMLElement>("[data-index]");
-    const inner = item?.parentElement?.parentElement ?? null;
-    const scroller = inner?.parentElement ?? null;
+    const scroller = el?.parentElement;
+    if (el == null || scroller == null) return;
     const measure = () => {
-      const px = el.clientWidth;
-      const width = Math.floor(px / UNIT);
-      // The list's other rows as drawn (its sizer may still hold an estimate for this one).
-      let others = 0;
-      for (const row of inner?.querySelectorAll<HTMLElement>("[data-index]") ?? []) if (row !== item) others += row.offsetHeight;
-      const room = fill && scroller !== null ? Math.floor((scroller.clientHeight - others) / UNIT) : 0;
-      setSpace((was) => (was.px === px && was.room === room ? was : { px, width, room }));
+      // Rounded down, so a part-px panel never gets a cell its last px can't hold.
+      const px = Math.floor(el.getBoundingClientRect().width);
+      const room = scroller.clientHeight;
+      setSpace((was) => (was.px === px && was.room === room ? was : { px, room }));
     };
     measure();
     const seen = new ResizeObserver(measure);
     seen.observe(el);
-    if (scroller !== null) seen.observe(scroller);
-    if (inner !== null) seen.observe(inner);
+    seen.observe(scroller);
     return () => seen.disconnect();
-  }, [fill]);
-  const { at, height, used } = useMemo(() => swarmLayout(agents.length, space.width), [agents.length, space.width]);
-  // The ground fills the list's height left by its other rows; the marks sit at its top, MARGIN cells in. Across, a
-  // full line is centred to the px, and the ground's lattice shifted to match: the panel is seldom whole cells wide.
-  const ground = Math.max(height + 2 * MARGIN, space.room);
-  const margin = Math.max(0, Math.floor((space.px - (used * UNIT - 1)) / 2));
-  const shift = margin % UNIT;
-  const left = Math.floor(margin / UNIT);
-  const style = useMemo(() => ({ height: ground * UNIT, "--shift": `${shift}px`, ...GROUND }) as CSSProperties, [ground, shift]);
+  }, []);
+  // The ground is whole cells both ways, never one cut at an edge: as many columns as the width holds, centred to
+  // the px, and as many lines as the view holds (more when the marks need them, and then it scrolls).
+  const cols = cellsIn(space.px);
+  const count = agents.length + screens.length;
+  const { at, height, used } = useMemo(() => swarmLayout(count, cols), [count, cols]);
+  const rows = Math.max(height + 2 * MARGIN, cellsIn(space.room));
+  const x0 = Math.max(0, Math.floor((space.px - (cols * UNIT - 1)) / 2));
+  // The marks' full line centred on the ground, to the cell, so every lit cell falls on the ground's.
+  const lead = Math.floor((cols - used) / 2);
+  const style = useMemo(() => ({ height: Math.max(0, rows * UNIT - 1), "--x0": `${x0}px`, "--cols": cols, ...GROUND }) as CSSProperties, [rows, x0, cols]);
+  const place = (i: number) => ({ x: x0 + (lead + (at[i]?.x ?? 0)) * UNIT, y: ((at[i]?.y ?? 0) + MARGIN) * UNIT });
   return (
-    <div ref={ref} className={s.field} style={style} role="group" aria-label="Agents">
-      {space.width > 0
-        ? agents.map((a, i) => (
-            <SwarmLink key={a.id} agent={a} x={shift + (left + (at[i]?.x ?? 0)) * UNIT} y={((at[i]?.y ?? 0) + MARGIN) * UNIT} stop={a.id === stop} onStop={onStop} />
-          ))
-        : null}
+    <div className={s.scroller}>
+      <div ref={ref} className={s.field} style={style} role="group" aria-label="Agents and screens">
+        {cols > 0 ? (
+          <>
+            {agents.map((a, i) => (
+              <SwarmLink key={a.id} agent={a} {...place(i)} stop={a.id === stop} onStop={onStop} />
+            ))}
+            {screens.map((x, i) => (
+              <ScreenLink key={x.id} screen={x} {...place(agents.length + i)} stop={screenKey(x) === stop} onStop={onStop} />
+            ))}
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }
+
+/** A screen's place among the field's Tab stops, apart from any agent's id. */
+export const screenKey = (x: Pick<BrowserSession, "id">): string => `screen:${x.id}`;
+
+/** How many whole cells `px` holds: n of them take n × UNIT less the last 1 px gap. */
+const cellsIn = (px: number): number => Math.max(0, Math.floor((px + 1) / UNIT));
 
 /** Cells above the field's first marks and below its last. */
 const MARGIN = 1;
@@ -140,6 +140,34 @@ function SwarmTile({ agent, ...rest }: { agent: LiveAgent } & ComponentProps<"a"
   );
 }
 
+const ScreenLink = memo(function ScreenLink({ screen, x, y, stop, onStop }: { screen: BrowserSession; x: number; y: number; stop: boolean; onStop: (id: string) => void }) {
+  const href = toHash(panelRoute(screen.projectRef, { tab: "sessions", session: screen.id }));
+  const style = useMemo(() => ({ left: x, top: y, width: SIDE * UNIT - 1, height: SIDE * UNIT - 1 }), [x, y]);
+  return <ScreenTile screen={screen} href={href} style={style} tabIndex={stop ? 0 : -1} onFocus={() => onStop(screenKey(screen))} onKeyDown={move} />;
+});
+
+/**
+ * A live screen as a mark: its newest small picture (sessions/feed.ts) seen through the lattice, so it is cut into
+ * the same big cells as the agents' marks and reads as a screen among them; its cells lit faintly until a picture
+ * comes. Asking you to take over, it is edged in the warning's colour. Its hover says what it is for and its state.
+ */
+function ScreenTile({ screen: x, ...rest }: { screen: BrowserSession } & ComponentProps<"a">) {
+  useScreenFeed(true);
+  const thumb = useThumb(x.id);
+  const fresh = useArrived(`sessions:${projectKey(x.projectRef)}`, x.id);
+  const reason = x.state === "asking" ? x.handoff?.reason : undefined;
+  const asking = reason !== undefined;
+  const doing = reason ?? [STATE_WORD[x.state], siteOf(x)].filter((part) => part !== "").join(" · ");
+  const phone = x.kind === "ios" || x.kind === "android";
+  return (
+    <Tooltip content={<SwarmTip title={x.purpose} doing={doing} tone={asking ? "warning" : "quiet"} />} side="top" delay={120}>
+      <a {...rest} className={cx(s.tile, s.screen, phone && s.phone, fresh && s.arrive)} data-swarm-mark="" data-screen-mark="" data-state={x.state} aria-label={`Screen, ${x.purpose}: ${doing}`}>
+        <span className={s.shot}>{thumb === undefined ? null : <img src={thumb} alt="" draggable={false} />}</span>
+      </a>
+    </Tooltip>
+  );
+}
+
 const lineText = (line: Line): string => (line.machine === undefined ? line.words : `${line.words} ${line.machine}`);
 
 /** The hover: the agent's title, and under it what it is doing now. */
@@ -154,7 +182,7 @@ function SwarmTip({ title, doing, tone }: { title: string; doing: string; tone: 
 
 /**
  * The arrow keys through the field as it lies on screen: ← and → along reading order, ↑ and ↓ to the mark nearest
- * above or below, Home and End to its ends. Across every field of the list, so ↓ goes on into the next field.
+ * above or below, Home and End to its ends. Agents and screens alike.
  */
 function move(e: KeyboardEvent<HTMLAnchorElement>) {
   if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
