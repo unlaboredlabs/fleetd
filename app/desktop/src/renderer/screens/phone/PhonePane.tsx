@@ -80,6 +80,8 @@ function PhoneCard({ mac, phone, live, project }: { mac: MachineRolesEntry; phon
   const todo = phone.checks.filter((c) => !c.ok);
   const mine = phone.holder?.you === true;
   const waiting = phone.line.some((p) => p.you === true);
+  // A person took the agent's lend over (I'm using it): Hand back gives it back to the agent.
+  const taken = phone.holder?.paused === true;
   const about = [phone.model, phone.os === undefined ? undefined : `iOS ${phone.os}`, connectionWords(phone), `on ${mac.name}`].filter((w) => w !== undefined && w !== "").join(" · ");
   return (
     <section className={s.card} aria-label={phone.name ?? `${mac.name}’s iPhone`} data-phone={mac.machineId} data-status={status.word}>
@@ -130,9 +132,9 @@ function PhoneCard({ mac, phone, live, project }: { mac: MachineRolesEntry; phon
         </div>
       )}
       <div className={s.actions}>
-        {mine || waiting ? (
+        {mine || taken || waiting ? (
           <Button size="sm" disabled={act.busy} onClick={() => act.run("hand_back")}>
-            {mine ? "Hand back" : "Leave the line"}
+            {mine || taken ? "Hand back" : "Leave the line"}
           </Button>
         ) : (
           <Tooltip content="You go ahead of every agent: the one holding it now waits while you use it." side="bottom">
