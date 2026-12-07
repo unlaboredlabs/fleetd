@@ -68,6 +68,11 @@ test("main moving on inside the window before a batch's merge: the landing is wa
   await holds({ mode: "test_first", upToDate: false, prs: [plain, plain] }, [{ k: "window" }]);
 });
 
+test("the hub dies right after GitHub merged a lone PR onto a main moved in the window: the landing is watched as untested", async () => {
+  // Shrunk from the nightly's seed 804091324: the restarted train finished the merge and never watched it.
+  await holds({ mode: "test_first", upToDate: false, prs: [plain] }, [{ k: "step" }, { k: "crash", at: 2, done: true }, { k: "window" }, { k: "step" }]);
+});
+
 /** Sequences on a PR; the nightly runs DEEP_FACTOR times as many, and FC_RUNS any number. */
 const runs = 12;
 const given = Number(process.env.FC_RUNS);

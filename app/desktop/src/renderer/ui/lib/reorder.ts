@@ -16,7 +16,9 @@
 // sidebar's pins and its other chats): dragged past the list's top or bottom it rides the pointer there, the others
 // close up behind it, and let go there, it goes where `out` takes it (pinned, unpinned), or back if it stays. A
 // list whose order isn't yours (`fixed`) lifts a row only to let it out, or to let it go on something inside the list
-// (`onto`, the sidebar's sections).
+// (`onto`, the sidebar's sections). A row may lift with the rows under it as one block (`blocks`, a section's label and
+// its chats): the block rides the pointer, the other blocks slide aside to open its gap, each as soon as the block's
+// leading edge passes its middle, and let go, it takes that place, a fixed list's too.
 //
 // Pure helpers first, so the arithmetic is unit-tested; the hook is the pointer and keyboard glue.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
@@ -83,6 +85,21 @@ export const shiftOf = (i: number, from: number, over: number, size: number): nu
   if (from < over && i > from && i <= over) return -size;
   if (over < from && i >= over && i < from) return size;
   return 0;
+};
+
+/**
+ * Where a block lifted from `from` and moved `travel` px drops, among blocks at `tops`, `heights` tall: past each one
+ * whose middle its leading edge has passed (its bottom going down, its top going up), so a tall block needn't cover a
+ * short one before it slides aside. The gaps between blocks are the nearer block's: nothing there drops nowhere.
+ */
+export const blockOver = (tops: readonly number[], heights: readonly number[], from: number, travel: number): number => {
+  const top = (tops[from] ?? 0) + travel;
+  const bottom = top + (heights[from] ?? 0);
+  const middle = (i: number) => (tops[i] ?? 0) + (heights[i] ?? 0) / 2;
+  let over = from;
+  for (let i = from + 1; i < tops.length; i++) if (bottom > middle(i)) over = i;
+  for (let i = from - 1; i >= 0; i--) if (top < middle(i)) over = i;
+  return over;
 };
 
 /** A place on screen, from its list's top left. */
@@ -234,7 +251,7 @@ const glide = <K>(els: ReadonlyMap<K, HTMLElement>, from: ReadonlyMap<K, Point>,
       el.dataset["gliding"] = by > 0 || (by === 0 && bx > 0) ? "up" : "down";
       gliding.push(el);
     } else el.style.transition = "";
-    if (at !== undefined) rows.push({ el, at, dx: goes ? bx : 0, dy: goes ? by : 0, fresh: was === undefined, lifted: el.hasAttribute("data-lifted") });
+    if (at !== undefined) rows.push({ el, at, dx: goes ? bx : 0, dy: goes ? by : 0, fresh: was === undefined, lifted: el.hasAttribute("data-lifted") || el.hasAttribute("data-carried") });
   }
   if (gliding.length === 0) return gliding;
   const cut = column ? cuts(rows) : new Map<HTMLElement, readonly [Cut, Cut]>();
@@ -252,6 +269,9 @@ const glide = <K>(els: ReadonlyMap<K, HTMLElement>, from: ReadonlyMap<K, Point>,
   }
   return [...new Set([...gliding, ...cut.keys()])];
 };
+
+/** No rows: what a list carries while no block is lifted. */
+const NO_KEYS: ReadonlySet<never> = new Set();
 
 /** Which way a row leaves its list: past its top or its bottom. */
 export type Way = "up" | "down";
@@ -287,6 +307,12 @@ export interface ReorderOptions<K extends string> {
    * the pointer at `at` (on screen) is on, null for nothing, and `drop` takes the row there.
    */
   readonly onto?: { readonly over: (key: K, at: Point) => string | null; readonly drop: (key: K, target: string) => void } | undefined;
+  /**
+   * A row that lifts with the rows under it as one block (the sidebar's section labels, each with its chats): the
+   * blocks it moves among, in order, each its rows' keys from the top (its own headed by it); undefined for a row that
+   * lifts alone. Let go, `onMove` gets the list's new order and the block's place before and after, among the blocks.
+   */
+  readonly blocks?: ((key: K) => readonly (readonly K[])[] | undefined) | undefined;
 }
 
 interface Press<K> {
@@ -338,6 +364,8 @@ interface Press<K> {
   high: number;
   /** The rest near an edge being timed; 0 when none. */
   dwell: number;
+  /** Lifted as a block: the blocks at the lift (its measures are theirs) and the rows that ride along under it. */
+  block: { readonly units: readonly (readonly K[])[]; readonly carried: readonly K[] } | null;
 }
 
 interface Moving<K> {
@@ -351,6 +379,8 @@ interface Moving<K> {
   readonly out?: Way | null;
   /** What it is over that takes it (ReorderOptions.onto). */
   readonly onto?: string | null;
+  /** Lifted as a block: each row's block, by key; `from`, `over` and `size` are the blocks'. */
+  readonly blocks?: ReadonlyMap<K, number>;
 }
 
 export interface Reorder<K extends string> {
@@ -366,6 +396,8 @@ export interface Reorder<K extends string> {
     style: CSSProperties | undefined;
     "data-reorder-row": "";
     "data-lifted"?: "";
+    /** It rides along under a lifted block's head (ReorderOptions.blocks). */
+    "data-carried"?: "";
   };
   /** Spread on the list: `data-reorder` while a row is lifted, so the others glide aside. */
   readonly list: { "data-reorder"?: "" };
@@ -397,6 +429,8 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
   const [moving, setMoving] = useState<Moving<K> | null>(null);
   // The row just let go, raised until it has glided into its slot.
   const [landing, setLanding] = useState<K | null>(null);
+  // The rows riding along under a lifted block's head, from its lift until it has landed.
+  const [carrying, setCarrying] = useState<ReadonlySet<K>>(NO_KEYS as ReadonlySet<K>);
   // The order just made, shown until `keys` (the caller's) moves on: no frame of the old order after a drop.
   // Matched on the keys' text, not the array: a parent drawing the same rows again isn't the order catching up.
   const [pending, setPending] = useState<{ readonly for: string; readonly order: readonly K[] } | null>(null);
@@ -443,6 +477,7 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
         delete el.dataset["gliding"];
       }
       setLanding(null);
+      setCarrying(NO_KEYS);
     };
     if (wait === 0) landed();
     else later(landed, wait);
@@ -502,6 +537,20 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
     now.onMove(order, key, from, to);
   };
 
+  /** A block let go `over` another place among the blocks: its rows and the others' change places in the list. */
+  const commitBlock = (key: K, units: readonly (readonly K[])[], from: number, over: number) => {
+    const now = latest.current;
+    if (from === over) return;
+    const after = moved(units, from, over);
+    const flat = after.flat();
+    const theirs = new Set(flat);
+    let next = 0;
+    const order = now.shown.map((k) => (theirs.has(k) ? (flat[next++] ?? k) : k));
+    setPending({ for: now.sig, order });
+    setStatus(`${now.name(key)} moved to ${String(over + 1)} of ${String(after.length)}`);
+    now.onMove(order, key, from, over);
+  };
+
   /**
    * Let go (or Esc, `cancel`): the list takes the new order now, in one render with the lift's end, and the row glides
    * from where it was let go into its slot (or back), raised until it lands.
@@ -518,6 +567,7 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
     if (p.away) return;
     if (p.out !== null) latest.current.out?.(p.key, p.out, { x: p.x, y: p.y });
     else if (p.onto !== null) latest.current.onto?.drop(p.key, p.onto);
+    else if (p.block !== null) commitBlock(p.key, p.block.units, p.from, p.over);
     else commit(p.key, p.over);
   };
 
@@ -554,6 +604,7 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
       low: e.clientY,
       high: e.clientY,
       dwell: 0,
+      block: null,
     };
     /** The lifted row under the pointer, the list scrolled or not, and the gap where it would drop. */
     const place = () => {
@@ -567,9 +618,10 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
       // others close up behind it.
       const within = latest.current.within?.(key);
       const away = within !== undefined && (p.y < within[0] || p.y > within[1]);
-      const leaving: Way | null =
-        latest.current.out === undefined || away ? null : p.y < p.edges[0] - scrolled ? "up" : p.y > p.edges[1] - scrolled ? "down" : null;
-      const fixed = latest.current.fixed === true;
+      // A block never leaves its list: it stays among the blocks, and takes a place there wherever it is let go.
+      const free = latest.current.out !== undefined && p.block === null;
+      const leaving: Way | null = !free || away ? null : p.y < p.edges[0] - scrolled ? "up" : p.y > p.edges[1] - scrolled ? "down" : null;
+      const fixed = latest.current.fixed === true && p.block === null;
       const onto = !fixed || away || leaving !== null ? null : (latest.current.onto?.over(key, { x: p.x, y: p.y }) ?? null);
       const aim = (over: number) => {
         const to = away ? p.from : leaving !== null ? hi : fixed ? p.from : over;
@@ -600,8 +652,13 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
       const top = p.tops[p.from] ?? 0;
       const bottom = top + (p.heights[p.from] ?? 0);
       const travel = clamp(p.y - p.startY + scrolled, (p.tops[lo] ?? top) - top, (p.tops[hi] ?? 0) + (p.heights[hi] ?? 0) - bottom);
-      el.style.transform = `translateY(${String(latest.current.out === undefined ? travel : p.y - p.startY + scrolled)}px)`;
-      aim(clamp(dropIndex(p.centres, p.from, (p.centres[p.from] ?? 0) + travel), lo, hi));
+      const transform = `translateY(${String(free ? p.y - p.startY + scrolled : travel)}px)`;
+      el.style.transform = transform;
+      for (const k of p.block?.carried ?? []) {
+        const row = els.current.get(k);
+        if (row !== undefined) row.style.transform = transform;
+      }
+      aim(clamp(p.block === null ? dropIndex(p.centres, p.from, (p.centres[p.from] ?? 0) + travel) : blockOver(p.tops, p.heights, p.from, travel), lo, hi));
     };
     p.place = place;
     const box = els.current.get(key)?.getBoundingClientRect();
@@ -647,7 +704,9 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
       p.x = ev.clientX;
       if (!p.lifted) {
         if (Math.hypot(p.x - p.startX, p.y - p.startY) < LIFT_PX) return;
-        if (latest.current.fixed === true && p.y >= p.home[0] && p.y <= p.home[1]) return;
+        const units = latest.current.blocks?.(key);
+        // A wobble that stays on the row is still a click in a fixed list; a block lifts as a row of any list does.
+        if (latest.current.fixed === true && units === undefined && p.y >= p.home[0] && p.y <= p.home[1]) return;
         const { shown: order, showing: now } = latest.current;
         const from = order.indexOf(key);
         if (from < 0) return p.stop();
@@ -667,6 +726,20 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
           }));
         }
         p.bounds = [0, order.length - 1];
+        // A block's measures are the blocks': each from its first row's top to its last row's bottom.
+        const unit = units?.findIndex((u) => u[0] === key) ?? -1;
+        if (units !== undefined) {
+          const of = (k: K | undefined) => (k === undefined ? undefined : rects[order.indexOf(k)]);
+          const spans = units.map((u) => [of(u[0]), of(u[u.length - 1])] as const);
+          if (unit < 0 || spans.some(([a, b]) => a === undefined || b === undefined)) return p.stop();
+          p.tops = spans.map(([a]) => a?.top ?? 0);
+          p.heights = spans.map(([a, b]) => (b?.bottom ?? 0) - (a?.top ?? 0));
+          p.centres = p.tops.map((t, i) => t + (p.heights[i] ?? 0) / 2);
+          p.from = unit;
+          p.over = unit;
+          p.bounds = [0, units.length - 1];
+          p.block = { units, carried: units[unit]?.slice(1) ?? [] };
+        }
         p.edges = [Math.min(...p.tops), Math.max(...p.tops.map((t, i) => t + (p.heights[i] ?? 0)))];
         p.scroller = scrollerOf(el);
         p.scroll0 = p.scroller?.scrollTop ?? 0;
@@ -679,7 +752,15 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
         } catch {
           // A pointer already gone: the window's listeners still see it.
         }
-        setMoving({ key, from, over: from, size: p.heights[from] ?? 0, ...(p.cells.length === 0 ? {} : { slots: p.cells.map((c) => c.at) }) });
+        if (p.block !== null && units !== undefined) {
+          // The others slide by the block and the space after it (before it, for the last), into where it was.
+          const [top, height] = [p.tops[unit] ?? 0, p.heights[unit] ?? 0];
+          const after = p.tops[unit + 1];
+          const before = unit > 0 ? (p.tops[unit - 1] ?? 0) + (p.heights[unit - 1] ?? 0) : top;
+          const size = after !== undefined ? after - top : height + top - before;
+          setCarrying(new Set(p.block.carried));
+          setMoving({ key, from: unit, over: unit, size, blocks: new Map(units.flatMap((u, i) => u.map((k) => [k, i] as const))) });
+        } else setMoving({ key, from, over: from, size: p.heights[from] ?? 0, ...(p.cells.length === 0 ? {} : { slots: p.cells.map((c) => c.at) }) });
       }
       p.low = Math.min(p.low, p.y);
       p.high = Math.max(p.high, p.y);
@@ -721,10 +802,14 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
   const row = (key: K): ReturnType<Reorder<K>["row"]> => {
     const at = shown.indexOf(key);
     const raised = moving?.key === key || landing === key;
+    const carried = carrying.has(key);
+    const block = moving?.blocks?.get(key);
     const shift: Point =
-      moving === null || raised
+      moving === null || raised || carried
         ? { x: 0, y: 0 }
-        : moving.slots === undefined
+        : moving.blocks !== undefined
+          ? { x: 0, y: block === undefined ? 0 : shiftOf(block, moving.from, moving.over, moving.size) }
+          : moving.slots === undefined
           ? { x: 0, y: shiftOf(at, moving.from, moving.over, moving.size) }
           : gridShiftOf(at, moving.from, moving.over, moving.slots);
     return {
@@ -763,6 +848,7 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
       style: shift.x === 0 && shift.y === 0 ? undefined : { transform: translate(shift.x, shift.y) },
       "data-reorder-row": "",
       ...(raised ? { "data-lifted": "" as const } : {}),
+      ...(carried ? { "data-carried": "" as const } : {}),
     };
   };
 
