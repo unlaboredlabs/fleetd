@@ -74,8 +74,27 @@ class Watch {
 }
 
 /** Set while the session is followed: when its last frame came, and the open tool calls of its active run. */
-/** `building`: its run's start is at its image step (an account's first image build, quiet for up to 15 minutes). */
-export type Progress = { lastFrameMs: number; tool?: OpenTool; building?: true };
+/**
+ * `waitsUntilMs`: its run's start waits, quiet, until then: at its image step (an account's first image build, quiet for
+ * up to 15 minutes) or held with no next try (the team's billing), Infinity; a try that failed or was refused at
+ * capacity, its next try (`failed.retryAt`, a cap's free time too).
+ */
+export type Progress = { lastFrameMs: number; tool?: OpenTool; waitsUntilMs?: number };
+
+/** When the active run's start, its "Starting" line still open, waits until (Progress `waitsUntilMs`). */
+function startWait(view: { items: Map<string, ThreadItem> }, runId: string | undefined): number | undefined {
+  if (runId === undefined) return undefined;
+  for (const i of view.items.values()) {
+    if (i.runId !== runId || i.status !== "running" || i.kind.type !== "starting") continue;
+    if (i.kind.step === "image") return Number.POSITIVE_INFINITY;
+    const failed = i.kind.failed;
+    if (!failed) continue;
+    if (failed.retryAt === undefined) return Number.POSITIVE_INFINITY;
+    const at = Date.parse(failed.retryAt);
+    if (!Number.isNaN(at)) return at;
+  }
+  return undefined;
+}
 
 export type Tail = { items: TailRow[]; thread: Summary; truncated: boolean };
 export type Work = { rows: [string, TailRow][]; more: boolean; running: boolean };
@@ -400,7 +419,7 @@ export class Views {
     if (!w || !w.view.ready) return undefined;
     const runId = this.ex.tracked(r)?.activeRunId;
     const tool = openTool(w.view, runId);
-    const building = runId !== undefined && [...w.view.items.values()].some((i) => i.runId === runId && i.status === "running" && i.kind.type === "starting" && i.kind.step === "image");
-    return { lastFrameMs: w.lastFrameMs, ...(tool ? { tool } : {}), ...(building ? { building: true as const } : {}) };
+    const waitsUntilMs = startWait(w.view, runId);
+    return { lastFrameMs: w.lastFrameMs, ...(tool ? { tool } : {}), ...(waitsUntilMs === undefined ? {} : { waitsUntilMs }) };
   }
 }

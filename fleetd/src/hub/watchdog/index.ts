@@ -3,10 +3,12 @@
 // interrupts the run, once. Its task is then resumed (`tasks/recovery.ts`), or failed for its lead to decide when it
 // stalled the same way twice or ran out of recoveries; a lead's own stalled turn carries on once by itself
 // (`leads/cut_off.ts`). A run still starting is timed the same way: each step of its start (its computer, its files,
-// setup) says itself, so a start quiet for as long is stopped, saying its computer was starting. Its image step is
-// passed over: an account's first image build says so once and is quiet for up to 15 minutes, each of the build's
-// own steps under a deadline of its own, and the step after it says itself as it begins. A wait for a free slot is no
-// run yet (the slot board's), so it is never timed. Deterministic, no LLM.
+// setup) says itself, so a start quiet for as long is stopped, saying its computer was starting. A start that waits is
+// passed over, and its clock starts when the wait ends, so the wait uses up no recovery: at its image step (an
+// account's first image build says so once and is quiet for up to 15 minutes, each of the build's own steps under a
+// deadline of its own), held for its team's billing, or until its next try after one refused at capacity (fleetd's
+// computers out of starts: until a cap frees, an hour off or more) or failed. A wait for a free slot on the slot
+// board is no run yet, so it is never timed. Deterministic, no LLM.
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { interrupt, latestRun } from "../executor/sessions.ts";
@@ -40,7 +42,7 @@ export interface WatchPort {
   /** Opens the thread's stream if needed and keeps it open; false when it could not. */
   follow(k: Key): Promise<boolean>;
   release(k: Key): void;
-  /** `{ lastFrameMs, tool, building }`; undefined when no stream is open. */
+  /** `{ lastFrameMs, tool, waitsUntilMs }`; undefined when no stream is open. */
   progress(k: Key): Progress | undefined;
   interrupt(k: Key): Promise<void>;
   /** Appends a thread event; the port fills in the thread's title and project from the store. */
@@ -93,9 +95,10 @@ export class Watchdog {
       await this.follow(k);
       return;
     }
-    if (progress.building) return;
+    const waitsUntil = progress.waitsUntilMs ?? 0;
+    if (waitsUntil > now) return;
     const limit = thresholdMs(this.stallMs, progress.tool);
-    const idle = Math.max(0, now - progress.lastFrameMs);
+    const idle = Math.max(0, now - Math.max(progress.lastFrameMs, waitsUntil));
     if (idle < limit) return;
     const why = starting ? startWhy(idle) : stallWhy(idle, progress.tool !== undefined);
     const data = {

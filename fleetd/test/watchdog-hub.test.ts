@@ -225,6 +225,29 @@ test("a start at its image step, an account's first build, is never stalled, and
   n.end();
 });
 
+test("a start waiting in line on fleetd's computers, at capacity or held for billing, is never stalled, and its clock starts once its next try is due", async () => {
+  const n = await standIn();
+  await n.set("s1", { status: "running", activeRunId: "r1", latestRun: runOf("r1", "starting") });
+  await n.set("s2", { status: "running", activeRunId: "r2", latestRun: runOf("r2", "starting") });
+  await n.link();
+  // Refused at capacity, its next try when a cap frees, 40 minutes off; the other held until its team tops up. Each says
+  // so once, then nothing.
+  const retryAt = new Date(n.hub.clock.now() + 40 * MIN).toISOString();
+  const line = "fleetd's computers are at capacity; this agent starts at about 17:41 UTC.";
+  n.item("s1", "r1", "starting-r1", "running", { type: "starting", text: line, step: "box", failed: { reason: "limit", retryAt, freeAt: retryAt } });
+  n.item("s2", "r2", "starting-r2", "running", { type: "starting", text: "Its computer waits for the team's credits.", step: "box", failed: { reason: "billing" } });
+  await n.minutes(40);
+  expect(n.stalls()).toEqual([]);
+  // Its next try is due and then nothing more is heard: ten quiet minutes from then are a stall, not before.
+  await n.minutes(9);
+  expect(n.stalls()).toEqual([]);
+  await n.minutes(1);
+  expect(n.stalls().map((e) => e.data?.runId)).toEqual(["r1"]);
+  await n.minutes(30);
+  expect(n.interrupts().map((c) => c.sessionId)).toEqual(["s1"]);
+  n.end();
+});
+
 test("a turn that ended waiting on a person, a usage reset, a Monitor or CI is left alone, and its next run is watched afresh", async () => {
   const n = await standIn();
   await n.set("s1", running("r1"));
