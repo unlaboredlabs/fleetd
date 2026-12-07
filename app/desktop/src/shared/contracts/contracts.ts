@@ -6226,6 +6226,9 @@ export type ModelProvider = KnownModelProvider | (string & {});
 export type ModelSigninInput = {
   /** The code the sign-in page showed; absent starts a sign-in. */
   code?: string;
+  /** The machine to start the sign-in on (a ChatGPT sign-in is made on each machine for itself); absent: one already
+   * holding the person's sign-in, else the first agent machine online. */
+  machineId?: MachineId;
   provider: ModelProvider;
 };
 

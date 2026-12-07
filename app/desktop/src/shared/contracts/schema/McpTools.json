@@ -12919,6 +12919,10 @@
           "maxLength": 4000,
           "type": "string"
         },
+        "machineId": {
+          "$ref": "defs.json#/$defs/MachineId",
+          "description": "The machine to start the sign-in on (a ChatGPT sign-in is made on each machine for itself); absent: one already holding the person's sign-in, else the first agent machine online."
+        },
         "provider": {
           "$ref": "#/$defs/ModelProvider"
         }

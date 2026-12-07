@@ -22,7 +22,8 @@ export type Provider = {
   /** What the person pastes back to finish it, mid-sentence: "the code the page shows". */
   code: string;
   /** False when a sign-in must stay on the machine it was made on: ChatGPT's renewal token works once, so two machines
-   * holding copies would each break the other's at the next renewal. */
+   * holding copies would each break the other's at the next renewal. The person then signs in on each machine their
+   * work runs on, each its own sign-in (model_signin's machineId; the refusal on a machine without one says so). */
   spreads: boolean;
 };
 

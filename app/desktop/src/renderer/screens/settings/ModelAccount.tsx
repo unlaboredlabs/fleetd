@@ -8,7 +8,7 @@ import { useState } from "react";
 import type { ClaudeChoice, ClaudeRunsOn, KnownModelProvider, ModelAccountsGetOutput, PersonModel, ToolName } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
-import { useHub, useToolQuery } from "../../src/data/react";
+import { useData, useHub, useToolQuery } from "../../src/data/react";
 import { HubText } from "../projects/HubText";
 import { Button, Segmented, Text } from "../../ui";
 import { MACHINE_WAIT_MS } from "../admin/machines";
@@ -20,7 +20,9 @@ import { Notice, RowMenu, SettingsRow } from "./parts";
 import s from "./settings.module.css";
 
 /** Each provider's row as a person reads it; Claude's own row is Claude.tsx. */
-const PROVIDERS: Record<KnownModelProvider, { title: string; signIn: string; machineLogin: string; code?: { label: string; placeholder: string } }> = {
+/** `perMachine`: a sign-in stays on the machine it was made on (ChatGPT's renewal token works once, so copies would sign
+ * each other out): the person signs in on each machine their work runs on. */
+const PROVIDERS: Record<KnownModelProvider, { title: string; signIn: string; machineLogin: string; code?: { label: string; placeholder: string }; perMachine?: true }> = {
   google: { title: "Google Antigravity", signIn: "the Google account you want your work to use", machineLogin: "Each machine's own Google sign-in." },
   // ChatGPT's page sends the browser on to an address on the machine that started the sign-in, which doesn't load
   // here: that address, pasted, finishes it.
@@ -29,6 +31,7 @@ const PROVIDERS: Record<KnownModelProvider, { title: string; signIn: string; mac
     signIn: "the ChatGPT account you want your work to use",
     machineLogin: "Each machine's own ChatGPT sign-in.",
     code: { label: "The address your browser ends on (it won't load)", placeholder: "http://localhost:1455/auth/callback?code=…" },
+    perMachine: true,
   },
 };
 
@@ -58,6 +61,7 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   const p = PROVIDERS[provider];
   const noMachine = useNoMachine();
   const team = useHub().cloud === true;
+  const machines = useData((d) => d.machines);
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const [sign, setSign] = useState<SignIn>({ step: "idle" });
@@ -69,11 +73,11 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   const none = refused !== null || (me.runsOn.kind === "machine_login" && noMachine);
   const offer = me.mayUseHubApi || me.choice === "hub_api";
   const connect = `Connect your ${p.title} to start orders`;
-  const start = () => {
+  const start = (machineId?: string) => {
     setProblem(null);
     setCode("");
     setSign({ step: "starting" });
-    hubCall("model_signin", { provider }, { timeoutMs: AGY_SIGN_IN_WAIT_MS }).then(
+    hubCall("model_signin", { provider, ...(machineId === undefined ? {} : { machineId }) }, { timeoutMs: AGY_SIGN_IN_WAIT_MS }).then(
       (out) => {
         setSign(out.loginUrl !== undefined && out.signedIn === undefined ? { step: "url", url: out.loginUrl } : { step: "idle" });
         if (out.signedIn !== undefined) refetch(READS);
@@ -124,14 +128,20 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
       lineTone={none && sign.step !== "starting" ? "warning" : "quiet"}
       control={
         sign.step !== "idle" ? undefined : sub === undefined ? (
-          <Button size="sm" onClick={start}>
+          <Button size="sm" onClick={() => start()}>
             Connect subscription
           </Button>
         ) : (
           <RowMenu
             label={p.title}
             items={[
-              { label: "Sign in again", onSelect: start },
+              { label: "Sign in again", onSelect: () => start() },
+              // The machines agents run on that don't hold this sign-in yet: work there is refused until it is made there too.
+              ...(p.perMachine === true && !team
+                ? Object.values(machines)
+                    .filter((m) => m.agentsMac !== true && m.runner !== true && !sub.sealedOn.some((x) => x.machineId === m.machineId))
+                    .map((m) => ({ label: `Sign in on ${m.machineId}`, onSelect: () => start(m.machineId) }))
+                : []),
               { label: "Disconnect", onSelect: () => setRemoving(true), danger: true },
             ]}
           />

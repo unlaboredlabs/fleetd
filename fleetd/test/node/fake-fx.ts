@@ -5,12 +5,19 @@
 // `badkey` and `quota` end as fx ends a key OpenAI refuses and an account out of credit; `limit` tries again and
 // again on a plan's limit, as fx does, until it is cancelled; anything else thinks, streams "hello" and ends. A prompt
 // while one runs is refused, as fx refuses. `initialize` refuses as fx does without a ChatGPT sign-in when
-// $FX_SIGNED_OUT is set, and as it does when renewing its sign-in was refused when $FX_RENEW_REFUSED is.
+// $FX_SIGNED_OUT is set, and as it does when renewing its sign-in was refused when $FX_RENEW_REFUSED is. `login`
+// prints the sign-in page and waits.
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 
 if (process.argv[2] === "--version") {
   process.stdout.write("0.0.18\n");
   process.exit(0);
+}
+// `fx login codex`: prints its page, as fx does even over a sign-in it holds, and waits for the browser's callback.
+if (process.argv[2] === "login") {
+  process.stdout.write("Open this URL to sign in with Codex:\nhttps://auth.openai.com/oauth/authorize?response_type=code&state=s\n\nWaiting for browser authorization...\n");
+  setInterval(() => {}, 60_000);
+  await new Promise(() => {});
 }
 // What it was started with, for the node's launch test: $FX_START gets its argv and environment.
 if (process.env.FX_START) writeFileSync(process.env.FX_START, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));

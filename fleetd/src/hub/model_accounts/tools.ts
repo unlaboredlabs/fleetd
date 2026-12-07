@@ -65,7 +65,7 @@ export function register(tools: Registry): void {
     const code = input.code?.trim();
     if (code === "") throw new ToolError("invalid", "The code is empty: paste the one the sign-in page shows.");
     const key = `${s.provider.name}/${p.personId}`;
-    const m = code !== undefined ? waiting(hub).get(key) : machineFor(hub, s, p.personId);
+    const m = code !== undefined ? waiting(hub).get(key) : input.machineId !== undefined ? machineAsked(hub, s, input.machineId) : machineFor(hub, s, p.personId);
     if (m === undefined) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press ${s.provider.signIn} again.`);
     if (!ready(hub, m)) {
       throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `Press ${s.provider.signIn} again while ${m} is online.`);
@@ -159,6 +159,17 @@ function machineFor(hub: Hub, s: ModelAccountStore, personId: string): string {
     throw new ToolError("invalid", `${online.machineId}'s node is too old to keep your ${s.provider.title} sign-in.`, `Update fleetd on ${online.machineId} and restart its node.`);
   }
   throw new ToolError("machine_offline", "No machine that runs agents is online to sign in on.", "Start a node, then sign in again.");
+}
+
+/** The machine the person asked to sign in on: an agent machine of the workspace, online and able to. */
+function machineAsked(hub: Hub, s: ModelAccountStore, m: unknown): string {
+  const machine = typeof m === "string" ? store(hub).machinesList().find((x) => x.machineId === m && x.agentsMac !== true) : undefined;
+  if (machine === undefined) throw new ToolError("invalid", `${String(m)} isn't a machine agents run on in this workspace.`);
+  if (!linked(hub, machine.machineId)) throw new ToolError("machine_offline", `${machine.machineId} is offline.`, `Sign in with ${s.provider.title} there once it is online.`);
+  if (!ready(hub, machine.machineId)) {
+    throw new ToolError("invalid", `${machine.machineId}'s node is too old to keep your ${s.provider.title} sign-in.`, `Update fleetd on ${machine.machineId} and restart its node.`);
+  }
+  return machine.machineId;
 }
 
 /** Each online machine of `machines` forgets the person's sign-in; one offline keeps it unused. */

@@ -287,3 +287,35 @@ test("OpenAI: its own key and sign-ins route OpenAI profiles alone, apart from G
   expect(forLaunch(hub.db, "gemini-3-pro", "W3", "lab", () => "runs")).toEqual({ provider: "google", account: { kind: "hub" } });
   expect(threadKey({ provider: "openai", account: { kind: "person", personId: "p_bbbbbbbb" } })).toBe("openai:p_bbbbbbbb");
 });
+
+test("OpenAI: each machine gets the person's ChatGPT sign-in by its own sign-in there, and a machine without one says how", async () => {
+  const { hub, link, call, bob } = setup();
+  link.caps.add("model_accounts");
+  const answer = link.answer;
+  const signedInOn: string[] = [];
+  link.answer = (m, c) => {
+    if (c.op !== "model_signin") return answer(m, c);
+    signedInOn.push(m);
+    return c.code === undefined ? { kind: "model_signin", loginUrl: "https://auth.openai.com/oauth/authorize?x" } : { kind: "model_signin", signedIn: "ChatGPT Plus", fingerprint: "ab34" };
+  };
+  hub.db.conn.run(`INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (3, 'lab', 'p2', 'open', '{"startedBy":{"personId":"p_bbbbbbbb","name":"Bob"}}')`);
+  const gpt = (m: string) => forLaunch(hub.db, "gpt-6-luna", "W3", m, () => "runs");
+  const callback = "http://localhost:1455/auth/callback?code=c&state=s";
+  await call(bob, "model_choice_set", { provider: "openai", choice: "subscription" });
+  await call(bob, "model_signin", { provider: "openai" });
+  await call(bob, "model_signin", { provider: "openai", code: callback });
+  const first = signedInOn[0]!;
+  const other = first === "lab" ? "mac" : "lab";
+  const bobs = { provider: "openai", account: { kind: "person", personId: "p_bbbbbbbb" } } as const;
+  expect(gpt(first)).toEqual(bobs);
+  // The sign-in isn't copied to the other machine: work there is refused with the step that mends it.
+  expect(gpt(other)).toMatchObject({ message: `The ChatGPT sign-in this runs on isn't on ${other}.`, fix: expect.stringContaining(`pick Sign in on ${other}`) });
+  // That step signs in on that machine, and both keep theirs.
+  await call(bob, "model_signin", { provider: "openai", machineId: other });
+  const both = (await call(bob, "model_signin", { provider: "openai", code: callback })) as { me: { subscription: { sealedOn: { machineId: string }[] } } };
+  expect(signedInOn).toEqual([first, first, other, other]);
+  expect(both.me.subscription.sealedOn.map((x) => x.machineId)).toEqual(["lab", "mac"]);
+  expect(gpt(other)).toEqual(bobs);
+  expect(gpt(first)).toEqual(bobs);
+  await expect(call(bob, "model_signin", { provider: "openai", machineId: "nowhere" })).rejects.toMatchObject({ code: "invalid" });
+});

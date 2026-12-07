@@ -62,8 +62,8 @@ const logins = new Map<string, Logins>();
 const loginsOf = (key: string) => logins.get(key) ?? (logins.set(key, new Logins()), logins.get(key)!);
 
 /**
- * `model_signin`: without `code`, the person's sign-in when this machine holds a working one, else the provider's
- * sign-in started in their folder and its URL; with `code`, that sign-in finished. Answers the plan and the
+ * `model_signin`: without `code`, the person's sign-in when this machine holds a working one (Google's; ChatGPT's always
+ * starts anew), else the provider's sign-in started in their folder and its URL; with `code`, that sign-in finished. Answers the plan and the
  * fingerprint once signed in. ChatGPT's `code` is the address the person's browser ended on (localhost:1455, which
  * doesn't load there), given to fx's sign-in waiting on this machine.
  */
@@ -131,12 +131,8 @@ async function chatgptSignin(dir: string, env: Env, personId: string, code: stri
     if (!now) throw new Error("fx finished, but kept no ChatGPT sign-in: press Sign in with ChatGPT again");
     return now;
   }
-  const now = signedIn();
-  if (now) {
-    // A sign-in started before and never finished stops holding the callback's port.
-    login.end();
-    return now;
-  }
+  // Always a new sign-in, even over one kept here: fx keeps a sign-in whose renewal OpenAI refused, so one that only
+  // reads well may be dead, and signing in again is how the person mends it. The one kept stays until this one ends.
   return { loginUrl: await login.start(fx.loginArgv(await fx.ensure()), fx.loginEnv(env, dir)) };
 }
 
