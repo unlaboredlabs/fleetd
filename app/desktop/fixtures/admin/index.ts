@@ -112,6 +112,22 @@ const googleAccounts = (me: JsonObject, membersUseHubApi: boolean): JsonObject =
     },
   };
 };
+/** OpenAI's accounts, as Google's: Sam signed in with his own ChatGPT Plus, everyone else on the workspace's key
+ * while members may use it. */
+const openaiAccounts = (me: JsonObject, membersUseHubApi: boolean): JsonObject => {
+  const google = googleAccounts(me, membersUseHubApi);
+  const mine = (google["me"] as JsonObject)["subscription"] !== undefined;
+  const person = google["me"] as JsonObject;
+  return {
+    ...google,
+    provider: "openai",
+    me: mine
+      ? { ...person, subscription: { connectedAt: "2026-10-18T09:00:00.000Z", plan: "ChatGPT Plus", sealedOn: [{ machineId: "devbox", fingerprint: "5d0c2e91" }] } }
+      : person["runsOn"] && (person["runsOn"] as JsonObject)["kind"] === "refused"
+        ? { ...person, runsOn: { kind: "refused", message: "Connect your OpenAI to start this order.", fix: "Open Settings › Accounts › OpenAI." } }
+        : person,
+  };
+};
 const usageStatus: JsonObject = {
   machines: [
     {
@@ -216,7 +232,10 @@ function hub(from: Fixture, name: string, note: string, me: JsonObject, admin: b
 export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, membersUseHubApi = true): Fixture {
   f.answer("hub_info", undefined, hubInfo(me, admin));
   f.answer("claude_accounts_get", undefined, claudeAccounts(me, admin, membersUseHubApi));
+  f.answer("model_accounts_get", { provider: "openai" }, openaiAccounts(me, membersUseHubApi));
   f.answer("model_accounts_get", undefined, googleAccounts(me, membersUseHubApi));
+  // The workspace's OpenAI key, sealed on devbox and buildbox, tested this morning.
+  f.answer("openai_status", undefined, { keyIn: [], ...(admin ? { teamKey: { sealedOn, updatedAt: "2026-10-19T09:00:00.000Z", lastTest: { at: "2026-10-19T09:01:00.000Z", machineId: "devbox", ok: true } } } : {}) });
   setup(f);
   // Sam saved a 1Password service account that reads two vaults; anyone else has none yet.
   const vaults = { at: "2026-10-19T09:20:00.000Z", machineId: "devbox", ok: true, vaults: ["Agents", "Shared logins"] };

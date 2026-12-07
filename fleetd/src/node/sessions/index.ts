@@ -26,6 +26,7 @@ import { COPIED_ROLES, copyOf, dropStaged, placeRestored, stagePiece, staged } f
 import { savedRequestMissing, takeSavedRequest } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
 import * as antigravity from "../runner/antigravity.ts";
+import * as fx from "../runner/fx.ts";
 import { current as currentScope } from "../runner/scope.ts";
 import { type HostLink, LaunchError, marker, readRegistration, shutdown, startOf, type SessionCommand } from "../runner/host.ts";
 import { memoryHook, noteFile } from "../runner/host/memory.ts";
@@ -47,7 +48,7 @@ import type { NodeFrame } from "../wire.ts";
 import * as worktree from "../worktree/index.ts";
 import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
-import { accountSecrets, accountSettingsEnv, envFor, geminiVars, held, putOn, tryAccountApi } from "../actions/accounts.ts";
+import { accountSecrets, accountSettingsEnv, envFor, geminiVars, held, openaiVars, putOn, tryAccountApi } from "../actions/accounts.ts";
 import { signinDirFor } from "../actions/model_signin.ts";
 import { privateByName } from "../place/endpoint.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
@@ -361,6 +362,9 @@ export const holdHook = (fleetd: string[], home: string) => {
   const hold = quote(join(home, "update", "hold"));
   return `test -e ${hold} || exit 0; exec ${fleetd.map(quote).join(" ")} update-hold ${hold}`;
 };
+
+/** Whether a profile's model runs over ACP (Antigravity's `agy acp`, fx's `fx acp`), with no Claude transcript. */
+const overAcp = (model: string) => antigravity.agyModel(model) !== undefined || fx.fxModel(model) !== undefined;
 
 /** Which of fleetd's tools a session's agent-mcp lists; none for a plain thread. */
 const toolsRole = (role: SessionRole) => (role === "lead" || role === "assistant" ? "lead" : role === "worker" ? "worker" : undefined);
@@ -743,9 +747,12 @@ export class SessionService {
     try {
       out.push(...onepasswordFallback(this.home, row.local.onepassword as string | undefined, out));
     } catch {}
-    // The team's Gemini key, masked wherever it could show.
+    // The team's Gemini and OpenAI keys, masked wherever they could show.
     try {
       out.push(...geminiVars(this.home).filter(([n]) => n === antigravity.KEY_ENV));
+    } catch {}
+    try {
+      out.push(...openaiVars(this.home).filter(([n]) => n === fx.KEY_ENV));
     } catch {}
     return out;
   }
@@ -1447,8 +1454,8 @@ export class SessionService {
     }
     const row = this.store.session(id);
     // Handed over at a tool boundary of the running turn, claude skips the batch's calls not yet started with a person's
-    // stop in their place: claude reads a note that it was fleetd's. Antigravity's turn skips nothing.
-    const handed = mode === "boundary" && recorded.queued && antigravity.agyModel(row?.summary.model ?? "") === undefined;
+    // stop in their place: claude reads a note that it was fleetd's. Antigravity's and fx's turns skip nothing.
+    const handed = mode === "boundary" && recorded.queued && !overAcp(row?.summary.model ?? "");
     const sent = handed ? claude.handedOver(text) : text;
     const send = async () => {
       try {
@@ -1580,13 +1587,16 @@ export class SessionService {
     if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
     const row = this.#session(id);
     const env = runnerEnv(this.config);
-    // A profile on an Antigravity model runs `agy acp`; its conversation resumes from the id its host keeps.
+    // A profile on an Antigravity model runs `agy acp`, one on an OpenAI model `fx acp`; its conversation resumes from
+    // the id its host keeps.
     const agy = antigravity.agyModel(row.summary.model) !== undefined;
+    const onFx = !agy && fx.fxModel(row.summary.model) !== undefined;
+    const acp = agy || onFx;
     const tools = toolsRole(row.local.role ?? "plain");
-    const fresh = !tools || this.#freshTools(id, row, agy, current);
+    const fresh = !tools || this.#freshTools(id, row, acp, current);
     let resume = false;
     try {
-      if (!agy) resume = state.startMode(row.local, claude.configDir(env), id, existsSync);
+      if (!acp) resume = state.startMode(row.local, claude.configDir(env), id, existsSync);
     } catch (error) {
       throw new Refusal("runner_unavailable", (error as Error).message);
     }
@@ -1604,18 +1614,19 @@ export class SessionService {
     const skipped = this.#mcpSkipped.get(id);
     this.#mcpSkipped.delete(id);
     let note = [rebuilt, skipped].filter((t): t is string => !!t).join("\n\n") || undefined;
-    // Antigravity takes the system prompt in its session/new, never in a note.
-    if (this.#noPromptFile && row.local.systemPrompt && !agy) {
+    // Antigravity and fx take the system prompt in their session/new, never in a note.
+    if (this.#noPromptFile && row.local.systemPrompt && !acp) {
       delete spec.systemPrompt;
       note = note ? `${row.local.systemPrompt.trimEnd()}\n\n${note}` : row.local.systemPrompt.trimEnd();
     }
-    const file = agy ? undefined : claude.sessionFile(claude.configDir(spec.env), spec.cwd, id);
+    const file = acp ? undefined : claude.sessionFile(claude.configDir(spec.env), spec.cwd, id);
     if (file) spec.resume = existsSync(file);
     stages.done("spec");
     const mark = marker(id);
     const provider = hostedOf(row.local.hosted);
     if (agy && provider !== undefined) throw new Refusal("runner_unavailable", "Antigravity agents run on this workspace's own machines, not in hosted sandboxes yet");
-    const agent = agy ? await this.#antigravity(row, spec, mark) : undefined;
+    if (onFx && provider !== undefined) throw new Refusal("runner_unavailable", "OpenAI agents run on this workspace's own machines, not in hosted sandboxes yet");
+    const agent = agy ? await this.#antigravity(row, spec, mark) : onFx ? await this.#fx(row, spec, mark) : undefined;
     const place = pick({ sessionId: id, dir: spec.hostDir!, role: row.local.role ?? "plain", account: !!row.local.claudeAccount, ...(provider ? { hosted: provider } : {}), ...(row.local.size ? { size: row.local.size } : {}) });
     const launch = {
       fleetd: this.config.fleetd,
@@ -1746,6 +1757,84 @@ export class SessionService {
     env[claude.SESSION_MARKER] = mark;
     env[antigravity.ACP_ENV] = join(dir, "acp.json");
     return { program, args: signinDir !== undefined ? ["acp", "--gemini-dir", signinDir] : antigravity.args(auth, join(dir, "agy")), env };
+  }
+
+  /** An OpenAI session's launch: fx (installed first when the machine has none), on the bot's OPENAI_API_KEY, else the
+   * workspace's OpenAI key (`openai_key`) unless an endpoint the bot or machine set would get it, else signed in as the
+   * machine's own fx is (`fx login codex`), and the ACP spec its host drives it with (runner/host/acp.ts). A key session
+   * keeps its conversations in an fx home of its own, which says the key's endpoint. */
+  async #fx(row: SessionRow, spec: claude.SessionSpec, mark: string): Promise<{ program: string; args: string[]; env: Env }> {
+    let program: string;
+    try {
+      program = await fx.ensure();
+    } catch (error) {
+      throw new Refusal("runner_unavailable", (error as Error).message);
+    }
+    const dir = join(this.home, "sessions", row.summary.sessionId);
+    // The account the workspace chose for it (the person's own ChatGPT sign-in, or the workspace's key), unless the bot
+    // has a key of its own; none: as before, the workspace's key where this machine holds one, else the machine's fx.
+    // A key in the machine's own environment never stands in for the account the workspace chose.
+    const botKey = [...projectVars(this.home, row.summary.projectId), ...(row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [])].some(
+      ([n, v]) => n === fx.KEY_ENV && v !== "",
+    );
+    const chosen = botKey ? undefined : (row.local.modelAccount as ModelAccount | undefined);
+    if (chosen !== undefined) for (const k of [fx.KEY_ENV, fx.ENDPOINT_ENV]) delete spec.env[k];
+    let home: string | undefined;
+    if (chosen?.account.kind === "person") {
+      try {
+        home = signinDirFor(this.home, chosen.provider, chosen.account.personId);
+      } catch {
+        throw new Refusal("runner_unavailable", fx.SIGNIN_MISSING_TEXT, undefined, "auth");
+      }
+    } else if (!spec.env[fx.KEY_ENV] && !spec.env[fx.ENDPOINT_ENV]) {
+      // The workspace's key goes only to OpenAI or the endpoint its admins saved with it: never to an endpoint the bot's
+      // variables or the machine's environment set, which would hand the admins' key to a server of their choosing.
+      let team: [string, string][];
+      try {
+        team = openaiVars(this.home);
+      } catch (error) {
+        throw new Refusal("runner_unavailable", (error as Error).message);
+      }
+      if (chosen?.account.kind === "hub" && team.length === 0) {
+        throw new Refusal("runner_unavailable", fx.KEY_MISSING_TEXT, undefined, "auth");
+      }
+      for (const [k, v] of team) spec.env[k] = v;
+    }
+    const auth = fx.authOf(spec.env);
+    if (auth.kind === "key") {
+      const problem = auth.endpoint ? fx.endpointProblem(auth.endpoint) : undefined;
+      if (problem) throw new Refusal("runner_unavailable", `the OpenAI endpoint ${auth.endpoint} ${problem}`);
+      home = join(dir, "fx");
+      mkdirPrivate(home);
+      writeAtomic(join(home, fx.SETTINGS_FILE), JSON.stringify(fx.settingsFor(auth, spec.model)));
+    }
+    const acpSpec = fx.spec({
+      cwd: spec.cwd,
+      addDirs: spec.addDirs,
+      mcpConfig: readFileSync(spec.mcpConfig!, "utf8"),
+      ...(row.local.systemPrompt ? { systemPrompt: row.local.systemPrompt } : {}),
+      model: spec.model,
+      effort: spec.effort,
+      approval: spec.runtimeMode === "approval-required",
+      deny: spec.disallowedTools,
+      allow: spec.allowedTools,
+      ask: row.local.allowedOnly ? [] : claude.roleAsk(row.local.role ?? "plain", spec.runtimeMode),
+      stateFile: join(dir, "fx-session"),
+      apiKey: auth.kind === "key",
+    });
+    // fx starts a stdio MCP server only from an absolute path.
+    acpSpec.mcpServers = acpSpec.mcpServers.map((s) => {
+      const server = s as { command?: string };
+      if (typeof server.command !== "string" || isAbsolute(server.command)) return s;
+      const found = Bun.which(server.command, { PATH: spec.env.PATH ?? process.env.PATH ?? "" });
+      return found ? { ...server, command: found } : s;
+    });
+    // It holds the MCP servers' secrets, as mcp.json does.
+    writeAtomic(join(dir, "acp.json"), JSON.stringify(acpSpec));
+    const env = fx.spawnEnv(spec.env, auth, home);
+    env[claude.SESSION_MARKER] = mark;
+    env[antigravity.ACP_ENV] = join(dir, "acp.json");
+    return { program, args: fx.args(spec.model), env };
   }
 
   /** The text of the session's first run: an agent's brief. */
@@ -2169,7 +2258,20 @@ export class SessionService {
       }
     }
     this.#retries.delete(runId);
-    if (typeof outcome === "object" && "Failed" in outcome && outcome.Failed.class === "auth") {
+    const model = this.store.session(id)?.summary.model;
+    const offClaude = model !== undefined && (antigravity.agyModel(model) !== undefined || fx.fxModel(model) !== undefined);
+    if (typeof outcome === "object" && "Failed" in outcome && outcome.Failed.class === "auth" && offClaude) {
+      // Antigravity or fx refused its own sign-in or key: the machine's Claude login is fine. The turn fails in the
+      // agent's words; the agent goes once no other turn is under way, so the next one starts on the account as it is
+      // then (a key saved again, a sign-in renewed), and a message already sent fails in the same words, not lost.
+      const others = this.store.runs(id).some((r) => r.id !== runId && isActive(r.status));
+      if (!others) {
+        // Closed between turns: a message sent while it exits waits for the next start rather than end with it.
+        live.closing = true;
+        live.between = true;
+        live.link.send(shutdown(REAP_GRACE_MS));
+      }
+    } else if (typeof outcome === "object" && "Failed" in outcome && outcome.Failed.class === "auth") {
       this.#healthChanged((h) => h.authFailed(outcome.Failed.message, Date.now(), this.#loginKey()));
       this.#scheduleLoginCheck(true);
       // Claude refused the sign-in it was started with: this claude goes, so the next turn's start reads the session's
@@ -2269,7 +2371,7 @@ export class SessionService {
     const row = this.store.session(id);
     if (!row) throw notFound(`no session ${id} on this machine`);
     if (!COPIED_ROLES.includes(row.local.role ?? "plain")) throw invalid(`session ${id} is no lead's: only a lead's session is copied`);
-    if (antigravity.agyModel(row.summary.model) !== undefined) throw notFound(`session ${id} runs on Antigravity, which keeps no Claude transcript`);
+    if (overAcp(row.summary.model)) throw notFound(`session ${id} runs on ${fx.fxModel(row.summary.model) !== undefined ? "OpenAI" : "Antigravity"}, which keeps no Claude transcript`);
     const held = typeof offset === "number" && typeof sha256 === "string" ? { offset, sha256 } : undefined;
     const copy = copyOf(
       {
@@ -2290,7 +2392,7 @@ export class SessionService {
   #scrubTranscript(id: string, filled: [string, string][]): void {
     try {
       const row = this.store.session(id);
-      if (!row || row.local.hosted || antigravity.agyModel(row.summary.model) !== undefined) return;
+      if (!row || row.local.hosted || overAcp(row.summary.model)) return;
       const file = claude.sessionFile(row.local.configDir, row.local.cwd, id);
       if (file) scrubTranscript(file, this.#secrets(row), filled);
     } catch (error) {

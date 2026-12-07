@@ -11,12 +11,14 @@ import type { Effort, ReviewLevel, SecondOpinion } from "../../shared/contracts.
 /** What the pick reads of each profile. */
 export type ProfileLike = { name: string; model: string; effort?: Effort; default: boolean; refused?: string };
 
-export type Family = "anthropic" | "google";
+export type Family = "anthropic" | "google" | "openai";
 
-/** The model family: Gemini (Antigravity's own, or one it names), else Claude (one Antigravity runs is still Claude). */
+/** The model family: Gemini (Antigravity's own, or one it names), OpenAI's (fx's), else Claude (one Antigravity runs
+ * is still Claude). */
 export function familyOf(model: string): Family {
   const m = model.toLowerCase();
   if (m.includes("claude")) return "anthropic";
+  if (/^(gpt-|openai\/)/u.test(m)) return "openai";
   return /^(gemini-|antigravity\/)/u.test(m) || m.includes("gemini") ? "google" : "anthropic";
 }
 
@@ -32,6 +34,12 @@ export const STRONGEST: readonly string[] = [
   "gemini-4-neon",
   "gemini-4-argon",
   "gemini-4-hydrogen",
+  "gpt-6.2-sol",
+  "gpt-6.2-astra",
+  "gpt-6.1-sol",
+  "gpt-6.1-terra",
+  "gpt-6-sol",
+  "gpt-6-astra",
 ];
 
 /** A fast, small tier: never fleetd's own pick. */
@@ -39,7 +47,7 @@ const SMALL = /(^|[-/.])(flash|haiku|lite|mini|nano)([-.]|$)/u;
 
 const EFFORT_RANK: Record<string, number> = { max: 0, xhigh: 1, high: 2, medium: 3, low: 4 };
 
-const bare = (model: string) => model.replace(/^antigravity\//u, "");
+const bare = (model: string) => model.replace(/^(antigravity|openai)\//u, "");
 
 /** Lower is stronger: listed models in fleetd's order, then unlisted ones, small tiers last. */
 function rank(p: ProfileLike): [number, number, number] {
@@ -67,6 +75,8 @@ export function autoPick(profiles: ProfileLike[]): ProfileLike | undefined {
   return choices(profiles).find((p) => !SMALL.test(bare(p.model)));
 }
 
+const FAMILY_NAME: Record<Family, string> = { anthropic: "Anthropic", google: "Google", openai: "OpenAI" };
+
 /** The line when no profile can give a second opinion. */
 export const NO_SECOND = "No profile on another provider, so risky PRs get no second opinion.";
 
@@ -78,7 +88,7 @@ export function secondOpinion(profiles: ProfileLike[], picked: string | undefine
   const auto = autoPick(profiles);
   if (auto === undefined) return { picked: false, line: NO_SECOND };
   const gone = picked === undefined ? "" : `Your pick ${picked} can't be used now, so `;
-  const family = familyOf(auto.model) === "google" ? "Google" : "Anthropic";
+  const family = FAMILY_NAME[familyOf(auto.model)];
   return {
     profile: auto.name,
     picked: false,

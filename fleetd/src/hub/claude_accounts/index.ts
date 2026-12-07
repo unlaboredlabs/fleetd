@@ -6,6 +6,7 @@
 // (`Setup.runsOn`), sends the account in the launch and records it per thread (`thread_accounts`).
 import type {
   GeminiKey,
+  OpenaiKey,
   ClaudeAccount,
   ClaudeChoice,
   ClaudeHubApi,
@@ -33,8 +34,9 @@ export {
 } from "./setup.ts";
 
 const HUB = "hub";
-/** The team's Gemini key's row: no person id looks like it. */
+/** The team's Gemini key's row, and the workspace's OpenAI key's: no person id looks like them. */
 const GEMINI = "gemini";
+const OPENAI = "openai";
 /** What each account keeps of the machines: where it is held, and its last Test. */
 type Held = { sealedOn: ClaudeSealedOn[]; lastTest?: ClaudeTest | null };
 const MEMBERS_USE_HUB_API = "members_use_hub_api";
@@ -81,6 +83,10 @@ export class ClaudeAccountStore {
   geminiKey = () => this.get<GeminiKey>(GEMINI);
   putGeminiKey = (key: GeminiKey) => this.put(GEMINI, key);
   removeGeminiKey = () => this.remove(GEMINI);
+  /** The workspace's OpenAI API key (openai_key_set): kept as the Gemini key is, never the key, only where it is. */
+  openaiKey = () => this.get<OpenaiKey>(OPENAI);
+  putOpenaiKey = (key: OpenaiKey) => this.put(OPENAI, key);
+  removeOpenaiKey = () => this.remove(OPENAI);
   removeHubApi = () => this.remove(HUB);
   subscription = (person: string) => this.get<ClaudeSubscription>(person);
   putSubscription = (person: string, s: ClaudeSubscription) => this.put(person, s);
@@ -89,8 +95,8 @@ export class ClaudeAccountStore {
   /** Every connected subscription, by person. */
   subscriptions(): Map<string, ClaudeSubscription> {
     const rows = this.db.conn
-      .query<{ account: string; data: string }, [string, string]>("SELECT account, data FROM claude_accounts WHERE account NOT IN (?, ?)")
-      .all(HUB, GEMINI);
+      .query<{ account: string; data: string }, [string, string, string]>("SELECT account, data FROM claude_accounts WHERE account NOT IN (?, ?, ?)")
+      .all(HUB, GEMINI, OPENAI);
     const out = new Map<string, ClaudeSubscription>();
     for (const r of rows.sort((a, b) => (a.account < b.account ? -1 : 1))) {
       const s = parse<ClaudeSubscription>(r.data);

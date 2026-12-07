@@ -6,7 +6,7 @@
 // and the hub relays that box to it as a save would, with the key's endpoint. The hub passes the box through once and
 // keeps only the fingerprint, never the value. The agents' Mac runs no agents and never gets one.
 import type { ClaudeAccount, ClaudeSealedOn } from "../../shared/contracts.ts";
-import { CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_MODEL_ACCOUNTS, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
+import { CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_MODEL_ACCOUNTS, CAP_OPENAI_KEY, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { link } from "../link/index.ts";
@@ -90,6 +90,7 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
   }
   // Each person's own sign-in to a provider beside Claude (model_accounts), kept in a folder of theirs on each node.
   for (const provider of PROVIDERS) {
+    if (!provider.spreads) continue;
     const models = new ModelAccountStore(hub.db, provider);
     for (const [personId, sub] of models.subscriptions()) {
       const call = { provider: provider.name, personId };
@@ -107,6 +108,23 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
         },
       });
     }
+  }
+  const openai = s.openaiKey();
+  if (openai) {
+    const { endpoint } = openai;
+    out.push({
+      what: "the workspace's OpenAI key",
+      on: openai.sealedOn,
+      takes: CAP_OPENAI_KEY,
+      seals: CAP_SECRET_RESEAL,
+      reseal: (to) => ({ op: "openai_key_reseal", to }),
+      put: (sealed) => ({ op: "openai_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
+      record: (m, fp) => {
+        const now = s.openaiKey();
+        const on = now && holding(now.sealedOn, m, fp);
+        if (now && on) s.putOpenaiKey({ ...now, sealedOn: on });
+      },
+    });
   }
   for (const { person_id: personId } of hub.db.conn.query<{ person_id: string }, []>("SELECT person_id FROM onepassword_tokens").all()) {
     const t = token(hub.db, personId);

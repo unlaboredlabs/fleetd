@@ -100,7 +100,7 @@ export type Driver = {
   stderrTail(): string;
   exited(exit: ExitInfo, now: Now): RunnerEvent[];
 };
-type Out = { events: RunnerEvent[]; replies: unknown[] };
+type Out = { events: RunnerEvent[]; replies: unknown[]; close?: true };
 
 /** Claude's mapper as a Driver. */
 export function claudeDriver(mapper: StreamMapper): Driver {
@@ -235,6 +235,7 @@ class Live {
     let wrote = true;
     for (const reply of out.replies) wrote = this.#write(reply) && wrote;
     this.#push(out.events);
+    if (out.close) this.#endInput();
     return wrote;
   }
 
@@ -266,6 +267,16 @@ class Live {
     this.#queue = [];
     this.#pendingDelta = undefined;
     this.#shutdown(0);
+  }
+
+  /** The agent can take no turn: its input closes, and the ladder ends it if it doesn't exit. Unlike a shutdown, a run
+   * still open fails with the agent's words at the exit, not as one somebody stopped. */
+  #endInput(): void {
+    if (this.#phase !== "running") return;
+    this.#stdinOpen = false;
+    this.child.stdin!.end();
+    this.#phase = "closing";
+    this.#timer = setTimeout(() => this.#escalate(), TERM_GRACE_MS);
   }
 
   #shutdown(grace: number): void {

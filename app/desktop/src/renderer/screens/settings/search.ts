@@ -117,6 +117,12 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
     tab: "accounts",
     keywords: ["google", "antigravity", "gemini", "subscription", "account", "in use", "runs on", "workspace api", "api key", "switch", "sign in", "connect", "plan"],
   },
+  {
+    key: "model.openai",
+    label: "OpenAI",
+    tab: "accounts",
+    keywords: ["openai", "chatgpt", "gpt", "fx", "subscription", "account", "in use", "runs on", "workspace api", "api key", "switch", "sign in", "connect", "plan"],
+  },
   { key: "github", label: "GitHub", tab: "accounts", keywords: ["github", "git", "pull request", "pr", "account", "sign in", "connect"] },
   { key: "github.account", label: "Your GitHub", tab: "accounts", keywords: ["github", "connect", "pr", "pull request", "sign in", "token"] },
   { key: "onepassword", label: "1Password", tab: "accounts", keywords: ["1password", "one password", "password", "logins", "sign in", "vault", "fill", "credentials"] },
@@ -173,6 +179,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   page("hub.machines", ["machine", "computer", "box", "repair", "remove", "devices"]),
   page("hub.providers", ["providers", "models", "model", "anthropic", "claude", "google", "gemini", "antigravity", "sign in", "api key", "key", "subscription", "connect"]),
   { key: "hub.providers.google", label: "Google", tab: "hub.providers", keywords: ["google", "gemini", "antigravity", "sign in with google", "gemini key", "gemini api key", "GEMINI_API_KEY", "models"] },
+  { key: "hub.providers.openai", label: "OpenAI", tab: "hub.providers", keywords: ["openai", "gpt", "chatgpt", "fx", "openai key", "openai api key", "OPENAI_API_KEY", "models"] },
   // The task profiles, each under its provider: Every project › Agents' once, whose links land here (route.ts).
   { key: "hub.profiles", label: "Profiles", tab: "hub.providers", keywords: ["task profiles", "profile", "add profile", "new profile", "model", "effort", "reasoning", "fast mode"] },
   page("hub.billing", ["billing", "payment", "pay", "stripe", "invoice", "card", "subscription"]),

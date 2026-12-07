@@ -43,6 +43,11 @@ export type SetupWords = {
   subscribe: string;
   /** Where they do it: "Settings › Accounts › Claude". */
   place: string;
+  /** How a person's own sign-in gets onto one machine, for a provider whose sign-ins are made on each machine for
+   * itself rather than spread (OpenAI's). */
+  signInOn?: (machine: string) => string;
+  /** For the same provider: a sign-in of that machine's refused, how the person makes it again there. */
+  signInAgainOn?: (machine: string) => string;
 };
 
 export const CLAUDE_WORDS: SetupWords = {
@@ -63,6 +68,17 @@ export const GOOGLE_WORDS: SetupWords = {
   refusal: "Connect your Google Antigravity to start this order.",
   subscribe: "sign in with Google in Settings › Accounts › Google Antigravity",
   place: "Settings › Accounts › Google Antigravity",
+};
+
+export const OPENAI_WORDS: SetupWords = {
+  account: (a) => (a.kind === "hub" ? "The workspace's OpenAI key" : "The ChatGPT sign-in this runs on"),
+  connect: (a) =>
+    a.kind === "hub" ? "Save the workspace's OpenAI key on the Workspace pages of the app's Settings" : "Sign in with ChatGPT in Settings › Accounts › OpenAI",
+  refusal: "Connect your OpenAI to start this order.",
+  subscribe: "sign in with ChatGPT in Settings › Accounts › OpenAI",
+  place: "Settings › Accounts › OpenAI",
+  signInOn: (machine) => `Sign in with ChatGPT on ${machine} too: in Settings › Accounts › OpenAI, pick Sign in on ${machine}, while ${machine} is online.`,
+  signInAgainOn: (machine) => `This ran on ${machine}, so pick Sign in on ${machine} there.`,
 };
 
 /** A thread's account as thread_accounts and usage key it: Claude's `hub` or person id as they were, another
@@ -128,7 +144,11 @@ export class Setup {
     if (first) {
       const [place, when] =
         machine !== undefined ? [`on ${machine}`, `while ${machine} is online`] : ["on any machine", "while the machines are online"];
-      return { kind: "refused", message: `${this.words.account(first.account)} isn't ${place}.`, fix: `${this.words.connect(first.account)} again ${when}.` };
+      const fix =
+        machine !== undefined && first.account.kind === "person" && this.words.signInOn !== undefined
+          ? this.words.signInOn(machine)
+          : `${this.words.connect(first.account)} again ${when}.`;
+      return { kind: "refused", message: `${this.words.account(first.account)} isn't ${place}.`, fix };
     }
     // Only members' subscriptions are set up: projects' leads keep the machines' own login.
     if ("hub" in whose) return { kind: "machine_login" };

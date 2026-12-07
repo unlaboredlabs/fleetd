@@ -277,8 +277,11 @@ export interface ReorderOptions<K extends string> {
    * that wobbles is still a click), and inside the list it goes back to its place.
    */
   readonly fixed?: boolean | undefined;
-  /** How far out a row may go (top and bottom, on screen): past them it is away, and let go there it goes back. */
-  readonly within?: (() => readonly [number, number]) | undefined;
+  /**
+   * How far out a row may go (top and bottom, on screen): past them it is away, and let go there it goes back. Undefined
+   * for a row that may go anywhere.
+   */
+  readonly within?: ((key: K) => readonly [number, number] | undefined) | undefined;
   /**
    * A fixed list's lifted row may be let go on something inside the list (the sidebar's sections): `over` names what
    * the pointer at `at` (on screen) is on, null for nothing, and `drop` takes the row there.
@@ -562,7 +565,7 @@ export function useReorder<K extends string>(options: ReorderOptions<K>): Reorde
       const own = p.cells[p.from];
       // Past the list's top or bottom (as it is scrolled now), a row that may leave rides the pointer out, and the
       // others close up behind it.
-      const within = latest.current.within?.();
+      const within = latest.current.within?.(key);
       const away = within !== undefined && (p.y < within[0] || p.y > within[1]);
       const leaving: Way | null =
         latest.current.out === undefined || away ? null : p.y < p.edges[0] - scrolled ? "up" : p.y > p.edges[1] - scrolled ? "down" : null;

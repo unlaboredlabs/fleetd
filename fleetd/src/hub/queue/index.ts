@@ -4,7 +4,7 @@
 import type { HubEvent, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
-import { runnerFix, threadOnAntigravity } from "../executor/sessions.ts";
+import { runnerFix, threadOffClaude } from "../executor/sessions.ts";
 import { runnerProblem } from "../link/server.ts";
 import { events, type NewEvent } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
@@ -452,13 +452,13 @@ export function runnerRefusal(m: string, info: { login?: string; problem?: strin
  * The queue's writer over the hub's executor (queue/ports.rs `impl ThreadWriter for Executors`): a machine takes
  * writes once it is ready (live, and announced online), a linked one whose runner can't run refuses in the runner's
  * words, and a send goes through the executor's `sendWith`. Until the executor has `sendWith`, no machine reads as
- * ready, so every write waits in the queue and none is dropped as refused. A thread on Antigravity runs on its own
+ * ready, so every write waits in the queue and none is dropped as refused. A thread on Antigravity or OpenAI runs on its own
  * sign-in, never claude: it takes writes once the machine is live, whatever the machine's Claude login says.
  */
 export function executorWriter(hub: Hub): ThreadWriter {
   const ex = () => executors(hub);
   const send = () => (ex() as unknown as ExecutorSend).sendWith;
-  const agy = (m: string, threadId: string | undefined) => threadId !== undefined && threadOnAntigravity(hub, { machineId: m, threadId });
+  const agy = (m: string, threadId: string | undefined) => threadId !== undefined && threadOffClaude(hub, { machineId: m, threadId });
   return {
     isConnected: (m, threadId) => send() !== undefined && (agy(m, threadId) || ex().isReady(m)) && ex().isConnected(m),
     awaitLive: (m, signal, threadId) =>

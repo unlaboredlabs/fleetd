@@ -1,0 +1,162 @@
+// A stand-in for `fx acp`: just enough of fx.sh's ACP server for the runner's tests, with no OpenAI behind it. Every
+// request it gets goes to $FX_LOG, one JSON line each. Its shapes are the real fx 0.0.18's, as seen on the devbox. A
+// prompt's text picks what the turn does: `hang` waits for session/cancel, `until <file>` for the file; `cmd <command>` runs a shell command after
+// asking permission (`fail <command>` exits 2), `mcp <server> <tool> [arguments as JSON]` calls an MCP tool, `write <path>` writes a file;
+// `badkey` and `quota` end as fx ends a key OpenAI refuses and an account out of credit; `limit` tries again and
+// again on a plan's limit, as fx does, until it is cancelled; anything else thinks, streams "hello" and ends. A prompt
+// while one runs is refused, as fx refuses. `initialize` refuses as fx does without a ChatGPT sign-in when
+// $FX_SIGNED_OUT is set, and as it does when renewing its sign-in was refused when $FX_RENEW_REFUSED is. `login`
+// prints the sign-in page and waits.
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+
+if (process.argv[2] === "--version") {
+  process.stdout.write("0.0.18\n");
+  process.exit(0);
+}
+// `fx login codex`: prints its page, as fx does even over a sign-in it holds, and waits for the browser's callback.
+if (process.argv[2] === "login") {
+  process.stdout.write("Open this URL to sign in with Codex:\nhttps://auth.openai.com/oauth/authorize?response_type=code&state=s\n\nWaiting for browser authorization...\n");
+  setInterval(() => {}, 60_000);
+  await new Promise(() => {});
+}
+// What it was started with, for the node's launch test: $FX_START gets its argv and environment.
+if (process.env.FX_START) writeFileSync(process.env.FX_START, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));
+
+const log = process.env.FX_LOG;
+const write = (m: unknown) => process.stdout.write(`${JSON.stringify(m)}\n`);
+const update = (sessionId: string, u: Record<string, unknown>) => write({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: u } });
+const reply = (id: unknown, result: unknown) => write({ jsonrpc: "2.0", id, result });
+const refuse = (id: unknown, code: number, message: string) => write({ jsonrpc: "2.0", id, error: { code, message } });
+
+const CONFIG = [
+  { id: "model", category: "model", type: "select", currentValue: "gpt-6.2-sol", options: [{ value: "gpt-6.2-sol" }, { value: "gpt-6-luna" }] },
+  { id: "effort", category: "thought_level", type: "select", currentValue: "medium", options: [{ value: "low" }, { value: "medium" }, { value: "high" }, { value: "xhigh" }] },
+];
+let running = false;
+let cancelled: (() => void) | undefined;
+const answers = new Map<string, (optionId: string) => void>();
+let asked = 0;
+
+const recovery = (sessionId: string, attempt: number) =>
+  update(sessionId, {
+    sessionUpdate: "session_info_update",
+    _meta: { fx: { modelResponseRecovery: { state: "retrying", attempt, cause: "rate_limited", message: "You've hit your usage limit. Upgrade to Pro or try again later." } } },
+  });
+
+async function prompt(id: unknown, sessionId: string, text: string): Promise<void> {
+  if (text === "hang" || text === "limit") {
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working" } });
+    let attempt = 0;
+    const timer = text === "limit" ? setInterval(() => recovery(sessionId, ++attempt), 5) : undefined;
+    await new Promise<void>((resolve) => (cancelled = resolve));
+    clearInterval(timer);
+    cancelled = undefined;
+    return void reply(id, { stopReason: "cancelled" });
+  }
+  if (text === "brief") {
+    // An API key's rate limit, past the tries a ChatGPT plan's limit gets, that passes: fx's request then goes through.
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      update(sessionId, {
+        sessionUpdate: "session_info_update",
+        _meta: { fx: { modelResponseRecovery: { state: "retrying", attempt, cause: "rate_limited", message: "Rate limit reached for gpt-6-luna on tokens per min · HTTP 429" } } },
+      });
+      await Bun.sleep(5);
+    }
+    update(sessionId, { sessionUpdate: "session_info_update", _meta: { fx: { modelResponseRecovery: null } } });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "through" } });
+    return void reply(id, { stopReason: "end_turn" });
+  }
+  if (text.startsWith("until ")) {
+    // Runs until the file it names exists, then ends as any turn does.
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working" } });
+    while (!existsSync(text.slice(6))) await Bun.sleep(5);
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: " done" } });
+    return void reply(id, { stopReason: "end_turn" });
+  }
+  if (text === "badkey") {
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "configured provider authentication failed · HTTP 401" } });
+    return void reply(id, { stopReason: "refused" });
+  }
+  if (text === "quota") {
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "HTTP 429 · insufficient_quota: You exceeded your current quota, please check your plan and billing details." } });
+    return void reply(id, { stopReason: "refused" });
+  }
+  const [verb, ...rest] = text.split(" ");
+  if (verb === "cmd" || verb === "fail" || verb === "mcp" || verb === "write") {
+    const arg = rest.join(" ");
+    const call =
+      verb === "mcp"
+        ? { toolCallId: "call-1", name: `mcp_${rest[0]}_${rest[1]}`, kind: "other", title: `${rest[0]}.${rest[1]}`, rawInput: JSON.parse(rest.slice(2).join(" ") || "{}"), _meta: { fx: { toolCall: { mcp: { server: rest[0], tool: rest[1] } } } } }
+        : verb === "write"
+          ? { toolCallId: "call-1", name: "write_file", kind: "edit", title: `Write ${arg}`, rawInput: { path: arg, content: "x" } }
+          : { toolCallId: "call-1", name: "shell", kind: "execute", title: arg, rawInput: { command: arg } };
+    update(sessionId, { sessionUpdate: "tool_call", status: "pending", ...call });
+    const rpc = `perm-${++asked}`;
+    // fx's permission request carries no `_meta`.
+    const { _meta, ...asking } = call as typeof call & { _meta?: unknown };
+    write({ jsonrpc: "2.0", id: rpc, method: "session/request_permission", params: { sessionId, toolCall: asking, options: [{ optionId: "allow_once", kind: "allow_once" }, { optionId: "allow_always", kind: "allow_always" }, { optionId: "reject_once", kind: "reject_once" }] } });
+    const chosen = await new Promise<string>((resolve) => answers.set(rpc, resolve));
+    if (chosen === "cancelled") return void reply(id, { stopReason: "cancelled" });
+    if (chosen !== "reject_once") {
+      const exit = verb === "fail" ? 2 : 0;
+      const result = call.kind === "execute" ? { command_result: { exit_code: exit, signal: null, timed_out: false } } : {};
+      update(sessionId, { sessionUpdate: "tool_call_update", status: exit === 0 ? "completed" : "failed", ...call, ...result, content: [{ type: "content", content: { type: "text", text: "ran" } }] });
+    } else update(sessionId, { sessionUpdate: "tool_call_update", status: "failed", ...call });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chosen } });
+    return void reply(id, { stopReason: "end_turn" });
+  }
+  update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking it over" } });
+  update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hel" } });
+  update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "lo" } });
+  reply(id, { stopReason: "end_turn", usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 0, reasoningTokens: 1 } });
+}
+
+let buf = "";
+process.stdin.on("data", (chunk: Buffer) => {
+  buf += chunk.toString();
+  let nl: number;
+  while ((nl = buf.indexOf("\n")) >= 0) {
+    const line = buf.slice(0, nl);
+    buf = buf.slice(nl + 1);
+    if (!line.trim()) continue;
+    if (log) appendFileSync(log, `${line}\n`);
+    const m = JSON.parse(line);
+    const p = m.params ?? {};
+    if (m.method === undefined) {
+      answers.get(m.id)?.(m.result?.outcome?.optionId ?? m.result?.outcome?.outcome);
+      continue;
+    }
+    switch (m.method) {
+      case "initialize":
+        if (process.env.FX_RENEW_REFUSED) refuse(m.id, -32600, "Credential refresh is temporarily unavailable. Retry shortly.");
+        else if (process.env.FX_SIGNED_OUT) refuse(m.id, -32600, "fx needs a Codex subscription login for this model. Run fx login codex.");
+        else reply(m.id, { protocolVersion: 1, agentInfo: { name: "fx", version: "0.0.18" }, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } });
+        break;
+      case "session/new":
+        reply(m.id, { sessionId: "fx-1", configOptions: CONFIG });
+        break;
+      case "session/resume":
+        if (p.sessionId === "fx-1") reply(m.id, { configOptions: CONFIG });
+        else refuse(m.id, -32602, "session not found");
+        break;
+      case "session/set_config_option":
+        if (!CONFIG.some((c) => c.id === p.configId)) refuse(m.id, -32602, `unknown config option ${p.configId}`);
+        else reply(m.id, { configOptions: CONFIG });
+        break;
+      case "session/prompt":
+        if (running) {
+          refuse(m.id, -32600, "Prompt already in progress");
+          break;
+        }
+        running = true;
+        void prompt(m.id, p.sessionId, p.prompt?.[0]?.text ?? "").finally(() => (running = false));
+        break;
+      case "session/cancel":
+        cancelled?.();
+        break;
+      default:
+        if (m.id !== undefined) refuse(m.id, -32601, `no ${m.method}`);
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));

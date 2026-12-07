@@ -19,7 +19,7 @@ export interface Kept {
   /** Start was pressed and Stripe's checkout opened: back with `?billing=paid`, the bot starts by itself. */
   readonly starting?: true;
   /** The model's provider picked on Get started; none: the one already connected. */
-  readonly model?: "claude" | "google";
+  readonly model?: "claude" | "google" | "openai";
   /** The model step opened again with Change. */
   readonly modelOpen?: true;
   /** The cloud's model sign-in left until after Start's checkout. */
@@ -40,7 +40,7 @@ export const readKept = (hub: string): Kept => {
       ...(own === true ? { own } : {}),
       ...(typeof plan === "string" && plan.length <= 32 ? { plan } : {}),
       ...(starting === true ? { starting } : {}),
-      ...(model === "claude" || model === "google" ? { model } : {}),
+      ...(model === "claude" || model === "google" || model === "openai" ? { model } : {}),
       ...(modelOpen === true ? { modelOpen } : {}),
       ...(modelLater === true ? { modelLater } : {}),
     };

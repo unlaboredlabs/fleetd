@@ -26,7 +26,7 @@ export const HUB_PAGES = {
 } as const;
 
 /** The rows of Accounts. */
-export const ACCOUNT_ROWS = ["Claude", "Google Antigravity", "GitHub", "1Password"] as const;
+export const ACCOUNT_ROWS = ["Claude", "Google Antigravity", "OpenAI", "GitHub", "1Password"] as const;
 
 /** The admins' group of Settings as a hub's people see it: Workspace, self-hosted or on the cloud (fleetd's
  * shared/settings_path.ts says the same). `cloud` stays for the callers that once told the two apart. */

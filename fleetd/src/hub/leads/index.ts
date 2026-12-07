@@ -7,7 +7,7 @@ import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { chat } from "../chat/index.ts";
 import { leadMoved } from "../claude_accounts/index.ts";
-import { threadOnAntigravity } from "../executor/sessions.ts";
+import { threadOffClaude } from "../executor/sessions.ts";
 import { Memory, youForLead } from "../memory/index.ts";
 import { connectedLine, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
 import { leadPeople } from "../people/store.ts";
@@ -261,9 +261,9 @@ export class Leads {
     const lead = this.records.leadGet(r);
     if (!lead) return false;
     const failed = store(this.hub).threadGet({ machineId: r.machineId, threadId: lead.threadId })?.thread.status === "failed";
-    // A lead on Antigravity runs on Google's accounts, which Claude's changes don't move.
+    // A lead on Antigravity or OpenAI runs on that provider's accounts, which Claude's changes don't move.
     const thread = { machineId: r.machineId, threadId: lead.threadId };
-    return (failed || this.idle(r) !== undefined) && !threadOnAntigravity(this.hub, thread) && leadMoved(this.hub.db, r, lead.threadId);
+    return (failed || this.idle(r) !== undefined) && !threadOffClaude(this.hub, thread) && leadMoved(this.hub.db, r, lead.threadId);
   }
 
   /**

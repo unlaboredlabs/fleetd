@@ -25,9 +25,10 @@ const claudeDone = { at: "done", what: "Subscription" } as const;
 const googleOpen = { at: "open", laterOk: true } as const;
 /** Self-hosted: Google's sign-in on the workspace's own machine. */
 const googleSignIn = { at: "open", signIn: { machine: "devbox", login: "start" } } as const;
+const openaiSignIn = { at: "open", signIn: { machine: "devbox", login: "start" } } as const;
 /** The model step, nothing connected yet on the cloud: Claude shown first. */
-const model = { picked: "claude", claude: claudeOpen, google: googleOpen } as const;
-const modelDone = { picked: "claude", claude: claudeDone, google: googleOpen } as const;
+const model = { picked: "claude", claude: claudeOpen, google: googleOpen, openai: googleOpen } as const;
+const modelDone = { picked: "claude", claude: claudeDone, google: googleOpen, openai: googleOpen } as const;
 const PLANS = [
   { key: "solo", name: "Solo", priceCents: 2000, creditsCents: 3000, agentsAtOnce: 25 },
   { key: "team", name: "Team", priceCents: 5000, creditsCents: 7500, agentsAtOnce: 100 },
@@ -51,8 +52,8 @@ export const SAMPLES = {
   "repo-truncated": { ...owner, repo: { ...pick, truncated: true }, model, run: buy },
   "repo-none": { ...owner, repo: { at: "pick", repos: [], query: "", none: true }, model, run: buy },
   // Self-hosted: the machine's checkouts and gh's list; with gh logged out, only the machine's.
-  "self-repo": { ...self, repo: { ...pick, local: true }, model: { picked: "claude", claude: { at: "done", what: "Logged in on devbox" }, google: googleSignIn }, run: machine },
-  "self-repo-no-github": { ...self, repo: { ...pick, repos: REPOS.slice(0, 2), local: true, noGithub: true }, model: { picked: "claude", claude: { at: "done", what: "Logged in on devbox" }, google: googleSignIn }, run: machine },
+  "self-repo": { ...self, repo: { ...pick, local: true }, model: { picked: "claude", claude: { at: "done", what: "Logged in on devbox" }, google: googleSignIn, openai: openaiSignIn }, run: machine },
+  "self-repo-no-github": { ...self, repo: { ...pick, repos: REPOS.slice(0, 2), local: true, noGithub: true }, model: { picked: "claude", claude: { at: "done", what: "Logged in on devbox" }, google: googleSignIn, openai: openaiSignIn }, run: machine },
   // 2. A model: Claude and Antigravity side by side. Claude: a subscription's token (or the workspace's API key).
   model: { ...owner, repo: picked, model, run: buy },
   "model-claude-testing": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, token: { busy: true, testing: true } } }, run: buy },
@@ -68,10 +69,14 @@ export const SAMPLES = {
   "model-google-testing": { ...owner, repo: picked, model: { ...model, picked: "google", google: { ...googleOpen, key: { busy: true, testing: true } } }, run: buy },
   "model-google-refused": { ...owner, repo: picked, model: { ...model, picked: "google", google: { ...googleOpen, key: { error: "Google refused the key (HTTP 400): API key not valid. Please pass a valid API key." } } }, run: buy },
   // Self-hosted: Google's sign-in on the workspace's machine, then the code its page shows.
-  "self-model-google": { ...self, repo: picked, model: { picked: "google", claude: { at: "login", machine: "devbox", login: "start" }, google: googleSignIn }, run: machine },
-  "self-model-google-code": { ...self, repo: picked, model: { picked: "google", claude: { at: "login", machine: "devbox", login: "start" }, google: { at: "open", signIn: { machine: "devbox", login: "code", url: "https://accounts.google.com/o/oauth2/auth" } } }, run: machine },
+  "model-openai": { ...owner, repo: picked, model: { ...model, picked: "openai" }, run: buy },
+  "self-model-openai": { ...self, repo: picked, model: { picked: "openai", claude: { at: "login", machine: "devbox", login: "start" }, google: googleSignIn, openai: openaiSignIn }, run: machine },
+  "self-model-openai-code": { ...self, repo: picked, model: { picked: "openai", claude: { at: "login", machine: "devbox", login: "start" }, google: googleSignIn, openai: { at: "open", signIn: { machine: "devbox", login: "code", url: "https://auth.openai.com/oauth/authorize" } } }, run: machine },
+  "self-model-openai-done": { ...self, repo: picked, model: { picked: "openai", open: true, claude: { at: "login", machine: "devbox", login: "start" }, google: googleSignIn, openai: { at: "done", what: "Your ChatGPT Plus" } }, run: machine },
+  "self-model-google": { ...self, repo: picked, model: { picked: "google", claude: { at: "login", machine: "devbox", login: "start" }, google: googleSignIn, openai: openaiSignIn }, run: machine },
+  "self-model-google-code": { ...self, repo: picked, model: { picked: "google", claude: { at: "login", machine: "devbox", login: "start" }, google: { at: "open", signIn: { machine: "devbox", login: "code", url: "https://accounts.google.com/o/oauth2/auth" } }, openai: openaiSignIn }, run: machine },
   // Already signed in on the machine: the step opened again shows it, and Use takes it.
-  "self-model-connected": { ...self, repo: picked, model: { picked: "google", open: true, claude: { at: "done", what: "Logged in on devbox" }, google: { at: "done", what: "Signed in on devbox" } }, run: machine },
+  "self-model-connected": { ...self, repo: picked, model: { picked: "google", open: true, claude: { at: "done", what: "Logged in on devbox" }, google: { at: "done", what: "Signed in on devbox" }, openai: openaiSignIn }, run: machine },
   // 3. Start: what happens, who merges, fleetd's computers' plans (Solo picked), and Subscribe and start.
   start: { ...ready, run: buy },
   "start-without-repo": { ...ready, repo: { at: "picked", repo: null }, run: buy },
@@ -97,7 +102,7 @@ export const SAMPLES = {
   "start-own-ready": { ...ready, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },
   "start-own-offline": { ...ready, run: { at: "own", computer: { at: "offline", machine: "devbox" }, fleetd: true } },
   // Self-hosted: the workspace's own machine, the lead on Antigravity.
-  "self-start": { ...self, repo: picked, model: { picked: "google", claude: { at: "login", machine: "devbox", login: "start" }, google: { at: "done", what: "Signed in on devbox" } }, run: machine },
+  "self-start": { ...self, repo: picked, model: { picked: "google", claude: { at: "login", machine: "devbox", login: "start" }, google: { at: "done", what: "Signed in on devbox" }, openai: openaiSignIn }, run: machine },
   // A teammate who joined inkwell: the team's bots, then their own GitHub.
   teammate: {
     who: "teammate",

@@ -48,6 +48,9 @@ export function SignInForm(props: {
   /** Whose account to sign in with: `the Claude account lab should use`. */
   account: string;
   code: string;
+  /** What the person pastes, when not the code the page shows (ChatGPT's: the address the page ends on). */
+  codeLabel?: string;
+  placeholder?: string;
   onCode: (code: string) => void;
   finishing: boolean;
   live: boolean;
@@ -80,8 +83,8 @@ export function SignInForm(props: {
           {copied ? "Copied" : "Copy"}
         </Button>
       </div>
-      <Field label="The code the page shows">
-        <Input value={props.code} mono autoComplete="off" placeholder="Code" onChange={(e) => props.onCode(e.target.value)} disabled={props.finishing} />
+      <Field label={props.codeLabel ?? "The code the page shows"}>
+        <Input value={props.code} mono autoComplete="off" placeholder={props.placeholder ?? "Code"} onChange={(e) => props.onCode(e.target.value)} disabled={props.finishing} />
       </Field>
       <span>
         <Button type="submit" size="sm" variant="primary" disabled={props.code.trim() === "" || props.finishing || !props.live}>

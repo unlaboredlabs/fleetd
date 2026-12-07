@@ -27,8 +27,9 @@
 // to the label alone, which then says how many chats it holds and has a dot while one of them wants you or has a new
 // message; the rows under it glide up on the spring, and a chat opened from elsewhere unfolds its own (Shell.tsx).
 // Which are folded is this device's (sidebarLayout.ts useFolded). Its menu (right-click, or its ⋯ under the pointer)
-// renames the section, moves it up or down, or removes it (its chats go back on top). A pinned chat shows among the pins
-// only, and keeps its section.
+// renames the section, moves it up or down, or removes it (its chats go back on top); dragged by its label onto another
+// section (its label or one of its chats, which then takes the shade), it takes that one's place. A pinned chat shows
+// among the pins only, and keeps its section.
 import { ArrowRight, Check, ChevronDown, Ellipsis, Pin, Plus, Search, Server } from "lucide-react";
 import { display } from "../../../shared/shortcuts";
 import { openPalette } from "../palette";
@@ -54,7 +55,7 @@ import { useOfflineAsOf } from "./offline";
 import { changePins, inOrder, pinnedAt, PINS_MAX, unpinned } from "./pins";
 import { sameProject, type ProjectKey, type Screen } from "./routes";
 import { MoveToSection, SectionLabel, type Naming } from "./SectionLabel";
-import { addSection, BOTS, changeSections, moveChat, moveSection, newSectionId, removeSection, renameSection, sectionLines, useSections } from "./sections";
+import { addSection, BOTS, changeSections, moveChat, moveSection, moveSectionOnto, newSectionId, removeSection, renameSection, sectionLines, useSections } from "./sections";
 import type { Placed } from "./Shell";
 import { holdRows, useHeldRows } from "./sidebarState";
 import { foldKey, openHub, shownRows, sortRows, toggleFold, useFolded, useSidebarView, viewedHub, type SidebarView } from "./sidebarLayout";
@@ -598,6 +599,8 @@ export const pinPlace = (cells: readonly DOMRect[], at: { readonly x: number; re
 
 /** A section's label among the rows' keys: no chat's key starts so. */
 const labelKey = (section: string): string => `\0${section}`;
+/** The section a row's key is the label of, or undefined for a chat's. */
+const labelOf = (key: string): string | undefined => (key.startsWith("\0") ? key.slice(1) : undefined);
 const NO_SECTIONS: readonly ChatSection[] = [];
 
 /** A section label's ⋯: the label's own menu (its right-click one), opened under the button. */
@@ -781,7 +784,9 @@ function ProjectGroup(props: {
       if (way === "down") pin(layer, all, (keys) => unpinned(keys, key));
     },
   });
-  // The labels are among the rows' keys, so they glide and close up with them; only a chat lifts.
+  // The labels are among the rows' keys, so they glide and close up with them. A chat lifts to be pinned or to join or
+  // leave a section; one of your sections' labels lifts to take another section's place (its menu's Move up and Move
+  // down do it a place at a time), and stays inside the list: let go above or below it, it goes back.
   const list = useRef<HTMLDivElement>(null);
   const reorder = useReorder({
     keys: useMemo(() => lines.map((l) => (l.t === "chat" ? l.row.key : labelKey(l.section.id))), [lines]),
@@ -789,29 +794,40 @@ function ProjectGroup(props: {
     onMove: () => undefined,
     settle: SPRING,
     fixed: true,
+    within: (key) => {
+      const box = labelOf(key) === undefined ? undefined : list.current?.getBoundingClientRect();
+      return box === undefined ? undefined : [box.top, box.bottom];
+    },
     out: (key, way, place) => {
-      if (way === "up") pinOn(key, pinPlace([...(grid.current?.children ?? [])].map((c) => c.getBoundingClientRect()), place));
+      if (way === "up" && labelOf(key) === undefined) pinOn(key, pinPlace([...(grid.current?.children ?? [])].map((c) => c.getBoundingClientRect()), place));
     },
     // Over another section's label or one of its chats, a chat let go joins that section; over a chat in none (or Bots),
-    // it leaves its own.
-    ...{
-          onto: {
-            over: (key: string, point: { x: number; y: number }) => {
-              for (const el of list.current?.children ?? []) {
-                const box = el.getBoundingClientRect();
-                if (!(el instanceof HTMLElement) || el.dataset["lifted"] !== undefined || point.y < box.top || point.y > box.bottom || point.x < box.left || point.x > box.right) continue;
-                const to = el.dataset["section"] ?? NO_SECTION;
-                return to === (rowsByKey.get(key)?.section ?? NO_SECTION) ? null : to;
-              }
-              return null;
-            },
-            drop: (key: string, to: string) => {
-              const p = rowsByKey.get(key);
-              if (p !== undefined) change((now) => moveChat(now, routeOf(p), to === NO_SECTION ? null : to));
-            },
-          },
+    // it leaves its own. A label let go there takes that section's place; over Bots or a chat in none, it goes back.
+    onto: {
+      over: (key, point) => {
+        const own = labelOf(key);
+        for (const el of list.current?.children ?? []) {
+          const box = el.getBoundingClientRect();
+          if (!(el instanceof HTMLElement) || el.dataset["lifted"] !== undefined || point.y < box.top || point.y > box.bottom || point.x < box.left || point.x > box.right) continue;
+          if (own !== undefined) {
+            const to = el.dataset["section"];
+            return to === undefined || to === own ? null : to;
+          }
+          const to = el.dataset["section"] ?? NO_SECTION;
+          return to === (rowsByKey.get(key)?.section ?? NO_SECTION) ? null : to;
+        }
+        return null;
+      },
+      drop: (key, to) => {
+        const own = labelOf(key);
+        if (own !== undefined) return change((now) => moveSectionOnto(now, own, to));
+        const p = rowsByKey.get(key);
+        if (p !== undefined) change((now) => moveChat(now, routeOf(p), to === NO_SECTION ? null : to));
+      },
     },
   });
+  // A label in the hand never pins: no first pin's place for it.
+  const labelLifted = labelled.some((id) => "data-lifted" in reorder.row(labelKey(id)));
   const labelMenu = (section: ChatSection) => () => {
     const order = labelled;
     const i = labelled.indexOf(section.id);
@@ -843,7 +859,7 @@ function ProjectGroup(props: {
       ) : (
         <>
           {/* With nothing pinned yet, a chat being dragged has somewhere to go: a slim place for the first pin. */}
-          {pins.shown.length === 0 && reorder.lifted ? (
+          {pins.shown.length === 0 && reorder.lifted && !labelLifted ? (
             <div className={s.pinZone} data-pinning={reorder.leaving === "up" || undefined}>
               <Pin aria-hidden />
               Drop here to pin
@@ -872,15 +888,18 @@ function ProjectGroup(props: {
           <div ref={list} className={s.rows} {...reorder.list}>
             {lines.map((line) => {
               if (line.t === "section") {
-                // A label glides and closes up as the rows do, and never lifts.
-                const { ref, style } = reorder.row(labelKey(line.section.id));
+                // A label glides and closes up as the rows do; one of yours lifts to take another's place, Bots never.
                 const own = line.section !== BOTS;
+                const { ref, style, ...lift } = reorder.row(labelKey(line.section.id));
+                // Held over another section: where it would go, said where its ⋯ is.
+                const to = own && "data-lifted" in lift ? sections.find((x) => x.id === reorder.onto) : undefined;
+                const into = to === undefined ? undefined : { way: labelled.indexOf(to.id) > labelled.indexOf(line.section.id) ? ("down" as const) : ("up" as const), name: to.name };
                 return (
-                  <div key={labelKey(line.section.id)} ref={ref} style={style} className={s.sectionSlot} data-reorder-row="" {...(own ? { "data-section": line.section.id } : { "data-section-bots": "" })}>
+                  <div key={labelKey(line.section.id)} ref={ref} style={style} className={s.sectionSlot} data-reorder-row="" {...(own ? { ...lift, "data-section": line.section.id } : { "data-section-bots": "" })}>
                     {own ? (
                       <>
                         <ContextMenu menu={labelMenu(line.section)}>
-                          <SectionLabel line={line} taking={reorder.onto === line.section.id} onClick={() => toggleFold(hub.id, line.section.id)} />
+                          <SectionLabel line={line} taking={reorder.onto === line.section.id} into={into} onClick={() => toggleFold(hub.id, line.section.id)} />
                         </ContextMenu>
                         <span className={s.labelTools}>
                           <Tooltip content="Section options">
