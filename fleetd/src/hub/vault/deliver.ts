@@ -25,6 +25,7 @@ import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { fingerprintOf } from "./fields.ts";
 import { type ItemRow, type Vault, vault } from "./index.ts";
+import { sinkSettled } from "./sink_delivery.ts";
 import { layered, sharedLayer } from "./share.ts";
 
 /** The node operations a delivery uses; tests give their own. */
@@ -268,20 +269,33 @@ export class Deliveries {
     if (send.length > 0 || gone.length > 0) this.used("deliver", m, projectId, order, send, gone.length);
   }
 
+  /** Each sink's value to its node, its outcome recorded (a refusal is sent again next pass) and told to its lead. */
   private async toSink(m: string, target: string, send: ItemRow[], gone: Delivery[]): Promise<void> {
     const p = port(this.hub);
     const box = p.boxKey(m)!;
     for (const row of send) {
       const sink = row.meta.sink!;
       const sealed = Buffer.from(seal(box, Buffer.from(this.value(row)))).toString("base64");
-      const out = await p.deliverSecret(m, {
-        sink: `${sink.kind}:${sink.machineId}:${sink.path}`,
-        sealed,
-        secretKey: sink.secretKey ?? "vault.env",
-        ...(sink.envName !== undefined ? { envName: sink.envName } : {}),
-      });
-      if (out.fingerprint === undefined) throw new Error(out.error ?? "the node kept nothing");
+      let out: { fingerprint?: string; error?: string };
+      try {
+        out = await p.deliverSecret(m, {
+          sink: `${sink.kind}:${sink.machineId}:${sink.path}`,
+          sealed,
+          secretKey: sink.secretKey ?? "vault.env",
+          ...(sink.envName !== undefined ? { envName: sink.envName } : {}),
+        });
+      } catch (e) {
+        out = { error: `${m} did not answer: ${(e as Error).message}` };
+      }
+      if (out.fingerprint === undefined) {
+        const why = (out.error ?? "the node kept nothing").slice(0, 300);
+        console.warn(`vault: ${target} on ${m} not delivered: ${why}`);
+        this.record(row.itemId, m, target, row.version, null, why);
+        await sinkSettled(this.hub, row, { why });
+        continue;
+      }
       this.record(row.itemId, m, target, row.version, out.fingerprint, null);
+      await sinkSettled(this.hub, row, { fingerprint: out.fingerprint });
     }
     // A sink's file stays where it was written: the node has no call to remove one.
     for (const d of gone) this.forget(d.itemId, m, d.target);

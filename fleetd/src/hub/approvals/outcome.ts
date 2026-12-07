@@ -8,6 +8,22 @@ import { clip, shownArgv } from "./text.ts";
 /** A purchase's and a secure input's fill window (fleetd-contracts purchase.rs `FILL_WINDOW_MINUTES`). */
 export const FILL_WINDOW_MINUTES = 15;
 
+/** How a stored secret's evidence says its sink's node hasn't taken it yet (its vault fingerprint, then why). */
+const UNDELIVERED = "; not delivered: ";
+
+/** A vault-kept secret's evidence while its sink's machine hasn't taken it: the vault's fingerprint and the node's reason. */
+export const undeliveredEvidence = (fingerprint: string, why: string) => `fingerprint ${fingerprint}${UNDELIVERED}${clip(why, 300)}`;
+
+/** Why a stored secret hasn't reached its sink yet, as its evidence says; undefined once it has. */
+export function undeliveredWhy(r: HumanRequest): string | undefined {
+  if (r.state !== "stored" || !r.secret || r.evidence === undefined) return undefined;
+  const at = r.evidence.indexOf(UNDELIVERED);
+  return at < 0 ? undefined : r.evidence.slice(at + UNDELIVERED.length);
+}
+
+/** What a person and a lead are told about a secret kept in the vault that its sink's machine hasn't taken. */
+export const notDeliveredLine = (machine: string, why: string) => `not delivered to ${machine}: ${why}`;
+
 /** attention/mod.rs `request_attention`: an open request is loud; an open money or irreversible command, urgent. */
 export function requestAttention(r: HumanRequest): Attention | undefined {
   if (r.state !== "open") return undefined;
@@ -24,6 +40,8 @@ export function chatItem(r: HumanRequest): ChatItem {
   // Why it is open again, or why it ended without running.
   const note = (r.state === "open" || r.state === "failed") && r.evidence ? line(r.evidence, 300) : undefined;
   if (r.secret) {
+    const undelivered = undeliveredWhy(r);
+    const sinkMachine = parseSecretSink(r.secret.sink)?.machineId ?? r.projectRef.machineId;
     return strip({
       kind: "secret_request",
       requestId: r.requestId,
@@ -35,7 +53,7 @@ export function chatItem(r: HumanRequest): ChatItem {
       secureInput: r.secureInput,
       state: r.state === "stored" ? "stored" : r.state === "withdrawn" ? "withdrawn" : "open",
       fingerprint: r.secret.fingerprint,
-      note,
+      note: undelivered !== undefined ? line(notDeliveredLine(sinkMachine, undelivered), 300) : note,
       answeredAt: r.answeredAt,
       by,
     });
@@ -78,7 +96,9 @@ export function requestOutcome(r: HumanRequest): { what: string; outcome: string
   if (r.secureInput) what = `your secure input ${r.secureInput.label} on ${r.secureInput.site.domain}`;
   if (r.secureInput?.signIn) what = `your sign-in form ${r.secureInput.label} (${r.secureInput.site.domain})`;
   const evidence = r.evidence ?? "";
-  const order = r.secret ? parseSecretSink(r.secret.sink)?.order : undefined;
+  const sink = r.secret ? parseSecretSink(r.secret.sink) : undefined;
+  const order = sink?.order;
+  const undelivered = undeliveredWhy(r);
   const byWho = r.answeredBy ? ` by ${r.answeredBy}` : "";
   const said = evidence ? `: ${evidence}` : "";
   let outcome: string;
@@ -101,13 +121,18 @@ export function requestOutcome(r: HumanRequest): { what: string; outcome: string
     outcome =
       `denied${byWho}${said}; don't buy it, nor another way: say in the chat that you didn't, and end the browser ` +
       "session (session_end) once you're done with it";
+  } else if (undelivered !== undefined) {
+    const fingerprint = evidence.slice(0, evidence.indexOf(";"));
+    outcome =
+      `kept in fleetd's vault (${fingerprint}) but ${notDeliveredLine(sink?.machineId ?? machine, undelivered)}. ` +
+      "fleetd tries again every few minutes and wakes you once it lands; don't ask the person for it again";
   } else if (r.state === "stored" && order !== undefined) {
     outcome =
       `set for ${order}'s agents on ${machine} (${evidence}): each gets it at its next turn, until the order closes; ` +
       "you never see the value";
   } else {
     outcome = {
-      stored: `stored on ${machine} (${evidence}); use it from its sink, you never see the value`,
+      stored: `stored on ${sink?.machineId ?? machine} (${evidence}); use it from its sink, you never see the value`,
       withdrawn: "withdrawn",
       denied: `denied${byWho}${said}; don't run it, say in the chat what you do instead`,
       approved: `approved (${evidence})`,

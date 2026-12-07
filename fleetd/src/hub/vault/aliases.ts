@@ -18,6 +18,7 @@ import { deliveries } from "./deliver.ts";
 import { type ItemRow, vault, type Viewer } from "./index.ts";
 import { deleteItem, saveItem, sinkItem } from "./items.ts";
 import { adopt } from "./migrate.ts";
+import { sinkHeld } from "./sink_delivery.ts";
 import { cardShown, notInVault, vaultCardId } from "./card_rules.ts";
 import { botSettingsPath } from "../../shared/settings_path.ts";
 
@@ -118,7 +119,7 @@ export async function takeSecret(
   r: HumanRequest,
   sealed: string,
   by: { name: string; person?: PersonRef; machines: string[] },
-): Promise<{ fingerprint: string; bytes: number } | undefined> {
+): Promise<{ fingerprint: string; bytes: number; undelivered?: string } | undefined> {
   // The person's device already holds operate on both machines (secret_submit checked): act as it, there only.
   const caller = {
     keyId: "secret-submit",
@@ -168,6 +169,13 @@ export async function takeSecret(
   }
   const m = sink.machineId;
   await deliveries(hub).reconcile(m);
+  const bytes = row.meta.bytes ?? 0;
+  // An env: or file: sink is said stored only once its node holds this version: else why not, retried each sweep.
+  if (sink.kind !== "order") {
+    const outcome = sinkHeld(hub, row);
+    if ("fingerprint" in outcome) return { fingerprint: outcome.fingerprint, bytes };
+    return { fingerprint: row.meta.fingerprint ?? "", bytes, undelivered: outcome.why };
+  }
   const held = hub.db.conn
     .query<{ fingerprint: string | null; error: string | null }, [string, string]>(
       "SELECT fingerprint, error FROM vault_deliveries WHERE item_id = ? AND machine_id = ? ORDER BY at_ms DESC LIMIT 1",
@@ -178,6 +186,30 @@ export async function takeSecret(
     return { fingerprint: row.meta.fingerprint ?? "", bytes: row.meta.bytes ?? 0 };
   }
   return { fingerprint: held.fingerprint, bytes: row.meta.bytes ?? 0 };
+}
+
+/**
+ * The vault's newest secret `secretKey` for an env: or file: sink on `m` that its node doesn't hold, delivered again:
+ * why it still doesn't, none once it does; undefined when the vault keeps no such secret or it was delivered.
+ */
+export async function undeliveredSecret(hub: Hub, m: string, secretKey: string): Promise<{ why?: string } | undefined> {
+  const v = vault(hub);
+  if (v.keys.locked) return undefined;
+  const find = () =>
+    v.store
+      .select("kind = 'env' AND json_extract(meta, '$.sink.machineId') = ? AND json_extract(meta, '$.sink.secretKey') = ?", [m, secretKey])
+      .filter((row) => row.meta.sink?.kind === "env" || row.meta.sink?.kind === "file")
+      .sort((a, b) => b.updatedMs - a.updatedMs)[0];
+  const row = find();
+  if (!row) return undefined;
+  // Recorded as delivered: the node's own reason stands.
+  if ("fingerprint" in sinkHeld(hub, row)) return undefined;
+  await deliveries(hub)
+    .reconcile(m)
+    .catch((e) => console.warn(`vault: ${m}'s variables not delivered: ${(e as Error).message}`));
+  const now = find() ?? row;
+  const outcome = sinkHeld(hub, now);
+  return "fingerprint" in outcome ? {} : { why: outcome.why };
 }
 
 // --- cards ---
