@@ -20,7 +20,8 @@ import s from "./screensPill.module.css";
 export function ScreensPill({ project }: { project: ProjectKey }) {
   const sessions = useSessions(project);
   const bot = useBotTitle(project);
-  const live = liveScreens(sessions);
+  // A real iPhone's lend is the Phone tab's.
+  const live = liveScreens(sessions).filter((x) => x.phone !== true);
   const box = useRef<HTMLDivElement>(null);
   const stripId = useId();
   const [open, setOpen] = useState(false);

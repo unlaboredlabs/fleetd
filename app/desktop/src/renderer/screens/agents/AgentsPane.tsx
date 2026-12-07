@@ -118,7 +118,9 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
   const repo = useElsewhere(ref);
 
   const screensOn = useData((st) => st.features.includes(FEATURE));
-  const sessions = useSessions(ref);
+  // A real iPhone's lends are the Phone tab's.
+  const screens = useSessions(ref);
+  const sessions = useMemo(() => screens.filter((x) => x.phone !== true), [screens]);
   const waits = useScreenWaits(ref);
   const groups = useMemo(() => sessionGroups(sessions), [sessions]);
   // What a live screen's hover says counts up with the app's one clock; the ended ones say how long ago, by the minute.

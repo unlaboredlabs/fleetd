@@ -5,7 +5,7 @@
 // Agents, Sessions, Pull requests, Skills and Artifacts also name an item in their routes (one agent's work, one
 // session, one PR, one skill, one artifact); every other view is `{ tab }`. Skills is only its one skill, with no tab
 // or Go to command: the list is in the project's settings.
-import { Activity, AppWindow, BookOpen, Bot, FileText, GitPullRequest, ListChecks, Pin, Scale, Send, TrainFront, type LucideIcon } from "lucide-react";
+import { Activity, AppWindow, BookOpen, Bot, FileText, GitPullRequest, ListChecks, Pin, Scale, Send, Smartphone, TrainFront, type LucideIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import type { PanelView, ProjectKey } from "../shell/routes";
 
@@ -95,6 +95,15 @@ export const PANEL_TABS = [
     detail: "The messages pinned in this chat",
     keywords: ["pin", "pins", "pinned", "saved", "bookmark"],
     feature: "chat_find_pins",
+  },
+  {
+    id: "phone",
+    label: "Phone",
+    icon: Smartphone,
+    detail: "The real iPhone plugged into a Mac, which agents borrow one at a time: who holds it, live, and its earlier uses",
+    keywords: ["iphone", "phone", "device", "real", "ios", "test", "lend", "borrow"],
+    back: "Phone",
+    feature: "browser_sessions",
   },
   {
     id: "activity",

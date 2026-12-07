@@ -27,6 +27,8 @@ export type PanelView =
   | { readonly tab: "agents"; readonly agent: string | null }
   | { readonly tab: "prs"; readonly pr: PrKey | null }
   | { readonly tab: "sessions"; readonly session: string | null }
+  /** The real iPhone's tab, or one of its lends' screens (live, or its replay). */
+  | { readonly tab: "phone"; readonly session: string | null }
   /**
    * One of a project's skills by name, with its history (no tab: Settings › Agents › Skills lists them). `null`, the
    * list, is the panel's Agents; a link to it opens the settings (`projectSkills`).
@@ -39,7 +41,7 @@ export type PanelView =
   | { readonly tab: "artifacts"; readonly artifact: string | null; readonly version?: number | undefined; readonly file?: string | undefined }
   /** Activity, or (`dms`) its log of the agents' DMs to each other: where the lead chat's DM count opens. */
   | { readonly tab: "activity"; readonly dms?: true }
-  | { readonly tab: Exclude<PanelTab, "agents" | "prs" | "sessions" | "skills" | "artifacts" | "activity"> };
+  | { readonly tab: Exclude<PanelTab, "agents" | "prs" | "sessions" | "phone" | "skills" | "artifacts" | "activity"> };
 
 /** A tab's own view: its list, no item. */
 export const listView = (tab: PanelTab): PanelView => {
@@ -49,6 +51,7 @@ export const listView = (tab: PanelTab): PanelView => {
     case "prs":
       return { tab, pr: null };
     case "sessions":
+    case "phone":
       return { tab, session: null };
     case "skills":
       return { tab, skill: null };
@@ -67,6 +70,7 @@ export const hasItem = (view: PanelView): boolean => {
     case "prs":
       return view.pr !== null;
     case "sessions":
+    case "phone":
       return view.session !== null;
     case "skills":
       return view.skill !== null;
@@ -223,7 +227,7 @@ const fileId = (value: string | undefined): string | undefined => (value !== und
 const versionNumber = (value: string | undefined): number | undefined => (value !== undefined && /^[1-9][0-9]{0,8}$/u.test(value) ? Number(value) : undefined);
 
 /**
- * `prs[/<pr>]`, `agents[/<lane>]`, `sessions[/<id>]`, `skills[/<name>]`, `artifacts[/<name>[/<version>]]` or
+ * `prs[/<pr>]`, `agents[/<lane>]`, `sessions[/<id>]`, `phone[/<id>]`, `skills[/<name>]`, `artifacts[/<name>[/<version>]]` or
  * `artifacts/file/<id>`, `activity[/dms]` or another
  * tab's name after the project; else, no view.
  */
@@ -231,7 +235,7 @@ const panelView = (rest: ReadonlyArray<string>): PanelView | null => {
   const [tab, ...item] = rest;
   if (tab === "prs") return { tab, pr: prKey(item) };
   if (tab === "agents") return { tab, agent: item.length === 1 ? (item[0] ?? null) : null };
-  if (tab === "sessions") return { tab, session: item.length === 1 ? (item[0] ?? null) : null };
+  if (tab === "sessions" || tab === "phone") return { tab, session: item.length === 1 ? (item[0] ?? null) : null };
   if (tab === "skills") return { tab, skill: item.length === 1 ? (item[0] ?? null) : null };
   if (tab === "artifacts") {
     const file = item[0] === "file" && item.length === 2 ? fileId(item[1]) : undefined;
@@ -325,7 +329,7 @@ export const parseHash = (hash: string): Screen => {
 
 const panelPath = (view: PanelView): Array<string> => {
   if (view.tab === "agents") return view.agent === null ? ["agents"] : ["agents", view.agent];
-  if (view.tab === "sessions") return view.session === null ? ["sessions"] : ["sessions", view.session];
+  if (view.tab === "sessions" || view.tab === "phone") return view.session === null ? [view.tab] : [view.tab, view.session];
   if (view.tab === "skills") return view.skill === null ? ["skills"] : ["skills", view.skill];
   if (view.tab === "artifacts" && view.artifact === null && view.file !== undefined) return ["artifacts", "file", view.file];
   if (view.tab === "artifacts") return view.artifact === null ? ["artifacts"] : ["artifacts", view.artifact, ...(view.version === undefined ? [] : [String(view.version)])];
