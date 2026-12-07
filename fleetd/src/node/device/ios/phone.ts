@@ -213,8 +213,8 @@ export class MacPhone {
       const phone = phones.find((p) => p.udid === this.holder?.udid) ?? phones[0];
       const lockedNow = phone && phone.connection !== "none" && phone.paired ? await readLocked(phone, this.exec) : undefined;
       const teams = await signingTeams(this.prefs, this.exec);
-      // Once allowed, it stays so: a capture refused later shows as screenshots, not as a look every CHECK_EVERY.
-      const camera = this.seen.camera === "authorized" ? "authorized" : await this.camera().catch(() => undefined);
+      // Read at every look (it never prompts): turned off in System Settings meanwhile, the step says so with its fix.
+      const camera = await this.camera().catch(() => undefined);
       const now = this.clock();
       const lastSeenMs = phone && phone.connection !== "none" ? now : this.seen.lastSeenMs;
       this.seen = {

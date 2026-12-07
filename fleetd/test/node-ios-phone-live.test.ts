@@ -127,7 +127,8 @@ test("a lend's phone off its cable isn't captured; back on it, its screen stream
   const home = tempHome();
   homes.push(home);
   const phone = new MacPhone(home.dir, mac, Date.now, join(home.dir, "Xcode.plist"));
-  phone.camera = async () => "undetermined";
+  let access: "undetermined" | "authorized" | "denied" = "undetermined";
+  phone.camera = async () => access;
   let again = 0;
   phone.screens = { open: () => {}, of: () => ({ id: "s1", control: () => "agent", liveAgain: () => again++ }), close: async () => {} } as unknown as SimScreens;
   phone.setOn(true);
@@ -145,4 +146,11 @@ test("a lend's phone off its cable isn't captured; back on it, its screen stream
   await phone.look();
   expect(phone.report().connection).toBe("usb");
   expect(again).toBe(1);
+  // Allowed, then turned off in System Settings while the node runs: the step says so again.
+  access = "authorized";
+  await phone.look();
+  expect(phone.report().checks.find((c) => c.id === "camera")).toMatchObject({ ok: true });
+  access = "denied";
+  await phone.look();
+  expect(phone.report().checks.find((c) => c.id === "camera")).toMatchObject({ ok: false, fix: expect.stringContaining("Privacy & Security") });
 });
