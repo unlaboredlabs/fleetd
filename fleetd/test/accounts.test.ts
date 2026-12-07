@@ -5,6 +5,7 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { ClaudeAccountStore, CONNECT_REFUSAL, Setup, type Whose, whoseForLead } from "../src/hub/claude_accounts/index.ts";
 import { forLaunch, threadKey } from "../src/hub/model_accounts/index.ts";
+import { auditLog } from "../src/hub/audit/store.ts";
 import { fakeNodePort, type Link } from "../src/hub/link/node_port.ts";
 import { forTask as opForTask } from "../src/hub/onepassword/index.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -269,6 +270,7 @@ test("OpenAI: its own key and sign-ins route OpenAI profiles alone, apart from G
   link.answer = (m, c) => {
     if (c.op === "model_signin") return c.code === undefined ? { kind: "model_signin", loginUrl: "https://auth.openai.com/oauth/authorize?x" } : { kind: "model_signin", signedIn: "ChatGPT Plus", fingerprint: "ab34" };
     if (c.op === "openai_key") return { kind: "openai_key_saved", fingerprint: "cd56" };
+    if (c.op === "model_signin_secret") return { kind: "model_signin_saved" };
     return answer(m, c);
   };
   hub.db.conn.run(`INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (3, 'lab', 'p2', 'open', '{"startedBy":{"personId":"p_bbbbbbbb","name":"Bob"}}')`);
@@ -286,6 +288,17 @@ test("OpenAI: its own key and sign-ins route OpenAI profiles alone, apart from G
   expect(gpt("W3")).toEqual({ provider: "openai", account: { kind: "person", personId: "p_bbbbbbbb" } });
   expect(forLaunch(hub.db, "gemini-3-pro", "W3", "lab", () => "runs")).toEqual({ provider: "google", account: { kind: "hub" } });
   expect(threadKey({ provider: "openai", account: { kind: "person", personId: "p_bbbbbbbb" } })).toBe("openai:p_bbbbbbbb");
+  // The audit log has the key and the sign-in, as Claude's: a sign-in only started (its first call) is no row.
+  await call(bob, "model_signin_remove", { provider: "openai" });
+  await call(ann, "openai_key_remove", {});
+  const rows = auditLog(hub).list({}).events.reverse().filter((e) => e.kind.startsWith("connection."));
+  expect(rows.map((e) => [e.actor.name, e.summary])).toEqual([
+    ["Ann", "Connected the workspace's Gemini key"],
+    ["Ann", "Connected the workspace's OpenAI key"],
+    ["Bob", "Connected their OpenAI subscription"],
+    ["Bob", "Disconnected their OpenAI subscription"],
+    ["Ann", "Disconnected the workspace's OpenAI key"],
+  ]);
 });
 
 test("OpenAI: each machine gets the person's ChatGPT sign-in by its own sign-in there, and a machine without one says how", async () => {
