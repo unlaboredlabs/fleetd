@@ -10,7 +10,7 @@ import { approvals } from "../approvals/index.ts";
 import { found } from "../executor/sessions.ts";
 import { nodePort } from "../link/node_port.ts";
 import { events } from "../store/events.ts";
-import { hubSealTo, takeSecret } from "./aliases.ts";
+import { hubSealTo, takeSecret, undeliveredSecret } from "./aliases.ts";
 import { sweep } from "../sweep/index.ts";
 import { registerLeadCalls as registerFills } from "./calls.ts";
 import { deliveries, orderSet, projectSet } from "./deliver.ts";
@@ -162,6 +162,7 @@ export function start(hub: Hub): void {
   const hooks = approvals(hub).deps.hooks;
   hooks.vaultSealTo = () => (vault(hub).keys.locked ? undefined : hubSealTo(hub));
   hooks.vaultSecret = (r, sealed, by) => takeSecret(hub, r, sealed, by);
+  hooks.undeliveredSecret = (m, secretKey) => undeliveredSecret(hub, m, secretKey);
   hooks.vaultTakeIn = (m) => takeIn(hub, m);
   found.injected = (r, order, threadId) => injected(hub, r, order, threadId);
   found.beforeLaunch = (r) => beforeLaunch(hub, r.machineId);

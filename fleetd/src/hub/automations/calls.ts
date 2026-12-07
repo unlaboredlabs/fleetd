@@ -15,6 +15,7 @@ import { requireLeadForAdmin } from "../api/bot_admin.ts";
 import { ownerOn } from "../people/store.ts";
 import { isCheckIn } from "../watchers/checkin.ts";
 import { automations, type Edit, fromCall, WEBHOOK_BODY_MAX } from "./index.ts";
+import { botSettingsPath } from "../../shared/settings_path.ts";
 
 /** A schedule in the lead's calls: a tz left out is the person's (`AutomationScheduleCall`). */
 type AutomationScheduleCall = { cron?: string; at?: string; tz?: string };
@@ -117,7 +118,7 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
       } else if (automation.nextRunAt !== undefined) {
         next =
           `Its first run is at ${automation.nextRunAt}; each run opens an order for you. A webhook trigger is added by a ` +
-          "person in the app (Settings > Automations), where its secret URL is shown once.";
+          `person in the app (${botSettingsPath(undefined, "Automations")}), where its secret URL is shown once.`;
       } else {
         next = "It runs when you call automation_run or a person presses Run now; a schedule or a webhook makes it run by itself.";
       }

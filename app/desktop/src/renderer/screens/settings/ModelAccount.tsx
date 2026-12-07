@@ -14,7 +14,7 @@ import { Button, Segmented, Text } from "../../ui";
 import { MACHINE_WAIT_MS } from "../admin/machines";
 import { runsOnLine, sealedLine, shownChoice } from "./claudeModel";
 import { ConfirmRemove, Problem, useNoMachine } from "./claudeParts";
-import { AGY_SIGN_IN_WAIT_MS, SignInForm, STARTING } from "./GoogleSignIn";
+import { AGY_SIGN_IN_WAIT_MS, SignInForm, starting } from "./GoogleSignIn";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { Notice, RowMenu, SettingsRow } from "./parts";
 import s from "./settings.module.css";
@@ -22,12 +22,14 @@ import s from "./settings.module.css";
 /** Each provider's row as a person reads it; Claude's own row is Claude.tsx. */
 /** `perMachine`: a sign-in stays on the machine it was made on (ChatGPT's renewal token works once, so copies would sign
  * each other out): the person signs in on each machine their work runs on. */
-const PROVIDERS: Record<KnownModelProvider, { title: string; signIn: string; machineLogin: string; code?: { label: string; placeholder: string }; perMachine?: true }> = {
-  google: { title: "Google Antigravity", signIn: "the Google account you want your work to use", machineLogin: "Each machine's own Google sign-in." },
+/** `company`: whose sign-in page it is, in the row's words while one starts. */
+const PROVIDERS: Record<KnownModelProvider, { title: string; company: string; signIn: string; machineLogin: string; code?: { label: string; placeholder: string }; perMachine?: true }> = {
+  google: { title: "Google Antigravity", company: "Google", signIn: "the Google account you want your work to use", machineLogin: "Each machine's own Google sign-in." },
   // ChatGPT's page sends the browser on to an address on the machine that started the sign-in, which doesn't load
   // here: that address, pasted, finishes it.
   openai: {
     title: "OpenAI",
+    company: "OpenAI",
     signIn: "the ChatGPT account you want your work to use",
     machineLogin: "Each machine's own ChatGPT sign-in.",
     code: { label: "The address your browser ends on (it won't load)", placeholder: "http://localhost:1455/auth/callback?code=…" },
@@ -118,7 +120,7 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
       hint={hint}
       line={
         sign.step === "starting" ? (
-          <span role="status">{STARTING}</span>
+          <span role="status">{starting(p.company)}</span>
         ) : refused === null ? (
           <HubText>{line(me.runsOn)}</HubText>
         ) : (

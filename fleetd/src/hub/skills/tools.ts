@@ -21,6 +21,7 @@ import { descriptionOf } from "./frontmatter.ts";
 import { type Kept, markShadowed, Skills, summary } from "./index.ts";
 import { fetch, find, isLocal, parse, record, sourceOf } from "./install.ts";
 import * as versions from "./versions.ts";
+import { botSettingsPath } from "../../shared/settings_path.ts";
 
 /** A person's write, as its version names them: their name, else their key's. */
 const person = (hub: Hub, caller: Caller, why?: string) => versions.person(caller.person?.name ?? caller.name, why, nowMs(hub.clock));
@@ -98,7 +99,7 @@ export async function installFrom(
     throw new ToolError(
       "forbidden",
       "A lead installs from a remote source only.",
-      "Give owner/repo or a GitHub URL; a person can install a local one on the bot's Settings › Agents.",
+      `Give owner/repo or a GitHub URL; a person can install a local one in ${botSettingsPath(undefined, "Agents")}.`,
     );
   }
   const fetched = await fetch(source);

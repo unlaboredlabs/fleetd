@@ -13,3 +13,10 @@ export const adminGroup = (): string => "Workspace";
 
 /** "Settings › Workspace", then each part: `settingsPath("Machines")` is "Settings › Workspace › Machines". */
 export const settingsPath = (...parts: string[]): string => ["Settings", adminGroup(), ...parts].join(" › ");
+
+/**
+ * A bot's own page: "Settings › Bots › <bot>", then one of its tabs (Agents, Instructions & memory, Automations, Vault)
+ * or a row of the Bot tab it opens on (Repos, Environment variables, Payments). The desktop app and the web app show
+ * it alike. `bot` is its name; without one, "this bot", as its lead reads it.
+ */
+export const botSettingsPath = (bot: string | undefined, ...parts: string[]): string => ["Settings", "Bots", bot ?? "this bot", ...parts].join(" › ");

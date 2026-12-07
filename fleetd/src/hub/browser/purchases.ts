@@ -24,6 +24,7 @@ import { leadCalls } from "../lead_calls/index.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
 import { link } from "../link/index.ts";
 import { isSessionId } from "./check.ts";
+import { botSettingsPath } from "../../shared/settings_path.ts";
 
 export const OPS = ["purchase_open", "purchase_claim", "purchase_filled", "secure_input_open", "secure_input_claim", "secure_input_filled"] as const;
 
@@ -116,7 +117,7 @@ async function answer(hub: Hub, caller: LeadCaller, call: Record<string, unknown
         throw new ToolError(
           "invalid",
           "You have no card to pay with.",
-          "ask the person to pick one: the bot's Settings › Payments, from a Credit Card item in their 1Password; then ask again",
+          `ask the person to pick one: ${botSettingsPath(undefined, "Payments")}, from a Credit Card item in their 1Password; then ask again`,
         );
       }
       const opened = openPurchase(a, r, open, card, noAsk);
