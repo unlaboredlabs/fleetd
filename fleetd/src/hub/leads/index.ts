@@ -224,6 +224,16 @@ export class Leads {
     return { lead, ...(since === undefined ? {} : { since }), ...(thread.stale ? { gone: true as const } : {}) };
   }
 
+  /**
+   * Whether no turn of the lead's is under way: it is idle, or its last turn failed. A turn Claude refused for its
+   * sign-in ends so, and so does each turn on a key out of credit, which only a switch of profile gets it out of.
+   */
+  private settled(r: ProjectRef): boolean {
+    const lead = this.records.leadGet(r);
+    if (!lead) return false;
+    return this.idle(r) !== undefined || store(this.hub).threadGet({ machineId: r.machineId, threadId: lead.threadId })?.thread.status === "failed";
+  }
+
   /** Whether the lead is idle and has been since before LEAD_FRESH_AFTER, or its thread is gone: its prompt cache is gone. */
   cold(r: ProjectRef): boolean {
     const idle = this.idle(r);
@@ -260,10 +270,9 @@ export class Leads {
   private accountMoved(r: ProjectRef): boolean {
     const lead = this.records.leadGet(r);
     if (!lead) return false;
-    const failed = store(this.hub).threadGet({ machineId: r.machineId, threadId: lead.threadId })?.thread.status === "failed";
     // A lead on Antigravity or OpenAI runs on that provider's accounts, which Claude's changes don't move.
     const thread = { machineId: r.machineId, threadId: lead.threadId };
-    return (failed || this.idle(r) !== undefined) && !threadOffClaude(this.hub, thread) && leadMoved(this.hub.db, r, lead.threadId);
+    return this.settled(r) && !threadOffClaude(this.hub, thread) && leadMoved(this.hub.db, r, lead.threadId);
   }
 
   /**
@@ -334,7 +343,7 @@ export class Leads {
 
   /**
    * Marks every lead whose profile changed since its session started: each starts again on the current one once it is
-   * idle and its machine is linked (`switchIfDue`). Returns how many. Called as the hub restarts from Settings.
+   * idle (or its last turn failed) and its machine is linked (`switchIfDue`). Returns how many. Called as the hub restarts from Settings.
    */
   markProfileSwitches(): number {
     let marked = 0;
@@ -376,9 +385,12 @@ export class Leads {
     return this.quietStarts.get(threadId);
   }
 
-  /** The lead's profile switch is due, it still differs (or a person asked for it), and the lead is idle. */
+  /**
+   * The lead's profile switch is due, it still differs (or a person asked for it), and no turn of its runs (`settled`):
+   * one whose last turn failed switches too, or a lead whose every turn fails stayed on the session that fails.
+   */
   private switchReady(r: ProjectRef): boolean {
-    return !this.restarting && this.records.leadSwitchDue(r) && this.idle(r) !== undefined && this.switchWanted(r);
+    return !this.restarting && this.records.leadSwitchDue(r) && this.settled(r) && this.switchWanted(r);
   }
 
   /** A marked lead still has a reason to start again: its profile changed since its session started, or a person asked. */
@@ -425,7 +437,7 @@ export class Leads {
       const ref = { machineId: r.machineId, threadId: lead.threadId };
       const thread = store(this.hub).threadGet(ref)?.thread;
       if (lead.threadId !== stopped && thread && !thread.stale && (thread.status === "running" || thread.status === "waiting")) return { stop: ref };
-    } else if (!this.idle(r)) return undefined;
+    } else if (!this.settled(r)) return undefined;
     // Its first turn reads the chat it carries on, as `freshIfDue`'s does: a start with the digest alone left a lead with
     // nothing to answer, and it made up a message from the person (W787).
     // One started again with no turn (`switchSoon`'s waitForMessage): its claude waits, and what it carries on reads goes in
@@ -538,7 +550,8 @@ export class Leads {
   /**
    * After a bot's own lead pick changed (`setLeadProfile`), or the hub's lead profile (`switchChangedAtIdle`): its
    * lead, when its profile now differs from the one its session runs on, switches by itself at its next idle moment
-   * (decision leads.bot-model-pick-switches-at-idle; the cloud's D512): now when idle, else once its turn ends. A pick
+   * (decision leads.bot-model-pick-switches-at-idle; the cloud's D512): now when idle or its last turn failed, else once
+   * its turn ends. A pick
    * back to the profile it runs on is unmarked by `switchIfDue`. A person's Restart lead already asked stays asked.
    */
   async switchAtIdle(r: ProjectRef): Promise<void> {
