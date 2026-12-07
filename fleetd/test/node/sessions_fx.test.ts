@@ -1,0 +1,124 @@
+// The node's launch of a session on an OpenAI profile, end to end: the session service starts fleetd's own session host,
+// which drives the stand-in fx (./fake-fx.ts) over ACP. Which account fx gets: the workspace's key in a home of the
+// session's own, or a person's ChatGPT sign-in in their folder, never the other's credential and never the machine's.
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
+import { tempHome } from "../helpers.ts";
+import { KEY_TEXT, SIGNIN_MISSING_TEXT, SIGNIN_TEXT } from "../../src/node/runner/fx_spec.ts";
+import { gitRepo, hubCalls, until as waitFor } from "./session-kit.ts";
+
+const home = tempHome();
+const repo = join(home.dir, "repo");
+const started = join(home.dir, "fx-start.json");
+const node = join(home.dir, "node");
+let service: SessionService;
+setDefaultTimeout(60_000);
+
+const config = (): SessionConfig => ({
+  home: node,
+  claudeEnv: join(home.dir, "claude.env"),
+  // The machine's own OpenAI key, which no session takes; and where the stand-in writes what it got.
+  baseEnv: { HOME: home.dir, PATH: process.env.PATH ?? "/usr/bin:/bin", OPENAI_API_KEY: "machine-key", FX_START: started },
+  claudeBin: "/bin/true",
+  fleetd: [process.execPath, join(import.meta.dir, "../../src/main.ts")],
+  retryScheduleMs: [50, 50, 50],
+  idleReapMs: 60_000,
+});
+const { call } = hubCalls(() => service);
+const until = <T>(what: string, fn: () => T | undefined, ms = 30_000) => waitFor(what, fn, ms);
+const summary = (id: string) => service.store.session(id)?.summary;
+const launch = (id: string, extra: Record<string, unknown> = {}) =>
+  call("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gpt", model: "gpt-6-luna", effort: "low", ...extra });
+const start = () => JSON.parse(readFileSync(started, "utf8")) as { argv: string[]; env: Record<string, string> };
+
+beforeAll(async () => {
+  gitRepo(repo);
+  const bin = join(home.dir, "fx");
+  writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${join(import.meta.dir, "fake-fx.ts")}' "$@"\n`);
+  chmodSync(bin, 0o755);
+  process.env.FLEETD_FX_BIN = bin;
+  service = await SessionService.start(config());
+  service.attach(() => {});
+  await call("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+  writeFileSync(join(node, "openai-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+});
+afterAll(async () => {
+  await service.stopAll();
+  delete process.env.FLEETD_FX_BIN;
+  home.done();
+});
+
+test("the workspace's OpenAI key runs fx in the session's own home, the key in fx's environment and never its file", async () => {
+  expect((await launch("k1", { modelAccount: { provider: "openai", account: { kind: "hub" } } })).result).toMatchObject({ ok: { kind: "launched" } });
+  await until("the run to complete", () => summary("k1")?.latestRun?.status === "completed");
+  const { argv, env } = start();
+  const fxHome = join(node, "sessions", "k1", "fx");
+  expect(argv).toEqual(["acp", "--ask", "--model", "gpt-6-luna"]);
+  expect(env).toMatchObject({ OPENAI_API_KEY: "team-key", FX_HOME: fxHome, FX_PROVIDER: "openai", FX_AUTO_UPGRADE: "0" });
+  // fx refuses a home others can write to; the key reaches it only through its environment.
+  expect(statSync(fxHome).mode & 0o777).toBe(0o700);
+  const settings = readFileSync(join(fxHome, "settings.json"), "utf8");
+  expect(settings).not.toContain("team-key");
+  expect(JSON.parse(settings).providers.openai.base_url).toBe("https://api.openai.com/v1");
+});
+
+test("a person's ChatGPT sign-in runs their agents in its folder without the workspace's key; none held fails the start", async () => {
+  const mine = join(node, "model-accounts", "openai", "p_bbbbbbbb");
+  const on = { modelAccount: { provider: "openai", account: { kind: "person", personId: "p_bbbbbbbb" } } };
+  try {
+    // Not on this machine: it fails rather than run on the machine's own sign-in or the workspace's key.
+    const before = existsSync(started) ? readFileSync(started, "utf8") : "";
+    expect((await launch("s1", on)).result).toMatchObject({ err: { message: SIGNIN_MISSING_TEXT } });
+    expect(existsSync(started) ? readFileSync(started, "utf8") : "").toBe(before);
+    // Its run reads as a sign-in to make again, which the workspace shows the person, not as a failure of its own.
+    await until("the run to fail", () => (summary("s1")?.latestRun?.status === "failed" ? true : undefined));
+    expect(service.store.runs("s1").find((r) => r.id === "r1")?.failure).toMatchObject({ class: "auth", message: SIGNIN_MISSING_TEXT });
+    mkdirSync(mine, { recursive: true, mode: 0o700 });
+    writeFileSync(join(mine, "chatgpt-auth.json"), JSON.stringify({ access_token: "a", refresh_token: "r", account_id: "acct-1", expires_at_ms: Date.now() + 3_600_000, version: 1 }), { mode: 0o600 });
+    expect((await launch("s2", on)).result).toMatchObject({ ok: { kind: "launched" } });
+    await until("the run to complete", () => summary("s2")?.latestRun?.status === "completed");
+    const { env } = start();
+    expect(env.FX_HOME).toBe(mine);
+    expect(env.FX_PROVIDER).toBe("codex");
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(existsSync(join(mine, "settings.json"))).toBe(false);
+  } finally {
+    rmSync(join(node, "model-accounts"), { recursive: true, force: true });
+  }
+});
+
+test("OpenAI refusing the key fails the turn in plain words, leaves the machine's Claude login alone, and the next message still runs", async () => {
+  const hub = { modelAccount: { provider: "openai", account: { kind: "hub" } } };
+  expect((await launch("b1", { ...hub, prompt: "badkey" })).result).toMatchObject({ ok: { kind: "launched" } });
+  await until("the turn to fail", () => (summary("b1")?.latestRun?.status === "failed" ? true : undefined));
+  expect(service.store.runs("b1").find((r) => r.id === "r1")).toMatchObject({ failure: { class: "auth", message: expect.stringContaining(KEY_TEXT) } });
+  expect(((await call("runner_info", {})).result as { ok: { login: string } }).ok.login).not.toBe("logged_out");
+  // The key saved again: the next message runs on a fresh fx, not cut short by the refused one's going.
+  expect((await call("send", { sessionId: "b1", runId: "r2", text: "hi" })).result).toMatchObject({ ok: {} });
+  await until("the next turn to complete", () => (service.store.runs("b1").find((r) => r.id === "r2")?.status === "completed" ? true : undefined));
+});
+
+test("fx refusing to start for want of a ChatGPT sign-in fails the turn as one, in plain words, not as fx going away", async () => {
+  const signedOut = { ...config(), baseEnv: { ...config().baseEnv, FX_SIGNED_OUT: "1" } };
+  const other = await SessionService.start({ ...signedOut, home: join(home.dir, "node-out") });
+  other.attach(() => {});
+  try {
+    const { call: on } = hubCalls(() => other);
+    await on("project_upsert", { projectId: "p1", title: "demo", workspaceRoot: repo });
+    const out = await on("launch", { sessionId: "o1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gpt", model: "gpt-6-luna", effort: "low" });
+    expect(out.result).toMatchObject({ ok: { kind: "launched" } });
+    await until("the run to fail", () => (other.store.session("o1")?.summary.latestRun?.status === "failed" ? true : undefined));
+    expect(other.store.runs("o1").find((r) => r.id === "r1")?.failure).toMatchObject({ class: "auth", message: expect.stringContaining(SIGNIN_TEXT) });
+    // A lead's session starts before its first message, and fx goes as soon as it refuses: that message fails the same.
+    const ahead = await on("launch", { sessionId: "o2", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "you lead", ahead: true, role: "lead", profile: "gpt", model: "gpt-6-luna", effort: "low" });
+    expect(ahead.result).toMatchObject({ ok: { kind: "launched" } });
+    await Bun.sleep(1500);
+    expect((await on("send", { sessionId: "o2", runId: "r2", text: "hi" })).result).toMatchObject({ ok: {} });
+    await until("the message to fail", () => (other.store.runs("o2").find((r) => r.id === "r2")?.status === "failed" ? true : undefined));
+    expect(other.store.runs("o2").find((r) => r.id === "r2")?.failure).toMatchObject({ class: "auth", message: expect.stringContaining(SIGNIN_TEXT) });
+  } finally {
+    await other.stopAll();
+  }
+});

@@ -13,6 +13,7 @@ import type {
 } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import { agyModel } from "../../node/runner/antigravity_spec.ts";
+import { fxModel } from "../../node/runner/fx_spec.ts";
 import type { Hub } from "../api/hub.ts";
 import { accounts } from "../claude_accounts/tools.ts";
 import { launchRules } from "../integrations/policy.ts";
@@ -58,15 +59,16 @@ export function runnerProblem(info: RunnerInfo): string | undefined {
   return info.problem ?? "Claude Code is not logged in on this machine";
 }
 
-/** Whether a session's model runs on Antigravity (`agy`), whose own sign-in it needs, not the machine's Claude login. */
-export const onAntigravity = (model: string | undefined) => model !== undefined && agyModel(model) !== undefined;
+/** Whether a session's model runs on Antigravity (`agy`) or OpenAI (`fx`), whose own sign-in or key it needs, not the
+ * machine's Claude login. */
+export const offClaude = (model: string | undefined) => model !== undefined && (agyModel(model) !== undefined || fxModel(model) !== undefined);
 
-/** Whether a thread runs on Antigravity, by its model as the machine stream or the stored thread last had it. */
-export function threadOnAntigravity(hub: Hub, r: ThreadRef): boolean {
+/** Whether a thread runs off Claude (on Antigravity or OpenAI), by its model as the machine stream or the stored thread last had it. */
+export function threadOffClaude(hub: Hub, r: ThreadRef): boolean {
   const tracked = executors(hub).tracked(r)?.summary.model;
-  if (tracked !== undefined) return onAntigravity(tracked);
+  if (tracked !== undefined) return offClaude(tracked);
   const stored = hub.db.conn.query<{ data: string }, [string, string]>("SELECT data FROM threads WHERE machine_id = ? AND thread_id = ?").get(r.machineId, r.threadId);
-  return stored !== null && onAntigravity(fromThread(JSON.parse(stored.data)).model);
+  return stored !== null && offClaude(fromThread(JSON.parse(stored.data)).model);
 }
 
 /** What to run on the machine for a runner problem: a login, or the tested runner. */
@@ -142,8 +144,9 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   } catch {
     console.warn(`the profiles were not read; the runner's own runs (${input.profile})`);
   }
-  // Antigravity runs on its own sign-in, so the machine's Claude login never refuses it; nor runs it on a Claude
-  // account: on the Google one the work's person chose (model_accounts), recorded as its thread's account below.
+  // Antigravity and OpenAI run on their own sign-in or key, so the machine's Claude login never refuses them; nor run
+  // they on a Claude account: on the provider's account the work's person chose (model_accounts), recorded as its
+  // thread's account below.
   const model = options.model?.[0] ?? chosen?.model;
   if (providerOf(model) !== undefined) {
     const { claudeAccount: _, ...rest } = options;
@@ -152,7 +155,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     if (on !== undefined && "message" in on) throw ExecutorError.failed(m, "launch", on.message, on.fix);
     if (on !== undefined) options = { ...options, modelAccount: on };
   }
-  const refused = onAntigravity(model) ? undefined : runnerRefusal(hub, m, "launch");
+  const refused = offClaude(model) ? undefined : runnerRefusal(hub, m, "launch");
   if (refused && (options.claudeAccount === undefined || !cached || cached.login !== "logged_out" || cached.conformanceOk !== true)) throw refused;
   // A lead never asks for its integrations' reads, and never gets a tool the blocked list refuses.
   if (options.role === "lead" || options.role === "assistant") {

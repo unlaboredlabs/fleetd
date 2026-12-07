@@ -3,7 +3,7 @@
 // fleetd adds is one entry here (and its row's controls). Pure, so it is tested on its own.
 import type { AntigravityStatusOutput, Profile, ProfileModel, ProjectRef } from "./contracts/contracts";
 
-export type AgentProviderId = "anthropic" | "google";
+export type AgentProviderId = "anthropic" | "google" | "openai";
 
 export interface AgentProvider {
   readonly id: AgentProviderId;
@@ -15,16 +15,23 @@ export interface AgentProvider {
 /** Google's models: Antigravity's Gemini, and any other model Antigravity offers, as `antigravity/<model>`. */
 const GOOGLE = /^(gemini-|antigravity\/)/u;
 
+/** OpenAI's models, which fx.sh runs: its gpt- models, and any other fx offers, as `openai/<model>`. */
+const OPENAI = /^(gpt-|openai\/)/u;
+
 /** Anthropic runs every model no other provider claims. */
-const ANTHROPIC: AgentProvider = { id: "anthropic", name: "Anthropic", runs: (m) => !GOOGLE.test(m) };
+const ANTHROPIC: AgentProvider = { id: "anthropic", name: "Anthropic", runs: (m) => !GOOGLE.test(m) && !OPENAI.test(m) };
 
 /** Every provider, in the order the pickers group them. */
-export const AGENT_PROVIDERS: ReadonlyArray<AgentProvider> = [ANTHROPIC, { id: "google", name: "Google", runs: (m) => GOOGLE.test(m) }];
+export const AGENT_PROVIDERS: ReadonlyArray<AgentProvider> = [
+  ANTHROPIC,
+  { id: "google", name: "Google", runs: (m) => GOOGLE.test(m) },
+  { id: "openai", name: "OpenAI", runs: (m) => OPENAI.test(m) },
+];
 
 export const providerOf = (model: string): AgentProvider => AGENT_PROVIDERS.find((p) => p !== ANTHROPIC && p.runs(model)) ?? ANTHROPIC;
 
-/** A model under its provider's name: Google's without the "(Antigravity)" the hub's list adds. */
-export const modelShort = (m: Pick<ProfileModel, "id" | "displayName">): string => (m.displayName ?? m.id).replace(/ \(Antigravity\)$/u, "");
+/** A model under its provider's name: without the "(Antigravity)" or "(OpenAI)" the hub's list adds. */
+export const modelShort = (m: Pick<ProfileModel, "id" | "displayName">): string => (m.displayName ?? m.id).replace(/ \((Antigravity|OpenAI)\)$/u, "");
 
 /** `items` by provider, in AGENT_PROVIDERS' order, each in the order given; a provider with none is left out. */
 export function byProvider<T>(items: ReadonlyArray<T>, modelOf: (item: T) => string): { provider: AgentProvider; items: T[] }[] {
@@ -70,7 +77,7 @@ export function googleWords(status: AntigravityStatusOutput | undefined): string
 /** The name a profile made from a model takes: the model's id where that fits a profile name and is free. */
 export function profileNameFor(model: string, profiles: ReadonlyArray<Pick<Profile, "name">>): string {
   const base = model
-    .replace(/^antigravity\//u, "")
+    .replace(/^(antigravity|openai)\//u, "")
     .toLowerCase()
     .replace(/[^a-z0-9._-]/gu, "-")
     .replace(/^[^a-z0-9]+/u, "")

@@ -46,11 +46,13 @@ const CALLS: Record<string, [NodeOperation, number]> = {
   mcp_secrets: ["project", 15_000],
   claude_account_secret: ["project", 15_000],
   gemini_key: ["project", 15_000],
+  openai_key: ["project", 15_000],
   onepassword_token: ["project", 15_000],
   claude_account_test: ["read", 100_000],
   // A first sign-in may install agy, then waits for its page (node/actions/model_signin.ts).
   model_signin: ["read", 120_000],
   gemini_key_test: ["read", 30_000],
+  openai_key_test: ["read", 30_000],
   onepassword_test: ["read", 230_000],
   onepassword_cards: ["read", 230_000],
   claude_models: ["read", 15_000],

@@ -194,9 +194,11 @@ const ON_MACHINE: ReadonlyArray<readonly [tool: string, input: (ids: Ids, tool: 
 const NOT_HERE: Readonly<Record<string, string>> = {
   claude_hub_api_set: "not called: it seals the key to each machine, which takes it only while online, and no node joins",
   gemini_key_set: "not called: it seals the key to each machine, which takes it only while online, and no node joins",
+  openai_key_set: "not called: it seals the key to each machine, which takes it only while online, and no node joins",
   claude_account_test:
     "not called: a machine holding the account tests it, and no node joins, so no machine holds one (claude_hub_api_set and claude_subscription_set keep a secret only on a machine online)",
   gemini_key_test: "not called: a machine holding the team's Gemini key tests it, and no node joins, so no machine holds one",
+  openai_key_test: "not called: a machine holding the team's OpenAI key tests it, and no node joins, so no machine holds one",
   onepassword_test: "not called: a machine holding the 1Password token tests it, and no node joins, so no machine holds one",
   onepassword_cards: "not called: a machine holding the 1Password token lists them, and no node joins, so no machine holds one",
   vault_import: "not called: a machine holding the person's 1Password token reads 1Password, and no node joins, so no machine holds one",

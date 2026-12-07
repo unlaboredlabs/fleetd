@@ -190,7 +190,7 @@ export type SettingsParams = {
   Machines: undefined;
   /** One provider: connect it, its limit, Test, Disconnect. */
   Provider: { id: string };
-  /** What agents run on, a section per provider (Anthropic, Google) with its profiles under it, for admins. */
+  /** What agents run on, a section per provider (Anthropic, Google, OpenAI) with its profiles under it, for admins. */
   Providers: undefined;
   /** A provider's profile, changed or (no `id`) added: its name, note, model, reasoning and fast mode (ProfileEdit.tsx). */
   ProfileEdit: { provider: AgentProviderId; id?: number };
@@ -198,6 +198,8 @@ export type SettingsParams = {
   Claude: undefined;
   /** Google's sign-in on each machine, and the bots with a Gemini key: Providers › Google. */
   Google: undefined;
+  /** The workspace's OpenAI key and its endpoint, for admins: Providers › OpenAI. */
+  OpenAI: undefined;
   /** A fleetd cloud team's plan, credits, computer time and spend cap, for its owners and admins. */
   Billing: undefined;
   /** Where a fleetd cloud workspace's browsers on fleetd's computers go out, for its owners and admins (BrowserAddress.tsx). */

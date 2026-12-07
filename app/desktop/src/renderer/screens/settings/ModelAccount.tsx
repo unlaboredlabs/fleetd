@@ -1,13 +1,14 @@
-// Settings › Accounts › Google Antigravity: which Google account the orders a person starts run on, as Claude's row
-// (Claude.tsx) says it for Claude, by the same rules (D200, D842): their own subscription, signed in here with Google
-// (the sign-in stays on the workspace's machines; only the code the page shows passes through the hub, once), or the
-// workspace's API key (the team's Gemini key) when an admin saved one and lets them use it. The workspace's key and
+// Settings › Accounts › Google Antigravity and › OpenAI: which account the orders a person starts run on there, as
+// Claude's row (Claude.tsx) says it for Claude, by the same rules (D200, D842): their own subscription, signed in here
+// with Google or ChatGPT (the sign-in stays on the workspace's machines; only the code the page shows, or the address
+// ChatGPT's page ends on, passes through the hub, once), or the workspace's API key (the team's Gemini or OpenAI key)
+// when an admin saved one and lets them use it. The workspace's key and
 // who may use it are Settings › Hub › Providers', never here.
 import { useState } from "react";
 import type { ClaudeChoice, ClaudeRunsOn, KnownModelProvider, ModelAccountsGetOutput, PersonModel, ToolName } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
-import { useHub, useToolQuery } from "../../src/data/react";
+import { useData, useHub, useToolQuery } from "../../src/data/react";
 import { HubText } from "../projects/HubText";
 import { Button, Segmented, Text } from "../../ui";
 import { MACHINE_WAIT_MS } from "../admin/machines";
@@ -19,12 +20,23 @@ import { Notice, RowMenu, SettingsRow } from "./parts";
 import s from "./settings.module.css";
 
 /** Each provider's row as a person reads it; Claude's own row is Claude.tsx. */
-const PROVIDERS: Record<KnownModelProvider, { title: string; signIn: string; machineLogin: string }> = {
+/** `perMachine`: a sign-in stays on the machine it was made on (ChatGPT's renewal token works once, so copies would sign
+ * each other out): the person signs in on each machine their work runs on. */
+const PROVIDERS: Record<KnownModelProvider, { title: string; signIn: string; machineLogin: string; code?: { label: string; placeholder: string }; perMachine?: true }> = {
   google: { title: "Google Antigravity", signIn: "the Google account you want your work to use", machineLogin: "Each machine's own Google sign-in." },
+  // ChatGPT's page sends the browser on to an address on the machine that started the sign-in, which doesn't load
+  // here: that address, pasted, finishes it.
+  openai: {
+    title: "OpenAI",
+    signIn: "the ChatGPT account you want your work to use",
+    machineLogin: "Each machine's own ChatGPT sign-in.",
+    code: { label: "The address your browser ends on (it won't load)", placeholder: "http://localhost:1455/auth/callback?code=…" },
+    perMachine: true,
+  },
 };
 
 const HINT = "What the agents of the orders you start run on from their next start. Nobody else's work uses it.";
-const READS: readonly ToolName[] = ["model_accounts_get", "antigravity_status", "setup_list"];
+const READS: readonly ToolName[] = ["model_accounts_get", "antigravity_status", "openai_status", "setup_list"];
 
 /** One provider beside Claude, as one row of Your accounts: its state as a dot and one line, its actions behind its "…". */
 /** `reveal`: where Settings search lands on the row. */
@@ -49,6 +61,7 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   const p = PROVIDERS[provider];
   const noMachine = useNoMachine();
   const team = useHub().cloud === true;
+  const machines = useData((d) => d.machines);
   const hubCall = useHubCall();
   const refetch = useRefetch();
   const [sign, setSign] = useState<SignIn>({ step: "idle" });
@@ -60,11 +73,11 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   const none = refused !== null || (me.runsOn.kind === "machine_login" && noMachine);
   const offer = me.mayUseHubApi || me.choice === "hub_api";
   const connect = `Connect your ${p.title} to start orders`;
-  const start = () => {
+  const start = (machineId?: string) => {
     setProblem(null);
     setCode("");
     setSign({ step: "starting" });
-    hubCall("model_signin", { provider }, { timeoutMs: AGY_SIGN_IN_WAIT_MS }).then(
+    hubCall("model_signin", { provider, ...(machineId === undefined ? {} : { machineId }) }, { timeoutMs: AGY_SIGN_IN_WAIT_MS }).then(
       (out) => {
         setSign(out.loginUrl !== undefined && out.signedIn === undefined ? { step: "url", url: out.loginUrl } : { step: "idle" });
         if (out.signedIn !== undefined) refetch(READS);
@@ -115,14 +128,21 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
       lineTone={none && sign.step !== "starting" ? "warning" : "quiet"}
       control={
         sign.step !== "idle" ? undefined : sub === undefined ? (
-          <Button size="sm" onClick={start}>
+          <Button size="sm" onClick={() => start()}>
             Connect subscription
           </Button>
         ) : (
           <RowMenu
             label={p.title}
             items={[
-              { label: "Sign in again", onSelect: start },
+              { label: "Sign in again", onSelect: () => start() },
+              // Each machine agents run on: one without this sign-in gets it, and one whose sign-in was refused makes it again
+              // (Sign in again alone makes it on one machine). A cloud team's own computers too; fleetd's are Sign in again's.
+              ...(p.perMachine === true
+                ? Object.values(machines)
+                    .filter((m) => m.agentsMac !== true && m.runner !== true)
+                    .map((m) => ({ label: `Sign in on ${m.machineId}`, onSelect: () => start(m.machineId) }))
+                : []),
               { label: "Disconnect", onSelect: () => setRemoving(true), danger: true },
             ]}
           />
@@ -135,6 +155,7 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
         <SignInForm
           url={sign.url}
           account={p.signIn}
+          {...(p.code ? { codeLabel: p.code.label, placeholder: p.code.placeholder } : {})}
           code={code}
           onCode={setCode}
           finishing={sign.step === "finishing"}
