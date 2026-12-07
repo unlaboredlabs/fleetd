@@ -61,6 +61,9 @@ export type SimTools = {
   /** The screen as a stream of frames, where the Mac can make one: the live view and the video. */
   live?: (udid: string) => Live;
   run?: (runner: Runner, args: string[]) => Promise<Ran>;
+  /** Its stream never takes a person's input itself (a real iPhone's): input goes through agent-device at once, not
+   * after waiting for the stream to say whether it does. */
+  noDirect?: boolean;
 };
 
 /** The tools on the Mac's own simulators: fleetd-frames' stream (built beside `shots`) and simctl's screenshot (through
@@ -187,7 +190,7 @@ export class SimScreen {
           : this.step("agent-device", { command: `agent-device ${args.join(" ")}`, by: "person" }, ran.ok, ran.ok ? undefined : ran.said, ran.ms),
       tools.run,
       () => this.shooter.direct(),
-      () => this.shooter.directPending(),
+      () => !tools.noDirect && this.shooter.directPending(),
     );
   }
 
@@ -319,9 +322,9 @@ export class SimScreen {
   }
 
   /** Its stream may start again where it failed (a real iPhone back on its cable): the live view and the video go on
-   * from it, the screenshots meanwhile stop. */
-  liveAgain(): void {
-    if (!this.closed) this.shooter.again();
+   * from it, the screenshots meanwhile stop. `fresh`: at once, whatever its wait after a failure (Shooter `again`). */
+  liveAgain(fresh = false): void {
+    if (!this.closed) this.shooter.again(fresh);
   }
 
   watched(): boolean {
