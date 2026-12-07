@@ -52,16 +52,16 @@ export const swarmStateOf = (row: Pick<AgentRow, "status" | "statusReason">, thi
  */
 export function SwarmField({ agents, screens, stop, onStop }: { agents: readonly LiveAgent[]; screens: readonly BrowserSession[]; stop: string | undefined; onStop: (id: string) => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [space, setSpace] = useState({ px: 0, width: 0, room: 0 });
+  const [space, setSpace] = useState({ px: 0, room: 0 });
   useLayoutEffect(() => {
     const el = ref.current;
     const scroller = el?.parentElement;
     if (el == null || scroller == null) return;
     const measure = () => {
-      const px = el.clientWidth;
-      const width = Math.floor(px / UNIT);
-      const room = Math.floor(scroller.clientHeight / UNIT);
-      setSpace((was) => (was.px === px && was.room === room ? was : { px, width, room }));
+      // Rounded down, so a part-px panel never gets a cell its last px can't hold.
+      const px = Math.floor(el.getBoundingClientRect().width);
+      const room = scroller.clientHeight;
+      setSpace((was) => (was.px === px && was.room === room ? was : { px, room }));
     };
     measure();
     const seen = new ResizeObserver(measure);
@@ -69,20 +69,21 @@ export function SwarmField({ agents, screens, stop, onStop }: { agents: readonly
     seen.observe(scroller);
     return () => seen.disconnect();
   }, []);
+  // The ground is whole cells both ways, never one cut at an edge: as many columns as the width holds, centred to
+  // the px, and as many lines as the view holds (more when the marks need them, and then it scrolls).
+  const cols = cellsIn(space.px);
   const count = agents.length + screens.length;
-  const { at, height, used } = useMemo(() => swarmLayout(count, space.width), [count, space.width]);
-  // The ground fills the view; the marks sit at its top, MARGIN cells in. Across, a full line is centred to the px,
-  // and the ground's lattice shifted to match: the panel is seldom whole cells wide.
-  const ground = Math.max(height + 2 * MARGIN, space.room);
-  const margin = Math.max(0, Math.floor((space.px - (used * UNIT - 1)) / 2));
-  const shift = margin % UNIT;
-  const left = Math.floor(margin / UNIT);
-  const style = useMemo(() => ({ height: ground * UNIT, "--shift": `${shift}px`, ...GROUND }) as CSSProperties, [ground, shift]);
-  const place = (i: number) => ({ x: shift + (left + (at[i]?.x ?? 0)) * UNIT, y: ((at[i]?.y ?? 0) + MARGIN) * UNIT });
+  const { at, height, used } = useMemo(() => swarmLayout(count, cols), [count, cols]);
+  const rows = Math.max(height + 2 * MARGIN, cellsIn(space.room));
+  const x0 = Math.max(0, Math.floor((space.px - (cols * UNIT - 1)) / 2));
+  // The marks' full line centred on the ground, to the cell, so every lit cell falls on the ground's.
+  const lead = Math.floor((cols - used) / 2);
+  const style = useMemo(() => ({ height: Math.max(0, rows * UNIT - 1), "--x0": `${x0}px`, "--cols": cols, ...GROUND }) as CSSProperties, [rows, x0, cols]);
+  const place = (i: number) => ({ x: x0 + (lead + (at[i]?.x ?? 0)) * UNIT, y: ((at[i]?.y ?? 0) + MARGIN) * UNIT });
   return (
     <div className={s.scroller}>
       <div ref={ref} className={s.field} style={style} role="group" aria-label="Agents and screens">
-        {space.width > 0 ? (
+        {cols > 0 ? (
           <>
             {agents.map((a, i) => (
               <SwarmLink key={a.id} agent={a} {...place(i)} stop={a.id === stop} onStop={onStop} />
@@ -99,6 +100,9 @@ export function SwarmField({ agents, screens, stop, onStop }: { agents: readonly
 
 /** A screen's place among the field's Tab stops, apart from any agent's id. */
 export const screenKey = (x: Pick<BrowserSession, "id">): string => `screen:${x.id}`;
+
+/** How many whole cells `px` holds: n of them take n × UNIT less the last 1 px gap. */
+const cellsIn = (px: number): number => Math.max(0, Math.floor((px + 1) / UNIT));
 
 /** Cells above the field's first marks and below its last. */
 const MARGIN = 1;
