@@ -30,7 +30,7 @@ import { wakes } from "../wakes/index.ts";
 import { registerLeadCalls as leadCallsOfLeads } from "./calls.ts";
 import { backLine, skippedLine } from "../../node/mcp_reach.ts";
 import type { McpStartChange } from "../../shared/sessions.ts";
-import { DECLINED_LINE, end, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine } from "./cut_off.ts";
+import { DECLINED_LINE, end, failedLine, failedTurn, machineSignedOutLine, modelSignedOutLine, notStartedLine, signedOutLine } from "./cut_off.ts";
 import { leads } from "./index.ts";
 import { leadWiring } from "./ports.ts";
 import type { StoredLead } from "./stored.ts";
@@ -241,7 +241,16 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
   const carriedOn = new Set<string>();
   follow(hub, ["thread.failed", "thread.interrupted", "thread.completed"], (e) => {
     const found = end(e, area.records.leadsList());
-    if (!found) return;
+    if (!found) {
+      // A turn that failed before it replied for a reason nothing else says (a key out of credit): the person reads
+      // why and what to do, once per run, and their message stops waiting on it. No wake, which would fail the same way.
+      const failed = failedTurn(e, area.records.leadsList());
+      if (!failed) return;
+      const thread = area.records.leadGet(failed.project)?.threadId;
+      const account = thread ? accounts(hub).threadAccount(failed.project.machineId, thread) : undefined;
+      chat(hub).add(failed.project, { author: "system", text: failedLine(failed.message, account?.kind === "hub"), source: `lead_failed:${failed.runId ?? e.seq}`, endsWait: true });
+      return;
+    }
     const key = `${found.project.machineId}/${found.project.projectId}`;
     if (found.end.kind === "completed") {
       carriedOn.delete(key);

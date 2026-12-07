@@ -95,6 +95,45 @@ export type End =
   | { kind: "declined"; runId?: string }
   | { kind: "completed" };
 
+/** Anthropic's words for a key whose account has no prepaid credit left (its 400 invalid_request_error). */
+const CREDIT_REFUSED = /credit balance is too low/i;
+/** The failure classes of a lead's turn nothing else says in its chat: a limit or a pool is the usage layer's. */
+const UNSAID = new Set(["invalid_request", "other", ""]);
+
+/**
+ * A lead's own turn that failed before it replied for a reason `end` wakes nothing for and nothing else says (a key out
+ * of credit, a request the API won't take): its project, the node's words (`message`) and its run. Undefined for any
+ * other end, another thread's included. Its chat says why, once per run (`failedLine`): a wake would fail the same way,
+ * and without it the person's message waited on a lead that had stopped ("Waiting for the lead to start").
+ */
+export function failedTurn(event: HubEvent, leads: StoredLead[]): { project: ProjectRef; message: string; runId?: string } | undefined {
+  if (event.type !== "thread.failed") return undefined;
+  const data = event.data as Record<string, unknown> | undefined;
+  const thread = event.threadId ?? (typeof data?.threadId === "string" ? data.threadId : undefined);
+  const lead = leads.find((l) => l.projectRef.machineId === event.machineId && l.threadId === thread);
+  if (!lead || event.machineId === undefined || death(event.type, data, event.machineId).kind !== "fatal") return undefined;
+  const error = data?.error as { class?: unknown; message?: unknown } | undefined;
+  if (!UNSAID.has(typeof error?.class === "string" ? error.class : "")) return undefined;
+  const runId = typeof data?.runId === "string" ? data.runId : undefined;
+  return { project: lead.projectRef, message: typeof error?.message === "string" ? error.message : "", ...(runId ? { runId } : {}) };
+}
+
+/**
+ * The chat's line for a lead's turn that failed before it replied (`failedTurn`), in plain words with what to do: a key
+ * out of credit named as such, any other failure in its own words. `workspaceKey`: the lead runs on the workspace's
+ * Anthropic key, which an admin replaces in Settings.
+ */
+export function failedLine(message: string, workspaceKey: boolean): string {
+  const retry = `pick another profile in ${settingsPath("Bot defaults")} (Lead runs on)`;
+  if (CREDIT_REFUSED.test(message)) {
+    const key = workspaceKey ? "the workspace’s Anthropic API key" : "the Anthropic API key it runs on";
+    const swap = workspaceKey ? `, put in another key in ${settingsPath("Providers", "Anthropic")}, or ${retry}` : ` or ${retry}`;
+    return `The lead couldn’t answer: ${key} is out of credit (Anthropic said “Credit balance is too low”). Buy credits or turn on auto-reload in that key’s Anthropic Console (Billing)${swap}, then send your message again.`;
+  }
+  const said = oneLine(message, 300);
+  return `The lead couldn’t answer: its turn failed before it replied${said === "" ? "" : ` (“${said}”)`}. Send your message again; if it fails the same way, ${retry}.`;
+}
+
 /** The chat's line when Claude refused the lead's sign-in, by what the lead runs on (the thread's account; none: the
  * machine's own login) and where (`machineId`): where it is reconnected, and that the lead then carries on by itself.
  * A bot in hosted sandboxes (fleetd's computers on a cloud team) has no machine of its own to sign in on: with no
