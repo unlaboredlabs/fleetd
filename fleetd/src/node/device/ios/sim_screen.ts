@@ -433,6 +433,9 @@ export class SimScreens {
   changed: () => void = () => {};
   /** A person used the agent's simulator (its input or a control): it isn't idle. */
   used: ((agent: string) => void) | undefined;
+  /** The screens another SimScreens records in the same folder has open (the Mac's iPhone's beside its simulators'):
+   * the sweep leaves their recordings, which it would take for a stopped node's once a few minutes old. */
+  others: (() => string[]) | undefined;
 
   constructor(
     private readonly home: string,
@@ -452,6 +455,11 @@ export class SimScreens {
 
   count(): number {
     return this.screens.size;
+  }
+
+  /** Its screens' ids, open or closing: their recordings are going on. */
+  recording(): string[] {
+    return [...this.screens.values()].map((s) => s.id).concat([...this.ending]);
   }
 
   /** Opens the screen of a simulator just lent, and tells the hub it is live. */
@@ -564,7 +572,7 @@ export class SimScreens {
 
   /** Sends the recordings still waiting for the hub, a stopped node's among them. */
   async housekeep(now = Date.now()): Promise<void> {
-    const live = [...this.screens.values()].map((s) => s.id).concat([...this.ending]);
+    const live = this.recording().concat(this.others?.() ?? []);
     for (const dir of waitingIn(recordingsDir(this.home), live, now)) await this.send(dir);
   }
 

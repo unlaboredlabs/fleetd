@@ -177,6 +177,8 @@ export function startSims(node: Node, h: Host, simulators: Simulators, setting?:
   void sims.adopt();
   // A person's input and controls keep the simulator they use, as an agent's steps do.
   screens.used = (agent) => sims.touch(agent);
+  // The Mac's iPhone records its lends in the same folder: the sweep leaves them while they go on.
+  screens.others = () => h.phone?.screens?.recording() ?? [];
   void screens.housekeep();
   sweeps.set(
     h,

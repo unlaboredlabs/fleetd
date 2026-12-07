@@ -2,13 +2,13 @@
 // screenshots, and back on it the stream takes over again, for the live view and the video, the screenshots stopping.
 // No phone here: fleetd-frames' capture and the screenshots are stand-ins.
 import { afterEach, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { existsSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Run } from "../src/node/device/ios/devicectl.ts";
 import { MacPhone, phoneTools } from "../src/node/device/ios/phone.ts";
 import { cameraReader, OFF_CABLE } from "../src/node/device/ios/phone_live.ts";
 import { AGAIN_FIRST, type Live, Shooter } from "../src/node/device/ios/screen.ts";
-import type { SimScreens } from "../src/node/device/ios/sim_screen.ts";
+import { recordingsDir, SimScreens } from "../src/node/device/ios/sim_screen.ts";
 import type { Frame } from "../src/node/device/scrcpy.ts";
 import type { StreamFrame } from "../src/node/screen/live.ts";
 import { tempHome } from "./helpers.ts";
@@ -182,4 +182,32 @@ test("a helper that doesn't build isn't built again at every look at the phone, 
   now += AGAIN_FIRST;
   await read();
   expect(builds).toBe(2);
+});
+
+test("a lend's recording, in the folder the simulators' recordings share, isn't swept up as a stopped node's while it goes on", async () => {
+  const home = tempHome();
+  homes.push(home);
+  const heard: string[] = [];
+  const link = {
+    hub: async (_thread: string, _cwd: string, op: string, args: Record<string, unknown>) => {
+      heard.push(`${op}:${String(args["state"] ?? "")}`);
+      return {};
+    },
+    send: () => {},
+  };
+  const tools = { shoot: async () => jpeg(1), noDirect: true };
+  const phone = new SimScreens(home.dir, link, tools);
+  const sims = new SimScreens(home.dir, link, tools);
+  sims.others = () => phone.recording();
+  const runner = { wrapper: "/bin/true", env: {}, udid: "PHONE" };
+  phone.open({ screen: { hostKey: "k", sessionId: "Bphone" }, agent: "T1", udid: "PHONE", device: "iPhone 15 on iOS 18.1", scale: 3, runner, controlFile: join(home.dir, "control") });
+  // The lend has gone on for six minutes: its folder and session.json were last written when it opened.
+  const dir = join(recordingsDir(home.dir), "Bphone");
+  const then = (Date.now() - 6 * 60_000) / 1000;
+  for (const p of [join(dir, "session.json"), dir]) utimesSync(p, then, then);
+  await sims.housekeep();
+  expect(existsSync(dir)).toBe(true);
+  expect(heard.filter((h) => h.endsWith("uploading") || h.endsWith("recorded"))).toEqual([]);
+  await phone.shutdown();
+  await sims.shutdown();
 });
