@@ -59,7 +59,7 @@ function hubWithTools() {
 }
 
 /** The lead's thread as its node last reported it. */
-function threadIs(hub: Hub, status: "idle" | "running") {
+function threadIs(hub: Hub, status: "idle" | "running" | "failed") {
   const lead = leads(hub).records.leadGet(PROJECT)!;
   const at = isoMs(hub.clock.now());
   store(hub).threadUpsert({
@@ -112,6 +112,35 @@ test("a bot's own pick reaches a lead mid-turn once the turn ends: its next mess
   expect(lead.threadId).not.toBe(old);
   expect(leads(t.hub).records.leadProfileGet(PROJECT)).toBe("sonnet");
   expect((await view(t)).leadRestarting).toBeUndefined();
+});
+
+test("a lead whose last turn failed switches to its new profile as an idle one does, never held on the session that fails", async () => {
+  // A lead whose every turn fails (its key out of credit) reads stalled, never idle: a switch waiting for it to be idle
+  // never reached it, and each next turn ran, and failed, on the old session.
+  const t = hubWithTools();
+  await leads(t.hub).start(PROJECT);
+  const old = threadIs(t.hub, "failed");
+  chat(t.hub).add(PROJECT, { author: "human", text: "are you there?" });
+  await t.call("project_set", { ...PROJECT, leadProfile: "sonnet" });
+  await until(() => t.launched.length === 2);
+  expect(t.launched[1]).toBe("sonnet");
+  expect(t.interrupted).toEqual([]);
+  expect(t.prompts[1]).toMatch(/^Human \([^)]*\): are you there\?/m);
+  expect(leads(t.hub).get(PROJECT)!.threadId).not.toBe(old);
+  expect(leads(t.hub).records.leadProfileGet(PROJECT)).toBe("sonnet");
+  expect((await view(t)).leadRestarting).toBeUndefined();
+});
+
+test("a failed lead's next message starts its new session on the switched profile", async () => {
+  // A switch marked and not yet started (its machine away when it was picked): the person's next message takes it.
+  const t = hubWithTools();
+  await leads(t.hub).start(PROJECT);
+  threadIs(t.hub, "failed");
+  leads(t.hub).records.leadSwitchSet(PROJECT, true);
+  profiles(t.hub).setLeadPick(PROJECT, t.sonnet.id);
+  expect(leads(t.hub).freshDue(PROJECT)).toBe(true);
+  await leads(t.hub).freshIfDue(PROJECT, "hello again");
+  expect(t.launched.slice(1)).toEqual(["sonnet"]);
 });
 
 test("a lead mid-turn asked to restart has its turn stopped, as Stop does, and starts on its new profile at once", async () => {
