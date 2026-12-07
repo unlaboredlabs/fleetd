@@ -578,8 +578,10 @@ const useIdle = (wanted: boolean): boolean => {
  */
 const pin = (layer: DataLayer, rows: ReadonlyArray<Placed>, how: (keys: readonly string[]) => readonly string[]) => {
   const byKey = new Map(rows.map((p) => [p.key, p]));
+  // The hub names its pins by project; a row's key on any hub but the first has the hub's id ahead (hubKey).
+  const byProject = new Map(rows.map((p) => [projectId(routeOf(p)), p.key]));
   void changePins(layer, (now) => {
-    const keys = now.map(projectId).filter((k) => byKey.has(k));
+    const keys = now.flatMap((r) => byProject.get(projectId(r)) ?? []);
     const next = how(keys);
     return next === keys
       ? now
