@@ -19,7 +19,7 @@ import { loadOrCreateBoxKey } from "../identity.ts";
 import { type IosConfig, Simulators, supported as simulatorsHere } from "../device/ios/index.ts";
 import { MacSims, SIM_IDLE } from "../device/ios/sims.ts";
 import { CHECK_EVERY, MacPhone, PHONE_IDLE, phoneTools } from "../device/ios/phone.ts";
-import { cameraAccess, framesDir } from "../device/ios/phone_live.ts";
+import { cameraReader, framesDir } from "../device/ios/phone_live.ts";
 import { installNode, nodeBin } from "../agents_mac/tools.ts";
 import { SimScreens, simctlTools, type SimTools } from "../device/ios/sim_screen.ts";
 import { iosDir } from "../device/ios/wrapper.ts";
@@ -266,7 +266,7 @@ export function startPhone(node: Node, h: Host): MacPhone {
   const phone = new MacPhone(node.home);
   h.phone = phone;
   const frames = framesDir(node.home);
-  phone.camera = () => cameraAccess(frames);
+  phone.camera = cameraReader(frames);
   phone.screens = simScreens(node, phoneTools(phone, join(iosDir(node.home), "shots"), frames));
   phone.screens.used = (agent) => phone.touch(agent);
   phoneTimers.set(

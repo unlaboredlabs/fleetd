@@ -322,9 +322,9 @@ export class SimScreen {
   }
 
   /** Its stream may start again where it failed (a real iPhone back on its cable): the live view and the video go on
-   * from it, the screenshots meanwhile stop. */
-  liveAgain(): void {
-    if (!this.closed) this.shooter.again();
+   * from it, the screenshots meanwhile stop. `fresh`: at once, whatever its wait after a failure (Shooter `again`). */
+  liveAgain(fresh = false): void {
+    if (!this.closed) this.shooter.again(fresh);
   }
 
   watched(): boolean {

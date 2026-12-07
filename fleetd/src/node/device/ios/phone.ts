@@ -200,7 +200,7 @@ export class MacPhone {
     private readonly prefs: string = xcodePrefs(homedir()),
   ) {}
 
-  /** Whether macOS lets the phone's screen be captured (phone_live.ts cameraAccess); undefined: it can't be read here. */
+  /** Whether macOS lets the phone's screen be captured (phone_live.ts cameraReader); undefined: it can't be read here. */
   camera: () => Promise<CameraAccess | undefined> = async () => undefined;
 
   /** What the Mac is called in what agents read. */
@@ -215,6 +215,7 @@ export class MacPhone {
       const teams = await signingTeams(this.prefs, this.exec);
       // Read at every look (it never prompts): turned off in System Settings meanwhile, the step says so with its fix.
       const camera = await this.camera().catch(() => undefined);
+      const allowed = camera === "authorized" && this.seen.camera !== "authorized";
       const now = this.clock();
       const lastSeenMs = phone && phone.connection !== "none" ? now : this.seen.lastSeenMs;
       this.seen = {
@@ -227,9 +228,10 @@ export class MacPhone {
         ...(lastSeenMs !== undefined ? { lastSeenMs } : {}),
       };
       this.writeState();
-      // Back on its cable, the holder's screen streams again (after its wait, where the stream failed before).
+      // Back on its cable, the holder's screen streams again (after its wait, where the stream failed before; at once
+      // where the Camera permission was just allowed, which is what it failed for).
       const h = this.holder;
-      if (h && h.person === undefined && phone?.udid === h.udid && phone.connection === "usb") this.screens?.of(h.agent)?.liveAgain();
+      if (h && h.person === undefined && phone?.udid === h.udid && phone.connection === "usb") this.screens?.of(h.agent)?.liveAgain(allowed);
       return this.seen;
     })().finally(() => (this.looking = undefined));
     return this.looking;

@@ -146,8 +146,12 @@ export class Shooter {
 
   /** The stream, failed and screenshots since, may start again (a real iPhone back on its cable): it runs from now, as
    * someone watches or the video keeps it, and the screenshots stop. Nothing while it runs, or within its wait after a
-   * failure (AGAIN_FIRST). */
-  again(): void {
+   * failure (AGAIN_FIRST), unless `fresh`: what made it fail is gone (macOS's Camera permission just allowed). */
+  again(fresh = false): void {
+    if (fresh) {
+      this.againAt = 0;
+      this.againGap = 0;
+    }
     if (this.stopped || this.liveFailed === undefined || performance.now() < this.againAt) return;
     this.liveFailed = undefined;
     // A screenshot loop running sees it and hands over.

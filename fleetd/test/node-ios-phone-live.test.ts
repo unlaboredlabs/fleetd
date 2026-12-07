@@ -6,8 +6,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Run } from "../src/node/device/ios/devicectl.ts";
 import { MacPhone, phoneTools } from "../src/node/device/ios/phone.ts";
-import { OFF_CABLE } from "../src/node/device/ios/phone_live.ts";
-import { type Live, Shooter } from "../src/node/device/ios/screen.ts";
+import { cameraReader, OFF_CABLE } from "../src/node/device/ios/phone_live.ts";
+import { AGAIN_FIRST, type Live, Shooter } from "../src/node/device/ios/screen.ts";
 import type { SimScreens } from "../src/node/device/ios/sim_screen.ts";
 import type { Frame } from "../src/node/device/scrcpy.ts";
 import type { StreamFrame } from "../src/node/screen/live.ts";
@@ -104,6 +104,10 @@ test("a capture that keeps failing on the cable isn't started again at every loo
   for (let i = 0; i < 5; i++) shooter.again();
   await Bun.sleep(10);
   expect(tries).toBe(2);
+  // The Camera permission just allowed: at once, whatever the wait.
+  shooter.again(true);
+  await Bun.sleep(10);
+  expect(tries).toBe(3);
   shooter.stop();
 });
 
@@ -130,7 +134,9 @@ test("a lend's phone off its cable isn't captured; back on it, its screen stream
   let access: "undetermined" | "authorized" | "denied" = "undetermined";
   phone.camera = async () => access;
   let again = 0;
-  phone.screens = { open: () => {}, of: () => ({ id: "s1", control: () => "agent", liveAgain: () => again++ }), close: async () => {} } as unknown as SimScreens;
+  let fresh = 0;
+  const liveAgain = (now = false) => (now ? fresh++ : again++);
+  phone.screens = { open: () => {}, of: () => ({ id: "s1", control: () => "agent", liveAgain }), close: async () => {} } as unknown as SimScreens;
   phone.setOn(true);
   await phone.look();
   expect(phone.report().checks.find((c) => c.id === "camera")).toMatchObject({ ok: false });
@@ -146,11 +152,34 @@ test("a lend's phone off its cable isn't captured; back on it, its screen stream
   await phone.look();
   expect(phone.report().connection).toBe("usb");
   expect(again).toBe(1);
-  // Allowed, then turned off in System Settings while the node runs: the step says so again.
+  // Allowed, then turned off in System Settings while the node runs: the step says so again. Allowed, its stream starts
+  // at once, not after its wait, and only that once.
   access = "authorized";
   await phone.look();
   expect(phone.report().checks.find((c) => c.id === "camera")).toMatchObject({ ok: true });
+  expect(fresh).toBe(1);
+  await phone.look();
+  expect(fresh).toBe(1);
   access = "denied";
   await phone.look();
   expect(phone.report().checks.find((c) => c.id === "camera")).toMatchObject({ ok: false, fix: expect.stringContaining("Privacy & Security") });
+});
+
+test("a helper that doesn't build isn't built again at every look at the phone, only after its wait", async () => {
+  let now = 0;
+  let builds = 0;
+  const read = cameraReader("frames", async () => {
+    builds++;
+    throw new Error("fleetd-frames did not build");
+  }, () => now);
+  expect(await read()).toBeUndefined();
+  now += 15_000;
+  await read();
+  expect(builds).toBe(1);
+  now += AGAIN_FIRST;
+  await read();
+  expect(builds).toBe(2);
+  now += AGAIN_FIRST;
+  await read();
+  expect(builds).toBe(2);
 });
