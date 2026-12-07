@@ -4251,7 +4251,7 @@
       "type": "string"
     },
     "ReviewLevel": {
-      "description": "How deeply the train reviews a bot's PRs: standard, one reviewer on every PR; auto, the default for a new bot, which\nadds a panel (a breaker and a second opinion from another provider's model) to the PRs the train finds risky; or\nthorough, the panel on every PR. Every level keeps the one reviewer's full power.",
+      "description": "How deeply the train reviews a bot's PRs: standard, one reviewer on every PR; auto, the default for a new bot, which\nadds a panel (a breaker and a second opinion, on another provider's model where the workspace has one) to the PRs the train finds risky; or\nthorough, the panel on every PR. Every level keeps the one reviewer's full power.",
       "enum": [
         "standard",
         "auto",

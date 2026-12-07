@@ -16375,7 +16375,7 @@
           "description": "Its panel's second opinion. Absent from older hubs."
         },
         "secondOpinionChoices": {
-          "description": "The profiles a person may pick for the second opinion: those on another provider than the reviewer's. Absent from\nolder hubs.",
+          "description": "The profiles a person may pick for the second opinion: every usable one, whatever its provider. Absent from\nolder hubs.",
           "items": {
             "$ref": "defs.json#/$defs/ProfileName"
           },
@@ -18450,7 +18450,7 @@
         },
         "profile": {
           "$ref": "defs.json#/$defs/ProfileName",
-          "description": "The profile it runs on; absent: none on another provider, so the panel runs without one."
+          "description": "The profile it runs on; absent: no usable profile, so the panel runs without one."
         }
       },
       "required": [

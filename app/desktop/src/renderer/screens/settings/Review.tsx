@@ -1,18 +1,16 @@
 // A bot's Review (its Projects page, Safety, below How it merges): Standard, one reviewer on each PR; Auto, a new bot's
 // default, where the train gives risky PRs a breaker and a second opinion beside it; or Thorough, both on every PR. The
 // picked level's line, its rough cost in it, under the title. While Auto or Thorough, Second opinion below it: the
-// profile that reviewer runs on, Automatic (the hub's pick) or one of the profiles on another provider, profiles alone,
+// profile that reviewer runs on, Automatic (the hub's pick) or any profile, whatever its provider, profiles alone,
 // then Add profile…; with none, the hub's one line and, for an admin, the one action that gives it one. The hub decides
 // both lines' facts, so the train and every app agree. Reads the project's summary (`review`) and
 // project_settings_get (`secondOpinion`, `secondOpinionChoices`); writes project_settings_set.
 import { useState } from "react";
 import type { ProjectSettings, ReviewLevel } from "../../../shared/contracts";
-import { googleConnected } from "../../../shared/agentProviders";
 import { useCloudTeam } from "../../src/data/react";
 import { navigate } from "../shell/navigation";
 import { useAdministers } from "../admin/role";
 import { Button, Segmented, Select } from "../../ui";
-import { openGoogle, useGoogle } from "./GoogleSignIn";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { HintLines, SettingsRow } from "./parts";
 import { settingsPath } from "../../../shared/settingsPages";
@@ -75,7 +73,6 @@ function SecondOpinion({ projectRef, settings, locked }: { projectRef: Ref; sett
   const cloud = useCloudTeam();
   const hubCall = useHubCall();
   const refetch = useRefetch();
-  const google = useGoogle();
   const [picked, setPicked] = useState<{ to: string; over: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const view = secondOpinionOf(settings);
@@ -95,14 +92,10 @@ function SecondOpinion({ projectRef, settings, locked }: { projectRef: Ref; sett
       },
     );
   };
-  // None to run on: Google's connect while it isn't, else a profile to add under a provider that is.
-  const action = !view.none || !admin || locked ? undefined : googleConnected(google.status) === "yes" ? (
+  // None to run on: a profile to add under a provider.
+  const action = !view.none || !admin || locked ? undefined : (
     <Button size="sm" disabled={!live} onClick={openProviders}>
       Add profile
-    </Button>
-  ) : (
-    <Button size="sm" disabled={!live} onClick={openGoogle}>
-      Connect Google
     </Button>
   );
   return (

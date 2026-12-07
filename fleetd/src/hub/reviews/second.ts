@@ -1,11 +1,12 @@
-// Which profile gives a bot's review panel its second opinion (D839): a model of another family than the reviewer's,
-// which runs on the workspace's default profile. A person may pick one per bot (`project_settings_set`
-// reviewSecondOpinion); else fleetd picks one. Pure, so the train and the apps' settings read the same answer.
+// Which profile gives a bot's review panel its second opinion (D839). A person may pick any usable profile per bot,
+// whatever its provider (`project_settings_set` reviewSecondOpinion); else fleetd picks one. Pure, so the train and the
+// apps' settings read the same answer.
 //
 // fleetd's pick, until its own numbers (escaped bugs and each reviewer's fix rate) say which model finds the most real
-// bugs: the other family's strongest coding model as fleetd lists them (each family's flagship first), never a fast,
-// small tier (flash, haiku): cross-model review helps only with a top-tier second model, and a weaker one adds nothing
-// (Song 2026, ReviewBench). Among profiles on one model, the higher effort.
+// bugs: the strongest coding model as fleetd lists them (each family's flagship first) on another provider than the
+// reviewer's, which runs on the workspace's default profile, never a fast, small tier (flash, haiku): cross-model review
+// helps only with a top-tier second model, and a weaker one adds nothing (Song 2026, ReviewBench). With no such
+// profile, the strongest on the reviewer's provider. Among profiles on one model, the higher effort.
 import type { Effort, ReviewLevel, SecondOpinion } from "../../shared/contracts.ts";
 
 /** What the pick reads of each profile. */
@@ -62,37 +63,50 @@ function stronger(a: ProfileLike, b: ProfileLike): number {
   return a.name.localeCompare(b.name);
 }
 
-/** The profiles a second opinion may run on: usable ones of another family than the reviewer's, strongest first. */
+/** The profiles a second opinion may run on: every usable one, whatever its provider. Those on another provider than
+ * the reviewer's (the default's) first, then the reviewer's provider's; each strongest first. */
 export function choices(profiles: ProfileLike[]): ProfileLike[] {
   const reviewer = profiles.find((p) => p.default);
-  if (reviewer === undefined) return [];
-  const family = familyOf(reviewer.model);
-  return profiles.filter((p) => p.refused === undefined && familyOf(p.model) !== family).sort(stronger);
+  const family = reviewer === undefined ? undefined : familyOf(reviewer.model);
+  const order = (p: ProfileLike) => (family !== undefined && familyOf(p.model) === family ? 1 : 0);
+  return profiles.filter((p) => p.refused === undefined).sort((a, b) => order(a) - order(b) || stronger(a, b));
 }
 
-/** fleetd's own pick: the strongest of `choices` that isn't a small tier. */
+/** fleetd's own pick: the strongest coding profile on another provider than the reviewer's, never a small tier; with
+ * none, the strongest on the reviewer's provider. */
 export function autoPick(profiles: ProfileLike[]): ProfileLike | undefined {
-  return choices(profiles).find((p) => !SMALL.test(bare(p.model)));
+  const options = choices(profiles);
+  return options.find((p) => !SMALL.test(bare(p.model))) ?? options[0];
 }
 
-const FAMILY_NAME: Record<Family, string> = { anthropic: "Anthropic", google: "Google", openai: "OpenAI" };
+const FAMILY_NAME: Record<Family, string> = { anthropic: "Claude", google: "Google", openai: "OpenAI" };
 
 /** The line when no profile can give a second opinion. */
-export const NO_SECOND = "No profile on another provider, so risky PRs get no second opinion.";
+export const NO_SECOND = "No usable profile, so risky PRs get no second opinion.";
+
+/** What fleetd picked, in a few words: its profile and why that one. */
+function pickedWords(auto: ProfileLike, profiles: ProfileLike[]): string {
+  const reviewer = profiles.find((p) => p.default);
+  const provider = FAMILY_NAME[familyOf(auto.model)];
+  if (reviewer === undefined || familyOf(reviewer.model) !== familyOf(auto.model)) {
+    const why = reviewer === undefined ? "" : `, as the reviewer runs on ${FAMILY_NAME[familyOf(reviewer.model)]}`;
+    return `${auto.name}, the strongest coding profile on ${provider}${why}`;
+  }
+  const others = profiles.some((p) => p.refused === undefined && familyOf(p.model) !== familyOf(auto.model));
+  return `${auto.name}, the strongest coding profile on ${provider}, as no other provider has ${others ? "a strong one" : "one"}`;
+}
 
 /** The second opinion a bot's panel gets, with its line, from the workspace's profiles and the person's pick. */
 export function secondOpinion(profiles: ProfileLike[], picked: string | undefined): SecondOpinion {
-  const options = choices(profiles);
-  const mine = picked === undefined ? undefined : options.find((p) => p.name === picked);
+  const mine = picked === undefined ? undefined : choices(profiles).find((p) => p.name === picked);
   if (mine) return { profile: mine.name, picked: true, line: "Your pick." };
   const auto = autoPick(profiles);
   if (auto === undefined) return { picked: false, line: NO_SECOND };
-  const gone = picked === undefined ? "" : `Your pick ${picked} can't be used now, so `;
-  const family = FAMILY_NAME[familyOf(auto.model)];
+  const what = pickedWords(auto, profiles);
   return {
     profile: auto.name,
     picked: false,
-    line: gone ? `${gone}fleetd picked the strongest coding profile on ${family}.` : `Picked automatically: the strongest coding profile on ${family}.`,
+    line: picked === undefined ? `Picked automatically: ${what}.` : `Your pick ${picked} can't be used now, so fleetd picked ${what}.`,
   };
 }
 

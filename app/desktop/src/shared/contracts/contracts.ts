@@ -7755,7 +7755,7 @@ export type MergeMode = "test_first" | "verify_after";
 
 /**
  * How deeply the train reviews a bot's PRs: standard, one reviewer on every PR; auto, the default for a new bot, which
- * adds a panel (a breaker and a second opinion from another provider's model) to the PRs the train finds risky; or
+ * adds a panel (a breaker and a second opinion, on another provider's model where the workspace has one) to the PRs the train finds risky; or
  * thorough, the panel on every PR. Every level keeps the one reviewer's full power.
  */
 export type ReviewLevel = "standard" | "auto" | "thorough";
@@ -7766,7 +7766,7 @@ export type SecondOpinion = {
   line: string;
   /** A person picked it (`project_settings_set` reviewSecondOpinion); false: fleetd picked it. */
   picked: boolean;
-  /** The profile it runs on; absent: none on another provider, so the panel runs without one. */
+  /** The profile it runs on; absent: no usable profile, so the panel runs without one. */
   profile?: ProfileName;
 };
 
@@ -7866,7 +7866,7 @@ export type ProjectSettings = {
   repo?: RepoName;
   /** Its panel's second opinion. Absent from older hubs. */
   secondOpinion?: SecondOpinion;
-  /** The profiles a person may pick for the second opinion: those on another provider than the reviewer's. Absent from
+  /** The profiles a person may pick for the second opinion: every usable one, whatever its provider. Absent from
    * older hubs. */
   secondOpinionChoices?: ProfileName[];
   /** What runs in each new worktree before its agent starts; no commands when none are set. */

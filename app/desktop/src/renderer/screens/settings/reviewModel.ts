@@ -22,7 +22,7 @@ export const REVIEW_LINE: Readonly<Record<ReviewLevel, string>> = {
 /** What each level means, in the words both apps' explanations use. */
 export const REVIEW_WORDS: Readonly<Record<ReviewLevel, string>> = {
   standard: "One reviewer reads each pull request, and its findings go back to the agent that wrote it until nothing is left to fix.",
-  auto: "fleetd picks the risky pull requests (sign-in, billing or database changes, large changes, or ones the writing agent was unsure of) and adds two reviewers beside the usual one: a bug hunter, whose bugs count only once it proves them with a failing test, and a second opinion from another provider's model. About 8–14% more model usage per merged pull request on a busy repo, less where few are risky.",
+  auto: "fleetd picks the risky pull requests (sign-in, billing or database changes, large changes, or ones the writing agent was unsure of) and adds two reviewers beside the usual one: a bug hunter, whose bugs count only once it proves them with a failing test, and a second opinion from another model. About 8–14% more model usage per merged pull request on a busy repo, less where few are risky.",
   thorough: "The bug hunter and the second opinion on every pull request. About 27–35% more model usage per merged pull request.",
 };
 
@@ -31,7 +31,7 @@ export const REVIEW_GATE = "The extra reviewers can only add findings. A pull re
 
 /** The second opinion's explanation. */
 export const SECOND_OPINION_WORDS =
-  "The profile the second opinion runs on, from a provider other than the reviewer's. Automatic picks the one that finds the most real bugs; until fleetd has measured that, it picks the strongest coding profile.";
+  "The profile the second opinion runs on: any of the workspace's profiles. Automatic picks the one that finds the most real bugs; until fleetd has measured that, the strongest coding profile on a provider other than the reviewer's, else on the reviewer's own.";
 
 /** The second opinion's picker option that follows the hub's pick; no profile can be named it. */
 export const SECOND_AUTO = "@auto";
