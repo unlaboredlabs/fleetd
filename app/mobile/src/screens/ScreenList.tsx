@@ -82,7 +82,7 @@ export function ScreenList({ navigation, route }: NativeStackScreenProps<RootPar
         )}
       </View>
       {finished.length === 0 ? null : (
-        <ListSection header="Task finished" footer="Their agents are done. Each stays open until the time it shows, in case its agent is woken again.">
+        <ListSection header="Task finished" footer="Their agents are done. Each stays open until the time it shows, in case its agent picks the work up again.">
           {finished.map((c) => (
             <ListRow key={c.id} icon={ICON[c.kind]} title={cardTitle(c, who)} detail={c.purpose} value={c.closesAt === undefined ? "Done" : `Until ${bubbleTime(c.closesAt, now)}`} valueDot={t.tertiary} onPress={() => open(c.id)} />
           ))}

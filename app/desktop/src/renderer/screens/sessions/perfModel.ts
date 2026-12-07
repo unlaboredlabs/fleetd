@@ -205,8 +205,8 @@ const encoderWords = (perf: ScreenPerf, kind: SessionKind | undefined): string =
     : (ENCODER[perf.encoder] ?? perf.encoder);
 
 const CAP: Record<NonNullable<ScreenPerf["capBy"]>, string> = {
-  busy: "held by the machine’s load",
-  link: "held by what gets through",
+  busy: "held back by the machine’s load",
+  link: "held back by what the connection carries",
   asked: "as this window draws",
 };
 
@@ -241,7 +241,7 @@ export function verdictOf(now: PerfNow | undefined, drawsAtMost?: number): Verdi
     return {
       word: "Not measured",
       line: `${perSecond(viewer.drawn)} shown here`,
-      detail: "This machine doesn’t send measures yet",
+      detail: "This machine doesn’t send these measures yet",
       tone: "quiet",
     };
   const perf = now.perfAgeMs !== undefined && now.perfAgeMs < STALE_MS ? now.perf : undefined;
@@ -377,7 +377,7 @@ export function groupsOf(
       delay.push({
         label: "Gets through",
         value: rate(link.budgetKbps),
-        note: "the sender’s budget",
+        note: "the most the sender allows",
       });
   }
   if (perf !== undefined)

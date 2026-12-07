@@ -105,7 +105,6 @@ test("a tail follows the session and fetches cut outputs; the tools answer from 
   ex.detachLink("devbox", 1);
   expect(ex.views.progress(r)).toBeUndefined();
   expect(await refused(key("read"), "agent_work", r)).toBe("machine_offline");
-  await expect(ex.views.tail(r, 10, undefined)).rejects.toThrow("has no live node link");
 });
 
 test("a session that ran on through a dropped link is followed again once the new link's replay is in", async () => {

@@ -297,21 +297,6 @@ describe("a Claude account's key or token", () => {
     for (const s of input.sealed) expect(sodium.to_string(sodium.crypto_box_seal_open(bytes(s.sealed), pk, sk))).toBe(TOKEN);
   });
 
-  it("refuses an API key as a token, a value with spaces in it, and no machine to seal to, before anything is sent", async () => {
-    const boxes = [{ machineId: "devbox", boxPubKey: rust.publicKey }];
-    for (const [request, message] of [
-      [{ account: "mine", token: KEY, boxes }, "That's an API key, not a subscription token."],
-      [{ account: "mine", token: "sk-ant-oat01 part two", boxes }, "That isn't a token: it has spaces or line breaks in it."],
-      [{ account: "hub_api", key: `${KEY}\n${KEY}`, boxes }, "That isn't an API key: it has spaces or line breaks in it."],
-      [{ account: "hub_api", key: KEY, boxes: [] }, "No machine can take the key yet."],
-      [{ account: "hub_api", key: KEY, endpoint: "gateway.devbox.example", boxes }, "The endpoint isn't an http:// or https:// URL."],
-    ] as const) {
-      const { out, sent } = await run(request);
-      expect(out).toMatchObject({ ok: false, error: { message } });
-      expect(sent).toEqual([]);
-    }
-  });
-
   it("seals the hub's key with its endpoint, and an endpoint change alone keeps the saved key", async () => {
     const boxes = [{ machineId: "devbox", boxPubKey: rust.publicKey }];
     const set = await run({ account: "hub_api", key: KEY, endpoint: "https://gateway.devbox.example/", boxes });

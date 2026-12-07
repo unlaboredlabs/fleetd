@@ -194,7 +194,7 @@ export function YourMemory() {
       ) : null}
       {tidyRun?.state === "failed" ? (
         <SettingsSection bare data={{ "data-memory-tidy-failed": "" }}>
-          <GroupNote tone="danger">{`Your memory's last tidy didn't run: ${tidyRun.why ?? "it failed"}`}</GroupNote>
+          <GroupNote tone="danger">{`Your memory's last cleanup didn't run: ${tidyRun.why ?? "it failed"}`}</GroupNote>
         </SettingsSection>
       ) : null}
       {tidy?.memoryRefreshed ? (
@@ -393,7 +393,7 @@ function MemoryGroup(props: {
     <SettingsSection
       title={props.bare === true ? undefined : props.label}
       part={props.part}
-      intro={file && !asText ? <CapMeter state={capState(text, file.cap)} label={`${name} against its cap`} changed={file.updatedAt} compact /> : undefined}
+      intro={file && !asText ? <CapMeter state={capState(text, file.cap)} label={`How full ${name} is`} changed={file.updatedAt} compact /> : undefined}
       hint={
         props.bare === true ? undefined : (
           <>
@@ -575,7 +575,7 @@ function EntryCard(props: {
           />
           {over ? (
             <Text size="xs" tone="danger">
-              {over.line}. Past the cap: shorten this or cut another entry.
+              {over.line}. Over the limit: shorten this or cut another entry.
             </Text>
           ) : null}
           <div className={s.actions}>
@@ -637,8 +637,8 @@ function HeldLines({ project, held }: { project: ProjectRef; held: ReadonlyArray
       );
   };
   const hint = locked
-    ? "These loosen what asks or merges, so they wait for an owner or admin. Until then the bot goes by its memory as it is."
-    : "These loosen what asks or merges. Nothing changes until you keep one.";
+    ? "These would let the bot ask you less or merge more on its own, so an owner or admin has to approve them. Until then the bot uses its memory as it was."
+    : "These would let the bot ask you less or merge more on its own. Nothing changes until you keep one.";
   const folds = held.length > HELD_FOLD + 2;
   const shown = folds && !all ? held.slice(0, HELD_FOLD) : held;
   return (
@@ -796,7 +796,7 @@ function FileEditor(props: {
       </div>
       <Text size="xs" tone={over ? "danger" : "quiet"}>
         {total ? `${cap.line}; ${total.line}` : cap.line}
-        {over ? ". Past the cap: merge or cut entries before saving." : ""}
+        {over ? ". Over the limit: merge or cut entries before saving." : ""}
       </Text>
       {/* Save shows once there is a change to save. */}
       {dirty || busy || props.onDelete ? (

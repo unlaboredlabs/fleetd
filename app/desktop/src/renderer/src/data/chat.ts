@@ -302,7 +302,7 @@ export const UPLOAD_CUT = "upload_cut";
 export const keptRows = (rows: readonly ChatSend[]): readonly ChatSend[] =>
   rows.some((r) => r.uploading === true)
     ? rows.map(({ uploading, ...r }) =>
-        uploading === true ? { ...r, state: { t: "failed", error: { code: UPLOAD_CUT, message: "the app closed before its files finished uploading. Try again sends it with those that were up." } } } : r,
+        uploading === true ? { ...r, state: { t: "failed", error: { code: UPLOAD_CUT, message: "the app closed before its files finished uploading. Try again sends it with the files that finished." } } } : r,
       )
     : rows;
 

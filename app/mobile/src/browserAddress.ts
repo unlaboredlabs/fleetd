@@ -12,7 +12,7 @@ import { ago } from "../../desktop/src/shared/workspaces";
 export const browserAddressShown = (hub: { cloud?: boolean | undefined }, admin: boolean | undefined): boolean => hub.cloud === true && admin === true;
 
 /** The choice's words, as the desktop's picker says them. */
-export const choiceWords = (choice: EgressChoice): string => EGRESS_CHOICES.find((c) => c.value === choice)?.label ?? "Off";
+export const choiceWords = (choice: EgressChoice): string => EGRESS_CHOICES.find((c) => c.value === choice)?.label ?? "fleetd's computers";
 
 /** What the page shows as the choice: the one picked and not yet saved, else the one kept. */
 export const shownChoice = (state: BrowserEgressState, picked: EgressChoice | null): EgressChoice => picked ?? choiceOf(state);
@@ -22,7 +22,7 @@ export const machineWords = (m: { name: string; online: boolean }): string => (m
 
 /** Why the page can't be read, in plain words: a workspace from before the tools says so plainly. */
 export const readWords = (error: Pick<HubError, "code" | "message">): string =>
-  error.code === "not_found" ? "This workspace can't send its browsers out through another address yet." : `Couldn't read where the workspace's browsers go out: ${error.message}`;
+  error.code === "not_found" ? "This workspace can't send browser traffic through another address yet." : `Couldn't load where browser traffic goes: ${error.message}`;
 
 /**
  * The change that sends the browsers through the proxy at `url`, sealed by `seal` to the workspace's key; or why not,
@@ -32,15 +32,15 @@ export function proxyChange(url: string, hubBoxKey: string, seal: (value: unknow
   const problem = proxyUrlProblem(url);
   if (problem !== undefined) return { ok: false, problem };
   const proxySealed = seal({ url: url.trim() }, hubBoxKey);
-  if (proxySealed === null) return { ok: false, problem: "The workspace's key didn't come through. Try again." };
+  if (proxySealed === null) return { ok: false, problem: "The workspace's encryption key didn't arrive, so nothing was sent. Try again." };
   return { ok: true, input: { mode: "proxy", proxySealed } };
 }
 
 /** The line under the proxy's field: the one kept now, or what to paste. */
 export const proxyLine = (state: BrowserEgressState): string =>
   choiceOf(state) === "proxy" && state.proxy !== undefined
-    ? `Now ${proxyShown(state.proxy)}. Paste a new URL to change it.`
-    : "http, https or socks5, with its user name and password. It's kept sealed, and nobody sees its password again.";
+    ? `Using ${proxyShown(state.proxy)}. Paste a new URL to change it.`
+    : "Paste its URL with the user name and password, starting with http://, https:// or socks5://. It's stored encrypted, and its password is never shown again.";
 
 /** When it was last changed and by whom, as Last Changed says it; undefined when the workspace doesn't say. */
 export function changedWords(state: Pick<BrowserEgressState, "changedAt" | "changedBy">, nowMs: number): string | undefined {

@@ -404,7 +404,7 @@ export const topLine = (state: BillingState): { tone: "danger" | "warning"; mess
 export const capLine = (state: BillingState): string | null => {
   if (state.credits.capCents === null) return null;
   const spent = `${money(state.credits.capSpentCents, state.currency)} of ${money(state.credits.capCents, state.currency)} this month`;
-  return state.held === "cap" ? `${spent}: reached, so bots are stopped` : spent;
+  return state.held === "cap" ? `${spent}: the cap is reached, so bots are stopped` : spent;
 };
 
 /** A limit's line: "$4.10 of $20 this month", or "$4.10 this month" with none. Its caller says when it stopped the work. */

@@ -153,7 +153,7 @@ function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined
     if (!endpointOk(shown)) return setProblem("The endpoint isn't an http:// or https:// URL.");
     if (typed === null && teamKey === undefined) return setProblem("Paste the key from Google AI Studio.");
     const boxes = boxesOf(state.machines);
-    if (typed !== null && boxes.length === 0) return setProblem("No machine takes secrets yet: add a machine first.");
+    if (typed !== null && boxes.length === 0) return setProblem("No machine can keep the key yet: add a machine first.");
     setBusy("save");
     setProblem(undefined);
     const ep = shown.trim().replace(/\/+$/u, "");
@@ -171,7 +171,7 @@ function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined
   const remove = () =>
     confirmDestructive({
       title: "Remove the workspace's Gemini key?",
-      message: "Each machine forgets it. Agents on Google run on their bot's own key, else the machine's Google sign-in, from their next start.",
+      message: "It's removed from every machine. From their next start, agents on Google use their bot's own key, or else the machine's Google sign-in.",
       button: "Remove",
       onConfirm: () => {
         setBusy("remove");

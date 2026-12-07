@@ -108,7 +108,7 @@ struct Problem: Equatable, Error {
   static func unreachable(_ p: Pairing) -> Problem {
     Problem(
       title: "Can't reach \(p.hubName)",
-      message: "\(p.host) didn't answer. Check that the workspace is running and that this phone reaches it: on a tailnet, that Tailscale is on.",
+      message: "\(p.host) didn't answer. Check that the workspace is running and that this phone can reach it: if it's on your Tailscale network, that Tailscale is on.",
       retry: true,
       symbol: "wifi.exclamationmark"
     )

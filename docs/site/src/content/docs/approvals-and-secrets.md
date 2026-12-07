@@ -84,7 +84,7 @@ When the lead needs an API key or a password, a card asks for it.
 1. Paste the value into the masked field.
 2. Click **Save secret**.
 
-The value is sealed on your device and saved in the bot's [Vault](/docs/vault). It never enters the chat, and the lead sees only that it's set.
+The value is encrypted on your device and saved in the bot's [Vault](/docs/vault). It never enters the chat, and the lead sees only that it's set.
 
 Don't want to give it? Say so in the chat and the lead drops the request.
 

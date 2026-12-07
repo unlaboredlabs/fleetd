@@ -51,7 +51,7 @@ function NoVault({ screen }: { screen: string }) {
     <div className={s.scroll} data-screen={screen}>
       <div className={s.column}>
         <PageHead title="Vault" />
-        <Text tone="quiet">This workspace has no vault yet. It comes with fleetd&apos;s Bun build: an owner updates the workspace with fleetd update.</Text>
+        <Text tone="quiet">This workspace has no vault yet. An owner adds it by updating the workspace with fleetd update.</Text>
       </div>
     </div>
   );
@@ -259,7 +259,7 @@ function SetAsidePart({ items }: { items: readonly VaultItemSummary[] }) {
     );
   };
   return (
-    <SettingsSection title="Set aside" hint="Yours from before the workspace vault. Nothing uses them until you move them." data={{ "data-vault-set-aside": "" }}>
+    <SettingsSection title="Set aside" hint="Items you saved before the workspace had a vault. Nothing uses them until you move them into it." data={{ "data-vault-set-aside": "" }}>
       <SettingsList label="Set aside">
         {shownItems(items, "all", "").map((item) => (
           <SettingsListRow
@@ -391,8 +391,8 @@ function StatusNote({ status, whose }: { status: VaultStatusOutput; whose: Whose
           lineTone="warning"
           line={
             administers
-              ? "Since the workspace restarted, agents can't fill anything until you unlock it. Variables already given keep working."
-              : "Since the workspace restarted, agents can't fill anything until an owner or admin unlocks it."
+              ? "The workspace restarted, so agents can't fill in anything until you unlock the vault. Variables agents already have keep working."
+              : "The workspace restarted, so agents can't fill in anything until an owner or admin unlocks the vault."
           }
           control={
             administers && (whose === "key" || whose.kind !== "project") ? (
@@ -432,7 +432,7 @@ function UnlockDialog({ onClose }: { onClose: () => void }) {
       open
       onOpenChange={(o) => (o ? undefined : onClose())}
       title="Unlock the vault"
-      description="The passphrase set with fleetd vault key --store passphrase. It's sealed to the workspace on its way."
+      description="The passphrase you set with fleetd vault key --store passphrase. It's encrypted on its way to the workspace."
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -473,7 +473,7 @@ function KeyPart({ status }: { status: VaultStatusOutput }) {
         setBusy(false);
         setRotating(false);
         refetch([...VAULT_READS]);
-        toast({ title: "The vault key is rotated", description: `${String(out.rewrapped)} ${out.rewrapped === 1 ? "item" : "items"} sealed under the new key.`, tone: "success" });
+        toast({ title: "The vault key is rotated", description: `${String(out.rewrapped)} ${out.rewrapped === 1 ? "item" : "items"} now encrypted with the new key.`, tone: "success" });
       },
       (e: unknown) => {
         setBusy(false);
@@ -502,13 +502,13 @@ function KeyPart({ status }: { status: VaultStatusOutput }) {
       {waiting.length === 0 ? null : (
         <SettingsRow
           title="Still moving in"
-          hint="Items sealed on a machine before the vault, on their way in. They keep working where they are meanwhile."
+          hint="Items stored on a machine before the vault existed, still moving into it. They keep working where they are until then."
           line={`${waiting.map((m) => `${String(m.waiting)} on ${m.machineId}${m.waitingFor === undefined ? "" : ` (${m.waitingFor})`}`).join(", ")}.`}
         />
       )}
       <SettingsRow
         title="Rotate the key"
-        hint="Seals every item again under a new key: after an admin leaves, or if the key file may have been copied."
+        hint="Encrypts every item again with a new key. Do it after an admin leaves, or if the key file may have been copied."
         line={status.locked ? "Unlock the vault to rotate its key." : status.keyMissing ? "Restore the key to rotate it." : null}
         control={
           <Button size="sm" variant="secondary" disabled={status.locked || status.keyMissing} onClick={() => setRotating(true)}>
@@ -521,7 +521,7 @@ function KeyPart({ status }: { status: VaultStatusOutput }) {
           open
           onOpenChange={(o) => (o ? undefined : setRotating(false))}
           title="Rotate the vault key?"
-          description="Every item is sealed again under a new key, and the old one is dropped. Do this after an admin leaves, or if the key file may have been copied. It doesn't undo a leak: change those secrets where they come from."
+          description="Every item is encrypted again with a new key, and the old key is deleted. Do this after an admin leaves, or if the key file may have been copied. It doesn't undo a leak: change those secrets where they come from."
           footer={
             <>
               <Button variant="secondary" onClick={() => setRotating(false)}>

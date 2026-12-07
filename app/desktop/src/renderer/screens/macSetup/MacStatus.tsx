@@ -93,7 +93,7 @@ function Leave({ found, onLeft }: { found: MacFound; onLeft: (left: Extract<MacL
         Stop being {found.hubName}’s agents’ Mac?
       </Text>
       <Text size="sm" tone="quiet">
-        {found.machineId} leaves {found.hubName}, its node stops and its key is deleted. Agents can’t use this Mac after.
+        {found.machineId} leaves {found.hubName}, fleetd stops on it and its key is deleted. Agents can’t use this Mac after.
       </Text>
       {failure === undefined ? null : (
         <div role="alert">
@@ -154,7 +154,7 @@ export function HubBehindLine({ behind, hubUrl }: { behind: HubBehind; hubUrl: s
     asked === "started"
       ? "Your workspace is updating. It restarts in a moment, then runs the same build as this Mac."
       : behind.who === "admin"
-        ? "Your workspace runs an older fleetd than this Mac. Agents can use the Mac already; Update brings the workspace level."
+        ? "Your workspace runs an older fleetd than this Mac. Agents can use the Mac already; Update brings the workspace up to the same version."
         : behind.who === "member"
           ? `Your workspace runs an older fleetd than this Mac. Agents can use the Mac already; ask an admin of the workspace to press Update in ${settingsPath(false, "Machines", "Updates")}.`
           : `Your workspace runs an older fleetd than this Mac. Agents can use the Mac already. ${HUB_UPDATE_WHERE}`;

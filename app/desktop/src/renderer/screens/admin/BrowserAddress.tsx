@@ -34,8 +34,8 @@ export function BrowserAddress() {
       <div className={s.column}>
         <PageHead title="Browser address" />
         <Text tone="quiet">
-          Browser sessions on fleetd's computers go out from those computers' own addresses, which change, so sites may ask to sign in again or show captchas.
-          Send them out through your own computer or your own proxy instead, and sites see that address. Only browsers go through it.
+          Websites see the address your agents' browsers connect from. fleetd's computers change address, so sites may ask you to sign in again or show
+          captchas. Send browser traffic through your own computer or proxy instead, and sites always see the same address. Only browser traffic goes this way.
         </Text>
         {read.isPending ? (
           <SettingsSection>
@@ -44,7 +44,7 @@ export function BrowserAddress() {
         ) : read.isError ? (
           <SettingsSection>
             {read.error instanceof CallError && lacksTool(read.error.error) ? (
-              <GroupNote>This workspace can't send its browsers out through another address yet.</GroupNote>
+              <GroupNote>This workspace can't send browser traffic through another address yet.</GroupNote>
             ) : (
               <GroupNote
                 tone="danger"
@@ -54,7 +54,7 @@ export function BrowserAddress() {
                   </Button>
                 }
               >
-                {`Couldn't read where the workspace's browsers go out: ${errorText(read.error)}`}
+                {`Couldn't load where browser traffic goes: ${errorText(read.error)}`}
               </GroupNote>
             )}
           </SettingsSection>
@@ -125,13 +125,13 @@ function Body({ state }: { state: BrowserEgressState }) {
   const machineChanged = kept !== "machine" || machine !== state.machineId;
   return (
     <>
-      <SettingsSection title="Goes out through">
+      <SettingsSection title="Browser traffic">
         <SettingsRow
-          title="Browsers go out"
-          line="For browser sessions on fleetd's computers. Your own machines always browse from their own address."
+          title="Send browser traffic through"
+          line="For agents on fleetd's computers. Agents on your own computers always use their own address."
           control={
             <Select
-              aria-label="Where browsers go out"
+              aria-label="Send browser traffic through"
               value={picked}
               options={EGRESS_CHOICES.map((c) => ({ value: c.value, label: c.label }))}
               disabled={change.busy}
@@ -142,14 +142,14 @@ function Body({ state }: { state: BrowserEgressState }) {
         />
         {picked === "machine" ? (
           state.machines.length === 0 ? (
-            <GroupNote>No computer of the workspace can do this yet: add your own computer in Settings › Workspace › Machines, then choose it here.</GroupNote>
+            <GroupNote>This workspace has none of your own computers yet: add one in Settings › Workspace › Machines, then choose it here.</GroupNote>
           ) : (
             <SettingsRow
               title="Computer"
-              line="Sites see its address while it's online. While it's offline, browser sessions can't start."
+              line="Sites see this computer's address. Keep it online: while it's offline, agents can't open a browser."
               control={
                 <Select
-                  aria-label="Computer browsers go out through"
+                  aria-label="Computer to send browser traffic through"
                   value={machine}
                   options={state.machines.map((m) => ({ value: m.machineId, label: m.online ? m.name : `${m.name} (offline)` }))}
                   disabled={change.busy}
@@ -172,8 +172,8 @@ function Body({ state }: { state: BrowserEgressState }) {
             title="Proxy URL"
             line={
               kept === "proxy" && state.proxy !== undefined
-                ? `Now ${proxyShown(state.proxy)}. Paste a new URL to change it.`
-                : "http, https or socks5, with its user name and password. It's kept sealed, and nobody sees its password again."
+                ? `Using ${proxyShown(state.proxy)}. Paste a new URL to change it.`
+                : "Paste its URL with the user name and password, starting with http://, https:// or socks5://. It's stored encrypted, and its password is never shown again."
             }
           >
             <form
@@ -202,7 +202,7 @@ function Body({ state }: { state: BrowserEgressState }) {
         ) : null}
         {change.error === null ? null : <GroupNote tone="danger">{change.error}</GroupNote>}
       </SettingsSection>
-      <SettingsSection title="Now">
+      <SettingsSection title="Right now">
         <SettingsRow
           title="Address sites see"
           line={state.problem ?? nowLine(state)}

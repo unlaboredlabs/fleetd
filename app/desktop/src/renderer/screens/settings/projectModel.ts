@@ -20,7 +20,7 @@ export const ENV_MAX = 100;
 export function nameProblem(name: string): string | null {
   if (name === "") return "Name it.";
   if (!NAME.test(name)) return "A name is letters, digits and _, and doesn't start with a digit.";
-  if (reservedName(name)) return `${name} is fleetd's or claude's own: a bot can't set it.`;
+  if (reservedName(name)) return `fleetd or Claude sets ${name} itself, so a bot can't set it.`;
   return null;
 }
 

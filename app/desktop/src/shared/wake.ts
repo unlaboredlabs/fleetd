@@ -88,7 +88,7 @@ export interface WakeIn {
 export const FOLLOW_UP_MS = 15_000;
 
 /** The bot's words while its machine is offline and the hub gave no reason of its own. */
-export const MACHINE_OFFLINE_LINE = "Machine offline.";
+export const MACHINE_OFFLINE_LINE = "Its machine is offline.";
 
 /** Past this, a start is slow: its word says so, with the time so far. */
 export const SLOW_MS = 30_000;
@@ -255,21 +255,21 @@ export const retryWords = (reason: string, at?: number, timeZone?: string): stri
   return at === undefined ? `${why}, retrying…` : `${why}, retrying at ${clockAt(at, timeZone)}`;
 };
 
-/** The word beside the bot (`nowMs` on the hub's clock): the step while its computer starts, "Still waking up" past
+/** The word beside the bot (`nowMs` on the hub's clock): the step while its computer starts, "Still starting up" past
  * SLOW_MS (with `count`, the time so far), the reason after a failed try or while something holds the lead, that it
  * waits for the lead to start past START_SLOW_MS, that it didn't start past START_STALE_MS, that Claude isn't serving
  * it past RETRY_SAID_MS of retries; nothing once it thinks. */
 export const wakeWords = (w: Wake, nowMs: number, timeZone?: string): { readonly words: string; readonly count?: string } | undefined => {
   switch (w.phase) {
     case "waking": {
-      if (w.since !== undefined && nowMs - w.since >= SLOW_MS) return { words: "Still waking up", count: waited(nowMs - w.since) };
-      return { words: w.step === "files" ? "Getting its files" : w.step === "session" || w.step === "message" ? "Getting ready" : "Waking up" };
+      if (w.since !== undefined && nowMs - w.since >= SLOW_MS) return { words: "Still starting up", count: waited(nowMs - w.since) };
+      return { words: w.step === "files" ? "Getting its files" : w.step === "session" || w.step === "message" ? "Getting ready" : "Starting up" };
     }
     case "failed": {
       const reason = w.reason.trim().replace(/[.\s]+$/u, "");
       // fleetd's own name keeps its lower case at a sentence's start, as everywhere.
       const said = reason.startsWith("fleetd") ? reason : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
-      return { words: reason === "" ? "Couldn’t wake up." : `Couldn’t wake up. ${said}${startsAgain(w.freeAt, timeZone)}.` };
+      return { words: reason === "" ? "Couldn’t start." : `Couldn’t start. ${said}${startsAgain(w.freeAt, timeZone)}.` };
     }
     case "held":
       return { words: w.reason };

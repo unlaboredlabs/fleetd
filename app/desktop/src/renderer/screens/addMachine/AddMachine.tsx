@@ -320,11 +320,11 @@ function Choose(props: {
           <div className={s.rowText}>
             <Text>{props.ssh ? "Any other machine" : "Another machine"}</Text>
             <Text size="sm" tone="quiet">
-              {props.ssh ? "Any computer that reaches the workspace, with one line in its terminal." : "One line to paste in its terminal. On fleetd cloud, machines join this way, not over SSH."}
+              {props.ssh ? "Any computer that reaches the workspace, with one command in its terminal." : "One command to paste in its terminal. On fleetd cloud, machines join this way, not over SSH."}
             </Text>
           </div>
           <Button className={s.rowAction} onClick={props.onLine}>
-            Get the line…
+            Get the command…
           </Button>
         </li>
         <li className={s.row}>
@@ -516,7 +516,7 @@ function Run(props: { run: MachineAddRun | undefined; pending: boolean; busy: bo
           <Text tone="quiet">Loading…</Text>
         ) : (
           <>
-            <Text tone="quiet">The workspace no longer has this run: it restarted. Add the machine again; finished steps are skipped.</Text>
+            <Text tone="quiet">The workspace restarted and lost track of this setup. Add the machine again; steps already done are skipped.</Text>
             <div className={s.actions}>
               <Button onClick={props.onBack}>Back</Button>
             </div>
@@ -715,8 +715,8 @@ function Line(props: { machineId: string | undefined; rejoin: boolean; mac?: boo
           mac
             ? MAC_HEAD
             : props.rejoin
-              ? "Run this line in a terminal on it: it installs this workspace's fleetd again and enrolls the machine with a new code."
-              : "Run one line in a terminal on it: it installs this workspace's fleetd, and Claude Code if it isn't there, and joins. The machine must reach the workspace."
+              ? "Run this command in a terminal on it: it installs this workspace's fleetd again and joins the machine with a new code."
+              : "Run one command in a terminal on it: it installs this workspace's fleetd, and Claude Code if it isn't there, and joins. The machine must be able to reach the workspace."
         }
       />
       {mac && guide?.[0] !== undefined ? <GuideParts parts={[guide[0]]} /> : null}
@@ -735,8 +735,8 @@ function Line(props: { machineId: string | undefined; rejoin: boolean; mac?: boo
               mac && exists && made === undefined
                 ? `${name.trim()} is a machine already: its line makes it the agents' Mac, keeping its name and history.`
                 : mac
-                  ? "Its machine id. If this Mac runs fleetd already, give that machine's name: its line replaces it, keeping its history."
-                  : "Its machine id: lower-case letters, digits and dashes."
+                  ? "Its name in fleetd. If this Mac runs fleetd already, give the name it has there: this command replaces that setup and keeps its history."
+                  : "Its name in fleetd: lower-case letters, digits and dashes."
             }
             error={tried ? (problem ?? (taken ? `${name.trim()} is a machine already: Repair it from the list.` : undefined)) : undefined}>
             <Input value={name} placeholder="laptop" autoComplete="off" mono onChange={(e) => setName(e.target.value)} disabled={made !== undefined && state !== "expired"} />
@@ -744,7 +744,7 @@ function Line(props: { machineId: string | undefined; rejoin: boolean; mac?: boo
           {made === undefined || state === "expired" ? (
             <span>
               <Button type="submit" variant={made === undefined ? "primary" : "secondary"} disabled={busy}>
-                {busy ? "Making…" : made === undefined ? "Make the line" : "Make a new line"}
+                {busy ? "Making…" : made === undefined ? "Make the command" : "Make a new command"}
               </Button>
             </span>
           ) : null}
@@ -752,9 +752,9 @@ function Line(props: { machineId: string | undefined; rejoin: boolean; mac?: boo
       )}
       {error === undefined ? null : <Text tone="danger">{error}</Text>}
       {made === undefined ? (
-        props.rejoin && error === undefined ? <Text tone="quiet">Making the line…</Text> : null
+        props.rejoin && error === undefined ? <Text tone="quiet">Making the command…</Text> : null
       ) : (
-        <div className={s.head} aria-label="The line">
+        <div className={s.head} aria-label="The command">
           <div className={s.line}>
             <code className={s.lineText}>{made.join.line}</code>
             <Button size="sm" onClick={() => void copyText(made.join.line).then(setCopied)}>
@@ -773,7 +773,7 @@ function Line(props: { machineId: string | undefined; rejoin: boolean; mac?: boo
           )}
           {copied === false ? (
             <Text size="xs" tone="danger">
-              {"Couldn't copy it. Select the line and copy it by hand."}
+              {"Couldn't copy it. Select the command and copy it by hand."}
             </Text>
           ) : null}
         </div>
@@ -818,7 +818,7 @@ function Line(props: { machineId: string | undefined; rejoin: boolean; mac?: boo
         ) : null}
         {props.rejoin && state === "expired" ? (
           <Button variant="secondary" disabled={busy} onClick={make}>
-            Make a new line
+            Make a new command
           </Button>
         ) : null}
         {state === "joined" ? <Button onClick={props.onDone}>Done</Button> : <Button onClick={props.onBack}>Back</Button>}

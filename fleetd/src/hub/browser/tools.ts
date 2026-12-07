@@ -166,7 +166,7 @@ export async function changeControl(
   });
   try {
     if (!nodes.send(machine, { t: "browser_control", sessionId: id, control, by })) {
-      throw new ToolError("machine_offline", `${machine}'s node isn't connected.`);
+      throw new ToolError("machine_offline", `${machine} isn't connected to the workspace.`);
     }
     if (!(await confirmed)) {
       throw new ToolError(

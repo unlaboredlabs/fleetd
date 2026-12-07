@@ -288,7 +288,7 @@ export async function runNow(hub: Hub, r: ProjectRef, launcher: Launcher = refre
   let why: string | undefined;
   if (run.threadId !== undefined) why = "A refresh is already running.";
   else if (!active(hub, r, run.watermark, run.nightMs)) why = QUIET;
-  else if (refreshPorts(hub).lacks(r.machineId, CAP_ALLOWED_ONLY)) why = `Its node is too old: ${tooOld(r)}.`;
+  else if (refreshPorts(hub).lacks(r.machineId, CAP_ALLOWED_ONLY)) why = `fleetd on its machine is too old: ${tooOld(r)}.`;
   else why = held(hub, r);
   if (why !== undefined) return why;
   return start(hub, launcher, r, project.title, run, hub.clock.now(), "manual");

@@ -43,7 +43,7 @@ Making, opening, renewing and stopping a link, and turning the feature on or off
 
 The workspace serves the links itself. fleetd runs nothing for it. It needs:
 
-1. **A name of its own, with a wildcard.** For example `preview.example.com`, with `*.preview.example.com` pointing at the workspace's machine. Don't use the workspace's own address or a parent of it: previews must never share an origin with the workspace. Point the record at a tailnet address (`100.x.y.z`) to keep links inside your tailnet, or at a public one to open them anywhere you can sign in.
+1. **A name of its own, with a wildcard.** For example `preview.example.com`, with `*.preview.example.com` pointing at the workspace's machine. Don't use the workspace's own address or a parent of it: previews must never share an address with the workspace. Point the record at a tailnet address (`100.x.y.z`) to keep links inside your tailnet, or at a public one to open them anywhere you can sign in.
 2. **A wildcard certificate** for that name. Browsers need HTTPS for the link's cookie.
 3. **A proxy** in front of the workspace that passes every `*.preview.example.com` request, WebSockets included, to the workspace's own port with its Host header unchanged.
 

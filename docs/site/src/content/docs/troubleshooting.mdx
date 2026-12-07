@@ -39,7 +39,8 @@ which; stop that program, then run `fleetd init`.
 
 ### The workspace's address isn't HTTPS
 
-Plain HTTP is fine on this machine and on a tailnet, where Tailscale encrypts it. On a LAN address, keys from the app
+Plain HTTP is fine on this machine and on a Tailscale network (tailnet), where Tailscale encrypts it. On a home or
+office network address, keys from the app
 cross the network unencrypted: serve the workspace over HTTPS, or reach it over a tailnet. With Tailscale:
 
 ```sh
@@ -63,11 +64,11 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubc
 sudo apt update && sudo apt install -y gh
 ```
 
-The train takes the waiting PRs up again by itself.
+The merge train picks the waiting PRs up again by itself.
 
 ### The disk is full, or the database is damaged {#database}
 
-A chat line saying *The workspace's disk is full* means SQLite can't save. Free space on the workspace's machine;
+A chat line saying *The workspace's disk is full* means the workspace can't save anything. Free space on the workspace's machine;
 the workspace carries on by itself. `fleetd doctor` shows the free space where the workspace keeps its data.
 
 *The workspace's database is damaged* means its file can't be read whole. `fleetd doctor` names the newest daily copy:
@@ -113,13 +114,14 @@ with `claude install <version>`.
 ### A key in claude's own settings overrides fleetd
 
 If `~/.claude/settings.json` sets `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` under `"env"`, it wins over the
-Claude account fleetd picks. Move it out of that file, then [restart the node](#restart).
+Claude account fleetd picks. Move it out of that file, then [restart fleetd on that machine](#restart).
 
 ## Machines {#machines}
 
 ### A machine is offline
 
-Its node is down, or the machine is asleep or off the network. Wake it, then [restart its node](#restart). The log is
+fleetd isn't running there, or the machine is asleep or off the network. Wake it, then
+[restart fleetd on it](#restart). The log is
 `~/.fleetd/logs/node.log`.
 
 ### New agents are paused
@@ -139,7 +141,7 @@ for the workspace's own machine.
 
 ### The service stops when you log out (Linux)
 
-`fleetd doctor` names a one-time `sudo` command that keeps the workspace or node running without a login. Run it once on
+`fleetd doctor` names a one-time `sudo` command that keeps the workspace or fleetd running without a login. Run it once on
 that machine. See [Machines](/docs/machines#service-manager).
 
 ### The app doesn't open on Linux
@@ -149,7 +151,7 @@ Ubuntu 24.04).
 
 ## Keep a machine awake {#sleep}
 
-The node keeps its machine awake while agents run, but not between jobs. To stop sleep on power:
+fleetd keeps its machine awake while agents run, but not between jobs. To stop sleep on power:
 
 - macOS: `sudo pmset -c sleep 0`
 - GNOME: `gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'`
@@ -159,7 +161,7 @@ The node keeps its machine awake while agents run, but not between jobs. To stop
 
 ```sh
 fleetd workspace restart    # the workspace, on its machine
-fleetd node restart         # a node, on that machine
+fleetd node restart         # fleetd on one machine, run there
 ```
 
 Running agents carry on through either restart.
@@ -167,7 +169,7 @@ Running agents carry on through either restart.
 ### Logs
 
 - Workspace: `~/.fleetd/hub/hub.log`
-- Node: `~/.fleetd/logs/node.log`
+- Each machine: `~/.fleetd/logs/node.log`
 - Desktop app: `~/Library/Logs/fleetd/app.log` on macOS, `~/.local/state/fleetd/app.log` on Linux. **Help › Copy
   Diagnostics** copies what a bug report needs.
 
@@ -181,7 +183,7 @@ fleetd status <bot>
 
 It shows what each order is doing and why it's blocked.
 
-- **A pull request sits on the merge train**: CI or a review is still running, or it waits for you to merge. See
+- **A pull request sits in the merge train**: CI or a review is still running, or it waits for you to merge. See
   [Merge train](/docs/merge-train).
 - **Your message waits, and the chat says why**: the lead can't start, usually because `claude` is logged out or its
   machine is offline. See [Claude](#claude) and [Machines](#machines).

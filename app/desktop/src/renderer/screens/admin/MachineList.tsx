@@ -126,10 +126,10 @@ function LeftoverProjects() {
   if (projects.length === 0 && removing === null) return null;
   return (
     <SettingsSection
-      title="Left from removed machines"
-      hint="These bots' machines are no longer in this workspace, so no machine holds their files. Removing one forgets it in fleetd."
+      title="Bots whose machine was removed"
+      hint="These bots' machines are no longer in this workspace, so no machine here has their files. Removing one deletes it from fleetd."
     >
-      <SettingsList label="Bots left from removed machines">
+      <SettingsList label="Bots whose machine was removed">
         {projects.map((p) => (
           <SettingsListRow
             key={`${p.machineId}/${p.projectId}`}

@@ -31,7 +31,7 @@ function nodeError(e: unknown): NodeCommandError {
   return new NodeCommandError(typeof reason === "string" ? reason : "failed", message);
 }
 
-const offline = (m: string) => new NodeCommandError("offline", `${m}'s node is not linked to the workspace`);
+const offline = (m: string) => new NodeCommandError("offline", `${m} isn't connected to the workspace`);
 
 function gatedOutcome(result: Record<string, unknown>): GatedOutcome {
   const str = (v: unknown) => (typeof v === "string" ? v : undefined);
@@ -67,7 +67,7 @@ export function linkNodes(hub: Hub): ApprovalNodes {
       const port = nodePort(hub);
       // Between links, the hub may see the node's sessions before its new hello: it is not back yet.
       if (!port.onLink(m)) throw offline(m);
-      if (!port.can(m, CAP_GATED_RESUME)) throw new NodeCommandError("old", `${m}'s node is too old to keep a command's result`);
+      if (!port.can(m, CAP_GATED_RESUME)) throw new NodeCommandError("old", `fleetd on ${m} is too old to keep a command's result`);
       return gatedOutcome(await ask(m, { t: "gated_resume", requestId, timeoutSec }));
     },
     async isLinked(m) {

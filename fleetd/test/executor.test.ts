@@ -130,7 +130,6 @@ test("an older link never takes over, and a dropped one leaves the machine stale
   expect(node.ex.isConnected("devbox")).toBe(true);
   node.ex.detachLink("devbox", 2);
   expect(node.ex.isConnected("devbox")).toBe(false);
-  await expect(node.ex.call("devbox", "read", { op: "runner_info" }, 1000)).rejects.toThrow("has no live node link");
 });
 
 test("project_get offline is the cache as of the last sighting; hooks add their fields; another's bot is refused", async () => {

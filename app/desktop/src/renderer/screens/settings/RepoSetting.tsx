@@ -127,7 +127,7 @@ function AddRepo({ project, onCancel, onDone }: { project: Project; onCancel: ()
     );
   };
   // Add repo says why it can't be used yet, under its fields.
-  const why = !live ? "Connect to the workspace to add a repo." : (problem ?? (input === null ? `Type a checkout on ${machine}, or a GitHub URL.` : null));
+  const why = !live ? "Connect to the workspace to add a repo." : (problem ?? (input === null ? `Type the path of a repo folder on ${machine}, or a GitHub URL.` : null));
   return (
     <div className={s.addRepo} role="group" aria-label="Add a repo">
       <div className={s.inline}>
@@ -135,7 +135,7 @@ function AddRepo({ project, onCancel, onDone }: { project: Project; onCancel: ()
           aria-label="Repo to add"
           className={s.grow}
           autoFocus
-          placeholder={`A checkout on ${machine}, or a GitHub URL`}
+          placeholder={`A repo folder on ${machine}, or a GitHub URL`}
           value={source}
           onChange={(e) => {
             setSource(e.target.value);
@@ -233,7 +233,7 @@ function RemoveRepoDialog(props: {
 
 /** What Remove does to the repo: a checkout stays on its machine; a bot's own repo on fleetd's computers leaves it with none. */
 function removeText(repo: ProjectRepo, project: Project, projects: ReadonlyArray<ProjectSummary>): string {
-  if (!isOwn(repo, project)) return `Its agents stop. Its checkout stays at ${checkoutPath(repo, projects)}, files and all.`;
+  if (!isOwn(repo, project)) return `Its agents stop. Its folder stays at ${checkoutPath(repo, projects)}, files and all.`;
   const github = repo.repoKey ? ` What was pushed to ${repoName(repo.repoKey)} stays on GitHub.` : "";
   return `Its agents stop, and the bot runs with no repo: its folder on fleetd's computers starts empty.${github} You can add another repo after.`;
 }
@@ -254,9 +254,9 @@ function RepoRow({ repo, projects, onRemove }: { repo: ProjectRepo; projects: Re
       }
     >
       <dl className={s.repoFacts}>
-        <Fact label="Remote">{repo.repoKey ? <Text size="sm" mono>{repoName(repo.repoKey)}</Text> : <Quiet>None</Quiet>}</Fact>
+        <Fact label="Pushes to">{repo.repoKey ? <Text size="sm" mono>{repoName(repo.repoKey)}</Text> : <Quiet>None</Quiet>}</Fact>
         <Fact label="Base branch">{repo.base ? <Text size="sm" mono>{repo.base}</Text> : <Quiet>Not known yet</Quiet>}</Fact>
-        <Fact label="Checkout">
+        <Fact label="Folder">
           <Text size="sm">
             <code>{checkoutPath(repo, projects)}</code> on {machine}
           </Text>

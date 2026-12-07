@@ -98,7 +98,7 @@ export const hubLine = (hub: HubState, label: string | null, quiet: Quiet | null
   // A fleetd cloud workspace's key came with the account's sign-in: on the desktop too it is signed in again (Settings ›
   // fleetd account), never paired with a code.
   if (hub.phase === "refused" && cloud && !onWeb()) return { ...named, mark: "danger", text: `${name} ended this app's sign-in`, action: "Sign in again", does: { to: "pair" } };
-  if (hub.phase === "refused") return { ...named, mark: "danger", text: `${name} refused the key`, action: onWeb() ? "Sign in again" : "Pair again", does: { to: "pair" } };
+  if (hub.phase === "refused") return { ...named, mark: "danger", text: `${name} no longer accepts this app’s key`, action: onWeb() ? "Sign in again" : "Pair again", does: { to: "pair" } };
   const hubs = { does: { to: "hubs" } } as const;
   if (hub.phase === "live") {
     // An update going on or just in is a quiet word here, never a line of its own.
@@ -174,7 +174,7 @@ export const machinesLine = (all: readonly MenuMachine[] | undefined, admin: boo
   if (machines === undefined || off.length === 0) return null;
   if (!admin) {
     if (off.length < machines.length) return null;
-    const text = off.every((m) => m.status === "offline") ? "All machines offline" : off.every((m) => m.status === "degraded") ? "All machines degraded" : "No machine online";
+    const text = off.every((m) => m.status === "offline") ? "All machines offline" : off.every((m) => m.status === "degraded") ? "All machines need a look" : "No machine online";
     return { ...line, text, aside: ASK };
   }
   const offline = off.every((m) => m.status === "offline");

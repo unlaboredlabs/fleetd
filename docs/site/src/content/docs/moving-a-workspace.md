@@ -13,7 +13,7 @@ A workspace keeps all it knows in one database, `~/.fleetd/hub/hub.sqlite`. Two 
   `~/.fleetd/hub/backups/hub-<date>.sqlite`. It keeps the newest 3. A damaged database is never copied over them, and
   no copy is made when the disk is short of room. `fleetd doctor` shows the last check and the newest copy. These
   copies sit on the same disk, so they cover a damaged database, not a lost machine.
-- **An export, made by you.** `fleetd export` writes everything to one file, with secrets sealed under a passphrase
+- **An export, made by you.** `fleetd export` writes everything to one file, with secrets encrypted with a passphrase
   (see [below](#export)). Make one regularly, for example weekly from cron, and keep it on another machine. It also
   reads a damaged database.
 
@@ -69,7 +69,7 @@ again into the same cloud workspace.
    fleetd export --out shop.tar
    ```
 
-   It asks for a passphrase of 12 characters or more. Secrets in the file are sealed under it. Keep the passphrase:
+   It asks for a passphrase of 12 characters or more. Secrets in the file are encrypted with it. Keep the passphrase:
    nobody can recover it.
 
 2. On the new machine, install fleetd and run `fleetd init`. Don't add a bot.

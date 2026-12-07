@@ -72,7 +72,7 @@ export function Island({ project, warning }: { project: ProjectRef; warning: str
   }, [open]);
   if (strip === undefined && step === undefined && !lead && warning === undefined) return null;
   const leadLabel = lead ? sentenceCase(doing ?? "working") : undefined;
-  const label = [step ?? leadLabel, strip === undefined ? undefined : stripHeadline(strip), warning === undefined ? undefined : "main is red"].filter(Boolean).join(" · ");
+  const label = [step ?? leadLabel, strip === undefined ? undefined : stripHeadline(strip), warning === undefined ? undefined : "checks fail on main"].filter(Boolean).join(" · ");
   const close = () => setOpen(false);
   const says = (
     <>

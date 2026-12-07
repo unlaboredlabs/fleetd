@@ -68,8 +68,8 @@ function Body({ prompt, registry, who }: { prompt: SessionPrompt; registry: read
         </div>
       ) : null}
       <Text size="xs" tone="quiet">
-        Its later messages (wakes, review findings, nudges) render from these same texts. Edits reach it only when it
-        starts again: a lead at its next restart, a task at its next attempt.
+        Its later messages (start-up notes, review findings, nudges) come from these same texts. A change reaches it only
+        when it starts again: a lead at its next restart, a task at its next attempt.
       </Text>
 
       <div className={s.section}>

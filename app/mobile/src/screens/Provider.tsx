@@ -71,7 +71,7 @@ function Keyed({ p, boxPubKey, reload, connectClaude }: { p: ProviderState; boxP
     const typed = key.trim();
     if (typed === "") return;
     const sealed = sealToHub({ key: typed }, boxPubKey);
-    if (sealed === null) return setProblem("The workspace's key didn't come through. Try again.");
+    if (sealed === null) return setProblem("The workspace's encryption key didn't arrive, so nothing was sent. Try again.");
     const call = () => session.call("sandbox_connect", { provider: p.id, sealed }, CHECK_TIMEOUT_MS);
     void run("connect", call, "Not connected").then(() => setKey(""));
   };

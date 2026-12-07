@@ -24,7 +24,7 @@ export const seal = async (boxPubKey: string, value: string): Promise<{ ok: true
     }
     const key = fromBase64(boxPubKey.trim());
     if (key?.length !== 32 || toBase64(key) !== boxPubKey.trim()) {
-      return refused("The machine's box key is not a 32-byte key.", "Restart the node on that machine so it reports its key again.");
+      return refused("That machine's encryption key isn't valid.", "Restart fleetd on that machine so it sends its key again.");
     }
     // Loaded on the first secret, not at startup: libsodium instantiates its WebAssembly on import.
     const { default: sodium } = await import("libsodium-wrappers");
@@ -121,7 +121,7 @@ export const submitProjectEnv = async (
     // Any number of lines (a certificate chain, a service account's JSON); only a NUL can't be in an environment.
     if (v.value.includes("\0")) return refused(`${v.name}'s value holds a NUL character.`, "Remove it, then save.");
     if (request.boxPubKey === undefined) {
-      return refused("The bot's machine takes no secrets yet: its node has no box key.", "Update fleetd on that machine, then save.");
+      return refused("The bot's machine can't store secrets yet: its fleetd is too old.", "Update fleetd on that machine, then save.");
     }
     const sealed = await seal(request.boxPubKey, v.value);
     if (!sealed.ok) return { ok: false, error: { ...sealed.error, message: `${v.name}: ${sealed.error.message}` } };
@@ -152,7 +152,7 @@ export const submitMcpServer = async (
       }
       if (v.value.includes("\0")) return refused(`${v.name}'s value holds a NUL character.`, "Remove it, then save.");
       if (request.boxes.length === 0) {
-        return refused("No machine can keep the key yet: fleetd there is too old.", "Update fleetd on the machine, then save.");
+        return refused("No machine can keep the key yet: the fleetd on them is too old.", "Update fleetd on your machines, then save.");
       }
       const sealed: Array<{ machineId: string; sealed: string }> = [];
       for (const box of request.boxes) {
@@ -189,7 +189,7 @@ const sealEach = async (
   boxes: ClaudeAccountRequest["boxes"],
   value: string,
 ): Promise<{ ok: true; sealed: Array<{ machineId: string; sealed: string }> } | { ok: false; error: HubError }> => {
-  if (boxes.length === 0) return refused("No machine can take the key yet.", `Connect a computer in ${settingsPath(false, "Machines")}, then save it again.`);
+  if (boxes.length === 0) return refused("No machine can keep the key yet.", `Connect a computer in ${settingsPath(false, "Machines")}, then save it again.`);
   const sealed: Array<{ machineId: string; sealed: string }> = [];
   for (const box of boxes) {
     const one = await seal(box.boxPubKey, value);

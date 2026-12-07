@@ -287,7 +287,7 @@ function TailnetLine({ tailnet, admin }: { tailnet: Tailnet; admin: boolean }) {
         <TailscaleMark />
       </span>
       <span className={c.line} data-tone={connected ? "quiet" : "warning"}>
-        {connected ? `On your tailnet: reached through Tailscale (${state.tailnet ?? "connected"}).` : "On your tailnet: connect Tailscale to reach it."}
+        {connected ? `On your Tailscale network: agents reach it through Tailscale (${state.tailnet ?? "connected"}).` : "On your Tailscale network: connect Tailscale so agents can reach it."}
       </span>
       {!connected && admin && state !== undefined && (state.status === "off" || state.status === "failed") && state.problem === undefined ? (
         <Button size="sm" disabled={tailnet.busy} onClick={tailnet.connect}>

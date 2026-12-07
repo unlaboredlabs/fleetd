@@ -105,7 +105,7 @@ export function ImportCard({ card }: { card: VaultImportCard }) {
           );
         })}
       </View>
-      <Text style={[type.footnote, { color: t.secondary }]}>Read on your machine and sealed there. The lead never sees a value.</Text>
+      <Text style={[type.footnote, { color: t.secondary }]}>Read and encrypted on your own machine. The lead never sees a value.</Text>
       {problem === undefined ? null : (
         <Text style={[type.footnote, { color: t.danger }]} accessibilityRole="alert">
           {problem}

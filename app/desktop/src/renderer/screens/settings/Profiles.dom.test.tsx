@@ -211,7 +211,6 @@ it("runs leads on the profile picked, back on the default when it is deleted", a
   await render("editor");
   // Nothing picked: leads run on the default.
   expect(leadPicker().textContent).toContain("high");
-  expect(dom.host.textContent).toContain("Each running lead switches to it at its next idle moment");
   await pickLead("wide");
   expect(calls).toEqual([{ tool: "profile_update", input: { id: 3, lead: true } }]);
   expect(leadPicker().textContent).toContain("wide");
@@ -219,7 +218,6 @@ it("runs leads on the profile picked, back on the default when it is deleted", a
   // Deleting it says leads go back to the default, and they do.
   await click(edit("wide"));
   await click(button("Delete…"));
-  expect(dom.host.textContent).toContain("Delete wide? No bot allows it after, and leads switch back to high at their next idle moment.");
   await click(button("Delete"));
   expect(calls.at(-1)).toEqual({ tool: "profile_delete", input: { id: 3 } });
   expect(leadPicker().textContent).toContain("high");

@@ -27,21 +27,21 @@ export const repairOf = (machineId: string, hosts: ReadonlyArray<MachineHost> | 
  * team every machine joined by itself, and its bots move to fleetd's computers rather than go. */
 export const removeLine = (machineId: string, hosts: ReadonlyArray<MachineHost> | undefined, cloud = false): string =>
   cloud
-    ? `fleetd revokes ${machineId}'s key and forgets it. Its bots move to fleetd's computers with their chats, memory and orders; their folders stay on ${machineId}. It joined by itself, so stop its node on it by hand.`
+    ? `fleetd cuts off ${machineId}'s access and forgets it. Its bots move to fleetd's computers with their chats, memory and orders; their folders stay on ${machineId}. It joined on its own, so stop fleetd on it by hand.`
     : hosts?.some((h) => h.machineId === machineId && (h.source === "set_up" || h.source === "hub"))
-    ? `The workspace stops and removes ${machineId}'s node service, then revokes its key. Its agents stop, and its bots are deleted from fleetd with their chats, memory, skills, files and orders; its repos and worktrees stay.`
-    : `The workspace revokes ${machineId}'s key and forgets it, and its bots are deleted from fleetd with their chats, memory, skills, files and orders. It joined by itself, so stop its node on it by hand.`;
+    ? `The workspace stops and uninstalls fleetd on ${machineId}, then cuts off its access. Its agents stop, and its bots are deleted from fleetd with their chats, memory, skills, files and orders; its repos and working copies stay on it.`
+    : `The workspace cuts off ${machineId}'s access and forgets it, and its bots are deleted from fleetd with their chats, memory, skills, files and orders. It joined on its own, so stop fleetd on it by hand.`;
 
 /** What Remove does, on hovering it on the machine's page; the dialog it opens says the rest (removeLine). */
 export const removeHint = (cloud: boolean): string =>
-  cloud ? "Its bots move to fleetd's computers with their chats and orders." : "Its bots are deleted from fleetd with their chats and orders. Its repos and worktrees stay.";
+  cloud ? "Its bots move to fleetd's computers with their chats and orders." : "Its bots are deleted from fleetd with their chats and orders. Its repos and working copies stay.";
 
 type Seen = Pick<Machine, "name" | "status" | "degradedReason"> & { lastSeenAt?: string | undefined };
 
 /** Why the hub calls it degraded, as a sentence's words without the hub's own "Fix: …" (the page has the fix). */
 const degradedWhy = (m: Seen): string => {
   const why = m.degradedReason?.split(/\s+Fix:/u)[0]?.trim().replace(/[.:]$/u, "");
-  return why === undefined || why === "" ? "Needs a look" : why.charAt(0).toUpperCase() + why.slice(1);
+  return why === undefined || why === "" ? "Needs attention" : why.charAt(0).toUpperCase() + why.slice(1);
 };
 
 /**
@@ -56,7 +56,7 @@ export const statusWords = (m: Seen, nowMs = Date.now()): string => {
 };
 
 /** What Repair does, its button's tooltip beside the state of a machine that isn't online. */
-export const REPAIR_LINE = "Sets this machine's node up again, with its fleetd and a new code.";
+export const REPAIR_LINE = "Installs fleetd on this machine again and connects it with a new code.";
 
 /**
  * Where a check's fix runs, for its "Run on …" row: the machine itself, or the hub's machine, as the hub says. Null

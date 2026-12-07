@@ -296,7 +296,7 @@ function LoginRow({ problem, machineId, onLoggedIn }: { problem: Problem; machin
         ) : login.step === "done" ? (
           `Logged in on ${machineId}. ${login.message}`
         ) : login.step === "starting" ? (
-          `Starting claude auth login on ${machineId}…`
+          `Starting the Claude sign-in on ${machineId}…`
         ) : !live && waiting ? (
           "Not connected to the workspace."
         ) : undefined

@@ -36,8 +36,8 @@ fleetd update --check
 fleetd update
 ```
 
-It replaces the CLI and restarts the workspace and node on that machine. The node waits up to 2 minutes for its agents'
-current step; `--now` doesn't wait.
+It replaces the CLI and restarts the workspace and fleetd on that machine. fleetd waits up to 2 minutes for its
+agents' current step; `--now` doesn't wait.
 
 `fleetd status` and `fleetd doctor` tell you when the workspace and machines run different versions.
 
@@ -63,7 +63,7 @@ On the workspace:
 fleetd machine remove <id>
 ```
 
-It stops the machine's node and its agents, and the workspace forgets it. Add `--purge` to delete its data too. A machine
+It stops fleetd and its agents on that machine, and the workspace forgets it. Add `--purge` to delete its data too. A machine
 that still runs a bot's lead is refused unless you add `--force`, which deletes those bots. See
 [Machines](/docs/machines#remove).
 
@@ -77,14 +77,14 @@ curl -fsSL https://fleetd.sh | sh -s -- --uninstall
 
 It runs `fleetd uninstall` first, which stops and removes everything fleetd runs there:
 
-- the node's service, and the agents it left running, their Claude sessions included;
+- fleetd's service on the machine, and the agents it left running, their Claude sessions included;
 - the workspace's service, on the workspace's machine;
-- the root drop-in setup wrote so the services keep running, and linger if fleetd turned it on. Without sudo it
+- the system setting fleetd's setup added as root so its services keep running after you log out. Without sudo it
   prints the one command to run as root.
 
 Then it checks that no fleetd service or process is left, and only then removes the CLI and the app. A workspace or
-node you started yourself (on a machine without systemd) is stopped too. If something still runs, it names it with its
-pid and keeps the CLI, so you can stop it and run the uninstall again.
+fleetd you started yourself (on a machine without systemd) is stopped too. If something still runs, it names it with its
+process id and keeps the CLI, so you can stop it and run the uninstall again.
 
 Your data in `~/.fleetd` stays; delete it yourself if you want it gone.
 
@@ -95,7 +95,7 @@ and its `gh` login. The uninstall's last line says how to remove it. As root:
 loginctl disable-linger fleetd; pkill -u fleetd; sleep 2; userdel -r fleetd
 ```
 
-On the workspace, uninstalling names any machine that still runs this workspace's node. Run the same line there. A machine that
+On the workspace, uninstalling names any machine that still runs fleetd for this workspace. Run the same line there. A machine that
 joined by itself stays listed on its workspace until an admin removes it in Settings › Workspace › Machines.
 
 ## Uninstall from a terminal {#uninstall}
@@ -109,7 +109,7 @@ kept the workspace's data in ~/.fleetd/hub; fleetd init starts it again, --purge
 ```
 
 `--purge` also deletes the workspace's data in `~/.fleetd/hub`, the vault's key in `~/.fleetd/vault` (and its keychain
-copy) and the node's files.
+copy) and this machine's own fleetd files.
 
 ## Remove the Mac app only {#mac-app}
 

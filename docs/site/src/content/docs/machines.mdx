@@ -21,7 +21,7 @@ Open **Settings › Workspace › Machines**. It has these groups:
   what's wrong. Click a row to open its page.
 - **Where the workspace listens**: the address your devices and machines reach the workspace at. Only
   `fleetd init --listen` on the workspace's machine changes it. A cloud workspace doesn't show it.
-- **What runs where**: **Mac machine**, where Mac screens and iOS simulators run (the agents' Mac, or a Mac that runs
+- **What runs where**: **Mac**, where Mac screens and iOS simulators run (the agents' Mac, or a Mac that runs
   agents), and **Keep screen recordings for**.
   On a cloud workspace, **Linux machine** too ([fleetd's computers](/docs/cloud-machines)).
 - **Updates**: whether everything is up to date, with **Update** ([Updating](/docs/updating-and-uninstall)).
@@ -33,15 +33,15 @@ On the phone, admins find the same groups under **Settings › Machines**.
 1. Open **Settings › Workspace › Machines** and click the **+**.
 2. Pick how to reach it:
    - **This computer**: one click. The app installs fleetd here and joins the workspace.
-   - **A machine the workspace can reach**: pick it from the workspace's SSH hosts or tailnet, read the plan, then **Add**. Each
+   - **A machine the workspace can reach**: pick it from the workspace's SSH hosts or your Tailscale network (tailnet), read the plan, then **Add**. Each
      step shows as it runs; **Retry** picks up where a failed step stopped.
-   - **Any other machine** (a laptop, or one behind NAT): name it, click **Make the line**, and run that line in a
+   - **Any other machine** (a laptop, or one behind a home router the workspace can't connect to): name it, click **Make the line**, and run that line in a
      terminal on the machine. The line works once, for 15 minutes.
    - **A Mac for agents**: see [The agents' Mac](/docs/agents-mac).
 3. The machine shows in the list once it's online.
 
-The new machine must be able to reach the workspace's address. A workspace that only listens on `127.0.0.1` can't take other
-machines: give it a tailnet or LAN address first (`fleetd init --listen <ip>:<port> --url http://<name>:<port>`).
+The new machine must be able to reach the workspace's address. A workspace that only listens on `127.0.0.1` (its own machine) can't take
+other machines: give it a tailnet or home-network address first (`fleetd init --listen <ip>:<port> --url http://<name>:<port>`).
 
 ### From the terminal {#cli}
 
@@ -100,8 +100,8 @@ The workspace checks each machine every 15 minutes. A machine's page lists only 
 - **GitHub access**: git couldn't fetch a bot's repo.
 - **Screens**: a kind of screen it could host isn't ready ([Screens](/docs/browser-sessions#settings)).
 
-**Check again** runs the checks now. **Repair**, shown while a machine is offline or degraded, adds it again and
-skips what's already in place. A machine that joined with a line gets a new line to run there.
+**Check again** runs the checks now. **Repair**, shown while a machine is offline or not working right, sets it up
+again and skips what's already in place. A machine that joined with a line gets a new line to run there.
 
 ## Remove a machine {#remove}
 
@@ -178,25 +178,25 @@ the bot's status row or in the chat, or run `fleetd usage resume <machine>` on t
 Agents on one machine share its CPUs, memory and disk:
 
 - **Build jobs**: each agent gets its share of the CPUs (`MAKEFLAGS`, `CARGO_BUILD_JOBS` and similar are set for it).
-- **Build slots**: heavy `cargo` builds take turns, one slot per 16 GB of memory, so many agents can't run the machine
-  out of memory. Set `buildSlots` in node.json to change it.
-- **Heavy-run slots**: agents run each full check, whole test suite or full build as `fleetd-heavy <command>`, which
-  takes one of the machine's heavy-run slots. There are as many as the smallest of: the cores past one in eight (kept
-  for the agents themselves and the workspace), at 4 a run; memory at 8 GB a run; ephemeral ports at 4,000 a run (at
-  least one). A 32-core, 60 GB Linux machine gets 7. With every slot in use the run waits its turn, first come first served, and
-  says so, so many agents checking at once can't overload the machine or fail each other's tests on ports and
-  timeouts. On Linux each run, and everything it starts, is capped at its slot's share of the CPUs (4 CPUs a slot, 28 in all,
-  on that machine) by a CPU quota, so a run that starts more workers than it was counted for slows only itself. An
-  agent's own small test runs never wait, unless each worker starts an app or a browser (UI screens, end-to-end runs):
-  those take a slot even filtered to one test. Set `heavySlots` to change it.
-- **Memory cap** (Linux): each agent runs in its own scope, so one runaway process is killed without taking the
+- **Big builds take turns**: heavy `cargo` builds run a few at a time, one per 16 GB of memory (a build slot), so many
+  agents can't run the machine out of memory. Set `buildSlots` in node.json to change it.
+- **Big test runs take turns**: agents run each full check, whole test suite or full build as
+  `fleetd-heavy <command>`, which waits for one of the machine's places for heavy runs (heavy-run slots). It gets as
+  many as its CPUs, memory and network ports fit: about 4 cores and 8 GB per run, keeping one core in eight for the
+  agents themselves and the workspace. A 32-core, 60 GB Linux machine gets 7. When all are in use, a run waits its
+  turn, first come first served, and says so, so many agents checking at once can't overload the machine or make each
+  other's tests fail. On Linux each run, and everything it starts, can use only its share of the CPUs (4 CPUs a run, 28
+  in all on that machine), so a run that starts more work than it should slows only itself. An agent's own small test
+  runs never wait, unless each one starts an app or a browser (UI screens, end-to-end runs): those wait their turn even
+  for one test. Set `heavySlots` to change it.
+- **Memory cap** (Linux): each agent's processes are kept apart, so one runaway process is stopped without taking the
   machine down.
 - **Scratch space**: each agent's `TMPDIR` is on disk, never in `/tmp`.
 
 ## Keep the services running {#service-manager}
 
-On Linux the workspace and node run under your systemd user manager. If that manager stops, nothing restarts it until you
-log in again. This one-time root command fixes that (replace `dev` and `1000` with `id -un` and `id -u`):
+On Linux, the workspace and fleetd on each machine run as background services of your user (systemd). If those
+services stop, nothing restarts them until you log in again. This one-time root command fixes that (replace `dev` and `1000` with `id -un` and `id -u`):
 
 ```sh
 sudo sh -c "loginctl enable-linger dev && mkdir -p /etc/systemd/system/user@1000.service.d && printf '[Service]\nRestart=always\nRestartSec=5\n' > /etc/systemd/system/user@1000.service.d/fleetd.conf && systemctl daemon-reload"
@@ -224,7 +224,7 @@ Only one lead holds a bot at a time. A message you send during the move gets one
 bot. When the machine is back, the lead moves back at its next idle moment, and the chat says so once. Time on fleetd's
 computers while the lead is moved is billed per second from credits.
 
-A self-hosted workspace has no failover. Neither does a cloud team without fleetd's computers: the chat says once that
+On a self-hosted workspace the lead never moves. Neither does a cloud team without fleetd's computers: the chat says once that
 the machine is offline, the lead waits for it, and the chat shows the bot blocked until the machine is back.
 
 ## Check health {#health}

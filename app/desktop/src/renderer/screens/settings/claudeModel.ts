@@ -65,16 +65,16 @@ const placeName = (machineId: string): string => (machineId === RUNNER_ID ? "fle
 /** Where a secret is, never what: "Sealed on buildbox and devbox." */
 export function sealedLine(sealedOn: ReadonlyArray<ClaudeSealedOn>): string {
   const names = sealedOn.map((s) => placeName(s.machineId)).sort();
-  if (names.length === 0) return "Sealed on no machine.";
+  if (names.length === 0) return "Stored encrypted on no machine yet.";
   const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return `Sealed on ${list ?? ""}.`;
+  return `Stored encrypted on ${list ?? ""}.`;
 }
 
 /** A Test's verdict: "Worked on devbox, today 14:02." or claude's own words, the secret masked by the node. */
 export function testLine(test: ClaudeTest, nowMs: number): { ok: boolean; text: string } {
   const at = when(test.at, nowMs);
   if (test.ok) return { ok: true, text: `Worked on ${placeName(test.machineId)}, ${at}.` };
-  const said = (test.error ?? "claude failed and said nothing").trim().replace(/\.$/u, "");
+  const said = (test.error ?? "Claude failed without saying why").trim().replace(/\.$/u, "");
   return { ok: false, text: `Failed on ${placeName(test.machineId)}, ${at}: ${said}.` };
 }
 

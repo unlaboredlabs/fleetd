@@ -346,7 +346,7 @@ export function MachineCap({ machineId }: { machineId: string }) {
   const live = useLive();
   if (!live || !slots) return <GroupNote>{live ? "Loading…" : "Connect to a workspace to see and change this."}</GroupNote>;
   const m = machineAgents(slots).find((x) => x.machineId === machineId);
-  if (m === undefined) return <GroupNote>It hasn&apos;t reported yet.</GroupNote>;
+  if (m === undefined) return <GroupNote>This machine hasn&apos;t said how many agents it can run yet.</GroupNote>;
   return <MachinePanel machine={m} top={Math.max(1, sliderTop(slots), m.cap)} />;
 }
 

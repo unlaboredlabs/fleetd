@@ -147,7 +147,7 @@ function PresenceSetting() {
     <SwitchRow
       reveal="general.presence"
       title="Tell the workspace when I'm using the app"
-      hint="Once a minute: whether the app is in front and which bot is open, to measure your time per merged PR. Never what you type or see."
+      hint="Once a minute, the app tells the workspace whether it's in front and which bot is open, to measure your time per merged pull request. It never sends what you type or see."
       checked={on ?? true}
       disabled={on === null}
       onCheckedChange={(next) => void window.fleetd.app.presence(next).then(setOn)}

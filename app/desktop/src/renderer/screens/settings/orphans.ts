@@ -31,7 +31,7 @@ export function orphanAdvice(o: RetiredPromptOverride): string {
 
 /** The hub's one-line reason, ending in one full stop; its reason for the retired notes, in plain words. */
 export const whyLine = (o: RetiredPromptOverride): string => {
-  if (NOTE_WORDS.test(o.why) || NOTE.test(o.title.trim())) return "Notes to the lead are now fixed event lines that fleetd writes.";
+  if (NOTE_WORDS.test(o.why) || NOTE.test(o.title.trim())) return "fleetd now writes these notes to the lead itself, and they can't be edited.";
   const t = o.why.trim();
   const capital = t.charAt(0).toUpperCase() + t.slice(1);
   return capital === "" || /[.?!…]$/u.test(capital) ? capital : `${capital}.`;

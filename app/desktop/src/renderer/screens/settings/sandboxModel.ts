@@ -9,14 +9,14 @@ export const providerName = (p: SandboxProvider): string => specOf(p).name;
 
 /** What each one is, for its row's hover. */
 const HINTS: Readonly<Record<string, string>> = {
-  boat: "fleetd's computers, each a whole VM, with its own browser, Linux desktop and Android.",
+  boat: "fleetd's computers: each agent gets a whole computer of its own, with a browser, Linux desktop and Android.",
 };
 export const providerHint = (p: SandboxProvider): string | undefined => HINTS[p];
 
 /** Providers' hover: what a provider costs, the order agents go to them, and that keys stay sealed. */
 export const SECTION_HINT =
   "Your workspace's own accounts, which bill you while they run. Agents go to the connected ones in the order listed once " +
-  "your machines are full, up to each one's limit. Keys are sealed and never shown again.";
+  "your machines are full, up to each one's limit. Keys are stored encrypted and never shown again.";
 
 /** The limit's choices: none, then up to 500, and the one set when it isn't among them. */
 const STEPS = [0, 1, 2, 3, 4, 5, 8, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150, 200, 300, 500];

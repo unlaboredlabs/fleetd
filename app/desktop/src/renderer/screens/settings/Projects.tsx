@@ -170,7 +170,7 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
   const [blocked, setBlocked] = useState<string | null>(null);
   const gone = useData((d) => d.fresh && d.machines[project.machineId] === undefined);
   const reading = settings === undefined && !gone;
-  const unknown = gone || settings === undefined || settings.worktrees !== undefined ? null : (settings.worktreesUnknown ?? "its machine hasn't listed its worktrees.");
+  const unknown = gone || settings === undefined || settings.worktrees !== undefined ? null : (settings.worktreesUnknown ?? "its machine hasn't listed its working copies yet.");
   const open = async () => {
     if (gone) {
       setDeleting({ ...ref, title: project.title, path: project.workspaceRoot, deleting: { unsaved: [], plain } });
@@ -181,7 +181,7 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
     const fresh = await refresh().catch(() => undefined);
     setChecking(false);
     if (fresh?.worktrees === undefined) {
-      setBlocked(`Its worktrees can't be listed now: ${fresh?.worktreesUnknown ?? "the workspace didn't answer."} Delete once they can, so no uncommitted work goes unseen.`);
+      setBlocked(`Its working copies can't be listed right now: ${fresh?.worktreesUnknown ?? "the workspace didn't answer."} Delete it once they can, so no unsaved work is lost without you seeing it.`);
       return;
     }
     setDeleting({
@@ -234,14 +234,14 @@ function ProjectPage(props: { project: Shell; settings: Settings | undefined; re
           title="Delete bot"
           hint={
             gone
-              ? `${project.machineId} was removed from this workspace, so no machine holds its files: deleting only forgets it in fleetd.`
-              : `Stops it and erases everything fleetd keeps for it, its worktrees too. ${plain ? "Its folder stays unless you tick it when you delete." : "Its checkout stays unless you tick it when you delete; its branches and pull requests stay either way."}`
+              ? `${project.machineId} was removed from this workspace, so no machine here has its files: deleting only removes it from fleetd.`
+              : `Stops it and erases everything fleetd keeps for it, its working copies too. ${plain ? "Its folder stays unless you tick it when you delete." : "Its checkout stays unless you tick it when you delete; its branches and pull requests stay either way."}`
           }
-          line={locked ? BOT_ADMIN_ONLY : unknown !== null ? `Deleting needs its machine to list its worktrees first: ${unknown}` : null}
+          line={locked ? BOT_ADMIN_ONLY : unknown !== null ? `Before you can delete it, its machine has to list its working copies: ${unknown}` : null}
           control={
             locked ? undefined : (
               <DangerButton disabled={reading || unknown !== null || checking} onClick={() => void open()}>
-                {checking ? "Checking its worktrees…" : "Delete bot…"}
+                {checking ? "Checking its working copies…" : "Delete bot…"}
               </DangerButton>
             )
           }
@@ -354,8 +354,8 @@ function IssueOrdersSetting({ projectRef, on }: { projectRef: Ref; on: boolean }
   };
   return (
     <SwitchRow
-      title="Issues are orders"
-      hint="A GitHub issue in its repos that someone with write access labels fleetd opens an order. fleetd comments on the issue when it starts and when its PR lands."
+      title="Start orders from GitHub issues"
+      hint="When someone with write access adds the fleetd label to an issue in its repos, the bot starts an order for it. fleetd comments on the issue when it starts and when its PR lands."
       checked={shown}
       line={problem !== null ? <span role="alert">{problem}</span> : null}
       lineTone="danger"
@@ -413,7 +413,7 @@ export function MemoryRefreshSetting({ settings, job }: { settings: Settings; jo
   return (
     <SettingsRow
       title="Refresh now"
-      hint={`${job ? refreshSchedule(job) : "Every night"} with chat or orders, the lead adds what it missed to memory, merges overlaps and removes what no longer holds, and lists the changes in the chat, each with Undo.`}
+      hint={`${job ? refreshSchedule(job) : "Every night"} when there was chat or work, the lead adds what it missed to memory, merges repeats, removes what's no longer true, and lists the changes in the chat, each with Undo.`}
       lineTone={ran !== null && !ran.ok ? "danger" : "quiet"}
       line={ran !== null ? <EchoText echo={ran} /> : job ? `${refreshRuns(job)}.` : null}
       control={
@@ -578,7 +578,7 @@ function EnvEditor(props: {
       open
       onOpenChange={(open) => !open && !busy && props.onClose()}
       title={was ? `Edit ${was.name}` : "Add a variable"}
-      description={kind === "secret" ? "Kept encrypted on the workspace's machines. Never shown again." : "Shown here and kept by the workspace."}
+      description={kind === "secret" ? "Stored encrypted on the workspace's machines. Never shown again." : "Shown here and kept by the workspace."}
       footer={
         <>
           <Button onClick={props.onClose} disabled={busy}>
@@ -709,7 +709,7 @@ function ConfirmRemove(props: { v: ProjectEnvVar; onClose: () => void; onRemove:
       open
       onOpenChange={(open) => !open && !busy && props.onClose()}
       title={`Remove ${props.v.name}?`}
-      description={props.v.kind === "secret" ? "Its value is gone from the machine; set it again to bring it back." : "New agents of the bot start without it."}
+      description={props.v.kind === "secret" ? "Its value is deleted from the machine; set it again to bring it back." : "New agents of the bot start without it."}
       footer={
         <>
           <Button onClick={props.onClose} disabled={busy}>

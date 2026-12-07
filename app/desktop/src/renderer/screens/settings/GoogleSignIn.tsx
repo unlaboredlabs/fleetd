@@ -327,7 +327,7 @@ export function GeminiKeyRow({ status }: { status: AntigravityStatusOutput | und
   return (
     <SettingsRow
       title="Gemini API key"
-      hint="The workspace's key, from Google AI Studio: agents on Google run on it unless their bot has a key or an endpoint of its own. It is sealed to each machine and never shown again; agents on Google get it in their environment, masked in what they report, and it goes to no endpoint but Google's or the one saved here."
+      hint="The workspace's key from Google AI Studio. Agents on Google use it unless their bot has its own key or endpoint. It's stored encrypted on each machine and never shown again; agents get it as an environment variable, hidden in what they report, and it's sent only to Google or to the endpoint saved here."
       line={key === undefined ? null : `${sealedLine(key.sealedOn)}${key.endpoint === undefined ? "" : ` Through ${key.endpoint}.`}`}
       data={{ "data-row": "gemini-key" }}
       control={
@@ -374,7 +374,7 @@ export function GeminiKeyRow({ status }: { status: AntigravityStatusOutput | und
       {removing ? (
         <ConfirmRemove
           title="Remove the workspace's Gemini key?"
-          description="Each machine forgets it. Agents on Google run on their bot's own key, else the machine's Google sign-in, from their next start."
+          description="Every machine deletes it. From their next start, agents on Google use their bot's own key, or else the machine's Google sign-in."
           action="Remove"
           onRemove={() => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status"]))}
           onClose={() => setRemoving(false)}

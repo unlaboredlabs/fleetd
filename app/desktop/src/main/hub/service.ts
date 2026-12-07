@@ -188,7 +188,7 @@ export class HubService {
   /** A window's screen peer: its offer, or null to close it. A source with none says so at once. */
   rtc(session: string, peer: string, offer: string | null): void {
     if (this.#source?.rtc) this.#source.rtc(session, peer, offer);
-    else if (offer !== null) this.#broadcast({ t: "browser_rtc", session, peer, error: "This workspace doesn't pass screen peers on." });
+    else if (offer !== null) this.#broadcast({ t: "browser_rtc", session, peer, error: "This workspace can't pass live screens on to this app. Update fleetd on the workspace." });
   }
 
   rtcWatch(session: string, peer: string | null): void {

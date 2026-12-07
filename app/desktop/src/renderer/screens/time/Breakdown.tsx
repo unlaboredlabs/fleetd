@@ -362,14 +362,14 @@ function Summary({ b, order }: { b: TimeBreakdownOutput; order: boolean }) {
 function Notes({ b, missing }: { b: TimeBreakdownOutput; missing: Missing | undefined }) {
   const lines: string[] = b.coverage.gaps.map((g) => `Missing: ${gapText(g)}.`);
   if (missing?.detailSince !== undefined) {
-    lines.push(`Detail since ${missing.detailSince}: commands, CI checks and findings start there (retention); totals before that come from daily roll-ups.`);
+    lines.push(`Details start on ${missing.detailSince}: older commands, CI checks and findings are no longer kept, so totals before then come from daily summaries.`);
   }
-  if (b.coverage.capped === true) lines.push("Capped: the workspace read only the newest spans.");
+  if (b.coverage.capped === true) lines.push("Capped: there were too many steps, so the workspace read only the newest ones.");
   lines.push(
     "≈ First token includes claude's own work before the request, the network, API queueing and prefill; they can't be told apart. Thinking and output are split as streamed; each message's total is exact.",
     "≤ When several tools ran from one message, each call's own time is an upper bound; the group's time is exact.",
-    "split: a lead turn serves all the work it woke for, so its time is split equally across it. That is a rule, not a measurement.",
-    "±1 s: CI checks use GitHub's start and end, in whole seconds. Lanes on different machines line up to within the link's latency.",
+    "split: one turn of the lead can serve several pieces of work, so its time is split equally across them. That is a rule, not a measurement.",
+    "±1 s: CI checks use GitHub's start and end, in whole seconds. Rows from different machines line up to within the network delay between them.",
     "Waiting on you runs from when an ask was published to your answer; when you first saw it isn't known.",
   );
   return (
@@ -383,7 +383,7 @@ function Notes({ b, missing }: { b: TimeBreakdownOutput; missing: Missing | unde
         </Text>
       ))}
       <Text as="p" size="xs" tone="quiet">
-        Spans are kept {b.retentionDays} days; they take {fmtBytes(b.storedBytes)} on the workspace.
+        Step timings are kept {b.retentionDays} days; they take {fmtBytes(b.storedBytes)} on the workspace.
       </Text>
     </section>
   );

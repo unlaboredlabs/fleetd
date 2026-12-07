@@ -196,11 +196,11 @@ export function launchAccount(setup: Setup, whose: Whose, machine: string, node:
   const state = node();
   if (state === "runs") return on.account;
   if (state === "too_old") {
-    return { message: `${machine}'s node is too old to run work on a Claude account.`, fix: `Run fleetd update on ${machine}.` };
+    return { message: `fleetd on ${machine} is too old to run work on a Claude account.`, fix: `Run fleetd update on ${machine}.` };
   }
   return {
-    message: `${machine}'s node is offline, so no work starts there.`,
-    fix: `It starts once ${machine}'s node links again: check that fleetd's node runs there.`,
+    message: `${machine} is offline, so no work starts there.`,
+    fix: `Work starts once ${machine} reconnects: check that fleetd runs there.`,
   };
 }
 

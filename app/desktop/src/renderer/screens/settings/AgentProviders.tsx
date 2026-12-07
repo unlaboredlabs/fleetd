@@ -65,7 +65,7 @@ export function ProvidersPage({ me }: { me: Person | undefined }) {
 
   const views: Record<AgentProviderId, RowView> = {
     anthropic: {
-      words: [claude?.hubApi === undefined ? null : "API key", (claude?.people ?? []).some((p) => p.subscription !== undefined) ? "Subscriptions" : null].filter((w) => w !== null).join(" · ") || "Each machine's Claude sign-in",
+      words: [claude?.hubApi === undefined ? null : "API key", (claude?.people ?? []).some((p) => p.subscription !== undefined) ? "Subscriptions" : null].filter((w) => w !== null).join(" · ") || "Each machine's own Claude sign-in",
       mark: "ready",
     },
     google: {
@@ -174,7 +174,7 @@ export function ProvidersPage({ me }: { me: Person | undefined }) {
     <div className={s.scroll} data-screen="settings.hub.providers">
       <div className={s.column}>
         <PageHead title="Providers" />
-        {profiles.error ? <GroupNote tone="danger">{`Profiles not read: ${errorText(profiles.error)}`}</GroupNote> : null}
+        {profiles.error ? <GroupNote tone="danger">{`Couldn't read the profiles: ${errorText(profiles.error)}`}</GroupNote> : null}
         {AGENT_PROVIDERS.map((p, ix) => provider(p, ix === 0))}
         {echo === undefined ? null : (
           <GroupNote>

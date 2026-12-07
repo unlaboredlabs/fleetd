@@ -146,7 +146,7 @@ export async function addHttps(hub: Hub): Promise<SignIns> {
   if (done.code !== 0) {
     // Tailscale's own words name what to fix: HTTPS off for the tailnet (with the page that turns it on), or no rights.
     const page = /https:\/\/login\.tailscale\.com\/\S+/.exec(done.out)?.[0];
-    if (page !== undefined) throw new ToolError("failed", "HTTPS is off for your tailnet.", `Turn it on at ${page}, then try again.`);
+    if (page !== undefined) throw new ToolError("failed", "HTTPS is off for your Tailscale network.", `Turn it on at ${page}, then try again.`);
     if (/access denied|permission|operator/i.test(done.out)) {
       throw new ToolError("failed", "Tailscale won't let the workspace serve https.", "On the workspace's computer, run `sudo tailscale set --operator=$USER`, then try again.");
     }

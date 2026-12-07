@@ -40,7 +40,7 @@ export function ProjectSkills({ scope }: { scope: Scope }) {
       <SettingsRow
         reveal="agents.skills"
         title="Skills"
-        hint={`Workflows ${where}'s agents can follow, from its repo or kept for it here: its repo's, its own and the workspace-wide ones. On a name clash the first wins. Name one in the chat with $.`}
+        hint={`Step-by-step workflows ${where}'s agents can follow: those in its repo, its own, and the workspace-wide ones. If two have the same name, the first one listed is used. Type $ in the chat to name one.`}
         control={<SkillActions onOpen={setDialog} />}
       />
       <SkillList
@@ -283,7 +283,7 @@ function SkillEditor({ skill, scope, onGone }: { skill: SkillSummary; scope: Sco
         open={confirm}
         onOpenChange={setConfirm}
         title={`Delete ${skill.name}?`}
-        description="Its folder goes from the workspace. Sessions that start from now on don't get it."
+        description="Its folder is deleted from the workspace. Agents that start after this don't get it."
         footer={
           <>
             <Button onClick={() => setConfirm(false)}>Keep it</Button>
@@ -391,7 +391,7 @@ function InstallSkills(props: { open: boolean; scope: Scope; where: string; onCl
       (o) => {
         setBusy(false);
         refetch(["skills_list"]);
-        setEcho({ ok: true, text: `Installed ${o.installed.map((x) => x.name).join(", ")}, pinned to the commit fetched. Sessions get it from their next start.` });
+        setEcho({ ok: true, text: `Installed ${o.installed.map((x) => x.name).join(", ")}, fixed at the version fetched. Agents get it from their next start.` });
       },
       (e: unknown) => {
         setBusy(false);
@@ -404,7 +404,7 @@ function InstallSkills(props: { open: boolean; scope: Scope; where: string; onCl
       open={props.open}
       onOpenChange={(open) => !open && close()}
       title="Install skills"
-      description={`Into ${props.where}, pinned to the commit fetched. Nothing updates on its own: Update fetches newer commits.`}
+      description={`Into ${props.where}, fixed at the version fetched now. Nothing updates on its own: use Update to get a newer version.`}
       footer={
         <>
           <Button onClick={close}>{echo?.ok ? "Done" : "Cancel"}</Button>

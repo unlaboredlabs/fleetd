@@ -51,7 +51,7 @@ you its browser instead.
 
 Some forms need something only you should give, such as a passport number or a code texted to you.
 
-1. The chat shows a sealed field naming the site and what it needs.
+1. The chat shows a secure field naming the site and what it needs.
 2. Type the value in the desktop app.
 3. fleetd types it straight into that field on that site, once.
 
@@ -66,7 +66,7 @@ computers included. Sites stop treating each session as a new device.
 - Each session saves the sites' cookies and site data when it ends, and every few minutes while it runs.
 - The next session of the bot starts with them, before its agent gets the browser.
 - Two sessions at once both save: for each cookie the newest wins, and neither drops what the other signed in to.
-- They're kept in the workspace, sealed like [vault](/docs/vault) values, for that bot alone. Other bots never get
+- They're kept in the workspace, encrypted like [vault](/docs/vault) values, for that bot alone. Other bots never get
   them. They never show in a chat, a log or a screen's recording.
 - History, saved passwords and form entries aren't kept.
 

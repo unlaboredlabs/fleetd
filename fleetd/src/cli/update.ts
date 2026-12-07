@@ -119,7 +119,7 @@ async function waitForAgents(deadlineMs: number) {
     } catch {}
     if (steps === 0) return;
     if (Date.now() - started >= deadlineMs) {
-      console.log(`restarting the node with ${steps} still mid-step: they carry on by themselves afterwards`);
+      console.log(`restarting fleetd's agents while ${steps} still mid-step: they carry on by themselves afterwards`);
       return;
     }
     if (said !== steps) {

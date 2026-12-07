@@ -14,7 +14,7 @@ import { GroupNote, SettingsRow, SettingsSection } from "./parts";
 /** The hub's slot state for this connection; undefined until it is fresh. */
 const useSlots = (): SlotState | undefined => useData((st) => (st.fresh ? (st.live.slots ?? st.slots) : undefined));
 
-const HINT = `The most agents all bots together run at once, and how high a bot's Max agents goes. 1 to ${FLEET_CAP_MAX}.`;
+const HINT = `The most agents all bots together can run at once; no bot's Max agents can go higher. 1 to ${FLEET_CAP_MAX}.`;
 
 /** The fleet cap's section, for an owner or admin; nothing for anyone else. */
 export function FleetCap() {
@@ -47,7 +47,7 @@ function FleetCapRow({ slots }: { slots: SlotState }) {
       .then(
         () => {
           setDraft(undefined);
-          setSaid({ text: appliedLine("Fleet cap", from, next), failed: false });
+          setSaid({ text: appliedLine("Max agents for all bots", from, next), failed: false });
         },
         (e: unknown) => setSaid({ text: `Not changed. ${errorText(e)}`, failed: true }),
       )
@@ -58,14 +58,14 @@ function FleetCapRow({ slots }: { slots: SlotState }) {
   const line = typedWrong ? `Type a whole number from 1 to ${FLEET_CAP_MAX}.` : (said?.text ?? fleetCapLine(slots));
   return (
     <SettingsRow
-      title="Fleet cap"
+      title="Max agents for all bots"
       hint={HINT}
       line={line === null ? undefined : <span role={wrong ? "alert" : "status"}>{line}</span>}
       lineTone={wrong ? "danger" : "quiet"}
       control={
         <span style={{ display: "flex", gap: "var(--space-2)" }}>
           <Input
-            aria-label="Fleet cap"
+            aria-label="Max agents for all bots"
             inputMode="numeric"
             value={text}
             style={{ width: "8ch" }}

@@ -70,7 +70,7 @@ export const ghTooOld = (version: readonly number[]) => version[0]! < GH_FLOOR[0
 
 /** What a gh older than GH_FLOOR can't do, said the same everywhere. */
 export const ghOldText = (version: readonly number[]) =>
-  `gh ${version.join(".")} is too old for the merge train, which needs gh ${GH_FLOOR.join(".")} or newer (gh pr update-branch): PRs wait to land and never merge`;
+  `gh ${version.join(".")} is too old for the merge train, which needs gh ${GH_FLOOR.join(".")} or newer (gh pr update-branch): PRs wait and never merge`;
 
 /**
  * gh on the hub's machine: installed, new enough for the merge train (`version`, from `gh --version`), and logged in.
@@ -343,7 +343,7 @@ export function sealedHttp(url: string): string | undefined {
   let host = authority;
   if (colon >= 0 && /^\d*$/.test(authority.slice(colon + 1))) host = authority.slice(0, colon);
   host = host.replace(/^[[\]]+|[[\]]+$/g, "").toLowerCase();
-  const tailnet = "it stays inside your tailnet's encrypted tunnel";
+  const tailnet = "it stays inside your Tailscale network's encrypted connection";
   const local = "it never leaves this machine";
   const v4 = ipv4(host);
   if (v4) {
@@ -437,12 +437,12 @@ export function runnerFix(machineId: string, info: RunnerInfo): DoctorFix | unde
 export function machineOnline(machine: MachineView, setup: MachineSetup | undefined, runner?: RunnerInfo): DoctorCheck {
   const id = machine.machineId;
   const restart = () =>
-    manual(setup?.runByHand === undefined ? `Restart the fleetd node on ${id}` : `Start the fleetd node on ${id}: it runs without a service`, restartCommand("node", setup));
+    manual(setup?.runByHand === undefined ? `Restart fleetd on ${id}` : `Start fleetd on ${id}: it runs there without a service`, restartCommand("node", setup));
   if (machine.status === "offline") {
     return machineEntry(id, "online", "fail", `${id} is offline (last seen ${machine.lastSeenAt}).`, restart());
   }
   if (machine.status === "degraded") {
-    const reason = machine.degradedReason ?? "its node reports a problem";
+    const reason = machine.degradedReason ?? "fleetd there reports a problem";
     // The node's reason carries its own "Fix: …"; the finding has one fix field, so it is cut from the text.
     const at = reason.indexOf(" Fix: ");
     const cause = at < 0 ? reason : reason.slice(0, at);
@@ -452,7 +452,7 @@ export function machineOnline(machine: MachineView, setup: MachineSetup | undefi
     const fix = (runner && runnerFix(id, runner)) ?? (embedded !== undefined ? manual(`On ${id}`, embedded) : restart());
     // "Starting…" ends a sentence already.
     const said = trimDots(cause);
-    return machineEntry(id, "online", "warn", `${id} is degraded: ${said}${said.endsWith("…") ? "" : "."}`, fix);
+    return machineEntry(id, "online", "warn", `${id} isn't fully working: ${said}${said.endsWith("…") ? "" : "."}`, fix);
   }
   return machineEntry(id, "online", "ok", `${id} is online.`);
 }
@@ -476,7 +476,7 @@ export function runnerChecks(machineId: string, info: RunnerInfo): DoctorCheck[]
       machineId,
       versionCheck,
       "fail",
-      `${name} is not installed on ${machineId}; its sessions can't start.`,
+      `${name} is not installed on ${machineId}, so agents can't start there.`,
       manual(`Install ${guide.product} on ${machineId}`, guide.install),
     );
   } else {
@@ -495,20 +495,20 @@ export function runnerChecks(machineId: string, info: RunnerInfo): DoctorCheck[]
     info.login === "logged_in"
       ? machineEntry(machineId, loginCheck, "ok", `${machineId}: ${setup}.`)
       : info.login === "logged_out"
-        ? machineEntry(machineId, loginCheck, "fail", `${machineId}: ${setup}, so its sessions can't start.`, loginFix())
-        : machineEntry(machineId, loginCheck, "unknown", `${machineId}'s node could not tell whether its ${name} is logged in.`);
+        ? machineEntry(machineId, loginCheck, "fail", `${machineId}: ${setup}, so agents can't start there.`, loginFix())
+        : machineEntry(machineId, loginCheck, "unknown", `fleetd on ${machineId} could not tell whether its ${name} is logged in.`);
   const conformance =
     info.conformanceOk === true
-      ? machineEntry(machineId, "runner_conformance", "ok", `${name} speaks ${guide.protocol} fleetd expects.`)
+      ? machineEntry(machineId, "runner_conformance", "ok", `${name} talks to fleetd the way fleetd expects (${guide.protocol}).`)
       : info.conformanceOk === false
         ? machineEntry(
             machineId,
             "runner_conformance",
             "fail",
-            info.problem ?? `${name} on ${machineId} did not answer fleetd's protocol probe as expected.`,
+            info.problem ?? `${name} on ${machineId} did not answer fleetd's test the way fleetd expects, so agents there may fail.`,
             manual(`Put the tested ${name} on ${machineId}`, guide.pinTested),
           )
-        : machineEntry(machineId, "runner_conformance", "unknown", `${machineId}'s node has not probed its ${name} yet.`);
+        : machineEntry(machineId, "runner_conformance", "unknown", `fleetd on ${machineId} has not tested its ${name} yet.`);
   const out = [version, login, conformance];
   const selfUpdate = selfUpdateEntry(machineId, name, info);
   if (selfUpdate) out.push(selfUpdate);
@@ -531,8 +531,8 @@ function selfUpdateEntry(machineId: string, name: string, info: RunnerInfo): Doc
     machineId,
     check,
     "warn",
-    `${name} on ${machineId} updates itself in the background, so its version can change under its agents: its node turns that off when it starts, and couldn't.`,
-    manual(`On ${machineId}, set "DISABLE_AUTOUPDATER": "1" in the "env" of ${settingsFile(info)}, then restart its node`),
+    `${name} on ${machineId} updates itself in the background, so its version can change while agents use it: fleetd turns that off when it starts there, and couldn't.`,
+    manual(`On ${machineId}, set "DISABLE_AUTOUPDATER": "1" in the "env" of ${settingsFile(info)}, then restart fleetd there`),
   );
 }
 
@@ -568,8 +568,8 @@ function accountEntry(
     return hubEntry(
       name,
       "warn",
-      `${what} isn't on ${list} yet, so nothing runs on it there: it reaches a machine from one that holds it while both are online.`,
-      manual(`Bring a machine that holds it online, or save it again while ${list} ${missing.length === 1 ? "is" : "are"} online`),
+      `${what} isn't on ${list} yet, so nothing there can use it: it is copied to a machine from one that has it while both are online.`,
+      manual(`Bring a machine that has it online, or save it again while ${list} ${missing.length === 1 ? "is" : "are"} online`),
     );
   }
   // Saved is set up: untested, it wants a look rather than reading as nothing there (setup reads the first set up).
@@ -621,7 +621,7 @@ export function claudeOwner(setup: ClaudeSetupView): DoctorCheck {
 export type UsageBreaker = { state: string; until?: string; checkAt?: string; message?: string };
 
 export function usageBreaker(machineId: string, breaker: UsageBreaker): DoctorCheck {
-  if (breaker.state === "closed") return machineEntry(machineId, "usage_breaker", "ok", "The usage breaker is closed.");
+  if (breaker.state === "closed") return machineEntry(machineId, "usage_breaker", "ok", "Agents here aren't paused for a Claude usage limit.");
   const wait =
     breaker.until !== undefined
       ? `Wait for the reset (${breaker.until})`
@@ -632,7 +632,7 @@ export function usageBreaker(machineId: string, breaker: UsageBreaker): DoctorCh
     machineId,
     "usage_breaker",
     "warn",
-    breaker.message ?? `New turns on ${machineId} are paused by the usage breaker.`,
+    breaker.message ?? `Agents on ${machineId} are paused because its Claude login hit a usage limit.`,
     manual(
       `${wait}, or once the login has capacity press Resume in the app, or run fleetd usage resume ${machineId}`,
     ),
@@ -644,7 +644,7 @@ export type RecoveryPaused = { openedBy: string[]; waiting: string[]; until: str
 
 export function recoveryBreaker(machineId: string, paused: RecoveryPaused | undefined): DoctorCheck {
   if (!paused) {
-    return machineEntry(machineId, "recovery", "ok", `Agents on ${machineId} whose run dies resume on their own.`);
+    return machineEntry(machineId, "recovery", "ok", `Agents on ${machineId} that stop unexpectedly start again on their own.`);
   }
   const n = paused.waiting.length;
   const waiting = n === 0 ? "" : ` ${n} wait${n === 1 ? "s" : ""}: ${paused.waiting.join(", ")}.`;
@@ -652,8 +652,8 @@ export function recoveryBreaker(machineId: string, paused: RecoveryPaused | unde
     machineId,
     "recovery",
     "warn",
-    `Automatic recovery is paused on ${machineId}: ${paused.openedBy.length} agents died there within 10 min (${paused.openedBy.join(", ")}).${waiting} It resumes at ${paused.until} if no other agent dies there, or once one there completes.`,
-    manual(`Find out what kills agents on ${machineId} (its memory, its toolchain); message_agent continues one now`),
+    `Restarting stopped agents is paused on ${machineId}: ${paused.openedBy.length} agents stopped unexpectedly there within 10 min (${paused.openedBy.join(", ")}).${waiting} Restarts begin again at ${paused.until} if no other agent stops there, or once one there finishes.`,
+    manual(`Find out what stops agents on ${machineId} (its memory, its build tools); its lead can continue one now`),
   );
 }
 
@@ -663,7 +663,7 @@ export type UnownedSession = { threadId: string; title: string };
 export function unownedSessions(machineId: string, offline: boolean, sessions: UnownedSession[]): DoctorCheck {
   if (offline) return machineEntry(machineId, "sessions", "unknown", `${machineId} is offline.`);
   if (sessions.length === 0) {
-    return machineEntry(machineId, "sessions", "ok", `Every session running on ${machineId} is an agent's or a lead's.`);
+    return machineEntry(machineId, "sessions", "ok", `Every Claude session running on ${machineId} belongs to an agent or a lead.`);
   }
   const named = sessions.slice(0, 5).map((s) => `"${clip(s.title, 60)}" (${s.threadId})`);
   const more = sessions.length - named.length > 0 ? ` and ${sessions.length - named.length} more` : "";
@@ -671,7 +671,7 @@ export function unownedSessions(machineId: string, offline: boolean, sessions: U
     machineId,
     "sessions",
     "warn",
-    `${machineId} runs ${sessions.length} session${sessions.length === 1 ? "" : "s"} no agent or lead of this workspace owns: ${named.join(", ")}${more}. Nothing watches or counts them.`,
+    `${machineId} runs ${sessions.length} session${sessions.length === 1 ? "" : "s"} that belong to no agent or lead of this workspace: ${named.join(", ")}${more}. fleetd doesn't watch them or count them toward any limit.`,
     manual(`Read it with thread_tail; if nothing should be running it, stop its claude on ${machineId}`),
   );
 }
@@ -766,12 +766,12 @@ const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 /** Free space where the node's worktrees live, from its heartbeat, and whether the guard holds new agents there. */
 export function diskSpace(machineId: string, offline: boolean, disk: NodeDisk | undefined, paused: string | undefined): DoctorCheck {
   if (!disk || offline) {
-    const why = offline ? `${machineId} is offline.` : `${machineId}'s node hasn't reported its free disk space.`;
+    const why = offline ? `${machineId} is offline.` : `fleetd on ${machineId} hasn't reported its free disk space.`;
     return machineEntry(machineId, "disk", "unknown", why);
   }
   const free = disk.freeBytes;
   const min = disk.minFreeBytes;
-  const space = `${gb(free)} free of ${gb(disk.totalBytes)} where ${machineId}'s worktrees live`;
+  const space = `${gb(free)} free of ${gb(disk.totalBytes)} where ${machineId} keeps agents' working copies`;
   if (paused === undefined) {
     const floor = min > 0 ? `new agents pause below ${gb(min)}` : "minFreeGb 0 turns the disk pause off";
     return machineEntry(machineId, "disk", "ok", `${space}; ${floor}.`);
@@ -783,7 +783,7 @@ export function diskSpace(machineId: string, offline: boolean, disk: NodeDisk | 
       "disk",
       "fail",
       message,
-      manual(`Free disk space on ${machineId}: a writer's worktree goes once its PR merges`),
+      manual(`Free disk space on ${machineId}: an agent's working copy is deleted once its PR merges`),
     );
   }
   return machineEntry(machineId, "disk", "warn", message);
@@ -801,7 +801,7 @@ export const MAC_DISK_FULL = 20e9;
  */
 export function macDisk(machineId: string, offline: boolean, disk: NodeDisk | undefined): DoctorCheck {
   if (!disk || offline) {
-    const why = offline ? `${machineId} is offline.` : `${machineId}'s node hasn't reported its free disk space.`;
+    const why = offline ? `${machineId} is offline.` : `fleetd on ${machineId} hasn't reported its free disk space.`;
     return machineEntry(machineId, "disk", "unknown", why);
   }
   const space = `${gb(disk.freeBytes)} free of ${gb(disk.totalBytes)} on ${machineId}`;
@@ -835,7 +835,7 @@ export function macDisk(machineId: string, offline: boolean, disk: NodeDisk | un
 function screen(machineId: string, name: string, offline: boolean, health: ScreenHealth | undefined, optional = false): DoctorCheck | undefined {
   if (!health || offline) return undefined;
   const status: DoctorStatus = health.state === "unavailable" ? (optional ? "warn" : "fail") : "ok";
-  const fix = health.fix === undefined ? undefined : manual(`On ${machineId}; its node checks again by itself within minutes`, health.fix);
+  const fix = health.fix === undefined ? undefined : manual(`On ${machineId}; fleetd there checks again by itself within minutes`, health.fix);
   return machineEntry(machineId, name, status, health.message, fix);
 }
 
@@ -864,13 +864,13 @@ export function macSetup(machineId: string, offline: boolean, health: MacHealth 
 export function macOneNode(machineId: string, others: string[]): DoctorCheck {
   const other = others[0];
   if (other === undefined) {
-    return machineEntry(machineId, "mac_one_node", "ok", "No other fleetd node of this workspace runs on this Mac.");
+    return machineEntry(machineId, "mac_one_node", "ok", "No other copy of fleetd for this workspace runs on this Mac.");
   }
   return machineEntry(
     machineId,
     "mac_one_node",
     "fail",
-    `${others.join(", ")} is enrolled from this Mac too, under another name: the workspace would take it for another machine.`,
+    `${others.join(", ")} is connected from this Mac too, under another name: the workspace would treat it as another machine.`,
     onHub(
       manual(
         "On the workspace (push its agents' work first). If it ran in another account on this Mac, stop it there too: launchctl bootout gui/$(id -u)/sh.fleetd.node; rm -rf ~/.fleetd/node",

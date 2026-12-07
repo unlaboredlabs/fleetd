@@ -37,7 +37,7 @@ export function RemoveMachine(props: { machine: Machine; onClose: () => void; on
           const failed = out.steps.find((x) => x.state === "failed");
           toast({
             title: `Removed ${m.name}`,
-            description: failed === undefined ? (out.revoked ? "Its key is revoked." : undefined) : (out.next ?? `${failed.title} failed: run it on ${m.name} by hand.`),
+            description: failed === undefined ? (out.revoked ? "It can't connect to the workspace any more." : undefined) : (out.next ?? `${failed.title} failed: run it on ${m.name} by hand.`),
             tone: failed === undefined ? "success" : "warning",
           });
         },

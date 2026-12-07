@@ -48,7 +48,7 @@ export function AuditLog() {
       <div className={cx(s.column, a.column)}>
         <PageHead title="Audit log" aside={lacks ? undefined : <ExportButton input={input} workspace={hub.label} disabled={!live || rows.length === 0} />} />
         {lacks ? (
-          <Text tone="quiet">This workspace keeps no audit log yet: update fleetd on it.</Text>
+          <Text tone="quiet">This workspace doesn't keep an audit log yet. Update fleetd on the workspace to start one.</Text>
         ) : (
           <>
             <FilterBar filters={filters} set={set} cloud={hub.cloud === true || hub.codePaired === true} />

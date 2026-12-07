@@ -35,7 +35,7 @@ export const template = (name: string): string =>
 export function installLine(s: Pick<SkillSummary, "install">): string | null {
   if (!s.install) return null;
   const ref = s.install.ref === "HEAD" ? "" : ` (${s.install.ref})`;
-  return `Installed from ${s.install.source}${ref}, pinned`;
+  return `Installed from ${s.install.source}${ref}, fixed at that version`;
 }
 
 /** Whose skill outranks one of the same name, in words: the folder it sits in is the label's, not the warning's. */

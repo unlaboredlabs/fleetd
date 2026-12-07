@@ -62,7 +62,7 @@ function YourDevices({ title, reveal }: { title: string; reveal: string }) {
     <SettingsSection
       title={title}
       reveal={reveal}
-      hint="The apps signed in as you. Each acts as you on this workspace, on every machine."
+      hint="The apps signed in as you. Each one can do anything you can on this workspace."
       // A plus like the paired workspaces' above, kept (off) while its steps are open so the head holds its height.
       aside={<AddButton ref={addRef} label="Pair a phone" disabled={!live || read.data === undefined || pairing !== null} onClick={pair} />}
     >
@@ -225,7 +225,7 @@ function PairPhone({ pairing, paired, onAgain, onClose }: { pairing: Pairing; pa
         </Text>
       ) : pairing.phase === "failed" ? (
         <div role="alert">
-          <Prose size="sm" tone="danger" text={`No code: ${pairing.error}`} />
+          <Prose size="sm" tone="danger" text={`Couldn't make a code: ${pairing.error}`} />
         </div>
       ) : paired !== undefined ? (
         <div className={s.hubLine} role="status">

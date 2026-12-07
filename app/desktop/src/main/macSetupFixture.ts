@@ -40,7 +40,7 @@ const CHECKS = [
   ["ios_runtime", "iOS 26.1 is installed."],
   ["gui_session", "ada is at the Mac's screen."],
   ["tools", "Installing agent-device and agent-desktop…"],
-  ["keep_awake", "The Mac stays awake while the node runs."],
+  ["keep_awake", "The Mac stays awake while fleetd runs."],
 ] as const;
 
 const WAITS = { id: "ios_runtime", state: "warn", message: "Waits for Xcode: the Xcode check says what it needs." };
@@ -88,7 +88,7 @@ const ATTENTION: ReadonlyArray<object> = [
   {
     id: "keep_awake",
     state: "warn",
-    message: "The Mac sleeps after 1 min idle whenever fleetd's node isn't holding it awake (an update, a restart), and drops off its workspace.",
+    message: "The Mac sleeps after 1 min idle whenever fleetd isn't keeping it awake (during an update or a restart), and drops off its workspace.",
     fix: "Turn on Prevent automatic sleeping when the display is off in System Settings › Energy",
     command: 'open "x-apple.systempreferences:com.apple.Energy-Settings.extension"',
   },

@@ -356,7 +356,7 @@ async function joinHub(opts: InitOptions, ui: Ui, list: Checklist): Promise<numb
 /** A worker that joined by itself, run again: keeps its enrolment and only checks and repairs what it runs. */
 async function repairWorker(opts: InitOptions, ui: Ui, list: Checklist, joined: Joined): Promise<number> {
   list.sectionHeader("Worker");
-  if (opts.join) list.note("Already enrolled with that workspace, so the code is not used (--rejoin enrols again).");
+  if (opts.join) list.note("This machine is already connected to that workspace, so the code is not used (--rejoin connects it again).");
   const title = joined.machineId;
   list.start(`Checking ${title}`);
   capture();
@@ -385,7 +385,7 @@ async function repairWorker(opts: InitOptions, ui: Ui, list: Checklist, joined: 
     macRows(list, hubNameOf(joined.hub));
     return workerEnd(list, "This Mac is the agents' Mac.", true);
   } else {
-    nodeLine(list, title, added, `enrolled with ${joined.hub}`);
+    nodeLine(list, title, added, `connected to ${joined.hub}`);
     notes(list, said);
     await workerClaude(ui, list, added);
     await ensureGh(list, (prompt) => ui.offerToRun(list, prompt));
@@ -508,8 +508,8 @@ export function nodeLine(list: Checklist, title: string, added: Added, done: str
   else {
     list.todo(
       title,
-      "enrolled; its node isn't started (--no-service)",
-      `start ${added.machineId}'s node`,
+      "connected; fleetd isn't running there yet (--no-service)",
+      `start fleetd on ${added.machineId}`,
       added.target.local ? added.runByHand : `ssh ${added.target.host} ${q(added.runByHand)}`,
     );
   }
@@ -607,7 +607,7 @@ export async function walk(opts: InitOptions, ui: Ui, list: Checklist, client: i
   for (;;) {
     const actions: [string, string, string][] = [];
     if (step.id === "people") actions.push(["invite", "Invite someone now", "a link and a code, for 7 days"]);
-    if (step.id === "claude") actions.push(["key", "Give the workspace an API key", "an endpoint and a key, sealed here"]);
+    if (step.id === "claude") actions.push(["key", "Give the workspace an API key", "an address and a key, stored encrypted here"]);
     if (step.test !== undefined || (step.ways ?? []).length > 0) actions.push(["test", "Test it", "run its checks now"]);
     actions.push(["next", step.need?.kind === "optional" && step.status !== "done" ? "Skip" : "Go on", ""]);
     const picked = await ui.select(list, `${step.title}:`, actions, actions[0]![0]);

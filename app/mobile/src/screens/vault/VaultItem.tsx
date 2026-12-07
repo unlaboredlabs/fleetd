@@ -300,7 +300,7 @@ function UsedBySection({
     });
   };
   return (
-    <ListSection header="Used By" footer={notUsed ?? (editable ? "Their agents get it at their next turn. Nobody sees the value." : "Changing it needs operate on the bot.")}>
+    <ListSection header="Used By" footer={notUsed ?? (editable ? "Their agents get it at their next turn. Nobody sees the value." : "Only people who can operate this bot can change who uses it.")}>
       <CheckRow title="This bot" checked={now === "bot"} disabled={!editable} onPress={() => pick("bot")} />
       <CheckRow title="All bots" checked={now === "all"} disabled={!editable} onPress={() => pick("all")} />
       {others.map((p) => (

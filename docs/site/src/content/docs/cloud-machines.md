@@ -24,7 +24,7 @@ A workspace you run yourself uses your own machines only.
 
 A cloud workspace with no machine of its own runs everything on fleetd's computers, so there's nothing to pick.
 
-Your own machines dial out to the cloud workspace's address, as they would to a self-hosted one. **Add machine** works
+Your own machines connect out to the cloud workspace, as they would to a self-hosted one, so they need no open port. **Add machine** works
 the same.
 
 ## Macs {#mac}

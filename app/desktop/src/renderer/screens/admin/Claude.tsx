@@ -34,7 +34,7 @@ export function ClaudeAdmin({ me }: { me: Person | undefined }) {
       {!live ? (
         <GroupNote>Connect to a workspace to see and change this.</GroupNote>
       ) : read.error instanceof CallError && lacksTool(read.error.error) ? (
-        <GroupNote>This workspace runs every agent on each machine&apos;s own Claude login. Update fleetd on the workspace to give it an API key.</GroupNote>
+        <GroupNote>Every agent here uses the Claude login of the machine it runs on. Update fleetd on the workspace to give it an API key.</GroupNote>
       ) : read.isLoadingError ? (
         <GroupNote tone="danger">{`Couldn't read the workspace's Claude accounts: ${errorText(read.error)}`}</GroupNote>
       ) : read.data === undefined ? (
@@ -110,7 +110,7 @@ function HubKey({ api, pause, children }: { api: ClaudeHubApi | undefined; pause
   return (
     <SettingsRow
       title={"Workspace API key"}
-      hint="From the Claude Console. fleetd never shows it again, but agents hold it while they run, so make a key for fleetd alone."
+      hint="Get one from the Claude Console. fleetd never shows it again, but running agents can use it, so make a key just for fleetd."
       line={api === undefined ? null : `${sealedLine(api.sealedOn)}${api.endpoint === undefined ? "" : ` Through ${api.endpoint}.`}`}
       control={
         api === undefined ? undefined : (
@@ -178,7 +178,7 @@ function HubKey({ api, pause, children }: { api: ClaudeHubApi | undefined; pause
           description={
             team
               ? "Leads and automations run on the workspace owner's subscription from their next start; members who used the key connect their own subscription."
-              : "Each machine forgets it. Leads and automations run on the workspace owner's subscription from their next start, else each machine's own login; members who used the key connect their own subscription."
+              : "Every machine deletes it. From their next start, leads and automations use the workspace owner's subscription, or else the Claude login of the machine they run on; members who used the key connect their own subscription."
           }
           action="Remove"
           onRemove={() => hubCall("claude_hub_api_remove", {})}
@@ -213,7 +213,7 @@ function Members({ on, hubApi }: { on: boolean; hubApi: boolean }) {
       <SwitchRow
         reveal="admin.claude.members"
         title={"Members may use the workspace's API key"}
-        hint="Off: each member connects their own subscription before they start work. Owners and admins always may."
+        hint="When this is off, each member connects their own Claude subscription before they start work. Owners and admins can always use the key."
         line={hubApi ? null : "Takes effect once the workspace has a key."}
         checked={on}
         disabled={busy}

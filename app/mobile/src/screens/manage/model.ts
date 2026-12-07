@@ -235,7 +235,7 @@ export const deleteConfirmed = (typed: string, title: string): boolean => typed.
 
 /** Why a delete can't be asked now: its machine has to list its worktrees first, so no uncommitted work goes unseen. */
 export const deleteBlocked = (settings: ProjectSettings): string | undefined =>
-  settings.worktrees === undefined ? `Its worktrees can't be listed now: ${settings.worktreesUnknown ?? "its machine hasn't listed them."} Delete once they can.` : undefined;
+  settings.worktrees === undefined ? `Its working copies can't be checked for unsaved work now: ${settings.worktreesUnknown ?? "its machine hasn't listed them."} Delete it once they can be.` : undefined;
 
 /** New Bot's line while the hub link is down: Create stays pressable and says this rather than going grey. */
 export const NOT_CONNECTED = "Not connected to the workspace. Create works once it's back.";

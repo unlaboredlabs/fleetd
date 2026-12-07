@@ -99,7 +99,7 @@ const LOWER: Readonly<Record<ScreenKind, string>> = { ...PLURAL, browser: "brows
 const NEEDS: Readonly<Record<ScreenKind, string>> = {
   browser: "Browser screens need a machine that hosts screens.",
   ios: "iPhone simulators need a Mac: one that runs agents, or one joined as the agents’ Mac.",
-  android: "Android emulators need a Linux x86_64 machine with KVM, and none here hosts screens.",
+  android: "Android emulators need a Linux x86_64 machine with KVM (hardware virtualization), and none here hosts screens.",
   linux_desktop: "Linux desktops need a Linux machine, and none here hosts screens.",
   mac: "The agents’ Mac screen needs a Mac joined as the agents’ Mac.",
 };
@@ -149,8 +149,8 @@ export const whyOff = (machines: readonly MachineRolesEntry[], kind: ScreenKind,
   const hosting = mine.filter((m) => m.roles.includes("sessions"));
   if (hosting.length === 0) {
     return mine.length === 1 && mine[0] !== undefined
-      ? { why: `${mine[0].name} doesn’t host screens: its role is agents only.`, short: "No screens host", fix: "roles", machine: { machineId: mine[0].machineId, name: mine[0].name } }
-      : { why: "No machine hosts screens: each one’s role is agents only.", short: "No screens host", fix: "roles" };
+      ? { why: `${mine[0].name} doesn’t host screens: it’s set to run agents only.`, short: "No machine for screens", fix: "roles", machine: { machineId: mine[0].machineId, name: mine[0].name } }
+      : { why: "No machine hosts screens: each one is set to run agents only.", short: "No machine for screens", fix: "roles" };
   }
   const best = hosting
     .map((m) => machineOff(m, kind))
@@ -239,7 +239,7 @@ export const slotLine = (h: HostChoice): string => {
 };
 
 /** What the picker's button says for the machine picked. */
-export const openWord = (h: HostChoice | undefined): string => (h?.full === true ? "Wait for a slot" : "Open screen");
+export const openWord = (h: HostChoice | undefined): string => (h?.full === true ? "Wait for a free screen" : "Open screen");
 
 /** Whether a PR's build can go into a screen of `kind`: an Android emulator's. */
 export const takesBuild = (kind: ScreenKind): boolean => kind === "android";
