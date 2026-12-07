@@ -1,5 +1,5 @@
-// A screen of the agents' Mac as live frames, from fleetd-frames (./frames.swift): an iOS simulator's framebuffer, or
-// the Mac's own display, each read only when it changes and sent as JPEG or as H.264 from the Mac's hardware encoder.
+// A screen of the agents' Mac as live frames, from fleetd-frames (./frames.swift): an iOS simulator's framebuffer, the
+// Mac's own display, or a real iPhone's screen over its cable, each read only when it changes and sent as JPEG or as H.264 from the Mac's hardware encoder.
 // The node builds the helper with the Mac's own swiftc the first time a screen needs it (Xcode is there for the
 // simulators anyway), keyed by its source's hash, and runs one per screen: a simulator's from its start (its stream is
 // its video too), the Mac's own while someone watches it.
@@ -82,9 +82,25 @@ export function displayOf(word: string): Display | undefined {
   return { name: name === "-" ? "" : name, orientation: n(orientation), width: n(width), height: n(height) };
 }
 
+/** The Info.plist built into the helper: macOS shows its reason in the Camera prompt an iPhone's capture brings
+ * (frames.swift `phone`), and refuses to ask without one. */
+export const INFO_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>sh.fleetd.frames</string>
+  <key>CFBundleName</key>
+  <string>fleetd-frames</string>
+  <key>NSCameraUsageDescription</key>
+  <string>fleetd shows and records the screen of the iPhone plugged into this Mac, which macOS counts as a camera.</string>
+</dict>
+</plist>
+`;
+
 /** Where the helper is built, for its source as it is in this build. */
 export function helperPath(dir: string, text: string = readFileSync(source, "utf8")): string {
-  const hash = createHash("sha256").update(text).digest("hex").slice(0, 12);
+  const hash = createHash("sha256").update(text).update(INFO_PLIST).digest("hex").slice(0, 12);
   return join(dir, `fleetd-frames-${hash}`);
 }
 
@@ -101,17 +117,26 @@ export function ensureHelper(dir: string, swiftc: string[] = ["xcrun", "swiftc"]
   const build = (async () => {
     mkdirSync(dir, { recursive: true });
     const src = join(dir, `frames-${process.pid}.swift`);
+    const plist = join(dir, `frames-${process.pid}.plist`);
     const tmp = `${bin}.${process.pid}`;
     writeFileSync(src, text);
+    writeFileSync(plist, INFO_PLIST);
     try {
-      const p = Bun.spawn([...swiftc, "-O", "-swift-version", "5", src, "-o", tmp], { stdout: "ignore", stderr: "pipe" });
+      const info = ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", plist];
+      const p = Bun.spawn([...swiftc, "-O", "-swift-version", "5", src, ...info, "-o", tmp], { stdout: "ignore", stderr: "pipe" });
       const [code, said] = await Promise.all([p.exited, new Response(p.stderr).text()]);
       if (code !== 0) throw new Error(`fleetd-frames did not build: ${[...said.trim()].slice(-400).join("")}`);
+      // Signed again, ad hoc as the linker did, now with its Info.plist bound and a name of its own: macOS reads the
+      // Camera prompt's reason from it. Without, only an iPhone's capture can't ask.
+      const sign = Bun.spawn(["codesign", "--force", "--sign", "-", "--identifier", "sh.fleetd.frames", tmp], { stdout: "ignore", stderr: "pipe" });
+      const [signed, why] = await Promise.all([sign.exited, new Response(sign.stderr).text()]);
+      if (signed !== 0) console.warn(`fleetd-frames: not signed with its Info.plist: ${why.trim()}`);
       chmodSync(tmp, 0o755);
       renameSync(tmp, bin);
       return bin;
     } finally {
       rmSync(src, { force: true });
+      rmSync(plist, { force: true });
       rmSync(tmp, { force: true });
       building.delete(bin);
     }
@@ -175,7 +200,7 @@ export const H264_FPS = HARDWARE_FPS;
 
 /**
  * A screen as frames, one as it changes, JPEG until told `h264`, each with the screen's own size: `args` say which
- * screen (`sim <set> <udid>`, `screen`). The helper is built into `dir` first if it isn't there. A simulator's also
+ * screen (`sim <set> <udid>`, `screen`, `phone <udid> [<name>]`). The helper is built into `dir` first if it isn't there. A simulator's also
  * takes a person's input once the helper says it can (`input`).
  */
 export async function stream(dir: string, args: string[], onFrame: (frame: StreamFrame) => void, onDisplay?: (display: Display) => void): Promise<StreamRun> {
