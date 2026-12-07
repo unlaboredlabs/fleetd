@@ -704,6 +704,10 @@
 .sectionHint[data-folded] {
   rotate: -90deg;
 }
+/* Held by its label over another section: where it would go, at the label's end, where its ⋯ was. */
+.sectionHead > .into {
+  margin-left: auto;
+}
 /* A chat held over the section would join it: the label takes the rows' shade. */
 .sectionHead[data-taking] {
   background: var(--hover);
@@ -868,6 +872,10 @@
 .labelTools:focus-within,
 .labelTools:has([data-state="open"]) {
   opacity: 1;
+}
+/* Held, the label's end says where it would go instead. */
+.sectionSlot[data-lifted] > .labelTools {
+  opacity: 0;
 }
 .labelTool {
   width: 22px;

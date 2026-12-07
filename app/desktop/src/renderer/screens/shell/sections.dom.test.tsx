@@ -2,7 +2,8 @@
 // Your sections in the sidebar, through the data layer (W580): the chats in none on top with no label, then each
 // section under its own, a pinned chat among the pins only. A row's menu moves it to a section, out of them or into a
 // new one you name; a label's click folds its section (kept on this computer, its chats without a ⌘ number), its menu
-// renames it, moves it or removes it; a chat dragged onto a label or a chat in a section joins it. Each change shows at
+// renames it, moves it or removes it, and dragged onto another section it takes that one's place; a chat dragged onto
+// a label or a chat in a section joins it. Each change shows at
 // once and goes to the hub as the whole list; one the hub refuses is taken back, with why; another device's arrives
 // live.
 import { act } from "react";
@@ -168,6 +169,39 @@ const moveTo = async (title: string) => {
 };
 
 describe("your sections in the sidebar", () => {
+
+  it("moves a section dragged by its label onto another to that one's place, and the hub keeps the order", async () => {
+    stored = [section("s1", "Work", "api"), section("s2", "Home", "garden")];
+    await mount();
+    expect(lines()).toEqual(["[Bots]", "new", "docs", "web", "old", "[Work]", "api", "[Home]", "garden"]);
+    // The list as it would be laid out: each line 30 px under the one before.
+    const list = host.querySelector<HTMLElement>("[class*=rows]");
+    const at = (y: number, h: number) => ({ x: 0, y, top: y, bottom: y + h, left: 0, right: 200, width: 200, height: h, toJSON: () => ({}) }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const lines = [...(list?.children ?? [])];
+      if (this === list) return at(0, lines.length * 30);
+      const i = lines.indexOf(this);
+      return i === -1 ? at(0, 0) : at(i * 30, 30);
+    });
+    const label = (name: string) => [...host.querySelectorAll<HTMLElement>("[data-section-label]")].find((el) => el.textContent.startsWith(name));
+    const press = (type: string, y: number, target: EventTarget = window) =>
+      act(() => void target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: 20, clientY: y })));
+    // Work's label is the 6th line (from 150 px), Home's the 8th (from 210 px).
+    press("pointerdown", 160, label("Work"));
+    press("pointermove", 190);
+    press("pointermove", 220);
+    expect(label("Home")?.hasAttribute("data-taking")).toBe(true);
+    // The held label says where it would go: below Home.
+    const into = label("Work")?.querySelector("[data-section-into]");
+    expect([into?.getAttribute("data-section-into"), into?.textContent]).toEqual(["down", "Home"]);
+    press("pointerup", 220);
+    await settle(400);
+    vi.restoreAllMocks();
+    expect(said(sets.at(-1) ?? [])).toEqual(["Home: garden", "Work: api"]);
+    expect(lines()).toEqual(["[Bots]", "new", "docs", "web", "old", "[Home]", "garden", "[Work]", "api"]);
+    // A drag isn't a click: Work didn't fold.
+    expect(label("Work")?.getAttribute("aria-expanded")).toBe("true");
+  });
 
   it("takes back a change the hub refuses, and says why", async () => {
     stored = [section("s1", "Work", "api")];

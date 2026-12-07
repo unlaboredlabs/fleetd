@@ -85,13 +85,13 @@ export function death(type: HubEventType, data: Record<string, unknown> | undefi
 
 /** How a lead's thread ended, as its wakes see it. `not_started`: its claude never started; `message` is the node's
  * words for why (`notStartedLine` makes the chat's line of them), once per run (`runId`). `signed_out`: Claude refused
- * its sign-in (`signedOutLine`), once per run. `declined`: the model declined to answer the turn (`DECLINED_LINE`),
+ * its sign-in (`signedOutLine`; another provider's account, `modelSignedOutLine` with the node's words, `why`), once per run. `declined`: the model declined to answer the turn (`DECLINED_LINE`),
  * once per run. */
 export type End =
   | { kind: "node_lost"; text: string }
   | { kind: "own"; text: string }
   | { kind: "not_started"; message: string; runId?: string }
-  | { kind: "signed_out"; runId?: string }
+  | { kind: "signed_out"; runId?: string; why?: string }
   | { kind: "declined"; runId?: string }
   | { kind: "completed" };
 
@@ -111,6 +111,32 @@ export function signedOutLine(account: ClaudeAccount | undefined, machineId?: st
   return "Claude's sign-in on this bot's machine stopped working: sign it in again there with `claude auth login`, then send a message.";
 }
 
+/** The chat's line when another provider (Google's, OpenAI's) refused the account the lead runs on (`account`, as
+ * thread_accounts keeps it) in its node's words (`why`), and where it is set up again (`words`, model_accounts'), after
+ * which the lead carries on by itself, as with Claude's. A person's sign-in made on each machine for itself (OpenAI's) is
+ * made again on the one the lead ran on (`machineId`): "Sign in again" alone may make it on another. */
+export function modelSignedOutLine(
+  words: { account: (a: ClaudeAccount) => string; connect: (a: ClaudeAccount) => string; signInAgainOn?: (machine: string) => string },
+  account: ClaudeAccount,
+  why?: string,
+  machineId?: string,
+): string {
+  // The node's words name the fix when they can (OpenAI's do, node/runner/fx_spec.ts); else where it is set up again.
+  const said = why?.trim() ? why.trim().replace(/([^.!?])$/, "$1.") : `${words.account(account)} stopped working for this bot.`;
+  const fix = said.includes("Settings") ? "" : ` ${words.connect(account)}.`;
+  // fleetd's computers (RUNNER_ID) aren't a machine a person picks: Sign in again makes it there.
+  const where = account.kind === "person" && machineId !== undefined && machineId !== RUNNER_ID && words.signInAgainOn ? ` ${words.signInAgainOn(machineId)}` : "";
+  return `${said}${fix}${where} The lead carries on by itself once that's done.`;
+}
+
+/** The chat's line when another provider refused the sign-in of the machine itself (no account the workspace chose):
+ * the node's words, else that it stopped working, and where a person connects their own instead. */
+export function machineSignedOutLine(title: string, why?: string): string {
+  const said = why?.trim() ? why.trim().replace(/([^.!?])$/, "$1.") : `${title}'s sign-in on this bot's machine stopped working.`;
+  const fix = said.includes("Settings") ? "" : ` Connect yours in Settings › Accounts › ${title}.`;
+  return `${said}${fix} The lead carries on by itself once that's done.`;
+}
+
 /** The chat's line when the model declined to answer a turn of the lead's (the API's stop reason `refusal`): its node
  * took that turn out of the lead's conversation, which would otherwise have every later turn declined too. */
 export const DECLINED_LINE =
@@ -118,7 +144,7 @@ export const DECLINED_LINE =
 
 /** The wake's line for a lead whose sign-in was reconnected: its last turn was refused before it began. */
 export const SIGNED_IN_LINE =
-  "- Your Claude sign-in was reconnected. Your last turn was refused for it before you could answer, so the message above has no answer yet: answer it, and carry on from where you were.";
+  "- The account you run on was reconnected. Your last turn was refused for it before you could answer, so the message above has no answer yet: answer it, and carry on from where you were.";
 
 /** How many times in a row a lead whose start didn't come up is started again by itself. */
 export const START_RETRIES = 3;
@@ -216,7 +242,10 @@ export function end(event: HubEvent, leads: StoredLead[]): { project: ProjectRef
   }
   if (died.kind === "signed_out") {
     const runId = typeof data?.runId === "string" ? data.runId : undefined;
-    return { project: lead.projectRef, end: { kind: "signed_out", ...(runId ? { runId } : {}) } };
+    const why = (data?.error as { message?: unknown } | undefined)?.message;
+    // The node's own words are its first line; what the agent itself said follows, for the run's record, not the chat.
+    const said = typeof why === "string" ? (why.trim().split("\n")[0] ?? "") : "";
+    return { project: lead.projectRef, end: { kind: "signed_out", ...(runId ? { runId } : {}), ...(said.trim() !== "" ? { why: oneLine(said, 300) } : {}) } };
   }
   if (died.kind === "declined") {
     const runId = typeof data?.runId === "string" ? data.runId : undefined;

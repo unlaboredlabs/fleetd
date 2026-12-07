@@ -17,6 +17,7 @@ import { accountRemoved, me as person, refOf } from "../claude_accounts/people.t
 import type { Setup } from "../claude_accounts/setup.ts";
 import { spread } from "../claude_accounts/spread.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
+import { signedInAgain } from "../leads/signed_in.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { ModelAccountStore } from "./index.ts";
@@ -64,10 +65,10 @@ export function register(tools: Registry): void {
     const code = input.code?.trim();
     if (code === "") throw new ToolError("invalid", "The code is empty: paste the one the sign-in page shows.");
     const key = `${s.provider.name}/${p.personId}`;
-    const m = code !== undefined ? waiting(hub).get(key) : machineFor(hub, s, p.personId);
-    if (m === undefined) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press Sign in with Google again.`);
+    const m = code !== undefined ? waiting(hub).get(key) : input.machineId !== undefined ? machineAsked(hub, s, input.machineId) : machineFor(hub, s, p.personId);
+    if (m === undefined) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press ${s.provider.signIn} again.`);
     if (!ready(hub, m)) {
-      throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `Press Sign in with Google again while ${m} is online.`);
+      throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `Press ${s.provider.signIn} again while ${m} is online.`);
     }
     const out = await sessionCall(hub, m, { op: "model_signin", provider: s.provider.name, personId: p.personId, ...(code !== undefined ? { code } : {}) });
     const loginUrl = typeof out.loginUrl === "string" ? out.loginUrl : undefined;
@@ -77,12 +78,12 @@ export function register(tools: Registry): void {
       waiting(hub).set(key, m);
       return {
         loginUrl,
-        next: `Open loginUrl and sign in with Google; then call model_signin again with the code the page shows. The sign-in waits 10 minutes.`,
+        next: `Open loginUrl and sign in; then call model_signin again with ${s.provider.code}. The sign-in waits 10 minutes.`,
       };
     }
     waiting(hub).delete(key);
     if (signedIn === undefined || fingerprint === undefined) {
-      throw new ToolError("failed", `${m} kept no sign-in.`, "Press Sign in with Google again: each sign-in page's code works once.");
+      throw new ToolError("failed", `${m} kept no sign-in.`, `Press ${s.provider.signIn} again: each sign-in page's code works once.`);
     }
     const before = s.subscription(p.personId);
     // A new sign-in replaces the one before everywhere: the others forget theirs, then get this one.
@@ -96,6 +97,8 @@ export function register(tools: Registry): void {
       ].sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0)),
     };
     s.putSubscription(p.personId, subscription);
+    // A lead refused for the account it ran on carries on with this one.
+    signedInAgain(hub);
     await forgetOn(hub, s.provider, p.personId, others);
     void spread(hub);
     return { signedIn, me: personModel(s.setup(), p), next: STARTED_NEXT };
@@ -109,6 +112,7 @@ export function register(tools: Registry): void {
       s.removeSubscription(p.personId);
       await forgetOn(hub, s.provider, p.personId, before.sealedOn.map((x) => x.machineId));
       accountRemoved(hub, refOf(p), `${s.provider.title} sign-in`);
+      signedInAgain(hub);
     }
     return { me: personModel(s.setup(), p), next: STARTED_NEXT };
   });
@@ -155,6 +159,17 @@ function machineFor(hub: Hub, s: ModelAccountStore, personId: string): string {
     throw new ToolError("invalid", `${online.machineId}'s node is too old to keep your ${s.provider.title} sign-in.`, `Update fleetd on ${online.machineId} and restart its node.`);
   }
   throw new ToolError("machine_offline", "No machine that runs agents is online to sign in on.", "Start a node, then sign in again.");
+}
+
+/** The machine the person asked to sign in on: an agent machine of the workspace, online and able to. */
+function machineAsked(hub: Hub, s: ModelAccountStore, m: unknown): string {
+  const machine = typeof m === "string" ? store(hub).machinesList().find((x) => x.machineId === m && x.agentsMac !== true) : undefined;
+  if (machine === undefined) throw new ToolError("invalid", `${String(m)} isn't a machine agents run on in this workspace.`);
+  if (!linked(hub, machine.machineId)) throw new ToolError("machine_offline", `${machine.machineId} is offline.`, `Sign in with ${s.provider.title} there once it is online.`);
+  if (!ready(hub, machine.machineId)) {
+    throw new ToolError("invalid", `${machine.machineId}'s node is too old to keep your ${s.provider.title} sign-in.`, `Update fleetd on ${machine.machineId} and restart its node.`);
+  }
+  return machine.machineId;
 }
 
 /** Each online machine of `machines` forgets the person's sign-in; one offline keeps it unused. */

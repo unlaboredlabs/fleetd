@@ -1,0 +1,214 @@
+// OpenAI through fx.sh: the session host's ACP driver (runner/host/acp.ts) against a stand-in fx (./fake-fx.ts, its
+// shapes the real fx 0.0.18's), and the pure launch (runner/fx_spec.ts): what fx takes where it differs from agy, how
+// its errors and a plan's limit end a turn, and the install's checksum.
+import { afterAll, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import * as fx from "../../src/node/runner/fx.ts";
+import { fenced, type AcpSpec } from "../../src/node/runner/host/acp.ts";
+import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
+import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
+
+const FAKE = join(import.meta.dir, "fake-fx.ts");
+const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-fx-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+let n = 0;
+
+async function until(check: () => boolean, what: string, ms = 10_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
+    await Bun.sleep(5);
+  }
+}
+
+type Ended = Extract<RunnerEvent, { RunEnded: unknown }>["RunEnded"];
+
+/** One session of the stand-in fx, driven as the host drives it. */
+class Run {
+  readonly dir = join(root, `run-${++n}`);
+  readonly events: RunnerEvent[] = [];
+  session!: Session;
+  constructor() {
+    mkdirSync(this.dir);
+  }
+  static async fresh(over: Partial<AcpSpec> = {}, env: Record<string, string> = {}): Promise<Run> {
+    const run = new Run();
+    const spec = {
+      ...fx.spec({
+        cwd: run.dir,
+        addDirs: [],
+        mcpConfig: JSON.stringify({ mcpServers: { fleetd: { type: "stdio", command: "fleetd", args: ["agent-mcp"] }, github: { type: "stdio", command: "gh-mcp", args: [] } } }),
+        systemPrompt: "You are a fleetd agent.",
+        model: "openai/gpt-6-luna",
+        effort: "high",
+        approval: false,
+        deny: [],
+        allow: [],
+        ask: [],
+        stateFile: join(run.dir, "fx-session"),
+      }),
+      ...over,
+    };
+    writeFileSync(join(run.dir, "acp.json"), JSON.stringify(spec));
+    const saved = { ...process.env };
+    Object.assign(process.env, { [ACP_ENV]: join(run.dir, "acp.json"), FX_LOG: join(run.dir, "log.jsonl"), ...env });
+    try {
+      run.session = await startSession(process.execPath, [FAKE], "s1", `s1.${n}`, (e) => run.events.push(e));
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+    return run;
+  }
+  requests(): Record<string, any>[] {
+    const file = join(this.dir, "log.jsonl");
+    return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+  }
+  ended(runId: string): Ended | undefined {
+    const e = this.events.find((e) => typeof e === "object" && "RunEnded" in e && e.RunEnded.run_id === runId);
+    return (e as Extract<RunnerEvent, { RunEnded: unknown }> | undefined)?.RunEnded;
+  }
+  async turn(runId: string, text: string): Promise<Ended> {
+    this.session.command({ Send: { run_id: runId, text, mode: "plain" } });
+    await until(() => this.ended(runId) !== undefined, `${runId} ends`);
+    return this.ended(runId)!;
+  }
+  async end(): Promise<void> {
+    this.session.command({ Shutdown: { grace: { secs: 0, nanos: 0 } } });
+    await until(() => this.events.some((e) => typeof e === "object" && "Exited" in e), "fx exits");
+  }
+}
+
+const of = <K extends string>(events: RunnerEvent[], key: K) => events.filter((e): e is Extract<RunnerEvent, Record<K, unknown>> => typeof e === "object" && key in e);
+const failure = (e: Ended) => (e.outcome as { Failed: { class: string; message: string } }).Failed;
+
+test("a profile's model picks fx: OpenAI's gpt- models and openai/<model>, nothing else", () => {
+  expect(["gpt-6.2-sol", "openai/o9-mini", "openai/gpt-6-luna"].map(fx.fxModel)).toEqual(["gpt-6.2-sol", "o9-mini", "gpt-6-luna"]);
+  expect(["claude-opus-5-5", "gemini-4-neon", "antigravity/gpt-oss", "openai/", "gpt-"].map(fx.fxModel)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+});
+
+test("fx starts on the person's sign-in or a key, with no OpenAI variable of the machine's and no self-update", () => {
+  const machine = { PATH: "/bin", OPENAI_API_KEY: "sk-machine", OPENAI_BASE_URL: "https://elsewhere", CODEX_HOME: "/x", FX_PROVIDER: "openai" };
+  const signin = fx.spawnEnv(machine, { kind: "signin" }, "/homes/p_1");
+  expect([signin.OPENAI_API_KEY, signin.OPENAI_BASE_URL, signin.CODEX_HOME, signin.FX_HOME, signin.FX_PROVIDER, signin.FX_AUTO_UPGRADE]).toEqual([undefined, undefined, undefined, "/homes/p_1", "codex", "0"]);
+  const key = fx.spawnEnv(machine, { kind: "key", key: "sk-team" }, "/sessions/s1/fx");
+  expect([key.OPENAI_API_KEY, key.FX_PROVIDER, key.FX_HOME]).toEqual(["sk-team", "openai", "/sessions/s1/fx"]);
+  // A key fx sends its own way: the endpoint it names, the key from the variable, never in the file.
+  const settings = fx.settingsFor({ kind: "key", key: "sk-team", endpoint: "http://127.0.0.1:9/v1" }, "openai/gpt-6-luna");
+  expect(JSON.stringify(settings)).not.toContain("sk-team");
+  expect(settings).toMatchObject({ provider: "openai", models: { openai: "gpt-6-luna" }, auto_upgrade: false, providers: { openai: { base_url: "http://127.0.0.1:9/v1", auth: { type: "bearer", env: "OPENAI_API_KEY" } } } });
+  // The key never goes in the clear over a network.
+  expect(["https://gw.example/v1", "http://localhost:8080/v1", "http://127.0.0.1/v1"].map(fx.endpointProblem)).toEqual([undefined, undefined, undefined]);
+  expect(fx.endpointProblem("http://gw.example/v1")).toBeDefined();
+});
+
+test("a turn streams and ends with its reply; the system prompt goes in session/new and the effort by fx's own option", async () => {
+  const run = await Run.fresh();
+  const ended = await run.turn("r1", "hi");
+  expect(ended.outcome).toEqual({ Completed: { text: "hello" } });
+  // fx's cache keys are cacheRead/cacheWrite, not agy's cachedRead/cachedWrite.
+  expect(ended.usage).toEqual({ inputTokens: 7, outputTokens: 3, cacheReadInputTokens: 2, cacheCreationInputTokens: 0 });
+  const sent = run.requests();
+  const created = sent.find((m) => m.method === "session/new")!;
+  expect(created.params.systemPrompt).toEqual([{ type: "text", text: "You are a fleetd agent." }]);
+  expect(created.params.systemPromptMode).toBe("append");
+  expect(created.params._meta).toBeUndefined();
+  expect(sent.filter((m) => m.method === "session/set_config_option").map((m) => [m.params.configId, m.params.value])).toEqual([
+    ["model", "gpt-6-luna"],
+    ["effort", "high"],
+  ]);
+  expect(readFileSync(join(run.dir, "fx-session"), "utf8")).toBe("fx-1");
+  await run.end();
+});
+
+test("a send with mode boundary waits for the turn to end and runs as its own, as fx refuses a prompt mid-turn", async () => {
+  const run = await Run.fresh();
+  const go = join(run.dir, "go");
+  run.session.command({ Send: { run_id: "r1", text: `until ${go}`, mode: "plain" } });
+  await until(() => of(run.events, "Delta").length > 0, "the turn streams");
+  run.session.command({ Send: { run_id: "r2", text: "hi", mode: "boundary" } });
+  expect(of(run.events, "Queued").map((e) => e.Queued.run_id)).toEqual(["r2"]);
+  writeFileSync(go, "");
+  await until(() => run.ended("r2") !== undefined, "r2 ends");
+  expect(run.ended("r1")!.outcome).toEqual({ Completed: { text: "working done" } });
+  expect(run.ended("r2")!.outcome).toEqual({ Completed: { text: "hello" } });
+  // fx was never sent a prompt mid-turn, which it refuses.
+  expect(run.requests().filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text)).toEqual([`until ${go}`, "hi"]);
+  await run.end();
+});
+
+test("a plan's limit fx keeps trying is cancelled and ends the turn as a usage limit, and the session goes on", async () => {
+  const run = await Run.fresh();
+  const ended = await run.turn("r1", "limit");
+  expect(failure(ended).class).toBe("usage_limit");
+  expect(failure(ended).message).toStartWith(fx.PLAN_LIMIT_TEXT);
+  expect(run.requests().some((m) => m.method === "session/cancel")).toBe(true);
+  expect((await run.turn("r2", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
+  await run.end();
+});
+
+test("an API key's rate limit fx rides out ends the turn as usual, where a ChatGPT plan's would have cut it as the plan's limit", async () => {
+  const key = await Run.fresh({ apiKey: true });
+  expect((await key.turn("r1", "brief")).outcome).toEqual({ Completed: { text: "through" } });
+  await key.end();
+  const plan = await Run.fresh();
+  expect(failure(await plan.turn("r1", "brief")).message).toStartWith(fx.PLAN_LIMIT_TEXT);
+  await plan.end();
+});
+
+test("a key OpenAI refuses, an account out of credit and a missing sign-in fail the run saying so", async () => {
+  const run = await Run.fresh();
+  expect(failure(await run.turn("r1", "badkey"))).toMatchObject({ class: "auth", message: expect.stringContaining(fx.KEY_TEXT) });
+  expect(failure(await run.turn("r2", "quota"))).toMatchObject({ class: "usage_limit", message: expect.stringContaining(fx.CREDIT_TEXT) });
+  await run.end();
+  const out = await Run.fresh({}, { FX_SIGNED_OUT: "1" });
+  expect(failure(await out.turn("r1", "hi"))).toMatchObject({ class: "auth", message: expect.stringContaining(fx.SIGNIN_TEXT) });
+  await out.end();
+});
+
+test("fx refusing its start before any message came fails the first one in its words, then lets fx go", async () => {
+  const run = await Run.fresh({}, { FX_RENEW_REFUSED: "1" });
+  // fx answers at once; gone before the node's first send reached it, that send would read only "the agent exited".
+  await Bun.sleep(500);
+  expect(run.events.some((e) => typeof e === "object" && "Exited" in e)).toBe(false);
+  expect(failure(await run.turn("r1", "hi"))).toMatchObject({ class: "auth", message: expect.stringContaining(fx.RENEW_TEXT) });
+  // Then it goes, so the node's next start tries the sign-in again.
+  await until(() => run.events.some((e) => typeof e === "object" && "Exited" in e), "fx exits");
+});
+
+test("fx's shell, write and MCP calls meet a role's fences, and a command that exits non-zero completes with its code", async () => {
+  const run = await Run.fresh({ deny: ["Bash(rm *)", "Write", "mcp__fleetd__task_cancel", "mcp__github__merge_pr"] });
+  expect((await run.turn("r1", "cmd rm -rf /w")).outcome).toEqual({ Completed: { text: "reject_once" } });
+  expect((await run.turn("r2", "write /w/a.txt")).outcome).toEqual({ Completed: { text: "reject_once" } });
+  expect((await run.turn("r3", "mcp fleetd task_cancel")).outcome).toEqual({ Completed: { text: "reject_once" } });
+  // A bot's own server goes through fleetd's gateway: the call names the server's own tool.
+  expect((await run.turn("r4", 'mcp servers call {"server":"github","tool":"merge_pr","arguments":{}}')).outcome).toEqual({ Completed: { text: "reject_once" } });
+  expect((await run.turn("r5", 'mcp servers call {"server":"github","tool":"list_prs","arguments":{}}')).outcome).toEqual({ Completed: { text: "allow_once" } });
+  expect((await run.turn("r6", "fail make test")).outcome).toEqual({ Completed: { text: "allow_once" } });
+  const last = of(run.events, "Item").filter((e) => e.Item.kind.type === "command").at(-1)!;
+  expect([last.Item.title, last.Item.status, last.Item.kind]).toEqual(["make test", "completed", { type: "command", command: "make test", output: "ran", outputOmitted: false, exitCode: 2 }]);
+  await run.end();
+  expect(fenced(["Bash(rm *)"], { name: "shell", kind: "execute", rawInput: { command: "rm -rf /" } })).toBe(true);
+  // fx's permission request has no `_meta`: its name alone says the server, among the session's own.
+  expect(fenced(["mcp__fleetd__task_cancel"], { name: "mcp_fleetd_task_cancel", kind: "other", rawInput: {} })).toBe(true);
+});
+
+test("an install checks the release's sha256 and refuses one that doesn't match", async () => {
+  const name = fx.platform(process.platform, process.arch);
+  const target = join(root, "bin", "fx");
+  await expect(fx.install(async () => new Uint8Array([1, 2, 3]), target)).rejects.toThrow("checksum");
+  expect(existsSync(target)).toBe(false);
+  expect(fx.RELEASE.url(name)).toBe(`https://releases.fx.sh/v${fx.TESTED}/fx-${name}.tar.gz`);
+  expect(fx.RELEASE.sha256[name]).toMatch(/^[0-9a-f]{64}$/);
+});
+
+test("the sign-in's pasted address goes back to fx's own callback, and its plan is read from the token", () => {
+  expect(fx.callbackOf("http://localhost:1455/auth/callback?code=abc&state=xyz")).toBe("http://127.0.0.1:1455/auth/callback?code=abc&state=xyz");
+  expect(fx.callbackOf("https://evil.example/auth/callback?code=abc&state=xyz")).toBeUndefined();
+  expect(fx.callbackOf("abc")).toBeUndefined();
+  const jwt = (claims: object) => `x.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.y`;
+  const file = (claims: object) => JSON.stringify({ access_token: jwt(claims), refresh_token: "r", account_id: "acct-1", expires_at_ms: 1 });
+  expect(fx.planOf(file({ "https://api.openai.com/auth": { chatgpt_plan_type: "plus" } }))).toBe("ChatGPT Plus");
+  expect(fx.planOf(file({}))).toBe("ChatGPT");
+});

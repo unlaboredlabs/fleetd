@@ -14,7 +14,7 @@ import type { VaultImportCandidate, VaultImportError } from "../../shared/contra
 import type { VaultImportRead } from "../../shared/sessions.ts";
 import { homeDir, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
-import { API_KEY_ENV, applyAccount, applyGeminiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, hubModels, opened, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey } from "./accounts.ts";
+import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, openaiKey, hubModels, opened, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey, tryOpenaiKey } from "./accounts.ts";
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
 import { applySignin, modelSignin, resealSignin } from "./model_signin.ts";
@@ -64,6 +64,9 @@ export const OPS = [
   "claude_account_reseal",
   "gemini_key_reseal",
   "gemini_key_test",
+  "openai_key",
+  "openai_key_reseal",
+  "openai_key_test",
   "onepassword_token_reseal",
   "model_signin",
   "model_signin_secret",
@@ -205,6 +208,23 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     case "gemini_key": {
       const fingerprint = asInvalid(() => applyGeminiKey(home, call.set, ctx.boxKey));
       return { kind: "gemini_key_saved", ...(fingerprint ? { fingerprint } : {}) };
+    }
+    case "openai_key": {
+      const fingerprint = asInvalid(() => applyOpenaiKey(home, call.set, ctx.boxKey));
+      return { kind: "openai_key_saved", ...(fingerprint ? { fingerprint } : {}) };
+    }
+    case "openai_key_reseal": {
+      const sealed = asInvalid(() => resealTo(openaiKey(home), call.to, "the workspace's OpenAI key"));
+      return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
+    }
+    case "openai_key_test": {
+      try {
+        await tryOpenaiKey(home);
+        return { kind: "claude_account_tested", ok: true };
+      } catch (error) {
+        const refused = error instanceof EndpointRefused && [400, 401, 403].includes(error.status);
+        return { kind: "claude_account_tested", ok: false, error: (error as Error).message, ...(refused ? { refused } : {}) };
+      }
     }
     case "claude_account_reseal": {
       const sealed = asInvalid(() => resealAccount(home, call.account, call.to));
