@@ -53,6 +53,19 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     cancelled = undefined;
     return void reply(id, { stopReason: "cancelled" });
   }
+  if (text === "brief") {
+    // An API key's rate limit, past the tries a ChatGPT plan's limit gets, that passes: fx's request then goes through.
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      update(sessionId, {
+        sessionUpdate: "session_info_update",
+        _meta: { fx: { modelResponseRecovery: { state: "retrying", attempt, cause: "rate_limited", message: "Rate limit reached for gpt-6-luna on tokens per min · HTTP 429" } } },
+      });
+      await Bun.sleep(5);
+    }
+    update(sessionId, { sessionUpdate: "session_info_update", _meta: { fx: { modelResponseRecovery: null } } });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "through" } });
+    return void reply(id, { stopReason: "end_turn" });
+  }
   if (text.startsWith("until ")) {
     // Runs until the file it names exists, then ends as any turn does.
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working" } });

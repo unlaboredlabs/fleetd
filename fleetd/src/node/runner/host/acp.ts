@@ -14,14 +14,15 @@
 // cancels the turn, which ends superseded by it too.
 //
 // A ChatGPT plan's limit fx never ends a turn on: it tries again and again, saying so (`modelResponseRecovery`). Past
-// LIMIT_TRIES tries or LIMIT_WAIT_MS the turn is cancelled and ends Failed as the plan's limit, as Claude's does.
+// LIMIT_TRIES tries or LIMIT_WAIT_MS the turn is cancelled and ends Failed as the plan's limit, as Claude's does. On an
+// API key (`spec.apiKey`) fx's tries ride out a rate limit of seconds; past KEY_LIMIT_WAIT_MS it ends as the key's rate limit.
 import type { ItemKind, ItemStatus, PermissionDecision, RunFailure, RunUsage, SendMode, ThreadItem, ToolClass } from "../../../shared/sessions.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
 import type { ExitInfo, RunOutcome, RunnerEvent } from "./events.ts";
 import { evidence, type FailureEvidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
 import { type AcpSpec, FLEETD, GATEWAY } from "../antigravity_spec.ts";
-import { classify as fxClassify, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT } from "../fx_spec.ts";
+import { classify as fxClassify, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT } from "../fx_spec.ts";
 
 export type { AcpSpec };
 
@@ -626,8 +627,9 @@ export class AcpDriver {
     }
   }
 
-  /** fx trying a request again (`_meta.fx.modelResponseRecovery`, null once one went through): on a limit, past
-   * LIMIT_TRIES tries or LIMIT_WAIT_MS, the turn is cancelled and ends as the limit (#promptEnded). */
+  /** fx trying a request again (`_meta.fx.modelResponseRecovery`, null once one went through): on a ChatGPT plan's
+   * limit, past LIMIT_TRIES tries or LIMIT_WAIT_MS, the turn is cancelled and ends as the limit (#promptEnded); on an
+   * API key's, past KEY_LIMIT_WAIT_MS, as the key's rate limit. */
   #recovery(u: Record<string, any>, now: Now, out: AcpOut): void {
     const fx = rec(rec(u._meta)?.fx);
     if (!fx || !("modelResponseRecovery" in fx)) return;
@@ -640,8 +642,9 @@ export class AcpDriver {
     const said = str(r.message) ?? "";
     const tries = typeof r.attempt === "number" ? r.attempt : (this.#limit?.tries ?? 0) + (r.state === "retrying" ? 1 : 0);
     this.#limit = { tries, since: this.#limit?.since ?? now.ms, said };
-    if (tries < LIMIT_TRIES && now.ms - this.#limit.since < LIMIT_WAIT_MS) return;
-    this.#limited = `${PLAN_LIMIT_TEXT}\n${said || "fx: rate limited"}`;
+    const waited = now.ms - this.#limit.since;
+    if (this.spec.apiKey ? waited < KEY_LIMIT_WAIT_MS : tries < LIMIT_TRIES && waited < LIMIT_WAIT_MS) return;
+    this.#limited = `${this.spec.apiKey ? KEY_RATE_TEXT : PLAN_LIMIT_TEXT}\n${said || "fx: rate limited"}`;
     this.#cancel(out, now);
   }
 

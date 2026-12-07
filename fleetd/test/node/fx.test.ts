@@ -148,6 +148,15 @@ test("a plan's limit fx keeps trying is cancelled and ends the turn as a usage l
   await run.end();
 });
 
+test("an API key's rate limit fx rides out ends the turn as usual, where a ChatGPT plan's would have cut it as the plan's limit", async () => {
+  const key = await Run.fresh({ apiKey: true });
+  expect((await key.turn("r1", "brief")).outcome).toEqual({ Completed: { text: "through" } });
+  await key.end();
+  const plan = await Run.fresh();
+  expect(failure(await plan.turn("r1", "brief")).message).toStartWith(fx.PLAN_LIMIT_TEXT);
+  await plan.end();
+});
+
 test("a key OpenAI refuses, an account out of credit and a missing sign-in fail the run saying so", async () => {
   const run = await Run.fresh();
   expect(failure(await run.turn("r1", "badkey"))).toMatchObject({ class: "auth", message: expect.stringContaining(fx.KEY_TEXT) });

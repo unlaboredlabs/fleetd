@@ -4,6 +4,8 @@
 //
 // The seam: `tasks(hub)` is `hub.area("tasks")`; the train spawns its reviewers through `spawn`, `message` and
 // `cancel`, with a caller `{ projectRef, by }`.
+import { accounts } from "../claude_accounts/tools.ts";
+import { signInAgainOn } from "../model_accounts/providers.ts";
 import type {
   HubEvent,
   HubEventType,
@@ -1036,6 +1038,11 @@ export class Tasks {
    * `why` stands in for the thread's own error: the watchdog's stall, which the thread row does not hold yet.
    * `escalated`: why a dead run was not resumed, which its lead decides on.
    */
+  /** The account the thread ran on, as thread_accounts keeps it (`openai:p_…`). */
+  private accountKey(ref: ThreadRef): string | undefined {
+    return accounts(this.hub).threadAccountKey(ref.machineId, ref.threadId);
+  }
+
   private async end(stored: StoredTask, status: TaskResultStatus, why: string | undefined, endCause: string | undefined, escalated: string | undefined): Promise<void> {
     const task = stored.task;
     const threadRef = task.threadRef as ThreadRef;
@@ -1046,8 +1053,10 @@ export class Tasks {
     const whole = this.wholeReads.get(threadKey(threadRef));
     this.wholeReads.delete(threadKey(threadRef));
     const text = whole?.text !== undefined && whole.text.trim().length > summary.trim().length ? whole.text : summary;
-    const error =
-      why ?? (thread && status === "failed" && thread.thread.lastError ? `[${thread.thread.lastError.class}] ${thread.thread.lastError.message}` : "");
+    const lastError = thread && status === "failed" ? thread.thread.lastError : undefined;
+    // A person's sign-in made on each machine for itself (OpenAI's) that was refused: which machine to make it again on.
+    const again = lastError?.class === "auth" ? signInAgainOn(this.accountKey(threadRef), threadRef.machineId) : undefined;
+    const error = why ?? (lastError ? `[${lastError.class}] ${lastError.message}${again !== undefined ? ` ${again}` : ""}` : "");
     const write = task.kind === "write";
     const changes = write ? await this.ports.changes(threadRef) : undefined;
     const branch = changes?.branch ?? task.branch;

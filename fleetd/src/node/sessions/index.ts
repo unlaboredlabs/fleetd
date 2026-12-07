@@ -1820,6 +1820,7 @@ export class SessionService {
       allow: spec.allowedTools,
       ask: row.local.allowedOnly ? [] : claude.roleAsk(row.local.role ?? "plain", spec.runtimeMode),
       stateFile: join(dir, "fx-session"),
+      apiKey: auth.kind === "key",
     });
     // fx starts a stdio MCP server only from an absolute path.
     acpSpec.mcpServers = acpSpec.mcpServers.map((s) => {
