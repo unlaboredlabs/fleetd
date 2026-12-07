@@ -387,6 +387,12 @@ export class Views {
     return w !== undefined;
   }
 
+  /** Run `runId`'s status as the followed session's view holds it: undefined when not followed, or not known yet. */
+  runStatus(r: ThreadRef, runId: string): RunInfo["status"] | undefined {
+    const w = this.watches.get(keyOf(r));
+    return w?.view.ready ? w.view.runs.get(runId)?.status : undefined;
+  }
+
   /** Undefined when the session is not followed (never followed, or its link dropped). */
   progress(r: ThreadRef): Progress | undefined {
     const w = this.watches.get(keyOf(r));
