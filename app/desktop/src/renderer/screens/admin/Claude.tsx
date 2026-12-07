@@ -16,7 +16,7 @@ import { Button, Field, Input, SecretInput, Text } from "../../ui";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
 import { TailnetHint, useTailnet } from "../settings/Tailscale";
 import { CONSOLE_KEYS, KEY_PLACEHOLDER, pauseLine, runsOnLine, sealedLine } from "../settings/claudeModel";
-import { ConfirmRemove, MissingOn, Problem, TestButton, TestResult, useMachines, useSave, useTest, type Tried } from "../settings/claudeParts";
+import { ConfirmRemove, Problem, TestButton, TestResult, useMachines, useSave, useTest, type Tried } from "../settings/claudeParts";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { GroupNote, SettingsRow, SettingsSection, SwitchRow } from "../settings/parts";
 import { toHash } from "../shell/routes";
@@ -130,7 +130,6 @@ function HubKey({ api, pause, children }: { api: ClaudeHubApi | undefined; pause
     >
       {api === undefined ? null : (
         <>
-          <MissingOn sealedOn={api.sealedOn} machines={machines.ids} />
           <TestResult tried={tried ?? (api.lastTest === undefined ? undefined : { test: api.lastTest })} nowMs={nowMs} />
           {open || api.endpoint === undefined ? null : <TailnetHint endpoint={api.endpoint} tailnet={tailnet} />}
           {pause === null ? null : (

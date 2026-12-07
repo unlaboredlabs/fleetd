@@ -6132,13 +6132,84 @@ export type CiJob = {
   runs: number;
 };
 
+export type ModelAccountsGetInput = {
+  provider: ModelProvider;
+};
+
+export type ModelAccountsGetOutput = {
+  /** The workspace's API key for the provider (Google: the team's Gemini key), once an admin saved one. */
+  hubApi?: ClaudeHubApi;
+  /** What projects' leads and work nobody started run on, on the provider. */
+  leadsRunOn: ClaudeRunsOn;
+  /** The caller's own setup; absent for a key with no person. */
+  me?: PersonModel;
+  next?: string;
+  provider: ModelProvider;
+  /** The workspace's switches, Claude's: members may use the workspace's key on every provider or on none. */
+  settings: ClaudeSettings;
+  truncated?: boolean;
+};
+
+export type ModelChoiceSetInput = {
+  /** Absent: their own sign-in once connected, else the workspace's key. */
+  choice?: ClaudeChoice;
+  provider: ModelProvider;
+};
+
+export type ModelChoiceSetOutput = {
+  me: PersonModel;
+  next?: string;
+  truncated?: boolean;
+};
+
 export type ModelName = string;
+
+/** A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity). */
+export type KnownModelProvider = "google";
+/** KnownModelProvider, or a value from a newer hub. */
+export type ModelProvider = KnownModelProvider | (string & {});
+
+export type ModelSigninInput = {
+  /** The code the sign-in page showed; absent starts a sign-in. */
+  code?: string;
+  provider: ModelProvider;
+};
+
+export type ModelSigninOutput = {
+  /** The page to sign in at, then call again with the code it shows. */
+  loginUrl?: string;
+  me?: PersonModel;
+  next?: string;
+  /** Signed in: the plan's name ("Google AI Pro"). */
+  signedIn?: string;
+  truncated?: boolean;
+};
+
+export type ModelSigninRemoveInput = {
+  provider: ModelProvider;
+};
+
+export type ModelSigninRemoveOutput = {
+  me: PersonModel;
+  next?: string;
+  truncated?: boolean;
+};
 
 /**
  * Where the model list came from: the Models API on the hub's API key, or fleetd's own list of current Claude
  * models.
  */
 export type ModelSource = "api" | "builtin";
+
+/** A person's own sign-in to a provider: never the sign-in, only where it is. */
+export type ModelSubscription = {
+  connectedAt: Timestamp;
+  lastTest?: ClaudeTest;
+  /** The plan it is signed in on ("Google AI Pro"). */
+  plan?: string;
+  /** Each machine whose node holds it; on fleetd's computers, empty. */
+  sealedOn: ClaudeSealedOn[];
+};
 
 export type MouseAction = "pressed" | "released" | "moved" | "wheel";
 
@@ -6589,6 +6660,18 @@ export type PersonClaude = {
   /** What the orders they start run on now. */
   runsOn: ClaudeRunsOn;
   subscription?: ClaudeSubscription;
+};
+
+/** One person's setup on a model provider, as PersonClaude is for Claude. */
+export type PersonModel = {
+  /** Absent: their own sign-in once connected, else the workspace's key. */
+  choice?: ClaudeChoice;
+  /** Whether the workspace's key is theirs to use: it is saved, and they administer the workspace or members may use it. */
+  mayUseHubApi: boolean;
+  person: PersonRef;
+  /** What the orders they start run on now, on the provider. */
+  runsOn: ClaudeRunsOn;
+  subscription?: ModelSubscription;
 };
 
 /** One person's GitHub, as an owner or admin sees it on People: absent `account` until they connect. */
@@ -12009,6 +12092,10 @@ export interface ToolMap {
   memory_undo: { input: MemoryUndoInput; output: MemoryUndoOutput };
   memory_hold_answer: { input: MemoryHoldAnswerInput; output: MemoryHoldAnswerOutput };
   metrics_get: { input: MetricsGetInput; output: MetricsGetOutput };
+  model_accounts_get: { input: ModelAccountsGetInput; output: ModelAccountsGetOutput };
+  model_choice_set: { input: ModelChoiceSetInput; output: ModelChoiceSetOutput };
+  model_signin: { input: ModelSigninInput; output: ModelSigninOutput };
+  model_signin_remove: { input: ModelSigninRemoveInput; output: ModelSigninRemoveOutput };
   onepassword_cards: { input: OnePasswordCardsInput; output: OnePasswordCardsOutput };
   onepassword_get: { input: OnePasswordGetInput; output: OnePasswordGetOutput };
   onepassword_remove: { input: OnePasswordRemoveInput; output: OnePasswordRemoveOutput };

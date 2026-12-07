@@ -133,21 +133,30 @@ export class ClaudeAccountStore {
       .run(MEMBERS_USE_HUB_API, settings.membersUseHubApi ? 1 : 0);
   }
 
-  /** The account a session was launched on; none for the machine's own login. */
+  /** The Claude account a session was launched on; none for the machine's own login or another provider's account. */
   threadAccount(machineId: string, threadId: string): ClaudeAccount | undefined {
+    const key = this.threadAccountKey(machineId, threadId);
+    return key !== undefined ? accountFromKey(key) : undefined;
+  }
+
+  /** The key of the account a session was launched on, as its usage pauses follow it: Claude's `hub` or person id,
+   * another provider's under its name (`google:hub`, model_accounts). */
+  threadAccountKey(machineId: string, threadId: string): string | undefined {
     const row = this.db.conn
       .query<{ account: string }, [string, string]>("SELECT account FROM thread_accounts WHERE machine_id = ? AND thread_id = ?")
       .get(machineId, threadId);
-    return row ? accountFromKey(row.account) : undefined;
+    return row?.account;
   }
 
-  setThreadAccount(machineId: string, threadId: string, account: ClaudeAccount): void {
+  setThreadAccount = (machineId: string, threadId: string, account: ClaudeAccount): void => this.setThreadAccountKey(machineId, threadId, accountKey(account));
+
+  setThreadAccountKey(machineId: string, threadId: string, key: string): void {
     this.db.conn
       .query(
         `INSERT INTO thread_accounts (machine_id, thread_id, account) VALUES (?, ?, ?)
          ON CONFLICT (machine_id, thread_id) DO UPDATE SET account = excluded.account`,
       )
-      .run(machineId, threadId, accountKey(account));
+      .run(machineId, threadId, key);
   }
 
   /** Everything `Setup.runsOn` reads, as it is now. */
@@ -213,6 +222,8 @@ export function forLead(db: HubDb, node: (m: string) => NodeAccounts, r: Project
 export function leadMoved(db: HubDb, r: ProjectRef, threadId: string): boolean {
   try {
     const s = new ClaudeAccountStore(db);
+    // A lead on another provider's account (model_accounts) keeps its thread: Claude's changes don't move it.
+    if (s.threadAccountKey(r.machineId, threadId)?.includes(":")) return false;
     return leadAccountMoved(s.setup(), r.machineId, s.threadAccount(r.machineId, threadId));
   } catch {
     return false;

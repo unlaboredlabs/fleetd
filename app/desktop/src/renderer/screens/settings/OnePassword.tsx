@@ -14,7 +14,7 @@ import { when } from "../live/when";
 import { vaultServed } from "./vaultModel";
 import { Button, Field, InlineCode, SecretInput, Text } from "../../ui";
 import { sealedLine } from "./claudeModel";
-import { ConfirmRemove, MissingOn, Problem, useMachines } from "./claudeParts";
+import { ConfirmRemove, Problem, useMachines } from "./claudeParts";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { RowMenu, SettingsRow } from "./parts";
 import s from "./settings.module.css";
@@ -143,7 +143,7 @@ function ServiceAccount({ token, hint }: { token: OnePasswordToken | undefined; 
   const shown = tried ?? (token?.lastTest === undefined ? undefined : { test: token.lastTest });
   const verdict = shown === undefined ? null : "error" in shown ? { ok: false, text: shown.error } : vaultsLine(shown.test, nowMs);
   const failed = verdict !== null && !verdict.ok;
-  const sealed = token === undefined ? "" : ` ${sealedLine(token.sealedOn)}.`;
+  const sealed = token === undefined ? "" : ` ${sealedLine(token.sealedOn)}`;
   return (
     <SettingsRow
       reveal="onepassword.token"
@@ -187,7 +187,6 @@ function ServiceAccount({ token, hint }: { token: OnePasswordToken | undefined; 
         )
       }
     >
-      {token === undefined ? null : <MissingOn sealedOn={token.sealedOn} machines={machines.ids} there="agents there fill no logins with it" />}
       {connecting ? form : null}
       <Problem text={problem} />
       {removing ? (

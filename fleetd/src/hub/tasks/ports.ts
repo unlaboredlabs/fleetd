@@ -37,6 +37,7 @@ import { deliverAtLaunch, refusal as githubRefusal } from "../github_app/session
 import { doneWhenText } from "../leads/digest.ts";
 import { decisions } from "../ledger/decisions.ts";
 import { link } from "../link/index.ts";
+import { orderRefusal as modelOrderRefusal, providerOf, taskKey as modelTaskKey } from "../model_accounts/index.ts";
 import { forTask as onepasswordForTask } from "../onepassword/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { profiles } from "../projects/profiles.ts";
@@ -170,10 +171,11 @@ export interface TaskPorts {
   wake(r: ProjectRef, kind: WakeKind, text: string, fold?: string): void;
   /** The brief's done-when lines as text, for the task prompt's "Done when:". */
   doneWhenText(brief: Brief): string;
-  /** The key of the Claude account a task of `order` would run on, on the machine: whose usage pause holds it. */
-  claudeAccountKey(r: ProjectRef, order: WorkstreamId, machineId: MachineId): string | undefined;
-  /** Why the order's agents have no Claude account to run on: its message and fix. */
-  claudeRefusal(r: ProjectRef, order: WorkstreamId): [string, string] | undefined;
+  /** The key of the account a task of `order` on `profile` would run on, on the machine: whose usage pause holds it.
+   * Claude's, or Google's for a profile on Antigravity (model_accounts). */
+  claudeAccountKey(r: ProjectRef, order: WorkstreamId, machineId: MachineId, profile?: string): string | undefined;
+  /** Why the order's agents on `profile` have no account to run on: its message and fix. */
+  claudeRefusal(r: ProjectRef, order: WorkstreamId, profile?: string): [string, string] | undefined;
   /** Why a task of `kind` on `repo` can't open the order's PRs: its message and fix. */
   githubRefusal(r: ProjectRef, order: WorkstreamId, kind: TaskKind, repo: RepoId | undefined): [string, string] | undefined;
   /** A line for the person in the project's chat. */
@@ -252,8 +254,12 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
             return parsed ? changeRecords(hub).openFor(parsed.repo, parsed.number)?.headSha : undefined;
           });
         }
-        // Its order's starter's Claude account: refused when they have none here.
-        const account = claudeForTask(hub.db, (machine) => nodeAccounts(hub, machine), request.projectRef, request.orderId, m);
+        // Its order's starter's Claude account: refused when they have none here. One on Antigravity runs on their
+        // Google account instead, which the launch works out (executor/sessions.ts).
+        const account =
+          providerOf(modelOf(hub, request.profile)) !== undefined
+            ? undefined
+            : claudeForTask(hub.db, (machine) => nodeAccounts(hub, machine), request.projectRef, request.orderId, m);
         if (account && "message" in account) throw new PortError(false, `${account.message} ${account.fix}`);
         // Its order's GitHub token (D187); a writer that can't have its starter's isn't run on the machine's login.
         if (request.orderId !== undefined) {
@@ -394,9 +400,13 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     allowedProfiles: (r) => profiles(hub).allowed(r),
     wake: (r, kind, text, fold) => leadWakes(hub).trigger(r, { kind: "line", line: WAKE_LINES[kind], text, ...(fold !== undefined ? { fold } : {}) }),
     doneWhenText: (brief) => doneWhenText(brief.doneWhen, 2000),
-    claudeAccountKey: (r, order, m) => taskAccountKey(hub.db, r, order, m),
-    claudeRefusal: (r, order) => {
-      const refused = orderRefusal(hub.db, r, order);
+    claudeAccountKey: (r, order, m, profile) => {
+      const model = modelOf(hub, profile);
+      return providerOf(model) !== undefined ? modelTaskKey(hub.db, model, order, m) : taskAccountKey(hub.db, r, order, m);
+    },
+    claudeRefusal: (r, order, profile) => {
+      const model = modelOf(hub, profile);
+      const refused = providerOf(model) !== undefined ? modelOrderRefusal(hub.db, model, order) : orderRefusal(hub.db, r, order);
       return refused ? [refused.message, refused.fix] : undefined;
     },
     githubRefusal: (r, order, kind, repo) => {
@@ -448,4 +458,14 @@ export function hubTaskPorts(hub: Hub): TaskPorts {
     holdUnrun: (taskId, run) => hooks().steer?.holdUnrun(taskId, run) ?? [],
     work: () => work(hub),
   };
+}
+
+/** The model a task on `profile` runs (the bot's default profile's for none); undefined when the profiles can't be read. */
+function modelOf(hub: Hub, profile: string | undefined): string | undefined {
+  try {
+    const ps = profiles(hub);
+    return ps.chosen(profile ?? ps.defaultProfile().name).model;
+  } catch {
+    return undefined;
+  }
 }

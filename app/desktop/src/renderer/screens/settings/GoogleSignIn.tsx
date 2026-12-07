@@ -12,7 +12,7 @@ import { FLEETD } from "../../../shared/provided";
 import { RUNNER_ID } from "../../../shared/providers";
 import { useCloudTeam, useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { CallError } from "../../src/data/queries";
-import { CLOUD_NOT_READY, ConfirmRemove, MissingOn, Problem, useMachines } from "./claudeParts";
+import { CLOUD_NOT_READY, ConfirmRemove, Problem, useMachines } from "./claudeParts";
 import { sealedLine } from "./claudeModel";
 import { settingsPath } from "../../../shared/settingsPages";
 import { Button, copyText, Field, Input, SecretInput, Text, Truncate } from "../../ui";
@@ -250,7 +250,9 @@ export function GoogleConnect({ project, flush = false }: { project?: ProjectRef
   const { status, machines } = useGoogle();
   const name = useMachineName();
   const [open, setOpen] = useState(false);
-  if (googleConnected(status, project) === "yes") return null;
+  // The person's own Google sign-in runs their orders as well (Settings › Accounts).
+  const mine = useToolQuery("model_accounts_get", { provider: "google" }, { enabled: live }).data?.me;
+  if (googleConnected(status, project) === "yes" || mine?.subscription !== undefined) return null;
   const unsigned = machines.filter((m) => m.signedIn === undefined);
   const only = unsigned.length === 1 ? unsigned[0] : undefined;
   if (open && only !== undefined) return <AntigravityRow machineId={only.machineId} title={name(only.machineId)} autoStart flush={flush} />;
@@ -342,7 +344,6 @@ export function GeminiKeyRow({ status }: { status: AntigravityStatusOutput | und
         )
       }
     >
-      {key === undefined ? null : <MissingOn sealedOn={key.sealedOn} machines={machines.ids} there="its agents on Google run on their bot's key or the sign-in there" />}
       {open ? (
         <>
           <div className={s.inline}>

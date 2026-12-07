@@ -118,11 +118,11 @@ export function found(): string | undefined {
 
 const SIGNED_IN_WAIT_MS = 30_000;
 
-/** Whether the machine's agy is signed in: its plan's name ("Google AI Pro"), or undefined when it isn't. Asks
+/** Whether the machine's agy is signed in (`dir`: a person's own sign-in kept there): its plan's name ("Google AI Pro"), or undefined when it isn't. Asks
  * Antigravity's own `authenticate`, which reads the stored sign-in and calls no model; in the login's environment, so a
  * machine that isn't signed in never opens a browser of its own. Throws when agy doesn't answer. */
-export async function signedIn(binary: string, env: Env): Promise<string | undefined> {
-  const proc = Bun.spawn([binary, "acp"], { env: loginEnv(env), cwd: tmpdir(), stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+export async function signedIn(binary: string, env: Env, dir?: string): Promise<string | undefined> {
+  const proc = Bun.spawn([binary, "acp", ...(dir !== undefined ? ["--gemini-dir", dir] : [])], { env: loginEnv(env), cwd: tmpdir(), stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   const timer = setTimeout(() => proc.kill("SIGKILL"), SIGNED_IN_WAIT_MS);
   try {
     for (const line of SIGNED_IN_ASK) proc.stdin.write(`${line}\n`);

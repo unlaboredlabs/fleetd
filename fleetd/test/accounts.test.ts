@@ -376,3 +376,49 @@ test("whose work a task is: its order's starter, while they are on the workspace
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 
 const setupOf = (hub: Hub) => new ClaudeAccountStore(hub.db).setup();
+
+import { forLaunch } from "../src/hub/model_accounts/index.ts";
+
+test("Google: an order runs on its starter's own sign-in or the Gemini key by their pick, never on someone else's or a Claude account", async () => {
+  const { hub, link, call, ann, bob } = setup();
+  link.caps.add("model_accounts").add("gemini_key");
+  const answer = link.answer;
+  link.answer = (m, c) => {
+    if (c.op === "model_signin") return c.code === undefined ? { kind: "model_signin", loginUrl: "https://accounts.google.com/o/oauth2/auth?x" } : { kind: "model_signin", signedIn: "Google AI Pro", fingerprint: "fe12" };
+    if (c.op === "model_signin_secret") return c.set ? { kind: "model_signin_saved", fingerprint: "fe12" } : { kind: "model_signin_saved" };
+    if (c.op === "model_signin_reseal") return { kind: "secret_resealed", sealed: SEALED };
+    return answer(m, c);
+  };
+  hub.db.conn.run(`INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (3, 'lab', 'p2', 'open', '{"startedBy":{"personId":"p_bbbbbbbb","name":"Bob"}}')`);
+  hub.db.conn.run(`INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (5, 'lab', 'p2', 'open', '{"startedBy":{"personId":"p_aaaaaaaa","name":"Ann"}}')`);
+  const runs = (order: string | undefined) => forLaunch(hub.db, "gemini-3-pro", order, "lab", () => "runs");
+  // Ann's Claude subscription is no Google account.
+  await call(ann, "claude_subscription_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  expect(runs("W5")).toBeUndefined();
+
+  expect(await call(bob, "model_signin", { provider: "google" })).toMatchObject({ loginUrl: expect.any(String) });
+  const signed = await call(bob, "model_signin", { provider: "google", code: "4/abc" });
+  expect(signed.me).toMatchObject({ subscription: { plan: "Google AI Pro" }, runsOn: account("p_bbbbbbbb") });
+  // The code went to the machine whose sign-in waited for it.
+  expect(link.calls.filter(([, c]) => c.op === "model_signin").map(([m]) => m)).toEqual(["lab", "lab"]);
+  expect(runs("W3")).toEqual({ provider: "google", account: { kind: "person", personId: "p_bbbbbbbb" } });
+  // Bob's sign-in never runs Ann's order, nor the leads: Ann has none and there is no Gemini key.
+  expect(runs("W5")).toMatchObject({ message: "Connect your Google Antigravity to start this order." });
+  expect(runs(undefined)).toBeUndefined();
+
+  await call(ann, "gemini_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  expect(runs(undefined)).toEqual({ provider: "google", account: { kind: "hub" } });
+  expect(runs("W5")).toEqual({ provider: "google", account: { kind: "hub" } });
+  // Bob picks the workspace's key, and is refused it once members may not use it.
+  await call(bob, "model_choice_set", { provider: "google", choice: "hub_api" });
+  expect(runs("W3")).toEqual({ provider: "google", account: { kind: "hub" } });
+  await call(ann, "claude_settings_set", { membersUseHubApi: false });
+  expect(runs("W3")).toMatchObject({ fix: expect.stringContaining("Members may not use the workspace's API") });
+  // Claude's picks are Claude's alone.
+  expect(new ClaudeAccountStore(hub.db).choice("p_bbbbbbbb")).toBeUndefined();
+
+  await call(bob, "model_choice_set", { provider: "google" });
+  await call(bob, "model_signin_remove", { provider: "google" });
+  expect(link.calls.at(-1)).toEqual(["lab", { op: "model_signin_secret", provider: "google", personId: "p_bbbbbbbb" }]);
+  expect(runs("W3")).toMatchObject({ message: "Connect your Google Antigravity to start this order." });
+});

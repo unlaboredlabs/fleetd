@@ -183,8 +183,8 @@ export function overLimits(tools: ListedTool[]): string[] {
 
 /** The sign-in from the app (`antigravity_login`): `agy acp --login`, which prints a Google link and reads the code the
  * page shows. Told it runs over SSH, it never tries to open a browser on the machine and keeps the sign-in where every
- * `agy acp` finds it. */
-export const loginArgv = (binary: string) => [binary, "acp", "--login"];
+ * `agy acp` finds it; with `dir`, a person's own sign-in (node/actions/model_signin.ts), kept in that folder instead. */
+export const loginArgv = (binary: string, dir?: string) => [binary, "acp", "--login", ...(dir !== undefined ? ["--gemini-dir", dir] : [])];
 export function loginEnv(env: Env): Env {
   const out = spawnEnv(env, { kind: "signin" });
   delete out.DISPLAY;

@@ -1,16 +1,18 @@
 // The team's secrets on a machine that joined after they were saved, with nobody pasting them again: each Claude
-// account (the workspace's API key, each person's subscription), the team's Gemini key and each person's 1Password
-// token. The app seals each to the machines there are when it is saved; one added later would hold none, and its
+// account (the workspace's API key, each person's subscription), the team's Gemini key, each person's own sign-in to a
+// provider beside Claude (model_accounts) and each person's 1Password token. The app seals each to the machines there are when it is saved; one added later would hold none, and its
 // agents would ask for a personal login. So whenever a machine links, and after each save, a machine that holds the
 // secret seals it to the newcomer's box key (`claude_account_reseal`, `gemini_key_reseal`, `onepassword_token_reseal`)
 // and the hub relays that box to it as a save would, with the key's endpoint. The hub passes the box through once and
 // keeps only the fingerprint, never the value. The agents' Mac runs no agents and never gets one.
 import type { ClaudeAccount, ClaudeSealedOn } from "../../shared/contracts.ts";
-import { CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
+import { CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_MODEL_ACCOUNTS, CAP_SECRET_RESEAL } from "../../shared/node_link.ts";
 import type { Hub } from "../api/hub.ts";
 import { executors } from "../executor/index.ts";
 import { link } from "../link/index.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
+import { ModelAccountStore } from "../model_accounts/index.ts";
+import { PROVIDERS } from "../model_accounts/providers.ts";
 import { CAP_ONEPASSWORD, putToken, token } from "../onepassword/index.ts";
 import { store } from "../store/hub_store.ts";
 import { ClaudeAccountStore } from "./index.ts";
@@ -36,6 +38,9 @@ type Held = {
   put: (sealed: string) => { op: string } & Record<string, unknown>;
   /** Records that `machine` holds it at `fingerprint`. */
   record: (machine: string, fingerprint: string) => void;
+  /** The value to bring (its fingerprint): absent, the first holder's. A provider whose sign-in changes as it is used
+   * names its newest here. */
+  want?: string;
 };
 
 /** Each secret the team keeps on machines, where it is held now. */
@@ -83,6 +88,26 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
       },
     });
   }
+  // Each person's own sign-in to a provider beside Claude (model_accounts), kept in a folder of theirs on each node.
+  for (const provider of PROVIDERS) {
+    const models = new ModelAccountStore(hub.db, provider);
+    for (const [personId, sub] of models.subscriptions()) {
+      const call = { provider: provider.name, personId };
+      out.push({
+        what: `a ${provider.title} sign-in`,
+        on: sub.sealedOn,
+        takes: CAP_MODEL_ACCOUNTS,
+        seals: CAP_MODEL_ACCOUNTS,
+        reseal: (to) => ({ op: "model_signin_reseal", ...call, to }),
+        put: (sealed) => ({ op: "model_signin_secret", ...call, set: { sealed } }),
+        record: (m, fp) => {
+          const now = models.subscription(personId);
+          const on = now && holding(now.sealedOn, m, fp);
+          if (now && on) models.putSubscription(personId, { ...now, sealedOn: on });
+        },
+      });
+    }
+  }
   for (const { person_id: personId } of hub.db.conn.query<{ person_id: string }, []>("SELECT person_id FROM onepassword_tokens").all()) {
     const t = token(hub.db, personId);
     if (!t) continue;
@@ -105,7 +130,7 @@ function held(hub: Hub, s: ClaudeAccountStore): Held[] {
 
 /** Brings one secret `machine` lacks to it, sealed by a machine holding it; throws why it couldn't. */
 async function bring(hub: Hub, secret: Held, machine: string, to: string): Promise<void> {
-  const want = secret.on[0]!.fingerprint;
+  const want = secret.want ?? secret.on[0]!.fingerprint;
   const holders = secret.on.filter((x) => x.machineId !== machine && x.fingerprint === want && ready(hub, x.machineId, secret.seals));
   const problems: string[] = [];
   for (const { machineId: from } of holders) {

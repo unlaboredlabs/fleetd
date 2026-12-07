@@ -1,0 +1,181 @@
+// Each person's own account on a model provider beside Claude, by provider (`google` for Antigravity), as Claude's
+// claude_accounts_get, claude_choice_set and the subscription's connect and remove: model_accounts_get for everyone,
+// model_choice_set, model_signin and model_signin_remove for a person's own. The workspace's key for the provider and
+// the switch that lets members use it stay where they are (gemini_key_set, claude_settings_set).
+//
+// model_signin signs the person in on one agent machine (its node keeps the sign-in in a folder of the person's own,
+// node/actions/model_signin.ts): without code it starts and answers the page to sign in at, with code it finishes on
+// the machine where it started. The sign-in never comes to the hub; the hub records which machines hold it and its
+// fingerprint, then spreads it to the others as a Claude subscription (../claude_accounts/spread.ts).
+import type { ClaudeChoice, ModelSubscription, Person, PersonModel } from "../../shared/contracts.ts";
+import { ToolError } from "../../shared/errors.ts";
+import { CAP_MODEL_ACCOUNTS } from "../../shared/node_link.ts";
+import { requireRole } from "../api/grants.ts";
+import type { Hub } from "../api/hub.ts";
+import type { Caller, Registry } from "../api/registry.ts";
+import { accountRemoved, me as person, refOf } from "../claude_accounts/people.ts";
+import type { Setup } from "../claude_accounts/setup.ts";
+import { spread } from "../claude_accounts/spread.ts";
+import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
+import { store } from "../store/hub_store.ts";
+import { isoMs } from "../store/time.ts";
+import { ModelAccountStore } from "./index.ts";
+import { type Provider, providerFor } from "./providers.ts";
+
+const STARTED_NEXT = "Agents started from now on run this way; a running agent keeps the account it started on.";
+
+/** Where each person's sign-in waits for its code: the machine it started on, by `provider/person`. */
+const waiting = (hub: Hub) => hub.area("model_signin_waiting", () => new Map<string, string>());
+
+export function register(tools: Registry): void {
+  tools.add("model_accounts_get", (hub, caller, input) => {
+    requireRole(caller, "read");
+    const s = store_(hub, input.provider);
+    const setup = s.setup();
+    let mine: Person | undefined;
+    try {
+      mine = me(hub, caller, s.provider);
+    } catch {
+      mine = undefined;
+    }
+    return {
+      provider: s.provider.name,
+      ...(setup.hubApi ? { hubApi: setup.hubApi } : {}),
+      leadsRunOn: setup.runsOn({ hub: true }),
+      settings: setup.settings,
+      ...(mine ? { me: personModel(setup, mine) } : {}),
+    };
+  });
+
+  tools.add("model_choice_set", (hub, caller, input) => {
+    const s = store_(hub, input.provider);
+    const p = me(hub, caller, s.provider);
+    const choice = input.choice as ClaudeChoice | null | undefined;
+    if (choice !== undefined && choice !== null && choice !== "subscription" && choice !== "hub_api") {
+      throw new ToolError("invalid", "choice is subscription or hub_api, or absent for the default.");
+    }
+    s.setChoice(p.personId, choice ?? undefined);
+    return { me: personModel(s.setup(), p), next: STARTED_NEXT };
+  });
+
+  tools.add("model_signin", async (hub, caller, input) => {
+    const s = store_(hub, input.provider);
+    const p = me(hub, caller, s.provider);
+    const code = input.code?.trim();
+    if (code === "") throw new ToolError("invalid", "The code is empty: paste the one the sign-in page shows.");
+    const key = `${s.provider.name}/${p.personId}`;
+    const m = code !== undefined ? waiting(hub).get(key) : machineFor(hub, s, p.personId);
+    if (m === undefined) throw new ToolError("invalid", "No sign-in is waiting for a code.", `Press Sign in with Google again.`);
+    if (!ready(hub, m)) {
+      throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `Press Sign in with Google again while ${m} is online.`);
+    }
+    const out = await sessionCall(hub, m, { op: "model_signin", provider: s.provider.name, personId: p.personId, ...(code !== undefined ? { code } : {}) });
+    const loginUrl = typeof out.loginUrl === "string" ? out.loginUrl : undefined;
+    const signedIn = typeof out.signedIn === "string" ? out.signedIn : undefined;
+    const fingerprint = typeof out.fingerprint === "string" ? out.fingerprint : undefined;
+    if (loginUrl !== undefined && code === undefined) {
+      waiting(hub).set(key, m);
+      return {
+        loginUrl,
+        next: `Open loginUrl and sign in with Google; then call model_signin again with the code the page shows. The sign-in waits 10 minutes.`,
+      };
+    }
+    waiting(hub).delete(key);
+    if (signedIn === undefined || fingerprint === undefined) {
+      throw new ToolError("failed", `${m} kept no sign-in.`, "Press Sign in with Google again: each sign-in page's code works once.");
+    }
+    const before = s.subscription(p.personId);
+    // A new sign-in replaces the one before everywhere: the others forget theirs, then get this one.
+    const others = (before?.sealedOn ?? []).filter((x) => x.machineId !== m && x.fingerprint !== fingerprint).map((x) => x.machineId);
+    const subscription: ModelSubscription = {
+      connectedAt: before && before.sealedOn.some((x) => x.fingerprint === fingerprint) ? before.connectedAt : isoMs(hub.clock.now()),
+      plan: signedIn,
+      sealedOn: [
+        ...(before?.sealedOn ?? []).filter((x) => x.machineId !== m && x.fingerprint === fingerprint),
+        { machineId: m, fingerprint },
+      ].sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0)),
+    };
+    s.putSubscription(p.personId, subscription);
+    await forgetOn(hub, s.provider, p.personId, others);
+    void spread(hub);
+    return { signedIn, me: personModel(s.setup(), p), next: STARTED_NEXT };
+  });
+
+  tools.add("model_signin_remove", async (hub, caller, input) => {
+    const s = store_(hub, input.provider);
+    const p = me(hub, caller, s.provider);
+    const before = s.subscription(p.personId);
+    if (before) {
+      s.removeSubscription(p.personId);
+      await forgetOn(hub, s.provider, p.personId, before.sealedOn.map((x) => x.machineId));
+      accountRemoved(hub, refOf(p), `${s.provider.title} sign-in`);
+    }
+    return { me: personModel(s.setup(), p), next: STARTED_NEXT };
+  });
+}
+
+/** A person's setup on the provider, as the tools show it. */
+export function personModel(setup: Setup, p: Person): PersonModel {
+  const id = p.personId;
+  const choice = setup.choices.get(id);
+  const subscription = setup.subscriptions.get(id) as ModelSubscription | undefined;
+  return {
+    person: refOf(p),
+    ...(choice !== undefined ? { choice } : {}),
+    ...(subscription !== undefined ? { subscription } : {}),
+    mayUseHubApi: setup.mayUseHubApi(id),
+    runsOn: setup.runsOn({ person: id }),
+  };
+}
+
+function store_(hub: Hub, name: unknown): ModelAccountStore {
+  const provider = providerFor(name);
+  if (provider === undefined) throw new ToolError("invalid", `This workspace knows no provider ${String(name)}.`, "Update the workspace's fleetd.");
+  return new ModelAccountStore(hub.db, provider);
+}
+
+const me = (hub: Hub, caller: Caller, provider: Provider) =>
+  person(
+    hub,
+    caller,
+    new ToolError("forbidden", `Only a person connects their own ${provider.title}, from one of their own devices.`, `Open ${provider.words.place} in the desktop app.`),
+  );
+
+const ready = (hub: Hub, m: string) => linked(hub, m) && nodeCan(hub, m, CAP_MODEL_ACCOUNTS);
+
+/** The machine a sign-in starts on: one already holding the person's, else the first agent machine online that can. */
+function machineFor(hub: Hub, s: ModelAccountStore, personId: string): string {
+  const held = s.subscription(personId)?.sealedOn.map((x) => x.machineId) ?? [];
+  const machines = store(hub).machinesList().filter((x) => x.agentsMac !== true);
+  const ids = [...held, ...machines.map((x) => x.machineId)];
+  const found = ids.find((m) => ready(hub, m));
+  if (found !== undefined) return found;
+  const online = machines.find((x) => linked(hub, x.machineId));
+  if (online) {
+    throw new ToolError("invalid", `${online.machineId}'s node is too old to keep your ${s.provider.title} sign-in.`, `Update fleetd on ${online.machineId} and restart its node.`);
+  }
+  throw new ToolError("machine_offline", "No machine that runs agents is online to sign in on.", "Start a node, then sign in again.");
+}
+
+/** Each online machine of `machines` forgets the person's sign-in; one offline keeps it unused. */
+async function forgetOn(hub: Hub, provider: Provider, personId: string, machines: string[]): Promise<void> {
+  for (const m of machines) {
+    if (!ready(hub, m)) continue;
+    try {
+      await sessionCall(hub, m, { op: "model_signin_secret", provider: provider.name, personId });
+    } catch (e) {
+      console.warn(`a ${provider.title} sign-in not forgotten on ${m}:`, (e as Error).message);
+    }
+  }
+}
+
+/** Forgets a removed person's sign-ins and picks on every provider (`person_remove`): nobody's work runs on them again. */
+export async function forgetPerson(hub: Hub, personId: string, providers: readonly Provider[]): Promise<void> {
+  for (const provider of providers) {
+    const s = new ModelAccountStore(hub.db, provider);
+    const held = s.subscription(personId)?.sealedOn;
+    if (held) await forgetOn(hub, provider, personId, held.map((x) => x.machineId));
+    s.removeSubscription(personId);
+    s.setChoice(personId, undefined);
+  }
+}

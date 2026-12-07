@@ -2,7 +2,7 @@
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
 import type { DecidedBy, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
-import { CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
+import { CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_SYSTEM_PROMPT } from "../../shared/node_link.ts";
 import type {
   McpSessionConfig,
   PermissionDecision,
@@ -18,6 +18,7 @@ import { accounts } from "../claude_accounts/tools.ts";
 import { launchRules } from "../integrations/policy.ts";
 import { link } from "../link/server.ts";
 import { mcpServers } from "../mcp_servers/index.ts";
+import { forLaunch, providerOf, threadKey as modelThreadKey } from "../model_accounts/index.ts";
 import { type Chosen, profiles } from "../projects/profiles.ts";
 import * as repos from "../repos/store.ts";
 import { Skills } from "../skills/index.ts";
@@ -141,8 +142,17 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   } catch {
     console.warn(`the profiles were not read; the runner's own runs (${input.profile})`);
   }
-  // Antigravity runs on its own sign-in, so the machine's Claude login never refuses it.
-  const refused = onAntigravity(options.model?.[0] ?? chosen?.model) ? undefined : runnerRefusal(hub, m, "launch");
+  // Antigravity runs on its own sign-in, so the machine's Claude login never refuses it; nor runs it on a Claude
+  // account: on the Google one the work's person chose (model_accounts), recorded as its thread's account below.
+  const model = options.model?.[0] ?? chosen?.model;
+  if (providerOf(model) !== undefined) {
+    const { claudeAccount: _, ...rest } = options;
+    options = rest;
+    const on = forLaunch(hub.db, model, options.orderId, m, () => (link(hub).can(m, CAP_MODEL_ACCOUNTS) ? "runs" : link(hub).lacks(m, CAP_MODEL_ACCOUNTS) ? "too_old" : "offline"));
+    if (on !== undefined && "message" in on) throw ExecutorError.failed(m, "launch", on.message, on.fix);
+    if (on !== undefined) options = { ...options, modelAccount: on };
+  }
+  const refused = onAntigravity(model) ? undefined : runnerRefusal(hub, m, "launch");
   if (refused && (options.claudeAccount === undefined || !cached || cached.login !== "logged_out" || cached.conformanceOk !== true)) throw refused;
   // A lead never asks for its integrations' reads, and never gets a tool the blocked list refuses.
   if (options.role === "lead" || options.role === "assistant") {
@@ -167,11 +177,13 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   const call = launchCall(m, input, options, { title, runner, chosen, rules, skills, mcp, prompt, systemPrompt });
   const sessionId = call.sessionId;
   // Recorded before the session runs, so its first limit already counts against its account.
-  if (options.claudeAccount !== undefined) {
+  if (options.claudeAccount !== undefined || options.modelAccount !== undefined) {
     try {
-      accounts(hub).setThreadAccount(m, sessionId, options.claudeAccount);
+      const s = accounts(hub);
+      if (options.modelAccount !== undefined) s.setThreadAccountKey(m, sessionId, modelThreadKey(options.modelAccount));
+      else s.setThreadAccount(m, sessionId, options.claudeAccount!);
     } catch (error) {
-      throw ExecutorError.failed(m, "launch", `the thread's Claude account was not recorded: ${(error as Error).message}`);
+      throw ExecutorError.failed(m, "launch", `the thread's account was not recorded: ${(error as Error).message}`);
     }
   }
   // A new order's first sessions start with its person's variables: delivered now, not at the next sweep.

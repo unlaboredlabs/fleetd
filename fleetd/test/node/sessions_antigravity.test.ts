@@ -3,7 +3,7 @@
 // (its argv, environment and ACP spec: model, thinking level, MCP servers, fences), a turn through to the thread, and
 // the refusal of a hosted sandbox.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionService, type SessionConfig } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
@@ -114,6 +114,31 @@ test("the team's Gemini key runs agents whose bot has none, a bot's own key wins
     await ok("project_env", { projectId: "p1", set: [], remove: ["GOOGLE_GEMINI_BASE_URL"] });
   } finally {
     rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+  }
+});
+
+test("a person's own Google sign-in runs their agents in its folder, never the team's key, and none held fails the start", async () => {
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  writeFileSync(signin, "");
+  const mine = join(home.dir, "node", "model-accounts", "google", "p_bbbbbbbb");
+  const launch = (id: string) =>
+    call("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: { provider: "google", account: { kind: "person", personId: "p_bbbbbbbb" } } });
+  try {
+    // Not on this machine: it fails rather than run on the machine's own sign-in or the team's key.
+    const before = existsSync(started) ? readFileSync(started, "utf8") : "";
+    expect((await launch("g7")).result).toMatchObject({ err: { message: expect.stringContaining("holds no p_bbbbbbbb's Google sign-in") } });
+    expect(existsSync(started) ? readFileSync(started, "utf8") : "").toBe(before);
+    mkdirSync(join(mine, "antigravity-cli"), { recursive: true });
+    writeFileSync(join(mine, "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ token: { refresh_token: "r" } }), { mode: 0o600 });
+    expect((await launch("g8")).result).toMatchObject({ ok: { kind: "launched" } });
+    await until("the run to complete", () => summary("g8")?.latestRun?.status === "completed");
+    const start = JSON.parse(readFileSync(started, "utf8"));
+    expect(start.argv).toEqual(["acp", "--gemini-dir", mine]);
+    expect(start.env.GEMINI_API_KEY).toBeUndefined();
+    expect(JSON.parse(readFileSync(join(home.dir, "node", "sessions", "g8", "acp.json"), "utf8")).authMethod).toBeUndefined();
+  } finally {
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+    rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
   }
 });
 

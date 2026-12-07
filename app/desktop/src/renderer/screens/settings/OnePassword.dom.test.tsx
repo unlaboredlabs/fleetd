@@ -131,8 +131,6 @@ it("guides a person to a service account, seals the pasted token through main, l
   expect(dom.host.textContent).toContain("Sealed on devbox.");
   // Two vaults want a look: one kept for fleetd is what to make.
   expect(warning()).toContain("Reads Agents and Shared, more than fleetd's vault. Use a service account limited to it.");
-  // oldbox has no box key, so it doesn't hold it.
-  expect(dom.host.textContent).toContain("Not on oldbox yet: agents there fill no logins with it.");
   expect(dom.host.textContent).not.toContain(TOKEN);
   expect([...dom.host.querySelectorAll("input")].map((i) => i.value)).not.toContain(TOKEN);
 });

@@ -248,12 +248,12 @@ it("opens a bot's built-in prompts from the one row at the foot of its Instructi
   expect(screen()).toBe("settings.instructions");
 });
 
-it("puts your Claude, GitHub and 1Password on Your accounts, and the paired hubs and your devices on Hubs & devices", async () => {
+it("puts your Claude, Google Antigravity, GitHub and 1Password on Your accounts, and the paired hubs and your devices on Hubs & devices", async () => {
   const parts = () => [...dom.host.querySelectorAll<HTMLElement>("[data-part]")].map((p) => p.dataset["part"]);
   await render("#/settings/accounts", false);
   expect(screen()).toBe("settings.accounts");
   // One group, an account a row.
-  expect([...dom.host.querySelectorAll("[data-screen='settings.accounts'] section section[aria-label]")].map((r) => r.getAttribute("aria-label"))).toEqual(["Claude", "GitHub", "1Password"]);
+  expect([...dom.host.querySelectorAll("[data-screen='settings.accounts'] section section[aria-label]")].map((r) => r.getAttribute("aria-label"))).toEqual(["Claude", "Google Antigravity", "GitHub", "1Password"]);
   dom.remount();
   await render("#/settings/hubs", false);
   expect(screen()).toBe("settings.hubs");

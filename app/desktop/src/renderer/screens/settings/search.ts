@@ -110,6 +110,12 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
     tab: "accounts",
     keywords: ["claude", "anthropic", "subscription", "account", "in use", "runs on", "workspace api", "api key", "switch", "token", "setup-token", "oauth", "connect", "test", "billing", "plan"],
   },
+  {
+    key: "model.google",
+    label: "Google Antigravity",
+    tab: "accounts",
+    keywords: ["google", "antigravity", "gemini", "subscription", "account", "in use", "runs on", "workspace api", "api key", "switch", "sign in", "connect", "plan"],
+  },
   { key: "github", label: "GitHub", tab: "accounts", keywords: ["github", "git", "pull request", "pr", "account", "sign in", "connect"] },
   { key: "github.account", label: "Your GitHub", tab: "accounts", keywords: ["github", "connect", "pr", "pull request", "sign in", "token"] },
   { key: "onepassword", label: "1Password", tab: "accounts", keywords: ["1password", "one password", "password", "logins", "sign in", "vault", "fill", "credentials"] },

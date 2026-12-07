@@ -2,7 +2,7 @@
 // it runs on, the write queue's "continue", and the machine's login from its runner. `usage(hub)` is the seam.
 import type { LoginKind, TaskId } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
-import { accountKey, ClaudeAccountStore } from "../claude_accounts/index.ts";
+import { ClaudeAccountStore } from "../claude_accounts/index.ts";
 import { executors, READ_TIMEOUT_MS } from "../executor/index.ts";
 import { leads } from "../leads/index.ts";
 import { queuePorts } from "../leads/seams.ts";
@@ -69,8 +69,8 @@ function ownerOf(hub: Hub, thread: ThreadKey): Owner | undefined {
 
 function accountOf(hub: Hub, thread: ThreadKey): string | undefined {
   try {
-    const account = new ClaudeAccountStore(hub.db).threadAccount(thread.machineId, thread.threadId);
-    return account && accountKey(account);
+    // As recorded: Claude's `hub` or person id, another provider's under its name (`google:hub`).
+    return new ClaudeAccountStore(hub.db).threadAccountKey(thread.machineId, thread.threadId);
   } catch (error) {
     console.warn("usage: reading a thread's Claude account failed:", error);
     return undefined;
