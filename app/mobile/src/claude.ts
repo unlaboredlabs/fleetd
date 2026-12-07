@@ -34,14 +34,14 @@ export const sealEach = (key: string, boxes: ReadonlyArray<{ machineId: string; 
 export const keyWords = (api: ClaudeHubApi | undefined): { value: string; footer?: string } => {
   if (api === undefined) return { value: "Not Set" };
   const on = api.sealedOn.map((s) => (s.machineId === "hosted" ? "fleetd's computers" : s.machineId));
-  const sealed = on.length === 0 ? "On no machine yet." : `Sealed on ${on.join(", ")}.`;
-  return { value: api.lastTest?.ok === false ? "Failed" : "Set", footer: api.endpoint === undefined ? sealed : `${sealed} Through ${api.endpoint}.` };
+  const sealed = on.length === 0 ? "Not on any machine yet." : `Stored encrypted on ${on.join(", ")}.`;
+  return { value: api.lastTest?.ok === false ? "Failed" : "Set", footer: api.endpoint === undefined ? sealed : `${sealed} Sent through ${api.endpoint}.` };
 };
 
 /** The team's Gemini key's value and footer on Providers › Google, as keyWords: where it is sealed, through what. */
 export const geminiKeyWords = (key: GeminiKey | undefined): { value: string; footer?: string } => {
   if (key === undefined) return { value: "Not Set" };
   const on = key.sealedOn.map((s) => (s.machineId === "hosted" ? "fleetd's computers" : s.machineId));
-  const sealed = on.length === 0 ? "On no machine yet." : `Sealed on ${on.join(", ")}.`;
-  return { value: "Set", footer: key.endpoint === undefined ? sealed : `${sealed} Through ${key.endpoint}.` };
+  const sealed = on.length === 0 ? "Not on any machine yet." : `Stored encrypted on ${on.join(", ")}.`;
+  return { value: "Set", footer: key.endpoint === undefined ? sealed : `${sealed} Sent through ${key.endpoint}.` };
 };

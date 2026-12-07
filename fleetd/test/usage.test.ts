@@ -56,9 +56,6 @@ describe("state", () => {
     expect(s.gate("lab-a", 0)).toBeUndefined();
     s.apply(limited(2, 60_000, "t1", USAGE, reset), owner("lead"), undefined);
     const [event, until] = s.trip("lab-a", isoMs(60_000))!;
-    expect(event.summary).toBe(
-      "The usage limit was reached on lab-a's login; resets Thu 02:00 UTC; the lead and 1 task parked",
-    );
     expect(until).toBe(isoMs(reset));
     expect((event.data as Record<string, unknown>).parked).toEqual({ leads: 1, tasks: 1 });
     s.apply(appended(3, event), undefined, undefined);

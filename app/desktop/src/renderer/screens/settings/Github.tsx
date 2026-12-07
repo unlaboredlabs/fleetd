@@ -27,7 +27,7 @@ export function GithubSettings() {
   const read = useToolQuery("github_app_get", noInput, { enabled: live });
   const note = (line: string, tone: "quiet" | "danger" = "quiet") => <SettingsRow reveal="github" mark="off" title="GitHub" hint={HINT} line={line} lineTone={tone} />;
   if (!live) return note("Not connected. Connect to a workspace to connect your GitHub.");
-  if (read.error instanceof CallError && lacksTool(read.error.error)) return note("This workspace opens PRs with each machine's own gh login. Update fleetd on the workspace to connect your own GitHub.");
+  if (read.error instanceof CallError && lacksTool(read.error.error)) return note("This workspace opens pull requests with the GitHub login of each machine. Update fleetd on the workspace to connect your own GitHub.");
   if (read.isLoadingError) return note(errorText(read.error), "danger");
   if (read.data === undefined) return note("Loading…");
   if (read.data.app === undefined) return note(cloud ? "GitHub isn't set up on this service." : `This workspace has no GitHub App yet. An admin creates it in ${settingsPath(false, "GitHub")}.`);
@@ -69,13 +69,13 @@ function Account({ info }: { info: GithubAppGetOutput }) {
       mark={me === undefined ? "off" : lapsed ? "needs" : "ready"}
       markLabel={me === undefined ? "GitHub: not connected" : lapsed ? "GitHub: connect again" : "GitHub: connected"}
       title="GitHub"
-      hint={`${HINT} You sign in through the workspace's App, ${info.app?.name ?? ""}. The workspace keeps the token and renews it, and never shows it. GitHub drops a connection that was revoked there or unused for six months.`}
+      hint={`${HINT} You sign in through the workspace's GitHub App, ${info.app?.name ?? ""}. The workspace keeps your access token, renews it and never shows it. GitHub ends the connection if you revoke it there or don't use it for six months.`}
       lineTone={me !== undefined && lapsed ? "warning" : "quiet"}
       line={
         me === undefined ? (
-          <span role="status">Not connected: work that opens a pull request can&apos;t start.</span>
+          <span role="status">Not connected: agents that would open a pull request for you can&apos;t start.</span>
         ) : lapsed ? (
-          <span role="alert">{`GitHub no longer takes your connection as ${me.login}. Connect again to open pull requests.`}</span>
+          <span role="alert">{`GitHub no longer accepts your connection as ${me.login}. Connect again to open pull requests.`}</span>
         ) : (
           `${me.login} · since ${dayWords(me.connectedAt)}`
         )
@@ -101,7 +101,7 @@ function Account({ info }: { info: GithubAppGetOutput }) {
       {removing ? (
         <ConfirmRemove
           title="Disconnect your GitHub?"
-          description="The workspace revokes its token at GitHub and forgets it. Your orders' agents can't use GitHub, and new writers are refused, until you connect again."
+          description="The workspace cancels its access at GitHub and forgets it. Until you connect again, your orders' agents can't use GitHub, and agents that change code can't start."
           action="Disconnect"
           onRemove={() => hubCall("github_disconnect", {}).then(() => refetch(["github_app_get"]))}
           onClose={() => setRemoving(false)}

@@ -36,7 +36,7 @@ back.
 ## What needs the desktop app {#desktop-only}
 
 - Showing or copying a [vault](/docs/vault) value. The web app lists items and lets you add and edit them.
-- Setting up the computer you're on as a machine with one click. On the web, copy the join line into a terminal.
+- Adding the machine you're on as one that runs agents, with one click. On the web, copy the join line into a terminal.
 - Folder pickers, the menu bar icon and app presence.
 
 Notifications use the browser's: allow them for app.fleetd.dev. The web app updates when you reload.

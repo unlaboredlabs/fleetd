@@ -113,14 +113,14 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
     ...rest,
   });
   return [
-    step("address", "hub", "Where the workspace listens", "Your devices and machines reach the workspace at this address; a tailnet keeps it off the internet.", { kind: "required" }, {
+    step("address", "hub", "Where the workspace listens", "Your devices and machines reach the workspace at this address; a Tailscale network keeps it off the public internet.", { kind: "required" }, {
       parts: [
         part(
           "Pick the address",
           // A bare address that isn't this machine's or a tailnet's is a LAN's (the wizard offers no public one).
           lanHttp(base)
-            ? "This address is plain HTTP on your network, so keys from the app cross it unencrypted: put HTTPS in front of it (Tailscale Serve, or a reverse proxy), or reach it over a tailnet. On a server, see Install › Run it on a server in the docs."
-            : "Your tailnet keeps it private, and plain HTTP is fine there. HTTPS (Tailscale Serve) is optional.",
+            ? "This address is plain HTTP on your network, so keys from the app cross it unencrypted: put HTTPS in front of it (Tailscale Serve, or a reverse proxy), or reach it over Tailscale. On a server, see Install › Run it on a server in the docs."
+            : "Your Tailscale network keeps it private, and plain HTTP is fine there. HTTPS (Tailscale Serve) is optional.",
           [link("Tailscale admin", "https://login.tailscale.com/admin/machines")],
           [
             noted(
@@ -143,15 +143,15 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
       parts: [
         part(
           "A computer",
-          `The workspace's own machine can run agents too. In the app, ${settingsPath()} › Machines › Add machine does each of these.`,
+          `The workspace's own computer can run agents too. In the app, ${settingsPath()} › Machines › Add machine does each of these.`,
           [],
           [
-            command("The workspace's own machine, on it", "fleetd machine add --local"),
+            command("The workspace's own computer, on it", "fleetd machine add --local"),
             command(
               "Another machine, on the workspace's machine",
               "fleetd pair --worker <name>",
               workerReachNote(base) ??
-                "It prints one line to run on that machine, which installs fleetd and joins. Or, over SSH from the workspace: fleetd machine add <ssh host>.",
+                "It prints one line to run on that machine, which installs fleetd and connects it. Or, over SSH from the workspace: fleetd machine add <ssh host>.",
             ),
           ],
         ),
@@ -168,32 +168,32 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
       ways: [way(undefined, ["*/online", "*/service_manager", "*/as_root"])],
     }),
     // Any one way is enough (D200): the hub's API key, the owner's subscription, or every machine's own login.
-    step("claude", "accounts", "Claude", "Agents think with Claude: the workspace's API key, your subscription, or each machine's login.", { kind: "required" }, {
+    step("claude", "accounts", "Claude", "Agents think with Claude: the workspace's API key, your subscription, or each machine's own login.", { kind: "required" }, {
       parts: [
         part(
           "Give the workspace an API key",
           "Bots' leads and work nobody started run on it, and so does anyone who picks the workspace's API in Settings › " +
-            "Accounts › Claude. Machines need no login of their own.",
+            "Accounts › Claude. Machines then need no Claude login of their own.",
           [link("Claude Console › API keys", "https://console.anthropic.com/settings/keys")],
           [
             value("Key name", name),
             plain(
               "Where",
-              `Paste it on ${settingsPath()} › Providers › Anthropic, the app sealing it on your device, or give it to fleetd init ` +
-                "--step claude on the workspace's machine. The endpoint is Anthropic's own unless you type a gateway's.",
+              `Paste it on ${settingsPath()} › Providers › Anthropic, where the app encrypts it on your device, or give it to fleetd init ` +
+                "--step claude on the workspace's machine. The address is Anthropic's own unless you type a gateway's.",
             ),
           ],
         ),
         part(
           "Or connect your own subscription",
           "Without a workspace key, leads and work nobody started run on the owner's subscription. Paste the token in " +
-            "Settings › Accounts › Claude; the app seals it on your device.",
+            "Settings › Accounts › Claude; the app encrypts it on your device.",
           [],
           [command("On any computer with claude", "claude setup-token")],
         ),
         part(
           "Or log Claude in on each machine",
-          "Each machine's agents run on the Claude account logged in there.",
+          "Each machine's agents use the Claude account logged in there.",
           [],
           [command("On each machine", "claude auth login")],
         ),
@@ -223,7 +223,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
         ),
       ],
       place: "github",
-      test: "Mint a token for each installation, or ask gh who it is logged in as",
+      test: "Check that the App can sign in where it is installed, or ask gh who it is logged in as",
       ways: [way("the workspace's GitHub App", ["hub/github_app"]), way("gh on the workspace's machine", ["hub/gh_auth"])],
     }),
     // 1Password (D235, D313): one vault of its own, holding only what fleetd needs.
@@ -259,12 +259,12 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
           ),
         ],
         fieldsNote:
-          "Each person pastes their own token (it starts with ops_) in Settings › Accounts › 1Password; the app seals " +
-          "it on their device to every machine. Test there lists the vaults it reads.",
+          "Each person pastes their own token (it starts with ops_) in Settings › Accounts › 1Password; the app encrypts " +
+          "it on their device for every machine. Test there lists the vaults it reads.",
         place: "onepassword",
         test:
-          "Test your own token on a machine holding it, then read each person's last Test: one vault each. The first " +
-          "Test on a machine can take up to 4 minutes while its node installs the 1Password SDK",
+          "Test your own token on a machine that has it, then read each person's last Test: one vault each. The first " +
+          "Test on a machine can take up to 4 minutes while fleetd there installs 1Password's tools",
         ways: [way(undefined, ["hub/onepassword_vault"])],
       },
     ),
@@ -293,8 +293,8 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
       "mac",
       "hub",
       "A Mac for agents",
-      "Agents on every machine build, test and drive iOS simulators on one Mac: a tool, never a runner, joined from " +
-        "the account at its screen.",
+      "Agents on every machine build, test and drive iOS simulators on one Mac. The Mac only lends them its tools and " +
+        "runs no agents itself; it joins from the account logged in at its screen.",
       { kind: "optional" },
       {
         parts: [
@@ -310,7 +310,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
           ),
           part(
             "Join, at the Mac's screen",
-            "Paste the join line in Terminal on the Mac, logged in at its screen: launchd runs the node only inside " +
+            "Paste the join line in Terminal on the Mac, logged in at its screen: macOS lets fleetd run only inside " +
               "that login, so su and ssh won't do. It installs fleetd for that account and joins as the agents' Mac: a " +
               `tool every bot's agents use, which runs no claude and no lead and takes no secret. ${settingsPath()} › ` +
               "Machines › Add machine › A Mac for agents makes the line with its one-time code; if this Mac runs fleetd " +
@@ -328,8 +328,8 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
           part(
             "Two clicks at the Mac",
             "Turn on fleetd in Accessibility and in Screen Recording, so agents can drive the Mac's apps and you can " +
-              "watch them. The join opens each pane and waits for it, and the node restarts itself within seconds to " +
-              "take up each grant. macOS may ask for an administrator's name and password: type it in that System " +
+              "watch them. Joining opens each pane and waits for it, and fleetd restarts itself within seconds to " +
+              "use each permission. macOS may ask for an administrator's name and password: type it in that System " +
               "Settings dialog at the Mac itself, never through fleetd's view of its screen. macOS asks again from time " +
               "to time; the check says when.",
             [],
@@ -354,7 +354,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
             [],
             [
               command(
-                "On the workspace, for an old machine of another name",
+                "On the workspace, for an old machine under another name",
                 "fleetd machine remove <old name>",
                 "Where it ran in another account on the Mac, stop it there too: launchctl bootout gui/$(id -u)/sh.fleetd.node",
               ),
@@ -362,7 +362,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
           ),
           part(
             "Optional: a user of its own for agents",
-            "Agents act as the account the node runs in, so they can read what it can. To keep them out of yours, make " +
+            "Agents act as the account fleetd runs in, so they can read what it can. To keep them out of yours, make " +
               "a standard user for them, log in as it at the Mac's screen, and join from there instead.",
             [],
             [
@@ -375,7 +375,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
           ),
         ],
         place: "machines",
-        test: "Read the Mac's checks, which its node runs every 30 seconds (its grants every 2 while one is off)",
+        test: "Read the Mac's checks, which fleetd there runs every 30 seconds (its permissions more often while one is off)",
         // The hub's own too: no other node on the same computer (doctor/checks.rs).
         ways: [{ checks: [...MAC_CHECKS.map((id) => `*/mac_${id}`), "*/mac_one_node"] }],
       },

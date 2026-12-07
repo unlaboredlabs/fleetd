@@ -83,11 +83,11 @@ export function requireRepoNode(hub: Hub, m: MachineId): void {
 
 export function nodeProblem(m: MachineId, e: unknown): ProjectProblem {
   if (e instanceof ExecutorError && e.kind === "not_connected") {
-    return problem("machine_offline", `${m} is offline`, `Start the node on ${m} (fleetd node run) or check its network, then retry`);
+    return problem("machine_offline", `${m} is offline`, `Start fleetd on ${m} (fleetd node run) or check its network, then try again`);
   }
   // An older node can't decode the call and never answers it.
   if (e instanceof ExecutorError && e.kind === "node_failed" && e.extra.nodeMessage?.startsWith("no answer within")) {
-    return problem("node_too_old", `${m}'s node did not answer: it may predate adding bots`, `Run fleetd update on ${m}`);
+    return problem("node_too_old", `fleetd on ${m} did not answer: it may be too old to add bots`, `Run fleetd update on ${m}`);
   }
   return problem("other", e instanceof Error ? e.message : String(e), `fleetd doctor shows what is wrong on ${m}`);
 }

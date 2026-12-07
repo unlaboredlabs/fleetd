@@ -158,7 +158,7 @@ export async function route(hub: Hub, caller: LeadCaller, call: SessionRouteCall
   if (runner !== origin && call.sealed === undefined) {
     // The first step: nothing starts until the agent's node seals the session's secrets to the runner.
     const key = store(hub).machineGet(runner)?.boxPubKey;
-    if (!key) throw new ToolError("failed", `${runner} has no key to seal to.`);
+    if (!key) throw new ToolError("failed", `${runner} has no encryption key yet.`);
     return { runner, here: false, sealTo: key, ...(isAgentsMac(hub, runner) ? { relayOnly: true } : {}) };
   }
   const placed: Place = {
@@ -195,7 +195,7 @@ export async function route(hub: Hub, caller: LeadCaller, call: SessionRouteCall
   if (link(hub).linkId(origin) === undefined) {
     // Nobody is left to hear of it: the agent's node dropped off while it started.
     await cancel(hub, placed);
-    throw new ToolError("failed", `${origin}'s node went away while the session started on ${placed.runner}.`);
+    throw new ToolError("failed", `${origin} disconnected while the session started on ${placed.runner}.`);
   }
   return { ...relayed(placed.runner, answer), relay: token };
 }

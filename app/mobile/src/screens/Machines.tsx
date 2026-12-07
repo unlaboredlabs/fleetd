@@ -170,7 +170,7 @@ export function Machines() {
           ))}
           {atOnce === undefined ? null : (
             <ListRow
-              title="At Once"
+              title="Running at Once"
               {...(atOnce === null
                 ? { value: "None", detail: shownTopLine(bill, sells(Platform.OS))?.message ?? heldLine(bill), valueColor: t.danger, onPress: () => navigation.navigate("Billing") }
                 : { value: atOnce.replace(/ at once$/u, ""), chevron: false })}

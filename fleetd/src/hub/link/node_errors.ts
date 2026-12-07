@@ -4,7 +4,7 @@ import { ExecutorError } from "../executor/error.ts";
 
 /** api/grants.rs `offline`. */
 export const offline = (m: string) =>
-  new ToolError("machine_offline", `Machine ${m} is offline.`, `Start the node on ${m} or check its network, then retry.`);
+  new ToolError("machine_offline", `Machine ${m} is offline.`, `Start fleetd on ${m} or check its network, then try again.`);
 
 /** executor/tools.rs `from_executor`: an executor failure as the tool's error. */
 export function fromExecutor(e: unknown): ToolError {

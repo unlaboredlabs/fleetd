@@ -511,7 +511,7 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
           // conversation by design (data-floats, for the QA checks).
           <div ref={island} className={s.island} data-floats="" data-glide="stretch">
             <div className={s.band} data-band="">
-              <Boundary part="the island">
+              <Boundary part="the status bar">
                 <Island project={project} warning={warning} />
               </Boundary>
               {screensLive > 0 ? (

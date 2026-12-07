@@ -31,7 +31,7 @@ const NAME = /^[a-z0-9-]{1,32}$/;
 export function sourceProblem(source: string): string | null {
   const text = source.trim();
   return text === "~" || text.startsWith("~/") || text === "." || text.startsWith("./") || text.startsWith("../")
-    ? "Give the checkout's full path on the machine, such as /home/me/src/api."
+    ? "Give the folder's full path on the machine, such as /home/me/src/api."
     : null;
 }
 

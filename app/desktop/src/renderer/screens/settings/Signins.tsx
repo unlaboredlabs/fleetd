@@ -23,7 +23,7 @@ export function SigninsSetting({ projectRef, kept }: { projectRef: Ref; kept: bo
     <SettingsRow
       reveal="projects.signins"
       title="Browser sign-ins"
-      hint="Its browser sessions start signed in to the sites it signed into before, on every computer. The workspace keeps them sealed, for this bot alone."
+      hint="Its browser sessions start signed in to the sites it signed into before, on every computer. The workspace stores them encrypted, for this bot alone."
       line={done ? <span role="status">Forgotten. Its next browser session starts signed out.</span> : kept === false ? "None kept yet." : null}
       control={
         kept === false || done ? undefined : (

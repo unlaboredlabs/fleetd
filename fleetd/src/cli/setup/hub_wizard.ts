@@ -139,7 +139,7 @@ async function reachability(
     return [opts.previous.listen, url];
   }
   const hosts: [string, string, string, string][] = [];
-  if (net?.ipv4) hosts.push([net.ipv4, net.dnsName ?? net.ipv4, "Your tailnet", "your devices reach it, nothing public"]);
+  if (net?.ipv4) hosts.push([net.ipv4, net.dnsName ?? net.ipv4, "Your Tailscale network", "your devices reach it, nothing public"]);
   hosts.push(["127.0.0.1", "127.0.0.1", "This machine only", "other machines can't reach it"]);
   if (lan) hosts.push([lan, lan, "Your LAN", "anyone on this network, plain HTTP"]);
   list.start("Looking for a free port");
@@ -325,7 +325,7 @@ export function toolsCheck(list: Checklist, has = (bin: string) => which(bin) !=
   if (missing.includes("git")) list.failed("git", "is not installed; every agent works in a git checkout", install("git"));
   const rest = missing.filter((t) => t !== "git");
   if (rest.length > 0) {
-    const why = rest.map((t) => (t === "xz" ? "xz (the node unpacks its tools with it)" : "ip (pairing reads this machine's address with it)"));
+    const why = rest.map((t) => (t === "xz" ? "xz (fleetd unpacks agents' tools with it)" : "ip (pairing reads this machine's address with it)"));
     list.warn("tools", `${why.join(" and ")} ${rest.length === 1 ? "isn't" : "aren't"} installed`, rest.map(install).join(" && "));
   }
   const node = nodeVersion();

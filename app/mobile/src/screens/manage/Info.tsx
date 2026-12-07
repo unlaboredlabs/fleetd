@@ -376,7 +376,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
         footer={
           forgot
             ? "Forgotten. Its next browser session starts signed out of every site."
-            : "Its browser sessions start signed in to the sites it signed into before, on every computer. The workspace keeps them sealed, for this bot alone."
+            : "Its browser sessions start signed in to the sites it signed into before, on every computer. The workspace stores them encrypted, for this bot alone."
         }
       >
         <ListRow title="Forget Browser Sign-ins…" destructive chevron={false} {...(busy === null && live ? { onPress: forget } : {})} {...(busy === "forget" ? { accessory: spinner } : {})} />

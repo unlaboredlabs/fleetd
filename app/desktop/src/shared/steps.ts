@@ -288,7 +288,7 @@ const GIT: Readonly<Record<string, Said>> = {
   restore: ["Restoring files", "Restored files"],
   clone: ["Cloning the repo", "Cloned the repo"],
   "cherry-pick": ["Picking a commit", "Picked a commit"],
-  worktree: ["Setting up a worktree", "Set up a worktree"],
+  worktree: ["Setting up a working copy", "Set up a working copy"],
   tag: ["Tagging", "Tagged"],
   rm: ["Removing files", "Removed files"],
   mv: ["Moving files", "Moved files"],

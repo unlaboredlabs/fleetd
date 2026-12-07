@@ -35,7 +35,7 @@ export function importSummary(out: MemoryImportOutput): string {
     out.added.length > 0
       ? `Added ${entries(out.added.length)} to your memory.`
       : count("full") > 0
-        ? "Nothing was added: none of it fit under your memory's cap."
+        ? "Nothing was added: your memory is full."
         : out.skipped.length === 0
           ? "Nothing to add: the answer held nothing about you."
           : count("duplicate") === out.skipped.length
@@ -136,7 +136,7 @@ export function ImportMemory() {
             {busy ? "Adding to Memory…" : "Add to Memory"}
           </Button>
           <Text size="xs" tone="quiet">
-            {busy ? "Reading it on your Claude; this can take a minute." : `Everyone on this workspace can read what it writes.`}
+            {busy ? "Your Claude is reading it; this can take a minute." : `Everyone on this workspace can read what it writes.`}
           </Text>
         </div>
         <div role="status">

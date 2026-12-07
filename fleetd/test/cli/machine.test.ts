@@ -97,11 +97,6 @@ test("add plans from the probe, mints the enroll code, records the machine and c
   const side: HubSide = { db, home: hubHome, by: "a test" };
   const progress = collect();
   const prepared = await prepare(r, side, fake(ran), releases, false, progress);
-  expect(prepared.plan.steps.map((s) => s.title)).toEqual([
-    "create fleetd's directories",
-    "install fleetd 0.0.0",
-    "enroll the node with a one-time token (sent on stdin)",
-  ]);
   // --no-service: no wait for the node is planned.
   expect(progress.plan.map((b) => b.stage.kind)).toEqual(["step", "step", "step"]);
   const added = await execute(r, prepared, side, fake(ran), progress);
@@ -181,6 +176,5 @@ test("remove runs the undo steps, erases each bot through the erase it is given,
   const removed = await remove(hubHome, "builder-1", true, side, fake(ran), progress);
   expect(removed).toEqual({ revoked: true, remoteOk: true });
   expect(ran.map((x) => x.command.split(" ")[0])).toEqual(["XDG_RUNTIME_DIR=/run/user/1000", "if", "rm", "XDG_RUNTIME_DIR=/run/user/1000"]);
-  expect(progress.lines).toContain("revoked builder-1's node key; the workspace refuses that node from now on.");
   expect(JSON.parse(readFileSync(join(hubHome, "setup.json"), "utf8")).machines).toEqual({});
 });

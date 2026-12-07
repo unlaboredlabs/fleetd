@@ -190,7 +190,7 @@ const migrateOnce = (env: CredentialEnv): Loaded => {
     saveCredentials(env, found);
     return { saved: found };
   } catch (error) {
-    return { saved: found, note: `${String(error)} Connected for this session only.` };
+    return { saved: found, note: `${String(error)} Connected until you quit the app; you'll pair again next time.` };
   }
 };
 

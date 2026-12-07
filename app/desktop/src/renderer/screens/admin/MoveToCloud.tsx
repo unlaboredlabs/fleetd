@@ -85,7 +85,7 @@ export const machineWords = (x: HubMoveMachine): string =>
           ? "Updating fleetd first"
           : x.why !== undefined
             ? "Waiting"
-            : "Comes along";
+            : "Moves too";
 
 const pending = (move: HubMove) => move.machines.some((x) => x.state === "waiting" || x.state === "rejoining" || x.state === "updating");
 
@@ -159,7 +159,7 @@ export const progressLine = (move: HubMove): string => {
   const p = move.progress;
   switch (move.phase) {
     case "packing":
-      if (p?.step === "rows") return `Packing this workspace… ${String(p.done)} of ${String(p.total)} tables`;
+      if (p?.step === "rows") return `Packing up this workspace… ${String(p.done)} of ${String(p.total)} parts`;
       if (p?.step === "files") return `Packing files… ${sizeText(p.done)} of ${sizeText(p.total)}`;
       return "Packing this workspace…";
     case "uploading":
@@ -421,7 +421,7 @@ export function MoveSheet({ onClose }: { onClose: () => void }) {
       open
       onOpenChange={(open) => !open && onClose()}
       title="Move to the cloud"
-      description={shown ? undefined : "This workspace's bots, chats, memory, orders and vault go into a fleetd cloud workspace, and its machines rejoin there. Here it pauses."}
+      description={shown ? undefined : "Moves this workspace's bots, chats, memory, orders and vault into a workspace on fleetd cloud, and its machines join that one. This copy pauses."}
       footer={footer}
     >
       <div data-screen="settings.hub.move">{body}</div>

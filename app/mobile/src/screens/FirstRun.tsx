@@ -168,7 +168,7 @@ function Where({ computers, onBilling }: { computers: ComputersChoice | null; on
         )}
       </ListSection>
       {computers === null ? null : (
-        <ListSection header="fleetd's Computers" {...(tailscale && (ts.status === "off" || ts.status === "failed") ? { footer: "Private services on a tailnet? Connect Tailscale to let agents on fleetd's computers reach them." } : {})}>
+        <ListSection header="fleetd's Computers" {...(tailscale && (ts.status === "off" || ts.status === "failed") ? { footer: "Have private services on your Tailscale network? Connect Tailscale so agents on fleetd's computers can reach them." } : {})}>
           <ListRow title={computers.title} detail={computers.message ?? "fleetd starts a computer for each bot while its agents work."} {...(computers.message === undefined ? {} : { detailColor: t.warning })} onPress={onBilling} />
           {tailscale ? <TailscaleRow state={ts} admin={state.admin === true} reload={tailnet.reload} /> : null}
         </ListSection>

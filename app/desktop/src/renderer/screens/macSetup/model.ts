@@ -340,14 +340,14 @@ export function setupRows(state: Extract<State, { step: "check" }>, now: number)
   const wrote = (at: number | null | undefined) => at !== null && at !== undefined && at > state.since;
   const link = read?.link ?? null;
   const started = read !== undefined && ((link !== null && (state.resumed === true || link.since > state.since)) || (read.health !== null && wrote(read.writtenAt)));
-  const waitsNode = { state: "waiting", line: "Waits for the node" } as const;
+  const waitsNode = { state: "waiting", line: "Waits for fleetd to start" } as const;
 
   rows.push(
     started
-      ? { id: "node", title: "Node", state: "done", line: "Running" }
+      ? { id: "node", title: "fleetd", state: "done", line: "Running" }
       : now - from > STALL_MS
-        ? { id: "node", title: "Node", state: "failed", line: "The node hasn't started.", action: { kind: "restart" } }
-        : { id: "node", title: "Node", state: "running", line: "Starting" },
+        ? { id: "node", title: "fleetd", state: "failed", line: "fleetd hasn't started on this Mac.", action: { kind: "restart" } }
+        : { id: "node", title: "fleetd", state: "running", line: "Starting" },
   );
 
   const linkTitle = `Linked to ${hub}`;
@@ -387,7 +387,7 @@ export function setupRows(state: Extract<State, { step: "check" }>, now: number)
   else if (!ran || others.length === 0) {
     rows.push(
       now - from > CHECKS_STALL_MS
-        ? { id: "checks", title: "Xcode, simulators and tools", state: "failed", line: "The node's checks are taking long.", action: { kind: "restart" } }
+        ? { id: "checks", title: "Xcode, simulators and tools", state: "failed", line: "fleetd's checks are taking a while.", action: { kind: "restart" } }
         : { id: "checks", title: "Xcode, simulators and tools", state: "running", line: "Checking" },
     );
   } else {
@@ -409,7 +409,7 @@ export function setupRows(state: Extract<State, { step: "check" }>, now: number)
   else if (!before) rows.push(test({ state: "waiting", line: "Waits for the steps above" }));
   // Every check ran since the permissions came on and passes: only the hub can be left, unreached by node and app.
   else if (view.kind === "test" && view.settled) rows.push(test({ state: "failed", line: `${hub} doesn't answer this Mac.`, action: { kind: "restart" } }));
-  else if (now - (state.grantedAt ?? from) > CHECKS_STALL_MS) rows.push(test({ state: "failed", line: "The node hasn't run its checks again.", action: { kind: "restart" } }));
+  else if (now - (state.grantedAt ?? from) > CHECKS_STALL_MS) rows.push(test({ state: "failed", line: "fleetd hasn't run its checks again.", action: { kind: "restart" } }));
   else rows.push(test({ state: "running", line: "Running every check once more" }));
   return rows;
 }
@@ -422,7 +422,7 @@ export function statusLine(read: MacMenuBarRead, now: number): { readonly text: 
   const h = read.health;
   const hub = read.found.hubName;
   const running = h.health !== null && now - Math.max(h.checkedAt ?? 0, h.writtenAt ?? 0) < FRESH_MS;
-  if (!running) return { text: "Not connected: fleetd’s node on this Mac isn’t running", tone: "warn" };
+  if (!running) return { text: "Not connected: fleetd isn’t running on this Mac", tone: "warn" };
   const link = h.link ?? null;
   if (link === null) return h.hubAnswers ? { text: `Connected to ${hub}`, tone: "ok" } : { text: `Not connected: ${hub} isn’t answering`, tone: "warn" };
   // Locked, the Mac is linked but agents' windows and clicks stop at its lock screen: said first.

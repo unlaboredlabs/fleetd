@@ -337,7 +337,7 @@ export class Approvals {
     if (!sink) throw notFound(requestId);
     for (const m of [...new Set([sink.machineId, r.projectRef.machineId])].sort()) {
       if (!caller.allowsOperate(m)) {
-        throw refuse("forbidden", `This key has no operate grant on machine ${m}.`, "Use a human key with an operate grant there.");
+        throw refuse("forbidden", `This device's key can't act on ${m}: it has no Operate access there.`, "Use a device whose key has Operate on that machine.");
       }
     }
     const id = r.requestId;
@@ -352,7 +352,7 @@ export class Approvals {
     const m = sink.machineId;
     const box = await this.deps.hub.boxKey(m);
     if (box === undefined) {
-      throw refuse("not_found", `No machine ${m}.`, "Tell the lead in chat: it asks again with a sink on a known machine.");
+      throw refuse("not_found", `There is no machine named ${m}.`, "Tell the lead in chat: it asks again for a machine the workspace knows.");
     }
     // Sealed to the hub's key: the vault keeps it and delivers it; sealed to the node's: relayed as before.
     const kept =
@@ -365,7 +365,7 @@ export class Approvals {
         : undefined;
     if (kept !== undefined) return this.stored(caller, r, kept.fingerprint);
     if (box === null) {
-      throw refuse("invalid", `${m}'s node takes no secrets: it publishes no box key.`, `Update fleetd on ${m} and restart its node.`);
+      throw refuse("invalid", `fleetd on ${m} can't take secrets yet: it has no encryption key.`, `Update fleetd on ${m}, then try again.`);
     }
     const key = secret.key;
     const signIn =
@@ -388,15 +388,15 @@ export class Approvals {
       delivered = await this.deps.nodes.deliverSecret(m, input);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      throw refuse("machine_offline", `${m}'s node did not take the secret: ${message}.`, `Try again when ${m} is online.`);
+      throw refuse("machine_offline", `${m} did not take the secret: ${message}.`, `Try again when ${m} is online.`);
     }
     // The node writes the sink before it answers: a fingerprint that doesn't parse still means it was saved.
     const fingerprint = delivered.fingerprint;
     if (fingerprint === undefined) {
       throw refuse(
         "invalid",
-        `${m}'s node could not save it: ${delivered.error ?? "no reason given"}.`,
-        "Seal it to the machine's current boxPubKey and try again, or tell the lead in chat to fix the sink.",
+        `fleetd on ${m} could not save it: ${delivered.error ?? "no reason given"}.`,
+        "Try again, or tell the lead in chat where to save it instead.",
       );
     }
     if (sink.order !== undefined) {
@@ -453,7 +453,7 @@ export class Approvals {
         next: `Filled into ${saved.secureInput.label} on ${saved.secureInput.site.domain}; the lead never sees it.`,
       };
     }
-    return { requestId: id, fingerprint, next: savedNext ?? "Kept in fleetd's vault and delivered to its machine; the lead hears it in its next wake." };
+    return { requestId: id, fingerprint, next: savedNext ?? "Saved in fleetd's vault and delivered to its machine; the lead is told on its next turn." };
   }
 
   /** `gated_run`: opens the approval holding exactly this command, run in the project workspace by default. */
@@ -501,7 +501,7 @@ export class Approvals {
     if (!r || r.kind !== "approval") throw notFound(requestId);
     const machine = r.projectRef.machineId;
     if (!caller.allowsOperate(machine)) {
-      throw refuse("forbidden", `This key has no operate grant on machine ${machine}.`, "Use a human key with an operate grant there.");
+      throw refuse("forbidden", `This device's key can't act on ${machine}: it has no Operate access there.`, "Use a device whose key has Operate on that machine.");
     }
     if (r.state !== "open") throw refuse("invalid", `${settled(r.requestId, r.state)}.`, "Nothing to answer: it is settled.");
     const by = `human:${caller.name}`;
@@ -601,7 +601,7 @@ export class Approvals {
     if (!r?.secureInput?.signIn) throw notFound(requestId);
     const machine = r.projectRef.machineId;
     if (!caller.allowsOperate(machine)) {
-      throw refuse("forbidden", `This key has no operate grant on machine ${machine}.`, "Use a human key with an operate grant there.");
+      throw refuse("forbidden", `This device's key can't act on ${machine}: it has no Operate access there.`, "Use a device whose key has Operate on that machine.");
     }
     if (r.state !== "open") throw refuse("invalid", `${settled(r.requestId, r.state)}.`, "Nothing to dismiss: it is settled.");
     const at = this.now();

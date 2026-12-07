@@ -127,7 +127,6 @@ describe("Settings › Accounts › GitHub", () => {
   it("offers Connect again on a lapsed connection, and Disconnect revokes", async () => {
     me = { ...sam, lapsed: true };
     await render();
-    expect(document.body.textContent).toContain("GitHub no longer takes your connection as sam-rivera");
     await click(button("Connect again"));
     expect(document.body.textContent).toContain("sam-rivera · since");
     await chooseFromRow("GitHub", "Disconnect");

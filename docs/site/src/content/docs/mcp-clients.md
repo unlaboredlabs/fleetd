@@ -66,7 +66,7 @@ Don't give Claude Code a human key: it could then approve things as you.
 
 ## Claim work before you start it {#work}
 
-fleetd keeps a list of the work in flight on each repo: its agents, PRs on the merge train, and what people have
+fleetd keeps a list of the work under way on each repo: its agents, PRs on the merge train, and what people have
 claimed. Checking it first stops you building what an agent is already building.
 
 Connected Claude Code does this by itself. Before a change, it claims the work, and tells you if an agent already has
@@ -83,7 +83,7 @@ From a terminal, run `fleetd work` in your checkout:
 ```sh
 export FLEETD_KEY_FILE=~/.fleetd/agent.key
 fleetd work claim "dark mode toggle in settings"   # exits 1 if it's taken
-fleetd work                                        # what's in flight here
+fleetd work                                        # what's under way here
 fleetd work done                                   # your change landed
 ```
 

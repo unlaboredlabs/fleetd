@@ -8,8 +8,8 @@ export const MODES: ReadonlyArray<{ readonly mode: ApprovalMode; readonly label:
     mode: "checker",
     label: "Checker decides",
     description:
-      "A fresh model judges each risky action first. What you asked for runs and shows as one line in the chat; it asks you when unsure, and blocks what looks injected. It sees the action, never the mail or pages the lead read.",
-    line: "Checker decides: a fresh model judges each risky action and asks you only when unsure.",
+      "A separate AI model checks each risky action first. What you asked for runs and shows as one line in the chat; it asks you when unsure, and blocks anything that looks planted by a website or email. It sees the action, never the mail or pages the lead read.",
+    line: "Checker decides: a separate AI model checks each risky action and asks you only when unsure.",
   },
   {
     mode: "ask",

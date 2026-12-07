@@ -84,7 +84,7 @@ Open **Shipping** in the panel, or click a PR number in the chat. A PR shows whe
 A long report, such as a dependency check or a chart, shows as a card in the lead's message that links it. Click it to read it in the panel's **Artifacts**, which lists every report, linked or not.
 
 - Publishing a report again under the same name adds a version. Pick an older one from the version picker.
-- An HTML report runs in a sealed frame with no network.
+- An HTML report opens in a closed-off frame that can't reach the internet or your other pages.
 - **Files** under the reports lists every file sent in the chat. Click one to open or save it.
 
 ## Search {#search}

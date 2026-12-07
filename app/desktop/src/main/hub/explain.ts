@@ -77,7 +77,7 @@ const lossOf = (hub: string, code: number, reason: string, error: SocketError | 
       return {
         reason: `${host.replace(/:\d+$/u, "")} can't be found`,
         fix: onTailnet(host)
-          ? "Check Tailscale is connected on this computer; tailnet names only resolve while it is."
+          ? "Check Tailscale is connected on this computer; names on your Tailscale network only work while it is."
           : known
             ? "Check this computer is on a network that can reach the workspace."
             : "Check the workspace address for typos, and that this computer is on the same network as the workspace.",

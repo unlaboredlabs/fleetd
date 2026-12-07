@@ -131,7 +131,7 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
       open
       onOpenChange={(o) => (o ? undefined : onClose())}
       title={editing ? `Edit ${titleOf(item)}` : `New ${words.one.toLowerCase()}`}
-      description={editing ? "Its saved values aren't shown here. Type a new one to replace it; leave a field empty to keep it." : "Sealed on this computer before it goes to the workspace."}
+      description={editing ? "Its saved values aren't shown here. Type a new one to replace it; leave a field empty to keep it." : "Encrypted on this computer before it's sent to the workspace."}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -376,7 +376,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
       wide
       onOpenChange={(o) => (o ? undefined : onClose())}
       title="Import from 1Password"
-      description="Read on your machine and sealed there; no value passes through this app or any agent."
+      description="Read and encrypted on your machine; no value passes through this app or any agent."
       footer={
         noToken ? (
           <>

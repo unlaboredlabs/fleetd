@@ -567,7 +567,7 @@ export const siteScreens: readonly Screen[] = [
     variant: "dms",
     open: async (page) => {
       for (const id of ["M5", "M1"]) await page.locator(`[data-dm="${id}"] > button`).click();
-      await expect(page.getByRole("definition").filter({ hasText: "wasn’t woken" })).toBeVisible();
+      await expect(page.getByRole("definition").filter({ hasText: "wasn’t started again" })).toBeVisible();
     },
   },
 ];

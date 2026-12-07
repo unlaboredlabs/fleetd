@@ -160,12 +160,12 @@ function Body({ state, now, dispatch }: { state: State; now: number; dispatch: D
         replaces === undefined
           ? ""
           : found.here.kind === "node"
-            ? ` This Mac's fleetd is ${found.here.machineId}${found.here.hub === "" ? "" : ` of ${found.here.hub}`} now: joining replaces that node.`
+            ? ` This Mac's fleetd is ${found.here.machineId}${found.here.hub === "" ? "" : ` of ${found.here.hub}`} now: joining replaces that setup.`
             : ` ${found.machineId} is ${found.hubName}'s agents' Mac already: joining replaces it in place, keeping its name and history.`;
       const line = state.resumed === true
         ? `${found.hubName} took your code, but this Mac hasn't joined yet. Join now as ${found.machineId}, or cancel: the code is spent either way.${replacing}`
         : found.here.kind === "node"
-          ? `This Mac's fleetd is ${found.here.machineId}${found.here.hub === "" ? "" : ` of ${found.here.hub}`} now. Setting it up as the agents' Mac replaces that node: it joins ${found.hubName} as ${found.machineId}.`
+          ? `This Mac's fleetd is ${found.here.machineId}${found.here.hub === "" ? "" : ` of ${found.here.hub}`} now. Setting it up as the agents' Mac replaces that setup: it joins ${found.hubName} as ${found.machineId}.`
           : `${found.machineId} is ${found.hubName}'s agents' Mac already. Setting it up again replaces it in place, keeping its name and history.`;
       // The hub took the code: cancelling spends it, and the window says so (main's status).
       const cancel = () =>
@@ -385,7 +385,7 @@ function RowButton({ action, state, dispatch }: { action: RowAction; state: Extr
       </Button>
     ) : (
       <Button size="sm" variant="secondary" disabled={state.restarting} onClick={() => dispatch({ type: "restart" })}>
-        {state.restarting ? "Restarting…" : "Restart the node"}
+        {state.restarting ? "Restarting…" : "Restart fleetd"}
       </Button>
     );
   return (

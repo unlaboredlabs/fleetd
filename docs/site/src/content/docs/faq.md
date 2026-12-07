@@ -58,7 +58,7 @@ Then each person connects their own account in **Settings › Accounts › GitHu
 
 ### What can the GitHub App do? {#github-app}
 
-Only what the merge train needs on the repositories it's installed on: read them, rebase and merge branches, update
+Only what the merge train needs on the repositories it's installed on: read them, update and merge branches, update
 and label pull requests, post a status, and read and re-run CI. Never their settings or administration. See
 [What the App can do](/docs/github#permissions).
 
@@ -71,7 +71,7 @@ it within 10 minutes.
 
 ### My own machine or fleetd's computers? {#where}
 
-- **Your own machine** (a Mac or Linux computer that stays on): free, uses your own tools and logins, and agents run
+- **Your own machine** (a Mac or Linux one that stays on): free, uses your own tools and logins, and agents run
   directly on it as your user. [Add a machine](/docs/machines#app).
 - **fleetd's computers** (fleetd cloud only): nothing to keep running, and each bot gets a computer of its own. Paid
   with a plan or credits.

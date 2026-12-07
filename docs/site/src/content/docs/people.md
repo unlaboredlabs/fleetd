@@ -98,7 +98,7 @@ Under **Runs on**, pick your subscription or the workspace's key.
 
 ### The workspace's API key {#workspace-key}
 
-Owners and admins add it under **Settings › Workspace › Providers › Anthropic**. It can use a custom endpoint.
+Owners and admins add it under **Settings › Workspace › Providers › Anthropic**. It can point at another API address of yours (a custom endpoint).
 
 **Members may use the workspace's API key** is on by default. Turn it off to make each member connect their own subscription.
 
@@ -117,4 +117,4 @@ Chat messages, approvals, secrets, decisions and checklist ticks each show who d
 
 Owners and admins see the workspace's changes in one place, by name, in the [audit log](/docs/audit-log).
 
-The workspace's operator can read the workspace's database. fleetd records who did what; it hides nothing from the operator.
+Whoever runs the workspace's machine can read its database. fleetd records who did what; it hides nothing from them.

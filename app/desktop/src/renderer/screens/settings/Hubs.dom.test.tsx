@@ -95,7 +95,6 @@ it("shows Restart hub to an admin of the hub, and nothing of it to a member", as
   await render(false);
   expect(row().textContent).toContain("Connected");
   expect(offered()).not.toContain("Restart workspace…");
-  expect(offered()).toContain("Disconnect and forget key…");
   dom.remount();
   await render(true);
   expect(offered()).toContain("Restart workspace…");

@@ -136,7 +136,7 @@ function PipelineTileRow({ tiles, versus }: { tiles: PipelineTiles; versus: stri
         versus={versus}
         under={ci.n === 0 ? "No CI runs read yet" : ciUnder}
         spark={ci.spark}
-        hint="GitHub Actions wall time of the run each PR merged on: first job's start to last job's end. Runner time adds up every job, a batch's split over its PRs."
+        hint="How long the GitHub Actions run each PR merged on took, from its first job's start to its last job's end. Runner time adds up the time of every job; a run shared by several PRs is split between them."
       />
       <Tile
         label="CI green first time"
@@ -145,7 +145,7 @@ function PipelineTileRow({ tiles, versus }: { tiles: PipelineTiles; versus: stri
         versus={versus}
         under={firstPass.flaky > 0 ? plural(firstPass.flaky, "flaky re-run") : `of ${plural(firstPass.n, "PR")}`}
         spark={firstPass.spark}
-        hint="Merged PRs whose first CI run passed. A flaky re-run is a job that failed, then passed when the train ran it again."
+        hint="Merged PRs whose first CI run passed. A flaky re-run is a job that failed, then passed when the merge train ran it again."
       />
       <Tile
         label="Review rounds per PR"
@@ -154,7 +154,7 @@ function PipelineTileRow({ tiles, versus }: { tiles: PipelineTiles; versus: stri
         versus={versus}
         under={reviews.blockingPerPr === undefined ? `of ${plural(reviews.n, "PR")}` : `${rate(reviews.blockingPerPr)} blocking findings per PR`}
         spark={reviews.spark}
-        hint="Reviews of each merged PR, one per patch the train reviewed, and the findings that held it back."
+        hint="Reviews of each merged PR, one for each version the merge train reviewed, and the findings that held it back."
       />
       <Tile
         label="Sent back"
@@ -163,7 +163,7 @@ function PipelineTileRow({ tiles, versus }: { tiles: PipelineTiles; versus: stri
         versus={versus}
         under={`${fmtCount(sentBack.conflicts)} for conflicts · ${fmtCount(sentBack.redCi)} for red CI`}
         spark={sentBack.spark}
-        hint="Merged PRs the train sent back to their writer at least once: for a conflict with the base, or for red CI."
+        hint="Merged PRs the merge train sent back to the agent that wrote them at least once: for a conflict with the base branch, or for failed CI."
       />
     </>
   );

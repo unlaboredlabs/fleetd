@@ -864,7 +864,7 @@ export class Updates {
       const update = nodeUpdate(to, this.run?.channel ?? "edge", await this.targetFor(ports, to));
       await d.updateNode(ports, machineId, update);
       await d.updateClaude(ports, machineId);
-      d.settleNodes("failed", "the update of this node stopped without a result");
+      d.settleNodes("failed", "the update on this machine stopped without saying how it went");
     });
     return { run: structuredClone(run) };
   }
@@ -932,7 +932,7 @@ export class Updates {
       for (const p of run.parts.filter((p) => !settled(p.state))) {
         p.state = "skipped";
         delete p.stage;
-        p.message = "not asked: the update started over";
+        p.message = "skipped: the update started over";
       }
       run.finishedAt = isoMs(this.now());
       this.save(run);
@@ -1040,7 +1040,7 @@ class Drive {
   private setWaiting(machineId: string, agents: number, busy: string | undefined, by: number): void {
     const what0 = agents === 0 ? undefined : agents === 1 ? "1 agent to finish its step" : `${agents} agents to finish their step`;
     const what = what0 !== undefined && busy !== undefined ? `${what0}, and for ${busy}` : (what0 ?? busy ?? "its agents");
-    const message = `waits for ${what}; installs by ${hhmm(by)} whatever runs`;
+    const message = `waiting for ${what}; installs by ${hhmm(by)} even if they're still busy`;
     this.change((run) => {
       const p = run.parts.find((p) => p.machineId === machineId && p.part === "node");
       if (!p) return;
@@ -1076,7 +1076,7 @@ class Drive {
 
   private hubFailed(f: Failure): void {
     this.setPart(undefined, "failed", f.stage, f.message);
-    this.settleNodes("skipped", "not asked: the workspace didn't update, and nodes follow the workspace");
+    this.settleNodes("skipped", "skipped: the workspace didn't update, and machines update only after it");
   }
 
   async driveHub(ports: UpdatePorts): Promise<void> {
@@ -1122,7 +1122,7 @@ class Drive {
     while ((ports.trainLandings?.() ?? 0) > 0) {
       if (this.u.status()?.now === true || this.u.clockNow() >= by || this.stopped()) return;
       if (!said) {
-        this.setPart(undefined, "downloading", undefined, "waits for the merge train to finish landing a batch");
+        this.setPart(undefined, "downloading", undefined, "waiting for the merge train to finish merging the batch of PRs it is testing");
         said = true;
       }
       let wake!: () => void;
@@ -1160,7 +1160,7 @@ class Drive {
     // Only the new build writes this as it comes up; this process is the old one, about to go.
     if (state === "done") return;
     this.setPart(undefined, state, stage, message);
-    this.settleNodes("skipped", "not asked: the workspace kept its build, and nodes follow the workspace");
+    this.settleNodes("skipped", "skipped: the workspace kept its version, and machines update only after it");
   }
 
   /** Puts the build the rollout picks in place for the watcher, or undefined when the hub stays on its own. */
@@ -1243,7 +1243,7 @@ class Drive {
 
   async takeOn(ports: UpdatePorts, run: UpdateRun): Promise<void> {
     const hub = run.parts.find((p) => p.part === "hub");
-    if (!hub) return this.settleNodes("skipped", "not asked: the workspace didn't update");
+    if (!hub) return this.settleNodes("skipped", "skipped: the workspace didn't update");
     if (hub.state === "downloading") {
       return this.hubFailed(new Failure("download", "the workspace restarted before the new build was in place; nothing was changed"));
     }
@@ -1253,7 +1253,7 @@ class Drive {
       if (v.state === "done") {
         // Up on the new build: before its nodes follow, it checks itself, and goes back to the build before by itself
         // when that fails.
-        this.setPart(undefined, "restarting", undefined, `checking itself on ${versionLabel(to)}: machines relink, a lead turn works`);
+        this.setPart(undefined, "restarting", undefined, `checking that ${versionLabel(to)} works: machines reconnect and a lead answers`);
         const check = await this.selfCheck(ports, run);
         if (this.stopped()) return;
         if (check.failed !== undefined) return this.rollBack(ports, hub.from, to, check.failed);
@@ -1261,10 +1261,10 @@ class Drive {
         return this.driveNodes(ports, to);
       }
       this.setPart(undefined, v.state, v.stage ?? undefined, v.message);
-      return this.settleNodes("skipped", "not asked: the workspace kept its build, and nodes follow the workspace");
+      return this.settleNodes("skipped", "skipped: the workspace kept its version, and machines update only after it");
     }
     if ((hub.state === "done" || hub.state === "current") && run.to !== undefined) return this.driveNodes(ports, run.to);
-    this.settleNodes("skipped", "not asked: the workspace didn't update");
+    this.settleNodes("skipped", "skipped: the workspace didn't update");
   }
 
   /**
@@ -1323,10 +1323,10 @@ class Drive {
       restore(exe, prev);
     } catch (e) {
       this.setPart(undefined, "failed", "health", `${said}, and ${versionLabel(from)} couldn't be put back (${(e as Error).message}): run \`fleetd update\` on its machine`);
-      return this.settleNodes("skipped", "not asked: the workspace's build failed its self-check, and nodes follow the workspace");
+      return this.settleNodes("skipped", "skipped: the new version failed the workspace's check, and machines update only after it");
     }
     this.setPart(undefined, "rolled_back", "health", `${said}, so ${versionLabel(from)} was put back`);
-    this.settleNodes("skipped", "not asked: the workspace's build failed its self-check, and nodes follow the workspace");
+    this.settleNodes("skipped", "skipped: the new version failed the workspace's check, and machines update only after it");
     const plan: Plan = {
       exe,
       prev: bad,
@@ -1377,7 +1377,7 @@ class Drive {
       }),
     );
     // A part a node's job couldn't settle still ends the run.
-    this.settleNodes("failed", "the update of this node stopped without a result");
+    this.settleNodes("failed", "the update on this machine stopped without saying how it went");
   }
 
   private nodeWait(changed: Promise<void>): Promise<void> {
@@ -1394,7 +1394,7 @@ class Drive {
       if (at) this.setPart(machineId, "current", undefined, `already runs ${versionLabel(node.version)}`);
       return at;
     };
-    const forgotten = () => this.setPart(machineId, "skipped", undefined, "not asked: the workspace no longer knows it");
+    const forgotten = () => this.setPart(machineId, "skipped", undefined, "skipped: this machine is no longer in the workspace");
     let changed = ports.nodeChanged(machineId);
     let node = facts();
     if (!node) return forgotten();
@@ -1426,7 +1426,7 @@ class Drive {
         machineId,
         "skipped",
         undefined,
-        `its fleetd (${versionLabel(node.version)}) only takes fleetd's newest build (${versionLabel(t.newest)}), not the workspace's ${label} yet: it updates once the workspace runs the newest, or run \`fleetd update\` on ${node.name} now`,
+        `its fleetd (${versionLabel(node.version)}) can only update to fleetd's newest version (${versionLabel(t.newest)}), not the workspace's ${label} yet: it updates once the workspace runs the newest, or run \`fleetd update\` on ${node.name} now`,
       );
     }
     // The node waits only for what its restart would cut off: a live session, an approved command, a check the hub runs
@@ -1499,7 +1499,7 @@ class Drive {
             machineId,
             "failed",
             "health",
-            `didn't come back within ${Math.floor(this.u.timing.nodeRestart / 60_000)} min: check the fleetd node service on ${node.name}`,
+            `didn't come back within ${Math.floor(this.u.timing.nodeRestart / 60_000)} min: check fleetd's service on ${node.name}`,
           );
         }
         if (this.stopped()) return;
@@ -1515,7 +1515,7 @@ class Drive {
     const node = run.parts.find((p) => p.part === "node" && p.machineId === machineId);
     if (!node) return;
     if (node.state !== "done" && node.state !== "current") {
-      const why = node.state === "skipped" ? (node.message ?? "") : "not asked: its fleetd didn't update";
+      const why = node.state === "skipped" ? (node.message ?? "") : "skipped: fleetd on this machine didn't update";
       return this.setClaude(machineId, undefined, "skipped", undefined, why);
     }
     const target = ports.claudeTarget();

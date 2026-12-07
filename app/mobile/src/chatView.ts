@@ -228,9 +228,9 @@ export const sendWait = (item: Pick<ChatItem, "state" | "at">, nowMs: number): {
     item.state === "pending"
       ? "Sending…"
       : item.state === "queued"
-        ? "Not connected: it goes when the workspace is back."
+        ? "Not connected: it sends when the workspace is back."
         : item.state === "reconnecting"
-          ? "The link dropped: it goes again when the workspace is back."
+          ? "The connection dropped: it sends again when the workspace is back."
           : undefined;
   return words === undefined ? undefined : { words, inMs: Math.max(0, msOf(item.at) + SLOW_SEND_MS - nowMs) };
 };

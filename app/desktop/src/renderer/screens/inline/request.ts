@@ -80,7 +80,7 @@ export const secretTarget = (machines: Readonly<Record<string, Machine>>, item: 
     };
   }
   if (machine.boxPubKey === undefined) {
-    return { ok: false, message: `${machine.name} takes no secrets yet: its node has no box key.`, fix: `Update fleetd on ${machine.name}, then save it.` };
+    return { ok: false, message: `${machine.name} can't store secrets yet: its fleetd has no encryption key.`, fix: `Update fleetd on ${machine.name}, then save it.` };
   }
   if (machine.status === "offline") {
     return { ok: false, message: `${machine.name} is offline.`, fix: `Save it once ${machine.name} is back online.` };

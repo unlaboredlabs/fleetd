@@ -77,7 +77,7 @@ function client(apps: GithubApps): { app: GithubApp; secret: string } | undefine
   const sealed = row.sealed_client_secret ?? fail("GitHub sent the App without its client secret: create the App again");
   const secret =
     apps.open(new Uint8Array(sealed)) ??
-    fail("the App's client secret was sealed to another box key: the workspace's home changed. Create the App again");
+    fail("the App's client secret was encrypted with another key: the workspace's data folder changed. Create the App again");
   return { app, secret };
 }
 
@@ -163,7 +163,7 @@ export async function userToken(
       );
     }
     const open = (sealed: Uint8Array) =>
-      apps.open(sealed) ?? fail("a GitHub token was sealed to another box key: connect GitHub again");
+      apps.open(sealed) ?? fail("a GitHub token was encrypted with another key: connect GitHub again");
     if (k.accessExpiresMs - apps.nowMs() > SESSION_MARGIN_MS || k.refresh === undefined) {
       return { token: open(k.access), expiresMs: k.accessExpiresMs };
     }

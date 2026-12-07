@@ -40,7 +40,8 @@ A computer agents run on: one of yours with fleetd installed, or one of fleetd's
 
 ## Merge train {#merge-train}
 
-fleetd's queue that merges a repo's pull requests once CI passes. See [Merge train](/docs/merge-train).
+fleetd's merge train: it tests and merges a repo's approved pull requests, one batch at a time, once their checks pass. See
+[Merge train](/docs/merge-train).
 
 ## Order {#order}
 
@@ -71,5 +72,5 @@ fleetd's store of logins, cards, addresses and variables that agents fill in wit
 
 ## Workspace {#workspace}
 
-The server that keeps every bot, chat and setting. You run it yourself, or fleetd cloud runs it for you. See
+The server that keeps every bot, chat and setting, and that your apps and machines connect to. You run it yourself, or fleetd cloud runs it for you. See
 [How fleetd works](/docs/how-fleetd-works).

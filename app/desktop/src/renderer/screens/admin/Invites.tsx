@@ -34,7 +34,7 @@ export function InviteSection({ onClose }: { onClose: () => void }) {
 
 /** Who made an invite, as its row says it: "by you", "by Sam", "from the hub machine". */
 export const invitedBy = (i: Invite, me: Person | undefined): string =>
-  i.createdBy === undefined ? "from the workspace machine" : i.createdBy.personId === me?.personId ? "by you" : `by ${i.createdBy.name}`;
+  i.createdBy === undefined ? "from the workspace's machine" : i.createdBy.personId === me?.personId ? "by you" : `by ${i.createdBy.name}`;
 
 function InviteForm({ onCreated, onCancel }: { onCreated: (out: InviteCreateOutput) => void; onCancel: () => void }) {
   const call = useHubCall();
@@ -88,8 +88,8 @@ function InviteForm({ onCreated, onCancel }: { onCreated: (out: InviteCreateOutp
       />
       <SettingsRow
         title={several ? `For ${hub.label}` : "Invite link"}
-        hint="Shown once, to send them yourself."
-        line={error === undefined ? null : <span role="alert">{`No invite: ${error}`}</span>}
+        hint="You see it only once: send it to them yourself."
+        line={error === undefined ? null : <span role="alert">{`Couldn't make the invite: ${error}`}</span>}
         lineTone="danger"
         control={
           <>
@@ -122,11 +122,11 @@ function CreatedLink({ created }: { created: InviteCreateOutput }) {
         </Button>
       </div>
       <Text size="sm" tone="quiet">
-        {`Shown only now. Send it to ${name}; their fleetd app opens it and joins. Without the link, they enter ${created.hubUrl} and the code ${created.code}.`}
+        {`You see it only now. Send it to ${name}; their fleetd app opens it and joins the workspace. Without the link, they enter ${created.hubUrl} and the code ${created.code}.`}
       </Text>
       {onlyHere(created.hubUrl) ? (
         <Text size="sm" tone="danger">
-          {`${name} can't open it yet: the workspace is only at ${created.hubUrl}, which no other computer reaches. Give it its tailnet or LAN address with fleetd init --listen on the workspace's computer (${settingsPath(false, "Machines")} shows where it listens), then make the invite again.`}
+          {`${name} can't open it yet: the workspace's address is ${created.hubUrl}, which only its own computer can reach. Give it an address other computers reach (on your Tailscale or local network) with fleetd init --listen on the workspace's computer (${settingsPath(false, "Machines")} shows its address now), then make the invite again.`}
         </Text>
       ) : null}
       {copied === false ? (

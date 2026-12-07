@@ -40,7 +40,7 @@ const lacksPeople = (error: unknown): boolean => error instanceof CallError && l
 export function NeedsUpdate() {
   return (
     <div className={s.stack}>
-      <Text tone="quiet">This workspace needs updating to manage people. The other Workspace pages work as they are.</Text>
+      <Text tone="quiet">Update fleetd on this workspace to manage people here. The other Workspace pages work as they are.</Text>
       <span>
         <Button onClick={() => openUpdates(true)}>Update the workspace</Button>
       </span>
@@ -141,7 +141,7 @@ function PeopleList({ list, me }: { list: PeopleListOutput; me: Person | undefin
         </SettingsList>
       </SettingsSection>
       {others.length === 0 ? null : (
-        <SettingsSection title="Waiting to join" hint="Invites for one more device of someone already here.">
+        <SettingsSection title="Waiting to join" hint="Invites for someone already here to add another device.">
           <SettingsList label="Open invites">
             {others.map((i) => (
               <OpenInvite key={i.inviteId} invite={i} role={list.people.find((p) => p.personId === i.person.personId)?.role} me={me} />
@@ -314,7 +314,7 @@ function RemoveDialog({ row, onClose }: { row: PersonRow | null; onClose: () => 
       open={row !== null}
       onOpenChange={(open) => !open && close()}
       title={`Remove ${name}?`}
-      description={`${n === 0 ? "They have no device yet, and their open invites close." : `Their ${devicesLine(n).toLowerCase()} ${n === 1 ? "is" : "are"} signed out at once.`} What they did and the bots they made stay, and what waits on them goes to the workspace's owner.`}
+      description={`${n === 0 ? "They have no device yet, and their open invites close." : `Their ${devicesLine(n).toLowerCase()} ${n === 1 ? "is" : "are"} signed out at once.`} What they did and the bots they made stay, and anything waiting for their answer goes to the workspace's owner.`}
       footer={
         <>
           {error === undefined ? null : (

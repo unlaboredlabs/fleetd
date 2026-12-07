@@ -62,7 +62,7 @@ const discover = (f: Fixture, extra: { longName?: string; offline?: string } = {
         machineId: id,
         online: false,
         repos: [],
-        problem: { code: "machine_offline", message: `${id} is offline`, fix: `Start the node on ${id} (fleetd node run) or check its network, then retry` },
+        problem: { code: "machine_offline", message: `${id} is offline`, fix: `Start fleetd on ${id} (fleetd node run) or check its network, then try again` },
       };
     }
     return { machineId: id, online: true, cloneRoot: root, projectsRoot: PROJECTS_ROOT, repos: [...added, ...more] };

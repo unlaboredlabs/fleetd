@@ -7,7 +7,7 @@ import { useData, useDataLayer } from "../../src/data/react";
 
 /** "Sent “continue” to 3 parked agents.": what usage_resume answered. */
 export const resumedWords = (resumed: number): string =>
-  resumed === 0 ? "Nothing was parked there." : `Sent “continue” to ${String(resumed)} parked ${resumed === 1 ? "agent" : "agents"}.`;
+  resumed === 0 ? "No agent was paused there." : `Sent “continue” to ${String(resumed)} paused ${resumed === 1 ? "agent" : "agents"}.`;
 
 export function ResumeButton({ machineId }: { machineId: string }) {
   const layer = useDataLayer();
@@ -23,13 +23,13 @@ export function ResumeButton({ machineId }: { machineId: string }) {
     }
     toast({
       title: `Resumed ${name}`,
-      description: `${resumedWords(out.output.resumed)} If its login is still limited, they park again with the real reset.`,
+      description: `${resumedWords(out.output.resumed)} If its Claude login is still at its usage limit, they pause again until the limit resets.`,
       tone: "success",
       key: `usage-resume-${machineId}`,
     });
   };
   return (
-    <Button variant="link" disabled={busy} onClick={() => void resume()} aria-label={`Resume ${name}: lift its usage pause now`}>
+    <Button variant="link" disabled={busy} onClick={() => void resume()} aria-label={`Resume ${name}: end its pause for usage limits now`}>
       {busy ? "Resuming…" : "Resume"}
     </Button>
   );

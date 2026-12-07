@@ -250,7 +250,7 @@ const writeFile = (title: string, file: string, text: string, mode: string): Ste
 });
 
 export const noGuiSession = (user: string, terminal: boolean) =>
-  `${user} isn't logged in on this Mac's screen, and launchd runs fleetd's node only inside that login (su and ssh don't make one). Fix: log in as ${user} at the Mac (Apple menu › Lock Screen, then pick ${user}; or over Screen Sharing)${terminal ? ", open Terminal there" : ""}`;
+  `${user} isn't logged in on this Mac's screen, and macOS lets fleetd run agents only inside that login (su and ssh don't make one). Fix: log in as ${user} at the Mac (Apple menu › Lock Screen, then pick ${user}; or over Screen Sharing)${terminal ? ", open Terminal there" : ""}`;
 
 export const guiSessionProblem = (facts: Facts, service: boolean, terminal: boolean) =>
   service && facts.platform === "darwin" && facts.gui === "no" ? noGuiSession(facts.user, terminal) : undefined;
@@ -368,16 +368,16 @@ export function planMachineAdd(facts: Facts, input: MachineAddInput): MachinePla
     existingUnit !== undefined &&
     !existingUnit.includes(l.nodeHome)
   ) {
-    throw new Error(`the ${basename(unitFile("node"))} service on this machine runs another fleet's node. Fix: pass --no-service`);
+    throw new Error(`the ${basename(unitFile("node"))} service on this machine runs fleetd for another workspace. Fix: pass --no-service`);
   }
   if (input.service && facts.loadedUnit !== "" && facts.loadedUnit !== unitFile("node")) {
     throw new Error(
-      `this user's systemd manager runs ${systemdName("node")} from ${facts.loadedUnit}, another fleetd's node, not from this home (${facts.home}); nothing was changed. Fix: run this from that home, or pass --no-service and start the node by hand`,
+      `this user's systemd manager runs ${systemdName("node")} from ${facts.loadedUnit}, another fleetd's service, not from this home (${facts.home}); nothing was changed. Fix: run this from that home, or pass --no-service and start fleetd by hand`,
     );
   }
   const nodeChanged = input.service && existingUnit !== text;
   const nodeExisted = input.service && existingUnit !== undefined;
-  if (nodeChanged) steps.push(writeFile("write the node service", unitFile("node"), text, "644"));
+  if (nodeChanged) steps.push(writeFile("write the service that runs fleetd's agents here", unitFile("node"), text, "644"));
   let existingNode: Record<string, unknown> | undefined;
   const nodeText = facts.files.get(l.nodeConfig);
   if (nodeText !== undefined) {
@@ -410,14 +410,14 @@ export function planMachineAdd(facts: Facts, input: MachineAddInput): MachinePla
       : ["", ""];
     const join = argv.map(q).join(" ");
     steps.push({
-      title: "enroll the node with a one-time token (sent on stdin)",
+      title: "connect this machine to the workspace with a one-time code (sent on stdin)",
       command: `${keep}${stopFirst}if ${join}; then rm -f ${kept}; else code=$?; ${putBack}${startAgain}exit $code; fi`,
       stdin: { kind: "enrollToken" },
     });
   } else if (configChange) {
     const config: Record<string, unknown> = { ...(existingNode ?? {}) };
     for (const k of NODE_CONFIG_OWNED) if (desired[k] !== null && desired[k] !== undefined) config[k] = desired[k];
-    steps.push(writeFile("update the node's settings", l.nodeConfig, `${JSON.stringify(sortKeys(config), null, 2)}\n`, "600"));
+    steps.push(writeFile("update fleetd's settings on this machine", l.nodeConfig, `${JSON.stringify(sortKeys(config), null, 2)}\n`, "600"));
   }
   const nodeRestarts = input.service && (enrolls || configChange || nodeChanged || binaryChanges);
   const runByHand = input.service
@@ -438,23 +438,23 @@ export function planMachineAdd(facts: Facts, input: MachineAddInput): MachinePla
   if (input.service) {
     steps.push(
       nodeRestarts
-        ? step("(re)start the node", services.restart("node", nodeChanged && nodeExisted))
-        : step("make sure the node runs", services.ensureRunning("node")),
+        ? step("start fleetd's service again", services.restart("node", nodeChanged && nodeExisted))
+        : step("make sure fleetd's service is running", services.ensureRunning("node")),
     );
   }
   if (verdict !== "ok") {
-    notes.push(`${verdictProblem(verdict, printed)} If sessions misbehave, run on the machine: ${verdictFix(verdict)}`);
+    notes.push(`${verdictProblem(verdict, printed)} If agents misbehave, run on the machine: ${verdictFix(verdict)}`);
   }
   if (input.service && platform === "linux" && !keepsRunning && asRoot === undefined) {
     const u = facts.user;
     const why =
       facts.linger !== "yes"
-        ? `linger is ${facts.linger} for ${u}, so the node stops when ${u} logs out`
-        : `if ${u}'s service manager (systemd --user) stops, nothing starts it again until ${u} logs in, so the node stays down`;
+        ? `linger is ${facts.linger} for ${u}, so fleetd stops running agents when ${u} logs out`
+        : `if ${u}'s service manager (systemd --user) stops, nothing starts it again until ${u} logs in, so fleetd stops running agents until then`;
     notes.push(`${why}. Fix: ${keepManagerCommand(u, facts.uid, facts.linger !== "yes")}`);
   }
   if (platform === "darwin") {
-    notes.push(`launchd runs the node while ${facts.user} is logged in at this Mac's screen; after a restart, log that user in again.`);
+    notes.push(`fleetd runs agents on this Mac only while ${facts.user} is logged in at its screen; after the Mac restarts, log that user in again.`);
   }
   if (input.gitIdentity === undefined) {
     notes.push(
@@ -507,11 +507,11 @@ export function planMachineRemove(
   const services = new ServiceManager(platform, uid, unitFile);
   const steps: Step[] = [];
   if (ownService) {
-    steps.push(step("stop and remove the node service", `${services.remove("node")}; rm -f ${q(unitFile("node"))}`));
+    steps.push(step("stop and remove fleetd's service", `${services.remove("node")}; rm -f ${q(unitFile("node"))}`));
     const hosts = `${l.nodeHome}/hosts`;
     steps.push(
       step(
-        "stop the agents the node left running",
+        "stop the agents fleetd left running",
         `if [ -d ${q(hosts)} ]; then ${q(l.bin)} session-host stop-all ${q(hosts)} || true; fi`,
       ),
     );
@@ -519,7 +519,7 @@ export function planMachineRemove(
   if (purge) {
     steps.push(
       step(
-        "delete the node's key and settings, its claude.env and its logs",
+        "delete this machine's fleetd key and settings, its claude.env and its logs",
         `rm -rf ${[l.nodeHome, l.envFile, l.logs, ...l.legacyShare].map(q).join(" ")}`,
       ),
     );

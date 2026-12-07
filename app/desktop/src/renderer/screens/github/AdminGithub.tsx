@@ -159,7 +159,7 @@ function AppStatus({ app, onRemoved }: { app: GithubApp; onRemoved: (line: strin
     <SettingsRow
       title={app.name}
       label="GitHub App"
-      hint="Its keys are sealed on the workspace."
+      hint="Its keys are stored encrypted on the workspace."
       line={`Owned by ${app.owner}. Created ${dayWords(app.createdAt)}.`}
       control={
         <Button size="sm" disabled={testing} onClick={test}>

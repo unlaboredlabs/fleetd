@@ -101,7 +101,7 @@ function grouped(rows: ReadonlyArray<ToldRow & { readonly group: string }>): Tol
 const TOOL_WHY: ReadonlyArray<{ readonly label: string; readonly why: string; readonly names: readonly string[] }> = [
   {
     label: "Subagents and workflows",
-    why: "fleetd runs every agent itself, under its slots, so fan-out stays visible and counted.",
+    why: "fleetd runs every agent itself, within the limit on agents at once, so each one stays visible and counted.",
     names: ["Task", "Workflow"],
   },
   {
@@ -116,12 +116,12 @@ const TOOL_WHY: ReadonlyArray<{ readonly label: string; readonly why: string; re
   },
   {
     label: "Scheduling",
-    why: "fleetd schedules the work (tasks, wakes); one claude process may be stopped or restarted at any time.",
+    why: "fleetd schedules the work (tasks, and when each agent starts again); one claude process may be stopped or restarted at any time.",
     names: ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup"],
   },
   {
-    label: "Worktrees",
-    why: "fleetd owns the worktrees, one per writer; a session that moves its own folder can't be resumed.",
+    label: "Separate working copies",
+    why: "fleetd keeps one working copy of the code for each agent that changes it; a session that moves its own folder can't be resumed.",
     names: ["EnterWorktree", "ExitWorktree"],
   },
 ];

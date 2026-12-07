@@ -347,7 +347,7 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
       {
         id: "factory.open",
         title: "Factory",
-        detail: "What came out: merges per day, order to merged, your minutes, share through fleetd",
+        detail: "What your bots got done: merges per day, time from order to merge, your own minutes, and the share fleetd did",
         group: "go-to",
         keywords: ["metrics", "merged", "throughput", "lead time", "dashboard"],
         enabled: () => chrome && factory,

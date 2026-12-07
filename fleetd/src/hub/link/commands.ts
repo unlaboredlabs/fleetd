@@ -41,9 +41,9 @@ export class NodeCommandError extends Error {
 }
 
 const offline = (machineId: string) =>
-  new NodeCommandError(machineId, "offline", `${machineId}'s node is not linked to the workspace`);
+  new NodeCommandError(machineId, "offline", `${machineId} isn't connected to the workspace`);
 const lost = (machineId: string) =>
-  new NodeCommandError(machineId, "lost", `the link to ${machineId}'s node dropped while the command ran`);
+  new NodeCommandError(machineId, "lost", `the connection to ${machineId} dropped while the command ran`);
 
 type Link = { id: number; send: (frame: HubFrame) => boolean };
 
@@ -157,7 +157,7 @@ export class NodeCommands {
       const timer = setTimeout(() => {
         // A reply or a lost link already took it out; a waiter for a second reply may stand in its place.
         if (this.pending.get(id)?.resolve === done) this.pending.delete(id);
-        reject(new NodeCommandError(machineId, "no_reply", `${machineId}'s node did not answer within ${waitSec} s`));
+        reject(new NodeCommandError(machineId, "no_reply", `${machineId} did not answer within ${waitSec} s`));
       }, waitSec * 1000);
       const done = (frame: NodeFrame) => {
         clearTimeout(timer);

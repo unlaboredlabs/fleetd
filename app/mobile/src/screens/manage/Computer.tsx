@@ -95,7 +95,7 @@ function RunsOn({ project: p, gen }: { project: ProjectSummary; gen: number }) {
         <ListRow
           key={row.key}
           title={row.title}
-          {...(row.why !== undefined && checked(row) ? { detail: "Its agents wait for it" } : {})}
+          {...(row.why !== undefined && checked(row) ? { detail: "Its agents wait until it's available" } : {})}
           chevron={false}
           {...(live && row.why === undefined ? { onPress: () => choose(row) } : {})}
           {...(busy === row.key

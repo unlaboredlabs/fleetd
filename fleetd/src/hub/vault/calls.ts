@@ -140,7 +140,7 @@ export class Fills {
         const entry = v.audit.get(auditId);
         if (entry) v.usedEvent(auditId, entry);
       }
-      throw new ToolError("failed", `${host}'s node takes no sealed values.`, `Update fleetd on ${host}.`);
+      throw new ToolError("failed", `fleetd on ${host} can't take encrypted values yet.`, `Update fleetd on ${host}.`);
     }
     const bytes = Buffer.from(JSON.stringify(plain), "utf8");
     try {

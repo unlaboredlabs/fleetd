@@ -9,7 +9,7 @@ tableOfContents: false
 prev: false
 ---
 
-fleetd runs coding agents for you, on Claude or Gemini. You chat with a bot's lead; it plans the work, runs agents on your machines
+fleetd runs coding agents for you, on Claude or Gemini. You chat with a bot's lead; it plans the work, runs agents on your own machines
 or fleetd's computers, and readies checked pull requests, or lands them.
 
 ## Start here

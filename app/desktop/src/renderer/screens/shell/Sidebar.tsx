@@ -258,7 +258,7 @@ const mark = (p: SidebarProject): { readonly node: ReactNode; readonly tip: stri
   if (p.want !== undefined) return { node: <span className={s.dot} data-want="you" aria-hidden />, tip: WANTS };
   if (p.unread) return { node: <span className={s.dot} aria-hidden />, tip: UNREAD };
   // It stops nothing, so the word without the weight that asks for you.
-  if (p.warning !== undefined) return { node: <span className={s.red}>CI red</span>, tip: p.warning };
+  if (p.warning !== undefined) return { node: <span className={s.red}>CI failed</span>, tip: p.warning };
   return null;
 };
 

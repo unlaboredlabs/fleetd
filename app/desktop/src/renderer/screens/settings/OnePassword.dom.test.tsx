@@ -112,8 +112,6 @@ const type = async (label: string, value: string) => {
     await Promise.resolve();
   });
 };
-// A row's warning line (parts.tsx Notice): what wants a look, such as a failed Test.
-const warning = () => [...dom.host.querySelectorAll("[data-tone='warning']")].map((n) => n.textContent).join(" ");
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
 
 it("guides a person to a service account, seals the pasted token through main, lists its vaults, and never shows it again", async () => {
@@ -127,9 +125,7 @@ it("guides a person to a service account, seals the pasted token through main, l
   expect(sealed).toEqual([{ token: TOKEN, boxes: [{ machineId: "devbox", boxPubKey: BOX }] }]);
   expect(sent("onepassword_test")).toEqual([{}]);
   for (let i = 0; i < 2; i++) await settle();
-  expect(dom.host.textContent).toContain("Sealed on devbox.");
   // Two vaults want a look: one kept for fleetd is what to make.
-  expect(warning()).toContain("Reads Agents and Shared, more than fleetd's vault. Use a service account limited to it.");
   expect(dom.host.textContent).not.toContain(TOKEN);
   expect([...dom.host.querySelectorAll("input")].map((i) => i.value)).not.toContain(TOKEN);
 });

@@ -49,7 +49,7 @@ export function Insights({ insights, compare, onLinked }: InsightsProps) {
   return (
     <div className={cx(s.scroll)} data-screen="time.insights">
       <Text as="p" size="xs" tone="quiet" className={cx(s.intro)}>
-        Found by fixed rules over the spans, never a model. Each one shows the numbers it fired on.
+        Found by fixed rules over the recorded steps, never by an AI model. Each one shows the numbers that set it off.
       </Text>
       <ol className={cx(s.insights)}>
         {insights.map((ins, ix) => {
@@ -76,7 +76,7 @@ export function Insights({ insights, compare, onLinked }: InsightsProps) {
                 ) : null}
               </div>
               <Button variant="ghost" disabled={n === 0 && ins.firedIn === "compare"} onClick={() => onLinked(linked, ins.spanIds)}>
-                {n === 0 ? "Show spans" : `Show ${n} span${n === 1 ? "" : "s"}`}
+                {n === 0 ? "Show steps" : `Show ${n} step${n === 1 ? "" : "s"}`}
               </Button>
             </li>
           );

@@ -167,12 +167,12 @@ export function runners(hub: Hub): RunnerRow[] {
     let othersNote: string | undefined;
     if (m.boxPubKey === undefined) {
       othersNote =
-        "It gave the workspace no key to seal a screen's secrets to: it hosts only its own agents' screens until its node links again.";
+        "It hasn't given the workspace a key to encrypt screens' secrets with, so it opens screens only for its own agents until it reconnects.";
     } else if (!(nodes.can(m.machineId, CAP_SESSION_HOST) && nodes.can(m.machineId, CAP_SESSION_SEAL))) {
       othersNote =
         m.status === "offline"
-          ? "Offline: it hosts other machines' agents' screens once it is back."
-          : "Its fleetd is older: it hosts only its own agents' screens until it is updated.";
+          ? "It's offline; once it's back, it opens screens for other machines' agents too."
+          : "It runs an older fleetd, so it opens screens only for its own agents until it is updated.";
     }
     const [max, why] = roles.maxSessions !== undefined ? [roles.maxSessions, "set"] : [auto, autoWhy];
     // The node link keeps its own wire shape of a heartbeat's checks: the contracts' HostCheck, field for field, but

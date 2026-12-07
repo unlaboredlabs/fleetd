@@ -86,7 +86,7 @@ A measure the screen doesn't report isn't shown.
 A browser you open starts with the bot's saved sign-ins and saves them back when it ends, so a site you sign in to
 stays signed in for the bot's lead and agents. See [Stay signed in](/docs/payments-and-sign-ins#sign-ins).
 
-If the machine is full, click **Wait for a slot**. You get the next free slot, ahead of any agent.
+If the machine is full, click **Wait for a free screen**. You get the next free place, ahead of any agent.
 
 ### Open a PR's build {#yours-pr}
 
@@ -173,27 +173,29 @@ alone ([Stay signed in](/docs/payments-and-sign-ins#sign-ins)).
 
 ## The address sites see {#address}
 
-On a fleetd cloud workspace, browsers on fleetd's computers go out from those computers' own addresses. Those
-addresses change from one computer to the next, so sites may ask to sign in again or show a captcha. Owners and
-admins can change this in **Settings › Workspace › Browser address**:
+Websites see the address your agents' browsers connect from. On a fleetd cloud workspace, browsers run on fleetd's
+computers, and those computers change address, so sites may ask you to sign in again or show captchas. Send browser
+traffic through your own computer or proxy instead, and sites always see the same address. Owners and admins set it
+in **Settings › Workspace › Browser address**, under **Send browser traffic through**:
 
-- **Off** (the default): browsers go out from fleetd's computers' own addresses.
-- **Through my computer**: browsers go out through one of the workspace's own machines, which you pick, so sites see
-  that machine's address, usually your home's. The machine connects out to the workspace as it always does, and
-  no port opens on it. It only reaches public internet addresses, never your own network. While it's offline,
-  browser sessions don't start and say why. They never fall back to fleetd's computers' own addresses.
-- **My own proxy**: browsers go out through a proxy you paste, as `http://`, `https://` or `socks5://` with its
-  user name and password, and its port: 443, or 1024 to 65535 (fleetd's computers reach no other). It's sealed on
-  your device for the workspace, like a vault value, and nobody sees its password again.
+- **fleetd's computers** (the default): sites see the address of whichever fleetd computer the browser runs on.
+- **My computer**: pick one of the workspace's own machines, and sites see its address, usually your home's. Keep it
+  online: while it's offline, agents can't open a browser, and fleetd says why. It never switches back to fleetd's
+  computers by itself. Your machine connects out to the workspace as it always does, so no port opens on it, and it
+  only reaches public websites, never your own network.
+- **My own proxy**: paste your proxy's address as `http://`, `https://` or `socks5://`, with its user name, password
+  and port: 443, or 1024 to 65535 (fleetd's computers can't reach other ports). It's encrypted on your device, like a
+  vault value, and nobody sees its password again.
 
-The page shows the address sites see now. A change applies to each new connection, in sessions already running
-too. A session that was running when you turned it off can't go out any more, so start a new one. A page that can't
-go out (the machine went offline, the proxy didn't answer) loads as a short page that says why.
+Under **Right now**, the page shows the address sites see. A change applies to browsers already open too, from their next
+connection to a site. A browser that was open when you switched back to fleetd's computers can't load pages any more, so open a new
+one. When a page can't load this way (your machine went offline, the proxy didn't answer), the browser shows a short
+page that says why.
 
-Only the browser goes through it: never git, package installs, the model's API or the screen's stream. The browser
-looks names up through it too, and WebRTC stays on it, so a page sees neither address of fleetd's computer. Agents
-never see the proxy's credentials or the machine's address. A workspace you run yourself has no such page: its
-browsers run on your own machines and go out from there.
+Only browser traffic goes this way: never git, package installs, the model's API or the live picture of the screen.
+Website name lookups and video calls (WebRTC) go the same way too, so a page never sees fleetd's computer's own
+address. Agents never see the proxy's password or your computer's address. A workspace you run yourself has no such
+page: its browsers run on your own machines and use their address.
 
 ## Setup on each machine {#setup}
 

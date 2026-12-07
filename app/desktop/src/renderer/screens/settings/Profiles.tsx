@@ -139,7 +139,7 @@ export function ProfilePicks() {
       {!live ? (
         <GroupNote>Connect to the workspace to see and change its profiles.</GroupNote>
       ) : view === undefined ? (
-        <GroupNote tone={list.error ? "danger" : "quiet"}>{list.error ? `Not read: ${errorText(list.error)}` : "Loading…"}</GroupNote>
+        <GroupNote tone={list.error ? "danger" : "quiet"}>{list.error ? `Couldn't read them: ${errorText(list.error)}` : "Loading…"}</GroupNote>
       ) : (
         <>
           <ProfilePick view={view} kind="default" reveal="hub.default-profile" onDone={setEcho} />
@@ -158,11 +158,11 @@ export function ProfilePicks() {
 const PICK = {
   default: {
     title: "Default profile",
-    hint: "Every bot allows it; every review, helper call and task that names no profile runs on it.",
+    hint: "Every bot can use it, and every review, helper call and task that doesn't name a profile runs on it.",
   },
   lead: {
     title: "Lead runs on",
-    hint: "Every bot's lead but those that pick their own on their Agents page. Each running lead switches to it at its next idle moment, keeping its chat. Reviews and tasks that name no profile stay on the default.",
+    hint: "The profile every bot's lead runs on, unless the bot picks its own on its Agents page. A running lead switches the next time it's idle, and keeps its chat. Reviews and tasks that don't name a profile still use the default.",
   },
 } as const;
 
@@ -361,7 +361,7 @@ export function AllowedProfiles({ projectRef }: { projectRef: ProjectRef }) {
   const [busy, setBusy] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const view = list.data;
-  if (view === undefined) return list.error ? <Text tone="danger">{`Not read: ${errorText(list.error)}`}</Text> : null;
+  if (view === undefined) return list.error ? <Text tone="danger">{`Couldn't read them: ${errorText(list.error)}`}</Text> : null;
   const allowed = view.allowed ?? [];
   const defaultName = view.profiles.find((p) => p.default)?.name;
   const lead = leadOf(view.profiles);

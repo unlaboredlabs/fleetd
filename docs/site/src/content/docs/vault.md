@@ -46,7 +46,7 @@ or a payment. Only a bank check, a captcha, a passkey or a device approval is ha
 [Payments & sign-ins](/docs/payments-and-sign-ins).
 
 An agent can save a secret it holds, such as a key it made, as a new variable of its bot with `vault_store`. It
-writes the value to a file only it can read; fleetd seals and saves it, then wipes and deletes the file, so the value
+writes the value to a file only it can read; fleetd encrypts and saves it, then wipes and deletes the file, so the value
 never shows in the chat or the agent's session. You aren't asked: the variable's activity names the agent that saved
 it. The person it works for, or an admin, can show it. A variable that's there already is never replaced, and an
 agent can't use a name that changes what later sessions run, such as `LD_PRELOAD`, `BASH_ENV` or `GIT_SSH_COMMAND`.
@@ -128,5 +128,5 @@ back. Without the key file and the code, every login, card and address is lost.
 :::
 
 By default the key is a file on the workspace, `~/.fleetd/vault/root.key`. You can keep it in the system keychain or behind
-a passphrase instead; see `fleetd vault --help`. After an admin leaves, click **Rotate…** to seal every item under a
+a passphrase instead; see `fleetd vault --help`. After an admin leaves, click **Rotate…** to encrypt every item with a
 new key.

@@ -24,11 +24,11 @@ export function RepoComputer({ project, repo }: { project: { machineId: string; 
   return <Computer project={project} settings={read.data?.settings} title={`Computer: ${repo}`} repo={repo} />;
 }
 
-const COMPUTER_HINT = "What each agent's computer has before it starts. Setup runs once in a clean box, and agents start from the image it leaves.";
+const COMPUTER_HINT = "What's installed on each agent's computer before it starts. Setup runs once on a fresh computer, and agents start from a saved copy of the result.";
 const SETUP_HINT =
-  "One command a line, in order, each run with sh -c in the worktree with the bot's variables, for up to 10 minutes: install tools and dependencies, generate code. The first that fails stops the rest, and the agent starts anyway, told what failed. Never write a secret to disk here: the image would keep it.";
+  "One command per line, run in order in the agent's working copy with the bot's variables (each with sh -c, for up to 10 minutes): install tools and dependencies, generate code. If one fails, the rest are skipped and the agent starts anyway, told what failed. Never write a secret to disk here: the saved copy would keep it.";
 const SKIP_HINT =
-  "Files whose contents decide what setup makes, one a line, such as lockfiles. A worktree set up before with the same commands and the same contents of these is not set up again. None: setup always runs.";
+  "Files that decide what setup produces, one per line, such as lockfiles. If the commands and these files haven't changed since a working copy was last set up, setup is skipped. Leave it empty to always run setup.";
 
 /**
  * A repo's computer, its image and its setup: the project's own directory's without `repo`. Until the hub answers
@@ -80,7 +80,7 @@ function ComputerRead({ settings, title, repo, reveal }: { settings: Settings; t
       (out) => {
         setBusy(false);
         const off = next.setup.commands.length === 0;
-        setEcho({ ok: true, text: off ? "Setup is off: agents start from a clean computer." : `Saved. ${out.next ?? "The image rebuilds with them."}` });
+        setEcho({ ok: true, text: off ? "Setup is off: agents start from a clean computer." : `Saved. ${out.next ?? "The computer image is rebuilt with them."}` });
         refetch(["project_settings_get"]);
       },
       (e: unknown) => {
@@ -132,7 +132,7 @@ function ComputerRead({ settings, title, repo, reveal }: { settings: Settings; t
       {dirty ? (
         <SettingsRow
           title="Unsaved changes"
-          hint="New worktrees run the saved setup until you save."
+          hint="New agents run the saved setup until you save."
           line={next.ok ? null : next.problem}
           lineTone={next.ok ? "quiet" : "danger"}
           control={
@@ -268,8 +268,8 @@ function ImageRow({ settings, repo, commands }: { settings: Settings; repo: Repo
   const where = whereOf(image);
   return (
     <SettingsRow
-      title="Image"
-      hint={`Agents start from this image instead of a clean box plus setup. It builds in the background when the setup changes; until it's ready, agents start clean and run setup.${where === null ? "" : ` Kept as ${where}.`}`}
+      title="Computer image"
+      hint={`Agents start from this saved copy of a set-up computer instead of running setup each time. It rebuilds in the background when the setup changes; until it's ready, agents start on a fresh computer and run setup.${where === null ? "" : ` Kept as ${where}.`}`}
       line={problem ?? line.text}
       lineTone={problem === null ? line.tone : "danger"}
       data={{ "data-image-state": image.state }}

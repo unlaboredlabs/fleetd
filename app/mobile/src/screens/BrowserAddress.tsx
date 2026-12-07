@@ -75,9 +75,9 @@ function Body({ state, reload }: { state: BrowserEgressState; reload: () => void
     reload();
   };
   const pickMachine = () => {
-    if (state.machines.length === 0) return setProblem("No computer of the workspace can do this yet: add your own computer under Machines, then choose it here.");
+    if (state.machines.length === 0) return setProblem("This workspace has none of your own computers yet: add one under Machines, then choose it here.");
     choose(
-      "Computer Browsers Go Out Through",
+      "Computer to Send Browser Traffic Through",
       state.machines.map(machineWords),
       (i) => {
         const m = state.machines[i];
@@ -87,7 +87,7 @@ function Body({ state, reload }: { state: BrowserEgressState; reload: () => void
   };
   const pickChoice = () =>
     choose(
-      "Browsers Go Out",
+      "Send Browser Traffic Through",
       EGRESS_CHOICES.map((c) => c.label),
       (i) => {
         const v = EGRESS_CHOICES[i]?.value;
@@ -108,8 +108,11 @@ function Body({ state, reload }: { state: BrowserEgressState; reload: () => void
   const machine = state.machines.find((m) => m.machineId === state.machineId);
   return (
     <>
-      <ListSection header="Goes Out Through" footer="For browser sessions on fleetd's computers. Sites see one address instead of the computers' own, which change. Only browsers go through it.">
-        <ListRow title="Browsers Go Out" value={busy ? "Saving…" : choiceWords(choice)} {...(busy ? {} : { onPress: pickChoice })} chevron={false} />
+      <ListSection
+        header="Browser Traffic"
+        footer="Websites see the address your agents' browsers connect from. fleetd's computers change address, so sites may ask you to sign in again or show captchas. Send browser traffic through your own computer or proxy instead, and sites always see the same address. Only browser traffic goes this way."
+      >
+        <ListRow title="Send Browser Traffic Through" value={busy ? "Saving…" : choiceWords(choice)} {...(busy ? {} : { onPress: pickChoice })} chevron={false} />
         {choice === "machine" ? (
           <ListRow title="Computer" value={machine === undefined ? (state.machineName ?? "Choose") : machineWords(machine)} {...(busy ? {} : { onPress: pickMachine })} chevron={false} />
         ) : null}
@@ -138,7 +141,7 @@ function Body({ state, reload }: { state: BrowserEgressState; reload: () => void
         </ListSection>
       ) : null}
       <Problem text={problem} />
-      <ListSection header="Now" {...(state.problem === undefined ? { footer: nowLine(state) } : {})}>
+      <ListSection header="Right Now" {...(state.problem === undefined ? { footer: nowLine(state) } : {})}>
         <ListRow title="Address Sites See" value={state.address ?? "—"} selectable chevron={false} />
         {changed === undefined ? null : <ListRow title="Last Changed" value={changed} chevron={false} />}
       </ListSection>

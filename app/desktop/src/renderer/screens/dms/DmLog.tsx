@@ -186,7 +186,7 @@ function DmRow({ dm, project, open, onToggle }: { dm: AgentMessage; project: Pro
               <Recipient key={t.taskId} project={project} t={t} sentAt={dm.sentAt} />
             ))}
             <dt>Lead</dt>
-            <dd>had a copy with its next wake</dd>
+            <dd>got a copy the next time it started</dd>
             <dd className={s.time}>{shortClock(dm.sentAt)}</dd>
           </dl>
         </div>

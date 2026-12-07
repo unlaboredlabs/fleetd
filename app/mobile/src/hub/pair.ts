@@ -58,7 +58,7 @@ export const pair = async (fetch: Fetch, hub: string, typed: string, deviceName:
   } catch {
     return failed(
       abort.signal.aborted ? `${origin.origin} didn't answer within ${String(PAIR_TIMEOUT_MS / 1000)} s.` : `Can't reach ${origin.origin}.`,
-      "Check the workspace is running and that this phone reaches it: on a tailnet, that Tailscale is on.",
+      "Check the workspace is running and that this phone can reach it: if it's on your Tailscale network, that Tailscale is on.",
     );
   } finally {
     clearTimeout(timer);

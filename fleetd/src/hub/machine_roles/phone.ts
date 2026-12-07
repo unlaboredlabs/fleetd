@@ -75,7 +75,7 @@ type SimStart = { mac: string; place: Place; origin: ProjectRef; person: PersonR
 /** Sends one sealed step for a person's simulator to the Mac and opens its answer, waiting up to `waitMs`. */
 async function macStep(hub: Hub, s: SimStart, step: Step, waitMs = SEND_WAIT): Promise<Done> {
   const key = Buffer.from(store(hub).machineGet(s.mac)?.boxPubKey ?? "", "base64");
-  if (key.length !== 32) throw new ToolError("failed", "The agents' Mac has no key to seal to.", "An admin updates fleetd on the Mac.");
+  if (key.length !== 32) throw new ToolError("failed", "The agents' Mac has no encryption key yet.", "An admin updates fleetd on the Mac.");
   const { sealed, answerKey } = sealFor(key, s.place.originThread, step, hub.clock.now());
   let answer: MacResultFrame;
   try {

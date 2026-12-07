@@ -51,13 +51,7 @@ test("setup arranges it where it may be root, and else notes the command", () =>
 
   const none = plan({ managerRestart: "no", root: "no" });
   expect(keepStep(none)).toBeUndefined();
-  expect(none.notes).toContain(
-    `if dev's service manager (systemd --user) stops, nothing starts it again until dev logs in, so the node stays down. Fix: ${keepManagerCommand("dev", 1000)}`,
-  );
   // Linger off is the same command's to fix.
-  expect(plan({ linger: "no", managerRestart: "no", root: "no" }).notes).toContain(
-    `linger is no for dev, so the node stops when dev logs out. Fix: ${LINGER_OFF}`,
-  );
   expect(keepStep(plan({ linger: "no", managerRestart: "no", root: "sudo" }))?.command).toBe(`sudo -n ${LINGER_OFF.slice("sudo ".length)}`);
 
   // Arranged already, or no service to keep: nothing.

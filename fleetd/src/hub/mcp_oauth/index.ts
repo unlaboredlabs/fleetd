@@ -111,7 +111,7 @@ export function openOwn(hub: Hub, sealed: Uint8Array): string {
     throw new Error(`the workspace's box key can't be read: ${(e as Error).message}`);
   }
   const plain = openSealed(key, sealed);
-  if (!plain) throw new Error("a token was sealed to another box key: the workspace's home changed. Sign in again");
+  if (!plain) throw new Error("a token was encrypted with another key: the workspace's data folder changed. Sign in again");
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(plain);
   } catch {
@@ -286,7 +286,7 @@ export async function start(hub: Hub, server: McpServer, redirect: string, own?:
   // the client's redirect is the page, as one registered or given earlier keeps it after the workspace stops using it.
   let st = oauth.state();
   if (isReturnPage(client.redirectUri)) {
-    if (via === undefined) throw new Error("it signs in through fleetd's return page, which needs the workspace's tailnet or network address: sign in from an app that reaches it there");
+    if (via === undefined) throw new Error("it signs in through fleetd's return page, which needs the workspace's Tailscale or local network address: sign in from an app that reaches it there");
     st = returnState(st, via);
   }
   const url = oauth.authorizeUrl(client.authorizationEndpoint, client.clientId, client.redirectUri, challenge, st, client.scope, client.resource);

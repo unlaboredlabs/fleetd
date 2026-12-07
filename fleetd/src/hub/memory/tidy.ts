@@ -218,7 +218,7 @@ async function start(hub: Hub, launcher: Launcher, person: PersonId, t: Tidy, bo
   const on = host(hub, person, bots, only);
   if (on === undefined) {
     // Tried again on the next pass; the Memory page says why meanwhile.
-    t.lastRun = outcome(now, trigger, "failed", [], "No bot's machine can run it now: each is offline, too old or mid-turn.");
+    t.lastRun = outcome(now, trigger, "failed", [], "No bot's machine can run it now: each is offline, runs an old fleetd or is busy with a turn.");
     putTidy(hub.db, person, t);
     return false;
   }

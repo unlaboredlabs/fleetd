@@ -236,7 +236,7 @@ function Figures(p: FiguresProps) {
           <Text tone="quiet">
             {coverage.length === 0
               ? "fleetd counts merges in your bots' repos. Add a bot to see what comes out of it."
-              : "fleetd reads the default branch of every bot's repo: merges by the train, by you, or by anyone else show up here."}
+              : "fleetd reads the default branch of every bot's repo: merges by the merge train, by you, or by anyone else show up here."}
           </Text>
         </div>
       ) : (

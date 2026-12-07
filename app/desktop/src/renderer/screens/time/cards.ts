@@ -134,7 +134,7 @@ export const laneCard = (m: Model, row: number, tokens: number): Card => {
     lines,
     warnings,
     ...(r.kind === "lead" ? { note: `${WHY.lead} This lane shows this work's share.` } : {}),
-    hint: r.to > r.from ? "Click to zoom to this lane." : "No spans to zoom to.",
+    hint: r.to > r.from ? "Click to zoom to this lane." : "Nothing to zoom to.",
   };
 };
 
@@ -148,7 +148,7 @@ export const pathCard = (m: Model, seg: number): Card => {
       mono: false,
       danger: true,
       lines: [when],
-      note: "No span covers this stretch of the path, which usually means missing data rather than a real pause.",
+      note: "Nothing recorded covers this stretch of the path, which usually means missing data rather than a real pause.",
       hint: "Click to zoom to it.",
     };
   }

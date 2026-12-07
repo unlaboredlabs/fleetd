@@ -14,8 +14,8 @@ Everything is under `~/.fleetd`. `fleetd uninstall` keeps it all.
 ~/.fleetd/
   bin/fleetd            the CLI
   claude.env            optional extra environment for every claude
-  logs/node.log         the machine's log
-  hub/                  the workspace (its machine only)
+  logs/node.log         this machine's log
+  hub/                  the workspace (on its own machine only)
     hub.sqlite          everything the workspace knows
     hub.log             the workspace's log
     setup.json          what fleetd init set up
@@ -24,14 +24,14 @@ Everything is under `~/.fleetd`. `fleetd uninstall` keeps it all.
     prompts/            your edited prompts
     skills/             skills, workspace-wide and per bot
     attachments/        files sent in chats
-  node/                 the machine's own part (every machine)
+  node/                 this machine's own part (every machine)
     node.json           its settings
-    node-key.pem        proves the machine to the workspace
+    node-key.pem        proves this machine to the workspace
     sessions.sqlite     its sessions
-    worktrees/          one git worktree per agent
+    worktrees/          each agent's own working copy of its repo
     tmp/<id>/           each agent's scratch folder
     project-env/        bots' variables and secrets (mode 0600)
-    claude-accounts/    Claude keys sealed to this machine (mode 0600)
+    claude-accounts/    Claude keys, encrypted for this machine (mode 0600)
 ```
 
 ## Memory files {#memory}
@@ -55,7 +55,7 @@ workspace. The files stay the truth: the app rewrites them on every change.
 ## node.json {#node-json}
 
 Each machine's settings, in `~/.fleetd/node/node.json`. `fleetd node join` and `fleetd machine add` write it.
-Restart the node after a change (`fleetd node restart`), except where a key says otherwise.
+Restart fleetd on that machine after a change (`fleetd node restart`), except where a key says otherwise.
 
 - `hub`: the workspace's address.
 - `machineId`, `name`: how the workspace knows this machine.
@@ -86,7 +86,7 @@ To give a machine's agents their own Claude Code profile:
 
 1. Set `"claudeConfigDir": "<dir>"` in that machine's `node.json`, or join with
    `fleetd node join --claude-config-dir <dir>`.
-2. Restart the node.
+2. Restart fleetd on that machine (`fleetd node restart`).
 
 A session can only resume under the profile it started in.
 
@@ -160,7 +160,7 @@ Only fleetd's writers are held to it. Your own pushes and the merge train's work
 ## Services {#services}
 
 `fleetd init` and `fleetd machine add` run the workspace and each machine as user services (launchd on macOS, systemd
-on Linux). Restart the workspace with `fleetd workspace restart`, or stop it with `fleetd workspace stop`; restart a
+on Linux). Restart the workspace with `fleetd workspace restart`, or stop it with `fleetd workspace stop`; restart fleetd on a
 machine with `fleetd node restart`. Running agents carry on through either restart.
 
 ## Ports and addresses {#ports}

@@ -5,8 +5,8 @@ description: What the phone app notifies you about, how to act on a notification
 
 This page is for phone notifications: what they show, acting on them, and turning them off.
 
-Pair the phone and allow notifications: they just work. Each one is sealed to your phone's own key on the workspace, so
-only your phone can read it. They pass through fleetd's push relay, `push.fleetd.sh`, which can't read them.
+Pair the phone and allow notifications: they just work. Each one is encrypted on the workspace so only your phone can read it. They
+pass through fleetd's notification relay, `push.fleetd.sh`, which forwards them to Apple or Google and can't read them.
 
 ## What you get {#what}
 
@@ -37,7 +37,7 @@ The app icon's badge counts what needs you.
 
 ## What the relay sees {#sees}
 
-- **It sees**: your phone's push token, each notification's size and time, and the workspace's IP address.
+- **It sees**: the address Apple or Google gave your phone for notifications (its push token), each notification's size and time, and the workspace's IP address.
 - **It can't see**: any content: not the text, the bot or the person.
 
 It keeps nothing.

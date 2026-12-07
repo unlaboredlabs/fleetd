@@ -14,7 +14,7 @@ import s from "./settings.module.css";
 type Ref = { machineId: string; projectId: string };
 
 const HINT = [
-  "Who merges the bot's PRs once they are reviewed and green.",
+  "Who merges the bot's pull requests once they're reviewed and their tests pass.",
   ["You", WHO_MERGES_WORDS.people],
   ["fleetd", WHO_MERGES_WORDS.fleetd],
   ["Rules", RULES_WORDS],

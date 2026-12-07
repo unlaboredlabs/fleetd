@@ -438,7 +438,7 @@ export class HubClient implements HubSource {
       return;
     }
     if (!this.#ready || !this.#rtcServed) {
-      const error = this.#ready ? "This workspace doesn't pass screen peers on." : "Not connected to the workspace.";
+      const error = this.#ready ? "This workspace can't pass live screens on to this app. Update fleetd on the workspace." : "Not connected to the workspace.";
       this.#options.emit({ t: "browser_rtc", session, peer, error });
       return;
     }

@@ -154,18 +154,18 @@ export function healthRows(read: MacMenuBarRead, now: number): HealthRow[] {
   // The node's own word on its link, where it writes one; else whether the hub answers this app.
   const linked = h.link === null || h.link === undefined ? h.hubAnswers : h.link.state === "linked" || now - h.link.since < STALL_MS;
   if (!running) {
-    rows.push({ id: "node", title: "Node", tone: "fail", word: "Not running", detail: "fleetd's node on this Mac stopped, so agents can't use it.", fix: { kind: "restart" } });
+    rows.push({ id: "node", title: "fleetd", tone: "fail", word: "Not running", detail: "fleetd stopped on this Mac, so agents can't use it.", fix: { kind: "restart" } });
   } else if (!linked) {
     rows.push({
       id: "node",
-      title: "Node",
+      title: "fleetd",
       tone: "fail",
       word: `Can't reach ${hub}`,
       detail: `This Mac doesn't reach ${read.found.hubUrl}.`,
       fix: { kind: "say", text: `Check that Tailscale is connected on this Mac and that ${hub} is up.` },
     });
   } else {
-    rows.push({ id: "node", title: "Node", tone: "ok", word: "Running" });
+    rows.push({ id: "node", title: "fleetd", tone: "ok", word: "Running" });
   }
 
   // The permissions: one row, the first that is off with its own fix (the node asks macOS, then its pane opens). The
@@ -178,7 +178,7 @@ export function healthRows(read: MacMenuBarRead, now: number): HealthRow[] {
       id: "permissions",
       title: "Permissions",
       tone: "fail",
-      word: both ? (grants.length === 2 ? "Both off" : "All off") : `${checkTitle(off.id)} off`,
+      word: both ? (grants.length === 2 ? "Both are off" : "All are off") : `${checkTitle(off.id)} off`,
       detail: off.check.message,
       fix: { kind: "grant", pane: off.id },
     });
@@ -279,7 +279,7 @@ export function menuBarView(read: MacMenuBarRead, hub: HubInput | null, now: num
       behind === null
         ? null
         : {
-            line: `This Mac runs fleetd ${behind.macVersion}; ${read.found.hubName} runs ${behind.hubVersion}. Update brings every machine level with the workspace.`,
+            line: `This Mac runs fleetd ${behind.macVersion}; ${read.found.hubName} runs ${behind.hubVersion}. Update brings every machine up to the workspace's version.`,
             admin: behind.who === "admin",
             ...(behind.who === "admin" ? {} : { where: behind.who === "member" ? `Ask an admin of ${read.found.hubName}: ${HUB_UPDATE_WHERE}` : HUB_UPDATE_WHERE }),
           },

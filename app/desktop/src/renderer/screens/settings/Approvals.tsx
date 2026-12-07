@@ -103,7 +103,7 @@ function ApprovedLog({ projectRef, first }: { projectRef: Ref; first: ProjectApp
     <SettingsRow
       reveal="projects.approved"
       title="Ran without asking"
-      hint="Each action the checker let through, or YOLO ran, newest first, with why. Show in chat opens its line."
+      hint="Actions the checker let through, or that ran in YOLO mode, newest first, with the reason. Show in chat takes you to each one in the chat."
       line={first.log.length === 0 ? "Nothing yet." : null}
       control={
         more ? (

@@ -235,7 +235,7 @@ export const projectSettings = (hub: Hub) => new ProjectSettingsStore(hub.db.con
 export const taskSetup = (hub: Hub, r: ProjectRef, repo: RepoId | undefined) => projectSettings(hub).setupIn(r, repo);
 
 export const tooOld = (m: MachineId) =>
-  new ToolError("invalid", `${m}'s node is too old to take bot settings.`, `Update fleetd on ${m} and restart its node.`);
+  new ToolError("invalid", `fleetd on ${m} is too old to take bot settings.`, `Update fleetd on ${m}, then try again.`);
 
 /** The node can take the call: it is online and new enough. */
 function nodeReady(hub: Hub, m: MachineId): void {
@@ -275,7 +275,7 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
   let worktreesUnknown: string | undefined;
   if (!store(hub).machineGet(m)) worktreesUnknown = `${m} was removed from this workspace.`;
   else if (!executors(hub).isConnected(m)) worktreesUnknown = `${m} is offline.`;
-  else if (!link(hub).can(m, CAP_PROJECT_SETTINGS)) worktreesUnknown = `${m}'s node is too old to say: update fleetd there.`;
+  else if (!link(hub).can(m, CAP_PROJECT_SETTINGS)) worktreesUnknown = `fleetd on ${m} is too old to say: update fleetd there.`;
   else {
     try {
       worktrees = await projectWorktrees(hub, m, r.projectId);
@@ -637,7 +637,7 @@ export function register(tools: Registry): void {
     } else if (input.mergeRules !== undefined && input.setup === undefined && input.title === undefined) {
       next = "The merge train reads these rules before its next merge of the bot's PRs.";
     } else if (input.setup !== undefined && !isEmptySetup(input.setup) && !link(hub).can(m, CAP_WORKTREE_SETUP)) {
-      next = `New tasks of the bot use these settings. ${m}'s node is too old to run setup commands: update fleetd there.`;
+      next = `New tasks of the bot use these settings. fleetd on ${m} is too old to run setup commands: update fleetd there.`;
     }
     return { settings, next };
   });
@@ -712,7 +712,7 @@ export async function setEnv(
       if (v.kind === "plain") return { name: v.name, value: v.value, bytes: Buffer.byteLength(v.value) };
       const fingerprint = saved.find((x) => x.name === v.name)?.fingerprint;
       if (fingerprint === undefined) {
-        throw new ToolError("failed", `${m}'s node saved ${v.name} but sent no fingerprint for it.`, `Update fleetd on ${m}, then set ${v.name} again.`);
+        throw new ToolError("failed", `fleetd on ${m} saved ${v.name} but sent no fingerprint for it.`, `Update fleetd on ${m}, then set ${v.name} again.`);
       }
       return { name: v.name, fingerprint, bytes: setBytes(v) };
     });

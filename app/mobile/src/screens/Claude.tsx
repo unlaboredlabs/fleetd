@@ -41,7 +41,7 @@ export function Claude() {
   }, [waitingOn, rereadTailnet]);
 
   if (accounts.value === undefined) return <ActivityIndicator style={styles.loading} color={t.secondary} />;
-  if (!accounts.value.ok) return <Problem text={`Couldn't read the workspace's Claude: ${errorWords(accounts.value.error)}`} />;
+  if (!accounts.value.ok) return <Problem text={`Couldn't load the workspace's Claude settings: ${errorWords(accounts.value.error)}`} />;
 
   const test = async () => {
     const out = await session.call("claude_account_test", { account: "hub_api" }, TEST_MS);
@@ -56,7 +56,7 @@ export function Claude() {
     if (!endpointOk(shown)) return setProblem("The endpoint isn't an http:// or https:// URL.");
     if (typed === null && api === undefined) return setProblem("Paste the API key from the Claude Console.");
     const boxes = boxesOf(state.machines);
-    if (typed !== null && boxes.length === 0) return setProblem("No machine takes secrets yet: add a machine or connect a provider first.");
+    if (typed !== null && boxes.length === 0) return setProblem("No machine can keep the key yet: add a machine or connect a provider first.");
     const saved = endpointToSave(shown);
     setBusy("save");
     setProblem(undefined);
@@ -78,7 +78,7 @@ export function Claude() {
   const remove = () =>
     confirmDestructive({
       title: "Remove the workspace's API key?",
-      message: "Each machine forgets it. Leads and automations run on the workspace owner's subscription from their next start, else each machine's own login.",
+      message: "It's removed from every machine. From their next start, leads and automations use the workspace owner's Claude subscription, or else each machine's own Claude sign-in.",
       button: "Remove",
       onConfirm: () => {
         setBusy("remove");

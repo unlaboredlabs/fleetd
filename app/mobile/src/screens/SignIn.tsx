@@ -56,7 +56,7 @@ export function SignInCard({ item }: { item: SecretRequestItem }) {
   const submit = async (values: SignInDraft, save: boolean): Promise<string | undefined> => {
     if (sealTo === undefined) return "This workspace can't take a sign-in form yet. Update fleetd on the workspace's machine.";
     const sealed = sealToHub(values, sealTo);
-    if (sealed === null) return "The workspace's key didn't come through. Try again.";
+    if (sealed === null) return "The workspace's encryption key didn't arrive, so nothing was sent. Try again.";
     const r = await session.call("secret_submit", { requestId: item.requestId, sealed, save });
     if (!r.ok) return r.error.code === "invalid" ? "Not filled in: the sign-in page wasn't showing these fields. Try again in a moment, or tell the agent in the chat." : errorWords(r.error);
     const next = (r.output as { next?: unknown }).next;

@@ -27,7 +27,7 @@ export const upToDateText = (rule: { line: string; canTurnOff: boolean }, admin:
 
 /** What each pick means, in the words both apps' explanations use. */
 export const MERGE_MODE_WORDS: Readonly<Record<MergeMode, string>> = {
-  test_first: "Ready PRs merge in batches whose combined code passed CI first, so main stays green. One red PR in a batch sends the others through one at a time.",
+  test_first: "Ready pull requests merge in groups, only after their combined code passes the tests, so main never breaks. If one fails, the others in its group are tried one at a time.",
   verify_after:
-    "Each reviewed PR merges as soon as its own CI passes on the latest main, up to 4 at once unless the repo sets another number, so a slow or red PR holds up no other. If main then goes red, fleetd finds the PR that broke it, reverts it and sends it back to its writer. A test that passes on a rerun is never reverted.",
+    "Each reviewed pull request merges as soon as its own tests pass on the latest main, up to 4 at once unless the repo sets another number, so a slow or failing one holds up no other. If main then breaks, fleetd finds the pull request that broke it, undoes it and sends it back to the agent that wrote it. A test that passes when run again never causes an undo.",
 };

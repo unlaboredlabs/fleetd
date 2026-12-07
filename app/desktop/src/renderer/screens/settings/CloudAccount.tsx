@@ -56,7 +56,7 @@ export function CloudAccountSettings() {
     <SettingsSection title="fleetd account" part="hubs.account">
       <SettingsRow
         title={state.email ?? "fleetd cloud"}
-        hint={state.email === null ? "fleetd hosts your workspace, and its agents run on fleetd's computers or your own. Signing in adds your workspaces beside these workspaces." : undefined}
+        hint={state.email === null ? "fleetd runs your workspace for you, and its agents run on fleetd's computers or your own. Signing in adds your fleetd cloud workspaces to this app." : undefined}
         reveal="hubs.account.signin"
         line={
           step.at === "finishing"
@@ -175,7 +175,7 @@ export function CloudAccountSettings() {
         description={
           onWeb()
             ? "This browser stops showing your workspaces' work until you sign in again. Agents keep running."
-            : `This app drops its key on ${teams.length === 0 ? "your fleetd workspaces" : names} and stops showing their work. Agents keep running, and your own workspaces stay as they are.`
+            : `This app signs out of ${teams.length === 0 ? "your fleetd workspaces" : names} and stops showing their work. Agents keep running, and your own workspaces stay as they are.`
         }
         footer={
           <>

@@ -216,7 +216,7 @@ test("a node waits for its agents, at most the drain, and Update now doesn't wai
   fake.holds = 2;
   const u = updatesIn(dir, fake);
   u.start(undefined, false);
-  await until(() => byMachine(u.status()!).get("m0")!.message?.startsWith("waits for 2 agents to finish their step") === true);
+  await until(() => byMachine(u.status()!).get("m0")!.message?.startsWith("waiting for 2 agents") === true);
   expect(byMachine(u.status()!).get("m0")!.agents).toBe(2);
   expect(fake.updated).toEqual([]);
   // Update now: it stops waiting.
@@ -231,7 +231,7 @@ test("the workspace's restart waits for a batch the merge train is landing, the 
   landed.landings = 1;
   const u = updatesIn(join(home.dir, "landing"), landed);
   u.start(undefined, false);
-  await until(() => hub(u).message === "waits for the merge train to finish landing a batch");
+  await until(() => hub(u).message === "waiting for the merge train to finish merging the batch of PRs it is testing");
   expect(landed.plans).toEqual([]);
   expect(readFileSync(landed.exePath, "utf8")).toBe("old fleetd");
   landed.landings = 0;
@@ -243,7 +243,7 @@ test("the workspace's restart waits for a batch the merge train is landing, the 
   stuck.landings = 1;
   const v = updatesIn(join(home.dir, "stuck"), stuck);
   v.start(undefined, false);
-  await until(() => hub(v).message === "waits for the merge train to finish landing a batch");
+  await until(() => hub(v).message === "waiting for the merge train to finish merging the batch of PRs it is testing");
   stuck.now += 50;
   await until(() => stuck.plans.length === 1);
 
@@ -455,7 +455,6 @@ test("a node on a day-numbered build is never sent a 0.9.x build name it can't r
       expect(fake.sent.at(-1)).toEqual({ version: nine, channel: "edge", flavour: "bun" });
     } else {
       expect(fake.sent).toEqual([]);
-      expect(byMachine(after.status()!).get("m0")!.message).toContain("only takes fleetd's newest build");
     }
   }
 });

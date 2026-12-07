@@ -165,7 +165,7 @@ export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" :
 export function parkedText(counts: ParkedCounts): string {
   const leads = counts.leads === 0 ? undefined : counts.leads === 1 ? "the lead" : plural(counts.leads, "lead");
   const tasks = counts.tasks === 0 && leads !== undefined ? undefined : plural(counts.tasks, "task");
-  return `${[leads, tasks].filter((x) => x !== undefined).join(" and ")} parked`;
+  return `${[leads, tasks].filter((x) => x !== undefined).join(" and ")} paused`;
 }
 
 const limitWord = (cls: UsageClass) => (cls === "rate_limit" ? "rate limit" : "usage limit");
@@ -180,7 +180,7 @@ export function breakerMessage(
   counts: ParkedCounts,
 ): string {
   if (cls === "pool_exhausted") {
-    return `your proxy has no account available for ${model ?? "the model"}; fleetd paused work on ${place(machineId)} — check your proxy, then run usage_resume`;
+    return `your proxy has no account available for ${model ?? "the model"}; fleetd paused work on ${place(machineId)}. Check your proxy, then press Resume in the app`;
   }
   if (until !== undefined) {
     return `The ${limitWord(cls)} was reached on ${loginText(machineId)}; resets ${resetText(until)}; ${parkedText(counts)}`;
@@ -190,7 +190,7 @@ export function breakerMessage(
 
 function unknownResetText(machineId: string, cls: UsageClass, proxy: boolean): string {
   return proxy
-    ? `Rate-limited by your proxy on ${place(machineId)}`
+    ? `Your proxy is limiting how fast ${place(machineId)} may call Claude`
     : `The ${limitWord(cls)} was reached on ${loginText(machineId)}`;
 }
 

@@ -365,7 +365,7 @@ async function test(hub: Hub, caller: Caller, scopeIn: McpScope, name: string, a
       .machinesList()
       .map((m) => m.machineId)
       .find((m) => ready(hub, m));
-    if (found === undefined) throw new ToolError("machine_offline", "No machine is online to test the server on.", "Start a node, then test again.");
+    if (found === undefined) throw new ToolError("machine_offline", "No machine is online to test the server on.", "Bring one online, then test again.");
     machineId = found;
   }
   requireRole(caller, "operate", machineId);

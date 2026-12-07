@@ -21,7 +21,7 @@ export interface StagesChartProps {
 export function StagesChart({ columns, previous, weekly, onHover }: StagesChartProps) {
   const card = (c: Column) => {
     const n = c.pipeline?.n ?? 0;
-    if (n === 0) return { title: `${c.label}: nothing merged through the train`, lines: [] };
+    if (n === 0) return { title: `${c.label}: nothing merged through the merge train`, lines: [] };
     const total = STAGES.reduce((a, k) => a + stageMean(c, k), 0);
     const lines: CardLine[] = STAGES.flatMap((k) => {
       const ms = stageMean(c, k);
@@ -29,7 +29,7 @@ export function StagesChart({ columns, previous, weekly, onHover }: StagesChartP
     });
     const back = c.pipeline?.sentBack;
     if (back !== undefined && back.conflicts + back.redCi > 0) {
-      lines.push({ text: `Sent back: ${plural(back.conflicts, "PR")} for conflicts, ${back.redCi} for red CI`, tone: "quiet" });
+      lines.push({ text: `Sent back: ${plural(back.conflicts, "PR")} for conflicts, ${back.redCi} for failed CI`, tone: "quiet" });
     }
     const was = previous?.[columns.indexOf(c)];
     if (was?.pipeline !== undefined && was.pipeline.n > 0) {
@@ -41,12 +41,12 @@ export function StagesChart({ columns, previous, weekly, onHover }: StagesChartP
     <section className={cx(s.chart)} aria-labelledby="factory-stages">
       <div className={cx(s.chartHead)}>
         <Text as="h2" strong id="factory-stages">
-          Time in the train per PR, by stage
+          Time in the merge train per PR, by stage
         </Text>
         <Legend series={SERIES} compare={previous !== undefined} />
       </div>
       <StackedColumns
-        label={`The average merged PR's time in each of the train's stages, per ${weekly ? "week" : "day"}.`}
+        label={`The average merged PR's time in each of the merge train's stages, per ${weekly ? "week" : "day"}.`}
         columns={columns}
         previous={previous}
         series={SERIES}

@@ -71,8 +71,8 @@ export type Stage = (typeof STAGES)[number];
 
 export const STAGE_LABEL: Record<Stage, string> = {
   review: "Review",
-  back: "Back with the writer",
-  queue: "In the train's line",
+  back: "Back with its author",
+  queue: "Waiting for the merge train",
   ci: "CI",
   merge: "Merge",
 };
@@ -80,9 +80,9 @@ export const STAGE_LABEL: Record<Stage, string> = {
 /** What each stage holds, for its hover. */
 export const STAGE_HINT: Record<Stage, string> = {
   review: "review, and the fixes its findings asked for",
-  back: "back with its writer, for a conflict or red CI",
-  queue: "waiting in the train's line, and its rebases",
-  ci: "the train's CI runs, red ones too",
+  back: "back with the agent that wrote it, for a conflict or failed CI",
+  queue: "waiting for the merge train, and updates to the latest changes",
+  ci: "the merge train's CI runs, failed ones too",
   merge: "the merge itself",
 };
 

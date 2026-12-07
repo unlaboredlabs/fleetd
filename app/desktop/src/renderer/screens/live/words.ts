@@ -93,7 +93,7 @@ export const describe = (lane: AgentLane, offline = false): Line => {
         case "writing":
           return { ...say("writing"), tone: "loud" };
         case "compacting":
-          return say("compacting context");
+          return say("tidying its notes to make room");
         case "retrying":
           return say(`retrying (${act.attempt} of ${act.of}): ${act.reason}`, "warning");
         case "starting":

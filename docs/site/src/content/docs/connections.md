@@ -3,7 +3,7 @@ title: Connections
 description: Connect Paper, Notion, Tailscale or any MCP server, so your bots' agents can use them.
 ---
 
-Connections gives your bots' agents other services to use: Paper, Notion, your tailnet, or any MCP server.
+Connections gives your bots' agents other services to use: Paper, Notion, your Tailscale network (tailnet), or any MCP server.
 
 Open it from the plain icon at the foot of the sidebar. On the phone: **Settings › Connections**.
 
@@ -122,7 +122,7 @@ To cut access off completely, also revoke the key where you created it.
 
 ## Where credentials are kept {#credentials}
 
-- **Keys**: sealed for each machine. Only the machine that runs the agent can read them.
-- **Sign-ins**: sealed by the workspace, which renews them. Agents reach the service through fleetd, never with the token
+- **Keys**: encrypted for each machine. Only the machine that runs the agent can read them.
+- **Sign-ins**: stored encrypted by the workspace, which renews them. Agents reach the service through fleetd, never with the token
   itself.
 - **Chats, transcripts and memory**: never. A call that holds something like a key is refused.

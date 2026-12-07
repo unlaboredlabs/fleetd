@@ -46,4 +46,4 @@ export const onTailnet = (url: string): boolean => {
 
 /** The line beside an endpoint on the tailnet while Tailscale isn't connected; null when none is needed. */
 export const tailnetLine = (url: string, connected: boolean): string | null =>
-  !connected && onTailnet(url) ? "This endpoint is on your tailnet. Hosted agents reach it once Tailscale is connected." : null;
+  !connected && onTailnet(url) ? "This address is on your Tailscale network. Agents on fleetd's computers reach it once Tailscale is connected." : null;

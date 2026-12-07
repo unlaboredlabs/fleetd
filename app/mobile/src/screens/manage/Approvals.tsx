@@ -62,7 +62,7 @@ export function Approvals({ navigation, route }: ChatInfoProps<"Approvals">) {
       {saved === undefined ? null : <Note>{FLOORS}</Note>}
 
       {view === undefined ? null : (
-        <ListSection header="Ran without asking" footer="Each action the checker let through, or YOLO ran, newest first, with why.">
+        <ListSection header="Ran without asking" footer="Each action the safety check let through, or that ran in YOLO mode, newest first, with the reason.">
           {view.log.length === 0
             ? [<ListRow key="none" title="Nothing yet" valueColor={t.secondary} />]
             : [

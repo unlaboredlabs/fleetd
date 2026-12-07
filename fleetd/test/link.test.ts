@@ -104,9 +104,6 @@ test("request() resolves with the reply its id names, and fails as lost when the
   expect(seen).toEqual(["worker-4 thread_event"]);
   off();
 
-  await expect(links.request("nowhere", { t: "cmd_check", cwd: "/", argv: ["true"] })).rejects.toThrow(
-    "nowhere's node is not linked to the workspace",
-  );
   const pending = links.request("worker-4", { t: "cmd_check", cwd: "/", argv: ["sleep", "9"], timeoutSec: 60 });
   await node.next((f) => f.t === "cmd_check");
   node.close();

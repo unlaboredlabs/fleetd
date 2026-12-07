@@ -23,7 +23,7 @@ const GEMINI: NodeSecret = {
   ready: (hub, m) => {
     if (!linked(hub, m)) throw offline(m);
     if (!nodeCan(hub, m, CAP_GEMINI_KEY)) {
-      throw new ToolError("invalid", `${m}'s node is too old to keep the team's Gemini key.`, `Update fleetd on ${m} and restart its node.`);
+      throw new ToolError("invalid", `fleetd on ${m} is too old to keep the team's Gemini key.`, `Update fleetd on ${m}, then try again.`);
     }
   },
 };
@@ -102,8 +102,8 @@ export async function testGeminiKey(hub: Hub, key: GeminiKey): Promise<ClaudeTes
   const machineId = on.find((m) => nodeCan(hub, m, CAP_GEMINI_KEY_TEST));
   if (machineId === undefined) {
     throw on.length === 0
-      ? new ToolError("machine_offline", "No machine holding the Gemini key is online to test it on.", "Start a node, then test again.")
-      : new ToolError("invalid", `${on[0]}'s node is too old to test the Gemini key.`, `Update fleetd on ${on[0]} and restart its node.`);
+      ? new ToolError("machine_offline", "No machine that has the Gemini key is online to test it.", "Bring one online, then test again.")
+      : new ToolError("invalid", `fleetd on ${on[0]} is too old to test the Gemini key.`, `Update fleetd on ${on[0]}, then try again.`);
   }
   const out = await sessionCall(hub, machineId, { op: "gemini_key_test" });
   const ok = out.ok === true;

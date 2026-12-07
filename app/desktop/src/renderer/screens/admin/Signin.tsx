@@ -171,7 +171,7 @@ function SigninBody({ state }: { state: SigninState }) {
         )}
         <SwitchRow
           title={verified.length === 0 ? "Join by email domain" : `People with ${atDomains(verified)} join automatically`}
-          hint="They join as members the first time they sign in, with no invite. Off: only people invited join."
+          hint="They join as members the first time they sign in, with no invite. When this is off, only invited people can join."
           line={verified.length === 0 ? "Needs a verified email domain." : undefined}
           checked={state.domainJoin}
           disabled={busy || (verified.length === 0 && !state.domainJoin)}

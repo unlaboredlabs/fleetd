@@ -104,7 +104,7 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
         gone
           ? `${machine} is no longer in this workspace, so no machine holds its files. This only forgets the bot, its chat and its settings in fleetd.`
           : deleting && project
-            ? `${deleteWords(project.title, machine, tilde(project.path)).message}${deleting.plain === false ? " The worktrees its agents worked in are removed; its branches and pull requests stay." : ""}`
+            ? `${deleteWords(project.title, machine, tilde(project.path)).message}${deleting.plain === false ? " The working copies its agents worked in are removed; its branches and pull requests stay." : ""}`
             : ""
       }
       footer={
@@ -123,7 +123,7 @@ export function RemoveProjectDialog({ project, onClose, onRemoved }: { project: 
           {deleting.unsaved.length > 0 ? (
             <div role="alert">
               <Text tone="warning">
-                {deleting.unsaved.length === 1 ? "This worktree has" : "These worktrees have"} uncommitted changes, which are lost:
+                {deleting.unsaved.length === 1 ? "This working copy has" : "These working copies have"} changes that were never committed, and they are lost:
               </Text>
               <ul>
                 {deleting.unsaved.map((w) => (

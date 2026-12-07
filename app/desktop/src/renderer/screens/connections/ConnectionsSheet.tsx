@@ -476,12 +476,12 @@ function CustomRow(props: { server: McpServer; bots: ReadonlyArray<Bot>; tests: 
             : signIn && server.enabled
             ? { text: "Off for bots until you sign in.", tone: "quiet" as const }
             : unreached
-            ? { text: "On your tailnet: connect Tailscale above to reach it.", tone: "warning" as const }
+            ? { text: "On your Tailscale network: connect Tailscale above so agents can reach it.", tone: "warning" as const }
             : null;
   const where = (
     <>
       {onTailnet ? (
-        <Tooltip content="On your tailnet: reached through Tailscale">
+        <Tooltip content="On your Tailscale network: agents reach it through Tailscale">
           <span className={c.via} aria-label="through Tailscale">
             <TailscaleMark />
           </span>
@@ -670,7 +670,7 @@ function Disconnect({ server, label, onClose }: { server: McpServer; label: stri
       open
       onOpenChange={(o) => !o && !busy && onClose()}
       title={`Disconnect ${label}?`}
-      description={team ? "Every bot's agents lose it now. Its sign-in or keys leave every machine." : "This bot's agents lose it now. Its keys leave the machine."}
+      description={team ? "Every bot's agents lose it now, and its sign-in and keys are removed from every machine." : "This bot's agents lose it now, and its keys are removed from the machine."}
       footer={
         <>
           <Button onClick={onClose} disabled={busy}>
@@ -713,7 +713,7 @@ function TailscaleOff({ state, tailnet, onClose }: { state: TailnetState; tailne
       open
       onOpenChange={(o) => !o && !busy && onClose()}
       title={state.status === "connected" ? "Disconnect Tailscale?" : "Stop connecting Tailscale?"}
-      description="Agents lose the tailnet at once, and so do the custom MCPs on it."
+      description="Agents lose your Tailscale network at once, and so do the custom MCP servers on it."
       footer={
         <>
           <Button onClick={onClose} disabled={busy}>

@@ -105,7 +105,7 @@ const TITLES = {
   download: (asset: string) => `download ${asset}`,
   check: "check it against the release's checksum",
   install: "put it in place",
-  join: "enroll the node and start its service",
+  join: "join the workspace and start fleetd in the background",
 } as const;
 
 const RELEASES = "https://github.com/unlaboredlabs/fleetd/releases/download";
@@ -173,7 +173,7 @@ export const thisComputer = async (fleetdDir: string, fingerprint?: string): Pro
 /** Why `here` is never joined from the app. */
 export const refusal = (here: ThisComputer): string | undefined =>
   here.kind === "hub"
-    ? "This computer runs the workspace, so the workspace sets up its node itself, with its own fleetd; nothing was changed here."
+    ? "This computer runs the workspace, and the workspace already lets agents work on it; nothing was changed here."
     : here.kind === "node"
       ? `This computer is already part of ${here.hub === "" ? "a workspace" : `the workspace at ${here.hub}`} as ${here.machineId}; nothing was changed.`
       : undefined;
@@ -306,7 +306,7 @@ export async function joinHere(ports: JoinPorts, machineId: string, report: (sta
   const [info, fingerprint] = await Promise.all([ports.call("hub_info", {}), ports.fingerprint()]);
   if (!info.ok) return fail(`Couldn't ask the workspace which computer it runs on: ${info.error.message} Try again once it answers.`);
   if (fingerprint !== undefined && str(info.output, "machineFingerprint") === fingerprint) {
-    return fail("This computer runs the workspace, so the workspace sets up its node itself, with its own fleetd; nothing was changed here.");
+    return fail("This computer runs the workspace, and the workspace already lets agents work on it; nothing was changed here.");
   }
   // Its bin/fleetd is what a hub or a node here runs: never replaced, and never enrolled a second time.
   const why = refusal(await thisComputer(ports.fleetdDir, fingerprint));
