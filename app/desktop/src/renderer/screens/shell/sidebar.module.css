@@ -540,7 +540,8 @@
   opacity: 0.6;
 }
 /* Over the rows going up too (z-index 1, above), wherever it is in the list: it lands whole. */
-.rows > [data-lifted] {
+.rows > [data-lifted],
+.rows > [data-carried] {
   z-index: 2;
   border-radius: var(--row-round);
 }
@@ -703,10 +704,6 @@
 }
 .sectionHint[data-folded] {
   rotate: -90deg;
-}
-/* Held by its label over another section: where it would go, at the label's end, where its ⋯ was. */
-.sectionHead > .into {
-  margin-left: auto;
 }
 /* A chat held over the section would join it: the label takes the rows' shade. */
 .sectionHead[data-taking] {
@@ -873,7 +870,7 @@
 .labelTools:has([data-state="open"]) {
   opacity: 1;
 }
-/* Held, the label's end says where it would go instead. */
+/* Held, the label is the section in the hand: no menu at its end. */
 .sectionSlot[data-lifted] > .labelTools {
   opacity: 0;
 }
