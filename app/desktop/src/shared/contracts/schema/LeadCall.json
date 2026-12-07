@@ -3827,7 +3827,7 @@
       "type": "object"
     },
     "SkillInstallCall": {
-      "description": "`skill_install`: a lead installs skills into its project, or for every project, from a source. Pinned to the\ncommit it fetched; the person updates it from Settings → Skills.",
+      "description": "`skill_install`: a lead installs skills into its project, or for every project, from a source. Pinned to the\ncommit it fetched; the person updates it in Settings › Bots › this bot › Agents, or for every bot in Settings › Workspace › Bot defaults › Agents.",
       "properties": {
         "scope": {
           "$ref": "defs.json#/$defs/SkillScope"

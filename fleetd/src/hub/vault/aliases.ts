@@ -20,6 +20,7 @@ import { deleteItem, saveItem, sinkItem } from "./items.ts";
 import { adopt } from "./migrate.ts";
 import { sinkHeld } from "./sink_delivery.ts";
 import { cardShown, notInVault, vaultCardId } from "./card_rules.ts";
+import { botSettingsPath } from "../../shared/settings_path.ts";
 
 const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
 
@@ -248,7 +249,7 @@ export function sealedCardFor(hub: Hub, r: ProjectRef, ref: string, requestId: s
   }
   const { personId, workstreamId } = vt.personFor(r, undefined);
   const row = vt.usable().find((x) => x.itemId === id);
-  if (!row || row.kind !== "card") throw new ToolError("forbidden", "The bot's card is gone from the team vault.", "Ask the person to pick a card again in the bot's Settings › Payments.");
+  if (!row || row.kind !== "card") throw new ToolError("forbidden", "The bot's card is gone from the team vault.", `Ask the person to pick a card again in ${botSettingsPath(undefined, "Payments")}.`);
   const box = hubStore(hub).machineGet(host)?.boxPubKey;
   if (!box) throw new ToolError("failed", `fleetd on ${host} can't take encrypted values yet.`, `Update fleetd on ${host}.`);
   const secret = vt.store.open(row);

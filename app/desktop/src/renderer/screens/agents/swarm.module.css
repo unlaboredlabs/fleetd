@@ -13,13 +13,17 @@
   position: relative;
   color: var(--text);
 }
+/* The ground: whole cells only (Swarm.tsx sizes it), so none is ever cut at an edge. */
 .field::before {
   content: "";
   position: absolute;
-  inset: 0;
+  top: 0;
+  bottom: 0;
+  left: var(--x0);
+  width: calc(var(--cols) * var(--unit) - 1px);
   background: currentColor;
   opacity: 0.06;
-  mask: var(--ground) var(--shift) 0 / var(--unit) var(--unit) repeat;
+  mask: var(--ground) 0 0 / var(--unit) var(--unit) repeat;
   pointer-events: none;
 }
 :root[data-theme="light"] .field::before {

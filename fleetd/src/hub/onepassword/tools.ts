@@ -13,6 +13,7 @@ import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { spread } from "../claude_accounts/spread.ts";
 import { CAP_ONEPASSWORD, CAP_ONEPASSWORD_CARDS, forget, forgetPerson, putToken, token } from "./index.ts";
+import { botSettingsPath } from "../../shared/settings_path.ts";
 
 /**
  * `onepassword_test` (onepassword/mod.rs `test`): lists the vaults the caller's own token reads, on a machine holding
@@ -126,7 +127,7 @@ export function register(tools: Registry): void {
         throw new ToolError(
           "invalid",
           "A bot pays only with a 1Password token of its own: your own token's cards can't fill at its checkout.",
-          "Add OP_SERVICE_ACCOUNT_TOKEN as a secret in the bot's Settings › Environment variables, then pick a card.",
+          `Add OP_SERVICE_ACCOUNT_TOKEN as a secret in ${botSettingsPath(undefined, "Environment variables")}, then pick a card.`,
         );
       }
       nodeReady(hub, project.machineId);

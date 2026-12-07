@@ -1062,7 +1062,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Install skills (SKILL.md workflows) for this bot from a skills.sh source (owner/repo, owner/repo@skill, a GitHub URL), pinned to the commit fetched; the human updates it in the bot's Settings › Agents. Agents list them as fleetd:<name>. The chat shows what it installed.",
+   "description": "Install skills (SKILL.md workflows) for this bot from a skills.sh source (owner/repo, owner/repo@skill, a GitHub URL), pinned to the commit fetched; the human updates it in Settings › Bots › this bot › Agents. Agents list them as fleetd:<name>. The chat shows what it installed.",
    "inputSchema": {
     "properties": {
      "scope": {

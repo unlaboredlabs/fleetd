@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectRef, ProjectSummary } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type DataLayer, type HubApi } from "../../src/data/queries";
-import { DataProvider, useDataLayer } from "../../src/data/react";
+import { DataProvider, hubKey, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { useSidebarProjects } from "./data";
 import { Sidebar } from "./Sidebar";
@@ -55,6 +55,8 @@ let heldReads: (() => void)[];
 /** Why the hub can't say what your pins are, if it can't. */
 let unread: { code: string; message: string } | undefined;
 let seq: number;
+/** The hub's API the layer talks to. */
+let api: HubApi;
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -67,7 +69,7 @@ beforeEach(() => {
   holdReads = false;
   heldReads = [];
   seq = 10;
-  const hub: HubApi = {
+  api = {
     call: (tool, input) => {
       // A row pressed reads its chat ahead (screens/chat/prefetch.ts): an empty chat, as a hub answers one.
       if (tool === "chat_history") {
@@ -98,7 +100,7 @@ beforeEach(() => {
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
-  layer = createDataLayer(hub);
+  layer = createDataLayer(api);
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -182,13 +184,13 @@ describe("quick moves in a row", () => {
   });
 });
 
-/** The sidebar itself, its rows from the data layer as the frame gives them. */
+/** The sidebar itself, its rows from the data layer as the frame gives them: keyed by hub, as Shell's placedRow keys them. */
 function Bar() {
   const rows = useSidebarProjects(null);
   const { hub } = useDataLayer();
   return (
     <Sidebar
-      projects={rows?.map((p) => ({ ...p, hub }))}
+      projects={rows?.map((p) => ({ ...p, key: hubKey(hub, p.key), hub }))}
       screen={{ id: "home", at: hub }}
       jumpHints={false}
       factory={false}
@@ -197,37 +199,37 @@ function Bar() {
   );
 }
 
+const mountBar = async () => {
+  act(() =>
+    root.render(
+      <UiProvider>
+        <DataProvider layer={layer}>
+          <Bar />
+        </DataProvider>
+      </UiProvider>,
+    ),
+  );
+  act(() => {
+    listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1 } });
+    listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [project("a"), project("b"), project("c"), project("d")] } });
+  });
+  await settle();
+};
+const pinned = () => [...host.querySelectorAll("[class*=pinTitle]")].map((p) => p.textContent);
+/** A row's menu, opened, and the item chosen. */
+const choose = async (title: string, item: string) => {
+  const row = [...host.querySelectorAll<HTMLElement>("[data-reorder-row] > button")].find((b) => b.querySelector("[class*=name], [class*=pinTitle]")?.textContent === title);
+  if (row === undefined) throw new Error(`no chat ${title}`);
+  act(() => void row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+  const found = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find((i) => i.textContent === item);
+  if (found === undefined) throw new Error(`no ${item} for ${title}`);
+  act(() => found.click());
+  await settle();
+};
+
 describe("a pin made before the hub has said what your pins are", () => {
   /** The pins last read on this computer, shown until the hub answers. */
   const keptFromBefore = (...ids: string[]) => window.localStorage.setItem("fleetd.sidebarPins", JSON.stringify({ [layer.hub]: ids.map((id) => `devbox/${id}`) }));
-  const mountBar = async () => {
-    act(() =>
-      root.render(
-        <UiProvider>
-          <DataProvider layer={layer}>
-            <Bar />
-          </DataProvider>
-        </UiProvider>,
-      ),
-    );
-    act(() => {
-      listener({ t: "state", state: { phase: "live", hub: "devbox:4710", protocol: 1 } });
-      listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [project("a"), project("b"), project("c"), project("d")] } });
-    });
-    await settle();
-  };
-  const pinned = () => [...host.querySelectorAll("[class*=pinTitle]")].map((p) => p.textContent);
-  /** A row's menu, opened, and the item chosen. */
-  const choose = async (title: string, item: string) => {
-    const row = [...host.querySelectorAll<HTMLElement>("[data-reorder-row] > button")].find((b) => b.querySelector("[class*=name], [class*=pinTitle]")?.textContent === title);
-    if (row === undefined) throw new Error(`no chat ${title}`);
-    act(() => void row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
-    const found = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find((i) => i.textContent === item);
-    if (found === undefined) throw new Error(`no ${item} for ${title}`);
-    act(() => found.click());
-    await settle();
-  };
-
   it("waits for the hub's list and is made to it, so a chat pinned on another device stays", async () => {
     keptFromBefore("a");
     // b was pinned on your phone since.
@@ -270,5 +272,42 @@ describe("a pin made before the hub has said what your pins are", () => {
     unread = undefined;
     await choose("c", "Pin to top");
     expect(sets.map((s) => s.order)).toEqual([refs("a", "b", "c")]);
+  });
+});
+
+describe.each([
+  ["the first hub", undefined],
+  ["another hub", "work"],
+])("pins from a row's menu on %s", (_name, id) => {
+  // Another hub's rows are keyed with its id ahead (hubKey), the hub's list by project: the two must still meet.
+  beforeEach(() => {
+    if (id !== undefined) layer = createDataLayer(api, Date.now, id);
+  });
+  /** Lands the set on its way and reads the hub's list again, as its own event has the layer do. */
+  const landed = async () => {
+    act(() => sets.at(-1)?.land());
+    await settle();
+    await announced();
+  };
+
+  it("pins a second chat beside the first, both kept", async () => {
+    stored = refs("a");
+    await mountBar();
+    expect(pinned()).toEqual(["a"]);
+    await choose("b", "Pin to top");
+    expect(sets.map((s) => s.order)).toEqual([refs("a", "b")]);
+    await landed();
+    expect(pinned()).toEqual(["a", "b"]);
+  });
+
+  it("unpins a pinned chat, which goes back to the list", async () => {
+    stored = refs("a", "b");
+    await mountBar();
+    expect(pinned()).toEqual(["a", "b"]);
+    await choose("a", "Unpin");
+    expect(sets.map((s) => s.order)).toEqual([refs("b")]);
+    await landed();
+    expect(pinned()).toEqual(["b"]);
+    expect([...host.querySelectorAll("[data-reorder-row] [class*=name]")].map((n) => n.textContent)).toContain("a");
   });
 });
