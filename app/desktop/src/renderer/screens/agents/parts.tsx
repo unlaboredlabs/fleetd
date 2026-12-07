@@ -2,8 +2,10 @@
 // is. Kept here until another screen wants them.
 import type { AgentRole, AgentRow } from "../../../shared/contracts";
 import { phaseOf } from "../../../shared/glyph";
-import { cx, ROLE_WORD, roleTint, StateGlyph, Truncate, type GlyphState } from "../../ui";
+import { ContextMenuCopy, ContextMenuItem, cx, ROLE_WORD, roleTint, StateGlyph, Truncate, type GlyphState } from "../../ui";
 import { MiddleCut } from "../live/parts";
+import { steerNext } from "../live/Steer";
+import { isFinal } from "../live/words";
 import { agentState, STATE_WORD, workPlace } from "./model";
 import s from "./agents.module.css";
 
@@ -54,5 +56,31 @@ export function WorkPlaceTag({ row }: { row: Pick<AgentRow, "pr" | "branch"> }) 
         {place.state === undefined ? place.text : `${place.text} · ${place.state}`}
       </Truncate>
     </span>
+  );
+}
+
+/**
+ * An agent's right-click menu, its row's and its mark's: open it, open it to steer while it runs (once it has
+ * started), or copy its branch.
+ */
+export function AgentMenu({ row, href }: { row: AgentRow; href: string }) {
+  const { taskId, branch } = row;
+  return (
+    <>
+      <ContextMenuItem onSelect={() => (window.location.hash = href)}>Open</ContextMenuItem>
+      {/* Only when its view shows a steer box (AgentWork's, once it has a thread): with none, the box's focus would
+          wait for one and take the cursor whenever it showed. */}
+      {taskId !== undefined && row.workstreamId !== undefined && row.threadRef !== undefined && !isFinal(row.status) ? (
+        <ContextMenuItem
+          onSelect={() => {
+            steerNext(taskId);
+            window.location.hash = href;
+          }}
+        >
+          Steer
+        </ContextMenuItem>
+      ) : null}
+      {branch !== undefined ? <ContextMenuCopy text={branch}>Copy branch</ContextMenuCopy> : null}
+    </>
   );
 }

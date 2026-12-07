@@ -1,0 +1,73 @@
+/* Swarm.tsx: the Agents list in compact mode, one field of marks. The field is a lattice of big cells (its --unit apart,
+   a 1 px gap between) across the list, its ghost drawn faintly as the ground, and each mark lights a square of it
+   (swarmLayout.ts places them on it): the swarm reads as one surface of pixels with the agents lit in it. No card,
+   no box, no line. */
+.field {
+  position: relative;
+  color: var(--text);
+}
+.field::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  opacity: 0.06;
+  mask: var(--ground) var(--shift) 0 / var(--unit) var(--unit) repeat;
+  pointer-events: none;
+}
+:root[data-theme="light"] .field::before {
+  opacity: 0.08;
+}
+.tile {
+  position: absolute;
+  display: block;
+  border-radius: var(--radius-xs);
+  color: inherit;
+  text-decoration: none;
+  outline-offset: calc(var(--unit) / 2);
+  transition:
+    background-color var(--dur-quick) var(--ease-snap),
+    box-shadow var(--dur-quick) var(--ease-snap);
+}
+.tile > span {
+  display: grid;
+}
+/* Pointed at: the square round its cells shows, half the gap out. */
+.tile:hover {
+  background: var(--hover);
+  box-shadow: 0 0 0 calc(var(--unit) / 2 - 1px) var(--hover);
+}
+.tile:active {
+  background: var(--selected);
+  box-shadow: 0 0 0 calc(var(--unit) / 2 - 1px) var(--selected);
+}
+.tile:focus-visible {
+  outline: 2px solid var(--focus);
+}
+
+/* Just arrived in the field (ui/lib/arrival): fades in, once. */
+.arrive {
+  animation: markIn var(--dur-row-in) var(--ease-snap) backwards;
+}
+@keyframes markIn {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The hover: the title in the tooltip's own colour, what it does a step back under it. */
+.tip {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tipTitle {
+  font-weight: var(--weight-medium);
+}
+.tipLine {
+  opacity: 0.72;
+}
+.tipWarning,
+.tipDanger {
+  opacity: 1;
+}

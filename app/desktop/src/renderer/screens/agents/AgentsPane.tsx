@@ -7,15 +7,14 @@
 // under their names). The rows come from the data layer (agents_list, browser_sessions and work_list, refetched on
 // events, merged with the live feed) and the orders' titles from the board, so nothing here polls.
 import { LayoutGrid } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, type ComponentProps } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { useData, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { selectLiveAgents, selectNotLive, selectProjects, type LiveAgent } from "../../src/data/selectors";
-import { Button, ContextMenu, ContextMenuCopy, ContextMenuItem, Dot, IdChip, ROLE_WORD, Text, Tooltip, Truncate, VirtualList, cx, useArrivals, useArrived, useLeavers } from "../../ui";
+import { Button, ContextMenu, Dot, IdChip, ROLE_WORD, Text, Tooltip, Truncate, VirtualList, cx, useArrivals, useArrived, useLeavers } from "../../ui";
 import { ActivityLine, useSteadyLine } from "../live/parts";
-import { steerNext } from "../live/Steer";
-import { describe, isFinal, onOfflineMachine } from "../live/words";
+import { describe, onOfflineMachine } from "../live/words";
 import { useNow } from "../live/clock";
 import { FoldLine, GroupLabel, ListNote, PanelEmpty, useFold } from "../panel/folds";
 import { FEATURE, useScreenWaits, useSessions } from "../sessions/hub";
@@ -27,7 +26,9 @@ import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
 import { AgentWork } from "./AgentWork";
 import { isOrderId, OrderView } from "./OrderView";
 import { agentDetail, alsoOnRepo, nextExpiry, otherProjects, projectGroups, type ElsewhereRow, type GroupLine, type OrderTitle } from "./model";
-import { StateDot } from "./parts";
+import { useCompact } from "./compact";
+import { AgentMenu, StateDot } from "./parts";
+import { SwarmField, toSwarm, type SwarmChunk } from "./Swarm";
 import s from "./agents.module.css";
 
 const ALL = {} as const;
@@ -44,6 +45,7 @@ interface Fold {
 type Item =
   | GroupLine
   | LiveAgent
+  | { readonly chunk: SwarmChunk }
   | Fold
   | { readonly row: ElsewhereRow; readonly other: true }
   | { readonly note: string }
@@ -53,6 +55,7 @@ type Item =
 
 const keyOf = (item: Item): string => {
   if ("fold" in item) return `fold:${item.fold}`;
+  if ("chunk" in item) return item.chunk.swarm;
   if ("other" in item) return `elsewhere:${item.row.id}`;
   if ("note" in item) return "note";
   if ("screens" in item) return "screens";
@@ -129,11 +132,15 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
   const [othersOpen, toggleOthers] = useFold(`agents:${project}:projects`);
   const [recentOpen, toggleRecent] = useFold(`agents:${project}:recent`);
   const toggles = { repo: toggleRepo, projects: toggleOthers, recent: toggleRecent };
+  // Compact mode (Settings › General): the agents as one swarm of marks, with no break between orders.
+  const compact = useCompact();
+  const [stop, setStop] = useState<string>();
   const opened = { repo: repoOpen, projects: othersOpen, recent: recentOpen };
 
   const items = useMemo((): readonly Item[] | undefined => {
     if (agents === undefined) return undefined;
-    const out: Item[] = [...agents];
+    const fields = (list: readonly (GroupLine | LiveAgent)[], key: string): readonly Item[] => (compact ? toSwarm(list, key).map((chunk) => ({ chunk })) : list);
+    const out: Item[] = [...fields(agents, "mine")];
     if (screensOn) {
       const live = groups.filter((g) => g.group !== "recent").flatMap((g) => g.sessions);
       const recent = groups.find((g) => g.group === "recent")?.sessions ?? [];
@@ -144,10 +151,13 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
       out.push({ fold: "repo", label: "Also on this repo", count: repo.rows.length }, ...(repoOpen ? repo.rows.map((row) => ({ row, other: true as const })) : []));
     }
     const theirs = others.filter((a) => !isLine(a)).length;
-    if (theirs > 0) out.push({ fold: "projects", label: "Other bots", count: theirs }, ...(othersOpen ? others : []));
+    if (theirs > 0) out.push({ fold: "projects", label: "Other bots", count: theirs }, ...(othersOpen ? fields(others, "others") : []));
     // Nothing of its own at work, with something under it: one quiet line where its agents would be.
     return agents.length === 0 && out.length > 0 ? [{ note: "No agents are working." }, ...out] : out;
-  }, [agents, screensOn, groups, waits, recentOpen, repo, repoOpen, others, othersOpen]);
+  }, [agents, compact, screensOn, groups, waits, recentOpen, repo, repoOpen, others, othersOpen]);
+  // The field's one Tab stop: the mark last focused while it is still there, else the first.
+  const marks = useMemo(() => (items ?? []).flatMap((x) => ("chunk" in x ? x.chunk.agents.map((a) => a.id) : [])), [items]);
+  const tabStop = stop !== undefined && marks.includes(stop) ? stop : marks[0];
   // Folding is a new view, not rows leaving: its rows go at once, with no fade.
   const shown = useLeavers(items, keyOf, `${project}:${String(repoOpen)}:${String(othersOpen)}:${String(recentOpen)}`);
   // Rows that join the list later enter once; those it opened with, or scrolled to, don't.
@@ -164,7 +174,7 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
   }, [there]);
 
   return (
-    <div className={s.pane} data-screen={at === "screens" ? "sessions" : "agents"}>
+    <div className={s.pane} data-screen={at === "screens" ? "sessions" : "agents"} data-swarm-root="">
       {notLive ? (
         <span className={s.liveness} role="status">
           <Dot color="var(--warning)" />
@@ -197,7 +207,9 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
             virtualizerRef={list}
             renderItem={({ item: a, leaving }) => {
               const row =
-                "fold" in a ? (
+                "chunk" in a ? (
+                  <SwarmField chunk={a.chunk} fill={a.chunk.swarm === "swarm:mine"} stop={tabStop} onStop={setStop} />
+                ) : "fold" in a ? (
                   <FoldLine label={a.label} count={a.count} open={opened[a.fold]} onToggle={toggles[a.fold]} />
                 ) : "other" in a ? (
                   <ElsewhereRowView row={a.row} />
@@ -291,27 +303,8 @@ function ElsewhereRowView({ row }: { row: ElsewhereRow }) {
 export const AgentRowLink = memo(function AgentRowLink({ agent }: { agent: LiveAgent }) {
   const { row } = agent;
   const href = toHash(panelRoute(row.projectRef, { tab: "agents", agent: row.laneId }));
-  const { taskId, branch } = row;
-  const menu = () => (
-    <>
-      <ContextMenuItem onSelect={() => (window.location.hash = href)}>Open</ContextMenuItem>
-      {/* Only when its view shows a steer box (AgentWork's, once it has a thread): with none, the box's focus would
-          wait for one and take the cursor whenever it showed. */}
-      {taskId !== undefined && row.workstreamId !== undefined && row.threadRef !== undefined && !isFinal(row.status) ? (
-        <ContextMenuItem
-          onSelect={() => {
-            steerNext(taskId);
-            window.location.hash = href;
-          }}
-        >
-          Steer
-        </ContextMenuItem>
-      ) : null}
-      {branch !== undefined ? <ContextMenuCopy text={branch}>Copy branch</ContextMenuCopy> : null}
-    </>
-  );
   return (
-    <ContextMenu menu={menu}>
+    <ContextMenu menu={() => <AgentMenu row={row} href={href} />}>
       <AgentRow agent={agent} href={href} />
     </ContextMenu>
   );

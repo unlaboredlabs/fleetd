@@ -1,13 +1,15 @@
-// Settings › You › General: your name (Name.tsx), Appearance (and on the Mac the see-through sidebar) and time in the
-// app, then Notifications (Notifications.tsx) and Version: the one status of updates (updates/model.ts), with this
-// app's own update when it has one. Updating the hub and its machines is its owners' and admins'; a member reads where
-// things stand. Last, About: fleetd's privacy policy, terms and support, each opened in the browser (shared/legal.ts).
+// Settings › You › General: your name (Name.tsx), Appearance (and on the Mac the see-through sidebar), Compact mode
+// (agents/compact.ts) and time in the app, then Notifications (Notifications.tsx) and Version: the one status of
+// updates (updates/model.ts), with this app's own update when it has one. Updating the hub and its machines is its
+// owners' and admins'; a member reads where things stand. Last, About: fleetd's privacy policy, terms and support,
+// each opened in the browser (shared/legal.ts).
 import { useEffect, useState } from "react";
 import { LEGAL_PAGES } from "../../../shared/legal";
 import { knownVersion, versionLabel } from "../../../shared/updates";
 import { useData, useHasData } from "../../src/data/react";
 import { canSeeThrough, Segmented, Text, THEME_MODES, useSeeThrough, useTheme } from "../../ui";
 import { useServes } from "../admin/role";
+import { setCompact, useCompact } from "../agents/compact";
 import { useUpdateStatus } from "../updates/hooks";
 import { UpdateStatus } from "../updates/UpdateStatus";
 import { YourName } from "./Name";
@@ -31,6 +33,7 @@ export function General() {
           />
           {/* Only where the sidebar can be see-through: the Mac desktop app. */}
           {canSeeThrough() ? <SeeThroughSetting /> : null}
+          <CompactSetting />
           {/* App presence is the desktop app's: main reads the OS's idle time. */}
           {onWeb() ? null : <PresenceSetting />}
         </SettingsSection>
@@ -112,6 +115,20 @@ function SeeThroughSetting() {
   // Search finds it by Appearance's words ("see-through sidebar"), and lands beside it: an option of its own would show
   // on the web too.
   return <SwitchRow title="See-through sidebar" checked={on} onCheckedChange={setOn} />;
+}
+
+/** Compact mode (agents/compact.ts): the Agents panel as a swarm of marks, kept on this device and applied at once. */
+function CompactSetting() {
+  const on = useCompact();
+  return (
+    <SwitchRow
+      reveal="general.compact"
+      title="Compact mode"
+      hint="The Agents panel shows each agent as a small moving mark, its state in the mark's shape. Point at one for its title."
+      checked={on}
+      onCheckedChange={setCompact}
+    />
+  );
 }
 
 /** App presence (main/presence.ts): main reads and keeps the switch, so it holds before any window loads. */
