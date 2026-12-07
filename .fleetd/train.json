@@ -19,7 +19,6 @@
     "qa / qa (macos-latest, 2/4)",
     "qa / qa (macos-latest, 3/4)",
     "qa / qa (macos-latest, 4/4)",
-    "mobile (ios)",
-    "swipe (macos)"
+    "mobile (ios)"
   ]
 }

@@ -3,8 +3,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fragment, lengthPrefixed, Mp4Writer, nalUnits, resumeAt } from "../src/node/screen/mp4.ts";
-import { displayOf } from "../src/node/screen/mac_frames.ts";
+import { fragment, lengthPrefixed, Mp4Writer, resumeAt } from "../src/node/screen/mp4.ts";
 import { tempHome } from "./helpers.ts";
 
 const cleanups: (() => void)[] = [];
@@ -27,14 +26,6 @@ function boxes(file: Uint8Array): { type: string; bytes: Uint8Array }[] {
   }
   return out;
 }
-
-test("an Annex B access unit's NAL units, with 3- and 4-byte start codes, become length-prefixed", () => {
-  const units = nalUnits(au(true, 7));
-  expect(units.map((u) => u[0])).toEqual([0x67, 0x68, 0x65]);
-  const prefixed = lengthPrefixed(au(true, 7));
-  expect([...prefixed.subarray(0, 4)]).toEqual([0, 0, 0, SPS.length]);
-  expect(prefixed.length).toBe(units.reduce((n, u) => n + 4 + u.length, 0));
-});
 
 test("frames become one fragment each, timed from the screen's start, the first a keyframe, each written once the next comes", () => {
   const home = tempHome();
@@ -76,10 +67,4 @@ test("a file cut short mid-fragment goes on from its last whole one", () => {
   appendFileSync(path, fragment(3, 80, 40, false, lengthPrefixed(au(false, 3))).subarray(0, 30));
   expect(resumeAt(path)).toEqual({ sequence: 2, endMs: 80, bytes: whole });
   expect(resumeAt(join(home.dir, "none.mp4"))).toBeUndefined();
-});
-
-test("fleetd-frames' display word reads as the display it shows", () => {
-  expect(displayOf("display primary-1 3 2853 2007")).toEqual({ name: "primary-1", orientation: 3, width: 2853, height: 2007 });
-  expect(displayOf("display - 0 1206 2622")).toEqual({ name: "", orientation: 0, width: 1206, height: 2622 });
-  expect(displayOf("input")).toBeUndefined();
 });

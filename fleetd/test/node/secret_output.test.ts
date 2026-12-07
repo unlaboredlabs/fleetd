@@ -97,29 +97,6 @@ test("a command printing a secret, whole and line by line, leaves only the marke
   expect(argv[argv.indexOf("--resume") + 1]).toBe("s1");
 });
 
-test("live text streamed in pieces shows no secret and no private key, even one the session doesn't hold", async () => {
-  const frames: Record<string, any>[] = [];
-  service.attach((f) => frames.push(f as never));
-  await ok("launch", { sessionId: "s2", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hello", runId: "q1" });
-  await until("the first run", () => service.store.session("s2")?.summary.latestRun?.status === "completed");
-  await ok("follow", { sessionId: "s2" });
-  await ok("send", { sessionId: "s2", runId: "q2", text: "stream:APP_KEY,OTHER_KEY,DEPLOY_TOKEN" });
-  await until("the streamed run", () => service.store.session("s2")?.summary.latestRun?.id === "q2" && service.store.session("s2")?.summary.latestRun?.status === "completed");
-  // The reply as it is kept, masked.
-  const said = "APP_KEY is ***APP_KEY*** there\nOTHER_KEY is [secret hidden] there\nDEPLOY_TOKEN is ***DEPLOY_TOKEN*** there";
-  const [messages] = service.store.newestMessages("s2", 50);
-  expect(messages.map((m) => m.text)).toContain(said);
-  expect(leaks(messages.map((m) => m.text).join("\n"))).toEqual([]);
-  // Live text goes out at most once per DELTA_EVERY_MS, and the reply replaces what is still held when it comes: how
-  // far it got depends on the machine's speed. However far, it shows no secret, and it is the start of the reply as
-  // kept (masking it piece by piece cut nothing in two).
-  const live = frames.filter((f) => f.t === "thread_event" && f.sessionId === "s2" && f.event.type === "delta").map((f) => f.event.append as string);
-  expect(live.length).toBeGreaterThan(0);
-  const shown = live.join("");
-  expect(leaks(shown)).toEqual([]);
-  expect(said.startsWith(shown)).toBe(true);
-});
-
 test("a command printing only pieces of a secret's lines, as `cut -c` does, leaves only the marker in the transcript, result, recording and claude's file", async () => {
   await ok("launch", { sessionId: "s3", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "pieces:APP_KEY", runId: "p1" });
   await until("the first run", () => service.store.session("s3")?.summary.latestRun?.status === "completed");

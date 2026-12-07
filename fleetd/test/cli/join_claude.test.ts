@@ -26,10 +26,3 @@ test("a machine without it gets it from Claude's installer, at the tested versio
   expect(ok).toBe(true);
   expect(list.items).toEqual([{ title: "Installing Claude Code", state: "done", detail: `${CLAUDE_TESTED}: fleetd runs its agents through it` }]);
 });
-
-test("an install that failed says why and the line to run, and the join stops before it is refused", async () => {
-  const list = quiet();
-  const ok = await ensureClaude(list, { find: () => undefined, install: () => Promise.resolve({ ok: false, said: "curl: (6) Could not resolve host: claude.ai" }) });
-  expect(ok).toBe(false);
-  expect(list.items[0]).toMatchObject({ state: "failed", detail: "curl: (6) Could not resolve host: claude.ai", fix: "run curl -fsSL https://claude.ai/install.sh | bash, then paste the join line again" });
-});

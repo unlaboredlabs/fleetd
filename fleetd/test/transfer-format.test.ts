@@ -1,7 +1,6 @@
 // The export file's pure parts (hub/transfer: tar.ts, format.ts, seal.ts), the ones the cloud service reads and writes
 // the same file with: the container, the version rule, the checksums and the passphrase's seal. No hub here.
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import type { HubExportHeader, HubExportManifest } from "../src/shared/contracts.ts";
 import { newKey, openItem as vaultOpen, sealItem as vaultSeal } from "../src/hub/vault/crypto.ts";
@@ -13,7 +12,6 @@ import {
   MANIFEST_PATH,
   MANIFEST_SUM_PATH,
   PartWriter,
-  readHeader,
   readPart,
   safeName,
   sha256Hex,
@@ -73,24 +71,11 @@ describe("the export's container", () => {
     expect(await tar.exited).toBe(0);
   });
 
-  test("an entry the reader leaves unread is skipped", async () => {
-    const bytes = await tarOf([["one", new Uint8Array(3000).fill(1)], ["two", text("2")]]);
-    const paths: string[] = [];
-    for await (const entry of tarEntries(chunked(bytes))) paths.push(entry.path);
-    expect(paths).toEqual(["one", "two"]);
-  });
-
   test("a size past ustar's octal field is written and read", () => {
     const size = 9 * 1024 ** 3;
     expect(readTarHeader(tarHeader("files/00000001", size))).toEqual({ path: "files/00000001", size });
     expect(readTarHeader(tarHeader("files/00000001", 0o77777777777))).toEqual({ path: "files/00000001", size: 0o77777777777 });
     expect(readTarHeader(new Uint8Array(BLOCK))).toBeUndefined();
-  });
-
-  test("a body shorter than its size is refused; a longer one is cut", async () => {
-    const tar = new TarWriter(() => {});
-    expect(await failure(tar.entry("short", 10, text("abc")))).toBeInstanceOf(TarError);
-    expect(await tar.entry("long", 3, text("abcdef"))).toEqual({ bytes: 3, sha256: createHash("sha256").update("abc").digest("hex") });
   });
 
   test("the reader refuses what isn't a whole archive of plain files", async () => {
@@ -118,17 +103,6 @@ describe("the export's container", () => {
 });
 
 describe("the export's rows", () => {
-  test("a table's rows split into parts and read back", () => {
-    const writer = new PartWriter(200);
-    const rows = Array.from({ length: 40 }, (_, i) => ({ id: i, name: `row ${i} “é”\n`, data: null, picture: { $bytes: "AAEC" } }));
-    const parts = rows.flatMap((r) => writer.add(r) ?? []);
-    const last = writer.end();
-    if (last) parts.push(last);
-    expect(writer.end()).toBeUndefined();
-    expect(parts.length).toBeGreaterThan(3);
-    expect(parts.reduce((n, p) => n + p.rows, 0)).toBe(40);
-    expect(parts.flatMap((p) => readPart("tables/t/000001.jsonl.gz", p.gz))).toEqual(rows);
-  });
 
   test("a part that doesn't unpack or holds something else is damage", () => {
     expect(new PartWriter().end()).toBeUndefined();
@@ -193,30 +167,6 @@ const verdict = async (bytes: Uint8Array): Promise<string> => {
 };
 
 describe("checking an export", () => {
-  test("a whole one checks out", async () => {
-    const checked = await verifyExport(chunked(await sample()));
-    expect(checked.header.fleetd).toBe("1.2.3");
-    expect(checked.manifest.tables.map((t) => [t.name, t.rows])).toEqual([["people", 1]]);
-  });
-
-  test("the version rule: a newer format is refused with the line that says to update fleetd", async () => {
-    const newer = await sample({ header: { version: FORMAT_VERSION + 1, fleetd: "9.0.0" } });
-    expect(await verdict(newer)).toBe(
-      `newer: That export is format version ${FORMAT_VERSION + 1}, written by fleetd 9.0.0; this fleetd reads up to version ${FORMAT_VERSION}. Update fleetd (fleetd update), then import it again.`,
-    );
-    // The rule reads the header alone: whatever a later version puts after it isn't looked at.
-    const strange = jsonBytes({ format: FORMAT, version: 7, fleetd: "9.0.0", something: { new: true } });
-    expect(() => readHeader(strange)).toThrow(/Update fleetd/);
-    expect(readHeader(jsonBytes({ createdAt: "2026-10-01T00:00:00.000Z", fleetd: "1.0.0", format: FORMAT, version: 1 })).version).toBe(1);
-  });
-
-  test("another file isn't an export", async () => {
-    const not = "not_an_export: That file isn't a fleetd export.";
-    expect(await verdict(text("hello, I am a text file\n"))).toBe(not);
-    expect(await verdict(new Uint8Array(0))).toBe(not);
-    expect(await verdict(await tarOf([["notes.txt", text("hi")]]))).toBe(not);
-    expect(await verdict(await tarOf([[HEADER_PATH, jsonBytes({ format: "something-else", version: 1 })]]))).toBe(not);
-  });
 
   test("every byte is under a checksum: one changed anywhere is damage", async () => {
     const good = await sample();

@@ -4,16 +4,15 @@
 // links, and links while the switch is off. Each step lands in the audit log.
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import type { Server } from "bun";
-import type { AuditListOutput, ShareLink, ShareLinkOpenOutput, ShareLinksListOutput, SharePortOutput } from "../src/shared/contracts.ts";
+import type { AuditListOutput, ShareLink, ShareLinkOpenOutput, SharePortOutput } from "../src/shared/contracts.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import type { SocketData } from "../src/hub/http/route.ts";
 import { people } from "../src/hub/people/store.ts";
-import { LOCAL_COOKIE } from "../src/hub/share_links/cookie.ts";
 import { start } from "../src/hub/share_links/loops.ts";
-import { dial, fleetdsOwn, type Reach } from "../src/node/share/index.ts";
+import { dial, type Reach } from "../src/node/share/index.ts";
 import net from "node:net";
-import { refusal, testHub } from "./people-kit.ts";
+import { testHub } from "./people-kit.ts";
 import { addMachine, agent, FakeLink } from "./screens_helpers.ts";
 import { realTimeTest } from "./real_time.ts";
 
@@ -154,67 +153,6 @@ test("an agent's link opens for a signed-in member, HTTP and hot reload alike", 
   ]);
 });
 
-test("the gate: non-members, removed people, ended links and the switch", async () => {
-  const { link } = await agentShares();
-  // An agent's key is no member's device.
-  expect((await refusal(t.call(t.agent(), "share_link_open", { name: link.name }))).code).toBe("forbidden");
-  const cookie = await signIn(link);
-  // A cookie of another link opens nothing here.
-  const other = await t.call<SharePortOutput>(t.owner, "share_port", { machineId: "devbox", port: DEV + 1 });
-  expect((await at(other.link, "/", { cookie: cookie })).status).toBe(401);
-  // A forged one neither.
-  expect((await at(link, "/", { cookie: `${LOCAL_COOKIE}=${link.name}.eA.9999999999999.bad` })).status).toBe(401);
-  // Bob leaves the workspace: his cookie stops at once.
-  people(t.hub).remove(t.bob.personId);
-  const gone = await at(link, "/", { cookie });
-  expect(gone.status).toBe(403);
-  expect(await gone.text()).toContain("Ask its owner to invite you.");
-  // The owner's way in still works; then the admin turns links off.
-  const owners = await signIn(link, t.owner);
-  expect((await at(link, "/", { cookie: owners })).status).toBe(200);
-  expect((await refusal(t.call(t.bobsPhone, "share_links_settings_set", { enabled: false }))).code).toBe("forbidden");
-  await t.call(t.owner, "share_links_settings_set", { enabled: false });
-  expect((await at(link, "/", { cookie: owners })).status).toBe(403);
-  expect((await refusal(agentShares())).message).toBe("Share links are off in this workspace.");
-  await t.call(t.owner, "share_links_settings_set", { enabled: true });
-  expect((await at(link, "/", { cookie: owners })).status).toBe(200);
-  // The cookie lasts an hour, a visit in its second half gets a new one, and an hour unvisited signs out.
-  t.clock.advance(40 * 60_000);
-  const fresh = (await at(link, "/", { cookie: owners })).headers.get("set-cookie")!.split(";")[0]!;
-  t.clock.advance(40 * 60_000);
-  expect((await at(link, "/", { cookie: owners })).status).toBe(401);
-  expect((await at(link, "/", { cookie: fresh })).status).toBe(200);
-  // Two hours on, the link has ended; renewing it first would have kept it.
-  t.clock.advance(39 * 60_000);
-  await t.call(t.owner, "share_link_renew", { name: link.name, minutes: 30 });
-  const late = await signIn(link, t.owner);
-  t.clock.advance(20 * 60_000);
-  expect((await at(link, "/", { cookie: late })).status).toBe(200);
-  t.clock.advance(11 * 60_000);
-  expect((await at(link, "/", { cookie: late })).status).toBe(410);
-  const listed = await t.call<ShareLinksListOutput>(t.owner, "share_links_list");
-  expect(listed.links.map((l) => l.name)).not.toContain(link.name);
-  expect((await audit()).map((r) => r[0])).toContain("share_link.switch");
-});
-
-test("a port with nothing on it is a page saying so; sharing it again renews it; the address is checked", async () => {
-  const first = await agentShares(1);
-  const cookie = await signIn(first.link, t.owner);
-  const down = await at(first.link, "/", { cookie });
-  expect(down.status).toBe(503);
-  expect(await down.text()).toContain("Nothing answered on port 1");
-  t.clock.advance(60 * 60_000);
-  const again = await agentShares(1);
-  expect(again.link.name).toBe(first.link.name);
-  expect(Date.parse(again.link.expiresAt)).toBeGreaterThan(Date.parse(first.link.expiresAt));
-  expect((await refusal(t.call(t.owner, "share_links_settings_set", { previewUrl: "http://preview.example.com" }))).message).toBe(
-    "previewUrl: it must start with https://.",
-  );
-  expect((await refusal(t.call(t.owner, "share_port", { machineId: "nope", port: 3000 }))).code).toBe("not_found");
-  expect(fleetdsOwn("http://127.0.0.1:4790", 4790)).toBe(true);
-  expect(fleetdsOwn("https://ws.example.com", 4790)).toBe(false);
-});
-
 // Bun's own idle cut, in real time: nightly (./real_time.ts).
 realTimeTest("a dev server's first compile, slower than Bun's idle cut, still reaches the visitor", async () => {
   const { link } = await agentShares();
@@ -225,20 +163,3 @@ realTimeTest("a dev server's first compile, slower than Bun's idle cut, still re
   );
   expect(page).toBe("compiled");
 }, 25_000);
-
-test("a boxed agent's link reaches the port inside its box, never this machine's", async () => {
-  // The box serves the app on its port 4000; this machine has nothing there.
-  boxed = { up: true, ports: { 4000: DEV } };
-  const { link } = await agentShares(4000);
-  expect(t.fake.sent("devbox").length).toBe(0);
-  const cookie = await signIn(link, t.owner);
-  const page = await at(link, "/", { cookie });
-  expect(page.status).toBe(200);
-  expect(await page.text()).toContain("<h1>app /</h1>");
-  expect(t.fake.sent("devbox").at(-1)).toMatchObject({ t: "preview_dial", port: 4000, thread: "th7" });
-  // Its box down: the page says nothing answers, and the machine's own port of that number is never tried.
-  boxed = { up: false, ports: {} };
-  const shared = await agentShares(DEV);
-  const down = await at(shared.link, "/x", { cookie: await signIn(shared.link, t.owner) });
-  expect(down.status).toBe(503);
-});

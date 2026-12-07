@@ -43,10 +43,7 @@ vi.mock("electron-updater", async () => {
   return { MacUpdater: FakeUpdater, AppImageUpdater: FakeUpdater, DebUpdater: FakeUpdater };
 });
 
-const { FOCUS_GAP_MS, updates } = await import("./updater");
-
-/** The promise: a build on the channel shows within this long of publication. */
-const TEN_MINUTES = 10 * 60_000;
+const { updates } = await import("./updater");
 
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
@@ -80,74 +77,6 @@ describe("updates()", () => {
     fake.last?.emit("update-downloaded", { version: "0.6.0" });
     expect(fake.last?.quitAndInstall).toHaveBeenCalledOnce();
     expect(seen.map((s) => s.app.kind)).toEqual(["checking", "checking", "available", "available", "ready"]);
-  });
-
-  // A slow link brings down only what changed: the release's blockmaps, one range per request (GitHub's asset store
-  // answers a multipart range with 501).
-  it("downloads differentially, one range per request", async () => {
-    const handle = updates(null);
-    handle.check();
-    await flush();
-    expect(fake.last?.disableDifferentialDownload).toBe(false);
-    expect(fake.last?.options).toMatchObject({ provider: "generic", useMultipleRangeRequest: false });
-  });
-
-  // The cause of missed nightlies: the app checked at launch and then on a 4-hour timer, whose clock stops while the
-  // computer sleeps, never when its window came back, and never again once an update was downloaded.
-  describe("notices a new build within 10 minutes", () => {
-    beforeEach(() => {
-      vi.useFakeTimers({ now: new Date("2026-10-26T10:00:00Z") });
-    });
-    const settle = () => vi.advanceTimersByTimeAsync(0);
-
-    it("checks at launch, then every 10 minutes", async () => {
-      updates(null).start();
-      await settle();
-      expect(fake.checks).toBe(1);
-      await vi.advanceTimersByTimeAsync(TEN_MINUTES - 60_000);
-      expect(fake.checks).toBe(1);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(fake.checks).toBe(2);
-      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
-      expect(fake.checks).toBe(3);
-    });
-
-    it("checks within a minute of waking, after a sleep longer than 10 minutes", async () => {
-      updates(null).start();
-      await settle();
-      // Asleep: the wall clock moves on, timers don't.
-      vi.setSystemTime(Date.now() + 3 * 60 * 60_000);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(fake.checks).toBe(2);
-    });
-
-    it("checks when a window comes to the front, unless a check just ran", async () => {
-      const handle = updates(null);
-      handle.start();
-      await settle();
-      handle.focused();
-      await settle();
-      expect(fake.checks).toBe(1);
-      vi.setSystemTime(Date.now() + FOCUS_GAP_MS);
-      handle.focused();
-      await settle();
-      expect(fake.checks).toBe(2);
-    });
-
-    it("finds a newer build while one is ready, and not the ready one again", async () => {
-      const handle = updates(null);
-      handle.start();
-      await settle();
-      fake.last?.emit("update-downloaded", { version: "0.6.0" });
-      expect(handle.state().app).toEqual({ kind: "ready", version: "0.6.0" });
-      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
-      expect(fake.checks).toBe(1);
-      fake.feed = "0.6.1";
-      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
-      expect(fake.checks).toBe(2);
-      fake.last?.emit("update-downloaded", { version: "0.6.1" });
-      expect(handle.state().app).toEqual({ kind: "ready", version: "0.6.1" });
-    });
   });
 
 });

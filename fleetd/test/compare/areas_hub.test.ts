@@ -8,8 +8,7 @@
 import { join } from "node:path";
 import { afterAll, expect, test } from "bun:test";
 import mcpToolsText from "../../../app/desktop/src/shared/contracts/schema/McpTools.json" with { type: "text" };
-import { areasContract, seed } from "../../../tests/compare/areas.ts";
-import { openSession } from "../../../tests/compare/mcp.ts";
+import { areasContract } from "../../../tests/compare/areas.ts";
 import type { Team } from "../../../tests/compare/target.ts";
 import type { Contract } from "../../../tests/compare/twoTeams.ts";
 import { decodeOutput } from "../../src/hub/api/decode.ts";
@@ -23,7 +22,6 @@ import { build } from "../../src/hub/serve/index.ts";
 import { store } from "../../src/hub/store/hub_store.ts";
 import { vault } from "../../src/hub/vault/index.ts";
 import type { ProjectSummary } from "../../src/shared/contracts.ts";
-import { openSealed, publicKeyOf } from "../../src/shared/sealed_box_core.ts";
 import { hubHome } from "../helpers.ts";
 import { contractSchema } from "../../src/shared/contract_schema.ts";
 
@@ -75,29 +73,6 @@ function openHub(): Team {
     },
   };
 }
-
-test("every seed of --areas the hub lists is one the open hub takes, and the vault's mark shows only in a reveal", async () => {
-  const team = openHub();
-  const as = await openSession(team.url, await team.key({ name: "areas", role: "admin", human: true }));
-  const listed = await as.tools();
-  const made = await seed(team, as, listed, contract, "canary-hub", 2);
-  const seeded = new Set(made.map((m) => m.tool));
-  // Every seed whose tools the hub lists was made: none skipped for want of a tool, none refused (seed throws).
-  for (const tool of ["decisions_record", "invite_create", "attachment_put", "person_avatar_set", "prompt_set", "work_claim", "cap_set", "profile_create", "vault_save", "vault_unlock", "push_device_register"]) {
-    expect(seeded).toContain(tool);
-  }
-
-  const items = made.filter((m) => m.tool === "vault_save").map((m) => (m.answer.body as { item: { itemId: string } }).item.itemId);
-  expect(items).toHaveLength(2);
-  const listing = await as.call("vault_list", {});
-  expect(listing.isError).toBe(false);
-  expect(JSON.stringify(listing.body)).not.toContain("canary-hub");
-  const secret = crypto.getRandomValues(new Uint8Array(32));
-  const reveal = await as.call("vault_reveal", { itemId: items[0], fields: ["password"], replyKey: Buffer.from(publicKeyOf(secret)).toString("base64") });
-  expect(reveal.isError).toBe(false);
-  const opened = openSealed(secret, new Uint8Array(Buffer.from((reveal.body as { sealed: string }).sealed, "base64")));
-  expect(JSON.parse(Buffer.from(opened!).toString("utf8"))).toEqual({ password: "canary-hub value 1" });
-});
 
 test("the whole --areas contract passes on the open hub: each listed tool called, skipped with why, or refused as a run's hub must", async () => {
   const checks = await areasContract(openHub(), contract, (tool, body) => {

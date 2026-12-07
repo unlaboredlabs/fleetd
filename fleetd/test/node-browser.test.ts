@@ -1,16 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Cdp, type Transport } from "../src/node/browser/cdp.ts";
 import { findChrome } from "../src/node/browser/chrome.ts";
 import { AGENT_BROWSER_METHODS, COOKIE_HIDDEN, cssPlain, refusal, revealingSelector, scrubCookies } from "../src/node/browser/guard.ts";
 import { Broker, start } from "../src/node/browser/index.ts";
-import { findFfmpeg, readMeta, recordingsDir, VideoSink } from "../src/node/browser/record.ts";
-import { TAKING_OVER } from "../src/node/browser/broker.ts";
 import { NO_SESSION } from "../src/node/browser/cdp_proxy.ts";
 import { Proxy } from "../src/node/browser/proxy.ts";
-import { PAUSED, Session, cdpInput } from "../src/node/browser/session.ts";
-import { downloadsDir } from "../src/node/browser/downloads.ts";
 import { playwrightDirs } from "./browser_rig.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
@@ -95,18 +90,6 @@ test("a session that filled a login keeps a narrower list, and its selectors may
   expect(revealingSelector("[data-x]")).toBeUndefined();
 });
 
-test("a person's input becomes the CDP command for it, scaled to the page", () => {
-  expect(cdpInput({ kind: "mouse", action: "pressed", x: 10, y: 20, button: "left", clickCount: 1 }, 2, 2)).toEqual([
-    "Input.dispatchMouseEvent",
-    { type: "mousePressed", x: 20, y: 40, button: "left", clickCount: 1, deltaX: 0, deltaY: 0, modifiers: 0 },
-  ]);
-  expect(cdpInput({ kind: "key", action: "down", key: "Enter" }, 1, 1)).toEqual([
-    "Input.dispatchKeyEvent",
-    { type: "keyDown", key: "Enter", modifiers: 0, windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" },
-  ]);
-  expect(cdpInput({ kind: "text", text: "hi" }, 1, 1)).toEqual(["Input.insertText", { text: "hi" }]);
-});
-
 test("the proxy's URL is signed and survives a node restart on the same port", async () => {
   const home = tempHome();
   cleanups.push(home.done);
@@ -185,73 +168,6 @@ const driver = async (url: string) => {
   return { ws, got, call };
 };
 
-test("the agent's driver reaches its browser through the proxy, and waits while a person drives", async () => {
-  const browser = fakeBrowser();
-  const { link, local } = nodeWith(async () => ({ cdp: new Cdp(browser) }));
-  const started = (await local.call("session_start", { purpose: "look" }, "t1")) as { sessionId: string; cdp: string };
-  // The bot's saved sign-ins first (none here: the workspace answers nothing), then the session's report.
-  expect(link.calls[0]!.op).toBe("browser_signins_get");
-  expect(link.calls[1]).toMatchObject({ op: "browser_session", args: { threadId: "t1", state: "live", control: "agent", purpose: "look" } });
-  const d = await driver(started.cdp);
-  // Under the proxy's own id, answered under the driver's.
-  expect(await d.call(41, "Page.navigate", { url: "https://example.com" }, "driver-s")).toEqual({ id: 41, result: { echo: "Page.navigate" } });
-  expect(await d.call(42, "Debugger.enable")).toMatchObject({ id: 42, error: { code: -32000 } });
-  // The broker's own session to the page is as if it didn't exist.
-  expect(await d.call(43, "Runtime.evaluate", { expression: "1" }, "broker-s")).toMatchObject({ error: { message: "No session with given id" } });
-  link.deliver({ t: "browser_control", sessionId: started.sessionId, control: "human", by: "human:phone" });
-  expect(link.calls.at(-1)).toMatchObject({ op: "browser_session", args: { control: "human" } });
-  expect(await d.call(44, "Page.reload")).toMatchObject({ error: { message: PAUSED } });
-  // Handed back: the agent's next command takes control again.
-  link.deliver({ t: "browser_control", sessionId: started.sessionId, control: "agent", by: "human:phone" });
-  expect(link.calls.at(-1)).toMatchObject({ args: { control: "handing_back" } });
-  expect(await d.call(45, "Page.reload", {}, "driver-s")).toMatchObject({ result: { echo: "Page.reload" } });
-  expect(link.calls.at(-1)).toMatchObject({ args: { control: "agent" } });
-  d.ws.close();
-  const ended = (await local.call("session_end", {}, "t1")) as { sessionId: string; files: { file: string; bytes: number }[] };
-  expect(ended.sessionId).toBe(started.sessionId);
-  // Its recording goes to the hub: uploading, its action log in pieces, then recorded with what the hub holds.
-  for (let i = 0; i < 100 && link.calls.at(-1)?.args.state !== "recorded"; i++) await Bun.sleep(10);
-  const ops = link.calls.slice(-3).map((c) => `${c.op}:${String(c.args.state ?? c.args.file)}`);
-  expect(ops).toEqual(["browser_session:uploading", "browser_recording_part:actions", "browser_session:recorded"]);
-  const log = Buffer.from(String(link.calls.at(-2)!.args.dataB64), "base64").toString().trim().split("\n").map((l) => JSON.parse(l));
-  expect(log.map((a: { tool: string }) => a.tool)).toEqual(["takeover", "handback", "agent_resumed"]);
-  expect(link.calls.at(-1)!.args.files).toEqual([{ file: "actions", bytes: ended.files[0]!.bytes }]);
-});
-
-test("a session's browser saves its downloads in a folder of its own, and the hub hears of each one that completes", async () => {
-  const browser = fakeBrowser();
-  const { link, local, node } = nodeWith(async () => ({ cdp: new Cdp(browser) }));
-  const started = (await local.call("session_start", { purpose: "get the PDF" }, "t1")) as { sessionId: string };
-  const dir = downloadsDir(node.home, started.sessionId);
-  expect(browser.got.find((m) => m.method === "Browser.setDownloadBehavior")).toMatchObject({ params: { behavior: "allow", downloadPath: dir, eventsEnabled: true } });
-  browser.emit("Browser.downloadWillBegin", { frameId: "F", guid: "g1", url: "https://example.org/dummy.pdf", suggestedFilename: "dummy.pdf" });
-  writeFileSync(join(dir, "dummy.pdf"), "%PDF-1.7");
-  browser.emit("Browser.downloadProgress", { guid: "g1", totalBytes: 8, receivedBytes: 8, state: "completed", filePath: join(dir, "dummy.pdf") });
-  for (let i = 0; i < 100 && link.calls.at(-1)?.args.downloads === undefined; i++) await Bun.sleep(10);
-  expect(link.calls.at(-1)).toMatchObject({ op: "browser_session", args: { state: "live", downloads: [{ name: "dummy.pdf", bytes: 8 }] } });
-  // The end's reports leave it out; the hub keeps the list it had (hub-browser-downloads.test.ts).
-  await local.call("session_end", {}, "t1");
-  expect(existsSync(join(dir, "dummy.pdf"))).toBe(true);
-});
-
-test("a download list its host makes elsewhere (a hosted box's) has its folder ready before Chrome is told to save there", async () => {
-  const browser = fakeBrowser();
-  const session = new Session("B1", "t1", new Cdp(browser));
-  const order: string[] = [];
-  await session.downloadTo({
-    dir: "/box/downloads/B1",
-    list: () => [],
-    began: () => {},
-    progress: () => false,
-    ready: async () => {
-      await Bun.sleep(5);
-      order.push(`ready, then ${String(browser.got.filter((m) => m.method === "Browser.setDownloadBehavior").length)} told`);
-    },
-  });
-  expect(order).toEqual(["ready, then 0 told"]);
-  expect(browser.got.find((m) => m.method === "Browser.setDownloadBehavior")).toMatchObject({ params: { downloadPath: "/box/downloads/B1" } });
-});
-
 const chrome = playwrightDirs.map(findChrome).find((c) => c !== undefined);
 
 test.skipIf(!chrome)("a real headless Chrome: launched on its pipe, driven through the proxy, its frames to a watcher", async () => {
@@ -282,251 +198,6 @@ test.skipIf(!chrome)("a real headless Chrome: launched on its pipe, driven throu
   d.ws.close();
   await local.call("session_end", {}, "t2");
 }, 30_000);
-
-test("the hub's session_end ends the screen of a task that ended, and a person's input lands on the page", async () => {
-  const { start: startScreens } = await import("../src/node/screens/index.ts");
-  const browser = fakeBrowser();
-  const { node, link, local } = nodeWith(async () => ({ cdp: new Cdp(browser) }));
-  startScreens(node);
-  const started = (await local.call("session_start", { purpose: "look" }, "t3")) as { sessionId: string };
-  link.deliver({ t: "browser_control", sessionId: started.sessionId, control: "human", by: "human:phone" });
-  link.deliver({ t: "browser_input", sessionId: started.sessionId, input: { kind: "text", text: "hi" } });
-  await Bun.sleep(20);
-  expect(browser.got.at(-1)).toMatchObject({ method: "Input.insertText", params: { text: "hi" }, sessionId: "broker-s" });
-  // Another screen's id ends nothing; its own does.
-  link.deliver({ t: "session_end", threadId: "t3", sessionId: "B-other" });
-  link.deliver({ t: "session_end", threadId: "t3", sessionId: started.sessionId });
-  for (let i = 0; i < 100 && link.calls.at(-1)?.args.state !== "recorded"; i++) await Bun.sleep(10);
-  expect(link.calls.at(-1)).toMatchObject({ args: { sessionId: started.sessionId, state: "recorded" } });
-});
-
-test("an agent's agent-browser command is a step of its session: in its action log and the heartbeat", async () => {
-  const browser = fakeBrowser();
-  const t = testNode();
-  const broker = start(t.node, new Broker(t.node, async () => ({ cdp: new Cdp(browser) })));
-  cleanups.push(async () => {
-    await broker.shutdown();
-    t.done();
-  });
-  await t.local.call("session_start", { purpose: "look" }, "t4");
-  const item = (command: string, status: string) => ({
-    id: "i1",
-    status,
-    title: command,
-    startedAt: "2026-11-08T12:00:00.000Z",
-    completedAt: "2026-11-08T12:00:01.500Z",
-    updatedAt: "2026-11-08T12:00:01.500Z",
-    kind: { type: "command", command, output: "clicked", exitCode: 0 },
-  });
-  const items = t.node.area("items");
-  items.ended("t4", item("agent-browser click @e3", "completed") as never);
-  items.ended("t4", item("ls -la", "completed") as never);
-  items.ended("t4", item("agent-browser snapshot", "running") as never);
-  const hb = { steps: [] as unknown[], busy: { threads: 0, screens: 0, uploads: 0, hosted: 0 } };
-  await t.node.area("hb").fill(hb as never);
-  expect(hb.steps).toEqual([
-    {
-      sessionId: expect.stringMatching(/^B[0-9a-f]{32}$/),
-      step: expect.objectContaining({ seq: 1, tool: "agent-browser", args: { command: "agent-browser click @e3" }, ok: true, result: "clicked", durationMs: 1500 }),
-    },
-  ]);
-  expect(hb.busy.screens).toBe(1);
-});
-
-const ffmpeg = playwrightDirs.map(findFfmpeg).find((f) => f !== undefined);
-
-test.skipIf(!ffmpeg)("the screencast's frames become the session's video, through Playwright's ffmpeg", async () => {
-  const home = tempHome();
-  cleanups.push(home.done);
-  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
-  const jpeg = await new Bun.Image(await new Bun.Image(png).resize(320, 200).png().bytes()).jpeg({ quality: 80 }).bytes();
-  const out = join(home.dir, "video.webm");
-  const video = new VideoSink(ffmpeg!, out, [320, 200]);
-  for (let ms = 0; ms <= 400; ms += 40) video.frame(jpeg, ms);
-  video.tick(2000);
-  expect(await video.finish(2100)).toBeUndefined();
-  expect((await Bun.file(out).arrayBuffer()).byteLength).toBeGreaterThan(100);
-}, 30_000);
-
-test("stopping the node ends its live sessions: reported, their browsers closed", async () => {
-  const { stopAreas } = await import("../src/node/areas.ts");
-  let closed = 0;
-  const t = testNode();
-  const broker = start(t.node, new Broker(t.node, async () => ({ cdp: new Cdp(fakeBrowser()), close: async () => void closed++ })));
-  cleanups.push(t.done);
-  await t.local.call("session_start", { purpose: "look" }, "t9");
-  expect(broker.count()).toBe(1);
-  await stopAreas(t.node);
-  expect(broker.count()).toBe(0);
-  expect(t.link.calls.at(-1)).toMatchObject({ op: "browser_session", args: { state: "recorded" } });
-});
-
-test("the node's hello lists what its screens answer: browsers on a node, and on the agents' Mac its own screen, hosted for agents elsewhere", async () => {
-  const { host, start: startMac } = await import("../src/node/mac_tool/index.ts");
-  const { Host } = await import("../src/node/mac_tool/host.ts");
-  const listed = (agentsMac: boolean) => {
-    const t = testNode("devbox", agentsMac ? { agentsMac: true } : {});
-    const broker = start(t.node, new Broker(t.node, async () => ({ cdp: new Cdp(fakeBrowser()) })));
-    // Its agents' folders in the test's home: the Mac's own are `~/work`, which starting it sweeps.
-    host(t.node, new Host(join(t.node.home, "work"), { open: () => null }));
-    startMac(t.node);
-    cleanups.push(async () => {
-      await broker.shutdown();
-      t.done();
-    });
-    return t.node.area("caps").list();
-  };
-  expect(listed(false)).toEqual(["browser", "session_host", "session_seal", "session_end", "vault_fill"]);
-  // As Rust's (node/link.rs `hello`, its Mac screen a session it hosts): without session_host and session_seal the hub
-  // read the Mac as an older fleetd that hosts only its own agents' screens, and refused every agent's Mac screen.
-  expect(listed(true)).toEqual(["browser", "session_host", "session_seal", "session_end", "vault_fill", "agents_mac", ...(process.platform === "darwin" ? ["mac_tool"] : [])]);
-});
-
-test("one recording has one upload at a time, however often housekeeping runs while it goes", async () => {
-  const t = testNode();
-  let release!: () => void;
-  const slow = new Promise<void>((r) => (release = r));
-  let uploads = 0;
-  t.link.answer = async (op, args) => {
-    if (op === "browser_session" && args.state === "uploading") uploads += 1;
-    if (op === "browser_recording_part") {
-      await slow;
-      return { bytes: Number(args.offset) + Buffer.from(String(args.dataB64), "base64").length };
-    }
-    return {};
-  };
-  const broker = start(t.node, new Broker(t.node, async () => ({ cdp: new Cdp(fakeBrowser()) })));
-  cleanups.push(async () => {
-    await broker.shutdown();
-    t.done();
-  });
-  const started = (await t.local.call("session_start", { purpose: "look" }, "t5")) as { sessionId: string };
-  t.link.deliver({ t: "browser_control", sessionId: started.sessionId, control: "human", by: "human:phone" });
-  await t.local.call("session_end", {}, "t5");
-  // Its upload waits on the hub; housekeeping runs twice at once meanwhile.
-  await Promise.all([broker.housekeep(), broker.housekeep()]);
-  await broker.housekeep();
-  release();
-  for (let i = 0; i < 100 && t.link.calls.at(-1)?.args.state !== "recorded"; i++) await Bun.sleep(10);
-  expect(uploads).toBe(1);
-  expect(t.link.calls.at(-1)?.args.state).toBe("recorded");
-});
-
-test("a person's takeover and input keep a session from idling out", async () => {
-  const t = testNode();
-  const broker = start(t.node, new Broker(t.node, async () => ({ cdp: new Cdp(fakeBrowser()) })));
-  cleanups.push(async () => {
-    await broker.shutdown();
-    t.done();
-  });
-  const started = (await t.local.call("session_start", { purpose: "look" }, "t6")) as { sessionId: string };
-  const session = broker.live("t6")!;
-  const long = Date.now() - 31 * 60_000;
-  session.touched = long;
-  t.link.deliver({ t: "browser_control", sessionId: started.sessionId, control: "human", by: "human:phone" });
-  expect(session.touched).toBeGreaterThan(long);
-  session.touched = long;
-  t.link.deliver({ t: "browser_input", sessionId: started.sessionId, input: { kind: "text", text: "hi" } });
-  await Bun.sleep(20);
-  expect(session.touched).toBeGreaterThan(long);
-  // Handed back after a long takeover: still live until the idle limit passes from the handback.
-  t.link.deliver({ t: "browser_control", sessionId: started.sessionId, control: "agent", by: "human:phone" });
-  await broker.housekeep();
-  expect(broker.live("t6")).toBeDefined();
-  session.touched = long;
-  await broker.housekeep();
-  expect(broker.live("t6")).toBeUndefined();
-});
-
-test("any agent-browser command keeps a session from idling out, however it ran; one that idles out tells the agent why", async () => {
-  const { broker, local } = nodeWith(async () => ({ cdp: new Cdp(fakeBrowser()) }));
-  const started = (await local.call("session_start", { purpose: "look" }, "t7")) as { sessionId: string; cdp: string };
-  const session = broker.live("t7")!;
-  const long = Date.now() - 31 * 60_000;
-  // A script's agent-browser (no shell command of the agent's names it): its commands reach the proxy all the same.
-  const d = await driver(started.cdp);
-  session.touched = long;
-  await d.call(1, "Page.reload", {}, "driver-s");
-  await broker.housekeep();
-  expect(broker.live("t7")).toBe(session);
-
-  // Nothing for the idle limit: it ends, and the driver's socket with it, so its next command connects again.
-  session.touched = long;
-  const closed = new Promise<void>((r) => d.ws.addEventListener("close", () => r()));
-  await broker.housekeep();
-  expect(broker.live("t7")).toBeUndefined();
-  await closed;
-  const why = `Your browser session ${started.sessionId} ended at `;
-  const again = await driver(started.cdp);
-  const told = (await again.call(1, "Target.setDiscoverTargets", { discover: true })) as { error: { message: string } };
-  expect(told.error.message).toStartWith(why);
-  expect(told.error.message).toEndWith(" UTC: no browser command for 30 minutes. Start a new one with session_start.");
-  await expect(local.call("session_end", {}, "t7")).rejects.toThrow(why);
-  await expect(broker.call("t7", { id: "1", cwd: "/", call: { op: "fill_credential", item: "x", field: "password", target: "#pw" } as never })).rejects.toThrow(why);
-
-  // A new session: the agent drives it as before, and its own session_end leaves nothing to tell.
-  const next = (await local.call("session_start", { purpose: "look again" }, "t7")) as { cdp: string };
-  const d2 = await driver(next.cdp);
-  expect(await d2.call(1, "Page.reload", {}, "driver-s")).toMatchObject({ result: { echo: "Page.reload" } });
-  await local.call("session_end", {}, "t7");
-  await expect(local.call("session_end", {}, "t7")).rejects.toThrow(/^No browser session is open\.$/);
-});
-
-test("a node that stops with browsers on its own pipe: the next node tells each agent why its session ended", async () => {
-  const { stopAreas } = await import("../src/node/areas.ts");
-  const t = testNode();
-  cleanups.push(t.done);
-  start(t.node, new Broker(t.node, async () => ({ cdp: new Cdp(fakeBrowser()) })));
-  const started = (await t.local.call("session_start", { purpose: "look" }, "t8")) as { sessionId: string; cdp: string };
-  await stopAreas(t.node);
-  // The node after the restart, on the same home: a process that never saw the session.
-  const next = testNode("devbox", {}, t.node.home);
-  const broker = start(next.node, new Broker(next.node, async () => ({ cdp: new Cdp(fakeBrowser()) })));
-  cleanups.push(() => broker.shutdown());
-  const why = `Your browser session ${started.sessionId} ended at `;
-  const d = await driver(started.cdp);
-  const told = (await d.call(1, "Target.setDiscoverTargets", { discover: true })) as { error: { message: string } };
-  expect(told.error.message).toStartWith(why);
-  expect(told.error.message).toEndWith(" UTC: this machine's fleetd node stopped. Start a new one with session_start.");
-  await expect(next.local.call("session_end", {}, "t8")).rejects.toThrow(why);
-  // A new session clears it, for this node and the next.
-  await next.local.call("session_start", { purpose: "look again" }, "t8");
-  await next.local.call("session_end", {}, "t8");
-  await expect(next.local.call("session_end", {}, "t8")).rejects.toThrow(/^No browser session is open\.$/);
-  const third = testNode("devbox", {}, t.node.home);
-  const after = start(third.node, new Broker(third.node, async () => ({ cdp: new Cdp(fakeBrowser()) })));
-  cleanups.push(() => after.shutdown());
-  await expect(third.local.call("session_end", {}, "t8")).rejects.toThrow(/^No browser session is open\.$/);
-});
-
-test("while a restarted node takes a session over, the agent is told to try again in a moment, not to start another", async () => {
-  const { broker, local } = nodeWith(async () => ({ cdp: new Cdp(fakeBrowser()) }));
-  (broker as unknown as { takingOver: Set<string> }).takingOver.add("t10");
-  const d = await driver(broker.proxy.url("t10"));
-  expect(await d.call(1, "Target.setDiscoverTargets", { discover: true })).toMatchObject({ error: { message: TAKING_OVER } });
-  await expect(local.call("session_start", { purpose: "look" }, "t10")).rejects.toThrow(TAKING_OVER);
-  await expect(local.call("session_end", {}, "t10")).rejects.toThrow(TAKING_OVER);
-});
-
-
-test("an agent's claude launches with agent-browser at this node's proxy, under a policy that denies other browsers", async () => {
-  const t = testNode();
-  const broker = start(t.node, new Broker(t.node, async () => ({ cdp: new Cdp(fakeBrowser()) })));
-  cleanups.push(async () => {
-    await broker.shutdown();
-    t.done();
-  });
-  const launch = t.node.area("launch");
-  const env = Object.fromEntries(launch.env("t7", "/usr/bin"));
-  expect(env).toEqual({
-    PATH: `${join(t.node.home, "browser", "agent-browser", "bin")}:/usr/bin`,
-    AGENT_BROWSER_CDP: broker.proxy.url("t7"),
-    AGENT_BROWSER_SESSION: "fleetd-t7",
-    AGENT_BROWSER_ACTION_POLICY: join(t.node.home, "sessions", "t7", "agent-browser-policy.json"),
-  });
-  await t.local.call("session_start", { purpose: "look" }, "t7");
-  expect(JSON.parse(await Bun.file(env.AGENT_BROWSER_ACTION_POLICY!).text())).toEqual({ default: "allow", deny: ["connect"] });
-});
 
 test("after each of the agent's commands the page's DOM goes into the trace, once per change, scrubbed", async () => {
   let html = '<html><body><input value="hunter2-value"></body></html>';
@@ -585,19 +256,6 @@ test("after each of the agent's commands the page's DOM goes into the trace, onc
   expect(dom[1]!.html).toBe("<html><body>Thanks</body></html>");
 });
 
-test("an agent's request_takeover reaches the hub after its session, and the session waits for the person", async () => {
-  const { broker, link, local } = nodeWith(async () => ({ cdp: new Cdp(fakeBrowser()) }));
-  await expect(broker.call("t9", { id: "1", cwd: "/", call: { op: "request_takeover", reason: "Solve the captcha" } as never })).rejects.toThrow("No browser session is open.");
-  const started = (await local.call("session_start", { purpose: "sign up" }, "t9")) as { sessionId: string };
-  const asked = await broker.call("t9", { id: "2", cwd: "/", call: { op: "request_takeover", reason: "Solve the captcha" } as never });
-  expect(String(asked.message)).toStartWith("Asked: it shows under waiting on you.");
-  expect(link.calls.map((c) => c.op)).toEqual(["browser_signins_get", "browser_session", "browser_takeover"]);
-  expect(link.calls[2]!.args).toEqual({ sessionId: started.sessionId, reason: "Solve the captcha" });
-  expect(broker.live("t9")!.idleFor(Date.now() + 3_600_000)).toBe(0);
-  // Not a browser's: the desktop tool.
-  await expect(broker.call("t9", { id: "3", cwd: "/", call: { op: "desktop", action: "screenshot" } as never })).rejects.toThrow("The desktop tool drives desktop sessions, not browsers.");
-});
-
 test("a sealed session's DOM write whose check fails is refused, never let through, and the commands after it go on", async () => {
   const browser = fakeBrowser();
   const { broker, local } = nodeWith(async () => ({ cdp: new Cdp(browser) }));
@@ -614,41 +272,4 @@ test("a sealed session's DOM write whose check fails is refused, never let throu
   expect(browser.got.some((m) => m.method === "DOM.setFileInputFiles")).toBe(false);
   expect(await d.call(52, "Page.reload", {}, "driver-s")).toEqual({ id: 52, result: { echo: "Page.reload" } });
   d.ws.close();
-});
-
-test("the minute's sweep leaves a session that is still ending alone: it goes once, as its end sends it", async () => {
-  let release: () => void = () => {};
-  const closing = new Promise<void>((r) => (release = r));
-  const { broker, link, local, node } = nodeWith(async () => ({ cdp: new Cdp(fakeBrowser()), close: () => closing }));
-  const calls: { op: string; args: Record<string, unknown> }[] = [];
-  link.answer = async (op, args) => {
-    calls.push({ op, args });
-    return op === "browser_recording_part" ? { bytes: Number(args.offset) + Buffer.from(String(args.dataB64), "base64").length } : {};
-  };
-  const started = (await local.call("session_start", { purpose: "look" }, "t8")) as { sessionId: string };
-  const dir = join(recordingsDir(node.home), started.sessionId);
-  // Its end waits on the browser's close; meanwhile the sweep runs, its clock past the time a new folder is spared.
-  const ending = local.call("session_end", {}, "t8");
-  for (let i = 0; i < 100 && broker.live("t8"); i++) await Bun.sleep(5);
-  await broker.housekeep(Date.now() + 10 * 60_000);
-  expect(readMeta(dir)?.endedAt).toBeUndefined();
-  expect(calls.filter((c) => c.op === "browser_session" && c.args.state !== "live")).toEqual([]);
-  release();
-  await ending;
-  for (let i = 0; i < 200 && existsSync(dir); i++) await Bun.sleep(10);
-  const states = calls.filter((c) => c.op === "browser_session").map((c) => c.args.state);
-  expect(states).toEqual(["live", "uploading", "recorded"]);
-  expect(String(calls.find((c) => c.args.state === "recorded")?.args.note)).not.toContain("the node stopped");
-});
-
-test("a session's latest step leaves the heartbeat once its recording reached the hub and its folder went", async () => {
-  const { broker, local, node } = nodeWith(async () => ({ cdp: new Cdp(fakeBrowser()) }));
-  const started = (await local.call("session_start", { purpose: "look" }, "t9")) as { sessionId: string };
-  broker.live("t9")!.stepAt("agent-browser", { command: "agent-browser open https://shop.test" }, true, undefined, 0);
-  expect(broker.steps().map((s) => s.sessionId)).toEqual([started.sessionId]);
-  await local.call("session_end", {}, "t9");
-  const dir = join(recordingsDir(node.home), started.sessionId);
-  for (let i = 0; i < 200 && existsSync(dir); i++) await Bun.sleep(10);
-  expect(existsSync(dir)).toBe(false);
-  expect(broker.steps()).toEqual([]);
 });

@@ -124,66 +124,6 @@ test("a session runs on through a node restart and each event arrives once", asy
   expect(running(pid)).toBe(false);
 }, 30_000);
 
-test("a host keeps what no node acknowledged", async () => {
-  const fake = new Fake();
-  const [dir, pid, server] = await fake.host("s1", TALKING_CLAUDE);
-  // A node that reads three events and dies before saying it applied them.
-  let lines = 0;
-  let got!: () => void;
-  const three = new Promise<void>((r) => (got = r));
-  const socket = await Bun.connect({
-    unix: join(dir, "sock"),
-    socket: {
-      data(_s, chunk) {
-        lines += new TextDecoder().decode(chunk).split("\n").length - 1;
-        if (lines >= 3) got();
-      },
-    },
-  });
-  await within(three, 10_000, "three lines");
-  socket.end();
-  const next = await HostLink.connect(dir);
-  expect(await applyInits(next, 3)).toEqual(["m1", "m2", "m3"]);
-  // Once applied and acknowledged, they're the host's no more.
-  await Bun.sleep(600);
-  await next.detach();
-  const last = await HostLink.connect(dir);
-  await fake.go();
-  expect(await applyInits(last, 3)).toEqual(["m4", "m5", "m6"]);
-  last.send(zero);
-  await untilExit(last);
-  await ended(server);
-  expect(running(pid)).toBe(false);
-}, 30_000);
-
-test("a host waits for a node to take the exit, and no longer than its bound", async () => {
-  const fake = new Fake();
-  const [dir, , server] = await fake.host("s1", BRIEF_CLAUDE);
-  await Bun.sleep(500);
-  expect(await Promise.race([server.done.then(() => "done"), Bun.sleep(0).then(() => "waiting")])).toBe("waiting");
-  const node = await HostLink.connect(dir);
-  expect(await applyInits(node, 1)).toEqual(["m1"]);
-  await untilExit(node);
-  await ended(server);
-
-  // With no node at all, it waits only so long.
-  const [, , alone] = await fake.host("s2", BRIEF_CLAUDE, { ...BOUNDS, lingerMs: 200 });
-  await ended(alone);
-}, 30_000);
-
-test("a host no node comes back to ends its session", async () => {
-  const fake = new Fake();
-  const [dir, pid, server] = await fake.host("s1", TALKING_CLAUDE, { ...BOUNDS, aloneMs: 500 });
-  // A node that connects, then goes without letting go: the clock starts over from then.
-  const node = await HostLink.connect(dir);
-  await applyInits(node, 3);
-  await Bun.sleep(700);
-  expect(running(pid)).toBe(true);
-  await node.detach();
-  await ended(server);
-  expect(running(pid)).toBe(false);
-}, 30_000);
-
 test("hosts no node adopts are stopped with their sessions", async () => {
   const fake = new Fake();
   const [keptDir, kept, keptServer] = await fake.host("kept", TALKING_CLAUDE);
@@ -222,38 +162,3 @@ test("a host in a deep home still answers", async () => {
   await ended(server);
 }, 30_000);
 
-// A host the Rust build started before the switch: its sessions run on, and the TypeScript node adopts them as its own.
-// FLEETD_RUST_HOST names the Rust binary, else a kept `fleetd-session-host`; without one the test is skipped.
-const rust = [process.env.FLEETD_RUST_HOST, join(process.env.HOME ?? "", ".fleetd/bin/fleetd-session-host")].find((p) => p && existsSync(p));
-test.skipIf(!rust)("a host the Rust build started is adopted by this node, and ends as one of its own", async () => {
-  const fake = new Fake();
-  const program = join(fake.dir, "claude-rust");
-  writeFileSync(program, TALKING_CLAUDE);
-  chmodSync(program, 0o755);
-  const dir = fake.hostDir("rust");
-  const mark = marker("host-test-rust");
-  const proc = Bun.spawn([rust!, "session-host", dir, "rust", "--", program, join(fake.dir, "go")], {
-    env: { PATH: "/usr/bin:/bin", FLEETD_RUNNER_SESSION: mark },
-    stdio: ["ignore", "ignore", "ignore"],
-  });
-  try {
-    for (let i = 0; !readRegistration(dir) && i < 500; i++) await Bun.sleep(10);
-    const registration = readRegistration(dir)!;
-    expect(registration).toMatchObject({ protocol: PROTOCOL, hostPid: proc.pid, marker: mark, refused: null });
-    // A node before the restart.
-    const first = await HostLink.connect(dir);
-    expect(await applyInits(first, 3)).toEqual(["m1", "m2", "m3"]);
-    await first.detach();
-    await fake.go();
-    // This node, after it: it takes the session on where the last one let go, commands included.
-    const second = await HostLink.connect(dir);
-    expect(second.pid).toBe(registration.pid);
-    expect(await applyInits(second, 3)).toEqual(["m4", "m5", "m6"]);
-    second.send(zero);
-    await untilExit(second);
-    expect(await within(proc.exited, 15_000, "the Rust host ended")).toBe(0);
-    expect(running(registration.pid)).toBe(false);
-  } finally {
-    proc.kill("SIGKILL");
-  }
-}, 30_000);

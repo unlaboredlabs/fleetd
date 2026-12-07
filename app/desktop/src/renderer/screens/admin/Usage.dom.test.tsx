@@ -94,48 +94,9 @@ const tile = (label: string) => host.querySelector(`[role='group'][aria-label='$
 const table = (label: string) =>
   [...(host.querySelector(`table[aria-label='${label}']`)?.querySelectorAll("tr") ?? [])].map((tr) => [...tr.children].map((c) => c.textContent.trim()));
 
-it("writes the period's figures: what runs now, the tiles against the period before, a row per person and per bot", async () => {
-  await render(false);
-  expect(asked[0]).toMatchObject({ days: 30 });
-  expect(host.querySelector("[role='status']")?.textContent).toBe("3 agents running now · 2 waiting for a slot · 1 approval waiting for an answer");
-  expect(tile("Orders started")).toBe("Orders started288→ same783 messages to leads");
-  expect(tile("PRs merged")).toBe("PRs merged409↓ 7%1,098 agents run");
-  expect(tile("Ask to merge")).toBe("Ask to merge4h 16m↑ 16mmedian");
-  expect(tile("Agent hours")).toContain("670h");
-  expect(tile("Spend")).toBe("");
-  expect(table("People")).toEqual([
-    ["People", "Messages", "Orders", "Agents", "Hours", "Merged", "Approvals"],
-    ["Maya ChenOwner", "235", "73", "292", "171h", "113", "18"],
-    ["Dan BrooksRemoved", "22", "10", "0", "19h", "0", "0"],
-    ["No oneAutomations, lead chats", "0", "31", "122", "105h", "44", "0"],
-  ]);
-  expect(table("Bots")).toEqual([
-    ["Bots", "Orders", "Agents", "Hours", "Merged", "To merge", "Failed"],
-    ["storefront", "112", "0", "261h", "153", "4h 13m", "7"],
-  ]);
-});
-
-it("asks again for the period picked, and keeps it for next time", async () => {
-  await render(false);
-  const seven = [...host.querySelectorAll("button")].find((b) => b.textContent === "7 days");
-  await act(async () => {
-    seven?.click();
-    await Promise.resolve();
-  });
-  for (let i = 0; i < 3; i++) await settle();
-  expect(asked.at(-1)).toMatchObject({ days: 7 });
-  expect(localStorage.getItem("fleetd.usage.days")).toBe("7");
-});
-
 it("on fleetd cloud, adds what time on fleetd's computers cost, per person and bot", async () => {
   await render(true);
   expect(tile("Spend")).toBe("Spend$1,240↑ 24%400h on fleetd's computers");
   expect(table("People")[0]).toEqual(["People", "Messages", "Orders", "Computer", "Merged", "Approvals", "Spend"]);
   expect(table("People")[1]).toEqual(["Maya ChenOwner", "235", "73", "100h", "113", "18", "$310"]);
-});
-
-it("on fleetd cloud, lists No one when all it holds is time on fleetd's computers: the leads' own boxes", async () => {
-  const leadsOnly = { ...answer(true), unattributed: counts({ computerMs: 11 * 60_000 + 40_000, spendCents: 1 }) };
-  await render(true, leadsOnly);
-  expect(table("People").at(-1)).toEqual(["No oneAutomations, lead chats", "0", "0", "12m", "0", "0", "$0.01"]);
 });

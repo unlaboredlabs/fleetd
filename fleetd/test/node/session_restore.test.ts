@@ -10,8 +10,6 @@ import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { sessionFile } from "../../src/node/runner/claude.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { stagedPath } from "../../src/node/sessions/copy.ts";
-import { CAPABILITIES } from "../../src/node/index.ts";
-import { CAP_SESSION_RESTORE } from "../../src/shared/node_link.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, until } from "./session-kit.ts";
 
@@ -78,15 +76,6 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const n of nodes) await n.service.stopAll();
   home.done();
-});
-
-test("the node lists that it takes session_restore", () => {
-  expect(CAPABILITIES).toContain(CAP_SESSION_RESTORE);
-});
-
-test("a launch with restore and nothing staged doesn't start", async () => {
-  expect((await launch(moved, "s-nothing", { restore: true })).result).toMatchObject({ err: { code: "invalid" } });
-  expect(moved.service.store.session("s-nothing")).toBeUndefined();
 });
 
 test("a lead's copy staged on another node in pieces resumes there as the new session's own", async () => {

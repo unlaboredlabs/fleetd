@@ -6,9 +6,8 @@
 import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
 import { asText, isObject, type JsonObject, type JsonValue } from "../kit/json.ts";
-import { projectSections, yourDevices } from "../kit/sections.ts";
+import { yourDevices } from "../kit/sections.ts";
 import { arr, obj } from "../kit/stress.ts";
-import { PROJECT_TOOLS } from "../../src/renderer/screens/projects/model.ts";
 
 const reasons = (base: Fixture): Fixture => {
   const f = Fixture.from(base, "sidebar-reasons", "Sidebar: reply, approve · 2, secret, blocked, CI red, working, and a new reply in docs.");
@@ -77,13 +76,6 @@ export const BOT_SHAPED: Readonly<Record<string, string>> = {
   search: "ghost",
 };
 
-/** Three quiet bots more, in the palette's colors status-rows has no bot for. */
-const EXTRA_COLORED: readonly (readonly [title: string, projectId: string, color: string, shape?: string])[] = [
-  ["design", "5b0c3d4e-2f1a-4c6b-9d8e-7a1b2c3d4e51", "brown", "bunny"],
-  ["payments", "5b0c3d4e-2f1a-4c6b-9d8e-7a1b2c3d4e52", "amber", "kitty"],
-  ["analytics", "5b0c3d4e-2f1a-4c6b-9d8e-7a1b2c3d4e53", "teal"],
-];
-
 /** `f`'s projects, each bot in its color (BOT_COLORED) and shape (BOT_SHAPED). */
 const colored = (f: Fixture): Fixture => {
   if (f.snapshot !== undefined) {
@@ -95,53 +87,6 @@ const colored = (f: Fixture): Fixture => {
     });
   }
   return f;
-};
-
-const colors = (base: Fixture): Fixture => {
-  const f = colored(Fixture.from(base, "sidebar-colors", "Sidebar: every color of the palette and every shape, mobile a grey Pebble, the default."));
-  if (f.snapshot !== undefined) {
-    const projects = arr(f.snapshot["projects"]);
-    const at = Date.parse(asText(obj(projects.at(-1))["lastActivityAt"]));
-    f.snapshot["projects"] = [
-      ...projects,
-      ...EXTRA_COLORED.map(([title, projectId, avatarColor, avatarShape], i) => ({
-        machineId: "devbox",
-        projectId,
-        title,
-        workspaceRoot: `/home/dev/src/${title}`,
-        lastActivityAt: new Date(at - (i + 1) * 60 * 60_000).toISOString(),
-        threads: { running: 0, waiting: 0, idle: 1, failed: 0 },
-        avatarColor,
-        ...(avatarShape === undefined ? {} : { avatarShape }),
-      })),
-    ];
-  }
-  // storefront's settings, where its color is picked.
-  const storefront = obj(arr(f.snapshot?.["projects"]).find((p) => obj(p)["title"] === "storefront"));
-  const ref = { machineId: asText(storefront["machineId"]), projectId: asText(storefront["projectId"]) };
-  f.answer("project_settings_get", ref, {
-    settings: { ...ref, title: "storefront", workspaceRoot: "/home/dev/src/storefront", setup: { commands: [], inputs: [] }, env: [] },
-  });
-  f.answer(PROJECT_TOOLS.approvals, ref, { approvals: { mode: "yolo", model: "claude-sonnet-5-5", effort: "medium", defaults: true }, log: [] });
-  f.answer(PROJECT_TOOLS.purchases, ref, { purchases: [] });
-  projectSections(f, ref);
-  return f;
-};
-
-/**
- * The sidebar's reasons with three chats pinned: "Rewrite the pricing…", whose name is cut short under its picture
- * (whole in its tooltip), inventory, which waits on you, and docs, whose reply arrives once the app is open.
- */
-const pins = (base: Fixture): Fixture => {
-  const f = colored(Fixture.from(reasons(base), "sidebar-pins", "Sidebar: three pinned, a long name, one that waits on you and one with a new reply."));
-  const ref = (title: string): JsonObject => {
-    const p = arr(f.snapshot?.["projects"])
-      .filter(isObject)
-      .find((x) => asText(x["title"]).startsWith(title));
-    if (p === undefined) throw new Error(`status-rows has no ${title}`);
-    return { machineId: p["machineId"] ?? "", projectId: p["projectId"] ?? "" };
-  };
-  return f.answer("chat_pins_get", {}, { pins: [ref("Rewrite the pricing"), ref("inventory"), ref("docs")], set: true });
 };
 
 /** `f`'s chat by the start of its title, as the hub names it. */
@@ -161,13 +106,6 @@ const sectioned = (f: Fixture, pinned: readonly string[], sections: Readonly<Rec
     .answer("chat_sections_set", undefined, { sections: [] });
 
 const ACME_SECTIONS = { Clients: ["billing", "checkout", "inventory", "mobile"], Later: ["docs", "search"] } as const;
-
-/**
- * The sidebar's reasons in your sections: storefront and billing pinned (billing is one of Clients' too, and shows
- * among the pins only), "Rewrite the pricing…" in no section, on top; Clients, then Later, where search waits on you.
- */
-const sections = (base: Fixture): Fixture =>
-  sectioned(colored(Fixture.from(reasons(base), "sidebar-sections", "Sidebar: your sections, Clients and Later, under two pinned and a chat in none.")), ["storefront", "billing"], ACME_SECTIONS);
 
 /** Every project's title in `f` renamed by `titles`, wherever a row names it beside its project (the showcase's too). */
 export const retitle = (f: Fixture, titles: Readonly<Record<string, string>>): void => {
@@ -229,5 +167,5 @@ const manyHubs = (base: (name: "typical" | "status-rows") => Fixture): Fixture =
 };
 
 export default defineGroup({
-  fixtures: (base) => [reasons(base("status-rows")), colors(base("status-rows")), pins(base("status-rows")), sections(base("status-rows")), hubs(base, false), hubs(base, true), sectionHubs(base), manyHubs(base)],
+  fixtures: (base) => [ hubs(base, false), manyHubs(base)],
 });

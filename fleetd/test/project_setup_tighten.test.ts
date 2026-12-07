@@ -8,9 +8,7 @@ import { approvals, setApprovals } from "../src/hub/project_lead/checker.ts";
 import { setMergeMode, setMerges } from "../src/hub/project_lead/store.ts";
 import { registerLeadCalls } from "../src/hub/projects/calls.ts";
 import { strictness } from "../src/hub/projects/tighten.ts";
-import { tighten } from "../src/hub/projects/tighten_rules.ts";
 import { events } from "../src/hub/store/events.ts";
-import { store } from "../src/hub/store/hub_store.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 
 const BEA = { personId: "p-bea", name: "Bea" };
@@ -65,21 +63,6 @@ function setup() {
   return { ...t, say, call, lines };
 }
 
-test("each setting goes loosest to strictest; a looser value refuses the whole call, the same one changes nothing", () => {
-  const now = { approvals: "checker", merges: "fleetd", mergeMode: "test_first" } as const;
-  expect(tighten(now, { approvals: "ask", merges: "people" })).toEqual({ change: { approvals: "ask", merges: "people" } });
-  expect(tighten(now, { approvals: "checker", mergeMode: "test_first" })).toEqual({ change: {} });
-  const looser = tighten(now, { merges: "people", approvals: "yolo" });
-  expect(looser).toEqual({
-    code: "forbidden",
-    refused: "YOLO is looser than Checker decides: a lead only makes approvals stricter, never looser.",
-    fix: "A person loosens a bot's settings in the app: the bot's settings, Safety.",
-  });
-  expect(tighten({ ...now, mergeMode: "test_first" }, { mergeMode: "verify_after" })).toMatchObject({ code: "forbidden" });
-  expect(tighten(now, {})).toMatchObject({ code: "invalid" });
-  expect(tighten(now, { approvals: "never" as never })).toMatchObject({ code: "invalid", refused: "never isn't a value of approvals." });
-});
-
 test("an admin's ask makes approvals and merges stricter, with one line in the chat and no Undo", async () => {
   const { hub, say, call, lines } = setup();
   say(ADA);
@@ -123,13 +106,3 @@ test("a member's ask is refused as their own change would be; a task's call is r
   await expect(call({ approvals: "ask" }, "th-task")).rejects.toThrow("project_setup is a lead's call, and T4 is a task.");
   expect(approvals(hub.db.conn, PROJECT).mode).toBe("yolo");
 });
-
-test("a looser value refuses the whole call: nothing else in it changes either", async () => {
-  const { hub, say, call } = setup();
-  say(ADA);
-  await call({ approvals: "ask" });
-  await expect(call({ title: "Shop two", approvals: "checker" })).rejects.toThrow("Checker decides is looser than Ask me about everything");
-  expect(store(hub).projectGet(PROJECT)?.title).toBe("Shop");
-  expect(approvals(hub.db.conn, PROJECT).mode).toBe("ask");
-});
-

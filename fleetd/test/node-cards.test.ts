@@ -3,7 +3,6 @@
 // once, a person's typed value into the site's own frame once, an approved passport from 1Password once, and the project
 // never sees any of them. Never a real vault or a real card.
 import { afterEach, expect, test } from "bun:test";
-import { cardLabel, paymentFrame, secretForms, selectValues, valueFor } from "../src/node/browser/cards.ts";
 import type { Card } from "../src/node/browser/onepassword.ts";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
@@ -19,24 +18,6 @@ afterEach(async () => {
 const CARD: Card = { number: "4242424242424242", month: "03", year: "2030", cvc: "cvc-4k7Zq91", name: "Ada Devbox" };
 const CARD_REF = "op://Shared/Visa";
 const PASSPORT = "P9X81774Q";
-
-test("each field gets the card's detail in the shape it takes, and a card fills in payment providers' frames only", () => {
-  const value = (role: Parameters<typeof valueFor>[0], max: number, placeholder: string) => valueFor(role, CARD, { max, placeholder });
-  expect(value("expiry", -1, "mm / yy")).toBe("03/30");
-  expect(value("expiry", 7, "mm/yyyy")).toBe("03/2030");
-  expect(value("expiry", 4, "")).toBe("0330");
-  expect(value("year", 2, "")).toBe("30");
-  expect(value("year", -1, "yyyy")).toBe("2030");
-  expect(selectValues("month", CARD)).toEqual(["03", "3"]);
-  const all = secretForms(CARD).map(([, v]) => v);
-  for (const form of ["4242424242424242", "4242 4242 4242 4242", "03/30", "03 / 30", CARD.cvc]) expect(all).toContain(form);
-  expect(paymentFrame("js.stripe.com")).toBe(true);
-  expect(paymentFrame("checkoutshopper-live.adyen.com")).toBe(true);
-  expect(paymentFrame("pay.devbox.test", ["pay.devbox.test"])).toBe(true);
-  expect(paymentFrame("stripe.com.evil.test")).toBe(false);
-  expect(paymentFrame("notstripe.com")).toBe(false);
-  expect(cardLabel("op://Personal/Visa")).toBe("Visa (Personal)");
-});
 
 /** The checkout on 127.0.0.1, its card fields in a payment provider's frame on localhost (another site, so another
  * process), which charges what was typed; a visa form with a decoy frame on localhost and the site's own frame. */

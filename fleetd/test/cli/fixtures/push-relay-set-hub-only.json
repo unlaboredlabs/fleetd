@@ -1,5 +1,0 @@
-{
-  "code": 2,
-  "stdout": "",
-  "stderr": "fleetd push-relay: --workspace and --key-file go together\n"
-}

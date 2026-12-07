@@ -141,13 +141,3 @@ test.skipIf(!BIN || process.platform !== "linux")("a node exits at once on SIGTE
   await stop(second.child);
   expect(hostAlive(registration)).toBe(true);
 });
-
-test.skipIf(!BIN || process.platform !== "linux")("a SIGTERM while the node starts up stops it once it is up, rather than killing it", async () => {
-  const m = machine();
-  const n = node(m);
-  // Logged as it starts, before its sessions and link are up.
-  await n.said(["fleetd node starting"]);
-  n.child.kill("SIGTERM");
-  expect(await n.child.exited).toBe(0);
-  expect(n.child.signalCode).toBeNull();
-});

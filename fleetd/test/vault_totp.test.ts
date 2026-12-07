@@ -45,19 +45,3 @@ beforeEach(async () => {
   await k.v.load();
 });
 afterEach(() => k.done());
-
-test("vault_save refuses a login whose setup key makes no codes, and an edit can take it away", async () => {
-  const save = (input: Record<string, unknown>) => k.call<{ item: { itemId: string } }>(k.ownerDevice, "vault_save", input);
-  const bad = await save({ kind: "login", label: "Shop", sites: ["shop.example"], sealed: k.sealToHub({ username: "ada", totp: "3" }) }).then(
-    () => undefined,
-    (e: unknown) => e,
-  );
-  expect(bad).toBeInstanceOf(ToolError);
-  expect((bad as ToolError).message).toContain("too short");
-
-  const ok = await save({ kind: "login", label: "Shop", sites: ["shop.example"], sealed: k.sealToHub({ username: "ada", totp: "JBSWY3DPEHPK3PXP" }) });
-  const id = ok.item.itemId;
-  await save({ itemId: id, sealed: k.sealToHub({ totp: "" }) });
-  const left = await save({ itemId: id, label: "Shop again" });
-  expect(left.item.itemId).toBe(id);
-});

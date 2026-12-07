@@ -1,5 +1,0 @@
-{
-  "code": 1,
-  "stdout": "",
-  "stderr": "fleetd: no workspace in $HOME/hub; run this on the workspace's machine\n"
-}

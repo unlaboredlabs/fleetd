@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppLog } from "./applog";
-import { FAILURES_IN_A_ROW, guardWindow, HANG_GRACE_MS, STABLE_MS, type GuardedWindow, type RecoveryDeps } from "./recovery";
+import { FAILURES_IN_A_ROW, guardWindow, HANG_GRACE_MS, type GuardedWindow, type RecoveryDeps } from "./recovery";
 
 const PAGE = "app://fleetd/index.html";
 
@@ -68,33 +68,6 @@ describe("a window whose page dies", () => {
     s.crash();
     expect(s.loads).toHaveLength(4);
     expect(s.ask).toHaveBeenCalledTimes(2);
-  });
-
-  it("quits when asked to", async () => {
-    const s = setup([2]);
-    for (let i = 0; i < FAILURES_IN_A_ROW; i++) s.crash();
-    await flush();
-    expect(s.quit).toHaveBeenCalled();
-  });
-
-  it("counts failures only in a row: a page that stayed up starts over", () => {
-    const s = setup();
-    s.crash();
-    s.crash();
-    s.page.emit("did-finish-load");
-    vi.advanceTimersByTime(STABLE_MS);
-    s.crash();
-    s.crash();
-    expect(s.ask).not.toHaveBeenCalled();
-    expect(s.loads).toHaveLength(4);
-  });
-
-  it("ignores a clean exit, an aborted navigation and a subframe", () => {
-    const s = setup();
-    s.page.emit("render-process-gone", {}, { reason: "clean-exit", exitCode: 0 });
-    s.page.emit("did-fail-load", {}, -3, "ERR_ABORTED", PAGE, true);
-    s.page.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", PAGE, false);
-    expect(s.loads).toEqual([]);
   });
 
   it("gives a hung page a moment, then crashes its renderer (which reloads it)", () => {

@@ -45,13 +45,6 @@ describe("compressed frames", () => {
     expect(inflater.text(await deflate("{}"))).toBeNull();
   });
 
-  it("a new connection needs a new inflater: one mid-stream can't read another's", async () => {
-    const first = deflater();
-    await first("the first connection's opening words, which seed its window");
-    const second = await first("the first connection's opening words, which seed its window");
-    expect(new FrameInflater().text(second)).not.toBe("the first connection's opening words, which seed its window");
-  });
-
   it("UTF-8 decodes without TextDecoder, past one chunk, and marks what isn't UTF-8", () => {
     const text = "ascii é ⛵ 😀 ".repeat(5000);
     expect(decodeUtf8(new Uint8Array(Buffer.from(text, "utf8")))).toBe(text);

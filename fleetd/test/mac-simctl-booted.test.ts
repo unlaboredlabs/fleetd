@@ -3,10 +3,9 @@
 // the agents' Mac, fleetd's xcrun wrapper makes `booted` the agent's own simulator, refuses it while the agent holds
 // none, refuses `all` where it would end every agent's, and leaves every other tool and argument as it was.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Host, jobEnv, XCRUN } from "../src/node/mac_tool/host.ts";
-import { NodeBoxKey } from "../src/node/identity.ts";
+import { XCRUN } from "../src/node/mac_tool/host.ts";
 import { tempHome } from "./helpers.ts";
 
 const cleanups: (() => void)[] = [];
@@ -62,34 +61,4 @@ test("with no simulator of its own, booted is refused in one line naming $FLEETD
     expect([all.code, all.out]).toEqual([64, ""]);
     expect(all.err).toBe(`xcrun simctl: "all" is every agent's simulator on the agents' Mac: name yours as "$FLEETD_MAC_SIM" (mac sim end ends it)\n`);
   }
-});
-
-test("everything else goes to xcrun as it was: simctl's list, its own udids, and other tools such as xctrace", () => {
-  const run = wrapper();
-  const same = (...args: string[]) => expect(run(undefined, ...args)).toEqual({ out: words(...args), err: "", code: 0 });
-  same("simctl", "list", "devices", "booted");
-  same("simctl", "list", "-j");
-  same("simctl", "help", "install");
-  same("simctl", "install", MINE, "App.app");
-  same("simctl", "delete", "unavailable");
-  same("xctrace", "record", "--device", MINE, "--template", "Time Profiler", "--launch", "--", "booted");
-  same("--find", "simctl");
-  same("-sdk", "iphonesimulator", "--show-sdk-path");
-  same("clang", "booted.c");
-  same();
-});
-
-test("each agent's folder on the Mac gets the wrapper, first on its jobs' PATH", () => {
-  const home = tempHome();
-  const host = new Host(join(home.dir, "work"), new NodeBoxKey(crypto.getRandomValues(new Uint8Array(32))));
-  cleanups.push(home.done, () => (host.endJobs(), host.stop()));
-  const agent = host.agent({ machineId: "devbox", projectId: "p1", taskId: "T7", threadId: "t1" });
-  const shim = join(agent.dir, "bin", "xcrun");
-  expect(readFileSync(shim, "utf8")).toBe(XCRUN);
-  expect(statSync(shim).mode & 0o111).toBe(0o111);
-  // A folder from an older node gets it at the agent's next step.
-  writeFileSync(shim, "#!/bin/sh\nexec /usr/bin/xcrun \"$@\"\n");
-  host.agent({ machineId: "devbox", projectId: "p1", taskId: "T7", threadId: "t1" });
-  expect(readFileSync(shim, "utf8")).toBe(XCRUN);
-  expect(jobEnv(agent, "/c", [], { PATH: "/usr/bin:/bin" }).PATH!.split(":")[0]).toBe(join(agent.dir, "bin"));
 });

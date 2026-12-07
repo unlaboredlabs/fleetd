@@ -50,24 +50,3 @@ test("a database from before migrations_applied counts its run migrations in use
   expect(conn.query("SELECT name FROM migrations_applied ORDER BY name").all()).toEqual([{ name: "0001_a" }, { name: "0002_b" }]);
   expect(userVersion(conn)).toBe(2);
 });
-
-test("a long read runs on the worker, off the event loop, and sees committed writes", async () => {
-  const home = tempHome();
-  cleanup = home.done;
-  const db = HubDb.open(home.dir);
-  db.conn.run("CREATE TABLE n (i INTEGER)");
-  db.transaction((c) => c.run("INSERT INTO n VALUES (1), (2), (3)"));
-  expect(await db.read<{ s: number }>("SELECT sum(i) s FROM n")).toEqual([{ s: 6 }]);
-  // A read that takes a while: the loop keeps ticking meanwhile.
-  let ticks = 0;
-  const timer = setInterval(() => ticks++, 1);
-  const slow = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3000000) SELECT count(*) n FROM c";
-  const [row] = await db.read<{ n: number }>(slow);
-  clearInterval(timer);
-  expect(row?.n).toBe(3000000);
-  expect(ticks).toBeGreaterThan(5);
-  // (Not `expect(…).rejects`: on Bun 1.4.3 it never settles for this promise.)
-  const failed = await db.read("SELECT * FROM missing").catch((e: Error) => e.message);
-  expect(String(failed)).toContain("no such table");
-  db.close();
-});

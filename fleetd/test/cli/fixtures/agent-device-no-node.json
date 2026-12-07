@@ -1,5 +1,0 @@
-{
-  "code": 1,
-  "stdout": "",
-  "stderr": "fleetd: fleetd is restarting; try again (no fleetd node is listening at /nonexistent/node.sock; set FLEETD_NODE_SOCK if it is elsewhere)\n"
-}

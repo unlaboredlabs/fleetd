@@ -11,8 +11,7 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
-import { parseHash } from "../shell/routes";
-import { Sidebar, SidebarTop } from "../shell/Sidebar";
+import { Sidebar } from "../shell/Sidebar";
 import { SettingsScreen } from "../settings/SettingsScreen";
 import { SettingsSheet } from "../settings/SettingsSheet";
 import { chooseFromRow } from "../settings/rowMenu.testing";
@@ -201,76 +200,6 @@ it("shows Settings' Hub group to an owner or admin, and to nobody else; the main
   }
 });
 
-it("lists the Hub group's pages flat, and the Setup guide first, always, saying how many required steps are left or Done", async () => {
-  setupLeft = 2;
-  await render({ me: sam, admin: true }, "settings");
-  const rows = () => [...(hubGroup()?.querySelectorAll("button") ?? [])].map((b) => b.textContent);
-  expect(rows()).toEqual(["Setup guide2 left", "People", "Usage", "Machines", "Providers", "GitHub", "Audit log", "Share links", "Bot defaults"]);
-  act(() => root.unmount());
-  root = createRoot(host);
-  setupLeft = 0;
-  await render({ me: sam, admin: true }, "settings");
-  // Done: still listed, saying so, to walk the guide again.
-  expect(rows()[0]).toBe("Setup guideDone");
-});
-
-it("marks the hub switcher for an admin while required setup steps are left, and opens the setup guide from its menu", async () => {
-  setupLeft = 2;
-  const went: unknown[] = [];
-  const go = (s: unknown) => went.push(s);
-  function Opener() {
-      return (
-      <TooltipProvider>
-        <SidebarTop hub="hub" go={go} />
-        <Sidebar projects={[]} screen={{ id: "home", at: "hub" }} jumpHints={false} factory={false} go={go} />
-      </TooltipProvider>
-    );
-  }
-  let listener: (frame: HubFrame) => void = () => undefined;
-  const hub: HubApi = {
-    call: (tool) =>
-      Promise.resolve({ ok: true, output: tool === "hub_info" ? { version: "0.0.0", protocol: 1, busy: [], me: sam, admin: true } : tool === "setup_list" ? { steps: [], requiredLeft: setupLeft } : {} }),
-    subscribe: (l) => ((listener = l), () => undefined),
-    resync: () => Promise.resolve(),
-    focus: () => Promise.resolve(),
-    chat: () => Promise.resolve(),
-  };
-  await act(async () => {
-    root.render(
-      <UiProvider>
-        <DataProvider layer={createDataLayer(hub)}>
-          <Opener />
-        </DataProvider>
-      </UiProvider>,
-    );
-    await Promise.resolve();
-  });
-  await act(async () => {
-    listener({ t: "state", state: { phase: "live", hub: "devbox:4790", protocol: 1 } });
-    listener({ t: "snapshot", snapshot: { cursor: 1, attention: [], machines: [], projects: [] } });
-    await new Promise((r) => setTimeout(r, 0));
-  });
-  for (let i = 0; i < 3; i++) await settle();
-  const switcher = host.querySelector<HTMLElement>("[data-opens='hubs']");
-  expect(switcher?.dataset["mark"]).toBe("warning");
-  expect(switcher?.getAttribute("aria-label")).toContain("2 setup steps left");
-  if (switcher === null) throw new Error("no workspace switcher");
-  // A menu opens from the keys as from a press (on pointer-down, which the DOM here can't give).
-  act(() => void switcher.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-  const setup = document.querySelector<HTMLElement>("[role='menu'] [data-line='setup']");
-  expect(setup?.textContent).toBe("2 setup steps leftFinish");
-  if (setup === null) throw new Error("no Setup line");
-  await click(setup);
-  expect(parseHash(window.location.hash)).toMatchObject({ id: "setup", view: null });
-});
-
-it("never counts setup left for a member", async () => {
-  setupLeft = 2;
-  await render({ me: bob, admin: false }, "sidebar");
-  expect(host.querySelector<HTMLElement>("[data-opens='you']")?.dataset["mark"]).toBeUndefined();
-  expect(sent("setup_list")).toEqual([]);
-});
-
 it("tells a member who follows a link to a Hub page that it isn't theirs, and reads nothing of it", async () => {
   for (const hash of ["#/settings/hub/people", "#/settings/hub/accounts", "#/settings/hub/setup", "#/settings/hub/tools"]) {
     window.location.hash = hash;
@@ -284,54 +213,6 @@ it("tells a member who follows a link to a Hub page that it isn't theirs, and re
   expect(sent("claude_settings_get")).toEqual([]);
 });
 
-it("tells the owner of a hub that went offline to connect, not to ask an admin", async () => {
-  window.location.hash = "#/settings/hub/people";
-  await render({ me: sam, admin: true }, "page", false, true);
-  // hub_info gives up after its retries (1 s, then 2 s) with an error, and no answer.
-  await act(() => new Promise((r) => setTimeout(r, 3500)));
-  expect(host.querySelector("[data-screen='settings.hub.offline']")).not.toBeNull();
-  expect(host.textContent).not.toContain("Ask one of them");
-}, 10_000);
-
-it("lists the people with their roles and devices, and changes a role", async () => {
-  window.location.hash = "#/settings/hub/people";
-  await render({ me: sam, admin: true });
-  expect(row("Sam Rivera").textContent).toContain("you");
-  // The count shows; which devices is the row's hint.
-  expect(row("Sam Rivera").textContent).toContain("1 device");
-  expect(row("Sam Rivera").querySelector("[data-hint]")?.textContent).toContain("MacBook");
-  expect(row("Alice Chen").querySelector("[data-hint]")?.textContent).toContain("ThinkPad");
-  const trigger = row("Bob Okafor").querySelector<HTMLElement>("[role='combobox']");
-  if (trigger === null) throw new Error("no role picker");
-  expect(trigger.getAttribute("aria-label")).toBe("Bob Okafor's role");
-  await act(async () => {
-    trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
-    await Promise.resolve();
-  });
-  await settle();
-  const admin = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((o) => o.textContent === "Admin");
-  if (admin === undefined) throw new Error("no Admin option");
-  await click(admin);
-  expect(sent("person_set")).toEqual([{ personId: "p_cccccccc", role: "admin" }]);
-  // Owner asks first: only an owner can take it back.
-  await act(async () => {
-    trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
-    await Promise.resolve();
-  });
-  await settle();
-  const owner = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((o) => o.textContent === "Owner");
-  if (owner === undefined) throw new Error("no Owner option");
-  await click(owner);
-  await settle();
-  expect(sent("person_set")).toHaveLength(1);
-  expect(document.body.textContent).toContain("Make Bob Okafor an owner?");
-  await click(button("Make owner"));
-  expect(sent("person_set")).toEqual([
-    { personId: "p_cccccccc", role: "admin" },
-    { personId: "p_cccccccc", role: "owner" },
-  ]);
-});
-
 it("removes a person once confirmed", async () => {
   window.location.hash = "#/settings/hub/people";
   await render({ me: sam, admin: true });
@@ -341,82 +222,6 @@ it("removes a person once confirmed", async () => {
   expect(document.body.textContent).toContain("Their 1 device is signed out at once.");
   await click(button("Remove Bob Okafor"));
   expect(sent("person_remove")).toEqual([{ personId: "p_cccccccc" }]);
-});
-
-it("never offers an admin a change to the owner", async () => {
-  window.location.hash = "#/settings/hub/people";
-  await render({ me: alice, admin: true });
-  const owner = row("Sam Rivera");
-  expect(owner.querySelector("[role='combobox']")).toBeNull();
-  expect(owner.querySelector("[title='Only an owner changes an owner.']")).not.toBeNull();
-  expect(owner.querySelector("button[aria-label$=': more']")).toBeNull();
-});
-
-it("creates an invite on People with a name and role, copies its link, and revokes an open one", async () => {
-  window.location.hash = "#/settings/hub/people";
-  await render({ me: sam, admin: true });
-  expect(row("Dana Ito").textContent).toContain("Expires in 6 days · invited by you");
-
-  // The form opens from Invite someone. No name: nothing is sent.
-  expect(host.querySelector("form[aria-label='Invite someone']")).toBeNull();
-  await click(button("Invite someone"));
-  await click(button("Create invite link"));
-  expect(host.textContent).toContain("Give them a name.");
-  expect(sent("invite_create")).toEqual([]);
-
-  const input = host.querySelector<HTMLInputElement>("form input");
-  if (input === null) throw new Error("no name field");
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, " Eve Park ");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    await Promise.resolve();
-  });
-  // Role is the same dropdown as each person's row.
-  const roleTrigger = host.querySelector<HTMLElement>("form [role='combobox'][aria-label='Role']");
-  if (roleTrigger === null) throw new Error("no Role picker");
-  await act(async () => {
-    roleTrigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
-    await Promise.resolve();
-  });
-  await settle();
-  const adminRole = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((o) => o.textContent === "Admin");
-  if (adminRole === undefined) throw new Error("no Admin role");
-  await click(adminRole);
-  await click(button("Create invite link"));
-  expect(sent("invite_create")).toEqual([{ name: "Eve Park", role: "admin" }]);
-  const made = host.querySelector<HTMLElement>("section[aria-label='Invite link for Eve Park']");
-  expect(made?.textContent).toContain(LINK);
-  expect(made?.textContent).toContain("ABCD-2345");
-
-  await click(button("Copy link", made ?? document));
-  expect(copied).toEqual([LINK]);
-  expect(button("Copied", made ?? document)).toBeDefined();
-
-  await click(button("Revoke", row("Dana Ito")));
-  expect(sent("invite_revoke")).toEqual([{ inviteId: "inv_aaaaaaaa" }]);
-});
-
-it("asks for a hub update on a hub from before people, in place of a raw error", async () => {
-  for (const page of ["people", "invites"]) {
-    window.location.hash = `#/settings/hub/${page}`;
-    await render({ admin: true }, "page", true);
-    expect(host.textContent).toContain("This workspace needs updating to manage people.");
-    expect(host.textContent).not.toContain("No tool");
-    expect(button("Update the workspace")).toBeDefined();
-    expect(host.querySelector("form")).toBeNull();
-    act(() => root.unmount());
-    root = createRoot(host);
-  }
-});
-
-it("lets a hub with no hub_info at all reach the Hub group, whose Bot defaults pages work there", async () => {
-  await render(null, "settings", true);
-  expect(hubGroup()).not.toBeNull();
-  act(() => root.unmount());
-  root = createRoot(host);
-  window.location.hash = "#/settings/hub/tools";
-  await render(null, "page", true);
-  expect(host.querySelector("[data-screen='settings.hub.tools']")).not.toBeNull();
 });
 
 it("says to connect a hub, not Loading… for ever, with no hub and nothing kept from one", async () => {

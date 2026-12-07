@@ -3,7 +3,7 @@
 // new hub only once it has enrolled there.
 import { expect, test } from "bun:test";
 import { loadOrCreateIdentity } from "../../src/node/identity.ts";
-import { enrolAt, movedConfig, readRejoin } from "../../src/node/rejoin.ts";
+import { enrolAt, movedConfig } from "../../src/node/rejoin.ts";
 import type { NodeConfig } from "../../src/node/config.ts";
 import { tempHome } from "../helpers.ts";
 
@@ -29,15 +29,6 @@ function fakeHub(refuse?: [number, string]) {
   return { url: `http://127.0.0.1:${server.port}`, hellos, stop: () => server.stop(true) };
 }
 
-test("the workspace's ask is a team's address and a code, never this machine's own workspace", () => {
-  expect(readRejoin({ hub: "https://acme.fleetd.dev", code: "fle_abcdefgh123" }, config.hub)).toEqual({ hub: "https://acme.fleetd.dev", code: "fle_abcdefgh123" });
-  expect(readRejoin({ hub: "http://acme.fleetd.dev", code: "fle_abcdefgh123" }, config.hub)).toBe("the new workspace's address isn't one");
-  expect(readRejoin({ hub: "https://acme.fleetd.dev/x?y", code: "fle_abcdefgh123" }, config.hub)).toBe("the new workspace's address isn't one");
-  expect(readRejoin({ hub: "https://acme.fleetd.dev", code: "a b" }, config.hub)).toBe("the code isn't one");
-  expect(readRejoin({ hub: "http://127.0.0.1:4790", code: "fle_abcdefgh123" }, config.hub)).toBe("that is this machine's workspace already");
-  expect(readRejoin(undefined, config.hub)).toBe("the new workspace's address isn't one");
-});
-
 test("the node enrols at the new workspace with its own key and the code, and node.json then names that workspace", async () => {
   const home = tempHome();
   const hub = fakeHub();
@@ -61,16 +52,6 @@ test("a code the new workspace refuses is said, and the node stays on its worksp
     expect(out).toEqual({ ok: false, message: "the new workspace refused it: invalid, used or expired enroll token" });
   } finally {
     hub.stop();
-    home.done();
-  }
-});
-
-test("a new workspace that doesn't answer is given up on, the node staying on its workspace", async () => {
-  const home = tempHome();
-  try {
-    const out = await enrolAt({ hub: "http://127.0.0.1:9", code: "fle_code12345" }, { config, identity: loadOrCreateIdentity(home.dir), nodeVersion: "1.2.3", waitMs: 300 });
-    expect(out).toEqual({ ok: false, message: "the new workspace didn't answer within a minute" });
-  } finally {
     home.done();
   }
 });

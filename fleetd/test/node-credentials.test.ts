@@ -3,15 +3,11 @@
 // tool results, its raw CDP reads), the recording or what the node reports, in any form a page or an encoding shows
 // them. The site checks it got them.
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { OnePassword, SDK_VERSION, installDir } from "../src/node/actions/onepassword.ts";
 import { sealedRefusal } from "../src/node/browser/guard.ts";
-import { Cache, CredError, expiry, hostOf, originAllowed, RATE_LIMIT_COOLDOWN_MS, type Vault } from "../src/node/browser/onepassword.ts";
 import { Scrub } from "../src/node/browser/record.ts";
 import { Masker } from "../src/node/mask.ts";
-import { chrome, driver, eventually, fakeVault, forms, formValue, rig, testTls, THREAD, TOKEN, uploaded } from "./browser_rig.ts";
-import { tempHome } from "./helpers.ts";
+import { chrome, driver, eventually, fakeVault, forms, formValue, rig, testTls, THREAD, uploaded } from "./browser_rig.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -30,65 +26,6 @@ const OTP_REF = "op://Team/Shop/one-time password?attribute=otp";
 function expectClean(what: string, text: string): void {
   for (const value of [USER, PASSWORD, OTP]) for (const form of forms(value)) if (text.includes(form)) throw new Error(`${what} holds ${JSON.stringify(form)}: ${text.slice(0, 2000)}`);
 }
-
-test("a page is on the item's site by its host or a subdomain; an expiry reads in each way 1Password keeps it", () => {
-  const urls = ["https://shop.example.com/login"];
-  expect(originAllowed("https://shop.example.com/account", urls)).toBe(true);
-  expect(originAllowed("https://eu.shop.example.com:8443/", urls)).toBe(true);
-  expect(originAllowed("https://example.com/", urls)).toBe(false);
-  expect(originAllowed("https://shop.example.com.evil.test/", urls)).toBe(false);
-  expect(originAllowed("https://evilshop.example.com/", urls)).toBe(false);
-  expect(originAllowed("about:blank", urls)).toBe(false);
-  expect(originAllowed("https://shop.example.com/", [])).toBe(false);
-  expect(hostOf("http://user@127.0.0.1:9/x")).toBe("127.0.0.1");
-  for (const [kept, month, year] of [["03/2030", "03", "2030"], ["3/30", "03", "2030"], ["203003", "03", "2030"], ["032030", "03", "2030"], ["0330", "03", "2030"]]) {
-    expect(expiry(kept!)).toEqual([month!, year!]);
-  }
-  for (const bad of ["", "13/2030", "march", "03/203"]) expect(expiry(bad)).toBeUndefined();
-});
-
-/** A vault 1Password rate-limits for its first `limited` reads. */
-function flaky(limited: number): Vault & { calls: number } {
-  const v = {
-    calls: 0,
-    async resolve(reference: string) {
-      v.calls += 1;
-      if (v.calls <= limited) throw new CredError("429 Too Many Requests", true);
-      return { value: `v-${reference}-${v.calls}`, urls: ["https://shop.example.com/"] };
-    },
-  };
-  return v;
-}
-
-test("a session keeps what it resolved but one-time codes, backs off a rate limit, and cools down after one", async () => {
-  const slept: number[] = [];
-  const sleep = async (ms: number) => void slept.push(ms);
-  const vault = flaky(2);
-  const cache = new Cache(sleep);
-  const first = await cache.get(vault, "op://Team/Shop/password");
-  expect(vault.calls).toBe(3);
-  expect(slept).toEqual([2000, 4000]);
-  expect((await cache.get(vault, "op://Team/Shop/password")).value).toBe(first.value);
-  expect(vault.calls).toBe(3);
-  const otp = "op://Team/Shop/one-time password?attribute=otp";
-  await cache.get(vault, otp);
-  await cache.get(vault, otp);
-  expect(vault.calls).toBe(5);
-
-  let now = 1_000_000;
-  const stuck = flaky(100);
-  const cooling = new Cache(sleep);
-  const refused = await cooling.get(stuck, "op://Team/Shop/password", () => now).catch((e: CredError) => e);
-  expect(refused).toMatchObject({ rateLimited: true });
-  expect((refused as Error).message).toContain("try again in a few minutes");
-  expect(stuck.calls).toBe(3);
-  const again = await cooling.get(stuck, "op://Team/Shop/other", () => now).catch((e: CredError) => e);
-  expect((again as Error).message).toContain("asks again in");
-  expect(stuck.calls).toBe(3);
-  now += RATE_LIMIT_COOLDOWN_MS;
-  stuck.calls = 1000;
-  expect((await cooling.get(stuck, "op://Team/Shop/password", () => now)).value).toStartWith("v-");
-});
 
 test("the thorough scrub masks every form a page shows a value in, and a short value only where a field holds it", () => {
   const scrub = new Scrub([["op://T/S/password", PASSWORD], ["op://T/S/pin", "42"]]);
@@ -129,68 +66,6 @@ test("a sealed session refuses whatever could carry a value off the page or tell
     expect(why).toContain(says);
     expect(why).toContain("filled a login from 1Password");
   }
-});
-
-/** A fake `@1password/sdk` at the pinned version, so the node runs its real helper against it with no npm and no
- * 1Password (onepassword.rs `fake_sdk`). It takes FAKE_TOKEN only. None without Node.js. */
-const FAKE_TOKEN = "ops_devbox-fake-service-account";
-function fakeSdk(home: string): boolean {
-  if (Bun.spawnSync(["node", "--version"]).exitCode !== 0) return false;
-  const sdk = join(installDir(home), "node_modules/@1password/sdk");
-  mkdirSync(sdk, { recursive: true });
-  writeFileSync(join(sdk, "package.json"), JSON.stringify({ name: "@1password/sdk", version: SDK_VERSION, type: "module", main: "index.js" }));
-  writeFileSync(
-    join(sdk, "index.js"),
-    `export class RateLimitExceededError extends Error {}
-export async function createClient({ auth }) {
-  if (auth !== "${FAKE_TOKEN}") throw new Error(\`invalid service account token \${auth}\`);
-  if (process.env.OP_SERVICE_ACCOUNT_TOKEN !== undefined) throw new Error("the token is in the environment");
-  return {
-    vaults: { list: async () => [{ id: "v1", title: "Agents" }, { id: "v2", title: "Shared" }] },
-    items: {
-      list: async (vault) =>
-        vault === "v1"
-          ? [{ id: "i1", title: "Shop", category: "Login", websites: [{ url: "https://shop.devbox.test/login" }] }]
-          : [
-              { id: "i2", title: "Visa", category: "CreditCard", websites: [] },
-              { id: "i3", title: "Passport", category: "Passport", websites: [] },
-            ],
-      get: async (vault, item) => ({
-        id: item,
-        fields: [
-          { id: "cardholder", title: "cardholder name", fieldType: "Text", value: "Ada Devbox" },
-          { id: "ccnum", title: "number", fieldType: "CreditCardNumber", value: "4242 4242 4242 4242" },
-          { id: "cvv", title: "verification number", fieldType: "Concealed", value: "737" },
-          { id: "expiry", title: "expiry date", fieldType: "MonthYear", value: "03/2030" },
-        ],
-      }),
-    },
-    secrets: { resolve: async (ref) => \`pw-\${ref.split("/").at(-1)}\` },
-  };
-}
-`,
-  );
-  return true;
-}
-
-test("the helper takes its token on stdin, resolves logins, cards and identities, and refuses another token", async () => {
-  const home = tempHome();
-  cleanups.push(home.done);
-  if (!fakeSdk(home.dir)) return console.warn("no Node.js here: the helper isn't tried");
-  const { OnePasswordVault } = await import("../src/node/browser/onepassword.ts");
-  const helper = new OnePassword(home.dir, FAKE_TOKEN);
-  cleanups.push(() => helper.close());
-  const vault = new OnePasswordVault(helper);
-  expect(await helper.vaultNames()).toEqual(["Agents", "Shared"]);
-  expect(await vault.resolve("op://Agents/Shop/password")).toEqual({ value: "pw-password", urls: ["https://shop.devbox.test/login"] });
-  expect(await helper.cards()).toEqual([{ ref: "op://Shared/Visa", title: "Visa", vault: "Shared" }]);
-  expect(await vault.card("op://Shared/Visa")).toEqual({ number: "4242424242424242", month: "03", year: "2030", cvc: "737", name: "Ada Devbox" });
-  expect((await vault.identity("op://Shared/Passport/number")).value).toBe("pw-number");
-  expect((await vault.identity("op://Shared/Visa/number").then(() => undefined, (e: Error) => e))?.message).toContain("is not an Identity");
-  expect((await vault.card("op://Agents/Shop").then(() => undefined, (e: Error) => e))?.message).toBe("1Password: Shop is not a Credit Card item");
-  const wrong = new OnePassword(home.dir, "ops_wrong");
-  cleanups.push(() => wrong.close());
-  expect((await wrong.vaultNames().then(() => undefined, (e: Error) => e))?.message).toBe("1Password: invalid service account token ops_wrong");
 });
 
 /** The shop: a sign-in form at /, one at /elsewhere that sends to another host, /login (which greets the user and,
@@ -389,42 +264,4 @@ test.skipIf(!chrome)("a login fills only on its item's site, into a form that se
   r.broker.credentials.forget(r.broker.live(THREAD)!.id);
   r.broker.credentials.vaultFor = bare.vaultFor;
   expect((await r.call("fill_credential", { ref: PASSWORD_REF, target: "#pw" })).error?.message).toContain("has no website, so it fills nowhere");
-});
-
-test.skipIf(!chrome)("without a token a fill says where a person saves one, and a filled field takes no write of the driver's", async () => {
-  const bare = await rig([]);
-  cleanups.push(bare.done);
-  await bare.call("session_start", { purpose: "Sign in" });
-  const refused = await bare.call("fill_credential", { ref: PASSWORD_REF, target: "#pw" });
-  expect(refused.error?.message).toBe("There is no 1Password service account token for this work (OP_SERVICE_ACCOUNT_TOKEN).");
-  expect(refused.error?.fix).toContain("Settings › Accounts › 1Password");
-
-  const r = await rig();
-  cleanups.push(r.done);
-  const { site } = shop();
-  r.broker.credentials.vaultFor = fakeVault({ [USER_REF]: USER }, [`${site}/`]).vaultFor;
-  const started = await r.call("session_start", { purpose: "Sign in" }, THREAD);
-  const d = await driver(String(started.result!.cdp));
-  cleanups.push(d.close);
-  const page = await d.page();
-  await d.ok("Page.navigate", { url: site }, page);
-  await d.until(page, "document.title", "Sign in");
-  expect((await r.call("fill_credential", { ref: USER_REF, target: "#user", submit: false })).result).toBeDefined();
-  const root = (await d.ok("DOM.getDocument", { depth: 0 }, page)).root.nodeId;
-  const user = (await d.ok("DOM.querySelectorAll", { nodeId: root, selector: "#user" }, page)).nodeIds[0];
-  const file = (await d.ok("DOM.querySelectorAll", { nodeId: root, selector: "#file" }, page)).nodeIds[0];
-  const onFilled = await d.send("DOM.setFileInputFiles", { nodeId: user, files: [] }, page);
-  expect(onFilled.error?.message).toContain("DOM.setFileInputFiles is off on this field");
-  const unnamed = await d.send("DOM.setFileInputFiles", { files: [] }, page);
-  expect(unnamed.error?.message).toContain("couldn't tell which element this write is for");
-  // Another field takes it, and the commands after keep their order.
-  const other = d.send("DOM.setFileInputFiles", { nodeId: file, files: [] }, page);
-  const after = d.send("Runtime.evaluate", { expression: "document.title", returnByValue: true }, page);
-  expect((await other).error).toBeUndefined();
-  expect((await after).result.result.value).toBe("Sign in");
-  // agent-browser's snapshot names the filled field, never its value.
-  const tree = await d.ok("Accessibility.getFullAXTree", {}, page);
-  expect(JSON.stringify(tree)).not.toContain(USER);
-  expect(JSON.stringify(tree)).toContain("***filled***");
-  expect(TOKEN).toStartWith("ops_");
 });

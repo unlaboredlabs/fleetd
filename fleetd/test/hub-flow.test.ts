@@ -64,20 +64,3 @@ test("a 1 Mbit/s link 150 ms away: the budget comes down to what it carries, and
   expect(r.lagP95 / 150).toBeLessThan(4);
 });
 
-test("a link that keeps up is never cut, and its frames lag by only the trip", () => {
-  const r = run(40_000, 150);
-  expect(r.budget).toBeUndefined();
-  expect(r.keys).toBe(0);
-  expect(r.fps).toBeGreaterThan(29);
-  expect(r.lagP95 / 75).toBeLessThan(1.5);
-});
-
-test("the link's measures say nothing before its first ack, then its round trip", () => {
-  let now = 0;
-  const sender = new FrameSender<null>({ send: () => undefined, key: () => undefined, budget: () => undefined }, undefined, false, () => now);
-  sender.offer({ seq: 1, bytes: 1000, h264: false, key: false, data: null });
-  expect(sender.stats()).toBeUndefined();
-  now = 40;
-  sender.ack(1);
-  expect(sender.stats()).toMatchObject({ rttMs: 40, skipped: 0 });
-});

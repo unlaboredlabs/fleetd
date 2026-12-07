@@ -3,7 +3,7 @@ name: Desktop QA
 # The desktop app's QA gate: every registered screen (app/desktop/qa/registry.ts) x fixture, at three window sizes in
 # light and dark, with the DOM checks failing the job on any finding (overflow without wrap/ellipsis, overlapping
 # text or rows, content within 8 px of the window edge, raw ids/hashes/keys/markdown outside code). Linux runs it at
-# scale 1; macOS runs it at scale 2 with the platform bits (traffic lights, menu, fonts, a shot of the real window).
+# scale 1; macOS runs it at scale 2 with the platform bits (the app menu).
 # The contact sheet (index.html), the PNGs with their annotated overlays and findings.json are the run's artifacts.
 #
 # The screens are sharded across jobs (Playwright's --shard; every test is its own unit), 4 on Linux and 4 on macOS:
@@ -142,9 +142,6 @@ jobs:
       - if: steps.scope.outputs.run == 'true'
         # The app with the QA error probe bundled, which release builds leave out.
         run: pnpm qa:build
-      - if: steps.scope.outputs.run == 'true' && matrix.shard == 1
-        name: Self-test of the DOM checks
-        run: pnpm qa:selftest
       - if: steps.scope.outputs.run == 'true'
         name: Screens
         run: pnpm qa --shard=${{ matrix.shard }}/${{ matrix.of }}

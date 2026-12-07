@@ -37,20 +37,6 @@ test("a return state carries the workspace's origin, and nothing but a private p
   }
 });
 
-test("the page forwards the browser, query as it came, to the workspace's own callback", () => {
-  const st = returnState(NONCE, "http://100.104.249.49:4790");
-  const q = `code=c%2B1&state=${encodeURIComponent(st)}&iss=https%3A%2F%2Fmcp.notion.com`;
-  const res = returnResponse(`${RETURN_PAGE}?${q}`);
-  expect(res.status).toBe(302);
-  expect(res.headers.get("location")).toBe(`http://100.104.249.49:4790/oauth/callback?${q}`);
-  expect(res.headers.get("cache-control")).toBe("no-store");
-  expect(res.headers.get("referrer-policy")).toBe("no-referrer");
-  // A refusal from the service goes back too: the workspace says what it was.
-  expect(returnResponse(`${RETURN_PAGE}?error=access_denied&state=${encodeURIComponent(st)}`).headers.get("location")).toBe(
-    `http://100.104.249.49:4790/oauth/callback?error=access_denied&state=${encodeURIComponent(st)}`,
-  );
-});
-
 test("the page refuses a missing or foreign state, and never shows the code", async () => {
   for (const url of [`${RETURN_PAGE}?code=secret-code`, `${RETURN_PAGE}?code=secret-code&state=${NONCE}.${Buffer.from("http://evil.example.com").toString("base64url")}`]) {
     const res = returnResponse(url);

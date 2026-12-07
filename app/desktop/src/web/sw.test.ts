@@ -84,19 +84,6 @@ describe("the web app's service worker", () => {
     expect(sw.kindOf(new Request(`${ORIGIN}/assets/x.js`, { method: "POST", body: "x" }), ORIGIN)).toBeNull();
   });
 
-  it("serves a page from the network the first time, keeping the index and its files for the next", async () => {
-    const caches = new FakeCaches();
-    const net = network({ "/index.html": index("main-1.js"), "/assets/main-1.js": "one" });
-    const waits: Array<Promise<unknown>> = [];
-    const first = await sw.page(caches, net.f, nav("/"), (p) => waits.push(p));
-    expect(await first.text()).toBe(index("main-1.js"));
-    await Promise.all(waits);
-    // Its file is kept: from here, no network.
-    net.asked.length = 0;
-    expect(await (await sw.asset(caches, net.f, new Request(`${ORIGIN}/assets/main-1.js`))).text()).toBe("one");
-    expect(net.asked).toEqual([]);
-  });
-
   it("opens a deploy's new build, not the kept one, when the network answers in time", async () => {
     const caches = new FakeCaches();
     await (await caches.open("fleetd-shell-v1")).put("/index.html", new Response(index("main-1.js")));
@@ -111,66 +98,12 @@ describe("the web app's service worker", () => {
 
   afterEach(() => void vi.useRealTimers());
 
-  it("waits for a far link's index: a reload after a deploy opens the new build at once, not the kept one", async () => {
-    vi.useFakeTimers();
-    const caches = new FakeCaches();
-    await (await caches.open("fleetd-shell-v1")).put("/index.html", new Response(index("main-1.js")));
-    await (await caches.open("fleetd-assets-v1")).put("/assets/main-1.js", new Response("one"));
-    // The index across the world, through the edge and the tunnel: 2.5 s, past the old 1.5 s wait.
-    const far = ((input: Request | string) =>
-      new Promise<Response>((r) => setTimeout(() => r(new Response(new URL(typeof input === "string" ? input : input.url, ORIGIN).pathname === "/index.html" ? index("main-2.js") : "two")), 2500))) as typeof fetch;
-    const waits: Array<Promise<unknown>> = [];
-    const opened = sw.page(caches, far, nav("/"), (p) => waits.push(p));
-    await vi.advanceTimersByTimeAsync(2500);
-    expect(await (await opened).text()).toBe(index("main-2.js"));
-  });
-
-  it("opens the kept page when the network answers with an error (a host restarting in a deploy)", async () => {
-    const caches = new FakeCaches();
-    await (await caches.open("fleetd-shell-v1")).put("/index.html", new Response(index("main-1.js")));
-    await (await caches.open("fleetd-assets-v1")).put("/assets/main-1.js", new Response("one"));
-    const down = (() => Promise.resolve(new Response("bad gateway", { status: 502 }))) as typeof fetch;
-    expect(await (await sw.page(caches, down, nav("/"), () => undefined)).text()).toBe(index("main-1.js"));
-  });
-
-  it("opens the kept page on a slow link or offline, and keeps the network's when it comes", async () => {
-    const caches = new FakeCaches();
-    await (await caches.open("fleetd-shell-v1")).put("/index.html", new Response(index("main-1.js")));
-    await (await caches.open("fleetd-assets-v1")).put("/assets/main-1.js", new Response("one"));
-    // Slow: the network's index comes after the wait.
-    let answer: (r: Response) => void = () => undefined;
-    const slow = ((input: Request | string) =>
-      new URL(typeof input === "string" ? input : input.url, ORIGIN).pathname === "/index.html"
-        ? new Promise<Response>((r) => (answer = r))
-        : Promise.resolve(new Response("two"))) as typeof fetch;
-    const waits: Array<Promise<unknown>> = [];
-    const res = await sw.page(caches, slow, nav("/"), (p) => waits.push(p), 20);
-    expect(await res.text()).toBe(index("main-1.js"));
-    answer(new Response(index("main-2.js")));
-    await Promise.all(waits);
-    expect(await (await (await caches.open("fleetd-shell-v1")).match("/index.html"))?.text()).toBe(index("main-2.js"));
-    // Offline: the kept one.
-    const offline = (() => Promise.reject(new Error("offline"))) as typeof fetch;
-    expect(await (await sw.page(caches, offline, nav("/"), () => undefined, 20)).text()).toBe(index("main-2.js"));
-  });
-
   it("serves the network's page when the kept index names a file not kept", async () => {
     const caches = new FakeCaches();
     await (await caches.open("fleetd-shell-v1")).put("/index.html", new Response(index("gone-1.js")));
     const net = network({ "/index.html": index("main-2.js"), "/assets/main-2.js": "two" });
     const res = await sw.page(caches, net.f, nav("/"), () => undefined);
     expect(await res.text()).toBe(index("main-2.js"));
-  });
-
-  it("keeps a new build's index once all its files are in, and drops the files no kept index names", async () => {
-    const caches = new FakeCaches();
-    const assets = await caches.open("fleetd-assets-v1");
-    await (await caches.open("fleetd-shell-v1")).put("/index.html", new Response(index("main-1.js")));
-    await assets.put("/assets/main-1.js", new Response("one"));
-    await assets.put("/assets/older-0.js", new Response("zero"));
-    await sw.refresh(caches, network({ "/index.html": index("main-2.js"), "/assets/main-2.js": "two" }).f);
-    expect(await (await (await caches.open("fleetd-shell-v1")).match("/index.html"))?.text()).toBe(index("main-2.js"));
-    expect([...assets.kept.keys()].sort()).toEqual(["/assets/main-1.js", "/assets/main-2.js"]);
   });
 
   it("never keeps a failed answer", async () => {

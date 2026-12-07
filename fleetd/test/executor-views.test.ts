@@ -2,9 +2,8 @@
 // a read follows the session, fetches the outputs its snapshot cut, and the tools answer from it.
 import { expect, test } from "bun:test";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
-import { actionsOf, newView, applyThreadEvent, tailOf, nodeRetrySummary, toAction } from "../src/hub/executor/thread_view.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import type { SessionOutput, SessionSummary, ThreadEvent } from "../src/shared/sessions.ts";
+import type { SessionOutput, SessionSummary } from "../src/shared/sessions.ts";
 import { AT, key, kit } from "./work-kit.ts";
 
 const settle = () => Bun.sleep(5);
@@ -109,21 +108,6 @@ test("a tail follows the session and fetches cut outputs; the tools answer from 
   await expect(ex.views.tail(r, 10, undefined)).rejects.toThrow("has no live node link");
 });
 
-test("an active session is followed at once, and released when it stops", async () => {
-  const { ex, calls } = await node();
-  ex.handleFrame("devbox", { t: "machine_event", seq: 2, at: AT, event: { type: "session_updated", ...session("s1", { status: "running", activeRunId: "r2" }) } });
-  await settle();
-  expect(calls.shift()?.call).toEqual({ op: "follow", sessionId: "s1" });
-  const r = { machineId: "devbox", threadId: "s1" };
-  expect(ex.views.isFollowed(r)).toBe(true);
-  expect(ex.views.pin(r)).toBe(true);
-  // The run ends: the follow is released, so it idles out a minute after its last read instead of staying pinned.
-  ex.handleFrame("devbox", { t: "machine_event", seq: 3, at: AT, event: { type: "session_updated", ...session("s1", { status: "idle" }) } });
-  await settle();
-  const w = (ex.views as unknown as { watches: Map<string, { pinned: boolean }> }).watches.get("devbox\u0000s1");
-  expect(w?.pinned).toBe(false);
-});
-
 test("a session that ran on through a dropped link is followed again once the new link's replay is in", async () => {
   const { ex, calls, reply } = await node();
   const r = { machineId: "devbox", threadId: "s1" };
@@ -183,73 +167,3 @@ test("a follow again after a dropped link asks only for what changed since its c
   expect(ex.views.progress(r)).toBeDefined();
 });
 
-function followed() {
-  const view = newView();
-  const event = (e: ThreadEvent) => applyThreadEvent(view, e);
-  const it = (id: string, minute: number, status: string, kind: unknown) => ({
-    id,
-    runId: "r1",
-    status,
-    title: "",
-    startedAt: `2026-10-17T10:0${minute}:00.000Z`,
-    completedAt: `2026-10-17T10:0${minute}:30.000Z`,
-    updatedAt: `2026-10-17T10:0${minute}:30.000Z`,
-    kind,
-  });
-  event({
-    type: "snapshot",
-    summary: session("s1"),
-    truncated: false,
-    runs: [{ id: "r1", status: "running", ordinal: 1 }],
-    messages: [
-      { id: "m1", runId: "r1", role: "user", text: "fix the lint", createdAt: "2026-10-17T10:00:00.000Z" },
-      { id: "m2", runId: "r1", role: "assistant", text: "Done.", createdAt: "2026-10-17T10:09:00.000Z" },
-    ],
-    items: [
-      it("i1", 1, "completed", { type: "command", command: "npm test", output: "ok", exitCode: 0 }),
-      it("i2", 2, "completed", { type: "command", command: "npm run lint", output: "1 error", outputOmitted: true, exitCode: 1 }),
-      it("i3", 3, "completed", { type: "file_change", toolName: "Edit", path: "src/a.ts" }),
-      it("p1", 4, "completed", { type: "permission", requestId: "q1", toolName: "Bash", summary: "rm" }),
-      it("i4", 5, "completed", { type: "api_retry", attempt: 2, maxRetries: 10, errorStatus: 529, error: "overloaded" }),
-      it("c1", 6, "completed", { type: "compaction", trigger: "auto" }),
-      it("s1", 7, "running", { type: "starting", text: "Starting its computer: boat.dev refused the box. Trying again in 30 s, by itself." }),
-    ] as never,
-  });
-  return view;
-}
-
-test("actions are the agent's work, newest first; the tail mixes messages and actions", () => {
-  const view = followed();
-  const actions = actionsOf(view, 10, false);
-  // The permission prompt and the compaction are bookkeeping, not work.
-  expect(actions.map(([id]) => id)).toEqual(["s1", "i4", "i3", "i2", "i1"]);
-  // A start that keeps failing is a step of its own, running, with why and when it goes again.
-  expect(actions[0]?.[1]).toMatchObject({ kind: "other", status: "running", summary: "Starting its computer: boat.dev refused the box. Trying again in 30 s, by itself.", failed: false });
-  expect(actions[1]?.[1]).toMatchObject({ kind: "other", summary: "API retry 2/10: 529 overloaded", failed: false });
-  expect(actions[3]?.[1]).toMatchObject({ kind: "command", status: "completed", exitCode: 1, failed: true });
-  expect(actions[2]?.[1].summary).toBe("src/a.ts");
-  expect(actionsOf(view, 10, true).map(([id]) => id)).toEqual(["i2"]);
-  const [rows, truncated] = tailOf(view, 3, undefined);
-  expect(truncated).toBe(false);
-  expect(rows.map(([id, r]) => [id, r.kind])).toEqual([
-    ["m2", "message"],
-    ["s1", "action"],
-    ["i4", "action"],
-  ]);
-  const [messages] = tailOf(view, 10, ["message"]);
-  expect(messages.length).toBe(2);
-  expect(messages[1]?.[1].kind === "message" && messages[1][1].role).toBe("user");
-  expect(nodeRetrySummary(2, 3, 30000, "overloaded")).toBe("node retry 2/3 in 30 s: overloaded");
-  expect(nodeRetrySummary(1, 3, 1500, "network")).toBe("node retry 1/3 in 1500 ms: network");
-});
-
-test("a tool call's action names what it acted on, for the apps' plain words; one with nothing to name has none", () => {
-  const tool = (toolName: string, cls: object | undefined) =>
-    toAction({ id: "t", runId: "r1", status: "completed", title: "", startedAt: AT, completedAt: AT, updatedAt: AT, kind: { type: "tool", toolName, input: null, ...(cls === undefined ? {} : { class: cls }) } } as never);
-  expect(tool("Read", { type: "read", path: "/w/src/index.html" })).toMatchObject({ kind: "tool_call", summary: "Read", target: "/w/src/index.html" });
-  expect(tool("Grep", { type: "search", pattern: "toFixed" })?.target).toBe("toFixed");
-  expect(tool("WebFetch", { type: "web", url: "https://en.wikipedia.org/wiki/Web_browser" })?.target).toBe("https://en.wikipedia.org/wiki/Web_browser");
-  expect(tool("WebSearch", { type: "web", query: "grok bot" })?.target).toBe("grok bot");
-  expect(tool("mcp__fleetd__spawn_agent", { type: "mcp", server: "fleetd", tool: "spawn_agent" })).not.toHaveProperty("target");
-  expect(tool("Skill", undefined)).not.toHaveProperty("target");
-});

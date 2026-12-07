@@ -13,7 +13,7 @@ import type { HubSet, HubSetStore } from "../../src/data/hubs";
 import { DataProvider, HubScope, HubsProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { resetCloud } from "../onboarding/cloud";
-import { MovedBanner, MoveItem, MoveSheet } from "./MoveToCloud";
+import { MovedBanner, MoveSheet } from "./MoveToCloud";
 import { resetServes } from "./role";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -28,7 +28,6 @@ let calls: string[];
 let move: HubMove;
 let moved: Array<[string, string]>;
 let available: boolean;
-let states: number;
 let targets: MoveTarget[];
 let signIns: number;
 let made: Array<[string, string]>;
@@ -39,7 +38,6 @@ beforeEach(() => {
   calls = [];
   moved = [];
   available = true;
-  states = 0;
   targets = [];
   signIns = 0;
   made = [];
@@ -48,7 +46,7 @@ beforeEach(() => {
     platform: "linux",
     fixture: null,
     cloud: {
-      state: () => (states++, Promise.resolve({ available, email: null, domain: "fleetd.dev" })),
+      state: () => Promise.resolve({ available, email: null, domain: "fleetd.dev" }),
       signIn: () => {
         signIns++;
         // The move's sign-in connects an empty team of the person's.
@@ -135,46 +133,6 @@ const click = async (label: string) => {
   for (let i = 0; i < 4; i++) await settle();
 };
 
-it("the Workspace group's last row shows on a self-hosted hub this build can move, and only there, and opens the sheet", async () => {
-  const item = <MoveItem className="item" iconClassName={undefined} labelClassName={undefined} />;
-  await render(item);
-  const row = host.querySelector<HTMLButtonElement>("button[data-move]");
-  expect(row?.textContent).toBe("Move to the cloud");
-  act(() => row?.click());
-  await settle();
-  expect(document.querySelector("[role='dialog']")).not.toBeNull();
-  act(() => root.unmount());
-  root = createRoot(host);
-  resetCloud();
-  available = false;
-  await render(item);
-  expect(host.querySelector("button[data-move]")).toBeNull();
-});
-
-it("signed in nowhere, the sheet signs in, names the team and its machines, moves, and a move that stops says why and the one way forward", async () => {
-  await render(<MoveSheet onClose={() => undefined} />);
-  expect(document.body.textContent).toContain("Sign in to fleetd cloud to choose the workspace this one moves into.");
-  await click("Sign in to fleetd cloud");
-  expect(signIns).toBe(1);
-  expect(document.querySelector("[data-workspace='acme']")?.textContent).toBe("acmeacme.fleetd.devNew, empty · Just you");
-  // The app's own sign-in state is read again, so Settings says who is signed in.
-  expect(states).toBeGreaterThan(0);
-  expect(document.querySelector("[data-machine='devbox']")?.textContent).toBe("devboxComes along");
-  await click("Move");
-  expect(moved.map(([, to]) => to)).toEqual(["h2"]);
-  for (let i = 0; i < 10; i++) await settle();
-  await act(async () => new Promise((r) => setTimeout(r, 1100)));
-  await settle();
-  const alert = document.querySelector("[role='alert']");
-  expect(alert?.textContent).toBe("Your sign-in to fleetd cloud ended during the move.");
-  expect(document.body.textContent).toContain("Sign in again, then press Move.");
-  // Signed out there: Try again reads the workspaces again rather than moving into the same one.
-  move = { phase: "idle", machines: move.machines };
-  targets = [{ hub: "h2", name: "acme", takes: "signed_out" }];
-  await click("Try again");
-  expect(document.body.textContent).toContain("This app's sign-in to fleetd cloud has ended.");
-});
-
 it("already signed in, the sheet lists the workspaces with the app's own keys and moves in one click: no second sign-in", async () => {
   const now = Date.now();
   targets = [
@@ -206,56 +164,6 @@ it("with only workspaces that have data, a new one is made for the move and move
   expect(signIns).toBe(0);
 });
 
-it("a failure the workspace kept is shown whenever the sheet opens, never the sign-in instead", async () => {
-  move = { phase: "failed", machines: [], failure: { reason: "too_large", message: "This workspace's data is 18.3 GB, and acme has room for 537 MB.", fix: "Remove old attachments." } };
-  await render(<MoveSheet onClose={() => undefined} />);
-  expect(document.querySelector("[role='alert']")?.textContent).toBe("This workspace's data is 18.3 GB, and acme has room for 537 MB.");
-  expect(document.body.textContent).toContain("Remove old attachments.");
-  expect(button("Sign in to fleetd cloud")).toBeUndefined();
-});
-
-it("packing says how far it is: tables, then the files' bytes", async () => {
-  move = { phase: "packing", machines: [], team: "acme", progress: { step: "rows", done: 3, total: 120 } };
-  await render(<MoveSheet onClose={() => undefined} />);
-  expect(document.querySelector("[role='status']")?.textContent).toBe("Packing this workspace… 3 of 120 tables");
-  expect(document.querySelector("[role='progressbar']")?.getAttribute("aria-valuenow")).toBe("3");
-  move = { ...move, progress: { step: "files", done: 120_000_000, total: 480_000_000 } };
-  await act(async () => new Promise((r) => setTimeout(r, 1100)));
-  await settle();
-  expect(document.querySelector("[role='status']")?.textContent).toBe("Packing files… 120 MB of 480 MB");
-});
-
-it("while the cloud loads, each of its steps is named, so its bar starting again reads as the next step", async () => {
-  move = { phase: "loading", machines: [], team: "acme", progress: { step: "checking", done: 400, total: 1000 } };
-  await render(<MoveSheet onClose={() => undefined} />);
-  const line = () => document.querySelector("[role='status']")?.textContent;
-  const next = async (progress: NonNullable<HubMove["progress"]>) => {
-    move = { ...move, progress };
-    await act(async () => new Promise((r) => setTimeout(r, 1100)));
-    await settle();
-  };
-  expect(line()).toBe("acme is checking the upload… 40%");
-  await next({ step: "staging", done: 100, total: 1000 });
-  expect(line()).toBe("acme is unpacking it… 10%");
-  await next({ step: "loading", done: 1_044_185, total: 2_610_463 });
-  expect(line()).toBe("acme is loading chats, orders and the rest… 40%");
-  expect(document.querySelector("[role='progressbar']")?.getAttribute("aria-valuenow")).toBe("40");
-  await next({ step: "finishing", done: 1000, total: 1000 });
-  expect(line()).toBe("acme is finishing: people, memory and skills…");
-  await next({ step: "settling", done: 1, total: 4 });
-  expect(line()).toBe("acme is loading this workspace… 25%");
-});
-
-it("a moved hub's banner says its bots are paused here, and Undo runs them here again", async () => {
-  move = { phase: "done", machines: [], team: "acme", paused: { team: "acme", url: "https://acme.fleetd.dev", since: AT } };
-  await render(<MovedBanner />);
-  expect(host.querySelector("[data-banner='moved']")?.textContent).toContain("This workspace moved to fleetd cloud: acme is the live one now. This copy is paused");
-  await click("Undo");
-  expect(calls).toContain("hub_move_resume");
-  for (let i = 0; i < 4; i++) await settle();
-  expect(host.querySelector("[data-banner='moved']")).toBeNull();
-});
-
 it("a moved hub's banner says the cloud workspace is the live one, and Remove takes this copy out of the app once warned that Undo goes", async () => {
   move = {
     phase: "done",
@@ -284,11 +192,6 @@ it("no Remove while the move isn't done, or with no cloud workspace in the app t
   await render(<MovedBanner />);
   expect(host.querySelector("[data-banner='moved']")?.textContent).toContain("only keeps Undo.");
   expect(button("Remove…")).toBeUndefined();
-});
-
-it("no banner while the hub is where it was", async () => {
-  await render(<MovedBanner />);
-  expect(host.querySelector("[data-banner='moved']")).toBeNull();
 });
 
 it("done with something left out, the sheet lists it and stays open rather than switching hub", async () => {

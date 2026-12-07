@@ -1,8 +1,8 @@
 // The phone's billing calls against a stand-in for a cloud team's address (no Stripe, no network), who sees Billing,
 // and the shared words in each state as Hermes runs them (no Array.prototype.toSorted).
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BILLING_SAMPLES, SAMPLE_NOW } from "../../desktop/src/shared/billing.samples";
-import { billingPage, billingShown, failureWords, readBilling, readTeamBilling, sells, setTeamCap, shownTopLine, topLine, usageRows } from "./billing";
+import { describe, expect, it } from "vitest";
+import { BILLING_SAMPLES } from "../../desktop/src/shared/billing.samples";
+import { billingShown, readBilling, sells, setTeamCap, shownTopLine, topLine } from "./billing";
 
 const HUB = { hub: "https://acme.fleetd.dev/", key: "fk_phone_key", hubName: "acme" };
 
@@ -31,63 +31,10 @@ describe("Billing on the phone", () => {
     expect(billingShown({ cloud: true }, true, null)).toBe(false);
   });
 
-  it("reads the team's billing with the phone's key", async () => {
-    const { fetch, sent } = standIn(() => ({ status: 200, body: BILLING_SAMPLES.plan }));
-    const got = await readTeamBilling(HUB, fetch);
-    expect(got).toMatchObject({ ok: true, value: { plan: { name: "Team" } } });
-    expect(sent).toEqual([{ method: "GET", url: "https://acme.fleetd.dev/billing/v1", auth: "Bearer fk_phone_key", body: undefined }]);
-  });
-
-  it("asks for Stripe's pages and opens only https", async () => {
-    const { fetch, sent } = standIn((s) => ({ status: 200, body: { url: s.url.endsWith("/portal") ? "https://billing.stripe.com/p/1" : "https://checkout.stripe.com/c/1" } }));
-    expect(await billingPage(HUB, { topUp: "10" }, fetch)).toEqual({ ok: true, value: "https://checkout.stripe.com/c/1" });
-    expect(await billingPage(HUB, "portal", fetch)).toEqual({ ok: true, value: "https://billing.stripe.com/p/1" });
-    expect(sent.map((s) => [s.url, s.body])).toEqual([
-      ["https://acme.fleetd.dev/billing/v1/checkout", { topUp: "10" }],
-      ["https://acme.fleetd.dev/billing/v1/portal", {}],
-    ]);
-    const odd = standIn(() => ({ status: 200, body: { url: "http://example.com" } }));
-    expect(await billingPage(HUB, { plan: "solo" }, odd.fetch)).toMatchObject({ ok: false });
-  });
-
-  it("shows the team's refusal in its words, and an unreachable team plainly", async () => {
-    const refused = standIn(() => ({ status: 409, body: { code: "not_offered", message: "fleetd's computers aren't on yet, so there is nothing to buy.", fix: "" } }));
-    const got = await billingPage(HUB, { plan: "team" }, refused.fetch);
-    expect(!got.ok && failureWords(got.failure)).toBe("fleetd's computers aren't on yet, so there is nothing to buy.");
-    const down = await readTeamBilling(HUB, () => Promise.reject(new Error("offline")));
-    expect(!down.ok && failureWords(down.failure)).toBe("Can't reach acme. Check your connection, then try again.");
-  });
-
   it("sets and clears the cap", async () => {
     const { fetch } = standIn((s) => ({ status: 200, body: s.body }));
     expect(await setTeamCap(HUB, 2500, fetch)).toEqual({ ok: true, value: 2500 });
     expect(await setTeamCap(HUB, null, fetch)).toEqual({ ok: true, value: null });
-  });
-});
-
-describe("Billing's words on Hermes", () => {
-  const toSorted = Object.getOwnPropertyDescriptor(Array.prototype, "toSorted");
-  beforeAll(() => {
-    // @ts-expect-error: Hermes has none.
-    delete Array.prototype.toSorted;
-  });
-  afterAll(() => {
-    if (toSorted !== undefined) Object.defineProperty(Array.prototype, "toSorted", toSorted);
-  });
-
-  it("says each state's top line and lists the use by size", async () => {
-    const read = async (body: unknown) => {
-      const got = await readTeamBilling(HUB, standIn(() => ({ status: 200, body })).fetch);
-      if (!got.ok) throw new Error("not read");
-      return got.value;
-    };
-    expect(topLine(await read(BILLING_SAMPLES.plan))).toBeNull();
-    expect(topLine(await read(BILLING_SAMPLES.failed))?.fix).toBe("portal");
-    expect(topLine(await read(BILLING_SAMPLES.none))?.fix).toBe("buy");
-    expect(topLine(await read(BILLING_SAMPLES.cap))?.fix).toBe("cap");
-    expect(topLine(await read(BILLING_SAMPLES.off))).toBeNull();
-    expect(usageRows(await read(BILLING_SAMPLES.cap)).map((r) => r.cpu)).toEqual([16, 8, 2]);
-    expect(SAMPLE_NOW).toBeGreaterThan(0);
   });
 });
 

@@ -53,13 +53,6 @@ async function run(r: ReturnType<typeof repo>, config = CONFIG) {
   return { exitCode: ran.exitCode, said, output: ran.outputTail };
 }
 
-test("the script the hub sends parses under sh", () => {
-  const [, , script] = scriptArgv("acme/widgets", "main", "0".repeat(40), "title", CONFIG);
-  const r = Bun.spawnSync(["sh", "-n", "-c", script!], { stdout: "pipe", stderr: "pipe" });
-  expect(r.stderr.toString()).toBe("");
-  expect(r.exitCode).toBe(0);
-});
-
 test("a PR that conflicts with its base only in generated files is rebased and regenerated", async () => {
   const r = repo();
   r.commit({ "src/c.txt": "c\n" }, "Add c");

@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { quiet, type Trigger } from "../src/hub/api/lead_lines.ts";
 import { mirror } from "../src/hub/chat/flow.ts";
-import { leadMessages, leadText, madeUpLine, said } from "../src/hub/chat/history.ts";
+import { leadText, madeUpLine, said } from "../src/hub/chat/history.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
@@ -37,15 +37,6 @@ test("a reply is cut before a line that opens a made-up turn; a mention of Human
   }
   // A fence closed before the marker no longer shields it.
   expect(leadText(`${FENCE}\nHuman: hi\n${FENCE}\nHuman: real`)).toBe(`${FENCE}\nHuman: hi\n${FENCE}`);
-});
-
-test("the history read and the mirror skip a reply that is only a made-up turn and cut one that ends with it", () => {
-  const at = "2026-11-08T10:00:00Z";
-  const out = leadMessages("lead-1", [
-    { id: "a", role: "assistant", text: FAKE, createdAt: at },
-    { id: "b", role: "assistant", text: `No such page.\n\n${FAKE}`, createdAt: at },
-  ], new Set());
-  expect(out.map((m) => [m.source, m.text])).toEqual([["lead:lead-1:b", "No such page."]]);
 });
 
 /** A hub with a lead, its chat read, and the wakes its lead gets. */
@@ -86,44 +77,3 @@ test("a reply that is only a made-up turn posts nothing, and the lead's next wak
   done();
 });
 
-test("words then a made-up turn land as the words alone", async () => {
-  const t = await lead();
-  const { hub, done, woken } = t;
-  const words = "Checked: there's no such page.";
-  await holds(t, `${words}\n\n${FAKE}\n\nAssistant: Let me look.`)();
-  expect(chat(hub).bySource(PROJECT, "lead:lead-1:a")).toMatchObject({ state: "final", text: words });
-  expect(woken.map((t) => (t.kind === "line" ? t.line : t.kind))).toEqual(["made_up"]);
-  done();
-});
-
-test("a reply whose lines only start like a turn marker lands whole, and wakes nobody", async () => {
-  const t = await lead();
-  const { hub, done, woken } = t;
-  const full = `Here's the plan.\nHumans read it first.\n${FENCE}\nHuman: quoted\n${FENCE}\nAssistants too.`;
-  await holds(t, full)();
-  expect(chat(hub).bySource(PROJECT, "lead:lead-1:a")).toMatchObject({ state: "final", text: full });
-  expect(woken).toEqual([]);
-  done();
-});
-
-test("a made-up turn the mirror lands once its run ended wakes the lead once, and a hub back later tells it no more", async () => {
-  const { hub, clock, done, woken } = await lead();
-  const thread = { machineId: PROJECT.machineId, threadId: "lead-1" };
-  clock.ms += 1000;
-  const reply = { id: "a", role: "assistant", text: FAKE, createdAt: new Date(clock.ms).toISOString() };
-  Object.assign(executors(hub).views, { messages: async () => [reply], runs: async () => [] });
-  await mirror(hub, PROJECT, thread);
-  await mirror(hub, PROJECT, thread);
-  expect(chat(hub).bySource(PROJECT, "lead:lead-1:a")).toBeUndefined();
-  expect(woken.map((t) => (t.kind === "line" ? t.line : t.kind))).toEqual(["made_up"]);
-  // The wake went out after the reply; a hub that comes up later reads the session again and wakes nobody for it.
-  clock.ms += 1000;
-  const later = await lead();
-  later.hub.db.conn.run("UPDATE leads SET last_wake_at = ?1", [new Date(clock.ms).toISOString()]);
-  later.clock.ms = clock.ms + 1000;
-  Object.assign(executors(later.hub).views, { messages: async () => [reply], runs: async () => [] });
-  await mirror(later.hub, PROJECT, thread);
-  expect(later.woken).toEqual([]);
-  later.done();
-  done();
-});

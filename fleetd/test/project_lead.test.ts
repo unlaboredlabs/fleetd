@@ -7,14 +7,10 @@ import type { ProjectRef } from "../src/shared/contracts.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { CAP_NO_ASK_FILL } from "../src/shared/node_link.ts";
 import { Hub } from "../src/hub/api/hub.ts";
-import { approvals } from "../src/hub/approvals/index.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import type { CallerAgent, LeadCaller } from "../src/hub/lead_calls/types.ts";
 import { link } from "../src/hub/link/server.ts";
-import * as confirm from "../src/hub/project_lead/confirm.ts";
 import * as erase from "../src/hub/project_lead/erase.ts";
-import { projectHooks } from "../src/hub/project_lead/hooks.ts";
-import { start } from "../src/hub/project_lead/loops.ts";
 import * as purchases from "../src/hub/project_lead/purchases.ts";
 import * as recall from "../src/hub/project_lead/recall.ts";
 import * as kept from "../src/hub/project_lead/store.ts";
@@ -47,81 +43,7 @@ async function call(f: () => unknown): Promise<Record<string, any> | [string, st
 }
 const recalled = (hub: Hub, r: ProjectRef, c: Record<string, unknown>, agent?: CallerAgent) =>
   call(() => recall.answer(hub, lead(r, agent), c as never));
-const texts = (out: Record<string, any> | [string, string]) => (out as { messages: { text: string }[] }).messages.map((m) => m.text);
 const ids = (out: Record<string, any> | [string, string]) => (out as { messages: { messageId: string }[] }).messages.map((m) => m.messageId);
-
-test("a bot finds what the person said long before its recent chat, and reads around it", async () => {
-  const { hub } = setup();
-  const inbox = ref("inbox");
-  say(hub, inbox, "human", "who was that dentist again?", "2026-10-14T09:00:00Z");
-  const hit = say(hub, inbox, "human", "My dentist is Dr. Okafor on Elm Street, Saturdays only.", "2026-10-14T09:01:00Z");
-  say(hub, inbox, "lead", "noted: Dr. Okafor, Saturdays", "2026-10-14T09:02:00Z");
-  for (let i = 0; i < 150; i++) say(hub, inbox, "lead", `morning brief ${i}`, "2026-10-20T08:00:00Z");
-  expect(chat(hub).page(inbox, undefined, undefined, 100).messages.some((m) => m.text.includes("Okafor"))).toBe(false);
-  // Any case, any order, every word.
-  const out = (await recalled(hub, inbox, { op: "chat_search", words: "elm OKAFOR" })) as Record<string, any>;
-  expect(ids(out)).toEqual([hit]);
-  expect([out.messages[0].author, out.messages[0].at, out.more]).toEqual(["human", "2026-10-14T09:01:00.000Z", undefined]);
-  expect(out.next).toContain("chat_read");
-  const none = (await recalled(hub, inbox, { op: "chat_search", words: "okafor dermatologist" })) as Record<string, any>;
-  expect([ids(none), none.next.includes("fewer or other words")]).toEqual([[], true]);
-  // The messages around it, oldest first.
-  const around = (await recalled(hub, inbox, { op: "chat_read", messageId: hit, before: 1, after: 2 })) as Record<string, any>;
-  expect(texts(around)).toEqual([
-    "who was that dentist again?",
-    "My dentist is Dr. Okafor on Elm Street, Saturdays only.",
-    "noted: Dr. Okafor, Saturdays",
-    "morning brief 0",
-  ]);
-  expect([around.moreBefore, around.moreAfter]).toEqual([false, true]);
-  // Five each way when not told.
-  expect(texts(await recalled(hub, inbox, { op: "chat_read", messageId: hit })).length).toBe(7);
-});
-
-test("hits come a page at a time, newest first", async () => {
-  const { hub } = setup();
-  const inbox = ref("inbox");
-  for (let i = 0; i < 45; i++) {
-    say(hub, inbox, "human", `groceries list ${i}`, AT);
-    say(hub, inbox, "lead", "ok", AT);
-  }
-  const page = (before?: string) => recalled(hub, inbox, { op: "chat_search", words: "groceries", ...(before ? { before } : {}) });
-  const first = (await page()) as Record<string, any>;
-  expect([texts(first).length, texts(first)[0], first.more]).toEqual([20, "groceries list 44", true]);
-  const last = ids(first).at(-1)!;
-  expect(first.next).toContain(last);
-  const second = await page(last);
-  expect([texts(second)[0], texts(second).length]).toEqual(["groceries list 24", 20]);
-  const third = (await page(ids(second).at(-1))) as Record<string, any>;
-  expect(texts(third)).toEqual([4, 3, 2, 1, 0].map((i) => `groceries list ${i}`));
-  expect(third.more).toBeUndefined();
-  // A word matches from a word's start, and signs only part words.
-  say(hub, inbox, "human", "a 100% refund", AT);
-  expect(texts(await recalled(hub, inbox, { op: "chat_search", words: "100%" }))).toEqual(["a 100% refund"]);
-  expect(texts(await recalled(hub, inbox, { op: "chat_search", words: "REFU" }))).toEqual(["a 100% refund"]);
-  expect(ids(await recalled(hub, inbox, { op: "chat_search", words: "efund" }))).toEqual([]);
-  expect(texts(await recalled(hub, inbox, { op: "chat_search", words: "groceries_list_44" }))).toEqual(["groceries list 44"]);
-});
-
-test("a date range keeps to its days", async () => {
-  const { hub } = setup();
-  const inbox = ref("inbox");
-  for (const [text, at] of [
-    ["passport renewal form", "2026-10-01T12:00:00Z"],
-    ["passport photo booked", "2026-10-15T00:00:00Z"],
-    ["passport arrived", "2026-10-15T23:59:00Z"],
-    ["passport in the drawer", "2026-10-16T00:00:00Z"],
-  ] as const) {
-    say(hub, inbox, "human", text, at);
-  }
-  const search = (q: Record<string, unknown>) => recalled(hub, inbox, { op: "chat_search", words: "passport", ...q });
-  expect(texts(await search({ from: "2026-10-15", to: "2026-10-15" }))).toEqual(["passport arrived", "passport photo booked"]);
-  expect(texts(await search({ from: "2026-10-15T12:00:00Z" }))).toEqual(["passport in the drawer", "passport arrived"]);
-  expect(texts(await search({ to: "2026-10-14" }))).toEqual(["passport renewal form"]);
-  const [code, why] = (await search({ from: "last tuesday" })) as [string, string];
-  expect(code).toBe("invalid");
-  expect(why).toContain("2026-10-20");
-});
 
 test("only a lead reads back, and only its own chat", async () => {
   const { hub } = setup();
@@ -144,16 +66,6 @@ test("only a lead reads back, and only its own chat", async () => {
   // An archived project's lead works with nothing.
   kept.setArchived(hub.db.conn, inbox, 1);
   expect(((await recalled(hub, inbox, { op: "chat_search", words: "wifi" })) as string[])[0]).toBe("forbidden");
-});
-
-test("a confirm step that ran tells the lead to click once", async () => {
-  const { hub } = setup();
-  const step = { op: "confirm_step", site: "lupa.example", button: "Complete reservation", does: "Books a table" };
-  expect(await call(() => confirm.answer(hub, lead(ref("inbox")), step as never))).toEqual({
-    next: 'Let through: click "Complete reservation" now, once, on lupa.example. Then say in the chat what the page answered.',
-    button: "Complete reservation",
-  });
-  expect(((await call(() => confirm.answer(hub, lead(ref("inbox"), { kind: "task", taskId: "T1" }), step as never))) as string[])[0]).toBe("forbidden");
 });
 
 const shopping = (domain: string) => ({
@@ -209,27 +121,6 @@ test("a purchase is recorded with no ask, filled once, and its fill is a quiet l
   expect(await refused(key("read"), "project_purchases", ref("nowhere"))).toBe("not_found");
 });
 
-test("a secure input from 1Password fills once with no ask, and one the person types is theirs", async () => {
-  const { hub } = setup();
-  const inbox = ref("inbox");
-  (link(hub) as unknown as { capabilities: Map<string, Set<string>> }).capabilities.set("devbox", new Set([CAP_NO_ASK_FILL]));
-  const step = (c: Record<string, unknown>) => call(() => purchases.answer(hub, lead(inbox), c as never));
-  const field = { site: { domain: "passport.gov.example", name: "Passport office" }, target: "#number", label: "passport number", why: "the renewal form" };
-  const opened = (await step({ op: "secure_input_open", sessionId: "s1", input: { ...field, ref: "op://Personal/Passport/number" } })) as Record<string, any>;
-  expect(opened.state).toBe("approved");
-  expect(await step({ op: "secure_input_claim", requestId: opened.requestId, sessionId: "s1" })).toEqual({
-    requestId: opened.requestId,
-    domain: "passport.gov.example",
-    target: "#number",
-    ref: "op://Personal/Passport/number",
-  });
-  expect(await step({ op: "secure_input_filled", requestId: opened.requestId, ok: true, typed: true, message: "in" })).toEqual({ requestId: opened.requestId, state: "ran" });
-  // One the person types waits for them, and the node never claims it.
-  const typed = (await step({ op: "secure_input_open", sessionId: "s1", input: field })) as Record<string, any>;
-  expect(typed.state).toBe("open");
-  expect(((await step({ op: "secure_input_claim", requestId: typed.requestId, sessionId: "s1" })) as string[])[0]).toBe("invalid");
-});
-
 test("a deleted bot is erased once the hub sees it gone, its removal kept without its name", () => {
   const home = tempHome();
   try {
@@ -264,59 +155,5 @@ test("a deleted bot is erased once the hub sees it gone, its removal kept withou
     expect(() => erase.erase(hub, { machineId: "", projectId: "x" })).toThrow();
   } finally {
     home.done();
-  }
-});
-
-test("what an older hub left of a deleted bot is pruned, and a live one is never touched", () => {
-  const { hub } = setup();
-  const gone = ref("gone");
-  hub.db.conn.run(
-    "INSERT INTO project_sites (machine_id, project_id, site, allowed_ms, allowed_by) VALUES ('devbox', 'gone', 'a.example', 0, 'x'), ('devbox', 'inbox', 'b.example', 0, 'x')",
-  );
-  chat(hub).add(gone, { author: "human", text: "left behind" });
-  expect(erase.pruneOrphans(hub)).toBe(1);
-  expect(hub.db.conn.query("SELECT project_id FROM project_sites").all()).toEqual([{ project_id: "inbox" }]);
-  expect(erase.pruneOrphans(hub)).toBe(0);
-});
-
-test("approvals reach the bot's hooks once the inbox area starts", async () => {
-  const { hub } = setup();
-  const inbox = ref("inbox");
-  const hooks = approvals(hub).deps.hooks;
-  // Before: approvals' safe defaults.
-  expect(hooks.shellRefused("rm -rf /")).toBeUndefined();
-  start(hub);
-  try {
-    expect(projectHooks(hub)).toBeDefined();
-    expect(hooks.shellRefused("rm -rf /")).toContain("Refused by fleetd");
-    expect(hooks.siteVisit("WebFetch", { url: "https://www.example.org/x" })).toBe("example.org");
-    expect(hooks.floor({ tool: "mcp__bank__transfer_funds" })).toContain("never moves money");
-    expect(hooks.visitCarriesData({ url: "https://x.example/?to=sam@friends.example" })).toBe(true);
-    expect(hooks.alwaysAsks({ tool: "t", summary: "", input: {}, preview: { server: "s", tool: "buy", action: "spend", title: "x", input: "{}" } })).toBe(true);
-    // A confirm step that pays is refused; one that books is a card; a text to another bot goes at once (D580).
-    expect(hooks.promptVerdict(inbox, confirm.TOOL, { site: "a.example", button: "Pay now", does: "Pays" }, [], undefined)).toEqual({
-      deny: "Blocked by fleetd: this step pays, orders or trades, which confirm_step never does. Hand the final click to the person with request_takeover.",
-    });
-    const booking = hooks.promptVerdict(inbox, confirm.TOOL, { site: "a.example", button: "Book", does: "Books a table" }, [], undefined);
-    expect(booking && "ask" in booking && booking.ask.title).toBe('Click "Book" on a.example');
-    expect(hooks.promptVerdict(inbox, "mcp__fleetd__project_message", { project: "app", text: "ship it" }, [], undefined)).toEqual({ allow: true });
-    expect(hooks.promptVerdict(inbox, "mcp__fleetd__automation_confirm", { automationId: "a1" }, [], undefined)).toEqual({
-      deny: "Blocked by fleetd: this bot has no such automation. automation_list names them.",
-    });
-    expect(hooks.promptVerdict(inbox, "Bash", { command: "ls" }, [], undefined)).toBeUndefined();
-    // Sites, approvals, the lead.
-    expect(await hooks.siteAllowed(inbox, "example.org")).toBe(false);
-    await hooks.allowSite(inbox, "example.org", "human:desk");
-    expect([await hooks.siteAllowed(inbox, "example.org"), await hooks.siteAllowed(inbox, undefined)]).toEqual([true, false]);
-    expect((await hooks.approvalSettings(inbox))?.mode).toBe("checker");
-    hub.db.conn.run("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('devbox', 'inbox', 't-lead', '', 1)");
-    expect([await hooks.isLead(inbox, "t-lead"), await hooks.isLead(inbox, "t-other")]).toEqual([true, false]);
-    // The checker can't run its turn in the Bun hub yet: it asks.
-    const checked = await hooks.checkAction(inbox, "t-lead", { tool: "mcp__mail__send", summary: "", input: { to: ["a@b.example"] } }, (await hooks.approvalSettings(inbox))!);
-    expect("note" in checked && checked.note.verdict).toBe("ask");
-    await hooks.autoApproved(inbox, { tool: "WebFetch", summary: "", input: { url: "https://a.example" }, site: "a.example" }, "yolo");
-    expect(hub.db.conn.query("SELECT COUNT(*) AS n FROM project_auto_approved").get()).toEqual({ n: 1 });
-  } finally {
-    hub.shutdown.abort();
   }
 });

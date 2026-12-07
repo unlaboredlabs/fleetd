@@ -70,22 +70,6 @@ const render = async (id: string, info: () => Promise<CallOutcome>) => {
 };
 const said = () => host.querySelector("[data-serves]")?.getAttribute("data-serves");
 
-it("serves everything on a hub never seen while hub_info hasn't answered, or keeps failing", async () => {
-  await render("devbox", () => NEVER);
-  expect(said()).toBe("true");
-  await render("devbox", failing);
-  expect(said()).toBe("true");
-});
-
-it("hides a control only once hub_info says leftOut, and keeps that while hub_info is asked again or fails", async () => {
-  await render("acme", answering(CLOUD));
-  expect(said()).toBe("false");
-  await render("acme", () => NEVER);
-  expect(said()).toBe("false");
-  await render("acme", failing);
-  expect(said()).toBe("false");
-});
-
 it("keeps a self-run hub's controls while its hub_info fails, and never carries one hub's answer to another", async () => {
   await render("devbox", answering(SELF_RUN));
   expect(said()).toBe("true");

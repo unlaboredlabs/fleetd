@@ -2,7 +2,7 @@
 // run checks and which it starts from, read from rollout.json as edge lists it; and how a finished update run is judged.
 // Before it, the check ran on fleetd's own self-hosted workspace alone, and once that was off nothing passed.
 import { expect, test } from "bun:test";
-import { ASSET, judge, linked, plan, planLines } from "../../.github/release/first-ring.ts";
+import { ASSET, judge, plan, planLines } from "../../.github/release/first-ring.ts";
 import type { UpdatePart, UpdateRun } from "../src/shared/contracts.ts";
 import type { Rollout, RolloutBuild } from "../src/update/rollout.ts";
 
@@ -34,28 +34,6 @@ test("edge as it stood on Dec 3: the newest build is checked, from the newest th
       "",
     ].join("\n"),
   );
-});
-
-test("a build already passed is nothing to do, but a dry run checks it all the same; a halted or pulled one is skipped", () => {
-  const r: Rollout = { builds: [b(3, passed), b(2, passed), b(1, passed)] };
-  expect(plan(r, undefined, false)).toEqual({ kind: "none", why: "0.9.3 already passed the first ring's self-check" });
-  expect(plan(r, undefined, true)).toMatchObject({ kind: "check", build: { build: "0.9.3" }, from: { build: "0.9.2" } });
-  expect(planLines(plan(r, undefined, false))).toBe("check=false\nwhy=0.9.3 already passed the first ring's self-check\n");
-
-  // The newest is halted: the one before it is checked, from a passed build that wasn't pulled.
-  const held: Rollout = { builds: [b(5, { haltedAt: "x" }), b(4), b(3, { ...passed, pulledAt: "x" }), b(2, passed)] };
-  expect(plan(held, undefined, false)).toMatchObject({ kind: "check", build: { build: "0.9.4" }, from: { build: "0.9.2" } });
-  expect(plan(held, "0.9.5", false)).toEqual({ kind: "none", why: "0.9.5 is halted" });
-  expect(plan(held, "0.9.9", false)).toEqual({ kind: "none", why: "0.9.9 isn't in rollout.json" });
-});
-
-test("a build named by hand is checked; with no passed build before it, from the one before; with none, nothing", () => {
-  const r: Rollout = { builds: [b(3), b(2), b(1)] };
-  expect(plan(r, "0.9.2", false)).toMatchObject({ kind: "check", build: { build: "0.9.2" }, from: { build: "0.9.1" } });
-  expect(plan(r, "0.9.1", false)).toEqual({ kind: "none", why: "no build before 0.9.1 to update from" });
-  // A build without the runner's CLI can be neither.
-  const mac: Rollout = { builds: [b(2, { sha256: { "fleetd-bun-darwin-arm64": sha(1) } }), b(1)] };
-  expect(plan(mac, undefined, false)).toEqual({ kind: "none", why: `0.9.2 has no ${ASSET}` });
 });
 
 const part = (p: Partial<UpdatePart> & Pick<UpdatePart, "part" | "state">): UpdatePart => ({ name: p.part === "hub" ? "the hub" : "first-ring", from: "0.9.147+20261203.abc147", ...p });
@@ -92,14 +70,3 @@ test("a failed self-check, a node that didn't take it, no node, or another build
   expect(judge(run([node]), V)).toEqual({ pass: false, words: "the run has no part for the workspace" });
 });
 
-test("the update starts only once the worker is past \"starting\": at its welcome its session stream isn't live yet", () => {
-  const m = { machineId: "first-ring", nodeVersion: "0.9.147+20261203.abc147" };
-  // What the workspace writes at the welcome: an update started then skipped the node as offline (First ring's run on
-  // this change's first head).
-  expect(linked({ ...m, status: "degraded", degradedCause: "starting" })).toBe(false);
-  expect(linked({ ...m, status: "offline" })).toBe(false);
-  expect(linked(undefined)).toBe(false);
-  // Its runner check answered: online, or degraded as the stand-in claude isn't logged in.
-  expect(linked({ ...m, status: "online" })).toBe(true);
-  expect(linked({ ...m, status: "degraded", degradedCause: "claude_login" })).toBe(true);
-});

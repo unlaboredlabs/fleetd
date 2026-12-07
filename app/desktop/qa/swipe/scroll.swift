@@ -1,4 +1,4 @@
-// Posts a trackpad's scroll events at the screen, as macOS's own driver does (qa/swipe.spec.ts): each with its scroll
+// Posts a trackpad's scroll events at the screen, as macOS's own driver does (qa/swipeClip.spec.ts): each with its scroll
 // phase (the fingers: may begin, began, changed, ended) or its momentum phase (after they lift: begin, continue, end),
 // its deltas in pixels, continuous. Usage: scroll <x> <y> <steps.json>, steps a list of
 // {"dx": n, "dy": n, "phase": n, "momentum": n, "wait": ms} (hubSwipe.samples.ts), phase and momentum as CGScrollPhase

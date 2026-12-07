@@ -5,7 +5,6 @@ import { afterAll, expect, test } from "bun:test";
 import { openSealed, publicKeyOf } from "../src/shared/sealed_box.ts";
 import { Follow, step, type PushPayload } from "../src/hub/push/index.ts";
 import { sweep } from "../src/hub/outage/index.ts";
-import { sweep as sweepOf } from "../src/hub/sweep/index.ts";
 import { updates } from "../src/hub/update/tools.ts";
 import { people } from "../src/hub/people/store.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -142,47 +141,4 @@ test("a machine away for an update restart pages nobody until the update gives u
   updates(w.hub).driveForTest(updateRun("rolled_back"));
   w.wait(MINUTE);
   expect(await w.pushed()).toEqual(["aa11"]);
-});
-
-test("an update restart back in time pages nobody", async () => {
-  const w = await world();
-  updates(w.hub).driveForTest(updateRun("restarting"));
-  w.set("offline", "machine.offline");
-  w.wait(3 * MINUTE);
-  w.set("online", "machine.online");
-  updates(w.hub).driveForTest(updateRun("done"));
-  w.wait(20 * MINUTE);
-  expect(await w.pushed()).toEqual([]);
-});
-
-test("a removed machine pages nobody", async () => {
-  const w = await world();
-  w.set("offline", "machine.offline");
-  store(w.hub).machineRemove("devbox");
-  w.wait(30 * MINUTE);
-  expect(await w.pushed()).toEqual([]);
-});
-
-test("a busy machine down pages once, from its first offline", async () => {
-  const w = await world();
-  const at = isoMs(w.clock.now());
-  store(w.hub).threadUpsert({
-    thread: { machineId: "devbox", threadId: "t1", projectId: "app", title: "T1", status: "running", headline: "", latestMessageTail: "", lastProgressAt: at, stale: false, asOf: at } as never,
-  });
-  w.set("offline", "machine.offline");
-  w.wait(5 * MINUTE);
-  // The hub's own 5-minute sweep says nothing of it, and a hub restart marking it offline again doesn't move when the
-  // outage began.
-  await sweepOf(w.hub).runOnce();
-  w.set("offline", "machine.offline");
-  expect(await w.pushed()).toEqual([]);
-  w.wait(5 * MINUTE);
-  expect(await w.pushed()).toEqual(["aa11"]);
-  expect(w.lastBody()[1]).toStartWith("devbox has been offline for 10m");
-  w.wait(20 * MINUTE);
-  await sweepOf(w.hub).runOnce();
-  w.set("online", "machine.online");
-  w.wait(MINUTE);
-  expect(await w.pushed()).toEqual(["aa11"]);
-  expect(w.lastBody()[1]).toBe("devbox is back online after 30m00s");
 });

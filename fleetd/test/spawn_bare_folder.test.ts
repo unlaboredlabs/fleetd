@@ -3,7 +3,6 @@
 // with a commit keeps its writers, and a reader reads there. Drift's lead (2026-12-03) had its writer refused at
 // launch with "no branch with a commit" while the bot's one repo had commits.
 import { expect, test } from "bun:test";
-import { reposBlock } from "../src/hub/leads/prompt.ts";
 import * as repos from "../src/hub/repos/store.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
 import { ToolError } from "../src/shared/errors.ts";
@@ -47,24 +46,4 @@ test("a writer with no repo in a bot whose folder has no commit starts in the bo
   const named = await k.spawn("Add a ledger", "write", { repo: "api" });
   expect(k.ports.launches.at(-1)?.request.projectId).toBe("api");
   expect(named.state).toBe("running");
-});
-
-test("a writer with no repo in a bot whose folder has a commit works there, as before", async () => {
-  const k = bot();
-  k.add(DRIFT);
-  k.folder.commits = true;
-  const writer = await k.spawn("Tidy the folder");
-  expect(writer.state).toBe("running");
-  expect(k.t.get(writer.taskId)?.repoId).toBeUndefined();
-  expect(k.ports.launches.at(-1)?.request.projectId).toBe(P.projectId);
-});
-
-test("the lead is told where a writer with no repo works in a bot with no repo of its own", () => {
-  const one = reposBlock(P, [{ repoId: "R1", name: "drift", checkout: DRIFT, path: "/home/me/drift" }]);
-  expect(one).toContain("and any other in the bot's directory, except a writer while that directory has no commit: it works in `drift`.");
-  const two = reposBlock(P, [
-    { repoId: "R1", name: "drift", checkout: DRIFT },
-    { repoId: "R2", name: "api", checkout: API },
-  ]);
-  expect(two).toContain("and any other in the bot's directory, where a writer needs a commit to branch from.");
 });

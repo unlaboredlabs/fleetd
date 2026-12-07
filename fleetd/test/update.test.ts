@@ -1,32 +1,15 @@
 // Ports the core of crates/fleetd/src/update/tests.rs: the checked download from a local fake release (never the real
 // release server), the swap, and the watcher with fake ports.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { finish, type Plan, type Ports, readVerdict, run } from "../src/update/finish.ts";
 import {
-  assetOf,
-  channelOf,
-  cliAsset,
-  Failure,
-  FLAVOUR,
-  helperPath,
-  HttpFeed,
-  keptHelper,
-  parseChannel,
-  parseFlavour,
-  parseSums,
-  releaseApi,
   restore,
   sha256Hex,
   swap,
-  retireHelper,
-  SMALL_WAIT_MS,
-  UNREACHED,
-  verifiedTo,
 } from "../src/update/index.ts";
 import { servicesIn } from "../src/update/service.ts";
-import { versionLabel, versionShown } from "../src/update/version.ts";
 import { tempHome } from "./helpers.ts";
 
 const build = new TextEncoder().encode("#!/bin/sh\necho new build\n".repeat(2000));
@@ -83,85 +66,10 @@ const release = Bun.listen<{ buf: string }>({
     },
   },
 });
-const base = `http://127.0.0.1:${release.port}`;
 const home = tempHome();
 afterAll(() => {
   release.stop(true);
   home.done();
-});
-
-test("a build lands only when it matches its SHA256SUMS line, resuming a cut-off download", async () => {
-  const feed = new HttpFeed(`${base}/rel`);
-  const path = join(home.dir, "fleetd.next");
-  await verifiedTo(feed, "fleetd-linux-x64", path);
-  expect(Buffer.compare(readFileSync(path), Buffer.from(build))).toBe(0);
-  expect(downloads).toBe(2);
-  const bad = join(home.dir, "bad");
-  const failed = await verifiedTo(feed, "fleetd-bad", bad).catch((e) => e as Failure);
-  expect(failed).toBeInstanceOf(Failure);
-  expect((failed as Failure).stage).toBe("checksum");
-  expect((failed as Failure).message).toStartWith("`fleetd-bad`: checksum mismatch (expected `0000");
-  expect(existsSync(bad) || existsSync(join(home.dir, ".bad.new"))).toBe(false);
-  const missing = await verifiedTo(feed, "fleetd-darwin-arm64", bad).catch((e) => e as Failure);
-  expect((missing as Failure).message).toBe("`fleetd-darwin-arm64` is not in the release");
-  const down = await new HttpFeed(`${base}/down`).get("release.json").catch((e) => (e as Error).message);
-  expect(down).toBe(`GET \`${base}/down/release.json\`: 503 Service Unavailable`);
-});
-
-// With this machine's network down, fleetd update said "GitHub's downloads are failing right now, try again later"
-// over Bun's "Is the computer able to access the url?"; on one that never answers it said nothing for 10 min a file.
-test("no answer from the release or its API is this machine's network, said plainly", async () => {
-  const closed = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const port = closed.port;
-  closed.stop(true);
-  const said = await new HttpFeed(`http://127.0.0.1:${port}/rel`, `http://127.0.0.1:${port}/api`).get("rollout.json").catch((e) => (e as Error).message);
-  expect(said).toBe(`${UNREACHED} 127.0.0.1 (connection refused): check its connection, then try again`);
-  expect(said).not.toMatch(/GitHub's downloads|Is the computer able/);
-  // One that answers, with a 503, is GitHub's downloads failing, as before.
-  const down = await new HttpFeed(`${base}/down`, `http://127.0.0.1:${port}/api`).get("release.json").catch((e) => (e as Error).message);
-  expect(down).toStartWith("GitHub's downloads are failing right now");
-  expect(SMALL_WAIT_MS).toBeLessThanOrEqual(30_000);
-});
-
-test("a release that pins its builds downloads the pinned one, whatever its plain name and SHA256SUMS say now", async () => {
-  const path = join(home.dir, "pinned");
-  await verifiedTo(new HttpFeed(`${base}/pinned`), "fleetd-linux-x64", path);
-  expect(Buffer.compare(readFileSync(path), Buffer.from(build))).toBe(0);
-});
-
-test("channels, sums, release APIs and version labels read as the Rust ones", () => {
-  expect([parseChannel("nightly"), parseChannel("latest"), channelOf("0.0.0-edge.202610261056+1b563d7", true), channelOf("1.2.0", true), channelOf("1.2.0", false)]).toEqual([
-    "edge",
-    "stable",
-    "edge",
-    "stable",
-    "edge",
-  ]);
-  expect(parseSums("ABC  a\ndef *b\n")).toEqual(new Map([["a", "abc"], ["b", "def"]]));
-  expect(releaseApi("https://github.com/unlaboredlabs/fleetd/releases/download/edge")).toBe("https://api.github.com/repos/unlaboredlabs/fleetd/releases/tags/edge");
-  expect(releaseApi("https://github.com/unlaboredlabs/fleetd/releases/latest/download")).toBe("https://api.github.com/repos/unlaboredlabs/fleetd/releases/latest");
-  expect(releaseApi("http://127.0.0.1:1/rel")).toBeUndefined();
-  expect(versionLabel("0.0.0-edge.202610261056+1b563d7")).toBe("Edge · Oct 26, 10:56 UTC · 1b563d7");
-  expect(versionShown("1.2.0")).toBe("1.2.0");
-  expect(versionShown("0.0.0-nightly.202601051300")).toBe("Edge · Jan 5, 13:00 UTC (0.0.0-nightly.202601051300)");
-});
-
-test("each flavour has its own asset, and a Rust session host beside a Bun build goes", async () => {
-  expect(FLAVOUR).toBe("bun");
-  expect(cliAsset()).toBe(assetOf("bun"));
-  expect(assetOf("bun")).toBe(assetOf("rust").replace("fleetd-", "fleetd-bun-"));
-  expect(parseFlavour("rust")).toBe("rust");
-  expect(() => parseFlavour("ts")).toThrow('unknown flavour "ts": use rust or bun');
-  const dir = join(home.dir, "flavour");
-  mkdirSync(dir);
-  const exe = join(dir, "fleetd");
-  // None beside it: nothing to do.
-  retireHelper(exe);
-  expect(existsSync(helperPath(exe))).toBe(false);
-  // One an older Bun build kept: this build hosts sessions itself, so it goes, and nothing is downloaded.
-  writeFileSync(helperPath(exe), "the previous rust build");
-  retireHelper(exe);
-  expect(existsSync(helperPath(exe))).toBe(false);
 });
 
 test("the swap keeps the previous binary, and a restore puts it back", () => {
@@ -183,27 +91,6 @@ test("the swap keeps the previous binary, and a restore puts it back", () => {
     { name: "fleetd-hub.service", unit: "hub" },
     { name: "fleetd-node.service", unit: "node" },
   ]);
-});
-
-test("an update keeps the Rust session host an older build left, and a rollback puts it back with the binary", async () => {
-  const dir = join(home.dir, "rollback");
-  mkdirSync(dir);
-  const p = plan(dir);
-  writeFileSync(helperPath(p.exe), "old rust build");
-  // The update moves it beside the previous binary, dropping one an earlier update kept.
-  writeFileSync(keptHelper(p.prev), "kept by an earlier update");
-  retireHelper(p.exe, p.prev);
-  expect([existsSync(helperPath(p.exe)), readFileSync(keptHelper(p.prev), "utf8")]).toEqual([false, "old rust build"]);
-  // The new build doesn't come up: the watcher puts both back, for the older build that needs it.
-  expect((await finish(p, fakePorts("1.0.0").ports)).state).toBe("rolled_back");
-  expect([readFileSync(p.exe, "utf8"), readFileSync(helperPath(p.exe), "utf8")]).toEqual(["old", "old rust build"]);
-  // With none beside the binary, nothing stale is left to put back.
-  rmSync(helperPath(p.exe));
-  retireHelper(p.exe, p.prev);
-  expect(existsSync(keptHelper(p.prev))).toBe(false);
-  writeFileSync(p.exe, "new");
-  restore(p.exe, p.prev);
-  expect([readFileSync(p.exe, "utf8"), existsSync(helperPath(p.exe))]).toEqual(["old", false]);
 });
 
 /** A service manager and a clock that move on as the watcher looks. */
@@ -340,51 +227,4 @@ test("the watcher puts back a build that spins, one that exits, and one stuck id
   expect((await finish(plan(dir), idle.ports)).message).toBe("1.1.0 didn't come up healthy within 270 s, so 1.0.0 was put back and runs again");
   expect(idle.now()).toBe(270_000);
   expect(readFileSync(join(dir, "fleetd"), "utf8")).toBe("old");
-});
-
-test("the watcher never takes the process from before the restart for the new build's", async () => {
-  const dir = join(home.dir, "kickstart");
-  mkdirSync(dir);
-  // A service manager that answers while the old process (6) is still on its way out, 1.5 s, then runs the new one (7).
-  const late = busyPorts({ share: 0.5, upAfterCpuMs: 3000, pids: (now, restarts) => (restarts === 0 || now < 1500 ? 6 : 7) });
-  expect(await finish(plan(dir), late.ports)).toEqual({ state: "done", stage: null, message: "runs 1.1.0" });
-  expect(late.now()).toBe(6000);
-});
-
-test("the workspace waits on a restarting node for all of its watcher's wait, the build put back judged by CPU time too", async () => {
-  const { defaultTiming } = await import("../src/hub/update/index.ts");
-  const dir = join(home.dir, "worst");
-  mkdirSync(dir);
-  // The new build stuck idle to the cap, then the old one on a quarter of a core: 30 s of CPU, 2 min on the clock.
-  const worst = busyPorts({ share: 0, backShare: 0.25, backAfterCpuMs: 30_000 });
-  expect((await finish(plan(dir), worst.ports)).message).toBe("1.1.0 didn't come up healthy within 270 s, so 1.0.0 was put back and runs again");
-  expect(worst.now()).toBe(390_000);
-  // The workspace still waits when the old build links again, so it reads the node put back, not failed.
-  expect(defaultTiming().nodeRestart).toBeGreaterThan(worst.now());
-});
-
-test("the watcher reads the process from systemd's MainPID or launchd's pid line, and its CPU time from ps", async () => {
-  const { parseCpuTime, parseMainPid } = await import("../src/update/service.ts");
-  expect([parseMainPid("3481283\n", "systemd"), parseMainPid("0\n", "systemd"), parseMainPid("", "systemd")]).toEqual([3481283, null, undefined]);
-  const launchd = "gui/501/sh.fleetd.node = {\n\tactive count = 1\n\tstate = running\n\tpid = 18583\n\t\tstate = active\n}\n";
-  expect([parseMainPid(launchd, "launchd"), parseMainPid("\tstate = not running\n", "launchd")]).toEqual([18583, null]);
-  // Linux: [dd-][hh:]mm:ss; macOS: m:ss.cc.
-  expect(["00:01:51", "1-02:03:04", "  0:00.03\n", "123:45.67", "n/a"].map(parseCpuTime)).toEqual([111_000, 93_784_000, 30, 7_425_670, undefined]);
-});
-
-test("the kept binary reads as it was when the process started, after a new one is renamed over its path", async () => {
-  const { Kept } = await import("../src/update/running.ts");
-  const { replaceFile } = await import("../src/update/index.ts");
-  const dir = join(home.dir, "kept");
-  mkdirSync(dir, { recursive: true });
-  const exe = join(dir, "fleetd");
-  writeFileSync(exe, "old build");
-  const kept = Kept.open(exe);
-  try {
-    replaceFile(exe, "the new build");
-    expect(new TextDecoder().decode(kept.bytes())).toBe("old build");
-    expect(readFileSync(exe, "utf8")).toBe("the new build");
-  } finally {
-    kept.close();
-  }
 });

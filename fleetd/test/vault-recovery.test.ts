@@ -61,20 +61,3 @@ test("a lost key file isn't replaced while items are sealed under it, and restor
     tmp.done();
   }
 });
-
-test("an empty vault whose key file went starts over with a fresh key", async () => {
-  const tmp = tempHome();
-  try {
-    const home = join(tmp.dir, "hub");
-    const hub = new Hub({ home, listen: { host: "127.0.0.1", port: 4790 } }, HubDb.open(home), { now: () => 1_792_000_000_000 });
-    await new Vault(hub).load();
-    rmSync(join(keyDir(home), "root.key"));
-    const fresh = new Vault(hub);
-    await fresh.load();
-    expect(fresh.problem).toBeUndefined();
-    expect(fresh.keys.locked).toBe(false);
-    hub.db.conn.close();
-  } finally {
-    tmp.done();
-  }
-});

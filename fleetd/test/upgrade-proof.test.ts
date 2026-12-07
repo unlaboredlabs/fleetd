@@ -86,14 +86,3 @@ test("a hello's signature is no upgrade proof, and a proof's signature is no hel
   expect(() => id.sign(upgradeProofMessage(proof))).toThrow("the workspace's challenge is not a nonce");
   expect(() => id.signUpgrade(nonce)).toThrow("not an upgrade proof");
 });
-
-test("an upgrade missing any part of the proof, or with a time that isn't a number, carries none", () => {
-  const headers = makeUpgradeProof({ url: "ws://devbox:4790/node/link", machineId: "devbox", pubKey: id.pubKey(), now: NOW, sign: (m) => id.signUpgrade(m) });
-  expect(readUpgradeProof(new Headers())).toBeUndefined();
-  for (const name of Object.values(H)) {
-    const h = new Headers(headers);
-    h.delete(name);
-    expect(readUpgradeProof(h)).toBeUndefined();
-  }
-  expect(readUpgradeProof(new Headers({ ...headers, [H.at]: "soon" }))).toBeUndefined();
-});

@@ -1,5 +1,0 @@
-{
-  "code": 3,
-  "stdout": "",
-  "stderr": "✗ no single bot 'nope' on devbox\n  Fix: fleetd project list --machine devbox --ids shows their ids\n"
-}

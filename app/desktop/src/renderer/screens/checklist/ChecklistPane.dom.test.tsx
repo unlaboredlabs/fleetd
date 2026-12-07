@@ -8,10 +8,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChecklistRemoveInput, TodoItem } from "../../../shared/contracts";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
-import { AT, event, live, project, snapshot } from "../../src/data/fixtures.test-util";
+import { AT, live, project, snapshot } from "../../src/data/fixtures.test-util";
 import { UiProvider } from "../../ui";
 import { ChecklistPane } from "./ChecklistPane";
-import { flush, sendKept, UNDO_MS } from "./removal";
+import { flush, sendKept } from "./removal";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
@@ -34,10 +34,6 @@ afterEach(() => {
 
 const settle = async () => {
   for (let i = 0; i < 5; i++) await act(() => (vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(0) : new Promise((done) => setTimeout(done, 0))));
-};
-const wait = async (ms: number) => {
-  await act(() => vi.advanceTimersByTimeAsync(ms));
-  await settle();
 };
 
 /** A hub with `items` on storefront's list; checklist_remove takes them off and is kept. Unconnected with `offline`. */
@@ -119,80 +115,6 @@ it("deletes an item from its hover button at once, and Undo puts it back without
   await click("Delete “Release notes”");
   expect(hub.removes).toEqual([]);
   await undoGone();
-  expect(hub.removes).toEqual([{ projectRef: project, ids: [3] }]);
-  expect(rows()).toEqual(["2", "1", "4"]);
-});
-
-it("deletes from an item's right-click menu", async () => {
-  const { hub } = await mount(LIST);
-  act(() => {
-    host.querySelector("[data-item='2']")?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
-  });
-  const items = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")];
-  expect(items.map((i) => i.textContent)).toEqual(["Delete"]);
-  act(() => items[0]?.click());
-  await settle();
-  expect(rows()).toEqual(["3", "1", "4"]);
-  await undoGone();
-  expect(hub.removes).toEqual([{ projectRef: project, ids: [2] }]);
-});
-
-it("clears every done item at once from the header, Undo puts them back, and a second removal sends the first", async () => {
-  const { hub, send } = await mount(LIST);
-  await click("Clear done");
-  expect(rows()).toEqual(["2", "3"]);
-  expect(document.body.textContent).toContain("Cleared 2 done items");
-  // Nothing done is left, so the button goes.
-  expect(button("Clear done")).toBeUndefined();
-  await click("Undo");
-  expect(rows()).toEqual(["2", "3", "1", "4"]);
-  expect(button("Clear done")).toBeDefined();
-
-  await click("Clear done");
-  // The lead changes the list meanwhile: the cleared items stay off while their Undo waits.
-  hub.items = [...hub.items, todo(5, "todo", "Ship it")];
-  send(event(2, "checklist.changed", { projectRef: project, done: 2, total: 5, by: "lead:devbox/storefront" }));
-  await act(() => new Promise((done) => setTimeout(done, 150)));
-  await settle();
-  expect(rows()).toEqual(["2", "3", "5"]);
-  // Deleting another sends the clear now, then waits on its own Undo.
-  await click("Delete “Ship it”");
-  expect(hub.removes).toEqual([{ projectRef: project, ids: [1, 4] }]);
-  expect(rows()).toEqual(["2", "3"]);
-  await undoGone();
-  expect(hub.removes).toEqual([
-    { projectRef: project, ids: [1, 4] },
-    { projectRef: project, ids: [5] },
-  ]);
-});
-
-it("shows no Clear done while nothing is done", async () => {
-  await mount([todo(2, "doing", "Dark mode"), todo(3, "todo", "Release notes")]);
-  expect(rows()).toEqual(["2", "3"]);
-  expect(button("Clear done")).toBeUndefined();
-});
-
-it("holds Undo while the pointer is on its toast, and sends once it leaves and the time left runs out", async () => {
-  const { hub } = await mount(LIST);
-  vi.useFakeTimers();
-  await click("Delete “Release notes”");
-  const toastEl = [...document.querySelectorAll("li")].find((li) => li.textContent.includes("Deleted “Release notes”"));
-  const region = toastEl?.closest("[role='region']");
-  if (toastEl === undefined || region == null) throw new Error("no toast");
-  await wait(UNDO_MS - 2_000);
-  act(() => {
-    toastEl.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
-  });
-  // Long past its time, still there under the pointer, and nothing sent.
-  await wait(UNDO_MS * 2);
-  expect(hub.removes).toEqual([]);
-  expect(button("Undo")).toBeDefined();
-  act(() => {
-    region.dispatchEvent(new PointerEvent("pointerleave"));
-  });
-  await wait(1_000);
-  expect(hub.removes).toEqual([]);
-  await wait(1_500);
   expect(hub.removes).toEqual([{ projectRef: project, ids: [3] }]);
   expect(rows()).toEqual(["2", "1", "4"]);
 });

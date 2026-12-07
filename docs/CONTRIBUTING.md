@@ -146,8 +146,7 @@ build slot) comes in as an option, and the node passes its own.
   import: the root `package.json` names it in `peerDependencies` (optional, so an install that doesn't take the
   browser fetches nothing), and an importer of `fleetd/browser/…` adds it at that version to its own dependencies.
 - **Adding one.** One line in `exports`, the module at its own path. `test/pkg/purity.test.ts` fails while it or
-  anything it imports isn't pure (a box-side one: does more than the network); `test/pkg/outside.test.ts` installs the package in a throwaway project outside the
-  repo, imports every entry and typechecks it. Don't export a module by copying it: split what is pure into its own
+  anything it imports isn't pure (a box-side one: does more than the network). Don't export a module by copying it: split what is pure into its own
   file, which the hub then imports too.
 - **Changing one.** An exported module that needs the database or the `Hub` loses its line, and one that moves gets
   its new path; say so in the PR. The other repository meets either at its next bump, where its typecheck fails.

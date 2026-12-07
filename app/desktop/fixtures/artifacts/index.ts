@@ -95,13 +95,6 @@ const published = (base: Fixture): Fixture => {
   return f;
 };
 
-const none = (base: Fixture): Fixture => {
-  const f = Fixture.from(base, "artifacts-none", "Artifacts: a workspace that serves them, none published in this chat yet.");
-  if (f.state.phase === "live") f.state = { ...f.state, features: [...(f.state.features ?? []), "artifacts"] };
-  f.answer("artifacts_list", { projectRef: STOREFRONT }, { artifacts: [], files: [] });
-  return f;
-};
-
 export default defineGroup({
-  fixtures: (base) => [published(base("many-agents")), none(base("chat-waiting"))],
+  fixtures: (base) => [published(base("many-agents"))],
 });

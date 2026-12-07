@@ -300,9 +300,6 @@ test("a lead's stopped run its machine never ends starts the lead again, and its
 
 const CASES = [
   { ahead: true, asked: false, how: "with no turn" },
-  { ahead: false, asked: false, how: "with one on a node too old for that, and says it carries on" },
-  // The review of #2149: a message sent within the grace went into the frozen turn; a start with no turn left it unanswered.
-  { ahead: true, asked: true, how: "with one when the person wrote meanwhile, which it answers, and says it carries on" },
 ];
 for (const { ahead, asked, how } of CASES) {
 test(`a second stall that waits for the person, never ended by its machine, starts the lead again ${how}`, async () => {

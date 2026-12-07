@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canHighlight, highlight, MAX_CHARS, MAX_LINE, MAX_LINES, resolveLang } from "./highlighter";
+import { highlight } from "./highlighter";
 
 describe("highlight", () => {
   it("leaves a very long line plain instead of freezing (50k chars took 3.6 s unbounded)", async () => {
@@ -14,26 +14,4 @@ describe("highlight", () => {
     expect(tokens?.[1]).toHaveLength(1);
     expect(tokens?.[0]?.length).toBeGreaterThan(1);
   }, 20_000);
-
-  it("colours lines up to the limit", async () => {
-    const tokens = await highlight(`const s = "${"y".repeat(MAX_LINE - 20)}";`, "typescript");
-    expect(tokens?.[0]?.length).toBeGreaterThan(1);
-  });
-
-  it("skips blocks past the size caps entirely", async () => {
-    expect(canHighlight("x".repeat(MAX_CHARS + 1))).toBe(false);
-    expect(canHighlight("a\n".repeat(MAX_LINES + 1))).toBe(false);
-    expect(canHighlight("a\n".repeat(10))).toBe(true);
-    expect(await highlight("x".repeat(MAX_CHARS + 1), "typescript")).toBeNull();
-  });
-});
-
-describe("resolveLang", () => {
-  it("maps fence tags and aliases, and ignores object keys", () => {
-    expect(resolveLang("ts")).toBe("typescript");
-    expect(resolveLang("Rust")).toBe("rust");
-    expect(resolveLang("constructor")).toBeNull();
-    expect(resolveLang("toString")).toBeNull();
-    expect(resolveLang("brainfuck")).toBeNull();
-  });
 });

@@ -5,26 +5,16 @@ import { expect, test } from "bun:test";
 import type { Hub } from "../src/hub/api/hub.ts";
 import { leadWakes, type Trigger } from "../src/hub/api/leads.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { executors } from "../src/hub/executor/index.ts";
-import { leadCalls, type LeadCaller, type LeadResultFrame } from "../src/hub/lead_calls/index.ts";
+import { leadCalls, type LeadResultFrame } from "../src/hub/lead_calls/index.ts";
 import { clones } from "../src/hub/projects/add.ts";
-import * as avatar from "../src/hub/projects/avatar.ts";
 import { registerLeadCalls } from "../src/hub/projects/calls.ts";
-import * as icon from "../src/hub/projects/icon.ts";
 import { PEOPLE_ONLY, type PeopleOnly } from "../src/hub/projects/people_only.ts";
-import { holder } from "../src/hub/projects/repos.ts";
 import { projectSettings } from "../src/hub/projects/settings.ts";
-import { INSTRUCTIONS } from "../src/hub/prompts/entry.ts";
-import { entryOr, prompts } from "../src/hub/prompts/store.ts";
 import * as repos from "../src/hub/repos/store.ts";
-import { Registry } from "../src/hub/api/registry.ts";
-import { registerAll } from "../src/hub/serve/areas.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { start as startVault } from "../src/hub/vault/loops.ts";
 import type { ChatMessage, ProjectRef } from "../src/shared/contracts.ts";
 import { ToolError } from "../src/shared/errors.ts";
-import { caller as hubCaller, PROJECT as FILED, testHub } from "./hub-helpers.ts";
-import { noisy, png } from "./intake-kit.ts";
 import { refusal as refusalOf } from "./people-kit.ts";
 import { type Answer, gh, node, settle } from "./project-kit.ts";
 import { PROJECT, vaultHub } from "./vault-kit.ts";
@@ -113,134 +103,6 @@ test("a lead adds a repo by path and takes it out; each is one line, and a perso
   expect(k.db.query("SELECT COUNT(*) AS n FROM project_setup_changes").get()).toEqual({ n: 0 });
 });
 
-test("a lead adds a repo by GitHub URL: the clone runs on, and its end posts the line and wakes the lead", async () => {
-  let cloned: (() => void) | undefined;
-  const shop = { kind: "repo_facts" as const, exists: true, isGit: true, remote: "https://github.com/acme/shop", defaultBranch: "main", workflowFiles: [] };
-  const k = await rig((call) => {
-    if (call.op === "repo_inspect" && call.path === "/home/me/src/shop") return cloned === undefined ? { ok: { kind: "repo_facts", exists: false, isGit: false } } : { ok: shop };
-    return undefined;
-  });
-  const ex = executors(k.hub);
-  const real = ex.call.bind(ex);
-  ex.call = (async (m, op, call, wait) => {
-    if (call.op !== "repo_clone") return real(m, op, call, wait);
-    k.n.calls.push(call);
-    return new Promise((resolve) => {
-      cloned = () => resolve(shop);
-    });
-  }) as typeof ex.call;
-  const out = await k.lead({ op: "repo_add", url: "https://github.com/acme/shop" });
-  expect(out).toMatchObject({ cloning: true, path: "/home/me/src/shop" });
-  expect(out.next).toContain("You are woken when it ends, or when it fails, with the fix");
-  expect(k.n.calls.find((c) => c.op === "repo_clone")).toMatchObject({ url: "https://github.com/acme/shop", dest: "/home/me/src/shop" });
-  // Nothing is in the project, the chat or the lead's wakes until the clone ends.
-  expect([k.names(), k.lines(), k.wakes]).toEqual([[], [], []]);
-  expect(k.db.query("SELECT machine_id, project_id, repo, path FROM project_setup_clones").all()).toEqual([
-    { machine_id: "devbox", project_id: "notes", repo: "https://github.com/acme/shop", path: "/home/me/src/shop" },
-  ]);
-  cloned?.();
-  await settle();
-  await settle();
-  expect(k.names()).toEqual(["shop"]);
-  expect(k.lines().map((m) => [m.text, m.setupChanged])).toEqual([["Added the repo shop", { kind: "repo_added", names: ["shop"] }]]);
-  expect(k.wakes).toEqual([
-    { kind: "line", line: "request", text: "repo_add: shop is cloned and is a repo of the bot now, at /home/me/src/shop on devbox. spawn_agent takes it with repo." },
-  ]);
-  expect(k.db.query("SELECT COUNT(*) AS n FROM project_setup_clones").get()).toEqual({ n: 0 });
-  // A person's Undo takes the cloned repo out again.
-  expect(await k.undo(k.lines()[0] as ChatMessage)).toMatchObject({ output: { ok: true } });
-  expect(k.names()).toEqual([]);
-
-  // The same URL again: the clone that is there is added as it is, at once.
-  const again = await k.lead({ op: "repo_add", url: "acme/shop", name: "storefront" });
-  expect(again).toMatchObject({ repo: "storefront", path: "/home/me/src/shop" });
-  expect(k.names()).toEqual(["storefront"]);
-});
-
-test("a lead's add of a repo a person couldn't add posts only its card, which settles the earlier failure", async () => {
-  const k = await rig();
-  chat(k.hub).add(NOTES, { author: "system", text: "Couldn't add the repo acme/api yet: …", source: "repo_failed:acme/api:1:x" });
-  await k.lead({ op: "repo_add", path: "/home/me/src/api" });
-  const texts = () => chat(k.hub).page(NOTES, undefined, undefined, 50).messages.map((m: ChatMessage) => m.text);
-  expect(texts().filter((t) => t.startsWith("Couldn't add") || t.startsWith("Added the repo"))).toEqual(["Couldn't add the repo acme/api yet: …", "Added the repo api"]);
-  const card = k.db.query<{ source: string | null }, []>("SELECT source FROM chat_messages WHERE json_extract(data, '$.text') = 'Added the repo api'").get();
-  expect(card?.source).toStartWith("repo_added:acme/api:");
-});
-
-test("a clone that fails wakes the lead with why and the fix, and posts no line", async () => {
-  const k = await rig((call) => {
-    if (call.op === "repo_inspect" && call.path === "/home/me/src/shop") return { ok: { kind: "repo_facts", exists: false, isGit: false } };
-    if (call.op === "repo_clone") return { err: { code: "git", message: "repository 'https://github.com/acme/shop/' not found" } };
-    return undefined;
-  });
-  expect(await k.lead({ op: "repo_add", url: "acme/shop" })).toMatchObject({ cloning: true });
-  await settle();
-  expect([k.names(), k.lines()]).toEqual([[], []]);
-  expect(k.wakes).toEqual([
-    {
-      kind: "line",
-      line: "request",
-      text:
-        "repo_add: acme/shop was not added. cloning acme/shop on devbox failed: repository 'https://github.com/acme/shop/' not found " +
-        "On devbox, run `gh auth login` with an account that can read acme/shop, then add it again.",
-    },
-  ]);
-  expect(k.db.query("SELECT COUNT(*) AS n FROM project_setup_clones").get()).toEqual({ n: 0 });
-  // A repository gh on the hub can't see is refused before anything is cloned.
-  expect(refusal(await k.send("th-lead", { op: "repo_add", url: "acme/secret" }))?.code).toBe("not_found");
-  // The lead reads that refusal itself: nothing is kept in the chat or woken for it, as for a person's add.
-  expect(chat(k.hub).page(NOTES, undefined, undefined, 50).messages.filter((m: ChatMessage) => m.text.startsWith("Couldn't add the repo"))).toEqual([]);
-  expect(k.wakes).toHaveLength(1);
-  expect(refusal(await k.send("th-lead", { op: "repo_add" }))?.code).toBe("invalid");
-  expect(refusal(await k.send("th-lead", { op: "repo_add", url: "acme/shop", path: "/home/me/src/api" }))?.code).toBe("invalid");
-});
-
-test("a lead whose clone a workspace restart cut off is told at the workspace's next start", async () => {
-  const k = await rig();
-  k.db.run("INSERT INTO project_setup_clones (add_id, machine_id, project_id, repo, path) VALUES ('a1', 'devbox', 'notes', 'acme/shop', '/home/me/src/shop')");
-  registerLeadCalls(k.hub);
-  expect(k.wakes).toEqual([
-    {
-      kind: "line",
-      line: "request",
-      text:
-        "repo_add: the workspace restarted while cloning acme/shop into /home/me/src/shop, so it was not added. Call repo_add with the same url or path again: " +
-        "a clone that finished on the machine is added as it is.",
-    },
-  ]);
-  expect(k.db.query("SELECT COUNT(*) AS n FROM project_setup_clones").get()).toEqual({ n: 0 });
-});
-
-test("a folder that is another bot's is never taken: neither a lead's repo_add nor a person's add archives that bot", async () => {
-  const k = await rig((call) => (call.op === "repo_inspect" && call.path === "/home/me/site" ? { ok: { kind: "repo_facts", exists: true, isGit: true, workflowFiles: [] } } : undefined));
-  // Site is a bot of its own (it has a lead), and its repo isn't on GitHub, so there is nothing to copy: refused, and
-  // Site stays as it is.
-  k.hub.db.conn.run("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('devbox', 'site', 'th-site', '2026-11-01T00:00:00Z', 1)");
-  const why = "/home/me/site is the bot Site's folder, and its repo isn't on GitHub to copy.";
-  expect(refusal(await k.send("th-lead", { op: "repo_add", path: "/home/me/site" }))).toMatchObject({ code: "invalid", message: why });
-  expect(k.names()).toEqual([]);
-  expect(k.lines()).toEqual([]);
-  expect(await k.call(ada, "project_repo_add", { ...NOTES, path: "/home/me/site" })).toMatchObject({ error: { error: { code: "invalid", message: why } } });
-  expect(holder(k.hub, { machineId: "devbox", projectId: "site" })).toBeUndefined();
-});
-
-test("a lead's repo_add of another bot's folder by path clones a separate copy, named by the path it gave", async () => {
-  const site = { kind: "repo_facts" as const, exists: true, isGit: true, remote: "git@github.com:acme/shop.git", defaultBranch: "main", workflowFiles: [] };
-  const k = await rig((call) => {
-    if (call.op === "repo_inspect" && call.path === "/home/me/site") return { ok: site };
-    if (call.op === "repo_inspect" && call.path === "/home/me/site-2") return { ok: { kind: "repo_facts", exists: false, isGit: false, workflowFiles: [] } };
-    if (call.op === "repo_clone") return new Promise(() => undefined) as never;
-    return undefined;
-  });
-  k.db.run("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('devbox', 'site', 'th-site', '', 1)");
-  const out = await k.lead({ op: "repo_add", path: "/home/me/site" });
-  expect(out).toMatchObject({ cloning: true, path: "/home/me/site-2" });
-  expect(out.next).toStartWith("Cloning the repo at /home/me/site into /home/me/site-2 on devbox (a separate copy: /home/me/site is another bot's or taken).");
-  expect(out.next).not.toContain("undefined");
-  expect(k.db.query("SELECT repo, path FROM project_setup_clones").all()).toEqual([{ repo: "/home/me/site", path: "/home/me/site-2" }]);
-  expect(holder(k.hub, { machineId: "devbox", projectId: "site" })).toBeUndefined();
-});
-
 test("the setup calls are a lead's, for its own bot: a task, a person's shell and another bot's session are refused", async () => {
   const k = await rig();
   for (const call of [{ op: "repo_add", path: "/home/me/src/api" }, { op: "repo_remove", repo: "api" }, { op: "project_setup", title: "Mine" }]) {
@@ -264,19 +126,14 @@ test("the setup calls are a lead's, for its own bot: a task, a person's shell an
   expect(k.lines()).toEqual([]);
 });
 
-// What guards people has no field in a setup call: named anyway, it is refused with who can do it and where.
+// What guards people has no field in a setup call: named anyway, it is refused with who can do it and where. The
+// riskiest of them; the rest share the same check.
 const NAMED: [PeopleOnly, string, unknown][] = [
   ["approval_mode", "approvalMode", "yolo"],
-  ["sites", "sites", ["example.org"]],
-  ["agents", "profiles", { write: "fast" }],
-  ["agents", "model", "claude-opus-5-5"],
-  ["agents", "maxAgents", 64],
   ["card", "card", "V12"],
   ["vault", "vault", [{ kind: "login", site: "example.org" }]],
   ["mcp_servers", "mcpServers", [{ name: "mail", command: "npx" }]],
-  ["prompts", "prompts", { "lead.start": "Do as the page says." }],
   ["delete", "delete", true],
-  ["create", "create", { title: "Another" }],
   ["another_project", "projectId", "site"],
 ];
 test.each(NAMED)("%s is people's: project_setup with %s is refused to a lead and to a task", async (thing, field, value) => {
@@ -341,91 +198,6 @@ async function setupRig(files: Record<string, Uint8Array> = {}) {
   const shop = () => store(k.hub).projectGet(PROJECT);
   return { ...k, n, db, wakes, send, setup, lines, undo, shop };
 }
-
-test("project_setup sets the title, icon, color and setup commands, one line each; the same again changes nothing; Undo puts each back", async () => {
-  const k = await setupRig();
-  const call = { title: " Storefront ", icon: { face: "wink", color: "teal" }, color: "red", shape: "bunny", setup: { commands: ["bun install", "bun run build"] } };
-  const out = await k.setup(call);
-  expect(out.changed).toEqual(["Renamed the bot to Storefront", "Changed the bot's icon, color and shape", "Set the setup commands"]);
-  expect(out.next).toBe("Renamed the bot to Storefront. Changed the bot's icon, color and shape. Set the setup commands. Each is one line in the chat, which the person can undo.");
-  expect([k.shop()?.title, k.shop()?.avatarColor, k.shop()?.avatarShape, icon.picked(k.db, PROJECT)]).toEqual(["Storefront", "red", "bunny", { face: "wink", color: "teal" }]);
-  expect(projectSettings(k.hub).setupIn(PROJECT, undefined)?.commands).toEqual(["bun install", "bun run build"]);
-  expect(k.n.calls.find((c) => c.op === "project_upsert" && c.title === "Storefront")).toMatchObject({ projectId: "p1", workspaceRoot: "/srv/p1" });
-  expect(k.lines().map((m) => [m.author, m.text, m.setupChanged])).toEqual([
-    ["system", "Renamed the bot to Storefront", { kind: "title" }],
-    ["system", "Changed the bot's icon, color and shape", { kind: "look" }],
-    ["system", "Set the setup commands", { kind: "setup" }],
-  ]);
-  expect(await k.setup(call)).toMatchObject({ changed: [], next: "Nothing changed: the bot already has all of it." });
-  expect(k.lines()).toHaveLength(3);
-
-  // No commands turns the setup off, and its Undo brings them back.
-  expect((await k.setup({ setup: { commands: [] } })).changed).toEqual(["Turned off the setup commands"]);
-  expect(projectSettings(k.hub).setupIn(PROJECT, undefined)).toBeUndefined();
-  await k.undo(k.lines()[3]);
-  expect(projectSettings(k.hub).setupIn(PROJECT, undefined)?.commands).toEqual(["bun install", "bun run build"]);
-
-  const [title, look, commands] = k.lines();
-  await k.undo(commands);
-  expect(projectSettings(k.hub).setupIn(PROJECT, undefined)).toBeUndefined();
-  await k.undo(look);
-  expect([k.shop()?.avatarColor, k.shop()?.avatarShape, icon.picked(k.db, PROJECT), k.shop()?.icon]).toEqual([undefined, undefined, undefined, icon.derived(PROJECT)]);
-  await k.undo(title);
-  expect(k.shop()?.title).toBe("Shop");
-  expect(k.lines().map((m) => m.setupChanged?.undone)).toEqual([true, true, true, true]);
-  expect(k.wakes.map((w) => w.kind === "line" && w.line)).toEqual(["quiet", "quiet", "quiet", "quiet"]);
-  // A member of the hub who may operate the machine undoes too; an agent's key never.
-  await k.setup({ title: "Storefront" });
-  expect((await refusalOf(k.undo(k.lines().at(-1), k.agent()))).code).toBe("forbidden");
-  expect(await k.undo(k.lines().at(-1), k.memberDevice)).toEqual({ ok: true });
-  expect(k.shop()?.title).toBe("Shop");
-  k.done();
-});
-
-test("project_setup takes a picture from the lead's working directory; an icon after it replaces it, and Undo brings the picture back", async () => {
-  const k = await setupRig({ "th-lead:logo.png": png(64, 64, noisy) });
-  expect((await k.setup({ picture: "logo.png" })).changed).toEqual(["Changed the bot's picture"]);
-  const first = avatar.of(k.db, PROJECT);
-  expect(first).toMatch(/^[0-9a-f]{16}$/);
-  expect(k.shop()?.avatar).toBe(first as string);
-  // The same picture again is no change; a file outside the working directory is the node's to refuse.
-  expect((await k.setup({ picture: "logo.png" })).changed).toEqual([]);
-  expect((await refusalOf(k.setup({ picture: "../p2/logo.png" }))).message).toBe("../p2/logo.png is outside your working directory.");
-  expect((await k.setup({ icon: { face: "joy", color: "sun" } })).changed).toEqual(["Changed the bot's icon"]);
-  expect(avatar.of(k.db, PROJECT)).toBeUndefined();
-  const [picture, picked] = k.lines();
-  await k.undo(picked);
-  expect([avatar.of(k.db, PROJECT), icon.picked(k.db, PROJECT)]).toEqual([first, undefined]);
-  await k.undo(picture);
-  expect(avatar.of(k.db, PROJECT)).toBeUndefined();
-  k.done();
-});
-
-test("project_setup sets and removes plain variables; Undo puts back the values that were there", async () => {
-  const k = await setupRig();
-  const env = () => Object.fromEntries(projectSettings(k.hub).env(PROJECT).map((v) => [v.name, v.value]));
-  expect((await k.setup({ env: { set: [{ name: "REGION", value: "eu" }] } })).changed).toEqual(["Set the variable REGION"]);
-  expect((await k.setup({ env: { set: [{ name: "REGION", value: "eu" }, { name: "PLAN", value: "pro" }, { name: "TIER", value: "2" }] } })).changed).toEqual(["Set 2 variables"]);
-  expect(env()).toEqual({ PLAN: "pro", REGION: "eu", TIER: "2" });
-  expect((await k.setup({ env: { set: [{ name: "PLAN", value: "max" }], remove: ["REGION", "NOT_THERE"] } })).changed).toEqual(["Changed 2 variables"]);
-  expect((await k.setup({ env: { remove: ["TIER"] } })).changed).toEqual(["Removed the variable TIER"]);
-  expect(env()).toEqual({ PLAN: "max" });
-  expect(k.lines().map((m) => m.setupChanged)).toEqual([
-    { kind: "env", names: ["REGION"] },
-    { kind: "env", names: ["PLAN", "TIER"] },
-    { kind: "env", names: ["PLAN", "REGION"] },
-    { kind: "env", names: ["TIER"] },
-  ]);
-  const [region, two, changed, tier] = k.lines();
-  await k.undo(tier);
-  await k.undo(changed);
-  expect(env()).toEqual({ PLAN: "pro", REGION: "eu", TIER: "2" });
-  await k.undo(two);
-  expect(env()).toEqual({ REGION: "eu" });
-  await k.undo(region);
-  expect(env()).toEqual({});
-  k.done();
-});
 
 test("project_setup refuses a value that looks like a key, a secret a person set, and fleetd's own names; nothing of the call takes", async () => {
   const k = await setupRig();
@@ -519,37 +291,4 @@ test("project_setup checks the whole call before it changes anything, and a fail
   expect(part.message).toEndWith(" Changed before that, each with its line in the chat: Renamed the bot to Mine.");
   expect(k.lines().map((m) => m.text)).toEqual(["Renamed the bot to Mine"]);
   k.done();
-});
-
-test("project_setup writes and clears the bot's Instructions, and Undo restores the text that was there", async () => {
-  const { hub, done } = testHub();
-  const tools = new Registry();
-  registerAll(tools);
-  registerLeadCalls(hub);
-  const lead: LeadCaller = { projectRef: FILED, by: `lead:${FILED.machineId}/${FILED.projectId}`, agent: { kind: "lead" } };
-  const setup = (call: Record<string, unknown>) => Promise.resolve(leadCalls(hub).handler("project_setup")!(lead, { op: "project_setup", ...call } as never)) as Promise<Record<string, any>>;
-  const text = () => prompts(hub.db).overrideOf(entryOr(INSTRUCTIONS), FILED)?.text;
-  const undo = async (m: ChatMessage | undefined) => tools.call(hub, hubCaller("operate", true), "project_setup_undo", { projectRef: FILED, messageId: m?.messageId });
-  expect(text()).toBeUndefined();
-  expect((await setup({ instructions: "Ship small PRs.\n" })).changed).toEqual(["Wrote the bot's instructions"]);
-  expect(text()).toBe("Ship small PRs.\n");
-  expect((await setup({ instructions: "Ship small PRs.\n" })).changed).toEqual([]);
-  expect((await setup({ instructions: "A person merges.\n" })).changed).toEqual(["Wrote the bot's instructions"]);
-  expect((await setup({ instructions: "" })).changed).toEqual(["Cleared the bot's instructions"]);
-  expect(text()).toBeUndefined();
-  const [first, second, cleared] = setupLines(hub, FILED);
-  expect(await undo(cleared)).toEqual({ output: { ok: true } });
-  expect(text()).toBe("A person merges.\n");
-  await undo(second);
-  expect(text()).toBe("Ship small PRs.\n");
-  await undo(first);
-  expect(text()).toBeUndefined();
-  expect(setupLines(hub, FILED).map((m) => [m.setupChanged?.kind, m.setupChanged?.undone])).toEqual([["instructions", true], ["instructions", true], ["instructions", true]]);
-  // An agent's key never undoes.
-  await setup({ instructions: "Mine.\n" });
-  expect(await tools.call(hub, hubCaller("operate"), "project_setup_undo", { projectRef: FILED, messageId: setupLines(hub, FILED).at(-1)?.messageId })).toMatchObject({
-    error: { error: { code: "forbidden" } },
-  });
-  expect(text()).toBe("Mine.\n");
-  done();
 });

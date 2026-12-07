@@ -35,15 +35,4 @@ describe("a field drawn exactly on the phone", () => {
     const text = runs.map((r) => r.text).join("");
     expect([...text].filter((c) => c === LRI || c === FSI).length).toBe([...text].filter((c) => c === PDI).length);
   });
-
-  it("draws ordinary writing as written", () => {
-    for (const text of ["naïve café", "会議は明日の10時です", "مرحبا بالعالم", "שלום עולם", "می‌خواهم", "👋🏽 ❤️ 👨‍👩‍👧 1️⃣"]) {
-      expect(markRuns(text), text).toEqual([{ text, mark: false }]);
-    }
-  });
-
-  it("breaks a body's lines as written", () => {
-    expect(markRuns("Hi,\n\nSam", true)).toEqual([{ text: "Hi,\n\nSam", mark: false }]);
-    expect(markRuns("Hi,\nSam").some((r) => r.mark)).toBe(true);
-  });
 });

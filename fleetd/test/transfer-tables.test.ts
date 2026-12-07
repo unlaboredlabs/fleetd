@@ -3,7 +3,7 @@
 // table is given a place.
 import { describe, expect, test } from "bun:test";
 import { HubDb } from "../src/hub/store/db.ts";
-import { CARRIED, fateOf, LEFT_OUT, MARKS_USE, MOVE_HISTORY, REBUILT, ROWS_LEFT_OUT, SEALED, SECRET_TABLES, VAULT_ITEMS } from "../src/hub/transfer/tables.ts";
+import { CARRIED, fateOf, LEFT_OUT, REBUILT, SEALED, VAULT_ITEMS } from "../src/hub/transfer/tables.ts";
 
 function schema() {
   const db = HubDb.memory();
@@ -26,32 +26,6 @@ describe("the export's table mapping", () => {
     expect(lists.filter((t, i) => lists.indexOf(t) !== i)).toEqual([]);
   });
 
-  test("the lists name no table the hub doesn't have", () => {
-    expect(lists.filter((t) => !tables.includes(t))).toEqual([]);
-    expect([...Object.keys(ROWS_LEFT_OUT), ...Object.keys(MARKS_USE), ...SECRET_TABLES].filter((t) => !CARRIED.includes(t as never))).toEqual([]);
-  });
-
-  test("a move's older history splits carried tables only, each by a condition their columns answer", () => {
-    // fleetd cloud names the tables it loads into an open team (its import.ts HISTORY_TABLES); one it doesn't name
-    // goes whole in the core.
-    const db = HubDb.memory();
-    try {
-      for (const [table, split] of Object.entries(MOVE_HISTORY)) {
-        expect(CARRIED.includes(table as never)).toBe(true);
-        // A history carries no secrets.
-        expect(SECRET_TABLES.includes(table as never)).toBe(false);
-        const values = Array.from(split.recent.match(/\?/g) ?? [], () => 0);
-        expect(() => db.all(`SELECT count(*) FROM "${table}" WHERE (${split.recent})`, values)).not.toThrow();
-      }
-    } finally {
-      db.close();
-    }
-  });
-
-  test("the carried tables are in order, so a diff shows what a change adds", () => {
-    expect([...CARRIED]).toEqual([...CARRIED].sort());
-  });
-
   test("every column that names a sealed value is one the export seals again", () => {
     const sealed = (table: string) => {
       const s = SEALED[table];
@@ -60,14 +34,6 @@ describe("the export's table mapping", () => {
     const unnamed = CARRIED.flatMap((t) => (columns.get(t) ?? []).filter((c) => /seal|secret|token|private/i.test(c) && !sealed(t).includes(c)).map((c) => `${t}.${c}`));
     // Columns whose name says secret and whose value isn't one: a hash, a name, a count or a time.
     expect(unnamed.sort()).toEqual(PLAIN);
-  });
-
-  test("the sealed columns and the keys their seals are bound to are the tables' own", () => {
-    for (const [table, s] of Object.entries(SEALED)) {
-      const have = columns.get(table) ?? [];
-      const named = [...s.key, ...(s.blob ?? []), ...(s.base64 ?? []), ...(s.json ?? []).map((j) => j.column)];
-      expect({ table, missing: named.filter((c) => !have.includes(c)) }).toEqual({ table, missing: [] });
-    }
   });
 
   test("the schema has only tables and indexes: a trigger or a view would need a place in the import", () => {

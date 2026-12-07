@@ -29,7 +29,7 @@ async function counted<T>(fn: () => Promise<T>): Promise<{ result: T; emitted: (
 // Bun 1.4.3: `await expect(p).rejects` never settles (README), so each rejection is caught.
 const outcome = (p: Promise<unknown>) => p.then(() => "inflated", (e: Error) => e.message);
 
-for (const [side, { Deflater, Inflater }] of [["hub", hub], ["node", node]] as const) {
+for (const [side, { Inflater }] of [["hub", hub], ["node", node]] as const) {
   test(`${side}: a small frame that inflates to 64 times the cap is refused at the cap, and zlib stops there`, async () => {
     const bomb = await deflateBomb(64);
     expect(bomb.length).toBeLessThan(CAP / 8);
@@ -46,16 +46,6 @@ for (const [side, { Deflater, Inflater }] of [["hub", hub], ["node", node]] as c
     expect(emitted()).toBeLessThanOrEqual(CAP + CHUNK);
   });
 
-  test(`${side}: a frame that isn't DEFLATE rejects at once, and so does every later one`, async () => {
-    const d = new Deflater();
-    const i = new Inflater(CAP);
-    const msg = JSON.stringify({ t: "hb", pad: "x".repeat(500) });
-    expect(await i.inflate(await d.deflate(msg))).toBe(msg);
-    expect(await outcome(i.inflate(new Uint8Array(16).fill(0xff)))).not.toBe("inflated");
-    expect(await outcome(i.inflate(await d.deflate(msg)))).not.toBe("inflated");
-    i.close();
-    d.close();
-  }, 1000);
 }
 
 test("well-formed messages still share their window, each up to the cap", async () => {

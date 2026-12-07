@@ -27,27 +27,6 @@ afterEach(() => {
   window.location.hash = "";
 });
 
-it("opens each Settings command on the page that holds it now", () => {
-  off = registerSettingsCommands(layer(true));
-  expect(lands("settings.open")).toEqual(["general", "general"]);
-  expect(lands("go:settings.accounts")).toEqual(["accounts", "accounts"]);
-  expect(lands("go:settings.your-memory")).toEqual(["your-memory", "your-memory"]);
-  // Your devices is a part of Workspaces & devices, and the hub's Tools & skills of Every project › Agents.
-  expect(lands("go:settings.devices")).toEqual(["devices", "hubs"]);
-  expect(lands("go:settings.hubs")).toEqual(["hubs", "hubs"]);
-  expect(lands("setting:Workspace")).toEqual(["hubs", "hubs"]);
-  expect(lands("go:hub.machines")).toEqual(["hub.machines", "hub.machines"]);
-  expect(lands("go:hub.agents")).toEqual(["hub.agents", "hub.agents"]);
-  expect(lands("go:hub.profiles")).toEqual(["hub.profiles", "hub.providers"]);
-  expect(lands("go:hub.tools")).toEqual(["hub.tools", "hub.agents"]);
-  expect(lands("go:hub.instructions")).toEqual(["hub.instructions", "hub.instructions"]);
-  // GitHub is a page of its own, and the Setup guide's link opens the guide itself (admin/HubPages.tsx).
-  expect(lands("go:hub.github")).toEqual(["hub.github", "hub.github"]);
-  expect(commandFor("go:hub.setup")?.title).toBe("Setup guide");
-  expect(lands("go:hub.setup")).toEqual(["hub.setup", "hub.setup"]);
-  expect(commandFor("go:settings.hubs")?.title).toBe("Workspaces & devices");
-});
-
 it("offers a member no Hub page", () => {
   off = registerSettingsCommands(layer(false));
   for (const id of ["go:hub.machines", "go:hub.agents", "go:hub.profiles", "go:hub.tools", "go:hub.instructions", "go:hub.github", "go:hub.setup"]) expect(commandFor(id), id).toBeUndefined();

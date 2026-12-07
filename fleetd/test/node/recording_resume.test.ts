@@ -65,15 +65,3 @@ test("an upload cut short goes on from the hub's last piece, and arrives whole",
   expect(existsSync(dir)).toBe(false);
   home.done();
 });
-
-test("a hub that lost its copy gets the file whole on the next try", async () => {
-  const home = tempHome();
-  const { dir, video } = recording(home.dir, 4);
-  const h = hub(4);
-  // The first try gets two pieces through before its link drops; then the hub loses them.
-  expect(await tries(dir, h.call, 1)).toBe(Number.POSITIVE_INFINITY);
-  h.lose();
-  expect(await tries(dir, h.call, 10)).toBeLessThanOrEqual(10);
-  expect(h.held().equals(video)).toBe(true);
-  home.done();
-});

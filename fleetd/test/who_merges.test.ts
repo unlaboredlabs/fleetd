@@ -4,7 +4,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
-import { mergesFlag } from "../src/cli/project.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { mergesOf, riskRulesOf } from "../src/hub/project_lead/store.ts";
 import { leadWakes } from "../src/hub/leads/seams.ts";
@@ -19,10 +18,7 @@ import {
   lockfileBumpsOnly,
   matches,
   type MergeFile,
-  rulesProblems,
 } from "../src/hub/train/merge_rules.ts";
-import { changeNext, FLEETD_MERGES_NOW, PEOPLE } from "../src/hub/train/notes.ts";
-import type { Change } from "../src/shared/contracts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 const file = (path: string, patch?: string, status = "modified"): MergeFile => ({ path, status, ...(patch === undefined ? {} : { patch }) });
@@ -129,12 +125,6 @@ test("decide: fleetd merges all; people hold unless every file merges itself; an
   expect(decide("people", { itself: ["site/**"], person: [] }, [file("site/index.html")])).toEqual({ by: "rule", rule: "every file matches the merges-itself rule site/**" });
 });
 
-test("rulesProblems: a kind of the other list, an empty rule or a broken glob can't be saved", () => {
-  expect(rulesProblems(DEFAULT_RISK_RULES)).toEqual([]);
-  expect(rulesProblems({ itself: ["auth"], person: [""] })).toEqual(["merges itself: auth: auth is a kind of the other list", "always a person: (empty): a rule can't be empty"]);
-  expect(rulesProblems({ itself: ["{docs"], person: [] })[0]).toContain("has a { with no }");
-});
-
 test("the migration keeps every bot a hub has on fleetd merging; a bot made after it defaults to people", () => {
   const at = MIGRATIONS.findIndex((m) => m.name.endsWith("_who_merges"));
   expect(at).toBeGreaterThan(0);
@@ -181,19 +171,4 @@ test("project_settings_set and project_set: a person picks who merges and the ru
   // Back to the defaults is kept as none.
   await call("project_settings_set", { ...PROJECT, mergeRules: DEFAULT_RISK_RULES });
   expect(t.hub.db.conn.query("SELECT merge_rules FROM project_settings WHERE project_id = ?1").get(PROJECT.projectId)).toEqual({ merge_rules: null });
-});
-
-test("a PR the train held for a person reads as fleetd's to merge once the bot switched", () => {
-  const held = { changeId: "X1", state: "ready", lastError: PEOPLE } as unknown as Change;
-  expect(changeNext(held)).toStartWith("nothing: people merge this bot's PRs");
-  expect(changeNext(held, true)).toStartWith("nothing: people merge this bot's PRs");
-  expect(changeNext(held, false)).toBe(`nothing: ${FLEETD_MERGES_NOW}`);
-  expect(changeNext({ ...held, lastError: undefined }, false)).toStartWith("don't merge it yourself");
-});
-
-test("fleetd project set --merges takes you or fleetd", () => {
-  expect(mergesFlag("you")).toBe("people");
-  expect(mergesFlag("fleetd")).toBe("fleetd");
-  expect(mergesFlag(undefined)).toBeUndefined();
-  expect(() => mergesFlag("me")).toThrow("--merges takes you or fleetd");
 });

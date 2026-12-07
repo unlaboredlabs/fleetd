@@ -12,7 +12,7 @@ vi.mock("expo-file-system", () => ({
   },
 }));
 
-const { changeDraft, draftOf } = await import("./draftsStore");
+const { changeDraft } = await import("./draftsStore");
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -21,14 +21,6 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("the drafts store", () => {
-  it("changes only the chat typed in", () => {
-    changeDraft("m1/b", (d) => ({ ...d, text: "elsewhere" }));
-    const other = draftOf("m1/b");
-    changeDraft("m1/a", (d) => ({ ...d, text: "h" }));
-    changeDraft("m1/a", (d) => ({ ...d, text: "hi" }));
-    expect(draftOf("m1/a").text).toBe("hi");
-    expect(draftOf("m1/b")).toBe(other);
-  });
 
   it("writes the file once the typing stops", () => {
     for (const text of ["d", "de", "dep", "depl", "deploy"]) changeDraft("m1/c", (d) => ({ ...d, text }));

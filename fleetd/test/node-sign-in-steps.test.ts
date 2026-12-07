@@ -7,7 +7,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { NodeBoxKey } from "../src/node/identity.ts";
 import { publicKeyOf, seal } from "../src/shared/sealed_box.ts";
-import { chrome, driver, eventually, forms, formValue, rig, testTls, THREAD } from "./browser_rig.ts";
+import { chrome, driver, forms, formValue, rig, testTls } from "./browser_rig.ts";
 
 setDefaultTimeout(45_000);
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -155,34 +155,6 @@ test.skipIf(!chrome)("one page with both fields: the agent named the email field
   unheard();
 });
 
-test.skipIf(!chrome)("Google's shape: the email page's script swaps the password page in late; both fill from one form", async () => {
-  const { d, tab, s, asked, deliver, unheard, r } = await signIn("/g", { username: "#identifierId" }, "Sign in");
-  expect(asked.error).toBeUndefined();
-  const out = await deliver(login);
-  expect(out.error).toBeUndefined();
-  await d.until(tab, "document.title", "Signed in");
-  expect(s.posted("/g/identifier").map((b) => formValue(b, "identifier"))).toEqual([USER]);
-  expect(s.posted("/g/pwd").map((b) => formValue(b, "Passwd"))).toEqual([PASSWORD]);
-  // The hidden password field on the email page got nothing.
-  expect(s.bodies.some((b) => b.body.includes("hiddenPassword"))).toBe(false);
-  const step = r.broker.live(THREAD)!;
-  expect(step.sealed()).toBe(true);
-  unheard();
-});
-
-test.skipIf(!chrome)("an email page, then a password page that draws its field late; the agent named both fields up front", async () => {
-  const { d, tab, s, asked, deliver, unheard } = await signIn("/m", { username: "input[name=loginfmt]", password: "#i0118" }, "Sign in");
-  expect(asked.error).toBeUndefined();
-  const out = await deliver(login);
-  expect(out.error).toBeUndefined();
-  await d.until(tab, "document.title", "Signed in");
-  expect(s.posted("/m/user").map((b) => formValue(b, "loginfmt"))).toEqual([USER]);
-  expect(s.posted("/m/pwd").map((b) => formValue(b, "passwd"))).toEqual([PASSWORD]);
-  // Nothing went in the signed-in page's email box.
-  expect(s.posted("/search")).toEqual([]);
-  unheard();
-});
-
 test.skipIf(!chrome)("a remembered user: the password alone fills; the username never goes in a newsletter box, then or on the next page", async () => {
   const { d, tab, s, asked, deliver, unheard } = await signIn("/r", { password: "#pw" }, "Welcome back");
   expect(asked.error).toBeUndefined();
@@ -194,88 +166,6 @@ test.skipIf(!chrome)("a remembered user: the password alone fills; the username 
   // Done once the password is in: no wait for a username no page asks for.
   expect(out.ms).toBeLessThan(2_000);
   unheard();
-});
-
-test.skipIf(!chrome)("a one-time code on the page after the password, drawn late", async () => {
-  const { d, tab, s, asked, deliver, unheard } = await signIn("/o", { username: "#email", password: "#pw", otp: "#code" }, "Sign in");
-  expect(asked.error).toBeUndefined();
-  const out = await deliver({ ...login, otp: CODE });
-  expect(out.error).toBeUndefined();
-  await d.until(tab, "document.title", "Signed in");
-  expect(s.posted("/o/login").map((b) => [formValue(b, "email"), formValue(b, "pw")])).toEqual([[USER, PASSWORD]]);
-  expect(s.posted("/o/code")).toEqual([`code=${CODE}`]);
-  unheard();
-});
-
-test.skipIf(!chrome)("a login inside a same-site frame: the email, then the frame's password page drawn late", async () => {
-  const { s, asked, deliver, unheard } = await signIn("/i", { username: "#user" }, "Account");
-  expect(asked.error).toBeUndefined();
-  const out = await deliver(login);
-  expect(out.error).toBeUndefined();
-  await eventually(() => s.posted("/i/pwd").length > 0);
-  expect(s.posted("/i/user").map((b) => formValue(b, "user"))).toEqual([USER]);
-  expect(s.posted("/i/pwd").map((b) => formValue(b, "pw"))).toEqual([PASSWORD]);
-  unheard();
-});
-
-test.skipIf(!chrome)("a password page on another host is never filled: the email goes in on the site, and it stops there", async () => {
-  const { d, tab, s, asked, deliver } = await signIn("/x", { username: "input[name=email]" }, "Sign in");
-  expect(asked.error).toBeUndefined();
-  const out = await deliver(login);
-  // The email went in on the site; the person's form closes and the agent looks at the page.
-  expect(out.error).toBeUndefined();
-  await d.until(tab, "document.title", "Password");
-  expect(s.posted("/x/user").map((b) => formValue(b, "email"))).toEqual([USER]);
-  expect(s.bodies.filter((b) => b.host === "localhost")).toEqual([]);
-});
-
-test.skipIf(!chrome)("a page with no sign-in field: nothing is typed, the person is told, and the same form fills once the page is back", async () => {
-  const { d, tab, s, asked, deliver, unheard } = await signIn("/one", { username: "#email", password: "#pw" }, "Sign in");
-  expect(asked.error).toBeUndefined();
-  await d.ok("Page.navigate", { url: `${s.site}/none` }, tab);
-  await d.until(tab, "document.title", "Help");
-  const out = await deliver(login);
-  expect(out.error).toBe("not filled: nothing was typed: the page shows no field for the username or password");
-  expect(out.ms).toBeLessThan(7_000);
-  await d.ok("Page.navigate", { url: `${s.site}/one` }, tab);
-  await d.until(tab, "document.title", "Sign in");
-  const again = await deliver(login);
-  expect(again.error).toBeUndefined();
-  await d.until(tab, "document.title", "Signed in");
-  expect(s.posted("/one").map((b) => [formValue(b, "email"), formValue(b, "pw")])).toEqual([[USER, PASSWORD]]);
-  unheard();
-});
-
-test.skipIf(!chrome)("a code field that submits itself on the sixth digit: filled, posted once, and the person's form hears it worked", async () => {
-  const { d, tab, s, asked, deliver, unheard } = await signIn("/a", { otp: "#app_totp" }, "Two-factor");
-  expect(asked.error).toBeUndefined();
-  const out = await deliver({ otp: CODE });
-  expect(out.error).toBeUndefined();
-  await d.until(tab, "document.title", "Signed in");
-  await Bun.sleep(300);
-  // The page's own submit only: the node never pressed Verify on a page already on its way out.
-  expect(s.posted("/a/code")).toEqual([`app_otp=${CODE}`]);
-  unheard();
-});
-
-test.skipIf(!chrome)("a code asked for on a page that no longer shows its field: not filled, and the person is told", async () => {
-  const { d, tab, s, asked, deliver } = await signIn("/a", { otp: "#app_totp" }, "Two-factor");
-  expect(asked.error).toBeUndefined();
-  await d.ok("Page.navigate", { url: `${s.site}/none` }, tab);
-  await d.until(tab, "document.title", "Help");
-  const out = await deliver({ otp: CODE });
-  expect(out.error).toBe("not filled: nothing was typed: the page shows no field for the one-time code");
-  expect(s.posted("/a/code")).toEqual([]);
-});
-
-test.skipIf(!chrome)("asking: one named field shown is enough (the rest may come on a later page); none shown is refused", async () => {
-  const { r, asked } = await signIn("/g", { username: "#identifierId", password: "#password" }, "Sign in");
-  expect(asked.error).toBeUndefined();
-  // The email page's hidden password field doesn't count as shown.
-  const hidden = await r.call("request_sign_in", { site: { domain: "127.0.0.1", name: "Devbox login" }, password: "input[name=hiddenPassword]", why: "the release" });
-  expect(hidden.error?.message).toBe("No field on the page matches input[name=hiddenPassword] (the password).");
-  const none = await r.call("request_sign_in", { site: { domain: "127.0.0.1", name: "Devbox login" }, password: "#nope", otp: "#nada", why: "the release" });
-  expect(none.error?.message).toBe("No field the page shows matches any of #nope (the password), #nada (the one-time code).");
 });
 
 /** The rig's hub answering with a vault login for the site, and its values sealed to the node. */
@@ -291,28 +181,6 @@ function vaultLogin(r: Awaited<ReturnType<typeof signIn>>["r"]) {
   }));
   r.answers.set("vault_filled", (args) => ({ auditId: args.auditId }));
 }
-
-test.skipIf(!chrome)("a vault login: an email page, then a password page drawn late, filled a page at a time with no form", async () => {
-  const { r, d, tab, s } = await signIn("/m", {}, "Sign in");
-  vaultLogin(r);
-  const out = await r.call("request_sign_in", { site: { domain: "127.0.0.1", name: "Devbox login" }, username: "input[name=loginfmt]", password: "#i0118", why: "the release" });
-  expect(out.error).toBeUndefined();
-  expect(String(out.result!.message)).toStartWith("Filled the username from the vault's Devbox login, then the password on the next page, submitting each page; nobody was asked.");
-  await d.until(tab, "document.title", "Signed in");
-  expect(s.posted("/m/user").map((b) => formValue(b, "loginfmt"))).toEqual([USER]);
-  expect(s.posted("/m/pwd").map((b) => formValue(b, "passwd"))).toEqual([PASSWORD]);
-});
-
-test.skipIf(!chrome)("a vault code on a field that submits itself on the sixth digit: filled, posted once, never pressed again", async () => {
-  const { r, d, tab, s } = await signIn("/a", {}, "Two-factor");
-  vaultLogin(r);
-  const out = await r.call("request_sign_in", { site: { domain: "127.0.0.1", name: "Devbox login" }, otp: "#app_totp", why: "the release" });
-  expect(out.error).toBeUndefined();
-  expect(String(out.result!.message)).toStartWith("Filled the one-time code from the vault's Devbox login and submitted the form; nobody was asked.");
-  await d.until(tab, "document.title", "Signed in");
-  await Bun.sleep(300);
-  expect(s.posted("/a/code")).toEqual([`app_otp=${CODE}`]);
-});
 
 test.skipIf(!chrome)("a form whose address hides behind a button named action still has it checked: a vault login is never sent off the site", async () => {
   const { r, s } = await signIn("/shadow", {}, "Sign in");

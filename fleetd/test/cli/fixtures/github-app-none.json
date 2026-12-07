@@ -1,5 +1,0 @@
-{
-  "code": 0,
-  "stdout": "This workspace has no GitHub App yet: `fleetd github-app create`, or Settings › Workspace › GitHub in the app.\nUntil then the workspace's gh uses this machine's own login.\n",
-  "stderr": ""
-}

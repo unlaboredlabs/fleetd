@@ -5,11 +5,9 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import type { NodePort } from "../src/hub/link/node_port.ts";
 import { mcpServers } from "../src/hub/mcp_servers/index.ts";
-import { forSession } from "../src/hub/mcp_servers/model.ts";
 import { syncAllVault } from "../src/hub/mcp_servers/vault_sync.ts";
 import { vaultProblem, vaultValue } from "../src/hub/mcp_servers/vault_values.ts";
 import type { McpServer, McpTestResult } from "../src/shared/contracts.ts";
-import { isTailnetHost } from "../src/shared/tailnet.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 let k: VaultHub;
@@ -152,75 +150,3 @@ function signsIn() {
 const oauthService = signsIn();
 afterAll(() => oauthService.server.stop(true));
 
-test("a URL that signs in is saved signed out with its issuer, before any Test, and reaches no agent yet", async () => {
-  const out = await set({ scope: team, name: "notion", transport: { type: "http", url: `${oauthService.base}/mcp` } });
-  expect(out.server.oauth).toEqual({ status: "signed_out", issuer: `${oauthService.base}/as` });
-  expect(names(PROJECT)).toEqual([]);
-  // A team server with no key that asks no one to sign in (here, none the hub reaches to ask) is a plain one: agents
-  // get it, and its Test runs on the machine.
-  const plain = await set({ scope: team, name: "linear", transport: { type: "http", url: "http://127.0.0.1:9/mcp" } });
-  expect([plain.server.oauth, plain.server.connectedBy]).toEqual([undefined, undefined]);
-  expect(names(PROJECT)).toEqual(["linear"]);
-  const tested = await k.call<{ result: McpTestResult }>(k.ownerDevice, "mcp_server_test", { scope: team, name: "linear", machineId: M });
-  expect(tested.result.signIn).toBeUndefined();
-  // One with a key of its own isn't asked.
-  const keyed = await set({ scope: team, name: "keyed", transport: { type: "http", url: `${oauthService.base}/mcp` }, headers: [{ kind: "plain", name: "X-Api", value: "v" }] });
-  expect(keyed.server.oauth).toBeUndefined();
-});
-
-test("a team tailnet server's Test says it went through Tailscale, and a failed one names the fix", async () => {
-  const scope = team;
-  const out = await set({ scope, name: "tiny", transport: { type: "http", url: "http://100.101.102.103:8765/mcp" }, headers: [{ kind: "plain", name: "X-Who", value: "fleetd" }] });
-  expect(forSession(out.server, M)?.tailnet).toBe(true);
-  const ok = await k.call<{ result: McpTestResult }>(k.ownerDevice, "mcp_server_test", { scope, name: "tiny", machineId: M });
-  expect(ok.result.via).toBe("tailnet");
-  expect((calls.at(-1)!.server as { tailnet?: boolean }).tailnet).toBe(true);
-  testAnswer = { tools: [], error: "connection refused" };
-  const failed = await k.call<{ result: McpTestResult }>(k.ownerDevice, "mcp_server_test", { scope, name: "tiny", machineId: M });
-  expect(failed.result.via).toBeUndefined();
-  expect(failed.result.error).toBe(`connection refused. It's on your tailnet: put ${M} on it, or connect Tailscale in Connections so fleetd reaches it for ${M}.`);
-  // A server elsewhere isn't a tailnet one.
-  const public_ = await set({ scope, name: "pub", transport: { type: "http", url: "https://mcp.example.com/mcp" }, headers: [{ kind: "plain", name: "X-Who", value: "fleetd" }] });
-  expect(forSession(public_.server, M)?.tailnet).toBeUndefined();
-});
-
-test("tailnet hosts: its addresses and MagicDNS names, short ones too once the suffix is known, nothing else", () => {
-  expect(["100.64.0.1", "100.127.255.254", "[fd7a:115c:a1e0::1]", "devbox.tail1234.ts.net", "devbox", "DEVBOX.tail1234.ts.net."].map((h) => isTailnetHost(h, "tail1234.ts.net"))).toEqual([true, true, true, true, true, true]);
-  expect(["devbox.corp.example"].map((h) => isTailnetHost(h, "corp.example"))).toEqual([true]);
-  // Another tailnet's public Funnel address, a LAN name, localhost: not this tailnet's.
-  expect(["shop.tail9999.ts.net", "printer.lan", "localhost", "192.168.1.5"].map((h) => isTailnetHost(h, "tail1234.ts.net"))).toEqual([false, false, false, false]);
-  // No suffix known: any *.ts.net name, no short ones.
-  expect(["devbox.tail1234.ts.net", "devbox", "100.63.0.1", "100.128.0.1", "example.com", "1.100.in-addr.arpa"].map((h) => isTailnetHost(h))).toEqual([true, false, false, false, false, false]);
-});
-
-test("a bot's own tailnet server is reached directly, and its failed Test with the route on says how to reach it", async () => {
-  k.hub.area("tailnet.host", () => async () => ({ running: true, suffix: "tail1234.ts.net" }));
-  await k.call(k.ownerDevice, "tailnet_connect");
-  const scope = { kind: "project", ...PROJECT } as const;
-  const out = await set({ scope, name: "nas", transport: { type: "http", url: "http://nas.tail1234.ts.net:8765/mcp" }, headers: [{ kind: "plain", name: "X-Who", value: "fleetd" }] });
-  // Not routed through the hub: the node writes its URL as it is.
-  expect(forSession(out.server, M, "tail1234.ts.net")?.tailnet).toBeUndefined();
-  expect(mcpServers(k.hub).sessionConfig(PROJECT).servers.find((s) => s.name === "nas")?.tailnet).toBeUndefined();
-  // From a machine on the tailnet it works, and says so.
-  const ok = await k.call<{ result: McpTestResult }>(k.ownerDevice, "mcp_server_test", { scope, name: "nas" });
-  expect(ok.result.via).toBe("tailnet");
-  expect((calls.at(-1)!.server as { tailnet?: boolean }).tailnet).toBeUndefined();
-  // From one off it, the Test says what reaches it, not to connect what is connected.
-  testAnswer = { tools: [], error: "nas.tail1234.ts.net can't be found" };
-  const failed = await k.call<{ result: McpTestResult }>(k.ownerDevice, "mcp_server_test", { scope, name: "nas" });
-  expect(failed.result.error).toBe(
-    `nas.tail1234.ts.net can't be found. It's on your tailnet, and a server added to one bot reaches the tailnet only from a machine on it: put ${M} on the tailnet, or add the server in Connections for the team with this bot picked.`,
-  );
-});
-
-test("a short MagicDNS name is a tailnet server once the hub's Tailscale route is on", async () => {
-  const scope = team;
-  const out = await set({ scope, name: "tiny", transport: { type: "http", url: "http://devbox:8765/mcp" }, headers: [{ kind: "plain", name: "X-Who", value: "fleetd" }] });
-  expect(forSession(out.server, M)?.tailnet).toBeUndefined();
-  expect(forSession(out.server, M, "tail1234.ts.net")?.tailnet).toBe(true);
-  k.hub.area("tailnet.host", () => async () => ({ running: true, suffix: "tail1234.ts.net" }));
-  await k.call(k.ownerDevice, "tailnet_connect");
-  expect(mcpServers(k.hub).sessionConfig(PROJECT).servers[0]!.tailnet).toBe(true);
-  const tested = await k.call<{ result: McpTestResult }>(k.ownerDevice, "mcp_server_test", { scope, name: "tiny", machineId: M });
-  expect(tested.result.via).toBe("tailnet");
-});

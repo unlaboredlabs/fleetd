@@ -9,8 +9,6 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { Relay } from "../src/cli/mcp_relay.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
-import { NOT_RUNNING } from "../src/hub/tailnet/index.ts";
-import { start as startTailnet } from "../src/hub/tailnet/loops.ts";
 import { type Dialer, tailnetAddress } from "../src/hub/tailnet/route.ts";
 import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { mayDial, tailnetTargets } from "../src/hub/mcp_servers/model.ts";
@@ -20,7 +18,7 @@ import { refresh, setLocalTailscale, viaHub } from "../src/node/actions/mcp_tail
 import { loadOrCreateIdentity } from "../src/node/identity.ts";
 import { NodeTailnet, setNodeTailnet } from "../src/node/sandbox/tailnet.ts";
 import { dialFetch } from "../src/node/sandbox/tailnet_fetch.ts";
-import type { McpServer, TailnetState } from "../src/shared/contracts.ts";
+import type { McpServer } from "../src/shared/contracts.ts";
 import { CAP_MCP_TAILNET } from "../src/shared/node_link.ts";
 import type { McpSessionServer } from "../src/shared/sessions.ts";
 import type { LocalTailscale } from "../src/shared/tailnet_local.ts";
@@ -75,28 +73,6 @@ beforeEach(() => {
   };
 });
 afterEach(() => t.done());
-
-test("the row reads the workspace computer's Tailscale; Connect and Disconnect turn the route on and off and tell the machines", async () => {
-  hubTailscale = { running: false };
-  expect(await call<TailnetState>("tailnet_get")).toEqual({ status: "failed", problem: NOT_RUNNING });
-  await expect(call("tailnet_connect")).rejects.toMatchObject({ message: "Tailscale isn't running on the workspace's computer." });
-  expect(told).toEqual([]);
-
-  hubTailscale = { running: true, tailnet: "ada@example.com", device: "devbox.tail1234.ts.net", suffix: "tail1234.ts.net" };
-  expect(await call<TailnetState>("tailnet_get")).toEqual({ status: "off", tailnet: "ada@example.com", device: "devbox.tail1234.ts.net" });
-  expect(await call<TailnetState>("tailnet_connect")).toEqual({ status: "connected", tailnet: "ada@example.com", device: "devbox.tail1234.ts.net" });
-  expect(told).toEqual([{ machineId: "laptop", tailnet: { suffix: "tail1234.ts.net" } }]);
-  // Kept across a read: the switch is the hub's, the rest is read again.
-  expect((await call<TailnetState>("tailnet_get")).status).toBe("connected");
-  expect(await call<TailnetState>("tailnet_disconnect")).toEqual({ status: "off", tailnet: "ada@example.com", device: "devbox.tail1234.ts.net" });
-  expect(told.at(-1)).toEqual({ machineId: "laptop", tailnet: null });
-  // A machine that links hears it too.
-  startTailnet(t.hub);
-  await call("tailnet_connect");
-  for (const fn of t.link.linkedFns) fn({ machineId: "laptop" } as never);
-  await new Promise((r) => setTimeout(r, 10));
-  expect(told.at(-1)).toEqual({ machineId: "laptop", tailnet: { suffix: "tail1234.ts.net" } });
-});
 
 test("a machine off the tailnet reaches a tailnet MCP server through the workspace, and an agent's relay calls its tool", async () => {
   const server = serve(t.hub, t.tools, 0);

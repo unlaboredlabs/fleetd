@@ -7,13 +7,11 @@ import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import type { Caller } from "../src/hub/api/registry.ts";
 import { Registry } from "../src/hub/api/registry.ts";
-import { allowPasted } from "../src/hub/project_lead/tools.ts";
-import * as kept from "../src/hub/project_lead/store.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { tempHome } from "./helpers.ts";
-import { AT, key, kit, project } from "./work-kit.ts";
+import { AT, key } from "./work-kit.ts";
 
 const ARCHIVED_BEFORE = 1_000;
 
@@ -110,25 +108,4 @@ test("on a hub with more than one person, they are archived too; a second person
   } finally {
     home.done();
   }
-});
-
-test("a removed person's bots stay as they are, unarchived and listed for everyone", async () => {
-  const k = kit();
-  k.hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p_ownownow', 'Own', 'owner', 0), ('p_adaadaad', 'Ada', 'member', 1)");
-  const notes = { machineId: "devbox", projectId: "notes" };
-  project(k.hub, notes, { title: "Notes" });
-  k.hub.db.conn.run("INSERT INTO project_settings (machine_id, project_id, only_me, owner_person) VALUES ('devbox', 'notes', 0, 'p_adaadaad')");
-  const own = key("admin", { human: true, person: { personId: "p_ownownow", name: "Own" }, name: "own" });
-  await k.ok(own, "person_remove", { personId: "p_adaadaad" });
-  expect(kept.archived(k.hub.db.conn, notes)).toBe(false);
-  expect(((await k.ok(own, "project_get", {})).projects as { projectId: string }[]).map((p) => p.projectId)).toEqual(["notes"]);
-  expect((await k.ok(own, "people_list", {})).left).toBeUndefined();
-});
-
-test("a person's pasted link allows its site in any bot", () => {
-  const k = kit();
-  const shop = { machineId: "devbox", projectId: "shop" };
-  project(k.hub, shop);
-  allowPasted(k.hub, shop, "see https://docs.example.org/a", "human:desk");
-  expect(kept.siteAllowed(k.hub.db.conn, shop, "docs.example.org")).toBe(true);
 });

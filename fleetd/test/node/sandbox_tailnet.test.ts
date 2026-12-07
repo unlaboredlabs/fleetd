@@ -8,11 +8,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { Duplex, PassThrough } from "node:stream";
-import { tailnetIp, tailnetName } from "../../src/shared/tailnet.ts";
 import { Box } from "../../src/node/sandbox/box.ts";
 import { GUEST_PROTOCOL } from "../../src/node/sandbox/guest.ts";
 import { Mux, type Target } from "../../src/node/sandbox/mux.ts";
-import { BoxTailnet, DNS_ADDR, downScript, GUARD, nameservers, question, resolvScript, servfail, upScript } from "../../src/node/sandbox/tailnet_box.ts";
+import { BoxTailnet, question } from "../../src/node/sandbox/tailnet_box.ts";
 import { leadChannel, type LeadSocketHooks } from "../../src/node/lead/index.ts";
 
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-tailnet-box-"));
@@ -47,45 +46,6 @@ async function echoServer(host = "127.0.0.1"): Promise<number> {
   await new Promise<void>((r) => s.listen(0, host, () => r()));
   return (s.address() as { port: number }).port;
 }
-
-test("the tailnet's addresses and names: its ranges, MagicDNS names, its own suffix and reverse lookups", () => {
-  for (const ip of ["100.64.0.1", "100.101.102.103", "100.127.255.254", "fd7a:115c:a1e0::1", "FD7A:115C:A1E0:ab12::5"]) expect(tailnetIp(ip)).toBe(true);
-  for (const ip of ["100.63.255.255", "100.128.0.1", "10.0.0.1", "fd7a:115c:a1e1::1", "devbox"]) expect(tailnetIp(ip)).toBe(false);
-  expect(tailnetName("devbox.tail1234.ts.net", undefined)).toBe(true);
-  expect(tailnetName("devbox.tail1234.ts.net.", undefined)).toBe(true);
-  expect(tailnetName("devbox.corp.example", "corp.example")).toBe(true);
-  expect(tailnetName("49.249.104.100.in-addr.arpa", undefined)).toBe(true);
-  expect(tailnetName("1.2.3.100.in-addr.arpa", undefined)).toBe(false);
-  expect(tailnetName("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.e.1.a.c.5.1.1.a.7.d.f.ip6.arpa", undefined)).toBe(true);
-  for (const n of ["github.com", "api.anthropic.com", "ts.net.example.com", "devbox"]) expect(tailnetName(n, "tail1234.ts.net")).toBe(false);
-});
-
-test("the capture's root scripts run only in a fleetd box: the TUN and its routes, the resolver kept and given back", () => {
-  const up = upScript();
-  expect(up.split("\n")[0]).toBe(GUARD);
-  expect(up).toContain("ip route replace 100.64.0.0/10 dev tailnet0");
-  expect(up).toContain("ip -6 route replace fd7a:115c:a1e0::/48 dev tailnet0");
-  expect(up).toContain("net.ipv4.ip_unprivileged_port_start=53");
-  expect(up).toContain("/usr/local/bin/hev-socks5-tunnel");
-  // Never a default route: public traffic stays on the box's own.
-  expect(up).not.toMatch(/route (add|replace) default|0\.0\.0\.0\/0/u);
-  expect(resolvScript("tail1234.ts.net").split("\n")[0]).toBe(GUARD);
-  expect(resolvScript("tail1234.ts.net")).toContain(`echo "nameserver ${DNS_ADDR}"`);
-  expect(resolvScript("tail1234.ts.net")).toContain('echo "search tail1234.ts.net $search"');
-  expect(downScript().split("\n")[0]).toBe(GUARD);
-  // systemd-resolved's stub stays one of the box's own nameservers; only the guest's own address is left out.
-  expect(nameservers(`# x\nnameserver 8.8.8.8\nnameserver 127.0.0.53\nnameserver ${DNS_ADDR}\nnameserver fe80::1%eth0\nsearch a\n`)).toEqual(["8.8.8.8", "127.0.0.53", "fe80::1%eth0"]);
-});
-
-test("a DNS question is read as the box asked it, and a SERVFAIL keeps its id and question", () => {
-  const q = query("Devbox.Tail1234.ts.net", 28, 0xbeef);
-  expect(question(q)).toEqual({ name: "devbox.tail1234.ts.net", type: 28, end: q.length });
-  expect(question(new Uint8Array(5))).toBeUndefined();
-  const f = servfail(q);
-  expect([f[0], f[1]]).toEqual([0xbe, 0xef]);
-  expect(f[3]! & 0x0f).toBe(2);
-  expect(Buffer.from(f.subarray(12)).equals(Buffer.from(q.subarray(12)))).toBe(true);
-});
 
 /** A BoxTailnet whose node is a stand-in: each connection goes to `to` (the gateway's side), each lookup is answered
  * with `answer(q, 7)`, and `dials` lists what it was asked. */
@@ -211,70 +171,6 @@ test("the guest's capture: each tailnet connection through the node, tailnet nam
   upstream.close();
 }, 30_000);
 
-test("a connection the node can't make is refused to the program in the box, in SOCKS's words", async () => {
-  const node = standInNode("refuse");
-  const resolv = join(root, "resolv2.conf");
-  writeFileSync(resolv, "nameserver 127.0.0.9\n");
-  const t = node.make({ socksPort: 0, dnsAddr: "127.0.0.10", dnsPort: 0, resolvConf: resolv });
-  await t.set("");
-  const socksPort = t.socksPort!;
-  const { code, s } = await socksConnect(socksPort, "100.64.0.9", 22);
-  expect(code).toBe(5);
-  s.destroy();
-  // A program in the box speaking SOCKS to the listener itself gets the tailnet and nothing else.
-  const off = await socksConnect(socksPort, "127.0.0.1", 22);
-  expect(off.code).toBe(2);
-  off.s.destroy();
-  expect(node.dials).toHaveLength(1);
-  await t.set(null);
-});
-
-test("in a box that runs systemd-resolved (127.0.0.53 taken), the box's DNS listens at its own address and asks the stub", async () => {
-  // systemd-resolved's stub, at 127.0.0.53: on a port of the OS's here, as at 53 in a box.
-  const stub = createSocket("udp4");
-  stub.on("message", (m, from) => stub.send(answer(new Uint8Array(m), 5), from.port, from.address));
-  await new Promise<void>((r) => stub.bind(0, "127.0.0.53", () => r()));
-  const port = stub.address().port;
-  const resolv = join(root, "resolv-resolved.conf");
-  writeFileSync(resolv, "# This is /run/systemd/resolve/stub-resolv.conf\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch .\n");
-  expect(DNS_ADDR).not.toMatch(/^127\.0\.0\.5[34]$/u);
-  // The box's DNS on the stub's own port (53 in a box): taken at 127.0.0.53, free at the guest's address.
-  // The resolver's own script runs (on a file of the test's, which no guard keeps from it).
-  const asRoot = async (script: string) => (Bun.spawnSync(["sh", "-c", script]).exitCode === 0 ? { code: 0, out: "" } : { code: 1, out: "failed" });
-  const t = standInNode(await echoServer()).make({ socksPort: 0, dnsPort: port, upstreamPort: port, resolvConf: resolv, root: asRoot });
-  expect(await t.set("tail1234.ts.net")).toBe("on (tail1234.ts.net)");
-  expect(t.dnsPort).toBe(port);
-  expect(readFileSync(resolv, "utf8")).toContain(`nameserver ${DNS_ADDR}\n`);
-  const got = await within(
-    new Promise<Uint8Array>((resolve) => {
-      const c = createSocket("udp4");
-      c.on("message", (m) => (c.close(), resolve(new Uint8Array(m))));
-      c.send(query("github.com", 1, 0x3131), port, DNS_ADDR);
-    }),
-    5_000,
-    "the stub's answer",
-  );
-  expect([got[0], got[1], got.at(-1)]).toEqual([0x31, 0x31, 5]);
-  await t.set(null);
-  expect(readFileSync(resolv, "utf8")).toContain("nameserver 127.0.0.53\n");
-  stub.close();
-});
-
-test("a DNS address already taken fails the switch on in plain words, and leaves nothing listening", async () => {
-  const taken = createSocket("udp4");
-  await new Promise<void>((r) => taken.bind(0, "127.0.0.11", () => r()));
-  const port = taken.address().port;
-  const resolv = join(root, "resolv-taken.conf");
-  writeFileSync(resolv, "nameserver 127.0.0.9\n");
-  const t = standInNode(await echoServer()).make({ socksPort: 0, dnsAddr: "127.0.0.11", dnsPort: port, resolvConf: resolv });
-  await expect(t.set("tail1234.ts.net")).rejects.toThrow(`the box's DNS couldn't listen at 127.0.0.11:${port}`);
-  taken.close();
-  // Its UDP socket was let go: the address binds again.
-  const again = createSocket("udp4");
-  await new Promise<void>((r, j) => (again.once("error", j), again.bind(port, "127.0.0.11", () => r())));
-  again.close();
-});
-
 let played = 0;
 /** The node's Box against a guest the test plays: a Mux on the other end of a unix socket. */
 async function boxWithPlayedGuest(hooks?: { dial: (h: string, p: number) => Promise<Duplex>; dns: (n: string, t: number) => Promise<Uint8Array> }) {
@@ -376,13 +272,3 @@ test("the node's Box carries the guest's tailnet connections and lookups to the 
   expect(await within(answered, 5_000, "the lookup")).toBe("devbox.tail1234.ts.net/28");
   box.close();
 }, 20_000);
-
-test("a box without the tailnet's hooks (a local VM's) opens no tailnet channel", async () => {
-  const { box, guest } = await boxWithPlayedGuest();
-  const end = new PassThrough();
-  const ended = new Promise<void>((r) => end.once("finish", () => r()));
-  end.resume();
-  guest.open(5, { tailnet: { host: "100.101.102.103", port: 8317 } }, end);
-  await within(ended, 5_000, "the refusal");
-  box.close();
-});

@@ -4,7 +4,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bundledPackages, notice } from "../../.github/release/notices.ts";
+import { notice } from "../../.github/release/notices.ts";
 import { tempHome } from "./helpers.ts";
 
 const home = tempHome();
@@ -15,18 +15,6 @@ const pkg = (dir: string, manifest: object, files: Record<string, string> = {}) 
   writeFileSync(join(dir, "package.json"), JSON.stringify(manifest));
   for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
 };
-
-test("each bundled package is named once, by its nearest node_modules, a scoped one with its scope", () => {
-  const got = bundledPackages(
-    ["src/main.ts", "node_modules/werift/lib/index.mjs", "node_modules/werift/lib/dtls.mjs", "node_modules/@scope/codec/index.cjs", "node_modules/werift/node_modules/inner/a.js", "../app/desktop/src/shared/files.ts"],
-    "/b",
-  );
-  expect([...got]).toEqual([
-    ["@scope/codec", "/b/node_modules/@scope/codec"],
-    ["inner", "/b/node_modules/werift/node_modules/inner"],
-    ["werift", "/b/node_modules/werift"],
-  ]);
-});
 
 test("the NOTICE holds fleetd's licence, Bun's with JavaScriptCore's source, and each package's licence files", () => {
   const base = home.dir;

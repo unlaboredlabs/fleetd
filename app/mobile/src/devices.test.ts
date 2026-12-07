@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentKeyInfo } from "./desktop";
-import { myDevices, sameHub, signOutWords } from "./devices";
+import { myDevices } from "./devices";
 
 const key = (keyId: string, personId: string, more: Partial<AgentKeyInfo> = {}): AgentKeyInfo => ({
   keyId,
@@ -24,20 +24,5 @@ describe("myDevices", () => {
     ]);
     // The hub's own order is left as it was.
     expect(devices.map((d) => d.keyId)).toEqual(["k1", "k2", "k3", "k4", "k5"]);
-  });
-
-  it("is empty for a caller the hub names no person for", () => {
-    expect(myDevices([key("k1", "ada")], undefined, "k1", when)).toEqual([]);
-  });
-});
-
-describe("the Devices list's words", () => {
-  it("asks before signing a device out, naming the hub", () => {
-    expect(signOutWords("MacBook", "acme")).toEqual({ title: "Sign Out MacBook?", message: "It stops working on acme at once. To use it again, sign in or pair it again." });
-  });
-
-  it("knows a notification's hub as the one shown, a trailing slash aside", () => {
-    expect(sameHub("https://acme.fleetd.test/", "https://acme.fleetd.test")).toBe(true);
-    expect(sameHub("https://acme.fleetd.test", "https://other.fleetd.test")).toBe(false);
   });
 });

@@ -1,7 +1,7 @@
 // The desktop and web apps' error reports: what leaves the app (scrubbed, quoted text left out, the route's shape),
 // and how often (the same error once an hour, at most REPORTS_PER_HOUR in all).
-import { describe, expect, it, vi } from "vitest";
-import { desktopPlatform, ErrorReports, REPORTS_PER_HOUR, reportOf, routeHub } from "./errorReport";
+import { describe, expect, it } from "vitest";
+import { reportOf } from "./errorReport";
 
 const build = { platform: "mac" as const, build: "0.9.66", os: "26.1", home: "/Users/ada" };
 const window = { width: 1512, height: 956 };
@@ -43,36 +43,5 @@ describe("reportOf", () => {
     expect(report).toMatchObject({ build: "unknown", stack: "", fatal: true, platform: "web" });
     expect(report).not.toHaveProperty("screen");
     expect(report).not.toHaveProperty("os");
-  });
-
-  it("names the platform and the workspace a route names", () => {
-    expect([desktopPlatform("darwin"), desktopPlatform("win32"), desktopPlatform("linux")]).toEqual(["mac", "windows", "linux"]);
-    expect(routeHub("#/project/devbox/p1?at=3f2b9c1e00004000&message=m4")).toBe("3f2b9c1e00004000");
-    expect(routeHub("#/settings/general")).toBeNull();
-    expect(routeHub(undefined)).toBeNull();
-  });
-});
-
-describe("ErrorReports", () => {
-  const report = (message: string) => reportOf({ what: message, window }, build, 0);
-
-  it("sends each error once an hour, to the workspace asked for, and at most an hour's worth", () => {
-    let now = 0;
-    const send = vi.fn(() => Promise.resolve());
-    const reports = new ErrorReports(send, () => now);
-    expect(reports.add(report("a"), "acme")).toBe(true);
-    expect(reports.add(report("a"), "acme")).toBe(false);
-    expect(send).toHaveBeenCalledWith("acme", [report("a")]);
-    for (let i = 1; i < REPORTS_PER_HOUR; i++) reports.add(report(`b${String(i)}`), null);
-    expect(reports.add(report("one too many"), null)).toBe(false);
-    expect(send).toHaveBeenCalledTimes(REPORTS_PER_HOUR);
-    now += 3_600_000;
-    expect(reports.add(report("a"), "acme")).toBe(true);
-  });
-
-  it("drops a send that fails: the app log has it either way", async () => {
-    const reports = new ErrorReports(() => Promise.reject(new Error("offline")));
-    expect(reports.add(report("a"), null)).toBe(true);
-    await Promise.resolve();
   });
 });

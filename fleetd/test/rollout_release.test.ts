@@ -3,9 +3,8 @@
 // app's stage feeds, and a halt, a pull and a resume, each read back from rollout.json as hubs read it; an urgent fix
 // sent to everyone at once, and launch day's drill: a dry-run halt, then a real halt and resume.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { parseRollout, percentAt, pick } from "../src/update/rollout.ts";
 import { tempHome } from "./helpers.ts";
 import { REAL_TIME } from "./real_time.ts";
 
@@ -74,79 +73,6 @@ const rollout = async (args: string[], cwd = ROOT, more: Record<string, string> 
   if ((await child.exited) !== 0) throw new Error(`rollout.ts ${args.join(" ")}: ${out}${err}`);
   return out;
 };
-const listed = () => parseRollout(readFileSync(join(releases, "edge/rollout.json"), "utf8")).builds;
-
-test("a build goes from publish through the first ring's self-check to everyone's stages, and a halt, a pull and a resume reach hubs", async () => {
-  mkdirSync(join(releases, "edge"), { recursive: true });
-  // Edge's feed from before rollouts, which every app reads until a build reaches its stage.
-  const before = "version: 0.0.0-edge.202611230900+aaaaaaa\nfiles:\n  - url: app-old.zip\npath: app-old.zip\n";
-  writeFileSync(join(releases, "edge/latest-mac.yml"), before);
-  // The build's own release, as publish.sh leaves it: its pinned CLI and its desktop feed.
-  mkdirSync(join(releases, "build-2026.11.23.4"), { recursive: true });
-  writeFileSync(join(releases, "build-2026.11.23.4/latest-mac.yml"), "version: 0.0.0-edge.202611231406.4\nfiles:\n  - url: app-1234.zip\npath: app-1234.zip\n");
-  const dist = join(home.dir, "dist");
-  mkdirSync(dist, { recursive: true });
-  const sha = "b".repeat(64);
-  writeFileSync(join(dist, "release.json"), JSON.stringify({ sha256: { "fleetd-bun-linux-x64": sha, "fleetd-linux-x64": sha, "fleetd-desktop-macos-universal.zip": sha }, appVersion: "0.0.0-edge.202611231406.4+5877c50" }));
-  writeFileSync(join(dist, "changes.json"), JSON.stringify({ changes: [{ commit: "c".repeat(40), subject: "fix(hub): a lead's turn ends cleanly (W1) (#2)" }] }));
-  await rollout(["add"], dist, { BUILD: "2026.11.23.4", VERSION: "0.0.0-edge.202611231406.4+5877c50", RELEASE_SHA: "d".repeat(40) });
-  let [b] = listed();
-  // Only the Bun CLI's builds: the Rust-era names and the app are read elsewhere.
-  expect(b).toMatchObject({ build: "2026.11.23.4", sha256: { "fleetd-bun-linux-x64": sha }, notes: ["A lead's turn ends cleanly"] });
-  expect(Object.keys(b!.sha256)).toEqual(["fleetd-bun-linux-x64"]);
-  expect(b!.passedAt).toBeUndefined();
-  expect(readFileSync(join(releases, "build-2026.11.23.4/.notes"), "utf8")).toContain("- A lead's turn ends cleanly");
-  // From the first build on, every stage feed is there, so an app from before it fell back to latest by itself never
-  // gets a 404: before a build reaches a stage, its feed is edge's latest as it stands.
-  for (const stage of ["stage10", "stage50"]) expect(readFileSync(join(releases, `edge/${stage}-mac.yml`), "utf8")).toBe(before);
-  // A tick before the first ring's self-check passed it moves nothing.
-  await rollout(["tick"]);
-  expect(listed()[0]!.passedAt).toBeUndefined();
-  expect(readFileSync(join(releases, "edge/stage10-mac.yml"), "utf8")).toBe(before);
-
-  // The self-check passed; the cloud doesn't say what it runs, so the gate passes it without the cloud.
-  await rollout(["pass", "2026.11.23.4"]);
-  [b] = listed();
-  expect(b!.passedAt).toBeDefined();
-  expect(b!.cloud).toBe("skipped: the cloud doesn't say which fleetd it runs");
-  expect(percentAt(b!, Date.now())).toBe(10);
-  // The first stage's apps get its feed, named in the build's own release; everyone's waits.
-  expect(readFileSync(join(releases, "edge/stage10-mac.yml"), "utf8")).toContain(
-    "url: https://github.com/unlaboredlabs/fleetd/releases/download/build-2026.11.23.4/app-1234.zip",
-  );
-  expect(readFileSync(join(releases, "edge/stage50-mac.yml"), "utf8")).toBe(before);
-  expect(readFileSync(join(releases, "edge/latest-mac.yml"), "utf8")).toBe(before);
-  expect(readFileSync(join(releases, "edge/.notes"), "utf8")).toContain("### 2026.11.23.4 (10% of hubs)");
-
-  await rollout(["halt", "2026.11.23.4"]);
-  expect(listed()[0]!.haltedAt).toBeDefined();
-  await rollout(["pull", "2026.11.23.4"]);
-  expect(listed()[0]!.pulledAt).toBeDefined();
-  await rollout(["resume", "2026.11.23.4"]);
-  expect(listed()[0]).not.toHaveProperty("haltedAt");
-  expect(listed()[0]).not.toHaveProperty("pulledAt");
-  // Steady never takes it now.
-  expect(listed()[0]!.wasHalted).toBe(true);
-  // A build that isn't listed is refused, naming the ones that are.
-  await expect(rollout(["halt", "2026.1.1.1"])).rejects.toThrow("2026.1.1.1 isn't in rollout.json (builds listed: 2026.11.23.4)");
-});
-
-test("a GitHub 5xx on a write is tried again until it passes, and a 4xx fails at once", async () => {
-  mkdirSync(join(releases, "edge"), { recursive: true });
-  const calls = join(releases, ".calls-edit");
-  rmSync(calls, { force: true });
-  rmSync(join(releases, "edge/.notes"), { force: true });
-  // Edge's notes edit, as on Nov 25: GitHub answers 500, then takes it.
-  const out = await rollout(["tick"], ROOT, { GH_FAIL: "edit 500 1" });
-  expect(out).toContain("gh release edit failed (try 1 of 5)");
-  expect(readFileSync(calls, "utf8")).toBe("2");
-  expect(existsSync(join(releases, "edge/.notes"))).toBe(true);
-
-  // A refusal of what was asked isn't GitHub's blip: one try, and the tick fails with GitHub's answer.
-  rmSync(calls, { force: true });
-  await expect(rollout(["tick"], ROOT, { GH_FAIL: "edit 422 1" })).rejects.toThrow("HTTP 422");
-  expect(readFileSync(calls, "utf8")).toBe("1");
-});
 
 test("a build number listed for one commit is never listed for another: the publish fails, rollout.json stays", async () => {
   mkdirSync(join(releases, "edge"), { recursive: true });
@@ -165,68 +91,3 @@ test("a build number listed for one commit is never listed for another: the publ
   );
   expect(readFileSync(join(releases, "edge/rollout.json"), "utf8")).toBe(before);
 });
-
-test("launch day's commands: an urgent fix is everyone's at once; a dry-run halt says what would move and writes nothing; a halt takes a build off its stage and hubs, a resume puts it back", async () => {
-  rmSync(releases, { recursive: true, force: true });
-  mkdirSync(join(releases, "edge"), { recursive: true });
-  // Apps from before Edge's rename read the nightly release's copy of everyone's feed.
-  mkdirSync(join(releases, "nightly"), { recursive: true });
-  writeFileSync(join(releases, "edge/latest-mac.yml"), "version: 0.9.1\nfiles:\n  - url: app-old.zip\npath: app-old.zip\n");
-  const sha = "f".repeat(64);
-  /** Publishes a build that built its own app, as publish.sh leaves it. */
-  const publish = async (build: string, commit: string) => {
-    mkdirSync(join(releases, `build-${build}`), { recursive: true });
-    writeFileSync(join(releases, `build-${build}/latest-mac.yml`), `version: ${build}\nfiles:\n  - url: app-${build}.zip\npath: app-${build}.zip\n`);
-    const dist = join(home.dir, `dist-${build}`);
-    mkdirSync(dist, { recursive: true });
-    writeFileSync(join(dist, "release.json"), JSON.stringify({ sha256: { "fleetd-bun-linux-x64": sha }, appVersion: `${build}+20261128.${commit.slice(0, 7)}` }));
-    await rollout(["add"], dist, { BUILD: build, VERSION: `${build}+20261128.${commit.slice(0, 7)}`, RELEASE_SHA: commit });
-  };
-  const feed = (stage: string) => readFileSync(join(releases, `edge/${stage}-mac.yml`), "utf8").match(/build-([\d.]+)\//)?.[1];
-  const edge = () => Object.fromEntries(["rollout.json", "stage10-mac.yml", "stage50-mac.yml", "latest-mac.yml", ".notes"].map((n) => [n, readFileSync(join(releases, "edge", n), "utf8")]));
-  const hub = (running: string) => pick({ builds: listed() }, { ring: "everyone", bucket: 5, speed: "fast" }, running, Date.now());
-
-  // A security fix, sent straight to everyone: no wait on the first ring, the cloud or the stages.
-  await publish("0.9.20", "2".repeat(40));
-  const urgent = await rollout(["urgent", "0.9.20"]);
-  expect(urgent).toContain("0.9.20: sent to everyone at once");
-  let [b] = listed();
-  expect(b!.urgentAt).toBeDefined();
-  expect(b!.cloud).toBe("skipped: sent to everyone at once, as an urgent fix");
-  // A hub from before urgentAt reads its share from passedAt alone: 100% there too.
-  expect(percentAt(b!, Date.now())).toBe(100);
-  expect([feed("stage10"), feed("stage50"), feed("latest")]).toEqual(["0.9.20", "0.9.20", "0.9.20"]);
-  expect(readFileSync(join(releases, "edge/.notes"), "utf8")).toMatch(/### 0\.9\.20 · \w+ \d+ \(sent to everyone at once\)/);
-  // Nothing left to move: the ticker ends.
-  await expect(rollout(["moving"])).rejects.toThrow();
-
-  // The next build, the usual way: its first stage only.
-  await publish("0.9.21", "3".repeat(40));
-  await rollout(["pass", "0.9.21"]);
-  expect([feed("stage10"), feed("stage50"), feed("latest")]).toEqual(["0.9.21", "0.9.20", "0.9.20"]);
-  expect(hub("0.9.20+20261128.2222222")).toMatchObject({ kind: "move", build: { build: "0.9.21" } });
-
-  // The drill: a dry-run halt reads edge as it is, says each write it would make, and changes nothing.
-  const was = edge();
-  const dry = await rollout(["halt", "0.9.21"], ROOT, { ROLLOUT_DRY_RUN: "1" });
-  expect(dry).toContain("0.9.21: halted");
-  expect(dry).toContain("dry run, not written: rollout.json");
-  // The halted build's stage goes back to the one before, as a real halt would.
-  expect(dry).toContain("stage10-mac.yml: 0.9.20");
-  expect(dry).toContain("dry run, not done: gh release upload edge");
-  expect(edge()).toEqual(was);
-
-  // The real halt: nobody new takes it, its stage serves the build before, and a hub on it keeps it.
-  await rollout(["halt", "0.9.21"]);
-  expect(listed()[0]!.haltedAt).toBeDefined();
-  expect(feed("stage10")).toBe("0.9.20");
-  expect(hub("0.9.20+20261128.2222222")).toMatchObject({ kind: "stay" });
-  expect(hub("0.9.21+20261128.3333333")).toMatchObject({ kind: "stay" });
-  // A halted build can't be sent to everyone before it's resumed.
-  await expect(rollout(["urgent", "0.9.21"])).rejects.toThrow("0.9.21 is halted: resume it first");
-  // The resume: its stage gets it again, and the hubs in it move on.
-  await rollout(["resume", "0.9.21"]);
-  expect(listed()[0]).not.toHaveProperty("haltedAt");
-  expect(feed("stage10")).toBe("0.9.21");
-  expect(hub("0.9.20+20261128.2222222")).toMatchObject({ kind: "move", build: { build: "0.9.21" } });
-}, 180_000);

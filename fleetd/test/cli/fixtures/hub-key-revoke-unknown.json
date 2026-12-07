@@ -1,5 +1,0 @@
-{
-  "code": 1,
-  "stdout": "",
-  "stderr": "fleetd: no agent key key_nope; run `fleetd workspace key list` to see key ids\n"
-}

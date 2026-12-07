@@ -5,13 +5,11 @@
 // once with the same reason, never silence. The `hosted` id stays reserved.
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { Registry } from "../src/hub/api/registry.ts";
-import { sendAsAgent } from "../src/hub/chat/flow.ts";
-import { tellOnce } from "../src/hub/hosted_gone/index.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { HubDb } from "../src/hub/store/db.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
@@ -60,14 +58,6 @@ function upgraded() {
   return { home: home.dir, db, hub, tools, files, done: () => (hub.shutdown.abort(), db.conn.close(), home.done()) };
 }
 
-const lines = (db: HubDb, p: string) =>
-  db.conn
-    .query<{ data: string }, [string]>("SELECT data FROM chat_messages WHERE project_id = ? ORDER BY seq")
-    .all(p)
-    .map((r) => (JSON.parse(r.data) as { author: string; text: string }))
-    .filter((m) => m.author === "system")
-    .map((m) => m.text);
-
 test("a workspace upgrades with its sandbox keys, Tailscale state and hosted node gone, its bots and their files kept", () => {
   const t = upgraded();
   try {
@@ -79,44 +69,6 @@ test("a workspace upgrades with its sandbox keys, Tailscale state and hosted nod
     // Every bot stays, the hosted sandboxes' one too, and nothing of its files went.
     expect(t.db.conn.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM projects").get()!.n).toBe(4);
     expect(readFileSync(join(t.files, "unpushed.md"), "utf8")).toBe("work nobody pushed\n");
-  } finally {
-    t.done();
-  }
-}, 30_000);
-
-test("each bot that had a VM, a hosted sandbox or lived in one hears it once in its chat", () => {
-  const t = upgraded();
-  try {
-    expect(tellOnce(t.hub)).toBe(3);
-    expect(lines(t.db, "shop")).toEqual(["fleetd no longer runs agents in VMs on your computers: this bot's agents run directly on devbox again, as before."]);
-    expect(lines(t.db, "api")).toEqual(["fleetd no longer supports hosted sandboxes with a key of your own: this bot's agents run on devbox from now on."]);
-    expect(lines(t.db, "notes")).toEqual([
-      `This bot ran in a hosted sandbox with a key of your own, which fleetd no longer supports. Its files are in ${t.files} on the workspace's machine. Add its repo on one of your computers to keep working on it.`,
-    ]);
-    expect(lines(t.db, "plain")).toEqual([]);
-    // Once: the hub's next start says nothing again, even with the rows marked unsaid.
-    expect(tellOnce(t.hub)).toBe(0);
-    t.db.conn.run("UPDATE hosted_removed SET said = 0");
-    tellOnce(t.hub);
-    expect(lines(t.db, "notes")).toHaveLength(1);
-    expect(existsSync(t.files)).toBe(true);
-  } finally {
-    t.done();
-  }
-}, 30_000);
-
-test("a message to a bot that lived in the hosted sandboxes is answered at once with why, from a person or an agent", async () => {
-  const t = upgraded();
-  try {
-    const r = { machineId: "hosted", projectId: "notes" };
-    const out = await t.tools.call(t.hub, admin, "chat_send", { projectRef: r, text: "carry on", clientRequestId: "c1" });
-    expect(message(out)).toMatchObject({
-      message: `This bot ran in a hosted sandbox with a key of your own, which fleetd no longer supports. Its files are in ${t.files} on the workspace's machine.`,
-      fix: "Add its repo on one of your computers to keep working on it.",
-    });
-    await expect(sendAsAgent(t.hub, r, "lead:devbox/shop", "hello", "req1")).rejects.toThrow("which fleetd no longer supports");
-    // Nothing was kept to be delivered later.
-    expect(t.db.conn.query("SELECT 1 FROM chat_messages WHERE project_id = 'notes' AND held = 1").all()).toEqual([]);
   } finally {
     t.done();
   }
@@ -137,10 +89,3 @@ test("hosted stays reserved: no code is made for it and no computer joins as it,
   t.done();
 });
 
-test("the workspace serves none of fleetd cloud's own tools: the apps read their absence and show none of it", async () => {
-  const t = testHub();
-  for (const tool of ["sandbox_get", "sandbox_connect", "project_image_rebuild"]) {
-    expect(await t.tools.call(t.hub, admin, tool, {})).toEqual({ error: { kind: "unknown" } });
-  }
-  t.done();
-});

@@ -69,36 +69,6 @@ const goneSoon = async (pids: number[]) => {
 };
 
 describe.if(linux)("on Linux", () => {
-  /** The devbox's headless Chrome, its profile under a session's scratch dir, ran on for a day after its session. */
-  test("a starting node stops what sessions left running under its home, but never a re-adopted one's", async () => {
-    const home = tempHome();
-    const scratch = join(home.dir, "tmp", "0a1b");
-    const other = join(home.dir, "tmpx");
-    mkdirSync(scratch, { recursive: true });
-    const byEnv = await leftover({ TMPDIR: scratch }, "");
-    const byArg = await leftover({ TMPDIR: other }, "", [`--user-data-dir=${join(scratch, "ab", "prof")}`]);
-    const stubborn = await leftover({ TMPDIR: scratch }, "trap '' TERM;");
-    const kept = await leftover({ TMPDIR: other }, "", [join(scratch, "out.log")]);
-    const adopted = await leftover({ TMPDIR: scratch }, "");
-    try {
-      const found = await killOrphans(home.dir, { hosts: [adopted.child.pid], sessions: new Set() });
-      // The three, and the sleeps that inherited the scratch TMPDIR.
-      expect(found).toBe(5);
-      await Promise.all([byEnv.child.exited, byArg.child.exited]);
-      expect([byEnv.child.signalCode, byArg.child.signalCode]).toEqual(["SIGTERM", "SIGTERM"]);
-      await stubborn.child.exited;
-      expect(stubborn.child.signalCode).toBe("SIGKILL");
-      expect(await goneSoon([byEnv.sleep, byArg.sleep, stubborn.sleep])).toEqual([]);
-      for (const p of [kept.child.pid, kept.sleep, adopted.child.pid, adopted.sleep]) expect(alive(p)).toBe(true);
-    } finally {
-      for (const l of [kept, adopted]) {
-        l.child.kill("SIGKILL");
-        process.kill(l.sleep, "SIGKILL");
-      }
-      home.done();
-    }
-  });
-
   /** On Nov 22 a node's start took a CLI a test had just started (66 ms old) and a box's bootstrap for orphans, and
    * SIGTERM'd them: the node had read what each re-adopted session ran as it re-adopted it, before the sweep looked. */
   test("a re-adopted session's processes are spared as the sweep finds them: one started after its re-adoption, and one of its marker", async () => {

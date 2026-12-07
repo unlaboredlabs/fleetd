@@ -5,8 +5,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { serve, type LeadDeps } from "../src/cli/agent_mcp/index.ts";
 import { sendToNode } from "../src/cli/agent_mcp/socket.ts";
-import { BUILT_IN, snapshotHash, useSnapshot, type Snapshot } from "../src/cli/agent_mcp/tools.ts";
-import { agentTools } from "../src/node/lead/channel.ts";
+import { BUILT_IN, useSnapshot, type Snapshot } from "../src/cli/agent_mcp/tools.ts";
 import { LeadRelay, serveLeadSocket } from "../src/node/lead/index.ts";
 import { Masker } from "../src/node/mask.ts";
 import type { NodeFrame } from "../src/shared/node_link.ts";
@@ -26,12 +25,6 @@ const until = async <T>(what: string, get: () => T | undefined): Promise<T> => {
   }
   throw new Error(`timed out waiting for ${what}`);
 };
-
-test("the node answers agent_tools with its build's tools, or only their hash when the caller has them", () => {
-  const hash = snapshotHash(BUILT_IN);
-  expect(agentTools("an older hash")).toEqual({ t: "agent_tools", hash, snapshot: BUILT_IN });
-  expect(agentTools(hash)).toEqual({ t: "agent_tools", hash });
-});
 
 test("a session that started before a tool was added sees it at its next tools/list, and calls it", async () => {
   const home = tempHome();

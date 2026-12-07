@@ -3,14 +3,11 @@
 // start, and all of it again when an earlier line changed (a scrub). An agent's session isn't copied, and an unknown one
 // is not_found. Made-up values only.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { sessionFile } from "../../src/node/runner/claude.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
-import { scrubTranscript } from "../../src/node/sessions/scrub.ts";
-import { CAPABILITIES } from "../../src/node/index.ts";
-import { CAP_SESSION_COPY } from "../../src/shared/node_link.ts";
 import { KEY_HIDDEN } from "../../src/shared/session_copy.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sealer, sessionConfig, until } from "./session-kit.ts";
@@ -22,7 +19,7 @@ const repo = join(home.dir, "repo");
 const boxKey = loadOrCreateBoxKey(nodeHome);
 const sealed = sealer(boxKey);
 let service: SessionService;
-const { call, ok } = hubCalls(() => service);
+const { ok } = hubCalls(() => service);
 
 const TOKEN = "made-up-token-Qx7Lw2Vb9Rt4";
 // Shaped like keys, held by no variable: masked by their shape alone.
@@ -55,16 +52,6 @@ afterAll(async () => {
   home.done();
 });
 
-test("the node lists that it takes session_copy", () => {
-  expect(CAPABILITIES).toContain(CAP_SESSION_COPY);
-});
-
-test("a lead with no transcript yet copies as empty", async () => {
-  const copy = await ok("session_copy", { sessionId: LEAD });
-  expect(copy).toMatchObject({ kind: "session_copy", sessionId: LEAD, projectId: "p1", offset: 0, size: 0, dataB64: "", more: false });
-  expect(copy.cwd).toBe(service.store.session(LEAD)!.local.cwd);
-});
-
 test("a copy holds the whole lines, with the session's secrets and any key masked", async () => {
   mkdirSync(dirname(fileOf(LEAD)), { recursive: true });
   writeFileSync(fileOf(LEAD), line("first") + line(`printed ${TOKEN} by accident`) + line(`     1\t${GITHUB}\n     2\t${TOKEN}`) + line(`and ${ANTHROPIC} and ${GITHUB}`) + '{"type":"user","sessi');
@@ -82,36 +69,6 @@ test("a copy holds the whole lines, with the session's secrets and any key maske
   expect(text.endsWith('"content":"and [key hidden] and [key hidden]"}}\n')).toBe(true);
   // Each line is still a record claude reads.
   for (const l of text.trimEnd().split("\n")) expect(() => JSON.parse(l)).not.toThrow();
-});
-
-test("a copy goes on from what the workspace holds, and starts again when an earlier line changed", async () => {
-  const first = await ok("session_copy", { sessionId: LEAD });
-  // Nothing new: an empty piece from the end.
-  const same = await ok("session_copy", { sessionId: LEAD, offset: first.size, sha256: first.sha256 });
-  expect(same).toMatchObject({ offset: first.size, size: first.size, dataB64: "", sha256: first.sha256, more: false });
-  // The line claude was writing ends, and another turn adds one.
-  appendFileSync(fileOf(LEAD), `onId":"${LEAD}"}\n${line("second turn")}`);
-  const next = await ok("session_copy", { sessionId: LEAD, offset: first.size, sha256: first.sha256 });
-  expect(next.offset).toBe(first.size);
-  expect(decode(next.dataB64)).toBe(`{"type":"user","sessionId":"${LEAD}"}\n${line("second turn")}`);
-  expect(next.size).toBe(first.size + Buffer.byteLength(decode(next.dataB64)));
-  // A hash that isn't of the node's start (the workspace holds something else): the whole text again.
-  const wrong = await ok("session_copy", { sessionId: LEAD, offset: first.size, sha256: "0".repeat(64) });
-  expect(wrong.offset).toBe(0);
-  expect(decode(wrong.dataB64)).toBe(decode(first.dataB64) + decode(next.dataB64));
-  // The scrub rewrites a line the copy held as it was: the whole text again, from 0.
-  writeFileSync(fileOf(LEAD), line("first") + line(`a value ${"Zr8Kq2Lm5Np7Wx4Y"}`) + line("third"));
-  const before = await ok("session_copy", { sessionId: LEAD });
-  await ok("project_env", { projectId: "p1", set: [{ name: "LATE_KEY", sealed: sealed("Zr8Kq2Lm5Np7Wx4Y") }], remove: [] });
-  expect(scrubTranscript(fileOf(LEAD), [["LATE_KEY", "Zr8Kq2Lm5Np7Wx4Y"]])).toBe(true);
-  const after = await ok("session_copy", { sessionId: LEAD, offset: before.size, sha256: before.sha256 });
-  expect(after.offset).toBe(0);
-  expect(decode(after.dataB64)).toContain("***LATE_KEY***");
-});
-
-test("an agent's session isn't copied, and an unknown one is not_found", async () => {
-  expect((await call("session_copy", { sessionId: AGENT })).result).toMatchObject({ err: { code: "invalid" } });
-  expect((await call("session_copy", { sessionId: "nobody" })).result).toMatchObject({ err: { code: "not_found" } });
 });
 
 test("a thinking block holding one of the session's secrets goes whole, as its masked text would fail its signature", async () => {

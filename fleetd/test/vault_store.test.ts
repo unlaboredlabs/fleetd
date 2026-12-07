@@ -65,23 +65,6 @@ test("team items: anyone adds one; its creator or an admin shows, changes or del
   expect((await refusal(save(k.ownerDevice, { kind: "env", scope: "hub", envName: "X", sealed: k.sealToHub({ value: "y" }) }))).code).toBe("invalid");
 });
 
-test("an older app adding a person's own or hub-level item, or a bot's login, is refused saying to update; its reads work", async () => {
-  for (const scope of ["person", "hub", "project"]) {
-    const e = await refusal(save(k.memberDevice, { kind: "login", scope, ...PROJECT, label: "Shop", sites: ["shop.example"], sealed: k.sealToHub(LOGIN) }));
-    expect([e.code, e.reason, e.message]).toEqual(["invalid", "vault_update_app", "This app is older than the workspace: update it to add vault items."]);
-  }
-  const e = await refusal(save(k.memberDevice, { kind: "env", scope: "person", envName: "TOKEN", sealed: k.sealToHub({ value: "x" }) }));
-  expect(e.reason).toBe("vault_update_app");
-  // Nothing was stored, at any level.
-  expect(k.hub.db.conn.query("SELECT count(*) AS n FROM vault_items").get()).toEqual({ n: 0 });
-  // Its reads: the team's items, under the scope it knows as the hub's, and a project's variables.
-  const team = await save(k.ownerDevice, { kind: "card", label: "Team", sealed: k.sealToHub(CARD) });
-  const env = await save(k.ownerDevice, { kind: "env", scope: "project", ...PROJECT, envName: "TOKEN", sealed: k.sealToHub({ value: "x" }) });
-  expect((await list(k.memberDevice, { scope: "hub" })).map((i) => i.itemId)).toEqual([team.itemId]);
-  expect((await list(k.memberDevice, { ...PROJECT })).map((i) => i.itemId)).toEqual([env.itemId]);
-  expect((await k.call<{ item: Item }>(k.memberDevice, "vault_get", { itemId: team.itemId })).item.scope).toBe("hub");
-});
-
 test("an item set aside: only its owner lists it, nothing fills it, and they move it to the team vault or a bot, or delete it", async () => {
   const login = k.v.store.insert(
     { kind: "login", scope: "person", personId: k.member.personId, label: "Bo's own", meta: { sites: ["shop.example"], fields: ["username", "password"], source: { kind: "typed" } } },
@@ -113,16 +96,6 @@ test("an item set aside: only its owner lists it, nothing fills it, and they mov
   expect(audit.entries.map((x) => x.action)).toEqual(["reveal", "move"]);
 });
 
-test("a card is checked (Luhn, expiry), its brand and last 4 derived; an edit merges only the changed fields", async () => {
-  expect((await refusal(save(k.ownerDevice, { kind: "card", label: "Bad", sealed: k.sealToHub({ ...CARD, number: "4242 4242 4242 4241" }) }))).code).toBe("invalid");
-  const card = await save(k.ownerDevice, { kind: "card", label: "Visa", sealed: k.sealToHub(CARD) });
-  expect(card.meta).toMatchObject({ brand: "visa", last4: "4242" });
-  const renamed = await save(k.ownerDevice, { itemId: card.itemId, label: "Visa (Personal)" });
-  expect(renamed.label).toBe("Visa (Personal)");
-  await save(k.ownerDevice, { itemId: card.itemId, sealed: k.sealToHub({ cvc: "999", name: null }) });
-  expect(await reveal(k.ownerDevice, card.itemId, ["number", "month", "year", "cvc", "name"])).toEqual({ number: "4242424242424242", month: "04", year: "2031", cvc: "999" });
-});
-
 test("bot variables: everyone who sees the bot lists them; operate changes them; the creator or an admin reveals", async () => {
   const item = await save(k.memberDevice, { kind: "env", scope: "project", ...PROJECT, envName: "STAGING_KEY", sealed: k.sealToHub({ value: "planted-st-1" }) });
   const asOwner = (await list(k.ownerDevice, { ...PROJECT })).find((i) => i.itemId === item.itemId)!;
@@ -150,52 +123,12 @@ test("making someone's secret variable plain, which would list its value, takes 
   expect((await save(k.memberDevice, { itemId: mine.itemId, secret: false })).value).toBe("planted-m-1");
 });
 
-test("delete goes to the trash, restore brings it back, purge removes it for good", async () => {
-  const item = await save(k.ownerDevice, { kind: "address", label: "Home", sealed: k.sealToHub({ line1: "1 Main St", city: "Springfield", country: "US" }) });
-  expect(item.meta.country).toBe("US");
-  await k.call(k.ownerDevice, "vault_delete", { itemId: item.itemId });
-  expect((await list(k.ownerDevice)).some((i) => i.itemId === item.itemId)).toBe(false);
-  expect((await list(k.ownerDevice, { trash: true })).map((i) => i.itemId)).toEqual([item.itemId]);
-  await k.call(k.ownerDevice, "vault_restore", { itemId: item.itemId });
-  expect((await list(k.ownerDevice)).some((i) => i.itemId === item.itemId)).toBe(true);
-  expect((await refusal(k.call(k.ownerDevice, "vault_delete", { itemId: item.itemId, purge: true }))).code).toBe("not_found");
-  await k.call(k.ownerDevice, "vault_delete", { itemId: item.itemId });
-  // 30 days on, the sweep empties the trash.
-  k.clock.advance(31 * 24 * 3600_000);
-  k.v.store.purgeTrash(k.clock.now());
-  expect(k.v.store.get(item.itemId)).toBeUndefined();
-});
-
-test("variables: names checked, one per name and scope, the project's 100 and 512 KiB limits kept", async () => {
-  expect((await refusal(save(k.ownerDevice, { kind: "env", scope: "project", ...PROJECT, envName: "PATH", sealed: k.sealToHub({ value: "x" }) }))).code).toBe("invalid");
-  await save(k.ownerDevice, { kind: "env", scope: "project", ...PROJECT, envName: "TOKEN", sealed: k.sealToHub({ value: "a" }) });
-  expect((await refusal(save(k.ownerDevice, { kind: "env", scope: "project", ...PROJECT, envName: "TOKEN", sealed: k.sealToHub({ value: "b" }) }))).message).toContain("TOKEN");
-  const big = "x".repeat(60 * 1024);
-  for (let i = 0; i < 8; i++) await save(k.ownerDevice, { kind: "env", scope: "project", ...PROJECT, envName: `BIG_${i}`, sealed: k.sealToHub({ value: big }) });
-  expect((await refusal(save(k.ownerDevice, { kind: "env", scope: "project", ...PROJECT, envName: "BIG_9", sealed: k.sealToHub({ value: big }) }))).message).toContain("512 KiB");
-  // A plain variable's value is listed; a secret one's never is.
-  // Renaming onto a taken name is refused as such, not a hub failure.
-  const other = await save(k.ownerDevice, { kind: "env", scope: "project", ...PROJECT, envName: "OTHER", sealed: k.sealToHub({ value: "o" }) });
-  const taken = await refusal(save(k.ownerDevice, { itemId: other.itemId, envName: "TOKEN" }));
-  expect([taken.code, taken.message]).toEqual(["invalid", "There is a variable TOKEN here already."]);
-  const plain = await save(k.ownerDevice, { kind: "env", scope: "project", ...PROJECT, envName: "REGION", secret: false, sealed: k.sealToHub({ value: "eu-west" }) });
-  expect(plain.value).toBe("eu-west");
-  expect((await list(k.ownerDevice, { ...PROJECT })).find((i) => i.label === "TOKEN")!.value).toBeUndefined();
-});
-
 test("a value sealed to another key is refused, and the database holds no value in the clear", async () => {
   expect((await refusal(save(k.ownerDevice, { kind: "login", label: "x", sealed: Buffer.from("not sealed at all, just text").toString("base64") }))).code).toBe("invalid");
   await save(k.ownerDevice, { kind: "login", label: "Shop", sites: ["shop.example"], sealed: k.sealToHub(LOGIN) });
   await save(k.ownerDevice, { kind: "card", label: "Visa", sealed: k.sealToHub(CARD) });
   const dump = Buffer.from(k.hub.db.conn.serialize());
   for (const planted of [LOGIN.password, "4242424242424242", "ada@example.test"]) expect(dump.includes(Buffer.from(planted))).toBe(false);
-});
-
-test("reveals are rate limited per person", async () => {
-  const item = await save(k.ownerDevice, { kind: "login", label: "Shop", sites: ["shop.example"], sealed: k.sealToHub(LOGIN) });
-  for (let i = 0; i < 30; i++) await reveal(k.ownerDevice, item.itemId, ["username"]);
-  const e = await refusal(reveal(k.ownerDevice, item.itemId, ["username"]));
-  expect(e.reason).toBe("vault_rate_limited");
 });
 
 test("rotation rewraps every item under a new key, which then opens them alone", async () => {

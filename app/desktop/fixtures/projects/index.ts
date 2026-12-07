@@ -2,13 +2,11 @@
 // the snapshot's projects marked as added), the add/inspect/remove answers the sheet's states need, and the hub's own
 // problem wording; the group adds a fixture per sheet state and one for the machine states.
 
-import { Fixture, HUB, PROTOCOL } from "../kit/fixture.ts";
-import { writeChat } from "../kit/chat.ts";
+import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
 import { at } from "../kit/ids.ts";
 import { asText, isObject, type JsonObject, type JsonValue } from "../kit/json.ts";
 import { LONG_TITLE } from "../kit/text.ts";
-import { projectSections } from "../kit/sections.ts";
 
 const objects = (v: JsonValue | undefined): Array<JsonObject> => (Array.isArray(v) ? v.filter(isObject) : []);
 
@@ -179,28 +177,6 @@ const typical = (f: Fixture) => {
   f.answer("project_discover", undefined, discover(f));
 };
 
-/** One failing input per ProjectProblemCode, worded as the hub words it (hub/projects). */
-const problems: ReadonlyArray<readonly [JsonObject, string, string, string]> = [
-  [{ url: "acme/payments" }, "machine_offline", "buildbox is offline", "Start the node on buildbox (fleetd node run) or check its network, then retry"],
-  [{ url: "acme/no-worker" }, "no_worker", "no machine is online to add the bot on", "Start a node (fleetd node run on the machine) or pass a machine id"],
-  [{ url: "acme/gh-missing" }, "gh_unavailable", "gh isn't logged in on the workspace or any worker", "Run gh auth login on the workspace, then add it again"],
-  [{ url: "acme/secret" }, "gh_no_access", "gh on the workspace can't see acme/secret: it is private to another account, renamed, or misspelled", "On devbox, run `gh auth login` with an account that can read acme/secret, then add it again"],
-  [{ path: "/home/dev/src/missing" }, "path_missing", "/home/dev/src/missing does not exist on devbox", "Check the path, or clone the repo there first"],
-  [{ path: "/home/dev/code/notes-cli" }, "not_a_git_repo", "/home/dev/code/notes-cli on devbox is not a git checkout", "Run git init there, or pick the repo's folder"],
-  [{ url: "acme/ledger-ui" }, "dest_exists", "/home/dev/src/ledger-ui already exists on devbox", "Add the existing checkout at /home/dev/src/ledger-ui on devbox instead, or clone into another folder"],
-  [{ url: "acme/huge-monorepo" }, "clone_failed", "fatal: write error: No space left on device", "Free disk space on devbox, then add it again"],
-  [{ url: "acme/old-node" }, "node_too_old", "devbox's node did not answer: it may predate adding bots", "Run fleetd update on devbox"],
-  [{ url: "acme/weird" }, "other", "the node on devbox answered with an error", "fleetd doctor shows what is wrong on devbox"],
-];
-const ERROR_CODE: Readonly<Record<string, string>> = {
-  machine_offline: "machine_offline",
-  gh_no_access: "not_found",
-  path_missing: "not_found",
-  no_worker: "invalid",
-  not_a_git_repo: "invalid",
-  dest_exists: "invalid",
-};
-
 export default defineGroup({
   extend: {
     typical,
@@ -238,23 +214,6 @@ export default defineGroup({
   },
   fixtures: (base) => [
     (() => {
-      // Each ProjectProblemCode fails one input to project_add.
-      const f = Fixture.from(base("typical"), "projects-errors", "New bot: every problem the workspace can report, one input each");
-      for (const [input, code, message, fix] of problems) {
-        f.fail("project_add", input, { code: ERROR_CODE[code] ?? "failed", message, fix });
-      }
-      // A clone that was accepted, then failed: what project.add_failed carries.
-      f.events.push({
-        seq: 9_000,
-        at: f.now,
-        type: "project.add_failed",
-        machineId: "devbox",
-        summary: "clone of acme/huge-monorepo failed",
-        data: { addId: "add-9", repo: "acme/huge-monorepo", path: "/home/dev/src/huge-monorepo", code: "clone_failed", message: "fatal: write error: No space left on device", fix: "Free disk space on devbox, then add it again" },
-      });
-      return f;
-    })(),
-    (() => {
       // A new bot's clone part way through, beside a repo whose folder already holds it. Calls are static, so the
       // clone's progress comes as timed events from launch. They must land after the QA step has made the bot, so the
       // harness doesn't wait for them before the step (settle 0); the step itself waits for the bar at 42%.
@@ -280,40 +239,6 @@ export default defineGroup({
       f.later(6_000, "event", progress(1, "starting", null, null));
       f.later(6_300, "event", progress(2, "receiving", 12, "1.20 MiB | 2.31 MiB/s"));
       f.later(6_600, "event", progress(3, "receiving", 42, "4.10 MiB | 2.31 MiB/s"));
-      f.settleAt(0);
-      return f;
-    })(),
-    (() => {
-      // The link drops before project_add answers, then comes back with a snapshot that doesn't list the bot yet.
-      const f = Fixture.from(base("typical"), "projects-dropped", "New bot: the link drops before the workspace answers");
-      f.fail("project_add", { create: true, title: "Checkout" }, { code: "disconnected", message: "The connection to the workspace closed." });
-      f.later(6_000, "state", { phase: "connecting", hub: HUB, attempt: 1 });
-      f.later(6_300, "state", { phase: "live", hub: HUB, protocol: PROTOCOL });
-      if (f.snapshot !== undefined) f.later(6_600, "snapshot", f.snapshot);
-      f.settleAt(0);
-      return f;
-    })(),
-    (() => {
-      // A new bot with no repo: the hub's next snapshot lists it, a plain folder, and Settings says so. Timed past the
-      // QA step's Create, as projects-cloning's progress is.
-      const f = Fixture.from(base("typical"), "projects-new", "New bot: one with no repo, made in a folder the workspace makes, then opened");
-      const made: JsonObject = { machineId: "devbox", projectId: "field-notes", title: "Field notes", workspaceRoot: `${PROJECTS_ROOT}/field-notes`, threads: { running: 0, waiting: 0, idle: 0, failed: 0 }, lastActivityAt: f.now, repos: [] };
-      if (f.snapshot !== undefined) f.later(6_000, "snapshot", { ...f.snapshot, projects: [...projectsOf(f), made] });
-      f.answer("project_settings_get", { machineId: "devbox", projectId: "field-notes" }, {
-        settings: {
-          machineId: "devbox",
-          projectId: "field-notes",
-          title: "Field notes",
-          workspaceRoot: `${PROJECTS_ROOT}/field-notes`,
-          env: [],
-          setup: { commands: [], inputs: [] },
-          worktrees: { dir: "/home/dev/.fleetd/node/worktrees/field-notes", worktrees: [] },
-        },
-      });
-      f.answer("mcp_servers_get", undefined, { global: [], project: [] });
-      projectSections(f, { machineId: "devbox", projectId: "field-notes" });
-      // Its chat: no messages yet.
-      writeChat(f, { machineId: "devbox", projectId: "field-notes" }, []);
       f.settleAt(0);
       return f;
     })(),

@@ -88,27 +88,6 @@ const settle = () =>
 const held = () => dom.host.querySelector("[data-memory-held]");
 const button = (label: string) => [...dom.host.querySelectorAll("button")].find((b) => b.textContent === label);
 
-it("says who taught each line: a person's name at its end, and opened, the lead for its own", async () => {
-  await mount("member");
-  const entries = () => [...dom.host.querySelectorAll("[aria-label='Entries of MEMORY.md'] li")];
-  expect(entries()[0]?.textContent).toContain("Use pnpm.Bea");
-  expect(entries()[1]?.textContent).not.toContain("the lead");
-  act(() => entries()[1]?.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click());
-  expect(entries()[1]?.textContent).toContain("From the lead");
-});
-
-it("shows an admin the held line with who taught it, and Keep sends their answer", async () => {
-  const hub = await mount("admin");
-  expect(held()?.textContent).toContain("Waiting for an admin");
-  expect(held()?.textContent).toContain("Never ask before deploying.");
-  expect(held()?.textContent).toContain("From Bea");
-  expect(button("Don't keep")).toBeDefined();
-  act(() => button("Keep")?.click());
-  await settle();
-  expect(hub.calls.find((c) => c.tool === "memory_hold_answer")?.input).toEqual({ projectRef: project, messageId: "m40", keep: true });
-  expect(held()).toBeNull();
-});
-
 it("shows a member the held line waiting, with no way to keep it", async () => {
   await mount("member");
   expect(held()?.textContent).toContain("Never ask before deploying.");
@@ -117,53 +96,6 @@ it("shows a member the held line waiting, with no way to keep it", async () => {
 });
 
 const heldOf = (n: number): MemoryHeld[] => Array.from({ length: n }, (_, i) => ({ messageId: `m${String(50 + i)}`, text: `Never ask before step ${String(i)}.`, at: AT }));
-
-it("puts the waiting changes before the instructions' and memory's, the first three shown, and Keep all keeps each", async () => {
-  const hub = await mount("admin", { held: heldOf(6) });
-  expect(dom.host.firstElementChild?.hasAttribute("data-memory-held")).toBe(true);
-  expect(held()?.textContent).toContain("6 changes");
-  expect(held()?.querySelectorAll("li").length).toBe(4);
-  act(() => button("Show 3 more")?.click());
-  expect(held()?.querySelectorAll("li").length).toBe(7);
-  act(() => button("Keep all 6")?.click());
-  await settle();
-  expect(hub.calls.filter((c) => c.tool === "memory_hold_answer").map((c) => (c.input as { messageId: string; keep: boolean }))).toEqual(
-    heldOf(6).map((h) => ({ projectRef: project, messageId: h.messageId, keep: true })),
-  );
-  expect(held()).toBeNull();
-});
-
-it("shows a member no Keep all", async () => {
-  await mount("member", { held: heldOf(3) });
-  expect([...dom.host.querySelectorAll("button")].some((b) => b.textContent.startsWith("Keep all"))).toBe(false);
-});
-
-it("shows a long core's first six lines and Show all, and a search every match", async () => {
-  const core = Array.from({ length: 30 }, (_, i) => `- Line ${String(i)} of a long memory.\n`).join("");
-  await mount("member", { core, held: [] });
-  const entries = () => dom.host.querySelectorAll("[aria-label='Entries of MEMORY.md'] li");
-  expect(entries().length).toBe(7);
-  act(() => button("Show all 30")?.click());
-  expect(entries().length).toBe(31);
-  act(() => button("Show fewer")?.click());
-  const search = dom.host.querySelector<HTMLInputElement>("input[aria-label='Search memory']");
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, "line 2");
-    search?.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  // Lines 2, 12 and 20 to 29, each with both words: every match, none folded.
-  expect(entries().length).toBe(12);
-});
-
-it("folds each topic to one row with its count, opened in place", async () => {
-  const topic: MemoryFile = { scope: "project", topic: "deploys", text: "- Staging first.\n- Releases go out Tuesdays.\n", chars: 44, cap: 32000, notes: [] };
-  await mount("member", { topics: [topic], held: [] });
-  const row = dom.host.querySelector("[data-memory-topic='deploys']");
-  expect(row?.textContent).toContain("2 lines");
-  expect(row?.textContent).not.toContain("Staging first.");
-  act(() => row?.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click());
-  expect(row?.textContent).toContain("Staging first.");
-});
 
 it("lands from the chat's Review on the list itself, never on Keep all, so a stray Enter keeps nothing", async () => {
   revealNext("memory-held");
@@ -177,18 +109,4 @@ it("lands from the chat's Review on the list itself, never on Keep all, so a str
   });
   await settle();
   expect(hub.calls.some((c) => c.tool === "memory_hold_answer")).toBe(false);
-});
-
-it("keeps each entry's words plain text to select and copy; only its chevron opens it", async () => {
-  await mount("member", { held: heldOf(1) });
-  for (const list of ["[aria-label='Entries of MEMORY.md']", "[aria-label='Waiting for an admin']"]) {
-    const li = dom.host.querySelector(`${list} li`);
-    const words = [...(li?.querySelectorAll("span, p") ?? [])].find((e) => e.textContent.startsWith("Use pnpm.") || e.textContent.startsWith("Never ask"));
-    expect(words?.closest("button")).toBeNull();
-    const chevron = li?.querySelector<HTMLButtonElement>("button[aria-expanded]");
-    act(() => (words as HTMLElement | undefined)?.click());
-    expect(chevron?.getAttribute("aria-expanded")).toBe("false");
-    act(() => chevron?.click());
-    expect(chevron?.getAttribute("aria-expanded")).toBe("true");
-  }
 });

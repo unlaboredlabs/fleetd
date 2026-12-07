@@ -1,5 +1,5 @@
 // W813: the sidebar's swipe, recorded on a real Mac for its clips and numbers. A trackpad's phased scrolls posted as
-// CGEvents (qa/swipe/scroll.swift) at the real app, as swipe.spec.ts does, each scene recorded twice over: every frame
+// CGEvents (qa/swipe/scroll.swift) at the real app, each scene recorded twice over: every frame
 // the page drew (its time and where the list stood), every wheel event it got, and the window's own frames (CDP
 // screencast). Written to qa-results/clip/<scene>/; scripts/swipe-clip.py turns them into GIFs and frame timings.
 // Not a check: `pnpm exec playwright test -c qa/playwright.config.ts --project=swipe-clip` on a Mac, alone on its screen.

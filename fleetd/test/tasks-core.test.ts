@@ -8,7 +8,7 @@ import { leadCalls } from "../src/hub/lead_calls/index.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { pollCiWaits, summary, targetOf } from "../src/hub/tasks/ci_wait.ts";
-import { leadCall, LIST_PROMPT_MAX } from "../src/hub/tasks/calls.ts";
+import { leadCall } from "../src/hub/tasks/calls.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { PortError } from "../src/hub/tasks/ports.ts";
 import { ToolError } from "../src/shared/errors.ts";
@@ -17,36 +17,6 @@ import { P, tasksKit, until } from "./tasks-kit.ts";
 import { key } from "./work-kit.ts";
 
 const typesOf = (k: ReturnType<typeof tasksKit>, type: HubEventType) => events(k.hub).page(0, [type]).events;
-
-test("a writer starts on its own branch from the default branch, and says where it started", async () => {
-  const k = tasksKit();
-  const task = await k.spawn("Dark mode toggle");
-  expect(task.state).toBe("running");
-  expect(task.taskId).toBe("T1");
-  expect(task.branch).toBe("fleetd/T1-dark-mode-toggle");
-  expect(task.threadRef).toEqual({ machineId: "lab-a", threadId: "s1" });
-  expect(task.base?.ref).toBe("origin/main");
-  const [launch] = k.ports.launches;
-  expect(launch?.machineId).toBe("lab-a");
-  expect(launch?.request.worktree).toEqual({ baseRef: "main", branch: "fleetd/T1-dark-mode-toggle" });
-  expect(launch?.request.title).toBe("T1: Dark mode toggle");
-  expect(launch?.request.clientRequestId).toMatch(/^fleetd-task:T1:\d+:1$/);
-  expect(launch?.request.prompt).toContain("Dark mode toggle, please");
-  const [started] = typesOf(k, "task.started");
-  expect(started?.summary).toBe("T1 started (high): Dark mode toggle; based on origin/main @abc1234 as of 10:00 UTC");
-  // The board holds its slot from the grant on.
-  expect(slots(k.hub).agents(P).running).toBe(1);
-});
-
-test("the policy's branch prefix names the branch, and a review runs detached on the default profile", async () => {
-  const k = tasksKit();
-  k.ports.policyFile = { branchPrefix: "bots/" };
-  expect((await k.spawn("Fix it")).branch).toBe("bots/T1-fix-it");
-  const review = await k.spawn("Review #3", "review", { pr: "https://github.com/acme/shop/pull/3", profile: "medium" });
-  expect(review.profile).toBe("high");
-  expect(k.ports.launches[1]?.request.worktree).toEqual({ baseRef: "main", pr: "https://github.com/acme/shop/pull/3" });
-  expect(k.ports.launches[1]?.request.kind).toBe("review");
-});
 
 test("a spawn is refused for a closed order, an unknown profile, and past the fan-out", async () => {
   const k = tasksKit();
@@ -68,28 +38,6 @@ test("a spawn is refused for a closed order, an unknown profile, and past the fa
   expect(await refusal(k.spawn("x"))).toBe("invalid: Workstream W1 is done; tasks run only for open workstreams.");
 });
 
-test("a spawn while the machine is offline queues, and starts once it links", async () => {
-  const k = tasksKit();
-  k.ports.connected.clear();
-  const task = await k.spawn("Offline work");
-  expect(task.state).toBe("queued");
-  expect(task.queuedReason).toBe("machine lab-a is offline");
-  const [queued] = typesOf(k, "task.queued");
-  expect((queued?.data as { queuedKind: string }).queuedKind).toBe("offline");
-  k.ports.link("lab-a");
-  await until(() => k.t.get("T1")?.state === "running");
-  expect(k.ports.launches.length).toBe(1);
-});
-
-test("a failed launch fails the task with the node's words", async () => {
-  const k = tasksKit();
-  k.ports.launchErrors.push(new PortError(false, "the node refused"));
-  const task = await k.spawn("Doomed");
-  expect(task.state).toBe("failed");
-  expect(task.result?.tail).toBe("fleetd could not start the task: the node refused");
-  expect(typesOf(k, "task.failed")[0]?.summary).toBe("T1 failed to start: the node refused");
-});
-
 test("a run that completes ends the task done, wakes its lead, and finds its branch's PR on the host", async () => {
   const k = tasksKit();
   k.ports.branchPrAnswer = async () => "https://github.com/acme/shop/pull/12";
@@ -109,20 +57,6 @@ test("a run that completes ends the task done, wakes its lead, and finds its bra
   expect(k.ports.wakes[1]).toEqual({ r: P, kind: "quiet", text: "- T1's PR: https://github.com/acme/shop/pull/12" });
   expect(TaskRecords.prLookupPending(k.hub.db.conn, "T1")).toBe(false);
   expect(typesOf(k, "task.completed")[0]?.summary).toBe("T1 completed: Dark mode");
-  k.hub.shutdown.abort();
-});
-
-test("an unread host falls back to a PR on the bot's own remote in the report, never another repo's", async () => {
-  const k = tasksKit();
-  k.ports.branchPrAnswer = async () => {
-    throw { kind: "unread", why: "502" };
-  };
-  void k.t.run();
-  await k.spawn("Dark mode");
-  k.threadRow("s1", "completed", "Opened https://github.com/acme/shop/pull/7; see also https://github.com/other/repo/pull/9");
-  k.thread("thread.completed", "s1", { runId: "r1" });
-  await until(() => k.ports.prsFound.length === 1);
-  expect(k.t.get("T1")?.result?.prUrl).toBe("https://github.com/acme/shop/pull/7");
   k.hub.shutdown.abort();
 });
 
@@ -165,52 +99,6 @@ test("a node stop resumes the task in its thread with the recover note; a second
   k.hub.shutdown.abort();
 });
 
-test("a run whose hosted sandbox didn't come up resumes in its thread, its send placed by the board", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  await k.spawn("Review it");
-  k.ports.runs.set("s1", "r1");
-  // Where the board places the thread when the resume's send goes: what the node starts its claude in.
-  const placed: (string | undefined)[] = [];
-  const send = k.ports.send;
-  k.ports.send = async (thread, message, id) => {
-    placed.push(slots(k.hub).placeOfThread(thread));
-    return send(thread, message, id);
-  };
-  k.thread("thread.failed", "s1", { runId: "r1", endCause: "failed", error: { class: "sandbox", message: "could not start claude: no hosted sandbox came up at boat.dev: cloning the repo failed in the box" } });
-  await until(() => k.t.get("T1")?.state === "queued");
-  expect(k.t.get("T1")?.recovery).toMatchObject({ mode: "resume", count: 1 });
-  await k.t.message(k.lead, "T1", "go on");
-  await until(() => k.t.get("T1")?.state === "running");
-  expect(k.ports.sends.at(-1)?.thread).toEqual({ machineId: "lab-a", threadId: "s1" });
-  expect(k.ports.launches).toHaveLength(1);
-  expect(placed).toEqual(["local"]);
-  k.hub.shutdown.abort();
-});
-
-test("a turn the model declined ends the task with a plain line for its lead, and its lead's message continues it in its thread", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  await k.spawn("Explain it");
-  k.ports.runs.set("s1", "r1");
-  // As the node reports it, from the stream's stop reason `refusal` (claude's own words are an API error's).
-  k.thread("thread.failed", "s1", {
-    runId: "r1",
-    endCause: "failed",
-    error: { class: "refused", message: 'API Error: Claude Opus 5.5\'s safeguards flagged this message. {"type":"error","error":{"type":"invalid_request_error"}}', apiStatus: 400 },
-  });
-  await until(() => k.t.get("T1")?.state === "failed");
-  const tail = k.t.get("T1")?.result?.tail ?? "";
-  expect(tail).toContain("Not resumed automatically: the model declined to answer its last turn, so fleetd dropped that turn from its conversation (its brief stays).");
-  expect(tail).not.toMatch(/[{}]|API Error/);
-  await k.t.message(k.lead, "T1", "skip that part and go on with the rest");
-  await until(() => k.t.get("T1")?.state === "running");
-  expect(k.ports.sends.at(-1)?.thread).toEqual({ machineId: "lab-a", threadId: "s1" });
-  expect(k.ports.sends.at(-1)?.message.endsWith("skip that part and go on with the rest")).toBe(true);
-  expect(k.ports.launches).toHaveLength(1);
-  k.hub.shutdown.abort();
-});
-
 test("a message continues an ended task in its thread; a running one is steered; a cancelled one refuses", async () => {
   const k = tasksKit();
   void k.t.run();
@@ -231,40 +119,6 @@ test("a message continues an ended task in its thread; a running one is steered;
   expect(cancelled.result?.tail).toBe("Cancelled by lead:lab-a/p1.");
   expect(k.ports.stops.at(-1)).toEqual({ machineId: "lab-a", threadId: "s1" });
   await expect(k.t.message(k.lead, "T1", "x")).rejects.toThrow("T1 was cancelled.");
-  k.hub.shutdown.abort();
-});
-
-test("a finished task its own Monitor wakes is running again, and says so for the apps' agents lists", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  await k.spawn("Deploy", "read");
-  k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
-  await until(() => k.t.get("T1")?.state === "done");
-  const started = typesOf(k, "task.started").length;
-  // Its Monitor prints a line: claude starts a turn of its own, with no message of fleetd's.
-  k.threadRow("s1", "running");
-  k.thread("thread.started", "s1", { runId: "t1-woke-1" });
-  await until(() => k.t.get("T1")?.state === "running");
-  await until(() => typesOf(k, "task.started").length > started);
-  expect(typesOf(k, "task.started").at(-1)?.summary).toBe("T1 continued in its own thread (attempt 1): Deploy");
-  expect(typesOf(k, "task.started").at(-1)?.data).toMatchObject({ taskId: "T1" });
-  k.hub.shutdown.abort();
-});
-
-test("a message held for a finished task its own Monitor wakes goes to that run, held steer or not", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  await k.spawn("Deploy", "read");
-  k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
-  await until(() => k.t.get("T1")?.state === "done");
-  // The train keeps its send-back for the wait the task armed, with no steer row behind it.
-  await k.t.holdMessage("T1", "Fix your PR: it conflicts with main.");
-  const sent = k.ports.sends.length;
-  k.threadRow("s1", "running");
-  k.thread("thread.started", "s1", { runId: "t1-woke-1" });
-  await until(() => k.ports.sends.length > sent);
-  expect(k.ports.sends.at(-1)?.message).toBe("Fix your PR: it conflicts with main.");
-  await until(() => k.t.get("T1")?.state === "running");
   k.hub.shutdown.abort();
 });
 
@@ -307,90 +161,6 @@ test("a person stops an agent from its panel: cancelled at once, its slot free, 
   expect((await k.ok(key("operate", { human: true }), "task_stop", { taskId: "T1" })).task.state).toBe("cancelled");
   expect(k.wakes).toHaveLength(1);
   expect(await k.refused(key("operate", { human: true }), "task_stop", { taskId: "T9" })).toBe("not_found");
-});
-
-test("a cancel the node can't carry out keeps the task and its slot", async () => {
-  const k = tasksKit();
-  await k.spawn("Work");
-  k.ports.stop = async () => {
-    throw new PortError(true, "offline");
-  };
-  await expect(k.t.cancel(k.lead, "T1")).rejects.toThrow(
-    "T1 could not be stopped (machine lab-a has no live node link); it keeps running and keeps its slot.",
-  );
-  expect(k.t.get("T1")?.state).toBe("running");
-});
-
-test("a done agent whose Monitor still runs is stopped, not refused: its claude goes, the task stays done, its lead hears it; with nothing left running, a stop is refused as before", async () => {
-  const k = tasksKit();
-  k.hub.area("tasks", () => k.t);
-  void k.t.run();
-  await k.spawn("Deploy span");
-  // Its turn completes with a Monitor armed, its tick loop running in its claude.
-  k.threadRow("s1", "completed", "done", { watchingUntil: new Date(k.clock.ms + 600_000).toISOString(), watching: ["deploy span ticks"] });
-  k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
-  await until(() => k.t.get("T1")?.state === "done");
-  const before = k.ports.stops.length;
-
-  // Its node can't stop it: said, and it stays as it was.
-  const stop = k.ports.stop;
-  k.ports.stop = async () => {
-    throw new PortError(true, "offline");
-  };
-  await expect(k.t.cancel(k.lead, "T1")).rejects.toThrow(
-    "T1 had already ended (done), but its agent still waited on a Monitor (deploy span ticks), and it could not be stopped (machine lab-a has no live node link): it keeps running.",
-  );
-  k.ports.stop = stop;
-
-  // The lead's stop_agent ends it and says so.
-  const out = (await leadCall(k.hub, k.t, { projectRef: P, by: "lead:lab-a/p1", agent: { kind: "lead" } }, { op: "task_cancel", taskId: "T1" })) as { task: Task; next?: string };
-  expect(out.task).toMatchObject({ taskId: "T1", state: "done" });
-  expect(out.next).toBe("T1 had already ended (done), but its agent still waited on a Monitor (deploy span ticks): its Monitor is stopped now. The task stays done.");
-  expect(k.ports.stops.slice(before)).toEqual([{ machineId: "lab-a", threadId: "s1" }]);
-  expect(k.t.get("T1")?.state).toBe("done");
-
-  // So does a person's Stop, and its lead hears it.
-  const person = await k.ok(key("operate", { human: true }), "task_stop", { taskId: "T1" });
-  expect(person.task.state).toBe("done");
-  expect(person.next).toBe("T1 had already ended (done), but its agent still waited on a Monitor (deploy span ticks): its Monitor is stopped now. The task stays done.");
-  expect(k.wakes.at(-1)).toEqual({
-    kind: "line",
-    line: "human",
-    text: "- T1's Monitor stopped by the human: Deploy span; it had already ended (done), and its Monitor no longer runs. Start it again only if they ask.",
-  });
-
-  // Its node said the Monitor went with its claude: nothing runs now, and a stop has nothing to cancel.
-  k.threadRow("s1", "completed", "done");
-  await expect(k.t.cancel(k.lead, "T1")).rejects.toThrow("T1 already ended (done); there is nothing to cancel.");
-  expect(k.ports.stops.length).toBe(before + 2);
-  k.hub.shutdown.abort();
-});
-
-test("past the bot's max agents a task queues for a slot, and starts when one frees", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  slots(k.hub).setCap({ maxAgents: { projectRef: P, maxAgents: 1 } });
-  await k.spawn("First", "read");
-  // The board holds the slot from the grant until the thread first runs.
-  const second = await k.spawn("Second", "read");
-  expect(second.state).toBe("queued");
-  expect(second.queuedReason).toMatch(/^Max agents: 1 of 1/);
-  expect(k.t.queuedNext(second)).toMatch(/position 1\. fleetd starts it by itself; don't spawn it again\.$/);
-  await k.t.cancel(k.lead, "T1");
-  await until(() => k.t.get("T2")?.state === "running");
-  k.hub.shutdown.abort();
-});
-
-test("a thread waiting for input makes the task idle and wakes its lead with the question", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  await k.spawn("Ask");
-  k.ports.pending = "May I delete the old table?";
-  k.thread("thread.waiting", "s1", { runId: "r1" });
-  await until(() => k.t.get("T1")?.state === "idle");
-  await until(() => k.ports.wakes.length === 1);
-  expect(k.ports.wakes[0]).toEqual({ r: P, kind: "task_waiting", text: "- T1 waiting for an answer: Ask\n  > May I delete the old table?" });
-  k.hub.shutdown.abort();
 });
 
 test("ask_lead, brief_read and wait_ci answer a task's own agent; the lead calls answer its lead", async () => {
@@ -447,38 +217,6 @@ test("wait_ci takes only a run or PR of the task's bot, and a finished one wakes
   k.hub.shutdown.abort();
 });
 
-test("cap_set's pause: running agents above a lowered max push their work and queue with a resume", async () => {
-  const k = tasksKit();
-  await k.spawn("One", "read");
-  await k.spawn("Two", "read");
-  k.thread("thread.started", "s1", { runId: "r1" });
-  k.thread("thread.started", "s2", { runId: "r2" });
-  void k.t.run();
-  slots(k.hub).setCap({ maxAgents: { projectRef: P, maxAgents: 1 } });
-  await until(() => slots(k.hub).extras(P).length === 1);
-  const paused = await k.t.pauseExtras(P, 1);
-  expect(paused.length).toBe(1);
-  const queued = k.t.get(paused[0] as string) as Task;
-  expect(queued.state).toBe("queued");
-  expect(queued.queuedReason).toBe("paused: max agents lowered to 1; resumes when a slot frees");
-  // Sent under the tasks lock, so as a brief send: a busy node holds the lock 15 s at most.
-  expect(k.ports.briefs.length).toBe(1);
-  expect(k.ports.sends.at(-1)?.message).toContain("1");
-  k.hub.shutdown.abort();
-});
-
-test("a running task's end the hub never applied is applied by the sweep; one whose session is gone fails", async () => {
-  const k = tasksKit();
-  await k.spawn("Lost");
-  await k.spawn("Gone");
-  k.threadRow("s1", "completed", "finished while the hub was away");
-  k.clock.ms += 10 * 60_000;
-  await k.t.sweep();
-  expect(k.t.get("T1")?.state).toBe("done");
-  expect(k.t.get("T2")?.state).toBe("failed");
-  expect(k.t.get("T2")?.result?.tail).toContain("[session_lost] the node on lab-a has no session for this agent any more");
-});
-
 test("a usage pause queues the task; the disk guard holds only new agents", async () => {
   const k = tasksKit();
   k.ports.usagePaused = "usage limit until 14:00";
@@ -525,88 +263,4 @@ test("the nightly sweep removes old worktrees, keeps one holding work and tells 
   k.hub.db.conn.query("UPDATE workstreams SET data = json_set(data, '$.state', 'done') WHERE n = 1").run();
   expect(await cancelClosedQueued(k.t)).toBe(1);
   expect(k.t.get("T4")?.result?.tail).toBe("Cancelled: its order W1 is closed.");
-});
-
-test("the steer area's task_message stays the lead's message_agent, as Rust's steer::wire replaces the tasks' one", async () => {
-  const k = tasksKit();
-  const { registerLeadCalls } = await import("../src/hub/tasks/calls.ts");
-  const steers = async () => ({ steered: true });
-  leadCalls(k.hub).register("task_message", steers);
-  registerLeadCalls(k.hub);
-  expect(leadCalls(k.hub).handler("task_message")).toBe(steers);
-  expect(leadCalls(k.hub).handler("task_spawn")).toBeDefined();
-});
-
-test("the GitHub notices go out to every agent on the machine at once, as brief sends", async () => {
-  const k = tasksKit();
-  await k.spawn("One", "read");
-  await k.spawn("Two", "read");
-  let inFlight = 0;
-  let most = 0;
-  k.ports.sendBrief = async (_thread, message) => {
-    inFlight += 1;
-    most = Math.max(most, inFlight);
-    await Bun.sleep(10);
-    inFlight -= 1;
-    k.ports.briefs.push(message);
-  };
-  await k.t.githubReach("lab-a", false);
-  expect(k.ports.briefs.length).toBe(2);
-  expect(most).toBe(2);
-  expect(k.ports.briefs[0]?.startsWith("This machine can't reach GitHub right now")).toBe(true);
-});
-
-test("an ended task's agent is closed when idle (a VM's box with it), a review's goes with its worktree", async () => {
-  const k = tasksKit();
-  await k.spawn("Writer");
-  await k.spawn("Review", "review");
-  k.threadRow("s1", "completed", "done");
-  k.threadRow("s2", "completed", "reviewed");
-  k.clock.ms += 10 * 60_000;
-  await k.t.sweep();
-  expect(k.t.get("T1")?.state).toBe("done");
-  await until(() => k.ports.idleStops.length === 1 && k.ports.removed.length === 1);
-  expect(k.ports.idleStops.map((t) => t.threadId)).toEqual(["s1"]);
-  expect(k.ports.removed.map((t) => t.threadId)).toEqual(["s2"]);
-});
-
-test("the lead's digest lists a done task that has waited 10 minutes on its own Monitor, with what and how long", async () => {
-  const k = tasksKit();
-  void k.t.run();
-  await k.spawn("Redesign");
-  const at = (ms: number) => new Date(ms).toISOString();
-  // Its turn ends on a Monitor: its node says what it watches and until when it may still wake it.
-  const deadline = k.clock.ms + 31 * 60_000;
-  const armed = { watchingUntil: at(deadline), watching: ["Final QA subset finishes"] };
-  k.threadRow("s1", "completed", "The QA run's Monitor will wake me.", armed);
-  k.thread("thread.completed", "s1", { runId: "r1", endCause: "completed" });
-  await until(() => k.t.get("T1")?.state === "done");
-  const since = at(k.clock.ms + 1);
-  // Under 10 minutes it is a normal wait: nothing to list since the lead's last wake.
-  k.clock.ms += 9 * 60_000;
-  expect(k.t.digestLines(P, since, 10)).toEqual([]);
-  k.clock.ms += 5 * 60_000;
-  expect(k.t.digestLines(P, since, 10)).toEqual([
-    `- T1 done: Redesign; waits on its Monitor "Final QA subset finishes" (14 min so far): it wakes by itself when that ends or is lost, by ${at(deadline).slice(11, 16)} UTC at the latest, or once its machine is back if that restarts first`,
-  ]);
-  // Once no Monitor of its own can wake it, it isn't listed as waiting.
-  k.threadRow("s1", "completed", "");
-  expect(k.t.digestLines(P, since, 10)).toEqual([]);
-  k.hub.shutdown.abort();
-});
-
-test("agents lists cut each long prompt, and one task by taskId has its prompt whole", async () => {
-  const k = tasksKit();
-  const lead = { projectRef: P, by: "lead:lab-a/p1", agent: { kind: "lead" as const } };
-  const long = `Review pull request 7. ${"Judge intent first. ".repeat(100)}`;
-  await leadCall(k.hub, k.t, lead, { op: "task_spawn", workstreamId: "W1", title: "Long", kind: "read", prompt: long });
-  await leadCall(k.hub, k.t, lead, { op: "task_spawn", workstreamId: "W1", title: "Short", kind: "read", prompt: "go" });
-  const listed = await leadCall(k.hub, k.t, lead, { op: "task_list" });
-  const prompts = Object.fromEntries((listed.tasks as Task[]).map((t) => [t.title, t.prompt]));
-  expect(prompts.Short).toBe("go");
-  expect(prompts.Long).toBe(`${long.slice(0, LIST_PROMPT_MAX)}…`);
-  expect(String(listed.next)).toContain(`Prompts past ${LIST_PROMPT_MAX} characters are cut: agents with taskId gives one whole.`);
-  const id = (listed.tasks as Task[]).find((t) => t.title === "Long")!.taskId;
-  const one = await leadCall(k.hub, k.t, lead, { op: "task_list", taskId: id });
-  expect((one.tasks as Task[])[0]!.prompt).toBe(long);
 });

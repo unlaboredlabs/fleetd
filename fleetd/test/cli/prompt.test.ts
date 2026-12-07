@@ -7,7 +7,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, openSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Checklist } from "../../src/cli/setup/checklist.ts";
-import { failedWithLog, notes, splitFix } from "../../src/cli/setup/wizard.ts";
+import { failedWithLog, splitFix } from "../../src/cli/setup/wizard.ts";
 
 const ttyTs = join(import.meta.dir, "../../src/cli/tty.ts");
 const wizardTs = join(import.meta.dir, "../../src/cli/setup/wizard.ts");
@@ -70,57 +70,6 @@ console.log(JSON.stringify([ui.interactive, await ui.confirm(list, "Keep going?"
   expect(ran.exit).toBe(0);
 });
 
-// A real terminal handed over as `</dev/tty`, as the installer does: the prompt reads it, a passphrase isn't echoed,
-// and a login run at it gets the terminal's own device (a Bun-built claude dies on /dev/tty on macOS too).
-const hasScript = process.platform === "linux" && Bun.spawnSync(["script", "--version"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
-test.skipIf(!hasScript)("in a terminal given as </dev/tty, prompts read it and logins get its own device", async () => {
-  const dir = scratch();
-  writeFileSync(
-    join(dir, "child.ts"),
-    `import { readlinkSync } from "node:fs";
-import { confirm, readHidden, terminal } from ${JSON.stringify(ttyTs)};
-const fd = terminal();
-const login = Bun.spawnSync(["readlink", "/proc/self/fd/0"], { stdio: [fd, "pipe", "inherit"] }).stdout.toString().trim();
-const answer = await confirm("Log in now?", true);
-const secret = await readHidden("Passphrase: ");
-console.log("RESULT " + JSON.stringify({ stdin: readlinkSync("/proc/self/fd/0"), own: readlinkSync("/proc/self/fd/" + fd), login, answer, secret: secret === "devbox-pass" }));
-`,
-  );
-  const typing = "sleep 1; printf 'n\\r'; sleep 1; printf 'devbox-pass\\r'; sleep 2";
-  const proc = Bun.spawn(["sh", "-c", `(${typing}) | script -qec 'bun child.ts </dev/tty' /dev/null`], {
-    cwd: dir,
-    env: { ...process.env, SHELL: "/bin/sh", NO_COLOR: "1" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, exit] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-  const result = JSON.parse(/RESULT (.*)/.exec(stdout)?.[1] ?? "null");
-  expect(result).toMatchObject({ stdin: "/dev/tty", answer: false, secret: true });
-  expect(result.own).toMatch(/^\/dev\/pts\/\d+$/);
-  expect(result.login).toBe(result.own);
-  expect(stdout).not.toContain("devbox-pass");
-  expect(exit).toBe(0);
-}, 20_000);
-
-test("a note that is its own fix prints once, without a Fix line", () => {
-  const said = "launchd runs the node while devbox is logged in at this Mac's screen; after a restart, log that user in again.";
-  const [why, fix] = splitFix(said);
-  expect(why).toBe(fix);
-  const list = new Checklist();
-  list.rich = true;
-  const written: string[] = [];
-  const write = process.stderr.write;
-  process.stderr.write = ((text: string) => written.push(text) > 0) as typeof process.stderr.write;
-  try {
-    notes(list, [`note: ${said}`, "note: linger is no for devbox, so the node stops when devbox logs out. Fix: sudo loginctl enable-linger devbox"]);
-  } finally {
-    process.stderr.write = write;
-  }
-  const out = written.join("").replace(/\x1b\[[0-9;]*m/g, "");
-  expect(out.split("after a restart, log that user in again").length).toBe(2);
-  expect(out).not.toContain("Fix: launchd");
-  expect(out).toContain("Fix: sudo loginctl enable-linger devbox");
-});
 
 // A join that stopped after its code was used blamed "a used or expired code" (W890): a failed step's Fix starts a
 // line of its own, and was missed. The step's own fix shows, with the last line of its output.

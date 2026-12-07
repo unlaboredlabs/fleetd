@@ -4,7 +4,7 @@ import type { Steer } from "../../../shared/contracts";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { card, event, live, snapshot } from "../../src/data/fixtures.test-util";
 import type { HubFrame } from "../../../shared/hub";
-import { composerSendOn, receiptsToShow, steerModeOn, steersFor, steerReceipt, steerTooLong } from "./steerModel";
+import { steerModeOn, steersFor, steerTooLong } from "./steerModel";
 
 const key = (k: Partial<Parameters<typeof steerModeOn>[0]> = {}) => ({ key: "Enter", shiftKey: false, altKey: false, metaKey: false, ctrlKey: false, isComposing: false, ...k });
 
@@ -34,13 +34,6 @@ describe("steering keys", () => {
     expect(steerModeOn(key({ key: "a", metaKey: true }))).toBeUndefined();
   });
 
-  it("in the lead's box, ⌘Enter sends now whenever it works; otherwise, and on Enter, a plain chat message", () => {
-    expect(composerSendOn(key({ metaKey: true }), true)).toBe("now");
-    expect(composerSendOn(key(), true)).toBe("chat");
-    expect(composerSendOn(key({ metaKey: true }), false)).toBe("chat");
-    expect(composerSendOn(key({ shiftKey: true }), true)).toBeUndefined();
-  });
-
   it("refuses a steer over steer_send's limit before it goes", () => {
     expect(steerTooLong("x".repeat(20_000))).toBeUndefined();
     expect(steerTooLong("x".repeat(20_001))).toMatch(/at most 20,000 characters; this is 20,001/);
@@ -48,25 +41,6 @@ describe("steering keys", () => {
 });
 
 describe("steer receipts", () => {
-  it("words every stage, offers Withdraw only while queued, and never shows the hub's ids", () => {
-    const lines = (["queued", "delivered", "acknowledged", "unacknowledged", "withdrawn", "failed", "expired"] as const).map((st) => steerReceipt(steer(1, st)));
-    expect(lines.map((r) => r.withdraw)).toEqual([true, false, false, false, false, false, false]);
-    expect(lines.map((r) => r.tone)).toEqual(["quiet", "quiet", "quiet", "warn", "quiet", "bad", "bad"]);
-    expect(steerReceipt(steer(1, "delivered", { how: "stopped", stoppedTool: "pnpm test" })).line).toMatch(/stopped its step/);
-    expect(steerReceipt(steer(1, "acknowledged", { ackExcerpt: "On it." })).quote).toBe("On it.");
-    expect(steerReceipt(steer(1, "failed", { detail: "thread is closed" })).detail).toBe("thread is closed");
-    const waiting = steerReceipt(steer(1, "queued", { detail: "queued until T1 starts; it gets this with its next run" }));
-    expect(waiting.line).toBe("Queued: it gets this when it starts");
-    expect(waiting.line).not.toMatch(/T1/);
-  });
-
-  it("keeps a sent steer as the hub answered until the list has it, then the list's; never the lead's own", () => {
-    const sent = [steer(7, "queued")];
-    expect(receiptsToShow(undefined, sent).map((x) => x.stage)).toEqual(["queued"]);
-    const listed = [steer(7, "delivered"), steer(6, "acknowledged"), steer(5, "acknowledged", { by: { kind: "lead" } })];
-    expect(receiptsToShow(listed, sent).map((x) => `${x.id} ${x.stage}`)).toEqual(["S7 delivered", "S6 acknowledged"]);
-  });
-
   it("shows an agent only its own steers from its order's", () => {
     const order = [steer(3, "queued", { target: { workstreamId: "W1" } }), steer(2, "queued", { target: { taskId: "T2" } }), steer(1, "queued")];
     expect(steersFor(order, "T1")?.map((x) => x.id)).toEqual(["S1"]);

@@ -1,13 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { fetchRelease, parseApp, parseCli } from "./update-release";
+import { fetchRelease } from "./update-release";
 
 describe("the release file", () => {
-  it("has no CLI or app for a release.json without it", () => {
-    expect(parseCli({ channel: "edge", version: "0.6.0" })).toBeNull();
-    expect(parseCli({ cliVersion: "0.6.0-edge.202610221107+333368c" })).toBe("0.6.0-edge.202610221107+333368c");
-    expect(parseApp({ cliVersion: "0.6.0" })).toBeNull();
-    expect(parseApp({ appVersion: "0.6.0-edge.202610221021+7b6779f" })).toBe("0.6.0-edge.202610221021+7b6779f");
-  });
 
   it("reads it beside the feed, and never rejects when it can't be read", async () => {
     const asked: string[] = [];

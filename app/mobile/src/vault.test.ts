@@ -17,7 +17,7 @@ vi.mock("expo-secure-store", () => ({
 }));
 vi.mock("expo-crypto", () => ({ getRandomBytes: (n: number) => new Uint8Array(randomBytes(n)) }));
 
-const { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, loadPushDevice, loadPushKeys, pairWith, pushKeys, saveAccount, saveHubs, saveMuted, savePushDevice } = await import("./vault");
+const { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, loadPushDevice, loadPushKeys, pairWith, pushKeys, saveAccount, saveHubs, savePushDevice } = await import("./vault");
 const { toBase64 } = await import("./seal");
 
 beforeEach(() => {
@@ -36,13 +36,6 @@ describe("the hub's key", () => {
     expect((await loadPaired())?.key).toBe("fleetd_a");
     expect(access.get("/fleetd.hub")).toBe(0);
     expect(store.get("/fleetd.hub")).toContain("fleetd_a");
-  });
-
-  it("is read with no write once it has moved, as a keychain write held up every launch", async () => {
-    await pairWith({ hub: "http://devbox:4790", key: "fleetd_a", hubName: "devbox" });
-    access.clear();
-    expect(await loadPaired()).toEqual({ hub: "http://devbox:4790", key: "fleetd_a", hubName: "devbox" });
-    expect(access.has("/fleetd.hub")).toBe(false);
   });
 });
 
@@ -64,15 +57,6 @@ describe("the notification key pair", () => {
     await Promise.all([forgetPaired(), forgetPush()]);
     expect(await loadPushKeys()).toBeNull();
     expect(await loadPaired()).toBeNull();
-  });
-});
-
-describe("the muted chats", () => {
-  it("are a JSON array beside the notification key, where the extension reads them", async () => {
-    await saveMuted(["devbox/ada", "devbox/shop"]);
-    expect(store.get("fleetd.push/fleetd.muted-chats")).toBe('["devbox/ada","devbox/shop"]');
-    await saveMuted([]);
-    expect(store.get("fleetd.push/fleetd.muted-chats")).toBe("[]");
   });
 });
 

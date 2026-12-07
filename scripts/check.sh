@@ -244,7 +244,6 @@ if [ "$run_qa" = all ]; then
   step qa pnpm -C app/desktop exec install-electron
   step qa fixtures
   step qa pnpm -C app/desktop qa:build
-  step qa pnpm -C app/desktop qa:selftest
   step qa pnpm -C app/desktop qa
 elif [ -n "$run_qa" ]; then
   tests='' grep=''

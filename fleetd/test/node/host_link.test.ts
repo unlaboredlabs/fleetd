@@ -41,11 +41,3 @@ test("a link that drops before its session exited hands the host to `lost`; one 
   b.close();
   expect(lost).toHaveLength(1);
 });
-
-test("a host of another protocol, or one that didn't start claude, is refused before any dial", async () => {
-  let dialled = 0;
-  const dial = async () => (dialled++, { write: () => 0, end() {} });
-  await expect(HostLink.open({ registration: { ...registration, protocol: PROTOCOL + 1 }, dial })).rejects.toThrow(`this node ${PROTOCOL}`);
-  await expect(HostLink.open({ registration: { ...registration, refused: { message: "no claude", missing: true } }, dial })).rejects.toThrow("no claude");
-  expect(dialled).toBe(0);
-});

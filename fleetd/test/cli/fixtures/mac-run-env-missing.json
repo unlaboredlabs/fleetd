@@ -1,5 +1,0 @@
-{
-  "code": 64,
-  "stdout": "",
-  "stderr": "mac: --env NOPE_NOT_SET: NOPE_NOT_SET isn't set here\nmac: see mac --help\n"
-}

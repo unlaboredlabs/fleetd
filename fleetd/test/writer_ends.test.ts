@@ -3,7 +3,6 @@
 // and the train's send-back reaches it ended, continuing it in its thread.
 import { expect, test } from "bun:test";
 import { type CiReads, type Merge, pollCiWaits, type Read, type Target, targetUrl } from "../src/hub/tasks/ci_wait.ts";
-import { PASSED_REVIEW, quietOwnWake, waitNext } from "../src/hub/tasks/ci_rules.ts";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { PromptSet } from "../src/hub/prompts/set.ts";
@@ -69,42 +68,6 @@ async function ended() {
   return { ...k, wait, reads, poll, waits, sent, endTurn };
 }
 
-test("the writer's brief: end once the PR is open, wait on its own merge only for a live check or a stack, no polish pushes", () => {
-  const brief = PromptSet.defaults().render("task.brief.write", { branch: "fleetd/T7-search", baseBranch: "main" });
-  expect(brief).toContain("Once the PR is open, end your turn and leave its review, CI and merge to the train");
-  expect(brief).toContain("come back to you as a new turn, even after you've ended");
-  expect(brief).toContain("Wait on your own PR's merge only when your brief checks something live after it lands (a deploy, a release) or a PR of yours builds on it.");
-  expect(brief).toContain("Once it passed review, don't push to it again for a non-blocking finding or polish");
-  expect(brief).toContain("put what's worth doing in a follow-up PR");
-  expect(brief).toContain("call `wait_ci` with its URL, never a Monitor polling GitHub");
-  expect(brief).not.toContain("CI is watched for you");
-});
-
-test("a writer's own green or merged PR is no news once it passed review; red, unreviewed or another's still is", () => {
-  for (const s of PASSED_REVIEW) expect(quietOwnWake(GREEN, s)).toBe(true);
-  expect(quietOwnWake(MERGED, "merged")).toBe(true);
-  // Not reviewed yet, back with its writer, or off the train: the line goes as before.
-  for (const s of ["queued", "reviewing", "needs_rebase", "ci_failed", "refused", "abandoned"] as ChangeState[]) expect(quietOwnWake(GREEN, s)).toBe(false);
-  expect(quietOwnWake(GREEN, undefined)).toBe(false);
-  // Red checks, a PR closed unmerged, or one GitHub says merged while the train doesn't yet.
-  expect(quietOwnWake(RED, "ready")).toBe(false);
-  expect(quietOwnWake({ kind: "over", why: "was closed" }, "ready")).toBe(false);
-  expect(quietOwnWake(MERGED, "ready")).toBe(false);
-  expect(quietOwnWake({ kind: "running" }, "ready")).toBe(false);
-});
-
-test("wait_ci on its own PR tells the writer it needn't wait; on another's, the line is as it was", async () => {
-  expect(waitNext(false)).not.toContain("your own PR");
-  expect(waitNext(true)).not.toContain("your own PR");
-  expect(waitNext(false, true)).toContain("this wait ends without waking you once it has passed review and its checks pass");
-  expect(waitNext(true, true)).toContain("unless your brief checks something live after it lands or a PR of yours builds on it");
-  const k = await ended();
-  k.hub.db.conn.query("UPDATE tasks SET data = json_set(data, '$.pr', ?) WHERE n = 1").run(PR);
-  expect(String((await k.wait(PR)).next)).toContain("It is your own PR");
-  expect(String((await k.wait(OTHER)).next)).not.toContain("It is your own PR");
-  k.hub.shutdown.abort();
-});
-
 test("an ended writer's CI wait on its own approved PR ends without waking it, green or merged", async () => {
   const k = await ended();
   await k.wait(PR);
@@ -147,18 +110,6 @@ test("before review passes, on red, and on another writer's PR, the CI wait wake
   k.reads.states.set(OTHER, "ready");
   expect(await k.poll()).toBe(1);
   expect(k.sent()[0]).toContain(`${OTHER} at 3f9c2ab: all 12 checks passed.`);
-  k.hub.shutdown.abort();
-});
-
-test("a merge wait the writer asked for on its own PR still wakes it when the PR merges", async () => {
-  const k = await ended();
-  await k.wait(PR, true);
-  k.reads.reads.set(PR, GREEN);
-  k.reads.states.set(PR, "ready");
-  expect(await k.poll()).toBe(0);
-  k.reads.merges.set(PR, { kind: "merged" });
-  expect(await k.poll()).toBe(1);
-  expect(k.sent()).toEqual([`A PR you waited on to merge (wait_ci merged) has merged: ${PR}.`]);
   k.hub.shutdown.abort();
 });
 

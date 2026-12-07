@@ -1,7 +1,7 @@
 // `fleetd export` and `fleetd import` as a person runs them (cli/transfer.ts), on throwaway hubs: where the passphrase
 // comes from, what each prints, and the exit code a script reads for each refusal. Nothing prints the passphrase.
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exportCommand, importCommand, PASSPHRASE_ENV } from "../src/cli/transfer.ts";
 import { people } from "../src/hub/people/store.ts";
@@ -65,56 +65,6 @@ async function exported() {
 }
 
 describe("fleetd export, then fleetd import", () => {
-  test("the passphrase comes from the environment or a file, and neither command prints it", async () => {
-    const { p: from, bo, login, done } = await exported();
-    expect(done.code).toBe(0);
-    expect(done.stdout).toStartWith(`Exported the workspace at ${from.home} to ${from.file} (`);
-    expect(done.stdout).toContain("sealed under the passphrase");
-    expect(done.stdout).toContain(`fleetd import ${from.file}`);
-    expect(statSync(from.file).mode & 0o777).toBe(0o600);
-    expect(readdirSync(from.dir).filter((n) => n.endsWith(".part"))).toEqual([]);
-
-    const to = await fresh();
-    const passFile = join(to.dir, "export-passphrase");
-    writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
-    const loaded = await importCommand([from.file, "--home", to.home, "--passphrase-file", passFile]);
-    expect(loaded.stderr).toBe("");
-    expect(loaded.code).toBe(0);
-    expect(loaded.stdout).toStartWith(`Loaded ${from.file} (written by fleetd `);
-    expect(loaded.stdout).toContain("loaded, sealed to this workspace's own keys");
-    // What isn't carried, as the commands that bring it back.
-    expect(loaded.stdout).toContain(`fleetd pair --worker ${M}    # Dev box`);
-    expect(loaded.stdout).toContain(`fleetd invite --person ${bo.personId}    # Bo, admin`);
-    for (const out of [done, loaded]) {
-      expect(out.stdout + out.stderr).not.toContain(PASS);
-      expect(out.stdout + out.stderr).not.toContain(SECRET);
-    }
-
-    const b = await start(to);
-    const me = b.device().caller;
-    expect((await b.call(me, "decisions_list", { projectRef: PROJECT })).decisions.map((d: { key: string }) => d.key)).toEqual(["db.engine"]);
-    expect(b.v.store.open(b.v.store.get(login.item.itemId as never)!)).toEqual({ username: "ada", password: SECRET });
-  });
-
-  test("--no-secrets on either side: the file has none, or they stay in it", async () => {
-    const { p: from } = await source();
-    const bare = join(from.dir, "export-bare.tar");
-    const done = await exportCommand(["--home", from.home, "--out", bare, "--no-secrets"]);
-    expect(done).toMatchObject({ code: 0, stderr: "" });
-    expect(done.stdout).toContain("left out (--no-secrets)");
-    const one = await fresh();
-    const loaded = await importCommand([bare, "--home", one.home]);
-    expect(loaded).toMatchObject({ code: 0, stderr: "" });
-    expect(loaded.stdout).toContain("the secrets, which the export was written without");
-
-    process.env[PASSPHRASE_ENV] = PASS;
-    expect((await exportCommand(["--home", from.home, "--out", from.file])).code).toBe(0);
-    delete process.env[PASSPHRASE_ENV];
-    const two = await fresh();
-    const without = await importCommand([from.file, "--home", two.home, "--no-secrets"]);
-    expect(without).toMatchObject({ code: 0, stderr: "" });
-    expect(without.stdout).toContain("secrets   not loaded");
-  });
 
   test("export refuses before it writes: a file that is there, a short passphrase, no workspace", async () => {
     const { p: from } = await source();

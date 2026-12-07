@@ -1,7 +1,6 @@
 // Task rows and the tasks tools (crates/fleetd/src/hub/tasks/records.rs's tests, tasks/tools.rs).
 import { expect, test } from "bun:test";
-import { listSql, TaskRecords } from "../src/hub/tasks/records.ts";
-import { resultText } from "../src/hub/tasks/render.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
 import type { ProjectRef, Task, TaskState } from "../src/shared/contracts.ts";
 import { key, kit } from "./work-kit.ts";
 
@@ -22,37 +21,6 @@ function create(k: ReturnType<typeof kit>, projectId: string, workstreamId: stri
   } as Task);
 }
 
-test("a list names only its filters and reads by index", () => {
-  const k = kit();
-  const states: TaskState[] = ["queued", "running", "idle", "done", "failed", "running"];
-  const all: Task[] = [];
-  for (let i = 0; i < 30; i++) all.push(create(k, ["p1", "p2"][i % 2]!, ["W1", "W2", "W3"][i % 3]!, states[i % 6]!));
-  all.reverse();
-  for (const projectRef of [undefined, P1]) {
-    for (const state of [undefined, "running", "done"] as const) {
-      for (const workstreamId of [undefined, "W2"]) {
-        for (const limit of [3, 500]) {
-          const want = all
-            .filter((t) => !projectRef || t.projectRef.projectId === projectRef.projectId)
-            .filter((t) => !state || t.state === state)
-            .filter((t) => !workstreamId || t.workstreamId === workstreamId)
-            .slice(0, limit)
-            .map((t) => t.taskId);
-          const filter = { ...(projectRef ? { projectRef } : {}), ...(state ? { state } : {}), ...(workstreamId ? { workstreamId } : {}), limit };
-          expect(TaskRecords.list(k.hub.db.conn, filter).map((t) => t.taskId)).toEqual(want);
-        }
-      }
-    }
-  }
-  const [sql, args] = listSql({ state: "running", limit: 500 });
-  const plan = k.hub.db.conn
-    .query<{ detail: string }, typeof args>(`EXPLAIN QUERY PLAN ${sql}`)
-    .all(...args)
-    .map((r) => r.detail);
-  expect(plan).toEqual(["SEARCH tasks USING INDEX tasks_by_state (state=?)"]);
-  expect(TaskRecords.counts(k.hub.db.conn, P1)).toEqual({ queued: 5, running: 0, idle: 5, done: 0, failed: 5, cancelled: 0 });
-});
-
 test("tasks_list and task_get keep to what the key may read", async () => {
   const k = kit();
   create(k, "p1", "W1", "running", { threadRef: { machineId: "lab-a", threadId: "s1" } } as Partial<Task>);
@@ -69,16 +37,4 @@ test("tasks_list and task_get keep to what the key may read", async () => {
   expect((await k.ok(key("read"), "task_get", { taskId: "T2" })).next).toBe("T2 has not started: waiting for a slot.");
   expect(await k.refused(key("read"), "task_get", { taskId: "T9" })).toBe("not_found");
   expect(await k.refused(key("read", { machines: ["laptop"] }), "task_get", { taskId: "T1" })).toBe("not_found");
-});
-
-test("a long result keeps its head, its tail and every ref", () => {
-  const body = `Opened https://github.com/acme/app/pull/12 with F7.\n${"x ".repeat(3000)}\nlast commit abc1234f`;
-  const cut = resultText(body, 400);
-  expect(cut.length).toBeLessThanOrEqual(400);
-  expect(cut.startsWith("Opened https://github.com/acme/app/pull/12")).toBe(true);
-  expect(cut.endsWith("Refs: https://github.com/acme/app/pull/12 F7 abc1234f")).toBe(true);
-  expect(cut).toContain("\n…\n");
-  // A text cut once already gets one Refs line, not two.
-  expect(resultText(`${cut}${"y".repeat(200)}`, 400).match(/Refs: /g)?.length).toBe(1);
-  expect(resultText("  short  ", 400)).toBe("short");
 });

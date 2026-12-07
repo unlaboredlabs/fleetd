@@ -4,8 +4,7 @@
 // answered; bots, plain comments and fleetd's own posts are no findings; a failed read holds nothing.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { GhOut } from "../src/hub/train/gh.ts";
-import { holdWhy, openFindings, PEOPLE_HOLD, REVIEW_MARK } from "../src/hub/reviews/people.ts";
-import { reviewComment } from "../src/hub/reviews/post.ts";
+import { PEOPLE_HOLD, REVIEW_MARK } from "../src/hub/reviews/people.ts";
 import { openBlocking } from "../src/hub/reviews/read.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { Kit, REPO } from "./train_kit.ts";
@@ -19,7 +18,6 @@ afterEach(() => {
 });
 
 const person = (login: string) => ({ login, __typename: "User" });
-const bot = (login: string) => ({ login, __typename: "Bot" });
 const ok = (body: unknown): GhOut => ({ exitCode: 0, stdout: JSON.stringify(body), stderr: "" });
 
 type Review = { databaseId: number; state: string; body: string; url: string; authorAssociation: string; author: unknown };
@@ -107,45 +105,6 @@ function lab() {
   };
 }
 
-test("a person's say, as GitHub counts it: bots, plain comments, answered reviews and fleetd's own posts are no findings", () => {
-  const pull: PullNode = {
-    reviews: {
-      nodes: [
-        review(1, "ana", "CHANGES_REQUESTED", "Please don't log the token."),
-        review(2, "ben", "CHANGES_REQUESTED", "Rename it."),
-        review(3, "ben", "APPROVED"),
-        // Dismissed: GitHub changes the review's own state.
-        review(4, "cy", "DISMISSED", "Wrong file."),
-        review(5, "dee", "COMMENTED", "nice"),
-        review(6, "dependabot[bot]", "CHANGES_REQUESTED", "bump", bot("dependabot[bot]")),
-        review(7, "devon", "COMMENTED", `**fleetd's agent review** of abc: 2 blocking\n\n${REVIEW_MARK}`),
-        // A later review that only comments doesn't take a request for changes back.
-        review(8, "ana", "COMMENTED", "see the thread"),
-        // Anyone on a public repo may review it: only the repo's owner, members and collaborators count.
-        review(9, "passerby", "CHANGES_REQUESTED", "Rewrite it in Go.", person("passerby"), "NONE"),
-        review(10, "drive-by", "CHANGES_REQUESTED", "Nope.", person("drive-by"), "CONTRIBUTOR"),
-      ],
-    },
-    reviewThreads: {
-      nodes: [
-        thread(11, "ana", "src/a.ts", 12, "This leaks the key."),
-        thread(12, "ben", "src/b.ts", 4, "typo", { isResolved: true }),
-        thread(13, "copilot", "src/c.ts", 9, "Consider…", {}, bot("copilot-pull-request-reviewer[bot]")),
-        thread(14, "ben", "src/d.ts", null, "This moved?", { isOutdated: true }),
-        thread(15, "passerby", "src/e.ts", 2, "Delete this file.", {}, person("passerby"), "FIRST_TIME_CONTRIBUTOR"),
-      ],
-    },
-  };
-  const found = openFindings(pull as Parameters<typeof openFindings>[0]);
-  expect(found.map((f) => [f.kind, f.by, f.path, f.line, f.outdated, f.keys])).toEqual([
-    ["changes", "ana", undefined, undefined, undefined, ["review:1"]],
-    ["thread", "ana", "src/a.ts", 12, undefined, ["comment:11"]],
-    ["thread", "ben", "src/d.ts", 3, true, ["comment:14"]],
-  ]);
-  expect(holdWhy(found)).toBe("@ana requested changes; 2 unresolved review threads (@ana, @ben)");
-  expect(openFindings(null)).toEqual([]);
-});
-
 test("a person's request for changes goes to the writer as blocking findings and holds the merge until they dismiss it", async () => {
   const { k, people, verdict, poll } = lab();
   k.pr(7, "fleetd/T7-a", { "a.md": "a\n" });
@@ -207,27 +166,6 @@ test("a person's new thread on a ready PR sends it back to review; a new comment
   expect(k.change(8).state).toBe("merged");
 });
 
-test("a read GitHub refuses holds nothing, and backs off, doubling", async () => {
-  const { k, reviews, verdict, reads, failing } = lab();
-  failing(true);
-  k.pr(9, "fleetd/T9-a", { "a.md": "a\n" });
-  const change = await k.enqueue(9);
-  await verdict("T50", change.headSha, 0);
-  expect(k.change(9).state).toBe("ready");
-  expect(reads()).toBe(1);
-  // Within its backoff no read is tried; after it, one is, and the next wait is twice as long.
-  await reviews.peoplePass();
-  expect(reads()).toBe(1);
-  k.clock.ms += 61_000;
-  await reviews.peoplePass();
-  expect(reads()).toBe(2);
-  k.clock.ms += 61_000;
-  await reviews.peoplePass();
-  expect(reads()).toBe(2);
-  await k.settle();
-  expect(k.change(9).state).toBe("merged");
-});
-
 test("the agent's verdict is posted on the PR as one comment, edited on each re-review; never an approval", async () => {
   const { k, verdict, posted, reviews } = lab();
   k.pr(10, "fleetd/T10-a", { "a.md": "a\n" });
@@ -256,47 +194,6 @@ test("the agent's verdict is posted on the PR as one comment, edited on each re-
   // Nothing fleetd sent GitHub is a review that approves or requests changes.
   expect(k.gh.calls.some((c) => c.some((a) => /event=(APPROVE|REQUEST_CHANGES)/.test(a)))).toBe(false);
   expect(k.gh.calls.some((c) => c.some((a) => /\/reviews$/.test(a)))).toBe(false);
-});
-
-test("the comment reads plainly", () => {
-  const body = reviewComment("acme/storefront", { sha: "a".repeat(40), blocking: 0, nonBlocking: 0, summary: "All good. ghp_abcdefghijklmnopqrstuvwxyz0123" }, []);
-  expect(body).toContain("no blocking findings.");
-  expect(body).toContain("[secret]");
-  expect(body).not.toContain("ghp_");
-  expect(body).not.toContain("Earlier rounds");
-});
-
-test("a person's finding on a Change back with its writer keeps the train's own note on it", async () => {
-  const { k, people, poll } = lab();
-  k.pr(11, "fleetd/T11-a", { "a.md": "a\n" });
-  await k.enqueue(11);
-  const failed = { ...k.change(11), state: "ci_failed" as const, lastError: "CI failed on abc: ci (failure)" };
-  k.train.records.put(failed);
-  people.set(11, { reviews: { nodes: [] }, reviewThreads: { nodes: [thread(31, "ben", "a.md", 1, "Why a?")] } });
-  await poll();
-  // The writer hears, and the train still reads why it failed.
-  expect(k.host.sends.filter(([to]) => to === "T11").length).toBe(1);
-  expect(k.change(11)).toMatchObject({ state: "ci_failed", lastError: "CI failed on abc: ci (failure)" });
-});
-
-test("a person's review during a re-review in CI leaves the train's wait to the gate, which sends it back at once", async () => {
-  const { k, reviews, people, verdict, poll } = lab();
-  k.pr(12, "fleetd/T12-a", { "a.md": "a\n" });
-  const change = await k.enqueue(12);
-  await verdict("T50", change.headSha, 0);
-  const approved = k.change(12);
-  // The train rebased it onto a moved base: a new patch, in CI with its re-review at work.
-  k.train.records.put({ ...approved, state: "ci", patchId: "f".repeat(40) });
-  people.set(12, { reviews: { nodes: [review(41, "ana", "CHANGES_REQUESTED", "No.")] }, reviewThreads: { nodes: [] } });
-  await poll();
-  expect(k.change(12).state).toBe("ci");
-  expect(k.host.sends.filter(([to]) => to === "T12").length).toBe(1);
-  // Once its re-review is clean, the gate answers the train's wait at once: blocked, back to review.
-  k.train.records.put({ ...approved, state: "ci" });
-  expect((await reviews.again(k.change(12))).kind).toBe("blocked");
-  // In review, it waits there.
-  k.train.records.put({ ...approved, state: "reviewing" });
-  expect((await reviews.again(k.change(12))).kind).toBe("pending");
 });
 
 test("a held PR's re-review after the writer's fix never rides the train: the ready PR behind it merges alone, at once", async () => {

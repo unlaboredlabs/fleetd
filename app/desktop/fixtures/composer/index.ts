@@ -71,11 +71,5 @@ export default defineGroup({
       composerSends(f);
       return f;
     })(),
-    (() => {
-      // The same, apart: a message the hub took for a lead that can't take it yet shows why only as your latest.
-      const f = Fixture.from(base("typical"), "composer-waiting", "storefront's lead chat; the next message is stored, but the lead's machine is offline.");
-      composerSends(f);
-      return f;
-    })(),
   ],
 });

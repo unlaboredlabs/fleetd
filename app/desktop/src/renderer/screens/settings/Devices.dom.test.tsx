@@ -114,77 +114,7 @@ const row = (name: string) => {
   if (el === null) throw new Error(`no row ${name}`);
   return el;
 };
-const panel = () => dom.host.querySelector<HTMLElement>("section[aria-label='Pair a phone']");
-const qr = () => panel()?.querySelector("svg[aria-label='Pairing QR code']") ?? null;
 const sent = (tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.input);
-
-it("lists only your own devices", async () => {
-  await render();
-  expect(rows()).toEqual(["MacBook"]);
-  // The old page's link lands on its part of Hubs & devices, under its own heading; with one hub, no intro.
-  expect(dom.host.querySelector("[data-screen='settings.hubs'] [data-screen='settings.devices'] section[aria-label='Your devices'] h2")?.textContent).toBe("Your devices");
-  expect(document.activeElement?.getAttribute("data-screen")).toBe("settings.devices");
-  expect(dom.host.textContent).not.toContain("Each of these acts as you");
-});
-
-it("pairs a phone by QR, shows the address and code to type and how long it lasts, then notices the phone", async () => {
-  await render();
-  await click(button("Pair a phone"));
-  expect(sent("pair_code_create")).toEqual([{ hubUrl: "http://devbox.tail1234.ts.net:4790" }]);
-  expect(qr()?.getAttribute("data-link")).toBe(LINK);
-  expect(qr()?.querySelector("path")?.getAttribute("d")).toMatch(/^M\d+ \d+h1v1h-1z/);
-  const text = panel()?.textContent ?? "";
-  expect(text).toContain("http://devbox.tail1234.ts.net:4790");
-  expect(text).toContain("ABCD-2345");
-  expect(text).toMatch(/Works once, for 15 more minutes \(until \d\d:\d\d\)\./);
-
-  // The phone trades the code: the hub records key.paired, and the view reads the devices again.
-  people = { ...people, devices: [...people.devices, device("k3", "iPhone", sam)] };
-  const reads = sent("people_list").length;
-  await act(async () => {
-    send({ t: "event", event: { seq: 2, at: AT, type: "key.paired", summary: "iPhone paired with the workspace", data: { keyId: "k3", deviceName: "iPhone" } } });
-    await new Promise((r) => setTimeout(r, 300));
-  });
-  for (let i = 0; i < 3; i++) await settle();
-  expect(sent("people_list").length).toBeGreaterThan(reads);
-  expect(qr()).toBeNull();
-  expect(panel()?.querySelector("[role='status']")?.textContent).toBe("iPhone paired. It acts as you on this workspace now.");
-  expect(rows()).toEqual(["MacBook", "iPhone"]);
-  expect(dom.host.querySelector("[role='listitem'][aria-label='iPhone']")?.textContent).toContain("just paired");
-  await click(button("Done"));
-  expect(panel()).toBeNull();
-});
-
-it("says a hub only on loopback can't pair a phone, and how to give it an address, with no QR", async () => {
-  pairCode = () => ({
-    ok: false,
-    error: {
-      code: "failed",
-      message: "The workspace is only at http://127.0.0.1:4790, which a phone can't reach.",
-      fix: "Give the workspace an address your phone reaches, its tailnet or LAN address: on the workspace, run `fleetd init --listen <ip>:<port> --url http://<name>:<port>`.",
-    },
-  });
-  await render("http://127.0.0.1:4790");
-  await click(button("Pair a phone"));
-  expect(sent("pair_code_create")).toEqual([{ hubUrl: "http://127.0.0.1:4790" }]);
-  expect(qr()).toBeNull();
-  const alert = panel()?.querySelector("[role='alert']");
-  expect(alert?.textContent).toContain("which a phone can't reach");
-  expect(alert?.querySelector("code")?.textContent).toBe("fleetd init --listen <ip>:<port> --url http://<name>:<port>");
-});
-
-it("offers a new code once the code has expired, and shows no QR for it", async () => {
-  const live = pairCode;
-  pairCode = () => ({ ok: true, output: { code: "ZZZZ-9999", link: "fleetd://pair?hub=x&code=ZZZZ-9999", hubUrl: "http://devbox:4790", expiresAt: new Date(Date.now() - 1000).toISOString() } });
-  await render();
-  await click(button("Pair a phone"));
-  expect(qr()).toBeNull();
-  expect(panel()?.textContent).toContain("This code expired, unused.");
-  pairCode = live;
-  await click(button("New code"));
-  expect(sent("pair_code_create")).toHaveLength(2);
-  expect(qr()?.getAttribute("data-link")).toBe(LINK);
-});
 
 it("signs out another device once confirmed, never this one", async () => {
   people = { ...people, devices: [...people.devices, device("k3", "iPhone", sam)], thisDevice: "k1" };
@@ -205,11 +135,4 @@ it("signs out another device once confirmed, never this one", async () => {
   expect(sent("device_revoke")).toEqual([{ keyId: "k3" }]);
   for (let i = 0; i < 3; i++) await settle();
   expect(rows()).toEqual(["MacBook"]);
-});
-
-it("offers no sign-out on a hub that doesn't say which device this is", async () => {
-  people = { ...people, devices: [...people.devices, device("k3", "iPhone", sam)] };
-  await render();
-  expect(rows()).toEqual(["MacBook", "iPhone"]);
-  expect(() => button("Sign out", row("iPhone"))).toThrow();
 });

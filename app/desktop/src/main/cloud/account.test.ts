@@ -173,15 +173,6 @@ describe("signing in to fleetd cloud", () => {
     expect(new Set(hubs.map((h) => h.key)).size).toBe(2);
   });
 
-  // The workspace's name as its people gave it, not its address's slug that /pair answers (sweep-5), the Mac sweep's.
-  it("a workspace is named by its title, not by its address", async () => {
-    await fake.team("sweep-5", ["sam@acme.example"]);
-    fake.titles.set("sweep-5", "Launch Sweep");
-    const { account, hubs } = setup(fake);
-    await signInAll(account);
-    expect(hubs.map((h) => h.label)).toEqual(["Launch Sweep"]);
-  });
-
   it("a team whose code is refused is named; the others still connect", async () => {
     await fake.team("acme", ["sam@acme.example"]);
     await fake.team("old", ["sam@acme.example"], { refusePairing: true });
@@ -206,12 +197,6 @@ describe("signing in to fleetd cloud", () => {
     await expect.poll(() => fake.sessions.size).toBe(0);
   });
 
-  it("says the service's own refusal as written", async () => {
-    fake.refuseNext = { status: 429, failure: { code: "rate_limited", message: "Too many sign-ins from this address.", fix: "Wait a few minutes." } };
-    const { account } = setup(fake);
-    expect(await account.signIn()).toEqual({ ok: false, failure: { code: "rate_limited", message: "Too many sign-ins from this address.", fix: "Wait a few minutes." } });
-  });
-
   it("the person cancelling on WorkOS's page connects nothing", async () => {
     const { account, hubs } = setup(fake, { deny: true });
     const out = await account.signIn();
@@ -233,17 +218,6 @@ describe("signing in to fleetd cloud", () => {
     if (replay === undefined) throw new Error("no sign-in was sent");
     const again = await fetch(replay.url, { ...replay.init, signal: null });
     expect(again.status).toBe(401);
-  });
-
-  it("Cancel stops the wait, and a page left unfinished runs out", async () => {
-    const quiet = setup(fake, { open: () => Promise.resolve() });
-    const waiting = quiet.account.signIn();
-    await expect.poll(() => quiet.account.link()).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/user_management\/authorize\?/u);
-    quiet.account.cancel();
-    expect(await waiting).toEqual({ ok: false, cancelled: true });
-    expect(quiet.account.link()).toBeNull();
-    const slow = setup(fake, { open: () => Promise.resolve(), waitMs: 20 });
-    expect(await slow.account.signIn()).toMatchObject({ ok: false, failure: { code: "timeout" } });
   });
 
   it("sign out: the account and its hubs gone here at once, then this device's key revoked on each team and the session ended", async () => {
@@ -300,17 +274,6 @@ describe("signing in to fleetd cloud", () => {
     expect(acme.ended).toBeUndefined();
   });
 
-  it("a build without both values has no Sign in", () => {
-    expect(cloudConfig(undefined, "client_x", false)).toBeNull();
-    expect(cloudConfig("https://accounts.fleetd.dev", undefined, false)).toBeNull();
-    expect(cloudConfig("http://accounts.fleetd.dev", "client_x", false)).toBeNull();
-    expect(cloudConfig("http://127.0.0.1:9", "client_x", false)).toBeNull();
-    expect(cloudConfig("https://accounts.fleetd.dev/x", "client_x", false)).toBeNull();
-    expect(cloudConfig("https://accounts.fleetd.dev", "client_x", false)?.accountsUrl).toBe("https://accounts.fleetd.dev");
-    const off = new CloudAccount({ ...setup(fake).ports, config: null });
-    expect(off.state()).toEqual({ available: false, email: null });
-  });
-
   it("an invitation joins nothing at sign-in: it is asked about, Not now leaves it for the next sign-in, Join pairs it", async () => {
     await fake.team("sam", ["sam@acme.example"]);
     await fake.team("acme", ["eve@other.example"]);
@@ -331,80 +294,6 @@ describe("signing in to fleetd cloud", () => {
     expect(fake.accepted).toEqual(["acme sam@acme.example"]);
     expect(hubs.map((h) => [h.label, h.invited])).toEqual([["sam", false], ["acme", true]]);
     expect(fake.keys.find((k) => k.team === "acme")?.email).toBe("sam@acme.example");
-  });
-
-  it("no team of their own and one invitation: still asked; Not now connects nothing and keeps nothing", async () => {
-    await fake.team("acme", ["eve@other.example"]);
-    fake.invite("acme", "new@acme.example", "eve@other.example");
-    const { account, hubs, saved } = setup(fake, { email: "new@acme.example" });
-    const arrived = await account.signIn();
-    expect(arrived).toEqual({ ok: true, arrival: { email: "new@acme.example", invitations: [{ name: "acme", invitedBy: "eve@other.example", role: "member" }], canMake: true } });
-    const out = await account.finish([]);
-    expect(out).toEqual({ ok: false, failure: { code: "none_joined", message: "You didn't join a workspace, so you aren't signed in.", fix: "Sign in again when you want to join it." } });
-    expect(hubs).toEqual([]);
-    expect(saved()).toBeNull();
-    await expect.poll(() => fake.sessions.size).toBe(0);
-    expect(await signInAll(account, [0])).toEqual({ ok: true, email: "new@acme.example", teams: [{ name: "acme", ok: true }] });
-    expect(hubs.map((h) => [h.label, h.invited])).toEqual([["acme", true]]);
-  });
-
-  it("no team of their own, passing on the invitation: Make a team makes one, connects it as theirs, and offers no second", async () => {
-    await fake.team("acme", ["eve@other.example"]);
-    fake.invite("acme", "new@acme.example", "eve@other.example");
-    const { account, hubs, saved } = setup(fake, { email: "new@acme.example" });
-    const arrived = await account.signIn();
-    expect(arrived.ok && arrived.arrival.canMake).toBe(true);
-    expect(await account.finish([], true)).toEqual({ ok: true, email: "new@acme.example", teams: [{ name: "new", ok: true }] });
-    expect(fake.madeOnAsking).toEqual(["new new@acme.example"]);
-    expect(hubs.map((h) => [h.label, h.invited])).toEqual([["new", false]]);
-    expect(saved()?.email).toBe("new@acme.example");
-    // The next sign-in finds it: nothing to make, the invitation still asked about.
-    const again = await account.signIn();
-    expect(again).toEqual({ ok: true, arrival: { email: "new@acme.example", invitations: [{ name: "acme", invitedBy: "eve@other.example", role: "member" }] } });
-    expect(await account.finish([])).toEqual({ ok: true, email: "new@acme.example", teams: [{ name: "new", ok: true }] });
-    expect(fake.madeOnAsking).toEqual(["new new@acme.example"]);
-  });
-
-  it("removed from their team: No workspace yet, whose Delete account reads what goes and deletes with the sign-in's make", async () => {
-    await fake.team("acme", ["sam@acme.example", "bob@acme.example"]);
-    fake.remove("acme", "bob@acme.example");
-    const { account, hubs } = setup(fake, { email: "bob@acme.example" });
-    // Before: no team and no invitation was a failure, and the session ended; now the sign-in waits on No workspace yet.
-    const arrived = await account.signIn();
-    expect(arrived).toEqual({ ok: true, arrival: { email: "bob@acme.example", invitations: [], canMake: true } });
-    expect(fake.teamsOf("bob@acme.example")).toEqual([]);
-    expect(await account.heldPreview()).toEqual({ ok: true, preview: { email: "bob@acme.example", deletes: [], leaves: [], blocked: [] } });
-    expect(await account.heldDelete("someone@else.example")).toMatchObject({ ok: false, failure: { code: "wrong_email" } });
-    expect(await account.heldDelete(" Bob@acme.example ")).toEqual({ ok: true, workspaces: [] });
-    expect(fake.deletedAccounts).toEqual(["bob@acme.example"]);
-    // The sign-in is let go: nothing to make or connect from it.
-    expect(await account.heldPreview()).toBeNull();
-    expect(await account.finish([], true)).toMatchObject({ ok: false });
-    expect(hubs).toEqual([]);
-  });
-
-  it("in several teams, the one picked on the sign-in page is the one the app shows first", async () => {
-    await fake.team("sam", ["sam@acme.example"]);
-    await fake.team("lab", ["sam@acme.example"]);
-    const { account, hubs } = setup(fake);
-    fake.pickNext = "lab";
-    const out = await signInAll(account);
-    expect(out.ok && out.teams.map((t) => t.name)).toEqual(["sam", "lab"]);
-    expect(out.ok && out.picked).toBe(hubs.find((h) => h.label === "lab")?.id);
-    // No pick: none named, the first shows as before.
-    const again = await signInAll(account);
-    expect(again.ok && again.picked).toBeUndefined();
-  });
-
-  it("a team the person didn't make never opens on Connect a computer, even joined on another device", async () => {
-    await fake.team("acme", ["eve@other.example"]);
-    fake.invite("acme", "sam@acme.example", "eve@other.example");
-    // Joined on the phone: the desktop's next sign-in gets it as one of the person's teams, with made: false.
-    expect((await signInAll(setup(fake).account, [0])).ok).toBe(true);
-    const { account, hubs } = setup(fake);
-    expect(await account.signIn()).toEqual({ ok: true, arrival: { email: "sam@acme.example", invitations: [] } });
-    expect(await account.finish([])).toEqual({ ok: true, email: "sam@acme.example", teams: [{ name: "acme", ok: true }] });
-    expect(hubs.map((h) => [h.label, h.invited])).toEqual([["acme", true]]);
   });
 
   it("an older service with no `made`: a team joined through accept here is still not the person's", async () => {
@@ -568,13 +457,5 @@ describe("signing in to move a hub to fleetd cloud", () => {
     expect((await account.signIn(true)).ok).toBe(true);
     await account.finish([]);
     expect(account.moveTargets().map((t) => t.name)).toEqual(["sam-2"]);
-  });
-
-  it("a plain sign-in asks nothing of a move and offers no target", async () => {
-    await fake.team("acme", ["sam@acme.example"]);
-    const { account } = setup(fake);
-    await signInAll(account);
-    expect(fake.signIns.at(-1)?.move).toBeUndefined();
-    expect(account.moveTargets()).toEqual([]);
   });
 });

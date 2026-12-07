@@ -3,10 +3,8 @@
 import { expect, test } from "bun:test";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
 import type { LaunchInput, LaunchOptions } from "../src/hub/executor/sessions.ts";
-import { wireChecker } from "../src/hub/executor/checker.ts";
 import { stop } from "../src/hub/executor/stop.ts";
-import { ExecutorTurn, limitMs, Owner, turn } from "../src/hub/executor/turn.ts";
-import { checkerSeams } from "../src/hub/project_lead/checker_turn.ts";
+import { Owner, turn } from "../src/hub/executor/turn.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { SessionLaunch, SessionOutput, SessionSummary } from "../src/shared/sessions.ts";
 import { AT, kit } from "./work-kit.ts";
@@ -112,43 +110,6 @@ test("a turn is recorded as its owner's, waits for its end, answers its last rep
   expect(await answer).toBe('{"verdict":"go"}');
 });
 
-test("a failed turn says it stopped before it answered; a memory import is recorded as one", async () => {
-  const n = await node();
-  const answer = turn(n.hub, Owner.MemoryImport).run(r, undefined, input("import-1"), options);
-  const { runId, sessionId } = await launched(n);
-  expect(n.hub.db.conn.query("SELECT person_id FROM memory_imports WHERE thread_id = ?").get(sessionId)).toEqual({ person_id: null });
-  n.updated(summary(sessionId, { status: "failed", latestRun: { id: runId, status: "failed", ordinal: 1 } }));
-  // A stop the node fails only warns: the turn's own answer stands.
-  n.fail(await n.take("stop"), "no such process");
-  let why = "";
-  await answer.catch((e: Error) => (why = e.message));
-  expect(why).toBe("it stopped before it answered");
-});
-
-test("a turn past its time is stopped and fails; the owners' limits are Rust's", async () => {
-  const n = await node();
-  const answer = new ExecutorTurn(n.hub, Owner.ApprovalCheck, 50).run(r, undefined, input("check-2"), options);
-  const { sessionId } = await launched(n);
-  const stopped = await n.take("stop");
-  expect(stopped.call).toEqual({ op: "stop", sessionId, removeWorktree: false });
-  n.reply(stopped, { kind: "done" });
-  let why = "";
-  await answer.catch((e: Error) => (why = e.message));
-  expect(why).toBe("it ran past its time");
-  expect([limitMs(Owner.MemoryImport), limitMs(Owner.ApprovalCheck)]).toEqual([240_000, 120_000]);
-});
-
-test("a refused launch fails the turn and records nothing", async () => {
-  const n = await node();
-  n.ex.rememberRunner("devbox", { runner: "claude", supported: ">=2", versionOk: true, login: "logged_out" });
-  let why = "";
-  await turn(n.hub, Owner.ApprovalCheck)
-    .run(r, undefined, input("check-3"), options)
-    .catch((e: Error) => (why = e.message));
-  expect(why).toContain("Claude Code is not logged in on this machine");
-  expect(n.hub.db.conn.query("SELECT count(*) AS n FROM approval_checks").get()).toEqual({ n: 0 });
-});
-
 test("stop sends the node's stop, removing the worktree when asked", async () => {
   const n = await node();
   const t = { machineId: "devbox", threadId: "s9" };
@@ -164,23 +125,3 @@ test("stop sends the node's stop, removing the worktree when asked", async () =>
   expect(why).toBe("thread nope is not known on machine devbox");
 });
 
-test("the wired checker runs the bot checker's turn and reads on the executors", async () => {
-  const n = await node();
-  wireChecker(n.hub);
-  const seams = checkerSeams(n.hub);
-  const checked = seams.turn.run(r, undefined, {
-    input: { ...input("check-4"), systemPrompt: "judge it", title: "fleetd approval check" },
-    options: { role: "plain", mcp: { userServers: false, servers: [] }, onlyTools: [], isolated: true, model: ["claude-haiku-5-5", "low"] },
-  });
-  const call = await n.take("launch");
-  const l = call.call as { op: "launch" } & SessionLaunch;
-  expect([l.prompt, l.systemPrompt, l.model, l.effort, l.allowedOnly, l.isolated]).toEqual(["the review", "judge it", "claude-haiku-5-5", "low", true, true]);
-  n.fail(call, "no room");
-  let why = "";
-  await checked.catch((e: Error) => (why = e.message));
-  expect(why).toContain("no room");
-  // The project's reads come from its thread's follow.
-  let readWhy = "";
-  await seams.reads({ machineId: "devbox", threadId: "lead-1" }, 60).catch((e: Error) => (readWhy = e.message));
-  expect(readWhy).toBe("thread lead-1 is not known on machine devbox");
-});

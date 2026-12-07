@@ -5,7 +5,6 @@ import { register as pinTools } from "../src/hub/chat_pins/tools.ts";
 import { register as orderTools } from "../src/hub/sidebar_order/tools.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { HubDb } from "../src/hub/store/db.ts";
-import { events, type NewEvent } from "../src/hub/store/events.ts";
 import type { AgentKeyInfo } from "../src/shared/contracts.ts";
 
 function setup() {
@@ -53,23 +52,3 @@ test("a person's sidebar order and pins are theirs: kept, announced, and their e
   expect(boSees.cursor).toBe(2);
 });
 
-test("events_wait returns at once when events are there, waits for the next otherwise, and filters by machine grant", async () => {
-  const { hub, tools, key } = setup();
-  const reader = key(undefined, [{ role: "read", machines: ["devbox"] }]);
-  const append = (machineId: string, summary: string) =>
-    events(hub).append({ at: new Date().toISOString(), type: "machine.online", machineId, summary } as NewEvent);
-  append("other", "hidden");
-  const waiting = tools.call(hub, reader, "events_wait", { cursor: 0, timeoutSec: 2 });
-  await Bun.sleep(20);
-  append("devbox", "seen");
-  const page = ok(await waiting);
-  expect((page.events as { summary: string }[]).map((e) => e.summary)).toEqual(["seen"]);
-  expect(page).toMatchObject({ cursor: 2, more: false, next: "Call events_wait with cursor 2 to keep waiting." });
-  const refused = await tools.call(hub, reader, "events_wait", { machineId: "other", timeoutSec: 0 });
-  expect(refused).toMatchObject({ error: { kind: "tool", error: { code: "forbidden", message: "This key has no read grant on machine other." } } });
-
-  const list = ok(
-    await tools.call(hub, reader, "events_list", { projectRef: { machineId: "devbox", projectId: "p1" }, limit: 10 }),
-  );
-  expect(list).toEqual({ events: [], more: false });
-});

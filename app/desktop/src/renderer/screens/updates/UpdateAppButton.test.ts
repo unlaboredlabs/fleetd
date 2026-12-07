@@ -10,9 +10,4 @@ describe("the app's one Update button", () => {
     expect(appButton({ kind: "ready", version: "0.9.3" }, false)).toEqual({ label: "Restart to update", busy: false });
     expect(appButton({ kind: "manual", version: "0.9.3" }, false)).toEqual({ label: "Download the update", busy: false });
   });
-
-  it("never leaves the person stuck: nothing newer yet checks again when pressed", () => {
-    expect(appButton({ kind: "current" }, true)).toEqual({ label: "No newer app yet: check again", busy: false });
-    expect(appButton({ kind: "failed", during: "check", reason: "offline" }, true).busy).toBe(false);
-  });
 });

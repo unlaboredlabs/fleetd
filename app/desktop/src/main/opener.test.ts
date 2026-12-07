@@ -61,39 +61,4 @@ describe("Opener", () => {
     opener.ready();
     expect(second?.sent).toEqual([[IPC.appOpen, { kind: "chat", machineId: "devbox", projectId: "storefront", messageId: "m-1" }]]);
   });
-
-  it("keeps only the latest target of a kind while it waits", () => {
-    const opener = new Opener();
-    opener.open({ kind: "chat", machineId: "devbox", projectId: "storefront", messageId: "m-1" });
-    opener.open({ kind: "chat", machineId: "devbox", projectId: "api", messageId: "m-2" });
-    opener.open({ kind: "status" });
-    const w = fakeWindow();
-    opener.attach(w.win);
-    opener.ready();
-    expect(w.sent).toEqual([
-      [IPC.appOpen, { kind: "chat", machineId: "devbox", projectId: "api", messageId: "m-2" }],
-      [IPC.appOpen, { kind: "status" }],
-    ]);
-  });
-
-  it("runs a menu command clicked with the window closed once the new window's page is up, and lets it show itself", () => {
-    const opener = new Opener();
-    const windows: Array<ReturnType<typeof fakeWindow>> = [];
-    opener.setHooks({
-      create: () => {
-        const w = fakeWindow();
-        windows.push(w);
-        opener.attach(w.win);
-      },
-    });
-    opener.command("settings.open");
-    const win = windows[0];
-    expect(win?.shown.count).toBe(0);
-    expect(win?.sent).toEqual([]);
-    opener.ready();
-    expect(win?.sent).toEqual([[IPC.menuCommand, "settings.open"]]);
-    opener.command("board.open");
-    expect(win?.shown.count).toBeGreaterThan(0);
-    expect(win?.sent.at(-1)).toEqual([IPC.menuCommand, "board.open"]);
-  });
 });

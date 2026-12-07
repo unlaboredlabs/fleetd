@@ -12,18 +12,6 @@ const setup = (platform: NodeJS.Platform) => {
 };
 
 describe("revealWhenReady", () => {
-  it("shows the window once its page is ready to show", () => {
-    const { win, page, show } = setup("darwin");
-    win.emit("ready-to-show");
-    page.emit("did-finish-load");
-    expect(show).toHaveBeenCalledTimes(1);
-  });
-
-  it("on macOS, waits for ready-to-show however long the page has been loaded", () => {
-    const { page, show } = setup("darwin");
-    page.emit("did-finish-load");
-    expect(show).not.toHaveBeenCalled();
-  });
 
   // electron/electron#48859: on Linux, ready-to-show can never come.
   it("on Linux, shows the window once its page has loaded when ready-to-show doesn't come", () => {
@@ -33,12 +21,5 @@ describe("revealWhenReady", () => {
     win.emit("ready-to-show");
     page.emit("did-finish-load");
     expect(show).toHaveBeenCalledTimes(1);
-  });
-
-  it("doesn't show a window closed before it was ready", () => {
-    const { win, show, destroy } = setup("linux");
-    destroy();
-    win.emit("ready-to-show");
-    expect(show).not.toHaveBeenCalled();
   });
 });

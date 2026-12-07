@@ -55,25 +55,6 @@ async function open(target: RemoveTarget) {
 const dialog = () => document.querySelector("[role='dialog']");
 const button = (label: string) => [...(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent === label);
 
-it("a bot on a removed machine is only forgotten in fleetd", async () => {
-  await open({
-    machineId: "worker",
-    projectId: "fleetd",
-    title: "fleetd",
-    path: "/home/dev/src/fleetd",
-    deleting: { unsaved: [{ path: "/home/dev/.fleetd/node/worktrees/fleetd/t1" }] },
-  });
-  expect(dialog()?.textContent).toContain("Forget fleetd?");
-  expect(dialog()?.textContent).toContain("worker is no longer in this workspace, so no machine holds its files");
-  expect(dialog()?.textContent).not.toContain("uncommitted");
-  expect(dialog()?.querySelector("input")).toBeNull();
-  await act(async () => {
-    button("Forget bot")?.click();
-    await new Promise((done) => setTimeout(done, 0));
-  });
-  expect(calls.filter((c) => c.tool === "project_remove").map((c) => c.input)).toEqual([{ machineId: "worker", projectId: "fleetd" }]);
-});
-
 it("a bot on a machine the hub has is deleted, saying everything that goes and asking for its name", async () => {
   await open({ machineId: "devbox", projectId: "storefront", title: "storefront", path: "/srv/storefront" });
   expect(dialog()?.textContent).toContain("Delete storefront?");

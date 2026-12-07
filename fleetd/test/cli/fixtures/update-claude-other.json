@@ -1,5 +1,0 @@
-{
-  "code": 0,
-  "stdout": "Claude Code is installed another way: install 2.1.332 the same way, or with `curl -fsSL https://claude.ai/install.sh | bash -s 2.1.332` (it runs 2.1.200)\n",
-  "stderr": ""
-}

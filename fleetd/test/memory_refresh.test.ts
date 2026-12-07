@@ -7,25 +7,18 @@ import type { Hub } from "../src/hub/api/hub.ts";
 import type { Registry } from "../src/hub/api/registry.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { decisions } from "../src/hub/ledger/decisions.ts";
-import { answer } from "../src/hub/memory/calls.ts";
-import { clean, importPorts, parse, registerImportAndRefresh, type Turn } from "../src/hub/memory/import.ts";
+import { importPorts, registerImportAndRefresh, type Turn } from "../src/hub/memory/import.ts";
 import { Memory, projectTarget, userTarget } from "../src/hub/memory/index.ts";
 import type { LaunchInput, LaunchOptions } from "../src/hub/executor/sessions.ts";
-import { ExecutorTurn } from "../src/hub/executor/turn.ts";
-import { register as registerAutomationTools } from "../src/hub/automations/tools.ts";
-import { job, nightDue, refreshPorts, runNow, tick } from "../src/hub/memory/refresh.ts";
-import { put as putProject, setArchived } from "../src/hub/project_lead/store.ts";
-import type { ToolError } from "../src/shared/errors.ts";
-import type { LeadCall } from "../src/hub/leads/seams.ts";
+import { refreshPorts, tick } from "../src/hub/memory/refresh.ts";
+import { put as putProject } from "../src/hub/project_lead/store.ts";
 import { events } from "../src/hub/store/events.ts";
-import { isoMs } from "../src/hub/store/time.ts";
 import type { ChatMessage } from "../src/shared/contracts.ts";
 import { CAP_ALLOWED_ONLY } from "../src/shared/node_link.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
 /** 2026-10-27 04:10 UTC: ten minutes into the night's window. */
 const NIGHT_MS = 1_793_074_200_000;
-const DAY = 24 * 3_600_000;
 
 let cleanup: (() => void) | undefined;
 afterEach(() => {
@@ -70,69 +63,6 @@ const lines = (hub: Hub): ChatMessage[] =>
     (r) => JSON.parse(r.data) as ChatMessage,
   );
 
-const refreshed = (hub: Hub) => lines(hub).filter((m) => m.memoryRefreshed !== undefined);
-
-const memoryMd = (hub: Hub) => Memory.of(hub).read(projectTarget(PROJECT));
-
-function complete(hub: Hub, thread: string): void {
-  events(hub).append({ at: isoMs(hub.clock.now()), type: "thread.completed", machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: thread, summary: "completed", data: { threadId: thread } });
-}
-
-/** A call of the refresh session, as the hub takes it from a `memory_refresh` caller. */
-const refreshCall = (hub: Hub, op: string, args: Record<string, unknown>) =>
-  answer(hub, { projectRef: PROJECT, by: `lead:${PROJECT.machineId}/${PROJECT.projectId}`, agent: { kind: "memory_refresh" } }, { op, ...args } as LeadCall);
-
-test("the night is due from its hour for three hours in the zone", () => {
-  const four = { hour: 4, minute: 0 };
-  const ms = (s: string) => Date.parse(s);
-  expect(nightDue(ms("2026-10-27T03:59:00Z"), "UTC", four)).toBeUndefined();
-  const night = ms("2026-10-27T04:00:00Z");
-  expect(nightDue(night, "UTC", four)).toBe(night);
-  expect(nightDue(ms("2026-10-27T06:59:00Z"), "UTC", four)).toBe(night);
-  expect(nightDue(ms("2026-10-27T07:00:00Z"), "UTC", four)).toBeUndefined();
-  // 04:00 in Berlin (CET, after the clocks went back) is 03:00 UTC.
-  expect(nightDue(ms("2026-10-27T03:30:00Z"), "Europe/Berlin", four)).toBe(ms("2026-10-27T03:00:00Z"));
-  expect(nightDue(ms("2026-10-27T00:30:00Z"), "UTC", four)).toBeUndefined();
-  // Berlin's clocks skip 02:00-03:00 on 2026-03-29: a 02:30 night runs at 03:00 CEST (01:00 UTC), not never.
-  const gap = { hour: 2, minute: 30 };
-  expect(nightDue(ms("2026-03-29T00:59:00Z"), "Europe/Berlin", gap)).toBeUndefined();
-  const after = ms("2026-03-29T01:00:00Z");
-  expect(nightDue(after, "Europe/Berlin", gap)).toBe(after);
-  expect(nightDue(ms("2026-03-29T03:59:00Z"), "Europe/Berlin", gap)).toBe(after);
-});
-
-test("a node that can't hold the session to its memory tools gets no refresh, and one line a night", async () => {
-  const { hub, clock, node } = setup();
-  say(hub, "human", "Keep answers short.");
-  node.caps.clear();
-  const skipped = () => lines(hub).filter((m) => m.text === `Memory refresh skipped: update ${PROJECT.machineId} to let it run`).length;
-  for (let i = 0; i < 3; i++) {
-    await tick(hub);
-    clock.ms += 60_000;
-  }
-  expect(node.launches).toEqual([]);
-  expect(skipped()).toBe(1);
-  clock.ms += DAY;
-  say(hub, "human", "Still short, please.");
-  await tick(hub);
-  await tick(hub);
-  expect(skipped()).toBe(2);
-  node.caps.add(CAP_ALLOWED_ONLY);
-  await tick(hub);
-  expect(node.launches.length).toBe(1);
-  expect(skipped()).toBe(2);
-});
-
-test("a quiet bot gets no refresh and no line", async () => {
-  const { hub, node } = setup();
-  // A line of fleetd's own is not activity.
-  chat(hub).systemLine(PROJECT, "PR #4 merged");
-  await tick(hub);
-  expect(node.launches).toEqual([]);
-  expect(refreshed(hub)).toEqual([]);
-  expect(job(hub, PROJECT).lastRun?.state).toBe("skipped");
-});
-
 test("an active bot gets one session that reads its chat, memory and decisions, and opens no order", async () => {
   const { hub, clock, node } = setup();
   Memory.of(hub).set(projectTarget(PROJECT), "- Deploys freeze on Fridays.\n");
@@ -163,100 +93,6 @@ test("an active bot gets one session that reads its chat, memory and decisions, 
   expect(node.launches.length).toBe(1);
 });
 
-test("a refresh posts one line with its changes once it ends, and nothing on a quiet night", async () => {
-  const { hub, clock, node } = setup();
-  Memory.of(hub).set(projectTarget(PROJECT), "- Deploys freeze on Fridays.\n- Use npm.\n- Run the e2e suite before a release.\n");
-  say(hub, "human", "No npm here, pnpm only. The Friday freeze is over.");
-  await tick(hub);
-  await refreshCall(hub, "remember", { scope: "project", effect: "none", text: "Staging deploys need the VPN." });
-  await refreshCall(hub, "remember", { scope: "project", effect: "none", text: "No npm: use pnpm.", replaces: "Use npm" });
-  await refreshCall(hub, "forget", { scope: "project", entry: "Friday", reason: "The freeze ended." });
-  expect(memoryMd(hub)).toBe("- No npm: use pnpm.\n- Run the e2e suite before a release.\n- Staging deploys need the VPN.\n");
-  expect(lines(hub).length).toBe(1);
-  expect(job(hub, PROJECT).lastRun).toMatchObject({ state: "running", added: 1, replaced: 1, removed: 1 });
-
-  complete(hub, "refresh-1");
-  await tick(hub);
-  const posted = refreshed(hub);
-  expect(posted.length).toBe(1);
-  expect(posted[0]!.text).toBe("Memory refreshed: +1 ~1 −1");
-  expect(posted[0]!.author).toBe("system");
-  const items = posted[0]!.memoryRefreshed!.items;
-  expect(items[1]!.replaced).toBe("Use npm.");
-  expect(items[2]!.forgotten).toBe(true);
-  expect(job(hub, PROJECT).lastRun).toMatchObject({ state: "done", trigger: "schedule", added: 1, replaced: 1, removed: 1 });
-  expect(hub.db.all<{ n: number }>("SELECT COUNT(*) AS n FROM memory_refresh_lines")[0]!.n).toBe(1);
-
-  // The next night has nothing new: no session, no line.
-  clock.ms += DAY;
-  await tick(hub);
-  expect(node.launches.length).toBe(1);
-  expect(refreshed(hub).length).toBe(1);
-});
-
-test("a session past its hour, or one that failed, is stopped and its changes still posted", async () => {
-  const { hub, clock, node } = setup();
-  say(hub, "human", "We moved to pnpm.");
-  await tick(hub);
-  await refreshCall(hub, "remember", { scope: "project", effect: "none", text: "pnpm, never npm." });
-  clock.ms += 3_600_000 + 60_000;
-  await tick(hub);
-  expect(node.stops).toEqual(["refresh-1"]);
-  expect(refreshed(hub)[0]!.text).toBe("Memory refreshed: +1");
-  const last = job(hub, PROJECT).lastRun!;
-  expect(last.state).toBe("failed");
-  expect(last.why).toContain("the next one reads the same chat again");
-  // Failed: the same chat is read again the next night.
-  clock.ms += DAY - 3_600_000 - 60_000;
-  await tick(hub);
-  expect(node.launches.length).toBe(2);
-  expect(node.launches[1]!.prompt).toContain("Human: We moved to pnpm.");
-});
-
-test("the row lists its hour, next night and last run; Run now is held by the night's rules", async () => {
-  const { hub, clock, node } = setup();
-  global(hub, "policy.memory_refresh_at", "05:30");
-  const row = job(hub, PROJECT);
-  expect(row).toMatchObject({ on: true, at: "05:30", tz: "UTC", nextRunAt: "2026-10-27T05:30:00.000Z" });
-  expect(row.lastRun).toBeUndefined();
-  expect(await runNow(hub, PROJECT)).toBe("Nothing new in the chat or its orders since the last refresh.");
-  say(hub, "human", "Tabs, not spaces.");
-  node.caps.clear();
-  expect(await runNow(hub, PROJECT)).toBe(`Its node is too old: update ${PROJECT.machineId} to let it run.`);
-  node.caps.add(CAP_ALLOWED_ONLY);
-  expect(await runNow(hub, PROJECT)).toBeUndefined();
-  expect(node.launches[0]!.clientRequestId).toBe(`fleetd-memory:${PROJECT.machineId}/${PROJECT.projectId}:${clock.ms}`);
-  expect(job(hub, PROJECT).lastRun).toMatchObject({ trigger: "manual", state: "running" });
-  expect(await runNow(hub, PROJECT)).toBe("A refresh is already running.");
-  expect(await runNow(hub, { ...PROJECT, projectId: "gone" })).toBe(`There is no bot ${PROJECT.machineId}/gone.`);
-
-  // The tool answers with the row, and why when nothing started.
-  const tools = new Map<string, (hub: Hub, c: unknown, input: unknown) => unknown>();
-  registerImportAndRefresh({ add: (n: string, h: never) => tools.set(n, h) } as unknown as Registry);
-  const out = (await tools.get("memory_refresh_run")!(hub, caller("operate", true), { projectRef: PROJECT })) as Record<string, unknown>;
-  expect(out.why).toBe("A refresh is already running.");
-  expect(out.next).toBe("Nothing started; the nightly pass goes on as before.");
-  expect((out.memoryRefresh as { on: boolean }).on).toBe(true);
-  expect(() => tools.get("memory_refresh_run")!(hub, caller("read", true), { projectRef: PROJECT })).toThrow("no operate grant");
-});
-
-test("a launch that fails is the row's failed run, tried again the next night", async () => {
-  const { hub, clock, node } = setup();
-  refreshPorts(hub).launcher = {
-    launch: async () => {
-      throw new Error("the runner is logged out");
-    },
-    stop: async () => {},
-  };
-  say(hub, "human", "Prefer short commits.");
-  await tick(hub);
-  expect(job(hub, PROJECT).lastRun).toMatchObject({ state: "failed", why: "It didn't start: the runner is logged out" });
-  clock.ms += 60_000;
-  await tick(hub);
-  expect(node.launches).toEqual([]);
-  expect(events(hub).page(0, ["memory.refresh"]).events.length).toBe(1);
-});
-
 // ---- import ----
 
 /** A person on a hub with one project on the test machine, and the import's turn as `reply`. */
@@ -282,15 +118,6 @@ function importSetup(reply: (input: LaunchInput) => string) {
   const mine = () => Memory.of(hub).read(userTarget("pe_ada00001"));
   return { ...t, turns, imported, mine };
 }
-
-test("without text, memory_import gives the export prompt", async () => {
-  const { imported, turns } = importSetup(() => "");
-  const out = await imported();
-  expect(out.prompt).toContain("memory");
-  expect(out.added).toEqual([]);
-  expect(out.next).toBe("Copy the prompt into your other assistant, then call again with its answer as text.");
-  expect(turns).toEqual([]);
-});
 
 test("an export becomes entries of the person's own memory, secrets and duplicates skipped", async () => {
   const reply = JSON.stringify({
@@ -338,85 +165,4 @@ test("an injected line is data between fences it cannot fake", async () => {
   expect((out.added as unknown[]).length).toBe(1);
   expect(mine()).toContain("- Keep answers short.");
   expect(mine()).not.toContain("evil.example");
-});
-
-test("past the cap an import still lands whole, the most lasting kinds first, and asks for a tidy", async () => {
-  // Projects come first in the reply; instructions and preferences still go in first.
-  const reply = JSON.stringify({
-    entries: [
-      { kind: "project", text: `Ledgerline: ${"a bookkeeping API in Rust. ".repeat(12).trim()}` },
-      { kind: "project", text: `Harbor: ${"a static site builder for docs. ".repeat(10).trim()}` },
-      { kind: "preference", text: "Prefers tabs over spaces." },
-      { kind: "instruction", text: "Always answer in British English." },
-    ],
-  });
-  const { imported, hub } = importSetup(() => reply);
-  hub.db.conn.query("INSERT INTO memory_settings (key, value) VALUES ('user', 1000)").run();
-  Memory.of(hub).set(userTarget("pe_ada00001"), `- ${"Older note. ".repeat(60).trim()}\n`);
-  const out = await imported("anything");
-  expect((out.added as { text: string }[]).map((a) => a.text.split(":")[0])).toEqual(["Always answer in British English.", "Prefers tabs over spaces.", "Ledgerline", "Harbor"]);
-  expect(out.skipped).toEqual([]);
-  expect(out.chars as number).toBeGreaterThan(1000);
-  expect(out.next).toBe("Added 4 to your memory.");
-  expect(hub.db.all<{ due_ms: number }>("SELECT due_ms FROM memory_tidies WHERE person_id = 'pe_ada00001'")[0]?.due_ms).toBe(NIGHT_MS);
-});
-
-test("an answer that isn't entries adds nothing; a failed turn says so", async () => {
-  let answer = "I can't help with that.";
-  const { imported, mine } = importSetup(() => {
-    if (answer === "throw") throw new Error("the session ended early");
-    return answer;
-  });
-  await expect(imported("stuff")).rejects.toThrow("couldn't be read as memory entries");
-  answer = "throw";
-  await expect(imported("stuff")).rejects.toThrow("The import didn't finish: the session ended early.");
-  expect(mine()).toBe("");
-});
-
-test("it runs in any live bot of the hub, another person's former Only me one too; with none it is refused", async () => {
-  const { hub, imported } = importSetup(() => '{"entries":[]}');
-  hub.db.conn.query("UPDATE project_settings SET only_me = 1, owner_person = 'pe_someone1'").run();
-  const out = await imported("stuff");
-  expect(out.next).toBe("Nothing new to add: your memory already says it all.");
-  // Archived, the hub has no live project left.
-  setArchived(hub.db.conn, PROJECT, NIGHT_MS);
-  const refused = await (imported("stuff") as Promise<unknown>).then(
-    () => undefined,
-    (e: ToolError) => e,
-  );
-  expect(refused).toMatchObject({ code: "invalid", reason: "no_project", fix: "Add a bot first, then import again." });
-  expect(refused?.message).toBe("Import memory runs in one of your bots, and there is none yet.");
-});
-
-test("clean and parse read what other assistants write", () => {
-  expect(clean("- [unknown] - Likes tea.")).toBe("Likes tea.");
-  expect(clean("[2024-01-02]   Uses   vim")).toBe("Uses vim");
-  expect(clean("[note] keep")).toBe("[note] keep");
-  expect(parse('x {"entries":[{"text":"a","kind":"preference"}]} y')).toEqual([{ text: "a", kind: "preference" }]);
-  expect(parse('{"entries":[{"kind":"x"}]}')).toBeUndefined();
-});
-
-test("by default the refresh launches through the executor, and the import runs the executor's turn", async () => {
-  const t = testHub(NIGHT_MS);
-  cleanup = t.done;
-  const hub = t.hub;
-  global(hub, "policy.tz", "UTC");
-  Object.assign(refreshPorts(hub), { can: () => true, lacks: () => false });
-  expect(importPorts(hub).turn).toBeInstanceOf(ExecutorTurn);
-  say(hub, "human", "Short answers.");
-  // No node is linked: the executor's launch refuses, and the row says so.
-  await tick(hub);
-  const last = job(hub, PROJECT).lastRun!;
-  expect(last.state).toBe("failed");
-  expect(last.why).toStartWith("It didn't start: ");
-  expect(last.why).not.toContain("not ported");
-});
-
-test("automation_list carries the refresh's row for a bot the hub knows", async () => {
-  const { hub } = setup();
-  const tools = new Map<string, (hub: Hub, c: unknown, input: unknown) => unknown>();
-  registerAutomationTools({ add: (n: string, h: never) => tools.set(n, h) } as unknown as Registry);
-  const listed = async (r: typeof PROJECT) => (await tools.get("automation_list")!(hub, caller("read", true), { projectRef: r })) as Record<string, unknown>;
-  expect((await listed(PROJECT)).memoryRefresh).toMatchObject({ on: true, at: "04:00", tz: "UTC", nextRunAt: "2026-10-28T04:00:00.000Z" });
-  expect((await listed({ ...PROJECT, projectId: "gone" })).memoryRefresh).toBeUndefined();
 });

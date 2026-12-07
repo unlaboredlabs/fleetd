@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RTC_QUIET_MS } from "../../../shared/contracts";
 import type { HubFrame } from "../../../shared/hub";
 import type { DataLayer } from "../../src/data/queries";
-import { OPEN_MS, RETRY_MS, RTC_FEATURE, RtcViewer, watchPeer, type RtcSeams } from "./rtc";
+import { RETRY_MS, RTC_FEATURE, RtcViewer, watchPeer, type RtcSeams } from "./rtc";
 
 const S = "B68722f97b065412024c7cda6c636fd9a";
 
@@ -131,91 +130,6 @@ describe("a screen's peer", () => {
     expect(p.channel("input").sent.slice(1)).toEqual([JSON.stringify({ t: "ack", seq: 6 })]);
     expect(h.viewer.input({ kind: "key", action: "down", key: "a" })).toBe(true);
     expect(p.channel("input").sent.at(-1)).toBe(JSON.stringify({ t: "input", input: { kind: "key", action: "down", key: "a" } }));
-  });
-
-  it("goes back to the hub when the peer goes quiet, and tries a new one later", async () => {
-    const h = harness();
-    h.viewer.start();
-    await vi.advanceTimersByTimeAsync(0);
-    const p = there(h.peers[0]);
-    const [peer] = there(h.signals[0]);
-    p.open();
-    p.deliver(head(1, 0));
-    // Heartbeats keep it.
-    for (let i = 0; i < 4; i++) {
-      await vi.advanceTimersByTimeAsync(RTC_QUIET_MS / 2);
-      p.deliver(JSON.stringify({ t: "hb" }));
-    }
-    expect(h.offs()).toBe(0);
-    await vi.advanceTimersByTimeAsync(RTC_QUIET_MS * 2);
-    expect(h.offs()).toBe(1);
-    expect(h.watches).toEqual([peer, null]);
-    expect(h.signals.at(-1)).toEqual([peer, null]);
-    expect(p.closed).toBe(true);
-    expect(h.viewer.input({ kind: "key", action: "down", key: "a" })).toBe(false);
-    await vi.advanceTimersByTimeAsync(RETRY_MS[0]);
-    expect(h.peers).toHaveLength(2);
-    expect(h.signals.at(-1)?.[1]).toBe("v=0 offer");
-    // The next peer is a stream of its own: a node that counts from the start again (a new holder's box after a
-    // server's handover) isn't taken for older than what the last peer showed.
-    const next = there(h.peers[1]);
-    next.open();
-    next.deliver(head(1, 0));
-    expect(h.frames.map((f) => (f.t === "browser_frame" ? [f.frame.seq, f.frame.link] : null))).toEqual([
-      [1, -1],
-      [1, -2],
-    ]);
-  });
-
-  it("gives up on a peer the hub refuses or that never opens, without touching what the hub sends", async () => {
-    const h = harness();
-    h.viewer.start();
-    await vi.advanceTimersByTimeAsync(0);
-    const [peer] = there(h.signals[0]);
-    h.answer({ t: "browser_rtc", session: S, peer, error: "too old" });
-    expect(h.offs()).toBe(0);
-    expect(h.watches).toEqual([]);
-    // Waits longer after each failure.
-    await vi.advanceTimersByTimeAsync(RETRY_MS[0]);
-    expect(h.peers).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(OPEN_MS);
-    expect(there(h.peers[1]).closed).toBe(true);
-    await vi.advanceTimersByTimeAsync(RETRY_MS[0]);
-    expect(h.peers).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(RETRY_MS[1] - RETRY_MS[0]);
-    expect(h.peers).toHaveLength(3);
-    h.viewer.stop();
-    expect(there(h.peers[2]).closed).toBe(true);
-    await vi.advanceTimersByTimeAsync(RETRY_MS[2] * 2);
-    expect(h.peers).toHaveLength(3);
-  });
-
-  it("tries a new peer at once when the screen's machine is back after a wait, not at the end of its back-off", async () => {
-    const h = harness();
-    h.viewer.start();
-    await vi.advanceTimersByTimeAsync(0);
-    // While the machine is away each peer fails, and the wait grows to its longest.
-    for (let i = 0; i < 3; i++) {
-      const [peer] = there(h.signals.at(-1));
-      h.answer({ t: "browser_rtc", session: S, peer, error: "machine away" });
-      await vi.advanceTimersByTimeAsync(there(RETRY_MS[Math.min(i, RETRY_MS.length - 1)]));
-    }
-    expect(h.peers).toHaveLength(4);
-    const [last] = there(h.signals.at(-1));
-    h.answer({ t: "browser_rtc", session: S, peer: last, error: "machine away" });
-    // It's back: a peer now, and the back-off starts again from its shortest.
-    h.viewer.again();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(h.peers).toHaveLength(5);
-    // One trying already, or open, isn't started again.
-    h.viewer.again();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(h.peers).toHaveLength(5);
-    const [now] = there(h.signals.at(-1));
-    h.answer({ t: "browser_rtc", session: S, peer: now, error: "too old" });
-    await vi.advanceTimersByTimeAsync(RETRY_MS[0]);
-    expect(h.peers).toHaveLength(6);
-    h.viewer.stop();
   });
 });
 

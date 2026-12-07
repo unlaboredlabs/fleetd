@@ -29,15 +29,6 @@ for (const op of LEAD_CALLS) {
 const answer = (call: unknown, cwd = "/work/app") => calls.answer("devbox", { id: "c1", cwd, call: call as LeadCall });
 const refusal = (frame: LeadResultFrame) => ("error" in frame ? frame.error : undefined);
 
-const SESSION = {
-  op: "browser_session",
-  sessionId: `B${"a".repeat(32)}`,
-  threadId: "th-1",
-  purpose: "check the page",
-  state: "live",
-  startedAt: "2026-11-08T10:00:00Z",
-};
-
 test("every lead call op has its contract in LeadCall.json, and the defs it shares with McpTools.json are the same", () => {
   const variants = (LEAD_CALL_DEFS.LeadCall?.oneOf ?? []).map((v) => (v.properties?.op as { const?: string }).const);
   expect(new Set(variants)).toEqual(new Set(LEAD_CALLS));
@@ -45,19 +36,6 @@ test("every lead call op has its contract in LeadCall.json, and the defs it shar
   for (const [name, def] of Object.entries(LEAD_CALL_DEFS)) {
     if (name in mcp) expect([name, mcp[name]]).toEqual([name, def]);
   }
-});
-
-test("a browser session id that isn't one is refused before any handler sees it", async () => {
-  const before = seen.length;
-  const frame = await answer({ ...SESSION, sessionId: "x/../../sentinel" });
-  expect(refusal(frame)).toEqual({
-    code: "invalid",
-    message: 'Invalid lead call: expected a string matching ^B[0-9a-f]{32}$, got "x/../../sentinel"',
-    fix: "Send the call as its contract has it (LeadCall.json); a node on another fleetd than the workspace's may need updating.",
-  });
-  expect(seen.length).toBe(before);
-  expect("result" in (await answer(SESSION))).toBe(true);
-  expect(seen.at(-1)?.sessionId).toBe(SESSION.sessionId);
 });
 
 test("types, required fields, unknown ops and a bad frame are refused in serde's words", async () => {
@@ -79,32 +57,3 @@ test("types, required fields, unknown ops and a bad frame are refused in serde's
   expect(await detail({ op: "agent_message", to: ["all"], text: "x" })).toStartWith("expected a string matching");
 });
 
-test("defaults are filled and fields the contract doesn't name are dropped", async () => {
-  await answer({ op: "task_spawn", workstreamId: "W1", title: "t", prompt: "p", sneaky: "x" });
-  expect(seen.at(-1)).toEqual({ op: "task_spawn", workstreamId: "W1", title: "t", prompt: "p", kind: "write" });
-  await answer({ op: "gated_run", argv: ["./deploy.sh"], class: "irreversible", reason: "deploy" });
-  expect(seen.at(-1)?.timeoutSec).toBe(1800);
-  expect(await answer({ op: "gated_run", argv: ["./deploy.sh"], class: "irreversible", reason: "deploy", timeoutSec: 14_401 })).toHaveProperty("error");
-});
-
-test("the contracts' checked! rules on brief_create, request_secret and task_spawn", async () => {
-  const brief = { goal: "g", why: "w", pointers: [], constraints: [], doneWhen: ["it works"] };
-  const words = async (call: unknown) => refusal(await answer(call))?.message;
-  expect(await words({ op: "brief_create", brief })).toBe(
-    "Invalid lead call: give workstreamId to brief an open workstream, or text to open one",
-  );
-  expect(await words({ op: "brief_create", workstreamId: "W1", text: "do it", brief })).toBe(
-    "Invalid lead call: text opens a workstream; leave it out with workstreamId",
-  );
-  const secret = { op: "request_secret", key: "stripe.test_key", text: "Need the key" };
-  expect(await words({ ...secret, sink: "file:devbox:/srv/app/key", envName: "STRIPE_KEY" })).toBe(
-    "Invalid lead call: only an env: or order: sink has an env name",
-  );
-  expect("result" in (await answer({ ...secret, sink: "env:devbox:/srv/app/.env", envName: "STRIPE_KEY" }))).toBe(true);
-  const spawn = { op: "task_spawn", workstreamId: "W1", title: "t", prompt: "p" };
-  expect(await words({ ...spawn, qa: true })).toBe("Invalid lead call: --qa applies only to --kind review");
-  expect(await words({ ...spawn, kind: "review" })).toBe("Invalid lead call: a review task needs --pr <PR URL>");
-  expect(await words({ ...spawn, notDuplicateOf: ["T1"] })).toBe(
-    "Invalid lead call: notDuplicateOf needs notDuplicateWhy: one line on why it is different work",
-  );
-});

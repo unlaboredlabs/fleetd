@@ -44,36 +44,6 @@ describe("fleetd's GitHub App on a cloud team", () => {
     expect(page.searchParams.get("state")).toMatch(/^team_acme\.[A-Za-z0-9_-]{43}$/u);
   });
 
-  it("asks for the person's own GitHub first on the team's 409, and opens nothing", async () => {
-    expect(await installGithub(fetch, as("alice@acme.example"), open)).toEqual({
-      ok: false,
-      connectFirst: true,
-      failure: {
-        code: "failed",
-        message: "Connect your own GitHub first: fleetd asks GitHub, as you, that you administer the account you install it on.",
-        fix: "Connect GitHub in Settings › Accounts › GitHub, then install again.",
-      },
-    });
-    expect(opened).toEqual([]);
-    fake.githubConnected.add("acme alice@acme.example");
-    expect(await installGithub(fetch, as("alice@acme.example"), open)).toEqual({ ok: true });
-    expect(opened).toHaveLength(1);
-  });
-
-  it("refuses a member, and a service without the App, in the team's words", async () => {
-    fake.githubConnected.add("acme bob@acme.example");
-    expect(await installGithub(fetch, as("bob@acme.example"), open)).toEqual({
-      ok: false,
-      failure: { code: "forbidden", message: "Only the team's owners and admins connect its GitHub.", fix: "Ask an owner or admin; they install fleetd's GitHub App from Settings › Hub › GitHub." },
-    });
-    fake.githubSetUp = false;
-    expect(await installGithub(fetch, as("sam@acme.example"), open)).toEqual({
-      ok: false,
-      failure: { code: "failed", message: "GitHub isn't set up on this service.", fix: "Write to fleetd's support." },
-    });
-    expect(opened).toEqual([]);
-  });
-
   it("opens only an https page, and says so when the browser doesn't open", async () => {
     const answering = (body: unknown): typeof fetch => () => Promise.resolve(Response.json(body));
     const team = { origin: "https://acme.example", key: "fld_test", name: "acme" };

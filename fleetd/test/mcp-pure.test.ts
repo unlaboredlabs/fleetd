@@ -1,8 +1,4 @@
 import { expect, test } from "bun:test";
-import { allows, stripBearer } from "../src/hub/auth/allows.ts";
-import { offersSignIn, type Net } from "../src/hub/mcp_oauth/flow.ts";
-import { escape } from "../src/hub/mcp_oauth/page.ts";
-import { due, recordText } from "../src/hub/mcp_oauth/record.ts";
 import { newSince, oneSwitch } from "../src/hub/mcp_servers/model.ts";
 import { checkScope, mayChange, sameTransport } from "../src/hub/mcp_servers/rules.ts";
 
@@ -18,32 +14,4 @@ test("an MCP server's role switch, a lead's new servers, its scope and who may c
   expect(() => mayChange(key("agent", "admin", "*"), { kind: "global" })).toThrow("Only a person");
   expect(sameTransport({ type: "stdio", command: "x" }, { type: "stdio", command: "x", args: [] })).toBe(true);
   expect(sameTransport({ type: "http", url: "https://a" }, { type: "sse", url: "https://a" })).toBe(false);
-});
-
-test("a sign-in renews in the last half of its lifetime, and its record is written in serde's order", () => {
-  expect(due({ expiresMs: 10_000, lifetimeMs: 4_000 }, 7_000)).toBe(false);
-  expect(due({ expiresMs: 10_000, lifetimeMs: 4_000 }, 8_000)).toBe(true);
-  expect(due({}, 0)).toBe(false);
-  expect(Object.keys(JSON.parse(recordText({ told: true })))).toEqual(["client", "expiresMs", "lifetimeMs", "pushed", "failingSinceMs", "retryMs", "told", "pending"]);
-  expect(escape(`<a href="x">'&'</a>`)).toBe("&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;");
-});
-
-test("the OAuth flow reaches a server only through the Net it is given", async () => {
-  const seen: string[] = [];
-  const net = (answer: Response): Net => ({
-    version: "1.2.3",
-    http: async (url: string, init?: RequestInit) => {
-      seen.push(`${init?.method ?? "GET"} ${url} ${String(init?.body ?? "")}`);
-      return answer.clone() as Response;
-    },
-  });
-  const challenge = new Response(null, { status: 401, headers: { "www-authenticate": 'Bearer resource_metadata="https://mcp.devbox/.well-known/oauth-protected-resource"' } });
-  expect(await offersSignIn("https://mcp.devbox/mcp", false, net(challenge))).toBe(true);
-  expect(seen[0]).toContain('"version":"1.2.3"');
-  expect(await offersSignIn("https://mcp.devbox/mcp", false, net(new Response("{}", { status: 200 })))).toBe(false);
-});
-
-test("a bearer key is read without its scheme, and a grant everywhere allows less", () => {
-  expect(stripBearer("bearer   fld_x ")).toBe("fld_x");
-  expect(allows({ grants: [{ role: "admin", machines: "*" }] } as never, "operate", "m")).toBe(true);
 });

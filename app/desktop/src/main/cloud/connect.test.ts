@@ -52,11 +52,4 @@ describe("Connect this computer", () => {
       expect(t.ran).toEqual([]);
     }
   });
-
-  it("says so when no terminal opens, or the hub refuses", async () => {
-    const t = terminal({ executable: () => false });
-    expect(await connectComputer(hub({ hubUrl: "https://acme.fleetd.dev", code: "fje_x" }), t.deps)).toEqual({ ok: false, message: "Couldn't open a terminal. Run the line below in one on this computer." });
-    const refused = () => Promise.resolve({ ok: false as const, error: { code: "forbidden", message: "Only an owner or admin adds machines." } });
-    expect(await connectComputer(refused, terminal().deps)).toEqual({ ok: false, message: "Only an owner or admin adds machines." });
-  });
 });

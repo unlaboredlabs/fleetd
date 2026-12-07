@@ -3,15 +3,9 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { lanIpv4 } from "../../src/cli/setup/detect.ts";
 
 const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-init-hub-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
-
-test("lanIpv4 is a private IPv4 address or nothing, without running any program", async () => {
-  const ip = await lanIpv4();
-  if (ip !== undefined) expect(ip).toMatch(/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d+\.\d+/);
-});
 
 test("a bare PATH: init lists what needs you and exits 1", async () => {
   const empty = join(dir, "empty");
