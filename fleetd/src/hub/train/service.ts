@@ -60,7 +60,7 @@ import type { TrainError } from "./tools.ts";
 import { labelBrief, stoppedComment, TRAIN_LABEL, trainLabelled } from "./label.ts";
 import { behind } from "./up_to_date.ts";
 import { repoVerifying, verifying } from "./verify.ts";
-import { fixing, landedUntested, rerunning, watchMerge, watchPass } from "./watch.ts";
+import { fixing, landedUntested, rerunning, watchFinished, watchMerge, watchPass } from "./watch.ts";
 import { Repeats, warnHourly } from "./repeats.ts";
 import { openBlocking } from "../reviews/read.ts";
 import type { HubDb } from "../store/db.ts";
@@ -2115,8 +2115,11 @@ export class Train {
       } catch {
         pull = undefined;
       }
-      if (pull && pull.merged && change.state === "merging") await this.finishMerged(change, pull.merge_commit_sha ?? undefined);
-      else if (pull && change.state === "merging" && pull.state === "open") {
+      if (pull && pull.merged && change.state === "merging") {
+        // The train's own merge, its watch not begun: a landing on a base that moved after the check is untested.
+        if (pull.merge_commit_sha) await watchFinished(this, repo, pull.base.ref, pull.merge_commit_sha, change.prUrl, change.headSha);
+        await this.finishMerged(change, pull.merge_commit_sha ?? undefined);
+      } else if (pull && change.state === "merging" && pull.state === "open") {
         const landed = await batch.landedInBatch(this, change);
         if (landed) await batch.finishBatchMember(this, change, landed);
         else this.putBack(change, "the workspace restarted while the train worked on it");

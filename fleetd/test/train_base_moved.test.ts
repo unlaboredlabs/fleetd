@@ -2,6 +2,7 @@
 // moved after a PR's or a batch's CI passed sends its PRs back to be rebased or rebuilt and tested again. "Merge, then
 // verify" as before.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import type { GhRunner } from "../src/hub/train/gh.ts";
 import { git, gitOut, Kit } from "./train_kit.ts";
 import { BASE_MOVED } from "../src/hub/train/notes.ts";
 
@@ -15,10 +16,10 @@ setDefaultTimeout(30_000);
 /**
  * A kit whose base takes a PR behind it (no up-to-date rule) and whose CI is green everywhere, the trees it ran on kept.
  * `moveOn`: the first CI read of PR `moveOn`'s head (or of `branch`'s, a batch it is in) while it is in `ci` pushes to
- * main, as a person's merge during its CI.
+ * main, as a person's merge during its CI. `wrap`: a stand-in between the train and the fake GitHub.
  */
-function kit(moveOn?: number, branch?: string): [Kit, Set<string>] {
-  const k = new Kit();
+function kit(moveOn?: number, branch?: string, wrap?: (gh: GhRunner) => GhRunner): [Kit, Set<string>] {
+  const k = new Kit({}, wrap);
   kits.push(k);
   k.gh.upToDate = false;
   const tested = new Set<string>();
@@ -128,4 +129,65 @@ test("a person's merge between the train's base check and a PR's merge: the merg
   k.clock.ms += 61_000;
   await k.train.step("acme/storefront");
   expect(reran(k)).toHaveLength(1);
+});
+
+// The same window, and the hub gone right after GitHub merged (the nightly's model found it, seed 804091324): the train
+// that restarts finishes the merge it never heard back from, and watches it as its own, untested where GitHub squashed
+// it onto the moved base. Before, the restart marked it merged and never watched it at all.
+
+/** GitHub as a hub that dies at its first merge sees it: the merge done, its answer never read. */
+function dieAfterMerge(died: () => void): (gh: GhRunner) => GhRunner {
+  let dead = false;
+  return (gh) => ({
+    async run(args) {
+      const merging = !dead && args.includes("PUT") && args.some((a) => a.endsWith("/merge"));
+      const out = await gh.run(args);
+      if (!merging) return out;
+      dead = true;
+      died();
+      return new Promise(() => {});
+    },
+  });
+}
+
+for (const moved of [true, false]) {
+  test(`a hub gone right after GitHub merged a lone PR${moved ? " onto a main moved in the window" : ""}: the restarted train watches it as ${moved ? "untested" : "tested"}`, async () => {
+    let died!: () => void;
+    const gone = new Promise<void>((r) => (died = r));
+    const [k, tested] = kit(undefined, undefined, dieAfterMerge(died));
+    k.pr(7, "fleetd/T7-pricing", { "pricing.md": "pricing\n" });
+    await k.enqueue(7);
+    if (moved) k.gh.beforeMerge = () => k.commitMain({ "other.md": "a person's merge\n" });
+    void k.settle();
+    await gone;
+    expect(k.gh.pulls.get(7)!.merged).toBe(true);
+    expect(k.change(7).state).toBe("merging");
+    k.clock.ms += 61_000;
+    await k.restarted().step("acme/storefront");
+    const c = k.change(7);
+    expect(c.state).toBe("merged");
+    expect(tested.has(tree(k, c.mergedSha!))).toBe(!moved);
+    expect(watchOf(k, c.mergedSha!)?.untested).toBe(moved);
+  });
+}
+
+test("a hub gone right after GitHub merged a batch onto a main moved in the window: the restarted train watches it as untested", async () => {
+  let died!: () => void;
+  const gone = new Promise<void>((r) => (died = r));
+  const [k, tested] = kit(undefined, undefined, dieAfterMerge(died));
+  k.pr(11, "fleetd/T11-one", { "one.md": "1\n" });
+  k.pr(12, "fleetd/T12-two", { "two.md": "2\n" });
+  await k.enqueue(11);
+  await k.enqueue(12);
+  k.gh.beforeMerge = () => k.commitMain({ "other.md": "a person's merge\n" });
+  void k.settle();
+  await gone;
+  expect([k.change(11).state, k.change(12).state]).toEqual(["merging", "merging"]);
+  k.clock.ms += 61_000;
+  await k.restarted().step("acme/storefront");
+  expect([k.change(11).state, k.change(12).state]).toEqual(["merged", "merged"]);
+  const sha = k.change(11).mergedSha!;
+  expect(k.change(12).mergedSha).toBe(sha);
+  expect(tested.has(tree(k, sha))).toBe(false);
+  expect(watchOf(k, sha)?.untested).toBe(true);
 });

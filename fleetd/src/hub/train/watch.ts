@@ -89,18 +89,33 @@ export function watchMerge(t: Train, repo: string, base: string, sha: string, pr
  * costs no more than a re-run of a red check. Its watch (`watchMerge`'s `untested`) does the rest, as for a "Merge,
  * then verify" merge.
  */
-export async function landedUntested(t: Train, repo: string, merged: string, checked: string, tested: string): Promise<boolean> {
+export async function landedUntested(t: Train, repo: string, merged: string, checked: string | undefined, tested: string): Promise<boolean> {
+  const on = checked === undefined ? `the tree of ${short(tested)}, the head its CI passed on` : `${short(checked)}, the base its CI was checked against`;
   try {
     const landed = await t.github.commit(repo, merged);
-    if (landed.parents[0] === checked.toLowerCase()) return false;
+    if (checked !== undefined && landed.parents[0] === checked.toLowerCase()) return false;
     if (landed.tree === (await t.github.commit(repo, tested)).tree) return false;
     console.warn(
-      `train: ${repo}@${short(merged)} landed on ${short(landed.parents[0] ?? "no parent")}, not on ${short(checked)}, the base its CI was checked against: a tree no CI ran on; its checks are watched as the merge's`,
+      `train: ${repo}@${short(merged)} landed on ${short(landed.parents[0] ?? "no parent")}, not on ${on}: a tree no CI ran on; its checks are watched as the merge's`,
     );
   } catch (error) {
-    console.warn(`train: the merged commit ${repo}@${short(merged)} not read to check it landed on ${short(checked)}; its checks are watched as the merge's: ${(error as Error).message}`);
+    console.warn(`train: the merged commit ${repo}@${short(merged)} not read to check it landed on ${on}; its checks are watched as the merge's: ${(error as Error).message}`);
   }
   return true;
+}
+
+/**
+ * A merge of `tested` the train made but finished only after a restart (the hub died once GitHub merged it, before its
+ * watch began): watched now as `watchMerge` would have right after it. The base the train checked went with the hub,
+ * so in "Test, then merge" it counts as tested only where it landed the tree CI passed on, `tested`'s. A commit already
+ * watched is left as it is.
+ */
+export async function watchFinished(t: Train, repo: string, base: string, merged: string, prUrl: string, tested: string): Promise<void> {
+  const sha = merged.toLowerCase();
+  const train = t.records.train(repo);
+  if (sha === "" || !train || t.records.watches(repo).some((w) => w.sha === sha)) return;
+  const untested = !repoVerifying(t, repo, t.trainProject(repo, train.projectRef)) && (await landedUntested(t, repo, sha, undefined, tested));
+  watchMerge(t, repo, base, sha, prUrl, untested);
 }
 
 /**

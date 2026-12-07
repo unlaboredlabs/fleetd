@@ -15,7 +15,7 @@ import { landedBase, restack } from "./restack.ts";
 import { type Fast, isRed, short } from "./rules.ts";
 import type { Between, Train } from "./service.ts";
 import { rerunStale } from "./stale.ts";
-import { landedUntested, watchMerge } from "./watch.ts";
+import { landedUntested, watchFinished, watchMerge } from "./watch.ts";
 
 const BATCH_MAX = 8;
 
@@ -81,8 +81,11 @@ function ownJudged(runs: CheckRun[], fast: Fast | undefined, batch: string[]): C
 /** A clean review is bound to the Change's current patch: nothing else lets the train take it. */
 export const reviewed = (c: Change) => c.patchId !== undefined && c.reviews.some((r) => r.blocking === 0 && r.patchId === c.patchId);
 
-/** The batch PR a Change landed in. */
-export type Landed = { prNumber: number; mergedSha: string; members: number[] };
+/**
+ * The batch PR a Change landed in. `found`: read back from GitHub after a restart or a failed call, the batch PR's base
+ * and the head its CI passed on, so a merge whose watch never began is watched as its members finish (`watchFinished`).
+ */
+export type Landed = { prNumber: number; mergedSha: string; members: number[]; found?: { base: string; tested: string } };
 
 /** A ready Change and its PR as this pass read it. */
 export type Candidate = { change: Change; pull: Pull };
@@ -866,6 +869,10 @@ export async function finishBatchMember(t: Train, change: Change, landed: Landed
     t.update(change.changeId, ["ready", "rebasing", "ci", "merging"], (c) => ({ ...c, state: "ready", lastError: errorText(why) }));
     return;
   }
+  if (landed.found) {
+    const { base, tested } = landed.found;
+    await watchFinished(t, change.repo, base, landed.mergedSha, `https://github.com/${change.repo}/pull/${landed.prNumber}`, tested);
+  }
   // Recorded as not closed with the merge itself: a hub gone between the two (a restart) leaves reconcile the close.
   // One a person closed meanwhile is marked merged all the same.
   await t.finishMerged(change, landed.mergedSha, landed, NOT_CLOSED);
@@ -911,7 +918,8 @@ export async function reconcileBatches(t: Train, repo: string): Promise<void> {
   }
   for (const p of pulls.filter((p) => p.merged_at != null)) {
     const heads = batchHeads(p.body ?? "");
-    const landed: Landed = { prNumber: p.number, mergedSha: p.merge_commit_sha ?? "", members: heads.map(([n]) => n) };
+    const found = { base: p.base.ref, tested: p.head.sha.toLowerCase() };
+    const landed: Landed = { prNumber: p.number, mergedSha: p.merge_commit_sha ?? "", members: heads.map(([n]) => n), found };
     for (const [n, sha] of heads) {
       const change = t.records.latestFor(repo, n);
       if (!change || sha !== change.headSha) continue;
@@ -968,7 +976,8 @@ export async function landedInBatch(t: Train, change: Change): Promise<Landed | 
   for (const p of pulls) {
     const heads = batchHeads(p.body ?? "");
     if (p.merged_at != null && heads.some(([n, sha]) => n === change.prNumber && sha === change.headSha)) {
-      return { prNumber: p.number, mergedSha: p.merge_commit_sha ?? "", members: heads.map(([n]) => n) };
+      const found = { base: p.base.ref, tested: p.head.sha.toLowerCase() };
+      return { prNumber: p.number, mergedSha: p.merge_commit_sha ?? "", members: heads.map(([n]) => n), found };
     }
   }
   return undefined;
