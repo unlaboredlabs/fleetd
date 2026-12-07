@@ -57,6 +57,11 @@
   overflow-wrap: anywhere;
 }
 
+/* A block that didn't show, as its words: one line each, wrapping like the bubble's own text. */
+.blockText {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .unshown {
   display: inline-flex;
   align-items: center;

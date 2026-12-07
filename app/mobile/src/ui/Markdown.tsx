@@ -11,6 +11,7 @@ import { bubble, fitKey, fitWidth, wordsMax } from "../bubble";
 import { columnWidths, isNumeric, longestWord, type Measured } from "../table";
 import { mono, space, type, useTheme } from "../theme";
 import { refOf } from "../../../desktop/src/shared/refs";
+import { blockText } from "../../../desktop/src/shared/blockText";
 import { haptics } from "./haptics";
 import { Icon } from "./Icon";
 import { Name, Names } from "./Names";
@@ -76,6 +77,12 @@ function BlockView({ block, ink, onAccent, streaming = false, holdsBlocks = true
       switch (fenceView(block, { streaming, blocks: holdsBlocks })) {
         case "pending":
           return <SkeletonBlock width={220} height={96} radius={12} />;
+        case "words":
+          return (
+            <Text style={base} onTextLayout={onLines}>
+              {blockText(block.text)}
+            </Text>
+          );
         case "unshown":
           return (
             <View style={styles.unshown} accessibilityRole="text" accessibilityLabel={UNSHOWN}>

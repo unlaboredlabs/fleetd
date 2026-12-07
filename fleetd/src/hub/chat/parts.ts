@@ -261,7 +261,7 @@ export function unshown(text: string): string | undefined {
   const failed = notes.some((n) => n.kind === "failed");
   return `- in your last message, ${all}${
     failed
-      ? '; the person sees a "couldn\'t show this" chip for each block that didn\'t show: fix and send again if it matters'
+      ? "; the person sees each block that didn't show as plain text lines (a chip when its JSON doesn't parse): fix and send again if it matters"
       : ""
   }`;
 }

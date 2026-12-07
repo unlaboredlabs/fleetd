@@ -5332,7 +5332,6 @@
         "columns": {
           "items": {
             "maxLength": 60,
-            "minLength": 1,
             "pattern": "^[^\\r\\n]*$",
             "type": "string"
           },

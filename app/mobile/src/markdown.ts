@@ -4,6 +4,7 @@
 // text. Anything else is text as written. Pure, so it is unit-tested.
 
 import { ARTIFACT_TARGET } from "../../desktop/src/shared/artifactTarget";
+import { blockText } from "../../desktop/src/shared/blockText";
 import { mentionAt } from "../../desktop/src/shared/refs";
 
 export type Inline =
@@ -239,19 +240,20 @@ export const parseInline = (source: string): Inline[] => {
 export const plainText = (inline: readonly Inline[]): string =>
   inline.map((n) => (n.t === "text" || n.t === "code" || n.t === "person" ? n.text : plainText(n.children))).join("");
 
-/** The words for a lead's block that didn't show (it broke a limit, or this build can't draw it): never its JSON. */
+/** The words for a lead's block that didn't show and holds no words to show instead (`blockText`): never its JSON. */
 export const UNSHOWN = "Couldn't show this";
 
 /** A fence of a lead's block: a part with a block shows it, so one that reaches markdown didn't show. */
 export const isBlockFence = (b: Block): boolean => b.t === "code" && b.lang === "fleetd-block";
 
 /**
- * How a code block draws: as code; in a lead's or agent's words (`blocks`), a fleetd-block fence as the "couldn't
- * show this" chip once the message is final, or as a quiet placeholder while the reply still streams in, since the
- * block may still be arriving and the hub decides once the message is final. A person's fence is code they wrote.
+ * How a code block draws: as code; in a lead's or agent's words (`blocks`), a fleetd-block fence as its words in plain
+ * lines (`blockText`: a table's rows, a chart's numbers) once the message is final, or the "couldn't show this" chip
+ * when it holds none; while the reply still streams in, as a quiet placeholder, since the block may still be arriving
+ * and the hub decides once the message is final. A person's fence is code they wrote.
  */
-export const fenceView = (b: Block, { streaming = false, blocks }: { streaming?: boolean; blocks: boolean }): "code" | "unshown" | "pending" =>
-  !blocks || !isBlockFence(b) ? "code" : streaming ? "pending" : "unshown";
+export const fenceView = (b: Block, { streaming = false, blocks }: { streaming?: boolean; blocks: boolean }): "code" | "words" | "unshown" | "pending" =>
+  !blocks || !isBlockFence(b) ? "code" : streaming ? "pending" : b.t === "code" && blockText(b.text) !== undefined ? "words" : "unshown";
 
 /** A message's markdown as one line of plain text, for a preview: "**Done**: see `x`" → "Done: see x". */
 export const previewText = (source: string, fences: { streaming?: boolean; blocks: boolean }): string =>
@@ -263,7 +265,7 @@ export const previewText = (source: string, fences: { streaming?: boolean; block
           return plainText(b.inline);
         case "code":
           // As the bubble draws it: a block still arriving says nothing yet.
-          return { code: b.text, unshown: UNSHOWN, pending: "" }[fenceView(b, fences)];
+          return { code: b.text, words: blockText(b.text) ?? "", unshown: UNSHOWN, pending: "" }[fenceView(b, fences)];
         case "quote":
           return b.blocks.map((q) => (q.t === "p" ? plainText(q.inline) : "")).join(" ");
         case "list":

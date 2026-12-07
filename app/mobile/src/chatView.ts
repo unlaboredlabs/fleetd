@@ -3,7 +3,7 @@
 // said in words). Messages from one side in a burst group, tight; a time line goes between
 // bursts; and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
 import { emptyChat, holds, openWindow, pageWindow, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
-import { isBlockFence, parseMarkdown, previewText, UNSHOWN } from "./markdown";
+import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 
 /**
  * Who an agent message is from: another bot's lead texting this one ("Lead of Shop"), this bot's lead texting
@@ -51,9 +51,10 @@ const partBubble = (text: string, p: NonNullable<NonNullable<ChatItem["message"]
   const block = p.block;
   if (block === undefined) {
     const words = text.slice(p.start, p.end).trim();
-    // A block that didn't show, alone in its part: a card saying so, as for a kind the phone doesn't draw.
+    // A block that didn't show, alone in its part, holding no words to show instead: a card saying so, as for a kind
+    // the phone doesn't draw. One with words shows them, as its markdown does (`fenceView`).
     const [only, ...more] = parseMarkdown(words);
-    if (only !== undefined && more.length === 0 && isBlockFence(only)) return [{ kind: "block", text: UNSHOWN }];
+    if (only !== undefined && more.length === 0 && fenceView(only, { blocks: true }) === "unshown") return [{ kind: "block", text: UNSHOWN }];
     return words === "" ? [] : [{ kind: "text", text: words }];
   }
   switch (block.kind) {

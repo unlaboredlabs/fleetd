@@ -1,5 +1,6 @@
 import { Copy, Check, EyeOff, WrapText } from "lucide-react";
 import { memo, useEffect, useState, type ReactNode } from "react";
+import { blockText } from "../../../shared/blockText";
 import { copyText } from "../lib/clipboard";
 import { cx } from "../lib/cx";
 import { Button } from "../primitives/Button";
@@ -128,16 +129,24 @@ export function InlineCode({ children }: { children: ReactNode }) {
 }
 
 /**
- * A lead's block that didn't show (it broke a limit, or this build can't draw it): a small chip, never its JSON. The
- * lead hears which block and why; the right-click menu still copies what it wrote.
+ * A lead's block that didn't show (it broke a limit, or this build can't draw it): its words as plain lines (a table's
+ * rows, a chart's numbers, `blockText`), never its JSON; a small chip when it holds none or its JSON doesn't parse.
+ * The lead hears which block and why; the right-click menu still copies what it wrote.
  */
 export function Unshown({ code }: { code: string }) {
+  const words = blockText(code);
   return (
     <ContextMenu menu={() => <ContextMenuCopy text={code.replace(/\n$/, "")}>Copy block</ContextMenuCopy>}>
-      <span className={s.unshown} role="note" data-unshown="">
-        <EyeOff aria-hidden />
-        Couldn't show this
-      </span>
+      {words !== undefined ? (
+        <div className={s.blockText} dir="auto" data-block-text="">
+          {words}
+        </div>
+      ) : (
+        <span className={s.unshown} role="note" data-unshown="">
+          <EyeOff aria-hidden />
+          Couldn't show this
+        </span>
+      )}
     </ContextMenu>
   );
 }
