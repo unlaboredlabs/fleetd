@@ -114,7 +114,7 @@ const letFleetdMerge = (bot: Bot, on: DataLayer) => {
   void on.call("project_settings_set", { ...bot.project, merges: "fleetd" }).then((out) => {
     if (out.ok) return;
     const why = out.error.fix === undefined ? out.error.message : `${out.error.message} ${out.error.fix}`;
-    toast({ title: `You still merge ${bot.title}'s PRs`, description: `${why} Change it in the bot's Settings › Who merges.`, tone: "danger" });
+    toast({ title: `You still merge ${bot.title}'s PRs`, description: `${why} Change it in Settings › Bots › ${bot.title} › Who merges.`, tone: "danger" });
   });
 };
 

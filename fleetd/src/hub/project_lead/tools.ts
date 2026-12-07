@@ -20,6 +20,7 @@ import { register as registerPurchases } from "./purchases.ts";
 import { pasted, siteOf } from "./sites.ts";
 import * as kept from "./store.ts";
 import { ASKS_MAX } from "./asks.ts";
+import { botSettingsPath } from "../../shared/settings_path.ts";
 
 export { ASKS_MAX } from "./asks.ts";
 
@@ -165,7 +166,7 @@ export function register(tools: Registry): void {
       throw new ToolError(
         "forbidden",
         "Only a person decides what their bot does without asking.",
-        "Change it in the desktop app: the bot's settings, Approvals.",
+        `Change it in the app: ${botSettingsPath(undefined, "Approvals")}.`,
       );
     }
     const project = summaryOf(hub, r);

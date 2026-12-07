@@ -3,7 +3,7 @@
 // settingsPages.test.ts over the apps'. Kept apart from settingsPages.ts, which the app's first load imports.
 import { ACCOUNT_ROWS, HUB_PAGES, YOU_PAGES } from "./settingsPages";
 
-/** What may follow "Settings › ": You's pages and the groups (a bot's pages are said as "the bot's Settings › …"). */
+/** What may follow "Settings › ": You's pages and the groups (a bot's pages are said as "Settings › Bots › <its name> › …"). */
 const FIRST = [...Object.values(YOU_PAGES), "Bots", "Workspace"];
 const UNDER: Readonly<Record<string, readonly string[]>> = { Accounts: ACCOUNT_ROWS, Workspace: Object.values(HUB_PAGES) };
 

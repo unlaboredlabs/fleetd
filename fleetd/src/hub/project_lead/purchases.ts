@@ -39,6 +39,7 @@ import { cardLabelOf, checkCardPick, purchaseSettled, sealedCardFor, vaultCardId
 import { isProject } from "./bridge.ts";
 import * as kept from "./store.ts";
 import { CARD_REF, LOG_MAX, refusedPurchase } from "./purchase_rules.ts";
+import { botSettingsPath } from "../../shared/settings_path.ts";
 
 export const OPS = ["purchase_open", "purchase_claim", "purchase_filled", "secure_input_open", "secure_input_claim", "secure_input_filled"] as const;
 
@@ -93,7 +94,7 @@ export async function answer(hub: Hub, caller: LeadCaller, call: LeadCall): Prom
         throw new ToolError(
           "invalid",
           "You have no card to pay with.",
-          "ask the person to pick one: the bot's Settings › Payments, from a card in fleetd's vault; then ask again",
+          `ask the person to pick one: ${botSettingsPath(undefined, "Payments")}, from a card in fleetd's vault; then ask again`,
         );
       }
       const opened = openPurchase(a, r, open, paysWith, noAsk);
@@ -172,7 +173,7 @@ export function register(tools: Registry): void {
         : [],
     );
     const next = !paysWith
-      ? "No card yet: pick a card from the vault (the bot's Settings › Payments, then project_card_set) so the bot can " +
+      ? `No card yet: pick a card from the vault (${botSettingsPath(undefined, "Payments")}, then project_card_set) so the bot can ` +
         "pay; each purchase is recorded, with no ask."
       : list.length === 0
         ? "No purchases yet."
@@ -182,7 +183,7 @@ export function register(tools: Registry): void {
   tools.add("project_card_set", (hub, caller, input) => {
     requireRole(caller, "operate", input.machineId);
     if (!isHuman(caller)) {
-      throw new ToolError("forbidden", "Only a person picks the card a bot pays with.", "Pick it in the app: the bot's Settings › Payments.");
+      throw new ToolError("forbidden", "Only a person picks the card a bot pays with.", `Pick it in the app: ${botSettingsPath(undefined, "Payments")}.`);
     }
     const r = projectRefOf(hub, input);
     requireBotAdmin(hub, caller, r, "card");
