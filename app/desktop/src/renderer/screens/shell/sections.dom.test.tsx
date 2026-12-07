@@ -2,8 +2,8 @@
 // Your sections in the sidebar, through the data layer (W580): the chats in none on top with no label, then each
 // section under its own, a pinned chat among the pins only. A row's menu moves it to a section, out of them or into a
 // new one you name; a label's click folds its section (kept on this computer, its chats without a ⌘ number), its menu
-// renames it, moves it or removes it, and dragged onto another section it takes that one's place; a chat dragged onto
-// a label or a chat in a section joins it. Each change shows at
+// renames it, moves it or removes it, and dragged, it lifts with its chats and takes the place the others slide aside to
+// open; a chat dragged onto a label or a chat in a section joins it. Each change shows at
 // once and goes to the hub as the whole list; one the hub refuses is taken back, with why; another device's arrives
 // live.
 import { act } from "react";
@@ -98,6 +98,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  // A test's measured layout (getBoundingClientRect) goes with it, whether it passed or not.
+  vi.restoreAllMocks();
 });
 
 const settle = async (ms = 0) => {
@@ -170,37 +172,52 @@ const moveTo = async (title: string) => {
 
 describe("your sections in the sidebar", () => {
 
-  it("moves a section dragged by its label onto another to that one's place, and the hub keeps the order", async () => {
+  it("lifts a section by its label with its chats, slides the next aside, and lets go there, gap or not", async () => {
     stored = [section("s1", "Work", "api"), section("s2", "Home", "garden")];
     await mount();
     expect(lines()).toEqual(["[Bots]", "new", "docs", "web", "old", "[Work]", "api", "[Home]", "garden"]);
-    // The list as it would be laid out: each line 30 px under the one before.
+    // The list as the sidebar lays it out: 24 px labels, 30 px chats, 2 px between rows and 12 px over a label. So
+    // Work's block (its label and api) is 164 to 220, Home's 232 to 288, its middle at 260.
     const list = host.querySelector<HTMLElement>("[class*=rows]");
-    const at = (y: number, h: number) => ({ x: 0, y, top: y, bottom: y + h, left: 0, right: 200, width: 200, height: h, toJSON: () => ({}) }) as DOMRect;
+    const box = (y: number, h: number) => ({ x: 0, y, top: y, bottom: y + h, left: 0, right: 200, width: 200, height: h, toJSON: () => ({}) }) as DOMRect;
+    const laid = () => {
+      let y = 0;
+      return [...(list?.children ?? [])].map((el, i) => {
+        const label = el.querySelector("[data-section-label], [data-section-bots]") !== null || el.hasAttribute("data-section-bots");
+        y += i === 0 ? 0 : label ? 12 : 2;
+        const at = box(y, label ? 24 : 30);
+        y += at.height;
+        return [el, at] as const;
+      });
+    };
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      const lines = [...(list?.children ?? [])];
-      if (this === list) return at(0, lines.length * 30);
-      const i = lines.indexOf(this);
-      return i === -1 ? at(0, 0) : at(i * 30, 30);
+      const rows = laid();
+      if (this === list) return box(0, rows.at(-1)?.[1].bottom ?? 0);
+      const at = rows.find(([el]) => el === this)?.[1];
+      // As a browser measures it: moved by its transform.
+      const moved = Number(/translateY\((-?[\d.]+)px\)/u.exec(this.style.transform)?.[1] ?? 0);
+      return at === undefined ? box(0, 0) : box(at.top + moved, at.height);
     });
-    const label = (name: string) => [...host.querySelectorAll<HTMLElement>("[data-section-label]")].find((el) => el.textContent.startsWith(name));
+    const slot = (name: string) => [...(list?.children ?? [])].find((el) => (el.querySelector("[data-section-label]")?.textContent ?? el.querySelector("[class*=name]")?.textContent) === name) as HTMLElement | undefined;
     const press = (type: string, y: number, target: EventTarget = window) =>
       act(() => void target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: 20, clientY: y })));
-    // Work's label is the 6th line (from 150 px), Home's the 8th (from 210 px).
-    press("pointerdown", 160, label("Work"));
-    press("pointermove", 190);
-    press("pointermove", 220);
-    expect(label("Home")?.hasAttribute("data-taking")).toBe(true);
-    // The held label says where it would go: below Home.
-    const into = label("Work")?.querySelector("[data-section-into]");
-    expect([into?.getAttribute("data-section-into"), into?.textContent]).toEqual(["down", "Home"]);
-    press("pointerup", 220);
+    press("pointerdown", 170, slot("Work")?.querySelector("[data-section-label]") ?? window);
+    // Lifted, Work carries api with it; Home stays while Work's bottom is short of Home's middle.
+    press("pointermove", 180);
+    expect(slot("Work")?.hasAttribute("data-lifted")).toBe(true);
+    expect(slot("api")?.hasAttribute("data-carried")).toBe(true);
+    expect([slot("api")?.style.transform, slot("Home")?.style.transform]).toEqual(["translateY(10px)", ""]);
+    // Past it, with the pointer in the gap over Home's label: Home and garden slide up into Work's place.
+    press("pointermove", 227);
+    expect([slot("Work")?.style.transform, slot("api")?.style.transform]).toEqual(["translateY(57px)", "translateY(57px)"]);
+    expect([slot("Home")?.style.transform, slot("garden")?.style.transform]).toEqual(["translateY(-68px)", "translateY(-68px)"]);
+    // Let go there, it takes that place, and the hub keeps the order.
+    press("pointerup", 227);
     await settle(400);
-    vi.restoreAllMocks();
     expect(said(sets.at(-1) ?? [])).toEqual(["Home: garden", "Work: api"]);
     expect(lines()).toEqual(["[Bots]", "new", "docs", "web", "old", "[Home]", "garden", "[Work]", "api"]);
     // A drag isn't a click: Work didn't fold.
-    expect(label("Work")?.getAttribute("aria-expanded")).toBe("true");
+    expect(slot("Work")?.querySelector("[data-section-label]")?.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("takes back a change the hub refuses, and says why", async () => {
