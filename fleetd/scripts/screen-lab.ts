@@ -10,10 +10,18 @@
 // iphone, iphone-left and iphone-right for an iPhone; .jpg), else `--fallback`'s (the desktop app's fixtures, which
 // phone-lab gives it). Never point it at a
 // real hub: it would offer that hub's people a Mac that isn't there.
+//
+// --phone: the Mac's real iPhone too, plugged in and set up (devicectl and Xcode's settings stood in for, the lending
+// itself fleetd's own, node/device/ios/phone.ts), once the lab hub's switch is on (`scripts/phone-lab.sh iphone`):
+// the next iPhone a person opens with New Screen › iPhone stands for an agent's lend of it, its picture the lend's, so
+// the Phone tab and sheet show who holds it, live, and a person's I'm using it, Hand back and End go to the stand-in.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import type { Run } from "../src/node/device/ios/devicectl.ts";
+import { MacPhone } from "../src/node/device/ios/phone.ts";
 import { NodeBoxKey, NodeIdentity } from "../src/node/identity.ts";
 import { runNode, type LinkContext } from "../src/node/link/index.ts";
 import { sealAnswer, splitRaw, type Done, type Envelope } from "../src/node/mac_tool/protocol.ts";
@@ -33,6 +41,7 @@ const { values } = parseArgs({
     machine: { type: "string" },
     watch: { type: "boolean" },
     cycle: { type: "string" },
+    phone: { type: "boolean" },
   },
 });
 if (values.hub === undefined || values.code === undefined || values.fallback === undefined) {
@@ -137,6 +146,13 @@ const answerStep = (env: Envelope, f: { screen?: { hostKey: string; sessionId: s
     };
     screens.set(s.sessionId, s);
     setTimeout(() => report(s), 200);
+    // With --phone, the agent's lend of the iPhone shows as this screen.
+    const caller = f as { caller?: { projectId?: string; machineId?: string } };
+    if (phone?.on === true && caller.caller?.projectId !== undefined) {
+      if (phone.holder?.agent === LAB_AGENT) phone.end(LAB_AGENT);
+      lent = s;
+      void phone.start({ name: LAB_AGENT, project: caller.caller.projectId, ...(caller.caller.machineId ? { machine: caller.caller.machineId } : {}) }, "com.example.shop", true).then((r) => console.log(`screen-lab: the iPhone ${r.step === "phone_start" ? "is lent" : "waits"} as ${s.sessionId}`));
+    }
     const every = Number(values.cycle ?? 0);
     if (every > 0 && s.fold !== undefined) {
       let at = 0;
@@ -156,6 +172,7 @@ const answerStep = (env: Envelope, f: { screen?: { hostKey: string; sessionId: s
       if (s.thread !== env.thread) continue;
       clearInterval(s.watched);
       screens.delete(s.sessionId);
+      if (lent === s) phone?.end(LAB_AGENT);
       report(s, "ended");
     }
     return { step: "sim_end", ended: true } as Done;
@@ -180,6 +197,73 @@ const control = (s: Screen, c: string, value?: string): Record<string, unknown> 
   return { screenshot: { pngB64: p.jpegB64, width: p.width, height: p.height } };
 };
 
+// ---- --phone: the stand-in iPhone ----
+
+/** devicectl and plutil as a Mac with one iPhone plugged in by cable, trusted, unlocked, in Developer Mode, and a free
+ * account in Xcode. */
+const LAB_UDID = "00008110-000A1234ABCD801E";
+const labMac: Run = async (argv) => {
+  const out = argv[argv.indexOf("--json-output") + 1];
+  if (argv.includes("list")) {
+    const device = {
+      identifier: "C0FFEE00-0000-4000-8000-000000000001",
+      hardwareProperties: { platform: "iOS", deviceType: "iPhone", reality: "physical", udid: LAB_UDID, marketingName: "iPhone 15" },
+      deviceProperties: { name: "Test iPhone", osVersionNumber: "18.1", developerModeStatus: "enabled" },
+      connectionProperties: { pairingState: "paired", transportType: "wired", tunnelState: "connected" },
+    };
+    writeFileSync(out!, JSON.stringify({ result: { devices: [device] } }));
+    return { code: 0, out: "" };
+  }
+  if (argv.includes("lockState")) {
+    writeFileSync(out!, JSON.stringify({ result: { passcodeRequired: false } }));
+    return { code: 0, out: "" };
+  }
+  if (argv[0] === "plutil") return { code: 0, out: JSON.stringify({ "lab@example.com": [{ teamID: "ABCDE12345", teamName: "Lab (Personal Team)", isFreeProvisioningTeam: true }] }) };
+  return { code: 1, out: "" };
+};
+/** The agent the lab's lends stand for. */
+const LAB_AGENT = "lab-agent";
+const phoneHome = values.phone === true ? mkdtempSync(join(tmpdir(), "screen-lab-phone-")) : undefined;
+const phone = phoneHome === undefined ? undefined : new MacPhone(phoneHome, labMac, Date.now, join(phoneHome, "Xcode.plist"));
+/** The screen the lend shows as: the iPhone a person opened last. */
+let lent: Screen | undefined;
+/** The lend's screen as MacPhone sees it: a person's I'm using it takes it over, Hand back gives it back. */
+const lendScreen = (s: Screen) => ({
+  id: s.sessionId,
+  control: () => s.control,
+  setControl: (c: "agent" | "human") => {
+    s.control = c;
+    report(s);
+  },
+  liveAgain: () => undefined,
+});
+if (phone !== undefined) {
+  phone.called = "The lab's Mac";
+  phone.camera = async () => "undetermined";
+  phone.screens = {
+    of: (agent: string) => (agent === LAB_AGENT && lent !== undefined ? lendScreen(lent) : undefined),
+    open: () => undefined,
+    close: async () => {
+      lent = undefined;
+    },
+    shutdown: async () => undefined,
+  } as never;
+  setInterval(() => void phone.look(), 15_000);
+}
+/** A person's act from the Phone tab, as the Mac answers it (mac_tool/index.ts phoneAct). */
+const phoneAct = (act: { act: string; key: string; name: string; projectId: string }): { ok: boolean; message: string } => {
+  if (phone === undefined) return { ok: false, message: JSON.stringify({ next: "The lab's Mac has no iPhone: start it with --phone." }) };
+  try {
+    let next: string;
+    if (act.act === "use") next = phone.use(act.key, act.name, act.projectId);
+    else if (act.act === "hand_back") next = phone.handBack(act.key, act.name) ? "You handed the iPhone back." : "You had nothing to hand back.";
+    else next = phone.holder && phone.end(phone.holder.agent, `${act.name} ended the lend`) ? "The lend ended: the next in line has the iPhone." : "Nobody holds the iPhone.";
+    return { ok: true, message: JSON.stringify({ next, report: phone.report() }) };
+  } catch (e) {
+    return { ok: false, message: JSON.stringify({ next: (e as Error).message }) };
+  }
+};
+
 const box = new NodeBoxKey(randomBytes(32));
 const fatal = await runNode({
   settings: { hub: values.hub, machineId: values.machine ?? "lab-mac", name: "Lab Mac", nodeVersion: VERSION },
@@ -198,6 +282,8 @@ const fatal = await runNode({
         { host: "mac", ready: true, detail: "the phone lab's stand-in" },
         { host: "ios", ready: true, detail: "2 models", sims: { models: MODELS, live: screens.size, max: 2 } },
       ],
+      // The Mac's iPhone, while the lab hub's switch is on.
+      ...(phone?.on === true ? { phone: phone.report() } : {}),
     },
     busy: { threads: 0, screens: screens.size, uploads: 0, hosted: 0 },
   }),
@@ -256,6 +342,19 @@ const fatal = await runNode({
         link?.send({ t: "screen_control_result", id: frame0.id, device: device(s), ...extra } as never);
         // The device as it stands now, which the hub keeps, as the Mac reports it after each control.
         report(s);
+        return;
+      }
+      case "node_action": {
+        const reply = (ok: boolean, message: string) => link?.send({ t: "node_action_result", id: String(frame0.id ?? ""), ok, message } as never);
+        // The switch, as the hub tells it; a person's act on the iPhone.
+        if (frame0.action === "mac_sims") {
+          if (typeof frame0.phone === "boolean") phone?.setOn(frame0.phone);
+          return void reply(true, "the lab's Mac");
+        }
+        if (frame0.action === "mac_phone") {
+          const r = phoneAct(frame0.act as { act: string; key: string; name: string; projectId: string });
+          return void reply(r.ok, r.message);
+        }
         return;
       }
       case "session_host":

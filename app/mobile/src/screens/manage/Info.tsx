@@ -31,7 +31,8 @@ import { useNow } from "../time";
 import { deleteProject, forgetSignins, readForDelete, readInfo, setArchived, withPart, type Info as InfoRead } from "./api";
 import { recentlyEnded } from "../agent/model";
 import { agentLines, checklist, deleteBlocked, deleteWords, leadValue, machineName, merges, orderLines, profilesValue, subtitle, type DeleteWords, type Tone } from "./model";
-import { confirmDestructive, errorWords, Problem, useBotLocked } from "./parts";
+import { confirmDestructive, errorWords, Problem, useBotLocked, useRead } from "./parts";
+import { phoneMacs } from "../../phone";
 import { skillsShown } from "./skillsModel";
 import { artifactsShown } from "../artifacts/model";
 import { vaultShown } from "../vault/model";
@@ -113,6 +114,9 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const status = state.machines.find((m) => m.machineId === p.machineId)?.status;
   // Read again once the link is live: one read before it (a launch opening on the cached chats) answers offline.
   const info = useInfo(key, (part) => readInfo(session, p, Date.now(), { skills, dms }, part), [session, key, skills, dms, live, status]);
+  // The Phone row shows while a Mac in the workspace lends its real iPhone to agents.
+  const roles = useRead(() => session.call("machine_roles", {}), [session]);
+  const phones = roles.value?.ok === true && phoneMacs(roles.value.output.machines).length > 0;
   // Back from Agent Profiles or Rename: read again (the first focus is the mount's read).
   const { reload } = info;
   const shown = useRef(false);
@@ -354,6 +358,8 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
         <ListRow title="Computer" onPress={() => navigation.navigate("Computer", { key })} />
         {/* Its agents' screens: the live ones' pictures, the finished and ended ones (ScreenList.tsx); none is in the chat. */}
         <ListRow title="Screens" onPress={() => navigation.navigate("ScreenList", { key })} />
+        {/* While a Mac in the workspace lends its real iPhone to agents: who holds it, the line, its live view (Phone.tsx). */}
+        {phones ? <ListRow title="Phone" onPress={() => navigation.navigate("Phone", { key })} /> : null}
       </ListSection>
 
       <CheckIn chatKey={key} live={live} />

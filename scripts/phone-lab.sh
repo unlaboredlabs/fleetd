@@ -10,6 +10,9 @@
 #                                iphone.jpg, iphone-left.jpg in the folder, else the desktop app's fixtures);
 #                                PHONE_LAB_WATCH=1 keeps its screens their agent's, to try what a person watching sees;
 #                                PHONE_LAB_CYCLE=<ms> folds an iPhone Duo through its postures by itself, one each <ms>
+#   scripts/phone-lab.sh iphone [<frames dir>]
+#                                as mac, with a stand-in for the iPhone plugged into it, its switch turned on: the Phone
+#                                tab and the chat Info's Phone sheet show it, and New screen › iPhone stands for a lend
 #   PHONE_LAB_BUSY=<ms> scripts/phone-lab.sh up
 #                                as up, and keeps it busy: more bots, a message every <ms>, streamed replies, writers
 #   scripts/phone-lab.sh down    stop what `up` and `mac` started and delete its folder
@@ -87,13 +90,24 @@ mac() {
   local home code
   home=$(lab_field fleetdHome)
   # A worker's code from the lab hub itself, never the real hub's.
-  code=$(FLEETD_HOME=$home HOME=$home/hub-user "$(cat "$DIR/fleetd.bin")" pair --worker lab-mac | sed -n 's/.*--code \([^ ]*\).*/\1/p' | head -n1)
+  code=$(FLEETD_HOME=$home HOME=$home/hub-user "$(cat "$DIR/fleetd.bin")" pair --worker lab-mac | sed -n 's/.*\(--code \|FLEETD_JOIN_CODE=\)\([^ ]*\).*/\2/p' | head -n1)
   [[ -n $code ]] || { echo "phone-lab: the lab hub gave no enrolment code" >&2; exit 1; }
-  setsid bun "$REPO/fleetd/scripts/screen-lab.ts" --hub "$(lab_field hubUrl)" --code "$code" --fallback "$REPO/app/desktop/fixtures/sessions/media" ${1:+--frames "$1"} ${PHONE_LAB_WATCH:+--watch} ${PHONE_LAB_CYCLE:+--cycle "$PHONE_LAB_CYCLE"} >"$DIR/mac.log" 2>&1 </dev/null &
+  setsid bun "$REPO/fleetd/scripts/screen-lab.ts" --hub "$(lab_field hubUrl)" --code "$code" --fallback "$REPO/app/desktop/fixtures/sessions/media" ${1:+--frames "$1"} ${PHONE_LAB_WATCH:+--watch} ${PHONE_LAB_CYCLE:+--cycle "$PHONE_LAB_CYCLE"} ${PHONE_LAB_IPHONE:+--phone} >"$DIR/mac.log" 2>&1 </dev/null &
   echo $! >"$DIR/mac.pid"
   for _ in $(seq 30); do grep -q 'screen-lab: linked' "$DIR/mac.log" 2>/dev/null && break; sleep 1; done
   grep -q 'screen-lab: linked' "$DIR/mac.log" || { tail -n 20 "$DIR/mac.log" >&2; echo "phone-lab: the lab's Mac didn't link" >&2; exit 1; }
   echo "phone-lab: the lab's Mac is up (log: $DIR/mac.log): New screen › iPhone opens an iPhone Duo or an iPhone 17 Pro"
+}
+
+# The lab's Mac with a stand-in iPhone plugged in, and its switch turned on for agents: the Phone tab and sheet show
+# it, and the next iPhone opened with New Screen › iPhone stands for an agent's lend of it.
+iphone() {
+  if [[ -f $DIR/mac.pid ]] && kill -0 "$(cat "$DIR/mac.pid")" 2>/dev/null && ! grep -q -- '--phone' "/proc/$(cat "$DIR/mac.pid")/cmdline" 2>/dev/null; then
+    echo "phone-lab: the lab's Mac is up without its iPhone; scripts/phone-lab.sh down, up, then iphone" >&2; exit 1
+  fi
+  PHONE_LAB_IPHONE=1 mac "${1:-}"
+  [[ -d $REPO/tests/lab/node_modules ]] || npm ci --prefix "$REPO/tests/lab" --silent
+  node "$REPO/tests/lab/labIphone.ts" "$(lab_field hubUrl)" "$(lab_field fleetdHome)/person.key" lab-mac
 }
 
 down() {
@@ -116,6 +130,7 @@ case ${1:-} in
   up) up ;;
   pair) pair ;;
   mac) mac "${2:-}" ;;
+  iphone) iphone "${2:-}" ;;
   down) down ;;
-  *) echo "usage: scripts/phone-lab.sh up|pair|mac [<frames dir>]|down" >&2; exit 2 ;;
+  *) echo "usage: scripts/phone-lab.sh up|pair|mac [<frames dir>]|iphone [<frames dir>]|down" >&2; exit 2 ;;
 esac
