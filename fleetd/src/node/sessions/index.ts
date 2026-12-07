@@ -16,7 +16,7 @@ import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
 import type { ClaudeAccount, ComputerImage } from "../../shared/contracts.ts";
-import type { MachineEvent, McpSessionConfig, SkillBundle } from "../../shared/sessions.ts";
+import type { MachineEvent, McpSessionConfig, ModelAccount, SkillBundle } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { leadSocketPath } from "../lead/index.ts";
 import { peerSession, type PeerSession } from "../lead/peer.ts";
@@ -48,6 +48,7 @@ import * as worktree from "../worktree/index.ts";
 import { gitFiles, hasFile, putFile, rank, readProjectFile } from "./files.ts";
 import { inspect, projectsRoot, scan } from "../repos/index.ts";
 import { accountSecrets, accountSettingsEnv, envFor, geminiVars, held, putOn, tryAccountApi } from "../actions/accounts.ts";
+import { signinDirFor } from "../actions/model_signin.ts";
 import { privateByName } from "../place/endpoint.ts";
 import { nodeTailnet } from "../sandbox/tailnet.ts";
 import { handles, nodeCall, type CallContext } from "../actions/calls.ts";
@@ -1335,6 +1336,7 @@ export class SessionService {
         ...(launch.helperModel ? { helperModel: launch.helperModel } : {}),
         ...(systemPrompt ? { systemPrompt } : {}),
         ...(launch.claudeAccount ? { claudeAccount: launch.claudeAccount } : {}),
+        ...(launch.modelAccount ? { modelAccount: launch.modelAccount } : {}),
         ...(launch.onepassword ? { onepassword: launch.onepassword } : {}),
         ...(hostedOf(launch.place) ? { hosted: hostedOf(launch.place) } : {}),
         ...(launch.size ? { size: { cpu: launch.size.cpu, memGb: launch.size.memGb } } : {}),
@@ -1678,8 +1680,9 @@ export class SessionService {
   }
 
   /** An Antigravity session's launch: agy (installed first when the machine has none), on the project's Gemini key, else
-   * the team's (`gemini_key`) unless an endpoint the bot or machine set would get it, else signed in as the machine's agy
-   * is, and the ACP spec its host drives it with (runner/host/acp.ts). */
+   * the account the workspace chose (a person's own sign-in, node/actions/model_signin.ts, or the team's key), else the
+   * team's key (`gemini_key`) unless an endpoint the bot or machine set would get it, else signed in as the machine's
+   * agy is, and the ACP spec its host drives it with (runner/host/acp.ts). */
   async #antigravity(row: SessionRow, spec: claude.SessionSpec, mark: string): Promise<{ program: string; args: string[]; env: Env }> {
     let program: string;
     try {
@@ -1688,15 +1691,37 @@ export class SessionService {
       throw new Refusal("runner_unavailable", (error as Error).message);
     }
     const dir = join(this.home, "sessions", row.summary.sessionId);
-    // The team's key goes only to Google's own endpoint or the one its admins saved with it: never to an endpoint the
-    // bot's variables or the machine's environment set, which would hand the admins' key to a server of their choosing.
-    // A bot on an endpoint of its own needs a key of its own.
-    if (!spec.env[antigravity.KEY_ENV] && !spec.env[antigravity.ENDPOINT_ENV]) {
+    // The account the workspace chose for it (the person's own Google sign-in, or the team's key), unless the bot's or
+    // its order's variables hold a key of their own; none: as before, the team's key where this machine holds one, else
+    // the machine's own sign-in. A key or endpoint in the machine's own environment is the machine's fallback, never
+    // in place of the chosen account.
+    const order = row.local.orderId ? orderVarsForSpawn(this.home, row.summary.projectId, row.local.orderId).vars : [];
+    const own = new Set([...projectVars(this.home, row.summary.projectId), ...order].map(([n]) => n));
+    const chosen = own.has(antigravity.KEY_ENV) ? undefined : (row.local.modelAccount as ModelAccount | undefined);
+    if (chosen) {
+      delete spec.env[antigravity.KEY_ENV];
+      if (!own.has(antigravity.ENDPOINT_ENV)) delete spec.env[antigravity.ENDPOINT_ENV];
+    }
+    let signinDir: string | undefined;
+    if (chosen?.account.kind === "person") {
+      try {
+        signinDir = signinDirFor(this.home, chosen.provider, chosen.account.personId);
+      } catch (error) {
+        throw new Refusal("runner_unavailable", (error as Error).message);
+      }
+      delete spec.env[antigravity.ENDPOINT_ENV];
+    } else if (!spec.env[antigravity.KEY_ENV] && !spec.env[antigravity.ENDPOINT_ENV]) {
+      // The team's key goes only to Google's own endpoint or the one its admins saved with it: never to an endpoint the
+      // bot's variables or the machine's environment set, which would hand the admins' key to a server of their
+      // choosing. A bot on an endpoint of its own needs a key of its own.
       let team: [string, string][];
       try {
         team = geminiVars(this.home);
       } catch (error) {
         throw new Refusal("runner_unavailable", (error as Error).message);
+      }
+      if (chosen?.account.kind === "hub" && team.length === 0) {
+        throw new Refusal("runner_unavailable", "this machine holds no team Gemini key: save it again while it is online");
       }
       for (const [k, v] of team) spec.env[k] = v;
     }
@@ -1720,7 +1745,7 @@ export class SessionService {
     const env = antigravity.spawnEnv(spec.env, auth);
     env[claude.SESSION_MARKER] = mark;
     env[antigravity.ACP_ENV] = join(dir, "acp.json");
-    return { program, args: antigravity.args(auth, join(dir, "agy")), env };
+    return { program, args: signinDir !== undefined ? ["acp", "--gemini-dir", signinDir] : antigravity.args(auth, join(dir, "agy")), env };
   }
 
   /** The text of the session's first run: an agent's brief. */

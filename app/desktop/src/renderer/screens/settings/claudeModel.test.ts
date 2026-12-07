@@ -2,7 +2,7 @@
 // chose, where a secret is sealed, and a pause on one account only.
 import { describe, expect, it } from "vitest";
 import type { PersonClaude, UsageStatus } from "../../../shared/contracts";
-import { accountWords, boxesOf, missingOn, pauseLine, runsOnLine, sealedLine, shownChoice, testLine, theirRunsOn } from "./claudeModel";
+import { accountWords, boxesOf, pauseLine, runsOnLine, sealedLine, shownChoice, testLine, theirRunsOn } from "./claudeModel";
 
 const bob = { personId: "p_cccccccc", name: "Bob Okafor" };
 const sam = { personId: "p_aaaaaaaa", name: "Sam Rivera" };
@@ -29,10 +29,9 @@ describe("Claude accounts in words", () => {
     expect(shownChoice(me({}))).toBeUndefined();
   });
 
-  it("says where a secret is sealed and which machines lack it, sealing only to machines with a box key", () => {
+  it("says where a secret is sealed, sealing only to machines with a box key", () => {
     expect(sealedLine([on("devbox")])).toBe("Sealed on devbox.");
     expect(sealedLine([on("devbox"), on("buildbox"), on("mac")])).toBe("Sealed on buildbox, devbox and mac.");
-    expect(missingOn([on("devbox")], ["devbox", "buildbox"])).toEqual(["buildbox"]);
     expect(boxesOf({ devbox: { machineId: "devbox", boxPubKey: "K=" }, old: { machineId: "old" } })).toEqual([{ machineId: "devbox", boxPubKey: "K=" }]);
   });
 

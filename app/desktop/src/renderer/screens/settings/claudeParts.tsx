@@ -2,13 +2,13 @@
 // every machine; the page never gets it back), the Test button (one tiny claude call on a machine holding it), its
 // verdict, and a confirm before removing one.
 import { useState } from "react";
-import type { ClaudeSealedOn, ClaudeTest, ClaudeTestTarget } from "../../../shared/contracts";
+import type { ClaudeTest, ClaudeTestTarget } from "../../../shared/contracts";
 import type { ClaudeAccountRequest } from "../../../shared/ipc";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useHub } from "../../src/data/react";
 import { Button, Dialog, Text } from "../../ui";
 import { HubText } from "../projects/HubText";
-import { boxesOf, missingOn, testLine } from "./claudeModel";
+import { boxesOf, testLine } from "./claudeModel";
 import { errorText, useHubCall, useRefetch } from "./hub";
 import { Notice } from "./parts";
 
@@ -89,15 +89,6 @@ export function TestResult({ tried, nowMs }: { tried: Tried | undefined; nowMs: 
       </Text>
     </div>
   );
-}
-
-/** Machines a secret isn't on: what runs there can't use it until a machine holding it passes it on, both online. */
-export function MissingOn({ sealedOn, machines, there = "nothing runs on it there" }: { sealedOn: ReadonlyArray<ClaudeSealedOn>; machines: ReadonlyArray<string>; there?: string }) {
-  // By name: the hub's runner reads as Hosted sandboxes, not its id.
-  const names = useData((d) => d.machines);
-  const missing = missingOn(sealedOn, machines).map((m) => names[m]?.name ?? m);
-  if (missing.length === 0) return null;
-  return <Notice tone="warning">{`Not on ${missing.join(", ")} yet: ${there}. A machine that holds it passes it on once both are online.`}</Notice>;
 }
 
 export function TestButton(props: { testing: boolean; onTest: () => void }) {

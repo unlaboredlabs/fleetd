@@ -117,6 +117,9 @@ export const CAP_CLAUDE_MODELS = "claude_models";
 export const CAP_GEMINI_KEY = "gemini_key";
 /** `gemini_key_test`: the node asks Google whether the team's Gemini key it holds works (one model list, no model run). */
 export const CAP_GEMINI_KEY_TEST = "gemini_key_test";
+/** `model_signin`, `model_signin_secret`, `model_signin_reseal` and a launch's `modelAccount`: the node keeps each person's
+ * own sign-in to a provider beside Claude (Google's, for Antigravity) and runs their agents on it. */
+export const CAP_MODEL_ACCOUNTS = "model_accounts";
 export const CAP_PROFILE_NAMES = "profile_names";
 export const CAP_SYSTEM_PROMPT = "system_prompt";
 export const CAP_PROJECT_ERASE = "project_erase";

@@ -94,6 +94,26 @@ const claudeAccounts = (me: JsonObject, admin: boolean, membersUseHubApi: boolea
     people: admin ? Object.values(all) : [],
   };
 };
+/** Google Antigravity's accounts (model_accounts_get), as Claude's: Sam signed in with his own Google, everyone else on
+ * the workspace's Gemini key while members may use it. */
+const googleAccounts = (me: JsonObject, membersUseHubApi: boolean): JsonObject => {
+  const id = me["personId"] as string;
+  const mine = id === sam["personId"];
+  const mayUseHubApi = mine || membersUseHubApi || me["role"] !== "member";
+  return {
+    provider: "google",
+    hubApi: { sealedOn, updatedAt: "2026-10-12T09:20:00.000Z", updatedBy: ref(sam) },
+    settings: { membersUseHubApi },
+    leadsRunOn: hubAccount,
+    me: {
+      person: ref(me),
+      mayUseHubApi,
+      ...(mine
+        ? { choice: "subscription", subscription: { connectedAt: "2026-10-18T09:00:00.000Z", plan: "Google AI Pro", sealedOn }, runsOn: { kind: "account", account: { kind: "person", personId: id } } }
+        : { runsOn: mayUseHubApi ? hubAccount : { kind: "refused", message: "Connect your Google Antigravity to start this order.", fix: "Open Settings › Accounts › Google Antigravity." } }),
+    },
+  };
+};
 const usageStatus: JsonObject = {
   machines: [
     {
@@ -198,6 +218,7 @@ function hub(from: Fixture, name: string, note: string, me: JsonObject, admin: b
 export function answerHub(f: Fixture, me: JsonObject = sam, admin = true, membersUseHubApi = true): Fixture {
   f.answer("hub_info", undefined, hubInfo(me, admin));
   f.answer("claude_accounts_get", undefined, claudeAccounts(me, admin, membersUseHubApi));
+  f.answer("model_accounts_get", undefined, googleAccounts(me, membersUseHubApi));
   setup(f);
   // Sam saved a 1Password service account that reads two vaults; anyone else has none yet.
   const vaults = { at: "2026-10-19T09:20:00.000Z", machineId: "devbox", ok: true, vaults: ["Agents", "Shared logins"] };

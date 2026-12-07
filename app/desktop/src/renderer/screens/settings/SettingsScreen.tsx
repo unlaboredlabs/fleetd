@@ -12,6 +12,7 @@ import { Automations } from "../automations";
 import { HubPage } from "../admin/HubPages";
 import { AgentsSettings } from "./Agents";
 import { ClaudeSettings } from "./Claude";
+import { ModelAccountSettings } from "./ModelAccount";
 import { DevicesSettings } from "./Devices";
 import { General } from "./General";
 import { GithubSettings } from "./Github";
@@ -89,7 +90,7 @@ export function SettingsScreen() {
   );
 }
 
-/** The accounts your own work runs on: your Claude account, your GitHub and your 1Password. Nobody else's work uses them. */
+/** The accounts your own work runs on: your Claude and Google Antigravity accounts, your GitHub and your 1Password. Nobody else's work uses them. */
 function YourAccounts() {
   return (
     <div className={s.scroll} data-screen="settings.accounts">
@@ -97,6 +98,7 @@ function YourAccounts() {
         <PageHead title="Accounts" />
         <SettingsSection>
           <ClaudeSettings />
+          <ModelAccountSettings provider="google" reveal="model.google" />
           <GithubSettings />
           <OnePasswordSettings />
         </SettingsSection>

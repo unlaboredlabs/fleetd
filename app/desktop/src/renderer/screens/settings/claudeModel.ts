@@ -53,7 +53,7 @@ export function theirRunsOn(runsOn: ClaudeRunsOn, noMachine = false): string {
 }
 
 /** The radio a person's choice shows: what they picked, else what the default lands on now. */
-export function shownChoice(me: PersonClaude): ClaudeChoice | undefined {
+export function shownChoice(me: Pick<PersonClaude, "choice" | "runsOn">): ClaudeChoice | undefined {
   if (me.choice !== undefined) return me.choice;
   if (me.runsOn.kind !== "account") return undefined;
   return me.runsOn.account.kind === "hub" ? "hub_api" : "subscription";
@@ -61,10 +61,6 @@ export function shownChoice(me: PersonClaude): ClaudeChoice | undefined {
 
 /** A place a secret is kept or tried, as the person reads it: the hosted runner's machine is fleetd's computers. */
 const placeName = (machineId: string): string => (machineId === RUNNER_ID ? "fleetd's computers" : machineId);
-
-/** Machines that run agents and don't hold the secret: nothing runs on it there. */
-export const missingOn = (sealedOn: ReadonlyArray<ClaudeSealedOn>, machines: ReadonlyArray<string>): string[] =>
-  machines.filter((m) => !sealedOn.some((s) => s.machineId === m)).sort();
 
 /** Where a secret is, never what: "Sealed on buildbox and devbox." */
 export function sealedLine(sealedOn: ReadonlyArray<ClaudeSealedOn>): string {

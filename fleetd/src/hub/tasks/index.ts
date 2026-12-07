@@ -693,7 +693,7 @@ export class Tasks {
       return { now: this.queue(stored, "offline", `machine ${machine} is offline`) };
     }
     // M4 usage: a paused login takes no new turns; usage.resumed runs the queue again.
-    const account = this.ports.claudeAccountKey(r, task.workstreamId, machine);
+    const account = this.ports.claudeAccountKey(r, task.workstreamId, machine, task.profile);
     const usagePaused = this.ports.usageGate(machine, account);
     if (usagePaused !== undefined) return { now: this.queue(stored, "usage", usagePaused) };
     // A recovery due now goes on as its mode says: in its thread, `/compact` first, or in a fresh thread.
@@ -1766,9 +1766,6 @@ export class Tasks {
       if (ws.state !== "open") {
         throw leadError("invalid", `Workstream ${input.workstreamId} is ${ws.state}; tasks run only for open workstreams.`);
       }
-      // Its starter has no Claude to run it on: refused now, in plain words, before any agent waits.
-      const claude = this.ports.claudeRefusal(r, input.workstreamId);
-      if (claude) throw leadError("invalid", claude[0], claude[1]);
       // A writer whose PRs would open as a person who hasn't connected GitHub (D187).
       const github = this.ports.githubRefusal(r, input.workstreamId, input.kind, repo?.repoId);
       if (github) throw leadError("invalid", github[0], github[1]);
@@ -1784,6 +1781,10 @@ export class Tasks {
       } catch (error) {
         throw leadError("invalid", `Not spawned: ${(error as Error).message}.`, "Leave `profile` out for the default, or name one of those.");
       }
+      // Its starter has no account to run it on (Claude, or Google on Antigravity): refused now, in plain words, before
+      // any agent waits.
+      const claude = this.ports.claudeRefusal(r, input.workstreamId, profile);
+      if (claude) throw leadError("invalid", claude[0], claude[1]);
       let counts: ReturnType<typeof TaskRecords.counts>;
       try {
         counts = TaskRecords.counts(this.db, r);

@@ -11,7 +11,7 @@ import { useNow } from "../live";
 import { HubText } from "../projects/HubText";
 import { Button, Field, InlineCode, SecretInput, Segmented, Text } from "../../ui";
 import { CONNECT, runsOnLine, sealedLine, SETUP_TOKEN, shownChoice, TOKEN_PLACEHOLDER } from "./claudeModel";
-import { ConfirmRemove, MissingOn, Problem, TestResult, useMachines, useNoMachine, useSave, useTest, type Tried } from "./claudeParts";
+import { ConfirmRemove, Problem, TestResult, useMachines, useNoMachine, useSave, useTest, type Tried } from "./claudeParts";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { Notice, RowMenu, SettingsRow } from "./parts";
 import s from "./settings.module.css";
@@ -106,7 +106,7 @@ function Mine({ data, me }: { data: ClaudeAccountsGetOutput; me: PersonClaude })
       </div>
     </div>
   );
-  const hint = [HINT, !offer && data.hubApi !== undefined ? `The workspace's API key is kept for leads and unrequested work.` : null, sub === undefined ? null : `${sealedLine(sub.sealedOn)}.`]
+  const hint = [HINT, !offer && data.hubApi !== undefined ? `The workspace's API key is kept for leads and unrequested work.` : null, sub === undefined ? null : sealedLine(sub.sealedOn)]
     .filter((x) => x !== null)
     .join(" ");
   return (
@@ -139,7 +139,6 @@ function Mine({ data, me }: { data: ClaudeAccountsGetOutput; me: PersonClaude })
       }
     >
       {offer ? <Choice me={me} /> : null}
-      {sub === undefined ? null : <MissingOn sealedOn={sub.sealedOn} machines={machines.ids} />}
       <TestResult tried={tried ?? lastFailed} nowMs={nowMs} />
       {connecting ? form : null}
       <Problem text={problem} />

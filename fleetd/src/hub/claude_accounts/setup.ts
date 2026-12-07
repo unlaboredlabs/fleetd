@@ -31,11 +31,43 @@ export function accountFromKey(key: string): ClaudeAccount | undefined {
 /** One way some work could run, and whether it is there. */
 type Way = { account: ClaudeAccount; held?: string[]; barred?: string };
 
-const accountText = (a: ClaudeAccount) => (a.kind === "hub" ? "The workspace's API key" : "The Claude subscription this runs on");
-const connectText = (a: ClaudeAccount) =>
-  a.kind === "hub"
-    ? "Save the workspace's API key on the Workspace pages of the app's Settings"
-    : "Connect the subscription in Settings › Accounts › Claude";
+/** What a provider's refusals say: Claude's, Google's (model_accounts). The rules are the same for every provider. */
+export type SetupWords = {
+  /** The account some work needs: "The workspace's API key". */
+  account: (a: ClaudeAccount) => string;
+  /** How it is set up: "Connect the subscription in Settings › Accounts › Claude". */
+  connect: (a: ClaudeAccount) => string;
+  /** A person's order with no way to run. */
+  refusal: string;
+  /** How a person connects their own, mid-sentence. */
+  subscribe: string;
+  /** Where they do it: "Settings › Accounts › Claude". */
+  place: string;
+};
+
+export const CLAUDE_WORDS: SetupWords = {
+  account: (a) => (a.kind === "hub" ? "The workspace's API key" : "The Claude subscription this runs on"),
+  connect: (a) =>
+    a.kind === "hub" ? "Save the workspace's API key on the Workspace pages of the app's Settings" : "Connect the subscription in Settings › Accounts › Claude",
+  refusal: CONNECT_REFUSAL,
+  subscribe: "connect your subscription in Settings › Accounts › Claude (paste the token `claude setup-token` prints)",
+  place: "Settings › Accounts › Claude",
+};
+
+export const GOOGLE_WORDS: SetupWords = {
+  account: (a) => (a.kind === "hub" ? "The workspace's Gemini key" : "The Google sign-in this runs on"),
+  connect: (a) =>
+    a.kind === "hub"
+      ? "Save the workspace's Gemini key on the Workspace pages of the app's Settings"
+      : "Sign in with Google in Settings › Accounts › Google Antigravity",
+  refusal: "Connect your Google Antigravity to start this order.",
+  subscribe: "sign in with Google in Settings › Accounts › Google Antigravity",
+  place: "Settings › Accounts › Google Antigravity",
+};
+
+/** A thread's account as thread_accounts and usage key it: Claude's `hub` or person id as they were, another
+ * provider's under its name (`google:hub`, `google:p_abcdefgh`), so a limit on one pauses only that account. */
+export const modelAccountKey = (provider: string, a: ClaudeAccount) => (provider === "claude" ? accountKey(a) : `${provider}:${accountKey(a)}`);
 
 /** The hub's Claude setup at one moment: what a launch's account is decided from. */
 export class Setup {
@@ -47,6 +79,7 @@ export class Setup {
     /** The first owner still on the hub. */
     readonly owner: string | undefined,
     readonly roles: Map<string, HubRole>,
+    readonly words: SetupWords = CLAUDE_WORDS,
   ) {}
 
   /** Anything at all is set up: else every machine runs on its own `claude login`. */
@@ -95,24 +128,23 @@ export class Setup {
     if (first) {
       const [place, when] =
         machine !== undefined ? [`on ${machine}`, `while ${machine} is online`] : ["on any machine", "while the machines are online"];
-      return { kind: "refused", message: `${accountText(first.account)} isn't ${place}.`, fix: `${connectText(first.account)} again ${when}.` };
+      return { kind: "refused", message: `${this.words.account(first.account)} isn't ${place}.`, fix: `${this.words.connect(first.account)} again ${when}.` };
     }
     // Only members' subscriptions are set up: projects' leads keep the machines' own login.
     if ("hub" in whose) return { kind: "machine_login" };
-    return { kind: "refused", message: CONNECT_REFUSAL, fix: this.connectFix(whose.person) };
+    return { kind: "refused", message: this.words.refusal, fix: this.connectFix(whose.person) };
   }
 
   /** What someone with no way to run does, in their own settings. */
   private connectFix(person: string): string {
-    const subscribe =
-      "connect your subscription in Settings › Accounts › Claude (paste the token `claude setup-token` prints)";
+    const subscribe = this.words.subscribe;
     const choice = this.choices.get(person);
     if (choice === "hub_api" && this.hubApi === undefined) {
       return `The workspace has no API key yet: ${subscribe}, or ask an admin to add one on the Workspace pages of the app's Settings.`;
     }
     if (choice === "hub_api") return `Members may not use the workspace's API on this workspace: ${subscribe}, or ask an admin.`;
     if (this.hubApi !== undefined && !this.mayUseHubApi(person)) return `Members may not use the workspace's API on this workspace: ${subscribe}.`;
-    return `Open Settings › Accounts › Claude and ${subscribe}.`;
+    return `Open ${this.words.place} and ${subscribe}.`;
   }
 
   /** A person's setup as the tools show it. */

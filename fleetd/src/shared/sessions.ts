@@ -191,6 +191,10 @@ export type SessionLaunch = {
   orderId?: WorkstreamId;
   setup?: WorktreeSetup;
   claudeAccount?: ClaudeAccount;
+  /** The account a session on another provider's model (Antigravity's) runs on, as the hub chose it for whose work it
+   * is (hub/model_accounts); absent: the node's own way (the bot's key, the team's key, the machine's sign-in). Only
+   * nodes listing CAP_MODEL_ACCOUNTS get it. */
+  modelAccount?: ModelAccount;
   onepassword?: PersonId;
   isolated?: boolean;
   /** Where the hub's slot board placed it: "local", or the hosted provider whose box it runs in (node/place). */
@@ -203,6 +207,10 @@ export type SessionLaunch = {
    * default there. A node too old for it starts the default; a size its place doesn't come in is refused. */
   size?: { cpu: number; memGb: number };
 };
+
+/** A launch's account on a provider beside Claude (`google`: Antigravity): `hub` the workspace's key for it (Google: the
+ * team's Gemini key), `person` that person's own sign-in, kept on the node by `model_signin`. */
+export type ModelAccount = { provider: string; account: ClaudeAccount };
 
 /** A person's or policy's answer to a tool permission prompt. */
 export type PermissionDecision = { behavior: "allow"; updatedInput?: unknown } | { behavior: "deny"; message: string };
@@ -229,6 +237,13 @@ export type SessionCall =
   /** The team's Gemini key this node holds, tried once against its endpoint's model list: answers `claude_account_tested`. */
   | { op: "gemini_key_test" }
   | { op: "onepassword_token_reseal"; personId: PersonId; to: BoxPublicKey }
+  /** A person's own sign-in to a provider (node/actions/model_signin.ts): starts it (answers `loginUrl`, or `signedIn`
+   * when one is held already), or with `code` finishes it. Answers `model_signin`. */
+  | { op: "model_signin"; provider: string; personId: PersonId; code?: string }
+  /** That sign-in, sealed by another machine (`set.sealed`), kept; forgotten without `set`. Answers `model_signin_saved`. */
+  | { op: "model_signin_secret"; provider: string; personId: PersonId; set?: { sealed: SealedSecret } }
+  /** That sign-in sealed to `to`, another machine's box key (hub/claude_accounts/spread.ts). Answers `secret_resealed`. */
+  | { op: "model_signin_reseal"; provider: string; personId: PersonId; to: BoxPublicKey }
   /** A bot's variables and typed MCP keys this node holds, sealed to `to`, a hosted box's key, for its agent there
    * (actions/bot_reseal.ts): all named or none. */
   | ({ op: "bot_secrets_reseal" } & BotSecretsReseal)
@@ -452,6 +467,8 @@ export type SessionOutput =
   | ({ kind: "mcp_tested" } & McpTestResult)
   | { kind: "claude_account_saved"; fingerprint?: SecretFingerprint }
   | { kind: "gemini_key_saved"; fingerprint?: SecretFingerprint }
+  | { kind: "model_signin"; loginUrl?: string; signedIn?: string; fingerprint?: SecretFingerprint }
+  | { kind: "model_signin_saved"; fingerprint?: SecretFingerprint; signedIn?: string }
   | { kind: "claude_account_resealed"; sealed?: SealedSecret }
   | { kind: "secret_resealed"; sealed?: SealedSecret }
   | ({ kind: "bot_secrets_resealed" } & BotSecretsResealed)

@@ -9,6 +9,8 @@ import { forgetPerson as forgetClaude } from "../claude_accounts/tools.ts";
 import { chat } from "../chat/index.ts";
 import { state } from "../chat/flow.ts";
 import { forgetPerson as forgetGitHub } from "../github_app/sessions.ts";
+import { PROVIDERS } from "../model_accounts/providers.ts";
+import { forgetPerson as forgetModels } from "../model_accounts/tools.ts";
 import { forgetPerson as forgetOnePassword } from "../onepassword/index.ts";
 import { announce, change, forgetPerson } from "./events.ts";
 import { ownerOn, people, refOf } from "./store.ts";
@@ -57,6 +59,7 @@ export async function removeFromWorkspace(hub: Hub, id: string, by?: Person): Pr
 export async function leave(hub: Hub, person: PersonRef): Promise<void> {
   const steps: [string, () => Promise<void> | void][] = [
     ["Claude subscription", () => forgetClaude(hub, person.personId)],
+    ["Google sign-in", () => forgetModels(hub, person.personId, PROVIDERS)],
     ["1Password token", () => forgetOnePassword(hub, person.personId)],
     ["GitHub connection", () => forgetGitHub(hub, person.personId)],
     ["waiting cards and questions", () => handOn(hub, person)],

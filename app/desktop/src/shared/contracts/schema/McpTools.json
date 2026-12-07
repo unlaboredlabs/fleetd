@@ -9838,6 +9838,30 @@
         "metrics_get.output": {
           "$ref": "#/$defs/MetricsGetOutput"
         },
+        "model_accounts_get.input": {
+          "$ref": "#/$defs/ModelAccountsGetInput"
+        },
+        "model_accounts_get.output": {
+          "$ref": "#/$defs/ModelAccountsGetOutput"
+        },
+        "model_choice_set.input": {
+          "$ref": "#/$defs/ModelChoiceSetInput"
+        },
+        "model_choice_set.output": {
+          "$ref": "#/$defs/ModelChoiceSetOutput"
+        },
+        "model_signin.input": {
+          "$ref": "#/$defs/ModelSigninInput"
+        },
+        "model_signin.output": {
+          "$ref": "#/$defs/ModelSigninOutput"
+        },
+        "model_signin_remove.input": {
+          "$ref": "#/$defs/ModelSigninRemoveInput"
+        },
+        "model_signin_remove.output": {
+          "$ref": "#/$defs/ModelSigninRemoveOutput"
+        },
         "onepassword_cards.input": {
           "$ref": "#/$defs/OnePasswordCardsInput"
         },
@@ -10826,6 +10850,14 @@
         "memory_undo.output",
         "metrics_get.input",
         "metrics_get.output",
+        "model_accounts_get.input",
+        "model_accounts_get.output",
+        "model_choice_set.input",
+        "model_choice_set.output",
+        "model_signin.input",
+        "model_signin.output",
+        "model_signin_remove.input",
+        "model_signin_remove.output",
         "onepassword_cards.input",
         "onepassword_cards.output",
         "onepassword_get.input",
@@ -12618,6 +12650,185 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@\\[\\]-]{0,79}$",
       "type": "string"
     },
+    "ModelAccountsGetInput": {
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/ModelProvider"
+        }
+      },
+      "type": "object",
+      "required": [
+        "provider"
+      ]
+    },
+    "ModelAccountsGetOutput": {
+      "properties": {
+        "hubApi": {
+          "$ref": "#/$defs/ClaudeHubApi",
+          "description": "The workspace's API key for the provider (Google: the team's Gemini key), once an admin saved one."
+        },
+        "leadsRunOn": {
+          "$ref": "#/$defs/ClaudeRunsOn",
+          "description": "What projects' leads and work nobody started run on, on the provider."
+        },
+        "me": {
+          "$ref": "#/$defs/PersonModel",
+          "description": "The caller's own setup; absent for a key with no person."
+        },
+        "provider": {
+          "$ref": "#/$defs/ModelProvider"
+        },
+        "settings": {
+          "$ref": "#/$defs/ClaudeSettings",
+          "description": "The workspace's switches, Claude's: members may use the workspace's key on every provider or on none."
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "required": [
+        "provider",
+        "settings",
+        "leadsRunOn"
+      ]
+    },
+    "ModelChoiceSetInput": {
+      "properties": {
+        "choice": {
+          "$ref": "#/$defs/ClaudeChoice",
+          "description": "Absent: their own sign-in once connected, else the workspace's key."
+        },
+        "provider": {
+          "$ref": "#/$defs/ModelProvider"
+        }
+      },
+      "type": "object",
+      "required": [
+        "provider"
+      ]
+    },
+    "ModelChoiceSetOutput": {
+      "properties": {
+        "me": {
+          "$ref": "#/$defs/PersonModel"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "required": [
+        "me"
+      ]
+    },
+    "ModelProvider": {
+      "description": "A model provider a person signs in to with their own subscription, beside Claude: `google` (Antigravity).",
+      "enum": [
+        "google"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "ModelSigninInput": {
+      "properties": {
+        "code": {
+          "description": "The code the sign-in page showed; absent starts a sign-in.",
+          "maxLength": 4000,
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/ModelProvider"
+        }
+      },
+      "type": "object",
+      "required": [
+        "provider"
+      ]
+    },
+    "ModelSigninOutput": {
+      "properties": {
+        "loginUrl": {
+          "description": "The page to sign in at, then call again with the code it shows.",
+          "type": "string"
+        },
+        "me": {
+          "$ref": "#/$defs/PersonModel"
+        },
+        "signedIn": {
+          "description": "Signed in: the plan's name (\"Google AI Pro\").",
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ModelSigninRemoveInput": {
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/ModelProvider"
+        }
+      },
+      "type": "object",
+      "required": [
+        "provider"
+      ]
+    },
+    "ModelSigninRemoveOutput": {
+      "properties": {
+        "me": {
+          "$ref": "#/$defs/PersonModel"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "required": [
+        "me"
+      ]
+    },
+    "ModelSubscription": {
+      "description": "A person's own sign-in to a provider: never the sign-in, only where it is.",
+      "properties": {
+        "connectedAt": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "lastTest": {
+          "$ref": "#/$defs/ClaudeTest"
+        },
+        "plan": {
+          "description": "The plan it is signed in on (\"Google AI Pro\").",
+          "type": "string"
+        },
+        "sealedOn": {
+          "description": "Each machine whose node holds it; on fleetd's computers, empty.",
+          "items": {
+            "$ref": "#/$defs/ClaudeSealedOn"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sealedOn",
+        "connectedAt"
+      ],
+      "type": "object"
+    },
     "ModelSource": {
       "description": "Where the model list came from: the Models API on the hub's API key, or fleetd's own list of current Claude\nmodels.",
       "enum": [
@@ -13443,6 +13654,35 @@
         },
         "subscription": {
           "$ref": "#/$defs/ClaudeSubscription"
+        }
+      },
+      "required": [
+        "person",
+        "mayUseHubApi",
+        "runsOn"
+      ],
+      "type": "object"
+    },
+    "PersonModel": {
+      "description": "One person's setup on a model provider, as PersonClaude is for Claude.",
+      "properties": {
+        "choice": {
+          "$ref": "#/$defs/ClaudeChoice",
+          "description": "Absent: their own sign-in once connected, else the workspace's key."
+        },
+        "mayUseHubApi": {
+          "description": "Whether the workspace's key is theirs to use: it is saved, and they administer the workspace or members may use it.",
+          "type": "boolean"
+        },
+        "person": {
+          "$ref": "defs.json#/$defs/PersonRef"
+        },
+        "runsOn": {
+          "$ref": "#/$defs/ClaudeRunsOn",
+          "description": "What the orders they start run on now, on the provider."
+        },
+        "subscription": {
+          "$ref": "#/$defs/ModelSubscription"
         }
       },
       "required": [

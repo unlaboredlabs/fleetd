@@ -17,6 +17,7 @@ import type { NodeFrame } from "../wire.ts";
 import { API_KEY_ENV, applyAccount, applyGeminiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, hubModels, opened, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey } from "./accounts.ts";
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
+import { applySignin, modelSignin, resealSignin } from "./model_signin.ts";
 import { applySecrets, MissingSecrets, resolve } from "./mcp.ts";
 import { resealBotSecrets } from "./bot_reseal.ts";
 import { probe } from "./mcp_probe.ts";
@@ -64,6 +65,9 @@ export const OPS = [
   "gemini_key_reseal",
   "gemini_key_test",
   "onepassword_token_reseal",
+  "model_signin",
+  "model_signin_secret",
+  "model_signin_reseal",
   "bot_secrets_reseal",
   "claude_account_test",
   "onepassword_token",
@@ -212,6 +216,23 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     }
     case "onepassword_token_reseal": {
       const sealed = asInvalid(() => resealTo(readToken(home, call.personId), call.to, "the 1Password token"));
+      return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
+    }
+    case "model_signin": {
+      try {
+        const out = await modelSignin(home, ctx.runnerEnv(), call.provider, call.personId, call.code?.trim() || undefined);
+        return { kind: "model_signin", ...out };
+      } catch (error) {
+        if (error instanceof CallRefusal) throw error;
+        throw invalid((error as Error).message);
+      }
+    }
+    case "model_signin_secret": {
+      const fingerprint = asInvalid(() => applySignin(home, call.provider, call.personId, call.set?.sealed, ctx.boxKey));
+      return { kind: "model_signin_saved", ...(fingerprint ? { fingerprint } : {}) };
+    }
+    case "model_signin_reseal": {
+      const sealed = asInvalid(() => resealSignin(home, call.provider, call.personId, call.to));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
     }
     case "bot_secrets_reseal": {

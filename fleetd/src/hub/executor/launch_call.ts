@@ -4,6 +4,7 @@ import type { ClaudeAccount, Effort, MachineId, PersonId, WorktreeSetup } from "
 import type {
   McpAgentRole,
   McpSessionConfig,
+  ModelAccount,
   RuntimeMode,
   SessionLaunch,
   SessionRole,
@@ -43,6 +44,8 @@ export type LaunchOptions = {
   /** These MCP servers instead of `mcpRole`'s, kept for the thread's life. */
   mcp?: McpSessionConfig;
   claudeAccount?: ClaudeAccount;
+  /** The account a session on a provider beside Claude runs on (model_accounts): Google's, for Antigravity. */
+  modelAccount?: ModelAccount;
   onepassword?: PersonId;
   isolated?: boolean;
   /** Where the slot board placed it: its machine's own slots ("local"), or a hosted provider's box. */
@@ -110,6 +113,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     ...(options.orderId !== undefined ? { orderId: options.orderId } : {}),
     ...(options.setup !== undefined ? { setup: options.setup } : {}),
     ...(options.claudeAccount !== undefined ? { claudeAccount: options.claudeAccount } : {}),
+    ...(options.modelAccount !== undefined ? { modelAccount: options.modelAccount } : {}),
     ...(options.onepassword !== undefined ? { onepassword: options.onepassword } : {}),
     ...(options.place !== undefined ? { place: options.place } : {}),
     ...(options.size !== undefined ? { size: options.size } : {}),
