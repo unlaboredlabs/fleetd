@@ -11,6 +11,8 @@ import { ANTHROPIC_ENDPOINT, endpointToSave } from "../../../shared/claudeEndpoi
 import { Bot, Button, copyText, cx, Field, Input, InlineCode, SecretInput, Segmented, StateGlyph, Switch, Text } from "../../ui";
 import { NEW_BOT_MERGES, NEW_BOT_MERGES_SWITCH } from "../settings/whoMergesModel";
 import { KEY_PLACEHOLDER, SETUP_TOKEN, TOKEN_PLACEHOLDER } from "../settings/claudeModel";
+import { SignInWaitBar, useSignInWait } from "../settings/SignInWait";
+import { WHY_COMPUTER } from "../../../shared/signInWait";
 import {
   botOf,
   currentStep,
@@ -646,10 +648,10 @@ function ClaudeKey({ state, actions }: { state: KeyState | undefined; actions: S
 }
 
 /** A provider's own sign-in on a computer, in its words: Claude's login or Google's. */
-const SIGN_IN_WORDS: Record<ModelProvider, { readonly who: string; readonly start: string; readonly starting: string; readonly page: string }> = {
-  claude: { who: "Claude", start: "Log in to Claude", starting: "Opening Claude…", page: "Claude's sign-in page" },
-  google: { who: "Google", start: "Sign in with Google", starting: "Opening Google…", page: "Google's sign-in page" },
-  openai: { who: "ChatGPT", start: "Sign in with ChatGPT", starting: "Opening ChatGPT…", page: "ChatGPT's sign-in page" },
+const SIGN_IN_WORDS: Record<ModelProvider, { readonly who: string; readonly start: string; readonly page: string }> = {
+  claude: { who: "Claude", start: "Log in to Claude", page: "Claude's sign-in page" },
+  google: { who: "Google", start: "Sign in with Google", page: "Google's sign-in page" },
+  openai: { who: "ChatGPT", start: "Sign in with ChatGPT", page: "ChatGPT's sign-in page" },
 };
 
 /** Each provider's sign-in, started and finished. */
@@ -675,17 +677,20 @@ function Login({ step, provider, actions }: { step: SignIn; provider: ModelProvi
   // ChatGPT's page ends on an address on the computer that started the sign-in, which doesn't load here: that address,
   // pasted whole, finishes it.
   const address = provider === "openai";
+  const computer = step.computer === true;
+  const wait = useSignInWait(step.login === "starting", words.who, computer);
   return step.login === "start" || step.login === "starting" ? (
     <>
       <Text as="p" tone="quiet">
-        {SIGN_IN_LINES[provider](step.machine)}
+        {computer ? `${SIGN_IN_LINES[provider](step.machine)} ${WHY_COMPUTER}` : SIGN_IN_LINES[provider](step.machine)}
       </Text>
       <Problem>{step.error}</Problem>
       <div className={s.actions}>
         <Button variant="primary" size="md" disabled={step.login === "starting"} onClick={start}>
-          {step.login === "starting" ? words.starting : words.start}
+          {step.error === undefined ? words.start : "Try again"}
         </Button>
       </div>
+      {wait !== undefined ? <SignInWaitBar wait={wait} why={false} label /> : null}
     </>
   ) : (
     <>

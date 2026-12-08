@@ -128,6 +128,7 @@ export { ago, orderedWorkspaces, preselected, readTeamInfo, workspaceFacts, type
 export type { CallOutcome, HubError, HubState } from "../../desktop/src/shared/hub";
 export { BOT_ADMIN_ONLY, botLocked, refusedWords, serves, WORKSPACE_DELETED } from "../../desktop/src/shared/hub";
 export { RUNNER_ID } from "../../desktop/src/shared/providers";
+export { signInWait, WHY_COMPUTER, type SignInWait } from "../../desktop/src/shared/signInWait";
 export { artifactTarget, botNamed } from "../../desktop/src/shared/artifactTarget";
 export { settingsPath } from "../../desktop/src/shared/settingsPages";
 export { CODE_SHAPE, hubOrigin, normalizeCode, type PairFailure } from "../../desktop/src/shared/pairing";

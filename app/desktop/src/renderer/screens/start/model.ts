@@ -89,6 +89,8 @@ export interface KeyState {
 export interface SignIn {
   /** The computer it signs in on, by name ("devbox", "fleetd's computers"). */
   readonly machine: string;
+  /** A computer starts for each sign-in there (fleetd's computers), which takes a moment. */
+  readonly computer?: boolean;
   readonly login: "start" | "starting" | "code" | "checking";
   readonly url?: string;
   /** False when the browser kept the sign-in page from opening (a pop-up blocker): the page says to open it. */

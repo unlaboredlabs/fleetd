@@ -22,7 +22,7 @@ import { useBilling } from "../admin/billingQuery";
 import { openAddProject, startBot, type AddUi } from "../projects/store";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
 import { boxesOf } from "../settings/claudeModel";
-import { AGY_SIGN_IN_WAIT_MS } from "../settings/GoogleSignIn";
+import { agySignInWait, SIGN_IN_WAIT_MS, signInFailed } from "../settings/GoogleSignIn";
 import { RUNNER_ID } from "../../../shared/providers";
 import { settingsPath } from "../../../shared/settingsPages";
 import { navigate } from "../shell/navigation";
@@ -94,6 +94,8 @@ const BACK_HERE = "/#/start";
 
 const noInput = {};
 const OPENAI = { provider: "openai" } as const;
+/** Whose sign-in link it is, in a failed start's words. */
+const SIGN_IN_OF: Record<ModelProvider, string> = { claude: "Claude", google: "Google", openai: "ChatGPT" };
 
 /** A query answered, or failed. */
 const told = (q: { readonly data?: unknown; readonly error: unknown }) => q.data !== undefined || q.error !== null;
@@ -274,9 +276,11 @@ export function useStart(
   /** A sign-in's steps as the page shows them, for one flow on one computer. */
   const signInOf = (flow: ModelProvider, machineId: string, machine: string): SignIn => {
     const s = signing?.flow === flow && signing.machineId === machineId ? signing : null;
-    if (s === null) return { machine, login: "start" };
+    const computer = machineId === RUNNER_ID || machines[machineId]?.runner === true ? { computer: true } : {};
+    if (s === null) return { machine, ...computer, login: "start" };
     return {
       machine,
+      ...computer,
       login: s.login,
       ...(s.login !== "start" && s.url !== undefined ? { url: s.url } : {}),
       ...(s.login !== "start" && s.opened === false ? { opened: false } : {}),
@@ -651,8 +655,8 @@ export function useStart(
       flow === "claude"
         ? call("machine_claude_login", { machineId }, { timeoutMs: MACHINE_WAIT_MS }).then((out) => ({ url: out.loginUrl }))
         : flow === "openai"
-          ? call("model_signin", OPENAI, { timeoutMs: MACHINE_WAIT_MS }).then((out) => ({ url: out.loginUrl, plan: out.signedIn }))
-          : call("machine_antigravity_login", { machineId }, { timeoutMs: AGY_SIGN_IN_WAIT_MS }).then((out) => ({ url: out.signedIn === undefined ? out.loginUrl : undefined, plan: out.signedIn }));
+          ? call("model_signin", OPENAI, { timeoutMs: SIGN_IN_WAIT_MS }).then((out) => ({ url: out.loginUrl, plan: out.signedIn }))
+          : call("machine_antigravity_login", { machineId }, { timeoutMs: agySignInWait(machineId, machines[machineId]?.runner === true) }).then((out) => ({ url: out.signedIn === undefined ? out.loginUrl : undefined, plan: out.signedIn }));
     asked.then(
       ({ url, plan }) => {
         if (!mounted.current) return;
@@ -664,7 +668,7 @@ export function useStart(
         const blocked = () => setSigning((was) => (was?.flow === flow && was.machineId === machineId && was.login === "code" ? { flow, machineId, login: "code", url, opened: false } : was));
         void window.fleetd.openExternal(url).then((o) => !o.ok && blocked(), blocked);
       },
-      (e: unknown) => mounted.current && setSigning({ flow, machineId, login: "start", error: errorText(e) }),
+      (e: unknown) => mounted.current && setSigning({ flow, machineId, login: "start", error: signInFailed(SIGN_IN_OF[flow], e) }),
     );
   };
 

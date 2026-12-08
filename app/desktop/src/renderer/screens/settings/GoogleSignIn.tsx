@@ -23,6 +23,7 @@ import { navigate } from "../shell/navigation";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { revealNext } from "./reveal";
 import { SettingsRow } from "./parts";
+import { SignInWaitBar, useSignInWait } from "./SignInWait";
 import a from "../admin/admin.module.css";
 import s from "./settings.module.css";
 
@@ -33,11 +34,19 @@ const DEFAULT_TITLE = "Google Antigravity";
 /** `lab's`, `fleetd's computers'`. */
 const whose = (name: string): string => (name.endsWith("s") ? `${name}'` : `${name}'s`);
 
-/** A sign-in row's words while its sign-in starts, until the provider's link is there: `starting("OpenAI")`. */
-export const starting = (provider: string): string => `Starting a sign-in… ${provider}'s sign-in link shows here once it's ready.`;
+/** How long a sign-in's start may take before the app says it failed: the hub gives model_signin 2 minutes, and fleetd's
+ * computers give up on a start after 2 minutes (fleetd-cloud's LOGIN.startMs). A little longer here, so their reason,
+ * when they give one, shows rather than ours. */
+export const SIGN_IN_WAIT_MS = 130_000;
+/** Google's first sign-in on a machine of the team's own may install agy first, which the hub waits 10 minutes for. */
+export const AGY_SIGN_IN_WAIT_MS = 610_000;
+/** Google's sign-in on `machineId`: fleetd's computers (`runner`) answer within 2 minutes; a machine of the team's own may
+ * install agy first. */
+export const agySignInWait = (machineId: string, runner: boolean): number => (runner || machineId === RUNNER_ID ? SIGN_IN_WAIT_MS : AGY_SIGN_IN_WAIT_MS);
 
-/** A first sign-in may install agy on the machine first. */
-export const AGY_SIGN_IN_WAIT_MS = 600_000;
+/** Why a sign-in's start failed, in one line: the hub's reason, or ours when nobody answered in time. */
+export const signInFailed = (provider: string, e: unknown): string =>
+  e instanceof CallError && e.error.code === "timeout" ? `${whose(provider)} sign-in link didn't come in time.` : errorText(e);
 
 /** The reveal key of Google's row on Settings › Hub › Providers, where every link to Google's setup lands. */
 export const GOOGLE_REVEAL = "hub.providers.google";
@@ -106,6 +115,7 @@ type AgySignIn =
 function useAgySignIn(machineId: string, signedIn: string | undefined) {
   const call = useHubCall();
   const refetch = useRefetch();
+  const runner = useData((d) => d.machines[machineId]?.runner === true);
   const [step, setSign] = useState<AgySignIn>({ step: "idle" });
   const [code, setCode] = useState("");
   const [error, setError] = useState<string>();
@@ -115,13 +125,13 @@ function useAgySignIn(machineId: string, signedIn: string | undefined) {
     setError(undefined);
     setCode("");
     setSign({ step: "starting" });
-    call("machine_antigravity_login", { machineId }, { timeoutMs: AGY_SIGN_IN_WAIT_MS }).then(
+    call("machine_antigravity_login", { machineId }, { timeoutMs: agySignInWait(machineId, runner) }).then(
       (out) => {
         setSign(out.signedIn !== undefined ? { step: "signed", plan: out.signedIn } : out.loginUrl !== undefined ? { step: "url", url: out.loginUrl } : { step: "idle" });
         if (out.signedIn !== undefined) refetch(["antigravity_status"]);
       },
       (e: unknown) => {
-        setError(errorText(e));
+        setError(signInFailed("Google", e));
         setSign({ step: "idle" });
       },
     );
@@ -143,7 +153,7 @@ function useAgySignIn(machineId: string, signedIn: string | undefined) {
       },
     );
   };
-  return { sign, code, setCode, error, start, finish };
+  return { sign, code, setCode, error, start, finish, computer: runner || machineId === RUNNER_ID };
 }
 
 /**
@@ -165,7 +175,8 @@ export function AntigravityRow({
   flush?: boolean;
 }) {
   const live = useLive();
-  const { sign, code, setCode, error, start, finish } = useAgySignIn(machineId, signedIn);
+  const { sign, code, setCode, error, start, finish, computer } = useAgySignIn(machineId, signedIn);
+  const wait = useSignInWait(live && sign.step === "starting", "Google", computer);
   const started = useRef(false);
   useEffect(() => {
     if (!autoStart || started.current || !live || sign.step !== "idle") return;
@@ -183,9 +194,9 @@ export function AntigravityRow({
           `Signed in · ${sign.plan}`
         ) : !live && waiting ? (
           "Not connected to the workspace."
-        ) : sign.step === "starting" ? (
+        ) : wait !== undefined ? (
           // Words while it starts, never a bare disabled button: the machine may start a computer or install agy first.
-          <span role="status">{starting("Google")}</span>
+          <span role="status">{wait.label}</span>
         ) : undefined
       }
       lineTone={error === undefined ? "quiet" : "danger"}
@@ -199,6 +210,7 @@ export function AntigravityRow({
       data={{ "data-row": "antigravity", "data-machine": machineId }}
       flush={flush}
     >
+      {wait !== undefined ? <SignInWaitBar wait={wait} why={computer} /> : null}
       {sign.step === "url" || sign.step === "finishing" ? (
         <SignInForm
           url={sign.url}
