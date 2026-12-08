@@ -1598,11 +1598,11 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Lift the usage pause on your bot's machine and send every agent parked there \"continue\": only once its login has capacity again (the human says so, or a turn of yours just went through). At most once per 10 minutes per machine; a still-limited agent parks again.",
+   "description": "Lift the usage pause on a machine of your workspace (your bot's own when you name none) and send every agent parked there \"continue\": only once its login has capacity again (the human says so, or a turn on it just went through). At most once per 10 minutes per machine; a still-limited agent parks again.",
    "inputSchema": {
     "properties": {
      "machineId": {
-      "description": "The bot's machine; absent means it.",
+      "description": "A machine of your workspace; absent means your bot's.",
       "pattern": "^[a-z0-9-]{1,32}$",
       "type": "string"
      }

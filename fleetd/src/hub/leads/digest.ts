@@ -49,7 +49,7 @@ export type DigestInput = {
 /** The pause, when it ends, and who can lift it. */
 export function usageLine(machine: string, paused: string): string {
   const why = paused.startsWith("usage: ") ? paused.slice(7) : paused;
-  return `Usage pause on ${machine}: ${why}. Its parked agents go on by themselves when it ends. The human can press Resume in the app or run \`fleetd usage resume ${machine}\`; once you know the login has capacity again, \`usage_resume\` lifts it (once per 10 min).`;
+  return `Usage pause on ${machine}: ${why}. Its parked agents go on by themselves when it ends. The human can press Resume at the end of the "Blocked: …" line above the message box in the paused bot's chat; once you know the login has capacity again, \`usage_resume\` lifts it (once per 10 min).`;
 }
 
 /**

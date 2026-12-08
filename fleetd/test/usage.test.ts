@@ -382,7 +382,7 @@ describe("the service", () => {
 });
 
 describe("the hub's tools and lead call", () => {
-  test("usage_status and usage_resume over the hub, and a lead's resume once per 10 minutes", async () => {
+  test("usage_status and usage_resume over the hub, and a lead's resume on any machine of its workspace, once per 10 minutes each", async () => {
     const { hub, tools, clock, ok, refused } = kit(T0);
     register(tools);
     store(hub).machineUpsert({ machineId: "devbox", name: "devbox", status: "online" } as never);
@@ -411,7 +411,10 @@ describe("the hub's tools and lead call", () => {
     } as never;
     const call = (machineId?: string) =>
       leadCalls(hub).handler("usage_resume")!(caller, { op: "usage_resume", ...(machineId ? { machineId } : {}) } as never);
-    await expect(call("other")).rejects.toThrow("A lead resumes only the machine its bot runs on (devbox), not other.");
+    // Any machine of the workspace (the hub's own machines), never one it doesn't know: another workspace's or none.
+    await expect(call("other")).rejects.toThrow("No machine other in this workspace.");
+    store(hub).machineUpsert({ machineId: "mac", name: "mac", status: "online" } as never);
+    expect(await call("mac")).toMatchObject({ machineId: "mac", resumed: 0, breakerCleared: false });
     const first = (await call()) as Record<string, unknown>;
     expect(first).toMatchObject({ machineId: "devbox", resumed: 0, breakerCleared: true });
     clock.ms += LEAD_RESUME_EVERY_MS - 1;
