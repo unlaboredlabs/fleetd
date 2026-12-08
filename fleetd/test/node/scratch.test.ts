@@ -119,6 +119,29 @@ test("a removal while a Monitor of the session may still fire is refused, keepin
   }
 });
 
+// A review that asked a person to take over its browser ends with that ask pending: its removal waits, so its claude, and
+// the browser with it, stay for the person, as an ended reader's do.
+test("a removal while the session holds a browser is refused, keeping its agent", async () => {
+  const k = await nodeKit();
+  const { call, done, launch } = k;
+  try {
+    const launched = await launch("t1", "r1");
+    const path = (launched.result as { ok: { summary: { worktreePath: string } } }).ok.summary.worktreePath;
+    await until("the run", done("t1", "r1"));
+    let holds = true;
+    k.service.screens = { launched: () => {}, filledSince: () => undefined, holdsScreen: (id) => id === "t1" && holds };
+    const refused = await call("stop", { sessionId: "t1", removeWorktree: true });
+    expect((refused.result as { err?: { message: string } }).err?.message).toContain("browser is still open");
+    expect(existsSync(path)).toBe(true);
+    holds = false;
+    expect((await call("stop", { sessionId: "t1", removeWorktree: true })).result).toEqual({ ok: { kind: "done" } });
+    expect(existsSync(path)).toBe(false);
+  } finally {
+    await k.service.stopAll();
+    k.home.done();
+  }
+});
+
 // A dev server an open share link keeps runs from the task's worktree and scratch: a merge's removal stops the agent
 // but keeps both until the link ends (decision product.share-link-outlives-agent).
 test("a removal while a share link keeps the session's dev server stops the agent, keeping the worktree and the scratch dir", async () => {
