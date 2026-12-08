@@ -6,11 +6,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ModelAccountsGetOutput } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
+import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { ModelAccountSettings } from "./ModelAccount";
 import { click, domRoot, settle } from "../dom.test-util";
 import { chooseFromRow, menuItems, openRowMenu } from "./rowMenu.testing";
+import { WHY_COMPUTER } from "../../../shared/signInWait";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -54,7 +55,22 @@ afterEach(() => {
 });
 const dom = domRoot();
 
-const render = async () => {
+/** The row on a fleetd cloud workspace, as the web app has it. */
+function OnCloud() {
+  const layer = useDataLayer();
+  return (
+    <HubScope hub={{ id: layer.hub, label: "acme", layer, cloud: true }}>
+      <ModelAccountSettings provider="openai" reveal="openai" />
+    </HubScope>
+  );
+}
+
+const DEVBOX = { machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online" as const, lastSeenAt: AT, tags: [] };
+/** fleetd's computers, as a cloud workspace's hub lists them. */
+const RUNNER = { ...DEVBOX, machineId: "hosted", name: "fleetd's computers", runner: true };
+
+/** `cloud`: on a fleetd cloud workspace, whose machines are `machines`. */
+const render = async (cloud = false, machines: unknown[] = [DEVBOX]) => {
   let listener: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
@@ -74,7 +90,7 @@ const render = async () => {
     dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
-          <ModelAccountSettings provider="openai" reveal="openai" />
+          {cloud ? <OnCloud /> : <ModelAccountSettings provider="openai" reveal="openai" />}
         </DataProvider>
       </UiProvider>,
     );
@@ -84,7 +100,7 @@ const render = async () => {
     listener({ t: "state", state: { phase: "live", hub: "devbox:4790", protocol: 1 } });
     listener({
       t: "snapshot",
-      snapshot: { cursor: 1, attention: [], projects: [], machines: [{ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: AT, tags: [] }] },
+      snapshot: { cursor: 1, attention: [], projects: [], machines } as never,
     });
     await new Promise((r) => setTimeout(r, 0));
   });
@@ -138,4 +154,14 @@ it("keeps a signed-in row's menu beside Try again when signing in again failed",
   expect(button("Try again")).toBeDefined();
   openRowMenu("OpenAI");
   expect(menuItems()).toEqual(["Sign in again", "Sign in on devbox", "Disconnect"]);
+});
+
+it("says a computer starts for a sign-in on a cloud workspace, beside a machine of the team's own too", async () => {
+  // The hub may send a sign-in asked of no machine to fleetd's computers: the row says what it waits for, and why.
+  answers.push(() => undefined);
+  await render(true, [DEVBOX, RUNNER]);
+
+  await click(button("Connect subscription"));
+  expect(dom.host.querySelector("[role='status']")?.textContent).toBe("Starting a computer for your sign-in…");
+  expect(dom.host.textContent).toContain(WHY_COMPUTER);
 });

@@ -83,8 +83,9 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   const connect = `Connect your ${p.title} to start orders`;
   // Each start remembers its machine, so Try again asks the same one.
   const [asked, setAsked] = useState<string | undefined>(undefined);
-  // A computer starts for the sign-in on fleetd's computers: asked of them, or the only place this workspace runs agents.
-  const computer = asked !== undefined ? asked === RUNNER_ID || machines[asked]?.runner === true : team && noMachine;
+  // A computer starts for the sign-in on fleetd's computers: asked of them, or, asked of no machine, on a cloud workspace,
+  // whose hub may send it there even beside the team's own machines.
+  const computer = asked !== undefined ? asked === RUNNER_ID || machines[asked]?.runner === true : team;
   const wait = useSignInWait(sign.step === "starting", p.company, computer);
   const start = (machineId?: string) => {
     setCode("");
