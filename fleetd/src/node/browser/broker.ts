@@ -29,6 +29,7 @@ import type { SecretDeliver as LinkDeliver, SecretResult } from "../../shared/no
 import { type FillAddressCall, fillAddress } from "./address.ts";
 import { policy as agentBrowserPolicy } from "./agent_browser_policy.ts";
 import { purchaseFill, purchaseRequest, WAIT_ON_PERSON_MS } from "./cards.ts";
+import { opensPage } from "./cdp.ts";
 import { Proxy, type Sessions } from "./cdp_proxy.ts";
 import { Credentials, type FillCredentialCall, fillCredential, filledFieldRefusal, outgoing, remoteVault, type SessionVault, unread } from "./credentials.ts";
 import { EGRESS_PORT, EgressAuth, type EgressKept, type EgressRoute, flags as egressFlags, newToken } from "./egress.ts";
@@ -174,6 +175,10 @@ const heldGoneNote = (why: string) => `the browser went: ${why}`;
 
 /** How a session ended other than by its agent's session_end: when, and why in plain words. */
 export type Ended = { sessionId: string; at: string; why: string };
+
+/** How long a browser has to open a page and run a line in it before a session is handed it, and how many browsers a
+ * start tries before it says the browser didn't start (a test's own). A healthy one takes well under a second. */
+export const pageCheck = { ms: 10_000, tries: 2 };
 
 /** What the agent is told while its session is being taken over (a restarted node's, from the node before). */
 export const TAKING_OVER = "Your browser session is being taken over after this machine's fleetd node restarted: try again in a moment.";
@@ -321,18 +326,17 @@ export class BrowserBroker {
       let egress: EgressAuth | undefined;
       try {
         try {
-          if (inside) {
-            const routed = await this.egressFor(thread);
-            browser = await this.inBox(inside, legacy?.dir, routed ? egressFlags(this.egressPort) : []);
-            if (routed) {
-              try {
-                egress = await EgressAuth.start(browser.cdp, newToken(), this.egressPort);
-              } catch (e) {
-                await browser.close?.().catch(() => {});
-                throw new Error(`it couldn't go out through the workspace's own address: ${(e as Error).message}`);
-              }
-            }
-          } else browser = await this.launchHere(thread, legacy?.dir);
+          // A browser that opens no page is let go before anything goes into it, and another taken in its place: the
+          // pool's next, or a new one. Handed out, its agent's every command would wait on it in vain.
+          for (let tries = 1; ; tries++) {
+            ({ browser, egress } = await this.launchFor(thread, inside, legacy?.dir));
+            const why = await opensPage(browser.cdp, pageCheck.ms);
+            if (why === undefined) break;
+            console.warn(`${new Date().toISOString()} WARN a browser that opens no page was let go {"try":${tries},"error":${JSON.stringify(why)}}`);
+            egress?.end();
+            await browser.close?.().catch(() => {});
+            if (tries >= pageCheck.tries) throw new Error(`it opens no page (${why})`);
+          }
         } catch (e) {
           legacy?.release();
           throw e;
@@ -410,6 +414,21 @@ export class BrowserBroker {
       return { sessionId: session.id, cdp: this.proxy.url(thread), startMs: Math.round(performance.now() - started) };
     } finally {
       this.starting.delete(thread);
+    }
+  }
+
+  /** A browser for `thread`'s session: in its box when it runs in one (going out through the workspace's own address
+   * when it should), else this machine's own; on the bot's profile from before at `profile`, when there is one. */
+  private async launchFor(thread: string, inside: ScreenBox | undefined, profile: string | undefined): Promise<{ browser: Launched; egress?: EgressAuth }> {
+    if (!inside) return { browser: await this.launchHere(thread, profile) };
+    const routed = await this.egressFor(thread);
+    const browser = await this.inBox(inside, profile, routed ? egressFlags(this.egressPort) : []);
+    if (!routed) return { browser };
+    try {
+      return { browser, egress: await EgressAuth.start(browser.cdp, newToken(), this.egressPort) };
+    } catch (e) {
+      await browser.close?.().catch(() => {});
+      throw new Error(`it couldn't go out through the workspace's own address: ${(e as Error).message}`);
     }
   }
 

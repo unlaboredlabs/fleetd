@@ -1,0 +1,158 @@
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { pageCheck } from "../src/node/browser/broker.ts";
+import { Cdp, type Transport } from "../src/node/browser/cdp.ts";
+import { Broker, start } from "../src/node/browser/index.ts";
+import { restoreTiming, SessionSignins } from "../src/node/browser/signins.ts";
+import { testNode } from "./node_helpers.ts";
+
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  for (const fn of cleanups.splice(0).reverse()) await fn();
+});
+
+// A test's own waits: short, so a browser that never answers costs a test well under a second.
+const was = { page: pageCheck.ms, call: restoreTiming.callMs };
+beforeAll(() => {
+  pageCheck.ms = 300;
+  restoreTiming.callMs = 300;
+});
+afterAll(() => {
+  pageCheck.ms = was.page;
+  restoreTiming.callMs = was.call;
+});
+
+type Fake = Transport & { got: { method: string; sessionId?: string; params?: { targetId?: string } }[]; closed: boolean };
+
+/**
+ * A stand-in browser with one page, P1. A `healthy` one answers everything. A broken one is as the devbox's spare Chrome
+ * was on 8 Dec: it answers on its pipe, and the broker's commands to the page it starts with, but a new page never
+ * comes up and nothing else on a page ever answers, so its agent's commands wait in vain.
+ */
+function browser(healthy: boolean): Fake {
+  let deliver: (text: string) => void = () => {};
+  const got: Fake["got"] = [];
+  let attaches = 0;
+  const fake: Fake = {
+    got,
+    closed: false,
+    send(text) {
+      const m = JSON.parse(text) as { id: number; method: string; sessionId?: string; params?: { targetId?: string } };
+      got.push(m);
+      let result: Record<string, unknown> | undefined;
+      if (m.method === "Target.getTargets") result = { targetInfos: [{ targetId: "P1", type: "page", url: "about:blank" }] };
+      else if (m.method === "Target.createTarget") result = healthy ? { targetId: "C1" } : undefined;
+      else if (m.method === "Target.attachToTarget") {
+        if (m.params?.targetId === "C1") result = { sessionId: "check-s" };
+        else result = ++attaches === 1 ? { sessionId: "broker-s" } : healthy ? { sessionId: "driver-s" } : undefined;
+      } else if (m.sessionId && m.sessionId !== "broker-s") result = healthy ? { echo: m.method } : undefined;
+      else result = { echo: m.method };
+      if (result) queueMicrotask(() => deliver(JSON.stringify({ id: m.id, result, ...(m.sessionId ? { sessionId: m.sessionId } : {}) })));
+      return true;
+    },
+    onMessage: (fn) => (deliver = fn),
+    onClose: () => {},
+    close: () => {},
+  };
+  return fake;
+}
+
+function nodeWith(browsers: Fake[]) {
+  const t = testNode();
+  const launched: Fake[] = [];
+  const launcher = async () => {
+    const b = browsers[launched.length] ?? browsers[browsers.length - 1]!;
+    launched.push(b);
+    return {
+      cdp: new Cdp(b),
+      close: async () => {
+        b.closed = true;
+      },
+    };
+  };
+  const broker = start(t.node, new Broker(t.node, launcher));
+  cleanups.push(async () => {
+    await broker.shutdown();
+    t.done();
+  });
+  return { local: t.local, launched };
+}
+
+const driver = async (url: string) => {
+  const ws = new WebSocket(url);
+  const got: Record<string, unknown>[] = [];
+  ws.onmessage = (e) => got.push(JSON.parse(String(e.data)));
+  await new Promise((r) => (ws.onopen = r));
+  cleanups.push(() => ws.close());
+  const call = async (id: number, method: string, params: Record<string, unknown> = {}) => {
+    ws.send(JSON.stringify({ id, method, params }));
+    for (const end = Date.now() + 3_000; Date.now() < end; ) {
+      const answer = got.find((m) => m.id === id);
+      if (answer) return answer;
+      await Bun.sleep(5);
+    }
+    throw new Error(`no answer to ${method}`);
+  };
+  return { call };
+};
+
+test("a browser that opens no page is let go before a session gets it, and the session gets a working one in its place", async () => {
+  const broken = browser(false);
+  const healthy = browser(true);
+  const { local, launched } = nodeWith([broken, healthy]);
+  const started = (await local.call("session_start", { purpose: "a page" }, "t1")) as { cdp: string };
+  expect(launched).toEqual([broken, healthy]);
+  expect(broken.closed).toBe(true);
+  expect(healthy.closed).toBe(false);
+  // The agent's first command is answered, where the broken browser's would wait until agent-browser gives up.
+  const d = await driver(started.cdp);
+  expect(await d.call(1, "Target.attachToTarget", { targetId: "P1", flatten: true })).toMatchObject({ id: 1, result: { sessionId: "driver-s" } });
+  await local.call("session_end", {}, "t1");
+});
+
+test("when no browser opens a page, session_start says so soon, instead of a session whose every command waits in vain", async () => {
+  const { local, launched } = nodeWith([browser(false)]);
+  const began = Date.now();
+  await expect(local.call("session_start", { purpose: "a page" }, "t1")).rejects.toThrow(/The browser didn't start: it opens no page/);
+  expect(Date.now() - began).toBeLessThan(5_000);
+  expect(launched.length).toBe(pageCheck.tries);
+  expect(launched.every((b) => b.closed)).toBe(true);
+});
+
+test("a sign-ins' restore the browser stops answering ends at its first unanswered command, and its hidden page is closed", async () => {
+  // Answers everything but a navigate, as a browser whose new pages never come up.
+  let deliver: (text: string) => void = () => {};
+  const got: { method: string; params?: { targetId?: string } }[] = [];
+  let open = false;
+  const b: Transport = {
+    send(text) {
+      const m = JSON.parse(text) as { id: number; method: string; sessionId?: string; params?: { targetId?: string } };
+      got.push(m);
+      if (m.method === "Page.navigate") return true;
+      if (m.method === "Target.createTarget") open = true;
+      if (m.method === "Target.closeTarget") open = false;
+      const result =
+        m.method === "Target.createTarget"
+          ? { targetId: "R1" }
+          : m.method === "Target.attachToTarget"
+            ? { sessionId: "restore-s" }
+            : m.method === "Target.getTargets"
+              ? { targetInfos: [{ targetId: "P1", type: "page" }, ...(open ? [{ targetId: "R1", type: "page" }] : [])] }
+              : m.method === "Storage.getCookies"
+                ? { cookies: [] }
+                : {};
+      queueMicrotask(() => deliver(JSON.stringify({ id: m.id, result, ...(m.sessionId ? { sessionId: m.sessionId } : {}) })));
+      return true;
+    },
+    onMessage: (fn) => (deliver = fn),
+    onClose: () => {},
+    close: () => {},
+  };
+  const origins = ["https://a.test", "https://b.test", "https://c.test"].map((origin) => ({ origin, items: [["k", "v"]] as [string, string][], at: 1 }));
+  const began = Date.now();
+  await SessionSignins.restore(new Cdp(b), { epoch: 1, sealTo: new Uint8Array(32), set: { v: 1, cookies: [], gone: [], origins } });
+  // One navigate went unanswered, and the restore stopped there: not one wait per site, nor the whole restore's cap.
+  expect(Date.now() - began).toBeLessThan(restoreTiming.callMs * 3);
+  expect(got.filter((m) => m.method === "Page.navigate").length).toBe(1);
+  expect(got.some((m) => m.method === "Target.closeTarget" && m.params?.targetId === "R1")).toBe(true);
+  expect(open).toBe(false);
+});

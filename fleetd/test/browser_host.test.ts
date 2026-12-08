@@ -66,7 +66,9 @@ async function standInChrome() {
             ? field[m.method]
             : m.method === "Target.getTargets"
             ? { targetInfos: [{ targetId: "P1", type: "page", url: "https://shop.test/login" }] }
-            : m.method === "Target.attachToTarget"
+            : m.method === "Target.createTarget"
+              ? { targetId: "C1" }
+              : m.method === "Target.attachToTarget"
               ? { sessionId: `S${nextSession++}` }
               : m.method === "Page.printToPDF"
                 ? { data: Buffer.from(SECRET).toString("base64") }

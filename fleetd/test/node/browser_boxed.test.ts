@@ -78,13 +78,15 @@ function fakeBrowser(): Transport {
   let attaches = 0;
   return {
     send(text) {
-      const m = JSON.parse(text) as { id: number; method: string };
+      const m = JSON.parse(text) as { id: number; method: string; params?: { targetId?: string } };
       const result =
         m.method === "Target.getTargets"
           ? { targetInfos: [{ targetId: "P1", type: "page", url: "about:blank" }] }
-          : m.method === "Target.attachToTarget"
-            ? { sessionId: ++attaches === 1 ? "broker-s" : "driver-s" }
-            : { echo: m.method };
+          : m.method === "Target.createTarget"
+            ? { targetId: "C1" }
+            : m.method === "Target.attachToTarget"
+              ? { sessionId: m.params?.targetId === "C1" ? "check-s" : ++attaches === 1 ? "broker-s" : "driver-s" }
+              : { echo: m.method };
       queueMicrotask(() => deliver(JSON.stringify({ id: m.id, result })));
       return true;
     },
