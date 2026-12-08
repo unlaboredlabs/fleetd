@@ -80,7 +80,7 @@ Each tool below says when only one of them gets it.
 - <span id="factory_status"></span>`factory_status`: See how the other bots are doing. Lead only.
 - <span id="skill_install"></span>`skill_install`: Install skills from skills.sh for the bot. Lead only.
 - <span id="skill_save"></span>`skill_save`: Save a skill it wrote. Lead only.
-- <span id="usage_resume"></span>`usage_resume`: Lift a Claude usage pause on the bot's machine. Lead only.
+- <span id="usage_resume"></span>`usage_resume`: Lift a Claude usage pause on any of the workspace's machines. Lead only.
 
 ### Approvals and secrets
 

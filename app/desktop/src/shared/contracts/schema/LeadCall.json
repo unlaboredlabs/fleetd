@@ -4168,11 +4168,11 @@
       ]
     },
     "UsageResumeCall": {
-      "description": "`usage_resume` for a lead: lifts the usage pause on the machine its project runs on (the only one it may name) and\nsends every thread parked there \"continue\". At most once per 10 minutes per machine; recorded as the lead's.",
+      "description": "`usage_resume` for a lead: lifts the usage pause on a machine of its workspace (its project's own when it names none)\nand sends every thread parked there \"continue\". At most once per 10 minutes per machine; recorded as the lead's.",
       "properties": {
         "machineId": {
           "$ref": "defs.json#/$defs/MachineId",
-          "description": "The project's machine; absent means it."
+          "description": "A machine of the workspace; absent means the project's."
         }
       },
       "type": "object"

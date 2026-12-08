@@ -1,9 +1,11 @@
-// The lead's `usage_resume`: the same resume as the MCP tool, scoped to the
-// machine its project runs on and at most once per LEAD_RESUME_EVERY_MS per machine, recorded as the lead's.
+// The lead's `usage_resume`: the same resume as the MCP tool, on any machine of the workspace (its bot's own when it
+// names none), at most once per LEAD_RESUME_EVERY_MS per machine, recorded as the lead's. A hub is one workspace,
+// so a machine the hub doesn't know is another workspace's or none at all: both are "no machine" here.
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls } from "../lead_calls/index.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
+import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { plural } from "./state.ts";
 import { usage } from "./wire.ts";
@@ -22,13 +24,12 @@ export function registerLeadCalls(hub: Hub): void {
 }
 
 async function resume(hub: Hub, caller: LeadCaller, machine: string | undefined): Promise<Record<string, unknown>> {
-  const own = caller.projectRef.machineId;
-  const m = machine ?? own;
-  if (m !== own) {
+  const m = machine ?? caller.projectRef.machineId;
+  if (!store(hub).machineGet(m)) {
     throw new ToolError(
-      "forbidden",
-      `A lead resumes only the machine its bot runs on (${own}), not ${m}.`,
-      `Ask the human to press Resume in the app, or to run fleetd usage resume ${m}.`,
+      "not_found",
+      `No machine ${m} in this workspace.`,
+      "Call fleetd_status to list this workspace's machines; a lead may lift the pause on any of them.",
     );
   }
   const before = await usage(hub).status(m, { error: "" });
@@ -47,5 +48,5 @@ async function resume(hub: Hub, caller: LeadCaller, machine: string | undefined)
     !open && outcome.resumed === 0
       ? `Nothing was paused on ${m}.`
       : `Resumed ${m}: sent "continue" to ${plural(outcome.resumed, "parked agent")}. If its login is still limited, they park again on their next turn with the real reset.`;
-  return { machineId: own, resumed: outcome.resumed, breakerCleared: open, next };
+  return { machineId: m, resumed: outcome.resumed, breakerCleared: open, next };
 }
