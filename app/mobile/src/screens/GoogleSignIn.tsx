@@ -5,19 +5,23 @@
 // lead runs on Google and Google isn't connected.
 import { useState } from "react";
 import { Linking, StyleSheet, TextInput, View } from "react-native";
+import { RUNNER_ID } from "../desktop";
 import { useHub } from "../hubContext";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
 import { ListRow, ListSection } from "../ui/List";
 import { errorWords, Problem } from "./manage/parts";
 
-/** A first sign-in may install Antigravity on the machine first: the hub waits as long. */
-export const AGY_SIGN_IN_WAIT_MS = 600_000;
+/** A first sign-in may install Antigravity on a machine of the team's own first: the hub waits 10 minutes, and this a
+ * little longer, so the hub's reason shows. */
+export const AGY_SIGN_IN_WAIT_MS = 610_000;
+/** fleetd's computers give up on a sign-in's start after 2 minutes (as the desktop's SIGN_IN_WAIT_MS). */
+export const RUNNER_SIGN_IN_WAIT_MS = 130_000;
 /** Finishing with the code: the hub waits 90 s for the machine (fleetd's computers type it into a computer of
  * their own first), as the desktop's MACHINE_WAIT_MS does. */
 const CODE_WAIT_MS = 100_000;
 /** The row while a sign-in starts, until Google's page opens: its title and the line under it. */
-export const STARTING = ["Starting a Sign-In…", "Google's sign-in page opens once it's ready."] as const;
+export const STARTING = ["Getting Google's Sign-In Link…", "Google's page opens as soon as it's ready."] as const;
 
 type Step = { step: "idle" } | { step: "starting" } | { step: "url"; url: string } | { step: "finishing"; url: string } | { step: "signed"; plan: string };
 
@@ -35,10 +39,11 @@ export function GoogleSignIn({ machineId, name, signedIn, onSigned }: { machineI
     setProblem(undefined);
     setCode("");
     setStep({ step: "starting" });
-    const out = await session.call("machine_antigravity_login", { machineId }, AGY_SIGN_IN_WAIT_MS);
+    const out = await session.call("machine_antigravity_login", { machineId }, machineId === RUNNER_ID ? RUNNER_SIGN_IN_WAIT_MS : AGY_SIGN_IN_WAIT_MS);
     if (!out.ok) {
+      haptics.warning();
       setStep({ step: "idle" });
-      return setProblem(`Not signed in: ${errorWords(out.error)}`);
+      return setProblem(out.error.code === "timeout" ? "Not signed in: Google's sign-in link didn't come in time." : `Not signed in: ${errorWords(out.error)}`);
     }
     if (out.output.signedIn !== undefined) {
       setStep({ step: "signed", plan: out.output.signedIn });
@@ -100,7 +105,7 @@ export function GoogleSignIn({ machineId, name, signedIn, onSigned }: { machineI
             // Words while it starts, never a dead row: the machine may start a computer or install Antigravity first.
             <ListRow title={STARTING[0]} detail={STARTING[1]} chevron={false} />
           ) : (
-            <ListRow title="Sign In with Google" tint={t.accent} onPress={() => void start()} chevron={false} />
+            <ListRow title={problem === undefined ? "Sign In with Google" : "Try Again"} tint={t.accent} onPress={() => void start()} chevron={false} />
           )
         )}
       </ListSection>

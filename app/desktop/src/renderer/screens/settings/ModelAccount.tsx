@@ -14,7 +14,7 @@ import { Button, Segmented, Text } from "../../ui";
 import { MACHINE_WAIT_MS } from "../admin/machines";
 import { runsOnLine, sealedLine, shownChoice } from "./claudeModel";
 import { ConfirmRemove, Problem, useNoMachine } from "./claudeParts";
-import { AGY_SIGN_IN_WAIT_MS, SignInForm, starting } from "./GoogleSignIn";
+import { SIGN_IN_WAIT_MS, SignInForm, signInFailed, starting } from "./GoogleSignIn";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { Notice, RowMenu, SettingsRow } from "./parts";
 import s from "./settings.module.css";
@@ -57,7 +57,12 @@ export function ModelAccountSettings({ provider, reveal }: { provider: KnownMode
   return <Mine provider={provider} reveal={reveal} data={read.data} me={read.data.me} />;
 }
 
-type SignIn = { readonly step: "idle" } | { readonly step: "starting" } | { readonly step: "url" | "finishing"; readonly url: string };
+/** A sign-in's steps; `failed` holds why, in one line, and the machine it was asked of, for Try again. */
+type SignIn =
+  | { readonly step: "idle" }
+  | { readonly step: "starting" }
+  | { readonly step: "url" | "finishing"; readonly url: string }
+  | { readonly step: "failed"; readonly reason: string; readonly machineId?: string | undefined };
 
 function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; reveal: string; data: ModelAccountsGetOutput; me: PersonModel }) {
   const p = PROVIDERS[provider];
@@ -68,31 +73,28 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   const refetch = useRefetch();
   const [sign, setSign] = useState<SignIn>({ step: "idle" });
   const [code, setCode] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const sub = me.subscription;
   const refused = me.runsOn.kind === "refused" ? me.runsOn : null;
   const none = refused !== null || (me.runsOn.kind === "machine_login" && noMachine);
   const offer = me.mayUseHubApi || me.choice === "hub_api";
   const connect = `Connect your ${p.title} to start orders`;
+  // Each start remembers its machine, so Try again asks the same one.
+  const [asked, setAsked] = useState<string | undefined>(undefined);
   const start = (machineId?: string) => {
-    setProblem(null);
     setCode("");
+    setAsked(machineId);
     setSign({ step: "starting" });
-    hubCall("model_signin", { provider, ...(machineId === undefined ? {} : { machineId }) }, { timeoutMs: AGY_SIGN_IN_WAIT_MS }).then(
+    hubCall("model_signin", { provider, ...(machineId === undefined ? {} : { machineId }) }, { timeoutMs: SIGN_IN_WAIT_MS }).then(
       (out) => {
         setSign(out.loginUrl !== undefined && out.signedIn === undefined ? { step: "url", url: out.loginUrl } : { step: "idle" });
         if (out.signedIn !== undefined) refetch(READS);
       },
-      (e: unknown) => {
-        setProblem(errorText(e));
-        setSign({ step: "idle" });
-      },
+      (e: unknown) => setSign({ step: "failed", reason: signInFailed(p.company, e), machineId }),
     );
   };
   const finish = (url: string) => {
     if (code.trim() === "") return;
-    setProblem(null);
     setSign({ step: "finishing", url });
     hubCall("model_signin", { provider, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then(
       () => {
@@ -100,11 +102,8 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
         setSign({ step: "idle" });
         refetch(READS);
       },
-      (e: unknown) => {
-        // A used or wrong code is spent: the sign-in has ended, so it starts again.
-        setProblem(errorText(e));
-        setSign({ step: "idle" });
-      },
+      // A used or wrong code is spent: the sign-in has ended, so Try again starts another.
+      (e: unknown) => setSign({ step: "failed", reason: errorText(e), machineId: asked }),
     );
   };
   const where = sub === undefined || (team && sub.sealedOn.length === 0) ? null : sealedLine(sub.sealedOn);
@@ -121,15 +120,21 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
       line={
         sign.step === "starting" ? (
           <span role="status">{starting(p.company)}</span>
+        ) : sign.step === "failed" ? (
+          <span role="alert">{sign.reason}</span>
         ) : refused === null ? (
           <HubText>{line(me.runsOn)}</HubText>
         ) : (
           <HubText>{`${connect}. ${refused.fix}`}</HubText>
         )
       }
-      lineTone={none && sign.step !== "starting" ? "warning" : "quiet"}
+      lineTone={sign.step === "failed" ? "danger" : none && sign.step !== "starting" ? "warning" : "quiet"}
       control={
-        sign.step !== "idle" ? undefined : sub === undefined ? (
+        sign.step === "failed" ? (
+          <Button size="sm" onClick={() => start(sign.machineId)}>
+            Try again
+          </Button>
+        ) : sign.step !== "idle" ? undefined : sub === undefined ? (
           <Button size="sm" onClick={() => start()}>
             Connect subscription
           </Button>
@@ -166,7 +171,6 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
           onSubmit={() => finish(sign.url)}
         />
       ) : null}
-      <Problem text={problem} />
       {removing ? (
         <ConfirmRemove
           title="Disconnect your subscription?"
