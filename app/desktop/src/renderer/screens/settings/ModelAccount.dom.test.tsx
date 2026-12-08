@@ -9,7 +9,6 @@ import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { ModelAccountSettings } from "./ModelAccount";
-import { starting } from "./GoogleSignIn";
 import { click, domRoot, settle } from "../dom.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -91,8 +90,9 @@ it("ends a sign-in whose link never came in its reason and Try again, which star
   await render();
 
   await click(button("Connect subscription"));
-  expect(dom.host.querySelector("[role='status']")?.textContent).toBe(starting("OpenAI"));
-  expect(dom.host.textContent).toContain("Getting OpenAI's sign-in link ready…");
+  // devbox, a machine of the workspace's own: no computer starts, so the wait opens OpenAI's sign-in straight away.
+  expect(dom.host.querySelector("[role='status']")?.textContent).toBe("Opening OpenAI's sign-in…");
+  expect(dom.host.querySelector("[role='progressbar']")).not.toBeNull();
 
   // The app's own wait ran out (the main process answers `timeout`).
   await act(async () => {
@@ -101,6 +101,7 @@ it("ends a sign-in whose link never came in its reason and Try again, which star
   });
   await settle();
   expect(dom.host.querySelector("[role='status']")).toBeNull();
+  expect(dom.host.querySelector("[role='progressbar']")).toBeNull();
   expect(dom.host.querySelector("[role='alert']")?.textContent).toBe("OpenAI's sign-in link didn't come in time.");
   expect(dom.host.textContent).not.toContain("model_signin");
   expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Connect subscription")).toBe(false);

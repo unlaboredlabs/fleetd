@@ -625,3 +625,29 @@
   user-select: text;
   -webkit-user-select: text;
 }
+
+/* A sign-in's wait for its link (SignInWait.tsx): a thin bar that moves with the time, and why it takes a moment. */
+.signInWait {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  max-width: 420px;
+}
+.signInBar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--hairline);
+  overflow: hidden;
+}
+.signInBar > span {
+  display: block;
+  height: 100%;
+  background: var(--text);
+  transition: width 250ms linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  .signInBar > span {
+    transition: none;
+  }
+}

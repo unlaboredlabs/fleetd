@@ -14,9 +14,11 @@ import { Button, Segmented, Text } from "../../ui";
 import { MACHINE_WAIT_MS } from "../admin/machines";
 import { runsOnLine, sealedLine, shownChoice } from "./claudeModel";
 import { ConfirmRemove, Problem, useNoMachine } from "./claudeParts";
-import { SIGN_IN_WAIT_MS, SignInForm, signInFailed, starting } from "./GoogleSignIn";
+import { RUNNER_ID } from "../../../shared/providers";
+import { SIGN_IN_WAIT_MS, SignInForm, signInFailed } from "./GoogleSignIn";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { Notice, RowMenu, SettingsRow } from "./parts";
+import { SignInWaitBar, useSignInWait } from "./SignInWait";
 import s from "./settings.module.css";
 
 /** Each provider's row as a person reads it; Claude's own row is Claude.tsx. */
@@ -81,6 +83,9 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   const connect = `Connect your ${p.title} to start orders`;
   // Each start remembers its machine, so Try again asks the same one.
   const [asked, setAsked] = useState<string | undefined>(undefined);
+  // A computer starts for the sign-in on fleetd's computers: asked of them, or the only place this workspace runs agents.
+  const computer = asked !== undefined ? asked === RUNNER_ID || machines[asked]?.runner === true : team && noMachine;
+  const wait = useSignInWait(sign.step === "starting", p.company, computer);
   const start = (machineId?: string) => {
     setCode("");
     setAsked(machineId);
@@ -118,8 +123,8 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
       title={p.title}
       hint={hint}
       line={
-        sign.step === "starting" ? (
-          <span role="status">{starting(p.company)}</span>
+        wait !== undefined ? (
+          <span role="status">{wait.label}</span>
         ) : sign.step === "failed" ? (
           <span role="alert">{sign.reason}</span>
         ) : refused === null ? (
@@ -157,6 +162,7 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
       }
       data={{ "data-row": `model-${provider}` }}
     >
+      {wait !== undefined ? <SignInWaitBar wait={wait} why={computer} /> : null}
       {offer ? <Choice provider={provider} me={me} /> : null}
       {sign.step === "url" || sign.step === "finishing" ? (
         <SignInForm

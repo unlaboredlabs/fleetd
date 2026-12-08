@@ -276,9 +276,11 @@ export function useStart(
   /** A sign-in's steps as the page shows them, for one flow on one computer. */
   const signInOf = (flow: ModelProvider, machineId: string, machine: string): SignIn => {
     const s = signing?.flow === flow && signing.machineId === machineId ? signing : null;
-    if (s === null) return { machine, login: "start" };
+    const computer = machineId === RUNNER_ID || machines[machineId]?.runner === true ? { computer: true } : {};
+    if (s === null) return { machine, ...computer, login: "start" };
     return {
       machine,
+      ...computer,
       login: s.login,
       ...(s.login !== "start" && s.url !== undefined ? { url: s.url } : {}),
       ...(s.login !== "start" && s.opened === false ? { opened: false } : {}),

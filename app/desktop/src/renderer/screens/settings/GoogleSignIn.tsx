@@ -23,6 +23,7 @@ import { navigate } from "../shell/navigation";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { revealNext } from "./reveal";
 import { SettingsRow } from "./parts";
+import { SignInWaitBar, useSignInWait } from "./SignInWait";
 import a from "../admin/admin.module.css";
 import s from "./settings.module.css";
 
@@ -32,9 +33,6 @@ const noInput = {};
 const DEFAULT_TITLE = "Google Antigravity";
 /** `lab's`, `fleetd's computers'`. */
 const whose = (name: string): string => (name.endsWith("s") ? `${name}'` : `${name}'s`);
-
-/** A sign-in row's words while its sign-in starts, until the provider's link is there: `starting("OpenAI")`. */
-export const starting = (provider: string): string => `Getting ${whose(provider)} sign-in link ready…`;
 
 /** How long a sign-in's start may take before the app says it failed: the hub gives model_signin 2 minutes, and fleetd's
  * computers give up on a start after 2 minutes (fleetd-cloud's LOGIN.startMs). A little longer here, so their reason,
@@ -155,7 +153,7 @@ function useAgySignIn(machineId: string, signedIn: string | undefined) {
       },
     );
   };
-  return { sign, code, setCode, error, start, finish };
+  return { sign, code, setCode, error, start, finish, computer: runner || machineId === RUNNER_ID };
 }
 
 /**
@@ -177,7 +175,8 @@ export function AntigravityRow({
   flush?: boolean;
 }) {
   const live = useLive();
-  const { sign, code, setCode, error, start, finish } = useAgySignIn(machineId, signedIn);
+  const { sign, code, setCode, error, start, finish, computer } = useAgySignIn(machineId, signedIn);
+  const wait = useSignInWait(live && sign.step === "starting", "Google", computer);
   const started = useRef(false);
   useEffect(() => {
     if (!autoStart || started.current || !live || sign.step !== "idle") return;
@@ -195,9 +194,9 @@ export function AntigravityRow({
           `Signed in · ${sign.plan}`
         ) : !live && waiting ? (
           "Not connected to the workspace."
-        ) : sign.step === "starting" ? (
+        ) : wait !== undefined ? (
           // Words while it starts, never a bare disabled button: the machine may start a computer or install agy first.
-          <span role="status">{starting("Google")}</span>
+          <span role="status">{wait.label}</span>
         ) : undefined
       }
       lineTone={error === undefined ? "quiet" : "danger"}
@@ -211,6 +210,7 @@ export function AntigravityRow({
       data={{ "data-row": "antigravity", "data-machine": machineId }}
       flush={flush}
     >
+      {wait !== undefined ? <SignInWaitBar wait={wait} why={computer} /> : null}
       {sign.step === "url" || sign.step === "finishing" ? (
         <SignInForm
           url={sign.url}
