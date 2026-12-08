@@ -3,6 +3,7 @@
 // for the human, so it needs a human key. `--wait` follows the receipt through events_wait.
 import { parse, ArgError } from "./args.ts";
 import { clientRequestId, eprintln, ioMessage, println, readSetup, resolveHome, st, writeErr } from "./common.ts";
+import { NoSignIn, signInAt } from "./login.ts";
 import { McpClient, McpError } from "./mcp_client.ts";
 import { readFileSync } from "node:fs";
 import { STEER_USAGE } from "./usages.ts";
@@ -14,16 +15,12 @@ const CALL_TIMEOUT = 30_000;
 /** The longest events_wait the hub takes. */
 const WAIT_SEC = 50;
 
-/** Why a command that speaks for the person refuses to run without `--key-file`, and how to make the key. */
-export const humanKeyRequired = (what: string) =>
-  `--key-file is required: ${what} speaks for you, so it needs your human key. Make one once: fleetd workspace key create --human --name <device> --out <file>`;
-
 type SteerCommand =
   | { kind: "send"; target: object; text: string; mode: "now" | "queue"; wait: boolean }
   | { kind: "withdraw"; steerId: string }
   | { kind: "list"; target: object };
 
-export type SteerArgs = { command: SteerCommand; hub?: string; home?: string; keyFile: string };
+export type SteerArgs = { command: SteerCommand; hub?: string; home?: string; keyFile?: string };
 
 const isNumbered = (id: string, prefix: string) => new RegExp(`^${prefix}[1-9][0-9]*$`).test(id);
 
@@ -41,8 +38,7 @@ export function parseSteerArgs(argv: string[], list: boolean): SteerArgs {
     positionals: true,
   });
   if (v instanceof ArgError) throw v;
-  const keyFile = v.str("key-file");
-  if (!keyFile) throw new ArgError(humanKeyRequired("a steer"));
+  const keyFile = v.str("key-file") || undefined;
   const hub = v.str("workspace") || undefined;
   const p = v.positionals;
   const noSendFlags = (what: string) => {
@@ -68,7 +64,7 @@ export function parseSteerArgs(argv: string[], list: boolean): SteerArgs {
     }
     command = { kind: "send", target: targetOf(id), text, mode: v.flag("now") ? "now" : "queue", wait: v.flag("wait") };
   }
-  return { command, ...(hub === undefined ? {} : { hub }), keyFile };
+  return { command, ...(hub === undefined ? {} : { hub }), ...(keyFile === undefined ? {} : { keyFile }) };
 }
 
 // ---- receipts ----
@@ -207,6 +203,20 @@ export function reportAs(command: string, error: unknown): number {
   throw error;
 }
 
+/**
+ * The address and key of a command that speaks for someone: --key-file's (at --workspace, else the workspace on this
+ * machine), else this computer's `fleetd login`. Refused when there is neither.
+ */
+export function keyAndUrl(keyFile: string | undefined, hub: string | undefined, home?: string): { url: string; key: string } {
+  if (keyFile !== undefined) return { key: readKeyFile(keyFile), url: hubUrl(hub, home) };
+  try {
+    return signInAt(hub);
+  } catch (error) {
+    if (error instanceof NoSignIn) throw new Refused(error.message);
+    throw error;
+  }
+}
+
 /** The key in a `--key-file`, trimmed; Refused when it can't be read. */
 export function readKeyFile(file: string): string {
   try {
@@ -273,8 +283,7 @@ async function follow(client: McpClient, steer: any, cursor: unknown): Promise<n
 }
 
 async function run(args: SteerArgs): Promise<number> {
-  const key = readKeyFile(args.keyFile);
-  const url = hubUrl(args.hub, args.home);
+  const { url, key } = keyAndUrl(args.keyFile, args.hub, args.home);
   const client = await McpClient.connect(url, key, "fleetd-steer", 15_000);
   const c = args.command;
   if (c.kind === "send") {

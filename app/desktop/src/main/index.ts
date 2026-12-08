@@ -36,6 +36,7 @@ import { watchWake } from "./online";
 import { claimOnFirstRun } from "./linkHandlerMain";
 import { listenForLinks } from "./links";
 import { Opener } from "./opener";
+import { allowCliLogin } from "./cliLogin";
 import { PresenceSetting, startPresence } from "./presence";
 import { FAILURES_IN_A_ROW, guardWindow } from "./recovery";
 import { revealWhenReady } from "./reveal";
@@ -453,6 +454,21 @@ void app.whenReady().then(() => {
     activateApp: () => {
       if (process.platform === "darwin") app.focus({ steal: true });
     },
+    login: (link) =>
+      void allowCliLogin(link, {
+        held: (url) => {
+          const at = hub.heldAt(url);
+          const keyed = at?.service.keyed() ?? null;
+          return at === null || keyed === null ? null : { label: at.label, keyed };
+        },
+        fetch: (url, init) => net.fetch(url, init),
+        ask: async (message, detail) => {
+          const shown = { type: "question" as const, message, detail, buttons: ["Allow", "Don't allow"], defaultId: 1, cancelId: 1, noLink: true };
+          const win = BrowserWindow.getFocusedWindow();
+          return (await (win === null ? dialog.showMessageBox(shown) : dialog.showMessageBox(win, shown))).response === 0;
+        },
+        tell: (message, detail) => void dialog.showMessageBox({ type: "info", message, detail, buttons: ["OK"] }),
+      }),
   });
   // The hubs dial as the window opens: the hub answers while the page loads (its renderer is a process of its own
   // starting up), and the page's subscribe gets the snapshot main holds, not a round trip after it asks.

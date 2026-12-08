@@ -1,6 +1,7 @@
 // Brings the window forward on something to open (a clicked notification, a fleetd:// link). No electron import,
 // so it is unit-tested with a fake window; index.ts hands it the real ones.
 import { parseDeepLink, type OpenTarget } from "../shared/app";
+import { parseLoginLink, type LoginLink } from "./cliLogin";
 import { IPC } from "../shared/channels";
 
 /** The parts of a BrowserWindow the opener uses. */
@@ -22,6 +23,8 @@ export interface OpenerHooks {
   create?: () => void;
   /** Activates the app (macOS: a notification click or a link doesn't on its own). */
   activateApp?: () => void;
+  /** A command line's sign-in to allow (fleetd://login), answered in main: the page never sees it. */
+  login?: (link: LoginLink) => void;
 }
 
 export class Opener {
@@ -31,10 +34,25 @@ export class Opener {
   /** A menu command clicked while there was no page to run it. */
   #heldCommand: string | undefined;
   #hooks: OpenerHooks = {};
+  /** A sign-in link that came before the app was ready: the latest only. */
+  #heldLogin: LoginLink | undefined;
 
   /** Called once the app is ready to make windows. */
   setHooks(hooks: OpenerHooks): void {
     this.#hooks = hooks;
+    const held = this.#heldLogin;
+    this.#heldLogin = undefined;
+    if (held !== undefined) this.#login(held);
+  }
+
+  #login(link: LoginLink): void {
+    const login = this.#hooks.login;
+    if (login === undefined) {
+      this.#heldLogin = link;
+      return;
+    }
+    this.#hooks.activateApp?.();
+    login(link);
   }
 
   attach(win: OpenerWindow): void {
@@ -103,6 +121,11 @@ export class Opener {
 
   /** A fleetd:// link; anything that isn't one we know is ignored. */
   openLink(link: string): void {
+    const login = parseLoginLink(link);
+    if (login !== null) {
+      this.#login(login);
+      return;
+    }
     const target = parseDeepLink(link);
     if (target !== null) this.open(target);
   }

@@ -3,6 +3,7 @@
 import { ArgError, parse } from "./args.ts";
 import { eprintln, ioMessage, isMachineId, println, resolveHome } from "./common.ts";
 import { jsonText } from "./json.ts";
+import { localWorkspace, NOT_SIGNED_IN, SIGN_IN_REFUSED, signedInKey } from "./login.ts";
 import { McpClient, McpError } from "./mcp_client.ts";
 import { padEnd, padStart } from "./project.ts";
 import { connectAs } from "./setup/doctor.ts";
@@ -229,11 +230,27 @@ export class Hub {
   private constructor(
     private readonly client: McpClient,
     private readonly name: string,
+    private readonly signedIn = false,
   ) {}
 
-  /** The hub `--hub` and `--key-file` give, else the one on this machine. Throws Exit after saying why. */
+  /**
+   * The workspace `--workspace` and `--key-file` give, else this computer's `fleetd login`, else the one on this
+   * machine (`--home` picks it over the sign-in). Throws Exit after saying why.
+   */
   static async connect(hub: [string, string] | undefined, home: string | undefined, name: string): Promise<Hub> {
     const clientName = `fleetd-${name}`;
+    const signed = hub === undefined && home === undefined ? signedInKey() : undefined;
+    if (signed !== undefined) {
+      try {
+        return new Hub(await McpClient.connect(signed.url, signed.key, clientName, 30_000), name, true);
+      } catch (error) {
+        throw unreachable(name, error, true);
+      }
+    }
+    if (hub === undefined && !localWorkspace(resolveHome(home))) {
+      eprintln(`fleetd ${name}: ${NOT_SIGNED_IN}`);
+      throw new Exit(4);
+    }
     if (hub !== undefined) {
       let key: string;
       try {
@@ -252,7 +269,7 @@ export class Hub {
       return new Hub(await connectAs(resolveHome(home), clientName), name);
     } catch (f) {
       if (!isFailure(f)) throw f;
-      eprintln(`fleetd ${name}: ${f.message}\n  fix: run it on the workspace's machine, or pass --workspace <url> --key-file <path>`);
+      eprintln(`fleetd ${name}: ${f.message}\n  fix: ${f.fix}`);
       throw new Exit(4);
     }
   }
@@ -263,7 +280,7 @@ export class Hub {
     try {
       result = await this.client.callTool(tool, input, 30_000);
     } catch (error) {
-      throw unreachable(this.name, error);
+      throw unreachable(this.name, error, this.signedIn);
     }
     if (result.isError) {
       const text = (k: string) => (typeof result.body?.[k] === "string" ? (result.body[k] as string) : undefined);
@@ -289,9 +306,9 @@ export class Hub {
   }
 }
 
-function unreachable(name: string, error: unknown): Exit {
+function unreachable(name: string, error: unknown, signedIn = false): Exit {
   if (!(error instanceof McpError)) throw error;
-  eprintln(`fleetd ${name}: ${error.message}`);
+  eprintln(`fleetd ${name}: ${signedIn && error.unauthorized ? SIGN_IN_REFUSED : error.message}`);
   return new Exit(error.unauthorized ? 3 : 4);
 }
 
