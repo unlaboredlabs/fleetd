@@ -176,7 +176,7 @@ export function AntigravityRow({
 }) {
   const live = useLive();
   const { sign, code, setCode, error, start, finish, computer } = useAgySignIn(machineId, signedIn);
-  const wait = useSignInWait(live && sign.step === "starting", "Google", computer);
+  const wait = useSignInWait(live && sign.step === "starting", "Google", computer ? "computer" : "machine");
   const started = useRef(false);
   useEffect(() => {
     if (!autoStart || started.current || !live || sign.step !== "idle") return;

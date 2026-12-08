@@ -678,7 +678,7 @@ function Login({ step, provider, actions }: { step: SignIn; provider: ModelProvi
   // pasted whole, finishes it.
   const address = provider === "openai";
   const computer = step.computer === true;
-  const wait = useSignInWait(step.login === "starting", words.who, computer);
+  const wait = useSignInWait(step.login === "starting", words.who, step.server === true ? "server" : computer ? "computer" : "machine");
   return step.login === "start" || step.login === "starting" ? (
     <>
       <Text as="p" tone="quiet">

@@ -91,6 +91,8 @@ export interface SignIn {
   readonly machine: string;
   /** A computer starts for each sign-in there (fleetd's computers), which takes a moment. */
   readonly computer?: boolean;
+  /** The link comes from the cloud's own server (OpenAI on a cloud workspace): no computer starts, it takes a second. */
+  readonly server?: boolean;
   readonly login: "start" | "starting" | "code" | "checking";
   readonly url?: string;
   /** False when the browser kept the sign-in page from opening (a pop-up blocker): the page says to open it. */

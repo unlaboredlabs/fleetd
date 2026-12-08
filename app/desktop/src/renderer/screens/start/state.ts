@@ -276,7 +276,8 @@ export function useStart(
   /** A sign-in's steps as the page shows them, for one flow on one computer. */
   const signInOf = (flow: ModelProvider, machineId: string, machine: string): SignIn => {
     const s = signing?.flow === flow && signing.machineId === machineId ? signing : null;
-    const computer = machineId === RUNNER_ID || machines[machineId]?.runner === true ? { computer: true } : {};
+    // A cloud workspace's OpenAI link comes from the cloud's own server, whatever computer keeps the sign-in.
+    const computer = flow === "openai" && !self ? { server: true } : machineId === RUNNER_ID || machines[machineId]?.runner === true ? { computer: true } : {};
     if (s === null) return { machine, ...computer, login: "start" };
     return {
       machine,

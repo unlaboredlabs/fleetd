@@ -36,7 +36,7 @@ function useWait(waiting: boolean, computer: boolean) {
       setClock(undefined);
     };
   }, [waiting]);
-  return waiting ? signInWait(clock === undefined ? 0 : clock.now - clock.since, "Google", computer) : undefined;
+  return waiting ? signInWait(clock === undefined ? 0 : clock.now - clock.since, "Google", computer ? "computer" : "machine") : undefined;
 }
 
 type Step = { step: "idle" } | { step: "starting" } | { step: "url"; url: string } | { step: "finishing"; url: string } | { step: "signed"; plan: string };
