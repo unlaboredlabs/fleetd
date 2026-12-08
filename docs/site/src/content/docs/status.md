@@ -27,7 +27,7 @@ storefront: working
 - `fleetd status storefront` shows one bot.
 - `--watch` keeps it on screen and updates it.
 - `--json` prints JSON.
-- `--workspace <url> --key-file <path>` reads a workspace on another machine.
+- On another computer, run `fleetd login` once; `--workspace <url> --key-file <path>` still works and wins.
 
 ## Bot states {#states}
 

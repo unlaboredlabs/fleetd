@@ -4,7 +4,7 @@
 import { ArgError, parse } from "./args.ts";
 import { println, writeErr } from "./common.ts";
 import { McpClient } from "./mcp_client.ts";
-import { call, hubUrl, readKeyFile, Refused, reportAs } from "./steer.ts";
+import { call, keyAndUrl, Refused, reportAs } from "./steer.ts";
 import { WORK_USAGE } from "./usages.ts";
 export { WORK_USAGE };
 
@@ -25,7 +25,7 @@ export type WorkCommand =
     }
   | { kind: "end"; claimId?: string; landed: boolean; landing?: string };
 
-export type WorkArgs = { command: WorkCommand; hub?: string; home?: string; keyFile: string };
+export type WorkArgs = { command: WorkCommand; hub?: string; home?: string; keyFile?: string };
 
 const commaList = (text?: string) =>
   (text ?? "")
@@ -99,14 +99,9 @@ export function parseWorkArgs(argv: string[], envKeyFile?: string): WorkArgs {
   } else {
     throw new ArgError(`unknown work command '${verb}'`);
   }
-  const keyFile = v.str("key-file") ?? envKeyFile;
-  if (!keyFile) {
-    throw new ArgError(
-      "--key-file (or FLEETD_KEY_FILE) is required: the key says whose claim it is. The one Claude Code uses for the workspace's MCP will do",
-    );
-  }
+  const keyFile = v.str("key-file") || envKeyFile || undefined;
   const hub = v.str("workspace") || undefined;
-  return { command, ...(hub === undefined ? {} : { hub }), keyFile };
+  return { command, ...(hub === undefined ? {} : { hub }), ...(keyFile === undefined ? {} : { keyFile }) };
 }
 
 // ---- what the checkout says ----
@@ -221,8 +216,7 @@ export function claimOnBranch(items: any[], branch: string): string | undefined 
 
 async function run(args: WorkArgs, dir: string): Promise<number> {
   const facts = gitFacts(dir);
-  const key = readKeyFile(args.keyFile);
-  const url = hubUrl(args.hub, args.home);
+  const { url, key } = keyAndUrl(args.keyFile, args.hub, args.home);
   const client = await McpClient.connect(url, key, "fleetd-work", 15_000);
   const c = args.command;
   if (c.kind === "list") {

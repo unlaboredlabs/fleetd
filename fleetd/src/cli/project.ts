@@ -9,7 +9,7 @@ import type { McpClient } from "./mcp_client.ts";
 import { call, Out, Stop } from "./out.ts";
 import { connectTo, connectWith } from "./setup/doctor.ts";
 import { isFailure } from "./setup/steps.ts";
-import { humanKeyRequired } from "./steer.ts";
+import { localWorkspace, NoSignIn, NOT_SIGNED_IN, signInAt } from "./login.ts";
 import * as tty from "./tty.ts";
 import { PROJECT_USAGE, MACHINE_SET_USAGE } from "./usages.ts";
 export { PROJECT_USAGE, MACHINE_SET_USAGE };
@@ -193,24 +193,39 @@ export async function projectCommand(argv: string[]): Promise<number> {
   const home = resolveHome();
   const out = new Out(isTty() && !v.flag("yes"));
   const keyFile = v.str("key-file") || undefined;
+  const workspace = v.str("workspace") || undefined;
   let client: McpClient;
   try {
-    if (verb === "stop" && keyFile === undefined) return usage(humanKeyRequired("a stop"));
-    if (verb === "profile" && keyFile === undefined) return usage(humanKeyRequired("a profile change"));
     const picksMerges = verb === "set" && (v.str("merges") !== undefined || v.str("merge-mode") !== undefined);
-    if (picksMerges && keyFile === undefined) return usage(humanKeyRequired("picking who merges or how"));
-    if (verb === "stop" || verb === "profile" || picksMerges) {
+    // These speak for the person: their human key, from --key-file or this computer's fleetd login.
+    const speaks = verb === "stop" || verb === "profile" || picksMerges;
+    if (!speaks && keyFile !== undefined) {
+      return usage("--key-file is for project stop, project profile and project set --merges or --merge-mode");
+    }
+    let signed: { url: string; key: string } | undefined;
+    let noSignIn: string | undefined;
+    try {
+      if (keyFile === undefined) signed = signInAt(workspace);
+    } catch (error) {
+      if (!(error instanceof NoSignIn)) throw error;
+      noSignIn = error.message;
+    }
+    if (keyFile !== undefined) {
       let key: string;
       try {
-        key = readFileSync(keyFile!, "utf8").trim();
+        key = readFileSync(keyFile, "utf8").trim();
       } catch (error) {
         return out.fail(new Stop(3, `cannot read --key-file: ${ioMessage(error)}`));
       }
-      client = await connectWith(home, v.str("workspace"), "fleetd-project", key);
-    } else if (keyFile !== undefined) {
-      return usage("--key-file is for project stop, project profile and project set --merges or --merge-mode");
+      client = await connectWith(home, workspace, "fleetd-project", key);
+    } else if (signed !== undefined) {
+      client = await connectWith(home, signed.url, "fleetd-project", signed.key);
+    } else if (speaks) {
+      return out.fail(new Stop(3, noSignIn ?? NOT_SIGNED_IN));
+    } else if (workspace !== undefined || localWorkspace(home)) {
+      client = await connectTo(home, workspace, "fleetd-project");
     } else {
-      client = await connectTo(home, v.str("workspace"), "fleetd-project");
+      return out.fail(new Stop(4, NOT_SIGNED_IN));
     }
   } catch (f) {
     if (isFailure(f)) return out.fail(new Stop(4, f.message, f.fix));

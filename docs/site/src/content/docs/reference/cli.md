@@ -38,6 +38,25 @@ fleetd update [--check] [--speed fast|steady] [--now]
 ```
 
 
+## Signing this computer in to your workspace {#signing-this-computer-in-to-your-workspace}
+
+### fleetd login {#login}
+
+Sign this computer in to your workspace once.
+
+```text
+fleetd login [<workspace address>]
+```
+
+### fleetd logout {#logout}
+
+Sign this computer out: its key is revoked on the workspace and removed here.
+
+```text
+fleetd logout
+```
+
+
 ## Setting up {#setting-up}
 
 Run these on the workspace's machine.
@@ -304,7 +323,7 @@ fleetd project unarchive <machine>/<bot> [--workspace <url>]
 Stop what its lead and its agents are doing, as you.
 
 ```text
-fleetd project stop <machine>/<bot> --key-file <human key> [--yes] [--workspace <url>]
+fleetd project stop <machine>/<bot> [--key-file <human key>] [--yes] [--workspace <url>]
 ```
 
 ### fleetd project remove {#project-remove}
@@ -360,7 +379,7 @@ fleetd project set <machine>/<bot> --profiles <name>,...|none [--workspace <url>
 Who merges its PRs: you (fleetd's merge train, which tests and merges approved PRs one batch at a time, reviews them and keeps them up to date, merges only those its merge rules allow, and the lead tells you when each other one is ready) or fleetd (the merge train merges each one once it is reviewed and its checks pass).
 
 ```text
-fleetd project set <machine>/<bot> --merges you|fleetd --key-file <human key> [--workspace <url>]
+fleetd project set <machine>/<bot> --merges you|fleetd [--key-file <human key>] [--workspace <url>]
 ```
 
 ### fleetd project set -\-merge-mode {#project-set-merge-mode}
@@ -368,7 +387,7 @@ fleetd project set <machine>/<bot> --merges you|fleetd --key-file <human key> [-
 How the merge train merges its PRs: test (ready PRs merge in batches once their changes together pass CI) or verify (each PR merges once its own CI passes, up to 4 at a time, and when main breaks the train finds the PR that broke it and reverts it).
 
 ```text
-fleetd project set <machine>/<bot> --merge-mode test|verify --key-file <human key> [--workspace <url>]
+fleetd project set <machine>/<bot> --merge-mode test|verify [--key-file <human key>] [--workspace <url>]
 ```
 
 ### fleetd project profiles {#project-profiles}
@@ -386,7 +405,7 @@ Create or change a task profile (owner or admin), or delete one.
 ```text
 fleetd project profile <name> [--model <model>] [--effort low|medium|high|xhigh|max]
     [--fast on|off] [--note <text>] [--rename <new>] [--default] [--lead]
-    [--delete] --key-file <human key> [--workspace <url>]
+    [--delete] [--key-file <human key>] [--workspace <url>]
 ```
 
 
@@ -607,7 +626,7 @@ fleetd usage resume <machine> [--json] [--workspace <url> --key-file <path>]
 Send a message to one agent (T88) while it works.
 
 ```text
-fleetd steer T<n> "<text>" [--now] [--wait] --key-file <human key> [--workspace <url>]
+fleetd steer T<n> "<text>" [--now] [--wait] [--key-file <human key>] [--workspace <url>]
 ```
 
 ### fleetd steer withdraw {#steer-withdraw}
@@ -615,7 +634,7 @@ fleetd steer T<n> "<text>" [--now] [--wait] --key-file <human key> [--workspace 
 Take back a message the agent has not read yet.
 
 ```text
-fleetd steer withdraw S<n> --key-file <human key> [--workspace <url>]
+fleetd steer withdraw S<n> [--key-file <human key>] [--workspace <url>]
 ```
 
 ### fleetd steers {#steers}
@@ -623,7 +642,7 @@ fleetd steer withdraw S<n> --key-file <human key> [--workspace <url>]
 The messages recently sent to an order's agents (or one agent) and whether they were read.
 
 ```text
-fleetd steers <W|T> --key-file <human key> [--workspace <url>]
+fleetd steers <W|T> [--key-file <human key>] [--workspace <url>]
 ```
 
 ### fleetd chat {#chat}
@@ -631,7 +650,7 @@ fleetd steers <W|T> --key-file <human key> [--workspace <url>]
 Write to a bot's lead, as the app does: it starts the lead's next turn, or the lead reads it after its current step while it works.
 
 ```text
-fleetd chat <machine>/<bot> "<text>" [--now] [--wait | --follow] --key-file <key> [--workspace <url>]
+fleetd chat <machine>/<bot> "<text>" [--now] [--wait | --follow] [--key-file <key>] [--workspace <url>]
 ```
 
 ### fleetd chat history {#chat-history}
@@ -639,7 +658,7 @@ fleetd chat <machine>/<bot> "<text>" [--now] [--wait | --follow] --key-file <key
 The bot's chat: who wrote each message, when, and what.
 
 ```text
-fleetd chat history <bot> [--page <n>] --key-file <key> [--workspace <url>]
+fleetd chat history <bot> [--page <n>] [--key-file <key>] [--workspace <url>]
 ```
 
 ### fleetd work {#work}
@@ -647,7 +666,7 @@ fleetd chat history <bot> [--page <n>] --key-file <key> [--workspace <url>]
 What is being worked on in this checkout's repo and base branch.
 
 ```text
-fleetd work [list] --key-file <key> [--workspace <url>]
+fleetd work [list] [--key-file <key>] [--workspace <url>]
 ```
 
 ### fleetd work claim {#work-claim}
@@ -656,7 +675,7 @@ Check what you mean to do against the work already going on and claim it, with t
 
 ```text
 fleetd work claim "<intent>" [--issue <key>]... [--paths <a,b>] [--anyway]
-    [--not-duplicate-of <ids> --why "<reason>"] --key-file <key> [--workspace <url>]
+    [--not-duplicate-of <ids> --why "<reason>"] [--key-file <key>] [--workspace <url>]
 ```
 
 ### fleetd work done {#work-done}
@@ -664,7 +683,7 @@ fleetd work claim "<intent>" [--issue <key>]... [--paths <a,b>] [--anyway]
 End your claim as merged (by default the one on this branch).
 
 ```text
-fleetd work done [C<n>] [--landing <sha>] --key-file <key> [--workspace <url>]
+fleetd work done [C<n>] [--landing <sha>] [--key-file <key>] [--workspace <url>]
 ```
 
 ### fleetd work drop {#work-drop}
@@ -672,7 +691,7 @@ fleetd work done [C<n>] [--landing <sha>] --key-file <key> [--workspace <url>]
 End your claim as dropped (by default the one on this branch).
 
 ```text
-fleetd work drop [C<n>] --key-file <key> [--workspace <url>]
+fleetd work drop [C<n>] [--key-file <key>] [--workspace <url>]
 ```
 
 ### fleetd vault key {#vault-key}

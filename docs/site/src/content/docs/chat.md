@@ -109,19 +109,29 @@ To redirect the lead without stopping it, see [Steer and stop](/docs/steering).
 
 ## From a terminal {#terminal}
 
-Make a key once, on the workspace machine:
+Sign this computer in once:
 
 ```sh
-fleetd workspace key create --human --name terminal --out ~/.fleetd/human.key
+fleetd login
 ```
+
+It opens your workspace's sign-in page in the browser and prints the link too. Check the page shows the code the
+terminal shows, then allow it. For a workspace you run yourself, give its address (`fleetd login https://devbox.example:4790`)
+and click **Allow in the fleetd app** on the page: the fleetd app on that computer, signed in to the workspace, asks you
+once more. The command line keeps its own key in `~/.fleetd/login.json`, readable only by you, and it shows in your
+devices as "Command line on <your computer>". `fleetd logout` signs it out and removes the key.
 
 Then:
 
 ```sh
-fleetd chat devbox/storefront "fix the checkout button" --follow --key-file ~/.fleetd/human.key
-fleetd chat history storefront --key-file ~/.fleetd/human.key
-fleetd project stop devbox/storefront --key-file ~/.fleetd/human.key
+fleetd chat devbox/storefront "fix the checkout button" --follow
+fleetd chat history storefront
+fleetd project stop devbox/storefront
 ```
+
+Every workspace command (`chat`, `steer`, `project`, `status`, `usage`, `metrics`, `time`) uses the sign-in.
+`--workspace <url> --key-file <path>` still works and wins over it, for example with a key made on the workspace's machine:
+`fleetd workspace key create --human --name terminal --out ~/.fleetd/human.key`.
 
 `--follow` prints the lead's reply when it's done. A script or another tool can write with an agent key instead; its messages show under its own name and can't approve anything.
 

@@ -1,0 +1,151 @@
+// `fleetd login` / `fleetd logout` against a workspace served for the test: the key is handed over once and kept 0600,
+// logout revokes it there, --key-file still wins over the sign-in, and with no sign-in a command says to run fleetd login.
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loginApprove, loginPoll, loginStart, logins, logout } from "../src/hub/login/http.ts";
+import type { RouteContext } from "../src/hub/http/route.ts";
+import { loginCommand, logoutCommand, readSignIn, signInFile } from "../src/cli/login.ts";
+import { keyAndUrl, Refused } from "../src/cli/steer.ts";
+import { usageCommand } from "../src/cli/usage.ts";
+import { testHub } from "./people-kit.ts";
+
+const dirs: string[] = [];
+const scratch = () => {
+  const dir = mkdtempSync(join(tmpdir(), "fleetd-login-"));
+  dirs.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+const savedHome = process.env.FLEETD_HOME;
+beforeEach(() => {
+  process.env.FLEETD_HOME = scratch();
+});
+afterEach(() => {
+  if (savedHome === undefined) delete process.env.FLEETD_HOME;
+  else process.env.FLEETD_HOME = savedHome;
+});
+
+/** A workspace on a loopback port with the sign-in routes, and an owner's device to allow from. */
+function served() {
+  // Listening on every address, the workspace names itself by the address it was reached at, as on a devbox.
+  const t = testHub({ host: "0.0.0.0" });
+  const owner = t.hub.auth.keys.createKeyFor("laptop", [{ role: "admin", machines: "*" }], "human", undefined).key;
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (req) => {
+      const ctx = { hub: t.hub, ip: "127.0.0.1", params: {} } as unknown as RouteContext;
+      const path = new URL(req.url).pathname;
+      const route = { "/login/start": loginStart, "/login/poll": loginPoll, "/login/approve": loginApprove, "/logout": logout }[path];
+      return (await route?.(req, ctx)) ?? new Response(null, { status: 404 });
+    },
+  });
+  const url = `http://127.0.0.1:${server.port}`;
+  /** What the app does on Allow (or Don't allow): the page's token, answered with the owner's device key. */
+  const answer = async (approveUrl: string, allow: boolean) => {
+    const token = new URL(approveUrl).searchParams.get("token");
+    const res = await fetch(`${url}/login/approve`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${owner}` },
+      body: JSON.stringify({ token, allow }),
+    });
+    expect(res.status).toBe(200);
+  };
+  return { ...t, server, url, answer };
+}
+
+const quiet = () => [spyOn(process.stdout, "write").mockImplementation(() => true), spyOn(process.stderr, "write").mockImplementation(() => true)];
+
+test("login keeps the key 0600 with the workspace's address, hands it over once, and logout revokes it there", async () => {
+  const w = served();
+  const spies = quiet();
+  try {
+    let page = "";
+    const code = await loginCommand([w.url], {
+      open: (url) => {
+        page = url;
+        void w.answer(url, true);
+      },
+      wait: async (ms) => {
+        w.clock.advance(ms);
+        await Bun.sleep(5);
+      },
+      now: () => w.clock.now(),
+      deviceName: () => "Sam's Mac",
+    });
+    expect(code).toBe(0);
+    expect(page.startsWith(`${w.url}/login/approve?token=`)).toBe(true);
+    expect(statSync(signInFile()).mode & 0o777).toBe(0o600);
+    const kept = readSignIn()!;
+    expect(kept.workspace).toBe(w.url);
+    const info = w.hub.auth.verify(kept.key);
+    expect(info.name).toBe("Command line on Sam's Mac");
+    expect(info.kind).toBe("human");
+
+    expect(await logoutCommand([])).toBe(0);
+    expect(() => w.hub.auth.verify(kept.key)).toThrow();
+    expect(readSignIn()).toBeUndefined();
+  } finally {
+    for (const s of spies) s.mockRestore();
+    w.server.stop(true);
+  }
+});
+
+test("a sign-in is collected once, and Don't allow makes no key", async () => {
+  const w = served();
+  const start = async () => (await (await fetch(`${w.url}/login/start`, { method: "POST", body: JSON.stringify({ deviceName: "pc" }) })).json()) as any;
+  const poll = (deviceCode: string) => fetch(`${w.url}/login/poll`, { method: "POST", body: JSON.stringify({ deviceCode }) });
+  try {
+    const allowed = await start();
+    await w.answer(allowed.approveUrl, true);
+    const first = await poll(allowed.deviceCode);
+    expect(first.status).toBe(200);
+    expect(((await first.json()) as any).status).toBe("approved");
+    w.clock.advance(5_000);
+    expect((await poll(allowed.deviceCode)).status).toBe(410);
+
+    const keysBefore = w.hub.auth.keys.list().length;
+    const denied = await start();
+    await w.answer(denied.approveUrl, false);
+    expect((await poll(denied.deviceCode)).status).toBe(403);
+    expect(w.hub.auth.keys.list().length).toBe(keysBefore);
+
+    // Never allowed in time: gone after ten minutes.
+    const late = await start();
+    w.clock.advance(10 * 60_000);
+    expect((await poll(late.deviceCode)).status).toBe(410);
+    expect(logins(w.hub).byPageToken(new URL(late.approveUrl).searchParams.get("token")!, w.clock.now())).toBeUndefined();
+  } finally {
+    w.server.stop(true);
+  }
+});
+
+test("--key-file wins over the sign-in, whose key goes to no other workspace", () => {
+  const dir = scratch();
+  writeFileSync(signInFile(), JSON.stringify({ workspace: "https://team.example", name: "team", keyId: "key_a", key: `fld_${"a".repeat(52)}` }));
+  const keyFile = join(dir, "other.key");
+  writeFileSync(keyFile, `fld_${"b".repeat(52)}\n`);
+  expect(keyAndUrl(keyFile, "https://other.example")).toEqual({ url: "https://other.example", key: `fld_${"b".repeat(52)}` });
+  expect(keyAndUrl(undefined, undefined)).toEqual({ url: "https://team.example", key: `fld_${"a".repeat(52)}` });
+  expect(() => keyAndUrl(undefined, "https://other.example")).toThrow(Refused);
+});
+
+test("with no sign-in and no workspace here, a workspace command says to run fleetd login", async () => {
+  const said: string[] = [];
+  const err = spyOn(process.stderr, "write").mockImplementation((text) => {
+    said.push(String(text));
+    return true;
+  });
+  try {
+    expect(await usageCommand([])).toBe(4);
+  } finally {
+    err.mockRestore();
+  }
+  expect(said.join("")).toBe("fleetd usage: Run `fleetd login` first.\n");
+  expect(() => keyAndUrl(undefined, undefined)).toThrow("Run `fleetd login` first.");
+});

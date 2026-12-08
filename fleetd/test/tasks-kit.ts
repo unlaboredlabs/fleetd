@@ -139,8 +139,8 @@ export class FakePorts implements TaskPorts {
   policy = async () => this.policyFile;
   usagePaused: string | undefined;
   usageGate = () => this.usagePaused;
-  parkedOf = () => undefined;
-  takeHeld = () => undefined;
+  parkedOf: TaskPorts["parkedOf"] = () => undefined;
+  takeHeld: TaskPorts["takeHeld"] = () => undefined;
   rehold = () => {};
   holdUnrun = () => [];
   work = () => undefined;

@@ -59,17 +59,17 @@ While a steer is **queued**, click **Withdraw** on its receipt. Once delivered, 
 
 ## From a terminal {#cli}
 
-Both commands need a [personal key](/docs/chat#terminal).
+Sign the computer in once with `fleetd login` ([from a terminal](/docs/chat#terminal)).
 
 ```sh
 # The lead: same as ⌘Enter in its chat
-fleetd chat devbox/storefront "ship the API first" --now --key-file ~/.fleetd/human.key
+fleetd chat devbox/storefront "ship the API first" --now
 
 # One agent, by the id the app shows (T88)
-fleetd steer T88 "the schema changed, rebase first" --now --wait --key-file ~/.fleetd/human.key
+fleetd steer T88 "the schema changed, rebase first" --now --wait
 
 # Take back a queued steer
-fleetd steer withdraw S12 --key-file ~/.fleetd/human.key
+fleetd steer withdraw S12
 ```
 
 `--wait` prints each receipt and exits 0 once the agent acknowledges. See the [CLI reference](/docs/reference/cli#steer).
