@@ -1576,7 +1576,11 @@ export class Tasks {
       case "thread.started": {
         // Continued outside `task message`: the usage layer's continue, or a human writing to the thread.
         const recovering = task.state === "queued" && task.recovery?.nextAt !== undefined;
-        if (!recovering && !(task.state === "done" || task.state === "failed" || task.state === "idle")) return;
+        // A parked task that words queued behind the usage pause (`message`), whose thread the usage gate's continue
+        // ran: it runs now, and the words held for it go to this run. Not while a start of it is with its node: that
+        // start records its outcome.
+        const parkedQueued = task.state === "queued" && task.parked !== undefined && !recovering && !this.starting.has(task.taskId);
+        if (!recovering && !parkedQueued && !(task.state === "done" || task.state === "failed" || task.state === "idle")) return;
         // Its order closed: a Monitor of its own (one the close's stop missed, its node offline then) or a person writing
         // to its thread would run it on the token its claude started with, which GitHub has ended. Stopped, it stays ended.
         if (!recovering && this.closedOrder(task)) {
@@ -1598,6 +1602,10 @@ export class Tasks {
         const next: Task = { ...rest, state: "running" };
         if (recovering) {
           console.info(`recovering task continued in its thread; its note is not sent (${task.taskId})`);
+          delete next.queuedReason;
+        }
+        if (parkedQueued) {
+          console.info(`parked task queued behind the usage pause continued in its thread (${task.taskId})`);
           delete next.queuedReason;
         }
         // Or what was kept for it while it was ended (other agents' messages, the train's send-back held for this very
