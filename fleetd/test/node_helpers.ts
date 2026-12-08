@@ -44,7 +44,7 @@ export function testNode(machineId = "devbox", config: Record<string, unknown> =
     },
   } as unknown as LeadRelay;
   const node = new Node(home.dir, { hub: "http://127.0.0.1:1", machineId, ...config } as never, relay);
-  const ctx = { send: (f: Record<string, unknown>) => link.sent.push(f) } as unknown as LinkContext;
+  const ctx = { send: (f: Record<string, unknown>) => link.sent.push(f), hubCaps: [] } as unknown as LinkContext;
   node.area("link").linked(ctx);
   return {
     node,

@@ -32,6 +32,7 @@ import { signinsKept } from "../actions/signins.ts";
 import { findChrome, install as installChrome, installDir, Kept, keptDir, type Launched, launch, Pool, wipeDir } from "./chrome.ts";
 import type { BrowserControlFrame, BrowserInputFrame, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import { CAP_BROWSER, CAP_SESSION_END, CAP_SESSION_HOST, CAP_SESSION_SEAL } from "../../shared/screens_wire.ts";
+import { HUB_CAP } from "../wire.ts";
 import {
   env as agentBrowserEnv,
   find as findAgentBrowser,
@@ -399,6 +400,11 @@ function nodeHost(node: Node, broker: () => Broker): BrokerHost {
     vaultFor: vaultFor(home),
     // What a held session's snapshot holds changed: kept again, so even a node that dies takes it over at its start.
     changed: (thread) => broker().keepHeld(thread),
+    // A hub that doesn't take the word drops the link on a frame it doesn't know: it gets none.
+    gone: (sessionId) => {
+      const link = node.area("link").current;
+      if (link?.hubCaps.includes(HUB_CAP.BROWSER_GONE)) link.send({ t: "browser_gone", sessionId });
+    },
     // A hosted box's browser keeps its downloads in the box: the node has no list of them.
     downloads: (sessionId, box) => (box === undefined ? new Downloads(downloadsDir(home, sessionId)) : undefined),
     sweepDownloads: (live, now) => sweepDownloads(home, live, now),

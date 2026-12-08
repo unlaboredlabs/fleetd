@@ -2191,6 +2191,34 @@
       ],
       "type": "object"
     },
+    "BrowserAskAgainInput": {
+      "properties": {
+        "sessionId": {
+          "$ref": "defs.json#/$defs/BrowserSessionId"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "BrowserAskAgainOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/BrowserSession"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
     "BrowserControlInput": {
       "properties": {
         "control": {
@@ -2561,6 +2589,22 @@
       ],
       "type": "object"
     },
+    "BrowserEndedAsking": {
+      "description": "A screen that ended while its agent asked the person to take it over (BrowserSession `endedAsking`).",
+      "properties": {
+        "askedAgain": {
+          "$ref": "defs.json#/$defs/Timestamp",
+          "description": "When a person asked its agent to open a new screen and ask again; absent until one did."
+        },
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
     "BrowserSession": {
       "description": "One session as the hub keeps it.",
       "properties": {
@@ -2605,6 +2649,10 @@
         },
         "endedAt": {
           "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "endedAsking": {
+          "$ref": "#/$defs/BrowserEndedAsking",
+          "description": "It ended while its agent still asked the person to take it over, before anyone did: when it ended, and when a\nperson then asked its agent to open a new one and ask again (`browser_ask_again`). Absent otherwise and from older\nhubs."
         },
         "files": {
           "default": [],
@@ -9534,6 +9582,12 @@
         "browser_egress_set.output": {
           "$ref": "#/$defs/BrowserEgressState"
         },
+        "browser_ask_again.input": {
+          "$ref": "#/$defs/BrowserAskAgainInput"
+        },
+        "browser_ask_again.output": {
+          "$ref": "#/$defs/BrowserAskAgainOutput"
+        },
         "browser_control.input": {
           "$ref": "#/$defs/BrowserControlInput"
         },
@@ -10922,6 +10976,8 @@
         "browser_egress_get.output",
         "browser_egress_set.input",
         "browser_egress_set.output",
+        "browser_ask_again.input",
+        "browser_ask_again.output",
         "browser_control.input",
         "browser_control.output",
         "browser_download_send.input",

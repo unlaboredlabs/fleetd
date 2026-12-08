@@ -4,8 +4,8 @@
 // as browser_input, in the frame's own pixels (on the window's peer while one is open: rtc.ts). ⌘⇧↩ never does: the
 // app's keymap catches it before the page's handlers.
 // A browser that is theirs takes their address bar too: an address to go to, back, forward and reload.
-import { useCallback, useEffect, useRef, type ClipboardEvent, type KeyboardEvent, type PointerEvent, type RefObject, type WheelEvent } from "react";
-import type { BrowserFrame, BrowserInput, BrowserSessionsOutput } from "../../../shared/contracts";
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type PointerEvent, type RefObject, type WheelEvent } from "react";
+import type { BrowserFrame, BrowserInput, BrowserSession, BrowserSessionsOutput } from "../../../shared/contracts";
 import type { DataLayer } from "../../src/data/queries";
 import { useData, useDataLayer } from "../../src/data/react";
 import { toast } from "../../ui";
@@ -85,11 +85,42 @@ export async function setControl(layer: DataLayer, sessionId: string, control: "
     toast({ title, description: outcome.error.message, key: `control:${sessionId}` });
     return false;
   }
-  const now = outcome.output.session;
+  written(layer, outcome.output.session);
+  return true;
+}
+
+/** A screen as the hub answered it after a change, written over the lists that have it. */
+const written = (layer: DataLayer, now: BrowserSession): void => {
   layer.queryClient.setQueriesData<BrowserSessionsOutput>({ queryKey: ["call", "browser_sessions"] }, (old) =>
     old === undefined ? old : { ...old, sessions: old.sessions.map((s) => (s.sessionId === now.sessionId ? now : s)) },
   );
+};
+
+/**
+ * Ask again, on a screen that ended before the person took it over: its agent is told to open a new one, get back to
+ * the page and ask again (browser_ask_again). A refusal is a toast with the hub's reason; whether it went.
+ */
+export async function askAgain(layer: DataLayer, sessionId: string): Promise<boolean> {
+  const outcome = await layer.call("browser_ask_again", { sessionId });
+  if (!outcome.ok) {
+    toast({ title: "Couldn’t ask again", description: outcome.error.message, key: `askAgain:${sessionId}` });
+    return false;
+  }
+  written(layer, outcome.output.session);
+  toast({ title: "Asked its agent again", description: "Its new browser asks you here when it’s ready.", key: `askAgain:${sessionId}` });
   return true;
+}
+
+/** Ask again, for a card's or a screen's button: `busy` while the hub answers. */
+export function useAskAgain(x: { readonly id: string } | undefined): { readonly busy: boolean; readonly run: () => void } {
+  const layer = useDataLayer();
+  const [busy, setBusy] = useState(false);
+  const run = () => {
+    if (x === undefined) return;
+    setBusy(true);
+    void askAgain(layer, x.id).then(() => setBusy(false));
+  };
+  return { busy, run };
 }
 
 /** The hub feature that says it relays the address bar's inputs (navigate, back, forward, reload). */

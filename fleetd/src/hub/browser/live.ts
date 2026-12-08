@@ -102,7 +102,7 @@ export class Live {
   /** Watched sessions: their machine, and their watches. */
   private readonly watched = new Map<string, { machine: string; watches: Set<Watch> }>();
   /** `browser_control` calls waiting for the node to report who drives a session now. */
-  private readonly controls = new Map<string, Set<(control: BrowserControl) => void>>();
+  private readonly controls = new Map<string, Set<(control: BrowserControl, ended?: true) => void>>();
   /** When a person last sent input to each session, in the hub clock's ms. */
   private readonly inputs = new Map<string, number>();
   /** Sessions watched with no frame from their node yet, since when. */
@@ -237,8 +237,11 @@ export class Live {
     }
   }
 
-  /** Calls `fn` with each control the node reports for `session` from now on, until the returned stop. */
-  awaitControl(session: string, fn: (control: BrowserControl) => void): () => void {
+  /**
+   * Calls `fn` with each control the node reports for `session` from now on, until the returned stop; `ended` once
+   * its node said the session is no longer there (`ended`).
+   */
+  awaitControl(session: string, fn: (control: BrowserControl, ended?: true) => void): () => void {
     let set = this.controls.get(session);
     if (!set) {
       set = new Set();
@@ -259,6 +262,11 @@ export class Live {
   /** The node reported who drives `session`: for the calls waiting on it. */
   controlReported(session: string, control: BrowserControl): void {
     for (const fn of [...(this.controls.get(session) ?? [])]) fn(control);
+  }
+
+  /** The node said `session` is no longer there: the calls waiting on it stop waiting. */
+  ended(session: string): void {
+    for (const fn of [...(this.controls.get(session) ?? [])]) fn("agent", true);
   }
 
   noteInput(session: string, at: number): void {

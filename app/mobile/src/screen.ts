@@ -34,7 +34,16 @@ export interface ScreenCard {
   readonly control: Control;
   /** A person opened it themselves (New screen): theirs to drive, with no agent to hand it to. */
   readonly own: boolean;
+  /**
+   * It ended while its agent asked the person to take it over, before they did (its machine restarted, or it waited too
+   * long): no Take Over, Ask Again instead, until the person asked its agent again.
+   */
+  readonly endedAsking?: { readonly askedAgain: boolean };
 }
+
+/** What a screen that ended before the person took it over says, and once they asked its agent again. */
+export const ENDED_ASKING = "This browser session ended before you took over";
+export const ASKED_AGAIN = "Its agent was asked to open a new one and ask you again";
 
 const KINDS = new Set(["android", "ios", "linux_desktop", "mac"]);
 
@@ -48,6 +57,7 @@ export const cardOf = (s: BrowserSession): ScreenCard => ({
   kind: KINDS.has(s.kind ?? "") ? (s.kind as ScreenCard["kind"]) : "browser",
   control: controlOf(s, undefined),
   own: s.openedBy !== undefined,
+  ...(s.endedAsking === undefined || s.state === "live" ? {} : { endedAsking: { askedAgain: s.endedAsking.askedAgain !== undefined } }),
 });
 
 /**
@@ -60,11 +70,13 @@ export const liveNow = (s: BrowserSession): boolean =>
 
 /**
  * Whether a screen has a card in its chat: only while its agent asks the person to take over (a captcha, a sign-in)
- * and waits. Once the person took it, it was handed back or it ended, the card is gone, as every other screen's, old
+ * and waits, or it ended while it asked, before the person took it over, until they ask its agent again from the card.
+ * Once the person took it, it was handed back or it ended otherwise, the card is gone, as every other screen's, old
  * ones too: the live ones are in the bar's mark and its sheet (screens/ScreenCards.tsx), the rest on its agent's page
  * and in the sheet.
  */
-export const inChat = (s: BrowserSession): boolean => s.state === "live" && s.control === "agent" && s.takeoverReason !== undefined;
+export const inChat = (s: BrowserSession): boolean =>
+  s.state === "live" ? s.control === "agent" && s.takeoverReason !== undefined : s.endedAsking !== undefined && s.endedAsking.askedAgain === undefined;
 
 /** A screen as a hub that keeps its ask sends it: `asked` (contracts BrowserSession) from its first request_takeover on. */
 type MaybeAsked = BrowserSession & { readonly asked?: { readonly at: string; readonly reason: string } };

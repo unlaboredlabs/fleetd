@@ -145,6 +145,8 @@ export type BrokerHost = {
   idleMinutes?: () => number;
   /** A session changed in what its `snapshot` holds (it started, filled a value, changed hands, ended). */
   changed?: (thread: string) => void;
+  /** Tells the hub a screen it sent a frame for isn't here (`browser_gone`), when it takes that word. */
+  gone?: (sessionId: string) => void;
   /**
    * Where a session's browser saves what it downloads, and their list (downloads.ts): `box`, the hosted box its Chrome
    * runs in, if it runs in one. None: Chrome's own folder (the node's own gives none for a box).
@@ -911,7 +913,10 @@ export class BrowserBroker {
 
   watch(frame: BrowserWatchFrame): void {
     const session = this.byId(frame.sessionId);
-    if (!session) return;
+    if (!session) {
+      if (frame.on) this.screenGone(frame.sessionId);
+      return;
+    }
     if (!frame.on) return session.setWatcher(undefined);
     if (session.watched()) {
       session.setBudget(frame.kbps, frame.video === true);
@@ -935,7 +940,7 @@ export class BrowserBroker {
   /** A person takes a session over, or hands it back; the hub waits for the node to say who drives, changed or not. */
   control(frame: BrowserControlFrame): void {
     const session = this.byId(frame.sessionId);
-    if (!session) return;
+    if (!session) return this.screenGone(frame.sessionId);
     const to: BrowserControlTo = frame.control;
     const now = session.control();
     let next: BrowserControl | undefined;
@@ -946,6 +951,18 @@ export class BrowserBroker {
       session.stepAt(next === "human" ? "takeover" : "handback", { by: frame.by }, true, undefined, 0);
     }
     void this.report(session, "live");
+  }
+
+  /**
+   * The hub sent a frame for screen `id`, which no holder on this node has (every other holder passes the ones it
+   * doesn't have on to this broker): it ended, or went with a node that stopped or crashed with it, its end never
+   * reported. The hub hears so, after what this broker reported before, so a person pressing Take over on it is told it
+   * ended rather than waiting on an answer that never comes. Not while a session is starting, being taken over or
+   * ending here: it may be that one.
+   */
+  private screenGone(id: string): void {
+    if (this.ending.has(id) || this.starting.size > 0 || this.takingOver.size > 0) return;
+    this.inOrder(async () => this.host.gone?.(id)).catch(() => {});
   }
 
   /** The hub ended the task of `threadId`: its screen `sessionId` goes, if it still holds it. Its claude runs on: it is

@@ -29,6 +29,8 @@ const MAX_GB_KEY = "max_gb_per_project";
 const ASIDE = ".lost-";
 /** What a session the hub ended with its task says. */
 export const OUTLIVED_NOTE = "its task ended with it still open, so the workspace ended it";
+/** What a session says that its machine no longer had open, its end never reported (`browser_gone`). */
+export const GONE_NOTE = "its machine no longer had it open, likely because fleetd there restarted";
 /** How long the hub keeps telling a node of a screen it ended. */
 const TELL_MS = DAY_MS;
 /** A session still live or uploading this long after it started is a partial upload its node never finished. */
@@ -146,6 +148,22 @@ export function putOn(c: Database, s: BrowserSession, startedMs: number): boolea
   );
 }
 
+/**
+ * Marks a screen that ended before the person took it over as asked again (`endedAsking.askedAgain`), once: true when
+ * this call marked it. In place, as its recording may have come since and a recorded row takes no other write.
+ * `askedAgain` undefined takes the mark off again (its agent couldn't be told).
+ */
+export function markAskedAgain(c: Database, id: string, askedAgain: string | undefined): boolean {
+  const q =
+    askedAgain === undefined
+      ? c.query("UPDATE browser_sessions SET data = json_remove(data, '$.endedAsking.askedAgain') WHERE session_id = ?1")
+      : c.query(
+          `UPDATE browser_sessions SET data = json_set(data, '$.endedAsking.askedAgain', ?2)
+           WHERE session_id = ?1 AND json_extract(data, '$.endedAsking') IS NOT NULL AND json_extract(data, '$.endedAsking.askedAgain') IS NULL`,
+        );
+  return (askedAgain === undefined ? q.run(id) : q.run(id, askedAgain)).changes > 0;
+}
+
 /** A session as the Rust hub writes it: absent fields left out, none written as null. */
 export const stringify = (s: BrowserSession) => JSON.stringify(s, (_, v) => (v === null ? undefined : v));
 
@@ -206,20 +224,47 @@ export function closesAtOn(c: Database, taskId: string): number | undefined {
 }
 
 /**
- * Ends every live session whose task ended (cancelled, or done or failed past a screen's idle limit): lost on the
- * hub, for `tellNodes` to have its node close it. Returns how many it ended.
+ * Until when a live session of a done task stays open for the person who took it over, past the wait after its task
+ * (`closesAtOn`): a screen's idle limit from their last input there (`lastInput`), else from its agent's ask. Undefined:
+ * nothing holds it. One its agent still waits on needs no more: it asked before its task ended, so the wait after the
+ * task outlasts an idle limit from the ask. A cancelled or failed task's screen is never held: its agent wouldn't hear
+ * of a hand back.
  */
-export function endOutlived(hub: Hub): number {
+export function heldUntil(c: Database, s: BrowserSession, lastInput: number | undefined): number | undefined {
+  if (s.taskId === undefined || s.control === "agent") return undefined;
+  const task = c.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE n = ?").get(Number(s.taskId.slice(1)));
+  if (task?.state !== "done") return undefined;
+  const from = lastInput ?? (s.asked === undefined ? undefined : parseMs(s.asked.at));
+  return from === undefined ? undefined : from + TURN_WAIT_MS;
+}
+
+/**
+ * A live session's `endedAsking` as it ends at `now`: set while its agent still asked a person to take it over and
+ * nobody had, for its card to say it ended before they did and offer to ask again.
+ */
+export const endedAskingOf = (s: BrowserSession, now: number): Pick<BrowserSession, "endedAsking"> =>
+  s.state === "live" && s.control === "agent" && s.takeoverReason !== undefined ? { endedAsking: { at: isoMs(now) } } : {};
+
+/**
+ * Ends every live session whose task ended (cancelled, or done or failed past a screen's idle limit) and that no person
+ * in it holds open (`heldUntil`, `lastInput` a session's last input from a person): lost on the hub, for `tellNodes` to
+ * have its node close it. Returns how many it ended.
+ */
+export function endOutlived(hub: Hub, lastInput: (sessionId: string) => number | undefined = () => undefined): number {
   const now = hub.clock.now();
   const sessions = rows(
     hub.db.conn,
     `SELECT data FROM browser_sessions b WHERE b.state = 'live' AND ${taskEnded("json_extract(b.data, '$.taskId')", now)}`,
   );
+  let ended = 0;
   for (const s of sessions) {
+    const held = heldUntil(hub.db.conn, s, lastInput(s.sessionId));
+    if (held !== undefined && held > now) continue;
     const { takeoverReason: _, ...rest } = s;
-    save(hub, { ...rest, state: "lost", endedAt: isoMs(now), note: OUTLIVED_NOTE });
+    save(hub, { ...rest, state: "lost", endedAt: isoMs(now), note: OUTLIVED_NOTE, ...endedAskingOf(s, now) });
+    ended += 1;
   }
-  return sessions.length;
+  return ended;
 }
 
 /** Each session told of, by id: the link of its node's it went out on. */

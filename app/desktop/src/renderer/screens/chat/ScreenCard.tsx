@@ -3,13 +3,15 @@
 // small picture, a few a minute (sessions/feed.ts), whose it is, and why it asks in the warning's colour, with Take
 // over, which takes it and opens it in the panel already yours. The picture and words open it in the panel. Once you
 // have it, or it ended, it is gone from the chat; the words for those states stay for a render between (screens.ts).
-import { Globe, Hand, Laptop, Monitor, Play, Smartphone } from "lucide-react";
+// One that ended while it asked, before you took it over, stays to say so, with Ask again, which tells its agent to open
+// a new one and ask you again; that one's card comes where it asks.
+import { Globe, Hand, Laptop, Monitor, Play, RotateCcw, Smartphone } from "lucide-react";
 import { useState } from "react";
 import { Button, StateGlyph, Text, Truncate, cx } from "../../ui";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { useNow } from "../live";
-import { setControl } from "../sessions/live";
+import { setControl, useAskAgain } from "../sessions/live";
 import { glyphOf, isLive, type BrowserSession } from "../sessions/model";
 import { useSessions } from "../sessions/hub";
 import { useScreenFeed, useThumb } from "../sessions/feed";
@@ -48,6 +50,7 @@ export function ScreenCard({ project, sessionId }: { project: ProjectKey; sessio
   // An ended one says how long it ran, which no longer moves; a live one says no time.
   const now = useNow(false);
   const take = useTakeOver(x);
+  const again = useAskAgain(x);
   const kept = useThumb(sessionId);
   // Once it ended with no live picture kept: its recording's first picture, which its replay opens on too.
   const poster = usePoster(x, x !== undefined && !live && kept === undefined);
@@ -91,6 +94,10 @@ export function ScreenCard({ project, sessionId }: { project: ProjectKey; sessio
           ) : card.action === "watch" ? (
             <Button variant="secondary" size="sm" onClick={() => navigate(sessionRoute(x))}>
               {x.state === "yours" ? "Open" : "Watch"}
+            </Button>
+          ) : card.action === "askAgain" ? (
+            <Button variant="primary" size="sm" icon={<RotateCcw aria-hidden />} disabled={again.busy} onClick={again.run}>
+              Ask again
             </Button>
           ) : card.action === "replay" ? (
             <Button variant="secondary" size="sm" icon={<Play aria-hidden />} onClick={() => navigate(sessionRoute(x))}>

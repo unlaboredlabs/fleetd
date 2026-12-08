@@ -8,6 +8,8 @@ import { NO_SESSION } from "../src/node/browser/cdp_proxy.ts";
 import { Proxy } from "../src/node/browser/proxy.ts";
 import { playwrightDirs } from "./browser_rig.ts";
 import { tempHome } from "./helpers.ts";
+import { HUB_CAP_BROWSER_GONE } from "../src/shared/node_link.ts";
+import type { LinkContext } from "../src/node/link/index.ts";
 import { testNode } from "./node_helpers.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -283,4 +285,19 @@ test("a sealed session's DOM write whose check fails is refused, never let throu
   expect(browser.got.some((m) => m.method === "DOM.setFileInputFiles")).toBe(false);
   expect(await d.call(52, "Page.reload", {}, "driver-s")).toEqual({ id: 52, result: { echo: "Page.reload" } });
   d.ws.close();
+});
+
+test("a Take over of a screen this node doesn't have tells the hub it's gone, only a hub that takes the word", async () => {
+  const { node, link } = nodeWith(async () => {
+    throw new Error("no browser in this test");
+  });
+  const control = { t: "browser_control", sessionId: "B33333333333333333333333333333333", control: "human", by: "human:laptop" };
+  link.deliver(control);
+  await Bun.sleep(0);
+  // An older hub drops a link on a frame it doesn't know.
+  expect(link.sent.filter((f) => f.t === "browser_gone")).toEqual([]);
+  node.area("link").linked({ send: (f: Record<string, unknown>) => link.sent.push(f), hubCaps: [HUB_CAP_BROWSER_GONE] } as unknown as LinkContext);
+  link.deliver(control);
+  await Bun.sleep(0);
+  expect(link.sent.filter((f) => f.t === "browser_gone")).toEqual([{ t: "browser_gone", sessionId: control.sessionId }]);
 });

@@ -159,6 +159,8 @@ export const HUB_CAP_LINK_DEFLATE = "link_deflate";
 export const HUB_CAP_LINK_BULK = "link_bulk";
 /** The hub takes a `leave` frame from the agents' Mac: it removes that machine, as Stop being the agents' Mac asks. */
 export const HUB_CAP_MACHINE_LEAVE = "machine_leave";
+/** The hub takes a `browser_gone` frame: a node says a screen the hub sent a frame for is no longer there. */
+export const HUB_CAP_BROWSER_GONE = "browser_gone";
 
 /** A node's first frame (`NodeHello`). */
 export type NodeHello = {

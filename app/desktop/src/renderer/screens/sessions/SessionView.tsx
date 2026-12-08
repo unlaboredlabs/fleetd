@@ -10,7 +10,7 @@
 // Once it has ended: its replay, the recording in the same frame; Steps opens its steps beside it, each step a jump to
 // its moment and a way into the page's snapshot at that step. A login filled from 1Password is a step in words; its
 // value is never on the hub to show, nor in a snapshot.
-import { Activity, AppWindow, ArrowLeft, ArrowRight, ChevronLeft, CornerUpLeft, Hand, KeyRound, ListOrdered, ListTree, Pause, Play, RotateCw, Square } from "lucide-react";
+import { Activity, AppWindow, ArrowLeft, ArrowRight, ChevronLeft, CornerUpLeft, Hand, KeyRound, ListOrdered, ListTree, Pause, Play, RotateCcw, RotateCw, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Button, EmptyState, StateGlyph, Text, Tooltip, Truncate, cx, toast } from "../../ui";
 import { clockFormat } from "../../../shared/clock";
@@ -24,7 +24,9 @@ import { navigate } from "../shell/navigation";
 import { listView, panelRoute, toHash, type ProjectKey } from "../shell/routes";
 import {
   actionLine,
+  ASKED_AGAIN,
   durationOf,
+  ENDED_ASKING,
   fmtDuration,
   glyphOf,
   isLive,
@@ -46,7 +48,7 @@ import {
 import { structureOf, targetName } from "./dom";
 import { ScreenDownloads } from "./Downloads";
 import { useRecording, useSessions } from "./hub";
-import { addressOf, NAVIGATE, pageNav, pictureOf, setControl, useFrameInput, useLiveFrame, useWatchAgain, type PageNav } from "./live";
+import { addressOf, NAVIGATE, pageNav, pictureOf, setControl, useAskAgain, useFrameInput, useLiveFrame, useWatchAgain, type PageNav } from "./live";
 import { useVideo } from "./video";
 import { useVideoRead, type VideoRead } from "./stream";
 import { type Surface } from "./player";
@@ -109,6 +111,7 @@ export function SessionView({ project, id, windowed = false, onBack }: { project
       ) : (
         <>
           <Head session={session} windowed={windowed} back={back} />
+          {session.endedAsking === undefined ? null : <EndedAsking session={session} />}
           <Replay key={session.id} session={session} />
           {/* What its browser downloaded, to send to the chat: here, now that its card is no longer in the chat. */}
           <ScreenDownloads project={project} session={session} className={s.pageDownloads} />
@@ -669,6 +672,27 @@ const SPEEDS = [1, 2, 4] as const;
 function Replay({ session: x }: { session: BrowserSession }) {
   if (x.state === "saving" || x.state === "lost" || x.state === "expired") return <NoRecording session={x} />;
   return x.recording === undefined ? <NoRecording session={x} /> : <Recorded session={x} />;
+}
+
+/** A screen that ended while it asked you to take it over, before you did: so, with Ask again until you asked. */
+function EndedAsking({ session: x }: { session: BrowserSession }) {
+  const again = useAskAgain(x);
+  const asked = x.endedAsking?.askedAgain !== undefined;
+  return (
+    <div className={s.ask} role="status" data-ended-asking={asked ? "asked" : "ended"}>
+      <span className={s.askWords}>
+        <Text size="xs" tone={asked ? "quiet" : "warning"} strong>
+          {ENDED_ASKING}
+        </Text>
+        <Text size="sm">{asked ? `${ASKED_AGAIN}.` : x.asked === undefined ? "Ask its agent to open a new one and ask you again." : `It asked: ${x.asked.reason}`}</Text>
+      </span>
+      {asked ? null : (
+        <Button variant="primary" size="sm" icon={<RotateCcw aria-hidden />} disabled={again.busy} onClick={again.run}>
+          Ask again
+        </Button>
+      )}
+    </div>
+  );
 }
 
 /** Why there is nothing to play: the recording is on its way, was lost, or retention deleted it. */

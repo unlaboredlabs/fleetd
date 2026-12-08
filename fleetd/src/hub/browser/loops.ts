@@ -6,7 +6,7 @@ import type { BrowserRtcReport, ScreenStep } from "../../shared/screens_wire.ts"
 import type { Hub } from "../api/hub.ts";
 import { appWs } from "../app_ws/index.ts";
 import { appBound, bindApp, rtcRelinked, rtcReport } from "./app.ts";
-import { registerLeadCalls } from "./calls.ts";
+import { gone, registerLeadCalls } from "./calls.ts";
 import { registerLeadCalls as registerPurchases } from "./purchases.ts";
 import { registerLeadCalls as registerSignins } from "./signins.ts";
 import { live } from "./live.ts";
@@ -25,6 +25,7 @@ export function start(hub: Hub): void {
   // The link keeps each heartbeat's load itself (link.load); its steps are this area's.
   nodes.on("hb", (machine, frame) => live(hub).stepsReported(machine, (frame.steps as ScreenStep[] | undefined) ?? []));
   nodes.on("browser_rtc", (machine, frame) => rtcReport(hub, machine, frame as unknown as BrowserRtcReport));
+  nodes.on("browser_gone", (machine, frame) => gone(hub, machine, String(frame.sessionId)));
   nodes.onUnlinked((machine) => live(hub).unlinked(machine));
   nodes.onLinked((linked) => {
     rtcRelinked(hub, linked.machineId);
@@ -56,7 +57,7 @@ export async function runEndOutlived(hub: Hub): Promise<void> {
     while (!signal.aborted) {
       busy = true;
       try {
-        endOutlived(hub);
+        endOutlived(hub, (id) => live(hub).lastInput(id));
         tellNodes(hub, told);
       } catch (e) {
         console.warn("screens of ended tasks not ended:", e);

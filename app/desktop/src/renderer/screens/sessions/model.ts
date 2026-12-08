@@ -111,6 +111,8 @@ export interface BrowserSession {
   readonly handoff?: { readonly reason: string; readonly at: number };
   /** It asked you to take it over (`request_takeover`), kept for its life: when first and why. Only these are in the chat. */
   readonly asked?: { readonly reason: string; readonly at: string };
+  /** It ended while it asked you, before you took it over: when, and when you asked its agent again (Ask again). */
+  readonly endedAsking?: { readonly at: string; readonly askedAgain?: string };
   /** What the agent is doing now, while it drives. */
   readonly now?: string;
   readonly actions: readonly SessionAction[];
@@ -367,6 +369,11 @@ export const stepAt = (actions: readonly SessionAction[], at: number): number =>
   });
   return index;
 };
+
+/** What a screen that ended while it asked for you, before you took it over, says: on its card and its page. */
+export const ENDED_ASKING = "This browser session ended before you took over";
+/** …and once you asked its agent again. */
+export const ASKED_AGAIN = "Its agent was asked to open a new one and ask you again";
 
 /** What a session's own line says: why it waits, what the agent does now, or how it ended. */
 export const nowLine = (s: BrowserSession): string => {
