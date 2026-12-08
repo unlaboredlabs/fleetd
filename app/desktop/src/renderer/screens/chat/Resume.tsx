@@ -6,10 +6,7 @@ import { useState } from "react";
 import { Button, toast } from "../../ui";
 import { useData, useDataLayer } from "../../src/data/react";
 import { RUNNER_ID } from "../../../shared/providers";
-
-/** "Sent “continue” to 3 parked agents.": what usage_resume answered. */
-export const resumedWords = (resumed: number): string =>
-  resumed === 0 ? "No agent was paused there." : `Sent “continue” to ${String(resumed)} paused ${resumed === 1 ? "agent" : "agents"}.`;
+import { resumedWords, STILL_LIMITED } from "../../../shared/usageResume";
 
 export function ResumeButton({ machineId }: { machineId: string }) {
   const layer = useDataLayer();
@@ -25,7 +22,7 @@ export function ResumeButton({ machineId }: { machineId: string }) {
     }
     toast({
       title: `Resumed ${name}`,
-      description: `${resumedWords(out.output.resumed)} If its Claude login is still at its usage limit, they pause again until the limit resets.`,
+      description: `${resumedWords(out.output.resumed)} ${STILL_LIMITED}`,
       tone: "success",
       key: `usage-resume-${machineId}`,
     });
