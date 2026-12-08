@@ -628,7 +628,7 @@ export class Leads {
       return new ToolError(
         "invalid",
         `The lead was not ${what}: ${paused}.`,
-        "It goes on by itself at the reset. Once the login has capacity, the human can press Resume in the app or run fleetd usage resume on the workspace's machine.",
+        "It goes on by itself at the reset. Once the login has capacity, the human can press Resume at the end of the \"Blocked: …\" line above the message box in the paused bot's chat.",
       );
     }
     return undefined;

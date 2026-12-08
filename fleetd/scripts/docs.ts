@@ -392,7 +392,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
       ["factory_status", "See how the other bots are doing."],
       ["skill_install", "Install skills from skills.sh for the bot."],
       ["skill_save", "Save a skill it wrote."],
-      ["usage_resume", "Lift a Claude usage pause on the bot's machine."],
+      ["usage_resume", "Lift a Claude usage pause on any of the workspace's machines."],
     ],
   ],
   [
