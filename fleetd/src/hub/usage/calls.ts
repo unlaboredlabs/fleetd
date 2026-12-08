@@ -26,10 +26,14 @@ export function registerLeadCalls(hub: Hub): void {
 async function resume(hub: Hub, caller: LeadCaller, machine: string | undefined): Promise<Record<string, unknown>> {
   const m = machine ?? caller.projectRef.machineId;
   if (!store(hub).machineGet(m)) {
+    // The machines themselves, not a tool to list them: a lead has none that does.
+    const ids = store(hub)
+      .machinesList()
+      .map((x) => x.machineId);
     throw new ToolError(
       "not_found",
       `No machine ${m} in this workspace.`,
-      "Call fleetd_status to list this workspace's machines; a lead may lift the pause on any of them.",
+      ids.length === 0 ? "This workspace has no machines yet." : `This workspace's machines: ${ids.join(", ")}; a lead may lift the pause on any of them.`,
     );
   }
   const before = await usage(hub).status(m, { error: "" });

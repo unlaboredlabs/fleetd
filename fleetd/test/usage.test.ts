@@ -412,8 +412,12 @@ describe("the hub's tools and lead call", () => {
     const call = (machineId?: string) =>
       leadCalls(hub).handler("usage_resume")!(caller, { op: "usage_resume", ...(machineId ? { machineId } : {}) } as never);
     // Any machine of the workspace (the hub's own machines), never one it doesn't know: another workspace's or none.
-    await expect(call("other")).rejects.toThrow("No machine other in this workspace.");
     store(hub).machineUpsert({ machineId: "mac", name: "mac", status: "online" } as never);
+    // The refusal names the machines it may lift instead (a lead has no tool that lists them).
+    await expect(call("other")).rejects.toMatchObject({
+      message: "No machine other in this workspace.",
+      fix: "This workspace's machines: devbox, mac; a lead may lift the pause on any of them.",
+    });
     expect(await call("mac")).toMatchObject({ machineId: "mac", resumed: 0, breakerCleared: false });
     const first = (await call()) as Record<string, unknown>;
     expect(first).toMatchObject({ machineId: "devbox", resumed: 0, breakerCleared: true });
