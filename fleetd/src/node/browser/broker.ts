@@ -41,7 +41,7 @@ import { type Meta, type Recording, type RecordingStore, Steps } from "./recordi
 import { requestSignIn } from "./sign_in.ts";
 import { deliver as deliverSecureInput, fillApproved, request as requestSecureInput, type Waiting, waitingKey } from "./secure_input.ts";
 import { Session, type DownloadList, type SessionState } from "./session.ts";
-import { type Fetched, SAVE_END_MS, SessionSignins, type SigninsCall } from "./signins.ts";
+import { endWords, type Fetched, SAVE_END_MS, type SaveOutcome, SessionSignins, type SigninsCall, startWords } from "./signins.ts";
 import { SAVE_EVERY_MS } from "../../shared/signins.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import type { MakeEncoder } from "../screen/live.ts";
@@ -54,6 +54,13 @@ type SecretDeliver = Omit<LinkDeliver, "sink"> & { sink: string };
 
 const newId = () => `B${[...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 
+/** The node's log line for a session's sign-ins: what went in at its start, how a save went. Counts and reasons, never
+ * a value or a site. */
+function signinsLog(sessionId: string, at: "start" | "save" | "end", fields: Record<string, unknown>): void {
+  const failed = fields.loaded === false || fields.saved === false;
+  console.log(`${new Date().toISOString()} ${failed ? "WARN" : "INFO"} browser sign-ins ${JSON.stringify({ sessionId, at, ...fields })}`);
+}
+
 /** One open session: its browser, and what goes with it. */
 type Open = {
   session: Session;
@@ -64,6 +71,8 @@ type Open = {
   signins?: SessionSignins;
   /** When it last saved them. */
   savedAt?: number;
+  /** Why it started without them, when it did: its end says so too. */
+  signinsOff?: string;
   /** The bot's kept profile from before sign-ins were kept in the workspace, which its browser runs on, imported once
    * its last save lands. */
   legacy?: LegacyProfile;
@@ -298,7 +307,7 @@ export class BrowserBroker {
   }
 
   /** The agent's `session_start`: a browser for its session, reported live to the hub. */
-  async open(thread: string, purpose: string, given?: [string, string][]): Promise<{ sessionId: string; cdp: string; startMs: number }> {
+  async open(thread: string, purpose: string, given?: [string, string][]): Promise<{ sessionId: string; cdp: string; startMs: number; signins: string }> {
     const secrets = given ?? this.pendingSecrets.get(thread);
     this.pendingSecrets.delete(thread);
     const started = performance.now();
@@ -320,7 +329,7 @@ export class BrowserBroker {
       // A hosted box's browser runs in the box, with nothing of this machine's: no pool, no egress.
       const inside = boxed?.box;
       // The bot's saved sign-ins, before the browser: they go into it before its agent has it.
-      const fetched = await this.fetchSignins(thread);
+      const { fetched, why: notFetched } = await this.fetchSignins(thread);
       const legacy = fetched ? await this.legacyFor(thread, fetched) : undefined;
       let browser: Launched;
       let egress: EgressAuth | undefined;
@@ -382,9 +391,11 @@ export class BrowserBroker {
           entry.savedAt = Date.now();
         } catch (e) {
           // Never the values: DevTools' refusal names a method, not a cookie.
-          console.warn(`browser ${session.id}: the bot's saved sign-ins didn't go in: ${(e as Error).message}`);
+          entry.signinsOff = `they didn't go into its browser (${(e as Error).message})`;
         }
-      }
+      } else entry.signinsOff = notFetched;
+      const signins = startWords(entry.signins?.restored, fetched, entry.signinsOff, legacy !== undefined);
+      signinsLog(session.id, "start", signins.log);
       let recording: Recording;
       try {
         recording = await this.host.recordings.open(this.meta(session, purpose));
@@ -411,7 +422,7 @@ export class BrowserBroker {
         await session.downloadTo(downloads).catch((e: unknown) => console.warn(`browser ${session.id}: its downloads aren't kept: ${(e as Error).message}`));
       }
       await this.report(session, "live");
-      return { sessionId: session.id, cdp: this.proxy.url(thread), startMs: Math.round(performance.now() - started) };
+      return { sessionId: session.id, cdp: this.proxy.url(thread), startMs: Math.round(performance.now() - started), signins: signins.words };
     } finally {
       this.starting.delete(thread);
     }
@@ -477,13 +488,13 @@ export class BrowserBroker {
   }
 
   /** The bot's saved sign-ins for a browser session of agent session `thread`; none when the workspace can't give
-   * them now (the session then runs without, and saves nothing). */
-  private async fetchSignins(thread: string): Promise<Fetched | undefined> {
+   * them now (the session then runs without, and saves nothing), with why. */
+  private async fetchSignins(thread: string): Promise<{ fetched?: Fetched; why?: string }> {
     try {
-      return await SessionSignins.fetch(this.signinsCall(thread), (sealed) => this.host.boxKey().open(sealed));
+      const fetched = await SessionSignins.fetch(this.signinsCall(thread), (sealed) => this.host.boxKey().open(sealed));
+      return fetched ? { fetched } : { why: "this workspace keeps no browser sign-ins (update it)" };
     } catch (e) {
-      console.warn(`browser: the bot's saved sign-ins weren't fetched: ${(e as Error).message}`);
-      return undefined;
+      return { why: `the workspace didn't give them (${(e as Error).message})` };
     }
   }
 
@@ -500,17 +511,21 @@ export class BrowserBroker {
     }
   }
 
-  /** Saves the session's sign-ins to the workspace if they changed since its last save; true once they landed. */
-  private async saveSignins(open: Open, atEnd = false): Promise<boolean> {
+  /** Saves the session's sign-ins to the workspace if they changed since its last save, and logs how that went
+   * (never a value). */
+  private async saveSignins(open: Open, atEnd = false): Promise<SaveOutcome> {
     const { signins, session } = open;
-    if (!signins) return false;
+    if (!signins) return { saved: false, why: `it started without them: ${open.signinsOff ?? "the workspace gave none"}` };
     open.savedAt = Date.now();
+    let out: SaveOutcome;
     try {
-      return await signins.save(open.browser.cdp, session.ownPages(), this.signinsCall(session.threadId, session.id), atEnd && open.legacy !== undefined);
+      out = await signins.save(open.browser.cdp, session.ownPages(), this.signinsCall(session.threadId, session.id), atEnd && open.legacy !== undefined);
     } catch (e) {
-      console.warn(`browser ${session.id}: the bot's sign-ins weren't saved: ${(e as Error).message}`);
-      return false;
+      out = { saved: false, why: `its browser didn't answer (${(e as Error).message})` };
     }
+    // A save while it runs with nothing new is the usual case: only the end's, and every one that changed or failed.
+    if (atEnd || !out.saved || out.changed) signinsLog(session.id, atEnd ? "end" : "save", out.saved ? { saved: true, changed: out.changed } : { saved: false, why: out.why });
+    return out;
   }
 
   /** What a session's recording says of it. */
@@ -580,7 +595,7 @@ export class BrowserBroker {
   /** The agent's `session_end`, or the end of a session under it: closes the browser and reports the session ended.
    * `note`: why it ended when the agent didn't end it (idle, its Chrome went, the node stopped), which the agent is
    * told at its next browser command (the proxy's answer) or session_end. */
-  async end(thread: string, note?: string): Promise<{ sessionId: string; kind: "browser"; files: { file: string; bytes: number }[]; note?: string }> {
+  async end(thread: string, note?: string): Promise<{ sessionId: string; kind: "browser"; files: { file: string; bytes: number }[]; signins: string; note?: string }> {
     const open = this.sessions.get(thread);
     if (!open) throw this.noSession(thread);
     this.sessions.delete(thread);
@@ -647,14 +662,19 @@ export class BrowserBroker {
     open.session.cdp.shut();
   }
 
-  private async close(open: Open, why?: string): Promise<{ sessionId: string; kind: "browser"; files: { file: string; bytes: number }[]; note?: string }> {
+  private async close(open: Open, why?: string): Promise<{ sessionId: string; kind: "browser"; files: { file: string; bytes: number }[]; signins: string; note?: string }> {
     const { session } = open;
     // Every step's DOM capture queued so far lands first, while the page is still there.
     await session.flushCaptures();
     // Its sign-ins go to the workspace while its browser still holds them.
-    const saved = open.signins
-      ? await Promise.race([this.saveSignins(open, true), Bun.sleep(SAVE_END_MS).then(() => false)])
-      : false;
+    const outcome = open.signins
+      ? await Promise.race([
+          this.saveSignins(open, true),
+          Bun.sleep(SAVE_END_MS).then((): SaveOutcome => ({ saved: false, why: `the save took longer than ${SAVE_END_MS / 1000} s` })),
+        ])
+      : await this.saveSignins(open, true);
+    const saved = outcome.saved;
+    const signins = endWords(outcome);
     session.end();
     this.credentials.forget(session.id);
     for (const key of [...this.waiting.keys()]) if (key.startsWith(`${session.id}/`)) this.waiting.delete(key);
@@ -669,10 +689,10 @@ export class BrowserBroker {
     if (!r) {
       const note = why ?? open.note;
       await this.report(session, "recorded", { endedAt, ...(note ? { note } : {}) }, open.purpose);
-      return { sessionId: session.id, kind: "browser", files: [], ...(note ? { note } : {}) };
+      return { sessionId: session.id, kind: "browser", files: [], signins, ...(note ? { note } : {}) };
     }
     const done = await r.to.end({ endedAt, credentialsFilled: session.credentialsFilled, ...(why ? { note: why } : {}) }, session.scrub(), session.offsetMs());
-    return { sessionId: session.id, kind: "browser", files: done.files, ...(done.note ? { note: done.note } : {}) };
+    return { sessionId: session.id, kind: "browser", files: done.files, signins, ...(done.note ? { note: done.note } : {}) };
   }
 
   /** A session's meta with how many values it filled, after a fill. */
@@ -1044,7 +1064,7 @@ export class BrowserBroker {
     if (snapshot.note) entry.note = snapshot.note;
     // Its browser has the bot's sign-ins already: what it holds of them is what its saves are measured against. A
     // profile from before it ran on is imported by the next session that runs on it.
-    const fetched = await this.fetchSignins(thread);
+    const { fetched } = await this.fetchSignins(thread);
     if (fetched) {
       const signins = await SessionSignins.adopt(browser.cdp, fetched).catch(() => undefined);
       if (signins) Object.assign(entry, { signins, savedAt: Date.now() });

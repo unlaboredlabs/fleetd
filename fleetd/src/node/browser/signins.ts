@@ -33,11 +33,42 @@ export const restoreTiming = { ms: 15_000, callMs: 5_000 };
 /** How long a session's end waits for its last save. */
 export const SAVE_END_MS = 10_000;
 
-/** The bot's sign-ins as the workspace gave them for a session. */
-export type Fetched = { epoch: number; sealTo: Uint8Array; set: SavedSignins };
+/** The bot's sign-ins as the workspace gave them for a session; `held`: the workspace has a set it didn't give, and
+ * why (its vault is locked). */
+export type Fetched = { epoch: number; sealTo: Uint8Array; set: SavedSignins; held?: string };
+
+/** What went into a session's browser of the bot's saved sign-ins: the cookies it holds of them, of how many saved
+ * (unexpired), on how many sites; `problem`, why the restore stopped short. Counts only, never a value. */
+export type Restored = { cookies: number; of: number; sites: number; problem?: string };
+
+/** How a save ended: `changed` false when nothing had changed since the last. Not saved: `why`, in words. */
+export type SaveOutcome = { saved: true; changed: boolean } | { saved: false; why: string };
+
+/** How long a save whose call got no answer (a workspace link that dropped under it) tries again: a save is a merge,
+ * newest `at` winning, so the same save twice lands as once. */
+export const SAVE_RETRY_MS = 3_000;
+
+/** A cookie's site, as a person names it: its domain less a leading dot and less the hosts under its last two labels
+ * (mail.google.com and .google.com are one site). An IP address is its own site. */
+export function siteOf(domain: string): string {
+  const host = domain.replace(/^\./, "").toLowerCase();
+  if (/^[\d.]+$/.test(host) || host.includes(":")) return host;
+  return host.split(".").slice(-2).join(".");
+}
 
 /** What a broker needs to reach the workspace for a session. */
 export type SigninsCall = (op: "browser_signins_get" | "browser_signins_put", args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+
+const FORGOTTEN = "your bot's browser sign-ins were forgotten since this session started";
+/** Said where a vault is locked: the hub's words for it go in `held`. */
+const LOCKED = "the workspace's vault is locked; an owner or admin unlocks it in Settings › Vault";
+
+/** Whether a call's failure is one an answer never came for (the link dropped, or nothing was linked), not a refusal:
+ * worth one more try. */
+const unanswered = (e: unknown) => {
+  const code = (e as { code?: unknown }).code;
+  return code === undefined || code === "machine_offline";
+};
 
 /** What Chrome holds of a cookie that matters for whether it changed: not when it was seen, nor how Chrome writes its
  * details back (a priority or port it filled in). */
@@ -140,7 +171,7 @@ export class SessionSignins {
   private readonly origins = new Map<string, SavedOrigin>();
   /** The bot's sign-ins were forgotten since this session's start: it saves nothing more. */
   private forgotten = false;
-  private saving: Promise<boolean> | undefined;
+  private saving: Promise<SaveOutcome> | undefined;
 
   constructor(
     readonly epoch: number,
@@ -156,35 +187,48 @@ export class SessionSignins {
     const key = typeof got.sealTo === "string" ? Buffer.from(got.sealTo, "base64") : undefined;
     if (!key || key.length !== 32 || typeof got.epoch !== "number") return undefined;
     let set = emptySignins();
+    let held = typeof got.held === "string" ? got.held : undefined;
     if (typeof got.sealed === "string") {
       const plain = open(new Uint8Array(Buffer.from(got.sealed, "base64")));
       if (plain) {
         try {
           set = parseSignins(JSON.parse(Buffer.from(plain).toString("utf8")));
         } catch {
-          // A set that isn't one: none.
+          // A set that isn't one: none, said so.
+          held = "the workspace's copy of them didn't read";
         } finally {
           plain.fill(0);
         }
-      }
+      } else held = "they didn't open with this machine's key";
     }
-    return { epoch: got.epoch, sealTo: new Uint8Array(key), set };
+    return { epoch: got.epoch, sealTo: new Uint8Array(key), set, ...(held ? { held } : {}) };
   }
 
   /** Puts `f`'s sign-ins into the browser on `cdp`, before its agent has it; what the browser then holds of them is
    * what later saves are measured against. */
   static async restore(cdp: Cdp, f: Fetched, now = Date.now()): Promise<SessionSignins> {
     const until = Date.now() + restoreTiming.ms;
+    const live = f.set.cookies.filter((c) => c.expires <= 0 || c.expires * 1000 > now);
+    let problem: string | undefined;
     if (hasSignins(f.set)) {
-      // What doesn't go in by then stays out; the agent gets its browser either way.
-      await setCookies(cdp, f.set.cookies.filter((c) => c.expires <= 0 || c.expires * 1000 > now), until)
+      // What doesn't go in by then stays out; the agent gets its browser either way, told how much went in.
+      await setCookies(cdp, live, until)
         .then(() => setOrigins(cdp, f.set.origins, until))
-        .catch(() => {});
+        .catch((e: unknown) => {
+          problem = (e as Error).message;
+        });
     }
     const s = new SessionSignins(f.epoch, f.sealTo);
     await s.baseline(cdp, f.set, now, Math.max(until, Date.now() + restoreTiming.callMs));
+    const held = [...s.cookies.values()];
+    const sites = new Set(held.map((c) => siteOf(c.domain)));
+    for (const o of f.set.origins) if (o.items.length > 0 && !problem) sites.add(siteOf(new URL(o.origin).hostname));
+    s.restored = { cookies: held.length, of: live.length, sites: sites.size, ...(problem ? { problem } : {}) };
     return s;
   }
+
+  /** What the restore put in, for the session's start to say. */
+  restored: Restored | undefined;
 
   /** A session taken over from another holder: its browser has the sign-ins already; saves are measured against
    * what it holds of `f`'s. */
@@ -258,12 +302,13 @@ export class SessionSignins {
 
   /** Saves what changed since the last save, unless nothing did (`always`: a session that ran on a profile from
    * before saves at its end whatever). True once the workspace has it, or nothing was owed. One save at a time. */
-  save(cdp: Cdp, pages: [string, string][], call: SigninsCall, always = false): Promise<boolean> {
-    if (this.forgotten) return Promise.resolve(false);
-    const run = async (): Promise<boolean> => {
+  save(cdp: Cdp, pages: [string, string][], call: SigninsCall, always = false): Promise<SaveOutcome> {
+    if (this.forgotten) return Promise.resolve({ saved: false, why: FORGOTTEN });
+    const run = async (): Promise<SaveOutcome> => {
+      if (this.forgotten) return { saved: false, why: FORGOTTEN };
       const now = Date.now();
       const set = await this.changes(cdp, pages, now);
-      if (!set && !always) return true;
+      if (!set && !always) return { saved: true, changed: false };
       const sending = set ?? emptySignins();
       const plain = new Uint8Array(Buffer.from(JSON.stringify(sending), "utf8"));
       let sealed: string;
@@ -273,25 +318,84 @@ export class SessionSignins {
         plain.fill(0);
       }
       let answer: Partial<BrowserSigninsPut>;
-      try {
-        answer = (await call("browser_signins_put", { epoch: this.epoch, sealed })) as Partial<BrowserSigninsPut>;
-      } catch {
-        // The workspace unreachable: what changed is measured again, and goes with the next save.
-        return false;
+      const retryUntil = Date.now() + SAVE_RETRY_MS;
+      for (;;) {
+        try {
+          answer = (await call("browser_signins_put", { epoch: this.epoch, sealed })) as Partial<BrowserSigninsPut>;
+          break;
+        } catch (e) {
+          // A link that dropped under the call: once more while it comes back, as a session's end has no next save.
+          // Still unreachable: what changed is measured again, and goes with the next save.
+          if (Date.now() >= retryUntil || !unanswered(e)) return { saved: false, why: `the workspace didn't take it (${(e as Error).message})` };
+          await Bun.sleep(250);
+        }
       }
       if (answer.saved !== true) {
         // Forgotten since this session started: its copy isn't wanted, now or later. Otherwise the vault is locked,
         // and the next save tries again.
-        if (answer.stale === true) this.forgotten = true;
-        return false;
+        if (answer.stale === true) {
+          this.forgotten = true;
+          return { saved: false, why: FORGOTTEN };
+        }
+        return { saved: false, why: LOCKED };
       }
       this.cookies.clear();
       for (const c of sending.cookies) this.cookies.set(cookieKey(c), c);
       for (const o of sending.origins) this.origins.set(o.origin, o);
-      return true;
+      return { saved: true, changed: true };
     };
-    const next = (this.saving ?? Promise.resolve(true)).then(run, run);
-    this.saving = next.catch(() => false);
+    const next = (this.saving ?? Promise.resolve<SaveOutcome>({ saved: true, changed: false })).then(run, run);
+    this.saving = next.catch((): SaveOutcome => ({ saved: false, why: "it failed" }));
     return next;
   }
+}
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/**
+ * What a session's start says of the bot's saved sign-ins, to its agent (`words`) and in the node's log (`log`,
+ * counts only): which went in and on how many sites, that the bot has none yet, or why it starts without them. Never
+ * that it is signed in when nothing went in.
+ */
+export function startWords(
+  restored: Restored | undefined,
+  fetched: Fetched | undefined,
+  off: string | undefined,
+  legacy = false,
+): { words: string; log: Record<string, unknown> } {
+  if (!fetched || !restored) {
+    const why = off ?? fetched?.held ?? "the workspace gave none";
+    return { words: `It starts without your bot's saved sign-ins: ${why}. What you sign in to now isn't saved.`, log: { loaded: false, why } };
+  }
+  if (fetched.held) {
+    return {
+      words: `It starts without your bot's saved sign-ins: ${fetched.held}, so a site it signed in to before asks again.`,
+      log: { loaded: false, why: fetched.held },
+    };
+  }
+  if (legacy) {
+    // Its browser runs on the bot's profile from before sign-ins were kept in the workspace: signed in to what that
+    // profile was, which its end saves for the bot's next sessions.
+    return {
+      words: "It runs on your bot's browser profile from before, signed in to what it was; its end saves those sign-ins for its next sessions.",
+      log: { loaded: true, legacy: true, cookies: restored.cookies, of: restored.of, sites: restored.sites },
+    };
+  }
+  if (restored.of === 0 && !hasSignins(fetched.set)) {
+    return { words: "Your bot has no saved sign-ins yet: a site you sign in to now opens signed in in its next sessions.", log: { loaded: true, cookies: 0, of: 0, sites: 0 } };
+  }
+  const log = { loaded: true, cookies: restored.cookies, of: restored.of, sites: restored.sites, ...(restored.problem ? { problem: restored.problem } : {}) };
+  const short = restored.cookies < restored.of ? ` (${restored.cookies} of its ${restored.of} saved cookies went in${restored.problem ? `: ${restored.problem}` : ""})` : "";
+  return {
+    words:
+      `It has your bot's saved sign-ins for ${plural(restored.sites, "site")}${short}: a site it signed in to before opens signed in, ` +
+      "unless the site ended that sign-in. What you sign in to now is saved for its next sessions.",
+    log,
+  };
+}
+
+/** What a session's end says of its save, to its agent. */
+export function endWords(out: SaveOutcome): string {
+  if (!out.saved) return `Its sign-ins were not saved: ${out.why}.`;
+  return out.changed ? "Its sign-ins are saved: your bot's next sessions open signed in to them." : "Its sign-ins had nothing new to save.";
 }

@@ -7,6 +7,7 @@ import { forgetSignins, registerLeadCalls, signinsEpoch, signinsKept } from "../
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
 import { ToolError } from "../src/shared/errors.ts";
 import { emptySignins, mergeSignins, type SavedCookie, type SavedSignins, TOMBSTONE_MS } from "../src/shared/signins.ts";
+import { vault } from "../src/hub/vault/index.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
 let k: VaultHub;
@@ -33,7 +34,7 @@ const cookie = (name: string, value: string, at: number, extra: Partial<SavedCoo
 });
 const setOf = (cookies: SavedCookie[], origins: SavedSignins["origins"] = []): SavedSignins => ({ v: 1, cookies, gone: [], origins });
 
-type Got = { sealTo: string; epoch: number; sealed?: string };
+type Got = { sealTo: string; epoch: number; sealed?: string; held?: string };
 const get = async (caller: LeadCaller = lead) => (await leadCalls(k.hub).handler("browser_signins_get")!(caller, { op: "browser_signins_get" } as never)) as Got;
 const put = async (set: SavedSignins, epoch = 0, caller: LeadCaller = lead) =>
   (await leadCalls(k.hub).handler("browser_signins_put")!(caller, { op: "browser_signins_put", epoch, sealed: k.sealToHub(set) } as never)) as {
@@ -119,3 +120,18 @@ test("the merge: tombstones, what ran out, and the newest of a site's storage", 
   expect(mergeSignins(undefined, emptySignins(), now)).toEqual(emptySignins());
 });
 
+
+test("with the vault locked, a bot that has sign-ins is told they are held, not that it has none; one with none is told nothing more", async () => {
+  await put(setOf([cookie("sid", SECRET, 1000)]));
+  const keys = vault(k.hub).keys;
+  Object.defineProperty(keys, "locked", { get: () => true, configurable: true });
+  try {
+    const got = await get();
+    expect(got).toEqual({ sealTo: Buffer.from(k.hubPub()).toString("base64"), epoch: 0, held: "the workspace's vault is locked" });
+    expect(await put(setOf([cookie("sid", "newer", 2000)]))).toEqual({ saved: false, cookies: 0 });
+    expect(await get({ ...lead, projectRef: OTHER, by: "lead:devbox/p2" })).toEqual({ sealTo: Buffer.from(k.hubPub()).toString("base64"), epoch: 0 });
+  } finally {
+    delete (keys as { locked?: boolean }).locked;
+  }
+  expect(opened(await get()).cookies.map((c) => c.value)).toEqual([SECRET]);
+});

@@ -13,6 +13,7 @@ import { TOKEN_ENV } from "../src/node/browser/onepassword.ts";
 import { Masker } from "../src/node/mask.ts";
 import { openSealed, publicKeyOf, seal } from "../src/shared/sealed_box_core.ts";
 import { capSignins, hasSignins, mergeSignins, parseSignins, type SavedSignins } from "../src/shared/signins.ts";
+import { ToolError } from "../src/shared/errors.ts";
 import { tempHome } from "./helpers.ts";
 import { testNode } from "./node_helpers.ts";
 
@@ -201,17 +202,25 @@ const unb64 = (s: string) => new Uint8Array(Buffer.from(s, "base64"));
 /** The workspace's half of a bot's saved browser sign-ins (hub/browser/signins.ts), as a stand-in: its set, its epoch, its box key; every put it took. */
 export function signinsWorkspace() {
   const secret = crypto.getRandomValues(new Uint8Array(32));
-  const state = { set: undefined as SavedSignins | undefined, epoch: 0, puts: 0, gets: 0 };
+  // `locked`: the vault is, as the real one says it (a held set, a save not taken); `drops`: how many of the next puts
+  // lose their answer as a link that drops under them does, after the workspace took them or before.
+  const state = { set: undefined as SavedSignins | undefined, epoch: 0, puts: 0, gets: 0, locked: false, drops: 0 };
   return {
     state,
     get(machineKey: string): Record<string, unknown> {
       state.gets += 1;
       const out = { sealTo: b64(publicKeyOf(secret)), epoch: state.epoch };
+      if (state.locked) return hasSignins(state.set) ? { ...out, held: "the workspace's vault is locked" } : out;
       if (!hasSignins(state.set)) return out;
       return { ...out, sealed: b64(seal(unb64(machineKey), new TextEncoder().encode(JSON.stringify(state.set)))) };
     },
     put(args: Record<string, unknown>): Record<string, unknown> {
+      if (state.drops > 0) {
+        state.drops -= 1;
+        throw new ToolError("machine_offline", "the link to the fleetd workspace dropped before it answered; the call may or may not have gone through");
+      }
       if (args.epoch !== state.epoch) return { saved: false, cookies: 0, stale: true };
+      if (state.locked) return { saved: false, cookies: 0 };
       const plain = openSealed(secret, unb64(String(args.sealed)));
       if (!plain) throw new Error("not sealed to the workspace");
       state.puts += 1;

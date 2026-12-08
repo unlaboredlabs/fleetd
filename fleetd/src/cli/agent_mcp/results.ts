@@ -24,6 +24,13 @@ const note = (result: unknown) => {
   return typeof words === "string" ? ` Note: ${words}.` : "";
 };
 
+/** What the node says of the bot's saved sign-ins at a browser session's start or end: whether they went in (or were
+ * saved), or why not. */
+const signinsWords = (result: unknown) => {
+  const words = at(result, "signins");
+  return typeof words === "string" && words ? ` ${words}` : "";
+};
+
 /** A browser call's answer, in words that tell the agent what to do next. */
 export function browserResult(answer: Record<string, unknown>): ToolResult {
   const result = answer.result;
@@ -124,14 +131,14 @@ export function browserResult(answer: Record<string, unknown>): ToolResult {
     return text(
       `Browser session ${id} is open (${startMs} ms): a Chrome of your own, recorded. Drive it with ` +
         "agent-browser in Bash; it is already pointed at this session. If you haven't yet, run `agent-browser " +
-        "skills get core` once for how. End it with session_end when done.",
+        `skills get core\` once for how. End it with session_end when done.${signinsWords(result)}`,
       false,
     );
   }
   if (op === "session_end") {
     return text(
       `Browser session ${id} ended; the browser and its profile are gone. Its recording (${files(result)}) goes to ` +
-        `the workspace.${note(result)}`,
+        `the workspace.${signinsWords(result)}${note(result)}`,
       false,
     );
   }

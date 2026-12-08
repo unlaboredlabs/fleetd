@@ -6,7 +6,8 @@
 // runner hosting a session for an agent elsewhere makes them too (HOSTED_OPS), as a lead's old session whose screen
 // lives on does (SCREEN_OPS).
 // - `browser_signins_get`: before the agent gets its browser, the bot's set sealed to the box key of the machine that
-//   asked (as a vault fill is), the workspace's own box key to seal a save to, and the bot's epoch.
+//   asked (as a vault fill is), the workspace's own box key to seal a save to, and the bot's epoch; with the vault
+//   locked, `held` says so in place of the set.
 // - `browser_signins_put`: a session's save, sealed to the workspace's box key, merged into the bot's set per cookie
 //   and per site (newest wins), so one session's end never drops what another signed into. A save from before the
 //   last Forget browser sign-ins (an older epoch) is dropped.
@@ -91,6 +92,10 @@ function get(hub: Hub, caller: LeadCaller): Record<string, unknown> {
   const row = rowOf(hub, r);
   const out = { sealTo: hubSealTo(hub), epoch: row?.epoch ?? 0 };
   const set = openRow(hub, r, row);
+  // A set the vault can't open now is said to be held, so the session says why it starts signed out, not that the
+  // bot has none.
+  const vt = vault(hub);
+  if (row?.sealed && row.cookies > 0 && (vt.problem || vt.keys.locked)) return { ...out, held: "the workspace's vault is locked" };
   if (!hasSignins(set)) return out;
   const box = caller.via === undefined ? undefined : store(hub).machineGet(caller.via)?.boxPubKey;
   if (!box) return out;

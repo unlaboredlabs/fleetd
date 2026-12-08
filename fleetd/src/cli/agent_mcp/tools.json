@@ -2247,7 +2247,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "The vault items your session may use: the workspace vault's logins (label, sites, fields present), addresses and cards (label only), and the variables already in your environment (their names). site narrows to a host's logins, kind to one kind. Never a value: fill with fill_credential, fill_address or purchase_fill.",
+   "description": "The vault items your session may use: the workspace vault's logins (label, sites, fields present), addresses and cards (label only), and the variables already in your environment (their names). site narrows to a host's logins (its subdomains' too), kind to one kind. Never a value: fill with fill_credential, fill_address or purchase_fill.",
    "inputSchema": {
     "properties": {
      "kind": {
