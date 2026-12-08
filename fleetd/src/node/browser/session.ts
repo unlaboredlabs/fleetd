@@ -390,7 +390,8 @@ export class Session implements GuardSession {
     this.stopEvents = this.cdp.events((e) => void this.event(e));
     await this.cdp.call(undefined, "Target.setDiscoverTargets", { discover: true });
     const { targetInfos } = (await this.cdp.call(undefined, "Target.getTargets")) as { targetInfos: { targetId: string; type: string; url: string }[] };
-    const page = targetInfos.find((t) => t.type === "page");
+    // Never a page of the broker's own (the sign-ins' restore, a start's check), should one still be closing.
+    const page = targetInfos.find((t) => t.type === "page" && !this.cdp.isOwnTarget(t.targetId));
     if (page) {
       this.urls.set(page.targetId, page.url);
       await this.follow([page.targetId, await this.cdp.attach(page.targetId)]);

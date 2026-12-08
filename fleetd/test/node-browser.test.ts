@@ -125,9 +125,18 @@ function fakeBrowser(): Transport & { got: Record<string, unknown>[]; emit: (met
       const result =
         m.method === "Target.getTargets"
           ? { targetInfos: [{ targetId: "P1", type: "page", url: "about:blank" }] }
-          : m.method === "Target.attachToTarget"
-            ? { sessionId: m.params.targetId === "P1" && got.filter((g) => g.method === "Target.attachToTarget").length === 1 ? "broker-s" : "driver-s" }
-            : { echo: m.method };
+          : m.method === "Target.createTarget"
+            ? { targetId: "C1" }
+            : m.method === "Target.attachToTarget"
+              ? {
+                  sessionId:
+                    m.params.targetId === "C1"
+                      ? "check-s"
+                      : m.params.targetId === "P1" && got.filter((g) => g.method === "Target.attachToTarget" && (g.params as { targetId?: string }).targetId === "P1").length === 1
+                        ? "broker-s"
+                        : "driver-s",
+                }
+              : { echo: m.method };
       queueMicrotask(() => deliver(JSON.stringify({ id: m.id, result })));
       return true;
     },
@@ -208,7 +217,9 @@ test("after each of the agent's commands the page's DOM goes into the trace, onc
       const result =
         m.method === "Target.getTargets"
           ? { targetInfos: [{ targetId: "P1", type: "page", url: "https://shop.test/" }] }
-          : m.method === "Target.attachToTarget"
+          : m.method === "Target.createTarget"
+            ? { targetId: "C1" }
+            : m.method === "Target.attachToTarget"
             ? { sessionId: "broker-s" }
             : m.method === "DOM.getDocument"
               ? { root: { nodeId: 1 } }

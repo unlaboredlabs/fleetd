@@ -235,3 +235,55 @@ export class Cdp {
 }
 
 const toMessage = (e: Event): Message => ({ method: e.method, params: e.params, ...(e.sessionId ? { sessionId: e.sessionId } : {}) });
+
+/** A command the browser didn't answer in time. */
+export class NoAnswer extends Error {
+  constructor(what: string) {
+    super(`${what}: no answer in time`);
+  }
+}
+
+/** `p`, or a `NoAnswer` for `what`, once `deadline` (ms since the epoch) passes first. */
+export function by<T>(p: Promise<T>, deadline: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new NoAnswer(what)), Math.max(0, deadline - Date.now()));
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Whether the browser on `cdp` opens a page and runs a line in it within `ms`: undefined when it does, else why not.
+ * A Chrome can answer on its pipe and still never get a page going (one that hung starting up as the machine's
+ * desktop services stalled); handed to a session, every command of its agent's waits on it until agent-browser gives
+ * up. The page is the broker's own, closed again before anyone else sees the browser.
+ */
+export async function opensPage(cdp: Cdp, ms: number): Promise<string | undefined> {
+  const deadline = Date.now() + ms;
+  let target: string | undefined;
+  try {
+    const created = await by(cdp.call(undefined, "Target.createTarget", { url: "about:blank" }), deadline, "Target.createTarget");
+    if (typeof created.targetId !== "string") return "Target.createTarget: no page";
+    target = created.targetId;
+    const page = await by(cdp.attach(target), deadline, "Target.attachToTarget");
+    await by(cdp.call(page, "Runtime.evaluate", { expression: "1", returnByValue: true }), deadline, "Runtime.evaluate");
+    return undefined;
+  } catch (e) {
+    return (e as Error).message;
+  } finally {
+    if (target !== undefined) await closePage(cdp, target, Math.max(deadline, Date.now() + 1_000));
+  }
+}
+
+/** Closes the broker's own page `target`, and waits (until `deadline`) until the browser no longer lists it, so a
+ * session's start or its agent never takes it for the browser's page. */
+export async function closePage(cdp: Cdp, target: string, deadline: number): Promise<void> {
+  try {
+    await by(cdp.call(undefined, "Target.closeTarget", { targetId: target }), deadline, "Target.closeTarget");
+    while (Date.now() < deadline) {
+      const { targetInfos } = (await by(cdp.call(undefined, "Target.getTargets"), deadline, "Target.getTargets")) as { targetInfos?: { targetId: string }[] };
+      if (!(targetInfos ?? []).some((t) => t.targetId === target)) return;
+      await Bun.sleep(20);
+    }
+  } catch {}
+}

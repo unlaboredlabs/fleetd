@@ -24,10 +24,12 @@ import {
   type SavedSignins,
   webOrigin,
 } from "../../shared/signins.ts";
-import type { Cdp } from "./cdp.ts";
+import { by, type Cdp, closePage, NoAnswer } from "./cdp.ts";
 
-/** How long the restore may take before the agent gets its browser anyway, with what went in by then. */
-export const RESTORE_MS = 15_000;
+/** How long the restore may take before the agent gets its browser anyway, with what went in by then; and how long
+ * one command of it may wait for its answer: the first the browser doesn't answer ends the restore there, since the
+ * ones after it would wait in vain too (a test's own). */
+export const restoreTiming = { ms: 15_000, callMs: 5_000 };
 /** How long a session's end waits for its last save. */
 export const SAVE_END_MS = 10_000;
 
@@ -60,19 +62,29 @@ function cookieParam(c: SavedCookie): Record<string, unknown> {
   };
 }
 
+/** One command of the restore's, answered by `until` and within its own wait, or a `NoAnswer`. */
+const call = (cdp: Cdp, until: number, session: string | undefined, method: string, params: Record<string, unknown> = {}) =>
+  by(cdp.call(session, method, params), Math.min(until, Date.now() + restoreTiming.callMs), method);
+
 /** The cookies the browser holds now. */
-async function cookiesNow(cdp: Cdp, now: number): Promise<SavedCookie[]> {
-  const { cookies } = (await cdp.call(undefined, "Storage.getCookies")) as { cookies?: unknown[] };
+async function cookiesNow(cdp: Cdp, now: number, until?: number): Promise<SavedCookie[]> {
+  const asked = until === undefined ? cdp.call(undefined, "Storage.getCookies") : call(cdp, until, undefined, "Storage.getCookies");
+  const { cookies } = (await asked) as { cookies?: unknown[] };
   return (cookies ?? []).map((c) => asCookie(c, now)).filter((c): c is SavedCookie => c !== undefined);
 }
 
 /** `cookies` into the browser: all at once, or one by one when Chrome refuses the batch for one it won't take. */
-async function setCookies(cdp: Cdp, cookies: SavedCookie[]): Promise<void> {
+async function setCookies(cdp: Cdp, cookies: SavedCookie[], until: number): Promise<void> {
   if (cookies.length === 0) return;
   try {
-    await cdp.call(undefined, "Storage.setCookies", { cookies: cookies.map(cookieParam) });
-  } catch {
-    for (const c of cookies) await cdp.call(undefined, "Storage.setCookies", { cookies: [cookieParam(c)] }).catch(() => {});
+    await call(cdp, until, undefined, "Storage.setCookies", { cookies: cookies.map(cookieParam) });
+  } catch (e) {
+    if (e instanceof NoAnswer) throw e;
+    for (const c of cookies) {
+      await call(cdp, until, undefined, "Storage.setCookies", { cookies: [cookieParam(c)] }).catch((e: unknown) => {
+        if (e instanceof NoAnswer) throw e;
+      });
+    }
   }
 }
 
@@ -82,10 +94,11 @@ async function setCookies(cdp: Cdp, cookies: SavedCookie[]): Promise<void> {
 async function setOrigins(cdp: Cdp, origins: SavedOrigin[], until: number): Promise<void> {
   const todo = origins.filter((o) => o.items.length > 0 && webOrigin(o.origin));
   if (todo.length === 0) return;
-  const { targetId } = (await cdp.call(undefined, "Target.createTarget", { url: "about:blank" })) as { targetId: string };
-  const stop = () => cdp.call(undefined, "Target.closeTarget", { targetId }).catch(() => {});
+  const { targetId } = (await call(cdp, until, undefined, "Target.createTarget", { url: "about:blank" })) as { targetId: string };
+  // Gone before the agent has the browser, however the restore ended: its agent never takes it for its page.
+  const stop = () => closePage(cdp, targetId, Date.now() + restoreTiming.callMs);
   try {
-    const page = await cdp.attach(targetId);
+    const page = await by(cdp.attach(targetId), Math.min(until, Date.now() + restoreTiming.callMs), "Target.attachToTarget");
     const off = cdp.events((e) => {
       if (e.sessionId !== page || e.method !== "Fetch.requestPaused") return;
       cdp.post(page, "Fetch.fulfillRequest", {
@@ -96,19 +109,20 @@ async function setOrigins(cdp: Cdp, origins: SavedOrigin[], until: number): Prom
       });
     });
     try {
-      await cdp.call(page, "Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+      await call(cdp, until, page, "Fetch.enable", { patterns: [{ urlPattern: "*" }] });
       for (const o of todo) {
         if (Date.now() > until) break;
         try {
-          const nav = (await cdp.call(page, "Page.navigate", { url: `${o.origin}/` })) as { errorText?: string };
+          const nav = (await call(cdp, until, page, "Page.navigate", { url: `${o.origin}/` })) as { errorText?: string };
           if (nav.errorText) continue;
-          await cdp.call(page, "Runtime.evaluate", {
+          await call(cdp, until, page, "Runtime.evaluate", {
             expression: `(() => { const items = ${JSON.stringify(o.items)}; for (const [k, v] of items) localStorage.setItem(k, v); })()`,
             returnByValue: true,
             silent: true,
           });
-        } catch {
-          // A site whose storage doesn't go in: it goes on without it.
+        } catch (e) {
+          // A site whose storage doesn't go in: it goes on without it. A browser that stopped answering takes no more.
+          if (e instanceof NoAnswer) throw e;
         }
       }
     } finally {
@@ -160,11 +174,16 @@ export class SessionSignins {
   /** Puts `f`'s sign-ins into the browser on `cdp`, before its agent has it; what the browser then holds of them is
    * what later saves are measured against. */
   static async restore(cdp: Cdp, f: Fetched, now = Date.now()): Promise<SessionSignins> {
+    const until = Date.now() + restoreTiming.ms;
     if (hasSignins(f.set)) {
-      await setCookies(cdp, f.set.cookies.filter((c) => c.expires <= 0 || c.expires * 1000 > now));
-      await setOrigins(cdp, f.set.origins, now + RESTORE_MS).catch(() => {});
+      // What doesn't go in by then stays out; the agent gets its browser either way.
+      await setCookies(cdp, f.set.cookies.filter((c) => c.expires <= 0 || c.expires * 1000 > now), until)
+        .then(() => setOrigins(cdp, f.set.origins, until))
+        .catch(() => {});
     }
-    return SessionSignins.adopt(cdp, f, now);
+    const s = new SessionSignins(f.epoch, f.sealTo);
+    await s.baseline(cdp, f.set, now, Math.max(until, Date.now() + restoreTiming.callMs));
+    return s;
   }
 
   /** A session taken over from another holder: its browser has the sign-ins already; saves are measured against
@@ -177,9 +196,9 @@ export class SessionSignins {
 
   /** What the session measures its saves against: each cookie the browser holds as it came from `set` (with its
    * `at`), and `set`'s sites. A cookie the browser holds that `set` hasn't (a profile from before) counts as new. */
-  private async baseline(cdp: Cdp, set: SavedSignins, now = Date.now()): Promise<void> {
+  private async baseline(cdp: Cdp, set: SavedSignins, now = Date.now(), until?: number): Promise<void> {
     const given = new Map(set.cookies.map((c) => [cookieKey(c), c]));
-    for (const c of await cookiesNow(cdp, now)) {
+    for (const c of await cookiesNow(cdp, now, until)) {
       const was = given.get(cookieKey(c));
       if (was && sameValue(was, c)) this.cookies.set(cookieKey(c), was);
     }
