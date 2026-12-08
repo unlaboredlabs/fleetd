@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { BrowserInput } from "./desktop";
+import type { BrowserInput, BrowserSession } from "./desktop";
 import {
+  cardOf,
   characters,
+  chatScreens,
   KeyField,
   pixelsPerPoint,
   toFrame,
@@ -46,5 +48,31 @@ describe("typing on the page", () => {
     const sent = type(field, [["h", "h"], ["e", "he"], ["l", "hel"], ["l", "hell"], ["o", "hello"]]);
     expect(sent).toEqual(["h", "e", "l", "l", "o"].map((text) => ({ kind: "text", text })));
     expect(page(sent)).toBe("hello");
+  });
+});
+
+describe("a screen's card in its chat", () => {
+  const screen = (more: Partial<BrowserSession>): BrowserSession => ({
+    sessionId: "s1",
+    projectRef: { machineId: "devbox", projectId: "grokdemo" },
+    threadId: "t1",
+    purpose: "sign in",
+    state: "live",
+    control: "agent",
+    startedAt: "2026-12-08T09:00:00.000Z",
+    ...more,
+  });
+
+  it("stays, with Ask Again and no Take Over, for one that ended before the person took it over, until they ask again", () => {
+    const asked = { reason: "a captcha", at: "2026-12-08T09:05:00.000Z" };
+    const gone = screen({ state: "lost", asked, endedAsking: { at: "2026-12-08T09:10:00.000Z" } });
+    expect(chatScreens([gone])).toEqual([{ id: "s1", at: asked.at }]);
+    expect(cardOf(gone)).toMatchObject({ ended: true, endedAsking: { askedAgain: false } });
+    expect(cardOf(gone).reason).toBeUndefined();
+
+    const again = screen({ state: "lost", asked, endedAsking: { at: "2026-12-08T09:10:00.000Z", askedAgain: "2026-12-08T09:11:00.000Z" } });
+    expect(chatScreens([again])).toEqual([]);
+    // One that ended otherwise has no card, as before.
+    expect(chatScreens([screen({ state: "ended", asked })])).toEqual([]);
   });
 });

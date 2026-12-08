@@ -1,11 +1,11 @@
 // The bot's screens around its chat, as plain view data (the phone's screen cards, app/mobile/src/screen.ts, on the
 // desktop and the web): what a screen's card says (whose screen, its state, why it asks, how long it ran) and which one
-// button it has (Take over, Open, Watch, Replay; the chat shows only one asking for you, screenRows.ts), and the pill
+// button it has (Take over, Open, Watch, Replay, Ask again; the chat shows only one asking for you, screenRows.ts), and the pill
 // over the composer: the live screens in its strip, those asking for you first.
 // ScreenCard.tsx and ScreensPill.tsx draw them. Pure, so it is unit-tested.
 import { safeName } from "../../../shared/files";
 import { parseMs } from "../live/format";
-import { durationOf, fmtDuration, isLive, nowLine, type BrowserSession } from "../sessions/model";
+import { ASKED_AGAIN, durationOf, ENDED_ASKING, fmtDuration, isLive, nowLine, type BrowserSession } from "../sessions/model";
 
 /** A screen's kind in a word, for its card's title. */
 const KIND_WORD: Readonly<Record<NonNullable<BrowserSession["kind"]> | "browser", string>> = {
@@ -29,8 +29,11 @@ export const titleOf = (x: Pick<BrowserSession, "openedBy" | "agent" | "kind">, 
   return `${kind.charAt(0).toUpperCase()}${kind.slice(1)} · ${x.agent.title}`;
 };
 
-/** What a card's one button does: watch it live, take it over while it asks, its replay once it ended. */
-export type CardAction = "watch" | "takeOver" | "replay" | "none";
+/**
+ * What a card's one button does: watch it live, take it over while it asks, its replay once it ended, or ask its agent
+ * again for one that ended before you took it over.
+ */
+export type CardAction = "watch" | "takeOver" | "replay" | "askAgain" | "none";
 
 export interface CardView {
   /** "grokdemo’s browser"; asking, its state says it needs you. */
@@ -56,6 +59,12 @@ export const cardView = (x: BrowserSession, bot: string, now: number): CardView 
     // A person's own screen says what it is for; an agent's what it does now (the steps' labeller, sessions/hub.ts).
     const line = x.openedBy !== undefined || x.state === "starting" ? x.purpose : x.state === "yours" ? "Hand it back when you’re done" : nowLine(x);
     return { title, state, tone: "default", line, asking, live, action: "watch" };
+  }
+  // It ended while it waited for you: no Take over for a screen that is gone, a way on instead.
+  if (x.endedAsking !== undefined) {
+    return x.endedAsking.askedAgain === undefined
+      ? { title, state: "Ended", tone: "warning", line: ENDED_ASKING, asking, live, action: "askAgain" }
+      : { title, state: "Ended", tone: "quiet", line: ASKED_AGAIN, asking, live, action: "none" };
   }
   const ran = fmtDuration(durationOf(x, now));
   switch (x.state) {

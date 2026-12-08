@@ -1,7 +1,8 @@
 // Where a screen waiting on you stands in the bot's chat (screens.ts says what its card says): one card each, while it
 // is live and its agent asks for you, where this ask began, after the last message before it (a new ask after you
-// handed it back begins anew, under the latest messages). Only those: a screen at work is no news for the chat, nor one
-// that no longer needs you (taken over, handed back, ended); the live ones are in the pill over the composer
+// handed it back begins anew, under the latest messages). Only those, and one that ended while it asked, before you took
+// it over, until you ask its agent again from its card: a screen at work is no news for the chat, nor one that no
+// longer needs you (taken over, handed back, ended otherwise); the live ones are in the pill over the composer
 // (ScreensPill.tsx), and all of them on their agent and the Screens page (decision chat.screens-out-of-chat), old chats'
 // too, as the rows are drawn from the hub's screens, not the chat's history. Read from the hub's own rows
 // (browser_sessions), so the first chat loads none of the screens' views: the card and the pill come as they are needed
@@ -67,12 +68,18 @@ export const withScreens = (rows: readonly Row[], screens: readonly ScreenTime[]
 const SESSIONS = "browser_sessions";
 const NONE: readonly ScreenTime[] = [];
 
-/** A row asks for you while it is live, its agent drives it and the agent asked (sessions/hub.ts viewState). */
-const asks = (row: HubSession): boolean => row.state === "live" && row.control !== "human" && row.control !== "handing_back" && row.takeoverReason !== undefined;
+/**
+ * A row asks for you while it is live, its agent drives it and the agent asked (sessions/hub.ts viewState); or it
+ * ended while it asked, before you took it over, and you haven't asked its agent again yet (its card's Ask again).
+ */
+const asks = (row: HubSession): boolean =>
+  row.state === "live"
+    ? row.control !== "human" && row.control !== "handing_back" && row.takeoverReason !== undefined
+    : row.endedAsking !== undefined && row.endedAsking.askedAgain === undefined;
 
 /**
- * The screens with a card in the chat: those asking for you now, where this ask began (contracts `asked`); from a hub
- * that doesn't say when, where they opened.
+ * The screens with a card in the chat: those asking for you now, or that ended while they asked, where this ask began
+ * (contracts `asked`); from a hub that doesn't say when, where they opened.
  */
 export const chatScreens = (rows: readonly HubSession[]): readonly ScreenTime[] => rows.flatMap((r) => (asks(r) ? [{ id: r.sessionId, at: r.asked?.at ?? r.startedAt }] : []));
 

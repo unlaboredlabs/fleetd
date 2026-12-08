@@ -24,7 +24,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 import { bodyOf, flatOf, moveOf, poseOf, turnBetween, zoomAbout, type BrowserFrame, type BrowserInput } from "../desktop";
 import { useHub, type RootParams } from "../hubContext";
-import { addressable, addressOf, cardOf, clampView, controlLine, controlOf, ENTER, FramePacer, hostOf, KeyField, KIND_WORD, MAX_ZOOM, NAVIGATE, PageTouches, pixelsPerPoint, toFrame, type Navigation, type Size } from "../screen";
+import { addressable, addressOf, ASKED_AGAIN, cardOf, clampView, controlLine, controlOf, ENDED_ASKING, ENTER, FramePacer, hostOf, KeyField, KIND_WORD, MAX_ZOOM, NAVIGATE, PageTouches, pixelsPerPoint, toFrame, type Navigation, type Size } from "../screen";
 import { space, type, useTheme } from "../theme";
 import { useAnnounce } from "../ui/announce";
 import { Avatar } from "../ui/Avatar";
@@ -33,6 +33,7 @@ import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
 import { DeviceFrame } from "./DeviceFrame";
 import { DeviceStrip } from "./DeviceStrip";
+import { useAskAgain } from "./ScreenCards";
 import { PerfStrip } from "./PerfCard";
 import { PerfMeter, setPerfOpen, usePerfOpen, useScreenPerf } from "../screenPerf";
 
@@ -131,6 +132,9 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
   const yours = control === "human";
   const ended = listed !== undefined && listed.state !== "live";
   const own = card?.own === true;
+  // It ended while it asked you, before you took it over: Ask Again, until you did.
+  const endedAsking = ended ? card?.endedAsking : undefined;
+  const askAgain = useAskAgain(session);
 
   // Taking over and handing back, with the hub's word on how it went.
   const [asking, setAsking] = useState<"human" | "agent" | "end" | null>(null);
@@ -145,9 +149,11 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
       }
       haptics.warning();
       Alert.alert(to === "human" ? "Couldn't Take Over" : "Couldn't Hand Back", r.error.message);
+      // It may have ended meanwhile: the list as the hub has it now, so the view says so.
+      void session.readScreens(key);
       return false;
     },
-    [session, sessionId],
+    [session, sessionId, key],
   );
   const end = useCallback(async () => {
     setAsking("end");
@@ -491,8 +497,14 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
           {ended ? (
             <View style={[StyleSheet.absoluteFill, styles.center]} pointerEvents="none">
               <Glass appear style={styles.endedGlass}>
-                <Text style={[type.headline, { color: t.label }]}>This screen has ended</Text>
-                <Text style={[type.footnote, styles.centerText, { color: t.secondary }]}>Its recording is in the desktop app, under Screens.</Text>
+                <Text style={[type.headline, styles.centerText, { color: t.label }]}>{endedAsking === undefined ? "This screen has ended" : `${ENDED_ASKING}.`}</Text>
+                <Text style={[type.footnote, styles.centerText, { color: t.secondary }]}>
+                  {endedAsking === undefined
+                    ? "Its recording is in the desktop app, under Screens."
+                    : endedAsking.askedAgain
+                      ? `${ASKED_AGAIN}.`
+                      : "Ask its agent to open a new one and ask you again."}
+                </Text>
               </Glass>
             </View>
           ) : null}
@@ -636,7 +648,9 @@ export function Screen({ navigation, route }: NativeStackScreenProps<RootParams,
           {strip && listed !== undefined && card !== undefined ? (
             <DeviceStrip screen={listed} name={listed.model ?? (card.kind === "ios" ? "iPhone" : "Android")} three={three} onThree={setThree} onChanged={() => void session.readScreens(key)} />
           ) : null}
-          {ended ? (
+          {ended && endedAsking?.askedAgain === false ? (
+            <Action label="Ask Again" icon="hand" prominent busy={askAgain.busy} onPress={() => void askAgain.run(sessionId).then((ok) => ok && navigation.goBack())} />
+          ) : ended ? (
             <Action label="Done" onPress={() => navigation.goBack()} prominent />
           ) : yours ? (
             <GlassGroup style={styles.row} spacing={10}>

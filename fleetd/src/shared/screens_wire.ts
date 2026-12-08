@@ -108,6 +108,9 @@ export type BrowserWatchFrame = { sessionId: BrowserSessionId; on: boolean; kbps
 export type BrowserRtcFrame = { sessionId: BrowserSessionId; peer: string; offer?: string; input?: boolean };
 export type BrowserInputFrame = { sessionId: BrowserSessionId; input: BrowserInput };
 export type BrowserControlFrame = { sessionId: BrowserSessionId; control: BrowserControlTo; by: string };
+/** A node's word that a screen the hub sent it a frame for (`browser_control`, `browser_watch`) isn't there: it ended,
+ * or went with a node that stopped or crashed. Sent only to a hub that lists HUB_CAP_BROWSER_GONE. */
+export type BrowserGoneFrame = { sessionId: BrowserSessionId };
 export type SessionHostFrame = {
   id: string;
   hostKey: string;
@@ -183,6 +186,7 @@ export type NodeToHubFrame =
   | ({ t: "mac_result" } & MacResultFrame)
   | ({ t: "screen_control_result" } & ScreenControlResult)
   | ({ t: "browser_rtc" } & BrowserRtcReport)
+  | ({ t: "browser_gone" } & BrowserGoneFrame)
   | { t: string; [field: string]: unknown };
 
 // ---- lead calls (lead_calls.rs) the node makes for a session ----

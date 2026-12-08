@@ -45,6 +45,7 @@ export const HUB_CAP = {
   LINK_DEFLATE: link.HUB_CAP_LINK_DEFLATE,
   LINK_BULK: link.HUB_CAP_LINK_BULK,
   MACHINE_LEAVE: link.HUB_CAP_MACHINE_LEAVE,
+  BROWSER_GONE: link.HUB_CAP_BROWSER_GONE,
 } as const;
 
 /** `secret_deliver` as the node reads it: its sink is a string (SecretSink). */

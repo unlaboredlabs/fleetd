@@ -1,5 +1,6 @@
-// browser_sessions, browser_recording_get, browser_control, browser_download_send, browser_retention_set and
-// screens_count: the app's Sessions view, its replay, its takeover and a download put in the chat.
+// browser_sessions, browser_recording_get, browser_control, browser_ask_again, browser_download_send,
+// browser_retention_set and screens_count: the app's Sessions view, its replay, its takeover (and asking its agent
+// again for one that ended first) and a download put in the chat.
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import type { BrowserControl, BrowserControlTo, BrowserSession } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
@@ -17,7 +18,7 @@ import { writeQueue } from "../queue/index.ts";
 import { steerTasks } from "../steer/index.ts";
 import { store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
-import { closesAtOn, get, list, liveSessions, filePath, retentionOn, setRetention } from "./store.ts";
+import { announce, closesAtOn, get, heldUntil, list, liveSessions, filePath, markAskedAgain, retentionOn, setRetention } from "./store.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { browserDownloadSend } from "./downloads.ts";
 
@@ -28,6 +29,7 @@ export function register(tools: Registry): void {
   tools.add("browser_sessions", browserSessions);
   tools.add("browser_recording_get", browserRecordingGet);
   tools.add("browser_control", browserControl);
+  tools.add("browser_ask_again", browserAskAgain);
   tools.add("browser_download_send", browserDownloadSend);
   tools.add("browser_retention_set", browserRetentionSet);
   tools.add("screens_count", screensCount);
@@ -66,19 +68,8 @@ export const adminEverywhereFix = (caller: Caller) =>
 
 async function browserControl(hub: Hub, caller: Caller, input: { sessionId: string; control: BrowserControlTo }) {
   const id = input.sessionId;
-  let session = get(hub, id);
-  if (!session) throw notFound(id);
-  const machine = session.projectRef.machineId;
-  if (!allows(caller, "read", machine)) throw notFound(id);
-  if (!isHuman(caller)) {
-    throw new ToolError(
-      "forbidden",
-      "Only a person's device takes a browser over or hands it back.",
-      "Use the fleetd app, on a computer or a phone.",
-    );
-  }
-  requireRole(caller, "operate", machine);
-  if (session.state !== "live") throw new ToolError("invalid", `Screen ${id} is ${session.state}, not live.`);
+  let session: BrowserSession | undefined = personsScreen(hub, caller, id, "takes a browser over or hands it back");
+  if (session.state !== "live") throw notLive(session);
   if (session.openedBy !== undefined && input.control === "agent") {
     throw new ToolError(
       "invalid",
@@ -102,6 +93,76 @@ async function browserControl(hub: Hub, caller: Caller, input: { sessionId: stri
         ? "You have control: send browser_input; hand it back with control agent."
         : "The agent is told now and drives again from its next command; it sees the page as you left it.",
   };
+}
+
+/** A Take over or hand back of a screen that ended: plainly, the words a person reads in the app. */
+const notLive = (s: BrowserSession) =>
+  s.endedAsking !== undefined
+    ? new ToolError("invalid", ENDED_ASKING, s.endedAsking.askedAgain === undefined ? "Ask its agent again with browser_ask_again." : undefined)
+    : new ToolError("invalid", "This screen has ended.", "Watch its recording instead.");
+
+export const ENDED_ASKING = "This browser session ended before you took over.";
+
+/** A person's device with operate on screen `id`'s machine: the session, else what refuses it. */
+function personsScreen(hub: Hub, caller: Caller, id: string, what: string): BrowserSession {
+  const session = get(hub, id);
+  if (!session) throw notFound(id);
+  const machine = session.projectRef.machineId;
+  if (!allows(caller, "read", machine)) throw notFound(id);
+  if (!isHuman(caller)) throw new ToolError("forbidden", `Only a person's device ${what}.`, "Use the fleetd app, on a computer or a phone.");
+  requireRole(caller, "operate", machine);
+  return session;
+}
+
+/** What a screen's agent is told when a person asks it again for a screen that ended before they took it over. */
+export const askAgainLine = (s: BrowserSession) =>
+  `Your browser session ${s.sessionId} ended before the person took it over${s.asked ? ` (you asked: ${s.asked.reason})` : ""}. ` +
+  "They ask you to try again: open a new one with session_start, get back to the same page, and call request_takeover there.";
+
+/**
+ * A person's Ask again on a screen that ended while its agent asked them to take it over (`endedAsking`): its agent is
+ * told to open a new screen, get back to that page and ask again, as a hand back tells it (`tellHandedBack`); once
+ * per screen. A task that failed or was cancelled isn't started again for it: refused.
+ */
+async function browserAskAgain(hub: Hub, caller: Caller, input: { sessionId: string }) {
+  const id = input.sessionId;
+  const session = personsScreen(hub, caller, id, "asks an agent again for a screen");
+  const ended = session.endedAsking;
+  if (session.state === "live" || ended === undefined) {
+    throw new ToolError("invalid", "This screen didn't end while it waited for you: there is nothing to ask again.", "Read it again with browser_sessions.");
+  }
+  if (ended.askedAgain !== undefined) {
+    return { session: asRead(hub, session), next: "Its agent was asked already: its new screen asks you here when it is ready." };
+  }
+  if (session.taskId !== undefined) {
+    const state = TaskRecords.get(hub.db.conn, session.taskId)?.task.state;
+    if (state !== "running" && state !== "idle" && state !== "done") {
+      throw new ToolError(
+        "invalid",
+        `Its agent ${state === "cancelled" ? "was stopped" : "has stopped working"}, so it can't open a new one.`,
+        "Ask the bot's lead in the chat to start the work again.",
+      );
+    }
+  }
+  // Marked first, so two presses at once tell its agent once; the mark comes off if it can't be told.
+  if (!markAskedAgain(hub.db.conn, id, isoMs(hub.clock.now()))) {
+    return { session: asRead(hub, get(hub, id) ?? session), next: "Its agent was asked already: its new screen asks you here when it is ready." };
+  }
+  const line = askAgainLine(session);
+  try {
+    if (session.taskId !== undefined) {
+      await steerTasks(hub).message({ projectRef: session.projectRef, by: person(caller) }, session.taskId, line);
+    } else {
+      const thread = { machineId: session.projectRef.machineId, threadId: session.threadId };
+      await writeQueue(hub).send(thread, line, `askagain:${session.sessionId}:${crypto.randomUUID()}`, undefined, { mode: "boundary" });
+    }
+  } catch (e) {
+    markAskedAgain(hub.db.conn, id, undefined);
+    throw e;
+  }
+  const now = get(hub, id) ?? session;
+  announce(hub, now);
+  return { session: asRead(hub, now), next: "Its agent is told now: its new screen asks you here when it is ready." };
 }
 
 /** What a session's agent is told when the person hands its screen back. */
@@ -153,14 +214,14 @@ export async function changeControl(
   }
   // The node says who drives once it acted; the session changes only then.
   let stop: () => void = () => {};
-  const confirmed = new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => resolve(false), CONTROL_WAIT);
-    stop = live(hub).awaitControl(id, (reported) => {
+  const confirmed = new Promise<"done" | "ended" | "timeout">((resolve) => {
+    const timer = setTimeout(() => resolve("timeout"), CONTROL_WAIT);
+    stop = live(hub).awaitControl(id, (reported, ended) => {
       // The agent may have taken it back already.
       const done = next === "human" ? reported === "human" : reported !== "human";
-      if (done) {
+      if (done || ended) {
         clearTimeout(timer);
-        resolve(true);
+        resolve(ended ? "ended" : "done");
       }
     });
   });
@@ -168,11 +229,13 @@ export async function changeControl(
     if (!nodes.send(machine, { t: "browser_control", sessionId: id, control, by })) {
       throw new ToolError("machine_offline", `${machine} isn't connected to the workspace.`);
     }
-    if (!(await confirmed)) {
+    const outcome = await confirmed;
+    if (outcome === "ended") throw notLive(get(hub, id) ?? session);
+    if (outcome === "timeout") {
       throw new ToolError(
         "failed",
-        `${machine}'s node didn't confirm the change: screen ${id} may have just ended there. Nothing changed.`,
-        "Read the screen again with browser_sessions, and try again if it is still live.",
+        `${machine} didn't answer in time, so nothing changed.`,
+        "Try again in a moment.",
       );
     }
   } finally {
@@ -192,9 +255,11 @@ export function asRead(hub: Hub, s: BrowserSession): BrowserSession {
     if (step) s.step = step;
     // An app offers a peer only to a node that answers one: none builds one, nor asks STUN, for nothing.
     if (link(hub).can(s.machineId, CAP_BROWSER_RTC)) s.rtc = true;
-    // Its task finished: when the hub ends it, which the apps say rather than call it live.
+    // Its task finished: when the hub ends it, which the apps say rather than call it live; later while a person who
+    // took it over still works in it (`endOutlived`).
     const closes = s.taskId === undefined ? undefined : closesAtOn(hub.db.conn, s.taskId);
-    if (closes !== undefined) s.closesAt = isoMs(closes);
+    const held = closes === undefined ? undefined : heldUntil(hub.db.conn, s, live(hub).lastInput(s.sessionId));
+    if (closes !== undefined) s.closesAt = isoMs(Math.max(closes, held ?? 0));
   }
   return s;
 }

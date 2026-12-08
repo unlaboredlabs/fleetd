@@ -36,6 +36,7 @@ import {
   closeReason,
   HEARTBEAT_INTERVAL_SECS,
   HEARTBEAT_TIMEOUT_SECS,
+  HUB_CAP_BROWSER_GONE,
   HUB_CAP_LINK_BULK,
   HUB_CAP_LINK_DEFLATE,
   HUB_CAP_MACHINE_LEAVE,
@@ -612,7 +613,7 @@ export class Link {
       hubId: this.hubId,
       machineId,
       protocol: PROTOCOL_VERSION,
-      capabilities: [HUB_CAP_SESSION_ROUTE, HUB_CAP_LINK_DEFLATE, LEAD_CALL_ONCE, HUB_CAP_LINK_BULK, HUB_CAP_MACHINE_LEAVE],
+      capabilities: [HUB_CAP_SESSION_ROUTE, HUB_CAP_LINK_DEFLATE, LEAD_CALL_ONCE, HUB_CAP_LINK_BULK, HUB_CAP_MACHINE_LEAVE, HUB_CAP_BROWSER_GONE],
     });
     // Compressed both ways from here on, for a node that asked.
     if (caps.includes(CAP_LINK_DEFLATE)) {

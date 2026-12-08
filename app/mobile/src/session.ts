@@ -603,6 +603,16 @@ export class Session {
     return r;
   }
 
+  /**
+   * Asks the agent of a screen that ended before the person took it over to open a new one and ask again; the screen as
+   * the hub then has it replaces the listed one, so its card goes from the chat.
+   */
+  async askAgain(sessionId: string): Promise<Typed<"browser_ask_again">> {
+    const r = await this.#client.call("browser_ask_again", { sessionId });
+    if (r.ok) this.#dispatch({ t: "screen", session: r.output.session });
+    return r;
+  }
+
   /** Whether the hub took the answer: false when it refused, the link failed, or an answer is already on its way. */
   async answer(requestId: string, decision: ApprovalDecision): Promise<boolean> {
     if (this.#state.answering[requestId] === true) return false;

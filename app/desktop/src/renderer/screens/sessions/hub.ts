@@ -72,6 +72,7 @@ export const fromHub = (row: HubSession, agent: SessionAgent): BrowserSession =>
     ...(row.endedAt === undefined ? {} : { endedAt: row.endedAt }),
     ...(row.takeoverReason === undefined ? {} : { handoff: { reason: row.takeoverReason, at: 0 } }),
     ...(row.asked === undefined ? {} : { asked: { reason: row.asked.reason, at: row.asked.at } }),
+    ...(row.endedAsking === undefined || row.state === "live" ? {} : { endedAsking: row.endedAsking }),
     actions: [],
     ...(files.length > 0 && start !== undefined && end !== undefined ? { recording: { durationMs: Math.max(0, end - start), files } } : {}),
     ...(row.credentialsFilled === undefined || row.credentialsFilled === 0 ? {} : { credentialsFilled: row.credentialsFilled }),

@@ -1,15 +1,16 @@
 // A chat's screens on the phone. None of them stands in the thread, live or ended: an agent's screens are its work, not
 // the chat's. Only one whose agent asks the person to take over now (a captcha, a sign-in) has a card there, where it
-// asked, with Take Over; once taken, handed back or ended, it's gone. While any is live, a small glass mark beside the
+// asked, with Take Over; once taken, handed back or ended, it's gone. One that ended while it asked, before the person
+// took it over, stays with Ask Again instead (no Take Over for a screen that is gone), until they ask its agent again. While any is live, a small glass mark beside the
 // chat's title says how many ("4 live", and a warm dot while one asks); a tap opens the sheet of their pictures
 // (ScreenList.tsx), where one opens its live view (Screen.tsx), watching, with Take Over there. Finished ones are in the
 // same sheet and on their agent's page.
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
-import { memo } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { memo, useState } from "react";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { useHub, type RootParams } from "../hubContext";
 import { notPhone } from "../phone";
-import { cardOf, cardTitle, inChat, liveOf, screenCards, type ScreenCard } from "../screen";
+import { ASKED_AGAIN, cardOf, cardTitle, ENDED_ASKING, inChat, liveOf, screenCards, type ScreenCard } from "../screen";
 import type { Key } from "../store";
 import { shape, space, type, useTheme } from "../theme";
 import { Glass } from "../ui/Glass";
@@ -48,39 +49,85 @@ export const ScreensLive = memo(function ScreensLive({ chatKey }: { chatKey: Key
 
 /** A screen's card where it asked for the person, in the thread; nothing once it no longer asks. */
 export const ScreenRow = memo(function ScreenRow({ chatKey, sessionId }: { chatKey: Key; sessionId: string }) {
-  const { state } = useHub();
+  const { state, session } = useHub();
   const nav = useNavigation<NavigationProp<RootParams>>();
+  const askAgain = useAskAgain(session);
   const listed = state.screens[chatKey]?.find((s) => s.sessionId === sessionId);
   if (listed === undefined || !inChat(listed)) return null;
   const who = state.projects?.[chatKey]?.title ?? "Its agent";
   return (
     <View style={styles.cards}>
-      <ScreenCardView card={cardOf(listed)} who={who} onOpen={() => nav.navigate("Screen", { key: chatKey, sessionId })} />
+      <ScreenCardView
+        card={cardOf(listed)}
+        who={who}
+        onOpen={() => nav.navigate("Screen", { key: chatKey, sessionId })}
+        onAskAgain={() => askAgain.run(sessionId)}
+        busy={askAgain.busy}
+      />
     </View>
   );
 });
 
-/** `finished`: still open, but its task is done: it says so, and is no longer live. */
-export function ScreenCardView({ card, who, finished = false, onOpen }: { card: ScreenCard; who: string; finished?: boolean; onOpen: () => void }) {
+/** Ask Again for a screen that ended before the person took it over: its agent is told to open a new one and ask. */
+export function useAskAgain(session: ReturnType<typeof useHub>["session"]): { busy: boolean; run: (sessionId: string) => Promise<boolean> } {
+  const [busy, setBusy] = useState(false);
+  const run = async (sessionId: string): Promise<boolean> => {
+    if (busy) return false;
+    setBusy(true);
+    const r = await session.askAgain(sessionId);
+    setBusy(false);
+    if (r.ok) {
+      haptics.success();
+      return true;
+    }
+    haptics.warning();
+    Alert.alert("Couldn't Ask Again", r.error.message);
+    return false;
+  };
+  return { busy, run };
+}
+
+/**
+ * `finished`: still open, but its task is done: it says so, and is no longer live. One that ended before the person took
+ * it over says so, its press `onAskAgain`.
+ */
+export function ScreenCardView({
+  card,
+  who,
+  finished = false,
+  onOpen,
+  onAskAgain,
+  busy = false,
+}: {
+  card: ScreenCard;
+  who: string;
+  finished?: boolean;
+  onOpen: () => void;
+  onAskAgain?: () => void;
+  busy?: boolean;
+}) {
   const t = useTheme();
   const asking = card.reason !== undefined && !card.ended;
+  const again = card.endedAsking !== undefined && !card.endedAsking.askedAgain && onAskAgain !== undefined;
   const yours = card.control === "human";
   const title = cardTitle(card, who);
-  const line = card.reason ?? card.purpose;
-  const button = asking ? "Take Over" : yours ? "Open" : "Watch";
+  const line = card.endedAsking === undefined ? (card.reason ?? card.purpose) : card.endedAsking.askedAgain ? ASKED_AGAIN : ENDED_ASKING;
+  const button = again ? "Ask Again" : asking ? "Take Over" : yours ? "Open" : "Watch";
   const state = card.ended ? "Ended" : finished ? "Task done" : yours ? "You have control" : card.control === "handing_back" ? "Handed back" : asking ? "Waiting for you" : "Live";
+  const off = (card.ended && !again) || busy;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${title}. ${line}. ${state}`}
-      accessibilityHint={card.ended ? undefined : asking ? "Opens the screen to take it over" : "Opens the screen to watch it"}
-      accessibilityState={{ disabled: card.ended }}
-      disabled={card.ended}
+      accessibilityHint={again ? "Asks its agent to open a new one and ask you again" : card.ended ? undefined : asking ? "Opens the screen to take it over" : "Opens the screen to watch it"}
+      accessibilityState={{ disabled: off, busy }}
+      disabled={off}
       onPress={() => {
         haptics.tap();
-        onOpen();
+        if (again) onAskAgain();
+        else onOpen();
       }}
-      style={({ pressed }) => [styles.card, { backgroundColor: asking ? t.warningSoft : t.surface }, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.card, { backgroundColor: asking || again ? t.warningSoft : t.surface }, pressed && styles.pressed]}
     >
       <View style={[styles.tile, { backgroundColor: asking ? t.warning : card.ended ? t.fillQuiet : t.accentDeep }]}>
         <Icon name={asking ? "hand" : ICON[card.kind]} size={20} color={card.ended ? t.secondary : "#FFFFFF"} weight="semibold" />
@@ -104,9 +151,9 @@ export function ScreenCardView({ card, who, finished = false, onOpen }: { card: 
           {line}
         </Text>
       </View>
-      {card.ended ? null : (
-        <View style={[styles.button, { backgroundColor: asking ? t.accentFill : t.fillQuiet }]}>
-          <Text style={[type.subhead, styles.strong, { color: asking ? t.onAccent : t.accent }]}>{button}</Text>
+      {card.ended && !again ? null : (
+        <View style={[styles.button, { backgroundColor: asking || again ? t.accentFill : t.fillQuiet }, busy && styles.pressed]}>
+          <Text style={[type.subhead, styles.strong, { color: asking || again ? t.onAccent : t.accent }]}>{button}</Text>
         </View>
       )}
     </Pressable>

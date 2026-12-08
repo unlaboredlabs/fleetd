@@ -22,6 +22,7 @@ export const NODE_TO_HUB = [
   "browser_rtc",
   "leave",
   "screen_control_result",
+  "browser_gone",
 ] as const;
 export type NodeToHubTag = (typeof NODE_TO_HUB)[number];
 

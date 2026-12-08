@@ -1,6 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { start as startBrowser } from "../src/hub/browser/loops.ts";
 import { live } from "../src/hub/browser/live.ts";
+import { endOutlived, get, OUTLIVED_NOTE } from "../src/hub/browser/store.ts";
+import { ENDED_ASKING } from "../src/hub/browser/tools.ts";
+import { TURN_WAIT_MS } from "../src/hub/machine_roles/places.ts";
+import { steerTasks } from "../src/hub/steer/index.ts";
+import type { BrowserSession } from "../src/shared/contracts.ts";
 import { start as startRoles } from "../src/hub/machine_roles/loops.ts";
 import { addMachine, addProject, agent, as, caller, fakeSocket, testHub } from "./screens_helpers.ts";
 
@@ -149,4 +154,59 @@ test("a lead's secure input waits for the person, and only its asking session cl
   const claim = await t.calls.call(lead, { op: "secure_input_claim", requestId: opened.requestId, sessionId: S2 });
   expect(claim.error?.code).toBeDefined();
   expect((await t.calls.call(agent("devbox", "p1", "T2"), open)).error?.code).toBe("forbidden");
+});
+
+/** Task `T<n>` of p1, as its row is once it ended its turn (`done`) at `endedAt`. */
+const doneTask = (n: number, endedAt: number) =>
+  t.hub.db.conn
+    .query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, ended_at, data) VALUES (?1, 'devbox', 'p1', 'W1', 'done', 't1', ?2, ?3)")
+    .run(n, new Date(endedAt).toISOString(), JSON.stringify({ taskId: `T${n}`, projectRef: { machineId: "devbox", projectId: "p1" }, state: "done" }));
+
+test("a Take over of a screen its machine no longer has says it ended, and Ask again tells its agent once", async () => {
+  setup();
+  doneTask(7, t.clock.now());
+  const told: string[] = [];
+  Object.assign(steerTasks(t.hub), { message: async (_: unknown, taskId: string, text: string) => void told.push(`${taskId}: ${text}`) });
+  const who = agent("devbox", "p1", "T7");
+  await t.calls.call(who, report("live"));
+  await t.calls.call(who, { op: "browser_takeover", sessionId: S1, reason: "the sign-in page won't load" });
+  // Its node restarted without it, its end never reported: the node says so as the Take over reaches it.
+  t.link.onSend = (machine, frame) => {
+    if (frame.t === "browser_control") t.link.deliver(machine, { t: "browser_gone", sessionId: String(frame.sessionId) });
+  };
+  const person = caller("operate", { kind: "human" });
+  const taken = await t.tools.call(t.hub, person, "browser_control", { sessionId: S1, control: "human" });
+  expect(taken).toMatchObject({ error: { error: { code: "invalid", message: ENDED_ASKING } } });
+  const read = async () => {
+    const got = await t.tools.call(t.hub, caller("read"), "browser_sessions", { projectRef: { machineId: "devbox", projectId: "p1" }, sessionId: S1 });
+    return (got as { output: { sessions: BrowserSession[] } }).output.sessions[0];
+  };
+  const ended = await read();
+  expect(ended).toMatchObject({ state: "lost", endedAsking: { at: new Date(t.clock.now()).toISOString() } });
+  expect(ended?.takeoverReason).toBeUndefined();
+  // Its recording comes after all (the restarted node still had it): a recorded row takes no other write.
+  t.hub.db.conn.query("UPDATE browser_sessions SET state = 'recorded', data = json_set(data, '$.state', 'recorded') WHERE session_id = ?").run(S1);
+  // Its agent is told to open a new one and ask again, once however often it is pressed.
+  await t.tools.call(t.hub, person, "browser_ask_again", { sessionId: S1 });
+  await t.tools.call(t.hub, person, "browser_ask_again", { sessionId: S1 });
+  expect(told).toHaveLength(1);
+  expect(told[0]).toContain("T7: ");
+  expect(told[0]).toContain("request_takeover");
+  expect((await read())?.endedAsking?.askedAgain).toBe(new Date(t.clock.now()).toISOString());
+});
+
+test("a person in a screen of a done task keeps it past the task's wait, until they leave it idle", async () => {
+  setup();
+  doneTask(8, t.clock.now());
+  const who = agent("devbox", "p1", "T8");
+  await t.calls.call(who, report("live", { control: "human" }));
+  const socket = fakeSocket();
+  t.clock.ms += TURN_WAIT_MS - 60_000;
+  await t.app.deliver(as(socket, caller("operate", { kind: "human" })), { t: "browser_input", session: S1, input: { kind: "key", key: "a" } });
+  const lastInput = (id: string) => live(t.hub).lastInput(id);
+  t.clock.ms += 2 * 60_000;
+  expect(endOutlived(t.hub, lastInput)).toBe(0);
+  t.clock.ms += TURN_WAIT_MS;
+  expect(endOutlived(t.hub, lastInput)).toBe(1);
+  expect(get(t.hub, S1)).toMatchObject({ state: "lost", note: OUTLIVED_NOTE });
 });

@@ -2886,6 +2886,10 @@ export class SessionService {
     // tried again by the nightly sweep, long after any Monitor's deadline.
     if (removeWorktree && (row.local.monitors ?? []).some((m) => m.untilMs > this.#now()))
       throw invalid(`${row.local.cwd} not removed: a Monitor of its session may still continue it`);
+    // So may a screen it holds (a takeover it asked for, a person driving it): its claude stays for the hand-back, the
+    // idle reap closes it once the screen ends, and the nightly sweep removes the worktree after.
+    if (removeWorktree && this.screens?.holdsScreen(id))
+      throw invalid(`${row.local.cwd} not removed: its session's browser is still open, maybe for a person to take over`);
     const live = this.#live.get(id);
     if (live) {
       live.ending = { kind: "requested", why };

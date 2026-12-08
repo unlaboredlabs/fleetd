@@ -16,11 +16,25 @@ import {
 import type { Hub } from "../api/hub.ts";
 import { opener } from "../machine_roles/screens.ts";
 import { isPhoneSession } from "../machine_roles/places.ts";
-import { partCall, sessionCall, takeoverCall } from "./check.ts";
-import { live } from "./live.ts";
+import { isSessionId, partCall, sessionCall, takeoverCall } from "./check.ts";
+import { live, runsOn } from "./live.ts";
 import type { HostedCaller, LeadCaller } from "../lead_calls/types.ts";
 import { leadCalls } from "../lead_calls/index.ts";
-import { announce, deleteAside, dirOf, filePath, get, getOn, putOn, saveAsking, setAside, storedBytes } from "./store.ts";
+import {
+  announce,
+  deleteAside,
+  dirOf,
+  endedAskingOf,
+  filePath,
+  get,
+  getOn,
+  GONE_NOTE,
+  putOn,
+  save,
+  saveAsking,
+  setAside,
+  storedBytes,
+} from "./store.ts";
 
 export const OPS = ["browser_session", "browser_recording_part", "browser_takeover"] as const;
 
@@ -138,7 +152,10 @@ async function session(hub: Hub, caller: LeadCaller, call: BrowserSessionCall) {
     // Whether the person was asked to take it over is the hub's to keep, whatever the node reports: read here, as a
     // takeover written since `stored` was read would be lost otherwise.
     const asked = now?.asked ?? stored?.asked;
-    const row: BrowserSession = asked === undefined ? next : { ...next, asked };
+    // Ended while its agent still asked for a person: kept, as `asked` is, for its card to say so and offer to ask again.
+    const endedAsking =
+      next.state === "live" ? undefined : (now?.endedAsking ?? (now ? endedAskingOf(now, hub.clock.now()).endedAsking : undefined));
+    const row: BrowserSession = { ...next, ...(asked === undefined ? {} : { asked }), ...(endedAsking === undefined ? {} : { endedAsking }) };
     putOn(c, row, startedMs);
     // What arrived of a recording that can't be finished is no use to anyone.
     const aside = next.state === "lost" ? setAside(hub, next.sessionId) : undefined;
@@ -162,6 +179,22 @@ async function session(hub: Hub, caller: LeadCaller, call: BrowserSessionCall) {
   live(hub).controlReported(next.sessionId, control);
   if (written.changed) announce(hub, next);
   return { sessionId: next.sessionId, state: next.state };
+}
+
+/**
+ * A node's `browser_gone`: screen `id`, which the hub has live on `machine`, is no longer there (it ended there, or went
+ * with a node that stopped or crashed, its end never reported). Lost on the hub, its card saying so (`endedAsking`
+ * while it asked for a person) rather than offering a Take over nothing answers; a Take over waiting on it is told.
+ * A word from any other machine than the one it runs on changes nothing.
+ */
+export function gone(hub: Hub, machine: string, id: string): void {
+  if (!isSessionId(id)) return;
+  const s = get(hub, id);
+  if (!s || s.state !== "live" || runsOn(hub, s) !== machine) return;
+  const now = hub.clock.now();
+  const { takeoverReason: _, ...rest } = s;
+  save(hub, { ...rest, state: "lost", endedAt: isoMs(now), note: GONE_NOTE, ...endedAskingOf(s, now) });
+  live(hub).ended(id);
 }
 
 /** A phone screen's device as its session keeps it: only the fields its node reported. */

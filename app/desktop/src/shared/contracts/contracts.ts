@@ -1515,6 +1515,16 @@ export type KnownBrowserControl = "agent" | "human" | "handing_back";
 /** KnownBrowserControl, or a value from a newer hub. */
 export type BrowserControl = KnownBrowserControl | (string & {});
 
+export type BrowserAskAgainInput = {
+  sessionId: BrowserSessionId;
+};
+
+export type BrowserAskAgainOutput = {
+  next?: string;
+  session: BrowserSession;
+  truncated?: boolean;
+};
+
 export type BrowserControlInput = {
   control: BrowserControlTo;
   sessionId: BrowserSessionId;
@@ -1730,6 +1740,13 @@ export type BrowserAsk = {
   reason: string;
 };
 
+/** A screen that ended while its agent asked the person to take it over (BrowserSession `endedAsking`). */
+export type BrowserEndedAsking = {
+  /** When a person asked its agent to open a new screen and ask again; absent until one did. */
+  askedAgain?: Timestamp;
+  at: Timestamp;
+};
+
 /** One session as the hub keeps it. */
 export type BrowserSession = {
   /** Light or dark, on a phone screen whose device has the setting (an iOS simulator's); absent where it can't. */
@@ -1761,6 +1778,12 @@ export type BrowserSession = {
    */
   downloads?: ScreenDownload[];
   endedAt?: Timestamp;
+  /**
+   * It ended while its agent still asked the person to take it over, before anyone did: when it ended, and when a
+   * person then asked its agent to open a new one and ask again (`browser_ask_again`). Absent otherwise and from older
+   * hubs.
+   */
+  endedAsking?: BrowserEndedAsking;
   /** The recording's files on the hub; empty until it is recorded, and again once it expired. */
   files?: BrowserRecordingEntry[];
   /** A foldable's state now, one of `folds`. */
@@ -12143,6 +12166,7 @@ export interface ToolMap {
   automation_update: { input: AutomationUpdateInput; output: AutomationUpdateOutput };
   browser_egress_get: { input: BrowserEgressGetInput; output: BrowserEgressState };
   browser_egress_set: { input: BrowserEgressSetInput; output: BrowserEgressState };
+  browser_ask_again: { input: BrowserAskAgainInput; output: BrowserAskAgainOutput };
   browser_control: { input: BrowserControlInput; output: BrowserControlOutput };
   browser_download_send: { input: BrowserDownloadSendInput; output: BrowserDownloadSendOutput };
   browser_recording_get: { input: BrowserRecordingGetInput; output: BrowserRecordingGetOutput };
