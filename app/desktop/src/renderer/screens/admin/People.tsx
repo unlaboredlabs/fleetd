@@ -21,10 +21,10 @@ import { invitedBy, InviteSection, OpenInvite } from "./Invites";
 import { EmailInviteList, EmailInviteSection, useEmailInvites } from "./EmailInvites";
 import { useHub, useToolQuery } from "../../src/data/react";
 import { useNow } from "../live";
-import { HubText } from "../projects/HubText";
-import { pauseLine } from "../settings/claudeModel";
+import { accountPauses, type Pause } from "../settings/claudeModel";
 import { useNoMachine } from "../settings/claudeParts";
 import { accountsLine, deviceNames, devicesLine, expiresLine, openInvites, peopleRows, roleWord, type PersonRow } from "./model";
+import { PauseNotice } from "./PauseNotice";
 import { usePeople } from "./usePeople";
 import { PersonLimitDialog, STOPPED_PERSON, useLimits } from "./Limits";
 import { limitLine, type MemberLimit } from "../../../shared/billing";
@@ -115,8 +115,8 @@ function PeopleList({ list, me }: { list: PeopleListOutput; me: Person | undefin
       github.data?.app !== undefined,
       noMachine,
     );
-    const pause = pauseLine({ kind: "person", personId }, usage.data?.machines ?? [], nowMs);
-    return { line, pause };
+    const pauses = accountPauses({ kind: "person", personId }, usage.data?.machines ?? [], nowMs);
+    return { line, pauses };
   };
   // Someone invited who hasn't joined is one row, their invite's in it; an invite for someone already here (one more
   // device) waits below.
@@ -166,7 +166,7 @@ function PersonLine({
   row: PersonRow;
   me: Person | undefined;
   invite: Invite | undefined;
-  accounts: { line: string | null; pause: string | null };
+  accounts: { line: string | null; pauses: ReadonlyArray<Pause> };
   onRemove: () => void;
   /** On a cloud workspace on fleetd's computers: this person's spend and limit, and Spend limit… to set it. */
   spend: { row: MemberLimit | undefined; currency: string; onSet: (row: MemberLimit) => void } | undefined;
@@ -205,14 +205,12 @@ function PersonLine({
       hint={row.invited ? undefined : [devices, accounts.line].filter((x) => x !== null && x !== "").join(". ") || undefined}
       meta={row.you ? "you" : undefined}
       notices={
-        limit?.stopped === true || accounts.pause !== null || error !== undefined ? (
+        limit?.stopped === true || accounts.pauses.length > 0 || error !== undefined ? (
           <>
             {limit?.stopped === true ? <Notice tone="warning">{`Reached their spend limit. ${STOPPED_PERSON}`}</Notice> : null}
-            {accounts.pause === null ? null : (
-              <Notice tone="warning">
-                <HubText>{accounts.pause}</HubText>
-              </Notice>
-            )}
+            {accounts.pauses.map((pause) => (
+              <PauseNotice key={pause.machineId} machineId={pause.machineId} line={pause.line} />
+            ))}
             {error === undefined ? null : <Notice tone="danger">{error}</Notice>}
           </>
         ) : undefined

@@ -1,9 +1,11 @@
-// Resume: lifts a machine's usage pause now (usage_resume), on the chat's blocked line where the pause shows. Every
+// Resume: lifts a machine's usage pause now (usage_resume), wherever the pause shows: the chat's blocked line, and in
+// Settings › Providers › Anthropic, People and the machine's page (admin/PauseNotice.tsx). Every
 // agent parked there is sent "continue"; one whose login is still limited parks again with the real reset. The hub decides who may (operate on the machine); a refusal shows in its own words.
 
 import { useState } from "react";
 import { Button, toast } from "../../ui";
 import { useData, useDataLayer } from "../../src/data/react";
+import { RUNNER_ID } from "../../../shared/providers";
 
 /** "Sent “continue” to 3 parked agents.": what usage_resume answered. */
 export const resumedWords = (resumed: number): string =>
@@ -11,7 +13,7 @@ export const resumedWords = (resumed: number): string =>
 
 export function ResumeButton({ machineId }: { machineId: string }) {
   const layer = useDataLayer();
-  const name = useData((d) => d.machines[machineId]?.name ?? machineId);
+  const name = useData((d) => d.machines[machineId]?.name ?? (machineId === RUNNER_ID ? "fleetd's computers" : machineId));
   const [busy, setBusy] = useState(false);
   const resume = async () => {
     setBusy(true);

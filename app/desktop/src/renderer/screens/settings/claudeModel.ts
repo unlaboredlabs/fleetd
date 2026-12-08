@@ -1,7 +1,7 @@
 // Which Claude account work runs on (teams step 8, D200), in a person's words: Settings › Accounts › Claude (each person's own
 // choice and subscription) and Settings › Hub › Providers › Anthropic (the hub's API key, who may use it, what leads run on) read
 // claude_accounts_get and say it the same way. Pure, so the wording is tested without a hub.
-import type { ClaudeAccount, ClaudeChoice, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, PersonClaude, PersonRef, UsageStatus } from "../../../shared/contracts";
+import type { ClaudeAccount, ClaudeChoice, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, PersonClaude, PersonRef, UsageBreaker, UsageStatus } from "../../../shared/contracts";
 import type { ClaudeAccountRequest } from "../../../shared/ipc";
 import { RUNNER_ID } from "../../../shared/providers";
 import { when } from "../live/when";
@@ -94,18 +94,38 @@ export const boxesOf = (machines: Readonly<Record<string, { machineId: string; b
     })
     .sort((a, b) => a.machineId.localeCompare(b.machineId));
 
-/** One account's usage pause, on any machine: "Paused on devbox until today 15:00: usage limit reached." */
-export function pauseLine(account: ClaudeAccount, usage: ReadonlyArray<UsageStatus>, nowMs: number): string | null {
+/** A usage pause on one machine, in words, with the machine Resume lifts it on. */
+export type Pause = { readonly machineId: string; readonly line: string };
+
+/** " until today 15:00: usage limit reached": when an open breaker lifts and why, as the hub said it. */
+const pausedFor = (breaker: UsageBreaker, nowMs: number): string => {
+  const until = breaker.until ?? breaker.checkAt;
+  const time = until === undefined ? "" : ` until ${when(until, nowMs)}`;
+  const why = breaker.message === undefined ? "" : `: ${breaker.message.trim().replace(/\.$/u, "")}`;
+  return `${time}${why}`;
+};
+
+/** One account's usage pauses, a line per machine: "Paused on devbox until today 15:00: usage limit reached." */
+export function accountPauses(account: ClaudeAccount, usage: ReadonlyArray<UsageStatus>, nowMs: number): Pause[] {
   const key = (a: ClaudeAccount) => (a.kind === "hub" ? "hub" : a.personId);
-  const lines = usage.flatMap((m) =>
+  return usage.flatMap((m) =>
     (m.accounts ?? [])
       .filter((a) => key(a.account) === key(account) && a.breaker.state === "open")
-      .map((a) => {
-        const until = a.breaker.until ?? a.breaker.checkAt;
-        const time = until === undefined ? "" : ` until ${when(until, nowMs)}`;
-        const why = a.breaker.message === undefined ? "" : `: ${a.breaker.message.trim().replace(/\.$/u, "")}`;
-        return `Paused on ${placeName(m.machineId)}${time}${why}.`;
-      }),
+      .map((a) => ({ machineId: m.machineId, line: `Paused on ${placeName(m.machineId)}${pausedFor(a.breaker, nowMs)}.` })),
   );
-  return lines.length === 0 ? null : lines.join(" ");
+}
+
+/**
+ * A machine's usage pause, as its page says it: "Agents here are paused until today 15:00: usage limit reached." Its
+ * own Claude login's, else the first account's paused there, with how many more are; Resume lifts every one of them.
+ * Null while nothing there is paused.
+ */
+export function machinePause(status: UsageStatus | undefined, nowMs: number): string | null {
+  if (status === undefined) return null;
+  const open = [status.breaker, ...(status.accounts ?? []).map((a) => a.breaker)].filter((b) => b.state === "open");
+  const first = open[0];
+  if (first === undefined) return null;
+  const more = open.length - 1;
+  const said = pausedFor(first.message === undefined ? { ...first, message: "Claude usage limit" } : first, nowMs);
+  return `Agents here are paused${said}.${more === 0 ? "" : ` ${String(more)} more ${more === 1 ? "login is" : "logins are"} paused here too.`}`;
 }

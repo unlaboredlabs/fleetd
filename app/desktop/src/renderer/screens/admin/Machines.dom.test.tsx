@@ -140,6 +140,10 @@ const render = async (ui: React.ReactNode, projects: ProjectSummary[] = []) => {
             ? { checks, checkedAt: AT }
             : tool === "machine_remove"
               ? { machineId: (input as { machineId: string }).machineId, steps: [], revoked: true }
+              : tool === "usage_status"
+                ? { machines: [{ machineId: "laptop", login: "subscription", breaker: { state: "open", message: "Usage limit reached." }, parked: { leads: 0, tasks: 2 }, lastEvents: [] }] }
+              : tool === "usage_resume"
+                ? { resumed: 2, status: { machineId: "laptop", login: "subscription", breaker: { state: "closed" }, parked: { leads: 0, tasks: 0 }, lastEvents: [] } }
               : tool === "machine_antigravity_login"
                 ? code !== undefined || (input as { machineId: string }).machineId === "builder-1"
                   ? { machineId: (input as { machineId: string }).machineId, signedIn: "Google AI Pro", message: "Antigravity is signed in (Google AI Pro)" }
@@ -240,4 +244,15 @@ it("checks a machine the hub hasn't checked yet as its page opens, once", async 
   expect(reruns()).toHaveLength(1);
   await settle();
   expect(reruns()).toHaveLength(1);
+});
+
+it("shows a machine's usage pause on its page with Resume, which lifts it on that machine, and nothing on one not paused", async () => {
+  await render(<MachinePage machineId="laptop" />);
+  expect(host.textContent).toContain("Agents here are paused: Usage limit reached.");
+  await click(button("Resume"));
+  expect(calls.filter((c) => c.tool === "usage_resume").map((c) => c.input)).toEqual([{ machineId: "laptop" }]);
+  act(() => root.unmount());
+  root = createRoot(host);
+  await render(<MachinePage machineId="devbox" />);
+  expect(() => button("Resume")).toThrow();
 });
