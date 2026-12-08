@@ -38,6 +38,9 @@ export type Launched = {
   cdp: Cdp;
   close?: () => Promise<void>;
   alive?: () => boolean;
+  /** Settles once its Chrome is gone for good (it exited, crashed or was killed), where its launcher can tell: a
+   * dropped connection alone, which may be dialled again, doesn't settle it. */
+  exited?: Promise<unknown>;
   lease?: KeptLease;
   /** Where a box's Chrome is, to dial it again after its connection dropped (../place/box_chrome.ts): plain JSON. */
   handle?: ChromeHandle;

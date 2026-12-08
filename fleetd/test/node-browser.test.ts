@@ -301,3 +301,29 @@ test("a Take over of a screen this node doesn't have tells the hub it's gone, on
   await Bun.sleep(0);
   expect(link.sent.filter((f) => f.t === "browser_gone")).toEqual([{ t: "browser_gone", sessionId: control.sessionId }]);
 });
+
+test("a browser whose Chrome exits under a live session tells the hub it's gone, and its agent why", async () => {
+  // Chrome on its own pipe, which closes as it exits; and one held past the node, whose launcher goes with it while its
+  // connection may still be up.
+  let pipeCloses = () => {};
+  let launcherExits = () => {};
+  const launches = [
+    async () => ({ cdp: new Cdp({ ...fakeBrowser(), onClose: (fn) => (pipeCloses = fn) }) }),
+    async () => ({ cdp: new Cdp(fakeBrowser()), exited: new Promise<void>((r) => (launcherExits = r)) }),
+  ];
+  const { broker, link, local, node } = nodeWith(() => launches.shift()!());
+  node.area("link").linked({ send: (f: Record<string, unknown>) => link.sent.push(f), hubCaps: [HUB_CAP_BROWSER_GONE] } as unknown as LinkContext);
+  const gone = async (sessionId: string) => {
+    for (let i = 0; i < 200 && !link.sent.some((f) => f.t === "browser_gone" && f.sessionId === sessionId); i++) await Bun.sleep(5);
+    return link.sent.filter((f) => f.t === "browser_gone" && f.sessionId === sessionId);
+  };
+  for (const [thread, exits] of [["t10", () => pipeCloses()], ["t11", () => launcherExits()]] as const) {
+    const { sessionId } = (await local.call("session_start", { purpose: "sign in" }, thread)) as { sessionId: string };
+    await local.call("request_takeover", { reason: "a captcha" }, thread).catch(() => {});
+    expect(await gone(sessionId)).toEqual([]);
+    exits();
+    expect(await gone(sessionId)).toEqual([{ t: "browser_gone", sessionId }]);
+    expect(broker.live(thread)).toBeUndefined();
+    expect(broker.endedRefusal(thread)?.message).toContain("the browser went: its Chrome exited");
+  }
+});

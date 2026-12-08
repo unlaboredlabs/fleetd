@@ -107,14 +107,24 @@ async function launchOnce(home: string, chrome: string, sandboxed: boolean, extr
     };
   });
   gone.catch(() => {});
-  const start = async (script: string, pidFile: string) => void (await startOutside(script, pidFile)).once("exit", () => exited());
+  // Its launcher goes once Chrome does, taking the rest of its session with it (box_chrome.ts `launcher`): from then on
+  // no connection comes back, and its session ends at once rather than after the wait for a new one.
+  let launcherExited = () => {};
+  const over = new Promise<void>((resolve) => (launcherExited = resolve));
+  const start = async (script: string, pidFile: string) =>
+    void (await startOutside(script, pidFile)).once("exit", () => {
+      exited();
+      launcherExited();
+    });
   const launched = boxChrome(localBox, extra, { dir, chrome, sandboxed, graceMs: GRACE_MS, start });
   let failed = false;
   // One that answers after its launch failed (another's socat, on the port it couldn't take) is let go at once.
   launched.then((l) => failed && l.cdp.shut(), () => {});
   // A launch that failed leaves no folder behind (one with no snapshot would be a held Chrome to the next node).
   try {
-    return await proven(await Promise.race([launched, gone]), dir);
+    const held = await proven(await Promise.race([launched, gone]), dir);
+    held.exited = over;
+    return held;
   } catch (e) {
     failed = true;
     dropHeld(dir);
