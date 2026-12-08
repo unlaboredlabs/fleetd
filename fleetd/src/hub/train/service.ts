@@ -1755,13 +1755,18 @@ export class Train {
 
   /**
    * Whether the PR of `change`, in `merging`, left it since its CI started: held by its `hold` label (back in line,
-   * held), closed or merged on GitHub, or pushed to (leftCi). Thrown when GitHub doesn't answer: no merge unread.
+   * held), turned back into a draft (back in line as a draft, `DRAFT`, until it is marked ready), closed or merged on
+   * GitHub, or pushed to (leftCi). Thrown when GitHub doesn't answer: no merge unread.
    */
   private async leftBeforeMerge(change: Change): Promise<boolean> {
     const pull = await this.github.pull(change.repo, change.prNumber);
     if (pull.merged || pull.state !== "open") await this.leftCi(change, { closed: true });
     else if (pull.head.sha.toLowerCase() !== change.headSha) await this.leftCi(change, {});
-    else if (isHeld(pull)) {
+    else if (pull.draft) {
+      // Teams keep a PR a draft until a stronger review has seen it (money, sign-in): Orvo's #287 merged as a draft.
+      console.info(`train: ${change.changeId} was turned back into a draft during its CI; it waits until it is marked ready`);
+      this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: DRAFT }));
+    } else if (isHeld(pull)) {
       console.info(`train: ${change.changeId} got the \`hold\` label during its CI; it waits in line, held`);
       this.update(change.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: HELD }));
     } else {
