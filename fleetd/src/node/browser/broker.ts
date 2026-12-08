@@ -181,7 +181,7 @@ export const firstIdFor = (gen: number) => (gen % 10) * 200_000_000 + 1;
 
 /** Why a session that reached its box's Chrome no more ends, in the agent's and the person's words. */
 export const goneNote = (why: string) => `the browser in the box went: ${why}`;
-/** And one whose Chrome ran on this machine, held past the node. */
+/** And one whose Chrome ran on this machine. */
 const heldGoneNote = (why: string) => `the browser went: ${why}`;
 
 /** How a session ended other than by its agent's session_end: when, and why in plain words. */
@@ -204,6 +204,8 @@ export class BrowserBroker {
   readonly sessions = new Map<string, Open>();
   readonly proxy: Proxy;
   private readonly starting = new Set<string>();
+  /** Why the Chrome of a session still starting went, which ends it once its start is done. */
+  private readonly goneAsStarting = new Map<string, string>();
   readonly steps_: Steps;
   private readonly housekeeping: Timer;
   /** A session of this node's agent hosted on another machine (session_route): its relay and key. */
@@ -427,6 +429,11 @@ export class BrowserBroker {
       return { sessionId: session.id, cdp: this.proxy.url(thread), startMs: Math.round(performance.now() - started), signins: signins.words };
     } finally {
       this.starting.delete(thread);
+      // Its Chrome went as it started: it ends now, after its start was answered and reported.
+      const why = this.goneAsStarting.get(thread);
+      this.goneAsStarting.delete(thread);
+      const entry = this.sessions.get(thread);
+      if (why !== undefined && entry) this.browserGone(thread, entry, why);
     }
   }
 
@@ -545,7 +552,7 @@ export class BrowserBroker {
   }
 
   /** Puts an open session in the map, recorded to `recording`, with its hooks: its control's report, the driver's
-   * scrub, and a dial again when its box's Chrome's connection drops. */
+   * scrub, a dial again when its box's Chrome's connection drops, and its end once its Chrome is gone. */
   private attach(thread: string, entry: Open, recording: Recording): void {
     const { session } = entry;
     session.onControl = () => {
@@ -556,17 +563,34 @@ export class BrowserBroker {
     session.recording = { to: recording, steps: this.steps_ };
     this.sessions.set(thread, entry);
     this.watchDrop(thread, entry);
+    void entry.browser.exited?.then(() => this.browserGone(thread, entry, "its Chrome exited"));
   }
 
-  /** When the connection to a box's Chrome drops while its session is open: dialled again for as long as Chrome waits
-   * for a new one, the session going on as it was; or, gone, ended with a plain note. */
+  /** When the connection to its Chrome drops while its session is open: a box's (or one held past the node) is dialled
+   * again for as long as Chrome waits for a new one, the session going on as it was; Chrome on its own pipe is gone
+   * with it. Gone, the session ends with a plain note. */
   private watchDrop(thread: string, entry: Open): void {
-    if (!entry.box || !entry.browser.handle) return;
     const cdp = entry.session.cdp;
+    const redials = entry.box !== undefined && entry.browser.handle !== undefined;
     cdp.onClose(() => {
       if (this.lettingGo || this.sessions.get(thread) !== entry || entry.session.cdp !== cdp) return;
-      void this.redial(thread, entry);
+      if (redials) void this.redial(thread, entry);
+      else this.browserGone(thread, entry, "its Chrome exited");
     });
+  }
+
+  /**
+   * The session's Chrome is gone for good: it exited, or no connection to it came back. The hub hears so (`browser_gone`)
+   * after what was reported before, so its screen ends there now: a takeover card turns Ended rather than offering a
+   * Take over of a page nothing answers. The session ends here with a plain note its agent is told.
+   */
+  private browserGone(thread: string, entry: Open, why: string): void {
+    if (this.lettingGo || this.sessions.get(thread) !== entry) return;
+    if (this.starting.has(thread)) return void this.goneAsStarting.set(thread, why);
+    const { session } = entry;
+    session.stepAt("browser_gone", { why }, false, undefined, 0);
+    this.inOrder(async () => this.host.gone?.(session.id)).catch(() => {});
+    void this.end(thread, entry.box && !entry.here ? goneNote(why) : heldGoneNote(why)).catch(() => {});
   }
 
   private async redial(thread: string, entry: Open): Promise<void> {
@@ -589,9 +613,7 @@ export class BrowserBroker {
     } catch (e) {
       why = (e as Error).message;
     }
-    if (this.lettingGo || this.sessions.get(thread) !== entry) return;
-    entry.session.stepAt("browser_gone", { why }, false, undefined, 0);
-    await this.end(thread, entry.here ? heldGoneNote(why) : goneNote(why)).catch(() => {});
+    this.browserGone(thread, entry, why);
   }
 
   /** The agent's `session_end`, or the end of a session under it: closes the browser and reports the session ended.

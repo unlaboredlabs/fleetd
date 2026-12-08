@@ -130,6 +130,8 @@ function childTransport(child: Subprocess<"pipe", "pipe", "pipe">): Transport {
 export class Browser {
   /** The project's profile it runs on, held until it is gone. */
   lease: KeptLease | undefined;
+  /** Settles once its Chrome exited, however it went. */
+  readonly exited: Promise<unknown>;
 
   constructor(
     readonly child: Subprocess<"pipe", "pipe", "pipe">,
@@ -137,7 +139,9 @@ export class Browser {
     readonly cdp: Cdp,
     /** A fresh profile, deleted with the browser; a kept one stays, pruned. */
     readonly throwaway = true,
-  ) {}
+  ) {
+    this.exited = child.exited;
+  }
 
   /** Whether it still runs. */
   alive(): boolean {
