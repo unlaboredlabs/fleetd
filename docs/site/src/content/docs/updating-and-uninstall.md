@@ -36,8 +36,12 @@ fleetd update --check
 fleetd update
 ```
 
-It replaces the CLI and restarts the workspace and fleetd on that machine. fleetd waits up to 2 minutes for its
-agents' current step; `--now` doesn't wait.
+It replaces the CLI (`~/.fleetd/bin/fleetd`, where the installer puts it, and the copy you ran) and restarts the
+workspace and fleetd where they run on that machine. fleetd waits up to 2 minutes for its agents' current step; `--now`
+doesn't wait. On a laptop that only uses the CLI, it replaces the CLI and restarts nothing.
+
+When another `fleetd` comes first on your PATH (an older copy in `/usr/local/bin`, say), `fleetd update` names it and
+prints the `ln -sf` line that makes it run the updated one.
 
 `fleetd status` and `fleetd doctor` tell you when the workspace and machines run different versions.
 
