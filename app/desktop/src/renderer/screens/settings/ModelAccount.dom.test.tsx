@@ -156,12 +156,12 @@ it("keeps a signed-in row's menu beside Try again when signing in again failed",
   expect(menuItems()).toEqual(["Sign in again", "Sign in on devbox", "Disconnect"]);
 });
 
-it("says a computer starts for a sign-in on a cloud workspace, beside a machine of the team's own too", async () => {
-  // The hub may send a sign-in asked of no machine to fleetd's computers: the row says what it waits for, and why.
+it("never says a computer starts for OpenAI's sign-in on a cloud workspace, whose server makes the link", async () => {
+  // Asked of no machine, the cloud's own server answers OpenAI's link in about a second, beside the team's machines too.
   answers.push(() => undefined);
   await render(true, [DEVBOX, RUNNER]);
 
   await click(button("Connect subscription"));
-  expect(dom.host.querySelector("[role='status']")?.textContent).toBe("Starting a computer for your sign-in…");
-  expect(dom.host.textContent).toContain(WHY_COMPUTER);
+  expect(dom.host.querySelector("[role='status']")?.textContent).toBe("Getting OpenAI's sign-in link…");
+  expect(dom.host.textContent).not.toContain(WHY_COMPUTER);
 });
