@@ -7,7 +7,8 @@
 // on the machine, with Copy, or for claude's login, Log in, which runs `claude auth login` on the machine through its
 // node. The person signs in on their own device and pastes the code the page shows; the token stays on the machine.
 // A machine whose checks all pass shows nothing about them. A machine just joined, which the hub hasn't checked yet,
-// is checked as its page opens. Then its role
+// is checked as its page opens. While Claude's usage limits pause its agents, a line says until when, with Resume
+// (PauseNotice.tsx). Then its role
 // (settings/MachineRoles.tsx), its screens and how many it hosts at once (settings/Screens.tsx), on a Mac its real
 // iPhone's switch and setup (settings/Phone.tsx), and its max agents
 // (settings/Agents.tsx), all read from machine_roles and the hub's slot state. Last, Remove (RemoveMachine.tsx): once
@@ -25,6 +26,7 @@ import { HubText } from "../projects/HubText";
 import { errorText, useHubCall, useLive } from "../settings/hub";
 import { revealNext } from "../settings/search";
 import { MachineCap } from "../settings/Agents";
+import { machinePause } from "../settings/claudeModel";
 import { MachineRole } from "../settings/MachineRoles";
 import { DangerButton, GroupNote, PageFrame, PageHead, PlaceMark, SettingsRow, SettingsSection } from "../settings/parts";
 import { AntigravityRow, SignInForm } from "../settings/GoogleSignIn";
@@ -33,6 +35,7 @@ import { MachinePhoneRows } from "../settings/Phone";
 import { MachineScreens } from "../settings/Screens";
 import { toHash } from "../shell/routes";
 import { fixPlace, MACHINE_WAIT_MS, needsOf, problemsOf, removeHint, REPAIR_LINE, repairOf, statusWords, type Problem } from "./machines";
+import { PauseNotice } from "./PauseNotice";
 import { RemoveMachine } from "./RemoveMachine";
 import { useServes } from "./role";
 import s from "../settings/settings.module.css";
@@ -59,6 +62,7 @@ export function MachinePage({ machineId }: { machineId: string }) {
   const checks = useToolQuery("doctor_list", allChecks, { enabled: useServes("doctor_list") });
   const roles = useToolQuery("machine_roles", noInput).data?.machines.find((m) => m.machineId === machineId);
   const hosts = useToolQuery("machine_hosts", noInput, { enabled: useServes("machine_hosts") }).data?.hosts;
+  const usage = useToolQuery("usage_status", noInput, { enabled: useServes("usage_status") }).data?.machines.find((m) => m.machineId === machineId);
   const layer = useDataLayer();
   const nowMs = useNow(true, 60_000);
   const [rerunning, setRerunning] = useState(false);
@@ -106,6 +110,7 @@ export function MachinePage({ machineId }: { machineId: string }) {
   );
   const problems = checks.data === undefined ? [] : problemsOf(checks.data.checks, machineId);
   const needs = machine === undefined ? undefined : needsOf(machine, checks.data?.checks, nowMs);
+  const paused = machine === undefined ? null : machinePause(usage, nowMs);
   return (
     <PageFrame.Provider value={frame}>
       <div className={s.scroll} data-screen="settings.hub.machine">
@@ -142,6 +147,8 @@ export function MachinePage({ machineId }: { machineId: string }) {
           </PageHead>
           {/* Repair's steps, in place: nothing shows until it is asked for, or while this page's run goes on. */}
           {repair === undefined ? null : <AddMachine open={repair} closed onClose={() => setRepair(undefined)} />}
+          {/* Its usage pause, only while it lasts, with the chat's Resume: no paused bot's chat is needed to lift it. */}
+          {paused === null ? null : <PauseNotice machineId={machineId} line={paused} />}
           {/* Only what is wrong: nothing while its checks pass, load, or wait for the hub. */}
           {machine === undefined ? null : checks.error ? (
             <SettingsSection>

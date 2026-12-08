@@ -61,6 +61,14 @@ const usage: UsageStatusOutput = {
       accounts: [{ account: { kind: "person", personId: bob.personId }, breaker: { state: "open", until: "2026-10-27T15:00:00.000Z", message: "Usage limit reached." }, parked: { leads: 0, tasks: 2 } }],
       lastEvents: [],
     },
+    {
+      machineId: "hosted",
+      login: "api_key",
+      breaker: { state: "closed" },
+      parked: { leads: 0, tasks: 0 },
+      accounts: [{ account: { kind: "hub" }, breaker: { state: "open", message: "Usage limit reached." }, parked: { leads: 1, tasks: 0 } }],
+      lastEvents: [],
+    },
   ],
 };
 
@@ -133,6 +141,8 @@ const render = async (accounts: ClaudeAccountsGetOutput, info: Partial<HubInfoOu
               ? people
               : tool === "usage_status"
                 ? usage
+                : tool === "usage_resume"
+                  ? { resumed: 1, status: usage.machines[1] }
                 : tool === "github_app_get"
                   ? {
                       app: { appId: 1, clientId: "Iv1.abc", createdAt: AT, htmlUrl: "https://github.com/apps/fleetd-devbox", name: "fleetd on devbox", slug: "fleetd-devbox", owner: "acme" },
@@ -281,4 +291,14 @@ it("shows a member who follows the link none of it, and reads nothing", async ()
   await render(withKey, { me: bob, admin: false });
   expect(host.querySelector("[data-screen='settings.hub.denied']")).not.toBeNull();
   expect(sent("claude_accounts_get")).toEqual([]);
+});
+
+it("puts Resume beside each usage pause it shows, lifting it on the machine that pause is on", async () => {
+  await render(withKey);
+  const key = section("Workspace API key");
+  expect(key.textContent).toContain("Paused on fleetd's computers: Usage limit reached.");
+  const resume = key.querySelector<HTMLButtonElement>("button[aria-label^='Resume']");
+  if (resume === null) throw new Error("no Resume beside the key's pause");
+  await click(resume);
+  expect(sent("usage_resume")).toEqual([{ machineId: "hosted" }]);
 });

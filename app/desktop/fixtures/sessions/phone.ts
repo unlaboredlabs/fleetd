@@ -70,5 +70,11 @@ export const phonePanel = (preview: Fixture): Fixture => {
     if (!isObject(out) || !Array.isArray(out["machines"])) return out;
     return { ...out, machines: out["machines"].map((m) => (isObject(m) && m["machineId"] === "mac" ? { ...m, phone } : m)) };
   });
+  // Its machine page: the Mac's own Claude login paused for its usage limit, with Resume beside the line.
+  f.answer("usage_status", undefined, {
+    machines: [
+      { machineId: "mac", login: "subscription", breaker: { state: "open", since: iso(3_600_000), until: iso(-5 * 3_600_000), class: "usage_limit", message: "Usage limit reached" }, parked: { leads: 0, tasks: 1 }, lastEvents: [] },
+    ],
+  });
   return f;
 };

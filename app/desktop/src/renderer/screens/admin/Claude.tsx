@@ -15,11 +15,12 @@ import { HubText } from "../projects/HubText";
 import { Button, Field, Input, SecretInput, Text } from "../../ui";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
 import { TailnetHint, useTailnet } from "../settings/Tailscale";
-import { CONSOLE_KEYS, KEY_PLACEHOLDER, pauseLine, runsOnLine, sealedLine } from "../settings/claudeModel";
+import { accountPauses, CONSOLE_KEYS, KEY_PLACEHOLDER, runsOnLine, sealedLine, type Pause } from "../settings/claudeModel";
 import { ConfirmRemove, Problem, TestButton, TestResult, useMachines, useSave, useTest, type Tried } from "../settings/claudeParts";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
 import { GroupNote, SettingsRow, SettingsSection, SwitchRow } from "../settings/parts";
 import { toHash } from "../shell/routes";
+import { PauseNotice } from "./PauseNotice";
 import { usePeople } from "./usePeople";
 import s from "../settings/settings.module.css";
 
@@ -49,10 +50,10 @@ export function ClaudeAdmin({ me }: { me: Person | undefined }) {
 function Accounts({ data, usage, me }: { data: ClaudeAccountsGetOutput; usage: ReadonlyArray<UsageStatus>; me: Person | undefined }) {
   const nowMs = useNow(true, 60_000);
   const people = (data.people ?? []).map((p) => p.person);
-  const hubPause = pauseLine({ kind: "hub" }, usage, nowMs);
+  const hubPauses = accountPauses({ kind: "hub" }, usage, nowMs);
   return (
     <>
-      <HubKey api={data.hubApi} pause={hubPause}>
+      <HubKey api={data.hubApi} pauses={hubPauses}>
         <Owner data={data} usage={usage} me={me} nowMs={nowMs} runsOn={runsOnLine(data.leadsRunOn, people, me?.personId)} />
       </HubKey>
       <Members on={data.settings.membersUseHubApi} hubApi={data.hubApi !== undefined} />
@@ -60,7 +61,7 @@ function Accounts({ data, usage, me }: { data: ClaudeAccountsGetOutput; usage: R
   );
 }
 
-function HubKey({ api, pause, children }: { api: ClaudeHubApi | undefined; pause: string | null; children: ReactNode }) {
+function HubKey({ api, pauses, children }: { api: ClaudeHubApi | undefined; pauses: ReadonlyArray<Pause>; children: ReactNode }) {
   const team = useHub().cloud === true;
   const machines = useMachines();
   const save = useSave();
@@ -132,11 +133,9 @@ function HubKey({ api, pause, children }: { api: ClaudeHubApi | undefined; pause
         <>
           <TestResult tried={tried ?? (api.lastTest === undefined ? undefined : { test: api.lastTest })} nowMs={nowMs} />
           {open || api.endpoint === undefined ? null : <TailnetHint endpoint={api.endpoint} tailnet={tailnet} />}
-          {pause === null ? null : (
-            <Text size="sm" tone="warning">
-              <HubText>{pause}</HubText>
-            </Text>
-          )}
+          {pauses.map((p) => (
+            <PauseNotice key={p.machineId} machineId={p.machineId} line={p.line} />
+          ))}
         </>
       )}
       {open ? (
@@ -263,7 +262,7 @@ function Owner({ data, usage, me, nowMs, runsOn }: { data: ClaudeAccountsGetOutp
   const line = `The workspace owner's subscription (${you ? "yours" : `${owner.name}'s`}) ${sub === undefined ? "isn't connected." : `is connected. ${sealedLine(sub.sealedOn)}`}`;
   // Their pause is on their row below; said here too only while leads run on it.
   const leadsOnIt = data.leadsRunOn.kind === "account" && data.leadsRunOn.account.kind === "person" && data.leadsRunOn.account.personId === owner.personId;
-  const pause = theirs === undefined || !leadsOnIt ? null : pauseLine({ kind: "person", personId: owner.personId }, usage, nowMs);
+  const pauses = theirs === undefined || !leadsOnIt ? [] : accountPauses({ kind: "person", personId: owner.personId }, usage, nowMs);
   return (
     <div className={s.stack}>
       {lead}
@@ -272,11 +271,9 @@ function Owner({ data, usage, me, nowMs, runsOn }: { data: ClaudeAccountsGetOutp
         {line}
       </Text>
       {sub?.lastTest === undefined ? null : <TestResult tried={{ test: sub.lastTest }} nowMs={nowMs} />}
-      {pause === null ? null : (
-        <Text size="sm" tone="warning">
-          <HubText>{pause}</HubText>
-        </Text>
-      )}
+      {pauses.map((p) => (
+        <PauseNotice key={p.machineId} machineId={p.machineId} line={p.line} />
+      ))}
       {you ? (
         <span>
           <Button size="sm" onClick={() => (window.location.hash = toHash({ id: "settings", tab: "accounts" }))}>
