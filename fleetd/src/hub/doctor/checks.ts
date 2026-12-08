@@ -634,7 +634,7 @@ export function usageBreaker(machineId: string, breaker: UsageBreaker): DoctorCh
     "warn",
     breaker.message ?? `Agents on ${machineId} are paused because its Claude login hit a usage limit.`,
     manual(
-      `${wait}, or once the login has capacity press Resume in the app, or run fleetd usage resume ${machineId}`,
+      `${wait}, or once the login has capacity press Resume at the end of the "Blocked: …" line above the message box in the chat of a bot paused on ${machineId}`,
     ),
   );
 }
