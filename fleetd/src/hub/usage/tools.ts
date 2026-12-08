@@ -21,7 +21,7 @@ export function register(tools: Registry): void {
     const next =
       open.length === 0
         ? "No login is paused."
-        : `Paused: ${open.join(", ")}. It lifts at the reset, or press Resume in the app (or run fleetd usage resume <machine>) once the login has capacity.`;
+        : `Paused: ${open.join(", ")}. It lifts at the reset; once the login has capacity, press Resume at the end of the "Blocked: …" line above the message box in a paused bot's chat.`;
     return { machines: statuses, next };
   });
 

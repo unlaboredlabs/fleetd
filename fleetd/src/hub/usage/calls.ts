@@ -40,7 +40,7 @@ async function resume(hub: Hub, caller: LeadCaller, machine: string | undefined)
     throw new ToolError(
       "invalid",
       `${whose} resumed ${m} at ${isoMs(at)}; the leads on a machine may once every ${LEAD_RESUME_EVERY_MS / 60_000} minutes between them.`,
-      `If the login is still limited, the agents parked again with its reset: wait for it. To go on sooner, ask the human to press Resume in the app (or run fleetd usage resume ${m}); you may again from ${isoMs(at + LEAD_RESUME_EVERY_MS)}.`,
+      `If the login is still limited, the agents parked again with its reset: wait for it. To go on sooner, ask the human to press Resume at the end of the "Blocked: …" line above the message box in the chat of a bot paused on ${m}; you may again from ${isoMs(at + LEAD_RESUME_EVERY_MS)}.`,
     );
   }
   const open = before.breaker.state === "open";
