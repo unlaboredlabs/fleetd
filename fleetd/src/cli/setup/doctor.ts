@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { ArgError, parse } from "../args.ts";
 import { type Failure, readSetup, resolveHome, writePrivate } from "../common.ts";
+import { localWorkspace } from "../login.ts";
 import { McpClient } from "../mcp_client.ts";
 import { databaseTrouble } from "../../hub/backup/index.ts";
 import { createKey, keyWorks, openHub } from "../store.ts";
@@ -46,6 +47,8 @@ export const connectAs = (home: string, client: string) => connectTo(home, undef
 
 /** The hub's MCP endpoint with the CLI's own key; `hub` overrides the address `fleetd init` saved. */
 export async function connectTo(home: string, hub: string | undefined, client: string): Promise<McpClient> {
+  // The CLI's key is minted in the home's database, which opening makes: where there is no workspace, none is made.
+  if (!localWorkspace(home)) throw { message: `${home} has no workspace set up`, fix: noSetupFix(home) } satisfies Failure;
   let key: string;
   try {
     key = cliKey(home);

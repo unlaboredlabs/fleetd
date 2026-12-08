@@ -6,7 +6,8 @@ import { readLine } from "./tty.ts";
 import { ArgError, parse } from "./args.ts";
 import { isLiveHubHome, liveHubRefusal, resolveHome } from "./common.ts";
 import { type CliResult, err, ok } from "./result.ts";
-import { openHub } from "./store.ts";
+import { noWorkspaceHere, openHub } from "./store.ts";
+import { localWorkspace } from "./login.ts";
 import { VAULT_USAGE } from "./usages.ts";
 import { checkOpens, rewrap } from "../hub/vault/crypto.ts";
 import { keyDir, keyFromRecoveryCode, type KeyMode, recoveryCode, VaultKeyError, VaultKeys } from "../hub/vault/keys.ts";
@@ -75,6 +76,7 @@ export async function vaultCommand(argv: string[]): Promise<CliResult> {
   const home = resolveHome(args.str("home"));
   // Each of these writes the vault's key or its row, or shows what opens it.
   if (isLiveHubHome(home)) return fail(1, liveHubRefusal("The vault's key"));
+  if (!localWorkspace(home)) return fail(1, noWorkspaceHere(home));
   try {
     switch (command) {
       case "key": {

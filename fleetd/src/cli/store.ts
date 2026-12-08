@@ -10,6 +10,7 @@ import { HOSTED_ID, hostedIdRefused } from "../hub/hosted_gone/index.ts";
 import { AuditLog } from "../hub/audit/store.ts";
 import { HubDb } from "../hub/store/db.ts";
 import { isLiveHubHome, refuseLiveHubWrite } from "./common.ts";
+import { localWorkspace } from "./login.ts";
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 const KEY_PREFIX = "fld_";
@@ -51,6 +52,19 @@ export function openHub(home: string): HubDb {
   } catch (error) {
     throw new Error(databaseTrouble(error, join(home, "hub.sqlite")) ?? (error as Error).message);
   }
+}
+
+/** What a command that works on this machine's own workspace says where there is none. */
+export const noWorkspaceHere = (home: string) => `no workspace in ${home}; run this on the workspace's machine`;
+
+/**
+ * {@link openHub} where this machine holds a workspace; throws {@link noWorkspaceHere} where it doesn't. Opening the
+ * database makes one, and only `fleetd init` sets a workspace up: a command run on a computer with only the CLI leaves
+ * nothing behind, so later commands still say "Run `fleetd login` first."
+ */
+export function openWorkspace(home: string): HubDb {
+  if (!localWorkspace(home)) throw new Error(noWorkspaceHere(home));
+  return openHub(home);
 }
 
 /** Refuses `what`, a write to the live hub's database, inside an agent's session, with the line naming what works. */

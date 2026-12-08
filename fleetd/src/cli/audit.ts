@@ -7,7 +7,7 @@ import { AuditLog } from "../hub/audit/store.ts";
 import { ArgError, parse, type Parsed } from "./args.ts";
 import { resolveHome } from "./common.ts";
 import { type CliResult, err, ok } from "./result.ts";
-import { listPeople, openHub } from "./store.ts";
+import { listPeople, openHub, openWorkspace } from "./store.ts";
 import { AUDIT_USAGE } from "./usages.ts";
 export { AUDIT_USAGE };
 
@@ -85,7 +85,7 @@ export function auditCommand(argv: string[], home?: string, now = Date.now()): C
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) return usage("--limit is a whole number above 0");
   let db: Db;
   try {
-    db = openHub(resolveHome(home));
+    db = openWorkspace(resolveHome(home));
   } catch (error) {
     return fail((error as Error).message);
   }

@@ -72,12 +72,13 @@ export const PEOPLE_USAGE = `  invite --name <name> [--role <member|admin|owner>
   invite revoke <inviteId>
              cancels an invite nobody has used yet; a person it added who never joined is removed
              with it
-  people
+  people [--workspace <url> --key-file <path>]
              the workspace's people, with their role and devices
-  people role <personId> <owner|admin|member>
-  people remove <personId>
+  people role <personId> <owner|admin|member> [--workspace <url> --key-file <path>]
+  people remove <personId> [--workspace <url> --key-file <path>]
              signs out all their devices; to sign out one device: fleetd workspace key revoke
-             <keyId>. The workspace always keeps an owner
+             <keyId>. The workspace always keeps an owner. After fleetd login, or on the
+             workspace's machine, people needs no --workspace or --key-file
 `;
 
 export const AUDIT_USAGE = `  audit [--person <name|personId>] [--bot <name>] [--kind <kind|group>] [--since <7d|date>]

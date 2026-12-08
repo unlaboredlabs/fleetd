@@ -1,10 +1,12 @@
-// `fleetd invite` and `fleetd people`: the hub's people, from the hub machine. Like
-// `hub key`, they open the hub home's database directly, so the hub need not be running.
+// `fleetd invite` and `fleetd people`: the hub's people. On the hub machine, like `hub key`, they open the hub home's
+// database directly, so the hub need not be running. `fleetd people` also works from any computer, through the
+// workspace `--workspace` and `--key-file` name or this computer's `fleetd login`, as the other workspace commands do.
 import { appWords } from "../hub/app_builds/tools.ts";
 import type { AppBuild } from "../shared/contracts.ts";
 import { systemClock } from "../shared/clock.ts";
 import { ArgError, parse, type Parsed } from "./args.ts";
 import { resolveHome } from "./common.ts";
+import { localWorkspace, signedInKey } from "./login.ts";
 import { deepLink, localHubUrls, loopbackOnlyFix, phoneUrl } from "./pair.ts";
 import { type CliResult, err, ok } from "./result.ts";
 import {
@@ -19,12 +21,14 @@ import {
   listPeople,
   openHub,
   openInvites,
+  openWorkspace,
   owners,
   removePerson,
   revokeInvite,
   setPersonRole,
   writable,
 } from "./store.ts";
+import { hubFlags } from "./status.ts";
 import { PEOPLE_USAGE } from "./usages.ts";
 export { PEOPLE_USAGE };
 
@@ -36,7 +40,7 @@ const parseHubRole = (t: string): HubRole | undefined => (t === "owner" || t ===
 /** The hub's database with its owner made, for `home`. Throws the message. */
 function open(home?: string): { db: Db; home: string } {
   const dir = resolveHome(home);
-  const db = openHub(dir);
+  const db = openWorkspace(dir);
   ensureOwner(db);
   return { db, home: dir };
 }
@@ -122,18 +126,79 @@ function revoke(db: Db, id: string): string {
   return `Revoked the invite for ${invite.person.name}.\n`;
 }
 
+/**
+ * `fleetd people`, on the workspace `--workspace` and `--key-file` name, else this computer's `fleetd login`, else the
+ * one on this machine (`home` picks it over the sign-in), as Hub.connect picks for the other workspace commands. With
+ * none of them it says "Run `fleetd login` first." and makes nothing.
+ */
 export function peopleCommand(argv: string[], home?: string): CliResult | Promise<CliResult> {
-  const v = parsed(argv, {});
+  const v = parsed(argv, { workspace: "str", "key-file": "str" });
   if (!(v instanceof Object && "positionals" in v)) return v;
-  const p = v.positionals;
-  if (p.length === 0) return withHub(home, (o) => listAll(o.db));
-  if (p.length === 3 && p[0] === "role") {
-    const role = parseHubRole(p[2]!);
-    if (role === undefined) return usage("the role must be owner, admin or member");
-    return withHub(home, (o) => setRole(o.db, p[1]!, role));
+  let hub: [string, string] | undefined;
+  try {
+    hub = hubFlags(v);
+  } catch (error) {
+    return usage((error as Error).message);
   }
-  if (p.length === 2 && p[0] === "remove") return remove(home, p[1]!);
-  return usage("expected people, people role <personId> <role> or people remove <personId>");
+  const p = v.positionals;
+  let role: HubRole | undefined;
+  if (p.length === 3 && p[0] === "role") {
+    role = parseHubRole(p[2]!);
+    if (role === undefined) return usage("the role must be owner, admin or member");
+  } else if (!(p.length === 0 || (p.length === 2 && p[0] === "remove"))) {
+    return usage("expected people, people role <personId> <role> or people remove <personId>");
+  }
+  const remote = hub !== undefined || (home === undefined && signedInKey() !== undefined);
+  if (remote || !localWorkspace(resolveHome(home))) return onWorkspace(hub, home, p, role);
+  if (p.length === 0) return withHub(home, (o) => listAll(o.db));
+  if (role !== undefined) return withHub(home, (o) => setRole(o.db, p[1]!, role));
+  return remove(home, p[1]!);
+}
+
+/** `fleetd people` through the workspace's tools, as a person's device (people_list, person_set, person_remove). */
+async function onWorkspace(flags: [string, string] | undefined, home: string | undefined, p: string[], role: HubRole | undefined): Promise<CliResult> {
+  const { Exit, Hub } = await import("./time.ts");
+  try {
+    // With no sign-in and no workspace here, this says "Run `fleetd login` first." (Exit 4).
+    const hub = await Hub.connect(flags, home, "people");
+    if (p.length === 0) return ok(listed(await hub.call("people_list", {})));
+    let id: string;
+    try {
+      id = personId(p[1]!);
+    } catch (error) {
+      return fail((error as Error).message);
+    }
+    if (role !== undefined) {
+      const out = await hub.call("person_set", { personId: id, role });
+      return ok(`${out?.person?.name ?? id} is now ${role}.\n`);
+    }
+    const out = await hub.call("person_remove", { personId: id });
+    const revoked = typeof out?.revoked === "number" ? out.revoked : 0;
+    return ok(`Removed ${out?.person?.name ?? id}; signed out ${revoked} device(s). What waited on them waits on the workspace's owner now.\n`);
+  } catch (error) {
+    if (error instanceof Exit) return err(error.code, "");
+    throw error;
+  }
+}
+
+/** people_list as `listAll` writes the database's: a member sees their own devices only, so only theirs are listed. */
+export function listed(out: any): string {
+  const people: any[] = Array.isArray(out?.people) ? out.people : [];
+  const devices: any[] = Array.isArray(out?.devices) ? out.devices : [];
+  const me = typeof out?.me === "string" ? out.me : undefined;
+  const seesAll = people.some((person) => person?.personId === me && (person.role === "owner" || person.role === "admin"));
+  let text = "";
+  for (const person of people) {
+    text += `${person.personId}  ${person.name}  ${person.role}\n`;
+    if (!seesAll && person.personId !== me) continue;
+    const theirs = devices.filter((k) => k?.person?.personId === person.personId);
+    if (theirs.length === 0) text += "    no devices yet\n";
+    for (const k of theirs) {
+      text += `    ${k.keyId}  ${k.name}  last used ${k.lastUsedAt ?? "never"}\n`;
+      if (k.app !== undefined) text += `      app ${appWords(k.app as AppBuild)}${typeof k.app.reportedAt === "string" ? `, said ${k.app.reportedAt}` : ""}\n`;
+    }
+  }
+  return text;
 }
 
 function listAll(db: Db): string {

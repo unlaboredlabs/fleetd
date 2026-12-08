@@ -56,7 +56,7 @@ In **Settings › Workspace › People**, each person's row has their role, devi
 
 Removing someone signs out every device of theirs at once. What they did keeps their name, and their bots stay.
 
-From a terminal:
+From a terminal on the workspace machine, or on any computer after `fleetd login`:
 
 ```sh
 fleetd people                              # list

@@ -9,6 +9,7 @@ import { VERSION } from "../shared/version.ts";
 import { ArgError, parse } from "./args.ts";
 import { homeDir, isMachineId, mkdirPrivate, readSetup, resolveHome, writePrivate } from "./common.ts";
 import { type CliResult, err, ok } from "./result.ts";
+import { localWorkspace } from "./login.ts";
 import { DEFAULT_LISTEN, parseListen, runningListen } from "./setup/shared.ts";
 import { relocated } from "../shared/home.ts";
 import {
@@ -16,7 +17,9 @@ import {
   createPairCode,
   ENROLL_CODE_ID_LEN,
   openEnrollTokens,
+  noWorkspaceHere,
   openHub,
+  openWorkspace,
   revokeEnrollToken,
 } from "./store.ts";
 import { terminalQr } from "./qr.ts";
@@ -209,6 +212,8 @@ export async function pairCommand(argv: string[]): Promise<CliResult> {
       return err(1, `fleetd: ${(error as Error).message}\n`);
     }
   };
+  // Each makes or reads codes in this machine's workspace: none here, none is made for them.
+  if (!localWorkspace(resolveHome())) return err(1, `fleetd: ${noWorkspaceHere(resolveHome())}\n`);
   if (v.has("worker-codes") || v.has("worker-revoke")) {
     if (v.keys().length > 1) return usage("--worker-codes and --worker-revoke take no other option");
     const id = v.str("worker-revoke");
@@ -248,7 +253,7 @@ const MAC_ID_LEN = ENROLL_CODE_ID_LEN;
 const MAC_CODE_TTL_MS = 10 * 60_000;
 
 export function workerCodes(home: string | undefined): string {
-  const db = openHub(resolveHome(home));
+  const db = openWorkspace(resolveHome(home));
   try {
     const codes = openEnrollTokens(db);
     const mac = db.conn
@@ -276,7 +281,7 @@ export function revokeWorkerCode(home: string | undefined, id: string): string {
   if (id.length !== ENROLL_CODE_ID_LEN || !/^[0-9a-f]+$/.test(id)) {
     throw new Error(`'${id}' is not a worker code id (${ENROLL_CODE_ID_LEN} hex digits); \`fleetd pair --worker-codes\` lists them`);
   }
-  const db = openHub(resolveHome(home));
+  const db = openWorkspace(resolveHome(home));
   try {
     const machine = revokeEnrollToken(db, id);
     if (machine !== undefined) return `Revoked worker code ${id} for ${machine}: a machine that tries it is refused.\n`;
