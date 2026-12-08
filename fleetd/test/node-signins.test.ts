@@ -6,6 +6,7 @@
 // (shared/signins.ts's merge), sealed both ways.
 import { afterEach, expect, test } from "bun:test";
 import { chrome, driver, forms, rig, type Rig, type SigninsWorkspace, signinsWorkspace, uploaded, wireSignins } from "./browser_rig.ts";
+import { SessionSignins, siteOf, startWords } from "../src/node/browser/signins.ts";
 import { noSharedPlaywright } from "./helpers.ts";
 
 noSharedPlaywright();
@@ -45,7 +46,8 @@ function site(name = "session") {
   return `http://127.0.0.1:${server.port}`;
 }
 
-/** Opens a session for `thread`, visits `url`, waits for `title`; the driver, its page and the session's id. */
+/** Opens a session for `thread`, visits `url`, waits for `title`; the driver, its page, the session's id and what its
+ * start said of the bot's sign-ins. */
 async function visit(r: Rig, thread: string, url: string, title: string) {
   const started = await r.call("session_start", { purpose: "a visit" }, thread);
   if (started.error) throw new Error(started.error.message);
@@ -54,7 +56,14 @@ async function visit(r: Rig, thread: string, url: string, title: string) {
   const page = await d.page();
   await d.ok("Page.navigate", { url }, page);
   await d.until(page, "document.title", title);
-  return { d, page, sessionId: String(started.result!.sessionId) };
+  return { d, page, sessionId: String(started.result!.sessionId), said: String(started.result!.signins) };
+}
+
+/** Ends `thread`'s session: what its end said of the bot's sign-ins. */
+async function end(r: Rig, thread: string): Promise<string> {
+  const ended = await r.call("session_end", {}, thread);
+  if (ended.error) throw new Error(ended.error.message);
+  return String(ended.result!.signins);
 }
 
 async function machine(ws: SigninsWorkspace) {
@@ -71,10 +80,12 @@ test.skipIf(!chrome)("a bot signs in once, and its next session, on this machine
   const b = await machine(ws);
   expect(a.broker.boxKey().publicKey()).not.toBe(b.broker.boxKey().publicKey());
 
-  // The bot's lead signs in on machine A, and ends its session.
+  // The bot's lead signs in on machine A, and ends its session. Its start said the bot had none to bring; its end,
+  // that this one is saved.
   const first = await visit(a, "t-lead", `${url}/login`, "Signed in");
+  expect(first.said).toBe("Your bot has no saved sign-ins yet: a site you sign in to now opens signed in in its next sessions.");
   await first.d.until(first.page, "localStorage.getItem('token')", TOKEN);
-  expect((await a.call("session_end", {}, "t-lead")).error).toBeUndefined();
+  expect(await end(a, "t-lead")).toBe("Its sign-ins are saved: your bot's next sessions open signed in to them.");
   expect(ws.state.puts).toBe(1);
   expect(ws.state.set?.cookies.map((c) => [c.name, c.value, c.httpOnly])).toEqual([["session", COOKIE, true]]);
   expect(ws.state.set?.origins).toEqual([{ origin: url, items: [["token", TOKEN]], at: expect.any(Number) }]);
@@ -82,9 +93,10 @@ test.skipIf(!chrome)("a bot signs in once, and its next session, on this machine
   // On main before this, the next session was signed out. Now an agent of the bot on machine B is signed in, with
   // the site's storage too.
   const second = await visit(b, "t-worker", url, "Welcome back ada");
+  expect(second.said).toStartWith("It has your bot's saved sign-ins for 1 site: a site it signed in to before opens signed in");
   await second.d.until(second.page, "localStorage.getItem('token')", TOKEN);
-  // Nothing changed: its end saves nothing.
-  expect((await b.call("session_end", {}, "t-worker")).error).toBeUndefined();
+  // Nothing changed: its end saves nothing, and says so.
+  expect(await end(b, "t-worker")).toBe("Its sign-ins had nothing new to save.");
   expect(ws.state.puts).toBe(1);
   // And the lead's next session on machine A.
   await visit(a, "t-lead", url, "Welcome back ada");
@@ -129,3 +141,53 @@ test.skipIf(!chrome)("an agent's browser has the bot's sign-ins, and never reads
   for (const form of forms(COOKIE)) expect(JSON.stringify(d.got)).not.toContain(form);
   await b.call("session_end", {}, "t-worker");
 }, 60_000);
+
+test.skipIf(!chrome)("a session's end whose save loses its answer to a dropped link saves it again, and the next session is signed in", async () => {
+  const ws = signinsWorkspace();
+  const url = site();
+  const a = await machine(ws);
+  await visit(a, "t-lead", `${url}/login`, "Signed in");
+  // The link drops under the end's save. On main before this, that save was given up and the sign-in was lost with
+  // the browser, saying nothing: the next session opened signed out.
+  ws.state.drops = 1;
+  expect(await end(a, "t-lead")).toBe("Its sign-ins are saved: your bot's next sessions open signed in to them.");
+  expect(ws.state.drops).toBe(0);
+  expect(ws.state.puts).toBe(1);
+  const next = await visit(a, "t-lead", url, "Welcome back ada");
+  expect(next.said).toStartWith("It has your bot's saved sign-ins for 1 site");
+  await end(a, "t-lead");
+}, 60_000);
+
+test.skipIf(!chrome)("with the vault locked, a session says it starts without the bot's sign-ins and that its end didn't save them", async () => {
+  const ws = signinsWorkspace();
+  const url = site();
+  const a = await machine(ws);
+  await visit(a, "t-lead", `${url}/login`, "Signed in");
+  await end(a, "t-lead");
+  ws.state.locked = true;
+  // Signed out, and told why: never that it has the bot's sign-ins, nor that the bot has none.
+  const locked = await visit(a, "t-lead", `${url}/login?as=bob`, "Signed in");
+  expect(locked.said).toStartWith("It starts without your bot's saved sign-ins: the workspace's vault is locked");
+  expect(await end(a, "t-lead")).toStartWith("Its sign-ins were not saved: the workspace's vault is locked");
+  expect(ws.state.puts).toBe(1);
+  // Unlocked, the bot's sign-in from before is there, not lost.
+  ws.state.locked = false;
+  await visit(a, "t-lead", url, "Welcome back ada");
+  await end(a, "t-lead");
+}, 60_000);
+
+test("a set that doesn't open with this machine's key starts the session without it, saying so, never as a bot with none", async () => {
+  const fetched = await SessionSignins.fetch(async () => ({ sealTo: Buffer.alloc(32, 1).toString("base64"), epoch: 0, sealed: "AAAA" }), () => null);
+  expect(fetched?.held).toBe("they didn't open with this machine's key");
+  const said = startWords({ cookies: 0, of: 0, sites: 0 }, fetched, undefined);
+  expect(said.words).toBe("It starts without your bot's saved sign-ins: they didn't open with this machine's key, so a site it signed in to before asks again.");
+  expect(said.log).toEqual({ loaded: false, why: "they didn't open with this machine's key" });
+  // A site is what a person names one: Google's hosts are one.
+  expect(["accounts.google.com", ".google.com", "mail.google.com", "127.0.0.1", ".github.com"].map(siteOf)).toEqual([
+    "google.com",
+    "google.com",
+    "google.com",
+    "127.0.0.1",
+    "github.com",
+  ]);
+});

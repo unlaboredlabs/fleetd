@@ -247,7 +247,9 @@ export class Fills {
     if (kind === undefined || kind !== "env") {
       for (const row of v.usable()) {
         if (kind !== undefined && row.kind !== kind) continue;
-        if (site !== undefined && row.kind === "login" && !onAny(site, row.meta.sites)) continue;
+        // A login for the site, for a site it is under (a site's login on its parent domain), or on a site under it:
+        // `google.com` finds the login kept for accounts.google.com.
+        if (site !== undefined && row.kind === "login" && !onAny(site, row.meta.sites) && !(row.meta.sites ?? []).some((s) => onSite(s, site))) continue;
         if (site !== undefined && row.kind !== "login") continue;
         items.push({
           itemId: row.itemId,
