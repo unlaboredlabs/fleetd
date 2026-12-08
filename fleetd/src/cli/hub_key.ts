@@ -6,7 +6,7 @@ import type { Grant, Role } from "../shared/contracts.ts";
 import { ArgError, parse } from "./args.ts";
 import { type CliResult, err, ok } from "./result.ts";
 import { isLiveHubHome, isMachineId, liveHubRefusal, newPrivateFile, resolveHome } from "./common.ts";
-import { createKey, type KeyInfo, listKeys, openHub, releaseClaims, revokeKey } from "./store.ts";
+import { createKey, type KeyInfo, listKeys, openHub, openWorkspace, releaseClaims, revokeKey } from "./store.ts";
 import { WORKSPACE_KEY_USAGE } from "./usages.ts";
 export { WORKSPACE_KEY_USAGE };
 
@@ -44,7 +44,7 @@ export function parseGrant(role: string | undefined, machines: string | undefine
 function withHub(home: string | undefined, use: (db: ReturnType<typeof openHub>) => CliResult): CliResult {
   let db;
   try {
-    db = openHub(resolveHome(home));
+    db = openWorkspace(resolveHome(home));
   } catch (error) {
     return fail(1, (error as Error).message);
   }

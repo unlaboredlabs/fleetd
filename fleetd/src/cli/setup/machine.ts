@@ -30,7 +30,7 @@ import {
 } from "../common.ts";
 import { workerReachNote } from "../pair.ts";
 import { localHostName, machineIdFromHost, machineSetCommand } from "../project.ts";
-import { createEnrollToken, openHub } from "../store.ts";
+import { createEnrollToken, openHub, openWorkspace } from "../store.ts";
 import { machineUsage } from "../usages.ts";
 import {
   type Facts,
@@ -922,7 +922,7 @@ async function removeCommand(argv: string[]): Promise<number> {
   if (isLiveHubHome(home)) return fail(liveHubRefusal("machine remove"));
   let db: HubDb;
   try {
-    db = openHub(home);
+    db = openWorkspace(home);
   } catch (error) {
     return fail((error as Error).message);
   }

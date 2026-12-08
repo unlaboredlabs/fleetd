@@ -3,7 +3,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { tempHome } from "../helpers.ts";
+import { seedHubDb, tempHome } from "../helpers.ts";
 import { BIN, cleanEnv, freePort, run, script } from "./kit.ts";
 
 setDefaultTimeout(60_000);
@@ -34,9 +34,16 @@ function machine() {
 test.skipIf(!BIN)("FLEETD_HOME moves every default", async () => {
   const m = machine();
   const fleet = join(m.root, "third");
+  // With no workspace in the moved home, pair refuses there and makes none, writing nothing anywhere.
+  const refused = await m.fleetd(["pair"], fleet);
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toContain(`no workspace in ${join(fleet, "hub")}`);
+  expect(existsSync(fleet)).toBe(false);
+  m.untouched();
+  // A workspace's database in the moved home (one started by hand, no setup.json): pair finds it there.
+  seedHubDb(join(fleet, "hub"));
   const pair = await m.fleetd(["pair"], fleet);
   expect(pair.code, pair.stderr).toBe(0);
-  expect(existsSync(join(fleet, "hub/hub.sqlite"))).toBe(true);
   expect(existsSync(join(fleet, "app-pair.json"))).toBe(true);
 
   const status = await m.fleetd(["status"], fleet);

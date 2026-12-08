@@ -10,7 +10,7 @@ import type { HubDb } from "../hub/store/db.ts";
 import { ArgError, parse } from "./args.ts";
 import { eprintln, isLiveHubHome, liveHubRefusal, println, readSetup, resolveHome } from "./common.ts";
 import { localHostName, machineIdFromHost } from "./project.ts";
-import { openHub, secret } from "./store.ts";
+import { openWorkspace, secret } from "./store.ts";
 import { GITHUB_APP_USAGE } from "./usages.ts";
 import { settingsPath } from "../shared/settings_path.ts";
 export { GITHUB_APP_USAGE };
@@ -34,7 +34,7 @@ export async function githubAppCommand(argv: string[]): Promise<number> {
   }
   let db: HubDb;
   try {
-    db = openHub(home);
+    db = openWorkspace(home);
   } catch (error) {
     eprintln(`fleetd: ${(error as Error).message}`);
     return 1;

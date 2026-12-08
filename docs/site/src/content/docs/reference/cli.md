@@ -197,13 +197,13 @@ fleetd invite revoke <inviteId>
 The workspace's people, with their role and devices.
 
 ```text
-fleetd people
+fleetd people [--workspace <url> --key-file <path>]
 ```
 
 ### fleetd people role {#people-role}
 
 ```text
-fleetd people role <personId> <owner|admin|member>
+fleetd people role <personId> <owner|admin|member> [--workspace <url> --key-file <path>]
 ```
 
 ### fleetd people remove {#people-remove}
@@ -211,7 +211,7 @@ fleetd people role <personId> <owner|admin|member>
 Signs out all their devices; to sign out one device.
 
 ```text
-fleetd people remove <personId>
+fleetd people remove <personId> [--workspace <url> --key-file <path>]
 ```
 
 ### fleetd audit {#audit}
