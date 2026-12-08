@@ -110,6 +110,65 @@ describe("state", () => {
   });
 });
 
+describe("a proxy's reset", () => {
+  // CLIProxyAPI's 429 when every credential for the model cools down, as claude shows it: the reset is the pool's
+  // earliest credential's, which a credential added or let go of makes moot.
+  const PROXY = ["rate_limit", "All credentials for model claude-opus-5-5 are cooling down (reset after 46h33m24s)"] as const;
+  const reset = 46 * HOUR;
+  const proxied = (seq: number, atMs: number, thread: string): HubEvent => {
+    const limit = classifyLimit({ errorClass: "rate_limit", resetAt: isoMs(reset), at: isoMs(atMs), model: "claude-opus-5-5", failureModel: "claude-opus-5-5" })!;
+    return { ...limited(seq, atMs, thread, PROXY), data: { error: { class: PROXY[0], message: PROXY[1] }, ...limitData(limit) } } as HubEvent;
+  };
+
+  test("is checked on the backoff, and a turn that gets through clears it long before the reset", () => {
+    const s = new UsageState();
+    s.apply(proxied(1, 0, "t1"), owner("write", "T1"), "hub");
+    s.apply(proxied(2, 60_000, "t2"), owner("lead"), "hub");
+    const [event, next] = s.trip("lab-a@hub", isoMs(60_000))!;
+    expect(next).toBe(isoMs(120_000));
+    expect((event.data as Record<string, unknown>).until).toBe(isoMs(reset));
+    expect(event.summary).toContain("it says it resets Fri 22:00 UTC; checking again shortly");
+    s.apply(appended(3, event), undefined, undefined);
+    expect(s.gate("lab-a@hub", 60_000)).toBe(
+      "usage: paused until Fri 22:00 UTC (rate limit on the workspace's API key on lab-a), checking again shortly",
+    );
+    const [due] = s.due(120_000);
+    expect([due?.check, due?.breakerCleared, due?.threads.length]).toEqual([true, false, 2]);
+    // The check's thread runs a whole turn (its start unparks it): the proxy serves again.
+    s.apply({ seq: 4, at: isoMs(130_000), type: "thread.started", machineId: "lab-a", threadId: "t2" } as HubEvent, undefined, "hub");
+    const done = { seq: 5, at: isoMs(140_000), type: "thread.completed", machineId: "lab-a", threadId: "t2" } as HubEvent;
+    const lifted = s.liftedBy(done, "hub")!;
+    expect([lifted.breakerCleared, lifted.threads.map((p) => p.thread.threadId)]).toEqual([true, ["t1"]]);
+  });
+
+  test("a login's own reset still waits for itself", () => {
+    const s = new UsageState();
+    s.apply(limited(1, 0, "t1", USAGE, reset), owner("write", "T1"), "hub");
+    s.apply(limited(2, 60_000, "t2", USAGE, reset), owner("write", "T2"), "hub");
+    const [event, next] = s.trip("lab-a@hub", isoMs(60_000))!;
+    expect(next).toBe(isoMs(reset));
+    s.apply(appended(3, event), undefined, undefined);
+    expect(s.recheckProxyResets(60_000)).toEqual([]);
+    expect(s.due(reset - 1)).toEqual([]);
+  });
+
+  test("one kept from before such resets were checked gets its first check now", () => {
+    const s = new UsageState();
+    s.apply(proxied(1, 0, "t1"), owner("write", "T1"), "hub");
+    s.apply(proxied(2, 60_000, "t2"), owner("lead"), "hub");
+    // The breaker as an older fleetd wrote it: the proxy's reset alone, no check.
+    const [event] = s.trip("lab-a@hub", isoMs(60_000))!;
+    const data = { ...(event.data as Record<string, unknown>) };
+    delete data.checkAt;
+    s.apply(appended(3, { ...event, data }), undefined, undefined);
+    expect(s.due(HOUR)).toEqual([]);
+    expect(s.recheckProxyResets(HOUR)).toEqual([isoMs(HOUR)]);
+    expect(s.recheckProxyResets(HOUR)).toEqual([]);
+    const [due] = s.due(HOUR);
+    expect([due?.check, due?.threads.length]).toEqual([true, 2]);
+  });
+});
+
 describe("the soft brake", () => {
   const agreed = (limits: LoginLimit[], braked: boolean, nowMs: number) => brake(limits, braked, nowMs, nowMs);
   const window = (kind: string, used: number | undefined, status: string, resetMs: number): LoginLimit => ({
@@ -278,6 +337,44 @@ describe("the service", () => {
     await settle();
     expect(again.gate("devbox")).toBe("usage: paused until Sun 23:40 UTC (usage limit on devbox's login)");
     await fake.advance(HOUR);
+    expect(fake.sent).toEqual(["r1", "w1"]);
+    expect(again.gate("devbox")).toBeUndefined();
+    stop.abort();
+  });
+
+  test("a start checks a proxy's reset an older hub left to wait for itself", async () => {
+    const { fake, u } = service();
+    const reset = T0 + 46 * HOUR;
+    fake.limited(T0, "w1", "rate_limit", reset, "claude-opus-5-5");
+    fake.limited(T0 + 500, "r1", "rate_limit", reset, "claude-opus-5-5");
+    await u.drain();
+    const breaker = fake.last("usage.breaker")!;
+    expect((breaker.data as Record<string, unknown>).checkAt).toBeDefined();
+    // The log as an older hub wrote it: the breaker with the proxy's reset alone.
+    fake.events = fake.events.filter((e) => e.seq <= breaker.seq);
+    const data = { ...(breaker.data as Record<string, unknown>) };
+    delete data.checkAt;
+    fake.events[breaker.seq - 1] = { ...breaker, data } as HubEvent;
+    fake.clearSleepers();
+    fake.ms += HOUR;
+    const again = new Usage({
+      events: fake,
+      clock: { now: () => fake.ms },
+      sleep: (ms) => fake.sleep(ms),
+      ownerOf: (t) => OWNERS[t.threadId],
+      stillParked: () => true,
+      accountOf: () => undefined,
+      sendContinue: async (t) => void fake.sent.push(t.threadId),
+    });
+    const stop = new AbortController();
+    void again.serve(stop.signal);
+    await settle();
+    await fake.advance(0);
+    // One thread is tried, not the whole queue; it runs a whole turn, and the rest go on.
+    expect(fake.sent).toEqual(["r1"]);
+    fake.turn(fake.ms + 1000, "thread.started", "r1");
+    fake.turn(fake.ms + 2000, "thread.completed", "r1");
+    await again.drain();
     expect(fake.sent).toEqual(["r1", "w1"]);
     expect(again.gate("devbox")).toBeUndefined();
     stop.abort();
