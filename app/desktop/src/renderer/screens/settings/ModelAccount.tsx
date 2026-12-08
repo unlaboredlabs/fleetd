@@ -83,8 +83,9 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   const connect = `Connect your ${p.title} to start orders`;
   // Each start remembers its machine, so Try again asks the same one.
   const [asked, setAsked] = useState<string | undefined>(undefined);
-  // A computer starts for the sign-in on fleetd's computers: asked of them, or the only place this workspace runs agents.
-  const computer = asked !== undefined ? asked === RUNNER_ID || machines[asked]?.runner === true : team && noMachine;
+  // A computer starts for the sign-in on fleetd's computers: asked of them, or, asked of no machine, on a cloud workspace,
+  // whose hub may send it there even beside the team's own machines.
+  const computer = asked !== undefined ? asked === RUNNER_ID || machines[asked]?.runner === true : team;
   const wait = useSignInWait(sign.step === "starting", p.company, computer);
   const start = (machineId?: string) => {
     setCode("");
@@ -115,6 +116,24 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   const plan = sub?.plan === undefined ? null : `Signed in on ${sub.plan}.`;
   const hint = [HINT, !offer && data.hubApi !== undefined ? `The workspace's API key is kept for leads and unrequested work.` : null, plan, where].filter((x) => x !== null).join(" ");
   const line = (runsOn: ClaudeRunsOn): string => (runsOn.kind === "machine_login" && !noMachine ? p.machineLogin : runsOnLine(runsOn, [me.person], me.person.personId, noMachine));
+  // A signed-in row's actions: at rest, and beside Try again after a sign-in failed.
+  const menu =
+    sub === undefined ? null : (
+      <RowMenu
+        label={p.title}
+        items={[
+          { label: "Sign in again", onSelect: () => start() },
+          // Each machine agents run on: one without this sign-in gets it, and one whose sign-in was refused makes it again
+          // (Sign in again alone makes it on one machine). A cloud team's own computers too; fleetd's are Sign in again's.
+          ...(p.perMachine === true
+            ? Object.values(machines)
+                .filter((m) => m.agentsMac !== true && m.runner !== true)
+                .map((m) => ({ label: `Sign in on ${m.machineId}`, onSelect: () => start(m.machineId) }))
+            : []),
+          { label: "Disconnect", onSelect: () => setRemoving(true), danger: true },
+        ]}
+      />
+    );
   return (
     <SettingsRow
       reveal={reveal}
@@ -136,28 +155,19 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
       lineTone={sign.step === "failed" ? "danger" : none && sign.step !== "starting" ? "warning" : "quiet"}
       control={
         sign.step === "failed" ? (
-          <Button size="sm" onClick={() => start(sign.machineId)}>
-            Try again
-          </Button>
+          // Signed in already: the row's own menu stays beside Try again (Disconnect is never out of reach).
+          <>
+            <Button size="sm" onClick={() => start(sign.machineId)}>
+              Try again
+            </Button>
+            {menu}
+          </>
         ) : sign.step !== "idle" ? undefined : sub === undefined ? (
           <Button size="sm" onClick={() => start()}>
             Connect subscription
           </Button>
         ) : (
-          <RowMenu
-            label={p.title}
-            items={[
-              { label: "Sign in again", onSelect: () => start() },
-              // Each machine agents run on: one without this sign-in gets it, and one whose sign-in was refused makes it again
-              // (Sign in again alone makes it on one machine). A cloud team's own computers too; fleetd's are Sign in again's.
-              ...(p.perMachine === true
-                ? Object.values(machines)
-                    .filter((m) => m.agentsMac !== true && m.runner !== true)
-                    .map((m) => ({ label: `Sign in on ${m.machineId}`, onSelect: () => start(m.machineId) }))
-                : []),
-              { label: "Disconnect", onSelect: () => setRemoving(true), danger: true },
-            ]}
-          />
+          menu
         )
       }
       data={{ "data-row": `model-${provider}` }}

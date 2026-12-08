@@ -6,10 +6,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ModelAccountsGetOutput } from "../../../shared/contracts";
 import type { CallOutcome, HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
+import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
 import { UiProvider } from "../../ui";
 import { ModelAccountSettings } from "./ModelAccount";
 import { click, domRoot, settle } from "../dom.test-util";
+import { chooseFromRow, menuItems, openRowMenu } from "./rowMenu.testing";
+import { WHY_COMPUTER } from "../../../shared/signInWait";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -18,13 +20,25 @@ vi.hoisted(() => {
 
 const AT = "2026-12-08T10:00:00.000Z";
 const LINK = "https://auth.openai.com/oauth/authorize?client_id=devbox";
-const accounts: ModelAccountsGetOutput = {
+const notConnected: ModelAccountsGetOutput = {
   provider: "openai",
   settings: { membersUseHubApi: true },
   leadsRunOn: { kind: "account", account: { kind: "hub" } },
   me: { person: { personId: "p_cccccccc", name: "Bob Okafor" }, mayUseHubApi: false, runsOn: { kind: "machine_login" } },
 };
 
+/** Bob, signed in with ChatGPT Plus on devbox. */
+const connected: ModelAccountsGetOutput = {
+  ...notConnected,
+  me: {
+    person: { personId: "p_cccccccc", name: "Bob Okafor" },
+    mayUseHubApi: false,
+    subscription: { connectedAt: AT, plan: "ChatGPT Plus", sealedOn: [{ machineId: "devbox", fingerprint: "5d0c2e91" }] },
+    runsOn: { kind: "account", account: { kind: "person", personId: "p_cccccccc" } },
+  },
+};
+
+let accounts: ModelAccountsGetOutput;
 let signIns: unknown[];
 /** model_signin's answers, in turn; one left unresolved holds the row on its waiting words. */
 let answers: Array<(resolve: (o: CallOutcome) => void) => void>;
@@ -32,6 +46,7 @@ let answers: Array<(resolve: (o: CallOutcome) => void) => void>;
 beforeEach(() => {
   signIns = [];
   answers = [];
+  accounts = notConnected;
   vi.stubGlobal("fleetd", { platform: "linux", fixture: null });
 });
 afterEach(() => {
@@ -40,7 +55,22 @@ afterEach(() => {
 });
 const dom = domRoot();
 
-const render = async () => {
+/** The row on a fleetd cloud workspace, as the web app has it. */
+function OnCloud() {
+  const layer = useDataLayer();
+  return (
+    <HubScope hub={{ id: layer.hub, label: "acme", layer, cloud: true }}>
+      <ModelAccountSettings provider="openai" reveal="openai" />
+    </HubScope>
+  );
+}
+
+const DEVBOX = { machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online" as const, lastSeenAt: AT, tags: [] };
+/** fleetd's computers, as a cloud workspace's hub lists them. */
+const RUNNER = { ...DEVBOX, machineId: "hosted", name: "fleetd's computers", runner: true };
+
+/** `cloud`: on a fleetd cloud workspace, whose machines are `machines`. */
+const render = async (cloud = false, machines: unknown[] = [DEVBOX]) => {
   let listener: (frame: HubFrame) => void = () => undefined;
   const hub: HubApi = {
     call: (tool, input) => {
@@ -60,7 +90,7 @@ const render = async () => {
     dom.root.render(
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>
-          <ModelAccountSettings provider="openai" reveal="openai" />
+          {cloud ? <OnCloud /> : <ModelAccountSettings provider="openai" reveal="openai" />}
         </DataProvider>
       </UiProvider>,
     );
@@ -70,7 +100,7 @@ const render = async () => {
     listener({ t: "state", state: { phase: "live", hub: "devbox:4790", protocol: 1 } });
     listener({
       t: "snapshot",
-      snapshot: { cursor: 1, attention: [], projects: [], machines: [{ machineId: "devbox", name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: AT, tags: [] }] },
+      snapshot: { cursor: 1, attention: [], projects: [], machines } as never,
     });
     await new Promise((r) => setTimeout(r, 0));
   });
@@ -111,4 +141,27 @@ it("ends a sign-in whose link never came in its reason and Try again, which star
   expect(signIns).toEqual([{ provider: "openai" }, { provider: "openai" }]);
   expect(dom.host.querySelector("[role='alert']")).toBeNull();
   expect(dom.host.textContent).toContain(LINK);
+});
+
+it("keeps a signed-in row's menu beside Try again when signing in again failed", async () => {
+  accounts = connected;
+  answers.push((resolve) => resolve({ ok: false, error: { code: "timeout", message: "The workspace didn't answer model_signin within 130 s." } }));
+  await render();
+
+  await chooseFromRow("OpenAI", "Sign in again");
+  for (let i = 0; i < 2; i++) await settle();
+  expect(dom.host.querySelector("[role='alert']")?.textContent).toBe("OpenAI's sign-in link didn't come in time.");
+  expect(button("Try again")).toBeDefined();
+  openRowMenu("OpenAI");
+  expect(menuItems()).toEqual(["Sign in again", "Sign in on devbox", "Disconnect"]);
+});
+
+it("says a computer starts for a sign-in on a cloud workspace, beside a machine of the team's own too", async () => {
+  // The hub may send a sign-in asked of no machine to fleetd's computers: the row says what it waits for, and why.
+  answers.push(() => undefined);
+  await render(true, [DEVBOX, RUNNER]);
+
+  await click(button("Connect subscription"));
+  expect(dom.host.querySelector("[role='status']")?.textContent).toBe("Starting a computer for your sign-in…");
+  expect(dom.host.textContent).toContain(WHY_COMPUTER);
 });
