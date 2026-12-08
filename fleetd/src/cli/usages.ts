@@ -122,7 +122,7 @@ export const PROJECT_USAGE = `  project add [<path|github-url>] [--machine <id>]
              stay
   project unarchive <machine>/<bot> [--workspace <url>]
              bring it back: its lead starts with your next message
-  project stop <machine>/<bot> --key-file <human key> [--yes] [--workspace <url>]
+  project stop <machine>/<bot> [--key-file <human key>] [--yes] [--workspace <url>]
              stop what its lead and its agents are doing, as you; the lead and its chat stay, and
              the chat says what stopped
   project remove <machine>/<bot> [--yes] [--workspace <url>]
@@ -147,12 +147,12 @@ export const PROJECT_USAGE = `  project add [<path|github-url>] [--machine <id>]
   project set <machine>/<bot> --profiles <name>,...|none [--workspace <url>]
              the task profiles its lead may run agents with besides the workspace's default, which
              every bot allows; none: the default only
-  project set <machine>/<bot> --merges you|fleetd --key-file <human key> [--workspace <url>]
+  project set <machine>/<bot> --merges you|fleetd [--key-file <human key>] [--workspace <url>]
              who merges its PRs: you (fleetd's merge train, which tests and merges approved PRs one
              batch at a time, reviews them and keeps them up to date, merges only those its merge
              rules allow, and the lead tells you when each other one is ready) or fleetd (the merge
              train merges each one once it is reviewed and its checks pass)
-  project set <machine>/<bot> --merge-mode test|verify --key-file <human key> [--workspace <url>]
+  project set <machine>/<bot> --merge-mode test|verify [--key-file <human key>] [--workspace <url>]
              how the merge train merges its PRs: test (ready PRs merge in batches once their
              changes together pass CI) or verify (each PR merges once its own CI passes, up to 4 at
              a time, and when main breaks the train finds the PR that broke it and reverts it)
@@ -161,7 +161,7 @@ export const PROJECT_USAGE = `  project add [<path|github-url>] [--machine <id>]
              bot allows
   project profile <name> [--model <model>] [--effort low|medium|high|xhigh|max]
          [--fast on|off] [--note <text>] [--rename <new>] [--default] [--lead]
-         [--delete] --key-file <human key> [--workspace <url>]
+         [--delete] [--key-file <human key>] [--workspace <url>]
              create or change a task profile (owner or admin), or delete one. A new one needs
              --model and --effort. --default makes it the profile every review, helper call and
              task without a profile runs with; --lead the one leads run with (leads follow the
@@ -247,12 +247,27 @@ export const PUSH_RELAY_USAGE = `  push-relay [--listen 127.0.0.1:4795]
              default; off sends none (admin key on every machine)
 `;
 
+export const LOGIN_USAGE = `  login [<workspace address>]
+             sign this computer in to your workspace once: opens the workspace's sign-in page in
+             the browser (and prints its link); allow it there and every workspace command on this
+             computer (usage, status, chat, project, metrics, …) uses it, with no --workspace or
+             --key-file. Without an address it signs in to fleetd cloud, whose page lets you pick
+             the workspace; a self-hosted workspace is allowed from the fleetd app signed in to it.
+             --workspace and --key-file still win when given. The key is kept in
+             ~/.fleetd/login.json, readable by you alone
+`;
+
+export const LOGOUT_USAGE = `  logout
+             sign this computer out: its key is revoked on the workspace and removed here
+`;
+
 export const TIME_USAGE = `  time [<order>|<bot>] [--since 7d] [--json] [--workspace <url> --key-file <path>]
              where agents' time went: the steps that held up an order the longest, agent time by
              kind of work, the slowest commands and what could be faster; a bot by id or title
              (<machine>/<bot> when two machines have one), or the whole workspace with neither.
              --since takes 1h to 400d, a date or an ISO time. Timelines are kept 30 days, daily
-             totals 400. On the workspace's machine it needs no --workspace or --key-file
+             totals 400. After fleetd login, or on the workspace's machine, it needs no --workspace or
+             --key-file
 `;
 
 export const METRICS_USAGE = `  metrics [--project <p>] [--days 30] [--json] [--workspace <url> --key-file <path>]
@@ -260,8 +275,8 @@ export const METRICS_USAGE = `  metrics [--project <p>] [--days 30] [--json] [--
              your minutes per merged PR and the share fleetd merged, over the last --days calendar
              days (1-400, today included) in this machine's time zone; one bot by id or title
              (<machine>/<bot> when two machines have one), or the whole workspace without one.
-             Merged changes are kept 400 days. On the workspace's machine it needs no --workspace
-             or --key-file
+             Merged changes are kept 400 days. After fleetd login, or on the workspace's machine,
+             it needs no --workspace or --key-file
 `;
 
 export const STATUS_USAGE = `  status [<bot>] [--watch] [--json] [--ids] [--workspace <url> --key-file <path>]
@@ -270,7 +285,8 @@ export const STATUS_USAGE = `  status [<bot>] [--watch] [--json] [--ids] [--work
              working, merging, idle, done), agents running and the last merge; one bot by id or
              title (<machine>/<bot> when two machines have one). --watch prints the rows again
              after each change; a row that may be out of date says so. --ids adds each bot's and
-             agent's id. On the workspace's machine it needs no --workspace or --key-file
+             agent's id. After fleetd login, or on the workspace's machine, it needs no --workspace
+             or --key-file
 `;
 
 export const USAGE_USAGE = `  usage [<machine>] [--json] [--workspace <url> --key-file <path>]
@@ -279,48 +295,51 @@ export const USAGE_USAGE = `  usage [<machine>] [--json] [--workspace <url> --ke
   usage resume <machine> [--json] [--workspace <url> --key-file <path>]
              end the machine's usage pause now and tell every waiting agent to continue, like
              Resume in the app; an agent whose Claude login is still limited waits again until the
-             real reset. --json adds pauseLifted (null when the pause couldn't be read first). On
-             the workspace's machine neither needs --workspace or --key-file
+             real reset. --json adds pauseLifted (null when the pause couldn't be read first).
+             After fleetd login, or on the workspace's machine, neither needs --workspace or
+             --key-file
 `;
 
-export const STEER_USAGE = `  steer T<n> "<text>" [--now] [--wait] --key-file <human key> [--workspace <url>]
+export const STEER_USAGE = `  steer T<n> "<text>" [--now] [--wait] [--key-file <human key>] [--workspace <url>]
              send a message to one agent (T88) while it works. It reads it after the tool it is
              running finishes. --now stops that tool and delivers the message at once. --wait waits
              for the agent to read it: exit 0 read, 1 not read, taken back or failed. Without
-             --workspace it uses the workspace on this machine. To write to a bot's lead, use
-             fleetd chat
-  steer withdraw S<n> --key-file <human key> [--workspace <url>]
+             --key-file it is sent as you with this computer's fleetd login. To write to a bot's
+             lead, use fleetd chat
+  steer withdraw S<n> [--key-file <human key>] [--workspace <url>]
              take back a message the agent has not read yet
-  steers <W|T> --key-file <human key> [--workspace <url>]
+  steers <W|T> [--key-file <human key>] [--workspace <url>]
              the messages recently sent to an order's agents (or one agent) and whether they were
              read
 `;
 
-export const CHAT_USAGE = `  chat <machine>/<bot> "<text>" [--now] [--wait | --follow] --key-file <key> [--workspace <url>]
+export const CHAT_USAGE = `  chat <machine>/<bot> "<text>" [--now] [--wait | --follow] [--key-file <key>] [--workspace <url>]
              write to a bot's lead, as the app does: it starts the lead's next turn, or the lead
              reads it after its current step while it works; --now (a human key) stops that step
              and delivers it at once. --wait or --follow prints the lead's reply when its turn
              ends. Exit 0 it replied, 1 its turn ended without a reply. A human key writes as you;
-             an agent key as that agent, by its name
-  chat history <bot> [--page <n>] --key-file <key> [--workspace <url>]
+             an agent key as that agent, by its name; without --key-file, this computer's fleetd
+             login writes as you
+  chat history <bot> [--page <n>] [--key-file <key>] [--workspace <url>]
              the bot's chat: who wrote each message, when, and what; the newest page, older ones
              with --page
 `;
 
-export const WORK_USAGE = `  work [list] --key-file <key> [--workspace <url>]
+export const WORK_USAGE = `  work [list] [--key-file <key>] [--workspace <url>]
              what is being worked on in this checkout's repo and base branch: fleetd's agents, PRs
              in the merge train, and what people have claimed
   work claim "<intent>" [--issue <key>]... [--paths <a,b>] [--anyway]
-        [--not-duplicate-of <ids> --why "<reason>"] --key-file <key> [--workspace <url>]
+        [--not-duplicate-of <ids> --why "<reason>"] [--key-file <key>] [--workspace <url>]
              check what you mean to do against the work already going on and claim it, with the
              repo, branch, user.email and changed files read from this checkout. Exit 0 claimed (or
              already yours: a fleetd agent on its own task's branch), 1 taken or likely the same as
              other work (it says which). Run again on the same branch, it renews the claim.
              --anyway (a human key only) claims work someone else has taken
-  work done [C<n>] [--landing <sha>] --key-file <key> [--workspace <url>]
+  work done [C<n>] [--landing <sha>] [--key-file <key>] [--workspace <url>]
              end your claim as merged (by default the one on this branch); --landing: the commit
-             on the base branch. --key-file defaults to $FLEETD_KEY_FILE
-  work drop [C<n>] --key-file <key> [--workspace <url>]
+             on the base branch. --key-file defaults to $FLEETD_KEY_FILE, else this computer's fleetd
+             login
+  work drop [C<n>] [--key-file <key>] [--workspace <url>]
              end your claim as dropped (by default the one on this branch): you stop, or leave it
              to someone else
 `;

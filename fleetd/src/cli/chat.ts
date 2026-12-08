@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { ArgError, parse } from "./args.ts";
 import { clientRequestId, ioMessage, isMachineId, println, sessionThreadId, st, write } from "./common.ts";
 import { liveHubToolRefusal } from "./mcp_client.ts";
-import { hubUrl, parseRfc3339, Refused, reportAs, Unreachable, zoned } from "./steer.ts";
+import { keyAndUrl, parseRfc3339, Refused, reportAs, Unreachable, zoned } from "./steer.ts";
 import { resolveProject } from "./time.ts";
 import { CHAT_USAGE } from "./usages.ts";
 export { CHAT_USAGE };
@@ -17,7 +17,7 @@ const PAGE = 50;
 type ChatCommand =
   | { kind: "send"; project: string; text: string; now: boolean; wait: boolean; follow: boolean }
   | { kind: "history"; project: string; page: number };
-export type ChatArgs = { command: ChatCommand; hub?: string; home?: string; keyFile: string };
+export type ChatArgs = { command: ChatCommand; hub?: string; home?: string; keyFile?: string };
 
 export function parseChatArgs(argv: string[]): ChatArgs {
   const v = parse(argv, {
@@ -48,14 +48,9 @@ export function parseChatArgs(argv: string[]): ChatArgs {
     }
     command = { kind: "send", project, text, now: v.flag("now"), wait: v.flag("wait"), follow: v.flag("follow") };
   }
-  const keyFile = v.str("key-file");
-  if (!keyFile) {
-    throw new ArgError(
-      "--key-file is required: the key says who writes, your human key as you and an agent key as that agent. Make yours once: fleetd workspace key create --human --name <device> --out <file>",
-    );
-  }
+  const keyFile = v.str("key-file") || undefined;
   const hub = v.str("workspace") || undefined;
-  return { command, ...(hub === undefined ? {} : { hub }), keyFile };
+  return { command, ...(hub === undefined ? {} : { hub }), ...(keyFile === undefined ? {} : { keyFile }) };
 }
 
 // ---- what it prints ----
@@ -394,13 +389,7 @@ async function history(socket: Socket, project: any, page: number, given: string
 }
 
 async function run(args: ChatArgs): Promise<number> {
-  const url = hubUrl(args.hub, args.home);
-  let key: string;
-  try {
-    key = readFileSync(args.keyFile, "utf8").trim();
-  } catch (error) {
-    throw new Refused(`cannot read --key-file: ${ioMessage(error)}`);
-  }
+  const { url, key } = keyAndUrl(args.keyFile, args.hub, args.home);
   const socket = await Socket.open(url, key);
   try {
     const r = await projectRef(socket, args.command.project);

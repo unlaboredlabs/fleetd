@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { ArgError, parse } from "./args.ts";
 import { eprintln, ioMessage, resolveHome, sleep, writeErr } from "./common.ts";
+import { localWorkspace, NOT_SIGNED_IN, SIGN_IN_REFUSED, signedInKey } from "./login.ts";
 import { McpClient, McpError } from "./mcp_client.ts";
 import { connectAs } from "./setup/doctor.ts";
 import { isFailure } from "./setup/steps.ts";
@@ -174,7 +175,7 @@ class Exit extends Error {
 
 const exitFor = (error: McpError) => (error.unauthorized ? 3 : 4);
 
-type Target = { url: string; key: string } | { home: string };
+type Target = { url: string; key: string; signedIn?: true } | { home: string };
 
 async function connect(target: Target): Promise<McpClient> {
   if ("url" in target) return McpClient.connect(target.url, target.key, "fleetd-status", 15_000);
@@ -182,7 +183,7 @@ async function connect(target: Target): Promise<McpClient> {
     return await connectAs(target.home, "fleetd-status");
   } catch (f) {
     if (!isFailure(f)) throw f;
-    throw new McpError(`${f.message}\n  fix: run it on the workspace's machine, or pass --workspace <url> --key-file <path>`);
+    throw new McpError(`${f.message}\n  fix: ${f.fix}`);
   }
 }
 
@@ -225,13 +226,22 @@ export async function statusCommand(argv: string[]): Promise<number> {
       eprintln(`fleetd status: cannot read --key-file: ${ioMessage(error)}`);
       return 2;
     }
-  } else target = { home: resolveHome(args.home) };
+  } else {
+    const signed = args.home === undefined ? signedInKey() : undefined;
+    if (signed !== undefined) target = { ...signed, signedIn: true };
+    else if (localWorkspace(resolveHome(args.home))) target = { home: resolveHome(args.home) };
+    else {
+      eprintln(`fleetd status: ${NOT_SIGNED_IN}`);
+      return 4;
+    }
+  }
   try {
     return await run(args, target);
   } catch (error) {
     if (error instanceof Exit) return error.code;
     if (error instanceof McpError) {
-      eprintln(`fleetd status: ${error.message}`);
+      const signedIn = "signedIn" in target && error.unauthorized;
+      eprintln(`fleetd status: ${signedIn ? SIGN_IN_REFUSED : error.message}`);
       return exitFor(error);
     }
     throw error;

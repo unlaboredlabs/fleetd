@@ -17,6 +17,8 @@ commands:
   version    print the fleetd version and protocol
   help       show this message
 ${U.UPDATE_USAGE}
+signing this computer in to your workspace:
+${U.LOGIN_USAGE}${U.LOGOUT_USAGE}
 setting up (on the workspace's machine):
 ${U.SETUP_USAGE}${U.machineUsage()}${U.PAIR_USAGE}${U.PEOPLE_USAGE}${U.AUDIT_USAGE}${U.GITHUB_APP_USAGE}
 moving a workspace:
@@ -41,6 +43,10 @@ export function helpFor(argv: string[]): string | undefined {
         return U.SETUP_USAGE;
       case "machine":
         return U.machineUsage();
+      case "login":
+        return U.LOGIN_USAGE;
+      case "logout":
+        return U.LOGOUT_USAGE;
       case "pair":
         return U.PAIR_USAGE;
       case "invite":
@@ -130,6 +136,10 @@ async function longRunning(command: string, rest: string[]): Promise<number | un
       return (await import("./work.ts")).workCommand(rest);
     case "update":
       return (await import("./update.ts")).updateCommand(rest);
+    case "login":
+      return (await import("./login.ts")).loginCommand(rest);
+    case "logout":
+      return (await import("./login.ts")).logoutCommand(rest);
     default:
       return undefined;
   }
