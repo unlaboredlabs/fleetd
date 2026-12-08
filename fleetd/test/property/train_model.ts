@@ -56,6 +56,8 @@ export class Model {
   train: Train;
   /** The train's generation: a restart makes a new one, and everything the old one still does hangs. */
   private gen = 0;
+  /** Every generation below this one has run what it had in flight up to its hang (`step`). */
+  private settled = 1;
   private crashed!: Promise<"crashed">;
   private crash: () => void = () => {};
   private armed: { left: number; done: boolean } | undefined;
@@ -156,8 +158,26 @@ export class Model {
         if (gen !== this.gen) return NEVER;
       },
     };
-    const train = new Train(this.k.host, this.k.clock, this.k.db, this.runner(gen), options);
+    // A dead generation that still reaches the hub once the next one runs is the model's own fault, not the train's.
+    const host = new Proxy(this.k.host, {
+      get: (target, key) => {
+        const v: unknown = Reflect.get(target, key);
+        if (typeof v !== "function") return v;
+        return (...args: unknown[]) => {
+          if (gen < this.settled) this.violations.push(`model: the hub of generation ${gen} acted (${String(key)}) after the next one started`);
+          return v.apply(target, args);
+        };
+      },
+    });
+    const train = new Train(host, this.k.clock, this.k.db, this.runner(gen), options);
     train.gate = this.k.gate;
+    // The one thing the train awaits outside the fake GitHub and its sleeps, a `git patch-id` process: its answer to a
+    // dead generation hangs too, as a GitHub answer does (runner).
+    const patchIdFrom = train.github.patchIdFrom.bind(train.github);
+    train.github.patchIdFrom = async (repo, from, sha) => {
+      const id = await patchIdFrom(repo, from, sha);
+      return gen === this.gen ? id : NEVER;
+    };
     // How the train watches each merge it made: the watch's row goes once its checks are done.
     const watch = train.records.watchMerge.bind(train.records);
     train.records.watchMerge = (w) => {
@@ -411,6 +431,15 @@ export class Model {
 
   /** One pass of the train; a crash in it starts the next generation. */
   private async step(): Promise<boolean> {
+    // A dead generation's work that had an answer before the hub died runs on, in microtasks (the fake GitHub and host
+    // answer at once; a patch id's process is held as GitHub is), to its next GitHub call, patch id or sleep, where it
+    // hangs. One turn of the event loop lets it get there before the next generation reads the store, as a real hub's
+    // crash leaves nothing of it running beside the next: the nightly's seed 2130654166 had a dead pass move a PR to
+    // merging after the restarted train took it, and it sat there.
+    if (this.settled < this.gen) {
+      await Bun.sleep(0);
+      this.settled = this.gen;
+    }
     const t = this.train;
     this.k.clock.ms += 61_000;
     const pass = (async () => {

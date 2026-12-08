@@ -73,6 +73,22 @@ test("the hub dies right after GitHub merged a lone PR onto a main moved in the 
   await holds({ mode: "test_first", upToDate: false, prs: [plain] }, [{ k: "step" }, { k: "crash", at: 2, done: true }, { k: "window" }, { k: "step" }]);
 });
 
+test("a hub that dies with a PR's merge decision read: the restarted train finishes what the dead one began", async () => {
+  // Shrunk from the nightly's seed 2130654166 (path 34): the dead hub's pass moved #2 to merging after the restarted
+  // one had taken #2 back in CI, and #2 sat in merging. The model now lets a dead hub run only up to its next GitHub call.
+  const ops: Op[] = [
+    { k: "step" },
+    { k: "ci", pick: 2, result: "cancelled" },
+    { k: "crash", at: 5, done: false },
+    { k: "restart" },
+    { k: "push", pr: 1, fail: false, shared: false },
+    { k: "ci", pick: 2, result: "skipped" },
+    { k: "ci", pick: 4, result: "skipped" },
+    { k: "step" },
+  ];
+  await holds({ mode: "verify_after", upToDate: false, prs: [plain, plain, plain] }, ops);
+});
+
 /** Sequences on a PR; the nightly runs DEEP_FACTOR times as many, and FC_RUNS any number. */
 const runs = 12;
 const given = Number(process.env.FC_RUNS);
