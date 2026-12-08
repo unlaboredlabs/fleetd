@@ -273,6 +273,7 @@ export {
 export { useSteady } from "../../desktop/src/shared/steady";
 export { MIN_SHOWN_MS, ownTurn, SHOW_AFTER_MS, useOwnTurn, useWakeHold } from "../../desktop/src/shared/wakeHold";
 export { activityLabel, mergeSteps, plainStep, stepLabel, type StepLabel } from "../../desktop/src/shared/steps";
+export { resumeNote } from "../../desktop/src/shared/usageResume";
 export {
   adminNames,
   askLine,

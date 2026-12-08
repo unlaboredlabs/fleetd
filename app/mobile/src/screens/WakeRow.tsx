@@ -2,7 +2,7 @@
 // for as long as its lead works (but while its reply's words stream in where it sat), the bot at the thread's end with
 // one quiet line beside it: what the lead does now in plain words (shared/steps.ts) and how long its turn has run
 // ("Editing index.html · 0:42"), never dots. A tap on the line opens the turn's last few steps under it, and a second
-// folds them. While the lead can't take it, one plain line instead says why; a start that never came, that it didn't start, with Restart Lead beside it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word
+// folds them. While the lead can't take it, one plain line instead says why (a usage pause with Resume beside it); a start that never came, that it didn't start, with Restart Lead beside it. A cloud bot asleep arrives asleep, stirs, and wakes with its computer's steps, one quiet word
 // beside it that rises out as the next rises in (ui/motion.ts swapIn and swapOut). A failed try slumps, with one plain
 // reason and a Try again that counts down to the start's own retry (on the hub's clock) and goes at once when tapped; a
 // tap that starts nothing says why beside it. At the thread's newest end, under the last message, only while your
@@ -18,6 +18,8 @@ import {
   mergeSteps,
   plainStep,
   restartNote,
+  resumeNote,
+  RUNNER_ID,
   stepLabel,
   STIR_MS,
   tryAgainLabel,
@@ -83,6 +85,8 @@ export function WakeRow({ chatKey, wake, title, picture }: { chatKey: Key; wake:
   const messages = state.chats[chatKey]?.messages;
   const since = state.turnSince[chatKey] ?? (waitingFor(messages, false) ? askedAt(messages) : undefined);
   const reason = wakeWords(wake, now);
+  // Held by its machine's usage pause: Resume beside the line, as the desktop's blocked line has it.
+  const paused = state.usagePaused?.[chatKey];
   const said = reason ?? workingLine(wake, doing, since, now);
   const atStep = working && reason === undefined && said !== undefined;
   const [open, setOpen] = useState(false);
@@ -122,6 +126,7 @@ export function WakeRow({ chatKey, wake, title, picture }: { chatKey: Key; wake:
           )}
           {wake.phase === "failed" ? <TryAgain key={`${wake.reason}|${String(wake.retryAt)}`} chatKey={chatKey} wake={wake} now={now} /> : null}
           {wake.phase === "unstarted" ? <RestartLead chatKey={chatKey} /> : null}
+          {wake.phase === "held" && paused !== undefined ? <ResumeUsage key={paused} machineId={paused} /> : null}
         </View>
       </View>
       {open && atStep ? <TurnSteps chatKey={chatKey} since={since} now={now} doing={doing} /> : null}
@@ -264,6 +269,45 @@ function RestartLead({ chatKey }: { chatKey: Key }) {
         }}
       >
         <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>Restart Lead</Text>
+      </Pressable>
+      {note === undefined ? null : (
+        <Text style={[type.subhead, { color: t.secondary }]} accessibilityLiveRegion="polite">
+          {note}
+        </Text>
+      )}
+    </>
+  );
+}
+
+/**
+ * Resume beside a usage pause: lifts it on the machine now (usage_resume), the desktop's Resume (chat/Resume.tsx). Its
+ * outcome in one line under it: how many paused agents were sent "continue", or a refusal in the hub's own words.
+ */
+function ResumeUsage({ machineId }: { machineId: string }) {
+  const t = useTheme();
+  const { session, state } = useHub();
+  const name = state.machines.find((m) => m.machineId === machineId)?.name ?? (machineId === RUNNER_ID ? "fleetd’s computers" : machineId);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string>();
+  useAnnounceChange(note);
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Resume ${name}: end its pause for usage limits now`}
+        disabled={busy}
+        hitSlop={space.sm}
+        onPress={() => {
+          haptics.tap();
+          setBusy(true);
+          setNote(undefined);
+          void session.call("usage_resume", { machineId }).then((r) => {
+            setNote(resumeNote(name, r));
+            setBusy(false);
+          });
+        }}
+      >
+        <Text style={[type.subhead, styles.act, { color: busy ? t.secondary : t.label }]}>{busy ? "Resuming…" : "Resume"}</Text>
       </Pressable>
       {note === undefined ? null : (
         <Text style={[type.subhead, { color: t.secondary }]} accessibilityLiveRegion="polite">
