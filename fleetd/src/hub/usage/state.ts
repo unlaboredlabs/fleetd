@@ -44,6 +44,15 @@ type Hit = { threadId: string; class: UsageClass; atMs: number; resumeAt?: strin
 /** One parked thread a check sent "continue" to, and what came of it so far. */
 export type Probe = { threadId: string; atMs: number; completed: boolean; limited: boolean };
 
+/**
+ * fleetd tries the login again on the backoff: after a limit that named no reset, and after one a proxy named. A
+ * proxy's reset is only when its credentials' earliest cooldown ends (CLIProxyAPI's "reset after 46h33m24s"), which
+ * a credential added or let go of in the pool makes moot: it bounds the wait, never sets it. pool_exhausted waits for
+ * a person.
+ */
+const rechecked = (cls: UsageClass, reset: string | undefined, proxy: boolean | undefined): boolean =>
+  cls !== "pool_exhausted" && (reset === undefined || proxy === true);
+
 /** Its turn completed and was not limited. A start proves nothing: claude retries a 429 inside the turn. */
 const gotThrough = (p: Probe) => p.completed && !p.limited;
 
@@ -52,7 +61,7 @@ export type Breaker = {
   since: string;
   /** The reset the limits named. */
   until?: string;
-  /** No reset named (and not pool_exhausted): when fleetd next tries one parked thread. */
+  /** No reset named, or a proxy's (and not pool_exhausted): when fleetd next tries one parked thread. */
   checkAt?: string;
   /** Checks sent so far, which sets the next one's wait. */
   checks: number;
@@ -99,6 +108,12 @@ export type Due = {
 
 /** What a completed turn on a login lifts: the breaker, and the parks it proves over. */
 export type Lifted = { machineId: string; threads: ParkedThread[]; breakerCleared: boolean };
+
+/** A park resumed now goes on its check, not its reset: it named none, or its reset (a proxy's) is still ahead. */
+export function onCheck(p: ParkedThread, nowMs: number): boolean {
+  const reset = p.parked.resumeAt === undefined ? undefined : parseMs(p.parked.resumeAt);
+  return reset === undefined || (p.parked.checkAt !== undefined && reset > nowMs);
+}
 
 const keyOf = (r: ThreadKey) => `${r.machineId}/${r.threadId}`;
 
@@ -184,6 +199,9 @@ export function breakerMessage(
   if (cls === "pool_exhausted") {
     return `your proxy has no account available for ${model ?? "the model"}; fleetd paused work on ${place(machineId)}. Check your proxy, then press Resume in the app`;
   }
+  if (until !== undefined && proxy) {
+    return `${unknownResetText(machineId, cls, proxy)}; it says it resets ${resetText(until)}; checking again shortly; ${parkedText(counts)}`;
+  }
   if (until !== undefined) {
     return `The ${limitWord(cls)} was reached on ${loginText(machineId)}; resets ${resetText(until)}; ${parkedText(counts)}`;
   }
@@ -199,7 +217,8 @@ function unknownResetText(machineId: string, cls: UsageClass, proxy: boolean): s
 function gateText(machineId: string, b: Breaker): string {
   const [where, login] = [place(machineId), loginText(machineId)];
   if (b.class !== "pool_exhausted" && b.until !== undefined) {
-    return `usage: paused until ${resetText(b.until)} (${limitWord(b.class)} on ${login})`;
+    const checking = b.checkAt !== undefined ? ", checking again shortly" : "";
+    return `usage: paused until ${resetText(b.until)} (${limitWord(b.class)} on ${login})${checking}`;
   }
   if (b.class !== "pool_exhausted") {
     return b.proxy
@@ -295,9 +314,9 @@ export class UsageState {
           const current = b.checkAt === undefined ? undefined : parseMs(b.checkAt);
           if (current !== undefined && current < next) b.checkAt = isoMs(next);
         }
-        // A limit that named no reset is tried again on the backoff, one step further each time.
+        // A limit that named no reset, or a proxy's, is tried again on the backoff, one step further each time.
         let checkAt: string | undefined;
-        if (limit.resumeAt === undefined && limit.class !== "pool_exhausted") {
+        if (rechecked(limit.class, limit.resumeAt, limit.proxy)) {
           const streak = m.streaks.get(threadId) ?? 0;
           checkAt = isoMs(atMs + checkAfterMs(streak));
           m.streaks.set(threadId, streak + 1);
@@ -394,8 +413,9 @@ export class UsageState {
 
   /**
    * What a thread.completed lifts, read before the event is applied: a turn that started on the login after a limit
-   * that named no reset, on any model, closes such a breaker and resumes what is parked with no reset there, or, with
-   * no breaker, those parks it proves over. A known reset waits for itself, and pool_exhausted for usage_resume.
+   * that named no reset or a proxy's, on any model, closes such a breaker and resumes what is parked that way there,
+   * or, with no breaker, those parks it proves over. A login's own reset waits for itself, and pool_exhausted for
+   * usage_resume.
    */
   liftedBy(event: HubEvent, account: string | undefined): Lifted | undefined {
     if (event.type !== "thread.completed" || event.machineId === undefined || event.threadId === undefined) return undefined;
@@ -407,9 +427,9 @@ export class UsageState {
       const s = parseMs(since);
       return s !== undefined && started >= s;
     };
-    const unknown = (cls: UsageClass, reset: string | undefined) => cls !== "pool_exhausted" && reset === undefined;
-    const breakerCleared = m.breaker !== undefined && unknown(m.breaker.class, m.breaker.until) && proves(m.breaker.since);
-    const unknownParks = this.parkedOn(machineId).filter((p) => unknown(p.parked.class, p.parked.resumeAt));
+    const b = m.breaker;
+    const breakerCleared = b !== undefined && rechecked(b.class, b.until, b.proxy) && proves(b.since);
+    const unknownParks = this.parkedOn(machineId).filter((p) => rechecked(p.parked.class, p.parked.resumeAt, p.parked.proxy));
     const threads = !m.breaker
       ? unknownParks.filter((p) => proves(p.parked.since))
       : breakerCleared
@@ -420,7 +440,8 @@ export class UsageState {
 
   /**
    * The usage.breaker event to emit when the login's recent hits call for it: two of one class within 10 minutes, or
-   * one pool_exhausted. Returns the event and when to look again: the reset the limits named, else the first check.
+   * one pool_exhausted. Returns the event and when to look again: the first check, when the login is checked, else the
+   * reset the limits named. It is checked when no limit named a reset, or only a proxy did.
    */
   trip(login: string, at: string): [NewEvent, string | undefined] | undefined {
     const m = this.machines.get(login);
@@ -435,7 +456,8 @@ export class UsageState {
     const pool = last.class === "pool_exhausted";
     const until = pool ? undefined : resets.at(-1);
     const atMs = parseMs(at);
-    const checkAt = !pool && until === undefined && atMs !== undefined ? isoMs(atMs + checkAfterMs(0)) : undefined;
+    const checked = !pool && same.every((h) => h.resumeAt === undefined || h.proxy);
+    const checkAt = checked && atMs !== undefined ? isoMs(atMs + checkAfterMs(0)) : undefined;
     const counts = this.countsOn(login);
     const data: Record<string, unknown> = { class: last.class, parked: counts };
     if (until !== undefined) data.until = until;
@@ -446,11 +468,30 @@ export class UsageState {
       at,
       type: "usage.breaker",
       machineId: splitLogin(login)[0],
-      summary: breakerMessage(login, last.class, until, last.model, last.proxy, counts),
+      summary: breakerMessage(login, last.class, until, last.model, checked && last.proxy, counts),
       data: withAccount(data, login),
       attention: "loud",
     };
-    return [event, until ?? checkAt];
+    return [event, checkAt ?? until];
+  }
+
+  /**
+   * A breaker or park a proxy's reset holds that has no check yet (one folded from events, or kept, from before such
+   * resets were checked) gets its first check now, so it clears when the proxy serves again rather than at a reset
+   * hours or days out. Returns the times to look again; none when nothing changed.
+   */
+  recheckProxyResets(nowMs: number): string[] {
+    const at = isoMs(nowMs);
+    const set: string[] = [];
+    for (const login of this.logins()) {
+      const b = this.machines.get(login)?.breaker;
+      if (b && b.until !== undefined && b.checkAt === undefined && rechecked(b.class, b.until, b.proxy)) set.push((b.checkAt = at));
+    }
+    for (const p of this.allParked()) {
+      const q = p.parked;
+      if (q.resumeAt !== undefined && q.checkAt === undefined && rechecked(q.class, q.resumeAt, q.proxy)) set.push((q.checkAt = at));
+    }
+    return set.length > 0 ? [at] : [];
   }
 
   /**
