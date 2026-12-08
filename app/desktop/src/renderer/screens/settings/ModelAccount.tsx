@@ -18,6 +18,7 @@ import { RUNNER_ID } from "../../../shared/providers";
 import { SIGN_IN_WAIT_MS, SignInForm, signInFailed } from "./GoogleSignIn";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { Notice, RowMenu, SettingsRow } from "./parts";
+import type { SignInPlace } from "../../../shared/signInWait";
 import { SignInWaitBar, useSignInWait } from "./SignInWait";
 import s from "./settings.module.css";
 
@@ -84,9 +85,12 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   // Each start remembers its machine, so Try again asks the same one.
   const [asked, setAsked] = useState<string | undefined>(undefined);
   // A computer starts for the sign-in on fleetd's computers: asked of them, or, asked of no machine, on a cloud workspace,
-  // whose hub may send it there even beside the team's own machines.
-  const computer = asked !== undefined ? asked === RUNNER_ID || machines[asked]?.runner === true : team;
-  const wait = useSignInWait(sign.step === "starting", p.company, computer);
+  // whose hub may send it there even beside the team's own machines. There OpenAI's link comes from the cloud's own
+  // server instead, with no computer.
+  const place: SignInPlace =
+    asked !== undefined ? (asked === RUNNER_ID || machines[asked]?.runner === true ? "computer" : "machine") : !team ? "machine" : provider === "openai" ? "server" : "computer";
+  const computer = place === "computer";
+  const wait = useSignInWait(sign.step === "starting", p.company, place);
   const start = (machineId?: string) => {
     setCode("");
     setAsked(machineId);
