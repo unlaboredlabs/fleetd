@@ -64,3 +64,48 @@ test("an enqueue of a queued draft that is still a draft records its new head an
   const again = await k.enqueue(7);
   expect(again).toMatchObject({ state: "queued", lastError: DRAFT, headSha: head });
 });
+
+/** A green run for any head; `during` runs first, each time the train reads a head's checks. */
+const green = (during: () => void) => () => {
+  during();
+  return [{ id: 1, name: "ci", status: "completed", conclusion: "success", html_url: "https://github.com/acme/storefront/actions/runs/1" }];
+};
+
+// Orvo's #287: enqueued ready, turned back into a draft, and merged all the same. Teams keep a PR a draft until a
+// stronger review has seen it (money, sign-in).
+test("a PR turned back into a draft while in CI alone isn't merged at the end of its CI: it waits as a draft, and merges once marked ready", async () => {
+  const k = new Kit();
+  kits.push(k);
+  k.pr(8, "fleetd/T8-pricing", { "pricing.md": "pricing\n" });
+  await k.enqueue(8);
+  k.gh.runs = green(() => {
+    if (k.change(8)?.state === "ci") k.gh.pulls.get(8)!.draft = true;
+  });
+  await k.settle();
+  expect(k.gh.log.filter((l) => l.startsWith("merge #"))).toEqual([]);
+  expect(k.change(8)).toMatchObject({ state: "ready", lastError: DRAFT });
+  k.gh.runs = green(() => {});
+  k.gh.pulls.get(8)!.draft = false;
+  await k.settle();
+  expect(k.change(8).state).toBe("merged");
+});
+
+test("a batch whose member was turned back into a draft during its CI never lands: the other merges, the draft waits", async () => {
+  const k = new Kit();
+  kits.push(k);
+  k.pr(11, "fleetd/T11-one", { "one.md": "1\n" });
+  k.pr(12, "fleetd/T12-two", { "two.md": "2\n" });
+  const batched = () => [...k.gh.pulls.values()].some((p) => p.branch === "fleetd/train/batch");
+  k.gh.runs = green(() => {
+    if (batched() && k.change(12)?.state === "ci") k.gh.pulls.get(12)!.draft = true;
+  });
+  await k.enqueue(11);
+  await k.enqueue(12);
+  await k.settle();
+  expect(batched()).toBe(true);
+  const batchPr = [...k.gh.pulls].find(([, p]) => p.branch === "fleetd/train/batch")![0];
+  expect(k.gh.log).not.toContain(`merge #${batchPr}`);
+  expect(k.change(11).state).toBe("merged");
+  expect(k.change(12)).toMatchObject({ state: "ready", lastError: DRAFT });
+  expect(k.gh.log).not.toContain("merge #12");
+});

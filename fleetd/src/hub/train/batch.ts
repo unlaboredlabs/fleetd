@@ -768,19 +768,21 @@ async function land(t: Train, repo: string, base: string, stage: Stage): Promise
     }
   }
   // A member pushed to, held or closed while CI ran is not what was tested; one whose bot people came to merge
-  // meanwhile waits for them.
+  // meanwhile waits for them. One turned back into a draft never lands: back in line, `candidates` holds it as a draft
+  // until it is marked ready.
   const moved: string[] = [];
   let why: string | undefined;
   for (const m of inCi) {
     try {
       const p = await t.github.pull(repo, m.change.prNumber);
-      if (p.state === "open" && !p.merged && !held(p) && p.head.sha.toLowerCase() === m.change.headSha) {
+      const drafted = p.draft && p.state === "open" && !p.merged;
+      if (!drafted && p.state === "open" && !p.merged && !held(p) && p.head.sha.toLowerCase() === m.change.headSha) {
         const decided = await t.mergeDecision(m.change);
         t.noteDecision(m.change, decided);
         if (decided.by !== "person") continue;
       }
       moved.push(m.change.changeId);
-      why ??= `#${m.change.prNumber} was pushed to, held or closed while batch #${pr} was in CI`;
+      why ??= drafted ? `#${m.change.prNumber} was turned back into a draft while batch #${pr} was in CI` : `#${m.change.prNumber} was pushed to, held or closed while batch #${pr} was in CI`;
     } catch (error) {
       moved.push(m.change.changeId);
       why ??= githubWhy(error);
