@@ -55,6 +55,15 @@ function Parsed(props: Parameters<Body>[0]) {
   return Loaded === undefined ? null : <Loaded {...props} />;
 }
 
+export interface MarkdownMention {
+  readonly name: string;
+  readonly kind: "bot" | "person";
+  /** True when this mention refers to the person currently using the app. */
+  readonly self?: boolean | undefined;
+  /** Optional in-app hash route (e.g. a bot's chat) to open when clicked. */
+  readonly href?: string | undefined;
+}
+
 export interface MarkdownProps {
   /** The message or prompt as written (markdown). */
   source: string;
@@ -70,13 +79,15 @@ export interface MarkdownProps {
   blocks?: boolean;
   /** A chat's words: each line break inside a paragraph shows, as written. Off, markdown's own rule (a space). */
   breaks?: boolean;
+  /** Structured mentions carried by a chat message: matching `@Name` tokens render as mention chips. */
+  mentions?: readonly MarkdownMention[] | undefined;
 }
 
 /**
  * Rendered markdown (GFM: tables, task lists, strikethrough, autolinks). Raw HTML is dropped, never rendered.
  * Memoized on its props, so a message parses once and re-renders of the list around it cost nothing.
  */
-export const Markdown = memo(function Markdown({ source, className, rawToggle, initialRaw = false, blocks = true, breaks = false }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ source, className, rawToggle, initialRaw = false, blocks = true, breaks = false, mentions }: MarkdownProps) {
   const [raw, setRaw] = useState(initialRaw);
   const ready = useParser();
   const body =
@@ -88,7 +99,7 @@ export const Markdown = memo(function Markdown({ source, className, rawToggle, i
       <div className={cx(s.root, !rawToggle && className)} data-text="wrap">
         {/* aria-busy until the parser has loaded, which the QA gate waits out. */}
         {ready ? (
-          <Parsed source={source} blocks={blocks} breaks={breaks} />
+          <Parsed source={source} blocks={blocks} breaks={breaks} mentions={mentions} />
         ) : (
           <p className={s.plain} aria-busy="true">
             {plainWords(source, blocks)}

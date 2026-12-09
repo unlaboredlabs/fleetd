@@ -27,6 +27,8 @@ let openai: OpenaiStatusOutput;
 let openaiPlan: string | undefined;
 /** What the page handed main to seal. */
 let sealed: Record<string, unknown>[];
+/** When set, `claudeAccount` refuses `mine` with this error (mimics the hub's pre-save trial refusal). */
+let refuseToken: { code: string; message: string; fix?: string } | null;
 
 const dom = domRoot({
   before: () => {
@@ -36,6 +38,7 @@ const dom = domRoot({
     openai = { keyIn: [] };
     openaiPlan = undefined;
     sealed = [];
+    refuseToken = null;
     vi.stubGlobal("fleetd", {
       platform: "linux",
       fixture: null,
@@ -43,10 +46,14 @@ const dom = domRoot({
       secret: {
         claudeAccount: (_hub: string, request: Record<string, unknown>) => {
           sealed.push(request);
+          if (request["account"] === "mine" && refuseToken !== null) return Promise.resolve({ ok: false, error: refuseToken });
           const key = { sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: AT };
           if (request["account"] === "gemini") google = { ...google, teamKey: key };
           if (request["account"] === "openai") openai = { ...openai, teamKey: key };
           if (request["account"] === "hub_api") claude = { ...claude, hubApi: key };
+          if (request["account"] === "mine" && claude.me !== undefined) {
+            claude = { ...claude, me: { ...claude.me, runsOn: { kind: "account", account: { kind: "person", personId: SAM.personId } }, subscription: { connectedAt: AT, sealedOn: key.sealedOn } } };
+          }
           return Promise.resolve({ ok: true, output: {} });
         },
       },
@@ -94,9 +101,21 @@ const answer = (tool: string, input: unknown) => {
       claude = { ...claude, me: { ...claude.me, person: SAM, mayUseHubApi: false, runsOn: { kind: "account", account: { kind: "person", personId: SAM.personId } }, subscription: { connectedAt: AT, sealedOn: [], signedIn: true } } };
       return ok({ signedIn: true, me: claude.me });
     }
-    case "claude_account_test":
-      // Signed in, but the plan can't run agents yet: the row says why.
-      return ok({ test: { at: AT, machineId: "devbox", ok: false, error: "Your Claude plan has reached its usage limit." } });
+    case "claude_subscription_remove": {
+      if (claude.me !== undefined) {
+        const { subscription: _gone, ...rest } = claude.me;
+        claude = { ...claude, me: { ...rest, runsOn: { kind: "machine_login" } } };
+      }
+      return ok({ me: claude.me });
+    }
+    case "claude_account_test": {
+      // Signed in, but the plan can't run agents yet: the hub records lastTest and the row says why once.
+      const test = { at: AT, machineId: "devbox", ok: false, error: "Your Claude plan has reached its usage limit." };
+      if ((input as { account?: string }).account === "mine" && claude.me?.subscription !== undefined) {
+        claude = { ...claude, me: { ...claude.me, subscription: { ...claude.me.subscription, lastTest: test } } };
+      }
+      return ok({ test });
+    }
     case "model_signin":
       if ((input as { code?: string }).code === undefined) return ok({ loginUrl: "https://auth.openai.com/authorize?state=o1" });
       openaiPlan = "ChatGPT Pro";
@@ -214,7 +233,7 @@ it("gives a member one way in, their own plan: Sign in with ChatGPT runs the sig
   expect(buttonIn(row("openai"), "OpenAI's menu")).toBeDefined();
 });
 
-it("signs a member in with Claude in place, keeps waiting after a wrong code, and keeps pasting a token in the menu", async () => {
+it("signs a member in with Claude in place, retries cleanly after a wrong code, and keeps pasting a token in the menu", async () => {
   role = "member";
   const calls: Call[] = [];
   await render(calls);
@@ -230,12 +249,79 @@ it("signs a member in with Claude in place, keeps waiting after a wrong code, an
   };
   await code("wrong");
   expect(row("claude").textContent).toContain("Invalid code");
+  // The spent sign-in link and code field are dropped at once, offering Try again and Paste a token instead.
+  expect(row("claude").querySelector("form[aria-label='Sign in']")).toBeNull();
+  expect(buttonIn(row("claude"), "Paste a token instead")).toBeDefined();
+  await click(buttonIn(row("claude"), "Try again"));
+  for (let i = 0; i < 3; i++) await settle();
   await code("right");
-  expect(calls.filter((c) => c.tool === "claude_signin").map((c) => c.input)).toEqual([{}, { code: "wrong" }, { code: "right" }]);
-  // Signed in, the plan is tested at once, and the row says what the test found.
+  expect(calls.filter((c) => c.tool === "claude_signin").map((c) => c.input)).toEqual([{}, { code: "wrong" }, {}, { code: "right" }]);
+  // Signed in, the plan is tested at once, and the row shows the test error once (never duplicated).
   expect(calls.find((c) => c.tool === "claude_account_test")?.input).toEqual({ account: "mine" });
   expect(shown("claude")).toMatch(/^ClaudeYour plan/);
   expect(shown("claude")).toContain("Your Claude plan has reached its usage limit.");
+  expect(row("claude").querySelectorAll("[role='alert']")).toHaveLength(1);
   await pick(buttonIn(row("claude"), "Claude's menu"), "Paste a token…");
+  expect(row("claude").querySelector("form[aria-label='Your Claude plan']")).not.toBeNull();
+});
+
+it("rejects a malformed or refused pasted Claude token inline without saving, and clears a plan's single test alert on sign-out", async () => {
+  const calls: Call[] = [];
+  await render(calls);
+  await pick(buttonIn(row("claude"), "Connect"), "Paste a token…");
+  const tokenInput = () => {
+    const el = row("claude").querySelector<HTMLInputElement>("form[aria-label='Your Claude plan'] input[aria-label='Token']");
+    if (el === null) throw new Error("no token input");
+    return el;
+  };
+  // An obviously malformed token is refused at once: form stays open with one inline error, nothing saved.
+  type(tokenInput(), "not-a-valid-token");
+  await click(buttonIn(row("claude"), "Connect"));
+  for (let i = 0; i < 3; i++) await settle();
+  expect(sealed).toEqual([]);
+  expect(row("claude").querySelector("form[aria-label='Your Claude plan']")).not.toBeNull();
+  expect(shown("claude")).not.toContain("Your plan");
+  const formatAlerts = [...row("claude").querySelectorAll("[role='alert']")].map((a) => a.textContent);
+  expect(formatAlerts).toHaveLength(1);
+  expect(formatAlerts[0]).toContain("sk-ant-oat");
+  expect(formatAlerts[0]).not.toContain("setup-token");
+
+  // A token shaped right but refused by Claude stays inline with the refusal, saving nothing.
+  refuseToken = { code: "invalid", message: "Claude refused this token.", fix: "Sign in with Claude again, or paste a new token." };
+  type(tokenInput(), "sk-ant-oat01-expired-token");
+  await click(buttonIn(row("claude"), "Connect"));
+  for (let i = 0; i < 3; i++) await settle();
+  expect(row("claude").querySelector("form[aria-label='Your Claude plan']")).not.toBeNull();
+  expect(shown("claude")).not.toContain("Your plan");
+  const refusedAlerts = [...row("claude").querySelectorAll("[role='alert']")].map((a) => a.textContent);
+  expect(refusedAlerts).toEqual(["Claude refused this token. Sign in with Claude again, or paste a new token."]);
+
+  // A saved plan whose post-save test fails shows one alert at most, and signing out clears it.
+  refuseToken = null;
+  type(tokenInput(), "sk-ant-oat01-saved-token");
+  await click(buttonIn(row("claude"), "Connect"));
+  for (let i = 0; i < 4; i++) await settle();
+  expect(shown("claude")).toMatch(/^ClaudeYour plan/);
+  expect(row("claude").querySelectorAll("[role='alert']")).toHaveLength(1);
+  await pick(buttonIn(row("claude"), "Claude's menu"), "Sign out of your plan");
+  await click(buttonIn(document.body, "Sign out"));
+  for (let i = 0; i < 4; i++) await settle();
+  expect(calls.some((c) => c.tool === "claude_subscription_remove")).toBe(true);
+  expect(row("claude").querySelectorAll("[role='alert']")).toHaveLength(0);
+});
+
+it("drops the spent Claude sign-in link and code field on any code failure, offering Try again and Paste a token instead", async () => {
+  await render();
+  await pick(buttonIn(row("claude"), "Connect"), "Sign in with Claude");
+  for (let i = 0; i < 3; i++) await settle();
+  const field = row("claude").querySelector<HTMLInputElement>("form[aria-label='Sign in'] input");
+  if (field === null) throw new Error("no code field");
+  type(field, "not-a-valid-code");
+  await click(buttonIn(row("claude"), "Connect"));
+  for (let i = 0; i < 3; i++) await settle();
+  expect(row("claude").querySelector("form[aria-label='Sign in']")).toBeNull();
+  expect(row("claude").textContent).toContain("Invalid code");
+  expect(buttonIn(row("claude"), "Try again")).toBeDefined();
+  await click(buttonIn(row("claude"), "Paste a token instead"));
   expect(row("claude").querySelector("form[aria-label='Your Claude plan']")).not.toBeNull();
 });

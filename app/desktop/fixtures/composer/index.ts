@@ -6,12 +6,14 @@
 // does an earlier one's.
 import { Fixture } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
-import { at } from "../kit/ids.ts";
+import { at, uuid } from "../kit/ids.ts";
 import { arr, obj } from "../kit/stress.ts";
 import { asText, type JsonObject } from "../kit/json.ts";
 import { CHAT_SENDS } from "./sends.ts";
 
 const STOREFRONT = { machineId: "devbox", projectId: "dcffccea-c5a7-40a6-940d-7f70239ffa22" } as const;
+const BILLING = { machineId: "buildbox", projectId: uuid("project billing") } as const;
+const CHECKOUT = { machineId: "devbox", projectId: uuid("project checkout") } as const;
 
 function composerSends(f: Fixture): void {
   const t = (s: number) => at(f.now, -s * 1000);
@@ -64,11 +66,90 @@ function composerSends(f: Fixture): void {
   f.settleAt(f.settleMs ?? 0);
 }
 
+/** storefront's lead chat with `@` mentions: a teammate mentioning you, your `@billing` mention, and billing's mirrored reply. */
+function composerMentions(f: Fixture): void {
+  if (f.state.phase === "live") {
+    f.state = { ...f.state, features: [...(f.state.features ?? []), "chat_mentions"] };
+  }
+  const t = (s: number) => at(f.now, -s * 1000);
+  const SAM = { personId: "p_aaaaaaaa", name: "Sam Ortiz" };
+  const PRIYA = { personId: "p_bbbbbbbb", name: "Priya Nair" };
+  const ADA = { personId: "p_cccccccc", name: "Ada Chen" };
+
+  const me = { ...SAM, role: "member", createdAt: t(86_400) };
+  f.answer("hub_info", undefined, { version: "0.9.0", protocol: 1, busy: [], admin: false, me, people: 3 });
+  f.answer("people_list", undefined, {
+    people: [
+      me,
+      { ...PRIYA, role: "member", createdAt: t(86_400) },
+      { ...ADA, role: "admin", createdAt: t(86_400) },
+    ],
+    devices: [],
+    invites: [],
+    me: SAM.personId,
+  });
+  f.answer("chat_mentions", { projectRef: STOREFRONT }, {
+    bots: [
+      { ...BILLING, title: "billing" },
+      { ...CHECKOUT, title: "checkout" },
+    ],
+    people: [ADA, PRIYA, SAM],
+  });
+
+  const msg = (seq: number, author: "human" | "lead" | "agent", text: string, s: number, over: JsonObject = {}): JsonObject => ({
+    messageId: `m${seq}`,
+    projectRef: STOREFRONT,
+    seq,
+    author,
+    text,
+    createdAt: t(s),
+    state: "final",
+    ...(author === "human" ? { by: "laptop", clientRequestId: `seed-${seq}`, delivery: "turn" } : {}),
+    ...over,
+  });
+
+  const messages = [
+    msg(1, "human", "Hey @Sam Ortiz, did the invoice webhook payload change before we ship the share card?", 420, {
+      person: PRIYA,
+      mentions: [{ kind: "person", personId: SAM.personId, name: SAM.name }],
+    }),
+    msg(2, "human", "@billing did the invoice webhook change shape this week? @Priya Nair is wiring the share card.", 360, {
+      person: SAM,
+      mentions: [
+        { kind: "bot", machineId: BILLING.machineId, projectId: BILLING.projectId, title: "billing" },
+        { kind: "person", personId: PRIYA.personId, name: PRIYA.name },
+      ],
+    }),
+    msg(3, "agent", "One field changed: period total replaced the old amount field in PR #184. Everything else on invoice webhooks is unchanged.", 320, {
+      by: "billing",
+      mentionFrom: { machineId: BILLING.machineId, projectId: BILLING.projectId, title: "billing", messageId: "m12" },
+    }),
+    msg(4, "lead", "Got it — I’ll read the new period total in the share card and update the webhook fixture.", 300),
+  ];
+
+  const state = { projectRef: STOREFRONT, lastSeq: messages.length, leadWorking: false, needsYou: false, lastMessageAt: t(300) };
+  for (const { input } of f.answers("chat_history")) if (obj(input?.["projectRef"])["projectId"] === STOREFRONT.projectId) f.drop("chat_history", input);
+  f.answer("chat_history", { projectRef: STOREFRONT }, { messages, moreBefore: false, moreAfter: false, state });
+  f.answer("chat_send", undefined, {
+    message: msg(5, "human", "@checkout please re-run the webhook test", 0, {
+      person: SAM,
+      clientRequestId: "qa-mention-5",
+      mentions: [{ kind: "bot", machineId: CHECKOUT.machineId, projectId: CHECKOUT.projectId, title: "checkout" }],
+    }),
+  });
+  f.settleAt(f.settleMs ?? 0);
+}
+
 export default defineGroup({
   fixtures: (base) => [
     (() => {
       const f = Fixture.from(base("typical"), "composer-sends", "storefront's lead chat with the lead mid-turn, and a chat_send answer for every way a message can fail to reach it.");
       composerSends(f);
+      return f;
+    })(),
+    (() => {
+      const f = Fixture.from(base("typical"), "composer-mentions", "storefront's lead chat with @ mentions: teammate mentioning you, @bot mention and mirrored reply, and the @ picker.");
+      composerMentions(f);
       return f;
     })(),
   ],

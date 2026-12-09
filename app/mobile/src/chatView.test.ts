@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatItem, type ChatMessage } from "./desktop";
-import { answersOf, bubbles, isBotRelay, previewOf, replyOf, replyText, senderOf, threadRows, timeLine } from "./chatView";
+import { answersOf, bubbles, isBotRelay, otherPersonOf, previewOf, replyOf, replyText, senderOf, threadRows, timeLine } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -106,6 +106,26 @@ describe("senderOf", () => {
     expect(senderOf(said("d", at, "agent"))).toEqual({ way: "from", name: "an agent" });
     expect(senderOf(said("e", at, "lead"))).toBeUndefined();
     expect(senderOf(said("f", at, "human"))).toBeUndefined();
+    expect(otherPersonOf(said("g", at, "human", { person: { personId: "pr_ada", name: "Ada" } }), "pr_sam")).toEqual({ personId: "pr_ada", name: "Ada" });
+    expect(otherPersonOf(said("h", at, "human", { person: { personId: "pr_sam", name: "Sam" } }), "pr_sam")).toBeUndefined();
+  });
+
+  it("places another teammate's messages on the left and keeps yours on the right", () => {
+    const at = "2026-12-07T10:00:00Z";
+    const rows = threadRows(
+      [
+        said("a", at, "human", { person: { personId: "pr_sam", name: "Sam" } }),
+        said("b", at, "human", { person: { personId: "pr_ada", name: "Ada" } }),
+      ],
+      undefined,
+      undefined,
+      { timeZone: "UTC" },
+      "pr_sam",
+    ).filter((r) => r.t === "item");
+    expect(rows.map((r) => [r.item.id, r.side])).toEqual([
+      ["a", "me"],
+      ["b", "them"],
+    ]);
   });
 });
 

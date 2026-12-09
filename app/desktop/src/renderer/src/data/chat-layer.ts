@@ -23,7 +23,7 @@ import {
   type ChatSend,
   type ChatWindow,
 } from "./chat";
-import type { AttachmentRef, ChatHistoryOutput, ChatReplyTo, ChatSendInput, ChatStopInput, ChatStopOutput } from "./chat-contract";
+import type { AttachmentRef, ChatHistoryOutput, ChatMention, ChatMentionInput, ChatReplyTo, ChatSendInput, ChatStopInput, ChatStopOutput } from "./chat-contract";
 import { lacksTool } from "./errors";
 import { chatOf, type DataState, type DataStore, type ProjectKey } from "./store";
 
@@ -60,7 +60,7 @@ export interface ChatActions {
    */
   send(
     key: ProjectKey,
-    input: { text: string; attachments?: readonly AttachmentRef[]; now?: boolean; replyTo?: ChatReplyTo; skills?: readonly string[] },
+    input: { text: string; attachments?: readonly AttachmentRef[]; now?: boolean; replyTo?: ChatReplyTo; skills?: readonly string[]; mentions?: readonly ChatMention[] },
     clientRequestId?: string,
   ): Promise<SendOutcome>;
   /**
@@ -69,7 +69,7 @@ export interface ChatActions {
    */
   hold(
     key: ProjectKey,
-    input: { text: string; attachments?: readonly AttachmentRef[]; now?: boolean; replyTo?: ChatReplyTo; skills?: readonly string[] },
+    input: { text: string; attachments?: readonly AttachmentRef[]; now?: boolean; replyTo?: ChatReplyTo; skills?: readonly string[]; mentions?: readonly ChatMention[] },
     clientRequestId: string,
   ): void;
   /** A held message's files are all up: it goes with them, in its place. Undefined when it was taken back meanwhile. */
@@ -102,6 +102,9 @@ const zone = (): { tz?: string } => {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return tz ? { tz } : {};
 };
+
+const mentionInputs = (mentions: readonly ChatMention[]): ChatMentionInput[] =>
+  mentions.map((m): ChatMentionInput => (m.kind === "bot" ? { kind: "bot", machineId: m.machineId, projectId: m.projectId } : { kind: "person", personId: m.personId }));
 
 export const refOf = (key: ProjectKey) => {
   const at = key.indexOf("/");
@@ -226,6 +229,7 @@ export const createChatActions = (
       ...(row.now === true ? { now: true } : {}),
       ...(row.replyTo === undefined ? {} : { replyTo: row.replyTo }),
       ...(row.skills !== undefined && row.skills.length > 0 ? { skills: [...row.skills] } : {}),
+      ...(row.mentions !== undefined && row.mentions.length > 0 ? { mentions: mentionInputs(row.mentions) } : {}),
       // The person's zone, so their lead reads when they wrote on their clock and schedules in it.
       ...zone(),
     };
@@ -275,6 +279,7 @@ export const createChatActions = (
     ...(input.now === true ? { now: true } : {}),
     ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }),
     ...(input.skills !== undefined && input.skills.length > 0 ? { skills: input.skills } : {}),
+    ...(input.mentions !== undefined && input.mentions.length > 0 ? { mentions: input.mentions } : {}),
   });
 
   const hold: ChatActions["hold"] = (key, input, clientRequestId) => putRow(key, { ...rowFor(clientRequestId, input), uploading: true });

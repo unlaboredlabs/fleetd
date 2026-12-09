@@ -4,7 +4,7 @@
 // person's pinned chats and their sections sync with the hub on each snapshot (pins.ts, sections.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { loadRun, mergeMessages, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { loadRun, mergeMessages, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatMention, type ChatMentionInput, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
 import { memoryPins, Pins, type PinStore } from "./pins";
@@ -392,13 +392,40 @@ export class Session {
     return this.#client.call("chat_find", { ...query, projectRef: refOf(key), limit, ...(before === undefined ? {} : { before }) });
   }
 
+  /** Structured `@` mentions on sends still in flight (kept across resends/reconnects), by clientRequestId. */
+  readonly #sendMentions = new Map<string, readonly ChatMentionInput[]>();
+  /** Optimistic `ChatMention[]` for bubbles still in flight, by clientRequestId. */
+  readonly #optimisticMentions = new Map<string, readonly ChatMention[]>();
+
+  /** Who can be `@mentioned` in `key`'s chat (bots in the workspace and teammates who can see this bot). */
+  mentions(key: Key): Promise<Typed<"chat_mentions">> {
+    return this.#client.call("chat_mentions", { projectRef: refOf(key) });
+  }
+
+  /** Optimistic mentions for an in-flight send, so its bubble draws mention chips before the hub echoes it back. */
+  pendingMentions(clientRequestId: string): readonly ChatMention[] | undefined {
+    return this.#optimisticMentions.get(clientRequestId);
+  }
+
   /**
-   * A new message, with the files already uploaded (upload.ts) and the bubble it replies to; queued under its own id
-   * while there is no link, and sent when it comes back.
+   * A new message, with the files already uploaded (upload.ts), the bubble it replies to, and any structured `@`
+   * mentions; queued under its own id while there is no link, and sent when it comes back.
    */
-  send(key: Key, text: string, extra: { readonly attachments?: readonly AttachmentRef[]; readonly replyTo?: ChatReplyTo | undefined } = {}): void {
+  send(
+    key: Key,
+    text: string,
+    extra: {
+      readonly attachments?: readonly AttachmentRef[];
+      readonly replyTo?: ChatReplyTo | undefined;
+      readonly mentions?: readonly ChatMentionInput[] | undefined;
+      readonly optimisticMentions?: readonly ChatMention[] | undefined;
+    } = {},
+  ): void {
+    const clientRequestId = this.#newId();
+    if (extra.mentions !== undefined && extra.mentions.length > 0) this.#sendMentions.set(clientRequestId, extra.mentions);
+    if (extra.optimisticMentions !== undefined && extra.optimisticMentions.length > 0) this.#optimisticMentions.set(clientRequestId, extra.optimisticMentions);
     const row: ChatSend = {
-      clientRequestId: this.#newId(),
+      clientRequestId,
       text,
       attachments: extra.attachments ?? [],
       at: new Date(this.#now()).toISOString(),
@@ -413,9 +440,21 @@ export class Session {
    * A new message sent while a file of it still uploads: shown at once as sending, with the files up so far, and sent
    * by `release` once the rest are (or taken back by `discard`). Its id.
    */
-  hold(key: Key, text: string, extra: { readonly attachments?: readonly AttachmentRef[]; readonly replyTo?: ChatReplyTo | undefined } = {}): string {
+  hold(
+    key: Key,
+    text: string,
+    extra: {
+      readonly attachments?: readonly AttachmentRef[];
+      readonly replyTo?: ChatReplyTo | undefined;
+      readonly mentions?: readonly ChatMentionInput[] | undefined;
+      readonly optimisticMentions?: readonly ChatMention[] | undefined;
+    } = {},
+  ): string {
+    const clientRequestId = this.#newId();
+    if (extra.mentions !== undefined && extra.mentions.length > 0) this.#sendMentions.set(clientRequestId, extra.mentions);
+    if (extra.optimisticMentions !== undefined && extra.optimisticMentions.length > 0) this.#optimisticMentions.set(clientRequestId, extra.optimisticMentions);
     const row: ChatSend = {
-      clientRequestId: this.#newId(),
+      clientRequestId,
       text,
       attachments: extra.attachments ?? [],
       at: new Date(this.#now()).toISOString(),
@@ -535,6 +574,8 @@ export class Session {
 
   /** A failed or unanswered row deleted: it never goes (one the hub had anyway comes back as its message). */
   discard(key: Key, clientRequestId: string): void {
+    this.#sendMentions.delete(clientRequestId);
+    this.#optimisticMentions.delete(clientRequestId);
     this.#dispatch({ t: "discard", key, clientRequestId });
   }
 
@@ -624,14 +665,20 @@ export class Session {
 
   async #send(key: Key, row: ChatSend): Promise<void> {
     this.#dispatch({ t: "send", key, row });
+    const mentions = this.#sendMentions.get(row.clientRequestId);
     const r = await this.#client.call("chat_send", {
       projectRef: refOf(key),
       text: row.text,
       clientRequestId: row.clientRequestId,
       ...(row.attachments.length === 0 ? {} : { attachments: row.attachments.map((a) => a.attachmentId) }),
       ...(row.replyTo === undefined ? {} : { replyTo: row.replyTo }),
+      ...(mentions === undefined || mentions.length === 0 ? {} : { mentions: [...mentions] }),
       ...deviceZone(),
     });
+    if (r.ok) {
+      this.#sendMentions.delete(row.clientRequestId);
+      this.#optimisticMentions.delete(row.clientRequestId);
+    }
     this.#dispatch(
       r.ok
         ? { t: "sent", key, clientRequestId: row.clientRequestId, result: { ok: true, message: r.output.message }, leadWaiting: r.output.leadWaiting }

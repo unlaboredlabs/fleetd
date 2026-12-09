@@ -5,7 +5,8 @@
 
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { AttachmentMime, AttachmentRef } from "../../../shared/contracts";
+import type { AttachmentMime, AttachmentRef, ChatMention } from "../../../shared/contracts";
+import type { DraftMention } from "../../../shared/mentions";
 import type { DataLayer } from "../../src/data/queries";
 import { useDataLayer } from "../../src/data/react";
 import { holdOnReload } from "../../src/held";
@@ -32,6 +33,10 @@ export interface Attached {
 export interface Draft {
   readonly text: string;
   readonly attached: readonly Attached[];
+  /** Chosen `@` mentions in `text` (by `[start, end)` span), kept across navigation. */
+  readonly mentions?: readonly DraftMention[] | undefined;
+  /** Structured mentions restored from Edit on a queued/refused send, hydrated into spans by `MentionPicker`. */
+  readonly pendingMentions?: readonly ChatMention[] | undefined;
   /** Why the last attach or send didn't go, in a sentence. */
   readonly error?: string;
 }
@@ -48,13 +53,13 @@ export interface Drafts {
   /** A file whose upload failed, uploaded again in its place. */
   retry(key: string, local: number): void;
   /** A message that didn't go, back in the box: its words after any already there, and its files, already uploaded. */
-  restore(key: string, text: string, files: readonly AttachmentRef[]): void;
+  restore(key: string, text: string, files: readonly AttachmentRef[], mentions?: readonly ChatMention[]): void;
   /**
    * A message sent while some of `attached` still uploaded, its files once each has: all uploaded, their references in
    * order; else undefined, and the message is back in the box (`text` and its files, a failed one with Try again)
    * saying which didn't upload.
    */
-  whenUploaded(key: string, text: string, attached: readonly Attached[]): Promise<readonly AttachmentRef[] | undefined>;
+  whenUploaded(key: string, text: string, attached: readonly Attached[], mentions?: readonly DraftMention[]): Promise<readonly AttachmentRef[] | undefined>;
   /** Whether a file is still uploading, in a box or for a message sent. */
   busy(): boolean;
 }
@@ -71,7 +76,18 @@ export function uploadsDone(attached: readonly Attached[], ups: readonly (Upload
   return { ok: true, refs };
 }
 
-const isEmpty = (d: Draft) => d.text === "" && d.attached.length === 0 && d.error === undefined;
+const isEmpty = (d: Draft) =>
+  d.text === "" && d.attached.length === 0 && (d.mentions?.length ?? 0) === 0 && (d.pendingMentions?.length ?? 0) === 0 && d.error === undefined;
+
+/** Merges restored mentions after any text already in the box (shifting offsets when appended after `\n\n`). */
+const mergedMentions = (existing: Draft, restored: readonly DraftMention[] | undefined): readonly DraftMention[] | undefined => {
+  const prev = existing.mentions ?? [];
+  if (restored === undefined || restored.length === 0) return prev.length > 0 ? prev : undefined;
+  const offset = existing.text.trim() === "" ? 0 : existing.text.length + 2;
+  const shifted = restored.map((m) => ({ ...m, start: m.start + offset, end: m.end + offset }));
+  const next = offset === 0 ? shifted : [...prev, ...shifted];
+  return next.length > 0 ? next : undefined;
+};
 
 /**
  * A call carries at most a piece's worth, so a larger file goes as attachment_part pieces, in order, then its last; a
@@ -123,14 +139,16 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
   return {
     store,
     set,
-    restore: (key, text, files) =>
+    restore: (key, text, files, mentions) =>
       set(key, (d) => {
         const room = Math.max(0, MAX_ATTACHMENTS - d.attached.length);
         const left = files.length - room;
+        const pending = mentions !== undefined && mentions.length > 0 ? [...(d.pendingMentions ?? []), ...mentions] : d.pendingMentions;
         return {
           ...d,
           text: d.text.trim() === "" ? text : `${d.text}\n\n${text}`,
           attached: [...d.attached, ...files.slice(0, room).map((ref): Attached => ({ local: nextLocal++, name: ref.name, bytes: ref.bytes, upload: { ok: true, ref } }))],
+          ...(pending !== undefined && pending.length > 0 ? { pendingMentions: pending } : {}),
           ...(left > 0 ? { error: `A message carries at most ${MAX_ATTACHMENTS} files; ${left} of its files didn’t fit.` } : {}),
         };
       }),
@@ -188,27 +206,31 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       );
     },
     busy: () => uploading.size > 0,
-    whenUploaded: async (key, text, attached) => {
+    whenUploaded: async (key, text, attached, mentions) => {
       const files = new Map(attached.map((a) => [a.local, uploading.get(a.local)?.file ?? a.file] as const));
       // An upload that threw rather than answered failed like one the workspace refused, its file kept to try again.
       const ups = await Promise.all(attached.map(async (a) => a.upload ?? uploading.get(a.local)?.done.catch((): Upload => ({ ok: false, message: "It stopped before the workspace had it." }))));
       const done = uploadsDone(attached, ups);
       if (done.ok) return done.refs;
       // Back in the box as it was sent, each file with how its upload went; one the hub refused keeps its file for Try again.
-      set(key, (d) => ({
-        ...d,
-        text: d.text.trim() === "" ? text : `${d.text}\n\n${text}`,
-        attached: [
-          ...d.attached,
-          ...attached.flatMap((a, i): Attached[] => {
-            const up = ups[i];
-            if (up === undefined) return [];
-            const file = files.get(a.local);
-            return [{ ...a, upload: up, ...(!up.ok && file !== undefined ? { file } : {}) }];
-          }),
-        ].slice(0, MAX_ATTACHMENTS),
-        error: done.error,
-      }));
+      set(key, (d) => {
+        const nextMentions = mergedMentions(d, mentions);
+        return {
+          ...d,
+          text: d.text.trim() === "" ? text : `${d.text}\n\n${text}`,
+          ...(nextMentions === undefined ? {} : { mentions: nextMentions }),
+          attached: [
+            ...d.attached,
+            ...attached.flatMap((a, i): Attached[] => {
+              const up = ups[i];
+              if (up === undefined) return [];
+              const file = files.get(a.local);
+              return [{ ...a, upload: up, ...(!up.ok && file !== undefined ? { file } : {}) }];
+            }),
+          ].slice(0, MAX_ATTACHMENTS),
+          error: done.error,
+        };
+      });
       return undefined;
     },
   };
@@ -269,7 +291,7 @@ export function followDrafts(drafts: Drafts, target: Pick<Window, "addEventListe
     for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
       if (before[k] === after[k]) continue;
       const text = after[k] ?? "";
-      drafts.set(k, (d) => (d.text === text ? d : { ...d, text }));
+      drafts.set(k, (d) => (d.text === text ? d : { ...d, text, mentions: undefined }));
     }
   };
   target.addEventListener("storage", on);

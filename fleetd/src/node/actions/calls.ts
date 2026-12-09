@@ -10,11 +10,11 @@ import { readConfig } from "../config.ts";
 import { adopt } from "../secrets/adopt.ts";
 import { projectSecrets, projectVars } from "../secrets/env.ts";
 import { seal } from "../../shared/sealed_box.ts";
-import type { VaultImportCandidate, VaultImportError } from "../../shared/contracts.ts";
+import type { ClaudeAccount, VaultImportCandidate, VaultImportError } from "../../shared/contracts.ts";
 import type { VaultImportRead } from "../../shared/sessions.ts";
 import { homeDir, type Env } from "../util.ts";
 import type { NodeFrame } from "../wire.ts";
-import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, openaiKey, hubModels, opened, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey, tryOpenaiKey } from "./accounts.ts";
+import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, openaiKey, hubModels, OAUTH_TOKEN_ENV, opened, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey, tryOpenaiKey } from "./accounts.ts";
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
 import { applySignin, modelSignin, renewSignin, resealSignin } from "./model_signin.ts";
@@ -155,25 +155,27 @@ function projectToken(home: string, projectId: string): string | undefined {
   return projectVars(home, projectId).find(([name, value]) => name === TOKEN_ENV && secrets.has(value))?.[1];
 }
 
-/** A workspace key tried before it is saved (`claude_account_test` with `trial`): its endpoint lists one model for it,
- * then one message of one token tells a key with no credit (`tryAccountApi`). `refused` when the endpoint refused the
- * key itself; any other failure (no answer, a gateway with no model list, no credit) says nothing against saving it.
- * The key is kept nowhere. */
-async function trialKey(sealed: string, endpoint: string | undefined, boxKey: NodeBoxKey | undefined): Promise<SessionOutput> {
-  let key: string;
+/** A workspace key or subscription token tried before it is saved (`claude_account_test` with `trial`): its endpoint
+ * lists one model for it, and for a workspace key one message of one token tells a key with no credit (`tryAccountApi`).
+ * `refused` when the endpoint refused the key or token itself (401 or 403); any other failure (no answer, a gateway with
+ * no model list, no credit) says nothing against saving it. Kept nowhere. */
+async function trialAccount(account: ClaudeAccount, sealed: string, endpoint: string | undefined, boxKey: NodeBoxKey | undefined): Promise<SessionOutput> {
+  const isHub = account.kind === "hub";
+  const varName = isHub ? API_KEY_ENV : OAUTH_TOKEN_ENV;
+  let value: string;
   try {
-    key = opened(sealed, "the workspace's API key", boxKey);
+    value = opened(sealed, isHub ? "the workspace's API key" : `${account.personId}'s subscription`, boxKey);
   } catch (error) {
     return { kind: "claude_account_tested", ok: false, error: (error as Error).message };
   }
   const via = endpoint === undefined ? fetch : endpointFetch(endpoint).fetcher;
-  const env: Env = { [API_KEY_ENV]: key, ...(endpoint === undefined ? {} : { [BASE_URL_ENV]: endpoint }) };
+  const env: Env = { [varName]: value, ...(endpoint === undefined ? {} : { [BASE_URL_ENV]: endpoint }) };
   try {
     await tryAccountApi(env, via);
     return { kind: "claude_account_tested", ok: true };
   } catch (error) {
     const refused = error instanceof EndpointRefused && (error.status === 401 || error.status === 403);
-    return { kind: "claude_account_tested", ok: false, error: new Masker([[API_KEY_ENV, key]]).text((error as Error).message), ...(refused ? { refused } : {}) };
+    return { kind: "claude_account_tested", ok: false, error: new Masker([[varName, value]]).text((error as Error).message), ...(refused ? { refused } : {}) };
   }
 }
 
@@ -295,7 +297,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       }
     }
     case "claude_account_test": {
-      if (call.trial?.sealed !== undefined) return trialKey(call.trial.sealed, call.trial.endpoint, ctx.boxKey);
+      if (call.trial?.sealed !== undefined) return trialAccount(call.account, call.trial.sealed, call.trial.endpoint, ctx.boxKey);
       const env = ctx.runnerEnv();
       let account: ReturnType<typeof envFor>;
       try {

@@ -112,21 +112,22 @@ export const inApp = (route: Route | undefined, onScreen: Key | null): boolean =
 /** Whether a notification goes from Notification Center once `key` is read: its chat's messages, not what still waits for you. */
 export const readClears = (route: Route | undefined, key: Key): boolean => route?.t === "chat" && route.key === key;
 
-/** Where a route opens: a chat, an approval's at its card, a screen's with its live view over it. */
+/** Where a route opens: a chat (optionally at a specific message), an approval's at its card, a screen's with its live view over it. */
 export interface ChatAt {
   readonly key: Key;
+  readonly messageId?: string;
   readonly requestId?: string;
   readonly sessionId?: string;
 }
 
 /**
- * The chat a tapped notification opens: its own, or the approval's, scrolled to the card that answers it. An approval
- * that didn't say its chat is found among the open requests (`read`: read from the hub since the app started, not
- * only kept from before): undefined until they are read, null once they are and it isn't there (answered meanwhile),
- * when the app just opens.
+ * The chat a tapped notification opens: its own (at `messageId` when named, e.g. a mention), or the approval's,
+ * scrolled to the card that answers it. An approval that didn't say its chat is found among the open requests (`read`:
+ * read from the hub since the app started, not only kept from before): undefined until they are read, null once they
+ * are and it isn't there (answered meanwhile), when the app just opens.
  */
 export const chatAt = (route: Route, requests: readonly HumanRequest[] | undefined, read = requests !== undefined): ChatAt | null | undefined => {
-  if (route.t === "chat") return { key: route.key };
+  if (route.t === "chat") return route.messageId === undefined ? { key: route.key } : { key: route.key, messageId: route.messageId };
   if (route.t === "screen") return { key: route.key, sessionId: route.sessionId };
   // Settings' Devices, not a chat (App.tsx `go`).
   if (route.t === "devices") return null;

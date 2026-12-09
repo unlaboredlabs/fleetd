@@ -101,6 +101,9 @@ export const CAP_CLAUDE_RESEAL = "claude_reseal";
 /** `claude_account_test` with `trial`: the node tries a sealed key it doesn't keep, so the workspace refuses a key Claude
  * refuses before saving it. */
 export const CAP_CLAUDE_KEY_TRIAL = "claude_key_trial";
+/** `claude_account_test` with `trial` on a person's subscription: the node tries a sealed token it doesn't keep, so the
+ * workspace refuses a token Claude refuses before saving it. */
+export const CAP_CLAUDE_TOKEN_TRIAL = "claude_token_trial";
 /** `gemini_key_reseal` and `onepassword_token_reseal`: the same for the team's Gemini key and a person's 1Password token. */
 export const CAP_SECRET_RESEAL = "secret_reseal";
 /** `bot_secrets_reseal`: the node seals a bot's variables and typed MCP keys it holds (sealed to its own key) to a

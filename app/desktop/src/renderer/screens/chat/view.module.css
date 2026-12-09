@@ -335,6 +335,11 @@
 .mineBubble:not(.last) {
   border-bottom-right-radius: var(--tight);
 }
+/* A bubble that mentions you: subtly marked with a hairline ring and a gentle neutral step (never a coloured edge). */
+.theirs.mentioned {
+  background: color-mix(in srgb, var(--text) 4%, var(--bubble));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 15%, transparent);
+}
 /*
  * Yours, in the deep accent. The prose inside reads its colours from the tokens, so they are set again for the fill:
  * text, links and code in white.
@@ -692,6 +697,34 @@ span.changeUndo {
   gap: 4px;
   padding: 0 var(--space-2);
   color: var(--quiet);
+}
+/* Where a message mentioning another bot went: a quiet line under its bubble naming each bot, linking to its chat. */
+.sentTo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 1px var(--space-2) 0;
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  color: var(--quiet);
+}
+.sentToBot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: inherit;
+  text-decoration: none;
+  border-radius: var(--radius-xs);
+  padding: 0 2px;
+}
+a.sentToBot:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+a.sentToBot:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 .mine > .quote {
   margin-right: var(--space-2);

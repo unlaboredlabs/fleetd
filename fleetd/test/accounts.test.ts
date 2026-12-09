@@ -478,3 +478,35 @@ test("Sign in with Claude makes a person's subscription on a machine, which thei
   await call(ann, "claude_signin", {});
   expect(link.calls.at(-1)).toEqual(["lab", { op: "claude_signin", personId: "p_aaaaaaaa" }]);
 });
+
+test("claude_subscription_set tries a pasted token before saving and refuses a rejected one in plain words", async () => {
+  const { hub, link, call, bob } = setup();
+  link.caps.add("claude_token_trial");
+  let rejectTrial = true;
+  const answer = link.answer;
+  link.answer = (m, c) => {
+    if (c.op === "claude_account_test" && c.trial !== undefined) {
+      return rejectTrial
+        ? { kind: "claude_account_tested", ok: false, error: "https://api.anthropic.com refused it (HTTP 401): authentication_error", refused: true }
+        : { kind: "claude_account_tested", ok: true };
+    }
+    if (c.op === "claude_account_test") {
+      return { kind: "claude_account_tested", ok: false, error: "https://api.anthropic.com refused it (HTTP 401): invalid bearer token" };
+    }
+    return answer(m, c);
+  };
+  // A refused token is never saved and never relayed to any machine.
+  await expect(call(bob, "claude_subscription_set", { sealed: [{ machineId: "lab", sealed: SEALED }] })).rejects.toMatchObject({
+    code: "invalid",
+    message: "Claude refused this token.",
+    fix: "Sign in with Claude again, or paste a new token.",
+  });
+  expect(link.calls.filter(([, c]) => c.op === "claude_account_secret")).toEqual([]);
+  expect(hub.db.all("SELECT * FROM claude_accounts")).toEqual([]);
+
+  // A valid token passes trial and is saved; if a later Test is refused, plainRefusal says so without command names.
+  rejectTrial = false;
+  await call(bob, "claude_subscription_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  const tested = await call(bob, "claude_account_test", { account: "mine" });
+  expect(tested.test).toMatchObject({ ok: false, error: "Claude refused this token. Sign in with Claude again, or paste a new token." });
+});
