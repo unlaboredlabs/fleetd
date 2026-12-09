@@ -31,6 +31,13 @@ test("edge publishes a main commit only once CI passed on it, and builds that co
   expect(job.if).toContain("github.event.workflow_run.conclusion == 'success'");
   expect(job.if).toContain("github.event.workflow_run.event == 'push'");
   expect(job.if).toContain("github.event.workflow_run.run_attempt > 1");
+  // A CI completion that builds nothing never takes the one waiting place in release-edge, where it would cancel the
+  // push build waiting there: its own group, by the same test as the job's.
+  const group = String(edge.concurrency.group).replace(/\s+/g, " ");
+  expect(group).toContain(
+    "github.event_name == 'workflow_run' && !(github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt > 1) && format('edge-noop-{0}', github.run_id)",
+  );
+  expect(group.indexOf("edge-noop-")).toBeLessThan(group.indexOf("'release-edge'"));
   expect(job.with.sha).toBe("${{ github.event.workflow_run.head_sha || '' }}");
   // Every job of the build checks out, and publishes, that commit.
   const build = text("build-release.yml");

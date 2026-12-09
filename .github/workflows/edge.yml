@@ -38,7 +38,15 @@ on:
         default: false
 
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'release-edge' || format('release-dry-run-{0}', github.ref) }}
+  # A CI completion that builds nothing (a first pass, whose commit builds from its push, or a failure) is a run too, and
+  # in release-edge it would take the one waiting place and cancel the push build waiting there: it gets a group of its
+  # own and ends at once. Only a passing CI re-run joins release-edge, as it builds.
+  group: >-
+    ${{ github.event_name == 'workflow_run' && !(github.event.workflow_run.conclusion == 'success' &&
+    github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt > 1) &&
+    format('edge-noop-{0}', github.run_id) ||
+    github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'release-edge' ||
+    format('release-dry-run-{0}', github.ref) }}
   # Only pull request dry runs and dispatches from a branch cancel the run in progress.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'pull_request' }}
 
