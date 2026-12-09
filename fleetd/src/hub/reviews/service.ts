@@ -399,7 +399,7 @@ export class Reviews implements ReviewGate {
     const prompt =
       rebased?.outcome.kind === "conflicts"
         ? conflictsPrompt(set, change, { reviewedSha: rebased.fromHead, reviewedBase: rebased.fromBase, base: rebased.base, files: rebased.outcome.files })
-        : [reviewPrompt(set, change, reviewed, pull?.body), ...(repros.length > 0 ? [Panel.reprosPrompt(set, repros)] : [])].join("\n\n");
+        : [reviewPrompt(set, change, reviewed, pull?.body, this.train.records.revertIn(change.repo, change.prNumber)), ...(repros.length > 0 ? [Panel.reprosPrompt(set, repros)] : [])].join("\n\n");
     let task;
     try {
       task = await this.host.spawnReview({
