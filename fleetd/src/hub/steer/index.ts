@@ -60,10 +60,10 @@ export type SteerTasks = {
   askedAt(taskId: string): number | undefined;
   /** Its lead or a person wrote to it: that answers its question. */
   answered(taskId: string): void;
-  /** An ended task that still waits (its wait_ci, a Monitor) is woken by other agents' messages, batched: a wake is
-   * due for it (if one isn't yet), and this says what it waits on and in how many ms the wake goes. Undefined: it
-   * waits on nothing, and isn't woken (tasks `waitingOn`, `wakeHeld`). */
-  wakeWaiting(taskId: string): { on: string; inMs: number } | undefined;
+  /** A done task of an open order is woken by other agents' messages, batched: a wake is due for it (if one isn't
+   * yet), and this says what it still waits on, if anything (its wait_ci, a Monitor), and in how many ms the wake goes.
+   * Undefined: it isn't woken: it failed, or is a review that waits on nothing (tasks `wakeForMessage`). */
+  wakeForMessage(taskId: string): { on?: string; inMs: number } | undefined;
   /** What the ended task still waits on, which wakes it by itself (its wait_ci, a Monitor); undefined: nothing. */
   waitingOn(taskId: string): string | undefined;
   /** Whether a message wake is due for the task. */
@@ -84,7 +84,7 @@ export const steerTasks = (hub: Hub) =>
     },
     askedAt: () => undefined,
     answered: () => {},
-    wakeWaiting: () => undefined,
+    wakeForMessage: () => undefined,
     waitingOn: () => undefined,
     wakeDue: () => false,
     closedOrder: () => undefined,
@@ -227,22 +227,27 @@ export async function send(hub: Hub, by: By, req: SteerRequest): Promise<Steer> 
   }
   const body = message(hub, steer, to, by, req);
   steers.keepMessage(hub.db, steer.id, body);
-  // An agent never starts the run of one that has ended for good: it keeps the message for a run something else starts
-  // (its lead), unless it waits for an answer, which this may be: its ask_lead question, or what it asked this agent.
-  // One that still waits (a wait_ci or Monitor of its own) is woken with it, together with whatever else agents send it
-  // within the wake's batch, and so is a reply to it: that wait wakes it once, not twice.
+  // Another agent's message to one that has ended is held for its next run. One that waits for an answer, which this may
+  // be (its ask_lead question, or what it asked this agent), is continued with it at once. A done one of an open order
+  // is woken with it, together with whatever else agents send it within the wake's batch, at most one wake per gap, and
+  // so is a reply to one that still waits (a wait_ci or Monitor of its own): that wake keeps its wait armed, and wakes
+  // it once, not twice. A failed one, or a review that waits on nothing, keeps it for a run its lead starts.
   const seam = steerTasks(hub);
   const answers = (id: string) => by.kind === "agent" && askAnswered(hub.db, id, by.from.taskId, by.message) !== undefined && seam.waitingOn(id) === undefined;
   if (by.kind === "agent" && to.task && ["done", "failed", "idle"].includes(to.task.state) && seam.askedAt(to.task.taskId) === undefined && !answers(to.task.taskId)) {
     const id = to.task.taskId;
     steers.hold(hub.db, steer.id, body);
     await seam.holdMessage(id, body);
-    const wake = seam.wakeWaiting(id);
+    const wake = seam.wakeForMessage(id);
+    const within = wake && `this wakes it within ${Math.ceil(wake.inMs / 1000)} s, together with what else is sent to it by then`;
     steer = {
       ...steer,
-      detail: wake
-        ? `${id} has finished but waits on ${wake.on}: this wakes it within ${Math.ceil(wake.inMs / 1000)} s, together with what else is sent to it by then, and its wait stays armed`
-        : `${id} has finished and waits on nothing: it gets this only if its lead continues it`,
+      detail:
+        wake === undefined
+          ? `${id} ${to.task.state === "failed" ? "has failed" : to.task.state === "idle" ? "is idle" : "has finished its review"} and isn't woken by agents: it gets this only if its lead continues it`
+          : wake.on !== undefined
+            ? `${id} has finished but waits on ${wake.on}: ${within}, and its wait stays armed`
+            : `${id} has finished: ${within}`,
     };
     steers.put(hub.db, steer);
     return steers.get(hub.db, steer.id)?.steer ?? steer;

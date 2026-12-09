@@ -1,7 +1,7 @@
 // Agents write to each other: a running agent takes a message at its next
-// tool boundary, one that has finished but still waits (a wait_ci or Monitor of its own) is woken with it, batched, its
-// wait kept armed, and one that waits on nothing keeps it for the turn its lead starts, unless it waits for an answer. A note to the bot wakes nobody: its agents
-// read it at the top of `agents`.
+// tool boundary, one that has finished in an open order is woken with it, batched, a wait_ci or Monitor of its own kept
+// armed, and one that failed, a review that filed its verdict, a cancelled one and one of a closed order aren't. A note
+// to the bot wakes nobody: its agents read it at the top of `agents`.
 import { expect, test } from "bun:test";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { Registry } from "../src/hub/api/registry.ts";
@@ -9,7 +9,8 @@ import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { pollCiWaits } from "../src/hub/tasks/ci_wait.ts";
 import { askAnswered, list, PER_MINUTE, sendMessage } from "../src/hub/steer/dm.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
-import { rehold, send, steerTasks, takeHeld } from "../src/hub/steer/index.ts";
+import { Tasks } from "../src/hub/tasks/index.ts";
+import { rehold, send, sendRunId, steerTasks, takeHeld } from "../src/hub/steer/index.ts";
 import * as steers from "../src/hub/steer/store.ts";
 import { events } from "../src/hub/store/events.ts";
 import type { Task } from "../src/shared/contracts.ts";
@@ -28,12 +29,7 @@ async function setup() {
     holdMessage: (taskId: string, text: string) => k.t.holdMessage(taskId, text),
     askedAt: (taskId: string) => k.t.askedAt(taskId),
     answered: (taskId: string) => k.t.answered(taskId),
-    wakeWaiting: (taskId: string) => {
-      const on = k.t.waitingOn(taskId);
-      if (on === undefined) return undefined;
-      k.t.wakeHeld(taskId);
-      return { on, inMs: k.t.wakeInMs(taskId) };
-    },
+    wakeForMessage: (taskId: string) => k.t.wakeForMessage(taskId),
     wakeDue: (taskId: string) => k.t.wakeDue(taskId),
     waitingOn: (taskId: string) => k.t.waitingOn(taskId),
     closedOrder: (taskId: string) => {
@@ -110,23 +106,115 @@ test("a message to a running agent is a peer's note at its boundary, and its lea
   k.hub.shutdown.abort();
 });
 
-test("a message to a finished agent never restarts it, and goes in when its Monitor wakes it", async () => {
+test("a message to a done writer in an open order wakes it, with what else is sent within the batch, at most one wake a gap", async () => {
   const k = await setup();
   await k.ended();
   const sent = await k.dm(["T1"], "Use 1001, not 1012");
-  expect(sent.to[0]?.outcome).toBe("not_woken");
-  expect(sent.to[0]?.detail).toBe("T1 has finished and waits on nothing: it gets this only if its lead continues it");
-  expect(sent.next).toContain("ask your lead");
+  expect(sent.to[0]?.outcome).toBe("woke");
+  expect(sent.to[0]?.detail).toBe("T1 has finished: this wakes it within 1 s, together with what else is sent to it by then");
+  expect(sent.next).toContain("this wakes it within 1 s");
+  const also = await k.dm(["T1"], "and port 4790");
+  expect(also.to[0]?.outcome).toBe("woke");
+  // The batch's window: nothing yet.
   expect(k.ports.sends).toEqual([]);
-  expect(k.t.get("T1")).toMatchObject({ state: "done", attempt: 1 });
+  await until(() => k.ports.sends.length > 0);
+  // One wake, in its own thread, carries both, in the order they came.
+  expect(k.ports.sends.length).toBe(1);
+  const woke = k.ports.sends[0]!;
+  expect(woke.thread.threadId).toBe("s1");
+  expect(woke.message.indexOf("'Use 1001, not 1012'")).toBeGreaterThan(-1);
+  expect(woke.message.indexOf("'and port 4790'")).toBeGreaterThan(woke.message.indexOf("'Use 1001, not 1012'"));
+  await until(() => k.t.get("T1")?.state === "running");
+  expect(k.t.get("T1")?.attempt).toBe(2);
+  expect(steers.heldForTask(k.hub.db, "T1")).toEqual([]);
+  // Done again right away, its next wake waits out the gap since the last one, so two agents can't ping-pong faster.
+  const r2 = sendRunId({ machineId: "lab-a", threadId: "s1" }, woke.id);
+  k.ports.runs.set("s1", r2);
+  k.threadRow("s1", "completed", "done");
+  k.thread("thread.completed", "s1", { runId: r2, endCause: "completed" });
+  await until(() => k.t.get("T1")?.state === "done");
+  const later = await k.dm(["T1"], "Thanks!");
+  expect(later.to[0]?.outcome).toBe("woke");
+  expect(later.to[0]?.detail).toBe(`T1 has finished: this wakes it within ${k.t.wakeGapMs / 1000} s, together with what else is sent to it by then`);
+  expect(k.ports.sends.length).toBe(1);
+  k.hub.shutdown.abort();
+});
+
+test("a message to an agent that failed, a review that filed its verdict or a cancelled agent wakes none of them", async () => {
+  const k = await setup();
+  // T1 failed.
+  k.ports.runs.set("s1", "r1");
+  k.threadRow("s1", "failed", "", { lastError: { class: "auth", message: "signed out" } });
+  k.thread("thread.failed", "s1", { runId: "r1", endCause: "failed", error: { class: "auth", message: "signed out" } });
+  await until(() => k.t.get("T1")?.state === "failed");
+  // T3, a review, filed its verdict and ended.
+  await k.spawn("Review #42", "review");
+  k.threadRow("s3", "completed", "done");
+  k.thread("thread.completed", "s3", { runId: "r3", endCause: "completed" });
+  await until(() => k.t.get("T3")?.state === "done");
+  // T4 was cancelled.
+  await k.spawn("Old idea");
+  await k.t.cancel(k.lead, "T4");
+  k.ports.sends.length = 0;
+  const sent = await k.dm(["T1", "T3", "T4"], "Rebased on #42");
+  expect(sent.to.map((t) => [t.taskId, t.outcome])).toEqual([
+    ["T1", "not_woken"],
+    ["T3", "not_woken"],
+    ["T4", "refused"],
+  ]);
+  expect(sent.to[0]?.detail).toBe("T1 has failed and isn't woken by agents: it gets this only if its lead continues it");
+  expect(sent.to[1]?.detail).toBe("T3 has finished its review and isn't woken by agents: it gets this only if its lead continues it");
+  expect(sent.next).toContain("If you need T1 now, ask your lead with ask_lead.");
+  expect(["T1", "T3", "T4"].map((id) => k.t.wakeDue(id))).toEqual([false, false, false]);
+  expect(k.ports.sends).toEqual([]);
+  expect(k.t.get("T1")).toMatchObject({ state: "failed", attempt: 1 });
+  expect(k.t.get("T3")).toMatchObject({ state: "done", attempt: 1 });
+  expect(k.t.get("T4")?.state).toBe("cancelled");
+  // The failed one keeps it for its lead's turn, and its lead hears so.
   expect(steers.heldForTask(k.hub.db, "T1").length).toBe(1);
+  k.hub.shutdown.abort();
+});
+
+test("a done writer's Monitor that fires first takes the message in its own turn, and the wake then has nothing to do", async () => {
+  const k = await setup();
+  await k.ended();
+  k.t.wakeBatchMs = 60_000;
+  const sent = await k.dm(["T1"], "Use 1001, not 1012");
+  expect(sent.to[0]?.outcome).toBe("woke");
   // Its Monitor fires: claude starts a turn of its own, and the held message goes into it.
   k.threadRow("s1", "running");
   k.thread("thread.started", "s1", { runId: "t1-woke-1" });
   await until(() => k.ports.sends.some((s) => s.message.includes("'Use 1001, not 1012'")));
-  expect(k.t.get("T1")?.state).toBe("running");
+  expect(k.t.get("T1")).toMatchObject({ state: "running", attempt: 1 });
   expect(steerOf(k as never, sent.messageId).held).toBeUndefined();
   expect(steers.heldForTask(k.hub.db, "T1")).toEqual([]);
+  k.hub.shutdown.abort();
+});
+
+test("a wake a restart cut goes after it, and a message older than this rule, that didn't wake its agent, still doesn't", async () => {
+  const k = await setup();
+  await k.ended();
+  // This hub's wake never goes: it stops first.
+  k.t.wakeBatchMs = 60_000;
+  const sent = await k.dm(["T1"], "Use 1001, not 1012");
+  expect(sent.to[0]?.outcome).toBe("woke");
+  // T3 ended with a message an older hub held without waking it.
+  await k.spawn("Search");
+  k.threadRow("s3", "completed", "done");
+  k.thread("thread.completed", "s3", { runId: "r3", endCause: "completed" });
+  await until(() => k.t.get("T3")?.state === "done");
+  k.ports.sends.length = 0;
+  const old = await k.dm(["T3"], "FYI");
+  k.hub.db.conn.query("UPDATE agent_message_to SET outcome = 'not_woken' WHERE message_n = ?").run(Number(old.messageId.slice(1)));
+  // The next hub's tasks start: the wake T1 was told of goes, T3's message waits for its lead.
+  const next = new Tasks(k.hub, k.ports);
+  next.wakeBatchMs = 40;
+  void next.run();
+  expect(next.wakeDue("T1")).toBe(true);
+  expect(next.wakeDue("T3")).toBe(false);
+  await until(() => k.ports.sends.some((s) => s.message.includes("'Use 1001, not 1012'")));
+  expect(k.ports.sends.some((s) => s.message.includes("'FYI'"))).toBe(false);
+  expect(steers.heldForTask(k.hub.db, "T3").length).toBe(1);
   k.hub.shutdown.abort();
 });
 

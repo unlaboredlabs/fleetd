@@ -91,7 +91,7 @@ export async function sendMessage(hub: Hub, deliver: Send, askedAt: AskedAt, fro
       const steer = await deliver(from, id, taskId, text, `${id}:${taskId}`);
       steerN = Number(steer.id.slice(1));
       if (steer.held === true) {
-        // Ended but still waiting (a wait_ci or Monitor of its own), it is woken with this soon.
+        // Done in an open order, it is woken with this soon, batched; one that failed is not.
         outcome = before?.state === "queued" ? "held" : steerTasks(hub).wakeDue(taskId) ? "woke" : "not_woken";
         detail = steer.detail;
       } else if (before !== undefined && before.state !== "running") {
@@ -152,8 +152,8 @@ export function askAnswered(db: HubDb, asker: string, peer: string, before: stri
 /** The most agents `unreadLines` lists; the rest are counted in one line. */
 export const UNREAD_SHOWN = 5;
 
-/** The lead digest's lines for agents of open orders that ended waiting on nothing with other agents' messages of the
- * last day unread: they read them only if their lead continues them. One of a closed order never runs again, and an
+/** The lead digest's lines for agents of open orders that ended, and that agents' messages don't wake (one failed, a
+ * review), with other agents' messages of the last day unread: they read them only if their lead continues them. One of a closed order never runs again, and an
  * older message is left to `agent_messages`. */
 export function unreadLines(db: HubDb, r: ProjectRef, now: number): string[] {
   const rows = db.conn
@@ -171,7 +171,7 @@ export function unreadLines(db: HubDb, r: ProjectRef, now: number): string[] {
   const by = new Map<string, string[]>();
   for (const row of rows) by.set(row.task_id, [...(by.get(row.task_id) ?? []), `M${row.n} from ${row.from_task}`]);
   const lines = [...by].map(
-    ([taskId, ms]) => `- ${taskId} ended waiting on nothing, with ${ms.length === 1 ? "a message" : `${ms.length} messages`} unread (${ms.join(", ")}): it reads them only if you continue it (message_agent)`,
+    ([taskId, ms]) => `- ${taskId} ended, isn't woken by agents, and has ${ms.length === 1 ? "a message" : `${ms.length} messages`} unread (${ms.join(", ")}): it reads them only if you continue it (message_agent)`,
   );
   if (lines.length <= UNREAD_SHOWN) return lines;
   return [...lines.slice(0, UNREAD_SHOWN), `- ${lines.length - UNREAD_SHOWN} more ended agents have messages unread (agent_messages lists them)`];
@@ -202,7 +202,7 @@ function next(id: string, to: AgentMessageRecipient[]): string {
       case "woke":
         return r.detail === undefined || r.detail.startsWith("it answers") ? `${t} was waiting for an answer, and this continues it.` : `${r.detail}.`;
       case "not_woken":
-        return `${t} has finished and waits on nothing, and an agent can't restart a finished agent: it gets this only if its lead continues it. If you need ${t} now, ask your lead with ask_lead.`;
+        return `${r.detail ?? `${t} has ended and isn't woken by agents`}. If you need ${t} now, ask your lead with ask_lead.`;
       default:
         return `${t} didn't get it: ${r.detail ?? "refused"}`;
     }
