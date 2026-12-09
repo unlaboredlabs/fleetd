@@ -32,8 +32,7 @@ import { BOT_ADMIN_ONLY, useBotLocked } from "./botAdmin";
 import { errorText, useHubCall, useLive } from "./hub";
 import { useFocusProjectSlider } from "./focusProject";
 import { parseScope, projectRefOf } from "./editor";
-import { BotGuide } from "./ProfileGuide";
-import { AllowedProfiles } from "./Profiles";
+import { BotModels } from "./Models";
 import { GroupNote, NoProject, PageHead, SettingsRow, SettingsSection } from "./parts";
 import { replaceRoute, type SettingsRoute } from "./route";
 import { ProjectSkills } from "./Skills";
@@ -382,8 +381,8 @@ function MachinePanel({ machine: m, top }: { machine: MachineAgents; top: number
 }
 
 /**
- * Settings → Projects › Agents: one project's max agents, the task profiles it allows, its own Which profile for what
- * and its skills (its MCP servers are on its Project page).
+ * Settings → Projects › Agents: one project's max agents, its Models (what its lead and agents think with) and its
+ * skills (its MCP servers are on its Project page).
  */
 export function AgentsSettings({ route }: { route: SettingsRoute }) {
   const slots = useSlots();
@@ -409,8 +408,7 @@ export function AgentsSettings({ route }: { route: SettingsRoute }) {
             <SettingsSection reveal="agents.project">
               {slots ? <AgentsPanel projectRef={ref} slots={slots} /> : <GroupNote>Loading…</GroupNote>}
             </SettingsSection>
-            <AllowedProfiles projectRef={ref} />
-            <BotGuide projectRef={ref} />
+            <BotModels projectRef={ref} />
             <SettingsSection>
               <ProjectSkills scope={scope} />
             </SettingsSection>
