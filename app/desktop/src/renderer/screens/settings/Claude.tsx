@@ -3,17 +3,18 @@
 // every machine; the page never gets it back), or the hub's API key when an admin set one up and lets them use it.
 // The hub's own key and who may use it are the Hub group's (admin/Claude.tsx), never here.
 import { useState } from "react";
-import type { ClaudeAccountsGetOutput, ClaudeChoice, PersonClaude } from "../../../shared/contracts";
+import type { ClaudeAccountsGetOutput, PersonClaude } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { useHub, useToolQuery } from "../../src/data/react";
 import { useNow } from "../live";
 import { HubText } from "../projects/HubText";
-import { Button, Field, InlineCode, SecretInput, Segmented, Text } from "../../ui";
-import { CONNECT, runsOnLine, sealedLine, SETUP_TOKEN, shownChoice, TOKEN_PLACEHOLDER } from "./claudeModel";
-import { ConfirmRemove, Problem, TestResult, useMachines, useNoMachine, useSave, useTest, type Tried } from "./claudeParts";
+import { Button, Field, InlineCode, SecretInput, Text } from "../../ui";
+import { CONNECT, offersHubApi, runsOnLine, sealedLine, SETUP_TOKEN, TOKEN_PLACEHOLDER, waitsForKey } from "./claudeModel";
+import { ConfirmRemove, Problem, RunsOn, TestResult, useMachines, useNoMachine, useSave, useTest, type Tried } from "./claudeParts";
+import { useAdministers } from "../admin/role";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
-import { Notice, RowMenu, SettingsRow } from "./parts";
+import { RowMenu, SettingsRow } from "./parts";
 import s from "./settings.module.css";
 
 const noInput = {};
@@ -34,8 +35,9 @@ export function ClaudeSettings() {
 }
 
 /**
- * The hub's API is an option (Runs on) only when the admin set it up and lets this person use it; one chosen before the
- * admin turned it off stays shown, so they see why it no longer runs.
+ * Runs on shows as on every provider's row (claudeModel's offersHubApi): when the person may use the workspace's API key,
+ * or will once an admin saves one; one chosen before the admin turned it off stays shown, so they see why it no longer
+ * runs.
  */
 function Mine({ data, me }: { data: ClaudeAccountsGetOutput; me: PersonClaude }) {
   const machines = useMachines();
@@ -44,6 +46,8 @@ function Mine({ data, me }: { data: ClaudeAccountsGetOutput; me: PersonClaude })
   const save = useSave();
   const test = useTest();
   const hubCall = useHubCall();
+  const refetch = useRefetch();
+  const admin = useAdministers();
   const [token, setToken] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -57,7 +61,10 @@ function Mine({ data, me }: { data: ClaudeAccountsGetOutput; me: PersonClaude })
   // Nothing to run on: refused, or a machine's own login on a team with no machine.
   const none = refused !== null || (me.runsOn.kind === "machine_login" && noMachine);
   // Runs on shows only when there is a choice; without one, the hint says why the hub's key isn't offered.
-  const offer = me.mayUseHubApi || me.choice === "hub_api";
+  const keySaved = data.hubApi !== undefined;
+  const offer = offersHubApi(me, keySaved, data.settings.membersUseHubApi, admin);
+  // The workspace's key picked before one is saved: Runs on's notice says so, the line only that nothing runs.
+  const fix = refused === null || waitsForKey(me, keySaved) ? "" : ` ${refused.fix}`;
   const connect = () => {
     setBusy(true);
     setProblem(null);
@@ -116,7 +123,7 @@ function Mine({ data, me }: { data: ClaudeAccountsGetOutput; me: PersonClaude })
       markLabel={none ? CONNECT : "Claude: in use"}
       title="Claude"
       hint={hint}
-      line={refused === null ? <HubText>{runsOnLine(me.runsOn, [me.person], me.person.personId, noMachine)}</HubText> : <HubText>{`${CONNECT}. ${refused.fix}`}</HubText>}
+      line={refused === null ? <HubText>{runsOnLine(me.runsOn, [me.person], me.person.personId, noMachine)}</HubText> : <HubText>{`${CONNECT}.${fix}`}</HubText>}
       lineTone={none ? "warning" : "quiet"}
       control={
         sub === undefined ? (
@@ -138,7 +145,15 @@ function Mine({ data, me }: { data: ClaudeAccountsGetOutput; me: PersonClaude })
         )
       }
     >
-      {offer ? <Choice me={me} /> : null}
+      {offer ? (
+        <RunsOn
+          title="Claude"
+          me={me}
+          keySaved={keySaved}
+          keyAt="admin.claude"
+          pick={(choice) => hubCall("claude_choice_set", { choice }).then(() => refetch(["claude_accounts_get", "setup_list"]))}
+        />
+      ) : null}
       <TestResult tried={tried ?? lastFailed} nowMs={nowMs} />
       {connecting ? form : null}
       <Problem text={problem} />
@@ -156,60 +171,5 @@ function Mine({ data, me }: { data: ClaudeAccountsGetOutput; me: PersonClaude })
         />
       ) : null}
     </SettingsRow>
-  );
-}
-
-/** Runs on, as a line of its own under Claude's title: the two accounts as one switch. */
-function Choice({ me }: { me: PersonClaude }) {
-  const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const shown = shownChoice(me);
-  const pick = (choice: ClaudeChoice) => {
-    setBusy(true);
-    setProblem(null);
-    hubCall("claude_choice_set", { choice }).then(
-      () => {
-        setBusy(false);
-        refetch(["claude_accounts_get", "setup_list"]);
-      },
-      (e: unknown) => {
-        setBusy(false);
-        setProblem(errorText(e));
-      },
-    );
-  };
-  return (
-    <>
-      <div className={s.subRow} title={`Your subscription uses your plan's limits, and only your work runs on it. The workspace's API key is billed to the workspace's Claude account. Agents started after you switch use the new one.`}>
-        <Text size="sm" tone="quiet">
-          Runs on
-        </Text>
-        <Segmented<ClaudeChoice>
-          label="Runs on"
-          value={shown ?? "subscription"}
-          disabled={busy}
-          onChange={pick}
-          options={[
-            { value: "subscription", label: "My subscription" },
-            ...(me.mayUseHubApi || shown === "hub_api" ? [{ value: "hub_api" as const, label: "Workspace's API key" }] : []),
-          ]}
-        />
-      </div>
-      {!me.mayUseHubApi && shown === "hub_api" ? (
-        <Notice
-          tone="warning"
-          action={
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => pick("subscription")}>
-              Use my subscription
-            </Button>
-          }
-        >
-          The workspace&apos;s admins don&apos;t let members use its API key.
-        </Notice>
-      ) : null}
-      <Problem text={problem} />
-    </>
   );
 }

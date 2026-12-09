@@ -145,10 +145,10 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // administers (the sidebar's entry).
   // Setup's People step reads it too.
   if (type === "people.changed") out.push({ tool: "people_list" }, { tool: "hub_info" }, { tool: "setup_list" });
-  // Someone's Claude subscription, 1Password token or GitHub connection removed: their own pages, and People's line
+  // Someone's subscription on any provider, 1Password token or GitHub connection removed: their own pages, and People's line
   // of each person's accounts.
   if (type === "people.changed") {
-    out.push({ tool: "claude_accounts_get" }, { tool: "onepassword_get" }, { tool: "github_app_get" });
+    out.push({ tool: "claude_accounts_get" }, { tool: "model_accounts_get" }, { tool: "onepassword_get" }, { tool: "github_app_get" });
   }
   // You pinned or unpinned a chat on another device: this sidebar follows (the hub sends it to your devices only).
   if (type === "chat.pins") out.push({ tool: "chat_pins_get" });

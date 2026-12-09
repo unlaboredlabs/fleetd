@@ -1,16 +1,20 @@
 // What Settings › Accounts › Claude and Settings › Hub › Providers › Anthropic share: saving a key or token through main (which seals it to
 // every machine; the page never gets it back), the Test button (one tiny claude call on a machine holding it), its
-// verdict, and a confirm before removing one.
+// verdict, a confirm before removing one, and Runs on, which every provider's row of Settings › Accounts shows alike.
 import { useState } from "react";
-import type { ClaudeTest, ClaudeTestTarget } from "../../../shared/contracts";
+import type { ClaudeChoice, ClaudeTest, ClaudeTestTarget, PersonClaude } from "../../../shared/contracts";
 import type { ClaudeAccountRequest } from "../../../shared/ipc";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useHub } from "../../src/data/react";
-import { Button, Dialog, Text } from "../../ui";
+import { Button, Dialog, Segmented, Text } from "../../ui";
+import { useAdministers } from "../admin/role";
 import { HubText } from "../projects/HubText";
-import { boxesOf, testLine } from "./claudeModel";
+import { navigate } from "../shell/navigation";
+import { boxesOf, shownChoice, testLine, waitsForKey } from "./claudeModel";
 import { errorText, useHubCall, useRefetch } from "./hub";
 import { Notice } from "./parts";
+import { revealNext } from "./reveal";
+import s from "./settings.module.css";
 
 /** A claude -p call takes up to 90 s on the node, plus the way there and back. */
 const TEST_MS = 120_000;
@@ -147,5 +151,85 @@ export function ConfirmRemove(props: { title: string; description: string; actio
     >
       <Problem text={problem} />
     </Dialog>
+  );
+}
+
+/**
+ * Runs on, as a line of its own under a provider's title, the same on Claude's, Google's and OpenAI's rows: the person's
+ * own subscription or the workspace's API key, as one switch. `pick` saves a choice (claude_choice_set or
+ * model_choice_set); `keySaved`: the workspace's key for the provider is saved; `keyAt`: the search key of its key on Settings › Hub ›
+ * Providers, where an admin adds the key.
+ */
+export function RunsOn(props: {
+  title: string;
+  me: Pick<PersonClaude, "choice" | "mayUseHubApi" | "runsOn">;
+  keySaved: boolean;
+  keyAt: string;
+  pick: (choice: ClaudeChoice) => Promise<unknown>;
+}) {
+  const { me, keySaved } = props;
+  const admin = useAdministers();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const shown = shownChoice(me);
+  const pick = (choice: ClaudeChoice) => {
+    setBusy(true);
+    setProblem(null);
+    props.pick(choice).then(
+      () => setBusy(false),
+      (e: unknown) => {
+        setBusy(false);
+        setProblem(errorText(e));
+      },
+    );
+  };
+  const useMine = (
+    <Button size="sm" variant="secondary" disabled={busy} onClick={() => pick("subscription")}>
+      Use my subscription
+    </Button>
+  );
+  const addKey = () => {
+    revealNext(props.keyAt);
+    navigate({ id: "settings", tab: "hub.providers" });
+  };
+  return (
+    <>
+      <div className={s.subRow} title="Your subscription: your plan's limits, and only your work runs on it. The workspace's API key: billed to the workspace. Agents started after a switch use the new one.">
+        <Text size="sm" tone="quiet">
+          Runs on
+        </Text>
+        <Segmented<ClaudeChoice>
+          label="Runs on"
+          value={shown ?? "subscription"}
+          disabled={busy}
+          onChange={pick}
+          options={[
+            { value: "subscription", label: "My subscription" },
+            { value: "hub_api", label: "Workspace's API key" },
+          ]}
+        />
+      </div>
+      {waitsForKey(me, keySaved) ? (
+        <Notice
+          tone="warning"
+          action={
+            admin ? (
+              <Button size="sm" variant="secondary" onClick={addKey}>
+                Add key
+              </Button>
+            ) : (
+              useMine
+            )
+          }
+        >
+          {`No workspace API key for ${props.title} yet.${admin ? "" : " Ask an admin to add one."}`}
+        </Notice>
+      ) : !me.mayUseHubApi && shown === "hub_api" ? (
+        <Notice tone="warning" action={useMine}>
+          The workspace&apos;s admins don&apos;t let members use its API key.
+        </Notice>
+      ) : null}
+      <Problem text={problem} />
+    </>
   );
 }
