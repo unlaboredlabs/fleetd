@@ -38,6 +38,8 @@ export type Row =
       readonly head: boolean;
       readonly history: boolean;
       readonly by?: string | undefined;
+      /** Another person's (or lead's) message that explicitly `@mentioned` `me`: subtly marked on the bubble. */
+      readonly mentionedMe?: boolean | undefined;
       /** Yours, answering a bubble: its quote, your words, and the message it is in when that is loaded. */
       readonly reply?: { readonly quote: string; readonly body: string; readonly target: string | undefined } | undefined;
       /** The lead's asks in it that you answered: the button's words, by bubble key. */
@@ -92,12 +94,28 @@ export const isMine = (item: ChatItem, me: string | undefined): boolean => item.
 /** A row of yours: a message row isMine says is yours (its `by` is otherPerson's). */
 export const isMineRow = (r: Row): boolean => r.kind === "message" && r.item.author === "human" && r.by === undefined;
 
+/** Whether a chat row is a lead-to-lead text (`project_message`) rather than an agent or integration message. */
+export const isBotRelay = (item: Pick<ChatItem, "author" | "message">, history = false): boolean =>
+  !history && item.author === "agent" && item.message?.lead !== undefined;
+
 /**
  * Who an agent message is from: another bot's lead texting this one ("Lead of Shop"), this bot's lead texting
- * another's ("Lead to Shop"), or an agent by the key that wrote it.
+ * another's ("Lead to Shop"), a mirrored reply to a cross-bot `@mention`, or an agent by the key that wrote it.
  */
 export const agentLabel = (m: ChatMessage | undefined): string =>
-  m?.lead === undefined ? `Agent · ${m?.by ?? "unnamed"}` : m.lead.to !== undefined ? `Lead to ${m.lead.to}` : `Lead of ${m.by ?? "another bot"}`;
+  m?.lead !== undefined
+    ? m.lead.to !== undefined
+      ? `Lead to ${m.lead.to}`
+      : `Lead of ${m.by ?? "another bot"}`
+    : m?.mentionFrom !== undefined
+      ? `Lead of ${m.mentionFrom.title}`
+      : `Agent · ${m?.by ?? "unnamed"}`;
+
+/** Whether `item` is from someone else and explicitly `@mentions` `me`. */
+export const mentionsMe = (item: ChatItem, me: string | undefined): boolean =>
+  me !== undefined &&
+  !isMine(item, me) &&
+  item.mentions?.some((m) => m.kind === "person" && m.personId === me) === true;
 
 /** Who a message's header names: another person by their name, an agent by the key that wrote it. */
 export const authorLabel = (item: ChatItem, me?: string, names?: PersonNames): string =>
@@ -274,6 +292,7 @@ export function chatRows(i: RowsInput): Row[] {
         authorLabel(prev, i.me, i.names) !== label ||
         Date.parse(item.at) - Date.parse(prev.at) > GROUP_MS;
       const closed = item.message?.closed;
+      const mentioned = mentionsMe(item, i.me);
       out.push({
         kind: "message",
         key: rowKeyOf(item),
@@ -283,6 +302,7 @@ export function chatRows(i: RowsInput): Row[] {
         head: run && theirs,
         history: false,
         ...(by === undefined ? {} : { by }),
+        ...(mentioned ? { mentionedMe: true } : {}),
         ...extras(i.items, n),
         ...(closed !== undefined ? { worked: turnStamp({ ms: 0, order: closed }) } : n === reply ? { worked } : {}),
       });

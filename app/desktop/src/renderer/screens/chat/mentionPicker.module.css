@@ -1,0 +1,102 @@
+/* The `@` mention picker, fixed over the chat like SkillPicker and Menu: one hairline, soft shadow, compact rows with
+   the bot's or person's avatar, grouped under quiet labels. */
+.anchor {
+  height: 0;
+}
+
+.list {
+  position: fixed;
+  z-index: 20;
+  margin: 0;
+  padding: var(--space-1);
+  list-style: none;
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--float-shadow);
+  max-height: 248px;
+  overflow-y: auto;
+}
+
+.group {
+  padding: var(--space-1) var(--space-2) 2px;
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-weight: var(--weight-medium);
+  color: var(--quiet);
+  user-select: none;
+}
+
+.groupGap {
+  margin-top: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--hairline);
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 30px;
+  padding: 3px var(--space-2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.option:hover {
+  background: var(--hover);
+}
+.option[data-active] {
+  background: var(--selected);
+}
+
+.avatar {
+  flex: none;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Inline mention chip backdrop laid in the same grid cell behind composer.module.css `.input`: typography, padding,
+   wrapping and scrollbar gutter must stay identical to `.input` so highlights never drift across lines. */
+.mirror {
+  grid-area: 1 / 1;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: var(--leading-md);
+  max-height: calc(12 * var(--leading-md));
+  padding: 6px var(--space-1);
+  border: none;
+  font: inherit;
+  font-size: var(--text-body);
+  line-height: var(--leading-md);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  user-select: none;
+  color: transparent;
+  white-space: pre-wrap;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* Keep base.css's 10 px ::-webkit-scrollbar gutter (never set scrollbar-color, which disables ::-webkit-scrollbar in
+   Chromium and shifts wrapping on macOS overlay / Linux classic scrollbars), hiding only its visual thumb. */
+.mirror::-webkit-scrollbar,
+.mirror::-webkit-scrollbar-thumb,
+.mirror::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.mentionMark {
+  color: transparent;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--text) 8%, transparent),
+    0 0 0 2.5px color-mix(in srgb, var(--text) 12%, transparent);
+  border-radius: var(--radius-xs);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}

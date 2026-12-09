@@ -8,4 +8,11 @@ describe("parsedBlock", () => {
     const md = "```fleetd-block\n{}\n```";
     expect(parsedBlock(md, true)).not.toBe(parsedBlock(md, false));
   });
+
+  it("keeps a block with structured mentions apart from the same plain text without mentions", () => {
+    const md = "Check with @Shop on this.";
+    const plain = parsedBlock(md, false, true);
+    const mentioned = parsedBlock(md, false, true, [{ kind: "bot", name: "Shop", href: "#/project/devbox/p_shop" }]);
+    expect(mentioned).not.toBe(plain);
+  });
 });

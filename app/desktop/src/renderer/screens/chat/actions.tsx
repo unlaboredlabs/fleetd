@@ -14,6 +14,8 @@ export interface ReplyTarget {
 
 export interface BubbleActions {
   readonly project: ProjectRef;
+  /** The person this app acts as (hub_info's me), for highlighting `@You` mention chips. */
+  readonly me?: string | undefined;
   /** Sends words to the lead as you (an ask's button). */
   readonly send: (text: string) => void;
   /** Puts the bubble over the box: what you write next answers it. */

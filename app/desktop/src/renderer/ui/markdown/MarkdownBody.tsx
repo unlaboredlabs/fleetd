@@ -7,10 +7,14 @@ import { ContextMenu, ContextMenuCopy, ContextMenuItem } from "../primitives/Con
 import { toast } from "../primitives/Toast";
 import { markdownBlocks } from "./blocks";
 import { BLOCK_FENCE } from "../../../shared/contracts";
+import { splitMentionsInText } from "../../../shared/mentionRuns";
 import { refOf, splitRefs, type Ref } from "../../../shared/refs";
+import { cx } from "../lib/cx";
 import { RefMark } from "../text/Refs";
 import { Code, InlineCode, Unshown } from "./Code";
+import type { MarkdownMention } from "./Markdown";
 import s from "./Markdown.module.css";
+import ms from "./MarkdownMentions.module.css";
 
 /** A markdown tree's node, as far as `softBreaks` and `refLinks` read it. */
 interface Node {
@@ -40,7 +44,33 @@ const softBreaks = () => (tree: Node) => {
 
 /** A ref link's address: `#ref=T12`, `#ref=T12&opens` where it opens a sentence. Never a route: `a` draws it. */
 const REF_HREF = "#ref=";
+const MENTION_HREF = "#mention=";
 const refLink = (r: Ref): Node => ({ type: "link", url: `${REF_HREF}${r.id}${r.opens ? "&opens" : ""}`, children: [{ type: "text", value: r.id }] });
+
+/**
+ * Structured mentions carried by a chat message as `#mention=<index>` links, drawn as inline chips by `a`.
+ * Runs before `refLinks` so an id-shaped word inside a bot or person name stays part of the mention.
+ */
+const mentionLinks = (mentions: readonly MarkdownMention[]) => () => (tree: Node) => {
+  const indexed = mentions.map((m, index) => ({ ...m, index }));
+  const walk = (node: Node): void => {
+    if (node.children === undefined || node.type === "link" || node.type === "linkReference") return;
+    node.children = node.children.flatMap((child): Node[] => {
+      if (child.type !== "text" || child.value === undefined) {
+        walk(child);
+        return [child];
+      }
+      const runs = splitMentionsInText(child.value, indexed);
+      if (runs.length === 1 && typeof runs[0] === "string") return [child];
+      return runs.map((r): Node =>
+        typeof r === "string"
+          ? { type: "text", value: r }
+          : { type: "link", url: `${MENTION_HREF}${String(r.mention.index)}`, children: [{ type: "text", value: r.text }] },
+      );
+    });
+  };
+  walk(tree);
+};
 
 /**
  * fleetd's ids in the words (T12, W3: shared/refs) as ref links, which `a` draws as the app's chips; an inline code span
@@ -182,6 +212,35 @@ const COMPONENTS: Components = {
 
 const WITH_BLOCKS: Components = { ...COMPONENTS, pre: pre(true) };
 
+const componentsWithMentions = (blocks: boolean, mentions: readonly MarkdownMention[] | undefined): Components => {
+  const base = blocks ? WITH_BLOCKS : COMPONENTS;
+  if (mentions === undefined || mentions.length === 0) return base;
+  return {
+    ...base,
+    a: ({ href, children }) => {
+      if (href?.startsWith(MENTION_HREF) === true) {
+        const idx = Number(href.slice(MENTION_HREF.length));
+        const m = mentions[idx];
+        if (m !== undefined) {
+          const cls = cx(ms.mention, m.self && ms.mentionSelf, m.href !== undefined && ms.mentionLink);
+          return m.href !== undefined ? (
+            <a href={m.href} className={cls} data-mention={m.kind} data-mention-self={m.self ? "" : undefined} title={`Open ${m.name}`}>
+              {children}
+            </a>
+          ) : (
+            <span className={cls} data-mention={m.kind} data-mention-self={m.self ? "" : undefined}>
+              {children}
+            </span>
+          );
+        }
+      }
+      const ref = href?.startsWith(REF_HREF) === true ? refOfHref(href) : undefined;
+      if (ref !== undefined) return <RefMark of={ref} />;
+      return href?.startsWith("#/") ? <AppLink href={href}>{children}</AppLink> : <ExternalLink href={href}>{children}</ExternalLink>;
+    },
+  };
+};
+
 /**
  * A small LRU of parsed blocks, keyed by text and how it parses: a row that mounts again (a chat opened again, a message
  * scrolled back into view) reuses its block's elements instead of parsing it again. react-markdown's Markdown is a plain
@@ -190,15 +249,33 @@ const WITH_BLOCKS: Components = { ...COMPONENTS, pre: pre(true) };
 const PARSED_MAX = 500;
 const parsed = new Map<string, ReactElement>();
 
-export function parsedBlock(source: string, blocks: boolean, breaks = false): ReactElement {
-  const key = `${blocks ? "1" : "0"}${breaks ? "1" : "0"}${source}`;
+const mentionCacheKey = (mentions: readonly MarkdownMention[] | undefined): string =>
+  mentions === undefined || mentions.length === 0
+    ? ""
+    : `\0${mentions.map((m) => `${m.kind}:${m.name}:${m.self ? "1" : "0"}:${m.href ?? ""}`).join("\0")}`;
+
+export function parsedBlock(source: string, blocks: boolean, breaks = false, mentions?: readonly MarkdownMention[]): ReactElement {
+  const hasMentions = mentions !== undefined && mentions.length > 0;
+  const key = `${blocks ? "1" : "0"}${breaks ? "1" : "0"}${mentionCacheKey(mentions)}${source}`;
   const hit = parsed.get(key);
   if (hit !== undefined) {
     parsed.delete(key);
     parsed.set(key, hit);
     return hit;
   }
-  const tree = ReactMarkdown({ children: source, remarkPlugins: breaks ? REMARK_BREAKS : REMARK, components: blocks ? WITH_BLOCKS : COMPONENTS, skipHtml: true });
+  const plugins = hasMentions
+    ? breaks
+      ? [remarkGfm, softBreaks, mentionLinks(mentions), refLinks]
+      : [remarkGfm, mentionLinks(mentions), refLinks]
+    : breaks
+      ? REMARK_BREAKS
+      : REMARK;
+  const tree = ReactMarkdown({
+    children: source,
+    remarkPlugins: plugins,
+    components: componentsWithMentions(blocks, mentions),
+    skipHtml: true,
+  });
   parsed.set(key, tree);
   if (parsed.size > PARSED_MAX) {
     const oldest = parsed.keys().next().value;
@@ -207,13 +284,33 @@ export function parsedBlock(source: string, blocks: boolean, breaks = false): Re
   return tree;
 }
 
-const Block = memo(function Block({ source, blocks, breaks }: { source: string; blocks: boolean; breaks: boolean }) {
-  return parsedBlock(source, blocks, breaks);
+const Block = memo(function Block({
+  source,
+  blocks,
+  breaks,
+  mentions,
+}: {
+  source: string;
+  blocks: boolean;
+  breaks: boolean;
+  mentions?: readonly MarkdownMention[] | undefined;
+}) {
+  return parsedBlock(source, blocks, breaks, mentions);
 });
 
 /** Block by block: a reply streaming in re-parses only its last block, the one still growing. */
-export default function MarkdownBody({ source, blocks = true, breaks = false }: { source: string; blocks?: boolean; breaks?: boolean }) {
+export default function MarkdownBody({
+  source,
+  blocks = true,
+  breaks = false,
+  mentions,
+}: {
+  source: string;
+  blocks?: boolean;
+  breaks?: boolean;
+  mentions?: readonly MarkdownMention[] | undefined;
+}) {
   const parts = useMemo(() => markdownBlocks(source), [source]);
   // By position: a streaming message only grows at its end, so every block before the last keeps its key and text.
-  return parts.map((b, i) => <Block key={i} source={b} blocks={blocks} breaks={breaks} />);
+  return parts.map((b, i) => <Block key={i} source={b} blocks={blocks} breaks={breaks} mentions={mentions} />);
 }

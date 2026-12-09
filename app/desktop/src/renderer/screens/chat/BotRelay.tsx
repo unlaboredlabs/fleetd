@@ -5,13 +5,13 @@
 import { Pin, PinOff } from "lucide-react";
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ProjectSummary } from "../../../shared/contracts";
-import type { ChatItem } from "../../src/data/chat";
 import { useDataIf } from "../../src/data/react";
 import { Avatar, ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { useBubbleActions } from "./actions";
 import { fromOf } from "./FromLabel";
-import type { Row } from "./model";
+import { isBotRelay, type Row } from "./model";
+export { isBotRelay };
 import { plainText } from "./plain";
 import { markOf, useShown } from "./shown";
 import type { ProjectRef } from "./slots";
@@ -21,10 +21,6 @@ import s from "./view.module.css";
 export const RELAY_AVATAR = 16;
 
 const opened = new Set<string>();
-
-/** Whether a chat row is a lead-to-lead text (`project_message`) rather than an agent or integration message. */
-export const isBotRelay = (item: Pick<ChatItem, "author" | "message">, history = false): boolean =>
-  !history && item.author === "agent" && item.message?.lead !== undefined;
 
 /** The quiet centred label: "Message to [avatar] Name" or "Message from [avatar] Name". Shared with bot mentions. */
 export function BotRelayLabel({

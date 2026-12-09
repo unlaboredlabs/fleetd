@@ -72,6 +72,8 @@ const complete = (f: Fixture) => {
   if (f.snapshot !== undefined && f.answers("hub_move_status").length === 0) f.answer("hub_move_status", {}, { move: { phase: "idle", machines: [] } });
   // The Agents tab reads the work elsewhere on the project's repo: nothing, unless a fixture says otherwise.
   if (f.snapshot !== undefined) f.answer("work_list", undefined, { scope: { repoKey: "github.com/acme/shop", base: "main" }, items: [], recentLandings: [] });
+  // `@` mentions in the chat composer: empty list when a fixture advertises `chat_mentions` without its own answer.
+  if (f.snapshot !== undefined && f.answers("chat_mentions").length === 0) f.answer("chat_mentions", undefined, { bots: [], people: [] });
   // prompt_get lists without an id. Main matches inputs as subsets, so a project's list would answer a request for one
   // of its prompts: each hub-wide prompt answers for every listed project too, unless that project has its own.
   const prompts = f.answers("prompt_get");
