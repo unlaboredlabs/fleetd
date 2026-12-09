@@ -43,6 +43,7 @@ import { revealWhenReady } from "./reveal";
 import { harden, isOwnPage, lockSession, pageUrl } from "./security";
 import { updates } from "./updater";
 import { rendererHot } from "./renderer-hot-app";
+import { isQuiet, markRestart, restartFailed, takeRestart, type Restart } from "./quiet";
 import { SessionWindows } from "./sessionWindow";
 import { restorePlacement, trackPlacement } from "./windowState";
 import { TRAFFIC_LIGHTS } from "../shared/frame";
@@ -186,7 +187,11 @@ const tidyDuplicateApp = async (win: BrowserWindow): Promise<void> => {
 
 /** Move to Applications was asked this run: once, on the first window shown. */
 let moveAsked = false;
-const createWindow = (mode: HubsMode): BrowserWindow => {
+/** Where the app keeps what it showed before restarting itself into an update (quiet.ts). */
+const restartFile = (): string => join(app.getPath("userData"), "update-restart.json");
+
+/** `back`: the app restarted itself into an update, and the window comes back as it was, without the focus. */
+const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindow => {
   const mac = process.platform === "darwin";
   const placement = restorePlacement(LIMITS);
   const win = new BrowserWindow({
@@ -213,7 +218,11 @@ const createWindow = (mode: HubsMode): BrowserWindow => {
   revealWhenReady(win, () => {
     if (placement.maximized) win.maximize();
     if (placement.fullScreen) win.setFullScreen(true);
-    win.show();
+    if (back === null) win.show();
+    else {
+      win.showInactive();
+      if (back.window === "minimized") win.minimize();
+    }
     // Outside /Applications it can't update itself (Mac S3): asked once, as a sheet on the window just shown, which
     // returns at once, so the workspaces and the updater go on while it is open; Move quits and opens it from there.
     if (!moveAsked) {
@@ -260,7 +269,7 @@ const createWindow = (mode: HubsMode): BrowserWindow => {
   });
   opener.attach(win);
   instrument(win);
-  void win.loadURL(pageUrl());
+  void win.loadURL(`${pageUrl()}${back?.hash ?? ""}`);
   return win;
 };
 
@@ -304,7 +313,34 @@ void app.whenReady().then(() => {
     app.exit(2);
     return;
   }
-  const updater = updates(fixtureFile);
+  // Came back from installing an update at a quiet moment: the first window reopens as it was (openApp).
+  let back = fixtureFile === null ? takeRestart(restartFile(), app.getVersion(), Date.now()) : null;
+  const updater = updates(fixtureFile, {
+    now: () => {
+      const main = [appWindow, macWindow].filter((w) => w !== undefined && !w.isDestroyed()) as BrowserWindow[];
+      const all = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
+      return isQuiet(
+        {
+          focused: BrowserWindow.getFocusedWindow() !== null,
+          shown: main.filter((w) => w.isVisible() && !w.isMinimized()).length,
+          others: all.filter((w) => !main.includes(w)).length,
+        },
+        powerMonitor.getSystemIdleTime(),
+      );
+    },
+    restarting: (version) => {
+      const main = [appWindow, macWindow].find((w) => w !== undefined && !w.isDestroyed());
+      let hash = "";
+      try {
+        hash = main === undefined ? "" : new URL(main.webContents.getURL()).hash;
+      } catch {
+        // No page yet: it opens on its first screen.
+      }
+      const window = main === undefined ? "none" : main.isVisible() && !main.isMinimized() ? "shown" : "minimized";
+      markRestart(restartFile(), { version, at: Date.now(), window, hash });
+    },
+    failed: (version) => restartFailed(restartFile(), version),
+  });
   const presence = new PresenceSetting(join(app.getPath("userData"), "presence.json"));
   const sessionWindows = new SessionWindows((hash) => {
     const win = new BrowserWindow({
@@ -332,12 +368,17 @@ void app.whenReady().then(() => {
   let agentsMac = false;
   const readAgentsMac = async () => (agentsMac = (await macSetup.current?.status())?.kind === "joined");
   const openApp = () => {
-    if (agentsMac) macSetupWindow.show();
-    else if (appWindow === undefined || appWindow.isDestroyed()) appWindow = createWindow(mode);
+    const b = back;
+    back = null;
+    // Restarted into an update with no window open: it stays that way until the app is opened.
+    if (b?.window === "none") return;
+    if (agentsMac) macSetupWindow.show(b);
+    else if (appWindow === undefined || appWindow.isDestroyed()) appWindow = createWindow(mode, b);
     else appWindow.focus();
   };
   const macSetupWindow = {
-    show: () => {
+    /** `b`: back from a quiet restart into an update, as it was, without the focus. */
+    show: (b: Restart | null = null) => {
       if (appWindow !== undefined && !appWindow.isDestroyed()) appWindow.close();
       if (macWindow !== undefined && !macWindow.isDestroyed()) {
         if (macWindow.isMinimized()) macWindow.restore();
@@ -356,7 +397,11 @@ void app.whenReady().then(() => {
         trafficLightPosition: TRAFFIC_LIGHTS,
         webPreferences: pagePreferences(mode),
       });
-      win.once("ready-to-show", () => win.show());
+      win.once("ready-to-show", () => {
+        if (b === null) return win.show();
+        win.showInactive();
+        if (b.window === "minimized") win.minimize();
+      });
       win.once("closed", () => {
         if (macWindow === win) macWindow = undefined;
         // Not (or no longer) the agents' Mac: the app's own window, Welcome until a hub is added.
@@ -423,7 +468,7 @@ void app.whenReady().then(() => {
   if (process.platform === "darwin" || (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC"] !== undefined)) menuBar.start();
   // QA opens the popover at once, under a fixture only: it has no menu bar to click.
   if (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC_OPEN"] === "1") void menuBar.look().then(() => menuBar.show({ pinned: true }));
-  installMenu(opener, help, process.platform === "darwin" ? macSetupWindow.show : undefined);
+  installMenu(opener, help, process.platform === "darwin" ? () => macSetupWindow.show() : undefined);
   claimOnFirstRun();
   // The hubs' live feeds only fill what windows show: paused while every window is hidden or minimized (or, on macOS,
   // closed with the app still running), and asked for again, in full, once one is about to show.
