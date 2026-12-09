@@ -340,7 +340,8 @@ export function ConnectComputer() {
  * shown). Then who is signed in, with Sign Out and Delete Account, or Sign In. Only a build with the cloud's values shows
  * the account, and the list only when there is more than one workspace.
  */
-export function CloudSettings() {
+/** `plain`: in Settings' document look (List.tsx). */
+export function CloudSettings({ plain = false }: { plain?: boolean }) {
   const t = useTheme();
   const { paired, hubs, account, switchTo, signedIn, signOutCloud, previewCloudAccount, deleteCloudAccount } = useHub();
   const { busy, note, start } = useSignIn(signedIn);
@@ -404,23 +405,23 @@ export function CloudSettings() {
   return (
     <>
       {hubs.length < 2 ? null : (
-        <ListSection header="Workspaces">
+        <ListSection header="Workspaces" plain={plain}>
           {hubs.map((h) => (
             <ListRow
               key={h.hub}
               title={h.hubName}
-              {...(h.hub === paired.hub ? { accessory: <Icon name="done" size={17} color={t.accent} weight="semibold" /> } : { onPress: () => switchTo(h) })}
+              {...(h.hub === paired.hub ? { checked: true } : { checked: false, onPress: () => switchTo(h) })}
               chevron={false}
             />
           ))}
         </ListSection>
       )}
       {cloud === null ? null : account === null ? (
-        <ListSection header="fleetd account" {...(note === null ? {} : { footer: `${note.message} ${note.fix ?? ""}`.trim() })}>
+        <ListSection header="fleetd account" plain={plain} {...(note === null ? {} : { footer: `${note.message} ${note.fix ?? ""}`.trim() })}>
           <ListRow title={busy ? "Signing In…" : "Sign In"} {...(busy ? {} : { onPress: () => start() })} chevron={false} />
         </ListSection>
       ) : (
-        <ListSection header="fleetd account" {...(late.length === 0 ? {} : { footer: late.map((m) => `${m.failure.message} ${m.failure.fix ?? ""}`.trim()).join(" ") })}>
+        <ListSection header="fleetd account" plain={plain} {...(late.length === 0 ? {} : { footer: late.map((m) => `${m.failure.message} ${m.failure.fix ?? ""}`.trim()).join(" ") })}>
           <ListRow title="Email" value={account.email} selectable />
           <ListRow title={leaving ? "Signing Out…" : "Sign Out"} destructive {...(leaving ? {} : { onPress: signOut })} chevron={false} />
           {/* Asked on one of the account's workspaces: with none on this phone, there is nowhere to ask. */}

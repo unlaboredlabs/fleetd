@@ -31,6 +31,8 @@ import {
   type Shown,
 } from "./push";
 import { onPrefs } from "./prefsStore";
+import { switchesNow } from "./notifySwitchesStore";
+import { TEST_NOTIFICATION } from "./notifySwitches";
 import type { Key } from "./store";
 import { loadPaired, loadPushDevice, loadPushKeys, pushKeys, savePushDevice } from "./vault";
 
@@ -61,9 +63,16 @@ export const pushDeps: PushDeps = {
   },
   saveDevice: savePushDevice,
   loadDevice: loadPushDevice,
+  notify: switchesNow,
   onScreen: (key) => {
     onScreen = key;
   },
+};
+
+/** Settings' Send a test: one shown now on this phone, whatever the switches say. */
+export const sendTest = async (): Promise<void> => {
+  await channels();
+  await Notifications.scheduleNotificationAsync({ content: { ...TEST_NOTIFICATION, data: {} }, trigger: Platform.OS === "android" ? { channelId: "other" satisfies Channel } : null });
 };
 
 /** iOS's (or Android's) own prompt, asked once the person chose to turn notifications on: whether they're allowed. */
