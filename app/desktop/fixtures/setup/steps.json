@@ -104,7 +104,7 @@
               "url": "https://console.anthropic.com/settings/keys"
             }
           ],
-          "note": "Bots' leads and work nobody started run on it, and so does anyone who picks the workspace's API in Settings › Accounts › Claude. Machines then need no Claude login of their own.",
+          "note": "Bots' leads and work nobody started run on it, and so does a person's work once their plan hits its limit, if members may use it. Machines then need no Claude login of their own.",
           "title": "Give the workspace an API key",
           "values": [
             {
@@ -114,13 +114,13 @@
             {
               "label": "Where",
               "plain": true,
-              "value": "Paste it on Settings › Workspace › Providers › Anthropic, where the app encrypts it on your device, or give it to fleetd init --step claude on the workspace's machine. The address is Anthropic's own unless you type a gateway's."
+              "value": "Paste it in Settings › AI, where the app encrypts it on your device, or give it to fleetd init --step claude on the workspace's machine. The address is Anthropic's own unless you type a gateway's."
             }
           ]
         },
         {
           "links": [],
-          "note": "Without a workspace key, leads and work nobody started run on the owner's subscription. Paste the token in Settings › Accounts › Claude; the app encrypts it on your device.",
+          "note": "Without a workspace key, leads and work nobody started run on the owner's subscription. Paste the token in Settings › AI; the app encrypts it on your device.",
           "title": "Or connect your own subscription",
           "values": [
             {
