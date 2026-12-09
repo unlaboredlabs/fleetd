@@ -34,10 +34,12 @@
 // holds everyone back: when the cloud's fleetd is more than 6 hours old, doesn't say, or hasn't taken the build 2 hours
 // after the self-check passed, the build passes without it and says so in `cloud`.
 //
-// The desktop app reads its feed on edge by its bucket (app/desktop/src/main/update-stage.ts): stage10-*.yml below 10,
-// stage50-*.yml below 50, latest-*.yml otherwise, and apps from before stages read latest. Each is the feed of the
-// newest build that reached that share (a build that didn't change the app has none: the build that built its app's,
-// listed while it is, `feedBuild`), its files named by their full address in that build's release. The phone's
+// The desktop app takes each build as soon as the first ring's self-check passed it, every app at once: no cloud wait
+// and no stages, as the app stops a bad build itself (app/desktop/src/main/update-guard.ts: a new version that keeps
+// failing goes back to the one before and is skipped). Apps read their feed on edge by their bucket
+// (app/desktop/src/main/update-stage.ts): stage10-*.yml, stage50-*.yml or latest-*.yml, which all offer that same
+// build now: the feed of the newest passed build (a build that didn't change the app has none: the build that built
+// its app's, listed while it is, `feedBuild`), its files named by their full address in that build's release. The phone's
 // over-the-air updates go out after each merge (mobile-release.yml, D800) through stages of their own, by install
 // (phone-rollout.ts): every tick writes what each serves into edge's mobile-updates.tar.gz, and fleetd.sh deploys it.
 import { spawnSync } from "node:child_process";
@@ -73,7 +75,8 @@ export const releaseOf = (build: string) => `build-${build}`;
 /** A build's feed as edge serves it: its files by their full address in the build's release. */
 export const absolute = (feed: string, build: string) =>
   feed.replace(/^(  - url: |path: )(?!https:)(.+)$/gm, `$1https://github.com/${REPO}/releases/download/${releaseOf(build)}/$2`);
-/** The desktop app's stage feeds, each with the share a build must have reached. */
+/** The desktop app's stage feeds, each with the share a build must have reached (`desktopPercent`: all of them, once
+ * the self-check passed it). */
 export const FEEDS: readonly { name: string; percent: number }[] = [
   { name: "stage10", percent: 10 },
   { name: "stage50", percent: 50 },
@@ -200,18 +203,23 @@ export function stageSources(r: Rollout, now: number, hasFeed: (build: string) =
 /** A feed as the nightly copy serves it: its version nightly-named, which apps from before Edge's rename compare. */
 export const nightlyFeed = (feed: string) => feed.replace(/^(version: .*)-edge\./m, "$1-nightly.");
 
+/** How far a build got for the desktop apps: everyone once the first ring's self-check passed it (or it went out as
+ * an urgent fix, or before the self-check was recorded), else none. The cloud's half of the gate and the stages hold
+ * hubs only. */
+export const desktopPercent = (b: RolloutBuild): number => (b.hubPassedAt !== undefined || b.passedAt !== undefined ? 100 : 0);
+
 /**
- * The build whose desktop feed `percent` of hubs get: the one that built the app of the newest build that reached them
+ * The build whose desktop feed `percent` of apps get: the one that built the app of the newest build that reached them
  * (listed with its `appVersion` as its version; for a build that doesn't say, the nearest older build with a feed).
  * When that app's build isn't listed with its files, or was halted or pulled (newer builds that carry its app go on
  * carrying it), the next older build that reached them: so a feed never offers an app that didn't come with a build
  * that reached them, like a pulled one in between, and pulling a bad app takes it off the feeds.
  */
-export function feedBuild(r: Rollout, percent: number, now: number, hasFeed: (build: string) => boolean): string | undefined {
+export function feedBuild(r: Rollout, percent: number, _now: number, hasFeed: (build: string) => boolean): string | undefined {
   const good = (b: RolloutBuild) => b.haltedAt === undefined && b.pulledAt === undefined;
   const appPulled = (version: string) => r.builds.some((x) => (x.appVersion ?? x.version) === version && x.appPulledAt !== undefined);
   for (const [i, b] of r.builds.entries()) {
-    if (!good(b) || percentAt(b, now) < percent) continue;
+    if (!good(b) || desktopPercent(b) < percent) continue;
     const app = b.appVersion === undefined ? r.builds.slice(i).find((x) => hasFeed(x.build)) : r.builds.find((x) => x.version === b.appVersion);
     // An app pulled alone (`app-pull`) is off the feeds as a pulled build's is, by whichever build carrying it was named.
     if (app !== undefined && good(app) && !appPulled(app.version) && hasFeed(app.build)) return app.build;
@@ -238,7 +246,7 @@ export function releaseNotes(r: Rollout, now: number): string {
   const lines = [
     "Every green build of main is a release, numbered 0.MINOR.PATCH. A build goes to a throwaway workspace's self-check and the cloud first, then to everyone in stages: " +
       `${STAGES.map((s) => `${s.percent}%${s.afterMs === 0 ? "" : ` after ${s.afterMs / HOUR} h`}`).join(", ")}. ` +
-      "Hubs on Update speed Steady take builds that have been out 2 days.",
+      "Hubs on Update speed Steady take builds that have been out 2 days. The desktop app takes each build once the self-check passed it.",
     "",
     "Install: curl -fsSL https://fleetd.sh | sh",
   ];

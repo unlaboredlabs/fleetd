@@ -1,14 +1,15 @@
 // A quiet moment: when the app may restart into a downloaded update without anyone noticing, and nothing asks first.
-// That is when no fleetd window is in front, no other window of its own is shown, and no session window is open at
-// all, minimized included (a restart ends it, and the app comes back without it), no page holds what a restart would
-// lose (an open dialog, a field typed into, a chat draft's files: renderer/src/held.ts, as the web page asks before it
-// switches builds), and either no window is shown at all or nobody has touched the computer for
-// QUIET_IDLE_S. The app that comes back reopens as it was: its window at the same place and route, shown without
-// taking the focus (or minimized, or not open), by update-restart.json, written just before the restart. A draft's
-// words are kept by the page itself.
+// That is when no fleetd window is in front, no other window of its own is shown (a session window aside: it comes
+// back), no page holds what a restart would lose (an open dialog, a field typed into, a chat draft's files, a screen
+// taken over: renderer/src/held.ts, as the web page asks before it switches builds; a session window's page is asked
+// too), and either no window is shown at all or nobody has touched the computer for QUIET_IDLE_S. The app that comes
+// back reopens as it was: its window at the same place and route, shown without taking the focus (or minimized, or
+// not open), and its session windows on their sessions, by update-restart.json, written just before the restart. A
+// draft's words are kept by the page itself.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { compareVersions } from "../shared/pairing";
+import type { SessionBack } from "./sessionWindow";
 
 /** How long the computer has had no input before a shown window may restart under the person. */
 export const QUIET_IDLE_S = 120;
@@ -18,10 +19,10 @@ export const RESTART_FRESH_MS = 10 * 60 * 1000;
 export interface Windows {
   /** A fleetd window has the focus. */
   readonly focused: boolean;
-  /** The app's own windows shown (visible and not minimized). */
+  /** The app's own windows and its session windows shown (visible and not minimized): the idle rule applies. */
   readonly shown: number;
-  /** Windows besides the app's own shown, and session windows open (minimized too): a restart would end them under
-   * the person. Another hidden one, such as the agents' Mac menu bar popover once closed, ends unseen. */
+  /** Windows besides the app's own and its session windows shown: a restart would end them under the person. A hidden
+   * one, such as the agents' Mac menu bar popover once closed, ends unseen; a session window comes back. */
   readonly others: number;
   /** A page of the app's holds what a restart would lose, or didn't answer. */
   readonly held: boolean;
@@ -34,11 +35,11 @@ export interface Win {
 }
 
 /** `main` (the app's own windows), `sessions` (its session windows) and every window as `Windows`, but `held`, which
- * only the pages say. */
+ * only the pages say: a session window's too, which holds the restart only as any page does. */
 export const windowsOf = (main: readonly Win[], sessions: readonly Win[], all: readonly Win[], focused: boolean): Omit<Windows, "held"> => ({
   focused,
-  shown: main.filter((w) => w.isVisible() && !w.isMinimized()).length,
-  others: all.filter((w) => !main.includes(w) && (w.isVisible() || sessions.includes(w))).length,
+  shown: [...main, ...sessions].filter((w) => w.isVisible() && !w.isMinimized()).length,
+  others: all.filter((w) => !main.includes(w) && !sessions.includes(w) && w.isVisible()).length,
 });
 
 /** Now is a quiet moment, by the windows and the seconds since the last input. */
@@ -54,7 +55,22 @@ export interface Restart {
   readonly window: "shown" | "minimized" | "none";
   /** Its route (`#/…`), to reopen on. */
   readonly hash: string;
+  /** Its session windows open, each on its session's route (`#/session/…`), shown or minimized. */
+  readonly sessions?: readonly SessionBack[];
 }
+
+/** Session windows a marker reopens at most. */
+const SESSIONS_KEPT = 12;
+
+/** Only a session's route, as main builds it (sessionHash): a marker never opens anything else. */
+const sessionsOf = (v: unknown): SessionBack[] =>
+  (Array.isArray(v) ? (v as unknown[]) : [])
+    .flatMap((x) => {
+      const s = x as Partial<SessionBack> | null;
+      if (typeof s?.hash !== "string" || !/^#\/session\/[^#\s]+$/u.test(s.hash)) return [];
+      return [{ hash: s.hash, window: s.window === "minimized" ? ("minimized" as const) : ("shown" as const) }];
+    })
+    .slice(0, SESSIONS_KEPT);
 
 /** The marker's contents: a restart under way, or the version whose restart didn't take. */
 type Marker = (Restart & { readonly kind: "restart" }) | { readonly kind: "failed"; readonly version: string };
@@ -66,7 +82,15 @@ const read = (file: string): Marker | null => {
     if (v.kind === "failed") return { kind: "failed", version: v.version };
     if (v.kind !== "restart" || typeof v.at !== "number") return null;
     const window = v.window === "none" || v.window === "minimized" ? v.window : "shown";
-    return { kind: "restart", version: v.version, at: v.at, window, hash: typeof v.hash === "string" && v.hash.startsWith("#") ? v.hash : "" };
+    const sessions = sessionsOf(v.sessions);
+    return {
+      kind: "restart",
+      version: v.version,
+      at: v.at,
+      window,
+      hash: typeof v.hash === "string" && v.hash.startsWith("#") ? v.hash : "",
+      ...(sessions.length > 0 ? { sessions } : {}),
+    };
   } catch {
     return null;
   }
