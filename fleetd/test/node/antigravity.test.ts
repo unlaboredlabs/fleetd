@@ -96,7 +96,13 @@ test("a turn streams and ends with its reply; MCP servers, the system prompt, mo
   const sent = run.requests();
   const created = sent.find((m) => m.method === "session/new")!;
   expect(created.params.mcpServers).toEqual([{ name: "fleetd", command: "fleetd", args: ["agent-mcp"], env: [{ name: "FLEETD_THREAD_ID", value: "s1" }] }]);
-  expect(created.params._meta).toEqual({ antigravity: { systemPrompt: { append: "You are a fleetd agent." } } });
+  expect(created.params._meta).toEqual({
+    antigravity: {
+      systemPrompt: {
+        append: "You are a fleetd agent.\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking.",
+      },
+    },
+  });
   expect(sent.filter((m) => m.method === "session/set_config_option").map((m) => [m.params.configId, m.params.value])).toEqual([
     ["model", "gemini-4-argon"],
     ["thought_level", "medium"],

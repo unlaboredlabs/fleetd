@@ -109,11 +109,14 @@ test("a turn streams and ends with its reply; the system prompt goes in session/
   const run = await Run.fresh();
   const ended = await run.turn("r1", "hi");
   expect(ended.outcome).toEqual({ Completed: { text: "hello" } });
+  expect(ended.tool_calls).toBe(0);
   // fx's cache keys are cacheRead/cacheWrite, not agy's cachedRead/cachedWrite.
   expect(ended.usage).toEqual({ inputTokens: 7, outputTokens: 3, cacheReadInputTokens: 2, cacheCreationInputTokens: 0 });
   const sent = run.requests();
   const created = sent.find((m) => m.method === "session/new")!;
-  expect(created.params.systemPrompt).toEqual([{ type: "text", text: "You are a fleetd agent." }]);
+  expect(created.params.systemPrompt).toEqual([
+    { type: "text", text: "You are a fleetd agent.\n\nDo the work in the same turn; end a turn only when done, waiting on an armed wait, or asking." },
+  ]);
   expect(created.params.systemPromptMode).toBe("append");
   expect(created.params._meta).toBeUndefined();
   expect(sent.filter((m) => m.method === "session/set_config_option").map((m) => [m.params.configId, m.params.value])).toEqual([
