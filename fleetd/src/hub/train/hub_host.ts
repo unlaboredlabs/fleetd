@@ -9,8 +9,9 @@ import { leadWakes, trainLine } from "../api/leads.ts";
 import { chat } from "../chat/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { archived, mergeModeOf, mergesOf, reviewLevelOf, reviewSecondOf, riskRulesOf } from "../project_lead/store.ts";
-import { pickProfile } from "../projects/picks.ts";
-import { profiles } from "../projects/profiles.ts";
+import { offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
+import { pinned } from "../../shared/ai_models.ts";
+import { isoMs } from "../store/time.ts";
 import { secondOpinion } from "../reviews/second.ts";
 import { time as timeArea } from "../time/index.ts";
 import type { EventView, NodeRun, ReviewSpawn, TaskView, TimeSink, TrainHost, WorkstreamView, WorkView, WriterSpawn } from "./host.ts";
@@ -259,7 +260,10 @@ export class HubHost implements TrainHost {
   }
 
   secondOpinion(r: ProjectRef): { profile?: string; line: string } {
-    return secondOpinion(profiles(this.hub).list(), reviewSecondOf(this.hub.db.conn, r));
+    const second = secondOpinion(offered(this.hub), runsOn(this.hub, r, "agents"), reviewSecondOf(this.hub.db.conn, r));
+    if (second.model === undefined) return { line: second.line };
+    const on = pinned({ model: second.model, ...(second.fast ? { fast: true } : {}), reasoning: second.reasoning ?? "high" });
+    return { profile: profileFor(this.hub.db.conn, on, isoMs(this.hub.clock.now())), line: second.line };
   }
 
   /** The profile the bot's Agents pick runs on: a writer on another is riskier. */

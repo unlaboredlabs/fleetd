@@ -16980,9 +16980,16 @@
           "description": "Its panel's second opinion. Absent from older hubs."
         },
         "secondOpinionChoices": {
-          "description": "The profiles a person may pick for the second opinion: every usable one, whatever its provider. Absent from\nolder hubs.",
+          "description": "For apps from before Settings › AI: the profiles a person may pick for the second opinion.",
           "items": {
             "$ref": "defs.json#/$defs/ProfileName"
+          },
+          "type": "array"
+        },
+        "secondOpinionModels": {
+          "description": "The models a person may pick for the second opinion, another company's first, strongest first. Absent from older\nhubs.",
+          "items": {
+            "$ref": "#/$defs/AiModel"
           },
           "type": "array"
         },
@@ -17121,7 +17128,11 @@
         },
         "reviewSecondOpinion": {
           "$ref": "defs.json#/$defs/ProfileName",
-          "description": "The profile its panel's second opinion runs on from now on: one of `secondOpinionChoices`. A person's key only."
+          "description": "For apps from before Settings › AI: the profile whose model and level its second opinion runs on from now on."
+        },
+        "reviewSecondOpinionModel": {
+          "$ref": "#/$defs/SecondOpinionPick",
+          "description": "The model its panel's second opinion runs on from now on: one of `secondOpinionModels`, at a level it takes. A\nperson's key only."
         },
         "reviewSecondOpinionAuto": {
           "description": "Drop the person's pick: fleetd picks the second opinion again. A person's key only.",
@@ -19075,24 +19086,61 @@
       "type": "string"
     },
     "SecondOpinion": {
-      "description": "Which profile gives a bot's panel its second opinion, from the hub, which the train and every app go by.",
+      "description": "Which model gives a bot's panel its second opinion, from the hub, which the train and every app go by.",
       "properties": {
+        "fast": {
+          "const": true,
+          "description": "Its fast mode.",
+          "type": "boolean"
+        },
         "line": {
           "description": "What it means, in one short plain sentence, to show under the picker.",
           "type": "string"
         },
+        "model": {
+          "$ref": "#/$defs/ModelName",
+          "description": "The model it runs on; absent: no model can give one, so the panel runs without it, and from older hubs."
+        },
+        "modelName": {
+          "description": "The model's short name: \"Gemini 4 Neon\".",
+          "type": "string"
+        },
         "picked": {
-          "description": "A person picked it (`project_settings_set` reviewSecondOpinion); false: fleetd picked it.",
+          "description": "A person picked it (`project_settings_set` reviewSecondOpinionModel); false: fleetd picked it.",
           "type": "boolean"
         },
         "profile": {
           "$ref": "defs.json#/$defs/ProfileName",
-          "description": "The profile it runs on; absent: no usable profile, so the panel runs without one."
+          "description": "For apps from before Settings › AI: the profile it runs on, when one has its model and level."
+        },
+        "reasoning": {
+          "$ref": "#/$defs/Effort",
+          "description": "Its reasoning level."
         }
       },
       "required": [
         "line",
         "picked"
+      ],
+      "type": "object"
+    },
+    "SecondOpinionPick": {
+      "description": "A person's pick of a second opinion's model.",
+      "properties": {
+        "fast": {
+          "const": true,
+          "type": "boolean"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelName"
+        },
+        "reasoning": {
+          "$ref": "#/$defs/Effort"
+        }
+      },
+      "required": [
+        "model",
+        "reasoning"
       ],
       "type": "object"
     },

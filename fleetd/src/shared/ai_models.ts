@@ -36,6 +36,9 @@ export const COMPANIES: readonly AiCompany[] = ["claude", "google", "openai"];
 /** The level a pinned model starts at: high, or the nearest below it the model takes. */
 export const defaultEffortOf = (model: string): Effort => nearestBelow(effortsOf(model), "high");
 
+/** How strong a model is; one fleetd doesn't list counts as strong. */
+export const tierOf = (model: string): Tier => CATALOG.find((e) => e.id === model)?.tier ?? "strong";
+
 /** Which company runs `model`: Antigravity's Gemini models (or one it names), OpenAI's through fx, else Claude. */
 export function companyOf(model: string): AiCompany {
   if (/^(gemini-|antigravity\/)/u.test(model)) return "google";
@@ -133,8 +136,7 @@ export function autoGuide(models: readonly AiModel[]): string {
   return models
     .filter((m) => m.fast !== true && m.refused === undefined)
     .map((m) => {
-      const tier = CATALOG.find((e) => e.id === m.id)?.tier ?? "strong";
-      return `- \`${m.id}\` (${m.name}): ${TIER_WORDS[tier]}. Reasoning: ${m.efforts.join(", ")}.`;
+      return `- \`${m.id}\` (${m.name}): ${TIER_WORDS[tierOf(m.id)]}. Reasoning: ${m.efforts.join(", ")}.`;
     })
     .join("\n");
 }
