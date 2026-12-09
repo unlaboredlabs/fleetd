@@ -31,4 +31,16 @@ describe("a profile's reasoning levels", () => {
     expect(runsLine(MODELS, saved)).toBe("Gemini 4 Neon · extra high effort");
     expect(updateInput(MODELS, saved, { name: "g", model: "gemini-4-neon", effort: "max", fast: false })).toEqual({ id: 4, effort: "xhigh" });
   });
+
+  it("on a Claude model a workspace's API key lists, are Claude Code's own: no Extra high on Opus 4.6, none on Haiku 4.5", () => {
+    const api: ProfileModel[] = [
+      { id: "claude-opus-4-6", displayName: "Claude Opus 4.6", fast: false },
+      { id: "claude-haiku-4-5-20251001", displayName: "Claude Haiku 4.5", fast: false },
+    ];
+    expect(effortChoices(api, "claude-opus-4-6")).toEqual(["low", "medium", "high", "max"]);
+    expect(effortOnModel(api, "claude-opus-4-6", "xhigh")).toBe("high");
+    expect(effortChoices(api, "claude-haiku-4-5-20251001")).toEqual([]);
+    // No level to show where the model has none.
+    expect(runsLine(api, { model: "claude-haiku-4-5-20251001", effort: "high", fast: false })).toBe("Claude Haiku 4.5");
+  });
 });

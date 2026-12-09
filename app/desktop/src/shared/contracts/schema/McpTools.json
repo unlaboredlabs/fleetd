@@ -15221,12 +15221,11 @@
           "type": "string"
         },
         "efforts": {
-          "description": "The reasoning levels it takes, lowest first; absent from older hubs (`efforts` in the app's shared/efforts.ts).",
+          "description": "The reasoning levels it takes, lowest first, none for a model without effort; absent from older hubs (`efforts`\nin the app's shared/efforts.ts).",
           "items": {
             "$ref": "#/$defs/Effort"
           },
           "maxItems": 8,
-          "minItems": 1,
           "type": "array"
         },
         "fast": {

@@ -55,7 +55,7 @@ export const modelWord = (models: ReadonlyArray<ProfileModel>, model: string): s
 
 /** One line under a profile's name: its model, effort and fast mode. */
 export const runsLine = (models: ReadonlyArray<ProfileModel>, p: Pick<Profile, "model" | "effort" | "fast">): string =>
-  `${modelWord(models, p.model)} · ${EFFORT_WORD[effortOnModel(models, p.model, p.effort)].toLowerCase()} effort${p.fast ? " · fast" : ""}`;
+  `${modelWord(models, p.model)}${effortChoices(models, p.model).length > 0 ? ` · ${EFFORT_WORD[effortOnModel(models, p.model, p.effort)].toLowerCase()} effort` : ""}${p.fast ? " · fast" : ""}`;
 
 /** What is wrong with the draft before the hub says it, and in which field, or nothing. `taken` are the other
  * profiles' names. */

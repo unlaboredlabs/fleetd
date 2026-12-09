@@ -3,8 +3,9 @@
 // here), so the Reasoning picker offers only these; each runner passes on `effortOn`, so a profile saved before (or
 // set from the CLI) at a level its model lacks runs the nearest below rather than one the runner ignores. Checked against each provider's docs and its CLI's own
 // ACP `thought_level` options (agy 1.5.27, fx 0.0.18):
-// - Claude, through Claude Code's `--effort`: every model fleetd lists takes all five
-//   (https://platform.claude.com/docs/en/build-with-claude/effort).
+// - Claude, through Claude Code's `--effort` (https://code.claude.com/docs/en/model-config, "Adjust effort level"):
+//   Fable, and Opus, Sonnet and Haiku from 5 on and Opus 4.7 and 4.8, take all five; Opus 4.6 and Sonnet 4.6 all but
+//   xhigh; any older Claude model (Haiku 4.5, Sonnet 4.5 and the like, which a workspace's API key lists) none.
 // - Gemini, through `agy acp`'s `thought_level`: Gemini 4 Neon and Hydrogen take low to xhigh, Argon, Carbon and
 //   3.8 Flash low to high; none has a `max` (https://aistudio.google.com/docs/thinking). A Claude model through
 //   agy takes low to high.
@@ -21,12 +22,30 @@ const UP_TO_XHIGH: Effort[] = ["low", "medium", "high", "xhigh"];
 /** Antigravity's Gemini models that think past `high`; any other it runs stops at `high`. */
 const GEMINI_XHIGH = ["gemini-4-neon", "gemini-4-hydrogen"];
 
+/** Claude Code's levels on Opus 4.6 and Sonnet 4.6: no xhigh (it runs as high there). */
+const NO_XHIGH: Effort[] = ["low", "medium", "high", "max"];
+
 /** The levels `model` (a profile's model: `claude-…`, `gemini-…`, `antigravity/…`, `gpt-…`, `openai/…`) takes, lowest
- * first. */
+ * first; none for a model without effort. */
 export function effortsOf(model: string): Effort[] {
   const agy = model.startsWith("antigravity/") ? model.slice("antigravity/".length) : model.startsWith("gemini-") ? model : undefined;
   if (agy !== undefined) return GEMINI_XHIGH.includes(agy) ? UP_TO_XHIGH : UP_TO_HIGH;
+  if (model.startsWith("claude-")) return claudeEfforts(model);
   return EFFORTS;
+}
+
+/** A Claude model's levels by its family and version, as the Models API names it (`claude-opus-4-6`, a dated
+ * `claude-haiku-4-5-20251001`, `claude-3-5-sonnet-…`): a model newer than Claude Code's table takes all five. */
+function claudeEfforts(model: string): Effort[] {
+  const id = model.replace(/\[[^\]]*\]$/u, "").replace(/-\d{8}$/u, "");
+  const named = /^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?$/u.exec(id);
+  if (named === null) return /^claude-\d/u.test(id) ? [] : EFFORTS;
+  const [, family, major, minor] = named;
+  if (family === "fable") return EFFORTS;
+  const version = Number(major) * 100 + Number(minor ?? 0);
+  if (version >= 500 || (family === "opus" && version >= 407)) return EFFORTS;
+  if (version === 406 && family !== "haiku") return NO_XHIGH;
+  return [];
 }
 
 /** The level `effort` runs at on `model`: itself when the model takes it, else the nearest below it takes. */

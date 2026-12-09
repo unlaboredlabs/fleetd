@@ -7204,7 +7204,8 @@ export type ProfileDeleteOutput = {
 /** A model a profile may pick (`profiles_list`). */
 export type ProfileModel = {
   displayName?: string;
-  /** The reasoning levels it takes, lowest first; absent from older hubs (`efforts` in the app's shared/efforts.ts). */
+  /** The reasoning levels it takes, lowest first, none for a model without effort; absent from older hubs (`efforts`
+   * in the app's shared/efforts.ts). */
   efforts?: Effort[];
   /** Claude Code offers fast mode on it. */
   fast: boolean;
