@@ -21,7 +21,7 @@ function check(files: Record<string, string>) {
   const home = tempHome();
   homes.push(home);
   const dir = join(home.dir, "repo");
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+  const env = { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
   const sh = (cmd: string) => {
     const r = Bun.spawnSync(["sh", "-c", cmd], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(`${cmd}: ${r.stderr.toString()}`);

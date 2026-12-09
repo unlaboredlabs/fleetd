@@ -2155,7 +2155,7 @@ export class SessionService {
             const ended = this.#resolve(live, body.run_id);
             // A call cut off with its run never reports its end.
             live.tools.clear();
-            this.#runEnded(id, live, ended, body.outcome, body.usage, body.untold_watches ?? []);
+            this.#runEnded(id, live, ended, body.outcome, body.usage, body.untold_watches ?? [], body.tool_calls);
             // A run the node retries stays active: its steers wait for the retry.
             if (!this.store.runs(id).some((r) => r.id === ended && isActive(r.status)))
               this.#steers.ended(ended, typeof body.outcome === "object" && "Failed" in body.outcome ? body.outcome.Failed.message : undefined);
@@ -2244,7 +2244,7 @@ export class SessionService {
     if (decision) live.link.send({ Answer: { request_id: requestId, decision, by: "policy" } });
   }
 
-  #runEnded(id: string, live: Live, runId: string, outcome: state.RunOutcome, usage: unknown, untold: string[] = []): void {
+  #runEnded(id: string, live: Live, runId: string, outcome: state.RunOutcome, usage: unknown, untold: string[] = [], toolCalls?: number): void {
     // A hosted session's turn ended: its box's work comes back to the machine, while the next turn goes on.
     if (hasBox(id)) void checkpoint(id);
     // The node cut it after the machine woke: a network failure, which the node's retry resumes.
@@ -2332,6 +2332,7 @@ export class SessionService {
         run.end = end;
         if (endedBy && end === "requested") run.endedBy = endedBy;
         else delete run.endedBy;
+        if (toolCalls !== undefined) run.toolCalls = toolCalls;
       }
       // A turn that went through to its end took in the notice of a Monitor whose time ran out during it, unless the
       // Monitor ended after the turn's last request: that notice starts a turn of its own, which the task's end must
