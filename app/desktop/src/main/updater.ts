@@ -114,8 +114,8 @@ const unsupported = (): Updates => {
 
 /** When a downloaded update may install itself: main's windows and the computer's idle time (quiet.ts). */
 export interface QuietInstall {
-  /** Now is a quiet moment. */
-  readonly now: () => boolean;
+  /** Now is a quiet moment: its pages are asked too. */
+  readonly now: () => Promise<boolean>;
   /** The app restarts into `version` now: keep what it shows, for the relaunch to reopen as it was. */
   readonly restarting: (version: string) => void;
   /** `version`'s quiet restart didn't take once: it waits for a quit or "Restart to update" instead. */
@@ -219,10 +219,15 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
 
   /** A downloaded update installs itself at a quiet moment, once per run: a restart that fails leaves it to a quit. */
   let quietTried = false;
-  const installQuietly = (): void => {
+  let asking = false;
+  const installQuietly = async (): Promise<void> => {
     const ready = h.get();
-    if (quietTried || ready.kind !== "ready" || updater === null || quiet === undefined) return;
-    if (quiet.failed(ready.version) || !quiet.now()) return;
+    if (quietTried || asking || ready.kind !== "ready" || updater === null || quiet === undefined) return;
+    if (quiet.failed(ready.version)) return;
+    asking = true;
+    const now = await quiet.now().finally(() => (asking = false));
+    // Still the same update after the pages answered.
+    if (!now || h.get() !== ready) return;
     quietTried = true;
     console.info(`update: installing ${ready.version} at a quiet moment`);
     quiet.restarting(ready.version);
@@ -235,7 +240,7 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
       run(false);
       setInterval(() => {
         if (Date.now() - checkedAt >= CHECK_EVERY_MS) run(false);
-        installQuietly();
+        void installQuietly().catch(() => undefined);
       }, TICK_MS).unref();
     },
     focused: () => {

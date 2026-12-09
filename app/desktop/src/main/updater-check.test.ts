@@ -83,7 +83,7 @@ describe("updates()", () => {
     vi.useFakeTimers();
     let quiet = false;
     const restarting = vi.fn();
-    const handle = updates(null, { now: () => quiet, restarting, failed: () => false });
+    const handle = updates(null, { now: () => Promise.resolve(quiet), restarting, failed: () => false });
     handle.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(fake.checks).toBe(1);
@@ -104,7 +104,7 @@ describe("updates()", () => {
 
   it("leaves an update whose quiet restart failed once to a quit", async () => {
     vi.useFakeTimers();
-    const handle = updates(null, { now: () => true, restarting: vi.fn(), failed: (v) => v === "0.6.0" });
+    const handle = updates(null, { now: () => Promise.resolve(true), restarting: vi.fn(), failed: (v) => v === "0.6.0" });
     handle.start();
     await vi.advanceTimersByTimeAsync(0);
     fake.last?.emit("update-downloaded", { version: "0.6.0" });

@@ -2,21 +2,36 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isQuiet, markRestart, QUIET_IDLE_S, RESTART_FRESH_MS, restartFailed, takeRestart } from "./quiet";
+import { isQuiet, markRestart, windowsOf, QUIET_IDLE_S, RESTART_FRESH_MS, restartFailed, takeRestart } from "./quiet";
 
 const file = () => join(mkdtempSync(join(process.env["TMPDIR"] ?? tmpdir(), "quiet-")), "update-restart.json");
 
 describe("isQuiet", () => {
   it("is quiet with no window shown, or one shown nobody has touched the computer near for a while", () => {
-    expect(isQuiet({ focused: false, shown: 0, others: 0 }, 0)).toBe(true);
-    expect(isQuiet({ focused: false, shown: 1, others: 0 }, QUIET_IDLE_S)).toBe(true);
-    expect(isQuiet({ focused: false, shown: 1, others: 0 }, QUIET_IDLE_S - 1)).toBe(false);
+    expect(isQuiet({ focused: false, shown: 0, others: 0, held: false }, 0)).toBe(true);
+    expect(isQuiet({ focused: false, shown: 1, others: 0, held: false }, QUIET_IDLE_S)).toBe(true);
+    expect(isQuiet({ focused: false, shown: 1, others: 0, held: false }, QUIET_IDLE_S - 1)).toBe(false);
   });
 
-  it("is never quiet while a fleetd window has the focus or another window of its own is open", () => {
-    expect(isQuiet({ focused: true, shown: 1, others: 0 }, 3600)).toBe(false);
-    expect(isQuiet({ focused: true, shown: 0, others: 0 }, 3600)).toBe(false);
-    expect(isQuiet({ focused: false, shown: 0, others: 1 }, 3600)).toBe(false);
+  it("is never quiet while a fleetd window has the focus or another window of its own is shown", () => {
+    expect(isQuiet({ focused: true, shown: 1, others: 0, held: false }, 3600)).toBe(false);
+    expect(isQuiet({ focused: true, shown: 0, others: 0, held: false }, 3600)).toBe(false);
+    expect(isQuiet({ focused: false, shown: 0, others: 1, held: false }, 3600)).toBe(false);
+  });
+
+  it("is never quiet while a page holds what a restart would lose: a draft's files, a message waiting on its upload", () => {
+    // Minimized, nobody near for an hour: still held.
+    expect(isQuiet({ focused: false, shown: 0, others: 0, held: true }, 3600)).toBe(false);
+  });
+
+  it("counts a hidden window of its own, such as the menu bar popover once closed, as nothing a restart would cut", () => {
+    const win = (visible: boolean, minimized = false) => ({ isVisible: () => visible, isMinimized: () => minimized });
+    const app = win(true, true);
+    const popover = win(false);
+    expect(windowsOf([app], [app, popover], false)).toEqual({ focused: false, shown: 0, others: 0 });
+    const live = win(true);
+    expect(windowsOf([app], [app, popover, live], false)).toEqual({ focused: false, shown: 0, others: 1 });
+    expect(windowsOf([win(true)], [], true)).toMatchObject({ focused: true, shown: 1 });
   });
 });
 

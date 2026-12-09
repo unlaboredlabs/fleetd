@@ -42,7 +42,7 @@ import { FAILURES_IN_A_ROW, guardWindow } from "./recovery";
 import { revealWhenReady } from "./reveal";
 import { harden, isOwnPage, lockSession, pageUrl } from "./security";
 import { updates } from "./updater";
-import { isQuiet, markRestart, restartFailed, takeRestart, type Restart } from "./quiet";
+import { isQuiet, markRestart, restartFailed, takeRestart, windowsOf, type Restart } from "./quiet";
 import { SessionWindows } from "./sessionWindow";
 import { restorePlacement, trackPlacement } from "./windowState";
 import { TRAFFIC_LIGHTS } from "../shared/frame";
@@ -188,6 +188,14 @@ const tidyDuplicateApp = async (win: BrowserWindow): Promise<void> => {
 let moveAsked = false;
 /** Where the app keeps what it showed before restarting itself into an update (quiet.ts). */
 const restartFile = (): string => join(app.getPath("userData"), "update-restart.json");
+/** How long a page has to say whether it holds anything (renderer/src/held.ts): a page that doesn't answer in time holds. */
+const HELD_ASK_MS = 5000;
+/** Whether `win`'s page holds what a restart would lose. A page from before the question holds nothing it knows of. */
+const pageHolds = (win: BrowserWindow): Promise<boolean> =>
+  Promise.race([
+    win.webContents.executeJavaScript("globalThis.fleetdHeldOnReload?.() === true").then((v: unknown) => v === true),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(true), HELD_ASK_MS).unref()),
+  ]).catch(() => true);
 
 /** `back`: the app restarted itself into an update, and the window comes back as it was, without the focus. */
 const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindow => {
@@ -313,17 +321,14 @@ void app.whenReady().then(() => {
   // Came back from installing an update at a quiet moment: the first window reopens as it was (openApp).
   let back = fixtureFile === null ? takeRestart(restartFile(), app.getVersion(), Date.now()) : null;
   const updater = updates(fixtureFile, {
-    now: () => {
+    now: async () => {
       const main = [appWindow, macWindow].filter((w) => w !== undefined && !w.isDestroyed()) as BrowserWindow[];
       const all = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
-      return isQuiet(
-        {
-          focused: BrowserWindow.getFocusedWindow() !== null,
-          shown: main.filter((w) => w.isVisible() && !w.isMinimized()).length,
-          others: all.filter((w) => !main.includes(w)).length,
-        },
-        powerMonitor.getSystemIdleTime(),
-      );
+      const windows = windowsOf(main, all, BrowserWindow.getFocusedWindow() !== null);
+      const idle = powerMonitor.getSystemIdleTime();
+      // The pages are asked only once the rest is quiet.
+      if (!isQuiet({ ...windows, held: false }, idle)) return false;
+      return isQuiet({ ...windows, held: (await Promise.all(main.map(pageHolds))).some((h) => h) }, idle);
     },
     restarting: (version) => {
       const main = [appWindow, macWindow].find((w) => w !== undefined && !w.isDestroyed());
