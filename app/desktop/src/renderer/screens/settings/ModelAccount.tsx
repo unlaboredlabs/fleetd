@@ -5,28 +5,30 @@
 // when an admin saved one and lets them use it. The workspace's key and
 // who may use it are Settings › Hub › Providers', never here.
 import { useState } from "react";
-import type { ClaudeChoice, ClaudeRunsOn, KnownModelProvider, ModelAccountsGetOutput, PersonModel, ToolName } from "../../../shared/contracts";
+import type { ClaudeRunsOn, KnownModelProvider, ModelAccountsGetOutput, PersonModel, ToolName } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
 import { useData, useHub, useToolQuery } from "../../src/data/react";
 import { HubText } from "../projects/HubText";
-import { Button, Segmented, Text } from "../../ui";
+import { Button } from "../../ui";
 import { MACHINE_WAIT_MS } from "../admin/machines";
-import { runsOnLine, sealedLine, shownChoice } from "./claudeModel";
-import { ConfirmRemove, Problem, useNoMachine } from "./claudeParts";
+import { NOT_CONNECTED, offersHubApi, runsOnLine, sealedLine, waitsForKey } from "./claudeModel";
+import { ConfirmRemove, RunsOn, useNoMachine } from "./claudeParts";
 import { RUNNER_ID } from "../../../shared/providers";
 import { SIGN_IN_WAIT_MS, SignInForm, signInFailed } from "./GoogleSignIn";
+import { useAdministers } from "../admin/role";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
-import { Notice, RowMenu, SettingsRow } from "./parts";
+import { RowMenu, SettingsRow } from "./parts";
 import type { SignInPlace } from "../../../shared/signInWait";
 import { SignInWaitBar, useSignInWait } from "./SignInWait";
-import s from "./settings.module.css";
 
 /** Each provider's row as a person reads it; Claude's own row is Claude.tsx. */
 /** `perMachine`: a sign-in stays on the machine it was made on (ChatGPT's renewal token works once, so copies would sign
  * each other out): the person signs in on each machine their work runs on. */
 /** `company`: whose sign-in page it is, in the row's words while one starts. */
-const PROVIDERS: Record<KnownModelProvider, { title: string; company: string; signIn: string; machineLogin: string; code?: { label: string; placeholder: string }; perMachine?: true }> = {
+/** `machineLogin`: the line when nothing is set up and a machine of the workspace really holds a sign-in of its own,
+ * which agents then run on; without one (or for a provider fleetd can't see one of), Not connected. */
+const PROVIDERS: Record<KnownModelProvider, { title: string; company: string; signIn: string; machineLogin?: string; code?: { label: string; placeholder: string }; perMachine?: true }> = {
   google: { title: "Google Antigravity", company: "Google", signIn: "the Google account you want your work to use", machineLogin: "Each machine's own Google sign-in." },
   // ChatGPT's page sends the browser on to an address on the machine that started the sign-in, which doesn't load
   // here: that address, pasted, finishes it.
@@ -34,7 +36,6 @@ const PROVIDERS: Record<KnownModelProvider, { title: string; company: string; si
     title: "OpenAI",
     company: "OpenAI",
     signIn: "the ChatGPT account you want your work to use",
-    machineLogin: "Each machine's own ChatGPT sign-in.",
     code: { label: "The address your browser ends on (it won't load)", placeholder: "http://localhost:1455/auth/callback?code=…" },
     perMachine: true,
   },
@@ -77,10 +78,18 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   const [sign, setSign] = useState<SignIn>({ step: "idle" });
   const [code, setCode] = useState("");
   const [removing, setRemoving] = useState(false);
+  const admin = useAdministers();
+  // A machine of the workspace's own (not fleetd's computers) signed in for the provider: work with nothing set up runs there.
+  const google = useToolQuery("antigravity_status", {}, { enabled: provider === "google" }).data;
+  const ownLogin =
+    p.machineLogin !== undefined && !noMachine && (google?.machines ?? []).some((m) => m.signedIn !== undefined && m.machineId !== RUNNER_ID && machines[m.machineId]?.runner !== true);
   const sub = me.subscription;
   const refused = me.runsOn.kind === "refused" ? me.runsOn : null;
   const none = refused !== null || (me.runsOn.kind === "machine_login" && noMachine);
-  const offer = me.mayUseHubApi || me.choice === "hub_api";
+  const keySaved = data.hubApi !== undefined;
+  const offer = offersHubApi(me, keySaved, data.settings.membersUseHubApi, admin);
+  // The workspace's key picked before one is saved: Runs on's notice says so, the line only that nothing runs.
+  const fix = refused === null || waitsForKey(me, keySaved) ? "" : ` ${refused.fix}`;
   const connect = `Connect your ${p.title} to start orders`;
   // Each start remembers its machine, so Try again asks the same one.
   const [asked, setAsked] = useState<string | undefined>(undefined);
@@ -119,7 +128,8 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
   const where = sub === undefined || (team && sub.sealedOn.length === 0) ? null : sealedLine(sub.sealedOn);
   const plan = sub?.plan === undefined ? null : `Signed in on ${sub.plan}.`;
   const hint = [HINT, !offer && data.hubApi !== undefined ? `The workspace's API key is kept for leads and unrequested work.` : null, plan, where].filter((x) => x !== null).join(" ");
-  const line = (runsOn: ClaudeRunsOn): string => (runsOn.kind === "machine_login" && !noMachine ? p.machineLogin : runsOnLine(runsOn, [me.person], me.person.personId, noMachine));
+  const line = (runsOn: ClaudeRunsOn): string =>
+    runsOn.kind !== "machine_login" ? runsOnLine(runsOn, [me.person], me.person.personId, noMachine) : ownLogin && p.machineLogin !== undefined ? p.machineLogin : NOT_CONNECTED;
   // A signed-in row's actions: at rest, and beside Try again after a sign-in failed.
   const menu =
     sub === undefined ? null : (
@@ -153,7 +163,7 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
         ) : refused === null ? (
           <HubText>{line(me.runsOn)}</HubText>
         ) : (
-          <HubText>{`${connect}. ${refused.fix}`}</HubText>
+          <HubText>{`${connect}.${fix}`}</HubText>
         )
       }
       lineTone={sign.step === "failed" ? "danger" : none && sign.step !== "starting" ? "warning" : "quiet"}
@@ -177,7 +187,15 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
       data={{ "data-row": `model-${provider}` }}
     >
       {wait !== undefined ? <SignInWaitBar wait={wait} why={computer} /> : null}
-      {offer ? <Choice provider={provider} me={me} /> : null}
+      {offer ? (
+        <RunsOn
+          title={p.title}
+          me={me}
+          keySaved={keySaved}
+          keyAt={`hub.providers.${provider}`}
+          pick={(choice) => hubCall("model_choice_set", { provider, choice }).then(() => refetch(READS))}
+        />
+      ) : null}
       {sign.step === "url" || sign.step === "finishing" ? (
         <SignInForm
           url={sign.url}
@@ -205,60 +223,5 @@ function Mine({ provider, reveal, data, me }: { provider: KnownModelProvider; re
         />
       ) : null}
     </SettingsRow>
-  );
-}
-
-/** Runs on, as Claude's row has it: the two accounts as one switch. */
-function Choice({ provider, me }: { provider: KnownModelProvider; me: PersonModel }) {
-  const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const shown = shownChoice(me);
-  const pick = (choice: ClaudeChoice) => {
-    setBusy(true);
-    setProblem(null);
-    hubCall("model_choice_set", { provider, choice }).then(
-      () => {
-        setBusy(false);
-        refetch(READS);
-      },
-      (e: unknown) => {
-        setBusy(false);
-        setProblem(errorText(e));
-      },
-    );
-  };
-  return (
-    <>
-      <div className={s.subRow} title={`Your subscription: your plan's limits, and only your work runs on it. The workspace's API key: billed to the workspace. Agents started after a switch use the new one.`}>
-        <Text size="sm" tone="quiet">
-          Runs on
-        </Text>
-        <Segmented<ClaudeChoice>
-          label="Runs on"
-          value={shown ?? "subscription"}
-          disabled={busy}
-          onChange={pick}
-          options={[
-            { value: "subscription", label: "My subscription" },
-            ...(me.mayUseHubApi || shown === "hub_api" ? [{ value: "hub_api" as const, label: "Workspace's API key" }] : []),
-          ]}
-        />
-      </div>
-      {!me.mayUseHubApi && shown === "hub_api" ? (
-        <Notice
-          tone="warning"
-          action={
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => pick("subscription")}>
-              Use my subscription
-            </Button>
-          }
-        >
-          The workspace&apos;s admins turned their API key off for members.
-        </Notice>
-      ) : null}
-      <Problem text={problem} />
-    </>
   );
 }

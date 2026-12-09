@@ -59,7 +59,7 @@ export function OpenaiKeyRow({ status }: { status: OpenaiStatusOutput | undefine
         if (failed !== null) return setProblem(failed);
         setValue("");
         setEditing(false);
-        refetch(["openai_status"]);
+        refetch(["openai_status", "model_accounts_get"]);
       });
   };
   const tested = key?.lastTest;
@@ -119,7 +119,7 @@ export function OpenaiKeyRow({ status }: { status: OpenaiStatusOutput | undefine
           title="Remove the workspace's OpenAI key?"
           description="Each machine forgets it. Agents on OpenAI run on their bot's own key, else their person's ChatGPT subscription, from their next start."
           action="Remove"
-          onRemove={() => hubCall("openai_key_remove", {}).then(() => refetch(["openai_status"]))}
+          onRemove={() => hubCall("openai_key_remove", {}).then(() => refetch(["openai_status", "model_accounts_get"]))}
           onClose={() => setRemoving(false)}
         />
       ) : null}
