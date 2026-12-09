@@ -113,6 +113,11 @@ When a call asks, the bot's chat shows a card:
 A delete or a payment asks once more before it runs. A card the checker blocked offers **Approve anyway** and
 **Keep it blocked**.
 
+## Apps that use fleetd {#agent-connector}
+
+On fleetd cloud, Connections also lists the **Agent connector**: Claude, ChatGPT, Grok or your own agent sending work
+to your bots, the other way round. See [Agent connector](/docs/agent-connector).
+
 ## Disconnect {#disconnect}
 
 Press **Disconnect** in a row's menu. Agents lose it from their next message, and its key is erased from every
