@@ -287,6 +287,28 @@ export const screens: readonly Screen[] = [
       await expect(bots.getByRole("button", { name: /^storefront/ })).toHaveCount(0);
     },
   },
+  // ...and a hidden bot unhidden from its menu: back in its place among the bots at once, though the pointer, still
+  // over the list, holds the rows where they were drawn; nothing moves once it leaves.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["sidebar-hidden"],
+    variant: "unhide",
+    open: async (page) => {
+      await page.locator("[data-section-label='~hidden']").click();
+      await page.getByRole("button", { name: /^docs/ }).first().click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Unhide", exact: true }).click();
+      const bots = page.locator("section[aria-label='Bots']");
+      await expect(bots.locator("[data-section='~hidden']").getByRole("button", { name: /^docs/ })).toHaveCount(0);
+      const order = () => bots.locator("[data-reorder-row]:not([data-section]):not([data-section-bots])").allInnerTexts();
+      const held = await order();
+      expect(held.some((t) => t.startsWith("docs"))).toBe(true);
+      const box = await bots.boundingBox();
+      if (box === null) throw new Error("the sidebar's list isn't drawn");
+      await page.mouse.move(box.x + box.width + 200, box.y + 10);
+      await expect.poll(order).toEqual(held);
+    },
+  },
   // ...opened: its bots, and a hidden bot's menu offers Unhide.
   {
     id: "chat",
