@@ -42,7 +42,6 @@ import { events } from "../store/events.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { LATE_AFTER_MS } from "../wakes/index.ts";
-import { profiles } from "../projects/profiles.ts";
 import { checkWatch, cronOf, isCheckIn, lastDay, named, PRESETS, watchers } from "../watchers/index.ts";
 import {
   atMs,
@@ -345,12 +344,9 @@ export class Automations {
     return stored(last ? { ...rest, lastRun: this.settle(last), ...day } : { ...rest, ...day });
   }
 
-  /** A watcher's watch as given, checked against the bot: a known kind and frequency, a profile the bot allows. */
-  private watchOf(r: ProjectRef, w: AutomationWatch): AutomationWatch {
-    const out = checkWatch(w);
-    if (out.profile !== undefined && !profiles(this.hub).allowed(r).includes(out.profile)) {
-      throw invalid(`The bot doesn't allow the profile '${out.profile}'.`, "Pick one of the bot's profiles, or leave it out for the default.");
-    }
+  /** A watcher's watch as given, checked: a known kind and frequency. A profile from an app from before Settings › AI is dropped: it runs on the bot's Agents pick. */
+  private watchOf(_r: ProjectRef, w: AutomationWatch): AutomationWatch {
+    const { profile: _, ...out } = checkWatch(w);
     return out;
   }
 
@@ -412,7 +408,7 @@ export class Automations {
     if (watch !== undefined) {
       // A preset is one per bot; "Something else" as many as the person writes.
       if ((PRESETS.includes(watch.kind as never) || isCheckIn(watch)) && this.list(r).some((x) => x.watch?.kind === watch.kind)) {
-        throw invalid(`The bot already has a ${named(watch, "").name} watcher.`, "Change that one's frequency or profile instead.");
+        throw invalid(`The bot already has a ${named(watch, "").name} watcher.`, "Change that one's frequency instead.");
       }
       const preset = named(watch, input.prompt);
       input = {
@@ -517,7 +513,7 @@ export class Automations {
     if (edit.schedule !== undefined) throw invalid("A watcher's schedule follows how often it looks.", "Give watch with every 15m, hour or day.");
     const preset = PRESETS.includes(w.kind as never) || isCheckIn(w);
     if (preset && (edit.prompt !== undefined || edit.name !== undefined)) {
-      throw invalid(`${a.name} is a preset: what it looks at is fleetd's.`, "Change how often it looks or its profile; for something else, add a watcher with one sentence.");
+      throw invalid(`${a.name} is a preset: what it looks at is fleetd's.`, "Change how often it looks; for something else, add a watcher with one sentence.");
     }
     const out: Edit = { ...edit, ...(edit.prompt === undefined ? {} : { prompt: named(w, edit.prompt).prompt }) };
     if (edit.watch !== undefined) {

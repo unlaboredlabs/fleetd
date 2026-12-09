@@ -88,7 +88,7 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
     case "task_spawn": {
       const { op: _op, ...input } = c;
       const spawn = input as unknown as SpawnInput;
-      const asked = spawn.profile;
+      const asked = spawn.kind === "review" && (spawn.model !== undefined || spawn.reasoning !== undefined || spawn.profile !== undefined);
       const spawned = await t.spawnNoted(lead, spawn);
       const task = spawned.task;
       const based = task.base ? `Its worktree is ${baseLine(task.base, t.nowIso())}.` : undefined;
@@ -100,8 +100,8 @@ export async function leadCall(hub: Hub, t: Tasks, caller: LeadCaller, call: Lea
         (p): p is string => p !== undefined,
       );
       let next = parts.length > 0 ? parts.join(" ") : undefined;
-      if (asked !== undefined && asked !== task.profile) {
-        const why = `It runs on ${task.profile}, the default: reviews always do.`;
+      if (asked) {
+        const why = "It runs on the bot's Agents pick: reviews always do.";
         next = next !== undefined ? `${why} ${next}` : why;
       }
       return frame(task, next);

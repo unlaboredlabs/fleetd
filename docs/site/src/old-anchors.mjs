@@ -11,11 +11,16 @@ export const OLD_ANCHORS = {
     "hub-key-list": "/docs/reference/cli#workspace-key-list",
     "hub-key-revoke": "/docs/reference/cli#workspace-key-revoke",
   },
+  "/docs/models": {
+    profiles: "/docs/models#picks",
+    "change-profiles": "/docs/models#picks",
+    "lead-model": "/docs/models#pick-changes",
+  },
   "/docs/bots": {
     "max-agents": "/docs/models#max-agents",
-    models: "/docs/models#profiles",
+    models: "/docs/models#picks",
     antigravity: "/docs/models#gemini",
-    "lead-profile": "/docs/models#lead-model",
+    "lead-profile": "/docs/models#pick-changes",
     env: "/docs/vault",
     approvals: "/docs/approvals-and-secrets#modes",
     purchases: "/docs/payments-and-sign-ins#purchases",

@@ -1,5 +1,5 @@
 // Sign in to fleetd cloud against the repo's stand-in accounts service and WorkOS page (fleetd/test/fake-accounts.ts):
-// the system's auth session is played by the fake's `authorize`, the round trip the person makes on WorkOS's page.
+// the system's auth session is played by the fake's `authorize`, the round trip the person makes on the sign-in page.
 // Back from it, the person is asked who signed in and about each invitation before anything pairs. Then sign-out, its
 // revoke of this phone's own key on a hub that closes the link on it, and the first screen.
 import { randomBytes } from "node:crypto";
@@ -37,7 +37,7 @@ beforeEach(async () => {
 });
 afterEach(() => fake.stop());
 
-/** The ports, the auth session the person signing in as `email` on WorkOS's page; `answer` to play it otherwise. */
+/** The ports, the auth session the person signing in as `email` on the sign-in page; `answer` to play it otherwise. */
 const ports = (email: string, answer?: (url: string) => AuthResult): SignInPorts & { opened: string[] } => {
   const opened: string[] = [];
   return {
@@ -165,7 +165,7 @@ describe("Sign In", () => {
     expect(unreached).toEqual(["kim"]);
   });
 
-  it("keeps the page's link to WorkOS's own parameters, the verifier's S256 challenge, max_age=0 and prompt=login among them", () => {
+  it("keeps the page's link to WorkOS's authorize query, the verifier's S256 challenge among them, never AuthKit's", () => {
     const { verifier, challenge } = pkce(random);
     expect(verifier).toMatch(/^[A-Za-z0-9_-]{43}$/u);
     const q = queryOf(authorizeUrl(config, { challenge, state: "st" }));
@@ -173,9 +173,6 @@ describe("Sign In", () => {
       client_id: "client_fake",
       redirect_uri: "fleetd://signin/callback",
       response_type: "code",
-      provider: "authkit",
-      prompt: "login",
-      max_age: "0",
       state: "st",
       code_challenge: challenge,
       code_challenge_method: "S256",
@@ -304,5 +301,7 @@ describe("the build's values", () => {
     expect(cloudConfig("https://user@accounts.fleetd.dev", "c", false)).toBeNull();
     expect(cloudConfig("http://127.0.0.1:4100", "c", false)).toBeNull();
     expect(cloudConfig("http://127.0.0.1:4100", "c", true)?.accountsUrl).toBe("http://127.0.0.1:4100");
+    // The sign-in page is the accounts service's own, never WorkOS's hosted one.
+    expect(cloudConfig("https://accounts.fleetd.dev/", "c", false)?.authorizeUrl).toBe("https://accounts.fleetd.dev/sign-in");
   });
 });

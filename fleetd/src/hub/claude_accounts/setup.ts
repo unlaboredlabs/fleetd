@@ -2,7 +2,6 @@
 // moment, whose work a launch is, and what it runs on or why it can't run.
 import type {
   ClaudeAccount,
-  ClaudeChoice,
   ClaudeHubApi,
   ClaudeRunsOn,
   ClaudeSeal,
@@ -35,13 +34,13 @@ type Way = { account: ClaudeAccount; held?: string[]; barred?: string };
 export type SetupWords = {
   /** The account some work needs: "The workspace's API key". */
   account: (a: ClaudeAccount) => string;
-  /** How it is set up: "Connect the subscription in Settings › Accounts › Claude". */
+  /** How it is set up: "Connect the subscription in Settings › AI". */
   connect: (a: ClaudeAccount) => string;
   /** A person's order with no way to run. */
   refusal: string;
   /** How a person connects their own, mid-sentence. */
   subscribe: string;
-  /** Where they do it: "Settings › Accounts › Claude". */
+  /** Where they do it: "Settings › AI". */
   place: string;
   /** How a person's own sign-in gets onto one machine, for a provider whose sign-ins are made on each machine for
    * itself rather than spread (OpenAI's). */
@@ -53,31 +52,31 @@ export type SetupWords = {
 export const CLAUDE_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's API key" : "The Claude subscription this runs on"),
   connect: (a) =>
-    a.kind === "hub" ? "Save the workspace's API key on the Workspace pages of the app's Settings" : "Connect the subscription in Settings › Accounts › Claude",
+    a.kind === "hub" ? "Save the workspace's API key in Settings › AI" : "Connect the subscription in Settings › AI",
   refusal: CONNECT_REFUSAL,
-  subscribe: "connect your subscription in Settings › Accounts › Claude (paste the token `claude setup-token` prints)",
-  place: "Settings › Accounts › Claude",
+  subscribe: "connect your subscription in Settings › AI (paste the token `claude setup-token` prints)",
+  place: "Settings › AI",
 };
 
 export const GOOGLE_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's Gemini key" : "The Google sign-in this runs on"),
   connect: (a) =>
     a.kind === "hub"
-      ? "Save the workspace's Gemini key on the Workspace pages of the app's Settings"
-      : "Sign in with Google in Settings › Accounts › Google Antigravity",
+      ? "Save the workspace's Gemini key in Settings › AI"
+      : "Sign in with Google in Settings › AI",
   refusal: "Connect your Google Antigravity to start this order.",
-  subscribe: "sign in with Google in Settings › Accounts › Google Antigravity",
-  place: "Settings › Accounts › Google Antigravity",
+  subscribe: "sign in with Google in Settings › AI",
+  place: "Settings › AI",
 };
 
 export const OPENAI_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's OpenAI key" : "The ChatGPT sign-in this runs on"),
   connect: (a) =>
-    a.kind === "hub" ? "Save the workspace's OpenAI key on the Workspace pages of the app's Settings" : "Sign in with ChatGPT in Settings › Accounts › OpenAI",
+    a.kind === "hub" ? "Save the workspace's OpenAI key in Settings › AI" : "Sign in with ChatGPT in Settings › AI",
   refusal: "Connect your OpenAI to start this order.",
-  subscribe: "sign in with ChatGPT in Settings › Accounts › OpenAI",
-  place: "Settings › Accounts › OpenAI",
-  signInOn: (machine) => `Sign in with ChatGPT on ${machine} too: in Settings › Accounts › OpenAI, pick Sign in on ${machine}, while ${machine} is online.`,
+  subscribe: "sign in with ChatGPT in Settings › AI",
+  place: "Settings › AI",
+  signInOn: (machine) => `Sign in with ChatGPT on ${machine} too: in Settings › AI, pick Sign in on ${machine} in OpenAI's menu, while ${machine} is online.`,
   signInAgainOn: (machine) => `This ran on ${machine}, so pick Sign in on ${machine} there.`,
 };
 
@@ -85,13 +84,13 @@ export const OPENAI_WORDS: SetupWords = {
  * provider's under its name (`google:hub`, `google:p_abcdefgh`), so a limit on one pauses only that account. */
 export const modelAccountKey = (provider: string, a: ClaudeAccount) => (provider === "claude" ? accountKey(a) : `${provider}:${accountKey(a)}`);
 
-/** The hub's Claude setup at one moment: what a launch's account is decided from. */
+/** The hub's Claude setup at one moment: what a launch's account is decided from. A person's work runs on their own
+ * plan when they connected one, else on the workspace's key when it is theirs to use; nobody picks between them. */
 export class Setup {
   constructor(
     readonly hubApi: ClaudeHubApi | undefined,
     readonly settings: ClaudeSettings,
     readonly subscriptions: Map<string, ClaudeSubscription>,
-    readonly choices: Map<string, ClaudeChoice>,
     /** The first owner still on the hub. */
     readonly owner: string | undefined,
     readonly roles: Map<string, HubRole>,
@@ -112,10 +111,17 @@ export class Setup {
     return this.hubApi !== undefined && (this.settings.membersUseHubApi || (role !== undefined && administers(role)));
   }
 
+  /** A person's work on their own plan on `machine` may go on on the workspace's key there once the plan hits its usage
+   * limit: the key is theirs to use and held on the machine. */
+  keyFallback(person: string, machine: string): boolean {
+    return this.mayUseHubApi(person) && (this.hubHeld()?.includes(machine) ?? false);
+  }
+
   /**
    * What `whose` work runs on, on `machine` (undefined: on any machine holding it): the first of its ways that is set
-   * up, theirs to use and held on the machine. One set up but on no such machine refuses the work there rather than
-   * run it on the machine's own login.
+   * up, theirs to use and held on the machine. A person's ways are their own plan, then the workspace's key; the hub's
+   * (a lead's, an automation's) are the key, then the owner's plan. One set up but on no such machine refuses the work
+   * there rather than run it on the machine's own login.
    */
   runsOn(whose: Whose, machine?: string): ClaudeRunsOn {
     if (!this.configured()) return { kind: "machine_login" };
@@ -133,8 +139,7 @@ export class Setup {
         ...hub,
         ...(this.hubApi !== undefined && !this.mayUseHubApi(person) ? { barred: "members may not use the workspace's API on this workspace" } : {}),
       };
-      const choice = this.choices.get(person);
-      ways = choice === "subscription" ? [own] : choice === "hub_api" ? [theHub] : [own, theHub];
+      ways = [own, theHub];
     }
     const usable = ways.filter((w): w is Way & { held: string[] } => w.barred === undefined && w.held !== undefined);
     const onMachine = usable.find((w) => (machine === undefined ? w.held.length > 0 : w.held.includes(machine)));
@@ -158,11 +163,6 @@ export class Setup {
   /** What someone with no way to run does, in their own settings. */
   private connectFix(person: string): string {
     const subscribe = this.words.subscribe;
-    const choice = this.choices.get(person);
-    if (choice === "hub_api" && this.hubApi === undefined) {
-      return `The workspace has no API key yet: ${subscribe}, or ask an admin to add one on the Workspace pages of the app's Settings.`;
-    }
-    if (choice === "hub_api") return `Members may not use the workspace's API on this workspace: ${subscribe}, or ask an admin.`;
     if (this.hubApi !== undefined && !this.mayUseHubApi(person)) return `Members may not use the workspace's API on this workspace: ${subscribe}.`;
     return `Open ${this.words.place} and ${subscribe}.`;
   }
@@ -170,11 +170,9 @@ export class Setup {
   /** A person's setup as the tools show it. */
   person(person: Person): PersonClaude {
     const id = person.personId;
-    const choice = this.choices.get(id);
     const subscription = this.subscriptions.get(id);
     return {
       person: refOf(person),
-      ...(choice !== undefined ? { choice } : {}),
       ...(subscription !== undefined ? { subscription } : {}),
       mayUseHubApi: this.mayUseHubApi(id),
       runsOn: this.runsOn({ person: id }),

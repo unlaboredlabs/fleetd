@@ -145,6 +145,9 @@ export const CAP_SESSION_COPY = "session_copy";
 /** Takes `session_restore` and `SessionLaunch.restore`: a lead started from the workspace's copy of its session resumes
  * it mid-conversation. A workspace moves no lead onto a machine whose node doesn't list it. */
 export const CAP_SESSION_RESTORE = "session_restore";
+/** Takes `SessionLaunch.keyFallback`: a turn on a person's own plan that hits the plan's usage limit goes on on the
+ * workspace's key, in the same session, and the session's summary says so (`SessionSummary.keyFallback`). */
+export const CAP_KEY_FALLBACK = "key_fallback";
 /** The node runs the Rust build of its `nodeVersion`, or the Bun one, and takes `NodeUpdate.flavour`. A node listing
  * neither is older and says nothing of its flavour. */
 export const CAP_BUILD_RUST = "build_rust";

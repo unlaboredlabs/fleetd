@@ -267,7 +267,7 @@ const me = (hub: Hub, caller: Caller) =>
     new ToolError(
       "forbidden",
       "Only a person connects their own Claude, from one of their own devices.",
-      "Open Settings › Accounts › Claude in the desktop app.",
+      "Open Settings › AI in the desktop app.",
     ),
   );
 

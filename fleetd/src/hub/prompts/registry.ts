@@ -6,7 +6,7 @@ import d0 from "./defaults/lead.start.md" with { type: "text" };
 import d1 from "./defaults/assistant.start.md" with { type: "text" };
 import d2 from "./defaults/lead.voice.md" with { type: "text" };
 import d3 from "./defaults/assistant.voice.md" with { type: "text" };
-import d4 from "./defaults/lead.profiles.md" with { type: "text" };
+import d4 from "./defaults/lead.models.md" with { type: "text" };
 import d5 from "./defaults/lead.memory.md" with { type: "text" };
 import d6 from "./defaults/lead.wake.md" with { type: "text" };
 import dLeadIntro from "./defaults/lead.intro.md" with { type: "text" };
@@ -116,18 +116,17 @@ export const ENTRIES: RegistryEntry[] = [
     ],
   },
   {
-    id: "lead.profiles",
+    id: "lead.models",
     kind: "start",
     group: "lead",
     audience: "lead",
-    title: "Task profiles",
-    sentWhen: "after the lead prompt, while the bot allows more than the default profile (its Allowed profiles)",
+    title: "Models",
+    sentWhen: "after the lead prompt, at every start of a lead in a bot with repos",
     default: d4,
-    placeholders: "default!=the default profile's name; profiles!=each profile the bot allows, a line each, then the bot's Which profile for what (its own, else the workspace's)",
+    placeholders: "models!=what its agents run on: under Auto, each model the workspace has connected with what it is for and its levels; under a pin, that model",
     rules: [
-      { id: "default-unless-noted", label: "another profile only when Which profile for what says it fits the work", needle: "below says it fits the work", enforced: "prompt" },
-      { id: "reviews-default", label: "reviews always run on the default", needle: "Reviews always run on the default", enforced: "code" },
-      { id: "redo-on-default", label: "a task whose review finds blockers twice is redone on the default", needle: "redone on the default", enforced: "prompt" },
+      { id: "reviews-on-agents-pick", label: "reviews always run on the bot's Agents pick", needle: "Reviews always run on this bot's Agents pick", enforced: "code" },
+      { id: "instructions-win", label: "the person's instructions on which model for what win", needle: "they win over this", enforced: "prompt" },
     ],
   },
   {

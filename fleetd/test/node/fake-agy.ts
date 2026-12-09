@@ -1,7 +1,8 @@
 // A stand-in for `agy acp`: just enough of Antigravity's ACP server for the runner's tests, with no Google behind it.
 // Every request it gets goes to $AGY_LOG, one JSON line each. A prompt's text picks what the turn does:
 // `hang` waits for session/cancel, or for a prompt sent mid-turn, which steers it as agy does; `cmd <command>` runs a command after asking permission (and `mcp <server> <tool> [arguments as JSON]`
-// calls an MCP tool so), and a cancel answers that permission `cancelled`; anything else thinks,
+// calls an MCP tool so), and a cancel answers that permission `cancelled`; one holding `plan-limit:` fails at a usage
+// limit on any account but the team's key (GEMINI_API_KEY=team-key); anything else thinks,
 // streams "hello" and ends. `authenticate` takes GEMINI_API_KEY, or `oauth-personal` once $AGY_SIGNIN exists;
 // `session/new` with $AGY_SIGNED_OUT refuses. `acp --login` plays Antigravity's sign-in: a Google link, then the code
 // `good-code` creates $AGY_SIGNIN.
@@ -70,6 +71,7 @@ async function prompt(id: unknown, sessionId: string, text: string): Promise<voi
     reply(id, { stopReason: "end_turn" });
     return;
   }
+  if (text.includes("plan-limit:") && process.env.GEMINI_API_KEY !== "team-key") return void refuse(id, -32000, "You've hit your usage limit for Gemini 4 Argon.");
   update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking it over" } });
   update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hel" } });
   update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "lo" } });

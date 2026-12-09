@@ -1,5 +1,5 @@
 // Resume: lifts a machine's usage pause now (usage_resume), wherever the pause shows: the chat's blocked line, and in
-// Settings › Providers › Anthropic, People and the machine's page (admin/PauseNotice.tsx). Every
+// Settings › AI, People and the machine's page (admin/PauseNotice.tsx). Every
 // agent parked there is sent "continue"; one whose login is still limited parks again with the real reset. The hub decides who may (operate on the machine); a refusal shows in its own words.
 
 import { useState } from "react";

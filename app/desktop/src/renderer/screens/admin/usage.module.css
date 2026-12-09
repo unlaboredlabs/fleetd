@@ -184,3 +184,25 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* The moves to the workspace's key: a row each, set as the tables' rows are, its bot and when at the end. */
+.fallbacks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fallback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+}
+.fallback + .fallback {
+  border-top: 1px solid var(--hairline);
+}
+.fallbackWhen {
+  flex: none;
+  white-space: nowrap;
+}

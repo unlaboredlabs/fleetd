@@ -51,6 +51,7 @@ import {
 } from "./discover.ts";
 import { build, cutPath, fitAdded, fitFailed, folder, noAnswers, cloneProblem, repoKeyOf } from "./inspect.ts";
 import { type Last, namesFolder, progressDue, slugOr } from "./adding.ts";
+import { picks } from "./picks.ts";
 import { profiles } from "./profiles.ts";
 import { adoptSharedMode } from "./settings.ts";
 
@@ -167,13 +168,11 @@ const newBot = (input: ProjectAddInput): NewBot => ({
   ...(input.leadProfile !== undefined ? { leadProfile: input.leadProfile } : {}),
 });
 
-/** A new bot's own lead profile, also one its agents may run on. A profile deleted since the input was checked: the workspace's. */
+/** A new bot's own lead profile, from an app from before Settings › AI: its Leads pick becomes the profile's model. A profile deleted since the input was checked: the workspace's. */
 function ownProfile(hub: Hub, r: ProjectRef, name: string): void {
-  const store_ = profiles(hub);
-  const picked = store_.byName(name);
+  const picked = profiles(hub).byName(name);
   if (picked === undefined) return;
-  store_.setLeadPick(r, picked.id);
-  if (!picked.default) store_.setAllowed(r, [name]);
+  picks(hub).set(r, "leads", { model: picked.model, ...(picked.fast ? { fast: true as const } : {}), reasoning: picked.effort });
 }
 
 /** `project_add` with `dryRun`: what it would add, and for a url where it would clone; nothing is added. */
@@ -208,7 +207,7 @@ export type CloneEnd = { added(projectId: ProjectId, path: string): void; failed
 export async function add(hub: Hub, caller: Caller, input: ProjectAddInput, end?: CloneEnd): Promise<ProjectAddOutput> {
   checkInput(input);
   if (input.leadProfile !== undefined && profiles(hub).byName(input.leadProfile) === undefined) {
-    throw new ToolError("invalid", `No profile is named ${input.leadProfile}.`, `Pick one of: ${profiles(hub).list().map((p) => p.name).join(", ")}.`);
+    throw new ToolError("invalid", `No profile is named ${input.leadProfile}.`, "Leave it out: a new bot follows the workspace's Leads pick.");
   }
   if (input.machineId !== undefined) requireRole(caller, "operate", input.machineId);
   const m = targetMachine(hub, input.machineId);
