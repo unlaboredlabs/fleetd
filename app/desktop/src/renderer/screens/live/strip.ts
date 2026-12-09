@@ -37,6 +37,8 @@ const ORDER: Readonly<Record<AgentState, number>> = { needsYou: 0, working: 1, o
 export interface StripAgent {
   readonly laneId: string;
   readonly role: AgentRole;
+  /** The profile it runs on, as Settings names it; absent from older hubs. */
+  readonly profile?: string | undefined;
   readonly title: string;
   readonly state: AgentState;
   /** What it is doing now, as the agents view says it. */
@@ -61,6 +63,7 @@ export interface Strip {
 const agentOf = (l: AgentLane, machine: (machineId: string) => string | undefined): StripAgent => ({
   laneId: l.laneId,
   role: l.role,
+  profile: l.profile,
   title: l.title,
   state: stateOf(l),
   line: describe(l, onOfflineMachine(l, machine)),

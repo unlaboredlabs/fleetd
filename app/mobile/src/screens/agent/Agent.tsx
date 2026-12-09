@@ -1,4 +1,4 @@
-// One agent, pushed from its bot's Info: the desktop's agent page on the phone. While it works: its role and state,
+// One agent, pushed from its bot's Info: the desktop's agent page on the phone. While it works: its profile and state,
 // what it does now, Watch when it has a screen open, Stop, a box to steer it, and its newest steps. Once it ends, the
 // record the workspace kept: how it ended and how long it ran, its report, the files it changed, its commits, its
 // screens' replays and its step log, read-only. Read again on its task's and thread's events and on focus.
@@ -17,7 +17,7 @@ import { FileBubble } from "../../ui/Media";
 import { Names } from "../../ui/Names";
 import { errorWords, FieldRow, Problem } from "../manage/parts";
 import { readRow, readScreens, readSteps, readTask, steerAgent, stopAgent } from "./api";
-import { endedLine, fileRow, hasEnded, kindRole, nowWords, reportPieces, roleWord, stepRow } from "./model";
+import { endedLine, fileRow, hasEnded, nowWords, reportPieces, stepRow } from "./model";
 
 const newId = (): string => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
@@ -111,7 +111,8 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
   const ended = task !== undefined && endedLine(task) !== undefined ? task : undefined;
   const live = row !== undefined && !hasEnded(row) && ended === undefined;
   const title = row?.title ?? task?.title ?? route.params.title;
-  const role = roleWord(row?.role ?? kindRole(task?.kind ?? "write"));
+  // The profile it runs on, as Settings names it (the hub sends the default for a task that recorded none).
+  const profile = row?.profile ?? task?.profile;
   const line = ended !== undefined ? endedLine(ended) : row !== undefined ? STATUS[row.status] : undefined;
   const tone = ended?.state === "failed" ? t.danger : ended?.state === "done" ? t.success : live && row.status === "waiting" ? t.warning : t.secondary;
   const watching = screens.find((s) => s.state === "live");
@@ -131,7 +132,7 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
   return (
     <ScrollView style={{ backgroundColor: t.grouped }} contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: space.xxl }}>
       <View style={styles.head}>
-        <Text style={[type.caption, styles.caps, { color: t.secondary }]}>{role}</Text>
+        {profile === undefined ? null : <Text style={[type.caption, { color: t.secondary }]}>{profile}</Text>}
         <Text style={[type.title3, { color: t.label }]} selectable>
           {title}
         </Text>
@@ -261,7 +262,6 @@ function Steer({ taskId }: { taskId: string }) {
 
 const styles = StyleSheet.create({
   head: { gap: 2, paddingHorizontal: space.lg + space.xs, paddingTop: space.md, paddingBottom: space.sm },
-  caps: { textTransform: "uppercase", letterSpacing: 0.4 },
   text: { paddingHorizontal: space.lg, paddingVertical: 12, gap: space.sm },
   stop: { paddingHorizontal: space.lg, marginTop: space.sm },
 });
