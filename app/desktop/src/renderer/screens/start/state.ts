@@ -8,7 +8,6 @@
 // machine's login (or the workspace's API key), and its repos are the machine's checkouts and what gh lists there
 // (project_discover); a cloud team's are fleetd's App's, on fleetd's computers or one of its own.
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ClaudeAccountRequest } from "../../../shared/ipc";
 import type { MachineJoinOutput } from "../../../shared/contracts";
 import type { CloudRepo } from "../../../shared/cloud";
 import { topLine } from "../../../shared/billing";
@@ -17,12 +16,9 @@ import { useData, useHub, useToolQuery } from "../../src/data/react";
 import { selectShownProjects } from "../../src/data/selectors";
 import { onWeb } from "../../src/web";
 import { useHubRole } from "../admin/role";
-import { MACHINE_WAIT_MS } from "../admin/machines";
 import { useBilling } from "../admin/billingQuery";
 import { openAddProject, startBot, type AddUi } from "../projects/store";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
-import { boxesOf } from "../settings/claudeModel";
-import { agySignInWait, SIGN_IN_WAIT_MS, signInFailed } from "../settings/GoogleSignIn";
 import { RUNNER_ID } from "../../../shared/providers";
 import { settingsPath } from "../../../shared/settingsPages";
 import { navigate } from "../shell/navigation";
@@ -34,7 +30,7 @@ import {
   profilePlan,
   runsOnOf,
   dollars,
-  googleStepOf,
+  companyStepOf,
   modelDone,
   pickedStep,
   PROVIDER_NAMES,
@@ -45,14 +41,11 @@ import {
   stepsLeft,
   type ComputerStep,
   type GithubStep,
-  type GoogleFacts,
   type HereChoice,
-  type KeyState,
+  type KeyTest,
   type ModelProvider,
   type ModelStep,
-  type OpenaiStep,
   type PlanChoice,
-  type SignIn,
   type RepoStep,
   type RunStep,
   type StartStep,
@@ -60,27 +53,6 @@ import {
 } from "./model";
 import { hasStart, skipHere, startScreen, takeBillingBack, takeGithubReturn, useKept, writeKept } from "./kept";
 import type { StartActions } from "./StartPage";
-
-/** The facts of OpenAI's step (read from openai_status and model_accounts_get). */
-interface OpenaiFacts {
-  /** Both answered (or failed: then only the key is offered). */
-  readonly known: boolean;
-  /** The person's own ChatGPT sign-in when leads run on it (no workspace key): its plan ("ChatGPT Plus"). */
-  readonly signedIn: string | null;
-  /** The workspace's OpenAI key, as Google's. */
-  readonly teamKey: GoogleFacts["teamKey"];
-  /** The ChatGPT sign-in as its steps stand; null: no computer agents run on can take one now. */
-  readonly signIn: SignIn | null;
-  readonly key?: KeyState;
-  readonly laterOk?: boolean;
-}
-
-/** OpenAI's step, done once OpenAI really reaches the agents: a key OpenAI took, or the person's ChatGPT sign-in. */
-const openaiStepOf = (f: OpenaiFacts): OpenaiStep => {
-  const step = googleStepOf({ ...f, signedIn: null });
-  if (step.at === "done") return { at: "done", what: "OpenAI API key" };
-  return f.signedIn !== null ? { at: "done", what: `Your ${f.signedIn}` } : step;
-};
 
 /** What Get started calls fleetd's own computers, where a cloud team's agents run once they are bought. */
 const COMPUTERS = "fleetd's computers";
@@ -92,23 +64,27 @@ const PAID_POLL_MS = 2_500;
 const BACK_HERE = "/#/start";
 
 const noInput = {};
+const GOOGLE = { provider: "google" } as const;
 const OPENAI = { provider: "openai" } as const;
-/** Whose sign-in link it is, in a failed start's words. */
-const SIGN_IN_OF: Record<ModelProvider, string> = { claude: "Claude", google: "Google", openai: "ChatGPT" };
 
 /** A query answered, or failed. */
 const told = (q: { readonly data?: unknown; readonly error: unknown }) => q.data !== undefined || q.error !== null;
 
-/** A sign-in under way on a computer: Claude's login (a computer's own, or on fleetd's computers) or Google's. */
-interface Signing {
-  readonly flow: ModelProvider;
-  readonly machineId: string;
-  readonly login: SignIn["login"];
-  readonly url?: string;
-  readonly opened?: boolean;
-  readonly error?: string;
-}
-
+/** A workspace key's last Test as the model step reads it, or why its Test couldn't run (`threw`, for that key alone). */
+const keyTest = (
+  key: { readonly updatedAt: string; readonly lastTest?: { readonly ok: boolean; readonly error?: string | undefined } | undefined } | undefined,
+  threw: { readonly of: string; readonly error: string } | null,
+  refused: string,
+): KeyTest =>
+  key === undefined
+    ? false
+    : key.lastTest?.ok === true
+      ? "works"
+      : key.lastTest !== undefined
+        ? { failed: key.lastTest.error ?? refused }
+        : threw?.of === key.updatedAt
+          ? { failed: threw.error }
+          : "testing";
 
 /**
  * The page's view and what its controls do, or null until the workspace has said enough to tell. `page`: the page
@@ -138,8 +114,6 @@ export function useStart(
   const github = useToolQuery("github_app_get", noInput, { enabled: cloudTeam });
   const [now] = useState(() => Date.now());
   const mounted = useRef(true);
-  /** Whether the page went away while a call was out (a function: a check before an await doesn't hold after it). */
-  const gone = () => !mounted.current;
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -211,12 +185,9 @@ export function useStart(
   const hereName = (window.fleetd as Partial<Window["fleetd"]> | undefined)?.platform === "darwin" ? "this Mac" : "this computer";
   const hereChoice: HereChoice | undefined = onWeb() ? undefined : typeof here === "string" ? { at: here, name: hereName } : { at: "todo", name: hereName, error: here.error };
 
-  // A sign-in under way (Claude's login on a computer, or Google's): Sign in, its page, the code.
-  const [signing, setSigning] = useState<Signing | null>(null);
-  const [loggedIn, setLoggedIn] = useState<ReadonlySet<string>>(() => new Set());
-  const loggedOut = listed.find((m) => claudeLoggedOut(m) && !loggedIn.has(m.machineId));
-  const unusable = listed.find((m) => m.status === "degraded" && !claudeLoggedOut(m) && !loggedIn.has(m.machineId));
-  const ready = listed.find((m) => m.status === "online" && !claudeLoggedOut(m)) ?? listed.find((m) => loggedIn.has(m.machineId) && m.status !== "offline") ?? null;
+  const loggedOut = listed.find((m) => claudeLoggedOut(m));
+  const unusable = listed.find((m) => m.status === "degraded" && !claudeLoggedOut(m));
+  const ready = listed.find((m) => m.status === "online" && !claudeLoggedOut(m)) ?? null;
   const offline = listed.find((m) => m.status === "offline");
   const joined = ready ?? loggedOut ?? null;
   const computer: ComputerStep =
@@ -271,32 +242,13 @@ export function useStart(
     return () => window.clearInterval(timer);
   }, [confirming, billing]);
 
-  // ── Model: Claude or Antigravity ──────────────────────────────────────────────────────────────────────────────
-  /** A sign-in's steps as the page shows them, for one flow on one computer. */
-  const signInOf = (flow: ModelProvider, machineId: string, machine: string): SignIn => {
-    const s = signing?.flow === flow && signing.machineId === machineId ? signing : null;
-    // A cloud workspace's OpenAI link comes from the cloud's own server, whatever computer keeps the sign-in.
-    const computer = flow === "openai" && !self ? { server: true } : machineId === RUNNER_ID || machines[machineId]?.runner === true ? { computer: true } : {};
-    if (s === null) return { machine, ...computer, login: "start" };
-    return {
-      machine,
-      ...computer,
-      login: s.login,
-      ...(s.login !== "start" && s.url !== undefined ? { url: s.url } : {}),
-      ...(s.login !== "start" && s.opened === false ? { opened: false } : {}),
-      ...(s.error === undefined ? {} : { error: s.error }),
-    };
-  };
-  // On the cloud, a sign-in runs on fleetd's computers, which need a plan or credits first: before that it comes after
-  // Start's checkout (laterOk), so nobody needs a terminal.
-  const bought = !self && !own && run.at === "fleetd";
+  // ── Model: Settings › AI's company rows ───────────────────────────────────────────────────────────────────────
+  // On the cloud, a plan's sign-in runs on fleetd's computers, which need a plan or credits first: before that it comes
+  // after Start's checkout (laterOk), so nobody needs a terminal.
   const laterOk = !self && !own && run.at === "buy";
 
-  // Claude.
+  // Claude: the workspace's key with its last Test, a computer's own login, or a person's plan the leads run on.
   const accounts = useToolQuery("claude_accounts_get", noInput, { enabled: admin && live });
-  const [keyState, setKeyState] = useState<KeyState | undefined>(undefined);
-  const [tokenState, setTokenState] = useState<KeyState | undefined>(undefined);
-  const withKey = keyState === undefined ? {} : { key: keyState };
   // The key's Test, run here once for each key saved without one: the hub keeps how it went as the key's last Test.
   const hubApi = accounts.data?.hubApi;
   const [testThrew, setTestThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
@@ -308,36 +260,24 @@ export function useStart(
       (e: unknown) => mounted.current && setTestThrew({ of: untested, error: errorText(e) }),
     );
   }, [untested, call, refetch]);
+  const leadsRunOn = accounts.data?.leadsRunOn;
   const claude = claudeStepOf({
-    hubKey:
-      hubApi === undefined
-        ? false
-        : hubApi.lastTest?.ok === true
-          ? "works"
-          : hubApi.lastTest !== undefined
-            ? { failed: hubApi.lastTest.error ?? "Claude refused this key." }
-            : testThrew?.of === hubApi.updatedAt
-              ? { failed: testThrew.error }
-              : "testing",
-    leadsRunOn: accounts.data?.leadsRunOn.kind,
+    hubKey: keyTest(hubApi, testThrew, "Claude refused this key."),
+    leadsPlan:
+      leadsRunOn?.kind === "account" && leadsRunOn.account.kind === "person"
+        ? leadsRunOn.account.personId === accounts.data?.me?.person.personId
+          ? "Your plan"
+          : "The owner's plan"
+        : null,
     ready: ready?.name ?? null,
-    hosted: !own,
-    joined: joined !== null,
-    provider: COMPUTERS,
-    login: loggedOut === undefined ? null : { at: "login", ...signInOf("claude", loggedOut.machineId, loggedOut.name), ...withKey },
-    ...withKey,
-    ...(tokenState === undefined ? {} : { token: tokenState }),
-    ...(bought ? { signIn: signInOf("claude", RUNNER_ID, COMPUTERS) } : {}),
-    ...(laterOk ? { laterOk } : {}),
   });
 
-  // Antigravity (Google): where it is signed in, and the workspace's Gemini key with its last Test.
+  // Google Antigravity: the workspace's Gemini key with its last Test, a machine's Google sign-in, or the person's plan.
   const google = useToolQuery("antigravity_status", noInput, { enabled: admin && live });
-  const [googleSigned, setGoogleSigned] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const [geminiState, setGeminiState] = useState<KeyState | undefined>(undefined);
+  const googlePlan = useToolQuery("model_accounts_get", GOOGLE, { enabled: admin && live }).data?.me?.subscription;
   const teamKey = google.data?.teamKey;
   const [geminiThrew, setGeminiThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
-  const geminiUntested = page && admin && teamKey !== undefined && teamKey.lastTest === undefined && geminiState?.busy !== true ? teamKey.updatedAt : null;
+  const geminiUntested = page && admin && teamKey !== undefined && teamKey.lastTest === undefined ? teamKey.updatedAt : null;
   useEffect(() => {
     if (geminiUntested === null) return;
     call("gemini_key_test", {}, { timeoutMs: 60_000 }).then(
@@ -347,44 +287,18 @@ export function useStart(
   }, [geminiUntested, call, refetch]);
   /** A computer's name as the page says it: fleetd's computers for the cloud's own. */
   const nameOf = (machineId: string): string => (machineId === RUNNER_ID || machines[machineId]?.runner === true ? COMPUTERS : (machines[machineId]?.name ?? machineId));
-  const googleMachines = google.data?.machines ?? [];
-  const signedOn = [...googleSigned.keys()][0] ?? googleMachines.find((m) => m.signedIn !== undefined)?.machineId;
-  // The computer a Google sign-in goes to: the workspace's own; on the cloud, a computer of the person's own, or
-  // fleetd's computers once bought.
-  const googleTarget = self
-    ? (googleMachines.find((m) => m.machineId === selfMachine?.machineId) ?? googleMachines[0])?.machineId
-    : own
-      ? googleMachines.find((m) => m.machineId === joined?.machineId)?.machineId
-      : bought
-        ? (googleMachines.find((m) => m.machineId === RUNNER_ID || machines[m.machineId]?.runner === true)?.machineId ?? RUNNER_ID)
-        : undefined;
-  const googleStep = googleStepOf({
-    known: google.data !== undefined || google.error !== null,
-    signedIn: signedOn === undefined ? null : nameOf(signedOn),
-    teamKey:
-      teamKey === undefined
-        ? false
-        : teamKey.lastTest?.ok === true
-          ? "works"
-          : teamKey.lastTest !== undefined
-            ? { failed: teamKey.lastTest.error ?? "Google refused this key." }
-            : geminiThrew?.of === teamKey.updatedAt
-              ? { failed: geminiThrew.error }
-              : "testing",
-    signIn: googleTarget === undefined ? null : signInOf("google", googleTarget, nameOf(googleTarget)),
-    ...(geminiState === undefined ? {} : { key: geminiState }),
-    laterOk,
+  const signedOn = google.data?.machines.find((m) => m.signedIn !== undefined)?.machineId;
+  const googleStep = companyStepOf({
+    signedIn: googlePlan !== undefined ? "Your plan" : signedOn === undefined ? null : `Signed in on ${nameOf(signedOn)}`,
+    teamKey: keyTest(teamKey, geminiThrew, "Google refused this key."),
   });
 
-  // OpenAI (fx.sh): the workspace's OpenAI key with its last Test, and the person's own ChatGPT sign-in, which leads run
-  // on while the workspace has no key (model_accounts_get's leadsRunOn).
+  // OpenAI (fx.sh): the workspace's OpenAI key with its last Test, and the person's own ChatGPT plan.
   const openaiKeys = useToolQuery("openai_status", noInput, { enabled: admin && live });
-  const openaiAccounts = useToolQuery("model_accounts_get", OPENAI, { enabled: admin && live });
-  const [openaiSigned, setOpenaiSigned] = useState<string | null>(null);
-  const [openaiState, setOpenaiState] = useState<KeyState | undefined>(undefined);
+  const openaiPlan = useToolQuery("model_accounts_get", OPENAI, { enabled: admin && live }).data?.me?.subscription;
   const [openaiThrew, setOpenaiThrew] = useState<{ readonly of: string; readonly error: string } | null>(null);
   const openaiKey = openaiKeys.data?.teamKey;
-  const openaiUntested = page && admin && openaiKey !== undefined && openaiKey.lastTest === undefined && openaiState?.busy !== true ? openaiKey.updatedAt : null;
+  const openaiUntested = page && admin && openaiKey !== undefined && openaiKey.lastTest === undefined ? openaiKey.updatedAt : null;
   useEffect(() => {
     if (openaiUntested === null) return;
     call("openai_key_test", {}, { timeoutMs: 120_000 }).then(
@@ -392,26 +306,9 @@ export function useStart(
       (e: unknown) => mounted.current && setOpenaiThrew({ of: openaiUntested, error: errorText(e) }),
     );
   }, [openaiUntested, call, refetch]);
-  const leadsOn = openaiAccounts.data?.leadsRunOn;
-  const mine = openaiAccounts.data?.me;
-  const leadsOnMine = leadsOn?.kind === "account" && leadsOn.account.kind === "person" && leadsOn.account.personId === mine?.person.personId;
-  const openaiStep = openaiStepOf({
-    known: told(openaiKeys) && told(openaiAccounts),
-    signedIn: openaiSigned ?? (leadsOnMine ? (mine.subscription?.plan ?? "ChatGPT sign-in") : null),
-    teamKey:
-      openaiKey === undefined
-        ? false
-        : openaiKey.lastTest?.ok === true
-          ? "works"
-          : openaiKey.lastTest !== undefined
-            ? { failed: openaiKey.lastTest.error ?? "OpenAI refused this key." }
-            : openaiThrew?.of === openaiKey.updatedAt
-              ? { failed: openaiThrew.error }
-              : "testing",
-    // The hub picks the computer a ChatGPT sign-in is kept on: one agents run on, as Google's.
-    signIn: googleTarget === undefined ? null : signInOf("openai", googleTarget, nameOf(googleTarget)),
-    ...(openaiState === undefined ? {} : { key: openaiState }),
-    laterOk,
+  const openaiStep = companyStepOf({
+    signedIn: openaiPlan === undefined ? null : openaiPlan.plan === undefined ? "Your plan" : `Your ${openaiPlan.plan}`,
+    teamKey: keyTest(openaiKey, openaiThrew, "OpenAI refused this key."),
   });
 
   // Which one: picked here, else the one already connected, else the one the workspace's default runs on.
@@ -423,8 +320,10 @@ export function useStart(
     picked: provider,
     ...steps,
     ...(kept.modelOpen === true ? { open: true as const } : {}),
+    ...(laterOk ? { laterOk: true as const } : {}),
     ...(kept.modelLater === true && laterOk && pickedStep({ picked: provider, ...steps }).at !== "done" ? { later: true as const } : {}),
   };
+
 
   // ── Repo ───────────────────────────────────────────────────────────────────────────────────────────────────────
   const [githubBusy, setGithubBusy] = useState<string | null | true>(null);
@@ -606,90 +505,6 @@ export function useStart(
         }
       : { who: "owner", path: self ? "self" : "cloud", team: hub.label, repo, model, run, start, merges };
 
-  /** The computer a provider's sign-in goes to now: a joined computer's own Claude, Claude on fleetd's computers, or
-   * Google's on the computer agents run on. */
-  const signTarget = (flow: ModelProvider): string | undefined =>
-    flow !== "claude" ? googleTarget : claude.at === "login" ? loggedOut?.machineId : claude.at === "account" && claude.signIn !== undefined ? RUNNER_ID : undefined;
-
-  /** Signed in. Claude on fleetd's computers is the person's own subscription, so it is tested before the step ticks. */
-  const signedIn = async (flow: ModelProvider, machineId: string, plan: string | undefined) => {
-    if (flow === "google") {
-      setGoogleSigned((was) => new Map([...was, [machineId, plan ?? "Google"]]));
-      setSigning(null);
-      refetch(["antigravity_status"]);
-      return;
-    }
-    if (flow === "openai") {
-      setOpenaiSigned(plan ?? "ChatGPT sign-in");
-      setSigning(null);
-      refetch(["model_accounts_get"]);
-      return;
-    }
-    if (machineId !== RUNNER_ID) {
-      setLoggedIn((was) => new Set([...was, machineId]));
-      setSigning(null);
-      return;
-    }
-    setSigning({ flow, machineId, login: "checking" });
-    const failed = await call("claude_account_test", { account: "mine" }, { timeoutMs: 120_000 }).then(
-      (t) => (t.test.ok ? null : (t.test.error ?? "Claude refused the sign-in.")),
-      (e: unknown) => errorText(e),
-    );
-    if (!mounted.current) return;
-    if (failed === null) setSigning(null);
-    else setSigning({ flow, machineId, login: "start", error: failed });
-    refetch(["claude_accounts_get"]);
-  };
-
-  /** A provider's sign-in: its CLI's login starts on the computer, which answers the page to sign in at. */
-  const startSignIn = (flow: ModelProvider) => {
-    const machineId = signTarget(flow);
-    if (machineId === undefined) return;
-    if (signing?.flow === flow && signing.machineId === machineId && signing.login === "code" && signing.url !== undefined) {
-      const { url } = signing;
-      void window.fleetd.openExternal(url).then((o) => o.ok && setSigning({ flow, machineId, login: "code", url }));
-      return;
-    }
-    setSigning({ flow, machineId, login: "starting" });
-    const asked: Promise<{ readonly url?: string | undefined; readonly plan?: string | undefined }> =
-      flow === "claude"
-        ? call("machine_claude_login", { machineId }, { timeoutMs: MACHINE_WAIT_MS }).then((out) => ({ url: out.loginUrl }))
-        : flow === "openai"
-          ? call("model_signin", OPENAI, { timeoutMs: SIGN_IN_WAIT_MS }).then((out) => ({ url: out.loginUrl, plan: out.signedIn }))
-          : call("machine_antigravity_login", { machineId }, { timeoutMs: agySignInWait(machineId, machines[machineId]?.runner === true) }).then((out) => ({ url: out.signedIn === undefined ? out.loginUrl : undefined, plan: out.signedIn }));
-    asked.then(
-      ({ url, plan }) => {
-        if (!mounted.current) return;
-        if (url === undefined) {
-          void signedIn(flow, machineId, plan);
-          return;
-        }
-        setSigning({ flow, machineId, login: "code", url });
-        const blocked = () => setSigning((was) => (was?.flow === flow && was.machineId === machineId && was.login === "code" ? { flow, machineId, login: "code", url, opened: false } : was));
-        void window.fleetd.openExternal(url).then((o) => !o.ok && blocked(), blocked);
-      },
-      (e: unknown) => mounted.current && setSigning({ flow, machineId, login: "start", error: signInFailed(SIGN_IN_OF[flow], e) }),
-    );
-  };
-
-  /** The code the sign-in page showed, which ends the sign-in on the computer. */
-  const finishSignIn = (flow: ModelProvider, code: string) => {
-    if (signing?.flow !== flow || signing.login !== "code" || code.trim() === "") return;
-    const { machineId, url } = signing;
-    setSigning({ flow, machineId, login: "checking", ...(url === undefined ? {} : { url }) });
-    const asked: Promise<string | undefined> =
-      flow === "claude"
-        ? call("machine_claude_login", { machineId, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then(() => undefined)
-        : flow === "openai"
-          ? call("model_signin", { ...OPENAI, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then((out) => out.signedIn ?? "ChatGPT sign-in")
-          : call("machine_antigravity_login", { machineId, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then((out) => out.signedIn ?? "Google");
-    asked.then(
-      (plan) => mounted.current && void signedIn(flow, machineId, plan),
-      // A used or wrong code is spent: the sign-in starts again.
-      (e: unknown) => mounted.current && setSigning({ flow, machineId, login: "start", error: errorText(e) }),
-    );
-  };
-
   // The desktop app's trip to GitHub ends in the browser: the App is read again when the window gets focus back.
   const browsing = githubBusy === true && !onWeb();
   useEffect(() => {
@@ -739,96 +554,6 @@ export function useStart(
     });
   };
 
-  /** A secret sealed to the workspace's computers, then tested: the step ticks once Claude took it. */
-  const saveClaude = (request: ClaudeAccountRequest, set: (s: KeyState | undefined) => void) => {
-    if (request.boxes.length === 0) {
-      set({ error: `${COMPUTERS} aren't ready to take it yet. Try again in a minute.` });
-      return;
-    }
-    set({ busy: true });
-    void window.fleetd.secret.claudeAccount(hub.id, request).then(
-      async (out) => {
-        if (!mounted.current) return;
-        if (!out.ok) {
-          set({ error: errorText(new CallError(out.error)) });
-          return;
-        }
-        if (request.account !== "mine") {
-          set(undefined);
-          refetch(["claude_accounts_get"]);
-          return;
-        }
-        // The person's subscription: tested now, so a token Claude refuses says so here, not at the first message.
-        set({ busy: true, testing: true });
-        const tested = await call("claude_account_test", { account: "mine" }, { timeoutMs: 120_000 }).then(
-          (t) => t,
-          (e: unknown) => ({ error: errorText(e) }),
-        );
-        if (gone()) return;
-        const failed = "error" in tested && typeof tested.error === "string" ? tested.error : "test" in tested && !tested.test.ok ? (tested.test.error ?? "Claude refused this token.") : null;
-        set(failed === null ? undefined : { error: failed });
-        refetch(["claude_accounts_get"]);
-      },
-      (e: unknown) => mounted.current && set({ error: errorText(e) }),
-    );
-  };
-
-  /** The workspace's Gemini key, sealed to its computers, then tested: the step ticks once Google took it. */
-  const saveGemini = (key: string) => {
-    const boxes = boxesOf(machines);
-    if (boxes.length === 0) {
-      setGeminiState({ error: `${self ? "The workspace's computer isn't" : `${COMPUTERS} aren't`} ready to take it yet. Try again in a minute.` });
-      return;
-    }
-    setGeminiState({ busy: true });
-    void window.fleetd.secret.claudeAccount(hub.id, { account: "gemini", key, boxes }).then(
-      async (out) => {
-        if (!mounted.current) return;
-        if (!out.ok) {
-          setGeminiState({ error: errorText(new CallError(out.error)) });
-          return;
-        }
-        setGeminiState({ busy: true, testing: true });
-        const failed = await call("gemini_key_test", {}, { timeoutMs: 60_000 }).then(
-          (t) => (t.test.ok ? null : (t.test.error ?? "Google refused this key.")),
-          (e: unknown) => errorText(e),
-        );
-        if (gone()) return;
-        setGeminiState(failed === null ? undefined : { error: failed });
-        refetch(["antigravity_status"]);
-      },
-      (e: unknown) => mounted.current && setGeminiState({ error: errorText(e) }),
-    );
-  };
-
-  /** The workspace's OpenAI key, sealed to its computers, then tested: the step ticks once OpenAI took it. */
-  const saveOpenai = (endpoint: string | undefined, key: string) => {
-    const boxes = boxesOf(machines);
-    if (boxes.length === 0) {
-      setOpenaiState({ error: `${self ? "The workspace's computer isn't" : `${COMPUTERS} aren't`} ready to take it yet. Try again in a minute.` });
-      return;
-    }
-    setOpenaiState({ busy: true });
-    void window.fleetd.secret.claudeAccount(hub.id, { account: "openai", key, ...(endpoint === undefined ? {} : { endpoint }), boxes }).then(
-      async (out) => {
-        if (!mounted.current) return;
-        if (!out.ok) {
-          setOpenaiState({ error: errorText(new CallError(out.error)) });
-          return;
-        }
-        setOpenaiState({ busy: true, testing: true });
-        const failed = await call("openai_key_test", {}, { timeoutMs: 120_000 }).then(
-          (t) => (t.test.ok ? null : (t.test.error ?? "OpenAI refused this key.")),
-          (e: unknown) => errorText(e),
-        );
-        if (gone()) return;
-        setOpenaiState(failed === null ? undefined : { error: failed });
-        refetch(["openai_status"]);
-      },
-      (e: unknown) => mounted.current && setOpenaiState({ error: errorText(e) }),
-    );
-  };
-
   const actions: StartActions = {
     onConnectHere: () => {
       setHere("opening");
@@ -837,41 +562,9 @@ export function useStart(
         (e: unknown) => mounted.current && setHere({ error: errorText(e) }),
       );
     },
-    onClaudeLogin: () => startSignIn("claude"),
-    onClaudeCode: (code) => finishSignIn("claude", code),
-    onGoogleSignIn: () => startSignIn("google"),
-    onGoogleCode: (code) => finishSignIn("google", code),
-    onGeminiKey: (key) => {
-      if (key.trim() === "") {
-        setGeminiState({ error: "Paste the API key from Google AI Studio." });
-        return;
-      }
-      saveGemini(key);
-    },
-    onOpenaiSignIn: () => startSignIn("openai"),
-    onOpenaiCode: (code) => finishSignIn("openai", code),
-    onOpenaiKey: (endpoint, key) => {
-      if (key.trim() === "") {
-        setOpenaiState({ error: "Paste the API key from platform.openai.com." });
-        return;
-      }
-      saveOpenai(endpoint, key.trim());
-    },
-    onModel: (provider) => writeKept(hub.id, { model: provider }),
     onModelUse: (provider) => writeKept(hub.id, { model: provider, modelOpen: null, modelLater: null }),
     onModelChange: () => writeKept(hub.id, { modelOpen: true, modelLater: null }),
-    onModelLater: () => writeKept(hub.id, { modelLater: true, modelOpen: null }),
-    onClaudeToken: (token) => {
-      if (token.trim() === "") return;
-      saveClaude({ account: "mine", token: token.trim(), boxes: boxesOf(machines) }, setTokenState);
-    },
-    onClaudeKey: (saved, key) => {
-      if (key.trim() === "") {
-        setKeyState({ error: "Paste the API key from the Claude Console." });
-        return;
-      }
-      saveClaude({ account: "hub_api", key, ...(saved === undefined ? {} : { endpoint: saved }), boxes: boxesOf(machines) }, setKeyState);
-    },
+    onModelLater: (provider) => writeKept(hub.id, { model: provider, modelLater: true, modelOpen: null }),
     onGithub: () => goGithub(false),
     onGithubRepos: () => goGithub(true),
     onQuery: setQuery,

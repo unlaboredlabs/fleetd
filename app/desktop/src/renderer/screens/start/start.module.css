@@ -213,45 +213,6 @@
   flex: 1;
 }
 
-.codeRow {
-  display: flex;
-  gap: var(--space-2);
-}
-
-.codeRow > input {
-  flex: 1;
-  background: var(--raised);
-}
-
-.again {
-  padding-inline: 0;
-}
-
-/* Claude's endpoint and key: the two fields, then Save. */
-.keyForm {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.keyForm input {
-  background: var(--raised);
-}
-
-/* Beside an endpoint on the tailnet while Tailscale is off: what's wrong, and Connect, on one line where it fits. */
-.tailnet {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.tailnetWords {
-  display: flex;
-  flex-direction: column;
-}
-
 .find {
   position: relative;
   display: block;
@@ -361,10 +322,6 @@
   .body {
     padding-inline-start: 0;
   }
-
-  .codeRow {
-    flex-direction: column;
-  }
 }
 
 /* A word of the join line, whole on its line (never a flag split), unless it is longer than the line: the code the
@@ -378,10 +335,6 @@
 .ok {
   flex: none;
   color: var(--success);
-}
-
-.again {
-  margin-inline-start: -1px;
 }
 
 /* A step opening: its words and controls rise in once, as a list row does; nothing moves after. */
@@ -462,13 +415,3 @@
   outline-offset: 2px;
 }
 
-/* The model step's two providers, side by side as equals: a card each, a check on the one already connected. */
-.providers {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.planHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}

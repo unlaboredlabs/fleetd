@@ -77,18 +77,26 @@ export function AiPage() {
   );
 }
 
-/** The three companies, as equals: Settings › AI's rows, and Get started's and the setup guide's. */
-export function CompanyList() {
+/**
+ * The three companies, as equals: Settings › AI's rows, and Get started's and the setup guide's. `planLater`: a cloud
+ * workspace whose computers aren't bought yet, where a plan's sign-in has nowhere to run: each row's sign-in says it
+ * comes after the subscription, and picking it calls this instead (Get started goes on to Start's checkout).
+ */
+export function CompanyList({ planLater }: { planLater?: ((company: Company) => void) | undefined } = {}) {
   const live = useLive();
   if (!live) return <GroupNote>Connect to a workspace to see and change this.</GroupNote>;
   return (
     <SettingsList label="Companies">
-      <ClaudeRow />
-      <GoogleRow />
-      <OpenaiRow />
+      <ClaudeRow planLater={planLater} />
+      <GoogleRow planLater={planLater} />
+      <OpenaiRow planLater={planLater} />
     </SettingsList>
   );
 }
+
+/** A row's own-plan sign-in among its ways to connect: its panel, or after the subscription (CompanyList's `planLater`). */
+const planWay = (company: Company, planLater: ((company: Company) => void) | undefined, open: () => void): Item =>
+  planLater === undefined ? { label: COMPANY[company].signIn, onSelect: open } : { label: `${COMPANY[company].signIn} after you subscribe`, onSelect: () => planLater(company) };
 
 /** What every row shares: the workspace's members switch and the bots with a key of their own. */
 function useShared() {
@@ -319,7 +327,7 @@ function useRowState() {
   return { panel, setPanel, tried, setTried, testing, test, removing, setRemoving };
 }
 
-function ClaudeRow() {
+function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | undefined }) {
   const { claude, claudeError, members, setMembers, problem } = useShared();
   const admin = useAdministers();
   const live = useLive();
@@ -355,7 +363,7 @@ function ClaudeRow() {
   const ways: Item[] = [
     ...(me !== undefined && sub === undefined
       ? [
-          { label: COMPANY.claude.signIn, onSelect: () => row.setPanel({ kind: "plan" }) },
+          planWay("claude", planLater, () => row.setPanel({ kind: "plan" })),
           { label: "Paste a token…", onSelect: () => row.setPanel({ kind: "token" }) },
         ]
       : []),
@@ -525,7 +533,7 @@ const signOutWords = (team: boolean) =>
     ? "Agents started after this run on the workspace's key if you may use it; otherwise you sign in again before you start work."
     : "Each machine forgets your sign-in. Agents started after this run on the workspace's key if you may use it; otherwise you sign in again before your next order.";
 
-function GoogleRow() {
+function GoogleRow({ planLater }: { planLater: ((company: Company) => void) | undefined }) {
   const { members, setMembers, problem, botNames } = useShared();
   const admin = useAdministers();
   const google = useGoogle();
@@ -562,7 +570,7 @@ function GoogleRow() {
     .filter((l) => l !== null)
     .join(" ");
   const ways: Item[] = [
-    ...(plan.me !== undefined && sub === undefined ? [{ label: COMPANY.google.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }] : []),
+    ...(plan.me !== undefined && sub === undefined ? [planWay("google", planLater, () => row.setPanel({ kind: "plan" }))] : []),
     ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
   ];
   const more: Item[] = [
@@ -630,7 +638,7 @@ function GoogleRow() {
   );
 }
 
-function OpenaiRow() {
+function OpenaiRow({ planLater }: { planLater: ((company: Company) => void) | undefined }) {
   const { members, setMembers, problem, botNames } = useShared();
   const admin = useAdministers();
   const status = useOpenai();
@@ -663,7 +671,7 @@ function OpenaiRow() {
     .filter((l) => l !== null)
     .join(" ");
   const ways: Item[] = [
-    ...(plan.me !== undefined && sub === undefined ? [{ label: COMPANY.openai.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }] : []),
+    ...(plan.me !== undefined && sub === undefined ? [planWay("openai", planLater, () => row.setPanel({ kind: "plan" }))] : []),
     ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
   ];
   // One ChatGPT sign-in per person: the workspace brings it to every machine their work runs on and renews it there.

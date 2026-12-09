@@ -14,7 +14,8 @@ import { StartPage } from "./StartPage";
 import { useStart } from "./state";
 
 export function StartScreen({ sample, again = false }: { sample: string | null; again?: boolean }) {
-  if (sample !== null && isSample(sample)) return <StartPage view={SAMPLES[sample]} actions={{ onSkip: () => navigate(HOME) }} />;
+  // A sample takes the cloud's sign-in after the checkout too, so its rows read as a cloud workspace's do; it keeps nothing.
+  if (sample !== null && isSample(sample)) return <StartPage view={SAMPLES[sample]} actions={{ onSkip: () => navigate(HOME), onModelLater: () => undefined }} />;
   return <Live again={again} />;
 }
 
