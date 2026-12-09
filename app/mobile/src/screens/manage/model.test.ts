@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AgentRow, ProfilesListOutput, ProjectSettings, ProjectSummary } from "../../desktop";
-import { agentLines, deleteConfirmed, deleteWords, profileLines, profilesValue } from "./model";
-
-type Profile = ProfilesListOutput["profiles"][number];
+import type { AgentRow, ProjectSettings, ProjectSummary } from "../../desktop";
+import { agentLines, deleteConfirmed, deleteWords, modelWords } from "./model";
 
 const AT = "2026-10-28T10:00:00Z";
 
@@ -51,43 +49,56 @@ describe("Delete", () => {
 });
 
 
-describe("profileLines", () => {
-  const profile = (name: string, isDefault = false): Profile => ({ id: 1, name, model: "claude-opus-5-5", effort: "high", fast: false, default: isDefault, updatedAt: AT });
-  const view = (profiles: Profile[]): ProfilesListOutput => ({ profiles, allowed: ["high", "medium"], efforts: [], models: [], modelsFrom: "builtin" });
-
-  it("reads no note: a hub without one and an older hub still sending one give the same lines", () => {
-    const now = view([profile("high", true), profile("medium"), profile("quick")]);
-    // An older hub's profiles still carry their "Use for" note; the phone shows none of it.
-    const older = view(now.profiles.map((p) => ({ ...p, note: p.name === "medium" ? "Only renames." : "" }) as Profile));
-    const lines = [
-      { name: "high", checked: true, fixed: true },
-      { name: "medium", checked: true, fixed: false },
-      { name: "quick", checked: false, fixed: false },
-    ];
-    expect(profileLines(now)).toEqual(lines);
-    expect(profileLines(older)).toEqual(lines);
-    expect(JSON.stringify(profileLines(now))).not.toContain("undefined");
-    expect(profilesValue(now)).toBe("high, medium");
-  });
-});
-
 describe("Agents", () => {
-  const row = (laneId: string, role: AgentRow["role"], profile?: string): AgentRow => ({
+  const row = (laneId: string, role: AgentRow["role"], ran: { model?: string; modelName?: string; profile?: string } = {}): AgentRow => ({
     laneId,
     role,
     title: `${laneId} work`,
     status: "working",
     projectRef: { machineId: "devbox", projectId: "shop" },
     projectTitle: "storefront",
-    ...(profile === undefined ? {} : { profile }),
+    ...ran,
   });
 
-  it("says the profile each agent runs on, never its kind", () => {
-    const lines = agentLines([row("T1", "implementer", "opus"), row("lead:devbox/shop", "lead", "high"), row("T2", "reviewer")]);
-    expect(lines.map((l) => [l.title, l.profile])).toEqual([
-      ["Lead", "high"],
-      ["T1 work", "opus"],
-      ["T2 work", ""],
+  it("says the model each agent runs on by its short name, never its profile or its kind", () => {
+    const lines = agentLines([
+      // A hub with Leads and Agents picks names the model; the profile it still sends is an internal label.
+      row("T1", "implementer", { model: "claude-opus-5-5", modelName: "Opus 5.5", profile: "high" }),
+      row("lead:devbox/shop", "lead", { model: "gpt-6.2-sol", modelName: "GPT-6.2 Sol", profile: "sol" }),
+      // An older hub sends the raw id and a profile name.
+      row("T2", "reviewer", { model: "claude-sonnet-5-5", profile: "quick" }),
+      row("T3", "implementer", { profile: "high" }),
     ]);
+    expect(lines.map((l) => [l.title, l.model])).toEqual([
+      ["Lead", "GPT-6.2 Sol"],
+      ["T1 work", "Opus 5.5"],
+      ["T2 work", "Sonnet 5.5"],
+      ["T3 work", ""],
+    ]);
+  });
+});
+
+describe("modelWords", () => {
+  it("takes the hub's short name, adding Fast for fast mode once", () => {
+    expect(modelWords({ model: "claude-opus-5-5", modelName: "Opus 5.5" })).toBe("Opus 5.5");
+    expect(modelWords({ model: "claude-opus-5-5", modelName: "Opus 5.5", fast: true })).toBe("Opus 5.5 Fast");
+    expect(modelWords({ model: "claude-opus-5-5", modelName: "Opus 5.5 Fast", fast: true })).toBe("Opus 5.5 Fast");
+  });
+
+  it("makes one from an older hub's raw id, never showing the id", () => {
+    const words = (model: string) => modelWords({ model });
+    expect(words("claude-opus-5-5")).toBe("Opus 5.5");
+    expect(words("claude-fable-5-1")).toBe("Fable 5.1");
+    expect(words("claude-opus-5")).toBe("Opus 5");
+    expect(words("claude-opus-4-8-20260101")).toBe("Opus 4.8");
+    expect(words("gpt-6.2-sol")).toBe("GPT-6.2 Sol");
+    expect(words("openai/gpt-6-luna")).toBe("GPT-6 Luna");
+    expect(words("gemini-4-neon")).toBe("Gemini 4 Neon");
+    expect(words("antigravity/gemini-3.8-flash")).toBe("Gemini 3.8 Flash");
+  });
+
+  it("says nothing when the hub names no model", () => {
+    expect(modelWords({})).toBe("");
+    expect(modelWords({ model: "", modelName: "" })).toBe("");
   });
 });

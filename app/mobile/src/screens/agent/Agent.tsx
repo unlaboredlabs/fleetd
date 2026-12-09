@@ -1,4 +1,4 @@
-// One agent, pushed from its bot's Info: the desktop's agent page on the phone. While it works: its profile and state,
+// One agent, pushed from its bot's Info: the desktop's agent page on the phone. While it works: its model and state,
 // what it does now, Watch when it has a screen open, Stop, a box to steer it, and its newest steps. Once it ends, the
 // record the workspace kept: how it ended and how long it ran, its report, the files it changed, its commits, its
 // screens' replays and its step log, read-only. Read again on its task's and thread's events and on focus.
@@ -15,6 +15,7 @@ import { ListRow, ListSection } from "../../ui/List";
 import { Markdown } from "../../ui/Markdown";
 import { FileBubble } from "../../ui/Media";
 import { Names } from "../../ui/Names";
+import { modelWords, type RanOn } from "../manage/model";
 import { errorWords, FieldRow, Problem } from "../manage/parts";
 import { readRow, readScreens, readSteps, readTask, steerAgent, stopAgent } from "./api";
 import { endedLine, fileRow, hasEnded, nowWords, reportPieces, stepRow } from "./model";
@@ -111,8 +112,9 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
   const ended = task !== undefined && endedLine(task) !== undefined ? task : undefined;
   const live = row !== undefined && !hasEnded(row) && ended === undefined;
   const title = row?.title ?? task?.title ?? route.params.title;
-  // The profile it runs on, as Settings names it (the hub sends the default for a task that recorded none).
-  const profile = row?.profile ?? task?.profile;
+  // The model it runs on, by its short name: live from its row, once ended from its record (whose model only hubs with
+  // Leads and Agents picks send).
+  const model = modelWords(row ?? (task as (Task & RanOn) | undefined) ?? {});
   const line = ended !== undefined ? endedLine(ended) : row !== undefined ? STATUS[row.status] : undefined;
   const tone = ended?.state === "failed" ? t.danger : ended?.state === "done" ? t.success : live && row.status === "waiting" ? t.warning : t.secondary;
   const watching = screens.find((s) => s.state === "live");
@@ -132,7 +134,7 @@ export function Agent({ route }: ChatInfoProps<"Agent">) {
   return (
     <ScrollView style={{ backgroundColor: t.grouped }} contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: space.xxl }}>
       <View style={styles.head}>
-        {profile === undefined ? null : <Text style={[type.caption, { color: t.secondary }]}>{profile}</Text>}
+        {model === "" ? null : <Text style={[type.caption, { color: t.secondary }]}>{model}</Text>}
         <Text style={[type.title3, { color: t.label }]} selectable>
           {title}
         </Text>

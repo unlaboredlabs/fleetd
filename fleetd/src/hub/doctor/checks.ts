@@ -613,7 +613,7 @@ export function claudeOwner(setup: ClaudeSetupView): DoctorCheck {
     sub.sealedOn,
     sub.lastTest ?? undefined,
     setup.machines,
-    `${name} runs \`claude setup-token\` again and pastes the new token in Settings › AI`,
+    `${name} signs in with Claude again in Settings › AI`,
   );
 }
 

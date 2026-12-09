@@ -1,5 +1,5 @@
-// The Automations tab's Watching group, kept pure: what each watcher watches in words, how often, its model and its
-// last day's cost in one line, the presets the + still offers, and the hub input a new watcher saves as.
+// The Automations tab's Watching group, kept pure: what each watcher watches in words, how often and its last
+// day's cost in one line, the presets the + still offers, and the hub input a new watcher saves as.
 import type { Automation, AutomationCreateInput, AutomationWatch, KnownWatchEvery, KnownWatchKind, ProjectRef, WatchKind } from "../../../shared/contracts";
 
 /** What each kind is called where a person picks it. */
@@ -58,11 +58,11 @@ export function usageWord(a: Automation): string {
   return `${dollars(day.costUsd)} in 24 h`;
 }
 
-/** The row's line: how often, which profile, what its last day cost. */
-export function watchLine(a: Automation, defaultProfile: string | undefined): string {
+/** The row's line: how often, what its last day cost. Its model is the bot's Agents pick (Settings › AI). */
+export function watchLine(a: Automation): string {
   const w = a.watch;
   if (!w) return "";
-  return [everyWord(w.every), w.profile ?? defaultProfile ?? "Default profile", usageWord(a)].join(" · ");
+  return [everyWord(w.every), usageWord(a)].join(" · ");
 }
 
 /**

@@ -8,7 +8,7 @@ import { MoreHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
-import { useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
+import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { CallError } from "../../src/data/queries";
 import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, SecretInput } from "../../ui";
 import { useNow } from "../live";
@@ -35,7 +35,7 @@ export type Company = "claude" | "google" | "openai";
 
 /** Each company as the page names it: its row, its sign-in, where its keys are made. */
 const COMPANY: Record<Company, { name: string; signIn: string; keysAt: string; keysUrl: string; keyHint: string }> = {
-  claude: { name: "Claude", signIn: "Connect your Claude plan…", keysAt: "the Claude Console", keysUrl: CONSOLE_KEYS, keyHint: KEY_PLACEHOLDER },
+  claude: { name: "Claude", signIn: "Sign in with Claude", keysAt: "the Claude Console", keysUrl: CONSOLE_KEYS, keyHint: KEY_PLACEHOLDER },
   google: { name: "Google Antigravity", signIn: "Sign in with Google", keysAt: "Google AI Studio", keysUrl: "https://aistudio.google.com/apikey", keyHint: "AIza…" },
   openai: { name: "OpenAI", signIn: "Sign in with ChatGPT", keysAt: "OpenAI's platform", keysUrl: "https://platform.openai.com/api-keys", keyHint: "sk-…" },
 };
@@ -47,7 +47,7 @@ type Key = { sealedOn: ClaudeSealedOn[]; endpoint?: string | undefined; lastTest
 type Item = { label: string; onSelect: () => void; danger?: true } | { label: string; checked: boolean; onChecked: (on: boolean) => void };
 
 /** What opens under a row: a form, or a sign-in on one machine. */
-type Panel = { kind: "plan" | "key" } | { kind: "machine"; machineId: string };
+type Panel = { kind: "plan" | "key" | "token" } | { kind: "machine"; machineId: string };
 
 /** Who runs on what in a line: "Your work runs on your subscription.", "Leads and automations run on the workspace's API key." */
 function runsOnSaid(who: string, runsOn: ClaudeRunsOn | undefined, people: ReadonlyArray<PersonRef>, me: string | undefined, noMachine: boolean): string | null {
@@ -353,12 +353,22 @@ function ClaudeRow() {
   const sub = me?.subscription;
   const key = claude.hubApi;
   const ways: Item[] = [
-    ...(me !== undefined && sub === undefined ? [{ label: COMPANY.claude.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }] : []),
+    ...(me !== undefined && sub === undefined
+      ? [
+          { label: COMPANY.claude.signIn, onSelect: () => row.setPanel({ kind: "plan" }) },
+          { label: "Paste a token…", onSelect: () => row.setPanel({ kind: "token" }) },
+        ]
+      : []),
     ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
   ];
   const more: Item[] = [
     ...(sub === undefined ? [] : [{ label: row.testing ? "Testing…" : "Test your plan", onSelect: () => row.test(() => runTest("mine")) }]),
-    ...(sub === undefined ? [] : [{ label: "Replace your plan's token…", onSelect: () => row.setPanel({ kind: "plan" }) }]),
+    ...(sub === undefined
+      ? []
+      : [
+          { label: "Sign in again", onSelect: () => row.setPanel({ kind: "plan" }) },
+          { label: "Paste a token…", onSelect: () => row.setPanel({ kind: "token" }) },
+        ]),
     ...(admin && key !== undefined
       ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(() => runTest("hub_api")) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
@@ -418,6 +428,7 @@ function ClaudeRow() {
       more={more}
       removes={removes}
       panelOpen={row.panel !== undefined}
+      onClose={row.panel?.kind === "plan" ? () => row.setPanel(undefined) : undefined}
       notices={
         <>
           {view.notices}
@@ -426,7 +437,8 @@ function ClaudeRow() {
         </>
       }
     >
-      {row.panel?.kind === "plan" ? <ClaudeTokenForm onDone={(t) => (row.setPanel(undefined), t === undefined ? undefined : row.setTried(t ?? undefined))} /> : null}
+      {row.panel?.kind === "plan" ? <PlanSignIn provider="claude" onDone={() => row.setPanel(undefined)} onToken={() => row.setPanel({ kind: "token" })} /> : null}
+      {row.panel?.kind === "token" ? <ClaudeTokenForm onDone={(t) => (row.setPanel(undefined), t === undefined ? undefined : row.setTried(t ?? undefined))} /> : null}
       {row.panel?.kind === "key" ? <KeyForm company="claude" claude saved={key} onSave={saveKey} onCancel={() => row.setPanel(undefined)} /> : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>
@@ -616,13 +628,11 @@ function OpenaiRow() {
   const admin = useAdministers();
   const status = useOpenai();
   const plan = usePlan("openai");
-  const name = useMachineName();
   const noMachine = useNoMachine();
   const nowMs = useNow(true, 60_000);
   const team = useHub().cloud === true;
   const hubCall = useHubCall();
   const refetch = useRefetch();
-  const teamMachines = useData((d) => d.machines);
   const row = useRowState();
   const seal = useSealKey("openai", "openai_status");
   const keyTest = useKeyTest("openai_key_test", "openai_status");
@@ -649,14 +659,9 @@ function OpenaiRow() {
     ...(plan.me !== undefined && sub === undefined ? [{ label: COMPANY.openai.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }] : []),
     ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
   ];
-  // ChatGPT's sign-in stays on the machine it was made on (its renewal works once, so copies would sign each other
-  // out): a person signs in on each machine their work runs on.
-  const own = Object.values(teamMachines)
-    .filter((m) => m.agentsMac !== true && m.runner !== true)
-    .map((m) => m.machineId);
+  // One ChatGPT sign-in per person: the workspace brings it to every machine their work runs on and renews it there.
   const more: Item[] = [
     ...(sub === undefined ? [] : [{ label: "Sign in again", onSelect: () => row.setPanel({ kind: "plan" }) }]),
-    ...(sub === undefined || own.length < 2 ? [] : own.map((id) => ({ label: `Sign in on ${name(id)}…`, onSelect: () => row.setPanel({ kind: "machine", machineId: id }) }))),
     ...(admin && key !== undefined
       ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(keyTest) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
@@ -707,7 +712,6 @@ function OpenaiRow() {
       }
     >
       {row.panel?.kind === "plan" ? <PlanSignIn provider="openai" onDone={close} /> : null}
-      {row.panel?.kind === "machine" ? <PlanSignIn provider="openai" machineId={row.panel.machineId} onDone={close} /> : null}
       {row.panel?.kind === "key" ? (
         <KeyForm company="openai" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), null) : failed))} onCancel={close} />
       ) : null}

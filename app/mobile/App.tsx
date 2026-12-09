@@ -828,6 +828,7 @@ function SettingsScreens() {
   const t = useTheme();
   const root = useNavigation();
   const stripBars = useStripBars(t.grouped);
+  const documentBars = useStripBars(t.bg);
   // A page with a large title of its own has the Settings page's bar, not a pushed page's ground: iOS 26 draws a large
   // title invisible over a bar with a ground, a blank gap where Connections' title stood (W822). Elsewhere, as pushed.
   const large = (title: string): NativeStackNavigationOptions => ({
@@ -837,7 +838,8 @@ function SettingsScreens() {
   });
   return (
     <SettingsStack.Navigator screenLayout={stripRoom} screenOptions={{ ...largeTitle(t), contentStyle: { backgroundColor: t.grouped }, ...stripBars }}>
-      <SettingsStack.Screen name="Settings" component={Settings} options={backTo(t, () => root.goBack())} />
+      {/* Settings is a document (List.tsx plain sections): on the page's own ground, not the grouped one. */}
+      <SettingsStack.Screen name="Settings" component={Settings} options={{ ...backTo(t, () => root.goBack()), contentStyle: { backgroundColor: t.bg }, ...documentBars }} />
       <SettingsStack.Screen name="Devices" component={Devices} options={{ ...pushed(t, "Devices"), headerLargeTitleEnabled: false }} />
       <SettingsStack.Screen name="Billing" component={Billing} options={large("Billing")} />
       <SettingsStack.Screen name="AgentConnector" component={AgentConnector} options={large("Agent connector")} />
