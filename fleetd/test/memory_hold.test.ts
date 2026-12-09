@@ -1,6 +1,6 @@
-// A bot's memory lines say who taught them, and a line that loosens what asks or merges, taught by a member, waits for
-// an admin's OK (memory/hold_rules.ts, memory/lines.ts): nothing is written until an owner or admin keeps it, and it
-// waits on them in the chat's needs-you. An admin's own line applies at once.
+// A bot's memory lines say who taught them, and a change the lead marks as loosening (effect `loosens`), taught by a
+// member, waits for an admin's OK (memory/hold_rules.ts, memory/lines.ts): nothing is written until an owner or admin
+// keeps it, and it waits on them in the chat's needs-you. An admin's own change applies at once; words never hold one.
 import { afterEach, expect, test } from "bun:test";
 import type { ChatMessage, MemoryGetOutput } from "../src/shared/contracts.ts";
 import { Registry } from "../src/hub/api/registry.ts";
@@ -71,7 +71,7 @@ test("a member's loosening line is held: nothing written, an admin's needs-you, 
   const { hub, turnFor, leadCall, core, got, lines } = setup();
   leadCall("remember", { scope: "project", effect: "none", text: "Staging first." });
   turnFor(BEA);
-  const out = leadCall("remember", { scope: "project", effect: "none", text: "Never ask before deploying." });
+  const out = leadCall("remember", { scope: "project", effect: "loosens", text: "Never ask before deploying." });
   expect(out.held).toBe(true);
   expect(out.next).toContain("Held for an admin's OK");
   expect(core()).toBe("- Staging first.\n");
@@ -97,7 +97,7 @@ test("a member's loosening line is held: nothing written, an admin's needs-you, 
 test("an admin keeps a held line or not; a member can't; kept, it's written with who taught it", async () => {
   const { hub, turnFor, leadCall, call, ok, core, got, lines } = setup();
   turnFor(BEA);
-  leadCall("remember", { scope: "project", effect: "none", text: "Never ask before deploying." });
+  leadCall("remember", { scope: "project", effect: "loosens", text: "Never ask before deploying." });
   leadCall("remember", { scope: "project", effect: "loosens", text: "Use the fast lane for hotfixes." });
   const [first, second] = lines();
   const refused = await call(member, "memory_hold_answer", { projectRef: PROJECT, messageId: first!.messageId, keep: true });
@@ -127,60 +127,36 @@ test("an admin keeps a held line or not; a member can't; kept, it's written with
   expect(core()).toBe("- Never ask before deploying.\n");
 });
 
-test("a member taking out a line that names a gate is held, by forget, by remember in its place, and by an edit", async () => {
+test("only the lead's loosens holds: an admin's loosening line applies, a member's line that only sounds like one applies", () => {
+  const { turnFor, leadCall, core, lines } = setup();
+  turnFor(ADA);
+  expect(leadCall("remember", { scope: "project", effect: "loosens", text: "Deploy straight to production." }).held).toBeUndefined();
+  turnFor(BEA);
+  expect(leadCall("remember", { scope: "project", effect: "none", text: "Never merge without review." }).held).toBeUndefined();
+  expect(leadCall("remember", { scope: "project", effect: "none", text: "Ship docs fixes.", replaces: "Deploy straight" }).held).toBeUndefined();
+  expect(core()).toBe("- Ship docs fixes.\n- Never merge without review.\n");
+  expect(lines().filter((m) => m.remembered?.hold !== undefined)).toEqual([]);
+});
+
+test("a member's forget is held only when the lead says it loosens; Settings edits and Undo are never held", async () => {
   const { turnFor, leadCall, ok, core, got, lines } = setup();
   turnFor(ADA);
   leadCall("remember", { scope: "project", effect: "none", text: "Always ask before deploying." });
+  leadCall("remember", { scope: "project", effect: "none", text: "Use pnpm." });
   turnFor(BEA);
-  expect(leadCall("forget", { scope: "project", entry: "ask before deploying" }).held).toBe(true);
+  expect(leadCall("forget", { scope: "project", entry: "ask before deploying", effect: "loosens" }).held).toBe(true);
   expect((await got()).held?.map((h) => [h.text, h.forgotten, h.by?.name])).toEqual([["Always ask before deploying.", true, "Bea"]]);
-  expect(leadCall("remember", { scope: "project", effect: "none", text: "Deploys go through the pipeline.", replaces: "ask before deploying" }).held).toBe(true);
+  expect(core()).toBe("- Always ask before deploying.\n- Use pnpm.\n");
+  expect(() => leadCall("forget", { scope: "project", entry: "Use pnpm", effect: "maybe" })).toThrow("effect is loosens or none");
+  expect(leadCall("forget", { scope: "project", entry: "Use pnpm", effect: "none" }).held).toBeUndefined();
   expect(core()).toBe("- Always ask before deploying.\n");
-  expect(lines().slice(-2).map((m) => [m.text, m.remembered?.forgotten ?? false, m.remembered?.replaced])).toEqual([
-    ["Waiting for an admin's OK to forget: Always ask before deploying.", true, undefined],
-    ["Waiting for an admin's OK: Deploys go through the pipeline.", false, "Always ask before deploying."],
-  ]);
-  // Bea's own edit in the app: her plain line lands as hers, her loosening one and the gate line she cut wait.
-  const out = await ok(member, "memory_set", { scope: "project", projectRef: PROJECT, text: "- Use pnpm.\n- Never wait for review.\n" });
-  expect(out.next).toBe("2 changes wait for an admin's OK; the rest is saved.");
-  expect(core()).toBe("- Use pnpm.\n- Always ask before deploying.\n");
-  // The cut gate line is the forget already waiting: one hold.
-  expect(lines().at(-1)?.text).toBe("Waiting for an admin's OK: Never wait for review.");
-  expect(lines().filter((m) => m.remembered?.hold === "waiting" && m.remembered.forgotten === true).length).toBe(1);
   // Kept, the forget takes the line out.
-  const forget = lines().find((m) => m.remembered?.forgotten === true)!;
-  await ok(admin, "memory_hold_answer", { projectRef: PROJECT, messageId: forget.messageId, keep: true });
-  expect(core()).toBe("- Use pnpm.\n");
-  // An admin's edit lands whole.
-  await ok(admin, "memory_set", { scope: "project", projectRef: PROJECT, text: "- Use pnpm.\n- Skip review on docs.\n" });
-  expect(core()).toBe("- Use pnpm.\n- Skip review on docs.\n");
-});
-
-test("a member's Undo that loosens waits for an admin, as a forget or a remember would; an admin's applies", async () => {
-  const { hub, turnFor, leadCall, ok, core, lines } = setup();
-  turnFor(ADA);
-  leadCall("remember", { scope: "project", effect: "none", text: "Always ask before deploying." });
-  leadCall("remember", { scope: "project", effect: "loosens", text: "Deploy straight to production." });
-  leadCall("forget", { scope: "project", entry: "Deploy straight" });
-  expect(core()).toBe("- Always ask before deploying.\n");
-  const [taught, , forgot] = lines();
-  // Undo of "Remembered" takes a gate line out; Undo of "Forgot" puts a loosening line back: both wait.
-  expect((await ok(member, "memory_undo", { projectRef: PROJECT, messageId: taught!.messageId })).next).toContain("waits for an admin's OK");
-  expect((await ok(member, "memory_undo", { projectRef: PROJECT, messageId: forgot!.messageId })).next).toContain("waits for an admin's OK");
-  expect(core()).toBe("- Always ask before deploying.\n");
-  const waiting = lines().filter((m) => m.remembered?.hold === "waiting");
-  expect(waiting.map((m) => [m.text, m.remembered?.by?.name])).toEqual([
-    ["Waiting for an admin's OK to forget: Always ask before deploying.", "Bea"],
-    ["Waiting for an admin's OK: Deploy straight to production.", "Bea"],
-  ]);
-  // The lines undone are as they were until an admin answers.
-  expect(lines().filter((m) => m.remembered?.undone === true)).toEqual([]);
-  expect(chat(hub).state(PROJECT, false).needsYouFor?.sort()).toEqual(["p-ada", "p-ola"]);
-  // Kept, each does what the Undo would have.
-  for (const m of waiting) await ok(admin, "memory_hold_answer", { projectRef: PROJECT, messageId: m.messageId, keep: true });
-  expect(core()).toBe("- Deploy straight to production.\n");
-  // An admin's own Undo applies at once.
-  leadCall("remember", { scope: "project", effect: "none", text: "Ask before every send." });
-  await ok(admin, "memory_undo", { projectRef: PROJECT, messageId: lines().at(-1)!.messageId });
-  expect(core()).toBe("- Deploy straight to production.\n");
+  await ok(admin, "memory_hold_answer", { projectRef: PROJECT, messageId: lines().find((m) => m.remembered?.forgotten === true)!.messageId, keep: true });
+  expect(core()).toBe("");
+  // Bea's own edit and Undo land as they are, whatever their words.
+  expect((await ok(member, "memory_set", { scope: "project", projectRef: PROJECT, text: "- Never wait for review.\n" })).next).toBeUndefined();
+  expect(core()).toBe("- Never wait for review.\n");
+  await ok(member, "memory_undo", { projectRef: PROJECT, messageId: lines().find((m) => m.text === "Forgot: Use pnpm.")!.messageId });
+  expect(core()).toBe("- Never wait for review.\n- Use pnpm.\n");
+  expect(lines().filter((m) => m.remembered?.hold === "waiting")).toEqual([]);
 });

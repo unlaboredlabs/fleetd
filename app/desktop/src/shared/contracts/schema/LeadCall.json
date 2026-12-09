@@ -1198,6 +1198,14 @@
     "ForgetCall": {
       "description": "`forget`: the one entry that contains `entry` goes from its file.",
       "properties": {
+        "effect": {
+          "description": "Project scope: what taking the line out does. loosens: the bot asks less before acting, or merges or deploys\nwith less review; held for an admin's OK when the person isn't one. Absent: none.",
+          "enum": [
+            "none",
+            "loosens"
+          ],
+          "type": "string"
+        },
         "entry": {
           "description": "Words of the entry to remove, quoted exactly; they must match one entry of the file.",
           "maxLength": 1000,
