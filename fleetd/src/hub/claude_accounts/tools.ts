@@ -1,11 +1,13 @@
 // The Claude account tools. The hub's: claude_hub_api_set,
 // claude_hub_api_remove and claude_settings_set, for an owner's or admin's device. A person's own:
-// claude_subscription_set, claude_subscription_remove and claude_choice_set. claude_accounts_get for everyone, and
-// claude_account_test for whoever may change the account it tries.
+// claude_signin, claude_subscription_set, claude_subscription_remove and claude_choice_set. claude_accounts_get for
+// everyone, and claude_account_test for whoever may change the account it tries.
 //
 // A key or token comes sealed to each machine's box key; the hub relays each box to its node and records the
-// fingerprint it answers. The boxes are never stored, logged or returned, and no agent key reaches these tools.
-import type { ClaudeAccount, ClaudeSeal, ClaudeSealedOn, ClaudeTest, Person } from "../../shared/contracts.ts";
+// fingerprint it answers. The boxes are never stored, logged or returned, and no agent key reaches these tools. Sign in
+// with Claude (claude_signin) makes the person's token on one agent machine instead (node/actions/claude_signin.ts):
+// the hub records that machine's fingerprint and spreads it to the others, as it does a pasted one.
+import type { ClaudeAccount, ClaudeSeal, ClaudeSealedOn, ClaudeSubscription, ClaudeTest, Person } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
@@ -21,12 +23,37 @@ import { accountRemoved, activePeople, administrator, me as person, refOf } from
 import { signedInAgain } from "../leads/signed_in.ts";
 import { CAP_CLAUDE_ACCOUNTS, checkSeals } from "./setup.ts";
 import { spread } from "./spread.ts";
-import { CAP_CLAUDE_KEY_TRIAL } from "../../shared/node_link.ts";
+import { CAP_CLAUDE_KEY_TRIAL, CAP_CLAUDE_SIGNIN } from "../../shared/node_link.ts";
 import { KEY_REFUSED, KEY_REFUSED_FIX, plainRefusal } from "./refusal.ts";
 
 export { CAP_CLAUDE_ACCOUNTS, checkSeals } from "./setup.ts";
 
 const STARTED_NEXT = "Agents started from now on run this way; a running agent keeps the account it started on.";
+
+/** Where each person's Sign in with Claude waits for its code: the machine it started on, by person. */
+const signinWaiting = (hub: Hub) => hub.area("claude_signin_waiting", () => new Map<string, string>());
+const signinReady = (hub: Hub, m: string) => linked(hub, m) && nodeCan(hub, m, CAP_CLAUDE_SIGNIN);
+const SIGN_IN_AGAIN = "Press Sign in with Claude again.";
+
+/** The machine a Sign in with Claude runs on: the one asked for, else one already holding the person's subscription,
+ * else the first agent machine online that can. */
+function signinMachine(hub: Hub, held: ClaudeSealedOn[], asked: unknown): string {
+  const machines = store(hub).machinesList().filter((x) => x.agentsMac !== true);
+  const tooOld = (m: string) =>
+    new ToolError("invalid", `fleetd on ${m} is too old to sign in with Claude.`, `Update fleetd on ${m}, or paste a token from \`claude setup-token\` instead.`);
+  if (asked !== undefined) {
+    const m = typeof asked === "string" ? machines.find((x) => x.machineId === asked)?.machineId : undefined;
+    if (m === undefined) throw new ToolError("invalid", `${String(asked)} isn't a machine agents run on in this workspace.`);
+    if (!linked(hub, m)) throw offline(m);
+    if (!signinReady(hub, m)) throw tooOld(m);
+    return m;
+  }
+  const found = [...held.map((x) => x.machineId), ...machines.map((x) => x.machineId)].find((m) => signinReady(hub, m));
+  if (found !== undefined) return found;
+  const online = machines.find((x) => linked(hub, x.machineId));
+  if (online) throw tooOld(online.machineId);
+  throw new ToolError("machine_offline", "No machine that runs agents is online to sign in on.", "Start a node, then sign in again.");
+}
 
 export function register(tools: Registry): void {
   tools.add("claude_accounts_get", (hub, caller) => {
@@ -127,6 +154,38 @@ export function register(tools: Registry): void {
       missingOn: missingOn(hub, subscription.sealedOn),
       next: withProblems(`${STARTED_NEXT} Press Test to try it with one tiny claude call.`, problems),
     };
+  });
+
+  tools.add("claude_signin", async (hub, caller, input) => {
+    const p = me(hub, caller);
+    const code = typeof input.code === "string" ? input.code.trim() : undefined;
+    if (code === "") throw new ToolError("invalid", "The code is empty: paste the one Claude's sign-in page shows.");
+    const s = accounts(hub);
+    const before = s.subscription(p.personId);
+    const m = code !== undefined ? signinWaiting(hub).get(p.personId) : signinMachine(hub, before?.sealedOn ?? [], input.machineId);
+    if (m === undefined) throw new ToolError("invalid", "No Claude sign-in is waiting for a code.", SIGN_IN_AGAIN);
+    if (!signinReady(hub, m)) throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `${SIGN_IN_AGAIN.slice(0, -1)} while ${m} is online.`);
+    const out = await sessionCall(hub, m, { op: "claude_signin", personId: p.personId, ...(code !== undefined ? { code } : {}) });
+    if (code === undefined) {
+      if (typeof out.loginUrl !== "string") throw new ToolError("failed", `${m} gave no page to sign in at.`, SIGN_IN_AGAIN);
+      signinWaiting(hub).set(p.personId, m);
+      return {
+        loginUrl: out.loginUrl,
+        next: "Open loginUrl and sign in with your Claude account; then call claude_signin again with the code the page shows. The sign-in waits 10 minutes.",
+      };
+    }
+    signinWaiting(hub).delete(p.personId);
+    const fingerprint = fingerprintOf(out);
+    if (fingerprint === undefined) throw new ToolError("failed", `${m} kept no subscription.`, SIGN_IN_AGAIN);
+    // A new token replaces the one before everywhere: the other machines forget theirs, then get this one.
+    const others = (before?.sealedOn ?? []).filter((x) => x.machineId !== m).map((x) => x.machineId);
+    const subscription: ClaudeSubscription = { sealedOn: [{ machineId: m, fingerprint }], connectedAt: isoMs(hub.clock.now()), signedIn: true };
+    s.putSubscription(p.personId, subscription);
+    // A lead Claude refused for its sign-in carries on with this one.
+    signedInAgain(hub);
+    await forget(hub, { kind: "person", personId: p.personId }, others);
+    void spread(hub);
+    return { signedIn: true, me: s.setup().person(p), missingOn: missingOn(hub, subscription.sealedOn), next: STARTED_NEXT };
   });
 
   tools.add("claude_subscription_remove", async (hub, caller) => {

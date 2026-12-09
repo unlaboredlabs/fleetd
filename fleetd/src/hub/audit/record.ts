@@ -240,6 +240,7 @@ const PLANS: Record<AuditedTool, Plan> = {
   github_app_create: () => connection(true, "the workspace's GitHub App"),
   github_app_remove: () => connection(false, "the workspace's GitHub App"),
   claude_subscription_set: () => connection(true, "their Claude subscription"),
+  claude_signin: () => ({ ...connection(true, "their Claude subscription"), did: (output) => output.signedIn === true }),
   claude_subscription_remove: () => connection(false, "their Claude subscription"),
   model_signin: (_hub, input) => ({ ...connection(true, subscriptionOf(input.provider)), did: (output) => typeof output.signedIn === "string" }),
   model_signin_remove: (_hub, input) => connection(false, subscriptionOf(input.provider)),

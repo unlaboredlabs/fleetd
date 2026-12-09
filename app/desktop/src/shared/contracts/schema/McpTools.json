@@ -4615,6 +4615,52 @@
       ],
       "type": "object"
     },
+    "ClaudeSigninInput": {
+      "description": "Sign in with Claude: the caller's own subscription made on an agent machine, which runs `claude setup-token` and keeps the token it prints. Without code it starts; with code it finishes on the machine where it started.",
+      "properties": {
+        "code": {
+          "description": "The code Claude's sign-in page showed; absent starts a sign-in.",
+          "maxLength": 4000,
+          "type": "string"
+        },
+        "machineId": {
+          "$ref": "defs.json#/$defs/MachineId",
+          "description": "The machine to sign in on; absent: one already holding the caller's subscription, else the first agent machine online."
+        }
+      },
+      "type": "object"
+    },
+    "ClaudeSigninOutput": {
+      "properties": {
+        "loginUrl": {
+          "description": "The page to sign in at on the person's own device, then call again with the code it shows.",
+          "type": "string"
+        },
+        "me": {
+          "$ref": "#/$defs/PersonClaude"
+        },
+        "missingOn": {
+          "items": {
+            "$ref": "defs.json#/$defs/MachineId"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "signedIn": {
+          "description": "Signed in: the subscription is connected.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "ClaudeSubscription": {
       "description": "A person's connected subscription: never the token, only where it is.",
       "properties": {
@@ -4629,6 +4675,13 @@
             "$ref": "#/$defs/ClaudeSealedOn"
           },
           "type": "array"
+        },
+        "signedIn": {
+          "description": "Made by Sign in with Claude (claude_signin); absent: a token the person pasted (claude_subscription_set).",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
         }
       },
       "required": [
@@ -9750,6 +9803,12 @@
         "claude_settings_set.output": {
           "$ref": "#/$defs/ClaudeSettingsSetOutput"
         },
+        "claude_signin.input": {
+          "$ref": "#/$defs/ClaudeSigninInput"
+        },
+        "claude_signin.output": {
+          "$ref": "#/$defs/ClaudeSigninOutput"
+        },
         "claude_subscription_remove.input": {
           "$ref": "#/$defs/ClaudeSubscriptionRemoveInput"
         },
@@ -11038,6 +11097,8 @@
         "claude_hub_api_set.output",
         "claude_settings_set.input",
         "claude_settings_set.output",
+        "claude_signin.input",
+        "claude_signin.output",
         "claude_subscription_remove.input",
         "claude_subscription_remove.output",
         "claude_subscription_set.input",

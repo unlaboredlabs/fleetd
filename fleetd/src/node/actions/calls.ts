@@ -18,6 +18,7 @@ import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, BASE_URL_ENV
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
 import { applySignin, modelSignin, resealSignin } from "./model_signin.ts";
+import { claudeSignin } from "./claude_signin.ts";
 import { applySecrets, MissingSecrets, resolve } from "./mcp.ts";
 import { resealBotSecrets } from "./bot_reseal.ts";
 import { probe } from "./mcp_probe.ts";
@@ -69,6 +70,7 @@ export const OPS = [
   "openai_key_test",
   "onepassword_token_reseal",
   "model_signin",
+  "claude_signin",
   "model_signin_secret",
   "model_signin_reseal",
   "bot_secrets_reseal",
@@ -246,6 +248,17 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
         if (error instanceof CallRefusal) throw error;
         throw invalid((error as Error).message);
       }
+    }
+    case "claude_signin": {
+      let out: { loginUrl?: string; fingerprint?: string };
+      try {
+        out = await claudeSignin(home, ctx.runnerEnv(), ctx.claudeBin, call.personId, call.code?.trim() || undefined);
+      } catch (error) {
+        if (error instanceof CallRefusal) throw error;
+        throw invalid((error as Error).message);
+      }
+      if (out.fingerprint !== undefined) await ctx.accountChanged?.().catch(() => {});
+      return { kind: "claude_signin", ...out };
     }
     case "model_signin_secret": {
       const fingerprint = asInvalid(() => applySignin(home, call.provider, call.personId, call.set?.sealed, ctx.boxKey));

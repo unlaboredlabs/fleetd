@@ -60,6 +60,7 @@ export const TOOLS = {
   claude_hub_api_remove: { scope: "admin", module: "src/hub/claude_accounts" },
   claude_settings_set: { scope: "admin", module: "src/hub/claude_accounts" },
   claude_subscription_set: { scope: "operate", module: "src/hub/claude_accounts" },
+  claude_signin: { scope: "operate", module: "src/hub/claude_accounts" },
   claude_subscription_remove: { scope: "operate", module: "src/hub/claude_accounts" },
   claude_choice_set: { scope: "operate", module: "src/hub/claude_accounts" },
   model_accounts_get: { scope: "read", module: "src/hub/model_accounts" },

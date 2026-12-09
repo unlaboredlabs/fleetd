@@ -148,6 +148,9 @@ export const CAP_SESSION_RESTORE = "session_restore";
 /** Takes `SessionLaunch.keyFallback`: a turn on a person's own plan that hits the plan's usage limit goes on on the
  * workspace's key, in the same session, and the session's summary says so (`SessionSummary.keyFallback`). */
 export const CAP_KEY_FALLBACK = "key_fallback";
+/** Takes `claude_signin`: Sign in with Claude, `claude setup-token` run on the machine for a person, its token kept as
+ * their subscription. */
+export const CAP_CLAUDE_SIGNIN = "claude_signin";
 /** The node runs the Rust build of its `nodeVersion`, or the Bun one, and takes `NodeUpdate.flavour`. A node listing
  * neither is older and says nothing of its flavour. */
 export const CAP_BUILD_RUST = "build_rust";

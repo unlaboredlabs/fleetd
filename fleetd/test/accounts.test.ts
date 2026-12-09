@@ -381,3 +381,36 @@ test("each provider runs a person's work on their own plan first, then the works
   await call(ann, "openai_key_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
   expect(runs().openai).toEqual({ provider: "openai", account: hubKey });
 });
+
+test("Sign in with Claude makes a person's subscription on a machine, which their work then runs on; a pasted token stays the fallback", async () => {
+  const { hub, link, call, ann, bob } = setup();
+  const answer = link.answer;
+  link.answer = (m, c) => {
+    if (c.op === "claude_signin") return c.code === undefined ? { kind: "claude_signin", loginUrl: "https://claude.ai/oauth/authorize?x" } : { kind: "claude_signin", fingerprint: "c1a0de00" };
+    return answer(m, c);
+  };
+  // A node too old to sign in is named, and the token is offered instead.
+  await expect(call(bob, "claude_signin", {})).rejects.toMatchObject({ message: "fleetd on lab is too old to sign in with Claude." });
+  link.caps.add("claude_signin");
+  // Only a person signs themselves in, and a code needs a sign-in waiting for it.
+  await expect(call(bob, "claude_signin", { code: "abc" })).rejects.toMatchObject({ message: "No Claude sign-in is waiting for a code." });
+  expect(await call(bob, "claude_signin", { machineId: "mac" })).toMatchObject({ loginUrl: "https://claude.ai/oauth/authorize?x" });
+  const signed = await call(bob, "claude_signin", { code: " abc " });
+  // The code went to the machine whose sign-in waited for it, trimmed.
+  expect(link.calls.filter(([, c]) => c.op === "claude_signin")).toEqual([
+    ["mac", { op: "claude_signin", personId: "p_bbbbbbbb" }],
+    ["mac", { op: "claude_signin", personId: "p_bbbbbbbb", code: "abc" }],
+  ]);
+  expect(signed).toMatchObject({ signedIn: true, missingOn: ["lab"], me: { subscription: { signedIn: true, sealedOn: [{ machineId: "mac", fingerprint: "c1a0de00" }] }, runsOn: account("p_bbbbbbbb") } });
+  expect(JSON.stringify(hub.db.all("SELECT * FROM claude_accounts"))).not.toContain("sk-ant");
+  // The pasted token replaces it, and says it was pasted.
+  const pasted = await call(bob, "claude_subscription_set", { sealed: [{ machineId: "lab", sealed: SEALED }] });
+  expect((pasted.me as { subscription: Record<string, unknown> }).subscription).not.toHaveProperty("signedIn");
+  // Signing in again replaces the pasted token everywhere: lab forgets it, then gets the new one from mac.
+  await call(bob, "claude_signin", { machineId: "mac" });
+  await call(bob, "claude_signin", { code: "def" });
+  expect(link.calls).toContainEqual(["lab", { op: "claude_account_secret", account: { kind: "person", personId: "p_bbbbbbbb" } }]);
+  // Nobody signs someone else in: Ann's sign-in is her own.
+  await call(ann, "claude_signin", {});
+  expect(link.calls.at(-1)).toEqual(["lab", { op: "claude_signin", personId: "p_aaaaaaaa" }]);
+});

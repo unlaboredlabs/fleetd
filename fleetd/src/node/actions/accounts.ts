@@ -88,7 +88,17 @@ export function applySecret(file: string, what: string, set: ClaudeSecretSet | u
     if (!held) throw new Error(`this machine holds no ${what}: seal it again`);
     value = held.value;
   } else value = opened(set.sealed, what, boxKey);
-  const saved: AccountFile = { value, ...(set.endpoint !== undefined ? { endpoint: set.endpoint } : {}) };
+  return writeSecret(file, what, { value, ...(set.endpoint !== undefined ? { endpoint: set.endpoint } : {}) });
+}
+
+/** A person's subscription made on this machine (Sign in with Claude, ./claude_signin.ts), kept as a sealed one is.
+ * Its fingerprint. */
+export const saveSubscription = (home: string, personId: string, token: string): string => {
+  const account: ClaudeAccount = { kind: "person", personId };
+  return writeSecret(path(home, account), shown(account), { value: token });
+};
+
+function writeSecret(file: string, what: string, saved: AccountFile): string {
   try {
     mkdirPrivate(dirname(file));
   } catch (error) {
@@ -102,7 +112,7 @@ export function applySecret(file: string, what: string, set: ClaudeSecretSet | u
   } finally {
     bytes.fill(0);
   }
-  return fingerprintOf(value);
+  return fingerprintOf(saved.value);
 }
 
 /** A secret sealed to this machine's box key, opened: one line of at most 4 KiB, or an error naming `what`. */
