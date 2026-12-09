@@ -38,6 +38,7 @@ import { type HostedStep, startStep, stepNow, stepped, stepWords, watchSteps } f
 import { NAMES } from "../../shared/sandbox.ts";
 import { PROVIDERS, type ProviderId } from "../../sandbox/providers/index.ts";
 import { addToPath, briefLine, slotsHere } from "../build_slots.ts";
+import * as bunCopies from "../bun_copies.ts";
 import * as heavySlots from "../heavy_slots.ts";
 import { buildJobsHere } from "../load/index.ts";
 import { removePartials } from "../repos/index.ts";
@@ -1960,9 +1961,11 @@ export class SessionService {
       }
     }
     // Its builds and test runners held to its share of the CPUs, its cargo builds taking turns for the machine's
-    // build slots and its heavy runs (a repo's full check, a whole suite) for the heavy-run slots.
+    // build slots and its heavy runs (a repo's full check, a whole suite) for the heavy-run slots. Its bun installs copy
+    // packages, so an edit under its node_modules never reaches bun's shared cache or another worktree.
     for (const [k, v] of jobsEnv(env, buildJobsHere())) env[k] = v;
     addToPath(this.home, selfArgv(), env);
+    bunCopies.addToPath(this.home, env);
     try {
       heavySlots.install(this.home, selfArgv());
     } catch (error) {
@@ -2693,6 +2696,8 @@ export class SessionService {
       );
     };
     const place = pick({ sessionId: id, dir: hostDir(this.home, id), role: row.local.role ?? "plain", account: !!row.local.claudeAccount, ...(hostedOf(row.local.hosted) ? { hosted: hostedOf(row.local.hosted)! } : {}), ...(row.local.size ? { size: row.local.size } : {}) });
+    // Installs on this machine copy packages out of bun's shared cache, as the agent's own do (bun_copies.ts).
+    if (place.kind === "process") bunCopies.addToPath(this.home, env);
     // A box starts from its bot's computer image where one is ready for this setup (place/image.ts): its setup ran there.
     const image = place.kind === "process" || !takesImage(row.local) ? undefined : images()?.use(row.summary.projectId, plan, row.local.cwd, id, hostedOf(row.local.hosted), row.local.baseRef);
     const outcome = await setup.run(
