@@ -213,13 +213,73 @@ test("merge pass: dedupes within ±3 lines + same claim, votes by company, requi
   expect(needsProof(oneCo)[0]!.needsProof).toEqual({ kind: "breaker", excludeCompany: "claude" });
   expect(sameFinding(f("a.ts", 10, "Refund double-counts discount"), f("a.ts", 13, "Refund double-counts discount"))).toBe(true);
   expect(sameFinding(f("a.ts", 10, "Refund double-counts discount"), f("a.ts", 14, "Refund double-counts discount"))).toBe(false);
-  // Paraphrased descriptions of the SAME bug within ±3 lines still merge.
+  // Near-identical paraphrases within ±3 lines merge AND preserve every member's own claim wording!
+  const mergedNear = mergeCouncil(
+    [
+      {
+        taskId: "T18",
+        lane: "claude",
+        company: "claude",
+        model: "claude-opus-5-5",
+        findings: [f("src/cart.ts", 10, "Null pointer dereference on empty cart")],
+      },
+      {
+        taskId: "T19",
+        lane: "google",
+        company: "google",
+        model: "gemini-4-neon",
+        findings: [f("src/cart.ts", 12, "Null dereference when cart is empty")],
+      },
+    ],
+    [],
+    { connectedCompanies: 2 },
+  );
+  expect(mergedNear.length).toBe(1);
+  expect(mergedNear[0]!.bucket).toBe("must");
+  expect(mergedNear[0]!.why).toBe("two");
+  expect(mergedNear[0]!.claims).toEqual(["Null pointer dereference on empty cart", "Null dereference when cart is empty"]);
+  expect(forWriter(mergedNear)[0]!.finding.claim).toContain("Null pointer dereference on empty cart");
+  expect(forWriter(mergedNear)[0]!.finding.claim).toContain("Null dereference when cart is empty");
+  expect(toStoredFinding(mergedNear[0]!).claim).toContain("Null pointer dereference on empty cart");
+  expect(toStoredFinding(mergedNear[0]!).claim).toContain("Null dereference when cart is empty");
+  expect(sameFinding(mergedNear[0]!.finding, f("src/cart.ts", 11, "Null dereference when cart is empty"))).toBe(true);
+
+  // Short distinct claims differing in a single key word (DELETE vs POST, discount vs tax, tenantId vs userId)
+  // NEVER merge, NEVER drop the second bug, and NEVER promote to 'two'!
+  const distinctAuth = mergeCouncil(
+    [
+      {
+        taskId: "T22",
+        lane: "claude",
+        company: "claude",
+        model: "claude-opus-5-5",
+        findings: [f("src/bots.ts", 40, "Missing auth check on DELETE /bots")],
+      },
+      {
+        taskId: "T23",
+        lane: "google",
+        company: "google",
+        model: "gemini-4-neon",
+        findings: [f("src/bots.ts", 42, "Missing auth check on POST /bots")],
+      },
+    ],
+    [],
+    { connectedCompanies: 2 },
+  );
+  expect(distinctAuth.length).toBe(2);
+  expect(distinctAuth.every((m) => m.why === "checking" && m.companies.length === 1)).toBe(true);
   expect(
     sameFinding(
-      f("src/s.ts", 10, "Session token is leaked to the request log"),
-      f("src/s.ts", 12, "The session token is written to the log on every request, leaking the secret"),
+      f("src/tax.ts", 10, "Refund double-counts the discount"),
+      f("src/tax.ts", 12, "Refund double-counts the tax"),
     ),
-  ).toBe(true);
+  ).toBe(false);
+  expect(
+    sameFinding(
+      f("src/cache.ts", 10, "The cache key omits tenantId"),
+      f("src/cache.ts", 12, "The cache key omits userId"),
+    ),
+  ).toBe(false);
   // Distinct bugs within ±3 lines sharing only a subject noun phrase NEVER merge and NEVER drop the second bug!
   const distinctToken = mergeCouncil(
     [
@@ -261,91 +321,56 @@ test("code enforcement: models never block on CI-owned checks and round 2+ never
   expect(isCiOwned({ claim: "TS2322: Type 'string' is not assignable to type 'number'" })).toBe(true);
   expect(isCiOwned({ claim: "eslint error: unused import foo in bar.ts" })).toBe(true);
   expect(isCiOwned({ claim: "cargo check fails: syntax error in main.rs" })).toBe(true);
-  expect(isCiOwned({ claim: "existing unit tests fail on this branch" })).toBe(true);
+  expect(isCiOwned({ claim: "bun run check fails on typecheck" })).toBe(true);
+  expect(isCiOwned({ claim: "scripts/check.sh fails on lint" })).toBe(true);
+  expect(isCiOwned({ claim: "CI test job fails on this branch" })).toBe(true);
   expect(isCiOwned({ claim: "Refund path double-counts discount on multi-currency invoices" })).toBe(false);
-  // Real runtime bugs mentioning parse error, syntax error, type mismatch, or cannot find module are NEVER CI-owned.
-  expect(
-    isCiOwned({
-      claim: "The config parser's YAML parse error is swallowed and the default (empty) allowlist is used, letting every caller through",
-    }),
-  ).toBe(false);
-  expect(
-    isCiOwned({
-      claim: "Unescaped quote in the title produces an SQL syntax error and the insert fails, losing the PR row",
-    }),
-  ).toBe(false);
-  expect(
-    isCiOwned({
-      claim: "JSON.parse throws a parse error on an empty body, so the handler returns 500 to the phone",
-    }),
-  ).toBe(false);
-  expect(isCiOwned({ claim: "A string/number type mismatch at runtime makes the lookup always miss" })).toBe(false);
-  expect(isCiOwned({ claim: "At runtime require() throws cannot find module 'sharp' and the server crashes on start" })).toBe(false);
-  expect(isCiOwned({ claim: "The query helper fails to build the SQL filter when tags is empty" })).toBe(false);
-  // A finding proven by a written failing test (`repro.test`) is never filtered as CI-owned.
-  expect(
-    isCiOwned({
-      claim: "The config parser's YAML parse error is swallowed and the default (empty) allowlist is used, letting every caller through",
-      repro: REPRO,
-    }),
-  ).toBe(false);
-  expect(isCiOwned({ claim: "TS2322: Type 'string' is not assignable to type 'number'", repro: REPRO })).toBe(false);
-  const runtimeBlocked = mergeCouncil(
+  // Real runtime bugs — even with generic phrases like formatting error, type check, flow error, unused parameter,
+  // import order, parse/syntax error, type mismatch, or fails to build with — are NEVER CI-owned.
+  for (const runtimeClaim of [
+    "The config parser's YAML parse error is swallowed and the default (empty) allowlist is used, letting every caller through",
+    "Unescaped quote in the title produces an SQL syntax error and the insert fails, losing the PR row",
+    "JSON.parse throws a parse error on an empty body, so the handler returns 500 to the phone",
+    "A string/number type mismatch at runtime makes the lookup always miss",
+    "At runtime require() throws cannot find module 'sharp' and the server crashes on start",
+    "The date formatting error shows yesterday's date to users east of UTC",
+    "A currency formatting issue renders 1000 as 1.000 on the invoice, overcharging by 1000x",
+    "The webhook handler does no type check on the payload, so a crafted body reaches the SQL query",
+    "A control flow error in the retry loop skips the final attempt and drops the message",
+    "The unused parameter limit means pagination returns every row and the request times out",
+    "The URL builder fails to build with a trailing slash, so every share link 404s",
+    "Module import order makes the config load before env is set, so the secret is undefined",
+    "scripts/check.sh ignores --wait when pid is stale",
+  ]) {
+    expect(isCiOwned({ claim: runtimeClaim })).toBe(false);
+  }
+  // Three companies agreeing on a currency formatting bug (with repro {command, output}, no test body) MUST block!
+  const currencyClaim = "A currency formatting issue renders 1000 as 1.000 on the invoice, overcharging by 1000x";
+  const currencyBlocked = mergeCouncil(
     [
       {
         taskId: "T1",
         lane: "claude",
         company: "claude",
         model: "claude-opus-5-5",
-        findings: [
-          f(
-            "src/auth.ts",
-            40,
-            "The config parser's YAML parse error is swallowed and the default (empty) allowlist is used, letting every caller through",
-            { repro: REPRO },
-          ),
-        ],
+        findings: [f("src/inv.ts", 20, currencyClaim, { repro: { command: "bun test inv.test.ts", output: "expected 1000, got 1.000" } })],
       },
-      {
-        taskId: "T2",
-        lane: "google",
-        company: "google",
-        model: "gemini-4-neon",
-        findings: [
-          f(
-            "src/auth.ts",
-            41,
-            "The config parser's YAML parse error is swallowed and the default (empty) allowlist is used, letting every caller through",
-          ),
-        ],
-      },
-      {
-        taskId: "T3",
-        lane: "openai",
-        company: "openai",
-        model: "gpt-6.2-sol",
-        findings: [
-          f(
-            "src/auth.ts",
-            40,
-            "The config parser's YAML parse error is swallowed and the default (empty) allowlist is used, letting every caller through",
-          ),
-        ],
-      },
+      { taskId: "T2", lane: "google", company: "google", model: "gemini-4-neon", findings: [f("src/inv.ts", 21, currencyClaim)] },
+      { taskId: "T3", lane: "openai", company: "openai", model: "gpt-6.2-sol", findings: [f("src/inv.ts", 20, currencyClaim)] },
     ],
     [],
     { connectedCompanies: 3 },
   );
-  expect(runtimeBlocked.length).toBe(1);
-  expect(runtimeBlocked[0]!.bucket).toBe("must");
-  expect(runtimeBlocked[0]!.why).toBe("two");
-  expect(runtimeBlocked[0]!.companies).toEqual(["claude", "google", "openai"]);
-  expect(forWriter(runtimeBlocked).length).toBe(1);
+  expect(currencyBlocked.length).toBe(1);
+  expect(currencyBlocked[0]!.bucket).toBe("must");
+  expect(currencyBlocked[0]!.why).toBe("two");
+  expect(currencyBlocked[0]!.companies).toEqual(["claude", "google", "openai"]);
+  expect(forWriter(currencyBlocked).length).toBe(1);
 
-  // Even when 2 companies agree on a CI-owned error, it is demoted to Note (never blocks).
+  // Even when 2 companies agree on a pure CI tool/code error (even with a repro.test body), it stays a Note!
   const ciMerged = mergeCouncil(
     [
-      { taskId: "T1", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [f("a.ts", 10, "TS2322: Type 'string' is not assignable to type 'number'")] },
+      { taskId: "T1", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [f("a.ts", 10, "TS2322: Type 'string' is not assignable to type 'number'", { repro: REPRO })] },
       { taskId: "T2", lane: "google", company: "google", model: "gemini-4-neon", findings: [f("a.ts", 10, "TS2322: Type 'string' is not assignable to type 'number'")] },
     ],
     [],

@@ -105,7 +105,7 @@ export function toStoredFinding(m: Merged): StoredFinding {
   const proofKind = m.why === "repro" ? "test" : m.why === "upheld" ? "check" : undefined;
   return {
     bucket: m.bucket,
-    claim: clip(redact(m.finding.claim.trim()), 500),
+    claim: clip(redact(m.finding.claim.trim()), 1000),
     ...(m.finding.path !== undefined ? { path: m.finding.path } : {}),
     ...(m.finding.line !== undefined ? { line: m.finding.line } : {}),
     ...(m.finding.endLine !== undefined ? { endLine: m.finding.endLine } : {}),
@@ -200,7 +200,7 @@ function toCouncilFinding(
   const proof = proofOf(f, commentUrl, repo, headSha);
   return {
     bucket: extra.bucket ?? f.bucket,
-    claim: clip(redact(f.claim), 500),
+    claim: clip(redact(f.claim), 1000),
     ...(at !== undefined ? { at } : {}),
     ...(f.path !== undefined ? { path: f.path } : {}),
     ...(f.line !== undefined ? { line: f.line } : {}),

@@ -223,6 +223,8 @@ export type Merged = {
   n: number;
   lane: Lane;
   finding: ReviewFinding;
+  /** Every distinct member claim merged into this finding (a merge never drops a member's wording). */
+  claims?: string[];
   /** Every lane that found it, first first. */
   foundBy: Lane[];
   /** Every member (lane, company, model, taskId) that found it. */
@@ -330,7 +332,7 @@ export function normalizeClaim(claim: string): string {
   return claim
     .toLowerCase()
     .replace(/:\d+(?:-\d+)?\b/g, "")
-    .replace(/[`'"’“”.,;:!?()[\]{}<>-]/g, " ")
+    .replace(/[`'"’“”.,;:!?()[\]{}<>]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -345,29 +347,87 @@ function claimTokens(claim: string): Set<string> {
   return out;
 }
 
-/** Whether two findings make the same claim (deterministic normalized + stemmed token similarity). */
-export function sameClaim(a: Pick<ReviewFinding, "claim">, b: Pick<ReviewFinding, "claim">): boolean {
-  const na = normalizeClaim(a.claim);
-  const nb = normalizeClaim(b.claim);
+function setsEqual(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const x of a) if (!b.has(x)) return false;
+  return true;
+}
+
+function extractSet(text: string, re: RegExp, lower = false): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.matchAll(re)) {
+    const raw = m[1] ?? m[0];
+    if (raw) out.add(lower ? raw.toLowerCase() : raw);
+  }
+  return out;
+}
+
+/**
+ * Returns true if both claims name specific technical tokens of the same kind (HTTP verb, route path,
+ * camelCase/snake_case/backticked code identifier, or standalone number) and disagree on them.
+ * Prevents merging parallel bugs like "DELETE /bots" vs "POST /bots" or "tenantId" vs "userId" at any length.
+ */
+function specificTokensConflict(a: string, b: string): boolean {
+  const cleanA = a.replace(/:\d+(?:-\d+)?\b/g, "");
+  const cleanB = b.replace(/:\d+(?:-\d+)?\b/g, "");
+  const pairs: [Set<string>, Set<string>][] = [
+    [extractSet(cleanA, /\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/g), extractSet(cleanB, /\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/g)],
+    [extractSet(cleanA, /(?:^|[\s`'"(])(\/[A-Za-z0-9_.:/-]+)/g, true), extractSet(cleanB, /(?:^|[\s`'"(])(\/[A-Za-z0-9_.:/-]+)/g, true)],
+    [
+      extractSet(cleanA, /`([A-Za-z_][A-Za-z0-9_.-]*)`|\b([a-z]+[A-Z][A-Za-z0-9]*|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b/g),
+      extractSet(cleanB, /`([A-Za-z_][A-Za-z0-9_.-]*)`|\b([a-z]+[A-Z][A-Za-z0-9]*|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b/g),
+    ],
+    [extractSet(cleanA, /\b(\d+)\b/g), extractSet(cleanB, /\b(\d+)\b/g)],
+  ];
+  for (const [sa, sb] of pairs) {
+    if (sa.size > 0 && sb.size > 0 && !setsEqual(sa, sb)) return true;
+  }
+  return false;
+}
+
+function sameSingleClaim(a: string, b: string): boolean {
+  const na = normalizeClaim(a);
+  const nb = normalizeClaim(b);
   if (na === "" || nb === "") return false;
   if (na === nb) return true;
-  const ta = claimTokens(a.claim);
-  const tb = claimTokens(b.claim);
+  if (specificTokensConflict(a, b)) return false;
+  const ta = claimTokens(a);
+  const tb = claimTokens(b);
   if (ta.size === 0 || tb.size === 0) return na === nb;
-  const shorter = ta.size <= tb.size ? na : nb;
-  const longer = ta.size <= tb.size ? nb : na;
-  const minLen = Math.min(ta.size, tb.size);
-  if (minLen >= 3 && longer.includes(shorter)) return true;
   let inter = 0;
   for (const t of ta) if (tb.has(t)) inter++;
+  const onlyA = ta.size - inter;
+  const onlyB = tb.size - inter;
+  if (onlyA === 0 && onlyB === 0) return inter > 0;
+  const minLen = Math.min(ta.size, tb.size);
   const union = ta.size + tb.size - inter;
-  if (minLen === 1) return inter === 1 && union <= 2;
   const jaccard = inter / union;
-  const overlap = inter / minLen;
-  // Require high Jaccard (≥0.55) so two distinct bugs sharing only a subject noun phrase (e.g. "session token")
-  // never merge and drop the second bug; allow concise-vs-verbose paraphrases only when ≥4 tokens and ≥80% of
-  // the shorter claim appear in the longer one.
-  return (inter >= 2 && jaccard >= 0.55) || (inter >= 4 && overlap >= 0.8);
+  // Short claims (<= 6 content tokens): refuse to merge whenever BOTH sides have differing content tokens,
+  // and require near-identical containment (Jaccard >= 0.75, >= 4 shared tokens).
+  if (minLen <= 6) {
+    if (onlyA > 0 && onlyB > 0) return false;
+    return inter >= 4 && jaccard >= 0.75;
+  }
+  // Longer claims: refuse 1-for-1 parallel substitutions (e.g. discount vs tax) and require Jaccard >= 0.75.
+  if (ta.size === tb.size && onlyA === 1 && onlyB === 1) return false;
+  return inter >= 4 && jaccard >= 0.75;
+}
+
+/**
+ * Whether two findings make the same claim (fail-safe: when in doubt, do not merge).
+ * Merges only when normalized text is identical, stemmed token sets are identical, or claims are near-identical
+ * (Jaccard >= 0.75 with >= 4 shared tokens, no conflicting HTTP verbs/paths/identifiers/numbers, and for short
+ * claims <= 6 tokens no differing content tokens on both sides). Handles merged multi-member claims joined with " / ".
+ */
+export function sameClaim(a: Pick<ReviewFinding, "claim">, b: Pick<ReviewFinding, "claim">): boolean {
+  const pa = a.claim.split(" / ");
+  const pb = b.claim.split(" / ");
+  for (const xa of pa) {
+    for (const xb of pb) {
+      if (sameSingleClaim(xa, xb)) return true;
+    }
+  }
+  return false;
 }
 
 /** Whether two findings refer to the same defect (within ±3 lines and same claim, or identical claim when pathless). */
@@ -389,26 +449,22 @@ export function findingFingerprint(f: Pick<ReviewFinding, "path" | "line" | "cla
   return `${place}#${tokens || normalizeClaim(f.claim).slice(0, 40)}`;
 }
 
-// CI-owned failures: static typecheckers, linters/formatters, compile/build failures, and existing CI test suite runs.
-// Deliberately avoids generic runtime phrases ("parse error", "syntax error", "type mismatch", "cannot find module")
-// so real runtime bugs are never filtered; findings proven by a written failing test (`repro.test`) are never filtered.
-const RUNTIME_SIGNAL =
-  /\b(?:at runtime|runtime (?:error|crash|exception|failure|mismatch)|throws? (?:a |an )?(?:error|exception|typeerror|syntaxerror)|returns? 5\d\d|crashes? on|sql syntax|json\.parse|yaml parse|xml parse|csv parse)\b/i;
-const CI_TYPECHECK =
-  /\b(?:typecheck(?:er|ing)?|type[- ]check(?:er|ing)?|typescript error|tsc(?:-rs)?|mypy|pyright|flow error|ts\d{4}|error\[e\d{4}\]|not assignable to (?:type|parameter)|does not exist on type|implicit(?:ly)? has an ['"`]?any['"`]? type|property ['"`][^'"`]+['"`] is missing in type|expected \d+ arguments?, but got \d+)\b/i;
-const CI_LINT =
-  /\b(?:eslint|oxlint|biome|clippy|ruff|flake8|pylint|rubocop|golangci-lint|prettier|rustfmt|gofmt|lint(?:er|ing)? (?:error|warning|fail|failure|violation|issue|check)|formatting (?:error|issue|mismatch|diff|check)|unused (?:import|variable|binding|parameter)|import order|whitespace only)\b/i;
-const CI_BUILD =
-  /\b(?:does not compile|won't compile|fails? to compile|compil(?:e|ation) (?:error|fail|failure)|fails? to build(?=$|[.,;:\s]+(?:on|in|due|because|with)\b|$)|(?:^|ci |vite |webpack |cargo |package |app |bundle )build (?:error|fails?|failure)|cargo check fails?|(?:bun|pnpm|npm|yarn) run (?:check|build|typecheck|lint) fails?)\b/i;
-const CI_TESTS =
-  /\b(?:existing (?:unit |integration )?tests? fail|test suite fails?|unit tests? fail|ci (?:check|job|build|tests?)? fails?|(?:pnpm|npm|yarn|bun|cargo|pytest|vitest|jest) test fails?)\b/i;
+// CI-owned failures (fail-safe): matches ONLY explicit CI tools, commands failing, error codes, or CI job names.
+// No generic English phrases at all — a wrong "not CI" only costs a proof step, whereas a wrong "CI" drops a real bug.
+const CI_TOOL =
+  /\b(?:tsc(?:-rs)?|eslint|oxlint|biome|clippy|ruff|flake8|pylint|rubocop|golangci-lint|prettier|rustfmt|gofmt|mypy|pyright)\b/i;
+const CI_CODE = /\bTS\d{4}\b|\berror\[E\d{4}\]/i;
+const CI_CMD_NAME =
+  "(?:scripts\\/check\\.sh|cargo\\s+(?:check|clippy|build|test)|(?:bun|pnpm|npm|yarn)\\s+(?:run\\s+)?(?:check|build|typecheck|lint|fmt|format|test)|vite\\s+build|webpack\\s+build|pytest|vitest|jest)";
+const CI_CMD_FAIL = "(?:fails?|failed|failing|errors?|breaks?|broken|red)";
+const CI_COMMAND = new RegExp(`\\b${CI_CMD_NAME}\\b[^.\\n]{0,40}\\b${CI_CMD_FAIL}\\b|\\b${CI_CMD_FAIL}\\b[^.\\n]{0,40}\\b${CI_CMD_NAME}\\b`, "i");
+const CI_JOB =
+  /\b(?:ci\s+(?:check|job|build|lint|typecheck|tests?|pipeline|workflow)|(?:fails?|failed|failing|red)\s+(?:in|on)\s+ci)\b/i;
 
-/** Whether a finding is something CI checks on its own (types, lint, tests, build), so models never block on it. */
-export function isCiOwned(finding: Pick<ReviewFinding, "claim" | "repro">): boolean {
-  if (finding.repro?.test !== undefined && finding.repro.test.trim() !== "") return false;
+/** Whether a finding explicitly names a CI tool, failing CI command, error code, or CI job (models never block on what CI checks). */
+export function isCiOwned(finding: Pick<ReviewFinding, "claim">): boolean {
   const claim = finding.claim;
-  if (RUNTIME_SIGNAL.test(claim)) return false;
-  return CI_TYPECHECK.test(claim) || CI_LINT.test(claim) || CI_BUILD.test(claim) || CI_TESTS.test(claim);
+  return CI_TOOL.test(claim) || CI_CODE.test(claim) || CI_COMMAND.test(claim) || CI_JOB.test(claim);
 }
 
 const OUT_OF_SCOPE_RE =
@@ -526,11 +582,19 @@ type Candidate = {
   n: number;
   lane: Lane;
   finding: ReviewFinding;
+  claims: string[];
   foundBy: Lane[];
   members: FoundBy[];
   companies: AiCompany[];
   refs: { taskId: string; n: number }[];
 };
+
+function addDistinctClaim(claims: string[], raw: string): void {
+  const trimmed = raw.trim();
+  if (trimmed === "") return;
+  const norm = normalizeClaim(trimmed);
+  if (!claims.some((c) => normalizeClaim(c) === norm)) claims.push(trimmed);
+}
 
 /**
  * The deterministic merge pass (`reviews-redesign` sections 3 & 6):
@@ -578,6 +642,8 @@ export function mergeCouncil(
         dup.members.push(member);
         if (v.lane !== "breaker" && !dup.companies.includes(company)) dup.companies.push(company);
         dup.refs.push({ taskId: v.taskId, n });
+        // Never drop a merged member's own claim wording.
+        addDistinctClaim(dup.claims, finding.claim);
         if (finding.repro !== undefined && dup.finding.repro === undefined) {
           dup.finding = { ...dup.finding, repro: finding.repro };
         }
@@ -586,12 +652,15 @@ export function mergeCouncil(
         }
         return;
       }
+      const claims: string[] = [];
+      addDistinctClaim(claims, finding.claim);
       candidates.push({
         id: `${v.taskId}#${n}`,
         taskId: v.taskId,
         n,
         lane: v.lane,
         finding,
+        claims,
         foundBy: [v.lane],
         members: [member],
         companies: v.lane === "breaker" ? [] : [company],
@@ -602,12 +671,19 @@ export function mergeCouncil(
 
   return candidates.map((c): Merged => {
     const proof = proofs.find((p) => c.refs.some((r) => r.taskId === p.taskId && r.n === p.n));
+    const combinedClaim = c.claims.length > 1 ? c.claims.join(" / ") : c.finding.claim;
+    const mergedFinding: ReviewFinding = {
+      ...c.finding,
+      claim: combinedClaim,
+      ...(proof?.repro !== undefined && c.finding.repro === undefined ? { repro: proof.repro } : {}),
+    };
     const base = {
       id: c.id,
       taskId: c.taskId,
       n: c.n,
       lane: c.lane,
-      finding: proof?.repro !== undefined && c.finding.repro === undefined ? { ...c.finding, repro: proof.repro } : c.finding,
+      finding: mergedFinding,
+      claims: c.claims,
       foundBy: c.foundBy,
       members: c.members,
       companies: c.companies,
@@ -619,8 +695,7 @@ export function mergeCouncil(
       return { ...base, bucket: "note", counts: false, why: "non_blocking" };
     }
 
-    // 2. Models never block on what CI checks (types, lint, tests, build); findings proven by a failing test
-    // (`repro.test`) are never filtered as CI-owned.
+    // 2. Models never block on what CI checks (explicit static typecheckers, linters, compilers, CI test suites).
     if (isCiOwned(base.finding)) {
       return { ...base, bucket: "note", counts: false, why: "ci_owned" };
     }
