@@ -35,6 +35,8 @@ const agentRow = (projectId: string, projectTitle: string, laneId: string, title
   role: laneId === "T41" ? "reviewer" : "implementer",
   status,
   title,
+  // The hub says each agent's profile, the workspace's default when its task recorded none.
+  profile: "high",
   projectRef: { machineId: "devbox", projectId },
   projectTitle,
   threadRef: { machineId: "devbox", threadId: `s-${laneId}` },
