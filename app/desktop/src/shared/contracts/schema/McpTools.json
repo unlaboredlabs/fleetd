@@ -11963,6 +11963,31 @@
           "type": "object"
         },
         {
+          "description": "A value the person pasted, sealed to the hub's own key (vault_status's hubBoxKey) as the UTF-8 JSON\n`{\"value\": \"<token>\"}`. The hub keeps it in the team vault as a token named after the server and the name\n(`<server> <name>`, a bot's own server's with ` (<projectId>)`), the one it made before when there is one, and saves\nthe value as that vault item's. Nothing returns or logs it.",
+          "properties": {
+            "kind": {
+              "const": "paste",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/McpValueName"
+            },
+            "sealed": {
+              "$ref": "#/$defs/SealedSecret"
+            },
+            "prefix": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "sealed"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A vault item's value: the hub opens it and seals it to each machine that runs the server, logging each use. A\nglobal server takes a team login; a project's own server also that project's variables.",
           "properties": {
             "kind": {

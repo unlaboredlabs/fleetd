@@ -14,8 +14,9 @@ Paper, Notion and Tailscale have their own rows: see [Connections](/docs/connect
 2. Pick **URL** for a server over HTTP, or **Command** for a program the agent's machine runs.
 3. Enter the URL or the command, such as `acme-mcp --read-only`.
 4. Check the name. Agents see its tools as `mcp__<name>__<tool>`.
-5. Add any **Headers** (for a URL) or **Environment** variables (for a command). Pick each value from the
-   [vault](/docs/vault).
+5. Add any **Headers** (for a URL) or **Environment** variables (for a command). Paste each value, such as your API
+   token, right in its field. To use a token already in the [vault](/docs/vault), press the key button beside the
+   field instead.
 6. Under **Bots**, pick every bot or the ones that use it.
 7. Press **Add and test**.
 
@@ -31,7 +32,8 @@ Owners and admins can add commands, headers, and servers that need no sign-in. A
 Each server's row has a menu:
 
 - **Test**: starts the server as an agent would, and lists its tools within 30 seconds.
-- **Edit**: change its settings. Saved secrets stay unless you pick another vault item.
+- **Edit**: change its settings. A saved value shows as **Set**. It stays unless you press **Replace** and paste a new
+  one.
 - **Bots**: change which bots use it.
 - **Disconnect**: remove it, and erase its secrets from every machine.
 
@@ -52,8 +54,12 @@ Agents on Google Antigravity reach every server too, through a search for the to
 
 ## Secrets {#secrets}
 
-Header and variable values come from the vault. The workspace encrypts them for each machine and never stores them in the
-clear. A secret is never shown again after you save it.
+A value you paste is kept in the team [vault](/docs/vault) as a token named after the server and the header, such as
+`crm Authorization`. The workspace encrypts each value for each machine and never stores it in the clear. A secret is
+never shown again after you save it.
+
+A value that isn't a secret, such as an `X-Org` header, can be plain text: press the key button and pick **Not a
+secret: type it plain**.
 
 If an agent prints a secret, fleetd masks it before the output leaves the machine.
 

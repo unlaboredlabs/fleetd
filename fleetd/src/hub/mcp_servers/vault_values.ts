@@ -2,12 +2,43 @@
 // src/mcp_servers keeps the same rules: which items a server may use, the value an item gives, what the server's row
 // keeps of it, and the audit row each sealing writes. The hub opens the item and seals the value to each machine that
 // runs the server through the node's `mcp_secrets`, as it seals an app's typed secret (./vault_sync.ts); the node
-// holds it as a secret by name, so the session config and the node are as before.
+// holds it as a secret by name, so the session config and the node are as before. A value the person pastes in the
+// form (`kind: "paste"`) is kept in the team vault first, as a token named after the server and the header
+// (./pasted.ts): from there on it is a vault value like any other.
 import type { McpScope, McpSealedOn, McpValue, McpValueSet, McpVaultField } from "../../shared/contracts.ts";
+import { ToolError } from "../../shared/errors.ts";
 import type { NewAudit } from "../vault/audit_entry.ts";
+import { LABEL_MAX, SEALED_MAX_BYTES } from "../vault/fields.ts";
 import type { ItemRow } from "../vault/item.ts";
 
 export const VAULT_PREFIX_MAX = 64;
+
+/** The team vault's token a pasted value is kept in: `<server> <name>`, a bot's own server's with its bot. */
+export const pastedLabel = (scope: McpScope, server: string, name: string): string =>
+  `${server} ${name}${scope.kind === "project" ? ` (${scope.projectId})` : ""}`.slice(0, LABEL_MAX).trimEnd();
+
+/** A token in the team vault: a login with no website and only a password (and maybe notes), so it fills nowhere. */
+export const isTokenItem = (row: Pick<ItemRow, "kind" | "scope" | "meta" | "deletedMs">): boolean =>
+  row.kind === "login" &&
+  row.scope === "hub" &&
+  row.deletedMs === undefined &&
+  (row.meta.sites ?? []).length === 0 &&
+  (row.meta.fields ?? []).includes("password") &&
+  !(row.meta.fields ?? []).some((f) => f === "username" || f === "totp");
+
+/** A pasted value as opened (`{ value }`), checked: the token to keep, without the spaces or line break around it. */
+export function pastedValue(name: string, field: "env" | "header", opened: unknown): string {
+  const bad = (why: string) => new ToolError("invalid", why);
+  const raw = opened !== null && typeof opened === "object" ? (opened as { value?: unknown }).value : undefined;
+  if (typeof raw !== "string") throw bad(`${name}: the sealed value is { "value": "<token>" }.`);
+  const value = raw.trim();
+  if (value === "") throw bad(`${name}: paste its value.`);
+  if (value.includes("\0")) throw bad(`${name}'s value holds a NUL character.`);
+  if (field === "header" && /[\r\n]/.test(value)) throw bad(`${name}'s value is one line.`);
+  // As the vault keeps it: a login's fields as JSON take at most 8 KiB.
+  if (Buffer.byteLength(JSON.stringify({ password: value })) > SEALED_MAX_BYTES) throw bad(`${name}'s value is at most 8 KiB.`);
+  return value;
+}
 
 type VaultSet = Extract<McpValueSet, { kind: "vault" }>;
 
