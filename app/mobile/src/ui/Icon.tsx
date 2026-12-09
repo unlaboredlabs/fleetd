@@ -11,6 +11,7 @@ const SYMBOLS = {
   settings: ["gearshape", "settings"],
   settingsOn: ["gearshape.fill", "settings"],
   send: ["arrow.up", "arrow_upward"],
+  arrowRight: ["arrow.right", "arrow_forward"],
   chevron: ["chevron.right", "chevron_right"],
   chevronDown: ["chevron.down", "expand_more"],
   check: ["checkmark.circle.fill", "check_circle"],

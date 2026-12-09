@@ -29,6 +29,7 @@ import {
 import { useBubbleActions } from "./actions";
 import { fmtBytes, imageFit, pngDensity } from "./attachments";
 import { FileCard } from "./blocks/FileCard";
+import { BotRelay, isBotRelay } from "./BotRelay";
 import { FromLabel } from "./FromLabel";
 import { ChatShotsContext, ImageViewerContext, useOpenImage } from "./viewing";
 import { Block } from "./blocks/Block";
@@ -297,9 +298,10 @@ function AnswersQuote({ answers, after, enter }: { answers: ChatAnswers; after: 
   );
 }
 
-export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, { kind: "message" }>; mineLatest: boolean; enter?: Arrival | undefined }) {
+export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: { row: Extract<Row, { kind: "message" }>; project?: ProjectRef | undefined; mineLatest: boolean; afterRelay?: boolean | undefined; enter?: Arrival | undefined }) {
   const i = r.item;
   const actions = useBubbleActions();
+  const projectRef = project ?? actions?.project;
   const mine = isMineRow(r);
   const lead = i.author === "lead" && !r.history;
   const body = r.reply?.body;
@@ -315,9 +317,55 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
   // The chat's pictures, where the chat gives them, so the viewer steps on past this message's: read only while open.
   const chatPictures = useContext(ChatShotsContext);
   const via = viaOf(i);
-  // Another bot's lead, an agent or an integration, writing in the chat as it is now (not a past order's lines).
-  const outside = i.author === "agent" && !r.history;
+  // A text between two bots' leads renders as its own compact hairline row, never a speech bubble.
+  const relay = isBotRelay(i, r.history);
+  // Another agent or integration writing in the chat as it is now (not a past order's lines, not a bot-to-bot relay).
+  const outside = i.author === "agent" && !r.history && !relay;
   const [viewing, setViewing] = useState<string | undefined>(undefined);
+  if (relay && projectRef !== undefined) {
+    const fullText = bubbles
+      .filter((b) => b.kind === "text")
+      .map((b) => b.text)
+      .join("\n\n");
+    return (
+      <ImageViewerContext.Provider value={shots.length > 0 ? setViewing : undefined}>
+        <div
+          ref={box}
+          className={cx(s.message, afterRelay === true ? s.messageRelay : s.messageRelayHead)}
+          data-entry="message"
+          data-author={i.author}
+          data-glide="row"
+        >
+          <BotRelay row={r} project={projectRef} enter={quote} previewText={fullText} copyText={fullText}>
+            {bubbles.map((b) => (
+              <div key={b.key} className={s.relayPart}>
+                {b.kind === "block" ? (
+                  <Block block={b.block} answer={r.answered?.[b.key]} />
+                ) : (
+                  <>
+                    <Message text={b.text} project={projectRef} blocks />
+                    <LinkedReports project={projectRef} text={b.text} />
+                  </>
+                )}
+              </div>
+            ))}
+            {files ? (
+              <div className={s.attachments}>
+                {i.attachments.map((a) => (
+                  <Attachment key={a.attachmentId} project={projectRef} file={a} />
+                ))}
+              </div>
+            ) : null}
+          </BotRelay>
+          {viewing !== undefined ? (
+            <Suspense fallback={null}>
+              <ImageViewerView project={projectRef} shots={viewerShots(chatPictures?.(), shots, viewing)} at={viewing} onAt={setViewing} />
+            </Suspense>
+          ) : null}
+        </div>
+      </ImageViewerContext.Provider>
+    );
+  }
   return (
     <ImageViewerContext.Provider value={shots.length > 0 ? setViewing : undefined}>
       <div
