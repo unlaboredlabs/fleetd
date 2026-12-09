@@ -66,6 +66,39 @@ test("a registered phone gets an alert sealed to it, with its badge, and the rel
   expect(listed.devices[0]?.lastSentAt).toBeDefined();
 });
 
+test("a phone's switch turned off holds back its pushes alone, and is kept until the phone sends it again", async () => {
+  const { hub, call, owner } = setup();
+  const reg = await call<{ device: { deviceId: string; notify?: Record<string, boolean> } }>(owner, "push_device_register", {
+    platform: "ios",
+    token: "tok-quiet",
+    publicKey: phoneKey().pub,
+    name: "iPhone",
+    notify: { machineOffline: false },
+  });
+  expect(reg.device.notify).toEqual({ needsMe: true, finished: true, machineOffline: false });
+  await call(owner, "push_relay_set", { url: RELAY });
+  got.length = 0;
+  events(hub).append({ at: "2026-11-08T10:00:00.000Z", type: "machine.offline", summary: "lab-a is down", attention: "loud" });
+  events(hub).append({ at: "2026-11-08T10:00:01.000Z", type: "workstream.done", summary: "The order landed" });
+  const first = await step(hub, new Follow(RELAY), 0);
+  expect(first.outcomes).toEqual([[reg.device.deviceId, { kind: "sent" }]]);
+  expect(got.length).toBe(1);
+  // Registered again without switches (an app from before them): the ones it had stay.
+  const again = await call<{ device: { notify?: Record<string, boolean> } }>(owner, "push_device_register", { platform: "ios", token: "tok-quiet", publicKey: phoneKey().pub, name: "iPhone" });
+  expect(again.device.notify).toEqual({ needsMe: true, finished: true, machineOffline: false });
+  // Turned back on, and another off.
+  await call(owner, "push_device_register", { platform: "ios", token: "tok-quiet", publicKey: phoneKey().pub, name: "iPhone", notify: { machineOffline: true, finished: false } });
+  got.length = 0;
+  const cursor = first.cursor;
+  events(hub).append({ at: "2026-11-08T10:01:00.000Z", type: "machine.offline", summary: "lab-b is down", attention: "loud" });
+  events(hub).append({ at: "2026-11-08T10:01:01.000Z", type: "workstream.done", summary: "Another landed" });
+  const second = await step(hub, new Follow(RELAY), cursor);
+  expect(second.outcomes.length).toBe(1);
+  expect(got.length).toBe(1);
+  const listed = await call<{ devices: { notify?: Record<string, boolean> }[] }>(owner, "push_devices_list");
+  expect(listed.devices[0]?.notify).toEqual({ needsMe: true, finished: false, machineOffline: true });
+});
+
 test("the relay's key is sealed to the hub, sent as a bearer, and the default relay refuses a key or plain http", async () => {
   const { hub, call, owner, agent } = setup();
   await call(owner, "push_device_register", { platform: "ios", token: "t", publicKey: phoneKey().pub, name: "p" });
