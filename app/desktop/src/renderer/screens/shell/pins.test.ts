@@ -14,6 +14,36 @@ describe("the sidebar's order", () => {
   it("puts your pins on top in your order, whatever moves, and skips one that is gone", () => {
     expect(keys(arranged(ROWS, ["m/new", "m/gone", "m/api"]))).toEqual(["m/new", "m/api", "m/docs", "m/web"]);
   });
+
+  describe("while the pointer is over the list", () => {
+    const at = (key: string, time: string, section?: string, want?: string) => ({ ...row(key, time), section, want });
+    // Drawn as docs, web, api; then new, in Hidden (folded, so not on show).
+    const held = [
+      { key: "m/docs", section: undefined },
+      { key: "m/web", section: undefined },
+      { key: "m/api", section: undefined },
+      { key: "m/new", section: "~hidden" },
+    ];
+    const hidden = (key: string) => (key === "m/new" ? "~hidden" : undefined);
+
+    it("keeps the rows where they were, though one has spoken since, and puts one it doesn't know after them", () => {
+      const rows = [at("m/api", "12:00"), at("m/docs", "11:00"), at("m/web", "10:00"), at("m/new", "08:00", "~hidden"), at("m/made", "13:00")];
+      expect(keys(arranged(rows, [], held, ["~hidden"]))).toEqual(["m/docs", "m/web", "m/api", "m/made", "m/new"]);
+    });
+
+    it("puts a bot unhidden or moved to another section in its own place at once, not after the rest", () => {
+      const unhidden = [at("m/api", "09:00"), at("m/docs", "11:00"), at("m/web", "10:00"), at("m/new", "09:30")];
+      expect(keys(arranged(unhidden, [], held, []))).toEqual(["m/docs", "m/web", "m/new", "m/api"]);
+      // Hidden open, it was drawn under its label, after the others.
+      const shown = held.map((h) => ({ ...h, section: hidden(h.key) }));
+      expect(keys(arranged([...unhidden.slice(0, 3), at("m/new", "12:00")], [], shown, []))).toEqual(["m/new", "m/docs", "m/web", "m/api"]);
+      // One that wants you goes first, as it will once the pointer leaves.
+      expect(keys(arranged([...unhidden.slice(0, 3), at("m/new", "08:00", undefined, "reply")], [], held, []))).toEqual(["m/new", "m/docs", "m/web", "m/api"]);
+      // Hidden: it goes into Hidden's own place, after the chats in none.
+      const hiding = [at("m/api", "09:00"), at("m/docs", "11:00", "~hidden"), at("m/web", "10:00"), at("m/new", "08:00", "~hidden")];
+      expect(keys(arranged(hiding, [], held, ["~hidden"]))).toEqual(["m/web", "m/api", "m/docs", "m/new"]);
+    });
+  });
 });
 
 describe("a change to your pins", () => {

@@ -460,7 +460,7 @@ export const Sidebar = memo(function Sidebar({ projects, screen, jumpHints, fact
     if (projects === undefined) return undefined;
     const drawn = hubs.flatMap((h) => shownRows(projects, view, h.id, folded, held));
     const at = new Set(drawn);
-    return [...drawn, ...projects.filter((p) => !at.has(p))].map((p) => p.key);
+    return [...drawn, ...projects.filter((p) => !at.has(p))].map((p) => ({ key: p.key, section: p.section }));
   }, [projects, hubs, view, folded, held]);
   const shownHub = hubs.find((h) => h.id === hub) ?? hubs[0];
   const openOn = (id: string): ProjectKey | null => (screen.id === "project" && screen.at === id ? screen.project : null);
