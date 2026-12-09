@@ -20863,6 +20863,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "costUsd": {
+          "description": "`run`: this run's reported API cost in USD (per-run delta, never a cumulative session total), when known.",
+          "minimum": 0,
+          "type": "number"
+        },
         "decidedBy": {
           "$ref": "#/$defs/DecidedBy"
         },
@@ -20892,6 +20897,12 @@
         "key": {
           "description": "`wait.request`: the secret's key.",
           "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "model": {
+          "description": "`run`: the model id that ran the turn, when known.",
+          "maxLength": 120,
           "minLength": 1,
           "type": "string"
         },
@@ -25229,6 +25240,10 @@
           "$ref": "#/$defs/WorkspaceUsageCounts",
           "description": "The period of the same length just before, for the whole workspace."
         },
+        "review": {
+          "$ref": "#/$defs/WorkspaceUsageReview",
+          "description": "Review runs and cost per model lane over the period; absent when no review ran."
+        },
         "since": {
           "$ref": "defs.json#/$defs/Timestamp"
         },
@@ -25257,6 +25272,119 @@
         "total",
         "unattributed",
         "until"
+      ],
+      "type": "object"
+    },
+    "WorkspaceUsageReview": {
+      "description": "Settings › Workspace › Usage › Review: review runs and cost per model lane over the period.",
+      "properties": {
+        "agentMs": {
+          "description": "Total working time of review runs over the period, in milliseconds.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "costUsd": {
+          "description": "Total review cost in USD across all lanes.",
+          "minimum": 0,
+          "type": "number"
+        },
+        "estimated": {
+          "description": "True when any lane's cost includes token-based estimates.",
+          "type": "boolean"
+        },
+        "lanes": {
+          "description": "One row per `(company, model)` lane with runs in the period, highest cost first.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceUsageReviewLane"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "runs": {
+          "description": "Total review runs over the period.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agentMs",
+        "costUsd",
+        "lanes",
+        "runs"
+      ],
+      "type": "object"
+    },
+    "WorkspaceUsageReviewLane": {
+      "description": "One model lane's review usage and cost over the period (Usage › Review).",
+      "properties": {
+        "agentMs": {
+          "description": "Agents' working time (thinking, tools, starting up) in milliseconds.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "company": {
+          "$ref": "#/$defs/AiCompany",
+          "description": "The model's company (`claude`, `google`, `openai`)."
+        },
+        "companyName": {
+          "description": "Plain company name (`Claude`, `Google Antigravity`, `OpenAI`).",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "costUsd": {
+          "description": "Cost in USD (reported by the runner where available, else estimated from tokens).",
+          "minimum": 0,
+          "type": "number"
+        },
+        "estimated": {
+          "description": "True when any run in this lane had no runner-reported cost and used token pricing.",
+          "type": "boolean"
+        },
+        "inputTokens": {
+          "description": "Input tokens (uncached + cached) across the lane's runs.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "description": "The model id (e.g. `claude-opus-5-5`, `gemini-4-neon`, `gpt-6.2-sol`).",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string"
+        },
+        "modelName": {
+          "description": "Plain model name (e.g. `Opus 5.5`, `Gemini 4 Neon`, `GPT-6.2 Sol`).",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string"
+        },
+        "outputTokens": {
+          "description": "Output tokens across the lane's runs.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runs": {
+          "description": "Review runs completed in the period.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agentMs",
+        "company",
+        "companyName",
+        "costUsd",
+        "inputTokens",
+        "model",
+        "modelName",
+        "outputTokens",
+        "runs"
       ],
       "type": "object"
     },

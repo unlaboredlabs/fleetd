@@ -121,7 +121,6 @@ it("lists the work that went on on the workspace's key when a plan hit its limit
   await render(false);
   expect(host.querySelector("ul[aria-label='Ran on the workspace key']")).toBeNull();
 });
-
 it("folds a long People or Bots table to its five busiest, with Show all", async () => {
   const bot = (n: number) => ({ name: `bot ${String(n)}`, projectRef: { machineId: "devbox", projectId: `b${String(n)}` }, counts: counts({ orders: 10 - n, agentMs: (10 - n) * H }) });
   await render(false, { ...answer(false), bots: [1, 2, 3, 4, 5, 6, 7].map(bot) });
@@ -137,4 +136,33 @@ it("folds a long People or Bots table to its five busiest, with Show all", async
   });
   expect(names()).toEqual(["bot 1", "bot 2", "bot 3", "bot 4", "bot 5", "bot 6", "bot 7"]);
   expect([...host.querySelectorAll("button")].some((b) => b.textContent.trim() === "Show fewer")).toBe(true);
+});
+
+it("shows per-lane review cost under Review and hides the section when no reviews ran", async () => {
+  await render(false, {
+    ...answer(false),
+    review: {
+      runs: 5,
+      agentMs: 36 * 60_000,
+      costUsd: 1.85,
+      estimated: true,
+      lanes: [
+        { company: "claude", companyName: "Claude", model: "claude-opus-5-5", modelName: "Opus 5.5", runs: 2, agentMs: 18 * 60_000, inputTokens: 120_000, outputTokens: 8_000, costUsd: 1.1 },
+        { company: "google", companyName: "Google Antigravity", model: "gemini-4-neon", modelName: "Gemini 4 Neon", runs: 2, agentMs: 12 * 60_000, inputTokens: 90_000, outputTokens: 6_000, costUsd: 0.45, estimated: true },
+        { company: "openai", companyName: "OpenAI", model: "gpt-6.2-sol", modelName: "GPT-6.2 Sol", runs: 1, agentMs: 6 * 60_000, inputTokens: 60_000, outputTokens: 4_000, costUsd: 0.3, estimated: true },
+      ],
+    },
+  });
+  expect(table("Review")).toEqual([
+    ["Review", "Runs", "Hours", "Tokens", "Cost"],
+    ["Opus 5.5Claude", "2", "18m", "128k", "$1.10"],
+    ["Gemini 4 NeonGoogle Antigravity", "2", "12m", "96k", "~$0.45"],
+    ["GPT-6.2 SolOpenAI", "1", "6m", "64k", "~$0.30"],
+  ]);
+  expect(host.textContent).toContain("~$1.85 · 5 runs");
+
+  act(() => root.unmount());
+  root = createRoot(host);
+  await render(false);
+  expect(host.querySelector("table[aria-label='Review']")).toBeNull();
 });

@@ -27,6 +27,8 @@ import {
   onCloud,
   share,
   ticks,
+  tokens,
+  usd,
   wait,
   type Better,
   type Column,
@@ -139,6 +141,7 @@ function Page({ usage, days }: { usage: WorkspaceUsageOutput; days: Period }) {
       </section>
       <People usage={usage} cloud={cloud} />
       <Bots usage={usage} cloud={cloud} />
+      <Review usage={usage} />
       <KeyFallbacks usage={usage} />
       {hover !== undefined ? <HoverCard hover={hover} /> : null}
     </>
@@ -537,6 +540,71 @@ function Bots({ usage, cloud }: { usage: WorkspaceUsageOutput; cloud: boolean })
     ),
   }));
   return <Folded title="Bots" columns={columns} rows={rows} />;
+}
+
+/** Cost and run count per model lane under Usage as "Review". None: no section. */
+function Review({ usage }: { usage: WorkspaceUsageOutput }) {
+  const review = usage.review;
+  if (review === undefined || review.lanes.length === 0) return null;
+  const maxCost = Math.max(0, ...review.lanes.map((l) => l.costUsd));
+  return (
+    <SettingsSection
+      title="Review"
+      aside={
+        <Text size="sm" tone="quiet" tabular>
+          {`${usd(review.costUsd, review.estimated)} · ${count(review.runs)} ${review.runs === 1 ? "run" : "runs"}`}
+        </Text>
+      }
+      hint="Review runs and model cost per lane over the period. Figures marked ~ are estimated from token counts when a runner doesn't report API cost directly."
+    >
+      <table className={u.table} aria-label="Review">
+        <thead>
+          <tr>
+            <th scope="col" className={u.nameCol}>
+              <span className={u.srOnly}>Review</span>
+            </th>
+            <th scope="col" title="Review runs completed in this lane.">
+              Runs
+            </th>
+            <th scope="col" title="Time review agents spent running in this lane.">
+              Hours
+            </th>
+            <th scope="col" title="Total input and output tokens used by this review lane.">
+              Tokens
+            </th>
+            <th scope="col" title="API cost for this review lane (reported or estimated from tokens).">
+              Cost
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {review.lanes.map((lane) => (
+            <tr key={`${lane.company}/${lane.model}`}>
+              <th scope="row" className={u.nameCol}>
+                <span className={u.whoText}>
+                  <Text className={u.cut}>{lane.modelName}</Text>
+                  <Text size="xs" tone="quiet">
+                    {lane.companyName}
+                  </Text>
+                </span>
+              </th>
+              <td>{count(lane.runs)}</td>
+              <td>{hours(lane.agentMs)}</td>
+              <td>{tokens(lane.inputTokens + lane.outputTokens)}</td>
+              <td>
+                <span className={u.barCell}>
+                  <span className={u.bar} aria-hidden>
+                    <span style={{ width: `${Math.round(share(lane.costUsd, maxCost) * 100)}%` }} />
+                  </span>
+                  {usd(lane.costUsd, lane.estimated)}
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </SettingsSection>
+  );
 }
 
 /** Each provider's plan, as a person reads it (the hub's claude_accounts/fallback.ts). */

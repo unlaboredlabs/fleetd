@@ -1,17 +1,152 @@
-// Which model gives a bot's review panel its second opinion (D839). A person may pick any model the workspace offers
-// per bot, whatever its company (`project_settings_set` reviewSecondOpinionModel); else fleetd picks one. Pure, so the
-// train and the apps' settings read the same answer.
+// Which models review a PR: the council's members (one strongest model per connected company, grouped by model family
+// so Claude models run via another harness never duplicate Claude), the single strongest model for low-risk PRs, and a
+// cross-company model for the check proof step. Pure, so the workspace, apps and fleetd cloud read the same answer.
 //
-// fleetd's pick, until its own numbers (escaped bugs and each reviewer's fix rate) say which model finds the most real
-// bugs: the strongest model of another company than the reviewer's, which runs on the bot's Agents pick, never the
-// fastest tier (Haiku, Flash): cross-model review helps only with a top-tier second model, and a weaker one adds
-// nothing (Song 2026, ReviewBench). With no other company connected, the strongest of the reviewer's own.
-import type { AiModel, ReviewLevel, SecondOpinion, SecondOpinionPick } from "../../shared/contracts.ts";
-import { COMPANIES, companyOf, defaultEffortOf, pinned, type RunsOn, shortName, tierOf } from "../../shared/ai_models.ts";
+// Also keeps the legacy `secondOpinion` exports while Settings removes the bot's Review level and Second opinion rows.
+import type { AiCompany, AiModel, Effort, ReviewLevel, SecondOpinion, SecondOpinionPick } from "../../shared/contracts.ts";
+import { autoModel, CATALOG, COMPANIES, companyOf, defaultEffortOf, pinned, type RunsOn, shortName, tierOf } from "../../shared/ai_models.ts";
 
 const TIER_RANK = { strongest: 0, strong: 1, fast: 2, fastest: 3 } as const;
 
 const COMPANY_NAME = { claude: "Claude", google: "Google", openai: "OpenAI" } as const;
+
+/** Known AI companies fleetd runs council lanes on. */
+export type CouncilCompany = "claude" | "google" | "openai";
+
+/** Plain company display names shown on the PR page, chips and Usage ("Claude", "Google Antigravity", "OpenAI"). */
+export const COMPANY_DISPLAY: Readonly<Record<CouncilCompany, "Claude" | "Google Antigravity" | "OpenAI">> = {
+  claude: "Claude",
+  google: "Google Antigravity",
+  openai: "OpenAI",
+};
+
+/**
+ * The model family (company) a model belongs to: Claude models (including one run via Antigravity, e.g.
+ * `antigravity/claude-opus-5-5`) group under `"claude"`, OpenAI's (`gpt-*`, `openai/*`) under `"openai"`, and Google's
+ * (`gemini-*`, `antigravity/*`) under `"google"`.
+ */
+export function familyOf(model: string): CouncilCompany {
+  const m = model.toLowerCase();
+  if (m.includes("claude")) return "claude";
+  if (/^(gpt-|openai\/)/u.test(m)) return "openai";
+  if (/^(gemini-|antigravity\/)/u.test(m) || m.includes("gemini")) return "google";
+  return "claude";
+}
+
+/** fleetd's ordered list of non-fast coding models, strongest first within each company. */
+export const STRONGEST: readonly string[] = CATALOG.filter((e) => e.fast !== true).map((e) => e.id);
+
+/** One council member (or low-risk reviewer / cross-company check model). */
+export type CouncilMember = {
+  company: CouncilCompany;
+  companyName: "Claude" | "Google Antigravity" | "OpenAI";
+  model: string;
+  modelName: string;
+  effort: Effort;
+};
+
+/** How a PR's review is staffed: its model members (1 for low-risk, 1 per connected company for council) and whether
+ * the breaker joins from the start (risky PR with only 1 connected company). */
+export type CouncilPlan = {
+  members: CouncilMember[];
+  breaker: boolean;
+};
+
+const strengthRank = (id: string): [number, number] => {
+  const idx = STRONGEST.indexOf(id);
+  return [TIER_RANK[tierOf(id)], idx < 0 ? STRONGEST.length : idx];
+};
+
+const compareStrength = (a: AiModel, b: AiModel): number => {
+  const [ax, ay] = strengthRank(a.id);
+  const [bx, by] = strengthRank(b.id);
+  return ax !== bx ? ax - bx : ay - by;
+};
+
+const compareMemberStrength = (a: CouncilMember, b: CouncilMember): number => {
+  const [ax, ay] = strengthRank(a.model);
+  const [bx, by] = strengthRank(b.model);
+  if (ax !== bx) return ax - bx;
+  const ac = COMPANIES.indexOf(a.company);
+  const bc = COMPANIES.indexOf(b.company);
+  return ac !== bc ? ac - bc : ay - by;
+};
+
+const toMember = (m: AiModel, company: CouncilCompany): CouncilMember => ({
+  company,
+  companyName: COMPANY_DISPLAY[company],
+  model: m.id,
+  modelName: m.name,
+  effort: defaultEffortOf(m.id),
+});
+
+const fallbackMember = (): CouncilMember => {
+  const on = autoModel([], new Map());
+  const company = familyOf(on.model);
+  return {
+    company,
+    companyName: COMPANY_DISPLAY[company],
+    model: on.model,
+    modelName: shortName(on.model, on.fast),
+    effort: on.effort,
+  };
+};
+
+/** The strongest usable non-fast model of `company` (grouped by `familyOf`), never the fastest tier when a stronger
+ * one is offered; undefined when that company has no usable model. */
+export function strongestOf(models: readonly AiModel[], company: AiCompany): CouncilMember | undefined {
+  const family: CouncilCompany = company === "google" ? "google" : company === "openai" ? "openai" : "claude";
+  const usable = models.filter((m) => m.fast !== true && m.refused === undefined && familyOf(m.id) === family).sort(compareStrength);
+  const picked = usable.find((m) => tierOf(m.id) !== "fastest") ?? usable[0];
+  return picked ? toMember(picked, family) : undefined;
+}
+
+/**
+ * The council's members: one strongest usable model per connected company (Claude, Google Antigravity, OpenAI),
+ * grouped by `familyOf` so one family never appears twice. Never empty: with no usable model listed, falls back to the
+ * workspace's default model so review never fails for want of a provider.
+ */
+export function councilMembers(models: readonly AiModel[]): CouncilMember[] {
+  const members: CouncilMember[] = [];
+  for (const company of COMPANIES) {
+    const member = strongestOf(models, company);
+    if (member) members.push(member);
+  }
+  return members.length > 0 ? members : [fallbackMember()];
+}
+
+/** The single reviewer for a low-risk PR: the workspace's strongest connected model. */
+export function lowRiskReviewer(models: readonly AiModel[]): CouncilMember {
+  return [...councilMembers(models)].sort(compareMemberStrength)[0]!;
+}
+
+/**
+ * Who reviews a PR: low-risk PRs get one reviewer (the workspace's strongest connected model); risky PRs get the
+ * council (one member per connected company — 3 for all three, 2 for two, and 1 plus the breaker when only one
+ * company is connected). Never fails for want of a provider.
+ */
+export function councilPlan(models: readonly AiModel[], risky: boolean): CouncilPlan {
+  if (!risky) return { members: [lowRiskReviewer(models)], breaker: false };
+  const members = councilMembers(models);
+  return { members, breaker: members.length <= 1 };
+}
+
+/**
+ * The model for the check proof step on a single-company blocker: the strongest connected model of a *different*
+ * company than `excludeCompanies`, never the fastest tier when a stronger one exists. Undefined when no other company
+ * is connected (the caller then uses a breaker instead).
+ */
+export function checkModelFor(models: readonly AiModel[], excludeCompanies: readonly AiCompany[]): CouncilMember | undefined {
+  const excluded = new Set(excludeCompanies);
+  const candidates: CouncilMember[] = [];
+  for (const company of COMPANIES) {
+    if (excluded.has(company)) continue;
+    const member = strongestOf(models, company);
+    if (member) candidates.push(member);
+  }
+  candidates.sort(compareMemberStrength);
+  return candidates.find((m) => tierOf(m.model) !== "fastest") ?? candidates[0];
+}
 
 const companyName = (model: string) => COMPANY_NAME[companyOf(model) as keyof typeof COMPANY_NAME] ?? companyOf(model);
 

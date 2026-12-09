@@ -16,11 +16,13 @@
 // A ChatGPT plan's limit fx never ends a turn on: it tries again and again, saying so (`modelResponseRecovery`). Past
 // LIMIT_TRIES tries or LIMIT_WAIT_MS the turn is cancelled and ends Failed as the plan's limit, as Claude's does. On an
 // API key (`spec.apiKey`) fx's tries ride out a rate limit of seconds; past KEY_LIMIT_WAIT_MS it ends as the key's rate limit.
+import type { SpanStatus } from "../../../shared/contracts.ts";
 import type { ItemKind, ItemStatus, PermissionDecision, RunFailure, RunUsage, SendMode, ThreadItem, ToolClass } from "../../../shared/sessions.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
-import type { ExitInfo, RunOutcome, RunnerEvent } from "./events.ts";
+import type { DecidedBy, ExitInfo, RunOutcome, RunnerEvent } from "./events.ts";
 import { evidence, type FailureEvidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
+import { SpanBuilder } from "./spans.ts";
 import { type AcpSpec, FLEETD, GATEWAY } from "../antigravity_spec.ts";
 import { classify as fxClassify, KEY_LIMIT_WAIT_MS, KEY_RATE_TEXT, LIMIT_TRIES, LIMIT_WAIT_MS, PLAN_LIMIT_TEXT } from "../fx_spec.ts";
 
@@ -131,6 +133,38 @@ function toolKind(call: Record<string, any>, servers: string[]): [ItemKind, stri
   return [{ type: "tool", toolName: name, input, outputOmitted: false, ...(cls ? { class: cls } : {}) }, title];
 }
 
+/** A tool call's name and input shaped for SpanBuilder's toolKind/toolLabel. */
+function spanTool(call: Record<string, any>, servers: string[], title: string): [string, unknown] {
+  const mcp = mcpTool(call, servers);
+  if (mcp) return [`mcp__${mcp.server}__${mcp.tool}`, mcp.args];
+  const [name, target] = ruleName(call, servers);
+  switch (name) {
+    case "Bash":
+      return ["Bash", { command: target || title }];
+    case "Read":
+    case "Edit":
+    case "Write":
+      return [name, { file_path: target || title }];
+    case "WebFetch":
+      return ["WebFetch", { url: target || title }];
+    case "WebSearch":
+      return ["WebSearch", { query: target || title }];
+    default:
+      return [name || str(call.name) || "tool", call.rawInput ?? call.args];
+  }
+}
+
+/** Reads a USD amount from an ACP `cost` object (`{ amount, currency }`); ignores non-USD currencies. */
+function usdAmount(cost: unknown): number | undefined {
+  const c = rec(cost);
+  if (!c) return undefined;
+  const amount = c.amount;
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) return undefined;
+  const currency = str(c.currency);
+  if (currency !== undefined && currency.toUpperCase() !== "USD") return undefined;
+  return amount;
+}
+
 /** A tool call's output as text: its `rawOutput.output`, else its text content. */
 function outputOf(update: Record<string, any>): string | undefined {
   const raw = rec(update.rawOutput);
@@ -187,6 +221,14 @@ export class AcpDriver {
   readonly #name: string;
   /** The session's MCP servers' names, which name its tools (`mcp_<server>_<tool>`). */
   readonly #servers: string[];
+  readonly #spans: SpanBuilder;
+  #model: string | undefined;
+  /** Cumulative session USD cost seen on `usage_update` during the active turn. */
+  #sessionCostUsd: number | undefined;
+  /** Latest cumulative session USD cost already accounted for by prior turns in this ACP session. */
+  #lastSessionCostUsd: number | undefined;
+  /** True when `session/resume` succeeded (its first cumulative cost includes earlier turns). */
+  #resumed = false;
 
   constructor(
     readonly spec: AcpSpec,
@@ -194,10 +236,13 @@ export class AcpDriver {
     readonly classify: Classify,
     readonly keep: (sessionId: string) => void = () => {},
     readonly warn: (message: string) => void = () => {},
+    readonly sessionId = "acp",
   ) {
     this.#fx = spec.agent === "fx";
     this.#name = this.#fx ? "fx" : "Antigravity";
     this.#servers = spec.mcpServers.map((s) => str(rec(s)?.name)).filter((n): n is string => n !== undefined);
+    this.#spans = new SpanBuilder(sessionId);
+    this.#model = spec.model || undefined;
   }
 
   /** The lines that start the agent: its `initialize`. */
@@ -233,7 +278,7 @@ export class AcpDriver {
       }
       return out;
     }
-    this.#next(out);
+    this.#next(now ?? systemNow(), out);
     return out;
   }
 
@@ -270,10 +315,11 @@ export class AcpDriver {
   }
 
   /** The answer to a permission the agent still waits for; undefined once it doesn't. */
-  answer(requestId: string, decision: PermissionDecision): AcpOut | undefined {
+  answer(requestId: string, decision: PermissionDecision, by?: DecidedBy, now?: Now): AcpOut | undefined {
     const ask = this.#asks.get(requestId);
     if (!ask) return undefined;
     this.#asks.delete(requestId);
+    this.#spans.answered(requestId, by, (now ?? systemNow()).ms);
     return { events: [], replies: [this.#selected(ask.rpcId, decision.behavior === "allow" ? ask.allow : ask.deny)] };
   }
 
@@ -345,6 +391,7 @@ export class AcpDriver {
     out.replies.push({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: this.#sessionId } });
     for (const [requestId, ask] of this.#asks) {
       out.replies.push({ jsonrpc: "2.0", id: ask.rpcId, result: { outcome: { outcome: "cancelled" } } });
+      this.#spans.withdrawn(requestId, (now ?? systemNow()).ms);
       if (now) {
         const kind: ItemKind = { type: "permission", requestId, toolName: ask.toolName, summary: ask.summary };
         out.events.push({ Item: this.#item(requestId, "cancelled", `${ask.toolName} ${ask.summary}`, now.at, now, kind) });
@@ -386,18 +433,19 @@ export class AcpDriver {
           return;
         }
         this.#sessionId = this.resumeId;
-        return this.#ready(result, out);
+        this.#resumed = true;
+        return this.#ready(result, now, out);
       case "new":
         if (failed && error?.code === -32000 && !this.#fx) return this.#startFailed(`Antigravity is not signed in on this machine (${failed}). Sign in with: agy acp --login`, now, out);
         if (failed) return this.#startFailed(`${this.#name} didn't start a session: ${failed}`, now, out);
         this.#sessionId = str(result?.sessionId);
         if (!this.#sessionId) return this.#startFailed(`${this.#name} started a session with no id`, now, out);
         this.keep(this.#sessionId);
-        return this.#ready(result, out);
+        return this.#ready(result, now, out);
       case "config":
         if (failed) this.warn(`${this.#name} refused a session option: ${failed}`);
         this.#nextSetting(out);
-        return this.#next(out);
+        return this.#next(now, out);
       case "prompt":
         return this.#promptEnded(p.runId, result, failed, now, out);
     }
@@ -420,7 +468,7 @@ export class AcpDriver {
   }
 
   /** The session is up: its model and thinking level, then the first waiting send. */
-  #ready(result: Record<string, any> | undefined, out: AcpOut): void {
+  #ready(result: Record<string, any> | undefined, now: Now, out: AcpOut): void {
     const options: Record<string, any>[] = Array.isArray(result?.configOptions) ? result!.configOptions : [];
     // By its id first: fx files its `provider` and `fast` under the category `model` too, `provider` before `model`.
     const option = (id: string) => options.find((o) => o?.id === id) ?? options.find((o) => o?.category === id);
@@ -434,9 +482,11 @@ export class AcpDriver {
     }
     const thought = option("thought_level");
     if (this.spec.effort && thought && thought.currentValue !== this.spec.effort && values(thought).includes(this.spec.effort)) set(thought, this.spec.effort);
-    out.events.push({ Init: { version: this.#version, model: this.spec.model || str(model?.currentValue) || "", cwd: this.spec.cwd, agent_tools: null } });
+    const resolvedModel = this.spec.model || str(model?.currentValue) || "";
+    if (resolvedModel) this.#model = resolvedModel;
+    out.events.push({ Init: { version: this.#version, model: resolvedModel, cwd: this.spec.cwd, agent_tools: null } });
     this.#nextSetting(out);
-    this.#next(out);
+    this.#next(now, out);
   }
 
   /** The next session option's set, once the one before it is answered. */
@@ -458,11 +508,11 @@ export class AcpDriver {
   }
 
   /** Sends the oldest waiting send's prompt, when the session is up and no turn runs. */
-  #next(out: AcpOut): void {
+  #next(now: Now, out: AcpOut): void {
     if (this.#sessionId === undefined || this.#setting || this.#active !== undefined || this.#startError !== undefined) return;
     const w = this.#waiting.shift();
     if (!w) return;
-    this.#begin(w.runId, out);
+    this.#begin(w.runId, now, out);
     out.replies.push(this.#prompt(w.runId, w.text));
   }
 
@@ -470,7 +520,7 @@ export class AcpDriver {
     return this.#request("session/prompt", { what: "prompt", runId }, { sessionId: this.#sessionId, prompt: [{ type: "text", text }] });
   }
 
-  #begin(runId: string, out: AcpOut): void {
+  #begin(runId: string, now: Now, out: AcpOut): void {
     if (!this.#open.includes(runId)) this.#open.push(runId);
     this.#active = runId;
     this.#cancelled = false;
@@ -478,6 +528,8 @@ export class AcpDriver {
     this.#reply = "";
     this.#limit = undefined;
     this.#limited = undefined;
+    this.#sessionCostUsd = undefined;
+    this.#spans.runStarted(runId, now.ms);
     out.events.push({ RunStarted: { run_id: runId } });
   }
 
@@ -486,7 +538,7 @@ export class AcpDriver {
       this.#dropped = undefined;
       this.#open = this.#open.filter((r) => r !== runId);
       out.events.push({ Withdrawn: { run_id: runId, cancelled: true, by_stop: true } });
-      if (this.#active === undefined) this.#next(out);
+      if (this.#active === undefined) this.#next(now, out);
       return;
     }
     if (runId === this.#steering && this.#active !== undefined) {
@@ -504,6 +556,7 @@ export class AcpDriver {
     }
     this.#flush(now, out);
     const u = rec(result?.usage);
+    const reportedCost = this.#runCostUsd(u, result);
     const usage: RunUsage | undefined = u && {
       ...emptyUsage(),
       inputTokens: Number(u.inputTokens) || 0,
@@ -511,6 +564,7 @@ export class AcpDriver {
       // agy's `cachedReadTokens`, fx's `cacheReadTokens`.
       cacheReadInputTokens: Number(u.cachedReadTokens ?? u.cacheReadTokens) || 0,
       cacheCreationInputTokens: Number(u.cachedWriteTokens ?? u.cacheWriteTokens) || 0,
+      ...(reportedCost !== undefined ? { costUsd: reportedCost } : {}),
     };
     const reason = str(result?.stopReason);
     let outcome: RunOutcome;
@@ -528,8 +582,32 @@ export class AcpDriver {
     this.#end(runId, outcome, usage, now, out);
     if (steer !== undefined) {
       this.#steering = undefined;
-      this.#begin(steer, out);
-    } else this.#next(out);
+      this.#begin(steer, now, out);
+    } else this.#next(now, out);
+  }
+
+  /**
+   * This run's USD cost (per-run delta, never cumulative): uses an explicit per-prompt `usage.costUsd` when present,
+   * else subtracts the previous cumulative USD session total (`usage.totalCostUsd`, `result.cost`, or `usage_update`).
+   * On the first turn of a resumed ACP session without per-prompt `usage.costUsd`, records the baseline and omits
+   * `costUsd` so prior turns are never counted again.
+   */
+  #runCostUsd(u: Record<string, any> | undefined, result: Record<string, any> | undefined): number | undefined {
+    const total = [u?.totalCostUsd, usdAmount(result?.cost), this.#sessionCostUsd].find(
+      (c): c is number => typeof c === "number" && Number.isFinite(c) && c >= 0,
+    );
+    if (typeof u?.costUsd === "number" && Number.isFinite(u.costUsd) && u.costUsd >= 0) {
+      if (total !== undefined) this.#lastSessionCostUsd = Math.max(this.#lastSessionCostUsd ?? 0, total);
+      return u.costUsd;
+    }
+    if (total === undefined) return undefined;
+    if (this.#resumed && this.#lastSessionCostUsd === undefined) {
+      this.#lastSessionCostUsd = total;
+      return undefined;
+    }
+    const prev = this.#lastSessionCostUsd ?? 0;
+    this.#lastSessionCostUsd = Math.max(prev, total);
+    return Math.max(0, total - prev);
   }
 
   #end(runId: string, outcome: RunOutcome, usage: RunUsage | undefined, now: Now, out: AcpOut): void {
@@ -541,10 +619,14 @@ export class AcpDriver {
     if (typeof outcome === "object" && "Failed" in outcome) {
       out.events.push({ Item: { ...this.#item(`${runId}-error`, "failed", firstLine(outcome.Failed.message), now.at, now, { type: "error", failure: outcome.Failed }), runId } });
     }
+    const spanStatus: SpanStatus = outcome === "Interrupted" || (typeof outcome === "object" && "Superseded" in outcome) ? "cancelled" : typeof outcome === "object" && "Completed" in outcome ? "ok" : "failed";
+    const spans = this.#spans.runEnded(runId, spanStatus, [undefined, undefined], now.ms, usage, this.#model);
+    if (spans.length) out.events.push({ Spans: spans });
     this.#open = this.#open.filter((r) => r !== runId);
     if (this.#active === runId) {
       this.#active = undefined;
       this.#cancelled = false;
+      this.#sessionCostUsd = undefined;
     }
     if (this.#woken === runId) this.#woken = undefined;
     out.events.push({ RunEnded: { run_id: runId, outcome, usage: usage ?? null } });
@@ -571,7 +653,7 @@ export class AcpDriver {
   #wake(now: Now, out: AcpOut): string {
     const runId = `woke-${now.ms}-${++this.#minted}`;
     this.#woken = runId;
-    this.#begin(runId, out);
+    this.#begin(runId, now, out);
     return runId;
   }
 
@@ -609,6 +691,8 @@ export class AcpDriver {
           const [k, title] = toolKind(u, this.#servers);
           tool = { runId, title, startedAt: now.at, kind: k, toolName: str(u.name) ?? "tool" };
           this.#tools.set(id, tool);
+          const [spanName, spanIn] = spanTool(u, this.#servers, title);
+          this.#spans.toolUse(id, spanName, spanIn, now.ms);
           if (status !== "completed" && status !== "failed") out.events.push({ Item: { ...this.#item(id, "running", tool.title, now.at, undefined, tool.kind), runId } });
         }
         if (status === "completed" || status === "failed") {
@@ -619,6 +703,8 @@ export class AcpDriver {
           const exit = [u.rawOutput?.exit_code, u.command_result?.exit_code].find((c): c is number => typeof c === "number");
           const ran = exit !== undefined && u.command_result?.timed_out !== true && u.command_result?.signal == null;
           const itemStatus: ItemStatus = status === "completed" || (this.#fx && ran) ? "completed" : this.#cancelled ? "cancelled" : "failed";
+          const spanStatus: SpanStatus = itemStatus === "completed" ? "ok" : itemStatus === "cancelled" ? "cancelled" : "failed";
+          this.#spans.toolResult(id, text ?? "", spanStatus, exit, undefined, now.ms);
           let k = tool.kind;
           const capped = text === undefined ? undefined : headUtf16(text, OUTPUT_MAX);
           if (k.type === "command") k = { ...k, ...(capped !== undefined ? { output: capped } : {}), outputOmitted: false, ...(exit !== undefined ? { exitCode: exit } : {}) };
@@ -630,14 +716,17 @@ export class AcpDriver {
       case "session_info_update":
         this.#recovery(u, now, out);
         return;
-      case "usage_update":
+      case "usage_update": {
+        const amount = usdAmount(u.cost);
+        if (amount !== undefined) this.#sessionCostUsd = amount;
         // A woken turn has no prompt whose answer ends it: its reply ends with the usage that follows it.
         if (this.#woken !== undefined && this.#woken === runId && (this.#text.text || this.#reply)) {
           this.#flush(now, out);
           this.#end(runId, { Completed: { text: this.#reply } }, undefined, now, out);
-          this.#next(out);
+          this.#next(now, out);
         }
         return;
+      }
     }
   }
 
@@ -708,6 +797,7 @@ export class AcpDriver {
     const input = call.rawInput ?? null;
     const summary = target ?? str(call.title) ?? "";
     this.#asks.set(requestId, { rpcId, allow, deny, toolName, summary });
+    this.#spans.permission(requestId, str(call.toolCallId) ?? "", toolName, now.ms);
     out.events.push({ PermissionRequest: { request_id: requestId, tool_use_id: str(call.toolCallId) ?? "", tool_name: toolName, input, summary } });
   }
 

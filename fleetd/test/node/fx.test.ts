@@ -9,6 +9,7 @@ import { AcpDriver, fenced, type AcpSpec } from "../../src/node/runner/host/acp.
 import { classify } from "../../src/node/runner/host/failure.ts";
 import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
 import { ACP_ENV, startSession, type Session } from "../../src/node/runner/host/session.ts";
+import { reviewUsage } from "../../src/hub/workspace_usage/read.ts";
 
 const FAKE = join(import.meta.dir, "fake-fx.ts");
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-fx-"));
@@ -248,4 +249,91 @@ test("the sign-in's pasted address goes back to fx's own callback, and its plan 
   const file = (claims: object) => JSON.stringify({ access_token: jwt(claims), refresh_token: "r", account_id: "acct-1", expires_at_ms: 1 });
   expect(fx.planOf(file({ "https://api.openai.com/auth": { chatgpt_plan_type: "plus" } }))).toBe("ChatGPT Plus");
   expect(fx.planOf(file({}))).toBe("ChatGPT");
+});
+
+test("fx ACP runs emit Spans with model, tokens, reported costUsd and MCP tool spans for Usage", async () => {
+  const run = await Run.fresh({ model: "gpt-6.2-sol" });
+  expect((await run.turn("r-fx-tokens", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect((await run.turn("r-fx-span", "mcp fleetd report")).outcome).toEqual({ Completed: { text: "allow_once" } });
+  const spans = of(run.events, "Spans").flatMap((e) => e.Spans);
+  const envelope = spans.find((s) => s.kind === "run" && s.runId === "r-fx-tokens");
+  expect(envelope).toBeDefined();
+  expect(envelope?.extra).toMatchObject({
+    model: "gpt-6.2-sol",
+    inputTokens: 7,
+    cacheReadTokens: 2,
+    cacheWriteTokens: 0,
+    runOutputTokens: 3,
+  });
+  expect(spans.some((s) => s.kind === "tool.mcp" && s.extra?.tool === "mcp__fleetd__report" && s.runId === "r-fx-span")).toBe(true);
+  await run.end();
+
+  // Direct AcpDriver check: cumulative usage_update cost produces per-run deltas, checks currency, and avoids double-counting on resume.
+  const baseSpec: AcpSpec = {
+    agent: "fx",
+    cwd: root,
+    addDirs: [],
+    mcpServers: [],
+    stateFile: join(root, "s"),
+    model: "gpt-6.2-sol",
+    effort: "high",
+    approval: false,
+    allow: [],
+    ask: [],
+    deny: [],
+  };
+  const driver = new AcpDriver(baseSpec, undefined, classify, () => {}, () => {}, "sess-fx");
+  const t = (ms: number) => ({ ms, at: new Date(ms).toISOString() });
+  driver.start();
+  driver.line(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { agentInfo: { version: "0.0.18" } } }), t(1000));
+  driver.line(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { sessionId: "s1", configOptions: [] } }), t(1100));
+  driver.send("r-cost-1", "review", "plain", t(1200));
+  driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "usage_update", cost: { amount: 0.0425, currency: "USD" } } } }), t(1500));
+  const out1 = driver.line(
+    JSON.stringify({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn", usage: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 400, cacheWriteTokens: 0 } } }),
+    t(2000),
+  )!;
+  const runSpan1 = of(out1.events, "Spans").flatMap((e) => e.Spans).find((s) => s.kind === "run");
+  expect(runSpan1?.extra).toMatchObject({ model: "gpt-6.2-sol", costUsd: 0.0425, inputTokens: 1000, runOutputTokens: 200 });
+
+  // Second turn in the same session: cumulative cost 0.0700 -> delta 0.0275, total in Usage Review = 0.07 (not 0.1125).
+  driver.send("r-cost-2", "follow up", "plain", t(2100));
+  driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "usage_update", cost: { amount: 0.07, currency: "USD" } } } }), t(2400));
+  const out2 = driver.line(
+    JSON.stringify({ jsonrpc: "2.0", id: 4, result: { stopReason: "end_turn", usage: { inputTokens: 500, outputTokens: 100, cacheReadTokens: 200, cacheWriteTokens: 0 } } }),
+    t(2600),
+  )!;
+  const runSpan2 = of(out2.events, "Spans").flatMap((e) => e.Spans).find((s) => s.kind === "run");
+  expect(runSpan2?.extra?.costUsd).toBe(0.0275);
+  const aggregated = reviewUsage([runSpan1!, runSpan2!].map((s) => ({ model: s.extra?.model ?? null, profile: null, ms: s.endMs - s.startMs, extra: JSON.stringify(s.extra) })));
+  expect(aggregated?.costUsd).toBe(0.07);
+
+  // Non-USD currency is ignored (never stored as USD).
+  driver.send("r-jpy", "follow up", "plain", t(2700));
+  driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "usage_update", cost: { amount: 500, currency: "JPY" } } } }), t(2800));
+  const outJpy = driver.line(
+    JSON.stringify({ jsonrpc: "2.0", id: 5, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 } } }),
+    t(2900),
+  )!;
+  expect(of(outJpy.events, "Spans").flatMap((e) => e.Spans).find((s) => s.kind === "run")?.extra?.costUsd).toBeUndefined();
+
+  // Resumed ACP session: first cumulative usage_update sets baseline without emitting cumulative cost; second turn emits delta.
+  const resumed = new AcpDriver(baseSpec, "s1", classify, () => {}, () => {}, "sess-fx-resumed");
+  resumed.start();
+  resumed.line(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { agentInfo: { version: "0.0.18" } } }), t(3000));
+  resumed.line(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { configOptions: [] } }), t(3100));
+  resumed.send("r-res-1", "nudge", "plain", t(3200));
+  resumed.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "usage_update", cost: { amount: 0.1, currency: "USD" } } } }), t(3300));
+  const outRes1 = resumed.line(
+    JSON.stringify({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 } } }),
+    t(3400),
+  )!;
+  expect(of(outRes1.events, "Spans").flatMap((e) => e.Spans).find((s) => s.kind === "run")?.extra?.costUsd).toBeUndefined();
+  resumed.send("r-res-2", "more", "plain", t(3500));
+  resumed.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "usage_update", cost: { amount: 0.14, currency: "USD" } } } }), t(3600));
+  const outRes2 = resumed.line(
+    JSON.stringify({ jsonrpc: "2.0", id: 4, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 } } }),
+    t(3700),
+  )!;
+  expect(of(outRes2.events, "Spans").flatMap((e) => e.Spans).find((s) => s.kind === "run")?.extra?.costUsd).toBe(0.04);
 });

@@ -8,13 +8,18 @@ import type {
   HubRole,
   KeyFallbackData,
   Person,
+  SpanExtra,
   WorkspaceUsageBot,
   WorkspaceUsageCounts,
   WorkspaceUsageDay,
   WorkspaceUsageKeyFallback,
   WorkspaceUsageMember,
   WorkspaceUsageOutput,
+  WorkspaceUsageReview,
+  WorkspaceUsageReviewLane,
 } from "../../shared/contracts.ts";
+import { shortName } from "../../shared/ai_models.ts";
+import { COMPANY_DISPLAY, type CouncilCompany, familyOf } from "../reviews/second.ts";
 import { isoMs } from "../store/time.ts";
 import { addDays, dateText, dayStart, localDate, type LocalDate } from "../metrics/zone.ts";
 const DAY_MS = 86_400_000;
@@ -144,6 +149,17 @@ export type Rows = {
    * newest first, at most KEY_FALLBACKS: when, the bot (machine and project), and the event's KeyFallbackData as JSON.
    * Absent from an older reader: none shown. */
   keyFallbacks?: { at: number; m: string | null; p: string | null; data: string }[];
+  /** Review runs (`time_spans` with `role = 'reviewer'` and `kind = 1`) in the period, for Usage › Review per-lane cost.
+   * Absent from an older reader: no Review section shown. */
+  reviewSpans?: ReviewSpanRow[];
+};
+
+/** One review run span read from `time_spans` (joined to `profiles` for legacy rows without `extra.model`). */
+export type ReviewSpanRow = {
+  model: string | null;
+  profile: string | null;
+  ms: number;
+  extra: string | null;
 };
 
 /** The most moves to the workspace's key Usage lists, and over how many days. */
@@ -153,7 +169,7 @@ export const KEY_FALLBACK_DAYS = 30;
 export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
   const frame = period(i);
   const { since, prevSince, until } = frame;
-  const [facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks] = await Promise.all([
+  const [facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans] = await Promise.all([
     q<Rows["facts"][number]>(
       `SELECT f.kind, f.machine_id AS m, f.project_id AS p, COALESCE(f.person_id, o.person_id) AS who, f.at_ms >= ?1 AS cur, COUNT(*) AS n
        FROM usage_facts f
@@ -199,8 +215,15 @@ export async function read(q: Read, i: Inputs): Promise<WorkspaceUsageOutput> {
        WHERE type = 'usage.key_fallback' AND created_ms >= ?1 AND created_ms <= ?2 ORDER BY seq DESC LIMIT ${KEY_FALLBACKS}`,
       [until - KEY_FALLBACK_DAYS * DAY_MS, until],
     ),
+    q<ReviewSpanRow>(
+      `SELECT COALESCE(json_extract(s.extra, '$.model'), p.model) AS model, s.profile,
+              MAX(0, COALESCE(s.end_ms, s.start_ms) - s.start_ms) AS ms, s.extra
+       FROM time_spans s LEFT JOIN profiles p ON p.name = s.profile
+       WHERE s.start_ms >= ?1 AND s.start_ms < ?2 AND s.role = 'reviewer' AND s.kind = 1`,
+      [since, until],
+    ),
   ]);
-  return assemble({ facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks }, i, frame);
+  return assemble({ facts, perDay, merges, fleetMs, botMs, personMs, now, keyFallbacks, reviewSpans }, i, frame);
 }
 
 /** The page's answer from the rows: the same figures wherever the rows came from. */
@@ -295,6 +318,7 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame): WorkspaceUsageOut
     .sort((a, b) => b.counts.agentMs - a.counts.agentMs || b.counts.orders - a.counts.orders || a.name.localeCompare(b.name));
 
   const fallbacks = keyFallbackLines(rows.keyFallbacks ?? [], i.people);
+  const review = reviewUsage(rows.reviewSpans ?? []);
   return {
     bots: usage,
     days,
@@ -302,10 +326,130 @@ export function assemble(rows: Rows, i: Inputs, frame: Frame): WorkspaceUsageOut
     members,
     now: now[0] ?? { queued: 0, running: 0, waiting: 0 },
     previous: whole.done("previous"),
+    ...(review !== undefined ? { review } : {}),
     since: isoMs(since),
     total,
     unattributed,
     until: isoMs(until),
+  };
+}
+
+/** Per-million-token USD pricing fallback `[uncachedInput, cacheWrite, cacheRead, output]` when a runner reports no
+ * API cost directly (e.g. ACP runners). */
+type TokenRates = readonly [number, number, number, number];
+
+function ratesFor(model: string): TokenRates {
+  const m = model.toLowerCase();
+  if (m.includes("haiku")) return [1, 1.25, 0.1, 5];
+  if (m.includes("fable") || m.includes("sonnet")) return [3, 3.75, 0.3, 15];
+  if (m.includes("claude")) return [4, 5, 0.4, 20];
+  if (m.includes("flash")) return [0.3, 0.3, 0.03, 2.5];
+  if (m.includes("neon") || m.includes("pro")) return [2.5, 2.5, 0.25, 15];
+  if (m.includes("gemini") || m.startsWith("antigravity/")) return [1.25, 1.25, 0.125, 10];
+  if (m.includes("luna") || m.includes("mini") || m.includes("nano")) return [0.4, 0.4, 0.04, 1.6];
+  if (m.startsWith("gpt-") || m.startsWith("openai/")) return [2.5, 2.5, 0.25, 15];
+  return [4, 5, 0.4, 20];
+}
+
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+const roundUsd = (v: number): number => Math.round(v * 1e6) / 1e6;
+
+/**
+ * Estimates a review run's USD cost from token counts when the runner did not report `costUsd`.
+ * OpenAI's Responses API reports `inputTokens` inclusive of cached tokens, whereas Claude and Antigravity report
+ * uncached `inputTokens` separately from `cacheReadTokens`/`cacheWriteTokens`.
+ */
+export function estimateReviewCostUsd(
+  model: string,
+  tokens: { inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; outputTokens: number },
+): { costUsd: number; totalInputTokens: number } {
+  const [inRate, writeRate, readRate, outRate] = ratesFor(model);
+  const company = familyOf(model);
+  const cached = tokens.cacheReadTokens + tokens.cacheWriteTokens;
+  const uncached = company === "openai" ? Math.max(0, tokens.inputTokens - cached) : tokens.inputTokens;
+  const totalInputTokens = company === "openai" ? Math.max(tokens.inputTokens, cached) : tokens.inputTokens + cached;
+  const cost =
+    (uncached * inRate + tokens.cacheWriteTokens * writeRate + tokens.cacheReadTokens * readRate + tokens.outputTokens * outRate) /
+    1_000_000;
+  return { costUsd: roundUsd(cost), totalInputTokens };
+}
+
+/** Aggregates review run spans per `(company, model)` lane for Settings › Workspace › Usage › Review. */
+export function reviewUsage(rows: readonly ReviewSpanRow[]): WorkspaceUsageReview | undefined {
+  if (rows.length === 0) return undefined;
+  type Acc = {
+    company: CouncilCompany;
+    model: string;
+    runs: number;
+    agentMs: number;
+    inputTokens: number;
+    outputTokens: number;
+    costUsd: number;
+    estimated: boolean;
+  };
+  const byLane = new Map<string, Acc>();
+  for (const r of rows) {
+    let extra: SpanExtra = {};
+    if (r.extra) {
+      try {
+        extra = (JSON.parse(r.extra) as SpanExtra | null) ?? {};
+      } catch {
+        extra = {};
+      }
+    }
+    const model =
+      (typeof extra.model === "string" && extra.model.trim() ? extra.model.trim() : undefined) ??
+      (r.model && r.model.trim() ? r.model.trim() : undefined) ??
+      (r.profile && /^(claude-|gemini-|gpt-|antigravity\/|openai\/)/i.test(r.profile) ? r.profile : undefined) ??
+      "claude-opus-5-5";
+    const company = familyOf(model);
+    const key = `${company}\u0000${model}`;
+    let acc = byLane.get(key);
+    if (!acc) {
+      acc = { company, model, runs: 0, agentMs: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, estimated: false };
+      byLane.set(key, acc);
+    }
+    const tokens = {
+      inputTokens: num(extra.inputTokens),
+      cacheReadTokens: num(extra.cacheReadTokens),
+      cacheWriteTokens: num(extra.cacheWriteTokens),
+      outputTokens: num(extra.runOutputTokens ?? extra.outputTokens),
+    };
+    const est = estimateReviewCostUsd(model, tokens);
+    const reported = typeof extra.costUsd === "number" && Number.isFinite(extra.costUsd) && extra.costUsd >= 0 ? extra.costUsd : undefined;
+    acc.runs += 1;
+    acc.agentMs += Math.max(0, Math.round(r.ms));
+    acc.inputTokens += Math.round(est.totalInputTokens);
+    acc.outputTokens += Math.round(tokens.outputTokens);
+    if (reported !== undefined) {
+      acc.costUsd += reported;
+    } else {
+      acc.costUsd += est.costUsd;
+      if (est.costUsd > 0 || est.totalInputTokens + tokens.outputTokens > 0) acc.estimated = true;
+    }
+  }
+  const lanes: WorkspaceUsageReviewLane[] = [...byLane.values()]
+    .map((a) => ({
+      agentMs: a.agentMs,
+      company: a.company,
+      companyName: COMPANY_DISPLAY[a.company],
+      costUsd: roundUsd(a.costUsd),
+      ...(a.estimated ? { estimated: true } : {}),
+      inputTokens: a.inputTokens,
+      model: a.model,
+      modelName: shortName(a.model),
+      outputTokens: a.outputTokens,
+      runs: a.runs,
+    }))
+    .sort((a, b) => b.costUsd - a.costUsd || b.runs - a.runs || a.modelName.localeCompare(b.modelName));
+  if (lanes.length === 0) return undefined;
+  const totalEstimated = lanes.some((l) => l.estimated === true);
+  return {
+    agentMs: lanes.reduce((s, l) => s + l.agentMs, 0),
+    costUsd: roundUsd(lanes.reduce((s, l) => s + l.costUsd, 0)),
+    ...(totalEstimated ? { estimated: true } : {}),
+    lanes,
+    runs: lanes.reduce((s, l) => s + l.runs, 0),
   };
 }
 
