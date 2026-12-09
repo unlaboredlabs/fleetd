@@ -31,6 +31,8 @@ const { fake } = vi.hoisted(() => ({
     readGate: null as Promise<void> | null,
     /** Holds a download until it resolves, then the updater says it's downloaded. */
     downloadGate: null as Promise<void> | null,
+    /** How many downloads from now fail. */
+    failDownloads: 0,
   },
 }));
 
@@ -68,11 +70,13 @@ vi.mock("electron-updater", async () => {
       if (this.downloading !== null) return this.downloading;
       const version = this.available;
       if (version !== null) this.downloads.push(version);
-      if (fake.downloadGate === null) return Promise.resolve([]);
-      return (this.downloading = fake.downloadGate.then(() => {
-        this.downloading = null;
-        this.emit("update-downloaded", { version });
-        return [];
+      const fails = fake.failDownloads > 0;
+      if (fails) fake.failDownloads--;
+      const gate = fake.downloadGate;
+      const download = fails ? Promise.reject(new Error("net::ERR_CONNECTION_RESET")) : (gate ?? Promise.resolve()).then(() => []);
+      return (this.downloading = download.finally(() => (this.downloading = null)).then((files) => {
+        if (gate !== null) this.emit("update-downloaded", { version });
+        return files;
       }));
     }
     constructor(readonly options: unknown) {
@@ -103,7 +107,7 @@ vi.mock("electron-updater", async () => {
   return { MacUpdater: FakeUpdater, AppImageUpdater: FakeUpdater, DebUpdater: FakeUpdater };
 });
 
-const { CHECK_EVERY_MS, updates } = await import("./updater");
+const { CHECK_EVERY_MS, LEAVE_RETRY_MS, updates } = await import("./updater");
 
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
@@ -123,6 +127,7 @@ describe("updates()", () => {
     fake.gate = null;
     fake.readGate = null;
     fake.downloadGate = null;
+    fake.failDownloads = 0;
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -249,8 +254,34 @@ describe("updates()", () => {
     await flush();
     // Forward, at once and not quiet, and never by the build before's feed.
     expect(fake.last?.downloads).toEqual(["0.9.232+20261209.bbbbbbb"]);
-    expect(fake.last?.feedUrl).toBeNull();
+    expect(fake.last?.feedUrl).not.toContain("/build-");
     expect(restarting).toHaveBeenCalledWith("0.9.232+20261209.bbbbbbb");
+    expect(fake.last?.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+  });
+
+  it("keeps trying to leave a failing build, waiting longer each time, until a download comes down", async () => {
+    vi.useFakeTimers();
+    fake.version = "0.9.231+20261209.e25a8d4";
+    fake.feed = fake.version;
+    writeFileSync(join(fake.data, "update-guard.json"), JSON.stringify({ version: "0.9.230+20261209.aaaaaaa", firstRunAt: Date.now() - 60_000, bad: 0, loading: false, skipped: [] }));
+    fake.downloadGate = Promise.resolve();
+    fake.failDownloads = 2;
+    const handle = updates(null, { now: () => Promise.resolve(false), restarting: vi.fn(), failed: () => false });
+    handle.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const gone = fake.on.get("render-process-gone");
+    gone?.({}, {}, { reason: "crashed" });
+    gone?.({}, {}, { reason: "crashed" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.last?.downloads).toEqual(["0.9.230+20261209.aaaaaaa"]);
+    await vi.advanceTimersByTimeAsync(LEAVE_RETRY_MS);
+    expect(fake.last?.downloads).toHaveLength(2);
+    // The second wait is twice the first.
+    await vi.advanceTimersByTimeAsync(LEAVE_RETRY_MS);
+    expect(fake.last?.downloads).toHaveLength(2);
+    expect(fake.last?.quitAndInstall).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(LEAVE_RETRY_MS);
+    expect(fake.last?.downloads).toHaveLength(3);
     expect(fake.last?.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
   });
 
