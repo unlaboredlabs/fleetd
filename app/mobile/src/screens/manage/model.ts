@@ -148,7 +148,7 @@ export interface ProfileLine {
 /** Each of the hub's profiles, checked for each its agents may run on. */
 export const profileLines = (view: ProfilesListOutput): ProfileLine[] => {
   const allowedNames = view.allowed ?? [];
-  return view.profiles.map((p) => ({ name: p.name, note: p.default ? `Always allowed.${p.note === "" ? "" : ` ${p.note}`}` : p.note, checked: p.default || allowedNames.includes(p.name), fixed: p.default }));
+  return view.profiles.map((p) => ({ name: p.name, note: p.default ? "Always allowed." : "", checked: p.default || allowedNames.includes(p.name), fixed: p.default }));
 };
 
 /** The value on its Agent Profiles row: the allowed ones by name, or how many. */
