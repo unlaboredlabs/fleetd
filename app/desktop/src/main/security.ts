@@ -88,9 +88,12 @@ export const appFile = async (url: string, rendererDir: string): Promise<Respons
   }
 };
 
-/** Run once the app is ready (sessions exist then). `rendererDir` holds the built index.html. */
-export const lockSession = (rendererDir: string): void => {
-  protocol.handle(APP_SCHEME, (request) => appFile(request.url, rendererDir));
+/**
+ * Run once the app is ready (sessions exist then). `rendererDir` holds the built index.html; `hot` (renderer-hot.ts)
+ * answers first when the app took a newer page, and its null leaves the request to the built-in one.
+ */
+export const lockSession = (rendererDir: string, hot?: { serve(url: string): Promise<Response | null> }): void => {
+  protocol.handle(APP_SCHEME, async (request) => (await hot?.serve(request.url)) ?? appFile(request.url, rendererDir));
   protocol.handle(ARTIFACT_SCHEME, (request) => artifactFrames.response(request.url));
   const ses = session.defaultSession;
   // No permission at all, the clipboard included: Electron asks for "clipboard-read" on writeText too, so writes go

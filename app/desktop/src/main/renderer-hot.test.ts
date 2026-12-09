@@ -1,0 +1,209 @@
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { pack, sha256, signManifest, type Manifest, type Payload } from "./renderer-bundle";
+import { quietNow, RendererHot, TRIAL_STABLE_MS } from "./renderer-hot";
+import { RendererStore, TRIAL_LAUNCHES, type Running } from "./renderer-store";
+
+const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const KEY = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const CERT = publicKey.export({ type: "spki", format: "pem" }).toString();
+const FEED = "https://feed.test";
+const CONTRACT = "c".repeat(64);
+const RUNNING: Running = { version: "0.9.232+20261209.2fe7855", contract: CONTRACT };
+
+/** A signed bundle of `version` whose page says `text`, as the release publishes it. */
+const bundle = (version: string, text: string, contract = CONTRACT) => {
+  const entries = [
+    ["index.html", Buffer.from(`<html>${text}</html>`)],
+    [`assets/index-${sha256(text).slice(0, 8)}.js`, Buffer.from(`render(${JSON.stringify(text)})`)],
+  ] as const;
+  const archive = pack(entries);
+  const payload: Payload = {
+    version,
+    contract,
+    file: `renderer-${version.replace(/\+.*/u, "")}-${sha256(archive).slice(0, 16)}.bin`,
+    sha256: sha256(archive),
+    size: archive.length,
+    files: Object.fromEntries(entries.map(([path, data]) => [path, sha256(data)])),
+  };
+  return { manifest: signManifest(payload, KEY), archive, payload, asset: entries[1][0] };
+};
+
+/** A feed serving `published`, and the app's hot updates over a fresh store; `timers` holds what `later` was asked. */
+const setup = (root = mkdtempSync(join(tmpdir(), "renderer-hot-"))) => {
+  const feed: { manifest: Manifest | null; archives: Map<string, Uint8Array>; rollout: unknown } = { manifest: null, archives: new Map(), rollout: null };
+  const publish = (b: ReturnType<typeof bundle>) => {
+    feed.manifest = b.manifest;
+    feed.archives.set(`${FEED}/${b.payload.file}`, b.archive);
+  };
+  const timers: Array<() => void> = [];
+  const logs: Array<string> = [];
+  const open = () => {
+    const store = new RendererStore(root, CERT);
+    const hot = new RendererHot(
+      {
+        store,
+        running: () => RUNNING,
+        feed: FEED,
+        json: (url) => Promise.resolve(url === `${FEED}/renderer.json` ? feed.manifest : url === `${FEED}/rollout.json` ? feed.rollout : null),
+        bytes: (url) => {
+          const data = feed.archives.get(url);
+          return data === undefined ? Promise.reject(new Error("404")) : Promise.resolve(data);
+        },
+        log: (what) => void logs.push(what),
+        later: (ms, run) => {
+          expect(ms).toBe(TRIAL_STABLE_MS);
+          timers.push(run);
+        },
+      },
+      store.launch(() => RUNNING),
+    );
+    return { store, hot };
+  };
+  return { root, feed, publish, timers, logs, open };
+};
+
+const text = async (response: Response | null) => (response === null ? null : await response.text());
+
+describe("renderer hot updates", () => {
+  it("take a newer signed page built beside the same main, and serve it to new pages", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const b = bundle("0.9.233+20261209.abcdef0", "new");
+    t.publish(b);
+    hot.pageStarted(1);
+    await hot.check();
+    expect(hot.version()).toBe(b.payload.version);
+    expect(await text(await hot.serve("app://fleetd/index.html#/chat"))).toBe("<html>new</html>");
+    // The window opened before still has its page: stale until a quiet moment reloads it.
+    expect(hot.stale(1)).toBe(true);
+    expect(hot.onBundle(1)).toBe(false);
+    hot.pageStarted(1);
+    expect(hot.stale(1)).toBe(false);
+    expect(hot.onBundle(1)).toBe(true);
+  });
+
+  it("refuse a page that is older, built for another main or preload, unsigned or pulled", async () => {
+    for (const [b, rollout] of [
+      [bundle("0.9.232+20261209.2fe7855", "same build"), null],
+      [bundle("0.9.233+20261209.abcdef0", "new main", "d".repeat(64)), null],
+      [bundle("0.9.233+20261209.abcdef0", "pulled"), { builds: [{ appVersion: "0.9.233+20261209.abcdef0", pulledAt: "2026-12-09T16:00:00Z" }] }],
+    ] as const) {
+      const t = setup();
+      const { hot } = t.open();
+      t.publish(b);
+      t.feed.rollout = rollout;
+      await hot.check();
+      expect(hot.version()).toBeNull();
+    }
+    const t = setup();
+    const { hot } = t.open();
+    const b = bundle("0.9.233+20261209.abcdef0", "forged");
+    t.publish(b);
+    t.feed.manifest = { ...b.manifest, signature: signManifest(b.payload, generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString()).signature };
+    await hot.check();
+    expect(hot.version()).toBeNull();
+    expect(readdirSync(t.root)).toEqual([]);
+  });
+
+  it("never serve a file changed on disk after it was checked", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const b = bundle("0.9.233+20261209.abcdef0", "new");
+    t.publish(b);
+    await hot.check();
+    const dir = readdirSync(t.root).find((name) => name !== "state.json") ?? "";
+    writeFileSync(join(t.root, dir, "files", b.asset), "steal()");
+    // Not served from the bundle: the built-in page's file answers (null), or none.
+    expect(await hot.serve(`app://fleetd/${b.asset}`)).toBeNull();
+  });
+
+  it("keep serving an open page's files after the next page arrives", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const first = bundle("0.9.233+20261209.abcdef0", "first");
+    t.publish(first);
+    await hot.check();
+    const second = bundle("0.9.234+20261209.1234567", "second");
+    t.publish(second);
+    await hot.check();
+    expect(hot.version()).toBe(second.payload.version);
+    expect(await text(await hot.serve(`app://fleetd/${first.asset}`))).toBe('render("first")');
+    expect(await text(await hot.serve("app://fleetd/index.html"))).toBe("<html>second</html>");
+  });
+
+  it("roll back to the built-in page when a window on the new page dies, and never take it again", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const b = bundle("0.9.233+20261209.abcdef0", "crashes");
+    t.publish(b);
+    await hot.check();
+    hot.pageStarted(7);
+    hot.pageFailed(7, "died (crashed)");
+    expect(hot.version()).toBeNull();
+    // The built-in page answers index.html again.
+    expect(await hot.serve("app://fleetd/index.html")).toBeNull();
+    await hot.check();
+    expect(hot.version()).toBeNull();
+    // Nor after a relaunch.
+    const again = t.open();
+    expect(again.hot.version()).toBeNull();
+    await again.hot.check();
+    expect(again.hot.version()).toBeNull();
+  });
+
+  it("roll back on an error card only while on trial; a page that came up and stayed up leaves it", async () => {
+    const t = setup();
+    const { hot, store } = t.open();
+    t.publish(bundle("0.9.233+20261209.abcdef0", "ok"));
+    await hot.check();
+    hot.pageStarted(1);
+    hot.pageReady(1);
+    expect(store.state.confirmed).toBe(false);
+    for (const run of t.timers) run();
+    expect(store.state.confirmed).toBe(true);
+    hot.pageError(1);
+    expect(hot.version()).toBe("0.9.233+20261209.abcdef0");
+
+    const u = setup();
+    const trial = u.open();
+    u.publish(bundle("0.9.233+20261209.abcdef0", "throws"));
+    await trial.hot.check();
+    trial.hot.pageStarted(1);
+    trial.hot.pageError(1);
+    expect(trial.hot.version()).toBeNull();
+  });
+
+  it("give a page that never comes up TRIAL_LAUNCHES launches, then drop it", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    t.publish(bundle("0.9.233+20261209.abcdef0", "blank"));
+    await hot.check();
+    for (let launch = 2; launch <= TRIAL_LAUNCHES; launch++) expect(t.open().hot.version()).toBe("0.9.233+20261209.abcdef0");
+    expect(t.open().hot.version()).toBeNull();
+  });
+
+  it("go back to the built-in page when the rollout pulls the page's build", async () => {
+    const t = setup();
+    const { hot } = t.open();
+    const b = bundle("0.9.233+20261209.abcdef0", "new");
+    t.publish(b);
+    await hot.check();
+    t.feed.rollout = { builds: [{ appVersion: b.payload.version, pulledAt: "2026-12-09T16:30:00Z" }] };
+    await hot.check();
+    expect(hot.version()).toBeNull();
+  });
+});
+
+describe("a quiet moment", () => {
+  it("is at once for a window nobody sees, and for one on screen only while fleetd is in the background and nobody types", () => {
+    expect(quietNow({ visible: false, minimized: false }, true, 0)).toBe(true);
+    expect(quietNow({ visible: true, minimized: true }, true, 0)).toBe(true);
+    expect(quietNow({ visible: true, minimized: false }, true, 600)).toBe(false);
+    expect(quietNow({ visible: true, minimized: false }, false, 30)).toBe(false);
+    expect(quietNow({ visible: true, minimized: false }, false, 120)).toBe(true);
+  });
+});

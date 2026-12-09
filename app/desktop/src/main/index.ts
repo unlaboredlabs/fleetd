@@ -42,6 +42,7 @@ import { FAILURES_IN_A_ROW, guardWindow } from "./recovery";
 import { revealWhenReady } from "./reveal";
 import { harden, isOwnPage, lockSession, pageUrl } from "./security";
 import { updates } from "./updater";
+import { rendererHot } from "./renderer-hot-app";
 import { SessionWindows } from "./sessionWindow";
 import { restorePlacement, trackPlacement } from "./windowState";
 import { TRAFFIC_LIGHTS } from "../shared/frame";
@@ -265,7 +266,9 @@ const createWindow = (mode: HubsMode): BrowserWindow => {
 
 void app.whenReady().then(() => {
   if (!primary) return;
-  lockSession(join(import.meta.dirname, "../renderer"));
+  // A newer page the app took on its own (renderer-hot.ts), served before the built-in one; none in dev and test builds.
+  const hot = rendererHot(appLog);
+  lockSession(join(import.meta.dirname, "../renderer"), hot?.hot);
   // Every window has spellcheck off; this keeps the session from setting up (and fetching) dictionaries anyway.
   session.defaultSession.setSpellCheckerEnabled(false);
   let mode: HubsMode;
@@ -416,7 +419,7 @@ void app.whenReady().then(() => {
     },
     marker: join(app.getPath("userData"), "menu-bar-login"),
   });
-  macSetup.current = registerIpc(hub, { opener, notifier: new Notifier(opener), log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar, reportProblem: help.reportProblem }, pairing, cloud);
+  macSetup.current = registerIpc(hub, { opener, notifier: new Notifier(opener), log: appLog, updates: updater, presence, sessionWindows, macSetupWindow, menuBar, reportProblem: help.reportProblem, ...(hot === null ? {} : { renderer: hot.hot }) }, pairing, cloud);
   if (process.platform === "darwin" || (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC"] !== undefined)) menuBar.start();
   // QA opens the popover at once, under a fixture only: it has no menu bar to click.
   if (mode.kind === "fixture" && process.env["FLEETD_FIXTURE_MAC_OPEN"] === "1") void menuBar.look().then(() => menuBar.show({ pinned: true }));
@@ -433,6 +436,7 @@ void app.whenReady().then(() => {
     hub.windowsShown(true);
     hub.windowFocused();
     updater.focused();
+    hot?.focused();
   });
   const stopOnline = watchWake(powerMonitor, () => net.isOnline(), () => hub.systemResumed(), () => hub.linkInDoubt());
   const stopPresence = startPresence({
@@ -476,6 +480,7 @@ void app.whenReady().then(() => {
   void readAgentsMac().then(openApp);
   hub.start();
   updater.start();
+  hot?.start();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().every((w) => w.isDestroyed() || !w.isVisible())) void readAgentsMac().then(openApp);
   });

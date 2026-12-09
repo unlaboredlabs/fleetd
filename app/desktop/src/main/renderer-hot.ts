@@ -1,0 +1,197 @@
+// Renderer hot updates: a page-only change reaches a running app without a full update. Each release build publishes
+// its page alone beside the update feed (renderer.json, signed, and the archive it names; build-release.yml's
+// desktop-renderer jobs). On each update check the app reads it, and a bundle that is newer than the app, built beside
+// the same main and preload (contractOf) and not pulled from the rollout is downloaded, checked against its signature
+// and unpacked (renderer-store.ts). From then on app://fleetd/ serves it: new windows and reloads load it, and a
+// window already open keeps working, since its page's files stay served (every bundle of this run, then the built-in
+// page's; the build names its files by their hashes). Open windows switch at a quiet moment (quietNow).
+//
+// A new bundle is on trial until a window's page finishes loading and stays up TRIAL_STABLE_MS. A
+// window running it whose page dies or doesn't load, or (on trial) whose page logs an error, sends every window back
+// to the built-in page, and the bundle is never applied here again; so does a bundle that went TRIAL_LAUNCHES
+// launches without coming up. The rollout's pull (rollout.json) sends the windows back too.
+import { assetType, APP_ORIGIN, originOf } from "./origin";
+import { pulled } from "./update-stage";
+import { refusal, type Bundle, type RendererStore, type Running } from "./renderer-store";
+import { parsePayload, type Payload } from "./renderer-bundle";
+
+/** A page that finished loading and stayed up this long ends its bundle's trial. */
+export const TRIAL_STABLE_MS = 60_000;
+/** No fleetd window focused and nobody at the computer this long: a quiet moment to reload a window. */
+export const QUIET_IDLE_S = 120;
+
+export interface HotDeps {
+  readonly store: RendererStore;
+  /** The running app's version and contract; read only when a bundle could apply (the contract hashes main's files). */
+  readonly running: () => Running;
+  /** The directory renderer.json and rollout.json are read from (update-feed.ts). */
+  readonly feed: string;
+  /** A JSON file, or null when it can't be read. Never rejects. */
+  readonly json: (url: string) => Promise<unknown>;
+  /** A file's bytes. Rejects when it can't be read. */
+  readonly bytes: (url: string) => Promise<Uint8Array>;
+  readonly log: (what: string, error?: unknown) => void;
+  readonly later: (ms: number, run: () => void) => void;
+}
+
+/** What a window shows now: whether it can be reloaded under the person. */
+export interface WindowNow {
+  readonly visible: boolean;
+  readonly minimized: boolean;
+}
+
+/**
+ * Whether a window can reload onto the new page now: one nobody sees (hidden, minimized, or a closed window's) at once;
+ * one on screen only while no fleetd window has focus and nobody used the computer for QUIET_IDLE_S.
+ */
+export const quietNow = (win: WindowNow, anyFocused: boolean, idleSeconds: number): boolean =>
+  !win.visible || win.minimized || (!anyFocused && idleSeconds >= QUIET_IDLE_S);
+
+/** The path under out/renderer an app://fleetd/ URL names ("" is index.html), or null for another origin or a bad path. */
+export const pathOf = (url: string): string | null => {
+  if (originOf(url) !== APP_ORIGIN) return null;
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return null;
+  }
+  const path = pathname.replace(/^\/+/u, "");
+  return path === "" ? "index.html" : path;
+};
+
+export class RendererHot {
+  readonly #deps: HotDeps;
+  #active: Bundle | null;
+  /** Every bundle loaded this run, newest first: an open page's files are served from them. */
+  #kept: Array<Bundle>;
+  /** Each page's bundle version (null for the built-in page), by its webContents id. */
+  readonly #pages = new Map<number, string | null>();
+  #checking: Promise<void> | null = null;
+  #switched = new Set<() => void>();
+
+  constructor(deps: HotDeps, launched: Bundle | null) {
+    this.#deps = deps;
+    this.#active = launched;
+    this.#kept = launched === null ? [] : [launched];
+  }
+
+  /** The version of the page new windows load, or null for the built-in page. */
+  version(): string | null {
+    return this.#active?.payload.version ?? null;
+  }
+
+  /** Called when the page new windows load changes: open windows go stale (`stale`). */
+  onSwitch(listener: () => void): void {
+    this.#switched.add(listener);
+  }
+
+  #switch(to: Bundle | null): void {
+    this.#active = to;
+    if (to !== null && !this.#kept.includes(to)) this.#kept.unshift(to);
+    for (const listener of this.#switched) listener();
+  }
+
+  /**
+   * The response for an app://fleetd/ request, or null for the built-in page's. An HTML page comes from the active
+   * bundle only; any other file from the active one, else the newest of this run's bundles that has it.
+   */
+  async serve(url: string): Promise<Response | null> {
+    const path = pathOf(url);
+    if (path === null) return null;
+    const html = path.endsWith(".html");
+    const from = html ? (this.#active === null ? [] : [this.#active]) : this.#active === null ? this.#kept : [this.#active, ...this.#kept];
+    for (const bundle of from) {
+      const data = await bundle.read(path);
+      if (data !== null) return new Response(new Uint8Array(data), { headers: { "content-type": assetType(path) ?? "application/octet-stream" } });
+    }
+    return null;
+  }
+
+  /** Reads the feed and takes a bundle that applies; at most one at a time. Never rejects. */
+  check(): Promise<void> {
+    this.#checking ??= this.#check()
+      .catch((error: unknown) => this.#deps.log("Checking for a new window page failed", error))
+      .finally(() => {
+        this.#checking = null;
+      });
+    return this.#checking;
+  }
+
+  async #check(): Promise<void> {
+    const { feed, json, store } = this.#deps;
+    const [manifest, rollout] = await Promise.all([json(`${feed}/renderer.json`), json(`${feed}/rollout.json`)]);
+    const active = this.#active;
+    // The rollout pulled the build whose page the windows load: back to the built-in page.
+    if (active !== null && rollout !== null && pulled(rollout, active.payload.version)) {
+      this.#deps.log(`The window page ${active.payload.version} was pulled from the rollout; back to the app's own`);
+      store.deactivate();
+      this.#switch(null);
+    }
+    // Unsigned fields first, only to skip a download: install checks the signature before anything is written.
+    const candidate = typeof manifest === "object" && manifest !== null ? parsePayload(String((manifest as { payload?: unknown }).payload)) : null;
+    if (candidate === null || candidate.version === this.#active?.payload.version) return;
+    const why = refusal(candidate, this.#deps.running(), store.state, rollout !== null && pulled(rollout, candidate.version));
+    if (why !== null) return;
+    await this.#take(manifest, candidate);
+  }
+
+  async #take(manifest: unknown, candidate: Payload): Promise<void> {
+    const archive = await this.#deps.bytes(`${this.#deps.feed}/${candidate.file}`);
+    const bundle = this.#deps.store.install(manifest, archive);
+    if (bundle instanceof Error) {
+      this.#deps.log(`The window page ${candidate.version} wasn't taken`, bundle);
+      return;
+    }
+    this.#deps.log(`The window page ${bundle.payload.version} is in; windows switch to it at a quiet moment`);
+    this.#switch(bundle);
+  }
+
+  /** A window's page started loading: it loads the active bundle. */
+  pageStarted(id: number): void {
+    this.#pages.set(id, this.version());
+  }
+
+  pageGone(id: number): void {
+    this.#pages.delete(id);
+  }
+
+  /** Whether the window's page came from a bundle this app took (not the built-in page). */
+  onBundle(id: number): boolean {
+    return (this.#pages.get(id) ?? null) !== null;
+  }
+
+  /** Whether the window's page isn't the one new windows load. */
+  stale(id: number): boolean {
+    return this.#pages.has(id) && this.#pages.get(id) !== this.version();
+  }
+
+  /** The page in a window died or didn't load: its bundle, if it is the active one, failed. */
+  pageFailed(id: number, what: string): void {
+    this.#fail(id, what, false);
+  }
+
+  /** The page logged an error (an error card): its bundle fails only while on trial. */
+  pageError(id: number): void {
+    this.#fail(id, "logged an error", true);
+  }
+
+  #fail(id: number, what: string, onlyOnTrial: boolean): void {
+    const version = this.#pages.get(id) ?? null;
+    if (version === null || version !== this.version()) return;
+    const { store } = this.#deps;
+    if (onlyOnTrial && store.state.confirmed) return;
+    this.#deps.log(`The window page ${version} ${what}; back to the app's own page, and ${version} won't be taken again`);
+    store.fail(version);
+    this.#switch(null);
+  }
+
+  /** The page finished loading: once it stays up TRIAL_STABLE_MS, its bundle is out of its trial. */
+  pageReady(id: number): void {
+    const version = this.#pages.get(id) ?? null;
+    if (version === null || version !== this.version() || this.#deps.store.state.confirmed) return;
+    this.#deps.later(TRIAL_STABLE_MS, () => {
+      if (this.#pages.get(id) === version && this.version() === version) this.#deps.store.confirm(version);
+    });
+  }
+}
