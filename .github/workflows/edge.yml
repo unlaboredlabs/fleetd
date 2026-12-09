@@ -1,10 +1,14 @@
 # Every commit on main whose CI passed updates the rolling `edge` prerelease (and `nightly`, its copy for builds from
 # before the rename, D203): edge, and the hubs that update from it, only ever take a green main commit, never one whose
-# CI failed or is still running. A build takes longer than merges come, so a newer green commit never cancels a running
-# edge build: it waits, and a still newer one replaces it while it waits, so the newest builds next and the ones between
-# are skipped. A CI pass for a commit edge already holds, or an older one (a second pass, a re-run), stops at its plan
-# in seconds rather than holding the one build slot for a whole build (build-release.yml). One that arrives while a
-# newer commit waits still replaces it, and that commit then builds with the next merge.
+# CI failed or is still running. The build starts at the push, beside CI, and its publishing jobs wait for CI's run on
+# the commit to pass (build-release.yml's ci job): a build takes longer than CI, so that wait costs nothing, where
+# starting after CI put CI's 5 minutes before every build. A failed CI publishes nothing; CI re-run on that commit
+# and passing then builds it again (the workflow_run trigger, which takes only re-runs: a first pass's commit is
+# already building from its push).
+# A build takes longer than merges come, so a newer push never cancels a running edge build: it waits, and a still
+# newer one replaces it while it waits, so the newest builds next and the ones between are skipped. A run for a commit
+# edge already holds, or an older one, stops at its plan in seconds rather than holding the one build slot for a whole
+# build (build-release.yml).
 # The app change check compares with what the release carries, so nothing a skipped run would have shipped is lost.
 # Pull requests that change the release pipeline itself get a dry run on Linux (CLI and the app's Linux packages),
 # publishing nothing. The mac app job runs only for a main push that changed the app, a tag, or a manual dispatch
@@ -12,6 +16,8 @@
 name: Edge
 
 on:
+  push:
+    branches: [main]
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -38,18 +44,23 @@ concurrency:
 
 jobs:
   edge:
-    # CI's run on a push to main, and only once it passed.
+    # A push to main, or CI passing on a re-run of a main push's run (its first pass's commit built from the push).
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.run_attempt > 1)
     uses: ./.github/workflows/build-release.yml
     with:
       channel: edge
       # Only main publishes. A dispatch from a branch is a dry run that also builds, signs and notarizes the mac app.
       publish: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
       force-app: ${{ inputs.force-app == true }}
-      # The commit CI passed on, not main's newest.
+      # The commit CI passed on, not main's newest; a push's own.
       sha: ${{ github.event.workflow_run.head_sha || '' }}
+      # A push's build publishes once CI passed on it; a re-run's CI already has.
+      wait-for-ci: ${{ github.event_name == 'push' }}
     permissions:
       contents: write
+      # The ci job reads CI's run on the commit.
+      actions: read
     secrets: inherit
