@@ -1,0 +1,197 @@
+/* A PR's review as one verdict: the line, its models, the stopped review's choices, then its findings by what happens to them. */
+.council {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.lanes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.lane {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+.laneMark {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.5;
+}
+.lane[data-verdict="approved"] .laneMark {
+  color: var(--success);
+}
+.lane[data-verdict="blocked"] .laneMark {
+  color: var(--danger);
+}
+.laneWait {
+  width: 6px;
+  height: 6px;
+  margin: 0 3px;
+  border-radius: 50%;
+  border: 1px solid var(--faint);
+}
+.ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+}
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.groupHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+}
+.groupHead h4 {
+  margin: 0;
+}
+.findings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--hairline);
+}
+.finding {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--hairline);
+  min-width: 0;
+}
+.fixed .body > :first-child {
+  color: var(--quiet);
+}
+.mark {
+  flex: none;
+  width: 16px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.mark svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.25;
+}
+.mark[data-bucket="must"]:not([data-state="fixed"])::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+.mark[data-state="fixed"] {
+  color: var(--success);
+}
+.mark[data-bucket="followup"] {
+  color: var(--quiet);
+}
+.mark[data-bucket="note"]::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+/* One line under the claim, a dot between each part; in a narrow pane the parts wrap whole, never mid-word. Every
+   part has its dot before it, and the line's left edge clips the one that starts each row, so no row opens with one. */
+.meta {
+  margin-left: -13px;
+  clip-path: inset(-2px -2px -2px 13px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0;
+  row-gap: 2px;
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  color: var(--quiet);
+  min-width: 0;
+}
+.metaPart {
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.metaPart::before {
+  content: "·";
+  display: inline-block;
+  width: 13px;
+  text-align: center;
+  color: var(--faint);
+}
+.path {
+  font-family: var(--font-mono);
+  font-size: 0.95em;
+  border-radius: 2px;
+}
+.path:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.repeat {
+  color: var(--warning);
+}
+.task {
+  color: var(--text);
+}
+.link {
+  all: unset;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  cursor: pointer;
+  color: var(--link);
+  border-radius: 2px;
+}
+.link:hover {
+  text-decoration: underline;
+}
+.link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.linkIcon {
+  width: 11px;
+  height: 11px;
+  align-self: center;
+}
+.crashed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
