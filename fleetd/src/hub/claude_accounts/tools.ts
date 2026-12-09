@@ -40,7 +40,7 @@ const SIGN_IN_AGAIN = "Press Sign in with Claude again.";
 function signinMachine(hub: Hub, held: ClaudeSealedOn[], asked: unknown): string {
   const machines = store(hub).machinesList().filter((x) => x.agentsMac !== true);
   const tooOld = (m: string) =>
-    new ToolError("invalid", `fleetd on ${m} is too old to sign in with Claude.`, `Update fleetd on ${m}, or paste a token from \`claude setup-token\` instead.`);
+    new ToolError("invalid", `fleetd on ${m} is too old to sign in with Claude.`, `Update fleetd on ${m}, or paste a token instead (Claude's menu in Settings › AI).`);
   if (asked !== undefined) {
     const m = typeof asked === "string" ? machines.find((x) => x.machineId === asked)?.machineId : undefined;
     if (m === undefined) throw new ToolError("invalid", `${String(asked)} isn't a machine agents run on in this workspace.`);
@@ -225,7 +225,7 @@ export function register(tools: Registry): void {
       const p = me(hub, caller);
       const subscription = s.subscription(p.personId);
       if (!subscription) {
-        throw new ToolError("not_found", "You have no subscription connected.", "Paste the token `claude setup-token` prints, then test it.");
+        throw new ToolError("not_found", "You have no subscription connected.", "Sign in with Claude in Settings › AI, then test it.");
       }
       [account, held] = [{ kind: "person", personId: p.personId }, subscription.sealedOn];
     } else {
@@ -239,7 +239,7 @@ export function register(tools: Registry): void {
             next:
               account.kind === "hub"
                 ? "Check the key and endpoint, then save them again."
-                : "Run `claude setup-token` again and paste the new token.",
+                : "Sign in with Claude again in Settings › AI, or paste a new token from its menu.",
           }
         : {}),
     };

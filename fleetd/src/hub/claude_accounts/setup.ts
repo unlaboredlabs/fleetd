@@ -34,7 +34,7 @@ type Way = { account: ClaudeAccount; held?: string[]; barred?: string };
 export type SetupWords = {
   /** The account some work needs: "The workspace's API key". */
   account: (a: ClaudeAccount) => string;
-  /** How it is set up: "Connect the subscription in Settings › AI". */
+  /** How it is set up: "Sign in with Claude in Settings › AI". */
   connect: (a: ClaudeAccount) => string;
   /** A person's order with no way to run. */
   refusal: string;
@@ -47,9 +47,9 @@ export type SetupWords = {
 export const CLAUDE_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's API key" : "The Claude subscription this runs on"),
   connect: (a) =>
-    a.kind === "hub" ? "Save the workspace's API key in Settings › AI" : "Connect the subscription in Settings › AI",
+    a.kind === "hub" ? "Save the workspace's API key in Settings › AI" : "Sign in with Claude in Settings › AI",
   refusal: CONNECT_REFUSAL,
-  subscribe: "connect your subscription in Settings › AI (paste the token `claude setup-token` prints)",
+  subscribe: "sign in with Claude in Settings › AI (or paste a token from its menu)",
   place: "Settings › AI",
 };
 

@@ -91,9 +91,16 @@ if members may use it. Both are connected in **Settings › AI**.
 
 ### Connect your subscription {#subscription}
 
-1. On any computer signed in to Claude, run `claude setup-token`.
-2. Open **Settings › AI** and use **Connect** on the Claude row.
-3. Paste the token and click **Connect**.
+1. Open **Settings › AI** and use **Sign in with Claude** on the Claude row (under **Connect** when you may also add
+   the workspace's key).
+2. Open the page it shows, sign in with the Claude account you want your work to use, and paste the code that page
+   shows back into the row.
+
+One of the workspace's machines makes the sign-in, and fleetd brings it to every machine that runs your agents. To
+sign in with another account, use **Sign in again** in the row's **⋯** menu.
+
+If a machine's fleetd is too old to sign in this way, use **Paste a token** instead (in **Connect**, or the **⋯** menu
+once connected): run `claude setup-token` on any computer signed in to Claude and paste the token it prints.
 
 ### The workspace's API key {#workspace-key}
 

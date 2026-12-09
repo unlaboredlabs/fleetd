@@ -108,7 +108,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   page("accounts", ["accounts", "connect", "sign in", "connections"]),
   page("ai", [
     "ai", "providers", "models", "model", "claude", "anthropic", "google", "antigravity", "gemini", "openai", "chatgpt", "gpt", "fx",
-    "plan", "subscription", "sign in", "sign in with google", "sign in with chatgpt", "setup-token", "token", "api key", "workspace key",
+    "plan", "subscription", "sign in", "sign in with claude", "sign in with google", "sign in with chatgpt", "setup-token", "token", "api key", "workspace key",
     "GEMINI_API_KEY", "OPENAI_API_KEY", "endpoint", "members may use", "members can use", "test", "connect",
   ]),
   { key: "github", label: "GitHub", tab: "accounts", keywords: ["github", "git", "pull request", "pr", "account", "sign in", "connect"] },
