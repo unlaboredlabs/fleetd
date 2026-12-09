@@ -165,6 +165,8 @@ const McpValueRequest = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("secret"), name: McpValueName, value: z.string().min(1).max(ENV_VALUE_MAX_BYTES) }),
   /** The secret saved under this name, as it is. */
   z.strictObject({ kind: z.literal("keep"), name: McpValueName }),
+  /** A value pasted in the form: main seals it to the hub's own key, and the hub keeps it in the team vault. */
+  z.strictObject({ kind: z.literal("paste"), name: McpValueName, value: z.string().min(1).max(8192), prefix: z.string().max(64).optional() }),
   /** A vault item's value, which the hub seals to the machines itself: the app never holds it. */
   z.strictObject({
     kind: z.literal("vault"),

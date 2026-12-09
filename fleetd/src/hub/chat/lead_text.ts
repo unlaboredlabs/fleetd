@@ -40,7 +40,38 @@ export function forLead(
   if (message.author === "agent") return set.render("chat.agent", { agent: oneLine(message.by ?? "unnamed"), text: quoted(text), files });
   // `about` is empty: a lead started before the tagged chat went still has the text with `{{about}}` pinned, and a
   // custom one may keep it.
-  return set.render("chat.human", { writer: via ?? name, about: "", when, id: message.messageId, text, files });
+  const note = mentionFooter(message, name);
+  return set.render("chat.human", { writer: via ?? name, about: "", when, id: message.messageId, text, files: note === undefined ? files : `${files}\n\n${note}` });
+}
+
+const joinNames = (names: readonly string[]): string =>
+  names.length <= 1 ? (names[0] ?? "") : names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+/** Context appended to a human message when it came via `@mention` from another bot, or when it `@mentioned` others. */
+export function mentionFooter(message: ChatMessage, writer: string): string | undefined {
+  if (message.mentionFrom !== undefined) {
+    const from = oneLine(message.mentionFrom.title);
+    return `(${writer} mentioned this bot from ${from}'s chat. This is ${writer}'s own word — answer in your reply as usual; your reply will show in both chats, so don't also send it with project_message.)`;
+  }
+  const list = message.mentions;
+  if (!list || list.length === 0) return undefined;
+  const bots = list.filter((m) => m.kind === "bot").map((m) => oneLine(m.title));
+  const people = list.filter((m) => m.kind === "person").map((m) => oneLine(m.name));
+  if (bots.length > 0 && people.length > 0) {
+    const leads = bots.length === 1 ? "its lead" : "their leads";
+    const replies = bots.length === 1 ? "its reply" : "their replies";
+    return `(${writer} also mentioned ${joinNames(bots)} directly (delivered to ${leads} as ${writer}'s own word; ${replies} will show here, so don't relay it with project_message) and notified ${joinNames(people)}. If nothing in this message is for you, reply (quiet).)`;
+  }
+  if (bots.length > 0) {
+    const leads = bots.length === 1 ? "its lead" : "their leads";
+    const replies = bots.length === 1 ? "its reply" : "their replies";
+    return `(${writer} also mentioned ${joinNames(bots)} directly: fleetd delivered it to ${leads} as ${writer}'s own word and ${replies} will show here, so don't relay it with project_message. If nothing in this message is for you, reply (quiet).)`;
+  }
+  if (people.length > 0) {
+    const verb = people.length === 1 ? "was" : "were";
+    return `(${writer} mentioned ${joinNames(people)}, who ${verb} notified. If this message is only for them and asks nothing of you, reply (quiet).)`;
+  }
+  return undefined;
 }
 
 /**

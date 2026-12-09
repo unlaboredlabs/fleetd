@@ -65,6 +65,7 @@ export const APP_FEATURES = [
   "deflate",
   "frame_acks",
   "chat_find_pins",
+  "chat_mentions",
   "h264_frames",
   "browser_rtc",
 ] as const;

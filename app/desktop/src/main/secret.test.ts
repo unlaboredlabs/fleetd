@@ -180,6 +180,52 @@ describe("sealing a secret ask's value", () => {
   });
 });
 
+describe("a value pasted in the custom MCP form", () => {
+  it("is sealed to the hub's own key, asked of vault_status once, and goes nowhere in the clear", async () => {
+    await sodium.ready;
+    const hub = sodium.crypto_box_keypair();
+    const sent: Array<[string, unknown]> = [];
+    const call = (tool: string, input: unknown) => {
+      sent.push([tool, input]);
+      return Promise.resolve(tool === "vault_status" ? { ok: true as const, output: { hubBoxKey: Buffer.from(hub.publicKey).toString("base64"), locked: false } } : { ok: true as const, output: {} });
+    };
+    const request = {
+      scope: { kind: "global" as const },
+      name: "crm",
+      enabled: true,
+      roles: { lead: true, writers: true, reviewers: true },
+      transport: { type: "http" as const, url: "https://crm.example/mcp" },
+      env: [],
+      headers: [
+        { kind: "paste" as const, name: "Authorization", value: "crm_pasted_hunter2", prefix: "Bearer " },
+        { kind: "paste" as const, name: "X-Api-Key", value: "crm_other_hunter2" },
+      ],
+      boxes: [],
+    };
+    expect(parseRequest(IPC.mcpServerSubmit, ["hub", request]).ok).toBe(true);
+    expect(parseRequest(IPC.mcpServerSubmit, ["hub", { ...request, headers: [{ kind: "paste", name: "Authorization", value: "" }] }]).ok).toBe(false);
+    expect((await submitMcpServer(request, call)).ok).toBe(true);
+    expect(sent.map(([tool]) => tool)).toEqual(["vault_status", "mcp_server_set"]);
+    expect(JSON.stringify(sent)).not.toContain("hunter2");
+    const headers = (sent[1]?.[1] as { headers: Array<{ kind: string; name: string; sealed: string; prefix?: string }> }).headers;
+    const open = (sealed: string): unknown => JSON.parse(sodium.to_string(sodium.crypto_box_seal_open(bytes(sealed), hub.publicKey, hub.privateKey)));
+    expect(headers.map((h) => [h.kind, h.name, h.prefix])).toEqual([
+      ["paste", "Authorization", "Bearer "],
+      ["paste", "X-Api-Key", undefined],
+    ]);
+    expect(headers.map((h) => open(h.sealed))).toEqual([{ value: "crm_pasted_hunter2" }, { value: "crm_other_hunter2" }]);
+
+    // A hub that doesn't give its key: nothing is saved.
+    sent.length = 0;
+    const keyless = (tool: string, input: unknown) => {
+      sent.push([tool, input]);
+      return Promise.resolve({ ok: true as const, output: {} });
+    };
+    expect((await submitMcpServer(request, keyless)).ok).toBe(false);
+    expect(sent.map(([tool]) => tool)).toEqual(["vault_status"]);
+  });
+});
+
 describe("the team's own key at a hosted sandbox provider", () => {
   it("goes to sandbox_connect as {key} sealed to the hub's own key, with its provider, never in the clear", async () => {
     await sodium.ready;

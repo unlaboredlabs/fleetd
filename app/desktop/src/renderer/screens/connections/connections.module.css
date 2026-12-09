@@ -376,8 +376,40 @@
   flex: none;
   width: 96px;
 }
-.value > button:last-child {
+.value > button {
   flex: none;
+}
+/* A saved value: "Set", the saved item it comes from when it isn't the server's own, and Replace. */
+.set {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  height: var(--field);
+  padding-inline: var(--space-3) var(--space-1);
+  border-radius: var(--radius-md);
+  background: var(--selected);
+}
+.setText {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-md);
+}
+.setText > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--quiet);
+}
+.setFrom {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--quiet);
 }
 .item {
   min-width: 0;
