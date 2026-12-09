@@ -5,7 +5,7 @@
 // pins the workspace's Leads or Agents to its model, and Which profile for what is gone (its text moved to
 // Instructions under "Models").
 import type { Database } from "bun:sqlite";
-import type { Effort, Profile, ProfileModel, ProjectRef } from "../../shared/contracts.ts";
+import type { AiPickPart, Effort, Profile, ProfileModel, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { ApiModel } from "../../shared/sessions.ts";
 import { CAP_CLAUDE_MODELS } from "../../shared/node_link.ts";
@@ -19,9 +19,9 @@ import { leads } from "../leads/index.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import type { Chosen } from "./chosen.ts";
-import { AI_PAGE, leadProfileOf, picks } from "./picks.ts";
+import { AI_PAGE, leadProfileOf, pickProfile, picks, profileOf, runsOn } from "./picks.ts";
 import { EFFORTS, effortsOf } from "../../shared/efforts.ts";
-import { shortName } from "../../shared/ai_models.ts";
+import { pinned, type RunsOn, shortName } from "../../shared/ai_models.ts";
 
 export type { Chosen } from "./chosen.ts";
 
@@ -388,6 +388,40 @@ function pinFrom(hub: Hub, p: Profile, lead: boolean | undefined, isDefault: boo
   if (isDefault === true) picks(hub).set(undefined, "agents", pick);
 }
 
+/**
+ * Apps from before Settings › AI read the lead's and the default profile off the list: the profiles the workspace's
+ * Leads and Agents picks run on now, so what they show is what runs. The first read of a pick may make its profile.
+ */
+function marks(hub: Hub): (p: Profile) => Profile {
+  const lead = pickProfile(hub, undefined, "leads");
+  const agents = pickProfile(hub, undefined, "agents");
+  return (p) => ({ ...p, default: p.name === agents, lead: p.name === lead });
+}
+
+type Scope = { r: ProjectRef | undefined; part: AiPickPart };
+
+/**
+ * The picks that run on `old` now: the workspace's (Auto or pinned) and the bots' own pins on its model, level and
+ * fast mode, when it is the profile those resolve to (the oldest of them).
+ */
+function following(hub: Hub, old: Profile): Scope[] {
+  const same = (on: RunsOn) => on.model === old.model && on.effort === old.effort && on.fast === old.fast;
+  if (profileOf(hub.db.conn, { model: old.model, effort: old.effort, fast: old.fast }) !== old.name) return [];
+  const out: Scope[] = [];
+  for (const part of ["leads", "agents"] as const) if (same(runsOn(hub, undefined, part))) out.push({ r: undefined, part });
+  const rows = hub.db.conn
+    .query<{ machine_id: string; project_id: string; part: AiPickPart }, [string]>(
+      "SELECT machine_id, project_id, part FROM ai_picks WHERE project_id != '' AND model = ?",
+    )
+    .all(old.model);
+  for (const row of rows) {
+    const r = { machineId: row.machine_id, projectId: row.project_id } as ProjectRef;
+    const pick = picks(hub).get(r, row.part);
+    if (pick !== undefined && "model" in pick && same(pinned(pick))) out.push({ r, part: row.part });
+  }
+  return out;
+}
+
 /** After a change that may move the hub's lead profile: the leads on it switch at their next idle moment, in the background. */
 const leadsFollow = (hub: Hub) =>
   void leads(hub)
@@ -417,11 +451,12 @@ export function register(tools: Registry): void {
     if (r && !store(hub).projectGet(r)) throw unknownProject(r);
     const s = profiles(hub);
     const [offered, modelsFrom] = await models(hub);
+    const marked = marks(hub);
     // Asked to restart (leadRestart) but mid-turn: it starts again once the turn ends, so the button waits with it.
     // leadRestart: its lead runs on another profile than its pick (the apps offer Restart lead either way).
     const restart = r && (leads(hub).records.leadSwitchDue(r) ? "due" : leads(hub).profileChanged(r) ? "now" : undefined);
     return {
-      profiles: s.list().slice(0, PROFILES_MAX),
+      profiles: s.list().slice(0, PROFILES_MAX).map(marked),
       // Kept one release for apps from before Settings › AI: no text, and every profile allowed.
       guide: "",
       ...(r ? { allowed: s.list().map((p) => p.name) } : {}),
@@ -457,7 +492,7 @@ export function register(tools: Registry): void {
     const lead = input.lead === true ? leadLine(profile) : "";
     leadsFollow(hub);
     return {
-      profile,
+      profile: marks(hub)(profile),
       next: `New agents on ${profile.name} run ${runsOnLabel(profile)}.${lead}`,
     };
   });
@@ -467,13 +502,14 @@ export function register(tools: Registry): void {
     const s = profiles(hub);
     const old = s.get(input.id);
     if (!old) throw unknown(input.id);
-    if (input.default === false && old.default) {
+    if (input.default === false && marks(hub)(old).default) {
       throw new ToolError("invalid", `${old.name} is the default.`, "Make another profile the default instead.");
     }
     const model = input.model ?? old.model;
     // A model without fast mode turns it off unless the update asks for it.
     const fast = (input.fast ?? old.fast) && (input.fast === true || hasFast(model));
     await checkModel(hub, model, old.model, fast);
+    const moving = following(hub, old);
     const profile = s.update(
       input.id,
       {
@@ -485,15 +521,17 @@ export function register(tools: Registry): void {
       },
       now(hub),
     );
+    const runs = profile.model !== old.model || profile.effort !== old.effort || profile.fast !== old.fast;
+    // An older app edits the profile a pick runs on to change what runs: the pick moves with it.
+    if (runs) for (const { r, part } of moving) picks(hub).set(r, part, { model: profile.model, ...(profile.fast ? { fast: true as const } : {}), reasoning: profile.effort });
     pinFrom(hub, profile, input.lead, input.default);
     const lead = input.lead === true ? leadLine(profile) : "";
-    const runs = profile.model !== old.model || profile.effort !== old.effort || profile.fast !== old.fast;
     // An edit of the profile leads run on (its model, effort or fast mode) reaches them as a new pick does.
     leadsFollow(hub);
     const renamed =
       profile.name !== old.name ? ` Ended tasks keep ${old.name} in their history; the ones not yet ended are on ${profile.name} now.` : "";
     return {
-      profile,
+      profile: marks(hub)(profile),
       next: `New agents on ${profile.name} run ${profile.model} at ${profile.effort}${profile.fast ? ", fast" : ""} from their next start; running agents keep theirs${runs && input.lead === undefined ? ", and leads on it switch at their next idle moment" : ""}.${renamed}${lead}`,
     };
   });
@@ -513,7 +551,7 @@ export function register(tools: Registry): void {
     const s = profiles(hub);
     const profile = s.get(input.id);
     if (!profile) throw unknown(input.id);
-    if (profile.default) {
+    if (profile.default || marks(hub)(profile).default) {
       throw new ToolError(
         "invalid",
         `${profile.name} is the default: every review and helper call runs on it.`,

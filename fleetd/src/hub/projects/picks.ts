@@ -121,15 +121,19 @@ export function runsOn(hub: Hub, r: ProjectRef | undefined, part: AiPickPart): R
 export const profileName = (on: RunsOn): string =>
   `${on.model.replace(/[^a-z0-9._-]/gu, "-")}${on.fast ? "-fast" : ""}-${on.effort}`.replace(/^[^a-z0-9]+/u, "").slice(0, 32);
 
+/** The oldest profile of `on`'s model, level and fast mode, if one has them: read only. */
+export const profileOf = (db: Database, on: RunsOn): string | undefined =>
+  db
+    .query<{ name: string }, [string, string, number]>("SELECT name FROM profiles WHERE model = ? AND effort = ? AND fast = ? ORDER BY id LIMIT 1")
+    .get(on.model, on.effort, on.fast ? 1 : 0)?.name;
+
 /**
  * The profile `on` runs on: the oldest one of its model, level and fast mode, else one made for it, named
  * `profileName`. A pick on a model Claude refused clears nothing: a person's new pick does (`ai_picks_set`).
  */
 export function profileFor(db: Database, on: RunsOn, at: string): string {
-  const found = db
-    .query<{ name: string }, [string, string, number]>("SELECT name FROM profiles WHERE model = ? AND effort = ? AND fast = ? ORDER BY id LIMIT 1")
-    .get(on.model, on.effort, on.fast ? 1 : 0);
-  if (found) return found.name;
+  const found = profileOf(db, on);
+  if (found !== undefined) return found;
   let name = profileName(on);
   for (let n = 2; db.query("SELECT 1 FROM profiles WHERE name = ?").get(name); n++) name = `${profileName(on).slice(0, 29)}-${n}`;
   db.query("INSERT INTO profiles (name, model, effort, fast, is_default, set_at, is_lead) VALUES (?, ?, ?, ?, 0, ?, 0)").run(

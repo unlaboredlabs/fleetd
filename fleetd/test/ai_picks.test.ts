@@ -138,6 +138,46 @@ test("ai_picks_set: the workspace's by an owner or admin, a bot's own over it, n
   await expect(t.call("ai_picks_get", { machineId: "lab-a", projectId: "nope" })).rejects.toThrow();
 });
 
+test("an app from before Settings › AI shows the profiles leads and agents run on, and its edits move what runs", async () => {
+  const t = hub();
+  type Row = { id: number; name: string; model: string; default: boolean; lead?: boolean };
+  const list = async () => (await t.call<{ profiles: Row[] }>("profiles_list", {})).profiles;
+  const marked = async () => {
+    const rows = await list();
+    return { lead: rows.find((p) => p.lead)?.name, default: rows.find((p) => p.default)?.name };
+  };
+  const shipped = (await list()).find((p) => p.default)!;
+  // Under Auto: the shipped default, for both.
+  expect(await marked()).toEqual({ lead: shipped.name, default: shipped.name });
+
+  // Lead runs on, picked in the old app: Leads is pinned, and the picker stays on it.
+  await t.call("profile_create", { name: "lead-x", model: "claude-sonnet-5-5", effort: "medium", lead: true });
+  expect(picks(t.hub).get(undefined, "leads")).toEqual({ model: "claude-sonnet-5-5", reasoning: "medium" });
+  expect(await marked()).toEqual({ lead: "lead-x", default: shipped.name });
+  // A Leads pin from the new app (or the migration) shows there too.
+  picks(t.hub).set(undefined, "leads", { model: "claude-haiku-5-5", reasoning: "low" });
+  const lead = (await marked()).lead!;
+  expect((await list()).find((p) => p.name === lead)?.model).toBe("claude-haiku-5-5");
+
+  // The default's model edited: agents run on the new model, and the default still reads as what runs.
+  await t.call("profile_update", { id: shipped.id, model: "claude-sonnet-5-5" });
+  expect(picks(t.hub).get(undefined, "agents")).toEqual({ model: "claude-sonnet-5-5", reasoning: "high" });
+  expect(spawnProfile(t.hub, PROJECT, { kind: "write" })).toBe(shipped.name);
+  expect(await marked()).toEqual({ lead, default: shipped.name });
+  // A bot's own pin on the edited profile moves with it; one on another model stays.
+  picks(t.hub).set(PROJECT, "agents", { model: "claude-sonnet-5-5", reasoning: "high" });
+  picks(t.hub).set({ machineId: "lab-a", projectId: "other" }, "agents", { model: "claude-haiku-5-5", reasoning: "low" });
+  await t.call("profile_update", { id: shipped.id, effort: "max" });
+  expect(picks(t.hub).get(PROJECT, "agents")).toMatchObject({ model: "claude-sonnet-5-5" });
+  expect(picks(t.hub).get(PROJECT, "agents")).not.toEqual({ model: "claude-sonnet-5-5", reasoning: "high" });
+  expect(picks(t.hub).get({ machineId: "lab-a", projectId: "other" }, "agents")).toEqual({ model: "claude-haiku-5-5", reasoning: "low" });
+  // A rename moves nothing.
+  const before = picks(t.hub).get(undefined, "agents");
+  await t.call("profile_update", { id: shipped.id, name: "main" });
+  expect(picks(t.hub).get(undefined, "agents")).toEqual(before);
+  expect((await marked()).default).toBe("main");
+});
+
 test("the lead's Models text: under Auto each connected model and what it is for, under a pin only that model", () => {
   const offered = listModels(["claude"]);
   const auto = modelsText({ auto: true }, autoModel(["claude"]), offered);
