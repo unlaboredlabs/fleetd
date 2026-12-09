@@ -4,7 +4,8 @@
 // another hub shows that hub. The rows on show, in order, are what ⌘1–9 count (shownRows). A computer that kept the
 // old List or Rail layout (fleetd.sidebarLayout) just shows this. Switching to another hub (its switcher, the swipe,
 // the marks, ⇧⌘[ / ⇧⌘]) takes the screen with it (openHub). A section's label folds it (W798): which are folded is
-// this device's alone, kept across launches (useFolded), and a folded section's chats are not on show.
+// this device's alone, kept across launches (useFolded), and a folded section's chats are not on show. Hidden, where
+// your hidden bots are, is folded until you open it (isFolded).
 import { useSyncExternalStore } from "react";
 import { currentRoute, navigate } from "./navigation";
 import { HOME } from "./routes";
@@ -122,6 +123,18 @@ export const foldKey = (hub: string, section: string): string => `${hub}/${secti
  * No section of yours has it. */
 export const BOTS_SECTION = "~bots";
 
+/**
+ * The id of Hidden (W1358), the section your hidden bots are in: kept with your sections on the hub like any other, so
+ * it is the same on each of your devices, but drawn last, and folded until you open it. What is kept for it here is
+ * that it was opened (HIDDEN_OPEN), not that it was folded.
+ */
+export const HIDDEN_SECTION = "~hidden";
+const HIDDEN_OPEN = "~hidden:open";
+
+/** Whether the section is folded on `hub`, from the kept folds (`shut`: useFolded). Hidden is, until opened. */
+export const isFolded = (shut: ReadonlySet<string>, hub: string, section: string): boolean =>
+  section === HIDDEN_SECTION ? !shut.has(foldKey(hub, HIDDEN_OPEN)) : shut.has(foldKey(hub, section));
+
 const readFolded = (): ReadonlySet<string> => {
   try {
     const raw: unknown = JSON.parse(window.localStorage.getItem(FOLDED) ?? "[]");
@@ -150,11 +163,14 @@ const setFolded = (key: string, on: boolean): void => {
   for (const l of foldListeners) l();
 };
 
+const foldAs = (hub: string, section: string, on: boolean): void =>
+  section === HIDDEN_SECTION ? setFolded(foldKey(hub, HIDDEN_OPEN), !on) : setFolded(foldKey(hub, section), on);
+
 /** Fold the section, or unfold it: a label's click. */
-export const toggleFold = (hub: string, section: string): void => setFolded(foldKey(hub, section), !currentFolded().has(foldKey(hub, section)));
+export const toggleFold = (hub: string, section: string): void => foldAs(hub, section, !isFolded(currentFolded(), hub, section));
 
 /** Unfold the section: one of its chats is opened from elsewhere (a notification, ⌘K, a hub's last chat). */
-export const unfold = (hub: string, section: string): void => setFolded(foldKey(hub, section), false);
+export const unfold = (hub: string, section: string): void => foldAs(hub, section, false);
 
 /** Your folded sections, by foldKey, on this device. */
 export const useFolded = (): ReadonlySet<string> =>
@@ -181,9 +197,10 @@ const NO_FOLDS: ReadonlySet<string> = new Set();
  */
 export const shownRows = <P extends Shown>(rows: ReadonlyArray<P>, v: SidebarView, hub: string, shut: ReadonlySet<string> = NO_FOLDS, held = false): ReadonlyArray<P> => {
   const own = rows.filter((p) => p.hub === hub);
-  // The chats in none fold under Bots only while a section of yours shows, as the list draws it (sections.ts).
-  const labelled = own.some((p) => !p.pinned && p.section !== undefined);
-  const rest = own.filter((p) => !p.pinned && !shut.has(foldKey(hub, p.section ?? (labelled ? BOTS_SECTION : ""))));
+  // The chats in none fold under Bots only while a section of yours other than Hidden shows, as the list draws it
+  // (sections.ts).
+  const labelled = own.some((p) => !p.pinned && p.section !== undefined && p.section !== HIDDEN_SECTION);
+  const rest = own.filter((p) => !p.pinned && !isFolded(shut, hub, p.section ?? (labelled ? BOTS_SECTION : "")));
   const group = new Map<string | undefined, number>();
   for (const p of rest) if (!group.has(p.section)) group.set(p.section, group.size);
   // A stable sort by group keeps each group in the list's order.
