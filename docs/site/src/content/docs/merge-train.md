@@ -135,8 +135,10 @@ Each bot's settings pick how deeply its PRs are reviewed:
 - **Thorough**: the panel on every PR.
 
 The panel runs side by side with the reviewer: a **breaker**, which tries to make the change fail and proves each bug
-with a failing test, and a **second opinion** on the profile the bot's settings pick, any profile. Automatic, the
-default, picks the strongest coding profile on another provider than the reviewer's, else the strongest on its own.
+with a failing test, and a **second opinion** on the model the bot's Review settings pick, any model the workspace
+offers, at the reasoning level picked beside it. Automatic, the default, picks the strongest model of another company
+than the reviewer's (the reviewer runs on the bot's Agents pick), else the strongest of its own. When a picked model
+can't be used (its company was disconnected), fleetd picks for it and says so beside the pick.
 The reviewer keeps its full say. The others only add blocking findings, and one of theirs blocks only when it is
 reproduced, found by two of them, or upheld by a short check of that one finding. The agent that wrote the PR gets
 one message with every finding.

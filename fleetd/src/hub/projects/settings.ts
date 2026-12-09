@@ -19,7 +19,9 @@ import type {
   MergeMode,
   MergeShared,
   PersonRef,
+  ProfileName,
   RiskRules,
+  SecondOpinionPick,
   ProjectEnvVar,
   ProjectRef,
   ProjectRepo,
@@ -63,7 +65,9 @@ import {
   setReviewSecond,
   setRiskRules,
 } from "../project_lead/store.ts";
+import { AI_PAGE, offered, profileOf, runsOn } from "./picks.ts";
 import { profiles } from "./profiles.ts";
+import { pickWords, pinned, shortName } from "../../shared/ai_models.ts";
 import { choices, LEVEL_ORDER, LEVEL_WORDS, secondOpinion } from "../reviews/second.ts";
 import { leadWakes } from "../leads/seams.ts";
 import { FLEETD_MERGES_NOW, PEOPLE_MERGE_NOW } from "../train/notes.ts";
@@ -291,7 +295,6 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
   const signinsKept = savedSignins(hub, r) || legacyKept;
   const setup = s.setupIn(r, repo?.repoId) ?? setupOf(undefined);
   const upToDate = upToDateRules(hub, r);
-  const workspaceProfiles = profiles(hub).list();
   const shared = mergeShared(hub, r);
   return {
     machineId: r.machineId,
@@ -303,8 +306,7 @@ async function settingsOf(hub: Hub, r: ProjectRef, repo: ProjectRepo | undefined
     mergeRules: riskRulesOf(hub.db.conn, r),
     ...(upToDate.length > 0 ? { upToDate } : {}),
     ...(shared ? { mergeShared: shared } : {}),
-    secondOpinion: secondOpinion(workspaceProfiles, reviewSecondOf(hub.db.conn, r)),
-    secondOpinionChoices: choices(workspaceProfiles).map((p) => p.name),
+    ...secondOpinionOf(hub, r),
     setup,
     ...(worktrees ? { worktrees } : {}),
     ...(worktreesUnknown !== undefined ? { worktreesUnknown } : {}),
@@ -542,21 +544,54 @@ export function setReview(hub: Hub, caller: Caller, project: ProjectSummary, lev
   return true;
 }
 
-/** The profile the project's second opinion runs on from now on, a person's pick only; undefined: fleetd picks it. */
-export function setSecondOpinion(hub: Hub, caller: Caller, project: ProjectSummary, profile: string | undefined): void {
+/** A bot's second opinion as its settings show it, with the models a person may pick for it. */
+function secondOpinionOf(hub: Hub, r: ProjectRef): Pick<ProjectSettings, "secondOpinion" | "secondOpinionChoices" | "secondOpinionModels"> {
+  const models = offered(hub);
+  const reviewer = runsOn(hub, r, "agents");
+  const second = secondOpinion(models, reviewer, reviewSecondOf(hub.db.conn, r));
+  const options = choices(models, reviewer);
+  const ids = new Set(options.map((m) => m.id));
+  const name = second.model === undefined ? undefined : profileOf(hub.db.conn, pinned({ model: second.model, fast: second.fast === true, reasoning: second.reasoning ?? "high" }));
+  return {
+    secondOpinion: { ...second, ...(name !== undefined ? { profile: name } : {}) },
+    // An older app picks among profiles: those on a model it may pick.
+    secondOpinionChoices: profiles(hub)
+      .list()
+      .filter((p) => p.refused === undefined && !p.fast && ids.has(p.model))
+      .map((p) => p.name),
+    secondOpinionModels: options,
+  };
+}
+
+/**
+ * The model the project's second opinion runs on from now on, a person's pick only: one the workspace offers, at a
+ * level it takes, or (from an older app) a profile's model and level; undefined: fleetd picks it.
+ */
+export function setSecondOpinion(hub: Hub, caller: Caller, project: ProjectSummary, ask: SecondOpinionPick | ProfileName | undefined): void {
   if (!isHuman(caller)) throw new ToolError("forbidden", "Only a person picks a bot's second opinion.", "Ask the person to pick it in the bot's settings.");
   const r = { machineId: project.machineId, projectId: project.projectId };
-  if (profile !== undefined) {
-    const options = choices(profiles(hub).list()).map((p) => p.name);
-    if (!options.includes(profile)) {
-      const fix = options.length > 0 ? `Pick one of ${options.join(", ")}.` : "Add a profile first.";
-      throw new ToolError("invalid", `${profile} can't give a second opinion: it isn't a usable profile.`, fix);
+  let pick: SecondOpinionPick | undefined;
+  if (typeof ask === "string") {
+    const p = profiles(hub).byName(ask);
+    if (!p) throw new ToolError("invalid", `${ask} can't give a second opinion: no profile has that name.`, "Pick a model in the bot's Review settings.");
+    pick = { model: p.model, ...(p.fast ? { fast: true as const } : {}), reasoning: p.effort };
+  } else pick = ask;
+  if (pick !== undefined) {
+    const asked = pick;
+    const options = choices(offered(hub), runsOn(hub, r, "agents"));
+    if (asked.fast === true || !options.some((m) => m.id === asked.model)) {
+      const fix = options.length > 0 ? `Pick one of ${options.map((m) => m.name).join(", ")}.` : `Connect a company on ${AI_PAGE} first.`;
+      const why = asked.fast === true ? "fast modes give none" : "the workspace doesn't offer it";
+      throw new ToolError("invalid", `${shortName(asked.model, asked.fast === true)} can't give a second opinion: ${why}.`, fix);
     }
+    const on = pinned(asked);
+    pick = { model: on.model, ...(on.fast ? { fast: true as const } : {}), reasoning: on.effort };
   }
-  if (reviewSecondOf(hub.db.conn, r) === profile) return;
-  setReviewSecond(hub.db.conn, r, profile);
-  const said = profile === undefined ? "fleetd picks its second opinion again" : `its second opinion runs on ${profile} now`;
-  announce(hub, r, `${project.title}: ${said}, by ${whoOf(caller)}`, { reviewSecondOpinion: profile ?? null, ...(caller.person ? { by: caller.person } : {}) });
+  if (JSON.stringify(reviewSecondOf(hub.db.conn, r) ?? null) === JSON.stringify(pick ?? null)) return;
+  setReviewSecond(hub.db.conn, r, pick);
+  const words = pick === undefined ? undefined : pickWords(pinned(pick));
+  const said = words === undefined ? "fleetd picks its second opinion again" : `its second opinion runs on ${words} now`;
+  announce(hub, r, `${project.title}: ${said}, by ${whoOf(caller)}`, { reviewSecondOpinion: words ?? null, ...(caller.person ? { by: caller.person } : {}) });
 }
 
 /** What a change of the review level means, as a call's `next`. */
@@ -599,6 +634,7 @@ export function register(tools: Registry): void {
       // How deeply its PRs are reviewed guards what merges, as who merges does.
       input.review !== undefined ||
       input.reviewSecondOpinion !== undefined ||
+      input.reviewSecondOpinionModel !== undefined ||
       input.reviewSecondOpinionAuto !== undefined;
     // Checked before anything changes, so a refused call changes nothing.
     if (merging) requireBotAdmin(hub, caller, r, "merges");
@@ -620,6 +656,7 @@ export function register(tools: Registry): void {
     if (input.upToDateOff !== undefined) await upToDateOff(hub, caller, r, input.upToDateOff);
     if (input.review !== undefined) setReview(hub, caller, project, input.review);
     if (input.reviewSecondOpinionAuto === true) setSecondOpinion(hub, caller, project, undefined);
+    else if (input.reviewSecondOpinionModel !== undefined) setSecondOpinion(hub, caller, project, input.reviewSecondOpinionModel);
     else if (input.reviewSecondOpinion !== undefined) setSecondOpinion(hub, caller, project, input.reviewSecondOpinion);
     if (input.setup !== undefined) projectSettings(hub).setSetupIn(r, repo?.repoId, input.setup);
     // Which profile for what went (its text moved to Instructions under "Models"): an older app's profileGuide is ignored.
