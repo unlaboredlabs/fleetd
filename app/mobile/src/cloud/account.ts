@@ -11,8 +11,7 @@
 // Sign out forgets the account on the phone at once, then drops this phone's key on each of the account's hubs and
 // ends the session in the background, each a few short tries, so a slow or lost link never holds the person up. App Review signs in without
 // WorkOS's page (D737): its address and fixed code go to ACCOUNTS_DEMO_SIGN_IN_PATH, which answers as the sign-in does,
-// and everything after is the same. New Workspace (Settings' Workspaces) asks one of the account's workspaces, with this
-// phone's key there, for a new empty one of the person's own (ACCOUNTS_WORKSPACES_PATH), and pairs it as a sign-in's.
+// and everything after is the same.
 // Paired into more than one workspace, fleetd's own picker asks which to open (the web's, decision hosted.web-app),
 // each read with this phone's new key there (ACCOUNTS_TEAM_INFO_PATH), the one used last preselected.
 //
@@ -29,7 +28,6 @@ import {
   ACCOUNTS_SIGN_OUT_PATH,
   ACCOUNTS_TEAM_INFO_PATH,
   ACCOUNTS_TEAM_PATH,
-  ACCOUNTS_WORKSPACES_PATH,
   madeTeam,
   orderedWorkspaces,
   preselected,
@@ -382,32 +380,8 @@ const call = async (ports: SignInPorts, path: string, body: { accept: string } |
   return team === null ? { ok: false, failure: UNREADABLE } : { ok: true, team };
 };
 
-/** What New Workspace needs of a sign-in's ports: no page opens. */
+/** What pairing a team needs of a sign-in's ports: no page opens. */
 export type WorkspacePorts = Pick<SignInPorts, "config" | "local" | "fetch" | "deviceName">;
-
-/**
- * A new empty workspace of the person's own, asked on `on` (one of the account's, its key saying who asks), named
- * `name` or, empty, as the cloud names a first one; paired as a sign-in's team of their own. The cloud's refusal (the
- * most one person may make, too many new ones from this address) comes back as written.
- */
-export const makeWorkspace = async (ports: WorkspacePorts, on: KeptHub, name: string): Promise<TeamOutcome> => {
-  const named = name.trim();
-  let response: Response;
-  try {
-    response = await post(ports.fetch, `${on.hub}${ACCOUNTS_WORKSPACES_PATH}`, named === "" ? {} : { name: named }, on.key);
-  } catch {
-    return { name: named, ok: false, failure: { code: "offline", message: `Can't reach ${on.hubName}.`, fix: "Check your connection, then try again." } };
-  }
-  const json = await readJson(response);
-  if (!response.ok) {
-    // The cloud's refusal in its words; a status alone is the workspace's, not the sign-in's.
-    const said = text((json as { message?: unknown } | undefined)?.message, 500);
-    const failure: PairFailure = said ? refusal(json, response.status).failure : { code: "", message: `${on.hubName} answered HTTP ${String(response.status)}.`, fix: "Try again in a minute." };
-    return { name: named, ok: false, failure };
-  }
-  const team = readAccepted(json);
-  return team === null ? { name: named, ok: false, failure: UNREADABLE } : pairTeam(ports, team, false);
-};
 
 const pairTeam = async (ports: WorkspacePorts, team: AccountsTeam, invited: boolean): Promise<TeamOutcome> => {
   const name = team.name;

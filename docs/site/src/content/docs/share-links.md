@@ -35,8 +35,6 @@ A link lasts 2 hours unless the agent asks for less or more, up to 24. **Renew**
 - **Open links**: each link with Open, Renew and Stop.
 - **Share a port**: shares a dev server already running on one of the workspace's machines.
 
-On the phone, **Settings › Share Links** lists the open links. Tap one to open or stop it. Owners and admins also get the switch there.
-
 Making, opening, renewing and stopping a link, and turning the feature on or off, are all recorded in the [audit log](/docs/audit-log), under **Share links**.
 
 ## On a self-hosted workspace {#self-hosted}

@@ -5,7 +5,7 @@ description: Give agents more tools by adding any MCP server, by URL or as a com
 
 Add an MCP server to give agents more tools: a database, your docs search, an internal API.
 
-Servers live in **Connections**, the plain icon at the foot of the sidebar. On the phone: **Settings › Connections**.
+Servers live in **Connections**, the plain icon at the foot of the sidebar.
 Paper, Notion and Tailscale have their own rows: see [Connections](/docs/connections).
 
 ## Add a server {#add}

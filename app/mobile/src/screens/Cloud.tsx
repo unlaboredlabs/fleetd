@@ -1,7 +1,7 @@
 // fleetd cloud on the phone (decision hosted.first-screen, artifact hosted-signin-design): the first screen's two ways
 // in, a line each, Sign In and Use Your Own Hub; Where Agents Run, the chats list of a team with nothing to run agents on yet;
-// and in Settings, the workspaces this phone keeps with a tap to switch and New Workspace, and the fleetd account with
-// Sign In or Sign Out.
+// and in Settings, the workspaces this phone keeps with a tap to switch, and the fleetd account with Sign In or Sign Out
+// (a new workspace is made on the desktop or the web).
 // Only a build given the cloud's two values (cloud/config.ts) shows any of it; any other is the self-hosted app alone.
 // Back from the sign-in page, iOS's own alerts name the account ("Signed in as <email>", Sign Out or Continue), then
 // ask about each invitation, Join or Not Now, before anything pairs (decision hosted.invites-need-accept). Paired into
@@ -337,17 +337,14 @@ export function ConnectComputer() {
 /**
  * Settings' workspaces and fleetd account: every workspace this phone keeps (the account's cloud ones and any
  * self-hosted one paired), the one shown checked, a tap on another to switch (its notifications come only from the one
- * shown), and with a signed-in account New Workspace: a name in iOS's prompt, then an empty workspace of the person's
- * own, shown at once; the cloud's refusal (the most one person may make, too many new ones) in an alert with what to
- * do. Then who is signed in, with Sign Out, or Sign In. Only a build with the cloud's values shows the account, and the
- * list only when there is more than one workspace or a new one to make.
+ * shown). Then who is signed in, with Sign Out and Delete Account, or Sign In. Only a build with the cloud's values shows
+ * the account, and the list only when there is more than one workspace.
  */
 export function CloudSettings() {
   const t = useTheme();
-  const { paired, hubs, account, switchTo, signedIn, signOutCloud, newWorkspace, previewCloudAccount, deleteCloudAccount } = useHub();
+  const { paired, hubs, account, switchTo, signedIn, signOutCloud, previewCloudAccount, deleteCloudAccount } = useHub();
   const { busy, note, start } = useSignIn(signedIn);
   const [leaving, setLeaving] = useState(false);
-  const [making, setMaking] = useState(false);
   const signOut = () => {
     setLeaving(true);
     void signOutCloud().finally(() => setLeaving(false));
@@ -404,29 +401,10 @@ export function CloudSettings() {
     );
   };
   const late = account === null ? [] : missed;
-  const canMake = cloud !== null && account !== null && teams.length > 0;
-  const make = (name: string) => {
-    setMaking(true);
-    void newWorkspace(name).then((failure) => {
-      // Made, this screen goes with the workspace it was on.
-      if (failure === null) return;
-      setMaking(false);
-      haptics.warning();
-      Alert.alert(failure.message, failure.fix);
-    });
-  };
-  const askName = () => {
-    haptics.tap();
-    if (Platform.OS === "ios") {
-      Alert.prompt(NEW_WORKSPACE.title, NEW_WORKSPACE.line, [{ text: "Cancel", style: "cancel" }, { text: "Create", isPreferred: true, onPress: (name?: string) => make(name ?? "") }], "plain-text", "");
-    } else {
-      Alert.alert(NEW_WORKSPACE.title, NEW_WORKSPACE.line, [{ text: "Cancel", style: "cancel" }, { text: "Create", onPress: () => make("") }]);
-    }
-  };
   return (
     <>
-      {hubs.length < 2 && !canMake ? null : (
-        <ListSection header="Workspaces" footer="Notifications come from the workspace shown.">
+      {hubs.length < 2 ? null : (
+        <ListSection header="Workspaces">
           {hubs.map((h) => (
             <ListRow
               key={h.hub}
@@ -435,18 +413,14 @@ export function CloudSettings() {
               chevron={false}
             />
           ))}
-          {canMake ? <ListRow title={making ? "Creating…" : `${NEW_WORKSPACE.title}…`} {...(making ? {} : { onPress: askName })} chevron={false} /> : null}
         </ListSection>
       )}
       {cloud === null ? null : account === null ? (
-        <ListSection header="fleetd account" footer={note === null ? WAYS.signIn.line : `${note.message} ${note.fix ?? ""}`.trim()}>
+        <ListSection header="fleetd account" {...(note === null ? {} : { footer: `${note.message} ${note.fix ?? ""}`.trim() })}>
           <ListRow title={busy ? "Signing In…" : "Sign In"} {...(busy ? {} : { onPress: () => start() })} chevron={false} />
         </ListSection>
       ) : (
-        <ListSection
-          header="fleetd account"
-          footer={[teams.length === 0 ? "" : `Signs this ${DEVICE} out of fleetd and ${teams.map((h) => h.hubName).join(", ")}.`, ...late.map((m) => `${m.failure.message} ${m.failure.fix ?? ""}`.trim())].filter((l) => l !== "").join(" ")}
-        >
+        <ListSection header="fleetd account" {...(late.length === 0 ? {} : { footer: late.map((m) => `${m.failure.message} ${m.failure.fix ?? ""}`.trim()).join(" ") })}>
           <ListRow title="Email" value={account.email} selectable />
           <ListRow title={leaving ? "Signing Out…" : "Sign Out"} destructive {...(leaving ? {} : { onPress: signOut })} chevron={false} />
           {/* Asked on one of the account's workspaces: with none on this phone, there is nowhere to ask. */}
@@ -457,11 +431,6 @@ export function CloudSettings() {
   );
 }
 
-/** New Workspace's words: the desktop's dialog's (shell/NewWorkspace.tsx). */
-export const NEW_WORKSPACE = {
-  title: "New Workspace",
-  line: "An empty workspace of your own on fleetd cloud, with its own address, members, bots, plan and credits.",
-} as const;
 
 const styles = StyleSheet.create({
   grow: { flex: 1 },

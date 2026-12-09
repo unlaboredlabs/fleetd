@@ -50,13 +50,6 @@ export type Got<T> = { readonly ok: true; readonly value: T } | { readonly ok: f
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
-/**
- * Billing shows for a team's owners and admins on a fleetd cloud team (cloud/account.ts shownHub), once the team's answer says
- * fleetd's computers are on for it (`billingOn`), and nowhere else: no row for a page that would only say so.
- */
-export const billingShown = (hub: Pick<KeptHub, "cloud">, admin: boolean | undefined, billing: BillingState | null | undefined): boolean =>
-  hub.cloud === true && admin === true && billingOn(billing);
-
 const record = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 
 /** One call to the team's own address with this phone's key; its refusal in the team's words. */

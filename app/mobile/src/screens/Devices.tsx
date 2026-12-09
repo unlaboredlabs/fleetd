@@ -1,4 +1,4 @@
-// Settings › Devices: the person's own devices on this hub, newest first (devices.ts), where the "New sign-in"
+// Devices: the person's own devices on this hub, newest first (devices.ts), where the "New sign-in"
 // notification opens. Tapping another device asks, then signs it out (device_revoke): its key stops working at once.
 // This device is marked and has no action here: Disconnect in Settings (or the account's Sign Out) signs it out.
 import { ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet } from "react-native";

@@ -1,4 +1,4 @@
-// Settings › Providers › OpenAI, for admins, as the phone's Anthropic screen holds Claude's (Claude.tsx): the workspace's
+// OpenAI, for admins, from the chats list's first run, as the phone's Anthropic screen holds Claude's (Claude.tsx): the workspace's
 // OpenAI key, in a secure field, sealed here to each machine's box key before it leaves the phone, and its endpoint,
 // empty for OpenAI's own. Save tests it at once; Test and Remove once it is set. A person's own ChatGPT sign-in is
 // theirs to make on the desktop or the web, as their Claude subscription is.

@@ -1,18 +1,12 @@
-// Settings › Providers, for admins, as the desktop's Settings › Hub › Providers: what agents run on, a section per
-// provider (the desktop's shared/agentProviders.ts): how it is connected, then the task profiles that run on it (No
-// profiles yet with none), each opening its editor (ProfileEdit.tsx), and Add Profile. The models a provider offers
-// show only in a profile's editor. While a provider isn't connected
-// its profiles say they can't be used until it is. Anthropic's connection opens the hub's Claude API key (Claude.tsx);
-// Google's opens its own (Google below): a sign-in on each machine agents run on, the team's Gemini API key, and the
-// bots whose Vault holds a key of their own, which wins there.
+// Google, which the chats list's first run offers beside Anthropic and OpenAI (the desktop's Settings › Providers ›
+// Google): each machine's sign-in, the team's Gemini API key, and the bots whose Vault holds a key of their own, which
+// wins there.
 import { getRandomBytes } from "expo-crypto";
-import { useFocusEffect } from "@react-navigation/native";
-import { useCallback, useRef, useState } from "react";
+import { useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
-import type { AntigravityStatusOutput, ClaudeAccountsGetOutput, GeminiKey, ModelAccountsGetOutput, OpenaiStatusOutput, Profile, ProfileModel } from "../../../desktop/src/shared/contracts";
+import type { AntigravityStatusOutput, GeminiKey } from "../../../desktop/src/shared/contracts";
 import { boxesOf, endpointOk, geminiKeyWords, keyOf as keyOfTyped, sealEach } from "../claude";
-import { AGENT_PROVIDERS, googleConnected, googleWords, leadOf, providerOf, runsLine, type AgentProviderId } from "../desktop";
-import { useHub, type SettingsProps } from "../hubContext";
+import { useHub } from "../hubContext";
 import { keyOf } from "../store";
 import { shape, space, type, useTheme } from "../theme";
 import { haptics } from "../ui/haptics";
@@ -32,79 +26,7 @@ const useGoogle = () => {
   return { status, machines, reading: read.value === undefined, reload: () => (read.reload(), roles.reload()) };
 };
 
-export function Providers({ navigation }: SettingsProps<"Providers">) {
-  const t = useTheme();
-  const { session } = useHub();
-  const models = useRead(() => session.call("profiles_list", {}), [session]);
-  const claude = useRead(() => session.call("claude_accounts_get", {}), [session]);
-  const google = useGoogle();
-  const openai = useRead(() => session.call("openai_status", {}), [session]);
-  const mine = useRead(() => session.call("model_accounts_get", { provider: "openai" }), [session]);
-  // Back from a profile's editor: read again (the first focus is the mount's read).
-  const { reload } = models;
-  const shown = useRef(false);
-  useFocusEffect(
-    useCallback(() => {
-      if (shown.current) reload();
-      shown.current = true;
-    }, [reload]),
-  );
-  const list: ReadonlyArray<ProfileModel> = models.value?.ok === true ? models.value.output.models : [];
-  const profiles: ReadonlyArray<Profile> = models.value?.ok === true ? models.value.output.profiles : [];
-  const accounts = claude.value?.ok === true ? (claude.value.output as ClaudeAccountsGetOutput) : undefined;
-  const anthropic = [accounts?.hubApi === undefined ? null : "API Key", (accounts?.people ?? []).some((p) => p.subscription !== undefined) ? "Subscriptions" : null].filter((w) => w !== null).join(" · ");
-  const connected = googleConnected(google.status);
-  const openaiKey = openai.value?.ok === true ? (openai.value.output as OpenaiStatusOutput).teamKey : undefined;
-  const signedIn = mine.value?.ok === true && (mine.value.output as ModelAccountsGetOutput).me?.subscription !== undefined;
-  const openaiWords = [openaiKey === undefined ? null : "API Key", signedIn ? "Your Subscription" : null].filter((w) => w !== null).join(" · ");
-  if (models.value === undefined) return <ActivityIndicator style={styles.loading} color={t.secondary} />;
-  const lead = leadOf(profiles)?.id;
-  // Each provider's connection, as its first row: its words, and whether its profiles can't be used until it connects.
-  const connection: Record<AgentProviderId, { value: string | undefined; off: boolean; open: () => void }> = {
-    anthropic: { value: anthropic === "" ? "Sign-In" : anthropic, off: false, open: () => navigation.navigate("Claude") },
-    openai: { value: openaiWords === "" ? "Sign-In" : openaiWords, off: false, open: () => navigation.navigate("OpenAI") },
-    google: { value: googleWords(google.status) ?? (connected === "no" ? "Not Connected" : undefined), off: connected === "no", open: () => navigation.navigate("Google") },
-  };
-  return (
-    <ScrollView
-      style={{ backgroundColor: t.grouped }}
-      contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={{ paddingBottom: space.xxl }}
-      refreshControl={<RefreshControl refreshing={false} onRefresh={() => (models.reload(), claude.reload(), google.reload(), openai.reload(), mine.reload())} tintColor={t.secondary} />}
-    >
-      {AGENT_PROVIDERS.map((p) => {
-        const c = connection[p.id];
-        const mine = profiles.filter((q) => providerOf(q.model).id === p.id);
-        const canAdd = list.some((m) => providerOf(m.id).id === p.id);
-        const footer = mine.length === 0 ? "No profiles yet." : c.off ? `${p.name} isn't connected: agents can't run on its profiles until it is.` : undefined;
-        return (
-          <ListSection key={p.id} header={p.name} {...(footer === undefined ? {} : { footer })}>
-            <ListRow
-              title="Connection"
-              value={c.value}
-              {...(p.id === "google" && connected !== "yes" ? { valueColor: t.warning } : {})}
-              onPress={c.open}
-            />
-            {mine.map((q) => (
-              <ListRow
-                key={q.id}
-                title={q.name}
-                detail={runsLine(list, q)}
-                value={c.off ? "Unusable" : [q.default ? "Default" : null, q.id === lead ? "Lead" : null].filter((w) => w !== null).join(" · ") || undefined}
-                {...(c.off ? { valueColor: t.warning } : {})}
-                onPress={() => navigation.navigate("ProfileEdit", { provider: p.id, id: q.id })}
-              />
-            ))}
-            {canAdd ? <ListRow icon="plus" title="Add Profile" chevron={false} onPress={() => navigation.navigate("ProfileEdit", { provider: p.id })} /> : null}
-          </ListSection>
-        );
-      })}
-      <Problem text={models.value.ok ? undefined : `Profiles not read: ${errorWords(models.value.error)}`} />
-    </ScrollView>
-  );
-}
-
-/** Providers › Google: each machine's sign-in, then the bots whose Vault holds a Gemini key. */
+/** Google: each machine's sign-in, then the bots whose Vault holds a Gemini key. */
 export function Google() {
   const t = useTheme();
   const { state, paired } = useHub();
@@ -135,7 +57,7 @@ export function Google() {
 }
 
 /**
- * The team's Gemini API key, as Providers › Anthropic has the hub's Claude key: a secure field, sealed here to each
+ * The team's Gemini API key, as Anthropic has the hub's Claude key: a secure field, sealed here to each
  * machine's box key before it leaves the phone (gemini_key_set), and its endpoint; Remove once it is set.
  */
 function GeminiKeySection({ teamKey, onSaved }: { teamKey: GeminiKey | undefined; onSaved: () => void }) {

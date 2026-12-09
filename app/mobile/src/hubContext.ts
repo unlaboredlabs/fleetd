@@ -36,8 +36,6 @@ export interface HubContextValue {
   readonly signedIn: OnSignedIn;
   /** Asks first, then drops this phone's key on every team of the account and ends its session. */
   readonly signOutCloud: () => Promise<void>;
-  /** Makes a new empty workspace of the person's own on fleetd cloud, named `name` or the cloud's way, and shows it; why not, or null. */
-  readonly newWorkspace: (name: string) => Promise<PairFailure | null>;
   /** What deleting the fleetd account would take, read on one of its workspaces before asking. */
   readonly previewCloudAccount: () => Promise<Got<AccountPreview>>;
   /** Deletes the fleetd account for good (`email` its email typed again), then forgets its workspaces; else the cloud's refusal. */
@@ -87,7 +85,7 @@ export const useSession = (): Session => {
 export type RootParams = {
   /** Chats; Open Approvals (a Shortcuts action) opens it on Needs You. */
   Home: NavigatorScreenParams<ChatsParams> | undefined;
-  /** The person's avatar on Chats opens it; a bot's Lead Model's Add Profile… opens it at Providers. */
+  /** The person's avatar on Chats opens it; the chats list's first run opens it at Billing or a provider's page. */
   Settings: NavigatorScreenParams<SettingsParams> | undefined;
   /**
    * `messageId`: a search hit; `requestId`: an approval, at its card. Either is scrolled to and lit for a moment.
@@ -109,8 +107,7 @@ export type ChatsParams = {
 };
 /** A project's own screens (screens/manage): made from the Chats list's +, opened from a chat's header. */
 type ManageParams = {
-  /** `back`: once made, back to where it was opened (Import Memory) rather than to its chat. */
-  NewProject: { back?: boolean } | undefined;
+  NewProject: undefined;
   /** A screen of the person's own for a project: its kind and machine, then its live view (NewScreen.tsx). */
   NewScreen: { key: Key };
   /** A project's screen and what it opens, a stack of their own over its chat (manage/index.tsx ChatInfo). */
@@ -181,37 +178,18 @@ export type ChatInfoProps<T extends keyof ChatInfoParams> = CompositeScreenProps
 /** Settings, a stack of its own from the avatar on Chats (App.tsx SettingsScreens), and what it pushes. */
 export type SettingsParams = {
   Settings: undefined;
-  /** The person's own memory: the core, its topics and the last tidy's line. */
-  Memory: undefined;
-  ImportMemory: undefined;
+  /** The person's devices on the workspace, from a new sign-in's notification, to sign one out (tapped.ts devicesStack). */
   Devices: undefined;
-  ShareLinks: undefined;
-  /** Paper, Notion, Tailscale and custom MCPs (D653): everyone's, what each may change the hub says. */
-  Connections: undefined;
-  /** The machines, the providers the team connects and what runs where, for admins (D550). */
-  Machines: undefined;
-  /** One provider: connect it, its limit, Test, Disconnect. */
-  Provider: { id: string };
-  /** What agents run on, a section per provider (Anthropic, Google, OpenAI) with its profiles under it, for admins. */
-  Providers: undefined;
-  /** A provider's profile, changed or (no `id`) added: its name, note, model, reasoning and fast mode (ProfileEdit.tsx). */
-  ProfileEdit: { provider: AgentProviderId; id?: number };
-  /** The hub's Claude API key and its endpoint, for admins: Providers › Anthropic. */
+  /** The hub's Claude API key and its endpoint, for admins: the chats list's first run › Anthropic. */
   Claude: undefined;
-  /** Google's sign-in on each machine, and the bots with a Gemini key: Providers › Google. */
+  /** Google's sign-in on each machine, and the bots with a Gemini key: the first run › Google. */
   Google: undefined;
-  /** The workspace's OpenAI key and its endpoint, for admins: Providers › OpenAI. */
+  /** The workspace's OpenAI key and its endpoint, for admins: the first run › OpenAI. */
   OpenAI: undefined;
-  /** A fleetd cloud team's plan, credits, computer time and spend cap, for its owners and admins. */
+  /** A fleetd cloud team's plan, credits, computer time and spend cap, for its owners and admins: the first run's fleetd's computers. */
   Billing: undefined;
-  /** Where a fleetd cloud workspace's browsers on fleetd's computers go out, for its owners and admins (BrowserAddress.tsx). */
-  BrowserAddress: undefined;
-  /** Who uses the workspace, what it ships and what it costs, for its owners and admins (Usage.tsx). */
-  Usage: undefined;
-  /** One person's or bot's every figure over the period. */
-  UsageDetail: { title: string; counts: WorkspaceUsageCounts; currency?: string; days: 7 | 30 | 90; person: boolean };
-  /** What the app is built from, each with its licence (Licences.tsx). */
-  Licences: undefined;
+  /** The app's version, fleetd.sh's legal pages, and what the app is built from, each with its licence (Licences.tsx). */
+  About: undefined;
   /** One package's licence text. */
   Licence: { name: string };
 } & VaultParams;

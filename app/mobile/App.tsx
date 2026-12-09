@@ -32,9 +32,8 @@ import { perfMark } from "./src/openPerf";
 import { watchUpdates } from "./src/appUpdateWatch";
 import { thisBuild, useNewBuild, watchNewBuild } from "./src/appBuildDevice";
 import { webSocketTransport } from "./src/hub/socket";
-import { afterForget, afterSignIn, endSession, makeWorkspace, revokeDropped, revokeOver, shownAfterSignIn, shownHub, signOutAll, SIGN_OUT_TRY_MS, type KeptHub, type SavedAccount } from "./src/cloud/account";
-import { cloudDomain, WORKSPACE_DELETED, type PairFailure } from "./src/desktop";
-import { deviceName } from "./src/hub/deviceName";
+import { afterForget, afterSignIn, endSession, revokeDropped, revokeOver, shownAfterSignIn, shownHub, signOutAll, SIGN_OUT_TRY_MS, type KeptHub, type SavedAccount } from "./src/cloud/account";
+import { cloudDomain, WORKSPACE_DELETED } from "./src/desktop";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
 import { pairAgainTitle, pairLinkStep, refusedWords } from "./src/hub/pairLink";
 import { HubContext, HubStoreContext, SessionContext, type ChatsParams, type HubContextValue, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
@@ -51,21 +50,11 @@ import { cloud, ReviewSignIn, type OnSignedIn } from "./src/screens/Cloud";
 import { Pair, Scan, Welcome } from "./src/screens/Connect";
 import { backTo, infoOptions, manageScreens, newChatOptions, pushed, sheet } from "./src/screens/manage";
 import { Devices } from "./src/screens/Devices";
-import { Licence, Licences } from "./src/screens/Licences";
-import { ShareLinks } from "./src/screens/ShareLinks";
-import { ImportMemory } from "./src/screens/ImportMemory";
-import { Memory } from "./src/screens/Memory";
+import { About, Licence } from "./src/screens/Licences";
 import { Billing } from "./src/screens/Billing";
-import { BrowserAddress } from "./src/screens/BrowserAddress";
-import { Usage, UsageDetail } from "./src/screens/Usage";
-import { Machines } from "./src/screens/Machines";
-import { Connections } from "./src/screens/Connections";
-import { providerName } from "./src/machines";
-import { Provider } from "./src/screens/Provider";
 import { Claude } from "./src/screens/Claude";
-import { Google, Providers } from "./src/screens/Providers";
+import { Google } from "./src/screens/Google";
 import { OpenAI } from "./src/screens/OpenAI";
-import { ProfileEdit } from "./src/screens/ProfileEdit";
 import { Screen } from "./src/screens/Screen";
 import { ScreenList } from "./src/screens/ScreenList";
 import { Phone } from "./src/screens/Phone";
@@ -328,7 +317,6 @@ export default function App() {
             onForget={forget}
             onRefused={setRefusedHub}
             onShow={(h) => void show(h, hubs).catch(() => Alert.alert("Couldn't switch workspaces", `This ${DEVICE} couldn't write its keychain. Try again.`))}
-            onMade={(h) => show(h, [...hubs.filter((k) => k.hub !== h.hub), h])}
             onSignedIn={signedIn}
             onSignedOut={signedOut}
             opened={opened}
@@ -434,8 +422,6 @@ interface HubProps {
   readonly onRefused: (hub: string | null) => void;
   /** Shows another hub kept. */
   readonly onShow: (hub: KeptHub) => void;
-  /** Keeps a workspace just made beside the others, and shows it. */
-  readonly onMade: (hub: KeptHub) => Promise<void>;
   readonly onSignedIn: OnSignedIn;
   /** The account's teams are signed out, `rest` the hubs left. */
   readonly onSignedOut: (rest: readonly KeptHub[]) => Promise<void>;
@@ -443,7 +429,7 @@ interface HubProps {
   readonly onOpened: () => void;
 }
 
-function Hub({ paired, hubs, account, onForget, onRefused, onShow, onMade, onSignedIn, onSignedOut, opened, onOpened }: HubProps) {
+function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, onSignedOut, opened, onOpened }: HubProps) {
   const session = useMemo(() => {
     const made = new Session({ hub: paired.hub, key: paired.key, transport: webSocketTransport, push: pushDeps, pins: pinStoreFor(paired.hub), sections: sectionStoreFor(paired.hub), cache: diskCache, previews: diskPreviews });
     perfMark("session");
@@ -562,19 +548,6 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onMade, onSig
       await session.leave().catch(() => undefined);
       await onSignedIn(out);
     };
-    // Asked on the workspace shown when it came with the account, else on the first that did: its key says who asks.
-    const newWorkspace = async (name: string): Promise<PairFailure | null> => {
-      const on = hubs.find((h) => h.cloud === true && h.hub === paired.hub) ?? hubs.find((h) => h.cloud === true);
-      if (cloud === null || on === undefined) return { code: "", message: "Sign in to fleetd cloud first.", fix: "Sign In is under fleetd account below." };
-      const made = await makeWorkspace({ config: cloud, local: typeof __DEV__ !== "undefined" && __DEV__, fetch, deviceName: deviceName() }, on, name);
-      if (!made.ok) return made.failure;
-      haptics.success();
-      await session.leave().catch(() => undefined);
-      return onMade(made.hub).then(
-        () => null,
-        (): PairFailure => ({ code: "", message: `Your workspace is made, but this ${DEVICE} couldn't keep its key in its keychain.`, fix: "Sign in again to open it." }),
-      );
-    };
     const teams = hubs.filter((h) => h.cloud === true);
     const names = teams.map((h) => h.hubName).join(", ");
     const signOutCloud = () =>
@@ -619,8 +592,8 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onMade, onSig
       await onSignedOut(hubs.filter((h) => h.cloud !== true));
       return null;
     };
-    return { session, state, paired: shown, disconnect, forget: forgetHub, hubs, account, switchTo, signedIn, signOutCloud, newWorkspace, previewCloudAccount, deleteCloudAccount };
-  }, [session, state, paired, shown, hubs, account, onForget, onShow, onMade, onSignedIn, onSignedOut]);
+    return { session, state, paired: shown, disconnect, forget: forgetHub, hubs, account, switchTo, signedIn, signOutCloud, previewCloudAccount, deleteCloudAccount };
+  }, [session, state, paired, shown, hubs, account, onForget, onShow, onSignedIn, onSignedOut]);
 
   // The screens, drawn again only for what they read themselves (the state through useHub, the navigation's own): not
   // with every change to the state this reads, several a second on a busy workspace, each drawing every screen in the
@@ -847,8 +820,8 @@ function ChatsHome({ beside = false }: { beside?: boolean }) {
 
 /**
  * Settings, from the avatar on Chats: a stack of its own with its large title, as the chat's Info, and a way back.
- * Import Memory is pushed over it, with a small title and the system's back button; the Vault with a large title of
- * its own, as iOS's Passwords, its items pushed over it and its forms as sheets.
+ * Devices (a new sign-in's notification), About and the first run's pages are pushed over it with a small title; the
+ * Vault with a large title of its own, as iOS's Passwords, its items pushed over it and its forms as sheets.
  */
 function SettingsScreens() {
   const t = useTheme();
@@ -865,23 +838,12 @@ function SettingsScreens() {
     <SettingsStack.Navigator screenLayout={stripRoom} screenOptions={{ ...largeTitle(t), contentStyle: { backgroundColor: t.grouped }, ...stripBars }}>
       <SettingsStack.Screen name="Settings" component={Settings} options={backTo(t, () => root.goBack())} />
       <SettingsStack.Screen name="Devices" component={Devices} options={{ ...pushed(t, "Devices"), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="ShareLinks" component={ShareLinks} options={{ ...pushed(t, "Share Links"), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="Memory" component={Memory} options={large("Memory")} />
-      <SettingsStack.Screen name="ImportMemory" component={ImportMemory} options={{ ...pushed(t, "Import Memory"), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="Connections" component={Connections} options={large("Connections")} />
-      <SettingsStack.Screen name="Machines" component={Machines} options={large("Machines")} />
       <SettingsStack.Screen name="Billing" component={Billing} options={large("Billing")} />
-      <SettingsStack.Screen name="BrowserAddress" component={BrowserAddress} options={large("Browser Address")} />
-      <SettingsStack.Screen name="Usage" component={Usage} options={large("Usage")} />
-      <SettingsStack.Screen name="UsageDetail" component={UsageDetail} options={({ route }) => ({ ...pushed(t, route.params.title), headerLargeTitleEnabled: false })} />
-      <SettingsStack.Screen name="Providers" component={Providers} options={large("Providers")} />
       <SettingsStack.Screen name="Claude" component={Claude} options={{ ...pushed(t, "Anthropic"), headerLargeTitleEnabled: false }} />
       <SettingsStack.Screen name="Google" component={Google} options={{ ...pushed(t, "Google"), headerLargeTitleEnabled: false }} />
       <SettingsStack.Screen name="OpenAI" component={OpenAI} options={{ ...pushed(t, "OpenAI"), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="ProfileEdit" component={ProfileEdit} layout={sheetRoom} options={{ ...sheet(t, ""), headerLargeTitleEnabled: false }} />
-      <SettingsStack.Screen name="Provider" component={Provider} options={({ route }) => ({ ...pushed(t, providerName(route.params.id)), headerLargeTitleEnabled: false })} />
       <SettingsStack.Screen name="Vault" component={Vault} options={large("Vault")} />
-      <SettingsStack.Screen name="Licences" component={Licences} options={{ ...pushed(t, "Open Source Licences"), headerLargeTitleEnabled: false }} />
+      <SettingsStack.Screen name="About" component={About} options={{ ...pushed(t, "About"), headerLargeTitleEnabled: false }} />
       <SettingsStack.Screen name="Licence" component={Licence} options={({ route }) => ({ ...pushed(t, route.params.name), headerLargeTitleEnabled: false })} />
       <SettingsStack.Screen name="VaultItem" component={VaultItem} options={{ ...pushed(t, ""), headerLargeTitleEnabled: false }} />
       <SettingsStack.Screen name="VaultEdit" component={VaultEdit} layout={sheetRoom} options={{ ...sheet(t, ""), headerLargeTitleEnabled: false }} />

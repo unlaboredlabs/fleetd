@@ -173,8 +173,7 @@ export interface LeadLine {
 
 /**
  * Its lead's model: the hub's lead profile first, then each of the hub's profiles by provider, checked on the one its
- * lead starts on. Profiles alone, never a bare model: a new one is made under its provider in Settings › Providers,
- * which Lead Model's Add Profile… opens for an admin.
+ * lead starts on. Profiles alone, never a bare model: a new one is made under its provider on the desktop or the web.
  */
 export const leadLines = (view: ProfilesListOutput): LeadLine[] => {
   const pick = view.leadProfile ?? LEAD_HUB;

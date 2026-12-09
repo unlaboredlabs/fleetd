@@ -44,7 +44,7 @@ import { Avatar, usePicture, type Pictured } from "../ui/Avatar";
 import { ME_DISC, MeImage } from "../ui/MeImage";
 import { useBot } from "../ui/botState";
 import { Names, useSpoken } from "../ui/Names";
-import { useBeside, useStrip } from "../ui/pane";
+import { useBeside, useStrip, type SettingsAt } from "../ui/pane";
 import { Glass, GlassGroup, liquidGlass } from "../ui/Glass";
 import { haptics } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/Icon";
@@ -121,7 +121,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     () => ({
       settings: beside?.settings ?? (() => own.navigate("Settings")),
       // One of its screens over it: the first run's Billing and Anthropic.
-      settingsAt: beside?.settingsAt ?? ((screen: "Billing" | "Claude") => own.navigate("Settings", { screen, initial: false })),
+      settingsAt: beside?.settingsAt ?? ((screen: SettingsAt) => own.navigate("Settings", { screen, initial: false })),
       newChat: beside?.newChat ?? (() => own.navigate("NewProject")),
     }),
     [beside, own],
@@ -419,7 +419,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       <EmptyState icon="archive" title="Nothing Archived" body="Hold a bot in Chats and pick Archive to set it aside here, with everything kept." />
     ) : firstRunShown(paired, state) ? (
       // First, before the computer's empty state: it offers the workspace's own machine right here (its join line).
-      <FirstRun open={(step) => (step === "bot" ? root.newChat() : root.settingsAt(step === "where" ? "Billing" : "Claude"))} />
+      <FirstRun open={(to) => (to === "bot" ? root.newChat() : root.settingsAt(to))} />
     ) : needsComputer(paired, state) ? (
       <ConnectComputer />
     ) : (

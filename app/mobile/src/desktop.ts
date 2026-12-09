@@ -90,9 +90,6 @@ export type {
   SkillSummary,
   Activity,
   LiveFrame,
-  McpServer,
-  McpTestResult,
-  SignIns,
   BrowserFrame,
   ScreenThumb,
   BrowserInput,
@@ -115,7 +112,6 @@ export {
   ACCOUNTS_SIGN_OUT_PATH,
   ACCOUNTS_TEAM_INFO_PATH,
   ACCOUNTS_TEAM_PATH,
-  ACCOUNTS_WORKSPACES_PATH,
   ATTACHMENT_MAX_BYTES,
   ATTACHMENT_PART_BYTES,
   type AccountsInvitation,
@@ -163,49 +159,22 @@ export {
 } from "../../desktop/src/renderer/screens/projects/create";
 export {
   allowedAfter,
-  createInput,
-  deleteWords as profileDeleteWords,
   draftOf,
-  EFFORT_WORD,
-  hasFast,
   byProviderOf,
   leadOf,
-  newDraft,
-  NOTE_MAX,
-  problem as profileProblem,
-  providerModels,
   runsLine,
-  updateInput,
-  type ProfileDraft,
 } from "../../desktop/src/renderer/screens/settings/profilesModel";
 export {
-  AGENT_PROVIDERS,
   googleConnected,
-  googleWords,
-  modelShort,
   profileNameFor,
   providerOf,
   runsWords,
   type AgentProvider,
   type AgentProviderId,
 } from "../../desktop/src/shared/agentProviders";
-export { accountLabel, accountsOf, accountState, NAMED, nameFor, namedInput, namedState, turnOnInput, type Named, type NamedState } from "../../desktop/src/renderer/screens/settings/namedServers";
+export { namedState, type Named } from "../../desktop/src/renderer/screens/settings/namedServers";
 export {
-  connectedOf,
-  countText,
-  customOf,
-  failedLine as connectionFailedLine,
-  initialOf,
   isTailnetHost,
-  serverNameProblem,
-  needsSignIn,
-  stateOf as customState,
-  suggestedName,
-  testLine as connectionTestLine,
-  whereOf,
-  freeName,
-  withEnabled,
-  type StripItem,
   type Tested,
 } from "../../desktop/src/renderer/screens/connections/model";
 export { canConnect as tailnetCanConnect, lineOf as tailnetLineOf, MACHINES_URL as TAILSCALE_MACHINES_URL, waiting as tailnetWaits, wordOf as tailnetWordOf } from "../../desktop/src/renderer/screens/settings/tailscaleModel";
@@ -295,4 +264,4 @@ export { appearanceWord, CONTROL_WORD, foldWord, latLon, otherAppearance, PLACES
 export { bodyOf, flatOf, poseOf, type Body, type Pose } from "../../desktop/src/renderer/screens/sessions/deviceModel";
 export { FrameCounts, GRAPH_H, GRAPH_W, graphOf, groupsOf, HISTORY, verdictOf, type Group, type GraphSecond, type PerfNow, type Row, type Verdict, type ViewerSecond } from "../../desktop/src/renderer/screens/sessions/perfModel";
 export { moveOf, turnBetween } from "../../desktop/src/renderer/screens/sessions/turn";
-export { against, before, change, columnsOf, count, hours, idle, money, onCloud, PERIODS, ticks, wait, type Column, type Period } from "../../desktop/src/shared/usage";
+export { against, before, change, count, hours, idle, money, ticks, wait } from "../../desktop/src/shared/usage";
