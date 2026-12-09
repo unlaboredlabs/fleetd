@@ -3,14 +3,17 @@
 // as if there were nothing while it is absent: Tasks' spawn, message and cancel (`tasks`), the order intake (`intake`,
 // the leads area's), the project policy's branch prefix (`policy`), the work ledger's landings (`work`) and machine
 // roles (`machine_roles`).
-import type { Brief, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules, Task } from "../../shared/contracts.ts";
+import type { AiModel, Brief, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules, Task } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadWakes, trainLine } from "../api/leads.ts";
 import { chat } from "../chat/index.ts";
+import { orderRefusal } from "../model_accounts/index.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
-import { archived, mergeModeOf, mergesOf, reviewLevelOf, reviewSecondOf, riskRulesOf } from "../project_lead/store.ts";
+import { archived, mergeModeOf, mergesOf, riskRulesOf } from "../project_lead/store.ts";
 import { offered, pickProfile, profileFor, runsOn } from "../projects/picks.ts";
-import { pinned } from "../../shared/ai_models.ts";
+import { profiles } from "../projects/profiles.ts";
+import { Prompts } from "../prompts/store.ts";
+import { companyOf, defaultEffortOf, pinned, type RunsOn } from "../../shared/ai_models.ts";
 import { isoMs } from "../store/time.ts";
 import { secondOpinion } from "../reviews/second.ts";
 import { time as timeArea } from "../time/index.ts";
@@ -58,12 +61,16 @@ const WRITERS_MAX = 1_000;
 const notPorted = (what: string) => new Error(`${what} isn't running on this workspace`);
 
 /** A task as the train reads it. */
-export function taskView(task: Task): TaskView {
+export function taskView(task: Task, model?: string): TaskView {
   const view: TaskView = { taskId: task.taskId, projectRef: task.projectRef, workstreamId: task.workstreamId, kind: task.kind, state: task.state };
   const result = (task as { result?: { prUrl?: string; tail?: string } }).result;
   if (result?.prUrl !== undefined) view.prUrl = result.prUrl;
   if (result?.tail !== undefined) view.resultTail = result.tail;
   if (task.profile !== undefined) view.profile = task.profile;
+  if (model !== undefined) {
+    view.model = model;
+    view.company = companyOf(model);
+  }
   return view;
 }
 
@@ -122,7 +129,14 @@ export class HubHost implements TrainHost {
   task(taskId: string): TaskView | undefined {
     try {
       const t = seams.task<Task>(this.hub.db.conn, taskId);
-      return t ? taskView(t) : undefined;
+      if (!t) return undefined;
+      let model: string | undefined;
+      if (t.profile !== undefined) {
+        try {
+          model = profiles(this.hub).byName(t.profile)?.model;
+        } catch {}
+      }
+      return taskView(t, model);
     } catch (error) {
       console.warn(`train: task ${taskId} not read: ${error}`);
       return undefined;
@@ -194,6 +208,11 @@ export class HubHost implements TrainHost {
   }
 
   async spawnReview(spawn: ReviewSpawn): Promise<TaskView> {
+    let reviewProfile = spawn.profile;
+    if (reviewProfile === undefined && spawn.model !== undefined) {
+      const on = pinned({ model: spawn.model, reasoning: spawn.reasoning ?? defaultEffortOf(spawn.model) });
+      reviewProfile = this.profileFor(on);
+    }
     const task = await this.tasks().spawn(
       { projectRef: spawn.projectRef, by: spawn.by },
       {
@@ -202,10 +221,11 @@ export class HubHost implements TrainHost {
         kind: "review",
         prompt: spawn.prompt,
         pr: spawn.pr,
-        ...(spawn.profile !== undefined ? { reviewProfile: spawn.profile } : {}),
+        ...(reviewProfile !== undefined ? { reviewProfile } : {}),
       },
     );
-    return taskView(task);
+    const model = spawn.model ?? (task.profile !== undefined ? profiles(this.hub).byName(task.profile)?.model : undefined);
+    return taskView(task, model);
   }
 
   async spawnWriter(spawn: WriterSpawn): Promise<TaskView> {
@@ -255,15 +275,44 @@ export class HubHost implements TrainHost {
     return mergeModeOf(this.hub.db.conn, r);
   }
 
-  reviewLevel(r: ProjectRef): ReviewLevel {
-    return reviewLevelOf(this.hub.db.conn, r);
+  reviewLevel(_r: ProjectRef): ReviewLevel {
+    // Council runs by risk only; the per-bot Review level setting is removed.
+    return "auto";
   }
 
   secondOpinion(r: ProjectRef): { profile?: string; line: string } {
-    const second = secondOpinion(offered(this.hub), runsOn(this.hub, r, "agents"), reviewSecondOf(this.hub.db.conn, r));
+    // Second opinion pick is removed; auto-pick kept only while old panel.ts transitions.
+    const second = secondOpinion(offered(this.hub), runsOn(this.hub, r, "agents"), undefined);
     if (second.model === undefined) return { line: second.line };
     const on = pinned({ model: second.model, ...(second.fast ? { fast: true } : {}), reasoning: second.reasoning ?? "high" });
     return { profile: profileFor(this.hub.db.conn, on, isoMs(this.hub.clock.now())), line: second.line };
+  }
+
+  offeredModels(_r?: ProjectRef, workstreamId?: string): AiModel[] {
+    const all = offered(this.hub);
+    if (workstreamId === undefined) return all;
+    return all.filter((m) => orderRefusal(this.hub.db, m.id, workstreamId) === undefined);
+  }
+
+  profileFor(on: RunsOn): string {
+    return profileFor(this.hub.db.conn, on, isoMs(this.hub.clock.now()));
+  }
+
+  instructions(r: ProjectRef): string[] {
+    try {
+      return new Prompts(this.hub.db).current(r).instructions.map((i) => i.text);
+    } catch {
+      return [];
+    }
+  }
+
+  workstreamGoal(id: string): string | undefined {
+    try {
+      const goal = workstreamGet(this.hub.db.conn, id)?.brief?.goal;
+      return typeof goal === "string" && goal.trim() !== "" ? goal.trim() : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** The profile the bot's Agents pick runs on: a writer on another is riskier. */

@@ -76,6 +76,9 @@ export type Pull = {
   mergeable_state?: string | null;
   /** Whether GitHub can rebase it onto its base: false for a branch with merge commits in it, null while it works it out. */
   rebaseable?: boolean | null;
+  /** Lines added/deleted in the PR diff; only a PR's detail says. */
+  additions?: number;
+  deletions?: number;
 };
 
 /** A pull as serde reads it: the fields with defaults filled. Undefined when a required one is missing. */

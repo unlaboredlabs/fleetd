@@ -9,7 +9,7 @@
 // leaves it on a timer or as soon as the window loses focus.
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { VaultItemSummary, VaultKind, VaultStatusOutput } from "../../../shared/contracts";
+import type { VaultItemSummary, VaultStatusOutput } from "../../../shared/contracts";
 import { Button, Dialog, Field, InlineCode, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Segmented, Select, Text, toast } from "../../ui";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
 import { useAdministers } from "../admin/role";
@@ -24,6 +24,7 @@ import { ImportDialog, PasteEnvDialog, VaultEditor } from "./VaultForms";
 import {
   FILTERS,
   isSetAside,
+  kindOf,
   kindWords,
   listInput,
   onPage,
@@ -37,13 +38,14 @@ import {
   vaultErrorWords,
   vaultServed,
   type Filter,
+  type ItemKind,
   type Whose,
 } from "./vaultModel";
 import s from "./settings.module.css";
 import v from "./vault.module.css";
 
 /** What the plus menu opened. */
-type Adding = { readonly kind: "item"; readonly item: VaultKind } | { readonly kind: "paste" } | { readonly kind: "import" };
+type Adding = { readonly kind: "item"; readonly item: ItemKind } | { readonly kind: "paste" } | { readonly kind: "import" };
 
 const SCREEN: Readonly<Record<Whose["kind"], string>> = { team: "settings.vault", project: "settings.project-vault" };
 
@@ -201,7 +203,7 @@ function Row({ item, tag, unused, current, onOpen }: { item: VaultItemSummary; t
     <SettingsListRow
       name={item.kind === "env" ? <span className={v.mono}>{titleOf(item)}</span> : titleOf(item)}
       label={titleOf(item)}
-      icon={KIND_ICON[item.kind]}
+      icon={KIND_ICON[kindOf(item)]}
       meta={tag}
       {...(current ? { state: { word: "open", tone: "quiet" as const } } : {})}
       open={{ onClick: onOpen }}
@@ -275,7 +277,7 @@ function SetAsidePart({ items }: { items: readonly VaultItemSummary[] }) {
             key={item.itemId}
             name={item.kind === "env" ? <span className={v.mono}>{titleOf(item)}</span> : titleOf(item)}
             label={titleOf(item)}
-            icon={KIND_ICON[item.kind]}
+            icon={KIND_ICON[kindOf(item)]}
             data={{ "data-vault-row": item.itemId }}
             controls={
               <>

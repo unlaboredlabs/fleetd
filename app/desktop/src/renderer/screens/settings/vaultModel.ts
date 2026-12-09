@@ -20,20 +20,40 @@ export const teamServed = (features: readonly string[]): boolean => features.inc
 
 export const KINDS: readonly VaultKind[] = ["login", "card", "address", "env"];
 
+/**
+ * What the person adds and sees: the hub's kinds, and a token (an API key, a bearer token), which the hub keeps as a
+ * login with no website and only a password. Nothing fills it on a site; an MCP server's header takes it.
+ */
+export type ItemKind = VaultKind | "token";
+
+/** The order a list shows its kinds in. */
+const ORDER: readonly ItemKind[] = ["login", "token", "card", "address", "env"];
+
+/** Whether a login is a token: a password with no website, no user name and no authenticator secret. */
+export const isToken = (item: Pick<VaultItemSummary, "kind" | "meta">): boolean => {
+  if (item.kind !== "login" || sitesMeta(item).length > 0) return false;
+  const fields = item.meta.fields;
+  return Array.isArray(fields) && fields.includes("password") && !fields.includes("username") && !fields.includes("totp");
+};
+
+/** An item's kind as the person sees it: a token apart from the logins. */
+export const kindOf = (item: Pick<VaultItemSummary, "kind" | "meta">): ItemKind => (isToken(item) ? "token" : item.kind);
+
 /** A kind as a filter's word, a row in the + menu, and a form's title. */
 export const KIND_WORDS: Readonly<Record<string, { plural: string; one: string }>> = {
   login: { plural: "Logins", one: "Login" },
+  token: { plural: "Tokens", one: "Token" },
   card: { plural: "Cards", one: "Card" },
   address: { plural: "Addresses", one: "Address" },
   env: { plural: "Variables", one: "Variable" },
 };
 
-export const kindWords = (kind: VaultKind): { plural: string; one: string } => KIND_WORDS[kind] ?? { plural: "Items", one: "Item" };
+export const kindWords = (kind: ItemKind): { plural: string; one: string } => KIND_WORDS[kind] ?? { plural: "Items", one: "Item" };
 
 /** The list's filter: every kind, or one. */
-export type Filter = "all" | VaultKind;
-/** The team's page filters its logins, cards and addresses; a project's holds only variables, so it has none. */
-export const FILTERS: ReadonlyArray<{ value: Filter; label: string }> = [{ value: "all", label: "All" }, ...KINDS.filter((k) => k !== "env").map((k) => ({ value: k, label: kindWords(k).plural }))];
+export type Filter = "all" | ItemKind;
+/** The team's page filters its logins, tokens, cards and addresses; a project's holds only variables, so it has none. */
+export const FILTERS: ReadonlyArray<{ value: Filter; label: string }> = [{ value: "all", label: "All" }, ...ORDER.filter((k) => k !== "env").map((k) => ({ value: k, label: kindWords(k).plural }))];
 
 /** A Vault page: the team's logins, cards and addresses, or one project's variables (and its orders'). */
 export type Whose = { readonly kind: "team" } | { readonly kind: "project"; readonly machineId: string; readonly projectId: string };
@@ -70,8 +90,8 @@ export const onPage = (whose: Whose, item: Pick<VaultItemSummary, "kind" | "scop
 export const placeOf = (whose: Whose): { scope?: "project"; machineId?: string; projectId?: string } =>
   whose.kind === "project" ? { scope: "project", machineId: whose.machineId, projectId: whose.projectId } : {};
 
-/** The kinds a page adds: the team's logins, cards and addresses; a project's variables. */
-export const pageKinds = (whose: Whose): VaultKind[] => (whose.kind === "project" ? ["env"] : ["login", "card", "address"]);
+/** The kinds a page adds: the team's logins, tokens, cards and addresses; a project's variables. */
+export const pageKinds = (whose: Whose): ItemKind[] => (whose.kind === "project" ? ["env"] : ["login", "token", "card", "address"]);
 
 // ——— Cards ———
 
@@ -203,6 +223,7 @@ export const isSecretEnv = (item: Pick<VaultItemSummary, "kind" | "meta">): bool
 
 /** The one quiet line under a row's title, from its readable metadata alone. */
 export const rowLine = (item: Pick<VaultItemSummary, "kind" | "meta" | "value">): string => {
+  if (isToken(item)) return "Token";
   switch (item.kind) {
     case "login": {
       const sites = sitesMeta(item);
@@ -243,9 +264,9 @@ export const matches = (item: VaultItemSummary, query: string): boolean => {
 /** The rows a page lists: those of the filter's kind matching the search, by kind, then by title. */
 export const shownItems = (items: readonly VaultItemSummary[], filter: Filter, query: string): VaultItemSummary[] =>
   items
-    .filter((i) => (filter === "all" || i.kind === filter) && matches(i, query))
+    .filter((i) => (filter === "all" || kindOf(i) === filter) && matches(i, query))
     .slice()
-    .sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || titleOf(a).localeCompare(titleOf(b)));
+    .sort((a, b) => ORDER.indexOf(kindOf(a)) - ORDER.indexOf(kindOf(b)) || titleOf(a).localeCompare(titleOf(b)));
 
 // ——— Forms ———
 
@@ -285,12 +306,13 @@ export const FIELDS: Readonly<Record<string, readonly FieldSpec[]>> = {
     { key: "email", label: "Email", masked: false },
   ],
   env: [{ key: "value", label: "Value", masked: true, multiline: true }],
+  token: [{ key: "password", label: "Token", masked: true }],
 };
 
-export const fieldsOf = (kind: VaultKind): readonly FieldSpec[] => FIELDS[kind] ?? [];
+export const fieldsOf = (kind: ItemKind): readonly FieldSpec[] => FIELDS[kind] ?? [];
 
 /** The fields the hub keeps sealed for a kind: a card's expiry is its month and year. */
-export const sealedFields = (kind: VaultKind): string[] => (kind === "card" ? ["name", "number", "month", "year", "cvc"] : fieldsOf(kind).map((f) => f.key));
+export const sealedFields = (kind: ItemKind): string[] => (kind === "card" ? ["name", "number", "month", "year", "cvc"] : fieldsOf(kind).map((f) => f.key));
 
 /** Which sealed fields a shown field opens: a card's expiry is two. */
 export const fieldsFor = (kind: VaultKind, key: string): string[] => (kind === "card" && key === "expiry" ? ["month", "year"] : [key]);
@@ -298,8 +320,8 @@ export const fieldsFor = (kind: VaultKind, key: string): string[] => (kind === "
 /** Which fields the item has, from its metadata (`fields`), when the hub says; else all of its kind's. */
 export const presentFields = (item: Pick<VaultItemSummary, "kind" | "meta">): FieldSpec[] => {
   const listed = item.meta.fields;
-  if (!Array.isArray(listed)) return [...fieldsOf(item.kind)];
-  return fieldsOf(item.kind).filter((f) => fieldsFor(item.kind, f.key).some((k) => (listed as readonly string[]).includes(k)));
+  if (!Array.isArray(listed)) return [...fieldsOf(kindOf(item))];
+  return fieldsOf(kindOf(item)).filter((f) => fieldsFor(item.kind, f.key).some((k) => (listed as readonly string[]).includes(k)));
 };
 
 /** A revealed card's fields as the panel shows them: the number grouped, the expiry as MM/YY. */
@@ -315,7 +337,7 @@ export const shownFields = (kind: VaultKind, revealed: Readonly<Record<string, s
 
 /** A form as the person left it: every field as typed, plus the label, sites and (a variable's) name and secrecy. */
 export interface Draft {
-  readonly kind: VaultKind;
+  readonly kind: ItemKind;
   readonly label: string;
   readonly sites: string;
   readonly envName: string;
@@ -327,7 +349,7 @@ export interface Draft {
   readonly plainBefore: boolean;
 }
 
-export const emptyDraft = (kind: VaultKind): Draft => ({ kind, label: "", sites: "", envName: "", secret: true, fields: {}, cleared: [], plainBefore: false });
+export const emptyDraft = (kind: ItemKind): Draft => ({ kind, label: "", sites: "", envName: "", secret: true, fields: {}, cleared: [], plainBefore: false });
 
 /**
  * The fields an edit may clear, each a form field's key: the optional ones. A card's number and expiry, and an
@@ -338,13 +360,14 @@ export const CLEARABLE: Readonly<Record<string, readonly string[]>> = {
   card: ["name", "cvc"],
   address: ["name", "organization", "line2", "postalCode", "region", "phone", "email"],
   env: [],
+  token: [],
 };
 
-export const clearable = (kind: VaultKind, key: string): boolean => (CLEARABLE[kind] ?? []).includes(key);
+export const clearable = (kind: ItemKind, key: string): boolean => (CLEARABLE[kind] ?? []).includes(key);
 
 /** An item's form to edit: its label, sites and name as they are; its sealed fields empty, as they stay unless typed. */
 export const draftOf = (item: VaultItemSummary): Draft => ({
-  kind: item.kind,
+  kind: kindOf(item),
   label: item.label,
   sites: sitesMeta(item).join("\n"),
   envName: item.kind === "env" ? titleOf(item) : "",
@@ -390,6 +413,14 @@ export const check = (d: Draft, editing: boolean, now: Date): CheckResult => {
       put("notes", f("notes"));
       if (label === "") label = sites[0] ?? "";
       break;
+    }
+    case "token": {
+      // Only a name and the token: no website, so nothing fills it on a site. Pasted with a line break, it loses it.
+      const token = (d.fields["password"] ?? "").trim();
+      if (!editing && token === "") return { ok: false, problem: "Paste the token." };
+      if (/[\r\n]/u.test(token)) return { ok: false, problem: "A token is one line." };
+      if (token !== "") fields["password"] = token;
+      return label === "" ? { ok: false, problem: "Give it a name." } : label.length > VAULT_LABEL_MAX ? { ok: false, problem: `A name is up to ${String(VAULT_LABEL_MAX)} characters.` } : { ok: true, value: { fields, label, sites: [] } };
     }
     case "card": {
       const number = digits(f("number"));

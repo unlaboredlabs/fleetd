@@ -5,12 +5,15 @@ import {
   emptyDraft,
   initialOf,
   onForBots,
+  pasteValue,
   splitCommand,
   suggestedName,
   toInput,
+  valueMode,
   withBots,
   withEnabled,
 } from "./model";
+import { requestOf } from "./signInModel";
 
 const TEAM = { kind: "global" as const };
 const server = (name: string, url: string, more: Partial<McpServer> = {}): McpServer => ({
@@ -73,15 +76,49 @@ describe("Connections", () => {
     expect(built.ok && "projects" in built.input).toBe(false);
   });
 
-  it("takes an Authorization key from the vault only, never typed as plain text, keeping one saved plain before", () => {
+  it("takes an Authorization key as a token only, never typed as plain text, keeping one saved plain before", () => {
     const typed = { ...emptyDraft(), url: "https://a.example/mcp", values: [{ name: "Authorization", itemId: "", prefix: "Bearer ", plain: "tok" }] };
-    expect(toInput(typed, null, [])).toEqual({ ok: false, problem: "Authorization is a key: pick it from the vault." });
+    expect(toInput(typed, null, [])).toEqual({ ok: false, problem: "Authorization is a key: paste it as a token." });
     const old = server("a", "https://a.example/mcp", { headers: [{ kind: "plain", name: "Authorization", value: "Bearer tok" }] });
     const kept = toInput(draftOf(old), old, ["a"]);
     expect(kept.ok && kept.input.headers).toEqual([{ kind: "plain", name: "Authorization", value: "Bearer tok" }]);
     expect(toInput({ ...draftOf(old), values: [{ name: "Authorization", itemId: "", prefix: "", plain: "other" }] }, old, ["a"]).ok).toBe(false);
     const vault = toInput({ ...typed, values: [{ name: "Authorization", itemId: "V1", prefix: "Bearer " }] }, null, []);
     expect(vault.ok && vault.input.headers).toEqual([{ kind: "vault", name: "Authorization", itemId: "V1", prefix: "Bearer " }]);
+  });
+
+  it("pastes a new value, shows a saved one as set, and keeps it when Replace is left empty", () => {
+    const at = <T,>(list: ReadonlyArray<T>, i: number): T => {
+      const v = list[i];
+      if (v === undefined) throw new Error(`no value ${String(i)}`);
+      return v;
+    };
+    const fresh = { ...emptyDraft(), url: "https://crm.example/mcp", values: [{ ...pasteValue("Authorization", "Bearer "), paste: " crm_tok\n" }, { ...pasteValue("X-Org", ""), plain: "acme" }] };
+    expect(valueMode(at(fresh.values, 0))).toBe("paste");
+    expect(valueMode(at(fresh.values, 1))).toBe("plain");
+    const built = toInput(fresh, null, []);
+    expect(built.ok && built.input.headers).toEqual([
+      { kind: "paste", name: "Authorization", value: "crm_tok", prefix: "Bearer " },
+      { kind: "plain", name: "X-Org", value: "acme" },
+    ]);
+    expect(requestOf(built.ok ? built.input : (null as never)).headers).toEqual([
+      { kind: "paste", name: "Authorization", value: "crm_tok", prefix: "Bearer " },
+      { kind: "plain", name: "X-Org", value: "acme" },
+    ]);
+    expect(toInput({ ...fresh, values: [pasteValue("Authorization", "Bearer ")] }, null, [])).toEqual({ ok: false, problem: "Paste Authorization's value." });
+    expect(toInput({ ...fresh, values: [{ ...pasteValue("Authorization", ""), paste: "a\nb" }] }, null, []).ok).toBe(false);
+
+    const saved = server("crm", "https://crm.example/mcp", { headers: [{ kind: "vault", name: "Authorization", itemId: "V9", prefix: "Bearer ", label: "crm Authorization" }] });
+    const draft = draftOf(saved);
+    expect(draft.values[0]).toEqual({ name: "Authorization", itemId: "V9", prefix: "Bearer ", label: "crm Authorization" });
+    expect(valueMode(at(draft.values, 0))).toBe("set");
+    // Replace, left empty: the saved token stays. Pasted: the new value goes, to the same header.
+    const replacing = { ...draft, values: [{ ...at(draft.values, 0), paste: "" }] };
+    expect(valueMode(at(replacing.values, 0))).toBe("paste");
+    const kept = toInput(replacing, saved, ["crm"]);
+    expect(kept.ok && kept.input.headers).toEqual([{ kind: "vault", name: "Authorization", itemId: "V9", prefix: "Bearer " }]);
+    const replaced = toInput({ ...draft, values: [{ ...at(draft.values, 0), paste: "crm_new" }] }, saved, ["crm"]);
+    expect(replaced.ok && replaced.input.headers).toEqual([{ kind: "paste", name: "Authorization", value: "crm_new", prefix: "Bearer " }]);
   });
 
   it("keeps an edited server's on or off and who gets it: a lead-only one stays the lead's", () => {

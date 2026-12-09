@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { VaultAuditEntry, VaultItemSummary } from "../../../shared/contracts";
-import { auditLine, usedByAfter, check, draftOf, emptyDraft } from "./vaultModel";
+import { auditLine, usedByAfter, check, draftOf, emptyDraft, kindOf, pageKinds, rowLine, shownItems } from "./vaultModel";
 
 const NOW = new Date("2026-11-09T12:00:00Z");
 
@@ -63,6 +63,32 @@ describe("logins, addresses and variables", () => {
   it("opens a plain variable's form with its value, a secret's empty", () => {
     expect(draftOf(item({ kind: "env", envName: "REGION", label: "REGION", value: "eu", meta: { source: { kind: "typed" }, secret: false } })).fields).toEqual({ value: "eu" });
     expect(draftOf(item({ kind: "env", envName: "KEY", label: "KEY", meta: { source: { kind: "typed" }, secret: true } })).fields).toEqual({});
+  });
+});
+
+describe("tokens", () => {
+  const token = item({ scope: "hub", label: "Linear API key", meta: { source: { kind: "typed" }, sites: [], fields: ["password"] } });
+
+  it("needs only a name and the token, no website, and saves it as a login with no site", () => {
+    expect(check({ ...emptyDraft("token"), label: "Linear API key", fields: { password: " lin_api_123\n" } }, false, NOW)).toEqual({
+      ok: true,
+      value: { fields: { password: "lin_api_123" }, label: "Linear API key", sites: [] },
+    });
+    expect(check({ ...emptyDraft("token"), label: "Linear API key" }, false, NOW)).toEqual({ ok: false, problem: "Paste the token." });
+    expect(check({ ...emptyDraft("token"), fields: { password: "x" } }, false, NOW)).toEqual({ ok: false, problem: "Give it a name." });
+    // An edit with the token left empty keeps it.
+    expect(check({ ...draftOf(token), label: "Linear (work)" }, true, NOW)).toEqual({ ok: true, value: { fields: {}, label: "Linear (work)", sites: [] } });
+  });
+
+  it("tells a token from a login: no website, no user name, a password alone", () => {
+    expect(kindOf(token)).toBe("token");
+    expect(draftOf(token).kind).toBe("token");
+    expect(rowLine(token)).toBe("Token");
+    expect(kindOf(item({}))).toBe("login");
+    expect(kindOf(item({ meta: { source: { kind: "typed" }, sites: [], fields: ["username", "password"] } }))).toBe("login");
+    expect(shownItems([item({}), token], "token", "").map((i) => i.label)).toEqual(["Linear API key"]);
+    expect(shownItems([token, item({})], "login", "").map((i) => i.label)).toEqual(["Amazon"]);
+    expect(pageKinds({ kind: "team" })).toEqual(["login", "token", "card", "address"]);
   });
 });
 

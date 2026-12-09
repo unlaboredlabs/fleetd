@@ -138,6 +138,49 @@
       ],
       "type": "object"
     },
+    "ChatMentionEventData": {
+      "description": "`chat.mention`: a person `@mentioned` one or more teammates in a bot's chat. Carries `attention: \"loud\"` and the\nmentioned people in `people` (excluding the writer), so their desktop apps notify them and their phones get a push\npointing straight to `messageId`.",
+      "properties": {
+        "by": {
+          "$ref": "defs.json#/$defs/PersonRef",
+          "description": "Who mentioned them."
+        },
+        "messageId": {
+          "$ref": "defs.json#/$defs/ChatMessageId",
+          "description": "The message in `projectRef`'s chat that mentioned them."
+        },
+        "people": {
+          "description": "The mentioned teammates who can see this bot (excluding the writer).",
+          "items": {
+            "$ref": "defs.json#/$defs/PersonId"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "seq": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "A short one-line excerpt of the message, for the notification body.",
+          "maxLength": 240,
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectRef",
+        "messageId",
+        "seq",
+        "people",
+        "text"
+      ],
+      "type": "object"
+    },
     "ChatMessageEventData": {
       "description": "`chat.message` data: on each new message, and again when a streamed message is final or an inline item changes\nstate. `message` is the whole message when it fits the event's 2 KB; otherwise read it with `chat_history`\n(`after: seq - 1`, `limit: 1`).",
       "properties": {
@@ -424,6 +467,9 @@
         "change.state": {
           "$ref": "#/$defs/ChangeStateData"
         },
+        "chat.mention": {
+          "$ref": "#/$defs/ChatMentionEventData"
+        },
         "chat.message": {
           "$ref": "#/$defs/ChatMessageEventData"
         },
@@ -606,6 +652,7 @@
         "change.ready",
         "change.refused",
         "change.state",
+        "chat.mention",
         "chat.message",
         "chat.message_pins",
         "chat.pins",

@@ -27,4 +27,21 @@ test("a verdict with findings takes its counts from the list; counts that disagr
   expect(readVerdict({ blocking: 2, nonBlocking: 0, summary: "two" })).toEqual({ blocking: 2, nonBlocking: 0, summary: "two" });
   expect(JSON.parse(encode(v)).findings).toEqual([blocking, minor]);
   expect(JSON.parse(encode(readVerdict({ blocking: 0, nonBlocking: 0, summary: "s" })))).toEqual({ blocking: 0, nonBlocking: 0, summary: "s" });
+
+  // Round 2+ `resolved` answers by stable must-fix id validate and round-trip cleanly.
+  const withResolved = readVerdict({
+    summary: "checked M1 and M2",
+    findings: [],
+    resolved: [
+      { id: "M1", status: "fixed", why: "redacted" },
+      { id: "M2", status: "open" },
+    ],
+  });
+  expect(withResolved.resolved).toEqual([
+    { id: "M1", status: "fixed", why: "redacted" },
+    { id: "M2", status: "open" },
+  ]);
+  expect(JSON.parse(encode(withResolved)).resolved).toEqual(withResolved.resolved);
+  expect(() => readVerdict({ summary: "s", findings: [], resolved: [{ id: "M1", status: "maybe" }] })).toThrow("status: expected fixed or open");
+  expect(() => readVerdict({ summary: "s", findings: [], resolved: [{ id: "  ", status: "open" }] })).toThrow("id: expected a non-empty id");
 });

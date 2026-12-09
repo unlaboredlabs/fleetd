@@ -95,6 +95,7 @@ import { WakeRow, WakeSlot } from "./WakeRow";
 import { chatWakeIn, machineOfflineFor, staleAt } from "../wake";
 import { useNow } from "./time";
 import { perfMark, perfOn } from "../openPerf";
+import { PrCard } from "./pr/PrCard";
 
 /**
  * On iOS the chat draws its own bar (ChatBar), its glass back button, title and Info floating over the thread, which
@@ -142,6 +143,8 @@ interface ThreadActions {
   readonly openSkill: (name: string) => void;
   /** An artifact a card or link names, opened over its Info screen: its newest version, or `version`; another bot's over that bot's. */
   readonly openArtifact: (name: string, version: number | undefined, key?: string) => void;
+  /** A PR its card names, over its Info screen: its review as one verdict. */
+  readonly openPr: (repo: string, number: number, title: string | undefined) => void;
   /** The project's Info screen, where a setup change its lead made shows. */
   readonly openInfo: () => void;
   /** Its Memory over its Info screen, where an admin keeps a held memory line or not. */
@@ -712,6 +715,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         haptics.tap();
         const key = other ?? now.current.chatKey;
         navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Artifact", params: { key, name, version } }] } });
+      },
+      openPr: (repo, number, title) => {
+        haptics.tap();
+        const key = now.current.chatKey;
+        navigation.navigate("ChatInfo", { state: { index: 1, routes: [{ name: "Info", params: { key } }, { name: "Pr", params: { key, repo, number, title } }] } });
       },
       openInfo: () => {
         haptics.tap();
@@ -1790,29 +1798,8 @@ function BubbleView({
           ) : null}
         </View>
       );
-    case "pr": {
-      const url = `https://github.com/${bubble.repo}/pull/${String(bubble.number)}`;
-      return (
-        <Pressable accessibilityRole="link" onPress={() => void Linking.openURL(url)} style={styles.blockCard}>
-          {({ pressed }) => (
-            <Card style={[styles.pr, pressed && styles.pressed]}>
-              <View style={[styles.prIcon, { backgroundColor: t.success }]}>
-                <Icon name="pr" size={18} color="#FFFFFF" weight="semibold" />
-              </View>
-              <View style={styles.grow}>
-                <Text style={[type.subhead, styles.strong, { color: t.label }]} numberOfLines={2}>
-                  {bubble.title ?? `Pull request #${String(bubble.number)}`}
-                </Text>
-                <Text style={[type.footnote, { color: t.secondary }]} numberOfLines={1}>
-                  {bubble.repo} #{bubble.number}
-                </Text>
-              </View>
-              <Icon name="external" size={14} color={t.tertiary} weight="semibold" />
-            </Card>
-          )}
-        </Pressable>
-      );
-    }
+    case "pr":
+      return <PrCard repo={bubble.repo} number={bubble.number} title={bubble.title} onOpen={() => actions.openPr(bubble.repo, bubble.number, bubble.title)} />;
     case "preview":
       return <PreviewCard name={bubble.name} label={bubble.label} port={bubble.port} />;
     case "checklist": {

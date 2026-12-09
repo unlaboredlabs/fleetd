@@ -7,9 +7,11 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
 import { intOr, optionalText, positive, projectRef, repo as repoInput, text } from "../train/input.ts";
 import { clip, isoMs, project as projectRow } from "../train/seams.ts";
+import { hubReviewChoose } from "../reviews/choose.ts";
 import {
   agentReview,
   count,
+  fillCouncils,
   fillCtx,
   fillHolds,
   history,
@@ -32,6 +34,7 @@ export function register(tools: Registry): void {
   tools.add("pr_get", (hub, caller, input) => prGet(hub, caller, input as Record<string, unknown>));
   tools.add("pr_files", (hub, caller, input) => prFiles(hub, caller, input as Record<string, unknown>));
   tools.add("pr_diff", (hub, caller, input) => prDiff(hub, caller, input as Record<string, unknown>));
+  tools.add("review_choose", (hub, caller, input) => hubReviewChoose(hub, caller, input as Record<string, unknown>));
 }
 
 const errorText = (error: string | undefined) => (error === undefined ? {} : { githubError: clip(error, 300) });
@@ -68,6 +71,7 @@ async function prList(hub: Hub, caller: Caller, input: Record<string, unknown>) 
   const repos = projectRepos(hub, project, changes);
   const ctx = join.rowCtx(projectTasks(hub, project));
   fillCtx(hub, ctx, repos);
+  fillCouncils(hub, ctx, changes);
   fillHolds(hub, ctx, changes);
   const page = await listPage(prsGithub(hub), repos, changes, closedSince, ctx, after);
   const last = page.rows.at(-1);
@@ -102,14 +106,24 @@ async function prGet(hub: Hub, caller: Caller, input: Record<string, unknown>) {
   const change = changes[0];
   const ctx = join.rowCtx(projectTasks(hub, project));
   fillCtx(hub, ctx, [repo]);
+  const liveSizes =
+    change !== undefined && detail !== undefined
+      ? new Map([[change.changeId, count(detail.additions) + count(detail.deletions)]])
+      : undefined;
+  fillCouncils(hub, ctx, changes.slice(0, 1), liveSizes);
   fillHolds(hub, ctx, changes.slice(0, 1));
   const pr = join.row(repo, detail?.pull, change, ctx);
   if (!pr) throw new ToolError("failed", `${repo}#${number} could not be read.`);
   const head = detail?.pull.headRefOid ?? change?.headSha ?? "";
-  const reviews: PrReviewEntry[] = verdicts(hub, pr.url).map((v) => {
-    const current = change ? join.isCurrent(change, v.taskId, v.sha) : v.sha === head;
-    return agentReview(v.verdict, v.at, ctx.tasksById.get(v.taskId), current);
-  });
+  // When `pr.council` is present, it replaces the clipped 2,000-character agent review text walls;
+  // `reviews` keeps people's GitHub reviews (and falls back to agent reviews only when no council exists).
+  const reviews: PrReviewEntry[] =
+    pr.council === undefined
+      ? verdicts(hub, pr.url).map((v) => {
+          const current = change ? join.isCurrent(change, v.taskId, v.sha) : v.sha === head;
+          return agentReview(v.verdict, v.at, ctx.tasksById.get(v.taskId), current);
+        })
+      : [];
   if (detail) for (const r of detail.reviews) {
     const entry = personReview(r, head);
     if (entry) reviews.push(entry);

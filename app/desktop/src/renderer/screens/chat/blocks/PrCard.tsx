@@ -1,13 +1,17 @@
 // A PR card: its live state from the hub (pr_get, the PR view's own read, refetched on its events), so it reads the
 // same as the PR list: where it is on its way to main, its checks, its review, its size. Open shows it in the panel
-// beside the chat; merging is fleetd's, never a button here.
+// beside the chat; merging is fleetd's, never a button here. A review that stopped for a person puts its first choice
+// beside Open ("Split off the extra"); the others are on the PR's page.
 import { GitPullRequest } from "lucide-react";
-import type { PrBlock } from "../../../../shared/contracts";
+import type { PrBlock, PrCouncilChoice } from "../../../../shared/contracts";
 import { useToolQuery } from "../../../src/data/react";
 import { Button, Text, Truncate } from "../../../ui";
 import { openExternal } from "../../prs/PrDetail";
 import { checksWord, reviewsShort, stat, stateLine } from "../../prs/words";
 import { navigate } from "../../shell/navigation";
+import { useChoose } from "../../prs/Council";
+import { choiceWords, councilOf, primaryChoice } from "../../prs/councilWords";
+import { useLive } from "../../settings/hub";
 import { panelRoute } from "../../shell/routes";
 import { useBlockProject } from "../actions";
 import b from "./blocks.module.css";
@@ -18,6 +22,9 @@ export function PrCard({ pr, changes = false }: { pr: PrBlock; changes?: boolean
   const state = row === undefined ? undefined : stateLine(row);
   const checks = row?.checks === undefined ? undefined : checksWord(row.checks);
   const review = row === undefined ? undefined : reviewsShort(row);
+  const needsYou = review?.tone === "needs-you";
+  const council = councilOf(row);
+  const choice = council === undefined ? undefined : primaryChoice(council);
   const title = row?.title ?? pr.title ?? `Pull request ${String(pr.number)}`;
   const size = got.data?.additions !== undefined && got.data.deletions !== undefined ? got.data : undefined;
   const project = useBlockProject();
@@ -46,12 +53,13 @@ export function PrCard({ pr, changes = false }: { pr: PrBlock; changes?: boolean
             Reading the PR…
           </Text>
         ) : (
-          // One quiet line: where it is, its checks, its review, its size, a dot between each. Only a failure takes a colour.
+          // One quiet line: where it is, its checks, its review, its size, a dot between each. Only a failure takes a
+          // colour, and a review that waits for you leads in amber, in place of the state word that would say the same.
           <span className={b.factLine}>
-            {[state === undefined ? null : { text: state.word, tone: state.tone }, checks ?? null, review ?? null]
+            {[needsYou ? review : state === undefined ? null : { text: state.word, tone: state.tone }, checks ?? null, needsYou ? null : (review ?? null)]
               .filter((f) => f !== null)
               .map((f, i) => (
-                <span key={i} className={b.fact} data-failed={f.tone === "failed" || undefined}>
+                <span key={i} className={b.fact} data-failed={f.tone === "failed" || undefined} data-needs-you={f.tone === "needs-you" || undefined}>
                   {f.text}
                 </span>
               ))}
@@ -65,10 +73,11 @@ export function PrCard({ pr, changes = false }: { pr: PrBlock; changes?: boolean
       </div>
       <div className={b.actions}>
         {project !== undefined ? (
-          <Button variant="primary" onClick={() => navigate(panelRoute(project, { tab: "prs", pr: { repo: pr.repo, number: pr.number } }))}>
+          <Button variant={choice === undefined ? "primary" : "secondary"} onClick={() => navigate(panelRoute(project, { tab: "prs", pr: { repo: pr.repo, number: pr.number } }))}>
             {changes ? "Open changes" : "Open"}
           </Button>
         ) : null}
+        {row !== undefined && choice !== undefined ? <ChoiceButton repo={pr.repo} number={pr.number} choice={choice} /> : null}
         {row !== undefined ? (
           <Button variant="quiet" onClick={() => openExternal(row.url)}>
             GitHub
@@ -76,5 +85,26 @@ export function PrCard({ pr, changes = false }: { pr: PrBlock; changes?: boolean
         ) : null}
       </div>
     </div>
+  );
+}
+
+/** The stopped review's first choice, as on the PR's page; its refusal, under the buttons, says why. */
+function ChoiceButton({ repo, number, choice }: { repo: string; number: number; choice: PrCouncilChoice }) {
+  const live = useLive();
+  const { choose, pending, chosen, problem } = useChoose(repo, number);
+  if (chosen !== null) return null;
+  return (
+    <>
+      <Button variant="primary" disabled={!live || pending !== null} aria-busy={pending !== null || undefined} onClick={() => choose(choice.id)}>
+        {choiceWords(choice)}
+      </Button>
+      {problem !== null ? (
+        <span className={b.choiceProblem} role="alert">
+          <Text size="xs" tone="danger">
+            {problem}
+          </Text>
+        </span>
+      ) : null}
+    </>
   );
 }

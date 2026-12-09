@@ -334,6 +334,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
       ["report", "Record a review's verdict."],
       ["wait_ci", "Wait for CI to finish, or a PR to merge, then carry on."],
       ["review_read", "Read the review findings on its PRs."],
+      ["review_choose", "Choose split or one more round when a PR's review stops at a limit."],
       ["change_enqueue", "Put a PR on the merge train."],
     ],
   ],

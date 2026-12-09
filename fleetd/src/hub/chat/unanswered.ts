@@ -50,7 +50,7 @@ export function stillUnanswered(hub: Hub, r: ProjectRef, working = threadWorking
   if (entry === undefined || entry.deferred) return false;
   const c = chat(hub);
   const m = c.lastHuman(r);
-  if (!m || m.messageId !== entry.messageId || c.isHeld(m) || c.sinceHuman(r).length > 0) {
+  if (!m || m.messageId !== entry.messageId || c.isHeld(m) || c.sinceHuman(r).length > 0 || (m.mentionFrom === undefined && (m.mentions?.length ?? 0) > 0)) {
     asked(hub).delete(k);
     return false;
   }
@@ -77,7 +77,7 @@ export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: numb
   const c = chat(hub);
   const k = `${r.machineId}/${r.projectId}`;
   const m = c.lastHuman(r);
-  if (!m || c.isHeld(m) || c.sinceHuman(r).length > 0) {
+  if (!m || c.isHeld(m) || c.sinceHuman(r).length > 0 || (m.mentionFrom === undefined && (m.mentions?.length ?? 0) > 0)) {
     asked(hub).delete(k);
     return;
   }

@@ -1789,6 +1789,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/ReviewChooseCall",
+          "properties": {
+            "op": {
+              "const": "review_choose",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/WaitCiCall",
           "properties": {
             "op": {
@@ -3399,6 +3412,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "outOfScope": {
+          "description": "True when the finding is a real bug outside the brief's goal (becomes a follow-up task, never blocks).",
+          "type": "boolean"
+        },
         "repro": {
           "$ref": "#/$defs/ReviewRepro"
         },
@@ -3413,6 +3430,28 @@
       "required": [
         "claim",
         "severity"
+      ],
+      "type": "object"
+    },
+    "ReviewChooseCall": {
+      "description": "`review_choose`: answer a PR whose review stopped at a limit (`split` or `round`; `merge` is a person's alone and refused for a lead).",
+      "properties": {
+        "choice": {
+          "$ref": "defs.json#/$defs/ReviewChoice"
+        },
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitHubRepo"
+        }
+      },
+      "required": [
+        "repo",
+        "number",
+        "choice"
       ],
       "type": "object"
     },
@@ -3456,6 +3495,35 @@
       ],
       "type": "object"
     },
+    "ReviewResolution": {
+      "description": "One round 2+ answer on an earlier must-fix finding, keyed by its stable id.",
+      "properties": {
+        "id": {
+          "description": "The earlier must-fix id from the prompt (e.g. M1).",
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "fixed",
+            "open"
+          ],
+          "type": "string"
+        },
+        "why": {
+          "description": "What shows it is fixed or still open.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ],
+      "type": "object"
+    },
     "ReviewVerdict": {
       "description": "A review task's verdict (`report`, `fleetd review verdict`), the last step of every review task. With `findings`, the\ncounts are the list's, and may be left out.",
       "properties": {
@@ -3463,6 +3531,15 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "company": {
+          "description": "Company that ran the review lane (claude, google, openai). The hub fills it in from the task when omitted.",
+          "enum": [
+            "claude",
+            "google",
+            "openai"
+          ],
+          "type": "string"
         },
         "findings": {
           "description": "Each finding, blocking or not. The counts are derived from it.",
@@ -3472,6 +3549,12 @@
           "maxItems": 50,
           "type": "array"
         },
+        "model": {
+          "description": "Model id that ran the review lane. The hub fills it in from the task when omitted.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
         "nonBlocking": {
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -3480,6 +3563,14 @@
         "prHeadSha": {
           "$ref": "defs.json#/$defs/CommitSha",
           "description": "The head reviewed. The hub fills it in when left out: the head a train review round was given, else the PR's\nhead now; none for a judge, which reviews criteria rather than a PR."
+        },
+        "resolved": {
+          "description": "In round 2+, your fixed/open answer for each earlier must-fix id listed in the prompt.",
+          "items": {
+            "$ref": "#/$defs/ReviewResolution"
+          },
+          "maxItems": 50,
+          "type": "array"
         },
         "summary": {
           "maxLength": 4000,

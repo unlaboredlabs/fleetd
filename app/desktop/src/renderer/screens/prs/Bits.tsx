@@ -33,7 +33,7 @@ export function ChecksMark({ hint, label, size = "xs" }: { hint: Hint; label?: s
 /** A review word, a fixer's place in line: quiet text, danger when it failed. */
 export function HintText({ hint }: { hint: Hint }) {
   return (
-    <Text size="xs" tone={hint.tone === "failed" ? "danger" : "quiet"}>
+    <Text size="xs" tone={hint.tone === "failed" ? "danger" : hint.tone === "needs-you" ? "warning" : "quiet"}>
       {hint.text}
     </Text>
   );

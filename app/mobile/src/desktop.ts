@@ -68,6 +68,13 @@ export type {
   PhoneHolder,
   OrderCard,
   PrRow,
+  PrGetOutput,
+  PrCouncil,
+  PrCouncilChoice,
+  PrCouncilFinding,
+  PrCouncilLane,
+  ReviewChoice,
+  ReviewChooseOutput,
   AntigravityStatusOutput,
   ProjectSettings,
   Merger,
@@ -249,3 +256,18 @@ export { bodyOf, flatOf, poseOf, type Body, type Pose } from "../../desktop/src/
 export { FrameCounts, GRAPH_H, GRAPH_W, graphOf, groupsOf, HISTORY, verdictOf, type Group, type GraphSecond, type PerfNow, type Row, type Verdict, type ViewerSecond } from "../../desktop/src/renderer/screens/sessions/perfModel";
 export { moveOf, turnBetween } from "../../desktop/src/renderer/screens/sessions/turn";
 export { against, before, change, count, hours, idle, money, ticks, wait } from "../../desktop/src/shared/usage";
+export { checksWord, reviewsShort, stat, stateLine } from "../../desktop/src/renderer/screens/prs/words";
+export {
+  choiceWords,
+  councilOf,
+  councilState,
+  councilTone,
+  groupsOf as councilGroups,
+  laneWords,
+  NEEDS_YOU,
+  placeOf,
+  primaryChoice,
+  PROVEN_BY_TEST,
+  sizeWords,
+  type Group as CouncilGroup,
+} from "../../desktop/src/renderer/screens/prs/councilWords";
