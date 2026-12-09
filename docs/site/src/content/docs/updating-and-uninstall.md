@@ -48,10 +48,11 @@ prints the `ln -sf` line that makes it run the updated one.
 ## The desktop app {#app}
 
 The app checks for updates on its own every 2 minutes and downloads them in the background. When one is ready, it
-installs itself at the next quiet moment: no fleetd window in front and nobody at the computer for 2 minutes, or no
-window open at all. It waits while a window holds something a restart would lose: an open dialog, text you typed and
-haven't sent or saved, or a screen you took over. The app restarts and comes back as it was, its window in the same
-place and on the same screen, its screen windows on their sessions, without taking the focus. Until then Settings ›
+installs itself at the next quiet moment: no keyboard or mouse input for 2 minutes, even with fleetd in front, or no
+window open at all. It never restarts while you type or drag, and it waits while a window holds something a restart
+would lose: an open dialog, text you typed and haven't sent or saved, or a screen you took over. The app restarts in a
+few seconds and comes back as it was, its window in the same place and on the same screen (in front if it was), its
+screen windows on their sessions. Until then Settings ›
 General shows **Restart to update**, and quitting installs it too.
 
 If a new version's window crashes twice in its first 10 minutes, or it twice fails to open a window, the app leaves it
