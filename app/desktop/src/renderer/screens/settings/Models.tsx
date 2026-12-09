@@ -4,7 +4,7 @@
 // at Workspace's, which follows the workspace's, and its Lead has Restart lead. Owners and admins change them; anyone
 // else reads them in words.
 // Reads `ai_picks_get`, writes `ai_picks_set`.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { AiModel, AiPick, AiPickPart, AiPicksGetOutput, ProjectRef } from "../../../shared/contracts";
 import { useDataLayer, useToolQuery } from "../../src/data/react";
 import { Button, Select, Text, type SelectOption } from "../../ui";
@@ -92,10 +92,11 @@ export function WorkspaceModels() {
 }
 
 /**
- * A bot's Models (its Agents page): Lead and Agents, each Workspace's until the bot pins its own. Restart lead before
- * the Lead's picker switches it now rather than at its next idle moment, and restarts a stuck one on the same model.
+ * A bot's models (its Bot page, AI): Lead and Agents, each Workspace's until the bot pins its own, then `children` (how
+ * many agents at once). Restart lead before the Lead's picker switches it now rather than at its next idle moment, and
+ * restarts a stuck one on the same model.
  */
-export function BotModels({ projectRef }: { projectRef: ProjectRef }) {
+export function BotModels({ projectRef, title = "Models", children }: { projectRef: ProjectRef; title?: string; children?: ReactNode }) {
   const live = useLive();
   const locked = useBotLocked();
   const read = useToolQuery("ai_picks_get", projectRef, { enabled: live });
@@ -136,7 +137,7 @@ export function BotModels({ projectRef }: { projectRef: ProjectRef }) {
     };
   };
   return (
-    <SettingsSection title="Models" reveal="agents.models">
+    <SettingsSection title={title} reveal="agents.models">
       {read.error ? <GroupNote tone="danger">{`Couldn't read the models: ${errorText(read.error)}`}</GroupNote> : null}
       {view === undefined ? null : (
         <>
@@ -144,6 +145,7 @@ export function BotModels({ projectRef }: { projectRef: ProjectRef }) {
           <SettingsRow {...row(view, "agents")} />
         </>
       )}
+      {children}
     </SettingsSection>
   );
 }

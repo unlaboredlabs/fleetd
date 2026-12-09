@@ -95,7 +95,7 @@ The workspace decides each tool call, not the lead.
 - **Reads** run without asking: tools whose names only read, such as `get_page` or `list_events`, and tools you
   marked as reading. A read whose input holds a link goes by the approval mode instead.
 - **Writes, sends, deletes and shares** follow the bot's [approval mode](/docs/approvals-and-secrets#modes). New bots start
-  in **YOLO**, where nothing asks.
+  at **Never**, where nothing asks.
 - **Spending** (pay, buy, book, subscribe) always asks you, marked **Costs money**, in every mode.
 - **Never**: moving money between accounts, trading, creating accounts in your name, or sending something that looks
   like a password or key. These are refused even if you'd approve.

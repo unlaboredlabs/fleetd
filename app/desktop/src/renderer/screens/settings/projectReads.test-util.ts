@@ -1,10 +1,12 @@
-// The reads every project's settings page makes for its sections (Approvals, Integrations, Payments),
+// The reads every project's settings page makes for its sections (AI, Approvals, Integrations, Payments),
 // answered empty: for a test of one part of the page whose fake hub answers only its own calls.
 import { PROJECT_TOOLS } from "../projects/model";
 
 const EMPTY: Readonly<Record<string, unknown>> = {
   [PROJECT_TOOLS.approvals]: { approvals: { mode: "checker", model: "claude-sonnet-5-5", effort: "medium", defaults: true }, log: [] },
   mcp_servers_get: { global: [], project: [] },
+  ai_picks_get: { agents: { auto: true }, leads: { auto: true }, models: [], bot: {} },
+  skills_list: { skills: [] },
   [PROJECT_TOOLS.purchases]: { purchases: [] },
 };
 

@@ -25965,7 +25965,7 @@
         },
         "inputs": {
           "default": [],
-          "description": "Files whose contents decide what setup makes, such as lockfiles. A worktree an earlier agent set up with the\nsame commands, while these held the same contents, is not set up again. None listed: setup always runs.",
+          "description": "Files whose contents decide what setup makes, such as lockfiles. A worktree an earlier agent set up with the\nsame commands, while these held the same contents, is not set up again. None listed: the repo's tracked lockfiles\n(pnpm-lock.yaml, package-lock.json, yarn.lock, bun.lock), and with none of those either, setup always runs.",
           "items": {
             "$ref": "#/$defs/SetupInput"
           },

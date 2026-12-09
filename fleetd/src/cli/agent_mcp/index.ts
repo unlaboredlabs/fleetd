@@ -16,6 +16,7 @@ import { browserResult, errorResult, toolResult, type ToolResult } from "./resul
 import { callerCwd, NODE_RESTARTING, nodeSocketPath, osError, sendToNode } from "./socket.ts";
 import { storeSecret } from "./store.ts";
 import { snapshotHash, toolList, toolsFor, SNAPSHOT, useSnapshot, type Role, type Snapshot } from "./tools.ts";
+import { MONITOR_SOCK_ENV, sendMonitorRequest } from "../../node/runner/host/monitor.ts";
 
 export { SERVER_NAME } from "./tools.ts";
 
@@ -81,6 +82,8 @@ export interface LeadDeps {
   cwd: string;
   /** Where `attachment_read` saves a file: the session's own TMPDIR. */
   tmp?: string;
+  /** `FLEETD_MONITOR_SOCK`: unix socket on the session host for the `monitor` tool. */
+  monitorSock?: string;
   send: (socket: string, frame: Call) => Promise<Record<string, unknown>>;
 }
 
@@ -91,6 +94,7 @@ export const envDeps = (): LeadDeps => ({
   thread: process.env.FLEETD_THREAD_ID,
   cwd: process.cwd(),
   tmp: process.env.TMPDIR || tmpdir(),
+  monitorSock: process.env[MONITOR_SOCK_ENV],
   send: (socket, frame) => sendToNode(socket, frame, NODE_TIMEOUT_MS),
 });
 
@@ -170,6 +174,7 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   }
   if (call.op === "attachment_read") return saveAttachment(call, deps);
   if (call.op === "vault_store") return storeSecret(call, deps, role);
+  if (call.op === "monitor") return runMonitor(call, deps);
   let answer: Record<string, unknown>;
   try {
     answer = await sendCall(call, deps);
@@ -177,6 +182,25 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
     return unreachableResult(unreachable);
   }
   return isObject(answer.result) && "op" in answer.result ? browserResult(answer) : toolResult(answer);
+}
+
+/** `monitor`: arms a background shell command on the session host; wakes this agent on output line, exit, or timeout. */
+async function runMonitor(call: Call, deps: LeadDeps): Promise<ToolResult> {
+  const sock = deps.monitorSock ?? process.env[MONITOR_SOCK_ENV];
+  if (!sock) return errorResult("No monitor socket in this session (FLEETD_MONITOR_SOCK is unset).");
+  try {
+    const res = await sendMonitorRequest(sock, {
+      command: String(call.command ?? ""),
+      ...(typeof call.description === "string" ? { description: call.description } : {}),
+      ...(typeof call.timeout_ms === "number" ? { timeout_ms: call.timeout_ms } : {}),
+      cwd: callerCwd(deps.pwd, deps.cwd),
+    });
+    if (!res.ok) return errorResult(res.error);
+    const label = res.description ? `"${res.description}" (${res.id})` : res.id;
+    return { content: [{ type: "text", text: `Monitor armed: ${label}. End your turn now; you will be woken when it prints a line, exits, or times out.` }], isError: false };
+  } catch (err) {
+    return errorResult(`Cannot arm monitor: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 /** One JSON-RPC message in, its answer out (undefined for a notification). */

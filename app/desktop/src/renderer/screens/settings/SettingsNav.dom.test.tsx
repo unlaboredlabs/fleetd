@@ -13,6 +13,8 @@ import { AppFrame, TopBar, UiProvider } from "../../ui";
 import { SETTINGS_TABS } from "../shell/routes";
 import { SettingsSheet } from "./SettingsSheet";
 import { domRoot, settle } from "../dom.test-util";
+import { SETTINGS } from "./projectPage.test-util";
+import { sectionRead } from "./projectReads.test-util";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -91,7 +93,10 @@ const render = async (hash: string, admin: boolean, live = true, features: Reado
             ? { people: [{ personId: "p_bbbbbbbb", name: "Ana", role: "owner", createdAt: AT }], devices: [], invites: [] }
             : tool === "setup_list"
               ? { steps: [], requiredLeft: 0 }
-              : undefined;
+              : // A bot's page, so a link to a part of it (its Agents tab once) finds that part.
+                tool === "project_settings_get"
+                ? { settings: { ...SETTINGS, projectId: "docs", title: "docs" } }
+                : (sectionRead(tool)?.output ?? undefined);
       return Promise.resolve(output === undefined ? { ok: false, error: { code: "not_found", message: `${tool} isn't faked` } } : { ok: true, output });
     },
     subscribe: (l) => ((listener = l), () => undefined),
@@ -203,7 +208,8 @@ const OLD_LINKS: ReadonlyArray<readonly [hash: string, page: string, part: strin
   ["#/settings/devices", "settings.hubs", "settings.devices", "Workspaces & devices"],
   ["#/settings/hubs", "settings.hubs", null, "Workspaces & devices"],
   ["#/settings/projects", "settings.projects.list", null, "All bots"],
-  ["#/settings/agents?for=devbox/docs", "settings.agents", null, "docs"],
+  ["#/settings/agents?for=devbox/docs", "settings.projects", "settings.agents", "docs"],
+  ["#/settings/agents", "settings.projects", "settings.agents", "docs"],
   ["#/settings/instructions?for=devbox/docs", "settings.instructions", null, "docs"],
   ["#/settings/automations?for=devbox/docs", "settings.automations", null, "docs"],
   ["#/settings/project-vault?for=devbox/docs", "settings.project-vault", null, "docs"],

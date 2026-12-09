@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-// Settings › Bot for a member and for an admin: a bot's safety settings (who merges and how, approvals, its card,
-// deleting it) are an admin's, so a member sees them off with "Only admins can change this."; an admin changes them.
+// Settings › Bot for a member and for an admin: a bot's rules (who merges and how, Ask me before it acts, its card) and
+// deleting it are an admin's, so a member sees the rules off with "Only admins can change this." and no Delete; an
+// admin changes them.
 import { expect, it, vi } from "vitest";
 import type { HubRole } from "../../../shared/contracts";
 import { projectPage, projectSnapshot, SETTINGS } from "./projectPage.test-util";
@@ -25,36 +26,40 @@ const page = projectPage({
   },
   settings: () => ({ ...SETTINGS, worktrees: { dir: "/home/w/.fleetd/worktrees", worktrees: [] }, mergeRules: { itself: ["docs"], person: [] } }),
 });
-async function render(as: HubRole | null) {
+async function render(as: HubRole | null, merges: "people" | "fleetd" = "people") {
   role = as;
-  await page.render(projectSnapshot({ merges: "people" }, 1, AT));
+  await page.render(projectSnapshot({ merges }, 1, AT));
 }
 
 const section = (name: string) => document.querySelector(`section[aria-label="${name}"]`);
 const buttons = (group: string) => [...(document.querySelector(`[role="group"][aria-label="${group}"]`)?.querySelectorAll("button") ?? [])];
-const radios = () => [...(document.querySelector('[aria-label="Approval mode"]')?.querySelectorAll('[role="radio"]') ?? [])];
 const find = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === name);
 
-it("a member sees the bot's safety settings off, with one line saying only admins change them", async () => {
+it("a member sees the bot's rules off, with one line saying only admins change them", async () => {
   await render("member");
-  expect(section("Safety")?.textContent).toContain("Only admins can change this.");
+  expect(section("Rules")?.textContent).toContain("Only admins can change this.");
   expect(buttons("Who merges").length).toBeGreaterThan(0);
   expect(buttons("Who merges").every((b) => b.disabled)).toBe(true);
-  expect(buttons("How it merges").every((b) => b.disabled)).toBe(true);
-  expect(find("Rules")).toBeUndefined();
-  expect(radios().length).toBeGreaterThan(0);
-  expect(radios().every((r) => r.hasAttribute("data-disabled") || r.getAttribute("aria-disabled") === "true" || (r as HTMLButtonElement).disabled)).toBe(true);
+  // How it merges is fleetd's to choose only while fleetd merges; here people do.
+  expect(document.body.textContent).not.toContain("How it merges");
+  expect(buttons("Ask me before it acts").length).toBe(3);
+  expect(buttons("Ask me before it acts").every((b) => b.disabled)).toBe(true);
   expect(section("Payments")?.textContent).toContain("No card: the lead can't pay at a checkout. Only admins can change this.");
   expect(find("Pick a card…")).toBeUndefined();
-  expect(section("Delete bot")?.textContent).toContain("Only admins can change this.");
   expect(find("Delete bot…")).toBeUndefined();
   // The rest of the bot stays theirs: archiving it, for one.
-  expect(find("Archive")?.disabled).toBe(false);
+  expect(find("Archive bot")?.disabled).toBe(false);
 });
 
 it("shows them off until the workspace says who this person is, so a member never sees them flash on", async () => {
   await render(null);
-  expect(section("Safety")?.textContent).toContain("Only admins can change this.");
+  expect(section("Rules")?.textContent).toContain("Only admins can change this.");
   expect(buttons("Who merges").every((b) => b.disabled)).toBe(true);
   expect(find("Delete bot…")).toBeUndefined();
+});
+
+it("shows How it merges under Who merges while fleetd merges, an admin's to change", async () => {
+  await render("admin", "fleetd");
+  expect(buttons("How it merges").length).toBe(2);
+  expect(buttons("How it merges").every((b) => !b.disabled)).toBe(true);
 });

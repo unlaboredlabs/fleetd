@@ -1,10 +1,10 @@
-// The pages Settings gathers in sets, under tabs in the content pane, so the sidebar stays one flat list: a project's
-// five (Project, Agents, Instructions & memory, Automations, Vault), opened from Settings › Projects with a way
-// back to it in the window's top row, and Workspace › Usage & billing's two (Usage, Billing). And Part, for what was a
+// The pages Settings gathers in sets, under tabs in the content pane, so the sidebar stays one flat list: a bot's
+// three (Bot, Instructions & memory, Automations), opened from Settings › Bots with a way back to it in the window's
+// top row (its vault, opened from the Bot tab's Environment variables, sits under the Bot tab), and Workspace › Usage & billing's two (Usage, Billing). And Part, for what was a
 // page once and is now a part of another.
 import type { ReactNode } from "react";
 import { Tab, TabList, Tabs } from "../../ui";
-import { useData, useHub } from "../../src/data/react";
+import { useHub } from "../../src/data/react";
 import { navigate } from "../shell/navigation";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { PageFrame, scopeName, useProjects } from "./parts";
@@ -12,7 +12,6 @@ import { parseScope } from "./editor";
 import { HUB_PAGES } from "../../../shared/settingsPages";
 import { formatRoute, PROJECT_TABS, USAGE_TABS, type Tab as SettingsTab } from "./route";
 import { PAGE_LABEL, useReveal } from "./search";
-import { vaultServed } from "./vaultModel";
 import s from "./settings.module.css";
 
 /** A set's pages as tabs above the page; picking one opens it. */
@@ -33,9 +32,6 @@ function PageTabs({ label, tabs, current, onOpen }: { label: string; tabs: Reado
 /** One project's pages: its name in the top row with the way back to Projects, its pages as tabs. */
 export function ProjectFrame({ project, tab, children }: { project: string; tab: SettingsTab; children: ReactNode }) {
   const projects = useProjects();
-  // Vault, only on a hub that serves it.
-  const vault = useData((st) => vaultServed(st.features));
-  const tabs = vault ? PROJECT_TABS : PROJECT_TABS.filter((t) => t !== "project-vault");
   const [machineId = "", projectId = ""] = project.split("/");
   const summary = projects?.find((p) => p.machineId === machineId && p.projectId === projectId);
   return (
@@ -43,7 +39,7 @@ export function ProjectFrame({ project, tab, children }: { project: string; tab:
       value={{
         title: scopeName(parseScope(project), projects),
         ...(summary === undefined ? {} : { icon: <ProjectAvatar project={summary} size={28} /> }),
-        tabs: <PageTabs label="Bot" tabs={tabs} current={tab} onOpen={(t) => (window.location.hash = formatRoute({ tab: t, for: project }))} />,
+        tabs: <PageTabs label="Bot" tabs={PROJECT_TABS} current={PROJECT_TABS.includes(tab) ? tab : "projects"} onOpen={(t) => (window.location.hash = formatRoute({ tab: t, for: project }))} />,
       }}
     >
       {children}

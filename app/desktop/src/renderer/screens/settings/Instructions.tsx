@@ -2,9 +2,11 @@
 // instructions from the human": the hub-wide text, then the project's. Settings → Projects › Instructions & memory
 // edits one project's;
 // Settings › Hub › Every project edits the one for every project (HubInstructions), which only owners and admins change
-// (D209). Saved with prompt_set on the registry id `instructions`, and pinned per session like every prompt. Each ends
-// on one quiet row that opens fleetd's built-in prompts (Prompts.tsx), which have no tab of their own.
+// (D209). Saved with prompt_set on the registry id `instructions`, and pinned per session like every prompt. A bot's
+// offers lines to add in one click, in place of switches that only shaped how its agents work (its Review level once).
+// Each ends on one quiet row that opens fleetd's built-in prompts (Prompts.tsx), which have no tab of their own.
 import { useEffect, useState } from "react";
+import { Plus } from "lucide-react";
 import { Button, Text, Textarea } from "../../ui";
 import { editCount } from "./catalog";
 import { INSTRUCTIONS, type ProjectRef, type PromptScope } from "./contracts";
@@ -14,6 +16,7 @@ import { holdOnReload } from "../../src/held";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { HeldMemory, Memory } from "./Memory";
 import { MemoryRefreshSetting } from "./Projects";
+import { ProjectSkills } from "./Skills";
 import { GroupNote, NoProject, PageHead, scopeName, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
 import { formatRoute, replaceRoute, type SettingsRoute } from "./route";
 import { hashFor } from "../shell/navigation";
@@ -97,8 +100,16 @@ function useText(project: Scope | null, scope: PromptScope) {
 
 type TextState = ReturnType<typeof useText>;
 
-/** The textarea, Save and Discard changes, and what the last save said. */
-function Editor({ t, label, placeholder, whose }: { t: TextState; label: string; placeholder: string; whose: string }) {
+/** Lines offered under a bot's instructions: the review council on every PR (reviews/panel_rules.ts reads it), a Review level once. */
+export const BOT_LINES: ReadonlyArray<string> = ["Every model reviews every pull request."];
+
+/** The text with one line added at its end. */
+export const withLine = (text: string, line: string): string => `${text.trimEnd()}${text.trim() === "" ? "" : "\n"}${line}`;
+
+/** The textarea, the lines to add that it doesn't hold yet, Save and Discard changes, and what the last save said. */
+function Editor({ t, label, placeholder, whose, lines = [] }: { t: TextState; label: string; placeholder: string; whose: string; lines?: ReadonlyArray<string> }) {
+  const text = t.shown?.text ?? "";
+  const offered = t.ready ? lines.filter((l) => !text.includes(l)) : [];
   return (
     <>
       <Textarea
@@ -110,6 +121,15 @@ function Editor({ t, label, placeholder, whose }: { t: TextState; label: string;
         placeholder={t.ready ? placeholder : "Loading…"}
         onChange={(e) => t.edit(e.target.value)}
       />
+      {offered.length === 0 ? null : (
+        <div className={s.suggest} role="group" aria-label="Lines to add">
+          {offered.map((l) => (
+            <button key={l} type="button" className={s.suggestion} onClick={() => t.edit(withLine(text, l))}>
+              <Plus aria-hidden /> {l}
+            </button>
+          ))}
+        </div>
+      )}
       {/* Save shows once there is a change to save. */}
       {t.dirty || t.busy ? (
         <div className={s.actions}>
@@ -155,9 +175,9 @@ export function HubInstructions() {
 }
 
 /**
- * Settings → Projects › Instructions & memory: on top, while any wait, the bot's memory changes held for an admin's OK;
- * the project's own instructions, sent to its agents after the hub-wide ones, then what its leads remember (Memory.tsx),
- * and whether the lead tidies that every night.
+ * Settings › Bots › Instructions & memory: on top, while any wait, the bot's memory changes held for an admin's OK; the
+ * bot's own instructions, sent to its agents after the workspace-wide ones, with lines to add; its skills (Skills.tsx,
+ * its Agents tab's once); what its leads remember (Memory.tsx), and the nightly tidy of that.
  */
 export function Instructions({ route }: { route: SettingsRoute }) {
   const projects = useProjects();
@@ -186,9 +206,14 @@ export function Instructions({ route }: { route: SettingsRoute }) {
             ) : (
               <>
                 <LoadProblem t={t} />
-                <Editor t={t} label={`Instructions for ${name ?? "this bot"}`} placeholder="e.g. Use pnpm, not npm." whose={`for ${name ?? "this bot"}`} />
+                <Editor t={t} label={`Instructions for ${name ?? "this bot"}`} placeholder="e.g. Use pnpm, not npm." whose={`for ${name ?? "this bot"}`} lines={BOT_LINES} />
               </>
             )}
+          </SettingsSection>
+        )}
+        {project === null || !t.live ? null : (
+          <SettingsSection>
+            <ProjectSkills scope={project} />
           </SettingsSection>
         )}
         <Memory project={project} />

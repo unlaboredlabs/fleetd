@@ -185,9 +185,16 @@
 .messageHead {
   padding-top: var(--turn-gap);
 }
+/* A text between two bots' leads (BotRelay.tsx): symmetric turn gap after speech, tight rhythm between consecutive labels. */
+.messageRelayHead {
+  padding-top: var(--turn-gap);
+}
+.messageRelay {
+  padding-top: var(--space-1);
+}
 /*
- * A message from another bot's lead, an agent or an integration (FromLabel.tsx): one quiet centred line, "Message from
- * [avatar] Shop", the same room above and below it, then the message's own bubbles, as the lead's are.
+ * A message from an agent or an integration (FromLabel.tsx): one quiet centred line, "Message from [avatar] Name",
+ * the same room above and below it, then the message's own bubbles.
  */
 .messageFrom {
   --from-gap: var(--space-3);
@@ -707,20 +714,100 @@ span.changeUndo {
   font-weight: 500;
 }
 /*
- * A text between this bot's lead and another's, folded to one row: whom it went to or came from, then its first
- * words, quiet; pressed, the whole text opens under the same row.
+ * A text between two bots' leads (BotRelay.tsx): just the centred quiet label ("Message to / Message from [avatar]
+ * Name"). Pressed, it opens in place to a soft quiet block (matching SystemLine's .sysBody), never a speech bubble or
+ * bordered card.
  */
-.leadText {
-  max-width: 80%;
-  padding: 2px 0;
+.relayLine {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
 }
-.leadTextWho {
-  flex: none;
+.relay {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  border-radius: var(--radius-md);
+}
+.relay:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.relay.waited {
+  border-radius: var(--radius-md);
+}
+.relayToggle {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-quick) var(--ease-snap),
+    color var(--dur-quick) var(--ease-snap);
+}
+.relayToggle:hover {
+  background: var(--hover);
+}
+.relayToggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.relayLabel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  min-width: 0;
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  color: var(--quiet);
+  white-space: nowrap;
+  transition: color var(--dur-quick) var(--ease-snap);
+}
+.relayToggle:hover .relayLabel,
+.relayOpen .relayLabel {
   color: var(--text);
-  font-weight: 500;
 }
-.leadTextFirst {
-  flex: 1 1 auto;
+.relayBody {
+  --prose-size: var(--text-md);
+  --prose-leading: var(--leading-md);
+  --prose-gap: 8px;
+  --prose-head-gap: 12px;
+  --prose-indent: 20px;
+  --prose-item-gap: 3px;
+  --code-size: 12px;
+  --code-leading: 18px;
+  --code-pad-y: 8px;
+  --code-pad-x: 11px;
+  --code-radius: var(--radius-sm);
+  --code-inline-size: 0.88em;
+  --code-inline-pad: 1px 4px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: fit-content;
+  max-width: min(100%, 540px);
+  margin-top: 6px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--hover);
+  text-align: left;
+  color: var(--text);
+  animation: enter var(--dur-fast) var(--ease-snap) backwards;
+}
+.relayPart {
   min-width: 0;
 }
 .quote:disabled {

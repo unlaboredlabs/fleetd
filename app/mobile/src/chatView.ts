@@ -119,9 +119,15 @@ export const quoteOf = (text: string): string => {
 };
 
 /**
+ * Whether a message is a text between two bots' leads (`project_message`): rendered as just its quiet centred
+ * "Message to / Message from" label until tapped to expand in place, rather than as a speech bubble.
+ */
+export const isBotRelay = (item: Pick<ChatItem, "author" | "message">): boolean =>
+  item.author === "agent" && item.message?.lead !== undefined;
+
+/**
  * Who else wrote in the chat: another bot's lead texting this one, this bot's lead texting another's (its copy, "to"),
- * or an agent or integration. The thread names them on a quiet centred line over an ordinary bubble ("Message from
- * Shop"). Undefined for the chat's own lead and the person.
+ * or an agent or integration. Undefined for the chat's own lead and the person.
  */
 export const senderOf = (item: Pick<ChatItem, "author" | "message">): { readonly way: "from" | "to"; readonly name: string } | undefined => {
   if (item.author !== "agent") return undefined;
@@ -307,8 +313,9 @@ export type ThreadRow =
   | { readonly t: "time"; readonly id: string; readonly at: string }
   /**
    * `worked`: the reply a turn ended with, how long the turn took ("4m 12s"), shown with its time (ui/Reveal.tsx).
+   * `afterRelay`: the row right before this one was also a bot-to-bot relay, so consecutive relays stack tightly.
    */
-  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string }
+  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean }
   /** Where what you haven't read starts, as chat apps' "Unread Messages" bar. */
   | { readonly t: "unread"; readonly id: string }
   /** A screen asking for the person now, where it asked: its card (screens/ScreenCards.tsx). */
@@ -321,7 +328,7 @@ export type ThreadRow =
 export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
   if (a === b) return true;
   if (a.t !== b.t || a.id !== b.id) return false;
-  if (a.t === "item" && b.t === "item") return a.side === b.side && a.first === b.first && a.worked === b.worked && sameItem(a.item, b.item);
+  if (a.t === "item" && b.t === "item") return a.side === b.side && a.first === b.first && a.worked === b.worked && a.afterRelay === b.afterRelay && sameItem(a.item, b.item);
   if (a.t === "time" && b.t === "time") return a.at === b.at;
   return true;
 };
@@ -428,6 +435,7 @@ export const threadRows = (
     // (reveal.ts), too narrow for the desktop's words.
     const closed = item.message?.closed;
     const worn = closed !== undefined ? workedFor(closed.ms) : i === reply ? stamp : undefined;
+    const afterRelay = !timed && i !== firstUnread && prev !== undefined && isBotRelay(prev) && isBotRelay(item);
     rows.push({
       t: "item",
       id: item.clientRequestId ?? item.id,
@@ -435,6 +443,7 @@ export const threadRows = (
       side,
       first,
       ...(worn !== undefined ? { worked: worn } : {}),
+      ...(afterRelay ? { afterRelay: true } : {}),
     });
     prev = item;
   }

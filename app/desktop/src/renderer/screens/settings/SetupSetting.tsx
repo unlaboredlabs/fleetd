@@ -4,7 +4,9 @@
 // directory's is the project's, another repo's is saved with `repo`. The image rebuilds in the background when its
 // commands change, and on Rebuild (project_image_rebuild); a missing, building or failed one only means a clean start plus
 // setup, as before. Each setup run shows on the agent's thread, a command at a time with the end of its output, each
-// within 10 minutes; when one fails the agent starts anyway and is told what failed.
+// within 10 minutes; when one fails the agent starts anyway and is told what failed. A worktree set up before is skipped
+// while the repo's lockfiles are unchanged (the workspace keys it on them): the inputs a bot saved once, which no field
+// shows now, are kept as they are on save.
 import { useCallback, useState } from "react";
 import { Button, Select, Textarea } from "../../ui";
 import type { ComputerImage, ProjectSettings as Settings, RepoName } from "../../../shared/contracts";
@@ -26,9 +28,7 @@ export function RepoComputer({ project, repo }: { project: { machineId: string; 
 
 const COMPUTER_HINT = "What's installed on each agent's computer before it starts. Setup runs once on a fresh computer, and agents start from a saved copy of the result.";
 const SETUP_HINT =
-  "One command per line, run in order in the agent's working copy with the bot's variables (each with sh -c, for up to 10 minutes): install tools and dependencies, generate code. If one fails, the rest are skipped and the agent starts anyway, told what failed. Never write a secret to disk here: the saved copy would keep it.";
-const SKIP_HINT =
-  "Files that decide what setup produces, one per line, such as lockfiles. If the commands and these files haven't changed since a working copy was last set up, setup is skipped. Leave it empty to always run setup.";
+  "One command per line, run in order in the agent's working copy with the bot's variables (each with sh -c, for up to 10 minutes): install tools and dependencies, generate code. If one fails, the rest are skipped and the agent starts anyway, told what failed. A working copy set up before isn't set up again while the repo's lockfiles are unchanged. Never write a secret to disk here: the saved copy would keep it.";
 
 /**
  * A repo's computer, its image and its setup: the project's own directory's without `repo`. Until the hub answers
@@ -49,9 +49,6 @@ export function Computer(props: {
         <SettingsSection title={title} reveal={reveal} hint={COMPUTER_HINT}>
           <SettingsRow title="Setup" hint={SETUP_HINT}>
             <Textarea mono aria-label="Setup commands" minRows={2} value="" disabled placeholder="…" onChange={() => undefined} />
-          </SettingsRow>
-          <SettingsRow title="Skip when unchanged" hint={SKIP_HINT}>
-            <Textarea mono aria-label="Skip when unchanged" minRows={1} value="" disabled placeholder="…" onChange={() => undefined} />
           </SettingsRow>
         </SettingsSection>
       ) : (
@@ -111,21 +108,6 @@ function ComputerRead({ settings, title, repo, reveal }: { settings: Settings; t
           spellCheck={false}
           placeholder={"pnpm install --frozen-lockfile\npnpm codegen"}
           onChange={(e) => edit({ commands: e.target.value })}
-        />
-      </SettingsRow>
-      <SettingsRow
-        title="Skip when unchanged"
-        hint={SKIP_HINT}
-      >
-        <Textarea
-          mono
-          aria-label="Skip when unchanged"
-          minRows={1}
-          value={draft.inputs}
-          disabled={busy}
-          spellCheck={false}
-          placeholder="pnpm-lock.yaml"
-          onChange={(e) => edit({ inputs: e.target.value })}
         />
       </SettingsRow>
       {/* Save shows once there is something to save; while it can't save, its line says why. */}

@@ -11,6 +11,7 @@ import type { Hub } from "../api/hub.ts";
 import type { Caller, CallObserver } from "../api/registry.ts";
 import type { ToolName } from "../api/tool_roles.ts";
 import { approvals } from "../approvals/index.ts";
+import { APPROVAL_WORDS, SETTING_WORDS } from "../projects/tighten_rules.ts";
 import { pairCodes } from "../pair/codes.ts";
 import { ownerOf } from "../prs/index.ts";
 import { people } from "../people/store.ts";
@@ -22,7 +23,7 @@ import type { AuditedTool } from "./audited.ts";
 import { auditLog, type NewAuditRow } from "./store.ts";
 
 type Input = Record<string, unknown>;
-/** What a call would write: its summary as done ("Set approvals to YOLO"); `done` may say it better from the output, and
+/** What a call would write: its summary as done ("Set Ask me before it acts to Never"); `done` may say it better from the output, and
  * `did` says from the output whether the call did it at all (model_signin's first call only starts a sign-in). */
 type Planned = Omit<NewAuditRow, "actor" | "outcome" | "summary"> & { summary: string; done?: (output: Input) => string | undefined; did?: (output: Input) => boolean };
 type Plan = (hub: Hub, input: Input, caller: Caller) => Planned | undefined;
@@ -47,7 +48,6 @@ export function botOf(hub: Hub, r: Partial<ProjectRef> | undefined): NewAuditRow
 
 const refOf = (input: Input): Partial<ProjectRef> => input as Partial<ProjectRef>;
 
-const MODES: Record<string, string> = { ask: "Ask me", checker: "Checker decides", yolo: "YOLO" };
 const MERGERS: Record<string, string> = { people: "a person", fleetd: "fleetd" };
 const MERGE_MODES: Record<string, string> = { test_first: "Test, then merge", verify_after: "Merge, then verify" };
 /** project_settings_set's fields, as the bot's Settings names them; its look (colour, shape) isn't audited. */
@@ -174,7 +174,7 @@ const PLANS: Record<AuditedTool, Plan> = {
     kind: "bot.settings",
     bot: botOf(hub, refOf(input)),
     target: "Approvals",
-    summary: `Set approvals to ${MODES[str(input.mode) ?? ""] ?? str(input.mode) ?? "?"}`,
+    summary: `Set ${SETTING_WORDS.approvals} to ${(APPROVAL_WORDS as Record<string, string>)[str(input.mode) ?? ""] ?? str(input.mode) ?? "?"}`,
   }),
   project_settings_set: botSettings,
   project_set: botSettings,
@@ -323,7 +323,7 @@ const BASE: Record<string, string> = {
   Left: "leave",
 };
 
-/** "Set approvals to YOLO" → "Tried to set approvals to YOLO". */
+/** "Set Ask me before it acts to Never" → "Tried to set Ask me before it acts to Never". */
 export function tried(summary: string): string {
   const space = summary.indexOf(" ");
   const first = space < 0 ? summary : summary.slice(0, space);
