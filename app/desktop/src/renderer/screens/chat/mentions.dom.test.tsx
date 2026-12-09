@@ -23,7 +23,7 @@ let host: HTMLDivElement;
 let root: Root | undefined;
 
 beforeAll(async () => {
-  await Promise.all([import("../../ui/markdown/MarkdownBody"), import("./MentionPicker")]);
+  await Promise.all([import("../../ui/markdown/MarkdownBody"), import("./MentionPicker"), import("./MentionLine")]);
 });
 beforeEach(() => {
   window.localStorage.clear();
@@ -170,8 +170,10 @@ it("opens the @ picker, inserts inline chips, sends structured mentions, and mar
 
   // 2. Sent bubble mentioning a bot shows its `@Billing` chip and a `"Sent to Billing"` link.
   expect(rows[1]?.querySelector('[data-mention="bot"]')?.textContent).toBe("@Billing");
-  expect(rows[1]?.querySelector("[data-sent-to]")?.textContent).toContain("Sent to");
-  expect(rows[1]?.querySelector("[data-sent-to]")?.textContent).toContain("Billing");
+  await vi.waitFor(() => {
+    expect(rows[1]?.querySelector("[data-sent-to]")?.textContent).toContain("Sent to");
+    expect(rows[1]?.querySelector("[data-sent-to]")?.textContent).toContain("Billing");
+  });
 
   // 3. Mirrored bot reply shows `"Message from Billing"` linking to that bot's reply.
   const from = rows[2]?.querySelector('[data-from="from"]');

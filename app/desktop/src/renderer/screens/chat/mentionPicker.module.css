@@ -60,8 +60,43 @@
   text-overflow: ellipsis;
 }
 
-.meta {
-  flex: none;
-  margin-left: auto;
-  white-space: nowrap;
+/* Inline mention chip backdrop laid in the same grid cell behind composer.module.css `.input`: typography, padding,
+   wrapping and scrollbar gutter must stay identical to `.input` so highlights never drift across lines. */
+.mirror {
+  grid-area: 1 / 1;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: var(--leading-md);
+  max-height: calc(12 * var(--leading-md));
+  padding: 6px var(--space-1);
+  border: none;
+  font: inherit;
+  font-size: var(--text-body);
+  line-height: var(--leading-md);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  user-select: none;
+  color: transparent;
+  white-space: pre-wrap;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* Keep base.css's 10 px ::-webkit-scrollbar gutter (never set scrollbar-color, which disables ::-webkit-scrollbar in
+   Chromium and shifts wrapping on macOS overlay / Linux classic scrollbars), hiding only its visual thumb. */
+.mirror::-webkit-scrollbar,
+.mirror::-webkit-scrollbar-thumb,
+.mirror::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.mentionMark {
+  color: transparent;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--text) 8%, transparent),
+    0 0 0 2.5px color-mix(in srgb, var(--text) 12%, transparent);
+  border-radius: var(--radius-xs);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }

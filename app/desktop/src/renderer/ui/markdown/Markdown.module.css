@@ -58,35 +58,6 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
-/* Structured `@Name` mention chips inside bubble prose: neutral tint from currentColor so they sit naturally on any
-   surface (light/dark, theirs/mine). `[data-mention]` outranks `.root a` so bot links aren't blue underlined links. */
-.mention[data-mention] {
-  display: inline;
-  padding: 0 4px;
-  border-radius: var(--radius-xs);
-  background: color-mix(in srgb, currentColor 9%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 13%, transparent);
-  color: inherit;
-  font-weight: var(--weight-medium);
-  text-decoration: none;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-.mentionSelf[data-mention] {
-  background: color-mix(in srgb, currentColor 15%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 24%, transparent);
-  font-weight: var(--weight-strong);
-}
-a.mentionLink[data-mention] {
-  cursor: pointer;
-}
-a.mentionLink[data-mention]:hover {
-  background: color-mix(in srgb, currentColor 15%, transparent);
-}
-a.mentionLink[data-mention]:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
 .root blockquote {
   padding-left: var(--space-3);
   border-left: 2px solid var(--hairline);

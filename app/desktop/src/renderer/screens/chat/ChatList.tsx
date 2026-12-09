@@ -12,12 +12,11 @@ import { projectKey } from "../../src/data/store";
 import type { ChatItem } from "../../src/data/chat";
 
 import { shortClock } from "./format";
-import { isMineRow, latestLabel, newestKey, rowItems, type Arrival, type Row, type TopState } from "./model";
+import { isBotRelay, isMineRow, latestLabel, newestKey, rowItems, type Arrival, type Row, type TopState } from "./model";
 import { replied as answeredIn } from "../../../shared/wake";
 import { useWakeHold } from "../../../shared/wakeHold";
 import { useChatWake } from "./wake";
 import { WakeRow } from "./WakeRow";
-import { isBotRelay } from "./BotRelay";
 import { MessageView, useEnter } from "./Bubble";
 import { ChatShotsContext } from "./viewing";
 import { chatShots } from "./shots";

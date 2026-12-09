@@ -15,10 +15,10 @@ interface ProjectRef {
 }
 
 import { ArrowUp, Check, Paperclip, Reply, RotateCw, Square, X } from "lucide-react";
-import { Fragment, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { AttachmentRef, ChatMention } from "../../../shared/contracts";
 import type { DraftMention, MentionEdit } from "../../../shared/mentions";
-import type { MentionBridge } from "./MentionPicker";
+import type { MentionBridge, MentionMirror } from "./MentionPicker";
 import type { ChatItem } from "../../src/data/chat";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey as keyOf } from "../../src/data/store";
@@ -41,7 +41,13 @@ const IN_CHAT = '[data-screen="chat"], [data-screen^="chat."]';
 
 // A picture's square and the `@` mention picker come after the first chat, once the app is idle.
 const PictureChipView = preloadable(() => import("./PictureChip").then((m) => m.PictureChip));
-const MentionPickerView = preloadable(() => import("./MentionPicker").then((m) => m.MentionPicker));
+let MentionMirrorLoaded: typeof MentionMirror | undefined;
+const MentionPickerView = preloadable(() =>
+  import("./MentionPicker").then((m) => {
+    MentionMirrorLoaded = m.MentionMirror;
+    return m.MentionPicker;
+  }),
+);
 preloadWhenIdle(PictureChipView);
 preloadWhenIdle(MentionPickerView);
 
@@ -73,25 +79,6 @@ const fallbackChatMentions = (mentions: readonly DraftMention[]): ChatMention[] 
       ? { kind: "bot", machineId: m.target.machineId, projectId: m.target.projectId, title: m.target.name }
       : { kind: "person", personId: m.target.personId, name: m.target.name },
   );
-
-/** Renders the inline chip mirror segments without pulling `shared/mentions.ts` into the first chat load. */
-function renderMirror(text: string, mentions: readonly DraftMention[]): ReactNode[] {
-  const out: ReactNode[] = [];
-  let cursor = 0;
-  for (let i = 0; i < mentions.length; i++) {
-    const m = mentions[i];
-    if (m === undefined || m.start < cursor || m.end > text.length || m.start >= m.end) continue;
-    if (m.start > cursor) out.push(<Fragment key={`t${i}`}>{text.slice(cursor, m.start)}</Fragment>);
-    out.push(
-      <mark key={`m${m.start}-${i}`} className={c.mentionMark} data-composer-mention={m.target.kind}>
-        {text.slice(m.start, m.end)}
-      </mark>,
-    );
-    cursor = m.end;
-  }
-  if (cursor < text.length) out.push(<Fragment key="tail">{text.slice(cursor)}</Fragment>);
-  return out;
-}
 
 export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCancelReply, top }: ChatComposerProps) {
   const projectKey = keyOf(project);
@@ -448,11 +435,8 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
           />
         </div>
         <div className={c.editor}>
-          {draftMentions.length > 0 ? (
-            <div ref={mirror} className={c.mirror} dir="auto" aria-hidden="true" data-mention-mirror="">
-              {renderMirror(draft.text, draftMentions)}
-              {draft.text.endsWith("\n") ? "\u200b" : null}
-            </div>
+          {draftMentions.length > 0 && MentionMirrorLoaded !== undefined ? (
+            <MentionMirrorLoaded mirrorRef={mirror} text={draft.text} mentions={draftMentions} />
           ) : null}
           <textarea
             ref={box}

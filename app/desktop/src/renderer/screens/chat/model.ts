@@ -94,6 +94,10 @@ export const isMine = (item: ChatItem, me: string | undefined): boolean => item.
 /** A row of yours: a message row isMine says is yours (its `by` is otherPerson's). */
 export const isMineRow = (r: Row): boolean => r.kind === "message" && r.item.author === "human" && r.by === undefined;
 
+/** Whether a chat row is a lead-to-lead text (`project_message`) rather than an agent or integration message. */
+export const isBotRelay = (item: Pick<ChatItem, "author" | "message">, history = false): boolean =>
+  !history && item.author === "agent" && item.message?.lead !== undefined;
+
 /**
  * Who an agent message is from: another bot's lead texting this one ("Lead of Shop"), this bot's lead texting
  * another's ("Lead to Shop"), a mirrored reply to a cross-bot `@mention`, or an agent by the key that wrote it.

@@ -2,7 +2,7 @@
 // this bot, read from `chat_mentions` and filtered as you type. Keyboard first (↑/↓ move, Enter/Tab pick, Esc closes);
 // mouse picks without taking focus from the box. Loaded lazily once the chat is idle (or on first `@`) so it stays out
 // of the first chat bundle.
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import type { ChatMention, ChatMentionableBot, ChatMentionablePerson, ProjectRef } from "../../../shared/contracts";
 import { filterMentionables, insertMention } from "../../../shared/mentionPicker";
 import {
@@ -11,6 +11,7 @@ import {
   mentionKey,
   mentionToken,
   reconcileMentions,
+  segmentsOf,
   uniqueTargets,
   type DraftMention,
   type MentionEdit,
@@ -54,6 +55,32 @@ function PersonOptionAvatar({ person }: { person: ChatMentionablePerson }) {
   );
   const src = person.avatar === undefined || got.data === undefined ? undefined : `data:${got.data.mime};base64,${got.data.dataB64}`;
   return <Avatar name={person.name} size={AVATAR} src={src} className={s.avatar} />;
+}
+
+/** Inline mention highlight backdrop painted directly behind the native composer textarea. */
+export function MentionMirror({
+  mirrorRef,
+  text,
+  mentions,
+}: {
+  readonly mirrorRef: RefObject<HTMLDivElement | null>;
+  readonly text: string;
+  readonly mentions: readonly DraftMention[];
+}) {
+  return (
+    <div ref={mirrorRef} className={s.mirror} dir="auto" aria-hidden="true" data-mention-mirror="">
+      {segmentsOf(text, mentions).map((seg, i) =>
+        seg.kind === "text" ? (
+          <Fragment key={`t${i}`}>{seg.text}</Fragment>
+        ) : (
+          <mark key={`m${seg.mention.start}-${i}`} className={s.mentionMark} data-composer-mention={seg.mention.target.kind}>
+            {seg.text}
+          </mark>
+        ),
+      )}
+      {text.endsWith("\n") ? "\u200b" : null}
+    </div>
+  );
 }
 
 export interface MentionPickerProps {

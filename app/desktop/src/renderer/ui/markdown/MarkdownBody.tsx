@@ -14,6 +14,7 @@ import { RefMark } from "../text/Refs";
 import { Code, InlineCode, Unshown } from "./Code";
 import type { MarkdownMention } from "./Markdown";
 import s from "./Markdown.module.css";
+import ms from "./MarkdownMentions.module.css";
 
 /** A markdown tree's node, as far as `softBreaks` and `refLinks` read it. */
 interface Node {
@@ -221,7 +222,7 @@ const componentsWithMentions = (blocks: boolean, mentions: readonly MarkdownMent
         const idx = Number(href.slice(MENTION_HREF.length));
         const m = mentions[idx];
         if (m !== undefined) {
-          const cls = cx(s.mention, m.self && s.mentionSelf, m.href !== undefined && s.mentionLink);
+          const cls = cx(ms.mention, m.self && ms.mentionSelf, m.href !== undefined && ms.mentionLink);
           return m.href !== undefined ? (
             <a href={m.href} className={cls} data-mention={m.kind} data-mention-self={m.self ? "" : undefined} title={`Open ${m.name}`}>
               {children}

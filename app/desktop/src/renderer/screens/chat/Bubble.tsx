@@ -7,15 +7,13 @@
 // centred line saying whom it is from ("Message from [avatar] Shop", FromLabel.tsx); this lead's text to another bot
 // says whom it went to.
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
-import { Fragment, lazy, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";
-import { useDataIf, useToolQuery } from "../../src/data/react";
-import { projectKey } from "../../src/data/store";
+import { useToolQuery } from "../../src/data/react";
 import { useSeen } from "../live";
 import {
-  Avatar,
   Button,
   ContextMenu,
   ContextMenuCopy,
@@ -29,19 +27,17 @@ import {
   Truncate,
   type MarkdownMention,
 } from "../../ui";
-import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { toHash } from "../shell/routes";
 import { useBubbleActions } from "./actions";
 import { fmtBytes, imageFit, pngDensity } from "./attachments";
 import { FileCard } from "./blocks/FileCard";
-import { BotRelay, isBotRelay } from "./BotRelay";
 import { FromLabel } from "./FromLabel";
 import { ChatShotsContext, ImageViewerContext, useOpenImage } from "./viewing";
 import { Block } from "./blocks/Block";
 import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
 import { MessageReceipt, ReceiptMarkView } from "./Composer";
 import { shortClock } from "./format";
-import { authorLabel, ENTER_MS, isMineRow, viaOf, type Arrival, type Row } from "./model";
+import { authorLabel, ENTER_MS, isBotRelay, isMineRow, viaOf, type Arrival, type Row } from "./model";
 import { Picture } from "./picture";
 import { plainText } from "./plain";
 import { useLooked } from "./looked";
@@ -55,9 +51,13 @@ import s from "./view.module.css";
 // A turn's stamp and its list, loaded with the first reply that has one: the chat's first load stays as it was.
 const TurnStamp = lazy(() => import("./TurnList"));
 
-// The picture viewer comes after the first chat, once the app is idle.
+// The picture viewer, bot-relay row and bot-mention target line come after the first chat, once the app is idle.
 const ImageViewerView = preloadable(() => import("./ImageViewer").then((m) => m.ImageViewer));
+const BotRelayView = preloadable(() => import("./BotRelay").then((m) => m.BotRelay));
+const MentionLineView = preloadable(() => import("./MentionLine").then((m) => m.MentionLine));
 preloadWhenIdle(ImageViewerView);
+preloadWhenIdle(BotRelayView);
+preloadWhenIdle(MentionLineView);
 
 /**
  * An attachment as a chip. A file name is a machine token (pasted-1.txt, receipt-dates.png): the code voice, cut to
@@ -309,53 +309,6 @@ function AnswersQuote({ answers, after, enter }: { answers: ChatAnswers; after: 
   );
 }
 
-const MINI_AVATAR = 16;
-
-interface BotLinkTarget {
-  readonly machineId: string;
-  readonly projectId: string;
-  readonly title: string;
-  readonly messageId?: string | undefined;
-}
-
-/** A bot chip inside the quiet "Sent to …" / "From …" line under a bubble, opening that bot's chat (or message). */
-function BotRefLink({ machineId, projectId, title, messageId }: BotLinkTarget) {
-  const live = useDataIf((d) => d?.projects[projectKey({ machineId, projectId })]);
-  const label = live?.title ?? title;
-  const href = toHash({ id: "project", project: { machineId, projectId }, message: messageId ?? null });
-  return (
-    <a href={href} className={s.sentToBot} title={`Open ${label}`}>
-      {live !== undefined ? <ProjectAvatar project={live} size={MINI_AVATAR} /> : <Avatar name={label} size={MINI_AVATAR} bot="idle" />}
-      <span>{label}</span>
-    </a>
-  );
-}
-
-/** Quiet line under a bubble naming each bot a mention went to ("Sent to …") or came from ("From …"). */
-function MentionLine({
-  label,
-  bots,
-  enter,
-  origin,
-}: {
-  label: string;
-  bots: readonly BotLinkTarget[];
-  enter: { className?: string | undefined; style?: CSSProperties | undefined };
-  origin?: boolean;
-}) {
-  return (
-    <div className={cx(s.sentTo, enter.className)} style={enter.style} data-sent-to={origin ? undefined : ""} data-mention-from={origin ? "" : undefined}>
-      <span>{label}</span>
-      {bots.map((b, idx) => (
-        <Fragment key={`${b.machineId}/${b.projectId}`}>
-          {idx > 0 ? <span aria-hidden>,</span> : null}
-          <BotRefLink {...b} />
-        </Fragment>
-      ))}
-    </div>
-  );
-}
-
 export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: { row: Extract<Row, { kind: "message" }>; project?: ProjectRef | undefined; mineLatest: boolean; afterRelay?: boolean | undefined; enter?: Arrival | undefined }) {
   const i = r.item;
   const actions = useBubbleActions();
@@ -413,27 +366,29 @@ export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: 
           data-author={i.author}
           data-glide="row"
         >
-          <BotRelay row={r} project={projectRef} enter={quote} copyText={fullText}>
-            {bubbles.map((b) => (
-              <div key={b.key} className={s.relayPart}>
-                {b.kind === "block" ? (
-                  <Block block={b.block} answer={r.answered?.[b.key]} />
-                ) : (
-                  <>
-                    <Message text={b.text} project={projectRef} blocks />
-                    <LinkedReports project={projectRef} text={b.text} />
-                  </>
-                )}
-              </div>
-            ))}
-            {files ? (
-              <div className={s.attachments}>
-                {i.attachments.map((a) => (
-                  <Attachment key={a.attachmentId} project={projectRef} file={a} />
-                ))}
-              </div>
-            ) : null}
-          </BotRelay>
+          <Suspense fallback={null}>
+            <BotRelayView row={r} project={projectRef} enter={quote} copyText={fullText}>
+              {bubbles.map((b) => (
+                <div key={b.key} className={s.relayPart}>
+                  {b.kind === "block" ? (
+                    <Block block={b.block} answer={r.answered?.[b.key]} />
+                  ) : (
+                    <>
+                      <Message text={b.text} project={projectRef} blocks />
+                      <LinkedReports project={projectRef} text={b.text} />
+                    </>
+                  )}
+                </div>
+              ))}
+              {files ? (
+                <div className={s.attachments}>
+                  {i.attachments.map((a) => (
+                    <Attachment key={a.attachmentId} project={projectRef} file={a} />
+                  ))}
+                </div>
+              ) : null}
+            </BotRelayView>
+          </Suspense>
           {viewing !== undefined ? (
             <Suspense fallback={null}>
               <ImageViewerView project={projectRef} shots={viewerShots(chatPictures?.(), shots, viewing)} at={viewing} onAt={setViewing} />
@@ -506,8 +461,12 @@ export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: 
             ))}
           </div>
         ) : null}
-        {botMentions.length > 0 ? <MentionLine label="Sent to" bots={botMentions} enter={tail} /> : null}
-        {humanOrigin !== undefined ? <MentionLine label="From" bots={[humanOrigin]} enter={tail} origin /> : null}
+        {botMentions.length > 0 || humanOrigin !== undefined ? (
+          <Suspense fallback={null}>
+            {botMentions.length > 0 ? <MentionLineView label="Sent to" bots={botMentions} enter={tail} /> : null}
+            {humanOrigin !== undefined ? <MentionLineView label="From" bots={[humanOrigin]} enter={tail} origin /> : null}
+          </Suspense>
+        ) : null}
         {via !== undefined ? (
           <div className={cx(s.via, tail.className)} style={tail.style} data-via={i.message?.client}>
             <Send size={12} aria-hidden />
