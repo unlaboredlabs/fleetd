@@ -84,6 +84,7 @@
     "./gen/migrations": "./fleetd/src/gen/migrations.ts",
     "./shared/cap_lines": "./fleetd/src/shared/cap_lines.ts",
     "./shared/clock": "./fleetd/src/shared/clock.ts",
+    "./shared/efforts": "./fleetd/src/shared/efforts.ts",
     "./shared/egress_mux": "./fleetd/src/shared/egress_mux.ts",
     "./shared/egress_wire": "./fleetd/src/shared/egress_wire.ts",
     "./shared/errors": "./fleetd/src/shared/errors.ts",

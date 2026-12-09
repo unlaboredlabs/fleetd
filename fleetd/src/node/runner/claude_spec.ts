@@ -3,6 +3,7 @@
 // this machine (the installed claude, its config dir, the probe) is ./claude.ts, so a service with no node launches a
 // box's claude exactly as the node does.
 import type { Effort } from "../../shared/contracts.ts";
+import { effortsOf } from "../../shared/efforts.ts";
 import {
   AGENT_DISALLOWED_WHY, DEFAULT_ENV_WHY, DISALLOWED_WHY, items, LEAD_ALLOWED_WHY, LEAD_ASK_WHY, LEAD_DISALLOWED_WHY, LEAD_ENV_WHY,
   NESTING_VARS_WHY, pairs, PROMPT_CACHE_TTL_WHY, SESSION_ENV_WHY, SUBAGENTS_OFF_ENV_WHY, SUBAGENTS_ON_ENV_WHY, TASK_DISALLOWED_WHY,
@@ -123,11 +124,15 @@ export function disallowedTools(extra: string[]): string[] {
   return tools;
 }
 
+/** `--effort` with the profile's level, which Claude Code steps down itself where the model lacks it; none on a model
+ * without effort (shared/efforts.ts). */
+const effortArgs = (model: string, effort: Effort): string[] => (effortsOf(model).length > 0 ? ["--effort", effort] : []);
+
 /** claude's argv for a session (ClaudeRunner::args). */
 export function args(spec: SessionSpec): string[] {
   const a = [
     "-p", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json", "--include-partial-messages",
-    "--model", spec.model, "--effort", spec.effort, "--thinking", "adaptive", "--thinking-display", "summarized",
+    "--model", spec.model, ...effortArgs(spec.model, spec.effort), "--thinking", "adaptive", "--thinking-display", "summarized",
     spec.resume ? "--resume" : "--session-id", spec.sessionId,
     "--permission-prompt-tool", "stdio",
     "--permission-mode", spec.allowedOnly || spec.runtimeMode === "approval-required" ? "manual" : "bypassPermissions",

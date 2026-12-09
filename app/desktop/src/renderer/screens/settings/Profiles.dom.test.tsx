@@ -41,6 +41,8 @@ const profile = (id: number, name: string, extra: Partial<Profile> = {}): Profil
 });
 
 let profiles: Profile[];
+/** profiles_list's models. */
+let models: ProfileModel[];
 let allowed: string[];
 /** The bot's own lead profile, and whether its lead runs on another, as profiles_list says them. */
 let leadPick: string | undefined;
@@ -63,6 +65,7 @@ beforeEach(() => {
     profile(3, "wide", { model: "claude-sonnet-5-5", effort: "xhigh" }),
   ];
   allowed = ["high", "medium"];
+  models = MODELS;
   leadPick = undefined;
   leadRestart = false;
   midTurn = false;
@@ -82,7 +85,7 @@ const render = async (page: "editor" | "project") => {
     call: (tool, raw) => {
       const input = raw as Record<string, unknown>;
       if (tool === "profiles_list") {
-        const list = { profiles, models: MODELS, modelsFrom: "builtin", efforts: ["low", "medium", "high", "xhigh", "max"] };
+        const list = { profiles, models, modelsFrom: "builtin", efforts: ["low", "medium", "high", "xhigh", "max"] };
         const bot = { ...list, allowed, ...(leadPick === undefined ? {} : { leadProfile: leadPick }), ...(leadRestart ? { leadRestart } : {}), ...(leadRestarting ? { leadRestarting } : {}) };
         return Promise.resolve({ ok: true, output: input["projectRef"] === undefined ? list : bot });
       }
@@ -221,4 +224,30 @@ it("runs leads on the profile picked, back on the default when it is deleted", a
   expect(calls.at(-1)).toEqual({ tool: "profile_delete", input: { id: 3 } });
   expect(leadPicker().textContent).toContain("high");
   expect(rows()[0]).toMatch(/^highdefault · lead/u);
+});
+
+it("offers each model only the reasoning levels it takes, and shows a level it lacks as the one it runs at", async () => {
+  // Saved before the picker knew: Gemini 4 Neon has no Max, so it runs at Extra high.
+  profiles = [...profiles, profile(4, "gem", { model: "gemini-4-neon", effort: "max" })];
+  await render("editor");
+  expect(rows().find((r) => r.startsWith("gem"))).toContain("extra high effort");
+  await click(edit("gem"));
+  expect(leadPicker("Reasoning").textContent).toContain("Extra high");
+  expect((await openPicker("Reasoning")).map((o) => o.textContent.trim())).toEqual(["Low", "Medium", "High", "Extra high"]);
+  await click(button("Cancel"));
+  // A Claude model takes all five.
+  await click(edit("wide"));
+  expect((await openPicker("Reasoning")).map((o) => o.textContent.trim())).toEqual(["Low", "Medium", "High", "Extra high", "Max"]);
+});
+
+it("offers no reasoning level on a model without effort, as a workspace's API key lists Haiku 4.5", async () => {
+  models = [...MODELS, { id: "claude-haiku-4-5-20251001", displayName: "Claude Haiku 4.5", fast: false, efforts: [] }];
+  profiles = [...profiles, profile(5, "tiny", { model: "claude-haiku-4-5-20251001" })];
+  await render("editor");
+  expect(rows().find((r) => r.startsWith("tiny"))).not.toContain("effort");
+  await click(edit("tiny"));
+  expect(dom.host.querySelector("[aria-label='Reasoning']")).toBeNull();
+  await click(button("Cancel"));
+  await click(edit("wide"));
+  expect(dom.host.querySelector("[aria-label='Reasoning']")).not.toBeNull();
 });

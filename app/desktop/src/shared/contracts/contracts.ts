@@ -7204,6 +7204,9 @@ export type ProfileDeleteOutput = {
 /** A model a profile may pick (`profiles_list`). */
 export type ProfileModel = {
   displayName?: string;
+  /** The reasoning levels it takes, lowest first, none for a model without effort; absent from older hubs (`efforts`
+   * in the app's shared/efforts.ts). */
+  efforts?: Effort[];
   /** Claude Code offers fast mode on it. */
   fast: boolean;
   id: ModelName;
@@ -7269,7 +7272,8 @@ export type ProfilesListInput = {
 export type ProfilesListOutput = {
   /** With projectRef: the profiles it allows, the default first. */
   allowed?: ProfileName[];
-  /** Every level Claude Code's `--effort` takes; a model without one runs the nearest below. */
+  /** Every level Claude Code's `--effort` takes; a model without one runs the nearest below (each model's own:
+   * `ProfileModel.efforts`). */
   efforts: Effort[];
   /**
    * The workspace's "Which profile for what": the person's words on which profile to use for what, which each bot's lead
