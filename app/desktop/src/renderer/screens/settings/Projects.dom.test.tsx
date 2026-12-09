@@ -162,6 +162,11 @@ const render = async (page: "project" | "instructions" = "project") => {
         approvals = { mode: set.mode, model: set.model ?? "claude-sonnet-5-5", effort: set.effort ?? "medium", defaults: set.model === undefined };
         return Promise.resolve({ ok: true, output: { approvals } });
       }
+      if (tool === "prompt_get" && (input as { id?: string }).id === "instructions") {
+        const v = { ref: "r1", text: "" };
+        const prompt = { id: "instructions", title: "Instructions", group: "instructions", kind: "instructions", scope: "project", perProject: true, sentWhen: "", default: v, effective: v, project: { ref: "r2", text: "Use pnpm." }, placeholders: [], safetyRules: [], warnings: [] };
+        return Promise.resolve({ ok: true, output: { prompt } });
+      }
       if (tool === "profiles_list") {
         return Promise.resolve({
           ok: true,
@@ -297,7 +302,6 @@ describe("Settings → Bots", () => {
   it("deletes only once the name is typed, names the worktree with uncommitted changes, and removes the worktrees", async () => {
     repos = [web];
     await render();
-    expect(document.body.textContent).toContain("Its checkout stays unless you tick it when you delete; its branches and pull requests stay either way.");
     await click(button("Delete bot…"));
     expect(dialog().textContent).toContain("fleetd/T1-cart");
     expect(dialog().textContent).not.toContain("fleetd/T2-tax");
@@ -322,9 +326,9 @@ describe("Settings → Bots", () => {
     const folder = "/home/w/.fleetd/node/projects/adri";
     answers = [{ ...settings, title: "Adri", workspaceRoot: folder, worktrees: { dir: "/home/w/.fleetd/node/worktrees/p1", worktrees: [] } }];
     await render();
-    expect(document.body.textContent).toContain("Its folder stays unless you tick it when you delete.");
     await click(button("Delete bot…"));
     const text = dialog().textContent;
+    expect(text).toContain("Also delete its folder");
     expect(text).toContain("Delete Adri?");
     expect(text).toContain("Adri stops now, and everything fleetd keeps for it is erased");
     expect(text).not.toMatch(/branch|pull request|worktrees its agents/i);
@@ -352,6 +356,22 @@ describe("Settings → Bots", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.body.textContent).toContain("devbox's node did not answer.");
     expect(calls.some((c) => c.tool === "project_remove")).toBe(false);
+  });
+});
+
+describe("Settings → Bots → Instructions & memory", () => {
+  it("adds what was Review's Thorough as a line of the instructions, in one click, saved with them", async () => {
+    await render("instructions");
+    await settle();
+    const field = document.querySelector<HTMLTextAreaElement>("textarea");
+    expect(field?.value).toBe("Use pnpm.");
+    await click(button("Every model reviews every pull request."));
+    expect(field?.value).toBe("Use pnpm.\nEvery model reviews every pull request.");
+    // Offered only while the text doesn't hold it.
+    expect(() => button("Every model reviews every pull request.")).toThrow();
+    await click(button("Save"));
+    await settle();
+    expect(calls.find((c) => c.tool === "prompt_set")?.input).toMatchObject({ id: "instructions", scope: "project", text: "Use pnpm.\nEvery model reviews every pull request." });
   });
 });
 

@@ -12,7 +12,7 @@ import { chat } from "../chat/index.ts";
 import * as checker from "../project_lead/checker.ts";
 import { mergeModeOf, mergesOf } from "../project_lead/store.ts";
 import { announce, type ChangedBy, mergeModeTo, whoMergesTo } from "./settings.ts";
-import { APPROVAL_WORDS, MERGE_MODE_WORDS, MERGES_WORDS, type Strictness, tighten, type TightenCall } from "./tighten_rules.ts";
+import { APPROVAL_WORDS, MERGE_MODE_WORDS, MERGES_WORDS, SETTING_WORDS, type Strictness, tighten, type TightenCall } from "./tighten_rules.ts";
 
 /** The bot's approvals and merges as they are now. */
 export function strictness(hub: Hub, r: ProjectRef): Strictness {
@@ -49,7 +49,7 @@ export function applyTighten(hub: Hub, project: ProjectSummary, change: TightenC
       archivedAt: project.archivedAt ?? null,
       ...(person ? { by: person } : {}),
     });
-    said.push(`Approvals: ${APPROVAL_WORDS[change.approvals]}`);
+    said.push(`${SETTING_WORDS.approvals}: ${APPROVAL_WORDS[change.approvals]}`);
   }
   if (change.merges !== undefined && whoMergesTo(hub, project, change.merges, by)) said.push(`Who merges: ${MERGES_WORDS[change.merges]}`);
   if (change.mergeMode !== undefined && mergeModeTo(hub, project, change.mergeMode, by)) said.push(`How PRs merge: ${MERGE_MODE_WORDS[change.mergeMode]}`);

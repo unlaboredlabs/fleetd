@@ -6,6 +6,7 @@ import { openMove } from "../admin/moveOpen";
 import { openConnections } from "../connections/state";
 import { revealNext } from "./reveal";
 import { isHubTab, pageOf, tabHref, type Tab } from "./route";
+import { ASK_TITLE } from "./approvalsModel";
 
 export { revealNext, useReveal } from "./reveal";
 
@@ -143,29 +144,34 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   },
   { key: "projects.merges", label: "Who merges", tab: "projects", keywords: ["merge", "merge train", "pull request", "pr", "manual", "risk", "rules"] },
   { key: "projects.merge_mode", label: "How it merges", tab: "projects", keywords: ["merge", "merge train", "batch", "verify", "revert", "bisect", "ci", "up to date"] },
-  { key: "projects.approvals", label: "Approvals", tab: "projects", keywords: ["checker", "approve", "ask me", "yolo", "auto"] },
-  { key: "projects.approved", label: "Ran without asking", tab: "projects", keywords: ["checker", "log", "auto-approved", "yolo", "history"] },
+  { key: "projects.approvals", label: ASK_TITLE, tab: "projects", keywords: ["approvals", "checker", "approve", "ask me", "when unsure", "always", "never", "yolo", "auto"] },
   { key: "projects.mcp", label: "Bot connections", tab: "projects", keywords: ["what this bot uses", "this bot's connections"] },
   { key: "projects.payments", label: "Payments", tab: "projects", keywords: ["card", "credit card", "pay", "purchase", "buy", "book", "checkout", "1password"] },
   { key: "projects.signins", label: "Sign-ins", tab: "projects", keywords: ["browser", "sign in", "login", "logged in", "cookies", "forget", "sign out"] },
-  { key: "projects.skills", label: "Bot skills", tab: "projects", keywords: ["skill", "skills", "learned", "history", "versions", "revert"] },
   { key: "projects.archive", label: "Archive bot", tab: "projects", keywords: ["archive", "bring back", "unarchive", "hide", "restore"] },
   { key: "projects.limit", label: "Spend limit", tab: "projects", keywords: ["spend limit", "limit", "budget", "cost", "fleetd's computers"] },
   { key: "projects.delete", label: "Delete bot", tab: "projects", keywords: ["remove", "delete", "forget", "project"] },
-  page("agents", ["limit", "at once", "parallel"]),
-  { key: "agents.project", label: "Max agents", tab: "agents", keywords: ["limit", "at once", "parallel", "concurrency"] },
+  // A bot's Agents tab once, now its Bot page's AI: its old links and name still land there.
+  { key: "agents", label: "Bot's AI", tab: "agents", keywords: ["agents", "limit", "at once", "parallel"] },
+  { key: "agents.project", label: "Agents at once", tab: "projects", keywords: ["max agents", "limit", "at once", "parallel", "concurrency"] },
   {
     key: "agents.models",
     label: "Bot's models",
-    tab: "agents",
+    tab: "projects",
     keywords: ["models", "model", "lead model", "reasoning", "effort", "override", "profile", "allowed profiles", "which profile for what"],
   },
-  { key: "agents.skills", label: "Skills", tab: "agents", keywords: ["skill", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude"] },
-  page("instructions", ["custom instructions", "rules", "my text", "project"]),
+  {
+    key: "agents.skills",
+    label: "Bot skills",
+    tab: "instructions",
+    keywords: ["skill", "skills", "SKILL.md", "skills.sh", "workflow", "install", ".agents", ".claude", "learned", "history", "versions", "revert"],
+  },
+  page("instructions", ["custom instructions", "rules", "my text", "project", "review", "reviewer", "thorough", "review level"]),
   { key: "memory-held", label: "Memory changes waiting for an admin", tab: "instructions", keywords: ["waiting", "held", "keep", "approve", "admin", "OK"] },
   { key: "memory", label: "Bot memory", tab: "instructions", keywords: ["memory", "remember", "remembered", "MEMORY.md", "forget", "rules", "refresh", "nightly", "tidy"] },
   { key: "project-vault", label: "Bot variables", tab: "project-vault", keywords: ["vault", "env", ".env", "variables", "secrets", "api key", "token"] },
   page("automations", ["schedule", "cron", "webhook", "recurring", "run now", "trigger"]),
+  { key: "automations.checkin", label: "Daily check-in", tab: "automations", keywords: ["check in", "check-in", "daily", "morning", "offer", "preset"] },
   page("prompts", ["prompt", "templates", "system prompt", "lead", "reviewer", "writer", "voice"]),
   page("hub.people", ["team", "roles", "admin", "owner", "member", "remove", "claude account", "github account", "everyone's account", "usage"]),
   { key: "hub.invite", label: "Invite someone", tab: "hub.people", keywords: ["invite", "team", "join", "link", "add person"] },
@@ -188,6 +194,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   page("hub.browser", ["browser address", "ip", "ip address", "home ip", "proxy", "my own proxy", "through my computer", "my computer", "browser traffic", "send traffic through", "residential", "captcha", "outgoing address", "egress"]),
   page("hub.share", ["share", "share link", "preview", "dev server", "port", "link", "phone", "tunnel", "expose"]),
   page("hub.audit", ["audit", "audit log", "log", "history", "who did", "security", "compliance", "export", "csv", "activity"]),
+  { key: "audit.approved", label: "Ran without asking", tab: "hub.audit", keywords: ["checker", "log", "auto-approved", "yolo", "never ask", "history"] },
   { key: "hub.add-machine", label: "Add machine", tab: "hub.machines", keywords: ["machine", "ssh", "join", "computer", "this computer"] },
   { key: "hub.roles", label: "Machine roles", tab: "hub.machines", keywords: ["role", "sessions", "browser", "android", "desktop", "mac", "hosts"] },
   { key: "hub.screens", label: "Screens", tab: "hub.machines", keywords: ["screens", "browser", "android", "emulator", "linux desktop", "agents’ mac", "mac", "turn on", "at once", "idle"] },

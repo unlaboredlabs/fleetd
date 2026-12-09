@@ -68,13 +68,13 @@ test("an admin's ask makes approvals and merges stricter, with one line in the c
   say(ADA);
   const out = await call({ approvals: "ask", merges: "people", mergeMode: "test_first" });
   expect(strictness(hub, PROJECT)).toEqual({ approvals: "ask", merges: "people", mergeMode: "test_first" });
-  expect(out.changed).toEqual(["Made stricter: Approvals: Ask me about everything; Who merges: You merge; How PRs merge: Test, then merge"]);
+  expect(out.changed).toEqual(["Made stricter: Ask me before it acts: Always; Who merges: You merge; How PRs merge: Test, then merge"]);
   expect(out.next).toBe(
-    "Made stricter: Approvals: Ask me about everything; Who merges: You merge; How PRs merge: Test, then merge. It is one line in the chat; only a person loosens it again, in the bot's settings.",
+    "Made stricter: Ask me before it acts: Always; Who merges: You merge; How PRs merge: Test, then merge. It is one line in the chat; only a person loosens it again, in the bot's settings.",
   );
   const [line] = lines();
   expect(line).toBe(
-    "Made stricter: Approvals: Ask me about everything; Who merges: You merge; How PRs merge: Test, then merge. [Ada](person:p-ada) asked for it. A person loosens it in the bot's settings.",
+    "Made stricter: Ask me before it acts: Always; Who merges: You merge; How PRs merge: Test, then merge. [Ada](person:p-ada) asked for it. A person loosens it in the bot's settings.",
   );
   expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.find((m) => m.text === line)?.setupChanged).toBeUndefined();
   // The apps hear it as a person's change, saying who.
@@ -87,9 +87,9 @@ test("the lead can't loosen: YOLO from checker is refused, in any call, with not
   const { hub, say, call, lines } = setup();
   say(ADA);
   await call({ approvals: "checker", merges: "people" });
-  await expect(call({ approvals: "yolo" })).rejects.toThrow("YOLO is looser than Checker decides");
-  await expect(call({ mergeMode: "test_first", approvals: "yolo" })).rejects.toThrow("a lead only makes approvals stricter, never looser");
-  await expect(call({ merges: "fleetd" })).rejects.toThrow("fleetd merges is looser than You merge: a lead only makes who merges stricter");
+  await expect(call({ approvals: "yolo" })).rejects.toThrow("Ask me before it acts: Never is looser than When unsure");
+  await expect(call({ mergeMode: "test_first", approvals: "yolo" })).rejects.toThrow("a lead only makes a bot's settings stricter, never looser");
+  await expect(call({ merges: "fleetd" })).rejects.toThrow("Who merges: fleetd merges is looser than You merge, and a lead only makes a bot's settings stricter");
   expect(strictness(hub, PROJECT)).toEqual({ approvals: "checker", merges: "people", mergeMode: "verify_after" });
   expect(lines()).toHaveLength(1);
   // Asking for what it already is changes nothing and posts nothing.

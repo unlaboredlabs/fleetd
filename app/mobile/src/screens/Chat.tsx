@@ -29,7 +29,7 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
-import { agentName, answersOf, farFailure, farOpening, farStep, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { agentName, answersOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { botNamed, chatItems, holds, replied, useOwnTurn, useWakeHold, type AttachmentRef, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { useHub, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -75,6 +75,7 @@ import { StateGlyph } from "../ui/StateGlyph";
 import { StatusBarTap } from "../ui/StatusBarTap";
 import { arrivedReplies, bubbleActions, bubbleLabel, spokenText } from "../spoken";
 import { ApprovalCard, ApprovalOutcomeLine } from "./ApprovalCard";
+import { BotRelayRow } from "./BotRelay";
 import { ArtifactCard, LinkedReports, ReportsList } from "./artifacts/ArtifactCard";
 import { listArtifacts, touchesArtifacts } from "./artifacts/api";
 import { SignInCard } from "./SignIn";
@@ -1186,6 +1187,36 @@ const RowView = memo(function RowView({ row, chatKey, title, canAnswer, actions,
     );
   }
   if (row.t === "screen") return <ScreenRow chatKey={chatKey} sessionId={row.sessionId} />;
+  if (row.side === "them" && isBotRelay(row.item)) {
+    const messageId = row.item.message?.messageId;
+    const more = messageId === undefined ? undefined : moreActions(actions, messageId, pinned);
+    const files = attachmentBubbles(row.item);
+    const when = fullTime(row.item.at, now);
+    const who = agentName(row.item.message);
+    const said = { who, at: bubbleTime(row.item.at, now) };
+    const media =
+      files.length === 0
+        ? null
+        : files.map((b, i) => (
+            <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={undefined} more={more} />
+          ));
+    return (
+      <Animated.View
+        {...(motion === undefined ? {} : { entering: bubbleIn(false, motion.step, reduce) })}
+        onLayout={onLayout}
+        style={[lit && { backgroundColor: t.accentSoft }, styles.litRow]}
+      >
+        <BotRelayRow
+          item={row.item}
+          afterRelay={row.afterRelay === true}
+          more={more}
+          onSelectText={actions.selectText}
+          onOpenArtifact={(name, version) => actions.openArtifact(name, version)}
+          media={media}
+        />
+      </Animated.View>
+    );
+  }
   const item = <ItemView item={row.item} side={row.side} first={row.first} chatKey={chatKey} title={title} canAnswer={canAnswer} actions={actions} pinned={pinned} />;
   const body =
     row.side === "center" ? (

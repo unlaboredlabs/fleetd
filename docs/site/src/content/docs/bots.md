@@ -45,21 +45,23 @@ Open **Settings › Bots** and pick the bot, or right-click it in the sidebar an
 
 | Page | Has |
 |---|---|
-| Bot | Picture, look, name, repos, variables, merging, approvals, what the lead can use, archive and delete |
-| Agents | How many agents at once, models, skills |
-| Instructions & memory | What every agent is told, what the lead remembers |
-| Automations | Scheduled and triggered work, watchers |
-| Vault | The bot's environment variables and secrets |
+| Bot | Name, picture and look, repos and setup, variables, its AI (models and agents at once), its rules, what it can use, and Archive and Delete at the foot |
+| Instructions & memory | What every agent is told, its skills, what the lead remembers |
+| Automations | Daily check-in, scheduled and triggered work, watchers |
+
+On a workspace with a vault, the bot's environment variables and secrets open in its vault, from **Environment variables**.
 
 The main settings on **Bot**:
 
-- **Picture and look:** upload an image, or pick a shape and color for the bot's character.
-- **Repos and setup:** each repo's setup commands run in every new agent's copy of it, such as `pnpm install`.
+- **Picture and look:** click the bot's picture beside its name, then upload an image or pick a shape and color for the bot's character.
+- **Repos and setup:** each repo's setup commands run in every new agent's copy of it, such as `pnpm install`. A copy already set up isn't set up again while the repo's lockfiles are unchanged.
+- **AI:** the models its lead and agents run on, and how many agents run at once. See [Models and agent limits](/docs/models).
 - **Environment variables:** given to every agent. Paste a `.env` file or add one at a time. See [Vault](/docs/vault).
 - **Who merges:** **You** (the default) or **fleetd**. See [Merge train](/docs/merge-train#who-merges).
-- **How it merges:** **Test, then merge** or **Merge, then verify**. See [Merge train](/docs/merge-train#verify).
-- **Approvals:** what the lead asks before it acts. See [Approvals and secrets](/docs/approvals-and-secrets#modes).
-- **MCP servers, sign-ins, skills and payments:** what the lead can use. See [MCP servers](/docs/mcp-servers), [Payments and sign-ins](/docs/payments-and-sign-ins) and [Skills](/docs/skills).
+- **How it merges:** while fleetd merges, **Test, then merge** or **Merge, then verify**. See [Merge train](/docs/merge-train#verify).
+- **Ask me before it acts:** **When unsure**, **Always** or **Never**. See [Approvals and secrets](/docs/approvals-and-secrets#modes).
+- **Payments:** the card it pays with. See [Payments and sign-ins](/docs/payments-and-sign-ins).
+- **It can use:** its connections and browser sign-ins. See [MCP servers](/docs/mcp-servers) and [Payments and sign-ins](/docs/payments-and-sign-ins). Its [skills](/docs/skills) are under **Instructions & memory**.
 
 ## Ask the lead to change it {#lead-changes}
 

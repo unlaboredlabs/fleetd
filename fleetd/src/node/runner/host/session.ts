@@ -30,6 +30,7 @@ import { withoutRefused } from "./refused.ts";
 import { reap, SESSION_MARKER, sweep, sweepMarked, track, untrack } from "./reaper.ts";
 import { ACP_ENV } from "../antigravity_spec.ts";
 import { geminiRelay } from "./gemini_relay.ts";
+import { HostMonitors, MONITOR_SOCK_ENV } from "./monitor.ts";
 
 export { ACP_ENV };
 
@@ -167,21 +168,34 @@ export async function startSession(program: string, given: string[], sessionId: 
     : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd()), args.includes("--resume")));
   // agy on a Gemini key whose endpoint names agy's model otherwise talks to it through a relay that renames it.
   const relay = spec ? await geminiRelay(spec, env) : undefined;
+  let live: Live | undefined;
+  const monitors = new HostMonitors({
+    env,
+    marker,
+    cwd: spec?.cwd ?? process.cwd(),
+    onWake: (text) => live?.wakeFromMonitor(text),
+    onAllEnded: () => live?.monitorsEnded(),
+  });
   const child = spawn(program, args, {
-    env: { ...env, [SESSION_MARKER]: marker },
+    env: { ...env, [SESSION_MARKER]: marker, [MONITOR_SOCK_ENV]: monitors.sockPath },
     stdio: ["pipe", "pipe", "pipe"],
     // A group of its own, so the ladder signals the agent's whole group and never the host's.
     detached: true,
   });
-  child.once("exit", () => relay?.stop());
+  child.once("exit", () => {
+    monitors.stop();
+    relay?.stop();
+  });
   await new Promise<void>((resolve, reject) => {
     child.once("spawn", resolve);
     child.once("error", (error) => {
+      monitors.stop();
       relay?.stop();
       reject(error);
     });
   });
-  return new Live(child, marker, driver, onEvent).handle();
+  live = new Live(sessionId, child, marker, driver, monitors, onEvent);
+  return live.handle();
 }
 
 class Live {
@@ -198,11 +212,14 @@ class Live {
   #err = new Lines();
   #ended = 0;
   #endedWaiter: (() => void) | undefined;
+  #monitorSeq = 0;
 
   constructor(
+    readonly sessionId: string,
     readonly child: ChildProcess,
     readonly marker: string,
     readonly mapper: Driver,
+    readonly monitors: HostMonitors,
     readonly onEvent: (event: RunnerEvent) => void,
   ) {
     this.pid = child.pid!;
@@ -271,7 +288,19 @@ class Live {
     this.#deliver();
   }
 
+  wakeFromMonitor(text: string): void {
+    if (this.#phase !== "running") return;
+    this.#command({ Send: { run_id: `${this.sessionId}-monitor-${++this.#monitorSeq}`, text, mode: "plain" } });
+  }
+
+  monitorsEnded(): void {
+    if (this.#phase !== "running") return;
+    this.#push([{ WatchEnded: { tool_use_id: "*" } }]);
+    this.#deliver();
+  }
+
   #close(): void {
+    this.monitors.stop();
     this.#eventsOpen = false;
     this.#queue = [];
     this.#pendingDelta = undefined;
@@ -289,6 +318,7 @@ class Live {
   }
 
   #shutdown(grace: number): void {
+    this.monitors.stop();
     if (this.#phase !== "running") return;
     if (this.mapper.hasOpenRun()) for (const line of this.mapper.interrupt()) this.#write(line);
     this.mapper.stopping();

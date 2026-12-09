@@ -2,7 +2,7 @@
 // each shows folded, as a short centred label that says only what it is ("Remembered", "Repo added"), and opens to its
 // content when pressed (SystemLine.tsx). A run of them with nothing between folds into one centred line of labels, one
 // per kind ("Remembered · Repo added · 2 setup changes"), so they never stack into a column of labels. A text between
-// this bot's lead and another's is a message, never folded: its words in a bubble under who it is from (FromLabel.tsx).
+// this bot's lead and another's renders as a compact BotRelay row (BotRelay.tsx), never folded into a system run.
 import type { ChatMessage } from "../../src/data/chat-contract";
 import type { ChatItem as InlineItem } from "../../../shared/contracts";
 import { approvalOutcome, secretOutcome } from "../inline/request";

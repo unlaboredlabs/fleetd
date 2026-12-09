@@ -84,3 +84,9 @@
   align-items: center;
   gap: var(--space-2);
 }
+
+/* Ran without asking's bot, at its section label's right end. */
+.botPick {
+  flex: none;
+  width: 200px;
+}

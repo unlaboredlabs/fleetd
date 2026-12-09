@@ -166,7 +166,7 @@ export function register(tools: Registry): void {
       throw new ToolError(
         "forbidden",
         "Only a person decides what their bot does without asking.",
-        `Change it in the app: ${botSettingsPath(undefined, "Approvals")}.`,
+        `Change it in the app: ${botSettingsPath(undefined, "Rules", "Ask me before it acts")}.`,
       );
     }
     const project = summaryOf(hub, r);

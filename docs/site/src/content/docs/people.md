@@ -36,9 +36,9 @@ Every bot is open to everyone on the workspace. The **Workspace** settings show 
 
 Only owners and admins change these, in the apps, from a terminal or through a lead:
 
-- **Approvals**: how its risky actions are approved.
+- **Ask me before it acts**: how its risky actions are approved.
 - **Who merges** and **How it merges**, with the merge rules.
-- **Max agents**.
+- **Agents at once**.
 - **Payments**: the card it pays with.
 - **Automations and watchers**: making, editing, pausing or deleting one.
 - **Delete bot**.
