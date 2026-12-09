@@ -1,0 +1,67 @@
+/* The `@` mention picker, fixed over the chat like SkillPicker and Menu: one hairline, soft shadow, compact rows with
+   the bot's or person's avatar, grouped under quiet labels. */
+.anchor {
+  height: 0;
+}
+
+.list {
+  position: fixed;
+  z-index: 20;
+  margin: 0;
+  padding: var(--space-1);
+  list-style: none;
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--float-shadow);
+  max-height: 248px;
+  overflow-y: auto;
+}
+
+.group {
+  padding: var(--space-1) var(--space-2) 2px;
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-weight: var(--weight-medium);
+  color: var(--quiet);
+  user-select: none;
+}
+
+.groupGap {
+  margin-top: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--hairline);
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 30px;
+  padding: 3px var(--space-2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.option:hover {
+  background: var(--hover);
+}
+.option[data-active] {
+  background: var(--selected);
+}
+
+.avatar {
+  flex: none;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.meta {
+  flex: none;
+  margin-left: auto;
+  white-space: nowrap;
+}

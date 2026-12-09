@@ -146,7 +146,8 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   // Someone invited, joined, renamed, given a role or removed: the Hub group's lists, and whether this person still
   // administers (the sidebar's entry).
   // Setup's People step reads it too.
-  if (type === "people.changed") out.push({ tool: "people_list" }, { tool: "hub_info" }, { tool: "setup_list" });
+  if (type === "people.changed") out.push({ tool: "people_list" }, { tool: "hub_info" }, { tool: "setup_list" }, { tool: "chat_mentions" });
+  if (type.startsWith("project.")) out.push({ tool: "chat_mentions" });
   // Someone's subscription on any provider, 1Password token or GitHub connection removed: their own pages, and People's line
   // of each person's accounts.
   if (type === "people.changed") {

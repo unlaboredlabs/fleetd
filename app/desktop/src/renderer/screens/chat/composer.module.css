@@ -52,9 +52,10 @@
 }
 /* What goes with the words takes a row of its own over them; then one row: the clip, the words, Send (placed in that
    order, whatever the markup's), the buttons staying on the last line as the words wrap. */
-.box > :not(.lead, .input, .tools) {
+.box > :not(.lead, .editor, .input, .tools) {
   grid-column: 1 / -1;
 }
+.box > .editor,
 .box > .input {
   order: 1;
   grid-column: 2;
@@ -69,7 +70,7 @@
 }
 /* Focused, its edge darkens a step towards a control's (the caret shows where typing goes): a dark ring around the
    whole pill would weigh more than the words in it, and it has the cursor most of the time. */
-.box:has(> .input:focus-visible)::before {
+.box:has(.input:focus-visible)::before {
   box-shadow:
     inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent),
     inset 0 1px 0 var(--glass-rim);
@@ -117,23 +118,63 @@
   color: var(--text);
 }
 
+/* Keeps the native textarea intact while painting inline mention chips directly behind its chosen `@Name` spans. */
+.editor {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+.mirror,
 .input {
+  grid-area: 1 / 1;
   display: block;
   width: 100%;
   box-sizing: border-box;
-  /* Grows with its text, up to a dozen lines, then scrolls; one line is as tall as the buttons beside it. */
-  field-sizing: content;
   min-height: var(--leading-md);
   max-height: calc(12 * var(--leading-md));
   padding: 6px var(--space-1);
-  resize: none;
   border: none;
-  background: transparent;
-  color: var(--text);
   font: inherit;
   font-size: var(--text-body);
   line-height: var(--leading-md);
   overflow-wrap: anywhere;
+}
+
+.mirror {
+  pointer-events: none;
+  user-select: none;
+  color: transparent;
+  white-space: pre-wrap;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-color: transparent transparent;
+}
+.mirror::-webkit-scrollbar {
+  background: transparent;
+}
+.mirror::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+.mentionMark {
+  color: transparent;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--text) 8%, transparent),
+    0 0 0 2.5px color-mix(in srgb, var(--text) 12%, transparent);
+  border-radius: var(--radius-xs);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.input {
+  position: relative;
+  /* Grows with its text, up to a dozen lines, then scrolls; one line is as tall as the buttons beside it. */
+  field-sizing: content;
+  resize: none;
+  background: transparent;
+  color: var(--text);
 }
 .input:focus-visible {
   outline: none;

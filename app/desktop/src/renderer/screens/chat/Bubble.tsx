@@ -7,13 +7,15 @@
 // centred line saying whom it is from ("Message from [avatar] Shop", FromLabel.tsx); this lead's text to another bot
 // says whom it went to.
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
-import { lazy, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { AttachmentRef, ChatAnswers, ChatClosed } from "../../../shared/contracts";
+import { Fragment, lazy, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
+import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention, ChatMentionOrigin } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";
-import { useToolQuery } from "../../src/data/react";
+import { useDataIf, useToolQuery } from "../../src/data/react";
+import { projectKey } from "../../src/data/store";
 import { useSeen } from "../live";
 import {
+  Avatar,
   Button,
   ContextMenu,
   ContextMenuCopy,
@@ -25,7 +27,10 @@ import {
   Text,
   Tooltip,
   Truncate,
+  type MarkdownMention,
 } from "../../ui";
+import { ProjectAvatar } from "../projects/ProjectAvatar";
+import { toHash } from "../shell/routes";
 import { useBubbleActions } from "./actions";
 import { fmtBytes, imageFit, pngDensity } from "./attachments";
 import { FileCard } from "./blocks/FileCard";
@@ -158,6 +163,10 @@ function BubbleLine(props: {
   opening: boolean;
   /** Yours: drawn as your side of the chat. */
   mine: boolean;
+  /** Another person's message that `@mentioned` you: subtly marked on the bubble. */
+  mentioned?: boolean | undefined;
+  /** Structured mentions to render as inline chips inside the bubble prose. */
+  mentions?: readonly MarkdownMention[] | undefined;
   /** Your message's last bubble: its receipt mark goes beside it; true when it's your latest message. */
   receipt?: boolean | undefined;
   /** The last bubble of the reply a turn ended with: how long the turn took, a quiet stamp beside it. */
@@ -221,6 +230,7 @@ function BubbleLine(props: {
           className={cx(
             !block && !bare && s.bubble,
             !block && !bare && (mine ? s.mineBubble : s.theirs),
+            !block && !bare && !mine && props.mentioned === true && s.mentioned,
             first && s.first,
             last && s.last,
             wide && s.wide,
@@ -230,8 +240,9 @@ function BubbleLine(props: {
           )}
           data-bubble={block ? bubble.block.kind : "text"}
           data-part={bubble.key}
+          data-mentioned={!block && !bare && !mine && props.mentioned === true ? "" : undefined}
         >
-          {block ? <Block block={bubble.block} answer={props.answer} /> : jumbo ? bubble.text.trim() : <Message text={bubble.text} project={actions?.project} blocks={blocks} />}
+          {block ? <Block block={bubble.block} answer={props.answer} /> : jumbo ? bubble.text.trim() : <Message text={bubble.text} project={actions?.project} blocks={blocks} mentions={props.mentions} />}
           {/* The reports its words link, each as its card: publishing one posts nothing in the chat by itself. */}
           {!block && !jumbo && !mine && actions !== undefined ? <LinkedReports project={actions.project} text={bubble.text} /> : null}
         </div>
@@ -298,6 +309,46 @@ function AnswersQuote({ answers, after, enter }: { answers: ChatAnswers; after: 
   );
 }
 
+const MINI_AVATAR = 16;
+
+/** A bot chip inside the quiet "Sent to …" / "From …" line under a bubble, opening that bot's chat (or message). */
+function BotRefLink({ machineId, projectId, title, messageId }: { machineId: string; projectId: string; title: string; messageId?: string | undefined }) {
+  const live = useDataIf((d) => d?.projects[projectKey({ machineId, projectId })]);
+  const label = live?.title ?? title;
+  const href = toHash({ id: "project", project: { machineId, projectId }, message: messageId ?? null });
+  return (
+    <a href={href} className={s.sentToBot} title={`Open ${label}`}>
+      {live !== undefined ? <ProjectAvatar project={live} size={MINI_AVATAR} /> : <Avatar name={label} size={MINI_AVATAR} bot="idle" />}
+      <span>{label}</span>
+    </a>
+  );
+}
+
+/** Quiet line under a bubble naming each bot a mention was delivered to. */
+function SentToBots({ bots, enter }: { bots: ReadonlyArray<Extract<ChatMention, { kind: "bot" }>>; enter: { className?: string | undefined; style?: CSSProperties | undefined } }) {
+  return (
+    <div className={cx(s.sentTo, enter.className)} style={enter.style} data-sent-to="">
+      <span>Sent to</span>
+      {bots.map((b, idx) => (
+        <Fragment key={`${b.machineId}/${b.projectId}`}>
+          {idx > 0 ? <span aria-hidden>,</span> : null}
+          <BotRefLink machineId={b.machineId} projectId={b.projectId} title={b.title} />
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
+/** Quiet line under a cross-bot `@mention` human message in the mentioned bot's chat, linking back to the origin. */
+function MentionedFrom({ origin, enter }: { origin: ChatMentionOrigin; enter: { className?: string | undefined; style?: CSSProperties | undefined } }) {
+  return (
+    <div className={cx(s.sentTo, enter.className)} style={enter.style} data-mention-from="">
+      <span>From</span>
+      <BotRefLink machineId={origin.machineId} projectId={origin.projectId} title={origin.title} messageId={origin.messageId} />
+    </div>
+  );
+}
+
 export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: { row: Extract<Row, { kind: "message" }>; project?: ProjectRef | undefined; mineLatest: boolean; afterRelay?: boolean | undefined; enter?: Arrival | undefined }) {
   const i = r.item;
   const actions = useBubbleActions();
@@ -317,9 +368,28 @@ export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: 
   // The chat's pictures, where the chat gives them, so the viewer steps on past this message's: read only while open.
   const chatPictures = useContext(ChatShotsContext);
   const via = viaOf(i);
+  const me = actions?.me;
+  const markdownMentions = useMemo((): readonly MarkdownMention[] | undefined => {
+    const list = i.mentions;
+    if (list === undefined || list.length === 0) return undefined;
+    return list.map((m): MarkdownMention =>
+      m.kind === "bot"
+        ? {
+            kind: "bot",
+            name: m.title,
+            href: toHash({ id: "project", project: { machineId: m.machineId, projectId: m.projectId }, message: null }),
+          }
+        : { kind: "person", name: m.name, self: me !== undefined && m.personId === me },
+    );
+  }, [i.mentions, me]);
+  const botMentions = useMemo(
+    () => (i.message?.mentionFrom !== undefined ? [] : (i.mentions ?? []).filter((m): m is Extract<ChatMention, { kind: "bot" }> => m.kind === "bot")),
+    [i.mentions, i.message?.mentionFrom],
+  );
+  const humanOrigin = i.author === "human" && !r.history ? i.message?.mentionFrom : undefined;
   // A text between two bots' leads renders as its own compact hairline row, never a speech bubble.
   const relay = isBotRelay(i, r.history);
-  // Another agent or integration writing in the chat as it is now (not a past order's lines, not a bot-to-bot relay).
+  // Another bot's mirrored `@mention` reply, an agent or an integration writing in (not past order lines or a bot relay).
   const outside = i.author === "agent" && !r.history && !relay;
   const [viewing, setViewing] = useState<string | undefined>(undefined);
   if (relay && projectRef !== undefined) {
@@ -413,6 +483,8 @@ export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: 
                 step={n}
                 opening={n === 0}
                 mine={mine}
+                mentioned={r.mentionedMe}
+                mentions={markdownMentions}
                 receipt={mine && n === bubbles.length - 1 ? mineLatest : undefined}
                 worked={n === bubbles.length - 1 ? r.worked : undefined}
                 closed={n === bubbles.length - 1 ? i.message?.closed : undefined}
@@ -427,6 +499,8 @@ export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: 
             ))}
           </div>
         ) : null}
+        {botMentions.length > 0 ? <SentToBots bots={botMentions} enter={tail} /> : null}
+        {humanOrigin !== undefined ? <MentionedFrom origin={humanOrigin} enter={tail} /> : null}
         {via !== undefined ? (
           <div className={cx(s.via, tail.className)} style={tail.style} data-via={i.message?.client}>
             <Send size={12} aria-hidden />

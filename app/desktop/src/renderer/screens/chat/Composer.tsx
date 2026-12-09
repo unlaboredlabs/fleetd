@@ -15,8 +15,10 @@ interface ProjectRef {
 }
 
 import { ArrowUp, Check, Paperclip, Reply, RotateCw, Square, X } from "lucide-react";
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
-import type { AttachmentRef } from "../../../shared/contracts";
+import { Fragment, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
+import type { AttachmentRef, ChatMention } from "../../../shared/contracts";
+import type { DraftMention, MentionEdit } from "../../../shared/mentions";
+import type { MentionBridge } from "./MentionPicker";
 import type { ChatItem } from "../../src/data/chat";
 import { useData, useDataLayer } from "../../src/data/react";
 import { projectKey as keyOf } from "../../src/data/store";
@@ -37,9 +39,13 @@ import c from "./composer.module.css";
 
 const IN_CHAT = '[data-screen="chat"], [data-screen^="chat."]';
 
-// A picture's square comes after the first chat, once the app is idle.
+// A picture's square and the `@` mention picker come after the first chat, once the app is idle.
 const PictureChipView = preloadable(() => import("./PictureChip").then((m) => m.PictureChip));
+const MentionPickerView = preloadable(() => import("./MentionPicker").then((m) => m.MentionPicker));
 preloadWhenIdle(PictureChipView);
+preloadWhenIdle(MentionPickerView);
+
+const MENTIONS_FEATURE = "chat_mentions";
 
 /** A folder among the dropped items: that's a project to add, not a file for the lead. */
 const hasFolder = (data: DataTransfer): boolean =>
@@ -59,9 +65,38 @@ export interface ChatComposerProps {
   top?: ReactNode;
 }
 
+const NO_MENTIONS: readonly DraftMention[] = [];
+
+const fallbackChatMentions = (mentions: readonly DraftMention[]): ChatMention[] =>
+  mentions.map((m): ChatMention =>
+    m.target.kind === "bot"
+      ? { kind: "bot", machineId: m.target.machineId, projectId: m.target.projectId, title: m.target.name }
+      : { kind: "person", personId: m.target.personId, name: m.target.name },
+  );
+
+/** Renders the inline chip mirror segments without pulling `shared/mentions.ts` into the first chat load. */
+function renderMirror(text: string, mentions: readonly DraftMention[]): ReactNode[] {
+  const out: ReactNode[] = [];
+  let cursor = 0;
+  for (let i = 0; i < mentions.length; i++) {
+    const m = mentions[i];
+    if (m === undefined || m.start < cursor || m.end > text.length || m.start >= m.end) continue;
+    if (m.start > cursor) out.push(<Fragment key={`t${i}`}>{text.slice(cursor, m.start)}</Fragment>);
+    out.push(
+      <mark key={`m${m.start}-${i}`} className={c.mentionMark} data-composer-mention={m.target.kind}>
+        {text.slice(m.start, m.end)}
+      </mark>,
+    );
+    cursor = m.end;
+  }
+  if (cursor < text.length) out.push(<Fragment key="tail">{text.slice(cursor)}</Fragment>);
+  return out;
+}
+
 export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCancelReply, top }: ChatComposerProps) {
   const projectKey = keyOf(project);
   const [draft, setDraft, drafts] = useDraft(projectKey);
+  const draftMentions = draft.mentions ?? NO_MENTIONS;
   const working = useData(selectLeadWorking(projectKey));
   // Its start held or its turn parked at a usage limit: a message waits for that, not for its next step.
   const held = useData(selectLeadHeld(projectKey));
@@ -69,9 +104,41 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
   const away = useData((d) => ((d.hub.phase === "connecting" || d.hub.phase === "retrying") && d.hub.restarting !== undefined ? hubName(d.hub.hub) : undefined));
   const { chat } = useDataLayer();
   const box = useRef<HTMLTextAreaElement>(null);
+  const mirror = useRef<HTMLDivElement>(null);
+  const pendingCaret = useRef<{ readonly text: string; readonly caret: number } | null>(null);
+  const mentionBridge = useRef<MentionBridge | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const pastes = useRef(0);
-  const skills = useSkillPicker(project, draft.text, (text) => setDraft((d) => ({ ...d, text })), box);
+  const mentionsServed = useData((st) => st.features.includes(MENTIONS_FEATURE));
+  const [mentionCaret, setMentionCaret] = useState(0);
+  const mountMentionPicker = mentionsServed && (draft.text.includes("@") || draftMentions.length > 0);
+  const applyMention = (edit: MentionEdit) => {
+    pendingCaret.current = { text: edit.text, caret: edit.caret };
+    setMentionCaret(edit.caret);
+    setDraft((d) => {
+      const { error: _e, ...rest } = d;
+      return { ...rest, text: edit.text, ...(edit.mentions.length > 0 ? { mentions: edit.mentions } : { mentions: undefined }) };
+    });
+  };
+  const skills = useSkillPicker(
+    project,
+    draft.text,
+    (text) =>
+      setDraft((d) => {
+        const prev = d.mentions ?? NO_MENTIONS;
+        const nextMentions = prev.length === 0 ? prev : (mentionBridge.current?.reconcile(d.text, text, prev) ?? prev);
+        return { ...d, text, ...(nextMentions.length > 0 ? { mentions: nextMentions } : { mentions: undefined }) };
+      }),
+    box,
+  );
+  useLayoutEffect(() => {
+    if (mirror.current !== null && box.current !== null) mirror.current.scrollTop = box.current.scrollTop;
+    const pending = pendingCaret.current;
+    if (pending !== null) {
+      pendingCaret.current = null;
+      if (box.current !== null && box.current.value === pending.text) box.current.setSelectionRange(pending.caret, pending.caret);
+    }
+  }, [draft.text, draftMentions]);
   const canStop = useData(selectCanStop);
   // Asked for until the lead's turn ends (or the call says it can't): Stop stays pressed meanwhile.
   const [stopping, setStopping] = useState(false);
@@ -136,19 +203,27 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
       if (up?.ok === true) files.push(up.ref);
     }
     // The words leave the box at once; the layer's item holds them (queued when offline, with Edit to take back).
+    const sentMentions = draftMentions.length === 0 ? [] : (mentionBridge.current?.toChatMentions(draftMentions) ?? fallbackChatMentions(draftMentions));
+    const keepMentions = draftMentions;
     setDraft(() => ({ text: "", attached: [] }));
     onSent?.(replyTo !== undefined);
     // The quote stays in the text for every client; the hub gives the lead the whole bubble `replyTo` names.
     const text = replyTo === undefined || replyTo.quote === "" ? checked.text : replyText(replyTo.quote, checked.text);
     const reply = replyTo === undefined ? {} : { replyTo: { messageId: replyTo.id, part: replyTo.part } };
     const named = skills.named(checked.text);
-    const input = { text, ...reply, ...(now ? { now } : {}), ...(named.length > 0 ? { skills: named } : {}) };
+    const input = {
+      text,
+      ...reply,
+      ...(now ? { now } : {}),
+      ...(named.length > 0 ? { skills: named } : {}),
+      ...(sentMentions.length > 0 ? { mentions: sentMentions } : {}),
+    };
     if (files.length === attached.length) return void chat.send(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) });
     // Some still upload: it shows as sending with the files up so far, and goes once the rest are; if one fails, it is
     // back in the box saying so.
     const id = crypto.randomUUID();
     chat.hold(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) }, id);
-    void drafts.whenUploaded(projectKey, checked.text, attached).then((all) => {
+    void drafts.whenUploaded(projectKey, checked.text, attached, keepMentions).then((all) => {
       if (all === undefined) chat.discard(projectKey, id);
       else void chat.release(projectKey, id, all);
     });
@@ -160,6 +235,7 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
   }, [replyTo]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionBridge.current?.onKeyDown(e) === true) return;
     if (skills.onKeyDown(e)) return;
     const key = { ...e, isComposing: e.nativeEvent.isComposing };
     if (e.key === "Escape" && replyTo !== undefined) {
@@ -169,7 +245,7 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
     }
     if (recall !== undefined && recallsOn(key, draft)) {
       e.preventDefault();
-      setDraft((d) => ({ ...d, text: recall }));
+      setDraft((d) => ({ ...d, text: recall, mentions: undefined }));
       return;
     }
     const how = composerSendOn(key, working === true);
@@ -276,6 +352,18 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
           the words (a note, the bubble answered, files) on rows over them. */}
       <div className={c.box}>
         {top}
+        {mountMentionPicker ? (
+          <Suspense fallback={null}>
+            <MentionPickerView
+              project={project}
+              text={draft.text}
+              caret={mentionCaret}
+              mentions={draftMentions}
+              onApply={applyMention}
+              bridgeRef={mentionBridge}
+            />
+          </Suspense>
+        ) : null}
         {skills.popup}
         <div role="status" className={c.note}>
           {said !== undefined ? (
@@ -352,31 +440,49 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
             }}
           />
         </div>
-        <textarea
-          ref={box}
-          className={c.input}
-          // Its words come back after a reload (drafts.ts): typing here alone never holds an update back (held.ts).
-          data-kept-on-reload
-          // Arabic or Hebrew typed runs right to left: the box follows the first strong letter.
-          dir="auto"
-          aria-label="Message the lead"
-          // "It reads this at its next step" only on your turn: the lead's own turns leave the box's words as they are.
-          placeholder={placeholder(working === true && own && !held, away)}
-          rows={1}
-          value={draft.text}
-          autoFocus={autoFocus}
-          onSelect={(e) => skills.track(e.currentTarget)}
-          onChange={(e) => {
-            skills.track(e.target);
-            const text = e.target.value;
-            setDraft((d) => {
-              const { error: _e, ...rest } = d;
-              return { ...rest, text };
-            });
-          }}
-          onKeyDown={onKeyDown}
-          onPaste={onPaste}
-        />
+        <div className={c.editor}>
+          {draftMentions.length > 0 ? (
+            <div ref={mirror} className={c.mirror} dir="auto" aria-hidden="true" data-mention-mirror="">
+              {renderMirror(draft.text, draftMentions)}
+              {draft.text.endsWith("\n") ? "\u200b" : null}
+            </div>
+          ) : null}
+          <textarea
+            ref={box}
+            className={c.input}
+            // Its words come back after a reload (drafts.ts): typing here alone never holds an update back (held.ts).
+            data-kept-on-reload
+            // Arabic or Hebrew typed runs right to left: the box follows the first strong letter.
+            dir="auto"
+            aria-label="Message the lead"
+            // "It reads this at its next step" only on your turn: the lead's own turns leave the box's words as they are.
+            placeholder={placeholder(working === true && own && !held, away)}
+            rows={1}
+            value={draft.text}
+            autoFocus={autoFocus}
+            onScroll={(e) => {
+              if (mirror.current !== null) mirror.current.scrollTop = e.currentTarget.scrollTop;
+            }}
+            onSelect={(e) => {
+              skills.track(e.currentTarget);
+              setMentionCaret(e.currentTarget.selectionStart);
+              mentionBridge.current?.track(e.currentTarget, draftMentions);
+            }}
+            onChange={(e) => {
+              const text = e.target.value;
+              const nextMentions = draftMentions.length === 0 ? draftMentions : (mentionBridge.current?.reconcile(draft.text, text, draftMentions) ?? draftMentions);
+              skills.track(e.target);
+              setMentionCaret(e.target.selectionStart);
+              mentionBridge.current?.track(e.target, nextMentions);
+              setDraft((d) => {
+                const { error: _e, ...rest } = d;
+                return { ...rest, text, ...(nextMentions.length > 0 ? { mentions: nextMentions } : { mentions: undefined }) };
+              });
+            }}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+          />
+        </div>
         <div className={c.tools}>
           {stopTool}
           {sendTool}

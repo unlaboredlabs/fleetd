@@ -13,7 +13,7 @@
 // A chat outlives its connection: after a drop or a reconnect it is `cached`, still shown, until this connection's
 // latest page replaces it (or, at launch, it came from the disk cache, cache.ts).
 import type { HubError } from "../../../shared/hub";
-import type { AttachmentRef, ChatDelta, ChatHistoryOutput, ChatMessage, ChatReplyTo, KnownChatAuthor } from "./chat-contract";
+import type { AttachmentRef, ChatDelta, ChatHistoryOutput, ChatMention, ChatMessage, ChatReplyTo, KnownChatAuthor } from "./chat-contract";
 
 /**
  * How many messages a chat keeps as live ones arrive; older ones are paged back in from history. Paging back only
@@ -253,6 +253,8 @@ export interface ChatSend {
   readonly replyTo?: ChatReplyTo;
   /** The skills named with `$name`, which the lead's copy lists. */
   readonly skills?: readonly string[];
+  /** Bots and teammates `@mentioned` alongside the text, kept for optimistic bubbles and resends. */
+  readonly mentions?: readonly ChatMention[];
   /** An earlier call was cut off: the hub may hold it, so it is never called "not sent". */
   readonly reached?: boolean;
   /**
@@ -347,6 +349,8 @@ export interface ChatItem {
   readonly delivery?: ChatMessage["delivery"] | undefined;
   /** Why the lead doesn't have it yet, with the fix (chat_send's answer). */
   readonly leadWaiting?: string | undefined;
+  /** Structured `@mentions` carried by this message (optimistic while sending, or from the hub). */
+  readonly mentions?: readonly ChatMention[] | undefined;
   /** The hub's message: inline items, migrated history and the rest of its fields. */
   readonly message?: ChatMessage | undefined;
 }
@@ -373,6 +377,7 @@ const messageItem = (m: ChatMessage, chat: Chat, answered = false): ChatItem => 
   clientRequestId: sentAs(m),
   delivery: m.delivery,
   leadWaiting: answered ? undefined : chat.leadWaiting[m.messageId],
+  ...(m.mentions !== undefined && m.mentions.length > 0 ? { mentions: m.mentions } : {}),
   message: m,
 });
 
@@ -386,6 +391,7 @@ const sendItem = (r: ChatSend): ChatItem => ({
   state: r.state.t === "sending" ? "pending" : r.state.t,
   error: r.state.t === "failed" ? r.state.error : undefined,
   clientRequestId: r.clientRequestId,
+  ...(r.mentions !== undefined && r.mentions.length > 0 ? { mentions: r.mentions } : {}),
 });
 
 /**
