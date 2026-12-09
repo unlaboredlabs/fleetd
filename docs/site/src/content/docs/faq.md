@@ -42,9 +42,8 @@ Claude row, then **Add a workspace key**. Make a key for fleetd alone, and set a
 
 ### Can I use my Claude subscription instead? {#subscription}
 
-Yes, for your own work. In **Settings › AI**, use **Connect** on the Claude row and pick your plan: run
-`claude setup-token` on a computer signed in to Claude and paste the token it prints. Your subscription runs only the
-work you start, never a teammate's. See
+Yes, for your own work. In **Settings › AI**, use **Sign in with Claude** on the Claude row and paste back the code
+Claude's page shows. Your subscription runs only the work you start, never a teammate's. See
 [Connect your subscription](/docs/people#subscription).
 
 ## GitHub {#github}
