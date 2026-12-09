@@ -5,6 +5,7 @@ import { fromBase64, toBase64 } from "../shared/base64";
 import { SECRET_MAX_BYTES, type EnvVarSet, type McpValueSet, type ToolInput } from "../shared/contracts";
 import type { CallOutcome, HubError, SecretOutcome } from "../shared/hub";
 import { proxyUrlProblem } from "../shared/browserAddress";
+import { claudeTokenProblem } from "../shared/claudeToken";
 import type { BrowserProxyRequest, ClaudeAccountRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest } from "../shared/ipc";
 import { settingsPath } from "../shared/settingsPages";
 
@@ -229,25 +230,21 @@ export const submitClaudeAccount = async (
   request: ClaudeAccountRequest,
   call: <T extends "claude_hub_api_set" | "claude_subscription_set" | "gemini_key_set" | "openai_key_set">(tool: T, input: ToolInput<T>) => Promise<CallOutcome>,
 ): Promise<CallOutcome> => {
-  const raw = request.account === "mine" ? request.token : request.key;
-  const value = raw?.trim().replace(/^["']|["']$/gu, "");
+  if (request.account === "mine") {
+    const bad = claudeTokenProblem(request.token);
+    if (bad !== null) return refused(bad.message, bad.fix);
+    const token = request.token.trim().replace(/^["']|["']$/gu, "");
+    const sealed = await sealEach(request.boxes, token);
+    if (!sealed.ok) return sealed;
+    return call("claude_subscription_set", { sealed: sealed.sealed });
+  }
+  const value = request.key?.trim().replace(/^["']|["']$/gu, "");
   if (value !== undefined && (value === "" || /\s/u.test(value) || value.includes("\0"))) {
     return request.account === "hub_api"
       ? refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again from the Claude Console and paste only the key.")
       : request.account === "gemini"
         ? refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again from Google AI Studio and paste only the key.")
-        : request.account === "openai"
-          ? refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again from platform.openai.com and paste only the key.")
-          : refused("That isn't a token: it has spaces or line breaks in it.", "Run claude setup-token again and paste only the line it prints, starting sk-ant-oat.");
-  }
-  if (request.account === "mine") {
-    if (value === undefined) return refused("Paste the token first.", "Run claude setup-token and paste the line it prints.");
-    if (value.startsWith("sk-ant-api")) {
-      return refused("That's an API key, not a subscription token.", "Run claude setup-token, which signs in with your subscription, and paste the token it prints.");
-    }
-    const sealed = await sealEach(request.boxes, value);
-    if (!sealed.ok) return sealed;
-    return call("claude_subscription_set", { sealed: sealed.sealed });
+        : refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again from platform.openai.com and paste only the key.");
   }
   const endpoint = request.endpoint === undefined ? {} : { endpoint: request.endpoint.replace(/\/+$/u, "") };
   if (endpoint.endpoint !== undefined && !/^https?:\/\/\S{1,500}$/u.test(endpoint.endpoint)) {

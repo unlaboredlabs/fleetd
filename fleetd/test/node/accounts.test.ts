@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { join } from "node:path";
 import { HELPER, installDir, SDK_VERSION } from "../../src/node/actions/onepassword.ts";
 import { applyOpenaiKey, geminiVars, held, OPENAI_NO_CREDIT, tried, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
-import { KEY_NO_CREDIT, plainRefusal } from "../../src/hub/claude_accounts/refusal.ts";
+import { KEY_NO_CREDIT, plainRefusal, TOKEN_REFUSED, TOKEN_REFUSED_FIX } from "../../src/hub/claude_accounts/refusal.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { fingerprintOf } from "../../src/node/secrets/files.ts";
@@ -251,9 +251,46 @@ test("a key whose account has no credit fails its Test, though its endpoint list
   }
 });
 
-test("claude's own words for a key with no credit read plainly", () => {
+test("claude's own words for a key with no credit or a refused subscription token read plainly", () => {
   expect(plainRefusal("Credit balance is too low")).toBe(KEY_NO_CREDIT);
   expect(plainRefusal("Invalid API key · Fix external API key")).not.toBe(KEY_NO_CREDIT);
+  expect(plainRefusal("https://api.anthropic.com refused it (HTTP 401): authentication_error", "person")).toBe(`${TOKEN_REFUSED} ${TOKEN_REFUSED_FIX}`);
+  expect(plainRefusal("Invalid token ***CLAUDE_CODE_OAUTH_TOKEN***", "person")).toBe(`${TOKEN_REFUSED} ${TOKEN_REFUSED_FIX}`);
+});
+
+test("a subscription token is tried before it is saved: bearer + oauth beta, refused on 401, kept nowhere", async () => {
+  const seen: Array<{ method: string; path: string; auth: string | null; beta: string | null; apiKey: string | null }> = [];
+  const api = Bun.serve({
+    port: 0,
+    fetch: (req) => {
+      seen.push({
+        method: req.method,
+        path: new URL(req.url).pathname,
+        auth: req.headers.get("authorization"),
+        beta: req.headers.get("anthropic-beta"),
+        apiKey: req.headers.get("x-api-key"),
+      });
+      return req.headers.get("authorization") === "Bearer sk-ant-oat01-good"
+        ? Response.json({ data: [{ id: "claude-haiku" }] })
+        : new Response('{"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired"}}', { status: 401 });
+    },
+  });
+  try {
+    const endpoint = `http://127.0.0.1:${api.port}`;
+    const dave = { kind: "person", personId: "p_dddddddd" };
+    const bad = await ok("claude_account_test", { account: dave, trial: { sealed: sealed("sk-ant-oat01-bad"), endpoint } });
+    expect(bad).toMatchObject({ kind: "claude_account_tested", ok: false, refused: true });
+    expect(bad.error).toContain("HTTP 401");
+    expect(bad.error).not.toContain("sk-ant-oat01-bad");
+    expect(await ok("claude_account_test", { account: dave, trial: { sealed: sealed("sk-ant-oat01-good"), endpoint } })).toEqual({ kind: "claude_account_tested", ok: true });
+    expect(existsSync(join(nodeHome, "claude-accounts", "p_dddddddd.json"))).toBe(false);
+    expect(seen).toEqual([
+      { method: "GET", path: "/v1/models", auth: "Bearer sk-ant-oat01-bad", beta: "oauth-2025-04-20", apiKey: null },
+      { method: "GET", path: "/v1/models", auth: "Bearer sk-ant-oat01-good", beta: "oauth-2025-04-20", apiKey: null },
+    ]);
+  } finally {
+    api.stop(true);
+  }
 });
 
 test("an OpenAI key whose account has no credit fails its Test, though OpenAI lists models for it", async () => {
