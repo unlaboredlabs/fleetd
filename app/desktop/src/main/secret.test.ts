@@ -341,6 +341,16 @@ describe("a Claude account's key or token", () => {
     const input = sent[0]?.input as { sealed: Array<{ machineId: string; sealed: string }> };
     expect(input.sealed.map((s) => s.machineId)).toEqual(["devbox", "buildbox"]);
     for (const s of input.sealed) expect(sodium.to_string(sodium.crypto_box_seal_open(bytes(s.sealed), pk, sk))).toBe(TOKEN);
+
+    for (const wrong of ["not-a-valid-token", "two words", KEY]) {
+      const bad = await run({ account: "mine", token: wrong, boxes });
+      expect(bad.out.ok).toBe(false);
+      if (!bad.out.ok) {
+        expect(bad.out.error.fix).toContain("sk-ant-oat");
+        expect(`${bad.out.error.message} ${bad.out.error.fix}`).not.toContain("setup-token");
+      }
+      expect(bad.sent).toEqual([]);
+    }
   });
 
   it("seals the hub's key with its endpoint, and an endpoint change alone keeps the saved key", async () => {

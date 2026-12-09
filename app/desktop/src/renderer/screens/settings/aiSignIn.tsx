@@ -3,11 +3,11 @@
 // The sign-in stays on the workspace's machines; only the code the page shows (or the address ChatGPT's page ends on)
 // passes through the hub, once. Each is a form under its company's row (Ai.tsx).
 import { useEffect, useRef, useState } from "react";
+import { claudeTokenProblem } from "../../../shared/claudeToken";
 import type { KnownModelProvider } from "../../../shared/contracts";
 import type { SignInPlace } from "../../../shared/signInWait";
 import { RUNNER_ID } from "../../../shared/providers";
 import { useData, useHub } from "../../src/data/react";
-import { CallError } from "../../src/data/queries";
 import { Button, Field, InlineCode, SecretInput, Text } from "../../ui";
 import { MACHINE_WAIT_MS } from "../admin/machines";
 import { SETUP_TOKEN, TOKEN_PLACEHOLDER } from "./claudeModel";
@@ -45,8 +45,8 @@ type Step =
 /**
  * A person's own Claude, Google or ChatGPT sign-in, started as it mounts (on `machineId`, else where the hub sends it),
  * under the company's row: the wait while a machine starts it, then the page to open and the code to paste. `onDone`
- * once it is signed in, or the person closes it. Claude's keeps waiting after a code it refused, for the right one;
- * when it can't start, `onToken` offers pasting a token instead.
+ * once it is signed in, or the person closes it. Any error from starting or submitting a code ends the attempt and
+ * shows Try again (and `onToken`, pasting a token instead, when provided).
  */
 export function PlanSignIn({
   provider,
@@ -66,8 +66,6 @@ export function PlanSignIn({
   const refetch = useRefetch();
   const [sign, setSign] = useState<Step | undefined>(undefined);
   const [code, setCode] = useState("");
-  // A code Claude refused: its sign-in still waits, so the form stays for the right one.
-  const [refused, setRefused] = useState<string | null>(null);
   // A computer starts for the sign-in on fleetd's computers: asked of them, or, asked of no machine, on a cloud
   // workspace, whose hub may send it there. There OpenAI's link comes from the cloud's own server instead.
   const place: SignInPlace =
@@ -76,7 +74,6 @@ export function PlanSignIn({
   const on = machineId === undefined ? {} : { machineId };
   const start = () => {
     setCode("");
-    setRefused(null);
     setSign({ step: "starting" });
     (provider === "claude"
       ? hubCall("claude_signin", on, { timeoutMs: SIGN_IN_WAIT_MS })
@@ -98,7 +95,6 @@ export function PlanSignIn({
   });
   const finish = (url: string) => {
     if (code.trim() === "") return;
-    setRefused(null);
     setSign({ step: "finishing", url });
     (provider === "claude"
       ? hubCall("claude_signin", { code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS })
@@ -108,12 +104,8 @@ export function PlanSignIn({
         refetch(PLAN_READS);
         onDone();
       },
-      // Google's and ChatGPT's used or wrong code is spent: the sign-in has ended, so Try again starts another. Claude's
-      // waits on for the right code, unless the hub has none waiting any more (it ended, or the machine went away).
-      (e: unknown) =>
-        provider === "claude" && !(e instanceof CallError && (e.error.code === "machine_offline" || e.error.message.startsWith("No Claude sign-in is waiting")))
-          ? (setSign({ step: "url", url }), setRefused(errorText(e)))
-          : setSign({ step: "failed", reason: errorText(e) }),
+      // Any code failure ends the attempt: the link and code are spent, so Try again starts a fresh sign-in.
+      (e: unknown) => setSign({ step: "failed", reason: errorText(e) }),
     );
   };
   return (
@@ -132,7 +124,6 @@ export function PlanSignIn({
           onSubmit={() => finish(sign.url)}
         />
       ) : null}
-      <Problem text={refused} />
       {sign?.step === "failed" ? (
         <>
           <Problem text={sign.reason} />
@@ -164,6 +155,8 @@ export function ClaudeTokenForm({ onDone }: { onDone: (tried: Tried | null | und
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const connect = () => {
+    const bad = claudeTokenProblem(token);
+    if (bad !== null) return setProblem(`${bad.message} ${bad.fix}`);
     setBusy(true);
     setProblem(null);
     void save({ account: "mine", token, boxes: machines.boxes }).then((out) => {
