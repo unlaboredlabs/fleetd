@@ -188,6 +188,10 @@ export type SettingsParams = {
   OpenAI: undefined;
   /** A fleetd cloud team's plan, credits, computer time and spend cap, for its owners and admins: the first run's fleetd's computers. */
   Billing: undefined;
+  /** A fleetd cloud team's Agent connector: its address, the apps and keys connected (AgentConnector.tsx). */
+  AgentConnector: undefined;
+  /** One app or key connected: its bots, access, webhook and Disconnect. `name` titles it before the list is read. */
+  ConnectorConnection: { id: string; name: string };
   /** The app's version, fleetd.sh's legal pages, and what the app is built from, each with its licence (Licences.tsx). */
   About: undefined;
   /** One package's licence text. */
