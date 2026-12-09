@@ -35,7 +35,7 @@ export type RiskInput = {
   changedLines?: number;
   /** The author's `Unsure:` line, when it names a doubt. */
   unsure?: string;
-  /** Its writer's profile, and the workspace's default. */
+  /** Its writer's profile, and the one the bot's Agents pick runs on. */
   writerProfile?: string;
   defaultProfile?: string;
   /** Files reverted on its base in the last REVERT_DAYS days. */
@@ -50,7 +50,7 @@ export function riskOf(input: RiskInput): string | undefined {
   if (lines > RISKY_LINES) return `it changes ${lines} lines`;
   if (input.unsure !== undefined) return "its author named a doubt";
   if (input.writerProfile !== undefined && input.defaultProfile !== undefined && input.writerProfile !== input.defaultProfile) {
-    return `its writer ran on ${input.writerProfile}, not the default`;
+    return "its writer ran on another model than the bot's Agents pick";
   }
   const reverted = new Set(input.revertedFiles);
   const hit = input.files.find((f) => reverted.has(f.path) || (f.previousPath !== undefined && reverted.has(f.previousPath)));

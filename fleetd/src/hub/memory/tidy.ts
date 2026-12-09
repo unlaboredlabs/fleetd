@@ -12,7 +12,7 @@ import type { Hub } from "../api/hub.ts";
 import { ClaudeAccountStore, isRefusal, launchAccount } from "../claude_accounts/index.ts";
 import { chat } from "../chat/index.ts";
 import type { LaunchInput, LaunchOptions } from "../executor/sessions.ts";
-import { profiles } from "../projects/profiles.ts";
+import { pickProfile } from "../projects/picks.ts";
 import { prompts } from "../prompts/store.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
@@ -235,7 +235,7 @@ async function start(hub: Hub, launcher: Launcher, person: PersonId, t: Tidy, bo
   const rules = prompts(hub.db).current().render(TIDY_PROMPT_ID, { person: name });
   let profile = "legacy";
   try {
-    profile = profiles(hub).defaultProfile().name;
+    profile = pickProfile(hub, on.r, "agents");
   } catch {}
   const input: LaunchInput = {
     projectId: on.r.projectId,

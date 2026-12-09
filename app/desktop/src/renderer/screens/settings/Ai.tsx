@@ -1,0 +1,718 @@
+// Settings › AI (#/settings/ai; Workspace › Providers' links land here too): what agents think with, for everyone in
+// the workspace. On top the three companies as equals, Claude, Google Antigravity and OpenAI, each one row: its name,
+// how it is connected beside it (your plan, the workspace key), who runs on what in its hover, and one control: the way
+// to connect, or its menu once connected. Your own plan is a sign-in; the workspace key is an admin's, and whether
+// members' work may run on it is a check in the menu. A form opens in place under its row. Get started and the setup
+// guide show the same rows (CompanyList).
+import { MoreHorizontal } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import type { ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
+import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
+import { useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
+import { CallError } from "../../src/data/queries";
+import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, SecretInput } from "../../ui";
+import { useNow } from "../live";
+import { HubText } from "../projects/HubText";
+import { PauseNotice } from "../admin/PauseNotice";
+import { useAdministers } from "../admin/role";
+import { accountPauses, accountWords, CONSOLE_KEYS, KEY_PLACEHOLDER, sealedLine, testLine } from "./claudeModel";
+import { CLOUD_NOT_READY, ConfirmRemove, Problem, TestResult, useMachines, useNoMachine, useSave, useTest, type Tried } from "./claudeParts";
+import { AntigravityRow, useGoogle, useMachineName } from "./GoogleSignIn";
+import { errorText, useHubCall, useLive, useRefetch } from "./hub";
+import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
+import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
+import { ProfileSections } from "./AgentProviders";
+import { TailnetHint, useTailnet } from "./Tailscale";
+import a from "./ai.module.css";
+import s from "./settings.module.css";
+
+const noInput = {};
+
+/** openai_status: where the workspace's OpenAI key is held, and the bots with a key of their own. */
+const useOpenai = (): OpenaiStatusOutput | undefined => useToolQuery("openai_status", noInput, { enabled: useLive() }).data;
+
+export type Company = "claude" | "google" | "openai";
+
+/** Each company as the page names it: its row, its sign-in, where its keys are made. */
+const COMPANY: Record<Company, { name: string; signIn: string; keysAt: string; keysUrl: string; keyHint: string }> = {
+  claude: { name: "Claude", signIn: "Connect your Claude plan…", keysAt: "the Claude Console", keysUrl: CONSOLE_KEYS, keyHint: KEY_PLACEHOLDER },
+  google: { name: "Google Antigravity", signIn: "Sign in with Google", keysAt: "Google AI Studio", keysUrl: "https://aistudio.google.com/apikey", keyHint: "AIza…" },
+  openai: { name: "OpenAI", signIn: "Sign in with ChatGPT", keysAt: "OpenAI's platform", keysUrl: "https://platform.openai.com/api-keys", keyHint: "sk-…" },
+};
+
+/** The workspace's key for a company, wherever it is kept. */
+type Key = { sealedOn: ClaudeSealedOn[]; endpoint?: string | undefined; lastTest?: ClaudeTest | undefined };
+
+/** One line of a menu: an action, or the members' check. */
+type Item = { label: string; onSelect: () => void; danger?: true } | { label: string; checked: boolean; onChecked: (on: boolean) => void };
+
+/** What opens under a row: a form, or a sign-in on one machine. */
+type Panel = { kind: "plan" | "key" } | { kind: "machine"; machineId: string };
+
+/** Who runs on what in a line: "Your work runs on your subscription.", "Leads and automations run on the workspace's API key." */
+function runsOnSaid(who: string, runsOn: ClaudeRunsOn | undefined, people: ReadonlyArray<PersonRef>, me: string | undefined, noMachine: boolean): string | null {
+  if (runsOn === undefined || runsOn.kind === "refused") return null;
+  if (runsOn.kind === "machine_login") return noMachine ? null : `${who} on each machine's own sign-in.`;
+  return `${who} on ${accountWords(runsOn.account, people, me)}.`;
+}
+
+/** Where a key is held and how its last test went, in the row's hover. */
+const keyLines = (key: Key, nowMs: number): string[] => [
+  `${sealedLine(key.sealedOn)}${key.endpoint === undefined ? "" : ` Through ${key.endpoint}.`}`,
+  ...(key.lastTest === undefined ? [] : [testLine(key.lastTest, nowMs).text]),
+];
+
+export function AiPage() {
+  const live = useLive();
+  const admin = useAdministers();
+  return (
+    <div className={s.scroll} data-screen="settings.ai">
+      <div className={s.column}>
+        <PageHead title="AI" />
+        <SettingsSection reveal="ai">
+          <CompanyList />
+        </SettingsSection>
+        {live && admin ? <ProfileSections /> : null}
+      </div>
+    </div>
+  );
+}
+
+/** The three companies, as equals: Settings › AI's rows, and Get started's and the setup guide's. */
+export function CompanyList() {
+  const live = useLive();
+  if (!live) return <GroupNote>Connect to a workspace to see and change this.</GroupNote>;
+  return (
+    <SettingsList label="Companies">
+      <ClaudeRow />
+      <GoogleRow />
+      <OpenaiRow />
+    </SettingsList>
+  );
+}
+
+/** What every row shares: the workspace's members switch and the bots with a key of their own. */
+function useShared() {
+  const live = useLive();
+  const claudeRead = useToolQuery("claude_accounts_get", noInput, { enabled: live });
+  const claude = claudeRead.data;
+  const projects = useProjects();
+  const hubCall = useHubCall();
+  const refetch = useRefetch();
+  const [problem, setProblem] = useState<string | null>(null);
+  const members = claude?.settings.membersUseHubApi;
+  const setMembers = (on: boolean) => {
+    setProblem(null);
+    hubCall("claude_settings_set", { membersUseHubApi: on }).then(
+      () => refetch(["claude_accounts_get", "model_accounts_get", "setup_list"]),
+      (e: unknown) => setProblem(errorText(e)),
+    );
+  };
+  const botNames = (refs: ReadonlyArray<ProjectRef>): string =>
+    refs.map((r) => projects?.find((p) => p.machineId === r.machineId && p.projectId === r.projectId)?.title ?? r.projectId).join(", ");
+  return { claude, claudeError: claudeRead.error, members, setMembers, problem, botNames };
+}
+
+/** The members' check, in the menu of each company with a key: one setting for every company's key. */
+const membersItem = (members: boolean | undefined, setMembers: (on: boolean) => void): Item[] =>
+  members === undefined ? [] : [{ label: "Members can use workspace keys", checked: members, onChecked: setMembers }];
+
+/** The members' line in a key's hover. */
+const membersLine = (members: boolean | undefined): string | null =>
+  members === undefined ? null : members ? "Members' work may run on the workspace keys." : "Only owners' and admins' work runs on the workspace keys.";
+
+/**
+ * One company's row: its name, how it is connected, and one control: the way to connect (Connect's menu when there are
+ * two), or once connected its menu. While a form is open under it, the form has the row's say.
+ */
+function CompanyRow(props: {
+  company: Company;
+  /** Its reads answered: until then, no control. */
+  ready: boolean;
+  words: string | undefined;
+  hint: string;
+  connected: boolean;
+  /** Ways to connect not taken yet: your plan's sign-in, the workspace's key. */
+  ways: Item[];
+  more: Item[];
+  removes: Item[];
+  /** While a sign-in runs under the row, Close puts it away. */
+  onClose?: (() => void) | undefined;
+  panelOpen: boolean;
+  notices?: ReactNode;
+  children?: ReactNode;
+}) {
+  const co = COMPANY[props.company];
+  const item = (i: Item) =>
+    "checked" in i ? (
+      <MenuCheckboxItem key={i.label} checked={i.checked} onCheckedChange={(on) => i.onChecked(on)}>
+        {i.label}
+      </MenuCheckboxItem>
+    ) : (
+      <MenuItem key={i.label} danger={i.danger === true} onSelect={i.onSelect}>
+        {i.label}
+      </MenuItem>
+    );
+  const only = props.ways.length === 1 ? props.ways[0] : undefined;
+  const control = !props.ready ? undefined : props.panelOpen ? (
+    props.onClose === undefined ? undefined : (
+      <Button size="sm" variant="ghost" onClick={props.onClose}>
+        Close
+      </Button>
+    )
+  ) : !props.connected ? (
+    props.ways.length === 0 ? undefined : only !== undefined && !("checked" in only) ? (
+      <Button size="sm" onClick={only.onSelect}>
+        {only.label}
+      </Button>
+    ) : (
+      <Menu>
+        <MenuTrigger asChild>
+          <Button size="sm">Connect</Button>
+        </MenuTrigger>
+        <MenuContent align="end">{props.ways.map(item)}</MenuContent>
+      </Menu>
+    )
+  ) : props.ways.length + props.more.length + props.removes.length === 0 ? undefined : (
+    <Menu>
+      <MenuTrigger asChild>
+        <Button size="sm" variant="ghost" iconOnly aria-label={`${co.name}'s menu`} title={`${co.name}'s menu`}>
+          <MoreHorizontal size={16} aria-hidden />
+        </Button>
+      </MenuTrigger>
+      <MenuContent align="end">
+        {props.ways.map(item)}
+        {props.more.map(item)}
+        {props.removes.length === 0 || props.ways.length + props.more.length === 0 ? null : <MenuSeparator />}
+        {props.removes.map(item)}
+      </MenuContent>
+    </Menu>
+  );
+  return (
+    <SettingsListRow name={co.name} label={co.name} meta={props.words} hint={props.hint} data={{ "data-company": props.company }} controls={control} notices={props.notices}>
+      {props.children}
+    </SettingsListRow>
+  );
+}
+
+/**
+ * The workspace's key for a company, in place under its row: the key, and another endpoint only when asked for (open
+ * already when one is saved). Replacing a key, an empty field keeps the saved one.
+ */
+function KeyForm(props: {
+  company: Company;
+  saved: Key | undefined;
+  /** Claude's endpoint field starts on Anthropic's own and says when a tailnet address needs Tailscale. */
+  claude?: boolean;
+  onSave: (key: string, endpoint: string | undefined) => Promise<string | null>;
+  onCancel: () => void;
+}) {
+  const co = COMPANY[props.company];
+  const tailnet = useTailnet();
+  const [value, setValue] = useState("");
+  const [endpoint, setEndpoint] = useState<string | undefined>(props.saved?.endpoint);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const typed = endpoint?.trim() ?? "";
+  const changed = value.trim() !== "" || (props.saved !== undefined && typed !== (props.saved.endpoint ?? ""));
+  const save = () => {
+    setBusy(true);
+    setProblem(null);
+    void props.onSave(value.trim(), endpoint === undefined ? undefined : typed).then((failed) => {
+      setBusy(false);
+      setProblem(failed);
+    });
+  };
+  return (
+    <form
+      className={a.form}
+      aria-label={`${co.name}'s workspace key`}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (changed) save();
+      }}
+    >
+      <Field label="API key">
+        <SecretInput
+          mono
+          aria-label={`${co.name} API key`}
+          placeholder={props.saved === undefined ? co.keyHint : "Leave empty to keep the saved key"}
+          value={value}
+          disabled={busy}
+          onChange={(e) => setValue(e.target.value)}
+        />
+      </Field>
+      {endpoint === undefined ? null : (
+        <>
+          <Field label="Endpoint">
+            <Input mono aria-label={`${co.name} endpoint`} value={endpoint} disabled={busy} autoComplete="off" spellCheck={false} placeholder={`${co.name}'s own`} onChange={(e) => setEndpoint(e.target.value)} />
+          </Field>
+          {props.claude === true ? <TailnetHint endpoint={endpoint} tailnet={tailnet} /> : null}
+        </>
+      )}
+      <div className={s.inline}>
+        <Button type="submit" variant="primary" disabled={busy || !changed}>
+          {busy ? "Saving…" : "Save"}
+        </Button>
+        <Button variant="ghost" disabled={busy} onClick={props.onCancel}>
+          Cancel
+        </Button>
+        <span className={a.spacer} />
+        {endpoint === undefined ? (
+          <Button variant="quiet" size="sm" onClick={() => setEndpoint(props.claude === true ? endpointShown(undefined) : "")}>
+            Another endpoint
+          </Button>
+        ) : null}
+        <Button variant="quiet" size="sm" title={`Make a key in ${co.keysAt}, just for fleetd.`} onClick={() => void window.fleetd.openExternal(co.keysUrl)}>
+          Get a key
+        </Button>
+      </div>
+      <Problem text={problem} />
+    </form>
+  );
+}
+
+/** Gemini's and OpenAI's keys go to main to be sealed to each machine, as Claude's do (useSave). */
+function useSealKey(account: "gemini" | "openai", read: "antigravity_status" | "openai_status") {
+  const { hub } = useDataLayer();
+  const cloud = useHub().cloud === true;
+  const machines = useMachines();
+  const refetch = useRefetch();
+  return async (key: string, endpoint: string | undefined): Promise<string | null> => {
+    if (cloud && machines.boxes.length === 0 && key !== "") return CLOUD_NOT_READY;
+    const request = { account, ...(key === "" ? {} : { key }), ...(endpoint === undefined || endpoint === "" ? {} : { endpoint }), boxes: machines.boxes };
+    const failed = await window.fleetd.secret.claudeAccount(hub, request).then(
+      (out) => (out.ok ? null : "problem" in out ? String(out.problem) : errorText(new CallError(out.error))),
+      (e: unknown) => errorText(e),
+    );
+    if (failed === null) refetch([read, "model_accounts_get", "setup_list"]);
+    return failed;
+  };
+}
+
+/** A key's Test: the verdict, kept as the key's last test. */
+function useKeyTest(tool: "gemini_key_test" | "openai_key_test", read: "antigravity_status" | "openai_status") {
+  const hubCall = useHubCall();
+  const refetch = useRefetch();
+  return (): Promise<Tried> =>
+    hubCall(tool, {}).then(
+      (out): Tried => (refetch([read]), { test: out.test }),
+      (e: unknown): Tried => ({ error: errorText(e) }),
+    );
+}
+
+/** A confirm before something is removed, as the row's last word. */
+type Removing = { title: string; description: string; action: string; onRemove: () => Promise<unknown> };
+
+function useRowState() {
+  const [panel, setPanel] = useState<Panel | undefined>(undefined);
+  const [tried, setTried] = useState<Tried | undefined>(undefined);
+  const [testing, setTesting] = useState(false);
+  const [removing, setRemoving] = useState<Removing | undefined>(undefined);
+  const test = (run: () => Promise<Tried>) => {
+    setTesting(true);
+    setTried(undefined);
+    void run().then((t) => {
+      setTesting(false);
+      setTried(t);
+    });
+  };
+  return { panel, setPanel, tried, setTried, testing, test, removing, setRemoving };
+}
+
+function ClaudeRow() {
+  const { claude, claudeError, members, setMembers, problem } = useShared();
+  const admin = useAdministers();
+  const live = useLive();
+  const usage = useToolQuery("usage_status", noInput, { enabled: live && admin }).data?.machines;
+  const noMachine = useNoMachine();
+  const nowMs = useNow(true, 60_000);
+  const machines = useMachines();
+  const save = useSave();
+  const runTest = useTest();
+  const hubCall = useHubCall();
+  const row = useRowState();
+  const team = useHub().cloud === true;
+  // Unread yet, no control; unreadable, the row says why instead of waiting on nothing.
+  if (claude === undefined)
+    return (
+      <CompanyRow
+        company="claude"
+        ready={false}
+        words={undefined}
+        hint=""
+        connected={false}
+        ways={[]}
+        more={[]}
+        removes={[]}
+        panelOpen={false}
+        notices={claudeError ? <Problem text={`Couldn't read Claude's accounts: ${errorText(claudeError)}`} /> : undefined}
+      />
+    );
+  const view = claudeView(claude, { admin, members, nowMs, noMachine, usage: usage ?? [] });
+  const me = claude.me;
+  const sub = me?.subscription;
+  const key = claude.hubApi;
+  const ways: Item[] = [
+    ...(me !== undefined && sub === undefined ? [{ label: COMPANY.claude.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }] : []),
+    ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
+  ];
+  const more: Item[] = [
+    ...(sub === undefined ? [] : [{ label: row.testing ? "Testing…" : "Test your plan", onSelect: () => row.test(() => runTest("mine")) }]),
+    ...(sub === undefined ? [] : [{ label: "Replace your plan's token…", onSelect: () => row.setPanel({ kind: "plan" }) }]),
+    ...(admin && key !== undefined
+      ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(() => runTest("hub_api")) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
+      : []),
+  ];
+  const removes: Item[] = [
+    ...(sub === undefined
+      ? []
+      : [
+          {
+            label: "Sign out of your plan",
+            danger: true as const,
+            onSelect: () =>
+              row.setRemoving({
+                title: "Sign out of your Claude plan?",
+                description: team
+                  ? "Agents started after this run on the workspace's key if you may use it; otherwise you connect again before you start work."
+                  : "Every machine deletes the token. Agents started after this run on the workspace's key if you may use it; otherwise you connect again before your next order.",
+                action: "Sign out",
+                onRemove: () => hubCall("claude_subscription_remove", {}),
+              }),
+          },
+        ]),
+    ...(admin && key !== undefined
+      ? [
+          {
+            label: "Remove the workspace key",
+            danger: true as const,
+            onSelect: () =>
+              row.setRemoving({
+                title: "Remove the workspace's Claude key?",
+                description: team
+                  ? "Leads and automations run on the workspace owner's plan from their next start; members who used the key connect their own plan."
+                  : "Every machine deletes it. From their next start, leads and automations run on the workspace owner's plan, or else each machine's own Claude sign-in; members who used the key connect their own plan.",
+                action: "Remove",
+                onRemove: () => hubCall("claude_hub_api_remove", {}),
+              }),
+          },
+        ]
+      : []),
+  ];
+  const saveKey = async (k: string, endpoint: string | undefined): Promise<string | null> => {
+    const typed = endpoint === undefined ? undefined : endpointToSave(endpoint);
+    const out = await save({ account: "hub_api", ...(k === "" ? {} : { key: k }), ...(typed === undefined ? {} : { endpoint: typed }), boxes: machines.boxes });
+    if (!out.ok) return out.problem;
+    row.setPanel(undefined);
+    row.setTried(out.tried ?? undefined);
+    return null;
+  };
+  return (
+    <CompanyRow
+      company="claude"
+      ready
+      words={view.words}
+      hint={view.hint}
+      connected={sub !== undefined || key !== undefined}
+      ways={ways}
+      more={more}
+      removes={removes}
+      panelOpen={row.panel !== undefined}
+      notices={
+        <>
+          {view.notices}
+          <TestResult tried={row.tried} nowMs={nowMs} />
+          <Problem text={problem} />
+        </>
+      }
+    >
+      {row.panel?.kind === "plan" ? <ClaudeTokenForm onDone={(t) => (row.setPanel(undefined), t === undefined ? undefined : row.setTried(t ?? undefined))} /> : null}
+      {row.panel?.kind === "key" ? <KeyForm company="claude" claude saved={key} onSave={saveKey} onCancel={() => row.setPanel(undefined)} /> : null}
+      {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
+    </CompanyRow>
+  );
+}
+
+/** Claude's row at rest, from claude_accounts_get: its words, its hover, and what needs someone (a refusal, a pause, a failed test). */
+export function claudeView(
+  data: ClaudeAccountsGetOutput,
+  opts: { admin: boolean; members: boolean | undefined; nowMs: number; noMachine: boolean; usage: ReadonlyArray<UsageStatus> },
+): { words: string | undefined; hint: string; notices: ReactNode } {
+  const me = data.me;
+  const sub = me?.subscription;
+  const key = data.hubApi;
+  const people = (data.people ?? []).map((p) => p.person);
+  const myId = me?.person.personId;
+  const words = [sub === undefined ? null : "Your plan", key === undefined ? null : "Workspace key"].filter((w) => w !== null).join(" · ") || undefined;
+  const hint = [
+    sub === undefined && key === undefined ? `Sign in with your own Claude plan, or ${opts.admin ? "add" : "an admin adds"} the workspace's API key from ${COMPANY.claude.keysAt}.` : null,
+    runsOnSaid("Your work runs", me?.runsOn, people, myId, opts.noMachine),
+    sub === undefined ? null : sealedLine(sub.sealedOn),
+    runsOnSaid("Leads and automations run", data.leadsRunOn, people, myId, opts.noMachine),
+    ...(key === undefined || !opts.admin ? [] : [...keyLines(key, opts.nowMs), membersLine(opts.members)]),
+  ]
+    .filter((l) => l !== null)
+    .join(" ");
+  const refused = me?.runsOn.kind === "refused" ? me.runsOn : null;
+  const leadsRefused = opts.admin && data.leadsRunOn.kind === "refused" ? data.leadsRunOn : null;
+  const failed = (t: ClaudeTest | undefined) => (t === undefined || t.ok ? null : testLine(t, opts.nowMs).text);
+  const pauses = opts.admin ? accountPauses({ kind: "hub" }, opts.usage, opts.nowMs) : [];
+  const notices = (
+    <>
+      {refused === null ? null : (
+        <Notice tone="warning">
+          <HubText>{`${refused.message} ${refused.fix}`}</HubText>
+        </Notice>
+      )}
+      {leadsRefused === null || leadsRefused.message === refused?.message ? null : (
+        <Notice tone="warning">
+          <HubText>{`${leadsRefused.message} ${leadsRefused.fix}`}</HubText>
+        </Notice>
+      )}
+      {[failed(sub?.lastTest), opts.admin ? failed(key?.lastTest) : null].map((line, i) =>
+        line === null ? null : (
+          <Notice key={i} tone="danger">
+            <HubText>{line}</HubText>
+          </Notice>
+        ),
+      )}
+      {pauses.map((p) => (
+        <PauseNotice key={p.machineId} machineId={p.machineId} line={p.line} />
+      ))}
+    </>
+  );
+  return { words, hint, notices };
+}
+
+/** A person's own plan on Google or OpenAI (model_accounts_get), and its sign-out. */
+function usePlan(provider: KnownModelProvider) {
+  const live = useLive();
+  const read = useToolQuery("model_accounts_get", { provider }, { enabled: live });
+  const hubCall = useHubCall();
+  const me: PersonModel | undefined = read.data?.me;
+  return {
+    answered: read.data !== undefined || read.error !== null,
+    me,
+    leadsRunOn: read.data?.leadsRunOn,
+    signOut: () => hubCall("model_signin_remove", { provider }),
+  };
+}
+
+/** The words for a plan and machines signed in and keys, as each row puts them. */
+const joinWords = (parts: ReadonlyArray<string | null>): string | undefined => parts.filter((p) => p !== null).join(" · ") || undefined;
+
+const signOutWords = (team: boolean) =>
+  team
+    ? "Agents started after this run on the workspace's key if you may use it; otherwise you sign in again before you start work."
+    : "Each machine forgets your sign-in. Agents started after this run on the workspace's key if you may use it; otherwise you sign in again before your next order.";
+
+function GoogleRow() {
+  const { members, setMembers, problem, botNames } = useShared();
+  const admin = useAdministers();
+  const google = useGoogle();
+  const plan = usePlan("google");
+  const name = useMachineName();
+  const noMachine = useNoMachine();
+  const nowMs = useNow(true, 60_000);
+  const team = useHub().cloud === true;
+  const hubCall = useHubCall();
+  const refetch = useRefetch();
+  const row = useRowState();
+  const seal = useSealKey("gemini", "antigravity_status");
+  const keyTest = useKeyTest("gemini_key_test", "antigravity_status");
+  const status = google.status;
+  const sub = plan.me?.subscription;
+  const key = status?.teamKey;
+  const signed = google.machines.filter((m) => m.signedIn !== undefined);
+  const keyIn = status?.keyIn ?? [];
+  const connected = sub !== undefined || key !== undefined || signed.length > 0 || keyIn.length > 0;
+  const words = joinWords([
+    sub === undefined ? null : "Your plan",
+    signed.length === 0 ? null : signed.length === 1 ? `Signed in on ${name(signed[0]?.machineId ?? "")}` : `Signed in on ${signed.length} machines`,
+    key !== undefined ? "Workspace key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
+  ]);
+  const hint = [
+    connected ? null : `Sign in with your own Google plan, or ${admin ? "add" : "an admin adds"} the workspace's API key from ${COMPANY.google.keysAt}.`,
+    runsOnSaid("Your work runs", plan.me?.runsOn, [], plan.me?.person.personId, noMachine),
+    sub?.plan === undefined ? null : `Your plan: ${sub.plan}.`,
+    signed.length === 0 ? null : `Signed in on ${signed.map((m) => `${name(m.machineId)} (${m.signedIn ?? ""})`).join(", ")}.`,
+    runsOnSaid("Leads and automations run", plan.leadsRunOn, [], plan.me?.person.personId, noMachine),
+    ...(key === undefined || !admin ? [] : [...keyLines(key, nowMs), membersLine(members)]),
+    keyIn.length === 0 ? null : `Bots with their own key: ${botNames(keyIn)}.`,
+  ]
+    .filter((l) => l !== null)
+    .join(" ");
+  const ways: Item[] = [
+    ...(plan.me !== undefined && sub === undefined ? [{ label: COMPANY.google.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }] : []),
+    ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
+  ];
+  const more: Item[] = [
+    ...(sub === undefined ? [] : [{ label: "Sign in again", onSelect: () => row.setPanel({ kind: "plan" }) }]),
+    // A machine's own Google sign-in, for leads and automations without a key: an admin's, one machine at a time.
+    ...(admin ? google.machines.map((m) => ({ label: `Sign in on ${name(m.machineId)}${m.signedIn === undefined ? "" : " again"}…`, onSelect: () => row.setPanel({ kind: "machine", machineId: m.machineId }) })) : []),
+    ...(admin && key !== undefined
+      ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(keyTest) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
+      : []),
+  ];
+  const removes: Item[] = [
+    ...(sub === undefined
+      ? []
+      : [{ label: "Sign out of your plan", danger: true as const, onSelect: () => row.setRemoving({ title: "Sign out of your Google plan?", description: signOutWords(team), action: "Sign out", onRemove: () => plan.signOut().then(() => refetch(PLAN_READS)) }) }]),
+    ...(admin && key !== undefined
+      ? [
+          {
+            label: "Remove the workspace key",
+            danger: true as const,
+            onSelect: () =>
+              row.setRemoving({
+                title: "Remove the workspace's Gemini key?",
+                description: "Every machine deletes it. From their next start, agents on Google run on their bot's own key, or else a person's or the machine's Google sign-in.",
+                action: "Remove",
+                onRemove: () => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status", "model_accounts_get", "setup_list"])),
+              }),
+          },
+        ]
+      : []),
+  ];
+  const close = () => row.setPanel(undefined);
+  return (
+    <CompanyRow
+      company="google"
+      ready={status !== undefined || plan.answered}
+      words={words}
+      hint={hint}
+      connected={connected}
+      ways={ways}
+      more={more}
+      removes={removes}
+      panelOpen={row.panel !== undefined}
+      onClose={row.panel?.kind === "key" ? undefined : close}
+      notices={
+        <>
+          {plan.me?.runsOn.kind === "refused" ? (
+            <Notice tone="warning">
+              <HubText>{`${plan.me.runsOn.message} ${plan.me.runsOn.fix}`}</HubText>
+            </Notice>
+          ) : null}
+          <TestResult tried={row.tried ?? (admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
+          <Problem text={problem} />
+        </>
+      }
+    >
+      {row.panel?.kind === "plan" ? <PlanSignIn provider="google" onDone={close} /> : null}
+      {row.panel?.kind === "machine" ? (
+        <AntigravityRow machineId={row.panel.machineId} title={name(row.panel.machineId)} signedIn={undefined} autoStart flush />
+      ) : null}
+      {row.panel?.kind === "key" ? (
+        <KeyForm company="google" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), null) : failed))} onCancel={close} />
+      ) : null}
+      {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
+    </CompanyRow>
+  );
+}
+
+function OpenaiRow() {
+  const { members, setMembers, problem, botNames } = useShared();
+  const admin = useAdministers();
+  const status = useOpenai();
+  const plan = usePlan("openai");
+  const name = useMachineName();
+  const noMachine = useNoMachine();
+  const nowMs = useNow(true, 60_000);
+  const team = useHub().cloud === true;
+  const hubCall = useHubCall();
+  const refetch = useRefetch();
+  const teamMachines = useData((d) => d.machines);
+  const row = useRowState();
+  const seal = useSealKey("openai", "openai_status");
+  const keyTest = useKeyTest("openai_key_test", "openai_status");
+  const sub = plan.me?.subscription;
+  const key = status?.teamKey;
+  const keyIn = status?.keyIn ?? [];
+  const connected = sub !== undefined || key !== undefined || keyIn.length > 0;
+  const words = joinWords([
+    sub === undefined ? null : "Your plan",
+    key !== undefined ? "Workspace key" : keyIn.length === 0 ? null : `Key in ${keyIn.length === 1 ? "1 bot" : `${keyIn.length} bots`}`,
+  ]);
+  const hint = [
+    connected ? null : `Sign in with your own ChatGPT plan, or ${admin ? "add" : "an admin adds"} the workspace's API key from ${COMPANY.openai.keysAt}.`,
+    runsOnSaid("Your work runs", plan.me?.runsOn, [], plan.me?.person.personId, noMachine),
+    sub?.plan === undefined ? null : `Your plan: ${sub.plan}.`,
+    sub === undefined || sub.sealedOn.length === 0 ? null : sealedLine(sub.sealedOn),
+    runsOnSaid("Leads and automations run", plan.leadsRunOn, [], plan.me?.person.personId, noMachine),
+    ...(key === undefined || !admin ? [] : [...keyLines(key, nowMs), membersLine(members)]),
+    keyIn.length === 0 ? null : `Bots with their own key: ${botNames(keyIn)}.`,
+  ]
+    .filter((l) => l !== null)
+    .join(" ");
+  const ways: Item[] = [
+    ...(plan.me !== undefined && sub === undefined ? [{ label: COMPANY.openai.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }] : []),
+    ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
+  ];
+  // ChatGPT's sign-in stays on the machine it was made on (its renewal works once, so copies would sign each other
+  // out): a person signs in on each machine their work runs on.
+  const own = Object.values(teamMachines)
+    .filter((m) => m.agentsMac !== true && m.runner !== true)
+    .map((m) => m.machineId);
+  const more: Item[] = [
+    ...(sub === undefined ? [] : [{ label: "Sign in again", onSelect: () => row.setPanel({ kind: "plan" }) }]),
+    ...(sub === undefined || own.length < 2 ? [] : own.map((id) => ({ label: `Sign in on ${name(id)}…`, onSelect: () => row.setPanel({ kind: "machine", machineId: id }) }))),
+    ...(admin && key !== undefined
+      ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(keyTest) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
+      : []),
+  ];
+  const removes: Item[] = [
+    ...(sub === undefined
+      ? []
+      : [{ label: "Sign out of your plan", danger: true as const, onSelect: () => row.setRemoving({ title: "Sign out of your ChatGPT plan?", description: signOutWords(team), action: "Sign out", onRemove: () => plan.signOut().then(() => refetch(PLAN_READS)) }) }]),
+    ...(admin && key !== undefined
+      ? [
+          {
+            label: "Remove the workspace key",
+            danger: true as const,
+            onSelect: () =>
+              row.setRemoving({
+                title: "Remove the workspace's OpenAI key?",
+                description: "Each machine forgets it. Agents on OpenAI run on their bot's own key, else their person's ChatGPT plan, from their next start.",
+                action: "Remove",
+                onRemove: () => hubCall("openai_key_remove", {}).then(() => refetch(["openai_status", "model_accounts_get", "setup_list"])),
+              }),
+          },
+        ]
+      : []),
+  ];
+  const close = () => row.setPanel(undefined);
+  return (
+    <CompanyRow
+      company="openai"
+      ready={status !== undefined || plan.answered}
+      words={words}
+      hint={hint}
+      connected={connected}
+      ways={ways}
+      more={more}
+      removes={removes}
+      panelOpen={row.panel !== undefined}
+      onClose={row.panel?.kind === "key" ? undefined : close}
+      notices={
+        <>
+          {plan.me?.runsOn.kind === "refused" ? (
+            <Notice tone="warning">
+              <HubText>{`${plan.me.runsOn.message} ${plan.me.runsOn.fix}`}</HubText>
+            </Notice>
+          ) : null}
+          <TestResult tried={row.tried ?? (admin && key?.lastTest !== undefined && !key.lastTest.ok ? { test: key.lastTest } : undefined)} nowMs={nowMs} />
+          <Problem text={problem} />
+        </>
+      }
+    >
+      {row.panel?.kind === "plan" ? <PlanSignIn provider="openai" onDone={close} /> : null}
+      {row.panel?.kind === "machine" ? <PlanSignIn provider="openai" machineId={row.panel.machineId} onDone={close} /> : null}
+      {row.panel?.kind === "key" ? (
+        <KeyForm company="openai" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), null) : failed))} onCancel={close} />
+      ) : null}
+      {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
+    </CompanyRow>
+  );
+}

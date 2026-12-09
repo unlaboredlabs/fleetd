@@ -20,7 +20,7 @@ import { ClaudeAccountStore, isRefusal, launchAccount } from "../claude_accounts
 import { CAP_CLAUDE_ACCOUNTS } from "../claude_accounts/tools.ts";
 import type { LaunchInput, LaunchOptions } from "../executor/sessions.ts";
 import { Owner, type Turn, turn } from "../executor/turn.ts";
-import { profiles } from "../projects/profiles.ts";
+import { pickProfile } from "../projects/picks.ts";
 import { prompts } from "../prompts/store.ts";
 import { redact } from "../../shared/redact.ts";
 import { changed } from "./calls.ts";
@@ -110,7 +110,7 @@ export async function importMemory(hub: Hub, you: You, by: string, text: string,
   const [systemPrompt, prompt] = importPrompts(hub, memory.read(t), text);
   let profile = "legacy";
   try {
-    profile = profiles(hub).defaultProfile().name;
+    profile = pickProfile(hub, r, "agents");
   } catch {}
   const input: LaunchInput = {
     projectId: r.projectId,

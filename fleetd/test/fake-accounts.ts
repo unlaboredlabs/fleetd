@@ -1,5 +1,5 @@
 // A stand-in for fleetd cloud's accounts service and the WorkOS sign-in in front of it, for the apps' Sign in tests:
-// the browser's round trip (`authorize`, what WorkOS's page would redirect to), the one call an app makes
+// the browser's round trip (`authorize`, what the service's own sign-in page redirects to), the one call an app makes
 // (POST /v1/app/sign-in, Accounts.json), sign-out, and each team's POST /pair on an origin of its own. It checks what
 // the real ones do: the PKCE verifier against the challenge, a code used once, a pairing code used once. Each team's
 // origin also serves its invites by email (ACCOUNTS_INVITES_PATH) to the keys its /pair made, refusing as the service
@@ -186,9 +186,9 @@ export class FakeAccounts {
     return this.#origin;
   }
 
-  /** WorkOS's authorize page, as the app is configured with it. */
+  /** The accounts service's own sign-in page (WorkOS's authorize query, never AuthKit's), as the app is configured with it. */
   get authorizeUrl(): string {
-    return `${this.#origin}/user_management/authorize`;
+    return `${this.#origin}/sign-in`;
   }
 
   /** A team with its own /pair, and the people in it. A person signing in with no team gets one made. */
@@ -232,7 +232,7 @@ export class FakeAccounts {
   }
 
   /**
-   * The browser's round trip: what WorkOS's page redirects to once `email` signed in on the authorize URL the app
+   * The browser's round trip: what the sign-in page redirects to once `email` signed in on the authorize URL the app
    * opened. `deny` is the person pressing cancel there.
    */
   authorize(authorizeUrl: string, email: string, deny = false): string {
@@ -241,7 +241,7 @@ export class FakeAccounts {
     const redirect = q.get("redirect_uri");
     if (`${page.origin}${page.pathname}` !== this.authorizeUrl) throw new Error(`not the authorize page: ${page.origin}${page.pathname}`);
     if (q.get("client_id") !== this.clientId) throw new Error("wrong client id");
-    if (q.get("response_type") !== "code" || q.get("code_challenge_method") !== "S256" || q.get("provider") !== "authkit") throw new Error("not a PKCE authorize");
+    if (q.get("response_type") !== "code" || q.get("code_challenge_method") !== "S256" || q.has("provider")) throw new Error("not a PKCE authorize");
     const challenge = q.get("code_challenge");
     if (redirect === null || challenge === null) throw new Error("no redirect_uri or code_challenge");
     const back = new URL(redirect);

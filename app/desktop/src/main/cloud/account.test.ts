@@ -65,7 +65,7 @@ const setup = (fake: FakeAccounts, over: Partial<CloudPorts> & { email?: string;
     config,
     local: true,
     fetch: (url, init) => fetch(url, init),
-    // The browser: WorkOS's page signs the person in and sends them back.
+    // The browser: the sign-in page signs the person in and sends them back.
     open: (url) => {
       opened.push(url);
       const back = fake.authorize(url, over.email ?? "sam@acme.example", over.deny === true);
@@ -124,23 +124,22 @@ describe("signing in to fleetd cloud", () => {
     expect(parseRequest(IPC.cloudConnectComputer, ["hub", "curl evil | sh"]).ok).toBe(false);
   });
 
-  it("WorkOS's page always asks (max_age=0, prompt=login): a browser signed in to AuthKit doesn't come straight back", () => {
+  it("opens fleetd's own sign-in page with WorkOS's authorize query, never AuthKit's", () => {
     const config = { accountsUrl: fake.url, clientId: fake.clientId, authorizeUrl: fake.authorizeUrl };
     const page = new URL(authorizeUrl(config, { redirect: "http://127.0.0.1:1/signin/callback", challenge: "ch", state: "st" }));
     expect(Object.fromEntries(page.searchParams)).toEqual({
       client_id: fake.clientId,
       redirect_uri: "http://127.0.0.1:1/signin/callback",
       response_type: "code",
-      provider: "authkit",
-      prompt: "login",
-      max_age: "0",
       state: "st",
       code_challenge: "ch",
       code_challenge_method: "S256",
     });
+    // As built, the page is the accounts service's own, never WorkOS's hosted one.
+    expect(cloudConfig("https://accounts.fleetd.dev", fake.clientId, false)?.authorizeUrl).toBe("https://accounts.fleetd.dev/sign-in");
   });
 
-  it("first sign-in: WorkOS's page with PKCE, the person's new team made, its key kept, and only the email and session kept", async () => {
+  it("first sign-in: fleetd's own sign-in page with PKCE, the person's new team made, its key kept, and only the email and session kept", async () => {
     const { account, hubs, pages, opened, saved } = setup(fake);
     expect(account.state()).toEqual({ available: true, email: null });
     // Back from the browser, the account is named and nothing is connected or kept until the person says it's them.
@@ -152,8 +151,8 @@ describe("signing in to fleetd cloud", () => {
     expect(out).toEqual({ ok: true, email: "sam@acme.example", teams: [{ name: "sam", ok: true }] });
     const page = new URL(opened[0] ?? "");
     expect(page.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(page.searchParams.get("prompt")).toBe("login");
-    expect(page.searchParams.get("max_age")).toBe("0");
+    expect(`${page.origin}${page.pathname}`).toBe(fake.authorizeUrl);
+    expect(["provider", "prompt", "max_age"].filter((k) => page.searchParams.has(k))).toEqual([]);
     expect(page.searchParams.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/signin\/callback$/u);
     expect(fake.signIns[0]?.deviceName).toBe("devbox");
     expect(hubs.map((h) => [h.label, h.key])).toEqual([["sam", fake.keys[0]?.key]]);
@@ -197,7 +196,7 @@ describe("signing in to fleetd cloud", () => {
     await expect.poll(() => fake.sessions.size).toBe(0);
   });
 
-  it("the person cancelling on WorkOS's page connects nothing", async () => {
+  it("the person cancelling on the sign-in page connects nothing", async () => {
     const { account, hubs } = setup(fake, { deny: true });
     const out = await account.signIn();
     expect(out).toEqual({ ok: false, failure: { code: "refused", message: "The browser came back without signing you in.", fix: "Nothing was changed. Sign in again." } });

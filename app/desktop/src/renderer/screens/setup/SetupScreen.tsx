@@ -1,7 +1,7 @@
 // The hub admin's setup guide: the steps the hub serves (setup_list), the same ones `fleetd init`
 // walks. #/setup is the first run, and Settings › Workspace › Setup guide opens it again any time: the welcome, the
 // steps with one open beside them, and the end. Settings has no second form of any step: the Claude and GitHub steps
-// hold the very controls of their own pages (./accounts.tsx: Providers › Anthropic's key, GitHub's App), and every step
+// hold the very controls of their own pages (./accounts.tsx: the companies on Settings › AI, GitHub's App), and every step
 // links to where its result lives (Workspace › Machines, › People, …). Each step's status is the hub's, read from its
 // checks; Test runs that step's checks now (setup_test). Only owners and admins see any of it.
 
@@ -292,13 +292,12 @@ function StepPane({
   onEnd: () => void;
 }) {
   const test = useTest(step);
-  const me = useHubRole().me;
   const index = steps.indexOf(step);
   const next = steps.slice(index + 1).find((st) => st.status !== "done");
   const onward = () => (next !== undefined ? onOpen(next.id) : onEnd());
   const left = isRequiredLeft(step);
   // Claude and GitHub are done right here, with the same controls as their pages in Settings.
-  const account = stepControls(step.id, me);
+  const account = stepControls(step.id);
   // An optional step not done yet is skipped, one obvious control.
   const skip = step.need.kind === "optional" && step.status !== "done";
   return (

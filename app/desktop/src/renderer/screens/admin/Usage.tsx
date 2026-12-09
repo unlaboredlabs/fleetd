@@ -515,6 +515,16 @@ function Bots({ usage, cloud }: { usage: WorkspaceUsageOutput; cloud: boolean })
   );
 }
 
+/** Each provider's plan, as a person reads it (the hub's claude_accounts/fallback.ts). */
+const PLAN: Record<string, string> = { claude: "Claude", google: "Google", openai: "ChatGPT" };
+
+/** A line under the section's own title: "Maya Chen's Claude plan hit its limit." The hub's whole sentence for a
+ * provider this app doesn't know. */
+const line = (l: NonNullable<WorkspaceUsageOutput["keyFallbacks"]>[number]): string => {
+  const plan = PLAN[l.provider];
+  return plan === undefined ? l.text : `${l.person.name}'s ${plan} plan hit its limit.`;
+};
+
 /** Work that went on on the workspace's key when its person's plan hit its limit, the last 30 days whatever the period:
  * a line each, newest first, with its bot and when. None: no section. */
 function KeyFallbacks({ usage }: { usage: WorkspaceUsageOutput }) {
@@ -532,7 +542,7 @@ function KeyFallbacks({ usage }: { usage: WorkspaceUsageOutput }) {
             <li key={`${l.at}-${String(i)}`} className={u.fallback}>
               <span className={u.who}>
                 <Avatar name={l.person.name} size={22} />
-                <Text className={u.cut}>{l.text}</Text>
+                <Text className={u.cut}>{line(l)}</Text>
               </span>
               <Text size="sm" tone="quiet" className={u.fallbackWhen}>
                 {[where, ago(Date.parse(l.at), now)].filter((x) => x !== undefined).join(" · ")}

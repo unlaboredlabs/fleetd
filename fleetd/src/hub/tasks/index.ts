@@ -7,6 +7,7 @@
 import { accounts } from "../claude_accounts/tools.ts";
 import { signInAgainOn } from "../model_accounts/providers.ts";
 import type {
+  Effort,
   HubEvent,
   HubEventType,
   MachineId,
@@ -84,7 +85,7 @@ import {
   taskUnreachableLines,
   taskWaitingLines,
 } from "./render.ts";
-import { resolveProfile } from "./resolve.ts";
+import type { SpawnAsk } from "./resolve.ts";
 import { clockTime, list, ORPHAN_MS, pausedLines, RUN_EVENTS, renderSummary, storedEvent, syntheticEnd, type Unowned } from "./sweep.ts";
 import { requestId, StartError, withPending } from "./launch.ts";
 
@@ -97,6 +98,10 @@ export type SpawnInput = {
   title: string;
   kind: Task["kind"];
   prompt: string;
+  /** A lead's pick of model and level (under the bot's Auto); absent, the bot's Agents pick. */
+  model?: string;
+  reasoning?: Effort;
+  /** From a lead started before Settings › AI: a profile's name, taken when the workspace still has it. */
   profile?: string;
   /** The review gate's pick of a review's profile (a panel's second opinion); never from a lead's call. */
   reviewProfile?: string;
@@ -1786,17 +1791,17 @@ export class Tasks {
       // A writer whose PRs would open as a person who hasn't connected GitHub (D187).
       const github = this.ports.githubRefusal(r, input.workstreamId, input.kind, repo?.repoId);
       if (github) throw leadError("invalid", github[0], github[1]);
-      let allowed: string[];
-      try {
-        allowed = this.ports.allowedProfiles(r);
-      } catch (error) {
-        throw leadError("failed", `The bot's profiles were not read: ${(error as Error).message}.`, "Retry.");
-      }
       let profile: string;
       try {
-        profile = resolveProfile(input.profile, input.kind, allowed, input.reviewProfile);
+        profile = this.ports.spawnProfile(r, {
+          kind: input.kind,
+          ...(input.model !== undefined ? { model: input.model } : {}),
+          ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
+          ...(input.profile !== undefined ? { profile: input.profile } : {}),
+          ...(input.reviewProfile !== undefined ? { reviewProfile: input.reviewProfile } : {}),
+        });
       } catch (error) {
-        throw leadError("invalid", `Not spawned: ${(error as Error).message}.`, "Leave `profile` out for the default, or name one of those.");
+        throw leadError("invalid", `Not spawned: ${(error as Error).message}.`, "Leave `model` and `reasoning` out for the bot's Agents pick, or name one of those.");
       }
       // Its starter has no account to run it on (Claude, or Google on Antigravity): refused now, in plain words, before
       // any agent waits.

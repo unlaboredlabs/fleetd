@@ -131,7 +131,7 @@ Each bot's settings pick how deeply its PRs are reviewed:
 - **Standard**: one reviewer on every PR.
 - **Auto** (the default for new bots): risky PRs also get a panel. Risky means one that touches auth, billing,
   migrations, infra, CI or secrets and changes over 50 lines, changes over 400 lines, names a doubt in its `Unsure:`
-  line, was written on a non-default profile, or touches files reverted in the last 30 days.
+  line, was written on another model than the bot's Agents pick, or touches files reverted in the last 30 days.
 - **Thorough**: the panel on every PR.
 
 The panel runs side by side with the reviewer: a **breaker**, which tries to make the change fail and proves each bug

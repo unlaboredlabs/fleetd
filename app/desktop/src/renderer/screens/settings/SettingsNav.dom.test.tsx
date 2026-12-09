@@ -193,6 +193,7 @@ const OLD_LINKS: ReadonlyArray<readonly [hash: string, page: string, part: strin
   ["#/settings", "settings.general", null, "General"],
   ["#/settings/general", "settings.general", null, "General"],
   ["#/settings/accounts", "settings.accounts", null, "Accounts"],
+  ["#/settings/ai", "settings.ai", null, "AI"],
   ["#/settings/vault", "settings.vault", null, "Vault"],
   ["#/settings/your-memory", "settings.your-memory", null, "Memory"],
   ["#/settings/devices", "settings.hubs", "settings.devices", "Workspaces & devices"],
@@ -206,11 +207,11 @@ const OLD_LINKS: ReadonlyArray<readonly [hash: string, page: string, part: strin
   ["#/settings/hub/people", "settings.hub.people", null, "People"],
   ["#/settings/hub/usage", "settings.hub.usage", null, "Usage"],
   ["#/settings/hub/machines", "settings.hub.machines", null, "Machines"],
-  ["#/settings/hub/providers", "settings.hub.providers", null, "Providers"],
+  ["#/settings/hub/providers", "settings.ai", null, "AI"],
   ["#/settings/hub/audit", "settings.hub.audit", null, "Audit log"],
   ["#/settings/hub/share", "settings.hub.share", null, "Share links"],
   ["#/settings/hub/updates", "settings.hub.machines", "settings.hub.updates", "Machines"],
-  ["#/settings/hub/profiles", "settings.hub.providers", null, "Providers"],
+  ["#/settings/hub/profiles", "settings.ai", null, "AI"],
   ["#/settings/hub/agents", "settings.hub.agents", null, "Bot defaults"],
   ["#/settings/hub/tools", "settings.hub.agents", "settings.hub.tools", "Bot defaults"],
   ["#/settings/hub/instructions", "settings.hub.instructions", null, "Bot defaults"],
@@ -227,7 +228,8 @@ it("covers every tab the routes know with a link that still opens", () => {
 });
 
 it("keeps a member out of every Hub link, whichever page holds it now", async () => {
-  for (const [hash] of OLD_LINKS.filter(([h]) => h.startsWith("#/settings/hub/"))) {
+  // Providers and its profiles were the Workspace group's: AI, which holds them now, is everyone's.
+  for (const [hash] of OLD_LINKS.filter(([h, page]) => h.startsWith("#/settings/hub/") && page !== "settings.ai")) {
     await render(hash, false);
     expect(screen(), hash).toBe("settings.hub.denied");
     expect(current(), hash).toEqual([]);

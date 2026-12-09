@@ -217,6 +217,7 @@ import m213 from "../hub/store/migrations/202612051400_chat_tags_gone.sql" with 
 import m214 from "../hub/store/migrations/202612071500_model_accounts.sql" with { type: "text" };
 import m215 from "../hub/store/migrations/202612071700_mac_phone.sql" with { type: "text" };
 import m216 from "../hub/store/migrations/202612091605_profile_guide.sql" with { type: "text" };
+import m217 from "../hub/store/migrations/202612091900_ai_picks.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -436,4 +437,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612071500_model_accounts", sql: m214 },
   { name: "202612071700_mac_phone", sql: m215 },
   { name: "202612091605_profile_guide", sql: m216 },
+  { name: "202612091900_ai_picks", sql: m217 },
 ];

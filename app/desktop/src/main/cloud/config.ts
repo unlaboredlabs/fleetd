@@ -5,14 +5,14 @@
 // open); a build without them offers only Use your own hub and depends on nothing fleetd runs.
 import { RELEASE_BUILD } from "../build";
 
-/** WorkOS's own sign-in page (AuthKit, PKCE): its address is WorkOS's, not fleetd's. */
-export const WORKOS_AUTHORIZE_URL = "https://api.workos.com/user_management/authorize";
+/** fleetd's own sign-in page on the accounts service (PKCE, WorkOS's authorize query), never WorkOS's hosted one. */
+export const SIGN_IN_PATH = "/sign-in";
 
 export interface CloudConfig {
   /** The accounts service's origin: https, no path. */
   readonly accountsUrl: string;
   readonly clientId: string;
-  /** WorkOS's authorize page; a stand-in's in tests. */
+  /** The sign-in page: the accounts service's own; a stand-in's in tests. */
   readonly authorizeUrl: string;
 }
 
@@ -30,7 +30,7 @@ export const cloudConfig = (
   accounts: string | undefined,
   clientId: string | undefined,
   local: boolean,
-  authorizeUrl: string = WORKOS_AUTHORIZE_URL,
+  authorizeUrl?: string,
 ): CloudConfig | null => {
   if (accounts === undefined || accounts === "" || clientId === undefined || !/^[A-Za-z0-9_-]{1,100}$/u.test(clientId)) return null;
   let url: URL;
@@ -41,5 +41,5 @@ export const cloudConfig = (
   }
   if (url.protocol !== "https:" && !(local && loopback(url))) return null;
   if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" || url.pathname !== "/") return null;
-  return { accountsUrl: url.origin, clientId, authorizeUrl };
+  return { accountsUrl: url.origin, clientId, authorizeUrl: authorizeUrl ?? `${url.origin}${SIGN_IN_PATH}` };
 };

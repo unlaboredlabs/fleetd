@@ -13,7 +13,7 @@ import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
-import { ProvidersPage } from "./AgentProviders";
+import { ProfileSections } from "./AgentProviders";
 import { AllowedProfiles, ProfilePicks } from "./Profiles";
 import { click, domRoot } from "../dom.test-util";
 
@@ -148,7 +148,7 @@ const render = async (page: "editor" | "project") => {
       <UiProvider>
         <DataProvider layer={createDataLayer(hub)}>{page === "editor" ? (
             <>
-              <ProvidersPage me={undefined} />
+              <ProfileSections />
               <ProfilePicks />
             </>
           ) : (

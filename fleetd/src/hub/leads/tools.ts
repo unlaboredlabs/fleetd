@@ -4,7 +4,8 @@ import { mergeModeNext, setHowItMerges, setWhoMerges, whoMergesNext } from "../p
 import { requireBotAdmin } from "../api/bot_admin.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Registry } from "../api/registry.ts";
-import { profiles } from "../projects/profiles.ts";
+import { leadProfileOf, picks } from "../projects/picks.ts";
+import { runsOnLabel } from "../projects/profiles.ts";
 import { store } from "../store/hub_store.ts";
 import { leads } from "./index.ts";
 import { unknownProject } from "./seams.ts";
@@ -37,24 +38,21 @@ export function register(tools: Registry): void {
       setHowItMerges(hub, caller, project, input.mergeMode);
       said.push(mergeModeNext(input.mergeMode));
     }
-    let allowed = area.allowedProfiles(r);
-    if (input.profiles !== undefined) {
-      allowed = area.setAllowedProfiles(r, project.title, input.profiles);
-      said.push(`Its lead may run new tasks on ${allowed.join(", ")}; ${allowed[0]} is the default. Running tasks keep their profile.`);
-    }
+    // An app from before Settings › AI still sends what a bot allows: every model may run now, so it changes nothing.
+    const allowed = area.allowedProfiles(r);
     if (input.leadProfile !== undefined || input.leadDefault === true) {
       const lead = area.setLeadProfile(r, project.title, input.leadDefault === true ? undefined : input.leadProfile);
       // Without a Restart asked too, it switches by itself at its next idle moment (leads.bot-model-pick-switches-at-idle),
       // in the background: the picker answers at once, not once the new session started.
       if (input.leadRestart !== true) void area.switchAtIdle(r);
-      said.push(`Its lead runs on ${lead.name}${input.leadRestart === true ? "" : " from its next idle moment, keeping its chat, memory and orders; leadRestart: true stops a turn under way and switches now"}.`);
+      said.push(`Its lead runs on ${runsOnLabel(lead)}${input.leadRestart === true ? "" : " from its next idle moment, keeping its chat, memory and orders; leadRestart: true stops a turn under way and switches now"}.`);
     }
     if (input.leadRestart === true) {
       const due = await area.switchSoon(r);
       said.push(due ? "Its lead starts again on it now, its turn under way stopped first; it keeps its chat, memory and orders." : "It has no lead yet: its first message starts it.");
     }
-    const pick = profiles(hub).leadPick(r);
-    return { profiles: allowed, ...(pick ? { leadProfile: pick.name } : {}), next: said.join(" ") || "Nothing changed." };
+    const own = picks(hub).get(r, "leads");
+    return { profiles: allowed, ...(own ? { leadProfile: leadProfileOf(hub, r).name } : {}), next: said.join(" ") || "Nothing changed." };
   });
 
   tools.add("workstream_list", (hub, caller, input) => {

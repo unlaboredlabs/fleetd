@@ -18,7 +18,7 @@ import type { Action, Checked } from "../approvals/ports.ts";
 import { chat } from "../chat/index.ts";
 import { ClaudeAccountStore, isRefusal, launchAccount, type NodeAccounts } from "../claude_accounts/index.ts";
 import { link } from "../link/server.ts";
-import { profiles } from "../projects/profiles.ts";
+import { pickProfile } from "../projects/picks.ts";
 import { prompts } from "../prompts/store.ts";
 import { autoApprovedEntry, autoApprovedText, type Context, oneLine, publicRead, reviewOf, TURN_NOT_PORTED } from "./checker_rules.ts";
 import * as review from "./review.ts";
@@ -230,7 +230,7 @@ export function launch(hub: Hub, r: ProjectRef, owner: PersonId | undefined, set
   }
   let profile = "high";
   try {
-    profile = profiles(hub).defaultProfile().name;
+    profile = pickProfile(hub, r, "agents");
   } catch {}
   return {
     input: {

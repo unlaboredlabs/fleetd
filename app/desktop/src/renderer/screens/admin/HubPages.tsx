@@ -18,7 +18,6 @@ import { HUB_COLOR } from "../shell/hubColor";
 import { AddMachine, type View } from "../addMachine";
 import { ProvidersGroup, WhatRunsWhere } from "../settings/Places";
 import { FleetCap } from "../settings/FleetCap";
-import { ProvidersPage } from "../settings/AgentProviders";
 import { BuiltInPrompts, HubInstructions } from "../settings/Instructions";
 import { EveryProjectFrame, Part } from "../settings/Frames";
 import { PageHead, SettingsSection } from "../settings/parts";
@@ -172,10 +171,6 @@ function page(tab: HubTab, route: SettingsRoute, { administers, me, pending, off
       return <People me={me} />;
     case "hub.usage":
       return <Usage />;
-    // The task profiles are a part of Providers, under each provider (settings/route.ts).
-    case "hub.providers":
-    case "hub.profiles":
-      return <ProvidersPage me={me} />;
     case "hub.billing":
       return <Billing />;
     case "hub.audit":

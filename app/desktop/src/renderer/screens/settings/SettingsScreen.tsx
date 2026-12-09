@@ -1,6 +1,6 @@
 // Settings (⌘, or the app menu), one window in three groups (D211), its sidebar one flat list of pages. You: General
-// (appearance, time in the app, notifications, version), Your accounts (the Claude, GitHub and 1Password your work runs
-// on), Vault (the team's logins, cards and addresses, which every project's agents use), Your memory (and Import memory) and Hubs &
+// (appearance, time in the app, notifications, version), Accounts (the GitHub and 1Password your work uses), AI (what
+// agents think with: your plan, the workspace's keys), Vault (the team's logins, cards and addresses, which every project's agents use), Your memory (and Import memory) and Hubs &
 // devices (this app's hubs, and the devices signed in as you with Pair a phone). Projects: the list of
 // projects, each opening its Project, Agents, Instructions & memory, Automations and Vault pages under tabs
 // (Frames.tsx), and its built-in prompts from the foot of its Instructions. Hub, for the hub's owners and admins only
@@ -11,8 +11,7 @@ import { useEffect } from "react";
 import { Automations } from "../automations";
 import { HubPage } from "../admin/HubPages";
 import { AgentsSettings } from "./Agents";
-import { ClaudeSettings } from "./Claude";
-import { ModelAccountSettings } from "./ModelAccount";
+import { AiPage } from "./Ai";
 import { DevicesSettings } from "./Devices";
 import { General } from "./General";
 import { GithubSettings } from "./Github";
@@ -54,6 +53,8 @@ export function SettingsScreen() {
         <General />
       ) : tab === "accounts" ? (
         <YourAccounts />
+      ) : tab === "ai" ? (
+        <AiPage />
       ) : tab === "vault" ? (
         <TeamVault />
       ) : tab === "your-memory" ? (
@@ -90,16 +91,13 @@ export function SettingsScreen() {
   );
 }
 
-/** The accounts your own work runs on: your Claude, Google Antigravity and OpenAI accounts, your GitHub and your 1Password. Nobody else's work uses them. */
+/** The accounts your own work uses: your GitHub and your 1Password. Your AI plans are on AI. Nobody else's work uses them. */
 function YourAccounts() {
   return (
     <div className={s.scroll} data-screen="settings.accounts">
       <div className={s.column}>
         <PageHead title="Accounts" />
         <SettingsSection>
-          <ClaudeSettings />
-          <ModelAccountSettings provider="google" reveal="model.google" />
-          <ModelAccountSettings provider="openai" reveal="model.openai" />
           <GithubSettings />
           <OnePasswordSettings />
         </SettingsSection>

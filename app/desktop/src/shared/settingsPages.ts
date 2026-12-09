@@ -3,7 +3,7 @@
 // person reads is settingsPathCheck.ts, apart, so the app's first load carries none of it.
 
 /** You: each person's own pages. */
-export const YOU_PAGES = { general: "General", accounts: "Accounts", vault: "Vault", memory: "Memory", hubs: "Workspaces & devices" } as const;
+export const YOU_PAGES = { general: "General", accounts: "Accounts", ai: "AI", vault: "Vault", memory: "Memory", hubs: "Workspaces & devices" } as const;
 
 /**
  * The admins' group: Workspace, on a self-hosted hub and a fleetd cloud team alike. Setup guide is no page: its row

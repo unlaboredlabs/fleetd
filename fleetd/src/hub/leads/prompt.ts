@@ -1,13 +1,13 @@
 // What a lead starts with. Its system prompt holds its standing rules, which a
-// compaction never summarizes: `lead.start` (a project with no repo's: `assistant.start`), its voice, `lead.profiles`
-// while the project allows more than the default, the human's custom instructions, then the memory. Its first message
+// compaction never summarizes: `lead.start` (a project with no repo's: `assistant.start`), its voice, `lead.models`
+// (what its agents run on: projects/picks.ts `modelsText`), the human's custom instructions, then the memory. Its first message
 // holds the state it starts in: the digest, and, for a project with repos besides its own directory, those.
-import type { Profile, ProjectRef, ProjectRepo } from "../../shared/contracts.ts";
+import type { ProjectRef, ProjectRepo } from "../../shared/contracts.ts";
 import type { PromptSet } from "../prompts/set.ts";
 
 /** An automation's order, and the tools that manage them. */
 const AUTOMATIONS =
-  '## Automations\nAn order that says "From automation" is a run of one of this bot\'s automations: start its work without asking the human first; reviews, the train and approvals still apply. For recurring or triggered work the human asks for, use `automation_create`, `automation_list`, `automation_update` (which also pauses and resumes one), `automation_delete`, `automation_run` and `automation_runs`. A one-time automation (`at`) is done once it has run; `automation_delete` cancels it before. A watcher (`automation_create` with watch) looks at one thing about the person\'s own software on a schedule and opens no order, and says one line in the chat only when something is off: main_ci, deploys (only once the repo has GitHub deployments), or other with one plain sentence that the bot\'s connections can check. Add one only when the person asks; the first time, propose two or three from what the repo and connections show (its workflows, deployments, connected services), each with how often (15m, hour or day), and let them pick the kind, how often and the profile. Never a watcher for fleetd\'s own merge train, machines or spend.';
+  '## Automations\nAn order that says "From automation" is a run of one of this bot\'s automations: start its work without asking the human first; reviews, the train and approvals still apply. For recurring or triggered work the human asks for, use `automation_create`, `automation_list`, `automation_update` (which also pauses and resumes one), `automation_delete`, `automation_run` and `automation_runs`. A one-time automation (`at`) is done once it has run; `automation_delete` cancels it before. A watcher (`automation_create` with watch) looks at one thing about the person\'s own software on a schedule and opens no order, and says one line in the chat only when something is off: main_ci, deploys (only once the repo has GitHub deployments), or other with one plain sentence that the bot\'s connections can check. Add one only when the person asks; the first time, propose two or three from what the repo and connections show (its workflows, deployments, connected services), each with how often (15m, hour or day), and let them pick the kind and how often. Never a watcher for fleetd\'s own merge train, machines or spend.';
 
 /** The prompt a lead starts from: `assistant.start` for one doing its own work, else `lead.start`. */
 export const startPrompt = (ownWork: boolean) => (ownWork ? "assistant.start" : "lead.start");
@@ -18,20 +18,15 @@ export type LeadStart = { system: string; first: string };
 /** Both as one text, as a node that can't take a system prompt gets them, and as the session's pin records them. */
 export const whole = (s: LeadStart) => `${s.system.trimEnd()}\n\n${s.first}`;
 
-/** Which profile for what, as a bot's lead gets it: the bot's own text when it has one, else the workspace's. */
-export const guideFor = (own: string | undefined, workspace: string): string =>
-  own !== undefined && own.trim() !== "" ? own.trim() : workspace.trim();
-
 /**
- * `folder`: the folder of a project with no repo, for `assistant.start`; undefined for any other project. `guide`: which
- * profile for what (`guideFor`), shown under the profiles.
+ * `folder`: the folder of a project with no repo, for `assistant.start`; undefined for any other project. `models`: what
+ * its agents run on (projects/picks.ts `modelsText`), under `lead.models`.
  */
 export function renderLeadStart(
   set: PromptSet,
   r: ProjectRef,
   title: string,
-  profiles: Profile[],
-  guide: string,
+  models: string,
   digest: string,
   memory: string,
   people: string,
@@ -45,17 +40,10 @@ export function renderLeadStart(
     projectRef: `${r.machineId}/${r.projectId}`,
     folder: folder ?? "",
   });
-  // With the default alone every task runs on it, so the lead isn't told how to pick.
-  const def = profiles.find((p) => p.default);
-  let profileText = "";
-  if (def && profiles.length > 1 && folder === undefined) {
-    const lines = profiles.map((p) => `- \`${p.name}\`${p.default ? " (default)" : ""}`);
-    const which = guide.trim() === "" ? "Which profile for what: not written down, so keep to the default unless the person names another." : `Which profile for what, in the person's words:\n${guide.trim()}`;
-    profileText = `\n\n${set.render("lead.profiles", { default: def.name, profiles: `${lines.join("\n")}\n\n${which}` }).trimEnd()}`;
-  }
+  const modelsBlock = folder === undefined && models.trim() !== "" ? `\n\n${set.render("lead.models", { models: models.trim() }).trimEnd()}` : "";
   const [voice, automations] =
     folder !== undefined ? [set.render("assistant.voice", {}), ""] : [set.render("lead.voice", {}), `\n\n${AUTOMATIONS}`];
-  const system = set.withInstructions(`${start.trimEnd()}\n\n${voice.trimEnd()}${profileText}${automations}`);
+  const system = set.withInstructions(`${start.trimEnd()}\n\n${voice.trimEnd()}${modelsBlock}${automations}`);
   return { system: memory ? `${system}\n\n${memory}` : system, first: digest };
 }
 

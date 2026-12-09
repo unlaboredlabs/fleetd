@@ -11,6 +11,7 @@ import { threadOffClaude } from "../executor/sessions.ts";
 import { Memory, youForLead } from "../memory/index.ts";
 import { connectedLine, type LeadMcpSet, mcpServers, newSince } from "../mcp_servers/index.ts";
 import { leadPeople } from "../people/store.ts";
+import { leadModels, leadProfileOf, picks } from "../projects/picks.ts";
 import { profiles, runsOnLabel } from "../projects/profiles.ts";
 import { prompts } from "../prompts/store.ts";
 import { events } from "../store/events.ts";
@@ -321,7 +322,7 @@ export class Leads {
   /** What the project's lead session started now is launched with: its lead profile's name, model, effort and fast mode. */
   private launchedNow(r: ProjectRef): string {
     const store_ = profiles(this.hub);
-    const { profile, model, effort, fast } = store_.chosen(store_.leadProfileFor(r).name);
+    const { profile, model, effort, fast } = store_.chosen(leadProfileOf(this.hub, r).name);
     return JSON.stringify({ profile, model: model ?? null, effort, fast });
   }
 
@@ -336,7 +337,7 @@ export class Leads {
     if (!lead) return false;
     const was = this.records.leadLaunchedGet(r);
     if (was !== undefined) return runsOn(was) !== runsOn(this.launchedNow(r));
-    const now = profiles(this.hub).leadProfileFor(r);
+    const now = leadProfileOf(this.hub, r);
     const name = this.records.leadProfileGet(r);
     return (name !== undefined && name !== now.name) || (parseMs(now.updatedAt) ?? 0) > (parseMs(lead.startedAt) ?? 0);
   }
@@ -503,45 +504,30 @@ export class Leads {
     });
   }
 
-  /** The profiles the project's tasks may run on, the default first. */
-  allowedProfiles(r: ProjectRef): string[] {
-    return profiles(this.hub).allowed(r);
-  }
-
-  /** `project_set`: saves what the project allows besides the default and tells the clients. */
-  setAllowedProfiles(r: ProjectRef, title: string, names: string[]): string[] {
-    profiles(this.hub).setAllowed(r, names);
-    const allowed = this.allowedProfiles(r);
-    events(this.hub).append({
-      at: isoMs(nowMs(this.hub.clock)),
-      type: "project.settings",
-      machineId: r.machineId,
-      projectId: r.projectId,
-      summary: `${title}: agents may run on ${allowed.join(", ")}`,
-      data: { profiles: allowed },
-    });
-    return allowed;
+  /** What an app from before Settings › AI reads as a bot's allowed profiles: every profile, as every model may run. */
+  allowedProfiles(_r: ProjectRef): string[] {
+    return profiles(this.hub).list().map((p) => p.name);
   }
 
   /**
-   * `project_set` leadProfile: the profile the project's lead runs on (it switches to it with `switchAtIdle`), by name; undefined drops
-   * its pick, back to the hub's lead profile. A name no profile has is refused. Tells the clients; returns the one its
-   * lead starts on now.
+   * `project_set` leadProfile, from an app from before Settings › AI: the bot's Leads pick becomes the profile's model
+   * (its lead switches to it with `switchAtIdle`); undefined drops the bot's own, back to the workspace's. A name no
+   * profile has is refused. Returns the profile its lead starts on now.
    */
   setLeadProfile(r: ProjectRef, title: string, name: string | undefined): Profile {
     const store_ = profiles(this.hub);
     const picked = name === undefined ? undefined : store_.byName(name);
     if (name !== undefined && picked === undefined) {
-      throw new ToolError("invalid", `No profile is named ${name}.`, `Pick one of: ${store_.list().map((p) => p.name).join(", ")}.`);
+      throw new ToolError("invalid", `No profile is named ${name}.`, "Pick its model on the bot's Models instead.");
     }
-    store_.setLeadPick(r, picked?.id);
-    const lead = store_.leadProfileFor(r);
+    picks(this.hub).set(r, "leads", picked && { model: picked.model, ...(picked.fast ? { fast: true as const } : {}), reasoning: picked.effort });
+    const lead = leadProfileOf(this.hub, r);
     events(this.hub).append({
       at: isoMs(nowMs(this.hub.clock)),
       type: "project.settings",
       machineId: r.machineId,
       projectId: r.projectId,
-      summary: `${title}: its lead starts on ${lead.name}${picked ? "" : ", the workspace's lead profile"}`,
+      summary: `${title}: its lead runs on ${runsOnLabel(lead)}`,
       data: { leadProfile: picked?.name ?? null },
     });
     return lead;
@@ -641,14 +627,12 @@ export class Leads {
     // Taken before the digest is read: every intent made before it is in the first message.
     const at = isoMs(nowMs(this.hub.clock));
     const set = prompts(this.hub.db).current(r);
-    const store_ = profiles(this.hub);
-    const names = store_.allowed(r);
-    const allowed = store_.list().filter((p) => names.includes(p.name));
     // A new session's first state is clean: the old session's last wake is not this one's.
     const { text: digest, idleSince } = this.wakes.digestToSend(r, true);
     const manual = wiring.ports.oneLeadMode(r.machineId);
     const ownWork = manual && (project.repos ?? []).length === 0;
-    const leadProfile = store_.leadProfileFor(r);
+    const store_ = profiles(this.hub);
+    const leadProfile = leadProfileOf(this.hub, r);
     // Read before the launch, as the launch reads it: an edit that lands meanwhile reads as changed.
     const launched = this.launchedNow(r);
     const before = this.records.leadLaunchedGet(r);
@@ -656,8 +640,7 @@ export class Leads {
       set,
       r,
       project.title,
-      allowed,
-      store_.guideFor(r),
+      ownWork ? "" : leadModels(this.hub, r),
       digest,
       Memory.of(this.hub).injected(r, true, youForLead(this.hub.db)),
       leadPeople(this.hub.db),
@@ -708,8 +691,8 @@ export class Leads {
     // A new model is said in the chat, in one quiet line; a fresh session on the same one is not.
     if (before !== undefined && runsOn(before) !== runsOn(launched)) {
       try {
-        const { profile, model, effort, fast } = store_.chosen(leadProfile.name);
-        chat(this.hub).systemLine(r, `The lead restarted on ${runsOnLabel({ profile, model, effort, fast })}.`);
+        const { model, effort, fast } = store_.chosen(leadProfile.name);
+        chat(this.hub).systemLine(r, `The lead restarted on ${runsOnLabel({ model, effort, fast })}.`);
       } catch (error) {
         console.warn("the lead's new profile was not said in the chat:", error);
       }

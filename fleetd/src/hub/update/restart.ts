@@ -44,12 +44,12 @@ export function restartHub(hub: Hub, caller: Caller): HubRestartOutput {
   }
   // Marked only once the restart is on its way, and before this process can be told to stop.
   const switching = leads(hub).markProfileSwitches();
-  console.info(`workspace: restarting, asked by ${caller.name}; ${count(switching)} again on the current lead profile`);
+  console.info(`workspace: restarting, asked by ${caller.name}; ${count(switching)} again on their current Leads pick`);
   return {
     next:
       switching === 0
         ? "The workspace restarts now: the connection drops for about a second. Agents carry on."
-        : `The workspace restarts now: the connection drops for about a second. Agents carry on, and ${count(switching)} again on the current lead profile, each once it is idle.`,
+        : `The workspace restarts now: the connection drops for about a second. Agents carry on, and ${count(switching)} again on their current Leads pick, each once it is idle.`,
     leads: switching,
   };
 }

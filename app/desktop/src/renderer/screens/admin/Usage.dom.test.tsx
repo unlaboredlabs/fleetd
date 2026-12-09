@@ -112,8 +112,8 @@ it("lists the work that went on on the workspace's key when a plan hit its limit
   });
   const lines = [...host.querySelectorAll("ul[aria-label='Ran on the workspace key'] li")].map((li) => li.textContent);
   expect(lines).toEqual([
-    "Ran on the workspace key: Maya Chen's Claude plan hit its limit.storefront · 3 hours ago",
-    "Ran on the workspace key: Dan Brooks's Google plan hit its limit.6 days ago",
+    "Maya Chen's Claude plan hit its limit.storefront · 3 hours ago",
+    "Dan Brooks's Google plan hit its limit.6 days ago",
   ]);
   expect(host.textContent).toContain("Last 30 days");
   act(() => root.unmount());

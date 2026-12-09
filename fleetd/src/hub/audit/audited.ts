@@ -49,6 +49,7 @@ export const AUDITED_TOOLS = [
   "sign_ins_set",
   "https_address_add",
   "claude_settings_set",
+  "ai_picks_set",
   "profile_create",
   "profile_update",
   "profile_delete",
