@@ -1,7 +1,7 @@
 // The pages Settings gathers in sets, under tabs in the content pane, so the sidebar stays one flat list: a project's
 // five (Project, Agents, Instructions & memory, Automations, Vault), opened from Settings › Projects with a way
-// back to it in the window's top row, and Hub › Every project's three, named as a project's are (Agents, Instructions,
-// Vault). And Part, for what was a page once and is now a part of another.
+// back to it in the window's top row, and Workspace › Usage & billing's two (Usage, Billing). And Part, for what was a
+// page once and is now a part of another.
 import type { ReactNode } from "react";
 import { Tab, TabList, Tabs } from "../../ui";
 import { useData, useHub } from "../../src/data/react";
@@ -9,7 +9,8 @@ import { navigate } from "../shell/navigation";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { PageFrame, scopeName, useProjects } from "./parts";
 import { parseScope } from "./editor";
-import { EVERY_PROJECT, formatRoute, pageOf, PROJECT_TABS, type Tab as SettingsTab } from "./route";
+import { HUB_PAGES } from "../../../shared/settingsPages";
+import { formatRoute, PROJECT_TABS, USAGE_TABS, type Tab as SettingsTab } from "./route";
 import { PAGE_LABEL, useReveal } from "./search";
 import { vaultServed } from "./vaultModel";
 import s from "./settings.module.css";
@@ -50,14 +51,12 @@ export function ProjectFrame({ project, tab, children }: { project: string; tab:
   );
 }
 
-/** Hub › Every project's pages, laid out as a project's are. */
-export function EveryProjectFrame({ tab, children }: { tab: SettingsTab; children: ReactNode }) {
+/** Usage & billing: Usage, and Billing beside it on a fleetd cloud workspace that has it (`billing`). */
+export function UsageFrame({ tab, billing, children }: { tab: SettingsTab; billing: boolean; children: ReactNode }) {
   const { id } = useHub();
-  // Vault, only on a hub that serves it.
-  const vault = useData((st) => vaultServed(st.features));
-  const tabs = vault ? EVERY_PROJECT : EVERY_PROJECT.filter((t) => t !== "hub.vault");
+  if (!billing) return <>{children}</>;
   return (
-    <PageFrame.Provider value={{ title: "Bot defaults", tabs: <PageTabs label="Bot defaults" tabs={tabs} current={pageOf(tab)} onOpen={(t) => navigate({ id: "settings", tab: t, at: id })} /> }}>
+    <PageFrame.Provider value={{ title: HUB_PAGES.usage, tabs: <PageTabs label={HUB_PAGES.usage} tabs={USAGE_TABS} current={tab} onOpen={(t) => navigate({ id: "settings", tab: t, at: id })} /> }}>
       {children}
     </PageFrame.Provider>
   );

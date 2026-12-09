@@ -30,7 +30,7 @@ export function GithubSettings() {
   if (read.error instanceof CallError && lacksTool(read.error.error)) return note("This workspace opens pull requests with the GitHub login of each machine. Update fleetd on the workspace to connect your own GitHub.");
   if (read.isLoadingError) return note(errorText(read.error), "danger");
   if (read.data === undefined) return note("Loading…");
-  if (read.data.app === undefined) return note(cloud ? "GitHub isn't set up on this service." : `This workspace has no GitHub App yet. An admin creates it in ${settingsPath(false, "GitHub")}.`);
+  if (read.data.app === undefined) return note(cloud ? "GitHub isn't set up on this service." : `This workspace has no GitHub App yet. An admin creates it in ${settingsPath(false, "Connections")}.`);
   return <Account info={read.data} />;
 }
 

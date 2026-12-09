@@ -211,7 +211,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
       parts: [
         part(
           "Create the workspace's GitHub App",
-          `On ${settingsPath()} › GitHub: one button, nothing to paste. GitHub hands the App's keys straight to the workspace.`,
+          `On ${settingsPath("Connections")}: one button, nothing to paste. GitHub hands the App's keys straight to the workspace.`,
           [],
           [command("Or on the workspace's machine, from a terminal", "fleetd github-app create")],
         ),

@@ -120,7 +120,7 @@ function me(hub: Hub, caller: Caller): PersonId {
 }
 
 const noneYet = () =>
-  new ToolError("not_found", "This workspace has no GitHub App yet.", `Create one in ${settingsPath()} › GitHub.`);
+  new ToolError("not_found", "This workspace has no GitHub App yet.", `Create one in ${settingsPath("Connections")}.`);
 
 async function get(hub: Hub, caller: Caller) {
   requireRole(caller, "read");

@@ -138,7 +138,7 @@ const screen = () => dom.host.querySelector("[data-screen]")?.getAttribute("data
 
 const current = () => [...(nav()?.querySelectorAll("button[aria-current='page']") ?? [])].map((b) => b.textContent.trim());
 
-it("ends a fleetd cloud team's Team group with its owner's Delete team: one confirm, the name typed, the team's refusal shown", async () => {
+it("puts a fleetd cloud team's Delete workspace at the foot of Usage & billing, its owner's: one confirm, the name typed, the team's refusal shown", async () => {
   const deleteTeam = vi.fn((_hub: string, _name: string) =>
     Promise.resolve(
       deleteTeam.mock.calls.length === 1
@@ -147,9 +147,11 @@ it("ends a fleetd cloud team's Team group with its owner's Delete team: one conf
     ),
   );
   (window.fleetd as unknown as { cloud: unknown }).cloud = { deleteTeam, billing: () => new Promise(() => undefined) };
-  await render("#/settings/general", true, true, [], true);
-  expect(rows().slice(-2)).toEqual(["Bot defaults", "Delete workspace"]);
-  await click(button("Delete workspace", nav() as HTMLElement));
+  await render("#/settings/hub/usage", true, true, [], true);
+  // The sidebar ends with the Workspace group's pages: no row that deletes.
+  expect(rows().slice(-2)).toEqual(["Audit log", "Every bot"]);
+  expect(rows()).not.toContain("Delete workspace");
+  await click(button("Delete…", dom.host.querySelector("[data-delete-workspace]") as HTMLElement));
   // The confirm opens over the sheet, itself a dialog.
   const dialog = () => [...document.querySelectorAll<HTMLElement>("[role='dialog']")].find((d) => d.textContent.includes("Type acme to confirm")) ?? null;
   expect(dialog()?.textContent).toContain("Delete acme?");
@@ -177,14 +179,16 @@ it("ends a fleetd cloud team's Team group with its owner's Delete team: one conf
   expect(dialog()).toBeNull();
 });
 
-it("has no Delete team for an admin who isn't the owner, nor on a self-hosted hub", async () => {
+it("has no Delete workspace for an admin who isn't the owner, nor on a self-hosted workspace", async () => {
   adminRole = "admin";
-  await render("#/settings/general", true, true, [], true);
-  expect(rows()).not.toContain("Delete workspace");
+  await render("#/settings/hub/usage", true, true, [], true);
+  expect(screen()).toBe("settings.hub.usage");
+  expect(dom.host.querySelector("[data-delete-workspace]")).toBeNull();
   dom.remount();
   adminRole = "owner";
-  await render("#/settings/general", true);
-  expect(rows()).not.toContain("Delete workspace");
+  await render("#/settings/hub/usage", true);
+  expect(screen()).toBe("settings.hub.usage");
+  expect(dom.host.querySelector("[data-delete-workspace]")).toBeNull();
 });
 
 // Every link Settings ever had (the palette's, a chat's, a notification's, a bookmark): the page it opens, the part of
@@ -209,17 +213,38 @@ const OLD_LINKS: ReadonlyArray<readonly [hash: string, page: string, part: strin
   ["#/settings/hub/machines", "settings.hub.machines", null, "Machines"],
   ["#/settings/hub/providers", "settings.ai", null, "AI"],
   ["#/settings/hub/audit", "settings.hub.audit", null, "Audit log"],
-  ["#/settings/hub/share", "settings.hub.share", null, "Share links"],
+  ["#/settings/hub/share", "settings.hub.machines", "settings.hub.share", "Machines"],
   ["#/settings/hub/updates", "settings.hub.machines", "settings.hub.updates", "Machines"],
   ["#/settings/hub/profiles", "settings.ai", null, "AI"],
-  ["#/settings/hub/agents", "settings.hub.agents", null, "Bot defaults"],
-  ["#/settings/hub/tools", "settings.hub.agents", "settings.hub.tools", "Bot defaults"],
-  ["#/settings/hub/instructions", "settings.hub.instructions", null, "Bot defaults"],
-  ["#/settings/hub/vault", "settings.hub.vault", null, "Bot defaults"],
-  ["#/settings/hub/prompts", "settings.hub.prompts", null, "Bot defaults"],
-  ["#/settings/hub/github", "settings.hub.github", null, "GitHub"],
-  ["#/settings/hub/accounts", "settings.hub.github", null, "GitHub"],
+  ["#/settings/hub/agents", "settings.hub.agents", null, "Every bot"],
+  ["#/settings/hub/tools", "settings.hub.agents", "settings.hub.tools", "Every bot"],
+  ["#/settings/hub/instructions", "settings.hub.agents", "settings.hub.instructions", "Every bot"],
+  ["#/settings/hub/vault", "settings.vault", null, "Vault"],
+  ["#/settings/hub/prompts", "settings.hub.prompts", null, "Every bot"],
+  ["#/settings/hub/github", "settings.hub.github", null, "Connections"],
+  ["#/settings/hub/accounts", "settings.hub.github", null, "Connections"],
 ];
+
+/** Links to what is a fleetd cloud workspace's alone, opened there. */
+const CLOUD_LINKS: ReadonlyArray<readonly [hash: string, page: string, part: string | null, row: string]> = [
+  ["#/settings/hub/billing", "settings.hub.usage", null, "Usage"],
+  ["#/settings/hub/signin", "settings.hub.people", "settings.hub.signin", "People"],
+];
+
+it("opens every old link on the page that holds it now, at its part, with that page's row current", async () => {
+  for (const [links, cloud] of [
+    [OLD_LINKS, false],
+    [CLOUD_LINKS, true],
+  ] as const) {
+    for (const [hash, page, part, row] of links) {
+      await render(hash, true, true, ["vault"], cloud);
+      expect(screen(), hash).toBe(page);
+      if (part !== null) expect(dom.host.querySelector(`[data-screen='${part}']`), `${hash}: ${part}`).not.toBeNull();
+      expect(current(), hash).toEqual([row]);
+      dom.remount();
+    }
+  }
+});
 
 it("covers every tab the routes know with a link that still opens", () => {
   const path = (tab: string) => `#/settings/${tab.startsWith("hub.") ? `hub/${tab.slice(4)}` : tab}`;
@@ -228,8 +253,9 @@ it("covers every tab the routes know with a link that still opens", () => {
 });
 
 it("keeps a member out of every Hub link, whichever page holds it now", async () => {
-  // Providers and its profiles were the Workspace group's: AI, which holds them now, is everyone's.
-  for (const [hash] of OLD_LINKS.filter(([h, page]) => h.startsWith("#/settings/hub/") && page !== "settings.ai")) {
+  // Providers and its profiles were the Workspace group's: AI, which holds them now, is everyone's. So is Vault, which
+  // holds the vault key (an admin's alone, at its foot).
+  for (const [hash] of OLD_LINKS.filter(([h, page]) => h.startsWith("#/settings/hub/") && page !== "settings.ai" && page !== "settings.vault")) {
     await render(hash, false);
     expect(screen(), hash).toBe("settings.hub.denied");
     expect(current(), hash).toEqual([]);

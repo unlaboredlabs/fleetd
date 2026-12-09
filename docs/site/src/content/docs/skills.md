@@ -48,7 +48,7 @@ When two skills share a name, the first of these wins: the repo's `.agents/skill
 
 ## Skills for every bot {#workspace-wide}
 
-Owners and admins add workspace-wide skills under **Settings › Workspace › Bot defaults › Agents**. Every bot gets them.
+Owners and admins add workspace-wide skills under **Settings › Workspace › Every bot**. Every bot gets them.
 
 ## Skills the bot learns {#learned}
 

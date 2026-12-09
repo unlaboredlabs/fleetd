@@ -58,7 +58,7 @@ export function ProjectSkills({ scope }: { scope: Scope }) {
             control={
               administers ? (
                 <Button size="sm" variant="quiet" onClick={() => (window.location.hash = toHash({ id: "settings", tab: "hub.tools" }))}>
-                  Workspace-wide skills in Bot defaults
+                  Workspace-wide skills in Every bot
                 </Button>
               ) : undefined
             }

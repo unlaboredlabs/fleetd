@@ -1,6 +1,7 @@
-// Settings › Workspace › Share links (#/settings/hub/share): the switch that lets agents and people share a dev
-// server's port as a link only the workspace's signed-in members open, where links live (a self-hosted workspace's own
-// wildcard name; the cloud's is its own), every open link with Open, Renew and Stop, and sharing a port by hand. Renew
+// Settings › Workspace › Machines › Share links (#/settings/hub/share, a part of Machines): the switch that lets agents
+// and people share a dev server's port as a link only the workspace's signed-in members open, where links live (a
+// self-hosted workspace's own wildcard name; the cloud's is its own), and, folded under Open links, every open link with
+// Open, Renew and Stop and sharing a port by hand. Renew
 // here is a person's, so on fleetd's computers it also keeps the link's computer running to the link's new end.
 import { Link2, MonitorPlay } from "lucide-react";
 import { useState } from "react";
@@ -11,10 +12,9 @@ import { useData, useHub, useToolQuery } from "../../src/data/react";
 import { Button, Input, Select, Text, toast } from "../../ui";
 import { untilText, useMachineName, useOpenPreview } from "../chat/blocks/PreviewCard";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
-import { EmptyState, PageHead, SettingsList, SettingsListRow, SettingsRow, SettingsSection, SwitchRow } from "../settings/parts";
+import { EmptyState, GroupNote, SettingsList, SettingsListRow, SettingsRow, SettingsSection, SwitchRow } from "../settings/parts";
 import { selectMachines } from "../../src/data/selectors";
 import { keptRunning } from "../../../shared/providers";
-import s from "../settings/settings.module.css";
 
 const noInput = {};
 const RENEW_MINUTES = 120;
@@ -39,40 +39,54 @@ export function ShareLinks() {
     }
   };
   const data = list.data;
+  const n = data?.links.length ?? 0;
   return (
-    <div className={s.scroll} data-screen="settings.hub.share">
-      <div className={s.column}>
-        <PageHead title="Share links" />
-        {lacks ? (
-          <Text tone="quiet">This workspace has no share links yet: update fleetd on it.</Text>
-        ) : list.isLoadingError ? (
-          <Text tone="danger">{errorText(list.error)}</Text>
-        ) : data === undefined ? (
-          <Text tone="quiet">Loading…</Text>
-        ) : (
-          <>
-            <SettingsSection>
-              <SwitchRow
-                title="Share links"
-                hint="Agents and people can share an app running on a dev server as a link, to open it in a browser or on a phone. Only the workspace's signed-in members can open one, and each link ends after a few hours."
-                checked={data.enabled}
-                disabled={!live}
-                onCheckedChange={(on) => void act(on ? "Share links didn’t turn on" : "Share links didn’t turn off", () => call("share_links_settings_set", { enabled: on }))}
-              />
-              {cloud ? null : <Address current={data.previewUrl} disabled={!live} save={(url) => act("The address wasn’t saved", () => call("share_links_settings_set", { previewUrl: url }))} />}
-            </SettingsSection>
-            <SettingsSection title="Open links" data={{ "data-share-links": String(data.links.length) }}>
-              {data.links.length === 0 ? (
-                <EmptyState icon={<Link2 />} title="No open links. Agents make them as they start dev servers, or share a port below." />
-              ) : (
-                <LinkList links={data.links} disabled={!live} act={act} />
-              )}
-            </SettingsSection>
-            {data.enabled && data.previewUrl !== undefined ? <SharePort disabled={!live} act={act} /> : null}
-          </>
-        )}
-      </div>
-    </div>
+    <SettingsSection title="Share links" data={data === undefined ? undefined : { "data-share-links": String(n) }}>
+      {lacks ? (
+        <GroupNote>This workspace has no share links yet: update fleetd on it.</GroupNote>
+      ) : list.isLoadingError ? (
+        <GroupNote tone="danger">{errorText(list.error)}</GroupNote>
+      ) : data === undefined ? (
+        <GroupNote>Loading…</GroupNote>
+      ) : (
+        <>
+          <SwitchRow
+            title="Allow share links"
+            hint="Agents and people can share an app running on a dev server as a link, to open it in a browser or on a phone. Only the workspace's signed-in members can open one, and each link ends after a few hours."
+            checked={data.enabled}
+            disabled={!live}
+            onCheckedChange={(on) => void act(on ? "Share links didn’t turn on" : "Share links didn’t turn off", () => call("share_links_settings_set", { enabled: on }))}
+          />
+          {cloud ? null : <Address current={data.previewUrl} disabled={!live} save={(url) => act("The address wasn’t saved", () => call("share_links_settings_set", { previewUrl: url }))} />}
+          <OpenLinks links={data.links} disabled={!live} act={act} share={data.enabled && data.previewUrl !== undefined} />
+        </>
+      )}
+    </SettingsSection>
+  );
+}
+
+type Act = (what: string, run: () => Promise<unknown>) => Promise<void>;
+
+/** Open links, folded: the row says how many, and unfolds them with Share a port under them. */
+function OpenLinks({ links, disabled, act, share }: { links: readonly ShareLink[]; disabled: boolean; act: Act; share: boolean }) {
+  const [open, setOpen] = useState(false);
+  const n = links.length;
+  return (
+    <SettingsRow
+      title="Open links"
+      control={
+        <Button variant="secondary" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {open ? "Hide" : n === 0 ? "None" : `${n} open`}
+        </Button>
+      }
+    >
+      {open ? (
+        <>
+          {n === 0 ? <EmptyState icon={<Link2 />} title="No open links. Agents make them as they start dev servers." /> : <LinkList links={links} disabled={disabled} act={act} />}
+          {share ? <SharePort disabled={disabled} act={act} /> : null}
+        </>
+      ) : null}
+    </SettingsRow>
   );
 }
 
@@ -97,12 +111,12 @@ function Address({ current, disabled, save }: { current: string | undefined; dis
   );
 }
 
-function LinkList({ links, disabled, act }: { links: readonly ShareLink[]; disabled: boolean; act: (what: string, run: () => Promise<unknown>) => Promise<void> }) {
+function LinkList({ links, disabled, act }: { links: readonly ShareLink[]; disabled: boolean; act: Act }) {
   const call = useHubCall();
   const open = useOpenPreview();
   const machineName = useMachineName();
   return (
-    <SettingsList label="Open links">
+    <SettingsList label="Open links" nested>
       {links.map((l) => (
         <SettingsListRow
           key={l.name}
@@ -139,7 +153,7 @@ function LinkList({ links, disabled, act }: { links: readonly ShareLink[]; disab
   );
 }
 
-function SharePort({ disabled, act }: { disabled: boolean; act: (what: string, run: () => Promise<unknown>) => Promise<void> }) {
+function SharePort({ disabled, act }: { disabled: boolean; act: Act }) {
   const call = useHubCall();
   const machines = useData(selectMachines) ?? [];
   const [machine, setMachine] = useState<string | undefined>(undefined);
@@ -148,25 +162,24 @@ function SharePort({ disabled, act }: { disabled: boolean; act: (what: string, r
   const n = Number(port);
   const ok = chosen !== undefined && Number.isInteger(n) && n >= 1 && n <= 65535;
   return (
-    <SettingsSection title="Share a port" hint="Pick a dev server already running on one of the workspace's machines: its port becomes a link that works for two hours.">
-      <SettingsRow
-        title="Machine and port"
-        control={
-          <span style={{ display: "flex", gap: "var(--space-2)" }}>
-            <Select aria-label="Machine" value={chosen} onValueChange={setMachine} options={machines.map((m) => ({ value: m.machine.machineId, label: m.machine.name }))} />
-            <Input aria-label="Port" inputMode="numeric" placeholder="5173" value={port} style={{ width: "10ch" }} disabled={disabled} onChange={(e) => setPort(e.target.value.replace(/\D/g, "").slice(0, 5))} />
-            <Button
-              variant="secondary"
-              disabled={disabled || !ok}
-              onClick={() => {
-                if (chosen !== undefined) void act("The port wasn’t shared", () => call("share_port", { machineId: chosen, port: n }).then(() => setPort("")));
-              }}
-            >
-              Share
-            </Button>
-          </span>
-        }
-      />
-    </SettingsSection>
+    <SettingsRow
+      title="Share a port"
+      hint="Pick a dev server already running on one of the workspace's machines: its port becomes a link that works for two hours."
+      control={
+        <span style={{ display: "flex", gap: "var(--space-2)" }}>
+          <Select aria-label="Machine" value={chosen} onValueChange={setMachine} options={machines.map((m) => ({ value: m.machine.machineId, label: m.machine.name }))} />
+          <Input aria-label="Port" inputMode="numeric" placeholder="5173" value={port} style={{ width: "10ch" }} disabled={disabled} onChange={(e) => setPort(e.target.value.replace(/\D/g, "").slice(0, 5))} />
+          <Button
+            variant="secondary"
+            disabled={disabled || !ok}
+            onClick={() => {
+              if (chosen !== undefined) void act("The port wasn’t shared", () => call("share_port", { machineId: chosen, port: n }).then(() => setPort("")));
+            }}
+          >
+            Share
+          </Button>
+        </span>
+      }
+    />
   );
 }

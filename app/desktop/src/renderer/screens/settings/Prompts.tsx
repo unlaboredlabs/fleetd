@@ -304,7 +304,7 @@ export function Prompts({ route, where = "project" }: { route: SettingsRoute; wh
         // A prompt with one text for the whole hub can't be edited for a project: its page shows it, read only.
         <div className={cx(s.column, s.wide)}>
           <PageHead title={name} lead={toList}>
-            One text for every bot: the workspace&apos;s owners and admins change it in {settingsPath(cloud, "Bot defaults", "Instructions")}.
+            One text for every bot: the workspace&apos;s owners and admins change it in {settingsPath(cloud, "Every bot")}.
           </PageHead>
           <SettingsSection bare>
             <div data-text="code">

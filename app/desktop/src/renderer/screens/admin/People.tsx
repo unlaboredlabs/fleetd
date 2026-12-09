@@ -6,9 +6,9 @@
 // came with the account) the plus invites by email instead, and who is invited so is listed under People
 // (EmailInvites.tsx); and once fleetd's computers are on for it, each row says what that person's work spent on them
 // this month, against their spend limit if one is set (Spend limit… in the row's menu, Limits.tsx). A self-hosted
-// hub's page is the one above, with nothing of the cloud on it.
+// hub's page is the one above, with nothing of the cloud on it. Then whatever its page puts under it (Sign-in).
 import { Plus } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { HubRole, Invite, PeopleListOutput, Person } from "../../../shared/contracts";
 import { lacksTool } from "../../src/data/errors";
 import { CallError } from "../../src/data/queries";
@@ -48,7 +48,8 @@ export function NeedsUpdate() {
   );
 }
 
-export function People({ me }: { me: Person | undefined }) {
+/** `children`: what follows the people on their page (a fleetd cloud workspace's Sign-in, HubPages.tsx). */
+export function People({ me, children }: { me: Person | undefined; children?: ReactNode }) {
   const live = useLive();
   const read = usePeople();
   const [inviting, setInviting] = useState(false);
@@ -92,6 +93,7 @@ export function People({ me }: { me: Person | undefined }) {
           <PeopleList list={read.data} me={me} />
         )}
         {live && byEmail ? <EmailInviteList read={emailInvites} /> : null}
+        {children}
       </div>
     </div>
   );

@@ -176,7 +176,7 @@ alone ([Stay signed in](/docs/payments-and-sign-ins#sign-ins)).
 Websites see the address your agents' browsers connect from. On a fleetd cloud workspace, browsers run on fleetd's
 computers, and those computers change address, so sites may ask you to sign in again or show captchas. Send browser
 traffic through your own computer or proxy instead, and sites always see the same address. Owners and admins set it
-in **Settings › Workspace › Browser address**, under **Send browser traffic through**:
+in **Settings › Workspace › Machines › Browser address**, under **Send browser traffic through**:
 
 - **fleetd's computers** (the default): sites see the address of whichever fleetd computer the browser runs on.
 - **My computer**: pick one of the workspace's own machines, and sites see its address, usually your home's. Keep it

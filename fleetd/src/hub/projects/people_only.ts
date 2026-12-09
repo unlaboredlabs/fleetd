@@ -26,7 +26,7 @@ export const PEOPLE_ONLY: Record<PeopleOnly, string> = {
   card: "Only a person gives a bot a card: the bot's Vault in the app, on their own device.",
   vault: "Only a person adds, changes or removes vault items: the workspace vault in Settings › Vault, a bot's variables in its Vault tab. For a secret you need, call request_secret.",
   get mcp_servers() {
-    return `Only a person adds or removes MCP servers: ${settingsPath()} › Bot defaults › Tools & skills, or the bot's own settings, in the app.`;
+    return `Only a person adds or removes MCP servers: ${settingsPath("Connections")}, or the bot's own settings, in the app.`;
   },
   prompts: `Only a person edits prompts: ${botSettingsPath(undefined, "Instructions & memory", "Built-in prompts")} in the app. The bot's Instructions are yours to write: project_setup with instructions.`,
   delete: "Only a person deletes a bot: its settings in the app, or `fleetd project remove` from their own terminal. Archiving it is yours: project_setup with archive: true.",

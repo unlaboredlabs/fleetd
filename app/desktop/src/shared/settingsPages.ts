@@ -6,24 +6,24 @@
 export const YOU_PAGES = { general: "General", accounts: "Accounts", ai: "AI", vault: "Vault", memory: "Memory", hubs: "Workspaces & devices" } as const;
 
 /**
- * The admins' group: Workspace, on a self-hosted hub and a fleetd cloud team alike. Setup guide is no page: its row
- * opens the first run's guide again. Move to the cloud (self-hosted) is the group's last row, opening its sheet.
+ * The admins' group: Workspace, on a self-hosted workspace and a fleetd cloud one alike, one page per thing the
+ * workspace connects or keeps. Setup guide is no page: its row opens the first run's guide again while steps are left.
+ * What was a page of its own once is a part of one of these now (renderer/screens/settings/route.ts): Sign-in of
+ * People, Share links, Updates, Browser address and Move to the cloud of Machines, Billing a tab of Usage & billing (Delete
+ * workspace at its foot), the vault key of Vault.
  */
 export const HUB_PAGES = {
   setup: "Setup guide",
   people: "People",
-  usage: "Usage",
+  connections: "Connections",
   machines: "Machines",
-  providers: "Providers",
-  github: "GitHub",
-  billing: "Billing",
-  signin: "Sign-in",
-  browserAddress: "Browser address",
+  usage: "Usage & billing",
   audit: "Audit log",
-  share: "Share links",
-  botDefaults: "Bot defaults",
-  move: "Move to the cloud",
+  everyBot: "Every bot",
 } as const;
+
+/** Move to the cloud (a self-hosted workspace's), at Machines' foot. */
+export const MOVE_TO_CLOUD = "Move to the cloud";
 
 /** The rows of Accounts. */
 export const ACCOUNT_ROWS = ["Claude", "Google Antigravity", "OpenAI", "GitHub", "1Password"] as const;

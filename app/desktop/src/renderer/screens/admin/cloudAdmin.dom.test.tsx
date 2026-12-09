@@ -18,7 +18,7 @@ import { UiProvider } from "../../ui";
 import { chooseFromRow } from "../settings/rowMenu.testing";
 import { BotLimitSetting } from "./Limits";
 import { People } from "./People";
-import { SigninPage } from "./Signin";
+import { Signin } from "./Signin";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -166,7 +166,7 @@ const type = async (input: HTMLInputElement, text: string) => {
 const toggle = (data: string) => host.querySelector<HTMLElement>(`[${data}] button[role='switch']`);
 
 it("shows the workspace's sign-in to an owner, and changes the method and the domain join", async () => {
-  await render(<SigninPage />);
+  await render(<Signin />);
   expect(host.querySelector("[data-screen='settings.hub.signin']")).not.toBeNull();
   expect(host.querySelector("[data-require='google']")).not.toBeNull();
   expect(host.textContent).toContain("Owners are let in however they sign in, so nobody gets locked out.");
@@ -174,7 +174,7 @@ it("shows the workspace's sign-in to an owner, and changes the method and the do
   expect(host.querySelector("[data-domain='verified']")?.textContent).toContain("acme.com");
   expect(host.querySelector("[data-domain='pending']")?.textContent).toContain("Waiting for its DNS record");
   expect(host.textContent).toContain("People with @acme.com join automatically");
-  await pick("Sign-in method", "Any method");
+  await pick("Sign in with", "Any method");
   expect(asked.signin).toEqual([{ require: null }]);
   expect(host.querySelector("[data-require='any']")).not.toBeNull();
   const join = toggle("data-domain-join");
@@ -189,7 +189,7 @@ it("shows the workspace's sign-in to an owner, and changes the method and the do
 
 it("keeps joining by domain off until a domain is verified, with Add domain", async () => {
   signin = { require: null, domainJoin: false, domains: [] };
-  await render(<SigninPage />);
+  await render(<Signin />);
   expect(host.querySelector("[data-domain='none']")?.textContent).toContain("None yet");
   expect(host.textContent).toContain("Join by email domain");
   expect(host.textContent).toContain("Needs a verified email domain.");

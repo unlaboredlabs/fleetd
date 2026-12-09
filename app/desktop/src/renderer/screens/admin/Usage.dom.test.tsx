@@ -121,3 +121,20 @@ it("lists the work that went on on the workspace's key when a plan hit its limit
   await render(false);
   expect(host.querySelector("ul[aria-label='Ran on the workspace key']")).toBeNull();
 });
+
+it("folds a long People or Bots table to its five busiest, with Show all", async () => {
+  const bot = (n: number) => ({ name: `bot ${String(n)}`, projectRef: { machineId: "devbox", projectId: `b${String(n)}` }, counts: counts({ orders: 10 - n, agentMs: (10 - n) * H }) });
+  await render(false, { ...answer(false), bots: [1, 2, 3, 4, 5, 6, 7].map(bot) });
+  const names = () => table("Bots").slice(1).map((r) => r[0]);
+  expect(names()).toEqual(["bot 1", "bot 2", "bot 3", "bot 4", "bot 5"]);
+  // People has three rows (two people, No one): nothing to fold.
+  expect(table("People")).toHaveLength(4);
+  const more = [...host.querySelectorAll("button")].filter((b) => b.textContent.trim().startsWith("Show all"));
+  expect(more.map((b) => b.textContent.trim())).toEqual(["Show all 7"]);
+  await act(async () => {
+    more[0]?.click();
+    await Promise.resolve();
+  });
+  expect(names()).toEqual(["bot 1", "bot 2", "bot 3", "bot 4", "bot 5", "bot 6", "bot 7"]);
+  expect([...host.querySelectorAll("button")].some((b) => b.textContent.trim() === "Show fewer")).toBe(true);
+});

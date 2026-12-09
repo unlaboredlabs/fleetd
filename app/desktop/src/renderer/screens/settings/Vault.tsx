@@ -1,11 +1,12 @@
-// Settings › Vault, a project's Vault tab and Hub › Every project › Vault (vault-design §8, D492). The Vault page holds
-// the team's logins, cards and addresses, which everyone on the hub lists and every project's agents fill without
+// Settings › Vault and a bot's Vault tab (vault-design §8, D492). The Vault page holds the team's logins, cards and
+// addresses, which everyone on the workspace lists and every project's agents fill without
 // seeing them, as Passwords lays them out: a search field and a filter by kind above the list, the open item above it
 // (VaultItem.tsx), one plus menu to add each kind or import from 1Password (VaultForms.tsx), the trash under the list,
 // and under that the items set aside for this person, only when there are some. A project's Vault tab holds its
-// variables and its orders', with a plus for a variable or a pasted .env. Hub › Every project › Vault is the vault
-// key alone. The lists hold metadata alone (vault_list): a value reaches this page only when the person reveals it,
-// and leaves it on a timer or as soon as the window loses focus.
+// variables and its orders', with a plus for a variable or a pasted .env. The vault key (where it's kept, the recovery
+// code, Rotate) is the foot of Settings › Vault, for the workspace's owners and admins (#/settings/hub/vault lands
+// there). The lists hold metadata alone (vault_list): a value reaches this page only when the person reveals it, and
+// leaves it on a timer or as soon as the window loses focus.
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { VaultItemSummary, VaultKind, VaultStatusOutput } from "../../../shared/contracts";
@@ -16,6 +17,7 @@ import { navigate } from "../shell/navigation";
 import { useHubCall, useLive, useRefetch } from "./hub";
 import { AddButton, GroupNote, Notice, PageHead, RowMenu, SettingsList, SettingsListRow, SettingsRow, SettingsSection, useProjects } from "./parts";
 import { useReveal } from "./reveal";
+import { Part } from "./Frames";
 import { DeleteDialog, VaultItemPanel } from "./VaultItem";
 import { KIND_ICON, useMoveSetAside, useProjectName, VAULT_READS, vaultError } from "./vaultParts";
 import { ImportDialog, PasteEnvDialog, VaultEditor } from "./VaultForms";
@@ -72,6 +74,8 @@ function VaultList({ whose }: { whose: Whose }) {
   const [adding, setAdding] = useState<Adding | null>(null);
   const list = useToolQuery("vault_list", listInput(whose, trash), { enabled: live, keepPrevious: true });
   const status = useToolQuery("vault_status", {}, { enabled: live });
+  // The vault key, at the foot of the workspace's vault: its owners' and admins' alone.
+  const admin = useAdministers();
   const listed = list.data?.items ?? [];
   const items = shownItems(
     listed.filter((i) => onPage(whose, i, team)),
@@ -156,6 +160,11 @@ function VaultList({ whose }: { whose: Whose }) {
           )}
         </SettingsSection>
         {setAside.length === 0 ? null : <SetAsidePart items={setAside} />}
+        {whose.kind === "team" && !trash && admin && status.data !== undefined ? (
+          <Part reveal="hub.vault" screen="settings.hub.vault">
+            <KeyPart status={status.data} />
+          </Part>
+        ) : null}
       </div>
       {adding?.kind === "item" ? <VaultEditor whose={whose} kind={adding.item} onClose={() => setAdding(null)} onSaved={(item) => (setAdding(null), setTrash(false), setOpen(item.itemId))} /> : null}
       {adding?.kind === "paste" ? <PasteEnvDialog whose={whose} onClose={() => setAdding(null)} /> : null}
@@ -366,7 +375,7 @@ function ToProjectDialog({ item, onClose }: { item: VaultItemSummary; onClose: (
 }
 
 /** A vault that can't be used now, said at the top: locked after a restart, or its key missing. */
-function StatusNote({ status, whose }: { status: VaultStatusOutput; whose: Whose | "key" }) {
+function StatusNote({ status, whose }: { status: VaultStatusOutput; whose: Whose }) {
   const administers = useAdministers();
   const [unlocking, setUnlocking] = useState(false);
   if (status.keyMissing) {
@@ -395,7 +404,7 @@ function StatusNote({ status, whose }: { status: VaultStatusOutput; whose: Whose
               : "The workspace restarted, so agents can't fill in anything until an owner or admin unlocks the vault."
           }
           control={
-            administers && (whose === "key" || whose.kind !== "project") ? (
+            administers && whose.kind !== "project" ? (
               <Button size="sm" variant="secondary" onClick={() => setUnlocking(true)}>
                 Unlock…
               </Button>
@@ -457,7 +466,7 @@ const KEY_WHERE: Readonly<Record<string, string>> = {
   passphrase: "a passphrase, typed after each restart",
 };
 
-/** Hub › Every project › Vault: where the root key is, the recovery code, Rotate, and how moving the variables in goes. */
+/** The foot of Settings › Vault, for admins: where the root key is, the recovery code, Rotate, and how moving the variables in goes. */
 function KeyPart({ status }: { status: VaultStatusOutput }) {
   const call = useHubCall();
   const refetch = useRefetch();
@@ -482,7 +491,7 @@ function KeyPart({ status }: { status: VaultStatusOutput }) {
     );
   };
   return (
-    <SettingsSection title="Vault key" reveal="vault.key">
+    <SettingsSection title="Vault key">
       <SettingsRow title="Kept in" line={`${KEY_WHERE[status.keyMode] ?? status.keyMode}${status.keyId === undefined ? "" : ` (${status.keyId})`}.`} />
       <SettingsRow
         title="Recovery code"
@@ -564,33 +573,6 @@ export function ProjectVault({ project }: { project: string | null }) {
     );
   }
   return <VaultPage key={project} whose={{ kind: "project", machineId: project.slice(0, slash), projectId: project.slice(slash + 1) }} />;
-}
-
-/** Hub › Every project › Vault: the vault key, and the vault's state when it can't be used. */
-export function HubVault() {
-  const served = useData((st) => vaultServed(st.features));
-  const live = useLive();
-  const status = useToolQuery("vault_status", {}, { enabled: live && served });
-  if (!served) return <NoVault screen="settings.hub.vault" />;
-  return (
-    <div className={s.scroll} data-screen="settings.hub.vault">
-      <div className={s.column}>
-        <PageHead title="Vault" />
-        {!live ? (
-          <GroupNote>Not connected. Connect to a workspace to see its vault.</GroupNote>
-        ) : status.isLoadingError ? (
-          <Text tone="danger">{vaultError(status.error)}</Text>
-        ) : status.data === undefined ? (
-          <GroupNote>Loading…</GroupNote>
-        ) : (
-          <>
-            <StatusNote status={status.data} whose="key" />
-            <KeyPart status={status.data} />
-          </>
-        )}
-      </div>
-    </div>
-  );
 }
 
 /** Why a bot doesn't get a variable its page lists: the item of the same name that wins there, in words. */

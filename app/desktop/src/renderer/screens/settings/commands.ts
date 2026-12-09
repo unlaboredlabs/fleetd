@@ -153,18 +153,18 @@ export function registerSettingsCommands(layer: DataLayer): () => void {
   });
   const offAdmin = registerCommands([
     hubPage("go:hub.people", "People", "Who is in the workspace, their roles, invites and spend limits", "hub.people", ["people", "members", "team", "invite", "roles", "remove", "spend limit"]),
-    hubPage("go:hub.usage", "Usage", "Time and spend by person and bot", "hub.usage", ["usage", "hours", "spend", "cost", "minutes"]),
-    hubPage("go:hub.billing", "Billing", "The plan, credits, spend cap and invoices", "hub.billing", ["billing", "plan", "credits", "payment", "invoice", "spend cap", "subscription"], true),
-    hubPage("go:hub.signin", "Sign-in", "How people sign in to the workspace", "hub.signin", ["sign in", "sign-in", "login", "google only", "email domain"], true),
-    hubPage("go:hub.browser", "Browser address", "Send your agents' browser traffic through fleetd's computers, your own computer, or your own proxy", "hub.browser", ["browser address", "ip", "home ip", "proxy", "my computer", "through my computer", "browser traffic"], true),
+    hubPage("go:hub.usage", "Usage", "Usage & billing: time and spend by person and bot", "hub.usage", ["usage", "hours", "spend", "cost", "minutes"]),
+    hubPage("go:hub.billing", "Billing", "Usage & billing: the plan, credits, spend cap and invoices", "hub.billing", ["billing", "plan", "credits", "payment", "invoice", "spend cap", "subscription"], true),
+    hubPage("go:hub.signin", "Sign-in", "People: how people sign in to the workspace", "hub.signin", ["sign in", "sign-in", "login", "google only", "email domain"], true),
+    hubPage("go:hub.browser", "Browser address", "Machines: send your agents' browser traffic through fleetd's computers, your own computer, or your own proxy", "hub.browser", ["browser address", "ip", "home ip", "proxy", "my computer", "through my computer", "browser traffic"], true),
     hubPage("go:hub.audit", "Audit log", "Who did what in the workspace", "hub.audit", ["audit", "log", "history", "security", "who did", "export", "csv"]),
-    hubPage("go:hub.share", "Share links", "Dev servers shared as links, and stopping them", "hub.share", ["share", "share link", "preview", "dev server", "port", "link"]),
-    hubPage("go:hub.machines", "Machines", "Add a machine, its roles, max agents, updates", "hub.machines", ["machine", "add machine", "fleet cap", "machine roles", "update", "upgrade"]),
-    hubPage("go:hub.agents", "Agents for every bot", "Bot defaults: global MCP servers and workspace-wide skills", "hub.agents", ["skills", "mcp", "every bot"]),
+    hubPage("go:hub.share", "Share links", "Machines: dev servers shared as links, and stopping them", "hub.share", ["share", "share link", "preview", "dev server", "port", "link"]),
+    hubPage("go:hub.machines", "Machines", "Add a machine, its roles, max agents, updates, share links", "hub.machines", ["machine", "add machine", "fleet cap", "machine roles", "update", "upgrade", "move to the cloud"]),
+    hubPage("go:hub.agents", "Every bot", "Instructions, skills and built-in prompts every bot gets", "hub.agents", ["skills", "every bot", "bot defaults", "instructions"]),
     hubPage("go:hub.profiles", "Models", "AI: what leads and agents think with, and how hard they reason", "hub.profiles", ["models", "model", "reasoning", "lead model", "profiles"]),
-    hubPage("go:hub.tools", "Tools & skills", "Bot defaults › Agents: global MCP servers and workspace-wide skills", "hub.tools", ["mcp", "skills", "global", "every bot"]),
-    hubPage("go:hub.instructions", "Instructions for every bot", "Bot defaults: instructions and shared memory", "hub.instructions", ["instructions", "memory caps", "global"]),
-    hubPage("go:hub.github", "GitHub", "The workspace's GitHub App and the repositories it reaches", "hub.github", ["github", "github app", "install", "repositories", "repos"]),
+    hubPage("go:hub.tools", "Tools & skills", "Every bot: workspace-wide skills", "hub.tools", ["skills", "global", "every bot"]),
+    hubPage("go:hub.instructions", "Instructions for every bot", "Every bot: instructions and shared memory", "hub.instructions", ["instructions", "memory caps", "global"]),
+    hubPage("go:hub.github", "Connections", "The workspace's GitHub App, and the apps and servers bots reach", "hub.github", ["connections", "github", "github app", "install", "repositories", "repos", "mcp", "apps"]),
     // Its page opens the setup guide itself: #/setup, or Get started on a fleetd cloud team.
     hubPage("go:hub.setup", "Setup guide", "Walk through setting up the workspace again", "hub.setup", ["setup", "guided setup", "first run", "steps", "fleetd init"]),
   ]);

@@ -102,7 +102,7 @@ function placeWords(place: string): string {
     return "Settings › AI, for the workspace's API key or your own subscription";
   }
   const names: Record<string, string> = {
-    github: "Workspace › GitHub",
+    github: "Workspace › Connections",
     invites: "Workspace › People",
     people: "Workspace › People",
     machines: "Workspace › Machines",
