@@ -69,12 +69,7 @@ export function start(hub: Hub): void {
     holdMessage: (taskId: string, text: string) => t.holdMessage(taskId, text),
     askedAt: (taskId: string) => t.askedAt(taskId),
     answered: (taskId: string) => t.answered(taskId),
-    wakeWaiting: (taskId: string) => {
-      const on = t.waitingOn(taskId);
-      if (on === undefined) return undefined;
-      t.wakeHeld(taskId);
-      return { on, inMs: t.wakeInMs(taskId) };
-    },
+    wakeForMessage: (taskId: string) => t.wakeForMessage(taskId),
     wakeDue: (taskId: string) => t.wakeDue(taskId),
     waitingOn: (taskId: string) => t.waitingOn(taskId),
     closedOrder: (taskId: string) => {
