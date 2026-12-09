@@ -9,7 +9,7 @@
 #   gh workflow run rollout.yml -R unlaboredlabs/fleetd -f action=halt -f build=0.9.4
 #
 # (action=pull sends everyone on the build back to the build before it; action=app-pull does that for its desktop app
-# alone, which a workspace counting the apps' error reports starts by itself, fleetd/src/hub/app_errors/pull.ts;
+# alone, the build's or an earlier one's that it carries;
 # action=resume undoes any of them.) An urgent fix,
 # a security one, goes to everyone at once, without the first ring, the cloud or the stages: action=urgent (hubs on
 # Update speed Steady still wait their 2 days). A phone update the same way, by its iOS update id: action=phone-halt,

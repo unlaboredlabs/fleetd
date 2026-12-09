@@ -45,8 +45,8 @@ export type RolloutBuild = {
   wasHalted?: boolean;
   /** Everyone on it goes back to the build before. */
   pulledAt?: string;
-  /** Its desktop app was pulled (`app-pull`, which a workspace counting the apps' error reports starts:
-   * hub/app_errors/pull.ts): the desktop feeds offer the app before it, and apps on it step back to that. Hubs and
+  /** Its desktop app was pulled (.github/release/rollout.ts `app-pull`, a person's), whichever build built that app:
+   * the desktop feeds offer the app before it, and apps on it step back to that. Hubs and
    * nodes don't read it: the build stays theirs. */
   appPulledAt?: string;
   /** Sent to everyone at once, an urgent fix (.github/release/rollout.ts `urgent`): its `passedAt` is set back past

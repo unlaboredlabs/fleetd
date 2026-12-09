@@ -43,7 +43,7 @@ export function rolloutId(path: string): string {
 
 /**
  * The app `version` runs was pulled from the rollout (rollout.json): every build that carries it was pulled, or the app
- * itself (`appPulledAt`, on its error reports: .github/release/rollout.ts `app-pull`). It goes back to the one before.
+ * itself (`appPulledAt` on any build that carries it: .github/release/rollout.ts `app-pull`). It goes back to the one before.
  */
 export function pulled(rollout: unknown, version: string): boolean {
   const builds = (rollout as { builds?: unknown } | null)?.builds;

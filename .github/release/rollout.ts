@@ -13,8 +13,7 @@
 //   rollout.ts halt <build>     nobody new takes <build>
 //   rollout.ts pull <build>     everyone on <build> goes back to the build before it
 //   rollout.ts app-pull <build> only <build>'s desktop app: the feeds offer the app before it, and apps on it step
-//                               back to that; hubs keep the build (a workspace counting the apps' error reports
-//                               starts it: fleetd/src/hub/app_errors/pull.ts)
+//                               back to that, whichever build built it; hubs keep the build
 //   rollout.ts resume <build>   undoes a halt, a pull or an app-pull
 //   rollout.ts urgent <build>   an urgent fix: <build> goes to everyone at once, without the first ring or the stages
 //                               (hubs on Update speed Steady still wait their 2 days)
@@ -210,11 +209,12 @@ export const nightlyFeed = (feed: string) => feed.replace(/^(version: .*)-edge\.
  */
 export function feedBuild(r: Rollout, percent: number, now: number, hasFeed: (build: string) => boolean): string | undefined {
   const good = (b: RolloutBuild) => b.haltedAt === undefined && b.pulledAt === undefined;
+  const appPulled = (version: string) => r.builds.some((x) => (x.appVersion ?? x.version) === version && x.appPulledAt !== undefined);
   for (const [i, b] of r.builds.entries()) {
     if (!good(b) || percentAt(b, now) < percent) continue;
     const app = b.appVersion === undefined ? r.builds.slice(i).find((x) => hasFeed(x.build)) : r.builds.find((x) => x.version === b.appVersion);
-    // An app pulled alone (`app-pull`) is off the feeds as a pulled build's is.
-    if (app !== undefined && good(app) && app.appPulledAt === undefined && hasFeed(app.build)) return app.build;
+    // An app pulled alone (`app-pull`) is off the feeds as a pulled build's is, by whichever build carrying it was named.
+    if (app !== undefined && good(app) && !appPulled(app.version) && hasFeed(app.build)) return app.build;
   }
   return undefined;
 }

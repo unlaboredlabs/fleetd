@@ -53,6 +53,11 @@ test("an app pulled alone leaves the desktop feeds for the app before it, and it
   // A later build that ships the same app (no desktop change) is off the feeds with it.
   const carried: Rollout = { builds: [b(3, { passedAt: ago(4), appVersion: b(2).version }), ...r.builds] };
   expect(feedBuild(carried, 100, NOW, all)).toBe("2026.11.23.1");
+  // Pulled by naming a later build that only carries it (no desktop change since): off the feeds all the same.
+  const byCarrier: Rollout = {
+    builds: [b(3, { passedAt: ago(4), appVersion: b(2).version, appPulledAt: ago(1) }), b(2, { passedAt: ago(5), appVersion: b(2).version }), b(1, { passedAt: ago(6), appVersion: b(1).version })],
+  };
+  expect(feedBuild(byCarrier, 100, NOW, all)).toBe("2026.11.23.1");
   // Hubs never read it: a hub on build 2 stays, one on build 1 moves up to it.
   expect(pick(r, fast(70), b(2).version, NOW)).toMatchObject({ kind: "stay" });
   expect(pick(r, fast(70), b(1).version, NOW)).toMatchObject({ kind: "move", build: { build: "2026.11.23.2" } });
