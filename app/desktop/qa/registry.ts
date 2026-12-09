@@ -271,6 +271,22 @@ export const screens: readonly Screen[] = [
       await expect(page.locator("section[aria-label='Bots']").getByRole("button", { name: /^inventory/ })).toHaveCount(0);
     },
   },
+  // ...and the pinned bot on screen hidden from its pin's menu: unpinned and out of sight, Hidden still folded.
+  {
+    id: "chat",
+    route: CHAT,
+    fixtures: ["sidebar-hidden"],
+    variant: "hide-pinned-open-bot",
+    open: async (page) => {
+      const bots = page.locator("section[aria-label='Bots']");
+      await bots.getByRole("button", { name: /^storefront/ }).click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Hide", exact: true }).click();
+      const hidden = page.locator("[data-section-label='~hidden']");
+      await expect(hidden).toHaveText(/Hidden.*4/);
+      await expect(hidden).toHaveAttribute("aria-expanded", "false");
+      await expect(bots.getByRole("button", { name: /^storefront/ })).toHaveCount(0);
+    },
+  },
   // ...opened: its bots, and a hidden bot's menu offers Unhide.
   {
     id: "chat",

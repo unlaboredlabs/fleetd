@@ -173,11 +173,12 @@ export const toggleFold = (hub: string, section: string): void => foldAs(hub, se
 export const unfold = (hub: string, section: string): void => foldAs(hub, section, false);
 
 /**
- * Whether the open chat's section unfolds as it shows (Shell.tsx): `was`, the section it was unfolded for while this
- * chat stayed open (null: none yet, it was just opened), `now` its section. Opened, its section unfolds; moved while
- * open, the section it moved to does, bar Hidden: a chat hidden goes out of sight, and Hidden stays folded.
+ * Whether the open chat's section unfolds as it shows, unpinned (Shell.tsx), once it is opened and again as its
+ * section or pin changes: `was`, its section when it last changed while this chat stayed open, pinned or not (null:
+ * it was just opened), `now` its section. Opened, its section unfolds; moved or unpinned while open, the section it is
+ * in does, bar Hidden: a chat hidden goes out of sight, and Hidden stays folded.
  */
-export const unfoldsFor = (was: string | null, now: string): boolean => now !== was && (was === null || now !== HIDDEN_SECTION);
+export const unfoldsFor = (was: string | null, now: string): boolean => was === null || now !== HIDDEN_SECTION;
 
 /** Your folded sections, by foldKey, on this device. */
 export const useFolded = (): ReadonlySet<string> =>

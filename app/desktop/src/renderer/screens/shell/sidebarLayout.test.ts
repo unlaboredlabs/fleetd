@@ -39,13 +39,14 @@ describe("Hidden, where your hidden bots are", () => {
 });
 
 describe("the open chat's section, unfolded as it shows", () => {
-  it("unfolds as the chat is opened, Hidden too, and as it moves while open, bar into Hidden", () => {
+  it("unfolds as the chat is opened, Hidden too, and as it moves or is unpinned while open, bar into Hidden", () => {
     expect(unfoldsFor(null, "s1")).toBe(true);
     expect(unfoldsFor(null, "~hidden")).toBe(true);
     expect(unfoldsFor("~bots", "s1")).toBe(true);
-    // Hidden from its menu while open: out of sight, Hidden stays folded.
+    // Unpinned while open, in the section it was in.
+    expect(unfoldsFor("s1", "s1")).toBe(true);
+    // Hidden from its menu while open, pinned or not: out of sight, Hidden stays folded.
     expect(unfoldsFor("~bots", "~hidden")).toBe(false);
     expect(unfoldsFor("s1", "~hidden")).toBe(false);
-    expect(unfoldsFor("s1", "s1")).toBe(false);
   });
 });

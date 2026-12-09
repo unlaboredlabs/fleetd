@@ -105,10 +105,12 @@ const sectioned = (f: Fixture, pinned: readonly string[], sections: Readonly<Rec
     .answer("chat_sections_get", {}, { sections: Object.entries(sections).map(([name, chats], i) => ({ id: `s${String(i + 1)}`, name, chats: chats.map((t) => chatRef(f, t)) })) })
     .answer("chat_sections_set", undefined, { sections: [] });
 
-/** `f` with these chats pinned and these sections, each a name over its chats' titles; Hidden's id is the apps' own. */
+/** `f` with these chats pinned and these sections, each a name over its chats' titles; Hidden's id is the apps' own. A
+ * change to either is taken: a pinned bot hidden is unpinned. */
 const withHidden = (f: Fixture, pinned: readonly string[], sections: Readonly<Record<string, readonly string[]>>): Fixture =>
   f
     .answer("chat_pins_get", {}, { pins: pinned.map((t) => chatRef(f, t)), set: true })
+    .answer("chat_pins_set", undefined, { pins: [] })
     .answer("chat_sections_get", {}, { sections: Object.entries(sections).map(([name, chats], i) => ({ id: name === "Hidden" ? "~hidden" : `s${String(i + 1)}`, name, chats: chats.map((t) => chatRef(f, t)) })) })
     .answer("chat_sections_set", undefined, { sections: [] });
 
