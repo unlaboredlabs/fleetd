@@ -40,7 +40,7 @@ const noInput = {};
 const HUB_LEAD = "@hub";
 
 /** Add profile… opens Providers, where a profile is made under its provider. */
-const openProviders = () => navigate({ id: "settings", tab: "hub.providers" });
+const openProviders = () => navigate({ id: "settings", tab: "hub.profiles" });
 
 /**
  * A profile picker's options: the profiles by provider (one claude refused can't be picked, and says why), then Add

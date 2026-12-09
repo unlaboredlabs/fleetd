@@ -25,6 +25,7 @@ export interface SettingsOption {
 export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
   general: "General",
   accounts: "Accounts",
+  ai: "AI",
   vault: "Vault",
   "your-memory": "Memory",
   devices: "Your devices",
@@ -38,7 +39,7 @@ export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
   "hub.people": "People",
   "hub.usage": "Usage",
   "hub.machines": "Machines",
-  "hub.providers": "Providers",
+  "hub.providers": "AI",
   "hub.github": "GitHub",
   "hub.billing": "Billing",
   "hub.signin": "Sign-in",
@@ -105,24 +106,11 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "general.updates", label: "Version", tab: "general", keywords: ["version", "update", "check for updates", "edge", "stable", "up to date"] },
   { key: "general.about", label: "About", tab: "general", keywords: ["privacy policy", "terms of service", "legal", "support", "help", "contact"] },
   page("accounts", ["accounts", "connect", "sign in", "connections"]),
-  {
-    key: "claude",
-    label: "Claude",
-    tab: "accounts",
-    keywords: ["claude", "anthropic", "subscription", "account", "in use", "runs on", "workspace api", "api key", "switch", "token", "setup-token", "oauth", "connect", "test", "billing", "plan"],
-  },
-  {
-    key: "model.google",
-    label: "Google Antigravity",
-    tab: "accounts",
-    keywords: ["google", "antigravity", "gemini", "subscription", "account", "in use", "runs on", "workspace api", "api key", "switch", "sign in", "connect", "plan"],
-  },
-  {
-    key: "model.openai",
-    label: "OpenAI",
-    tab: "accounts",
-    keywords: ["openai", "chatgpt", "gpt", "fx", "subscription", "account", "in use", "runs on", "workspace api", "api key", "switch", "sign in", "connect", "plan"],
-  },
+  page("ai", [
+    "ai", "providers", "models", "model", "claude", "anthropic", "google", "antigravity", "gemini", "openai", "chatgpt", "gpt", "fx",
+    "plan", "subscription", "sign in", "sign in with google", "sign in with chatgpt", "setup-token", "token", "api key", "workspace key",
+    "GEMINI_API_KEY", "OPENAI_API_KEY", "endpoint", "members may use", "members can use", "test", "connect",
+  ]),
   { key: "github", label: "GitHub", tab: "accounts", keywords: ["github", "git", "pull request", "pr", "account", "sign in", "connect"] },
   { key: "github.account", label: "Your GitHub", tab: "accounts", keywords: ["github", "connect", "pr", "pull request", "sign in", "token"] },
   { key: "onepassword", label: "1Password", tab: "accounts", keywords: ["1password", "one password", "password", "logins", "sign in", "vault", "fill", "credentials"] },
@@ -178,12 +166,9 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "hub.invites", label: "Waiting to join", tab: "hub.people", keywords: ["invites", "open", "pending", "revoke"] },
   page("hub.usage", ["usage", "stats", "statistics", "activity", "who uses", "per person", "per member", "agent hours", "merged", "spend", "cost", "analytics"]),
   page("hub.machines", ["machine", "computer", "box", "repair", "remove", "devices"]),
-  page("hub.providers", ["providers", "models", "model", "anthropic", "claude", "google", "gemini", "antigravity", "sign in", "api key", "key", "subscription", "connect"]),
-  { key: "hub.providers.google", label: "Google", tab: "hub.providers", keywords: ["google", "gemini", "antigravity", "sign in with google", "gemini key", "gemini api key", "GEMINI_API_KEY", "models"] },
-  { key: "hub.providers.openai", label: "OpenAI", tab: "hub.providers", keywords: ["openai", "gpt", "chatgpt", "fx", "openai key", "openai api key", "OPENAI_API_KEY", "models"] },
-  { key: "hub.profile-guide", label: "Which profile for what", tab: "hub.providers", keywords: ["which profile", "profile", "use for", "routing", "lead", "pick a profile", "note"] },
+  { key: "hub.profile-guide", label: "Which profile for what", tab: "hub.profiles", keywords: ["which profile", "profile", "use for", "routing", "lead", "pick a profile", "note"] },
   // The task profiles, each under its provider: Every project › Agents' once, whose links land here (route.ts).
-  { key: "hub.profiles", label: "Profiles", tab: "hub.providers", keywords: ["task profiles", "profile", "add profile", "new profile", "model", "effort", "reasoning", "fast mode"] },
+  { key: "hub.profiles", label: "Profiles", tab: "hub.profiles", keywords: ["task profiles", "profile", "add profile", "new profile", "model", "effort", "reasoning", "fast mode"] },
   page("hub.billing", ["billing", "payment", "pay", "stripe", "invoice", "card", "subscription"]),
   { key: "hub.billing.plan", label: "Plan", tab: "hub.billing", keywords: ["plan", "solo", "team", "scale", "upgrade", "subscription", "price"] },
   { key: "hub.billing.recordings", label: "Recordings kept", tab: "hub.billing", keywords: ["recordings", "storage", "kept", "days"] },
@@ -226,11 +211,8 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   page("hub.github", ["github", "github app", "repositories", "repos", "install"]),
   // Workspace accounts was a page once, then a part of Setup: its name finds the GitHub App, the account it still holds.
   { key: "admin.github", label: "GitHub App", tab: "hub.github", keywords: ["github", "app", "manifest", "installation", "webhook", "workspace accounts"] },
-  // The workspace's Claude key lives in Providers' Anthropic row, which these open.
-  { key: "admin.claude", label: "Workspace Claude API key", tab: "hub.providers", keywords: ["claude", "api key", "anthropic", "endpoint", "test", "leads", "automations", "runs on", "members may use"] },
   // The Workspace group's last row, a sheet of its own (admin/MoveToCloud.tsx); `tab` only keeps it the admins'.
   { key: "hub.move", label: HUB_PAGES.move, tab: "hub.machines", opens: "move", keywords: ["move", "cloud", "fleetd cloud", "migrate", "migration", "upload", "hosted"] },
-  { key: "admin.claude.members", label: "Members may use the workspace's key", tab: "hub.providers", keywords: ["claude", "api key", "members", "allow"] },
 ];
 
 const VAULT_TABS: ReadonlyArray<Tab> = ["vault", "project-vault", "hub.vault"];
