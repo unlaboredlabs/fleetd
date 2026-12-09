@@ -13,6 +13,7 @@ const { fake } = vi.hoisted(() => ({
       options: unknown;
       feedUrl: string | null;
       allowDowngrade: boolean;
+      channel: string | null;
       downloads: string[];
       disableDifferentialDownload: boolean;
     },
@@ -23,6 +24,11 @@ const { fake } = vi.hoisted(() => ({
     version: "0.5.0",
     data: "",
     on: new Map<string, (...args: unknown[]) => void>(),
+    /** The version a build's own feed (`…/build-<n>`) offers: the one going back goes to. */
+    back: "0.9.230+20261209.aaaaaaa",
+    /** Holds the updater's check, or the read of rollout.json, until it resolves. */
+    gate: null as Promise<void> | null,
+    readGate: null as Promise<void> | null,
   },
 }));
 
@@ -37,7 +43,7 @@ vi.mock("electron", () => ({
 }));
 vi.mock("./build", () => ({ RELEASE_BUILD: true }));
 const release = { cli: "0.6.0", app: "0.6.0" };
-vi.mock("./update-release", () => ({ fetchRelease: () => Promise.resolve({ ...release, app: fake.feed }), readJson: () => Promise.resolve(null), feedExists: () => Promise.resolve(false) }));
+vi.mock("./update-release", () => ({ fetchRelease: () => Promise.resolve({ ...release, app: fake.feed }), readJson: () => (fake.readGate ?? Promise.resolve()).then(() => null), feedExists: () => Promise.resolve(false) }));
 vi.mock("electron-updater", async () => {
   const { EventEmitter } = await import("node:events");
   class FakeUpdater extends EventEmitter {
@@ -49,21 +55,38 @@ vi.mock("electron-updater", async () => {
     channel: string | null = null;
     feedUrl: string | null = null;
     downloads: string[] = [];
+    available: string | null = null;
+    inflight: Promise<unknown> | null = null;
     setFeedURL(options: { url: string }) {
       this.feedUrl = options.url;
     }
     downloadUpdate() {
-      this.downloads.push(fake.feed);
+      if (this.available !== null) this.downloads.push(this.available);
       return Promise.resolve([]);
     }
     constructor(readonly options: unknown) {
       super();
       fake.last = this;
     }
+    // As electron-updater: a check while one is in flight gets that one's answer; the feed is the one it started on,
+    // and an older version is offered only when allowDowngrade is set once the feed is in.
     checkForUpdates() {
+      if (this.inflight !== null) return this.inflight;
       fake.checks++;
-      this.emit("update-available", { version: fake.feed });
-      return Promise.resolve({ isUpdateAvailable: true, updateInfo: { version: fake.feed } });
+      const back = this.feedUrl?.includes("/build-") === true;
+      const answer = () => {
+        this.inflight = null;
+        const version = back ? fake.back : fake.feed;
+        if (version === fake.version || (back && !this.allowDowngrade)) {
+          this.emit("update-not-available", {});
+          return { isUpdateAvailable: false };
+        }
+        this.available = version;
+        this.emit("update-available", { version });
+        return { isUpdateAvailable: true, updateInfo: { version } };
+      };
+      if (fake.gate === null) return Promise.resolve(answer());
+      return (this.inflight = fake.gate.then(answer));
     }
   }
   return { MacUpdater: FakeUpdater, AppImageUpdater: FakeUpdater, DebUpdater: FakeUpdater };
@@ -86,6 +109,8 @@ describe("updates()", () => {
     fake.version = "0.5.0";
     fake.data = mkdtempSync(join(process.env["TMPDIR"] ?? tmpdir(), "updater-check-"));
     fake.on.clear();
+    fake.gate = null;
+    fake.readGate = null;
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -166,6 +191,30 @@ describe("updates()", () => {
     expect(restarting).toHaveBeenCalledWith("0.9.230+20261209.aaaaaaa");
     expect(fake.last?.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
     expect(handle.state().app.kind).not.toBe("ready");
+  });
+
+  it.each(["inside the updater", "reading rollout.json"] as const)("goes back when the page dies while a check is in flight (%s)", async (where) => {
+    // A build whose page crashes on load: both deaths come during the launch check, which finds nothing newer.
+    fake.version = "0.9.231+20261209.e25a8d4";
+    fake.feed = fake.version;
+    writeFileSync(join(fake.data, "update-guard.json"), JSON.stringify({ version: "0.9.230+20261209.aaaaaaa", firstRunAt: Date.now() - 60_000, bad: 0, loading: false, skipped: [] }));
+    let open = (): void => undefined;
+    const gate = new Promise<void>((done) => (open = done));
+    if (where === "inside the updater") fake.gate = gate;
+    else fake.readGate = gate;
+    const handle = updates(null, { now: () => Promise.resolve(false), restarting: vi.fn(), failed: () => false });
+    handle.start();
+    await flush();
+    const gone = fake.on.get("render-process-gone");
+    gone?.({}, {}, { reason: "crashed" });
+    gone?.({}, {}, { reason: "crashed" });
+    await flush();
+    open();
+    await flush();
+    expect(fake.last?.feedUrl).toBe("https://github.com/unlaboredlabs/fleetd/releases/download/build-0.9.230");
+    expect(fake.last?.channel).toBe("latest");
+    expect(fake.last?.allowDowngrade).toBe(true);
+    expect(fake.last?.downloads).toEqual(["0.9.230+20261209.aaaaaaa"]);
   });
 
   it("leaves an update whose quiet restart failed once to a quit", async () => {

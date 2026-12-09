@@ -215,7 +215,9 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
     }
     backTo = v.to;
     console.warn(`update: ${app.getVersion()} is failing here; going back to ${v.to}`);
-    void loaded().then((ok) => {
+    // After the check in flight, if any: electron-updater would hand this one that check's answer (by the feed and the
+    // downgrade rule it started with), and `run` stops at its next step now that backTo is set.
+    void checking.then(loaded).then((ok) => {
       if (!ok || updater === null) return;
       updater.setFeedURL({ provider: "generic", url: feed, useMultipleRangeRequest: false });
       updater.channel = "latest";
@@ -237,6 +239,8 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
   });
 
   let checkedAt = 0;
+  /** The check in flight (never rejects): going back waits for it. */
+  let checking: Promise<unknown> = Promise.resolve();
   const run = (manual: boolean): void => {
     if (backTo !== null) return;
     checkedAt = Date.now();
@@ -246,7 +250,7 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
       h.setRelease(r);
       return r;
     });
-    void loaded().then(async (ok) => {
+    checking = loaded().then(async (ok) => {
       if (!ok) {
         if (manual) h.send({ type: "error", reason: "The updater didn't load. Reinstall fleetd to get updates again." });
         return;
@@ -261,10 +265,14 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
       if (updater) {
         // Its stage of the staged rollout (update-stage.ts), when that stage's feed is out, else latest; setting a
         // channel lets the updater step down, which only a pulled build may.
-        updater.channel = await channelNow(stage, url, process.platform, feedExists);
-        updater.allowDowngrade = pulled(await readJson(`${url}/rollout.json`), app.getVersion());
+        const channel = await channelNow(stage, url, process.platform, feedExists);
+        const down = pulled(await readJson(`${url}/rollout.json`), app.getVersion());
+        // Going back began meanwhile: its feed, channel and downgrade stand.
+        if (backTo !== null) return;
+        updater.channel = channel;
+        updater.allowDowngrade = down;
       }
-      updater?.checkForUpdates().catch((error: unknown) => {
+      await updater?.checkForUpdates().catch((error: unknown) => {
         console.warn("update check failed:", error instanceof Error ? error.message : error);
         h.send({ type: "error", reason: failureReason(error) });
       });
