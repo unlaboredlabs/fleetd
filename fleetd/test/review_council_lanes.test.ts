@@ -161,14 +161,7 @@ function councilLab(opts: {
 } = {}) {
   const k = new Kit();
   kits.push(k);
-  if (opts.withCouncilColumns) {
-    k.db.conn.run("ALTER TABLE review_tasks ADD COLUMN company TEXT");
-    k.db.conn.run("ALTER TABLE review_tasks ADD COLUMN model TEXT");
-    k.db.conn.run("ALTER TABLE review_checks ADD COLUMN kind TEXT");
-    k.db.conn.run("ALTER TABLE review_checks ADD COLUMN company TEXT");
-    k.db.conn.run("ALTER TABLE review_checks ADD COLUMN model TEXT");
-    k.db.conn.run("ALTER TABLE review_checks ADD COLUMN repro TEXT");
-  }
+  // Council metadata columns (company, model, kind, repro) are created by migration 202612092010_review_council.sql.
   const offered = listModels(opts.companies ?? ["claude", "google", "openai"]);
   const spawns: SpawnRecord[] = [];
   const host = k.host as unknown as Record<string, unknown>;

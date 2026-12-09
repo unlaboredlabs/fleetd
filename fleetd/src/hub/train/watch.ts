@@ -4,20 +4,22 @@
 // them can still fail (a check scoped to some paths runs there on a change it skipped on the batch). A check there that
 // fails is re-run once, with the other failed jobs of its workflow run and the jobs that need them: a flake or a GitHub
 // blip passes then, and opens nothing. One that fails again
-// opens a fix order for the project's lead, once per failure: the same check failing on later merges, while its order
-// is still open, is that order's, not a new one, and isn't re-run. Runs a person or a schedule started on the commit
-// aren't the merge's: the watch leaves them. Nor does it open one for a failure a fix is already under way for: an open
-// PR or a write task under way that names the failing test or the run. What it did is kept per commit, so a restart
-// re-runs nothing twice. A watch ends once every check on the commit has finished, no re-run is still to show, and
-// after `WATCH_MAX_MS` at most.
-import type { WorkstreamId } from "../../shared/contracts.ts";
+// opens a fix order for the project's lead, once per failure, only on the repo's default branch: the same check failing
+// on later merges, while its order is still open, is that order's, not a new one, and isn't re-run. When the
+// merged-into branch is another open PR's head, the watch opens no order and sends that PR's writer one message naming
+// the red check and its run instead; any other non-default branch opens nothing. Runs a person or a schedule started on
+// the commit aren't the merge's: the watch leaves them. Nor does it open one for a failure a fix is already under way
+// for: an open PR or a write task under way that names the failing test or the run. What it did is kept per commit, so
+// a restart re-runs nothing twice. A watch ends once every check on the commit has finished, no re-run is still to
+// show, and after `WATCH_MAX_MS` at most.
+import type { ProjectRef, WorkstreamId } from "../../shared/contracts.ts";
 import { failedTests, testLeaf } from "./flaky.ts";
 import { type CheckRun, jobOf, TRAIN_CONTEXT, workflowRun } from "./github.ts";
-import { batchNames, gatedName, workflows } from "./next.ts";
+import { batchNames, defaultBase, gatedName, workflows } from "./next.ts";
 import { NOT_THE_MERGES } from "./main_ci.ts";
 import type { Watch } from "./records.ts";
 import { type Fast, isRed, short } from "./rules.ts";
-import type { Train } from "./service.ts";
+import { TRAIN_BY, type Train, writersBranch } from "./service.ts";
 import { blame, repoVerifying } from "./verify.ts";
 
 /** A merged commit is watched at least this long, so checks that start late are seen. */
@@ -35,6 +37,10 @@ const MANUAL = "manual";
 const FIXING = "fixing";
 /** In "Merge, then verify", its failure didn't repeat on the re-run (verify.ts `confirm`): kept as run 0, and left. */
 const FLAKY = "flaky";
+/** On another open PR's branch, its writer was told of the failure: kept once per check and commit, as run 0. */
+const TOLD = "told";
+/** On a non-default branch with no open PR or no writer task: no order opened, kept once per check and commit, as run 0. */
+const SKIPPED = "skipped";
 /** A test name shorter than this names nothing reliably in a PR's or a task's words. */
 const NAME_MIN = 8;
 
@@ -68,6 +74,37 @@ export function fixOrderText(w: Watch, check: CheckRun, reran: boolean, onBatch:
   return (
     `Fix the check \`${check.name}\` on ${w.base}: it failed after the merge train merged ${w.prUrl} as ${short(w.sha)}${again}.${link} ` +
     `${why} Find why it fails on ${w.base} and make it pass again there.`
+  );
+}
+
+/** A check on a non-default branch that failed (again, when `reran`) and is ready to report to the base PR's writer. */
+type BasePrFailure = { check: CheckRun; reran: boolean };
+
+/**
+ * The message to the base PR's writer when a check fails on its branch after the train merged a stacked PR into it:
+ * names each red check and its run URL.
+ */
+export function basePrCheckText(w: Pick<Watch, "base" | "prUrl" | "sha">, basePrUrl: string, failed: BasePrFailure[]): string {
+  if (failed.length === 1) {
+    const { check, reran } = failed[0]!;
+    const again = reran ? ", and again when the train re-ran it once" : "";
+    const link = check.html_url ? ` Its run: ${check.html_url}` : "";
+    return (
+      `Check \`${check.name}\` failed on your PR ${basePrUrl} (branch ${w.base}) after the merge train merged ${w.prUrl} into it as ${short(w.sha)}${again}.${link} ` +
+      `Check why it failed on ${w.base} and push a fix there.`
+    );
+  }
+  const items = failed
+    .map(({ check, reran }) => {
+      const again = reran ? " (failed again after one re-run)" : "";
+      const link = check.html_url ? `: ${check.html_url}` : "";
+      return `- \`${check.name}\`${again}${link}`;
+    })
+    .join("\n");
+  return (
+    `Checks failed on your PR ${basePrUrl} (branch ${w.base}) after the merge train merged ${w.prUrl} into it as ${short(w.sha)}:\n` +
+    `${items}\n` +
+    `Check why they failed on ${w.base} and push a fix there.`
   );
 }
 
@@ -119,16 +156,28 @@ export async function watchFinished(t: Train, repo: string, base: string, merged
 }
 
 /**
- * Each pass: every watched commit's checks read, each new failure re-run once or given its fix order (`failedCheck`),
- * and the watch ended once they all finished and no re-run is still to show.
+ * Each pass: every watched commit's checks read, each new failure re-run once or given its fix order on the default
+ * branch (or told to the base PR's writer on another open PR's branch; `failedCheck`), and the watch ended once they
+ * all finished and no re-run is still to show.
  */
 export async function watchPass(t: Train, repo: string): Promise<void> {
-  for (const w of t.records.watches(repo)) {
+  const list = t.records.watches(repo);
+  if (list.length === 0) return;
+  let def: string;
+  try {
+    def = await defaultBase(t, repo);
+  } catch (error) {
+    const message = (error as Error).message;
+    t.warnHourly(["watch.default_branch", repo], message, `train: default branch of ${repo} not read for watch: ${message}`);
+    return;
+  }
+  for (const w of list) {
     const now = t.nowMs();
     if (now - w.sinceMs >= WATCH_MAX_MS) {
       t.records.endWatch(repo, w.sha);
       continue;
     }
+    const isDefault = w.base === def;
     const fast = await t.fast(repo, w.base);
     if (!fast) continue;
     const wf = await workflows(t, repo, w.base);
@@ -148,11 +197,102 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
     let waiting = false;
     // A merge that landed on a base other than the one the train checked is no tested tree: watched as one in "Merge,
     // then verify" is.
-    for (const [check, onBatch] of failedAfter(runs, fast, batch, w.untested || repoVerifying(t, repo, w.projectRef))) {
-      if (await failedCheck(t, w, check, onBatch, runs, events, reranNow)) waiting = true;
+    const failed = failedAfter(runs, fast, batch, w.untested || repoVerifying(t, repo, w.projectRef));
+    if (isDefault) {
+      for (const [check, onBatch] of failed) {
+        if (await failedCheck(t, w, check, onBatch, runs, events, reranNow, true)) waiting = true;
+      }
+    } else if (failed.length > 0) {
+      const seenAll = t.records.watchChecks(repo, w.sha);
+      const unhandled = failed.filter(([check]) => !nonDefaultSettled(seenAll, check));
+      if (unhandled.length > 0) {
+        const target = await basePrTarget(t, w);
+        if (target === "unread") {
+          waiting = true;
+        } else if (target === undefined || target.writer === undefined) {
+          const why = target === undefined ? "with no open PR" : `(${target.prUrl}, which has no writer task)`;
+          console.info(`train: check(s) failed on non-default branch ${w.base} (${repo}@${w.sha}) ${why}; no fix order`);
+          for (const [check] of unhandled) t.records.putWatchCheck(repo, w.sha, check.name, 0, SKIPPED, now);
+        } else {
+          const toTell: BasePrFailure[] = [];
+          for (const [check, onBatch] of failed) {
+            if (await failedCheck(t, w, check, onBatch, runs, events, reranNow, false, toTell)) waiting = true;
+          }
+          if (toTell.length > 0 && (await tellBasePrWriter(t, w, target.prUrl, target.writer, toTell, now))) waiting = true;
+        }
+      }
     }
     const done = runs.every((r) => r.status === "completed");
     if (done && !waiting && now - w.sinceMs >= WATCH_SETTLE_MS) t.records.endWatch(repo, w.sha);
+  }
+}
+
+/** Whether a check on a non-default branch has already been settled for `check`. */
+function nonDefaultSettled(seenAll: ReturnType<Train["records"]["watchChecks"]>, check: CheckRun): boolean {
+  const seen = seenAll.filter((s) => s.name === check.name);
+  return seen.some((s) => s.did === FIXING || s.did === FLAKY || s.did === TOLD || s.did === SKIPPED || (s.did === MANUAL && s.runId === check.id));
+}
+
+const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
+
+type WriterRef = { projectRef: ProjectRef; taskId: string };
+
+/**
+ * When `w.base` is another open PR's head in `w.repo`, that PR and the write task owning it (from its Change on the
+ * train, a live write task pointed at it, or a writer whose branch is `w.base`). `"unread"` when GitHub couldn't be
+ * read; undefined when no open PR has `w.base` as its head.
+ */
+async function basePrTarget(t: Train, w: Watch): Promise<{ prUrl: string; writer?: WriterRef } | "unread" | undefined> {
+  const repo = w.repo.toLowerCase();
+  let pulls;
+  try {
+    pulls = await t.github.pullsFor(repo, w.base, "open");
+  } catch (error) {
+    const message = (error as Error).message;
+    t.warnHourly(["watch.base_pr", repo, w.sha], message, `train: open PR for ${w.base} on ${repo} not read: ${message}`);
+    return "unread";
+  }
+  const pull = pulls.find((p) => p.head.ref === w.base && (p.head.repo?.full_name.toLowerCase() ?? repo) === repo);
+  if (!pull) return undefined;
+  const prUrl = `https://github.com/${repo}/pull/${pull.number}`;
+  const change = t.records.openFor(repo, pull.number) ?? t.records.latestFor(repo, pull.number);
+  const task = change?.taskId !== undefined ? t.host.task(change.taskId) : undefined;
+  if (change?.taskId !== undefined && task !== undefined && task.state !== "cancelled") {
+    return { prUrl, writer: { projectRef: change.projectRef, taskId: change.taskId } };
+  }
+  const projects = [w.projectRef, ...t.host.repoProjects(repo).filter((p) => !sameRef(p, w.projectRef))];
+  for (const p of projects) {
+    const live = t.host.tasksUnderWay?.(p).find((v) => v.pr === prUrl);
+    if (live) return { prUrl, writer: { projectRef: p, taskId: live.taskId } };
+  }
+  const writers = projects.flatMap((p) => t.host.writers(p).map(([taskId, branch]) => [p, taskId, branch] as const));
+  const exact = writers.find(([, , branch]) => branch === w.base);
+  if (exact) return { prUrl, writer: { projectRef: exact[0], taskId: exact[1] } };
+  const matched = writers.find(([, taskId, branch]) => writersBranch(taskId, branch, w.base));
+  if (matched) return { prUrl, writer: { projectRef: matched[0], taskId: matched[1] } };
+  return { prUrl };
+}
+
+/**
+ * Tells the base PR's writer once about the red check(s) on its branch, and records `TOLD` so no second message goes.
+ * True when messaging failed transiently and the watch must stay to try again next pass.
+ */
+async function tellBasePrWriter(t: Train, w: Watch, prUrl: string, writer: WriterRef, failed: BasePrFailure[], now: number): Promise<boolean> {
+  const names = failed.map((f) => f.check.name).join(", ");
+  try {
+    await t.host.messageTask(writer.projectRef, TRAIN_BY, writer.taskId, basePrCheckText(w, prUrl, failed));
+    console.info(`train: ${names} failed on ${w.base} (${w.repo}@${w.sha}); messaged ${writer.taskId} of ${prUrl}, no fix order`);
+    for (const { check } of failed) t.records.putWatchCheck(w.repo, w.sha, check.name, 0, TOLD, now);
+    return false;
+  } catch (error) {
+    const message = (error as Error).message;
+    if (t.host.task(writer.taskId)?.state === "cancelled") {
+      console.warn(`train: ${names} failed on ${w.base} (${w.repo}@${w.sha}); writer ${writer.taskId} of ${prUrl} was cancelled; no fix order`);
+      for (const { check } of failed) t.records.putWatchCheck(w.repo, w.sha, check.name, 0, SKIPPED, now);
+      return false;
+    }
+    t.warnHourly(["watch.base_pr_writer", w.repo, w.sha, writer.taskId], message, `train: writer ${writer.taskId} of ${prUrl} not messaged about ${names} on ${w.base}; tried again next pass: ${message}`);
+    return true;
   }
 }
 
@@ -180,19 +320,36 @@ function recovered(t: Train, w: Watch, runs: CheckRun[]): void {
  * its workflow run's failed jobs are re-run once (its own job, outside a workflow run), when that run is done (GitHub
  * re-runs none before, so a run re-run this pass, `reranNow`, waits for the next), each of its red checks recorded. True while the watch still has to see that re-run.
  */
-async function failedCheck(t: Train, w: Watch, check: CheckRun, onBatch: boolean, runs: CheckRun[], events: Events, reranNow: Set<number>): Promise<boolean> {
+async function failedCheck(
+  t: Train,
+  w: Watch,
+  check: CheckRun,
+  onBatch: boolean,
+  runs: CheckRun[],
+  events: Events,
+  reranNow: Set<number>,
+  isDefault: boolean,
+  toTell?: BasePrFailure[],
+): Promise<boolean> {
   const { repo, sha } = w;
   const name = check.name;
   const now = t.nowMs();
-  if (t.records.fixOrderAt(repo, name, sha) !== undefined) return false;
+  if (isDefault && t.records.fixOrderAt(repo, name, sha) !== undefined) return false;
   const seen = t.records.watchChecks(repo, sha).filter((s) => s.name === name);
-  if (seen.some((s) => s.did === FIXING || s.did === FLAKY)) return false;
+  if (seen.some((s) => s.did === FIXING || s.did === FLAKY || s.did === TOLD || s.did === SKIPPED)) return false;
+  const report = (reran: boolean): Promise<boolean> | boolean => {
+    if (!isDefault) {
+      toTell?.push({ check, reran });
+      return false;
+    }
+    return fixOrder(t, w, check, reran, onBatch);
+  };
   const mine = seen.find((s) => s.runId === check.id);
   if (mine) {
     if (mine.did !== RERAN) return false;
     if (now - mine.atMs < RERUN_SHOW_MS) return true;
-    console.warn(`train: ${name} re-run after the merge of ${repo}@${sha} never showed; opening its fix order`);
-    return fixOrder(t, w, check, true, onBatch);
+    console.warn(`train: ${name} re-run after the merge of ${repo}@${sha} never showed; ${isDefault ? "opening its fix order" : "telling the base PR's writer"}`);
+    return report(true);
   }
   const reran = seen.some((s) => s.did === RERAN);
   const run = workflowRun(check);
@@ -214,23 +371,25 @@ async function failedCheck(t: Train, w: Watch, check: CheckRun, onBatch: boolean
       return false;
     }
   }
-  const order = openFixOrder(t, repo, name);
-  if (order !== undefined) {
-    t.records.putFixOrder(repo, name, sha, order, now);
-    return false;
+  if (isDefault) {
+    const order = openFixOrder(t, repo, name);
+    if (order !== undefined) {
+      t.records.putFixOrder(repo, name, sha, order, now);
+      return false;
+    }
   }
-  if (reran) return fixOrder(t, w, check, true, onBatch);
+  if (reran) return report(true);
   // A check no Actions job reports: nothing re-runs it.
   const job = jobOf(check);
-  if (job === undefined) return fixOrder(t, w, check, false, onBatch);
+  if (job === undefined) return report(false);
   // Every failed job of its workflow run goes again at once, with the jobs that need them: a gate job that only reports a
   // shard's result never re-runs alone, red again with no test run again (W1096).
   try {
     if (run !== undefined) await t.github.rerunFailedJobs(repo, run);
     else await t.github.rerunJob(repo, job);
   } catch (error) {
-    console.warn(`train: ${name} failed after the merge of ${repo}@${sha} and GitHub refused its re-run; opening its fix order: ${(error as Error).message}`);
-    return fixOrder(t, w, check, false, onBatch);
+    console.warn(`train: ${name} failed after the merge of ${repo}@${sha} and GitHub refused its re-run; ${isDefault ? "opening its fix order" : "telling the base PR's writer"}: ${(error as Error).message}`);
+    return report(false);
   }
   const again = run === undefined ? [check] : runs.filter((r) => workflowRun(r) === run && isRed(r) && r.conclusion !== "cancelled");
   console.info(`train: ${name} failed after the merge of ${repo}@${sha}; re-ran ${run !== undefined ? `the failed jobs of workflow run ${run}` : `job ${job}`} once`);
@@ -253,7 +412,7 @@ export function rerunning(t: Train, repo: string, rawSha: string): string[] {
   const seen = t.records.watchChecks(repo, sha);
   const names: string[] = [];
   for (const { name, did } of seen) {
-    const settled = seen.some((s) => s.name === name && [RECOVERED, FIXING, FLAKY].includes(s.did)) || t.records.fixOrderAt(repo, name, sha) !== undefined;
+    const settled = seen.some((s) => s.name === name && [RECOVERED, FIXING, FLAKY, TOLD, SKIPPED].includes(s.did)) || t.records.fixOrderAt(repo, name, sha) !== undefined;
     if (did === RERAN && !settled && !names.includes(name)) names.push(name);
   }
   return names;

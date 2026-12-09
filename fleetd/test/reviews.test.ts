@@ -53,18 +53,36 @@ test("a fresh reviewer per patch; its clean verdict makes the Change ready, and 
 });
 
 test("blocking findings go back to the author, and the Change waits for a new head, which gets a new reviewer", async () => {
-  const { k, verdict, reviews } = lab();
+  const { k, reviews } = lab();
+  const report = async (taskId: string, sha: string, findings: unknown[], summary = "looks good") => {
+    const blocking = findings.filter((f) => (f as { severity?: string }).severity === "blocking").length;
+    const nonBlocking = findings.length - blocking;
+    k.db.conn
+      .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)")
+      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking, summary, findings }));
+    await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId, prHeadSha: sha, blocking, nonBlocking } });
+  };
   k.pr(8, "fleetd/T8-a", { "a.md": "a\n" });
   const change = await k.enqueue(8);
-  await verdict("T50", change.headSha, 2, "a.md:1 leaks the key");
+  // Single-company blocker with a failing-test repro + a non-blocking note: only the must-fix goes to the author.
+  await report("T50", change.headSha, [
+    {
+      severity: "blocking",
+      path: "a.md",
+      line: 1,
+      claim: "a.md:1 leaks the key",
+      repro: { command: "bun test a.test.ts", output: "expected masked key" },
+    },
+    { severity: "nonBlocking", path: "a.md", line: 1, claim: "nit: rename variable" },
+  ]);
   const held = k.change(8);
   expect(held.state).toBe("reviewing");
-  expect(held.lastError).toBe(`waiting for a new head: T50 found 2 blocking at ${change.headSha.slice(0, 12)}; sent to T8`);
+  expect(held.lastError).toBe(`waiting for a new head: review found 1 must-fix at ${change.headSha.slice(0, 12)}; sent to T8`);
   const [to, text] = k.host.sends.at(-1)!;
   expect(to).toBe("T8");
-  expect(text).toContain("review T50 at");
-  expect(text).toContain("found 2 blocking findings (1 non-blocking)");
   expect(text).toContain("a.md:1 leaks the key");
+  expect(text).not.toContain("nit: rename variable");
+  expect(text).not.toContain("non-blocking");
   expect((await reviews.again(held)).kind).toBe("blocked");
   // The author pushes a fix: a new patch, a new reviewer; the old one counts no more.
   k.pr(8, "fleetd/T8-a", { "b.md": "b\n" });
@@ -72,7 +90,7 @@ test("blocking findings go back to the author, and the Change waits for a new he
   expect(k.host.spawns.length).toBe(2);
   const moved = k.change(8);
   expect(moved.headSha).not.toBe(change.headSha);
-  await verdict("T51", moved.headSha, 0);
+  await report("T51", moved.headSha, []);
   await k.settle();
   expect(k.change(8).state).toBe("merged");
 });

@@ -119,6 +119,8 @@ export const fixtures = [
   // ...and with each bot in its own colour and body: the landing page's hero (W847).
   "showcase-hero",
   "showcase-simple",
+  // A PR reviewed as one verdict, for the PR page and the chat card (fixtures/reviews).
+  "reviews-council",
 ] as const;
 export type FixtureName = (typeof fixtures)[number];
 

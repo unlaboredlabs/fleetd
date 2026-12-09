@@ -84,7 +84,7 @@ export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
       ) : null}
       {list.data?.githubError !== undefined ? <GitHubBanner list={list.data} onRetry={() => void list.refetch()} /> : null}
       {selected !== undefined ? (
-        <PrDetail key={`${selected.repo}#${selected.number}`} repo={selected.repo} number={selected.number} row={row} nowMs={hubNow} tab={tab} onTab={onTab} onBack={back} githubSaid={list.data?.githubError !== undefined} />
+        <PrDetail key={`${selected.repo}#${selected.number}`} repo={selected.repo} number={selected.number} row={row} nowMs={hubNow} tab={tab} onTab={onTab} onBack={back} githubSaid={list.data?.githubError !== undefined} project={project} />
       ) : picked === "unknown" ? (
         <>
           <PrTop onBack={back} />

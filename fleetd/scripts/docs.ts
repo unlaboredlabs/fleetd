@@ -334,6 +334,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
       ["report", "Record a review's verdict."],
       ["wait_ci", "Wait for CI to finish, or a PR to merge, then carry on."],
       ["review_read", "Read the review findings on its PRs."],
+      ["review_choose", "Choose split or one more round when a PR's review stops at a limit."],
       ["change_enqueue", "Put a PR on the merge train."],
     ],
   ],
@@ -655,7 +656,7 @@ function switches(): string {
   for (const [[name, value], why] of SUBAGENTS_OFF_ENV_WHY) line([name], ` = \`${value}\``, why);
   for (const [name, why] of SUBAGENTS_ON_ENV_WHY) line([name], " removed", why);
   line([AUTO_MEMORY_OFF_ENV[0]], ` = \`${AUTO_MEMORY_OFF_ENV[1]}\`, and \`autoMemoryEnabled: false\``, AUTO_MEMORY_OFF_WHY);
-  line([HELPER_MODEL_ENV], ` = \`${MODEL}\`, or the default model a workspace chose before Settings › AI`, HELPER_MODEL_WHY);
+  line([HELPER_MODEL_ENV], ` = the session's own Claude model (\`${MODEL}\` by default)`, HELPER_MODEL_WHY);
   for (const [[name, value], why] of SESSION_ENV_WHY) line([name], ` = \`${value}\``, why);
   for (const [[name, value], why] of DEFAULT_ENV_WHY) line([name], ` = \`${value}\`${DEFAULT}`, why);
   line([...PROMPT_CACHE_TTL_VARS], DEFAULT, "How long the prompt cache lasts:");

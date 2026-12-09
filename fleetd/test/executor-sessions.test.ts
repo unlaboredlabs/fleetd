@@ -62,7 +62,7 @@ test("launch, send, a permission prompt and an interrupt go out as session calls
   const l = call.call as { op: "launch" } & SessionLaunch;
   const medium = profiles(hub).byName("medium")!;
   expect([l.op, l.profile, l.model, l.effort, l.fast]).toEqual(["launch", "medium", medium.model, medium.effort, undefined]);
-  expect(l.helperModel).toBe(profiles(hub).defaultProfile().model);
+  expect(l.helperModel).toBe(medium.model);
   expect([l.prompt, l.title, l.workspace, l.runtimeMode]).toEqual(["reply with the word OK", "reply with the word OK", { type: "root" }, "approval-required"]);
   expect([l.allowedTools, l.disallowedTools]).toEqual([["Bash(npm test:*)"], ["WebFetch"]]);
   reply(call, { kind: "launched", summary: summary(l.sessionId) });
@@ -126,5 +126,36 @@ test("a logged-out runner refuses a launch; an archived bot's lead takes no turn
   hub.db.conn.run("INSERT INTO leads (machine_id, project_id, thread_id, started_at, session_generation) VALUES ('devbox', 'p1', 'lead-1', 'x', 1)");
   hub.db.conn.run("INSERT INTO repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id) VALUES ('devbox', 'big', 'p1', 'devbox', 'p1')");
   await expect(send(hub, { machineId: "devbox", threadId: "lead-1" }, "hi", "req-5")).rejects.toThrow("This bot is archived: its directory is repo p1 of bot big on devbox.");
+});
+
+test("helperModel follows the session's own Claude model, never the hidden default profile row", async () => {
+  const { hub, reply, next } = await node();
+  // A migrated workspace whose hidden default profile row still holds another company's model.
+  hub.db.conn.run("UPDATE profiles SET model = 'gemini-4-neon' WHERE is_default = 1");
+  profiles(hub).create({ name: "sonnet-low", model: "claude-sonnet-5-5", effort: "low", default: false }, AT);
+
+  // A session on Sonnet gets Sonnet for background calls, not the hidden default row's Gemini.
+  const sonnetLaunch = launch(hub, "devbox", { projectId: "p1", prompt: "hi", profile: "sonnet-low", runtimeMode: "full-access", clientRequestId: "req-sonnet" });
+  const sonnetCall = await next();
+  const sonnet = sonnetCall.call as { op: "launch" } & SessionLaunch;
+  expect([sonnet.model, sonnet.helperModel]).toEqual(["claude-sonnet-5-5", "claude-sonnet-5-5"]);
+  reply(sonnetCall, { kind: "launched", summary: summary(sonnet.sessionId) });
+  await sonnetLaunch;
+
+  // An explicit model override updates helperModel to that Claude model too.
+  const overrideLaunch = launch(hub, "devbox", { projectId: "p1", prompt: "hi", profile: "sonnet-low", runtimeMode: "full-access", clientRequestId: "req-override" }, { model: ["claude-haiku-5-5", "low"] });
+  const overrideCall = await next();
+  const over = overrideCall.call as { op: "launch" } & SessionLaunch;
+  expect([over.model, over.helperModel]).toEqual(["claude-haiku-5-5", "claude-haiku-5-5"]);
+  reply(overrideCall, { kind: "launched", summary: summary(over.sessionId) });
+  await overrideLaunch;
+
+  // A non-Claude model never sets helperModel.
+  const geminiLaunch = launch(hub, "devbox", { projectId: "p1", prompt: "hi", profile: "sonnet-low", runtimeMode: "full-access", clientRequestId: "req-gemini" }, { model: ["gemini-4-neon", "high"] });
+  const geminiCall = await next();
+  const gem = geminiCall.call as { op: "launch" } & SessionLaunch;
+  expect([gem.model, gem.helperModel]).toEqual(["gemini-4-neon", undefined]);
+  reply(geminiCall, { kind: "launched", summary: summary(gem.sessionId) });
+  await geminiLaunch;
 });
 

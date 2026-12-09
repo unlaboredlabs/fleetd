@@ -2,6 +2,7 @@
 // merges now among them, and what a row says under its title. No React here, so the tests read it directly.
 import type { PrRow } from "../../../shared/contracts";
 import type { Moving } from "../train/model";
+import { councilOf } from "./councilWords";
 import { checksShort, isOpen, reviewsShort, stateLine, type StateLine, type Tone, waitsOn } from "./words";
 
 export type Item =
@@ -27,7 +28,9 @@ const whyOf = (row: PrRow): string | undefined => {
 /** Where an open PR stands, for its group: it needs a look (failed, held, or changes asked for), the train has it, or neither. */
 export const openGroup = (row: PrRow): "look" | "train" | "open" => {
   const meta = rowMeta(row);
-  if (waitsOn(row.queue) !== undefined || meta.state.tone === "failed" || meta.checks?.tone === "failed" || meta.review?.tone === "failed") return "look";
+  // A review stopped at a limit waits for a person's choice while the train holds it in review.
+  if (waitsOn(row.queue) !== undefined || meta.state.tone === "needs-you" || meta.review?.tone === "needs-you") return "look";
+  if (meta.state.tone === "failed" || meta.checks?.tone === "failed" || meta.review?.tone === "failed") return "look";
   return row.queue !== undefined ? "train" : "open";
 };
 
@@ -92,10 +95,11 @@ export const rowMeta = (row: PrRow): RowMeta => {
   const checksSaid = row.queue?.state === "ci_failed" || row.queue?.state === "ci";
   return {
     ref: `${row.repo.slice(row.repo.lastIndexOf("/") + 1)}#${row.number}`,
-    why: open ? whyOf(row) : undefined,
+    // A stopped review's hold repeats its why; the review word says it.
+    why: open && councilOf(row)?.verdict !== "needs-you" ? whyOf(row) : undefined,
     state: stateLine(row),
     checks: row.checks === undefined || checksSaid || !open ? undefined : checksShort(row.checks),
-    // On the train, its state word already says it passed review.
-    review: !open || (row.queue !== undefined && review?.tone === "done") ? undefined : review,
+    // On the train, its state word already says it passed review; one verdict says more ("1 follow-up"), so it stays.
+    review: !open || (row.queue !== undefined && review?.tone === "done" && councilOf(row) === undefined) ? undefined : review,
   };
 };

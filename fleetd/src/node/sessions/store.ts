@@ -70,7 +70,6 @@ export type SessionLocal = {
   unsent?: string[];
   profile?: string;
   fast?: boolean;
-  helperModel?: string;
   systemPrompt?: string;
   queuedPrompts?: PendingPermission[];
   /** The Monitors the agent armed, until it has been told each ended: `ended` once claude's watch of it is over (its

@@ -7243,13 +7243,124 @@ export type PrGetOutput = {
   truncated?: boolean;
 };
 
-export type KnownPrHeldFor = "person" | "hold" | "approval";
+export type KnownPrHeldFor = "person" | "hold" | "approval" | "review";
 /**
- * Who a ready PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges
- * and risk rules), its `hold` label to come off, or a person's approval its base requires. KnownPrHeldFor, or a value
- * from a newer hub.
+ * Who a PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges
+ * and risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice
+ * (`review_choose`). KnownPrHeldFor, or a value from a newer hub.
  */
 export type PrHeldFor = KnownPrHeldFor | (string & {});
+
+export type KnownPrCouncilVerdict = "approved" | "fixing" | "needs-you" | "reviewing";
+/** The council's overall verdict for a PR. KnownPrCouncilVerdict, or a value from a newer hub. */
+export type PrCouncilVerdict = KnownPrCouncilVerdict | (string & {});
+
+export type KnownPrCouncilLaneVerdict = "approved" | "blocked" | "reviewing";
+/** One reviewer lane's verdict on the current round. KnownPrCouncilLaneVerdict, or a value from a newer hub. */
+export type PrCouncilLaneVerdict = KnownPrCouncilLaneVerdict | (string & {});
+
+export type KnownPrCouncilBucket = "must" | "followup" | "note";
+/** What happens to a merged finding: must fix holds the PR, follow-up becomes a task, note folds. KnownPrCouncilBucket, or a value from a newer hub. */
+export type PrCouncilBucket = KnownPrCouncilBucket | (string & {});
+
+export type KnownPrCouncilFindingState = "open" | "fixed";
+/** Whether a must-fix finding is still open or fixed in a later round. KnownPrCouncilFindingState, or a value from a newer hub. */
+export type PrCouncilFindingState = KnownPrCouncilFindingState | (string & {});
+
+export type KnownPrCouncilLimit = "rounds" | "repeat" | "size";
+/** Which review limit stopped the PR for a choice. KnownPrCouncilLimit, or a value from a newer hub. */
+export type PrCouncilLimit = KnownPrCouncilLimit | (string & {});
+
+export type KnownReviewChoice = "split" | "round" | "merge";
+/** A choice on a PR whose review stopped at a limit (`review_choose`). KnownReviewChoice, or a value from a newer hub. */
+export type ReviewChoice = KnownReviewChoice | (string & {});
+
+/** One company's reviewer in the council (or the single reviewer on low-risk PRs). */
+export type PrCouncilLane = {
+  /** Company display name: "Claude", "Google Antigravity", "OpenAI". */
+  company: string;
+  /** Model short name: "Opus 5.5", "Gemini 4 Neon", "GPT-6.2 Sol". */
+  model: string;
+  verdict: PrCouncilLaneVerdict;
+};
+
+/** How a single-company finding was proven: a failing test or another company's model check. */
+export type PrCouncilProof = {
+  command?: string;
+  kind: "test" | "check";
+  test?: string;
+  url?: string;
+};
+
+/** One finding after the deterministic merge pass. */
+export type PrCouncilFinding = {
+  /** "Fixed", "Back after 2 fixes", or the follow-up task title. */
+  after?: string;
+  /** Formatted location ("src/tax/apply.ts:57"); absent when the finding named no path. */
+  at?: string;
+  bucket: PrCouncilBucket;
+  /** Which models found it, "Proven by a failing test", or "Outside the brief". */
+  by: string;
+  claim: string;
+  endLine?: number;
+  line?: number;
+  /** Full file path relative to the repo root, for filename:line + full path hover. */
+  path?: string;
+  proof?: PrCouncilProof;
+  /** For `must` findings: whether it is still open or fixed in a later round. */
+  state?: PrCouncilFindingState;
+  /** For `followup` findings: the task id once filed. */
+  taskId?: TaskId;
+};
+
+/** Lines changed at first review, now, and the max allowed after fix rounds. */
+export type PrCouncilSize = {
+  budget: number;
+  first: number;
+  now: number;
+};
+
+/** One choice button offered when a review stopped at a limit. */
+export type PrCouncilChoice = {
+  id: ReviewChoice;
+  label: string;
+  personOnly?: boolean;
+};
+
+/** Why the review stopped at a limit, and the choices available. */
+export type PrCouncilAsk = {
+  choices: PrCouncilChoice[];
+  limit: PrCouncilLimit;
+  why: string;
+};
+
+/** One unified review verdict for a PR, replacing the clipped review text walls. */
+export type PrCouncil = {
+  ask?: PrCouncilAsk;
+  findings: PrCouncilFinding[];
+  lanes: PrCouncilLane[];
+  /** The one line a person reads. */
+  line: string;
+  round: number;
+  rounds: number;
+  /** Short verdict for a chat card or PR list row. */
+  short: string;
+  size?: PrCouncilSize;
+  verdict: PrCouncilVerdict;
+};
+
+export type ReviewChooseInput = {
+  choice: ReviewChoice;
+  number: number;
+  repo: GitHubRepo;
+};
+
+export type ReviewChooseOutput = {
+  choice: ReviewChoice;
+  council: PrCouncil;
+  next?: string;
+  truncated?: boolean;
+};
 
 export type PrLinks = {
   checks: string;
@@ -7343,6 +7454,8 @@ export type PrRow = {
   branch?: string;
   /** Absent when GitHub wasn't reached. */
   checks?: ChecksSummary;
+  /** One unified council verdict for the PR; absent before fleetd reviews it. */
+  council?: PrCouncil;
   createdAt: Timestamp;
   mergedAt?: Timestamp;
   number: number;
@@ -12684,6 +12797,7 @@ export interface ToolMap {
   push_devices_list: { input: PushDevicesListInput; output: PushDevicesListOutput };
   push_relay_set: { input: PushRelaySetInput; output: PushRelaySetOutput };
   requests_list: { input: RequestsListInput; output: RequestsListOutput };
+  review_choose: { input: ReviewChooseInput; output: ReviewChooseOutput };
   sandbox_connect: { input: SandboxConnectInput; output: SandboxState };
   sandbox_disconnect: { input: SandboxDisconnectInput; output: SandboxState };
   sandbox_get: { input: SandboxGetInput; output: SandboxState };

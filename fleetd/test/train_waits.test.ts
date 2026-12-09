@@ -3,8 +3,10 @@
 // check red on main after a merge is re-run once, then gets one fix order; the train's waits on a Change survive a
 // restart; a removed project's PRs leave the train once; repeating warnings log at most hourly.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { type Train } from "../src/hub/train/service.ts";
-import { Kit, REPO } from "./train_kit.ts";
+import { git, Kit, PROJECT, REPO, WS } from "./train_kit.ts";
 
 let kits: Kit[] = [];
 afterEach(() => {
@@ -157,6 +159,142 @@ test("a check that fails on main and on its re-run opens one fix order, and is n
   expect(k.host.orders[0]![1]).toContain("and again when the train re-ran it once.");
   expect(k.gh.failedReruns).toEqual([40]);
   expect(k.train.mainCiNote(REPO)).toBe("`ios sessions` is red on main, fix in progress");
+});
+
+// --- Stacked PRs merged into another open PR's branch open no fix order; they tell that PR's writer instead ---
+
+/** Creates branch `branch` from `origin/${on}` with `files` committed and pushed, plus an open PR #`n` into `base`. */
+function stackedPr(k: Kit, n: number, branch: string, on: string, base: string, files: Record<string, string>): void {
+  git(k.clone, ["fetch", "-q", "origin"]);
+  git(k.clone, ["checkout", "-q", "-B", branch, `origin/${on}`]);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(k.clone, path, ".."), { recursive: true });
+    writeFileSync(join(k.clone, path), text);
+  }
+  git(k.clone, ["add", "-A"]);
+  git(k.clone, ["commit", "-q", "-m", `change ${branch}`]);
+  git(k.clone, ["push", "-q", "-f", "origin", `${branch}:${branch}`]);
+  k.gh.pulls.set(n, { repo: REPO, branch, base, title: `PR ${n}`, body: "", state: "open", merged: false, labels: [], draft: false, comments: [] });
+  k.host.tasks.set(`T${n}`, { taskId: `T${n}`, projectRef: PROJECT, workstreamId: WS, kind: "write", state: "done", prUrl: `https://github.com/${REPO}/pull/${n}` });
+}
+
+/** Pushes one more commit onto `branch` in origin (branching from `from` when it doesn't exist yet). */
+function pushTo(k: Kit, branch: string, files: Record<string, string>, from = branch): void {
+  git(k.clone, ["fetch", "-q", "origin"]);
+  git(k.clone, ["checkout", "-q", "-B", branch, `origin/${from}`]);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(k.clone, path, ".."), { recursive: true });
+    writeFileSync(join(k.clone, path), text);
+  }
+  git(k.clone, ["add", "-A"]);
+  git(k.clone, ["commit", "-q", "-m", `more on ${branch}`]);
+  git(k.clone, ["push", "-q", "origin", `${branch}:${branch}`]);
+}
+
+test("a red check after merging a stacked PR into another open PR's branch opens no order and messages that PR's writer once", async () => {
+  let failed = false;
+  const k = kitWithLateIos(40, () => [run(50, "ios sessions", failed ? "failure" : undefined)]);
+  k.pr(10, "fleetd/T10-base", { "base.txt": "base\n" }, { labels: ["hold"] });
+  stackedPr(k, 11, "fleetd/T11-sub", "fleetd/T10-base", "fleetd/T10-base", { "sub.txt": "sub\n" });
+  // #10 moves ahead of where #11 branched so #11 merges into #10's branch while #10 is still open.
+  pushTo(k, "fleetd/T10-base", { "base2.txt": "base2\n" });
+  await k.enqueue(10);
+  await k.enqueue(11);
+  expect(await step(k)).toBe(true);
+  expect(k.change(11).state).toBe("merged");
+  expect(k.gh.pulls.get(11)!.base).toBe("fleetd/T10-base");
+  expect(k.gh.pulls.get(10)!.state).toBe("open");
+
+  failed = true;
+  await step(k);
+  expect(k.gh.failedReruns).toEqual([40]);
+  expect(k.host.orders).toEqual([]);
+  expect(k.host.sends.filter(([id]) => id === "T10")).toEqual([]);
+
+  // Re-run fails too: no fix order opened, and #10's writer gets one message naming the check and its run.
+  for (let i = 0; i < 4; i++) await step(k);
+  expect(k.host.orders).toEqual([]);
+  const toBaseWriter = k.host.sends.filter(([id]) => id === "T10");
+  expect(toBaseWriter).toHaveLength(1);
+  expect(toBaseWriter[0]![1]).toContain("`ios sessions`");
+  expect(toBaseWriter[0]![1]).toContain(`https://github.com/${REPO}/actions/runs/40/job/`);
+  expect(toBaseWriter[0]![1]).toContain(`https://github.com/${REPO}/pull/10`);
+  expect(toBaseWriter[0]![1]).toContain(`https://github.com/${REPO}/pull/11`);
+  expect(k.gh.failedReruns).toEqual([40]);
+});
+
+test("an open fix order on main for the same check does not swallow a red check on another open PR's branch", async () => {
+  let failed = false;
+  const k = kitWithLateIos(43, () => [run(50, "ios sessions", failed ? "failure" : undefined)]);
+  // Main already has an open fix order for `ios sessions`.
+  const mainOrder = await k.host.openOrder(PROJECT, "Fix the check `ios sessions` on main", "train-fix:main");
+  k.train.records.putFixOrder(REPO, "ios sessions", "a".repeat(40), mainOrder, k.clock.now());
+  k.pr(12, "fleetd/T12-base", { "base.txt": "base\n" }, { labels: ["hold"] });
+  stackedPr(k, 13, "fleetd/T13-sub", "fleetd/T12-base", "fleetd/T12-base", { "sub.txt": "sub\n" });
+  pushTo(k, "fleetd/T12-base", { "base2.txt": "base2\n" });
+  await k.enqueue(12);
+  await k.enqueue(13);
+  expect(await step(k)).toBe(true);
+  expect(k.change(13).state).toBe("merged");
+
+  failed = true;
+  for (let i = 0; i < 5; i++) await step(k);
+  expect(k.host.orders).toHaveLength(1);
+  expect(k.train.records.fixOrderAt(REPO, "ios sessions", k.change(13).mergedSha!)).toBeUndefined();
+  const toBaseWriter = k.host.sends.filter(([id]) => id === "T12");
+  expect(toBaseWriter).toHaveLength(1);
+  expect(toBaseWriter[0]![1]).toContain("`ios sessions`");
+});
+
+test("multiple red checks on a base PR's branch (not yet on the train) coalesce into one message to its writer and open no order", async () => {
+  let failed = false;
+  const k = kit();
+  k.gh.required = ["unit"];
+  k.trainFile([]);
+  k.gh.runs = () => [
+    job(1, 1, "unit", "success"),
+    ...(failed
+      ? [
+          { ...run(60, "fleetd", "failure"), html_url: `https://github.com/${REPO}/actions/runs/41/job/60` },
+          { ...run(61, "fleetd build", "failure"), html_url: `https://github.com/${REPO}/actions/runs/41/job/61` },
+        ]
+      : []),
+  ];
+  k.pr(20, "fleetd/T20-base", { "base.txt": "base\n" }, { draft: true });
+  k.host.branches.set("T20", "fleetd/T20-base");
+  stackedPr(k, 21, "fleetd/T21-sub", "fleetd/T20-base", "fleetd/T20-base", { "sub.txt": "sub\n" });
+  pushTo(k, "fleetd/T20-base", { "base2.txt": "base2\n" });
+  await k.enqueue(21);
+  expect(await step(k)).toBe(true);
+  expect(k.change(21).state).toBe("merged");
+
+  failed = true;
+  await step(k);
+  expect(k.gh.failedReruns).toEqual([41]);
+  for (let i = 0; i < 4; i++) await step(k);
+  expect(k.host.orders).toEqual([]);
+  const toBaseWriter = k.host.sends.filter(([id]) => id === "T20");
+  expect(toBaseWriter).toHaveLength(1);
+  expect(toBaseWriter[0]![1]).toContain("`fleetd`");
+  expect(toBaseWriter[0]![1]).toContain("`fleetd build`");
+  expect(toBaseWriter[0]![1]).toContain(`https://github.com/${REPO}/actions/runs/41/job/`);
+});
+
+test("a red check on a non-default branch with no open PR opens no order, sends no message, and does not re-run", async () => {
+  let failed = false;
+  const k = kitWithLateIos(42, () => [run(50, "ios sessions", failed ? "failure" : undefined)]);
+  // Create a plain feature branch in origin with no open PR for it.
+  pushTo(k, "feature/staging", { "stage.txt": "stage\n" }, "main");
+  stackedPr(k, 31, "fleetd/T31-sub", "feature/staging", "feature/staging", { "sub.txt": "sub\n" });
+  await k.enqueue(31);
+  expect(await step(k)).toBe(true);
+  expect(k.change(31).state).toBe("merged");
+
+  failed = true;
+  for (let i = 0; i < 4; i++) await step(k);
+  expect(k.host.orders).toEqual([]);
+  expect(k.host.sends).toEqual([]);
+  expect(k.gh.failedReruns).toEqual([]);
 });
 
 // --- #1345: the train's waits survive a hub restart ---

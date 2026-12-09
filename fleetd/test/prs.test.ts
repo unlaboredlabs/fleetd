@@ -195,10 +195,20 @@ test("pr_get joins GitHub's detail, the reviewer's verdict and the queue, with s
   expect(out.body).toBe("Adds it. GH_TOKEN=[secret]");
   expect([out.baseBranch, out.headSha, out.additions, out.deletions, out.changedFiles]).toEqual(["main", SHA, 12, 3, 2]);
   expect(out.checks).toEqual([{ name: "ci", state: "passing", conclusion: "success", url: "https://ci/1" }]);
+  // People's GitHub reviews stay in `reviews`; clipped agent review texts are replaced by `pr.council`.
   expect(out.reviews.map((r: any) => [r.verdict, r.login ?? r.agent?.taskId, r.current])).toEqual([
     ["commented", "dana", true],
-    ["approved", "T2", true],
   ]);
+  expect(out.pr.council).toMatchObject({
+    verdict: "approved",
+    line: "Approved by Opus 5.5.",
+    short: "Approved",
+    round: 1,
+    rounds: 3,
+    lanes: [{ company: "Claude", model: "Opus 5.5", verdict: "approved" }],
+    findings: [],
+    size: { first: 15, now: 15, budget: 135 },
+  });
   expect(out.links).toEqual({ files: "https://github.com/acme/web/pull/7/files", checks: "https://github.com/acme/web/pull/7/checks", pr: "https://github.com/acme/web/pull/7" });
   const missing = await l.tools.call(l.hub, reader, "pr_get", { repo: "acme/web", number: 8 });
   expect("error" in missing && missing.error.kind === "tool" && missing.error.error.code).toBe("not_found");

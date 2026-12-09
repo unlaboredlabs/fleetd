@@ -1,7 +1,9 @@
 // What the train and the review gate take from other hub areas: tasks,
 // workstreams, the event log and wakes. One port, so the logic tests run on a fake and the hub provides it from its
 // services (`HubHost`, hub_host.ts).
-import type { Brief, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules } from "../../shared/contracts.ts";
+import type { AiCompany, AiModel, Brief, Effort, Merger, MergeMode, ProjectRef, ReviewLevel, RiskRules } from "../../shared/contracts.ts";
+import type { RunsOn } from "../../shared/ai_models.ts";
+import type { Lane } from "../reviews/panel_rules.ts";
 
 /** The parts of a Task the train and reviews read. */
 export type TaskView = {
@@ -18,6 +20,10 @@ export type TaskView = {
   resultTail?: string;
   /** The profile it runs on. */
   profile?: string;
+  /** Resolved model id it runs on (e.g. "claude-opus-5-5"). */
+  model?: string;
+  /** Resolved AI company ("claude" | "google" | "openai"). */
+  company?: AiCompany;
 };
 
 /** A write task under way (queued, running or idle) as the watch reads it: what it was asked, its title and prompt,
@@ -36,9 +42,20 @@ export type WorkstreamView = {
 
 export type EventView = { seq: number; eventType: string; data: unknown };
 
-/** A review task as Tasks.spawn takes it (kind "review"), from the caller `by` in `projectRef`. */
-/** A review task as Tasks.spawn takes it; `profile`, a review panel's second opinion's, else the default. */
-export type ReviewSpawn = { projectRef: ProjectRef; by: string; workstreamId: string; title: string; prompt: string; pr: string; profile?: string };
+/** A review task as Tasks.spawn takes it; `profile` or `model`+`reasoning` pins the lane's model, else the strongest connected. */
+export type ReviewSpawn = {
+  projectRef: ProjectRef;
+  by: string;
+  workstreamId: string;
+  title: string;
+  prompt: string;
+  pr: string;
+  profile?: string;
+  model?: string;
+  reasoning?: Effort;
+  company?: AiCompany;
+  lane?: Lane;
+};
 
 /** A write task as Tasks.spawn takes it, pointed at the PR `pr` its prompt hands it, past that PR's own Change. */
 export type WriterSpawn = ReviewSpawn & { notDuplicateOf: string[]; notDuplicateWhy: string };
@@ -103,12 +120,20 @@ export interface TrainHost {
   whoMerges?(projectRef: ProjectRef): { merges: Merger; rules: RiskRules };
   /** How the train merges the project's PRs (verify.ts, lanes.ts): absent, test, then merge. */
   mergeMode?(projectRef: ProjectRef): MergeMode;
-  /** How deeply its PRs are reviewed (D839); absent: standard. */
+  /** How deeply its PRs are reviewed (deprecated: council runs by risk only). */
   reviewLevel?(projectRef: ProjectRef): ReviewLevel;
-  /** The profile its panel's second opinion runs on (its model's), and its line; absent: none. */
+  /** Legacy second opinion lookup (deprecated: council picks one per connected company). */
   secondOpinion?(projectRef: ProjectRef): { profile?: string; line: string };
-  /** The profile the bot's Agents pick runs on, which reviewers run on. */
+  /** The profile the bot's Agents pick runs on. */
   defaultProfile?(r: ProjectRef): string | undefined;
+  /** The models the workspace offers (filtered to accounts usable for `workstreamId` when given). */
+  offeredModels?(r?: ProjectRef, workstreamId?: string): AiModel[];
+  /** Profile name for a resolved model + reasoning run (`projects/picks.ts` `profileFor`). */
+  profileFor?(on: RunsOn): string;
+  /** Custom instructions (global + bot) for checking council steering lines. */
+  instructions?(projectRef: ProjectRef): string[];
+  /** The workstream brief's goal text (passed to reviewers without the PR description). */
+  workstreamGoal?(workstreamId: string): string | undefined;
   /** LeadWakes.trigger(ref, { kind: "train", line }). */
   wakeLead(projectRef: ProjectRef, line: string): Promise<void>;
   /** One author=system line in the project's chat (Chat.systemLine); never throws. Absent: the chat gets none. */

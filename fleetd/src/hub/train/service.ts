@@ -701,6 +701,7 @@ export class Train {
       return;
     }
     const reviewing = this.update(stacked.changeId, [stacked.state], (c) => {
+      if (heldFor(c) === "review") return { ...c, headSha, patchId, state: "reviewing" };
       const { lastError: _, ...rest } = c;
       return { ...rest, headSha, patchId, state: "reviewing" };
     });
@@ -1844,7 +1845,7 @@ export class Train {
       } else if (change.state === "reviewing") {
         const v = await this.gate.again(change);
         if (v.kind === "ready") this.setReady(change, v.reviews);
-        else {
+        else if (heldFor(change) !== "review") {
           await this.stillBlocked(change, v.kind === "blocked");
           if (v.kind === "blocked") await back.stillBack(this, change);
           if (inLine) await this.unstartedChecks(change, pull.base.ref);
