@@ -9,7 +9,7 @@ import type { WorkStep } from "../../../shared/contracts";
 import { actionLabel } from "../../../shared/steps";
 import { useAgentWork, useData, useDataLayer } from "../../src/data/react";
 import { selectLiveAgent, selectLiveAgents } from "../../src/data/selectors";
-import { Button, cx, Markdown, profileLine, ROLE_WORD, Text, toast, Truncate, VirtualList } from "../../ui";
+import { Button, cx, Markdown, ROLE_WORD, Text, toast, Truncate, VirtualList } from "../../ui";
 import { roleWords } from "../chat/told";
 import { ToldPanel } from "../chat/ToldPanel";
 import { SteadyActivityLine } from "../live/parts";
@@ -24,7 +24,7 @@ import { navigate } from "../shell/navigation";
 import { panelRoute } from "../shell/routes";
 import { agentState, nowLine, STATE_WORD, workPlace } from "./model";
 import { StepRow } from "./StepRow";
-import { RolePill, StateDot, WorkPlaceTag } from "./parts";
+import { ProfilePill, StateDot, WorkPlaceTag } from "./parts";
 import s from "./agents.module.css";
 
 type FeedItem =
@@ -119,7 +119,7 @@ export function AgentWork({ id }: { id: string }) {
           <Text size="xs" tone={STATE_TONE[agentState(row.status)]} strong={row.status === "waiting"}>
             {STATE_WORD[row.status]}
           </Text>
-          <RolePill role={row.role} />
+          <ProfilePill role={row.role} profile={row.profile} />
           <span className={s.order}>
             {order === undefined ? null : (
               <Truncate size="xs" tone="quiet">
@@ -147,11 +147,6 @@ export function AgentWork({ id }: { id: string }) {
               What it was told
             </Button>
           ) : null}
-          {row.profile === undefined ? null : (
-            <Text size="xs" tone="quiet">
-              {profileLine(row.profile)}
-            </Text>
-          )}
         </span>
         <div className={cx(s.now, row.status === "waiting" && s.nowWaiting)}>
           <Text size="xs" tone="faint">

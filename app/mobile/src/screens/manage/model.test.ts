@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ProfilesListOutput, ProjectSettings, ProjectSummary } from "../../desktop";
-import { deleteConfirmed, deleteWords, profileLines, profilesValue } from "./model";
+import type { AgentRow, ProfilesListOutput, ProjectSettings, ProjectSummary } from "../../desktop";
+import { agentLines, deleteConfirmed, deleteWords, profileLines, profilesValue } from "./model";
 
 type Profile = ProfilesListOutput["profiles"][number];
 
@@ -68,5 +68,26 @@ describe("profileLines", () => {
     expect(profileLines(older)).toEqual(lines);
     expect(JSON.stringify(profileLines(now))).not.toContain("undefined");
     expect(profilesValue(now)).toBe("high, medium");
+  });
+});
+
+describe("Agents", () => {
+  const row = (laneId: string, role: AgentRow["role"], profile?: string): AgentRow => ({
+    laneId,
+    role,
+    title: `${laneId} work`,
+    status: "working",
+    projectRef: { machineId: "devbox", projectId: "shop" },
+    projectTitle: "storefront",
+    ...(profile === undefined ? {} : { profile }),
+  });
+
+  it("says the profile each agent runs on, never its kind", () => {
+    const lines = agentLines([row("T1", "implementer", "opus"), row("lead:devbox/shop", "lead", "high"), row("T2", "reviewer")]);
+    expect(lines.map((l) => [l.title, l.profile])).toEqual([
+      ["Lead", "high"],
+      ["T1 work", "opus"],
+      ["T2 work", ""],
+    ]);
   });
 });

@@ -21,8 +21,6 @@ export const subtitle = (p: ProjectSummary, machine: string): string => {
   return repos > 1 ? `${String(repos)} repos on ${machine}` : `Bot on ${machine}`;
 };
 
-const ROLE: Record<AgentRow["role"], string> = { lead: "Lead", implementer: "Writer", reader: "Reader", reviewer: "Reviewer", verifier: "Verifier", qa: "QA" };
-
 const STATUS: Record<AgentRow["status"], string> = {
   queued: "Queued",
   starting: "Starting",
@@ -45,7 +43,8 @@ export interface AgentLine {
   /** Its task, which its page opens by once it ended. */
   readonly taskId?: string | undefined;
   readonly title: string;
-  readonly role: string;
+  /** The profile it runs on, as Settings names it; "" from a hub too old to send it. */
+  readonly profile: string;
   readonly status: string;
   readonly tone: Tone;
 }
@@ -61,7 +60,7 @@ export const agentLines = (agents: readonly AgentRow[]): AgentLine[] =>
       id: a.laneId,
       taskId: a.taskId,
       title: a.role === "lead" ? "Lead" : a.title,
-      role: a.role === "lead" ? (a.profile ?? "") : [ROLE[a.role], a.profile].filter((x) => x !== undefined && x !== "").join(" · "),
+      profile: a.profile ?? "",
       status: a.statusReason !== undefined && a.status !== "working" ? `${STATUS[a.status]}: ${a.statusReason}` : STATUS[a.status],
       tone: statusTone(a.status),
     }));

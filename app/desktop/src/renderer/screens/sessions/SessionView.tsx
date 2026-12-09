@@ -16,7 +16,7 @@ import { Button, EmptyState, StateGlyph, Text, Tooltip, Truncate, cx, toast } fr
 import { clockFormat } from "../../../shared/clock";
 import { useData, useDataLayer } from "../../src/data/react";
 import { display } from "../../../shared/shortcuts";
-import { RolePill } from "../agents/parts";
+import { ProfilePill } from "../agents/parts";
 import { useCommands } from "../palette";
 import { useNow } from "../live/clock";
 import { MiddleCut } from "../live/parts";
@@ -136,7 +136,7 @@ function Head({ session: x, windowed, back, controls }: { session: BrowserSessio
         {x.agent.title}
       </Truncate>
     ) : (
-      <RolePill role={x.agent.role} />
+      <ProfilePill role={x.agent.role} profile={x.agent.profile} />
     );
   return (
     <div className={s.head}>

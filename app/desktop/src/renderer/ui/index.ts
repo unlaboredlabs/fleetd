@@ -59,7 +59,7 @@ export { Dot, StatusChip, RoleTag, roleTint, type StatusTone } from "./primitive
 export { Avatar, type AvatarProps } from "./primitives/Avatar";
 export { Bot } from "./primitives/Bot";
 export { ROLE_WORD, type AgentRole } from "./primitives/roles";
-export { profileLine, profileWord } from "./primitives/profiles";
+export { profileWord } from "./primitives/profiles";
 
 export { Code, InlineCode, renderTokens, type CodeProps } from "./markdown/Code";
 export { resolveLang, langForPath, highlight, type CodeLang, type Tokens } from "./markdown/highlighter";

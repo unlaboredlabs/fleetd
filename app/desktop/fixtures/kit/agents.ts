@@ -133,7 +133,8 @@ export const syncAgentsList = (f: Fixture): void => {
   for (const p of arr(f.snapshot["projects"]).filter(isObject)) {
     const ref = { machineId: asText(p["machineId"]), projectId: asText(p["projectId"]) };
     const working = chats.get(keyOf(ref))?.["leadWorking"] === true;
-    agents.push({ laneId: `lead:${keyOf(ref)}`, role: "lead", title: "Lead", status: working ? "working" : "idle", projectRef: ref, projectTitle: titles.get(keyOf(ref)) ?? "" });
+    // A lead runs on the profile leads start on: the default, high, in every fixture, as the hub sends it.
+    agents.push({ laneId: `lead:${keyOf(ref)}`, role: "lead", title: "Lead", status: working ? "working" : "idle", profile: "high", projectRef: ref, projectTitle: titles.get(keyOf(ref)) ?? "" });
   }
   for (const card of arr(obj(board)["orders"]).filter(isObject)) {
     for (const lane of arr(card["lanes"]).filter(isObject)) {

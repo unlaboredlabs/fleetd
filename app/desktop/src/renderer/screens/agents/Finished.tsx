@@ -22,7 +22,7 @@ import { MiddleCut } from "../live/parts";
 import { FEATURE } from "../sessions/hub";
 import { navigate } from "../shell/navigation";
 import { panelRoute, type PrKey, type ProjectKey } from "../shell/routes";
-import { RolePill } from "./parts";
+import { ProfilePill } from "./parts";
 import { StepRow } from "./StepRow";
 import s from "./agents.module.css";
 import f from "./finished.module.css";
@@ -110,7 +110,7 @@ function Record({ project, task }: { project: ProjectKey; task: Task }) {
               {`ran ${ran}`}
             </Text>
           )}
-          <RolePill role={ROLE[task.kind]} />
+          <ProfilePill role={ROLE[task.kind]} profile={task.profile} />
           <span className={s.order}>
             {order === undefined ? null : (
               <Truncate size="xs" tone="quiet">

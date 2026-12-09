@@ -38,6 +38,8 @@ export type Lookups = {
   live(r: ThreadRef): Pick<LiveLane, "activity" | "tokens" | "spark"> | undefined;
   /** The profile the project's lead session started on: the default for one started before fleetd kept it. */
   leadProfile(r: ProjectRef): string | undefined;
+  /** The workspace's default profile's name: what a task with no profile of its own shows it runs on. */
+  defaultProfile?(): string | undefined;
   /** The hosted provider a task's slot runs in (hub/slots), when not its machine's own. */
   hosted?(taskId: string): string | undefined;
 };
@@ -164,6 +166,7 @@ export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): Age
   const hosted = look.hosted?.(task.taskId);
   const m = model(thread?.model);
   const e = effortOf(thread?.effort);
+  const profile = task.profile ?? look.defaultProfile?.();
   return {
     laneId: task.taskId,
     role: laneRole,
@@ -172,7 +175,7 @@ export function taskLane(task: Task, prs: [Change, PrRef][], look: Lookups): Age
     title: text(laneTitle(task, laneRole, pr?.number, prUrl), 200),
     ...(m !== undefined ? { model: m } : {}),
     ...(e !== undefined ? { effort: e } : {}),
-    profile: task.profile,
+    ...(profile !== undefined ? { profile } : {}),
     status,
     ...(reason !== undefined ? { statusReason: text(reason, 200) } : {}),
     ...(hosted !== undefined && isProvider(hosted) ? { sandbox: NAMES[hosted] } : {}),

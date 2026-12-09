@@ -42,7 +42,7 @@ export type SessionAgent = BrowserSession["agent"];
 /** The agent that opened it: its task's, or the project's lead; a finished one the list no longer has, unnamed. */
 export const agentOf = (agents: readonly LiveAgent[] | undefined, row: Pick<HubSession, "taskId" | "threadId" | "projectRef">): SessionAgent => {
   const found = agents?.find((a) => (row.taskId === undefined ? a.row.threadRef?.threadId === row.threadId : a.row.taskId === row.taskId));
-  if (found !== undefined) return { laneId: found.row.laneId, title: found.row.title, role: found.row.role };
+  if (found !== undefined) return { laneId: found.row.laneId, title: found.row.title, role: found.row.role, profile: found.row.profile };
   if (row.taskId === undefined) return { laneId: `lead:${row.projectRef.machineId}/${row.projectRef.projectId}`, title: "Lead", role: "lead" };
   return { laneId: row.taskId, title: "Its agent" };
 };
