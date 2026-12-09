@@ -592,7 +592,9 @@ export function register(tools: Registry): void {
     const r = { machineId: input.machineId, projectId: input.projectId };
     if (!store(hub).projectGet(r)) throw unknownProject(r);
     const repo = repoNamed(hub, r, input.repo);
-    return { settings: await settingsOf(hub, r, repo) };
+    const settings = await settingsOf(hub, r, repo);
+    // A key that reads the bot but can't change it (a read-only key) sees its settings with their controls off.
+    return allows(caller, "operate", input.machineId) ? { settings } : { settings, readOnly: true };
   });
 
   tools.add("project_settings_set", async (hub, caller, input) => {

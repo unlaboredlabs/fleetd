@@ -4,6 +4,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
+import type { ProfilesListOutput } from "../src/shared/contracts.ts";
 import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { prompts } from "../src/hub/prompts/store.ts";
@@ -72,4 +73,24 @@ test("a bot's lead gets the bot's own text when it has one, else the workspace's
   // Neither written: the lead keeps to the default.
   await k.ok(own, "profiles_guide_set", { guide: "" });
   expect(lead()).toContain("Which profile for what: not written down, so keep to the default unless the person names another.");
+});
+
+test("apps from before it still read a note on each profile, always empty, and the one they send is ignored", async () => {
+  const k = kit();
+  k.hub.db.conn.run("INSERT INTO people (person_id, name, role, created_ms) VALUES ('p-own', 'Own', 'owner', 0)");
+  const own = key("admin", { human: true, person: { personId: "p-own", name: "Own" } });
+  const made = await k.ok(own, "profile_create", { name: "quick", model: "claude-haiku-5-5", effort: "low", note: "Small fixes." });
+  expect(made.profile.note).toBe("");
+  const listed = await k.ok<ProfilesListOutput>(key("read"), "profiles_list", {});
+  expect(listed.profiles.map((p) => p.note)).toEqual(["", "", ""]);
+  const id = made.profile.id;
+  expect((await k.ok(own, "profile_update", { id, note: "Typos." })).profile.note).toBe("");
+});
+
+test("a key that reads a bot but can't change it is told so with its settings", async () => {
+  const k = kit();
+  const r = { machineId: "devbox", projectId: "app" };
+  project(k.hub, r);
+  expect((await k.ok(key("read"), "project_settings_get", r)).readOnly).toBe(true);
+  expect((await k.ok(key("operate"), "project_settings_get", r)).readOnly).toBeUndefined();
 });

@@ -1,7 +1,8 @@
 // Which profile for what: one free text on which task profile to use for what, which each bot's lead reads to pick a
 // profile. The workspace's, on top of Settings › Providers (profiles_list's guide, profiles_guide_set: an owner's or
 // admin's), and a bot's own on its Agents page (project_settings_set profileGuide), which its lead reads instead; empty,
-// the bot follows the workspace's, which shows greyed in its box.
+// the bot follows the workspace's, which shows greyed in its box. A key that can't change the bot (project_settings_get's
+// readOnly) reads it with nothing to type into.
 import { useState } from "react";
 import type { ProjectRef } from "../../../shared/contracts";
 import { Button, Text, Textarea } from "../../ui";
@@ -121,12 +122,14 @@ export function BotGuide({ projectRef }: { projectRef: ProjectRef }) {
   const read = useToolQuery("project_settings_get", { machineId: projectRef.machineId, projectId: projectRef.projectId }, { enabled: live });
   const workspace = useToolQuery("profiles_list", noInput, { enabled: live }).data?.guide ?? "";
   const settings = read.data?.settings;
+  // A key the hub lets read this bot but not change it gets the text with nothing to type into.
+  const readOnly = read.data?.readOnly === true;
   return (
     <SettingsSection
       title={GUIDE_TITLE}
       reveal="agents.profile-guide"
       data={{ "data-guide": "bot" }}
-      hint="Its lead reads this instead of the workspace's text on Providers. Leave it empty to follow the workspace's, shown greyed."
+      hint={`Its lead reads this instead of the workspace's text on Providers. Leave it empty to follow the workspace's, shown greyed.${readOnly ? " This app's key can't change this bot's settings." : ""}`}
       bare
     >
       {read.error ? (
@@ -135,7 +138,7 @@ export function BotGuide({ projectRef }: { projectRef: ProjectRef }) {
         <GuideBox
           label={`${GUIDE_TITLE} for this bot`}
           saved={settings.profileGuide ?? ""}
-          readOnly={false}
+          readOnly={readOnly}
           placeholder={workspace === "" ? "e.g. medium: anything in docs/." : workspace}
           save={(profileGuide) =>
             call("project_settings_set", { ...projectRef, profileGuide }).then((out) => {
