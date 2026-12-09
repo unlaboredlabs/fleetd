@@ -4,6 +4,8 @@ import { registerRootComponent } from 'expo';
 
 // First: Android starts the app headless for a notification and runs the task this defines (notifications.ts).
 import { setUpNotifications } from './src/notifications';
+// Before the first screen: the app's Light or Dark, where the person chose one in Settings.
+import './src/appearance';
 import App from './App';
 
 setUpNotifications();

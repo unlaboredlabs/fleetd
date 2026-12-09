@@ -101,6 +101,7 @@ export type {
   VaultImportCard as WireVaultImportCard,
   VaultItemSummary as WireVaultItemSummary,
   VaultStatusOutput,
+  PushNotify,
 } from "../../desktop/src/shared/contracts";
 export {
   ACCOUNTS_ACCEPT_PATH,
