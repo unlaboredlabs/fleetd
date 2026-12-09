@@ -185,11 +185,8 @@
   white-space: nowrap;
 }
 
-/* The moves to the workspace's key: a line each, its bot and when at the end. */
+/* The moves to the workspace's key: a row each, set as the tables' rows are, its bot and when at the end. */
 .fallbacks {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -198,8 +195,12 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-4);
   min-width: 0;
+  padding: var(--space-3) var(--space-4);
+}
+.fallback + .fallback {
+  border-top: 1px solid var(--hairline);
 }
 .fallbackWhen {
   flex: none;
