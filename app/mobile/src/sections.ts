@@ -10,7 +10,9 @@
 // waits for the hub's own list, is made again on top of that and then sent, since the list sent replaces the hub's and
 // the copy may lack a section made on another device. Only if the hub can't be reached does it wait as one made
 // offline. Which sections are folded is this phone's alone (prefs.ts folded). The list's lines and each change to the
-// sections are pure, so they are unit-tested.
+// sections are pure, so they are unit-tested. A hidden bot (W1358) is in Hidden, one of the person's sections like the
+// others (so it goes with them to each of their devices) that is drawn last, under its own label, folded until they
+// open it; it has no rename, no move and no remove, and goes with its last bot. A chat's hold menu hides or unhides it.
 import type { ChatSection, HubError, ToolInput } from "./desktop";
 import type { Typed } from "./hub/client";
 import type { ChatRow } from "./lists";
@@ -22,6 +24,25 @@ export interface Section {
   readonly name: string;
   readonly chats: readonly Key[];
 }
+
+/** Where the person's hidden bots are (W1358): one of their sections, kept on the hub with the others, drawn last. The
+ * desktop's sidebar has the same (sections.ts HIDDEN). */
+export const HIDDEN: Section = { id: "~hidden", name: "Hidden", chats: [] };
+
+/** What `folded` (prefs.ts) holds for Hidden: that it was opened, since it is folded until then. */
+export const HIDDEN_OPEN = "~hidden:open";
+
+/** Whether the section is folded, from the ids folded on this phone (`folded`). Hidden is, until opened. */
+export const isFolded = (folded: readonly string[], id: string): boolean => (id === HIDDEN.id ? !folded.includes(HIDDEN_OPEN) : folded.includes(id));
+
+/** What a label's tap keeps in `folded` (prefs.ts fold): the section's id folded (on) or not, or Hidden's opened. */
+export const foldOf = (id: string, fold: boolean): { readonly id: string; readonly on: boolean } => (id === HIDDEN.id ? { id: HIDDEN_OPEN, on: !fold } : { id, on: fold });
+
+/** The person's sections with Hidden last, where it is drawn, whatever another device sent. */
+export const hiddenLast = (sections: readonly Section[]): readonly Section[] => {
+  const hidden = sections.find((s) => s.id === HIDDEN.id);
+  return hidden === undefined || sections.at(-1) === hidden ? sections : [...sections.filter((s) => s !== hidden), hidden];
+};
 
 /** The hub's limits (chat_sections_set), checked here first so what it would refuse never leaves the prompt. */
 export const SECTION_NAME_MAX = 40;
@@ -42,6 +63,13 @@ export const moveChat = (sections: readonly Section[], key: Key, to: string | nu
   if ((sectionOf(sections, key)?.id ?? null) === to || (to !== null && !sections.some((s) => s.id === to))) return sections;
   return kept(without(sections, key).map((s) => (s.id === to ? { ...s, chats: [...s.chats, key] } : s)));
 };
+
+/** `key` into Hidden, which is made with its first. */
+export const hideChat = (sections: readonly Section[], key: Key): readonly Section[] =>
+  sections.some((s) => s.id === HIDDEN.id) ? moveChat(sections, key, HIDDEN.id) : addSection(sections, HIDDEN.id, HIDDEN.name, key);
+
+/** Whether `key` is hidden. */
+export const isHidden = (sections: readonly Section[], key: Key): boolean => sectionOf(sections, key)?.id === HIDDEN.id;
 
 /** A new section, last, with `key` as its first chat. */
 export const addSection = (sections: readonly Section[], id: string, name: string, key: Key): readonly Section[] => kept([...without(sections, key), { id, name: name.trim(), chats: [key] }]);
@@ -77,7 +105,7 @@ export const nameProblem = (sections: readonly Section[], name: string, except?:
   const length = Array.from(trimmed).length;
   if (length === 0) return "A section needs a name.";
   if (length > SECTION_NAME_MAX) return `A section's name is at most ${String(SECTION_NAME_MAX)} characters: this one has ${String(length)}.`;
-  if (sections.some((s) => s.id !== except && s.name === trimmed)) return `You already have a section named “${trimmed}”.`;
+  if (sections.some((s) => s.id !== except && s.id !== HIDDEN.id && s.name === trimmed)) return `You already have a section named “${trimmed}”.`;
   return undefined;
 };
 
@@ -86,7 +114,8 @@ export type SectionLine =
   /** A section's label. `count`: its chats on show; `dot`: one of them needs you or has something unread. */
   | { readonly t: "section"; readonly section: Section; readonly folded: boolean; readonly count: number; readonly dot: boolean };
 
-const asksForYou = (r: ChatRow): boolean => r.want !== undefined || r.approvals > 0 || (r.unread > 0 && !r.muted) || r.markedUnread;
+const needsYou = (r: ChatRow): boolean => r.want !== undefined || r.approvals > 0;
+const asksForYou = (r: ChatRow): boolean => needsYou(r) || (r.unread > 0 && !r.muted) || r.markedUnread;
 
 /**
  * The label over the chats in none of the person's sections, once one of theirs shows: Bots, first, folding like any
@@ -95,14 +124,15 @@ const asksForYou = (r: ChatRow): boolean => r.want !== undefined || r.approvals 
  */
 export const BOTS: Section = { id: "~bots", name: "Bots", chats: [] };
 
-/** Whether a label is one of the person's own sections, not the Bots over the chats in none. */
-export const ownSection = (section: Section): boolean => section.id !== BOTS.id;
+/** Whether a label is one of the person's own sections, not the Bots over the chats in none, nor Hidden. */
+export const ownSection = (section: Section): boolean => section.id !== BOTS.id && section.id !== HIDDEN.id;
 
 /**
  * The list under the pins: the chats in no section on top, then each section in the person's order under its label,
  * its chats in the list's own order (`rows`': what waits for you, then what spoke last). A section with no chat on show
- * (all pinned or archived) has no label; a folded one (`folded`: ids) is its label alone. Once a label shows, the chats
- * in none have theirs too, Bots (BOTS); with none, the list is the chats alone.
+ * (all pinned or archived) has no label; a folded one (`folded`: ids, isFolded) is its label alone. Once a label of
+ * the person's own shows, the chats in none have theirs too, Bots (BOTS); with none, the list is the chats alone.
+ * Hidden comes last, and its dot is only for a bot that needs the person: a new message in a hidden bot stays quiet.
  */
 export const sectionLines = (rows: readonly ChatRow[], sections: readonly Section[], folded: readonly string[]): readonly SectionLine[] => {
   const place = new Map<Key, string>();
@@ -110,23 +140,28 @@ export const sectionLines = (rows: readonly ChatRow[], sections: readonly Sectio
   const lines: SectionLine[] = [];
   const group = (section: Section, inside: readonly ChatRow[]) => {
     if (inside.length === 0) return;
-    const isFolded = folded.includes(section.id);
-    lines.push({ t: "section", section, folded: isFolded, count: inside.length, dot: inside.some(asksForYou) });
-    if (!isFolded) for (const row of inside) lines.push({ t: "chat", row });
+    const shut = isFolded(folded, section.id);
+    const dot = inside.some(section.id === HIDDEN.id ? needsYou : asksForYou);
+    lines.push({ t: "section", section, folded: shut, count: inside.length, dot });
+    if (!shut) for (const row of inside) lines.push({ t: "chat", row });
   };
-  for (const section of sections) group(section, rows.filter((r) => place.get(r.key) === section.id));
+  for (const section of hiddenLast(sections)) group(section, rows.filter((r) => place.get(r.key) === section.id));
   const mine = lines.splice(0);
   const none = rows.filter((r) => !place.has(r.key));
-  if (mine.length === 0) return none.map((row) => ({ t: "chat", row }));
+  if (!mine.some((l) => l.t === "section" && ownSection(l.section))) return [...none.map((row): SectionLine => ({ t: "chat", row })), ...mine];
   group(BOTS, none);
   return [...lines, ...mine];
 };
 
-/** What VoiceOver says of a label: its name, folded or open, and what a folded one holds. */
+/** What VoiceOver says of a label: its name, folded or open, and what a folded one holds. Hidden's dot is only for a
+ * bot that waits on you, so it says that. */
 export const labelWords = (line: Extract<SectionLine, { t: "section" }>): string =>
-  line.folded ? [line.section.name, "folded", line.count === 1 ? "1 chat" : `${String(line.count)} chats`, ...(line.dot ? ["something new inside"] : [])].join(", ") : `${line.section.name}, open`;
+  line.folded
+    ? [line.section.name, "folded", line.count === 1 ? "1 chat" : `${String(line.count)} chats`, ...(line.dot ? [line.section.id === HIDDEN.id ? "one waits on you" : "something new inside"] : [])].join(", ")
+    : `${line.section.name}, open`;
 
-/** Where Move to Section can send a chat: each of the person's sections, none, or a new one. */
+/** Where Move to Section can send a chat: each of the person's sections, none, or a new one. Hidden is none of them
+ * (the hold menu's Hide and Unhide are): a hidden chat has none ticked. */
 export interface SectionChoice {
   readonly label: string;
   /** Where the chat is now. */
@@ -137,7 +172,7 @@ export interface SectionChoice {
 export const sectionChoices = (sections: readonly Section[], key: Key): readonly SectionChoice[] => {
   const own = sectionOf(sections, key)?.id;
   return [
-    ...sections.map((s): SectionChoice => ({ label: s.name, ticked: s.id === own, to: { t: "section", id: s.id } })),
+    ...sections.filter(ownSection).map((s): SectionChoice => ({ label: s.name, ticked: s.id === own, to: { t: "section", id: s.id } })),
     { label: "No Section", ticked: own === undefined, to: { t: "none" } },
     { label: "New Section…", ticked: false, to: { t: "new" } },
   ];
@@ -147,7 +182,7 @@ export type LabelAction = "rename" | "up" | "down" | "remove";
 
 /** What a held label offers: a move only where there is a section on show to move past. */
 export const labelActions = (id: string, shown: readonly string[]): readonly LabelAction[] => {
-  if (id === BOTS.id) return [];
+  if (id === BOTS.id || id === HIDDEN.id) return [];
   const at = shown.indexOf(id);
   return ["rename", ...(at > 0 ? (["up"] as const) : []), ...(at !== -1 && at < shown.length - 1 ? (["down"] as const) : []), "remove"];
 };
