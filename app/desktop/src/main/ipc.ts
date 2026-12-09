@@ -31,6 +31,7 @@ import { isOwnPage } from "./security";
 import type { SessionWindows } from "./sessionWindow";
 import type { Updates } from "./updater";
 import { desktopPlatform, ErrorReports, reportOf, routeHub } from "../shared/errorReport";
+import type { RendererHot } from "./renderer-hot";
 
 /** Only our own top-level page may call main: not a subframe, not a local file, not a page navigated elsewhere. */
 const trustedSender = (event: IpcMainInvokeEvent): boolean => {
@@ -65,6 +66,8 @@ export const registerIpc = (
     menuBar: Pick<MenuBar, "look" | "fit" | "hide" | "showMenu">;
     /** Report a problem: a mail to support with the diagnostics, and an error card's details above them. */
     reportProblem: (details?: string) => void;
+    /** Renderer hot updates (renderer-hot.ts), in a release build that takes them. */
+    renderer?: Pick<RendererHot, "pageError" | "version">;
   },
   pairing: PairingService,
   cloud: Cloud,
@@ -316,7 +319,8 @@ export const registerIpc = (
   handle(IPC.appPresence, (_event, on) => (on === null ? frame.presence.on : frame.presence.set(on)));
   handle(IPC.appMenuState, (_event, enabled) => applyMenuState(Menu.getApplicationMenu(), enabled));
   handle(IPC.appReportProblem, (_event, details) => frame.reportProblem(details ?? undefined));
-  handle(IPC.appLog, (_event, { what, route, ...error }) => {
+  handle(IPC.appLog, (event, { what, route, ...error }) => {
+    frame.renderer?.pageError(event.sender.id);
     frame.log.write({ source: "window", what, route, error });
   });
   // Each error the log takes goes to the person's workspace too (shared/errorReport.ts): the one the screen names, else
@@ -332,7 +336,9 @@ export const registerIpc = (
       const [width = 0, height = 0] = win === undefined || win.isDestroyed() ? [] : win.getContentSize();
       // The window's page dying (main/recovery.ts) is the app ending under the person.
       const fatal = /^The window's page died/u.test(entry.what);
-      reports.add(reportOf({ ...entry, window: { width, height }, fatal }, build, Date.now()), routeHub(entry.route));
+      // A window's error names the page's build: a renderer hot update's, when the windows load one.
+      const page = entry.source === "window" ? (frame.renderer?.version() ?? null) : null;
+      reports.add(reportOf({ ...entry, window: { width, height }, fatal }, page === null ? build : { ...build, build: page }, Date.now()), routeHub(entry.route));
     });
   }
   handle(IPC.updatesState, () => frame.updates.state());
