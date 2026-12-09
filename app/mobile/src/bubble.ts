@@ -16,8 +16,9 @@ export const bubble = {
   burstGap: 12,
   /** The thread's side margin, screen edge to bubble edge. */
   margin: 16,
-  /** A bubble's widest, as a share of the screen's width. */
-  maxShare: 0.7,
+  /** A bubble's widest, as a share of its pane's width: three quarters, so a long reply reads as a column and the
+   * other side's edge still shows. */
+  maxShare: 0.75,
   /**
    * A picture: as wide as this share of the screen whatever its shape (252.67 pt on a 402 pt screen, landscape or
    * portrait), as tall as its shape makes it, up to `tallest` times its width (a 3:4 portrait, the tallest measured),
