@@ -1702,7 +1702,7 @@ export class Tasks {
     }
     return isAnnounceOnly({
       toolCalls,
-      closedOrder: this.closedOrder(task),
+      closedOrder: this.closedOrder(task) !== undefined,
       hasQuestion: this.asking.has(task.taskId) || this.asked.has(task.taskId),
       hasArmedWait,
       hasPrOrBranchChange,
