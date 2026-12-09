@@ -366,14 +366,6 @@ fleetd project set <machine>/<bot> --max-agents <n>|default [--pause-extras] [--
 fleetd project set --fleet-cap <n> [--workspace <url>]
 ```
 
-### fleetd project set -\-profiles {#project-set-profiles}
-
-The task profiles its lead may run agents with besides the workspace's default, which every bot allows.
-
-```text
-fleetd project set <machine>/<bot> --profiles <name>,...|none [--workspace <url>]
-```
-
 ### fleetd project set -\-merges {#project-set-merges}
 
 Who merges its PRs: you (fleetd's merge train, which tests and merges approved PRs one batch at a time, reviews them and keeps them up to date, merges only those its merge rules allow, and the lead tells you when each other one is ready) or fleetd (the merge train merges each one once it is reviewed and its checks pass).
@@ -390,22 +382,14 @@ How the merge train merges its PRs: test (ready PRs merge in batches once their 
 fleetd project set <machine>/<bot> --merge-mode test|verify [--key-file <human key>] [--workspace <url>]
 ```
 
-### fleetd project profiles {#project-profiles}
+### fleetd project models {#project-models}
 
-The workspace's task profiles: model, effort and fast mode, which ones the bot allows, and the workspace's Which profile for what.
-
-```text
-fleetd project profiles [<machine>/<bot>] [--workspace <url>]
-```
-
-### fleetd project profile {#project-profile}
-
-Create or change a task profile (owner or admin), or delete one.
+The models leads and agents run on (Settings › AI), the bot's own or the workspace's, and the models a pick may name.
 
 ```text
-fleetd project profile <name> [--model <model>] [--effort low|medium|high|xhigh|max]
-    [--fast on|off] [--rename <new>] [--default] [--lead]
-    [--delete] [--key-file <human key>] [--workspace <url>]
+fleetd project models [<machine>/<bot>] [--leads auto|workspace|<model>]
+    [--agents auto|workspace|<model>] [--reasoning <level>] [--key-file <human key>]
+    [--workspace <url>]
 ```
 
 

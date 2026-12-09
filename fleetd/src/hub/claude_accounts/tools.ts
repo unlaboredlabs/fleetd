@@ -19,7 +19,7 @@ import { resumeAllIntros } from "../projects/intro.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { accountKey, ClaudeAccountStore } from "./index.ts";
-import { accountRemoved, activePeople, administrator, me as person, refOf } from "./people.ts";
+import { accountRemoved, activePeople, administrator, me as person, refOf, RUNS_ON_GONE } from "./people.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
 import { CAP_CLAUDE_ACCOUNTS, checkSeals } from "./setup.ts";
 import { spread } from "./spread.ts";
@@ -201,15 +201,10 @@ export function register(tools: Registry): void {
     return { me: s.setup().person(p), next: STARTED_NEXT };
   });
 
-  tools.add("claude_choice_set", (hub, caller, input) => {
+  // Runs on went with Settings › AI: an older app still sends it, and nothing is kept.
+  tools.add("claude_choice_set", (hub, caller) => {
     const p = me(hub, caller);
-    const choice = input.choice;
-    if (choice !== undefined && choice !== null && choice !== "subscription" && choice !== "hub_api") {
-      throw new ToolError("invalid", "choice is subscription or hub_api, or absent for the default.");
-    }
-    const s = accounts(hub);
-    s.setChoice(p.personId, choice ?? undefined);
-    return { me: s.setup().person(p), next: STARTED_NEXT };
+    return { me: accounts(hub).setup().person(p), next: RUNS_ON_GONE };
   });
 
   tools.add("claude_account_test", async (hub, caller, input) => {
@@ -456,5 +451,4 @@ export async function forgetPerson(hub: Hub, personId: string): Promise<void> {
   if (!held) return;
   await forget(hub, { kind: "person", personId }, held.map((x) => x.machineId));
   s.removeSubscription(personId);
-  s.setChoice(personId, undefined);
 }

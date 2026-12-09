@@ -58,6 +58,15 @@ A bot can override either pick: **Settings › Bots** › *your bot* › **Agent
 To tell a lead which model suits which work in your own words (`Sonnet for doc fixes`), add it to its
 [Instructions](/docs/what-agents-are-told#instructions) under a **Models** heading. Your words win over fleetd's guide.
 
+From a terminal, after `fleetd login`:
+
+```sh
+fleetd project models                                        # the workspace's picks and the models listed
+fleetd project models --leads "Opus 5.5" --reasoning high    # pin the workspace's Leads pick
+fleetd project models devbox/storefront --agents auto        # the bot's own Agents pick
+fleetd project models devbox/storefront --agents workspace   # back to the workspace's
+```
+
 ### When a change applies {#pick-changes}
 
 A new Agents pick applies to agents started after it; running ones keep the model they started on. A new Leads pick

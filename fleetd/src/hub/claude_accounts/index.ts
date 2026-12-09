@@ -8,7 +8,6 @@ import type {
   GeminiKey,
   OpenaiKey,
   ClaudeAccount,
-  ClaudeChoice,
   ClaudeHubApi,
   ClaudeSealedOn,
   ClaudeSettings,
@@ -103,20 +102,6 @@ export class ClaudeAccountStore {
       if (s) out.set(r.account, this.present(s));
     }
     return out;
-  }
-
-  choice(person: string): ClaudeChoice | undefined {
-    const row = this.db.conn.query<{ choice: string }, [string]>("SELECT choice FROM claude_choices WHERE person_id = ?").get(person);
-    return row?.choice === "subscription" || row?.choice === "hub_api" ? row.choice : undefined;
-  }
-
-  setChoice(person: string, choice: ClaudeChoice | undefined): void {
-    if (choice === undefined) this.db.conn.query("DELETE FROM claude_choices WHERE person_id = ?").run(person);
-    else {
-      this.db.conn
-        .query("INSERT INTO claude_choices (person_id, choice) VALUES (?, ?) ON CONFLICT (person_id) DO UPDATE SET choice = excluded.choice")
-        .run(person, choice);
-    }
   }
 
   /** The hub-wide switches; no row is the default. */

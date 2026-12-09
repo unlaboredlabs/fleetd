@@ -145,9 +145,6 @@ export const PROJECT_USAGE = `  project add [<path|github-url>] [--machine <id>]
              finish. default: its machine's limit, within the workspace's. Lowering it stops
              nothing; --pause-extras has the newest agents over the new limit save their work and
              wait
-  project set <machine>/<bot> --profiles <name>,...|none [--workspace <url>]
-             the task profiles its lead may run agents with besides the workspace's default, which
-             every bot allows; none: the default only
   project set <machine>/<bot> --merges you|fleetd [--key-file <human key>] [--workspace <url>]
              who merges its PRs: you (fleetd's merge train, which tests and merges approved PRs one
              batch at a time, reviews them and keeps them up to date, merges only those its merge
@@ -157,17 +154,15 @@ export const PROJECT_USAGE = `  project add [<path|github-url>] [--machine <id>]
              how the merge train merges its PRs: test (ready PRs merge in batches once their
              changes together pass CI) or verify (each PR merges once its own CI passes, up to 4 at
              a time, and when main breaks the train finds the PR that broke it and reverts it)
-  project profiles [<machine>/<bot>] [--workspace <url>]
-             the workspace's task profiles: model, effort and fast mode, which ones the bot
-             allows, and the workspace's Which profile for what
-  project profile <name> [--model <model>] [--effort low|medium|high|xhigh|max]
-         [--fast on|off] [--rename <new>] [--default] [--lead]
-         [--delete] [--key-file <human key>] [--workspace <url>]
-             create or change a task profile (owner or admin), or delete one. A new one needs
-             --model and --effort. --default makes it the profile every review, helper call and
-             task without a profile runs with; --lead the one leads run with (leads follow the
-             default unless one is set), each switching when it is next idle. Deleting the leads'
-             profile puts leads back on the default
+  project models [<machine>/<bot>] [--leads auto|workspace|<model>]
+         [--agents auto|workspace|<model>] [--reasoning <level>] [--key-file <human key>]
+         [--workspace <url>]
+             the models leads and agents run on (Settings › AI), the bot's own or the workspace's,
+             and the models a pick may name. auto: leads run on the strongest connected model and
+             each lead picks one for each agent; a model (its short name or id) pins it at
+             --reasoning or the level it starts at (owner or admin for the workspace's). On a bot,
+             workspace puts it back on the workspace's pick. Leads switch at their next idle
+             moment; agents from their next start
 `;
 
 export const WORKSPACE_USAGE = `  workspace start [--home <dir>] [--listen <host:port>]

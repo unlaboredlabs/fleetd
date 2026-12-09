@@ -7,13 +7,13 @@
 // node/actions/model_signin.ts): without code it starts and answers the page to sign in at, with code it finishes on
 // the machine where it started. The sign-in never comes to the hub; the hub records which machines hold it and its
 // fingerprint, then spreads it to the others as a Claude subscription (../claude_accounts/spread.ts).
-import type { ClaudeChoice, ModelSubscription, Person, PersonModel } from "../../shared/contracts.ts";
+import type { ModelSubscription, Person, PersonModel } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { CAP_MODEL_ACCOUNTS } from "../../shared/node_link.ts";
 import { requireRole } from "../api/grants.ts";
 import type { Hub } from "../api/hub.ts";
 import type { Caller, Registry } from "../api/registry.ts";
-import { accountRemoved, me as person, refOf } from "../claude_accounts/people.ts";
+import { accountRemoved, me as person, refOf, RUNS_ON_GONE } from "../claude_accounts/people.ts";
 import type { Setup } from "../claude_accounts/setup.ts";
 import { spread } from "../claude_accounts/spread.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
@@ -48,15 +48,11 @@ export function register(tools: Registry): void {
     };
   });
 
+  // Runs on went with Settings › AI: an older app still sends it, and nothing is kept.
   tools.add("model_choice_set", (hub, caller, input) => {
     const s = store_(hub, input.provider);
     const p = me(hub, caller, s.provider);
-    const choice = input.choice as ClaudeChoice | null | undefined;
-    if (choice !== undefined && choice !== null && choice !== "subscription" && choice !== "hub_api") {
-      throw new ToolError("invalid", "choice is subscription or hub_api, or absent for the default.");
-    }
-    s.setChoice(p.personId, choice ?? undefined);
-    return { me: personModel(s.setup(), p), next: STARTED_NEXT };
+    return { me: personModel(s.setup(), p), next: RUNS_ON_GONE };
   });
 
   tools.add("model_signin", async (hub, caller, input) => {
@@ -190,6 +186,5 @@ export async function forgetPerson(hub: Hub, personId: string, providers: readon
     const held = s.subscription(personId)?.sealedOn;
     if (held) await forgetOn(hub, provider, personId, held.map((x) => x.machineId));
     s.removeSubscription(personId);
-    s.setChoice(personId, undefined);
   }
 }
