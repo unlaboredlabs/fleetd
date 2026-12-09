@@ -1,6 +1,6 @@
-// Which Claude account work runs on (teams step 8, D200), in a person's words: Settings › Accounts › Claude (each person's own
-// choice and subscription) and Settings › Hub › Providers › Anthropic (the hub's API key, who may use it, what leads run on) read
-// claude_accounts_get and say it the same way. Pure, so the wording is tested without a hub.
+// Which Claude account work runs on (teams step 8, D200), in a person's words: Settings › AI's Claude row (a person's
+// own plan, the workspace's API key, who may use it, what leads run on) reads claude_accounts_get and says it so. Pure,
+// so the wording is tested without a hub.
 import type { ClaudeAccount, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, PersonRef, UsageBreaker, UsageStatus } from "../../../shared/contracts";
 import type { ClaudeAccountRequest } from "../../../shared/ipc";
 import { RUNNER_ID } from "../../../shared/providers";
