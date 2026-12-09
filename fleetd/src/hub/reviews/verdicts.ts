@@ -1,9 +1,11 @@
 // Review verdicts (checks/tools.rs): `fleetd review verdict` (the lead
 // call `review_verdict`) records one per review task and head SHA, keyed by its PR too. The train's review gate reads
 // them by task and head, the PR view by PR.
-import type { Task } from "../../shared/contracts.ts";
+import type { AiCompany, Task } from "../../shared/contracts.ts";
+import { companyOf } from "../../shared/ai_models.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
+import { profiles } from "../projects/profiles.ts";
 import { emit, task as readTask } from "../train/seams.ts";
 import { encode, prKey, readVerdict, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
 
@@ -36,6 +38,11 @@ export async function record(hub: Hub, caller: VerdictCaller, input: ReviewVerdi
   }
   const recorded: ReviewVerdict = { taskId, ...verdict };
   if (task.kind !== "review") throw new ToolError("invalid", `${task.taskId} is a ${task.kind} task; only review tasks record verdicts.`);
+  // Stamp company and model from the review task record (or its resolved profile) when omitted.
+  const meta = taskMeta(hub, task);
+  if (recorded.model === undefined && meta.model !== undefined) recorded.model = meta.model;
+  if (recorded.company === undefined && meta.company !== undefined) recorded.company = meta.company;
+  if (recorded.company === undefined && recorded.model !== undefined) recorded.company = companyOf(recorded.model);
   if (recorded.prHeadSha === undefined) {
     const head = await reviewedHeads(hub).of?.(task);
     if (head !== undefined) recorded.prHeadSha = head;
@@ -51,6 +58,8 @@ export async function record(hub: Hub, caller: VerdictCaller, input: ReviewVerdi
     prHeadSha: recorded.prHeadSha ?? null,
     blocking: recorded.blocking,
     nonBlocking: recorded.nonBlocking,
+    ...(recorded.company !== undefined ? { company: recorded.company } : {}),
+    ...(recorded.model !== undefined ? { model: recorded.model } : {}),
   };
   if (task.pr !== undefined) data.pr = task.pr;
   const at = sha.length >= 12 ? ` at ${sha.slice(0, 12)}` : "";
@@ -73,4 +82,27 @@ export async function leadReviewVerdict(hub: Hub, caller: VerdictCaller, raw: Re
       ? "end with your one-paragraph result and stop; this commit will not be reviewed again."
       : "end with your one-paragraph result listing each blocking finding, then stop; the lead gets it.";
   return { verdict, next };
+}
+
+/** The company and model a review task ran on, from `review_tasks` or its profile. */
+function taskMeta(hub: Hub, task: Task): { company?: AiCompany; model?: string } {
+  let company: AiCompany | undefined;
+  let model: string | undefined;
+  try {
+    const row = hub.db.conn
+      .query<{ company: string | null; model: string | null; lane: string | null }, [string]>(
+        "SELECT company, model, lane FROM review_tasks WHERE task_id = ?1",
+      )
+      .get(task.taskId);
+    if (row?.company === "claude" || row?.company === "google" || row?.company === "openai") company = row.company;
+    else if (row?.lane === "claude" || row?.lane === "google" || row?.lane === "openai") company = row.lane;
+    if (row?.model) model = row.model;
+  } catch {}
+  if (model === undefined && task.profile !== undefined) {
+    try {
+      model = profiles(hub).byName(task.profile)?.model;
+    } catch {}
+  }
+  if (company === undefined && model !== undefined) company = companyOf(model);
+  return { ...(company !== undefined ? { company } : {}), ...(model !== undefined ? { model } : {}) };
 }

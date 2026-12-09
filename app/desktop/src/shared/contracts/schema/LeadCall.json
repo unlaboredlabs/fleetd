@@ -1789,6 +1789,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/ReviewChooseCall",
+          "properties": {
+            "op": {
+              "const": "review_choose",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/WaitCiCall",
           "properties": {
             "op": {
@@ -3399,6 +3412,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "outOfScope": {
+          "description": "True when the finding is a real bug outside the brief's goal (becomes a follow-up task, never blocks).",
+          "type": "boolean"
+        },
         "repro": {
           "$ref": "#/$defs/ReviewRepro"
         },
@@ -3413,6 +3430,28 @@
       "required": [
         "claim",
         "severity"
+      ],
+      "type": "object"
+    },
+    "ReviewChooseCall": {
+      "description": "`review_choose`: answer a PR whose review stopped at a limit (`split` or `round`; `merge` is a person's alone and refused for a lead).",
+      "properties": {
+        "choice": {
+          "$ref": "defs.json#/$defs/ReviewChoice"
+        },
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitHubRepo"
+        }
+      },
+      "required": [
+        "repo",
+        "number",
+        "choice"
       ],
       "type": "object"
     },
@@ -3464,6 +3503,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "company": {
+          "description": "Company that ran the review lane (claude, google, openai). The hub fills it in from the task when omitted.",
+          "enum": [
+            "claude",
+            "google",
+            "openai"
+          ],
+          "type": "string"
+        },
         "findings": {
           "description": "Each finding, blocking or not. The counts are derived from it.",
           "items": {
@@ -3471,6 +3519,12 @@
           },
           "maxItems": 50,
           "type": "array"
+        },
+        "model": {
+          "description": "Model id that ran the review lane. The hub fills it in from the task when omitted.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
         },
         "nonBlocking": {
           "maximum": 9007199254740991,

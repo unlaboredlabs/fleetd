@@ -220,6 +220,7 @@ import m216 from "../hub/store/migrations/202612091605_profile_guide.sql" with {
 import m217 from "../hub/store/migrations/202612091900_ai_picks.sql" with { type: "text" };
 import m218 from "../hub/store/migrations/202612091930_push_notify.sql" with { type: "text" };
 import m219 from "../hub/store/migrations/202612092000_review_second_model.sql" with { type: "text" };
+import m220 from "../hub/store/migrations/202612092010_review_council.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -442,4 +443,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612091900_ai_picks", sql: m217 },
   { name: "202612091930_push_notify", sql: m218 },
   { name: "202612092000_review_second_model", sql: m219 },
+  { name: "202612092010_review_council", sql: m220 },
 ];
