@@ -8,7 +8,7 @@ import { MoreHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
 import { endpointShown, endpointToSave } from "../../../shared/claudeEndpoint";
-import { useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
+import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { CallError } from "../../src/data/queries";
 import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, SecretInput } from "../../ui";
 import { useNow } from "../live";
@@ -616,13 +616,11 @@ function OpenaiRow() {
   const admin = useAdministers();
   const status = useOpenai();
   const plan = usePlan("openai");
-  const name = useMachineName();
   const noMachine = useNoMachine();
   const nowMs = useNow(true, 60_000);
   const team = useHub().cloud === true;
   const hubCall = useHubCall();
   const refetch = useRefetch();
-  const teamMachines = useData((d) => d.machines);
   const row = useRowState();
   const seal = useSealKey("openai", "openai_status");
   const keyTest = useKeyTest("openai_key_test", "openai_status");
@@ -649,14 +647,9 @@ function OpenaiRow() {
     ...(plan.me !== undefined && sub === undefined ? [{ label: COMPANY.openai.signIn, onSelect: () => row.setPanel({ kind: "plan" }) }] : []),
     ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
   ];
-  // ChatGPT's sign-in stays on the machine it was made on (its renewal works once, so copies would sign each other
-  // out): a person signs in on each machine their work runs on.
-  const own = Object.values(teamMachines)
-    .filter((m) => m.agentsMac !== true && m.runner !== true)
-    .map((m) => m.machineId);
+  // One ChatGPT sign-in per person: the workspace brings it to every machine their work runs on and renews it there.
   const more: Item[] = [
     ...(sub === undefined ? [] : [{ label: "Sign in again", onSelect: () => row.setPanel({ kind: "plan" }) }]),
-    ...(sub === undefined || own.length < 2 ? [] : own.map((id) => ({ label: `Sign in on ${name(id)}…`, onSelect: () => row.setPanel({ kind: "machine", machineId: id }) }))),
     ...(admin && key !== undefined
       ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(keyTest) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
@@ -707,7 +700,6 @@ function OpenaiRow() {
       }
     >
       {row.panel?.kind === "plan" ? <PlanSignIn provider="openai" onDone={close} /> : null}
-      {row.panel?.kind === "machine" ? <PlanSignIn provider="openai" machineId={row.panel.machineId} onDone={close} /> : null}
       {row.panel?.kind === "key" ? (
         <KeyForm company="openai" saved={key} onSave={(k, e) => seal(k, e).then((failed) => (failed === null ? (close(), null) : failed))} onCancel={close} />
       ) : null}
