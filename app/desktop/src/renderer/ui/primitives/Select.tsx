@@ -14,6 +14,8 @@ export interface SelectOption<V extends string> {
   title?: string;
   /** Words under the option, not part of it: why it and the disabled ones above it can't be picked, said once. */
   note?: ReactNode;
+  /** Quiet words after the label in the open list only, not in the closed picker: what the option means now. */
+  more?: string;
   /** The quiet word over a run of options that share it (a model's provider): said once, before the first. */
   group?: string;
 }
@@ -54,6 +56,7 @@ export function Select<V extends string>(props: SelectProps<V>) {
         </span>
         <span className={cx(s.itemLabel, o.title ? s.itemWhy : undefined)} data-text="wrap" {...(o.title ? { title: o.title } : {})}>
           <S.ItemText>{o.label}</S.ItemText>
+          {o.more === undefined ? null : <span className={s.itemMore}>{` · ${o.more}`}</span>}
         </span>
       </S.Item>
       {o.note === undefined ? null : <div className={s.note}>{o.note}</div>}

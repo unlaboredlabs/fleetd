@@ -1,5 +1,5 @@
 // The hub's Claude endpoint as every setup screen takes it (`fleetd init`, the app's first run and Get started,
-// Settings › Hub › Providers › Anthropic, the phone's Claude row): Anthropic's own prefilled, a custom one (a gateway, a proxy)
+// Settings › AI's Claude row, the phone's Claude row): Anthropic's own prefilled, a custom one (a gateway, a proxy)
 // typed over it. One on the team's tailnet (an address in 100.64.0.0/10 or fd7a:115c:a1e0::/48, a MagicDNS name under
 // .ts.net) reaches hosted agents through the team's Tailscale gateway: while Tailscale isn't connected, the screen says
 // so beside the field, with Connect. Pure, no Node: the CLI, the apps and the phone share it.

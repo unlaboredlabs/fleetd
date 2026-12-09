@@ -42,11 +42,6 @@ export type SetupWords = {
   subscribe: string;
   /** Where they do it: "Settings › AI". */
   place: string;
-  /** How a person's own sign-in gets onto one machine, for a provider whose sign-ins are made on each machine for
-   * itself rather than spread (OpenAI's). */
-  signInOn?: (machine: string) => string;
-  /** For the same provider: a sign-in of that machine's refused, how the person makes it again there. */
-  signInAgainOn?: (machine: string) => string;
 };
 
 export const CLAUDE_WORDS: SetupWords = {
@@ -76,8 +71,6 @@ export const OPENAI_WORDS: SetupWords = {
   refusal: "Connect your OpenAI to start this order.",
   subscribe: "sign in with ChatGPT in Settings › AI",
   place: "Settings › AI",
-  signInOn: (machine) => `Sign in with ChatGPT on ${machine} too: in Settings › AI, pick Sign in on ${machine} in OpenAI's menu, while ${machine} is online.`,
-  signInAgainOn: (machine) => `This ran on ${machine}, so pick Sign in on ${machine} there.`,
 };
 
 /** A thread's account as thread_accounts and usage key it: Claude's `hub` or person id as they were, another
@@ -149,10 +142,7 @@ export class Setup {
     if (first) {
       const [place, when] =
         machine !== undefined ? [`on ${machine}`, `while ${machine} is online`] : ["on any machine", "while the machines are online"];
-      const fix =
-        machine !== undefined && first.account.kind === "person" && this.words.signInOn !== undefined
-          ? this.words.signInOn(machine)
-          : `${this.words.connect(first.account)} again ${when}.`;
+      const fix = `${this.words.connect(first.account)} again ${when}.`;
       return { kind: "refused", message: `${this.words.account(first.account)} isn't ${place}.`, fix };
     }
     // Only members' subscriptions are set up: projects' leads keep the machines' own login.

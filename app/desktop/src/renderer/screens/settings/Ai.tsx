@@ -3,7 +3,7 @@
 // how it is connected beside it (your plan, the workspace key), who runs on what in its hover, and one control: the way
 // to connect, or its menu once connected. Your own plan is a sign-in; the workspace key is an admin's, and whether
 // members' work may run on it is a check in the menu. A form opens in place under its row. Get started and the setup
-// guide show the same rows (CompanyList).
+// guide show the same rows (CompanyList). Under them Models: what leads and agents think with (Models.tsx).
 import { MoreHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { ClaudeAccountsGetOutput, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, KnownModelProvider, OpenaiStatusOutput, PersonModel, PersonRef, ProjectRef, UsageStatus } from "../../../shared/contracts";
@@ -21,7 +21,7 @@ import { AntigravityRow, useGoogle, useMachineName } from "./GoogleSignIn";
 import { errorText, useHubCall, useLive, useRefetch } from "./hub";
 import { ClaudeTokenForm, PLAN_READS, PlanSignIn } from "./aiSignIn";
 import { GroupNote, Notice, PageHead, SettingsList, SettingsListRow, SettingsSection, useProjects } from "./parts";
-import { ProfileSections } from "./AgentProviders";
+import { WorkspaceModels } from "./Models";
 import { TailnetHint, useTailnet } from "./Tailscale";
 import a from "./ai.module.css";
 import s from "./settings.module.css";
@@ -64,7 +64,6 @@ const keyLines = (key: Key, nowMs: number): string[] => [
 
 export function AiPage() {
   const live = useLive();
-  const admin = useAdministers();
   return (
     <div className={s.scroll} data-screen="settings.ai">
       <div className={s.column}>
@@ -72,7 +71,7 @@ export function AiPage() {
         <SettingsSection reveal="ai">
           <CompanyList />
         </SettingsSection>
-        {live && admin ? <ProfileSections /> : null}
+        {live ? <WorkspaceModels /> : null}
       </div>
     </div>
   );
