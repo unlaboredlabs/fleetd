@@ -10,6 +10,7 @@ import type {
   DiffLineKind,
   PrAuthor,
   PrCheck,
+  PrCouncil,
   PrFile,
   PrFileStatus,
   PrQueue,
@@ -38,6 +39,8 @@ export type RowCtx = {
   queues: Map<string, number>;
   /** Per Change id: what holds its current change in review, for `ReviewSummary`. Absent when nothing does. */
   holds: Map<string, ReviewHold>;
+  /** Per Change id: one unified review council verdict (`PrRow.council`). Absent before fleetd reviews it. */
+  councils: Map<string, PrCouncil>;
 };
 
 /** What holds a Change's current change in review: an agent review's blocking findings, people's reviews on GitHub. */
@@ -50,7 +53,7 @@ export function rowCtx(tasks: Task[]): RowCtx {
     if (!tasksById.has(t.taskId)) tasksById.set(t.taskId, t);
     if (t.branch !== undefined) tasksByBranch.set(t.branch, t);
   }
-  return { tasksById, tasksByBranch, queues: new Map(), holds: new Map() };
+  return { tasksById, tasksByBranch, queues: new Map(), holds: new Map(), councils: new Map() };
 }
 
 /** `normalize_iso`: an RFC 3339 time in the hub's own form, anything else as it came. */
@@ -188,8 +191,10 @@ export function queue(change: Change, length: number): PrQueue {
   const waits = heldFor(change);
   if (waits !== undefined) out.heldFor = waits;
   if (held && change.lastError !== undefined) out.reason = clip(redact(change.lastError), 2000);
-  // A ready PR the train holds back says why: its label, or a person's approval it waits for.
-  else if (change.state === "ready" && change.lastError?.startsWith(HELD)) out.reason = clip(redact(change.lastError.slice(HELD.length)), 2000);
+  // A PR the train holds back says why: its label, a person's approval, or a review limit choice.
+  else if ((change.state === "ready" || waits === "review") && change.lastError?.startsWith(HELD)) {
+    out.reason = clip(redact(change.lastError.slice(HELD.length)), 2000);
+  }
   return out;
 }
 
@@ -235,6 +240,8 @@ export function row(repo: string, pull: GhPull | undefined, change: Change | und
     updatedAt: stamp(pull?.updatedAt, change?.updatedAt),
   };
   if (pull) out.checks = checksSummary(pull.statusCheckRollup);
+  const council = change ? ctx.councils.get(change.changeId) : undefined;
+  if (council !== undefined) out.council = council;
   if (change) out.queue = queue(change, length);
   const branch = pull && pull.headRefName !== "" ? pull.headRefName : change?.branch;
   if (branch !== undefined && branch !== "") out.branch = branch;

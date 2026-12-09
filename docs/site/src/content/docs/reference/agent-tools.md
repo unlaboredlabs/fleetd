@@ -32,6 +32,7 @@ Each tool below says when only one of them gets it.
 - <span id="report"></span>`report`: Record a review's verdict. Agents only.
 - <span id="wait_ci"></span>`wait_ci`: Wait for CI to finish, or a PR to merge, then carry on. Agents only.
 - <span id="review_read"></span>`review_read`: Read the review findings on its PRs.
+- <span id="review_choose"></span>`review_choose`: Choose split or one more round when a PR's review stops at a limit. Lead only.
 - <span id="change_enqueue"></span>`change_enqueue`: Put a PR on the merge train. Lead only.
 
 ### Orders and decisions

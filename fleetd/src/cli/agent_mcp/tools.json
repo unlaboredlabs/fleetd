@@ -1632,7 +1632,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Put a PR no task put there on its repo's merge train; only the train merges. after: PRs, in any repo, that must merge first; the train holds this one and tells you if one fails. A PR its review's findings block, enqueued again, gets a fresh full review of the same patch: for findings you resolved without a push.",
+   "description": "Put a PR on its repo's merge train (only the train merges). after: PRs that must merge first. Enqueuing a blocked PR again starts a fresh review of its patch.",
    "inputSchema": {
     "properties": {
      "after": {
@@ -1722,6 +1722,9 @@
          "maxLength": 4000,
          "minLength": 1,
          "type": "string"
+        },
+        "outOfScope": {
+         "type": "boolean"
         },
         "repro": {
          "properties": {
@@ -1860,7 +1863,7 @@
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Read every finding of the latest reviews of your PRs in full, each with path:line, and people's GitHub reviews still open on them (people). pr (its URL or number) picks one; without it, a task reads its own PRs, a reviewer the PR it reviews, a lead its bot's PRs in the merge queue. A task may name any PR of its bot; another bot's are refused.",
+   "description": "Read findings of the latest reviews and open people's reviews on PRs. pr (URL or number) picks one; omitted, reads your PRs or the bot's queued PRs.",
    "inputSchema": {
     "properties": {
      "pr": {
@@ -1873,12 +1876,47 @@
    }
   },
   {
+   "name": "review_choose",
+   "op": "review_choose",
+   "lead": true,
+   "worker": false,
+   "browser": false,
+   "description": "Pick split or round for a PR held at a review limit (merge is person-only).",
+   "inputSchema": {
+    "properties": {
+     "repo": {
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+      "type": "string"
+     },
+     "number": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "choice": {
+      "enum": [
+       "split",
+       "round",
+       "merge"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "repo",
+     "number",
+     "choice"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "chat_file",
    "op": "chat_file",
    "lead": true,
    "worker": true,
    "browser": false,
-   "description": "Put a file you made in this bot's chat (a UI screenshot instead of a link, a PDF, a CSV, a document): path in your working directory or $TMPDIR, at most 25 MiB, a png, jpeg, webp or gif, PDF, text, CSV, .docx, .xlsx, .pptx or .zip. Returns its attachmentId and the block that shows it: an image inline ({\"v\":1,\"kind\":\"image\",\"attachmentId\":\"F12\",\"caption\":\"…\"}), anything else a file card ({\"v\":1,\"kind\":\"file\",\"attachmentId\":\"F12\"}). A task puts the id and its block kind in its result for its lead to show. Unshown, it goes after 24 h.",
+   "description": "Attach a file to chat (image/PDF/CSV/doc/zip, <=25 MiB, in workdir or $TMPDIR). Returns attachmentId and its chat block: {\"v\":1,\"kind\":\"image\",\"attachmentId\":\"F12\",\"caption\":\"…\"} for images, else {\"v\":1,\"kind\":\"file\",\"attachmentId\":\"F12\"}. Unshown files expire after 24 h.",
    "inputSchema": {
     "properties": {
      "path": {
@@ -3371,6 +3409,24 @@
   "review_read": {
    "/pr": {
     "expected": "a string"
+   }
+  },
+  "review_choose": {
+   "/repo": {
+    "expected": "a string",
+    "pattern": "expected owner/repo, got {got}"
+   },
+   "/number": {
+    "expected": "a positive integer",
+    "range": "expected at least 1"
+   },
+   "/choice": {
+    "expected": "a string",
+    "variants": [
+     "split",
+     "round",
+     "merge"
+    ]
    }
   },
   "chat_file": {

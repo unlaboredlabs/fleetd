@@ -1,109 +1,306 @@
-// The review panel's rules, without the database or GitHub (panel.ts runs them): which PRs get the panel, and how its
-// lanes' findings merge into one verdict (D839).
-//
-// A panel is the PR's reviewer, with its full power as before, plus extra lanes side by side: a breaker, which tries to
-// break the change and proves each bug with a failing test it wrote and ran, and a second opinion from another
-// provider's model. An extra lane can only add blocking findings, and one of its blocking findings counts only when:
-// - it carries a reproduction that fails at the head (the breaker's only way: one it couldn't reproduce is advisory);
-// - two lanes found it on their own;
-// - or a check, a fresh small reviewer given just that finding, upheld it.
-// The merge is deterministic: no model judges the reviewers.
-import type { ReviewLevel } from "../../shared/contracts.ts";
+// The review council's rules, without the database or GitHub (panel.ts and service.ts run them): which PRs get the
+// council (`riskOf`), how findings dedupe and vote (`mergeCouncil`), CI-owned and unchanged-code enforcement, and the
+// round, repeat and size limits. Pure, so the hub and fleetd cloud share one deterministic pass.
+import type { AiCompany, ReviewLevel } from "../../shared/contracts.ts";
+import { companyOf, shortName } from "../../shared/ai_models.ts";
 import { matches, type MergeFile, PERSON_KINDS } from "../train/merge_rules.ts";
-import type { ReviewFinding } from "./verdict_input.ts";
+import type { Repro, ReviewFinding } from "./verdict_input.ts";
 
-/** A review task's lane: the reviewer, which every PR gets, or one of the panel's. */
-export type Lane = "reviewer" | "breaker" | "second" | "check";
+/** A review task's lane: a company council member, the single low-risk reviewer, or a proof lane (breaker / check). */
+export type Lane = "reviewer" | "claude" | "google" | "openai" | "breaker" | "second" | "check";
 
+export const COMPANY_LANES = ["claude", "google", "openai"] as const;
+export type CompanyLane = (typeof COMPANY_LANES)[number];
+
+/** Legacy extra-lane list kept for backward compatibility while panel.ts moves to per-company lanes. */
 export const EXTRA_LANES = ["breaker", "second"] as const;
 export type ExtraLane = (typeof EXTRA_LANES)[number];
 
-/** How a lane is named to the writer, the lead and on the PR. */
-export const LANE_WORDS: Record<Lane, string> = { reviewer: "the reviewer", breaker: "the breaker", second: "the second opinion", check: "the check" };
+/** Plain company display names (never internal harness names). */
+export const COMPANY_NAMES: Record<AiCompany, string> = {
+  claude: "Claude",
+  google: "Google Antigravity",
+  openai: "OpenAI",
+};
 
-/** A PR touching an always-a-person kind gets the panel on Auto past this many changed lines. */
+export const companyDisplay = (company: AiCompany): string => COMPANY_NAMES[company] ?? company;
+
+/** How a lane is named in internal notes/logs. */
+export const LANE_WORDS: Record<Lane, string> = {
+  reviewer: "the reviewer",
+  claude: "Claude",
+  google: "Google Antigravity",
+  openai: "OpenAI",
+  breaker: "the failing-test check",
+  second: "the second model",
+  check: "the model check",
+};
+
+/** Hard round limit before stopping and asking the person (needs-you). */
+export const MAX_ROUNDS = 3;
+/** How many failed fix rounds before the same must-fix stops the review at once. */
+export const REPEAT_FIXES = 2;
+/** Minimum lines fix rounds may add past the first reviewed diff size. */
+export const SIZE_BUDGET_MIN_ADD = 120;
+/** Share of the first reviewed diff size fix rounds may add, when larger than SIZE_BUDGET_MIN_ADD. */
+export const SIZE_BUDGET_RATIO = 0.5;
+
+/** Legacy constant kept for imports; person paths now trigger the council at any size. */
 export const RISKY_KIND_LINES = 50;
-/** Any PR gets the panel on Auto past this many changed lines. */
+/** Any PR gets the council past this many changed lines. */
 export const RISKY_LINES = 400;
 /** How long a revert marks the files it touched as risky. */
 export const REVERT_DAYS = 30;
 
-/** What the train knows of a PR when its full review starts. */
+/** Extra lines fix rounds may add to a PR whose first reviewed diff was `firstSize` lines. */
+export const allowedGrowth = (firstSize: number): number =>
+  Math.max(SIZE_BUDGET_MIN_ADD, Math.ceil(Math.max(firstSize, 0) * SIZE_BUDGET_RATIO));
+
+/** Maximum total changed lines allowed during fix rounds: `first + max(120, ceil(50% of first))`. */
+export const sizeBudget = (firstSize: number): number => Math.max(firstSize, 0) + allowedGrowth(firstSize);
+
+/** What the train knows of a PR when deciding single reviewer vs council. */
 export type RiskInput = {
   files: MergeFile[];
   /** Lines added plus lines deleted; undefined when GitHub didn't say. */
   changedLines?: number;
   /** The author's `Unsure:` line, when it names a doubt. */
   unsure?: string;
-  /** Its writer's profile, and the one the bot's Agents pick runs on. */
-  writerProfile?: string;
-  defaultProfile?: string;
   /** Files reverted on its base in the last REVERT_DAYS days. */
   revertedFiles: string[];
+  /** Custom instructions (global + bot) to check for council steering lines. */
+  instructions?: string[];
+  /** Deprecated: profiles are gone (#2578); accepted and ignored so older callers compile cleanly. */
+  writerProfile?: string;
+  defaultProfile?: string;
 };
 
-/** Why Auto gives this PR the panel, in a few words; undefined when it doesn't look risky. */
+const DATA_DELETION_PATH = /(?:^|\/)(?:.*(?:delete|deletion|purge|erase|wipe|destroy|retention|gdpr|forget|drop[-_]data).*)/i;
+const DATA_DELETION_PATCH = /^\+.*\b(?:DROP\s+TABLE|TRUNCATE\s+TABLE|DELETE\s+FROM)\b/im;
+
+function touchesDataDeletion(file: MergeFile): boolean {
+  if (DATA_DELETION_PATH.test(file.path)) return true;
+  if (file.previousPath !== undefined && DATA_DELETION_PATH.test(file.previousPath)) return true;
+  if (file.patch !== undefined && DATA_DELETION_PATCH.test(file.patch)) return true;
+  return false;
+}
+
+const STEER_NO_COUNCIL = /\b(?:no|skip|never|don't|do\s+not)\s+(?:use\s+|run\s+|call\s+)?(?:the\s+)?council\b[^.\n]*?\b(?:on|for|when\s+touching|touching|touches)\s+([a-z0-9_./*-]+)/i;
+const STEER_USE_COUNCIL = /\b(?:every\s+model|all\s+models|the\s+council|council)\b[^.\n]*?\b(?:reviews?|checks?|on|for)\b[^.\n]*?\b(?:touches?|touching|in|on|for)\s+([a-z0-9_./*-]+)/i;
+const STEER_USE_COUNCIL_ALT = /\b(?:use|run|call)\s+(?:the\s+)?council\s+(?:on|for)\s+([a-z0-9_./*-]+)/i;
+
+function topicMatchesFile(topic: string, file: MergeFile): boolean {
+  const t = topic.trim().toLowerCase().replace(/[.,;:!?]+$/, "");
+  if (t === "") return false;
+  if (t === "docs" || t === "documentation") return matches("docs", file);
+  if (t === "tests" || t === "test") return matches("tests", file);
+  if (t.endsWith("/")) return matches(`${t}**`, file);
+  if (t.includes("*") || t.includes("/")) return matches(t, file);
+  const paths = [file.path.toLowerCase(), ...(file.previousPath !== undefined ? [file.previousPath.toLowerCase()] : [])];
+  const re = new RegExp(`(?:^|[/._-])${t.replace(/[.+^$()|\\[\]{}?]/g, "\\$&")}(?:$|[/._-])`, "i");
+  return paths.some((p) => re.test(p) || p.includes(t));
+}
+
+/** Evaluates council steering lines in custom instructions ("every model reviews anything that touches tax", "no council on docs"). */
+export function instructionCouncil(instructions: readonly string[] | undefined, files: readonly MergeFile[]): { force?: string; skip?: boolean } {
+  if (!instructions || instructions.length === 0 || files.length === 0) return {};
+  const lines = instructions.flatMap((text) => text.split(/\r?\n/));
+  let skip = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (line === "") continue;
+    const noMatch = STEER_NO_COUNCIL.exec(line);
+    if (noMatch?.[1]) {
+      const topic = noMatch[1].replace(/[.,;:!?]+$/, "");
+      if (files.every((f) => topicMatchesFile(topic, f))) skip = true;
+      continue;
+    }
+    const yesMatch = STEER_USE_COUNCIL.exec(line) ?? STEER_USE_COUNCIL_ALT.exec(line);
+    if (yesMatch?.[1]) {
+      const topic = yesMatch[1].replace(/[.,;:!?]+$/, "");
+      if (files.some((f) => topicMatchesFile(topic, f))) {
+        return { force: `the bot's instructions ask for the council on ${topic}` };
+      }
+    }
+  }
+  return skip ? { skip: true } : {};
+}
+
+/** Why fleetd calls the council on this PR, in a few words; undefined when one reviewer suffices. */
 export function riskOf(input: RiskInput): string | undefined {
-  const lines = input.changedLines ?? 0;
+  const steer = instructionCouncil(input.instructions, input.files);
+  if (steer.force !== undefined) return steer.force;
+  if (steer.skip) return undefined;
+
   const kind = PERSON_KINDS.find((k) => input.files.some((f) => matches(k, f)));
-  if (kind !== undefined && lines > RISKY_KIND_LINES) return `it changes ${lines} lines and touches ${kind}`;
+  if (kind !== undefined) return `it touches ${kind}`;
+  const del = input.files.find(touchesDataDeletion);
+  if (del !== undefined) return `it touches data deletion (${del.path})`;
+
+  const lines = input.changedLines ?? 0;
   if (lines > RISKY_LINES) return `it changes ${lines} lines`;
   if (input.unsure !== undefined) return "its author named a doubt";
-  if (input.writerProfile !== undefined && input.defaultProfile !== undefined && input.writerProfile !== input.defaultProfile) {
-    return "its writer ran on another model than the bot's Agents pick";
-  }
+
   const reverted = new Set(input.revertedFiles);
   const hit = input.files.find((f) => reverted.has(f.path) || (f.previousPath !== undefined && reverted.has(f.previousPath)));
   if (hit) return `${hit.path} was part of a revert in the last ${REVERT_DAYS} days`;
   return undefined;
 }
 
-/** Whether a PR's first full review gets the panel, and why: always on Thorough, never on Standard, when risky on Auto. */
+/** Council by risk only (Review level is removed; kept as a thin wrapper while panel.ts transitions). */
+/** Legacy helper for panel.ts (real HubHost always passes "auto" now, so council runs by risk only). */
 export function panelWhy(level: ReviewLevel, risk: () => string | undefined): string | undefined {
-  if (level === "standard") return undefined;
   if (level === "thorough") return "the bot's review is Thorough";
   return risk();
 }
 
-/** One lane's verdict on the patch, its findings as listed (an older verdict without a list has none). */
-export type LaneVerdict = { taskId: string; lane: Lane; findings: ReviewFinding[] };
+/** One lane's verdict on the patch, tagged with company and model. */
+export type LaneVerdict = {
+  taskId: string;
+  lane: Lane;
+  company?: AiCompany;
+  model?: string;
+  findings: ReviewFinding[];
+};
 
-/** A check's answer on one extra-lane finding, `n` 1-based in its lane's list. */
-export type CheckAnswer = { taskId: string; n: number; outcome?: "upheld" | "refuted"; why?: string };
+/** How a single-company blocker was checked (breaker failing test or cross-company model check). */
+export type ProofAnswer = {
+  taskId: string;
+  /** 1-based index in `taskId`'s findings list. */
+  n: number;
+  kind?: "breaker" | "check";
+  company?: AiCompany;
+  model?: string;
+  outcome?: "upheld" | "refuted";
+  why?: string;
+  /** Failing test reproduction when a breaker proved the finding. */
+  repro?: Repro;
+};
 
-/** Why a merged finding blocks or doesn't. */
+/** Alias kept for backward compatibility. */
+export type CheckAnswer = ProofAnswer;
+
+/** What happens to a finding after the deterministic merge pass. */
+export type Bucket = "must" | "followup" | "note";
+
+/** One reviewer member that raised a finding. */
+export type FoundBy = {
+  lane: Lane;
+  company: AiCompany;
+  model?: string;
+  taskId: string;
+};
+
+/** Proof required before a single-company blocker can become a Must fix. */
+export type ProofNeed = {
+  /** "breaker" when only one company is connected; "check" (on another company) or "breaker" when 2+ are connected. */
+  kind: "breaker" | "check";
+  /** Company that raised the finding; a cross-company check must not use this company. */
+  excludeCompany: AiCompany;
+};
+
+/** Why a merged finding landed in its bucket. */
 export type Why =
-  | "reviewer" // the reviewer raised it: blocking exactly as before
-  | "repro" // an extra lane reproduced it at the head
-  | "two" // two lanes found it on their own
-  | "upheld" // a check upheld it
-  | "checking" // its check still runs: it holds the verdict until it answers
-  | "refuted" // a check refuted it: advisory, with the reason
-  | "advisory" // an extra lane's blocking finding with no proof: shown, never blocks
-  | "non_blocking"; // non-blocking as raised
+  | "two" // 2+ distinct companies agreed -> must
+  | "repro" // proven by a failing test reproduction -> must
+  | "upheld" // confirmed by another company's model check -> must
+  | "checking" // single-company blocker waiting for proof (holds verdict until settled)
+  | "unproven" // single-company blocker not proven (breaker couldn't reproduce or check refuted) -> followup
+  | "out_of_scope" // real bug outside the brief's goal -> followup
+  | "unchanged" // new blocker in round 2+ on code unchanged since round 1 -> note (never blocks)
+  | "ci_owned" // types, lint, tests or build failure checked by CI -> note (never blocks)
+  | "non_blocking" // non-blocking style/consider/nit -> note
+  // Legacy tags kept for union compatibility:
+  | "reviewer"
+  | "refuted"
+  | "advisory";
 
-/** One finding of the merged verdict: who found it (the first lane, then any other that found it too) and if it counts. */
+/** One finding after the deterministic merge pass. */
 export type Merged = {
-  /** `<taskId>#<n>`, n 1-based in its lane's list. */
+  /** `<taskId>#<n>`, n 1-based in the first lane's findings list. */
   id: string;
   taskId: string;
   n: number;
   lane: Lane;
   finding: ReviewFinding;
-  /** Every lane that found it, its own first. */
+  /** Every lane that found it, first first. */
   foundBy: Lane[];
-  /** It blocks the PR. */
+  /** Every member (lane, company, model, taskId) that found it. */
+  members: FoundBy[];
+  /** Distinct companies that found it (breaker alone does not add a company vote). */
+  companies: AiCompany[];
+  /** Deterministic bucket: must (blocks PR), followup (task for lead), note (folded on PR). */
+  bucket: Bucket;
+  /** True iff bucket === "must" (blocks the PR). */
   counts: boolean;
   why: Why;
-  /** A refuting check's reason. */
+  /** Present when why === "checking": tells the runner what proof to run next. */
+  needsProof?: ProofNeed;
+  /** Proof answer that settled this finding, if any. */
+  proof?: ProofAnswer;
+  /** Refuting check's reason, when refuted. */
   refutedWhy?: string;
 };
 
-/** Lines either side two lanes' findings may differ by and still be one finding. */
+/** Options for the deterministic council merge pass (`mergeCouncil`). */
+export type MergeCouncilOptions = {
+  /** 1-based review round for this PR. Default 1. */
+  round?: number;
+  /** Distinct AI companies connected on the workspace (>= 1). Default: inferred from verdicts (at least 1). */
+  connectedCompanies?: number;
+  /**
+   * Line ranges changed since round 1, keyed by repo-relative file path (`[startLine, endLine]` 1-based inclusive).
+   * In round 2+, any new blocking finding outside these ranges (and not an earlier open must-fix) cannot block.
+   */
+  changedSinceRound1?: ReadonlyMap<string, readonly (readonly [number, number])[]>;
+  /** Earlier round's open must-fix findings (still allowed to block in round 2+ even on unchanged lines). */
+  earlierMustFixes?: readonly Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">[];
+};
+
+/** Per-lane status reported by the council (`panel.ts` `stateCouncil`). */
+export type CouncilLaneStatus = {
+  lane: Lane;
+  company: AiCompany;
+  /** Model id (e.g. "claude-opus-5-5", "gemini-4-neon", "gpt-6.2-sol"). */
+  model: string;
+  taskId?: string;
+  verdict: "approved" | "blocked" | "reviewing";
+};
+
+/** Options `service.ts` passes to `panel.startCouncil` for both low-risk and risky reviews. */
+export type CouncilStartOpts = {
+  body?: string | null;
+  reviewedSha?: string;
+  round: number;
+  goal?: string;
+  earlierMustFixes: readonly Merged[];
+  repros: readonly Merged[];
+  changedSinceRound1?: ReadonlyMap<string, readonly (readonly [number, number])[]>;
+  blockedCompanies?: readonly AiCompany[];
+  fresh?: boolean;
+};
+
+/** Where a patch's council stands (`panel.stateCouncil`). */
+export type CouncilState = {
+  mode: "council" | "single";
+  settled: boolean;
+  complete: boolean;
+  missing: { lane: Lane; why: string }[];
+  lanes: CouncilLaneStatus[];
+  merged: Merged[];
+  blocks: boolean;
+  why?: string;
+  note?: string;
+};
+
+/** Lines either side two findings may differ by and still be the same place. */
 const SLACK = 3;
 
-/** Whether two findings name the same place: one file, line spans within SLACK of each other. */
-export function samePlace(a: ReviewFinding, b: ReviewFinding): boolean {
+/** Whether two findings name the same place: one file, line spans within ±3 lines. */
+export function samePlace(
+  a: Pick<ReviewFinding, "path" | "line" | "endLine">,
+  b: Pick<ReviewFinding, "path" | "line" | "endLine">,
+): boolean {
   if (a.path === undefined || b.path === undefined || a.line === undefined || b.line === undefined) return false;
   if (a.path !== b.path) return false;
   const [a0, a1] = [a.line, a.endLine ?? a.line];
@@ -111,65 +308,455 @@ export function samePlace(a: ReviewFinding, b: ReviewFinding): boolean {
   return a0 <= b1 + SLACK && b0 <= a1 + SLACK;
 }
 
-/**
- * The patch's findings, merged: each lane's in its order, the reviewer's first; a blocking one another lane also found
- * is one finding, found by both. `checks` are the checks' answers on extra lanes' findings.
- */
-export function mergeFindings(verdicts: LaneVerdict[], checks: CheckAnswer[]): Merged[] {
-  const order: Lane[] = ["reviewer", "breaker", "second"];
-  const sorted = [...verdicts].filter((v) => v.lane !== "check").sort((a, b) => order.indexOf(a.lane) - order.indexOf(b.lane));
-  const out: Merged[] = [];
-  for (const v of sorted) {
-    v.findings.forEach((finding, i) => {
-      const n = i + 1;
-      const blocking = finding.severity === "blocking";
-      // A blocking finding an earlier lane already raised is that one, found by two.
-      const same = blocking ? out.find((m) => m.finding.severity === "blocking" && m.lane !== v.lane && samePlace(m.finding, finding)) : undefined;
-      if (same) {
-        if (!same.foundBy.includes(v.lane)) same.foundBy.push(v.lane);
-        if (!same.counts) {
-          same.counts = true;
-          same.why = "two";
-        }
-        return;
-      }
-      out.push({ id: `${v.taskId}#${n}`, taskId: v.taskId, n, lane: v.lane, finding, foundBy: [v.lane], ...judge(v.lane, finding, checks.find((c) => c.taskId === v.taskId && c.n === n)) });
-    });
+const STOP_WORDS = new Set([
+  "a", "an", "the", "is", "are", "was", "were", "be", "been", "being", "of", "to", "in", "on", "at", "for", "with",
+  "by", "from", "that", "this", "these", "those", "it", "its", "when", "if", "then", "than", "can", "may", "might",
+  "will", "would", "could", "should", "does", "do", "did", "not", "no", "or", "and", "as", "into", "after", "before",
+  "here", "there", "also", "only", "still", "line", "file", "code", "function", "method", "bug", "issue", "error",
+  "fails", "fail", "breaks", "break", "causes", "cause", "makes", "make", "produces", "produce", "leaves", "leave",
+  "gets", "get", "has", "have", "had", "but", "about", "while", "where", "which", "who", "what", "why", "how",
+]);
+
+function stem(word: string): string {
+  if (word.length >= 6 && word.endsWith("ing")) return word.slice(0, -3);
+  if (word.length >= 5 && word.endsWith("es")) return word.slice(0, -2);
+  if (word.length >= 5 && word.endsWith("ed")) return word.slice(0, -2);
+  if (word.length >= 4 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0, -1);
+  return word;
+}
+
+/** Normalized claim text for exact comparisons (strips inline `:line` numbers so `a.ts:10` and `a.ts:12` match). */
+export function normalizeClaim(claim: string): string {
+  return claim
+    .toLowerCase()
+    .replace(/:\d+(?:-\d+)?\b/g, "")
+    .replace(/[`'"’“”.,;:!?()[\]{}<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function claimTokens(claim: string): Set<string> {
+  const words = normalizeClaim(claim).split(" ").filter(Boolean);
+  const out = new Set<string>();
+  for (const w of words) {
+    if (STOP_WORDS.has(w)) continue;
+    if (w.length >= 3 || /^\d+$/.test(w)) out.add(stem(w));
   }
   return out;
 }
 
-function judge(lane: Lane, f: ReviewFinding, check: CheckAnswer | undefined): Pick<Merged, "counts" | "why" | "refutedWhy"> {
-  if (f.severity !== "blocking") return { counts: false, why: "non_blocking" };
-  if (lane === "reviewer") return { counts: true, why: "reviewer" };
-  if (f.repro !== undefined) return { counts: true, why: "repro" };
-  // The breaker proves its bugs or they don't block: no check for it.
-  if (lane === "breaker") return { counts: false, why: "advisory" };
-  if (check?.outcome === "upheld") return { counts: true, why: "upheld" };
-  if (check?.outcome === "refuted") return { counts: false, why: "refuted", ...(check.why !== undefined ? { refutedWhy: check.why } : {}) };
-  return { counts: false, why: "checking" };
+/** Whether two findings make the same claim (deterministic normalized + stemmed token overlap). */
+export function sameClaim(a: Pick<ReviewFinding, "claim">, b: Pick<ReviewFinding, "claim">): boolean {
+  const na = normalizeClaim(a.claim);
+  const nb = normalizeClaim(b.claim);
+  if (na === "" || nb === "") return false;
+  if (na === nb) return true;
+  const ta = claimTokens(a.claim);
+  const tb = claimTokens(b.claim);
+  if (ta.size === 0 || tb.size === 0) return na === nb;
+  const shorter = ta.size <= tb.size ? na : nb;
+  const longer = ta.size <= tb.size ? nb : na;
+  if (Math.min(ta.size, tb.size) >= 2 && longer.includes(shorter)) return true;
+  let inter = 0;
+  for (const t of ta) if (tb.has(t)) inter++;
+  const minLen = Math.min(ta.size, tb.size);
+  const union = ta.size + tb.size - inter;
+  if (minLen === 1) return inter === 1;
+  return (inter >= 2 && inter / minLen >= 0.33) || inter / union >= 0.35;
 }
 
-/** The second opinion's blocking findings that wait on a check: no proof and no other lane found them. */
-export const needsCheck = (merged: Merged[]) => merged.filter((m) => m.why === "checking");
+/** Whether two findings refer to the same defect (within ±3 lines and same claim, or identical claim when pathless). */
+export function sameFinding(
+  a: Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">,
+  b: Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">,
+): boolean {
+  if (a.path !== undefined && b.path !== undefined) {
+    if (a.line !== undefined && b.line !== undefined) return samePlace(a, b) && sameClaim(a, b);
+    return a.path === b.path && sameClaim(a, b);
+  }
+  return a.path === undefined && b.path === undefined && sameClaim(a, b);
+}
 
-/** The extra lanes whose own finding blocked: they review the next head's delta. */
-export const blockedLanes = (merged: Merged[]): ExtraLane[] =>
-  EXTRA_LANES.filter((lane) => merged.some((m) => m.counts && m.foundBy.includes(lane) && m.why !== "reviewer"));
+/** Stable fingerprint for deduplicating follow-ups across rounds. */
+export function findingFingerprint(f: Pick<ReviewFinding, "path" | "line" | "claim">): string {
+  const tokens = [...claimTokens(f.claim)].sort().slice(0, 8).join("-");
+  const place = f.path ? `${f.path}:${f.line !== undefined ? Math.floor(f.line / 4) : ""}` : "nopath";
+  return `${place}#${tokens || normalizeClaim(f.claim).slice(0, 40)}`;
+}
 
-/** The merged findings as one list for the writer: counting blockers first, then the rest as non-blocking. */
-export function forWriter(merged: Merged[]): { finding: ReviewFinding; by: string }[] {
-  const by = (m: Merged) => {
-    const who = m.foundBy.map((l) => LANE_WORDS[l]).join(" and ");
-    if (m.why === "refuted") return `${who}; a check found it not reachable${m.refutedWhy ? `: ${m.refutedWhy}` : ""}`;
-    if (m.why === "advisory") return `${who}, not reproduced`;
-    if (m.why === "upheld") return `${who}, upheld by a check`;
-    return who;
+// CI-owned failures: types, lint, formatting, build/compile, and existing CI test suite runs.
+// Evaluated on the finding's `claim` (never `repro`, so a real logic bug proved by a failing test is NOT filtered).
+const CI_TYPECHECK =
+  /\b(?:typecheck|type[- ]check|type error|type mismatch|tsc(?:-rs)?|mypy|pyright|flow error|ts\d{4}|not assignable to (?:type|parameter)|does not exist on type|cannot find (?:name|module)|implicit(?:ly)? has an ['"`]?any['"`]? type|property ['"`][^'"`]+['"`] is missing in type|expected \d+ arguments?, but got \d+|mismatched types)\b/i;
+const CI_LINT =
+  /\b(?:eslint|oxlint|biome|clippy|ruff|flake8|pylint|rubocop|golangci-lint|prettier|rustfmt|gofmt|lint(?:er|ing)? (?:error|warning|fail|failure|violation|issue)|formatting (?:error|issue|mismatch|diff)|unused (?:import|variable|binding|parameter)|import order|whitespace only)\b/i;
+const CI_BUILD =
+  /\b(?:does not compile|won't compile|fails? to compile|compil(?:e|ation) (?:error|fail|failure)|fails? to build|build (?:error|fail|failure|breaks?)|syntax error|parse error|cargo check fails?|bun run (?:check|build|typecheck|lint) fails?)\b/i;
+const CI_TESTS =
+  /\b(?:existing (?:unit |integration )?tests? fail|test suite fails?|unit tests? fail|ci (?:check|job|build|tests?)? fails?|pnpm test fails?|cargo test fails?|vitest fails?)\b/i;
+
+/** Whether a finding is something CI checks on its own (types, lint, tests, build), so models never block on it. */
+export function isCiOwned(finding: Pick<ReviewFinding, "claim">): boolean {
+  const claim = finding.claim;
+  return CI_TYPECHECK.test(claim) || CI_LINT.test(claim) || CI_BUILD.test(claim) || CI_TESTS.test(claim);
+}
+
+const OUT_OF_SCOPE_RE =
+  /\b(?:outside (?:the )?(?:brief|goal|scope)|out of scope|beyond (?:the )?(?:brief|goal|scope)|unrelated to (?:the )?(?:brief|goal|pr|task))\b/i;
+
+/** Whether a finding is outside the brief's goal (becomes a Follow-up, never a Must fix). */
+export function isOutOfScope(finding: Pick<ReviewFinding, "outOfScope" | "claim" | "evidence">): boolean {
+  if (finding.outOfScope === true) return true;
+  if (OUT_OF_SCOPE_RE.test(finding.claim)) return true;
+  if (finding.evidence !== undefined && OUT_OF_SCOPE_RE.test(finding.evidence)) return true;
+  return false;
+}
+
+/**
+ * Parses a unified diff (`git diff <round1Head>..<currentHead>`) into repo-relative file paths mapped to sorted,
+ * coalesced `[startLine, endLine]` (1-based inclusive) ranges of lines added, modified, or deleted in the new tree.
+ */
+export function parseDiffRanges(diff: string): Map<string, [number, number][]> {
+  const raw = new Map<string, number[]>();
+  let file: string | undefined;
+  let newLine = 0;
+  let inHunk = false;
+  const mark = (line: number) => {
+    if (file === undefined || line < 1) return;
+    let list = raw.get(file);
+    if (!list) {
+      list = [];
+      raw.set(file, list);
+    }
+    list.push(line);
   };
-  const blocking = merged.filter((m) => m.counts);
-  const rest = merged.filter((m) => !m.counts);
-  return [
-    ...blocking.map((m) => ({ finding: m.finding, by: by(m) })),
-    ...rest.map((m) => ({ finding: { ...m.finding, severity: "nonBlocking" as const }, by: by(m) })),
-  ];
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      file = undefined;
+      inHunk = false;
+      const m = /^diff --git a\/.+ b\/(.+)$/.exec(line);
+      if (m?.[1]) file = m[1];
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      const target = line.slice(4).trim();
+      file = target === "/dev/null" ? undefined : target.startsWith("b/") ? target.slice(2) : target;
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("@@ ")) {
+      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (m?.[1]) {
+        newLine = Number(m[1]);
+        inHunk = true;
+      }
+      continue;
+    }
+    if (!inHunk) continue;
+    if (line.startsWith("+")) {
+      mark(newLine);
+      newLine++;
+    } else if (line.startsWith("-")) {
+      // Deletion at this position in the new file still marks the spot as changed.
+      mark(Math.max(newLine, 1));
+    } else if (line.startsWith(" ")) {
+      newLine++;
+    }
+  }
+  const out = new Map<string, [number, number][]>();
+  for (const [path, nums] of raw) {
+    if (nums.length === 0) continue;
+    nums.sort((a, b) => a - b);
+    const ranges: [number, number][] = [];
+    for (const n of nums) {
+      const last = ranges.at(-1);
+      if (last && n <= last[1] + 1) last[1] = Math.max(last[1], n);
+      else ranges.push([n, n]);
+    }
+    out.set(path, ranges);
+  }
+  return out;
+}
+
+/** Whether `finding`'s location overlaps any changed line range (within ±3 lines). */
+export function onChangedLines(
+  finding: Pick<ReviewFinding, "path" | "line" | "endLine">,
+  changed: ReadonlyMap<string, readonly (readonly [number, number])[]>,
+): boolean {
+  if (finding.path === undefined) return true;
+  const ranges = changed.get(finding.path);
+  if (!ranges || ranges.length === 0) return false;
+  if (finding.line === undefined) return true;
+  const lo = finding.line - SLACK;
+  const hi = (finding.endLine ?? finding.line) + SLACK;
+  return ranges.some(([s, e]) => s <= hi && lo <= e);
+}
+
+/** Infers the AI company for a lane verdict. */
+export function verdictCompany(v: Pick<LaneVerdict, "lane" | "company" | "model">): AiCompany {
+  if (v.company === "claude" || v.company === "google" || v.company === "openai") return v.company;
+  if (v.lane === "claude" || v.lane === "google" || v.lane === "openai") return v.lane;
+  if (v.model !== undefined) return companyOf(v.model);
+  return "claude";
+}
+
+const LANE_ORDER: Record<Lane, number> = {
+  reviewer: 0,
+  claude: 1,
+  google: 2,
+  openai: 3,
+  second: 4,
+  breaker: 5,
+  check: 6,
+};
+
+type Candidate = {
+  id: string;
+  taskId: string;
+  n: number;
+  lane: Lane;
+  finding: ReviewFinding;
+  foundBy: Lane[];
+  members: FoundBy[];
+  companies: AiCompany[];
+  refs: { taskId: string; n: number }[];
+};
+
+/**
+ * The deterministic merge pass (`reviews-redesign` sections 3 & 6):
+ * 1. Dedupe findings within ±3 lines and making the same claim, listing every model/company that found it.
+ * 2. Enforce in code: CI-owned findings (types, lint, tests, build) never block; round 2+ new blockers on code
+ *    unchanged since round 1 never block.
+ * 3. Vote into three buckets:
+ *    - Outside the brief's goal -> Follow-up
+ *    - 2+ distinct companies -> Must fix
+ *    - 1 company -> proven (breaker failing test, or a check by another company's model; with 1 company connected,
+ *      the breaker) -> Must fix; waiting for proof -> checking; unproven/refuted -> Follow-up
+ *    - Everything else -> Note.
+ */
+export function mergeCouncil(
+  verdicts: readonly LaneVerdict[],
+  proofs: readonly ProofAnswer[],
+  opts: MergeCouncilOptions = {},
+): Merged[] {
+  const round = opts.round ?? 1;
+  const sorted = [...verdicts]
+    .filter((v) => v.lane !== "check")
+    .sort((a, b) => (LANE_ORDER[a.lane] ?? 9) - (LANE_ORDER[b.lane] ?? 9));
+
+  const seenCompanies = new Set<AiCompany>();
+  for (const v of sorted) {
+    if (v.lane !== "breaker") seenCompanies.add(verdictCompany(v));
+  }
+  const connectedCompanies = Math.max(opts.connectedCompanies ?? seenCompanies.size, 1);
+
+  const candidates: Candidate[] = [];
+  for (const v of sorted) {
+    const company = verdictCompany(v);
+    const member: FoundBy = { lane: v.lane, company, ...(v.model !== undefined ? { model: v.model } : {}), taskId: v.taskId };
+    v.findings.forEach((finding, i) => {
+      const n = i + 1;
+      const blocking = finding.severity === "blocking";
+      const dup = candidates.find(
+        (c) =>
+          (c.finding.severity === "blocking") === blocking &&
+          !c.members.some((m) => m.taskId === v.taskId) &&
+          sameFinding(c.finding, finding),
+      );
+      if (dup) {
+        if (!dup.foundBy.includes(v.lane)) dup.foundBy.push(v.lane);
+        dup.members.push(member);
+        if (v.lane !== "breaker" && !dup.companies.includes(company)) dup.companies.push(company);
+        dup.refs.push({ taskId: v.taskId, n });
+        if (finding.repro !== undefined && dup.finding.repro === undefined) {
+          dup.finding = { ...dup.finding, repro: finding.repro };
+        }
+        if (finding.outOfScope === true && dup.finding.outOfScope !== true) {
+          dup.finding = { ...dup.finding, outOfScope: true };
+        }
+        return;
+      }
+      candidates.push({
+        id: `${v.taskId}#${n}`,
+        taskId: v.taskId,
+        n,
+        lane: v.lane,
+        finding,
+        foundBy: [v.lane],
+        members: [member],
+        companies: v.lane === "breaker" ? [] : [company],
+        refs: [{ taskId: v.taskId, n }],
+      });
+    });
+  }
+
+  return candidates.map((c): Merged => {
+    const proof = proofs.find((p) => c.refs.some((r) => r.taskId === p.taskId && r.n === p.n));
+    const base = {
+      id: c.id,
+      taskId: c.taskId,
+      n: c.n,
+      lane: c.lane,
+      finding: proof?.repro !== undefined && c.finding.repro === undefined ? { ...c.finding, repro: proof.repro } : c.finding,
+      foundBy: c.foundBy,
+      members: c.members,
+      companies: c.companies,
+    };
+
+    // 1. Non-blocking findings: outside the brief -> Follow-up; the rest -> Note.
+    if (c.finding.severity !== "blocking") {
+      if (isOutOfScope(c.finding)) return { ...base, bucket: "followup", counts: false, why: "out_of_scope" };
+      return { ...base, bucket: "note", counts: false, why: "non_blocking" };
+    }
+
+    // 2. Models never block on what CI checks (types, lint, tests, build).
+    if (isCiOwned(c.finding)) {
+      return { ...base, bucket: "note", counts: false, why: "ci_owned" };
+    }
+
+    // 3. Outside the brief's goal -> Follow-up, never blocks even if 2+ companies found it.
+    if (isOutOfScope(c.finding)) {
+      return { ...base, bucket: "followup", counts: false, why: "out_of_scope" };
+    }
+
+    // 4. Round 2+: no new blocker on code unchanged since round 1 (earlier open must-fixes still count).
+    if (round >= 2 && opts.changedSinceRound1 !== undefined) {
+      const earlier = opts.earlierMustFixes ?? [];
+      const isEarlier = earlier.some((e) => sameFinding(e, c.finding));
+      if (!isEarlier && !onChangedLines(c.finding, opts.changedSinceRound1)) {
+        return { ...base, bucket: "note", counts: false, why: "unchanged" };
+      }
+    }
+
+    // 5. Two or more distinct companies agreed -> Must fix.
+    if (c.companies.length >= 2) {
+      return { ...base, bucket: "must", counts: true, why: "two" };
+    }
+
+    // 6. Proven by a failing test reproduction (from a reviewer or breaker) -> Must fix.
+    if (c.finding.repro !== undefined || (proof?.outcome === "upheld" && proof.repro !== undefined)) {
+      return { ...base, bucket: "must", counts: true, why: "repro", ...(proof ? { proof } : {}) };
+    }
+
+    // 7. Breaker-only finding with no failing test never blocks and gets no second check -> Follow-up.
+    if (c.companies.length === 0) {
+      return { ...base, bucket: "followup", counts: false, why: "unproven" };
+    }
+
+    // 8. Single-company blocker: must be proven by a breaker failing test, or (when 2+ companies are connected)
+    // a check by another company's model; else Follow-up.
+    const finderCompany = c.companies[0]!;
+    const need: ProofNeed = { kind: connectedCompanies > 1 ? "check" : "breaker", excludeCompany: finderCompany };
+
+    if (proof?.outcome === "upheld") {
+      // With 1 company connected, only a failing test (handled in step 6) proves a blocker.
+      // With 2+ companies connected, another company's check upholds it.
+      const crossCompany = connectedCompanies > 1 && proof.kind !== "breaker" && (proof.company === undefined || proof.company !== finderCompany);
+      if (crossCompany) {
+        return { ...base, bucket: "must", counts: true, why: "upheld", proof };
+      }
+      return { ...base, bucket: "followup", counts: false, why: "unproven", proof };
+    }
+    if (proof?.outcome === "refuted") {
+      return {
+        ...base,
+        bucket: "followup",
+        counts: false,
+        why: "unproven",
+        proof,
+        ...(proof.why !== undefined ? { refutedWhy: proof.why } : {}),
+      };
+    }
+
+    // Proof has not answered yet: holds the verdict until it settles.
+    return { ...base, bucket: "followup", counts: false, why: "checking", needsProof: need };
+  });
+}
+
+/** Backward-compatible entry point calling the deterministic council merge pass. */
+export function mergeFindings(verdicts: LaneVerdict[], checks: CheckAnswer[], opts?: MergeCouncilOptions): Merged[] {
+  return mergeCouncil(verdicts, checks, opts);
+}
+
+/** Single-company blockers that still need a breaker failing test or cross-company check. */
+export const needsProof = (merged: readonly Merged[]): (Merged & { needsProof: ProofNeed })[] =>
+  merged.filter((m): m is Merged & { needsProof: ProofNeed } => m.why === "checking" && m.needsProof !== undefined);
+
+/** Alias of `needsProof` kept for existing callers. */
+export const needsCheck = (merged: readonly Merged[]) => merged.filter((m) => m.why === "checking");
+
+/** Distinct companies whose findings are in Must fix (for rounds 2-3 delta reviews). */
+export const blockedCompanies = (merged: readonly Merged[]): AiCompany[] => {
+  const out: AiCompany[] = [];
+  for (const m of merged) {
+    if (m.bucket !== "must") continue;
+    for (const c of m.companies) if (!out.includes(c)) out.push(c);
+  }
+  return out;
+};
+
+/** Legacy helper: extra lanes that blocked. */
+export const blockedLanes = (merged: readonly Merged[]): ExtraLane[] =>
+  EXTRA_LANES.filter((lane) => merged.some((m) => m.counts && m.foundBy.includes(lane)));
+
+/** Follow-up findings to file as tasks via the bot's lead. */
+export const followupsOf = (merged: readonly Merged[]): Merged[] =>
+  merged.filter((m) => m.bucket === "followup" && m.why !== "checking");
+
+/** Note findings: stay folded on the PR, never sent to the writer or carried into the next round. */
+export const notesOf = (merged: readonly Merged[]): Merged[] => merged.filter((m) => m.bucket === "note");
+
+/** Plain model names for a merged finding ("Opus 5.5, Gemini 4 Neon"), with no internal lane words. */
+export function modelNamesOf(m: Pick<Merged, "members" | "proof">): string[] {
+  const names: string[] = [];
+  const add = (label: string | undefined) => {
+    if (label && !names.includes(label)) names.push(label);
+  };
+  for (const mem of m.members) {
+    if (mem.lane === "breaker") continue;
+    add(mem.model ? shortName(mem.model) : companyDisplay(mem.company));
+  }
+  if (m.proof?.outcome === "upheld" && m.proof.kind !== "breaker") {
+    add(m.proof.model ? shortName(m.proof.model) : m.proof.company ? companyDisplay(m.proof.company) : undefined);
+  }
+  return names;
+}
+
+/** How a merged finding's attribution reads in plain words (matches UI contract). */
+export function attributionOf(m: Merged): string {
+  if (m.why === "out_of_scope") return "Outside the brief";
+  if (m.why === "repro") return "Proven by a failing test";
+  const names = modelNamesOf(m);
+  if (names.length > 0) return names.join(", ");
+  return companyDisplay(m.members[0]?.company ?? "claude");
+}
+
+/**
+ * Findings sent to the writer: MUST FIX ONLY. Follow-ups go to the lead as tasks; notes stay folded on the PR and are
+ * never sent to the writer or carried into the next round.
+ */
+export function forWriter(merged: readonly Merged[]): { finding: ReviewFinding; by: string }[] {
+  return merged
+    .filter((m) => m.bucket === "must")
+    .map((m) => ({ finding: m.finding, by: attributionOf(m) }));
+}
+
+/** How many earlier rounds already had `finding` as an open must-fix. */
+export function priorMustFixRounds(
+  finding: Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">,
+  priorRounds: readonly (readonly Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">[])[],
+): number {
+  let count = 0;
+  for (const roundFindings of priorRounds) {
+    if (roundFindings.some((prev) => sameFinding(prev, finding))) count++;
+  }
+  return count;
+}
+
+/** Must-fixes in the current round that have already come back after `REPEAT_FIXES` (2) fixes. */
+export function repeatedMustFixes(
+  current: readonly Merged[],
+  priorRounds: readonly (readonly Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">[])[],
+): Merged[] {
+  return current.filter((m) => m.bucket === "must" && priorMustFixRounds(m.finding, priorRounds) >= REPEAT_FIXES);
 }

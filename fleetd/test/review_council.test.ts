@@ -1,0 +1,755 @@
+// The review council engine (panel_rules.ts, council_view.ts, council_store.ts, reviews/service.ts,
+// reviews/choose.ts, reviews/read.ts, hub/prs): deterministic dedupe & vote, CI-owned & unchanged-code enforcement,
+// round limit 3, repeat-must-fix-twice immediate stop, size budget, needs-you + review_choose (person-only merge,
+// lead choice & person override), follow-ups to lead, notes kept from writer, review_read blinding, PrRow.council,
+// riskOf steering, and prompt rules.
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { buildCouncil, toStoredFinding } from "../src/hub/reviews/council_view.ts";
+import { getCouncil, putCouncilSnapshot } from "../src/hub/reviews/council_store.ts";
+import {
+  attributionOf,
+  followupsOf,
+  forWriter,
+  isCiOwned,
+  type LaneVerdict,
+  MAX_ROUNDS,
+  mergeCouncil,
+  needsProof,
+  notesOf,
+  parseDiffRanges,
+  riskOf,
+  sameFinding,
+  sizeBudget,
+} from "../src/hub/reviews/panel_rules.ts";
+import { reviewRead } from "../src/hub/reviews/read.ts";
+import { withReviews } from "../src/hub/reviews/service.ts";
+import type { ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
+import { record } from "../src/hub/reviews/verdicts.ts";
+import { Registry } from "../src/hub/api/registry.ts";
+import { registerAll } from "../src/hub/serve/areas.ts";
+import { leadCalls } from "../src/hub/lead_calls/index.ts";
+import { registerLeadCalls } from "../src/hub/train/calls.ts";
+import { heldFor } from "../src/hub/train/notes.ts";
+import { ChangeRecords } from "../src/hub/train/records.ts";
+import { Hub } from "../src/hub/api/hub.ts";
+import { HubHost } from "../src/hub/train/hub_host.ts";
+import { PrsGitHub } from "../src/hub/prs/github.ts";
+import { Prompts } from "../src/hub/prompts/store.ts";
+import type { AiModel, Change } from "../src/shared/contracts.ts";
+import { caller, PROJECT, testHub } from "./hub-helpers.ts";
+import { Kit, REPO } from "./train_kit.ts";
+
+setDefaultTimeout(30_000);
+
+const REPRO = { command: "bun test tax.test.ts", output: "Expected 10, got 20", test: "test('refund', () => expect(tax(-10)).toBe(-1));" };
+
+const f = (path: string, line: number, claim: string, extra: Partial<ReviewFinding> = {}): ReviewFinding => ({
+  severity: "blocking",
+  path,
+  line,
+  claim,
+  ...extra,
+});
+
+let kits: Kit[] = [];
+afterEach(() => {
+  for (const k of kits) k.done();
+  kits = [];
+});
+
+function lab(opts: { models?: AiModel[]; goal?: string } = {}) {
+  const k = new Kit();
+  kits.push(k);
+  const host = k.host as unknown as Record<string, unknown>;
+  if (opts.models) host.offeredModels = () => opts.models;
+  if (opts.goal) host.workstreamGoal = () => opts.goal;
+  const toldPerson: string[] = [];
+  host.tellPerson = (_r: unknown, text: string) => toldPerson.push(text);
+  const reviews = withReviews(k.train, k.host);
+  const report = async (
+    taskId: string,
+    sha: string,
+    findings: ReviewFinding[],
+    extra: { summary?: string; company?: string; model?: string } = {},
+  ) => {
+    const blocking = findings.filter((x) => x.severity === "blocking").length;
+    const nonBlocking = findings.length - blocking;
+    const summary = extra.summary ?? (blocking > 0 ? "found issues" : "looks good");
+    const company = extra.company ?? k.host.tasks.get(taskId)?.company;
+    const model = extra.model ?? k.host.tasks.get(taskId)?.model;
+    k.db.conn
+      .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)")
+      .run(
+        taskId,
+        sha,
+        blocking,
+        JSON.stringify({
+          taskId,
+          prHeadSha: sha,
+          blocking,
+          nonBlocking,
+          summary,
+          findings,
+          ...(company ? { company } : {}),
+          ...(model ? { model } : {}),
+        }),
+      );
+    await reviews.handle({
+      seq: 0,
+      eventType: "review.verdict",
+      data: {
+        taskId,
+        prHeadSha: sha,
+        blocking,
+        nonBlocking,
+        ...(company ? { company } : {}),
+        ...(model ? { model } : {}),
+      },
+    });
+  };
+  return { k, reviews, report, toldPerson };
+}
+
+test("merge pass: dedupes within ±3 lines + same claim, votes by company, requires proof for 1 company, sends out-of-scope to follow-up, rest to notes", () => {
+  const claude: LaneVerdict = {
+    taskId: "T1",
+    lane: "claude",
+    company: "claude",
+    model: "claude-opus-5-5",
+    findings: [
+      f("src/tax/apply.ts", 57, "Refund path double-counts discount on multi-currency invoices"),
+      f("src/tax/apply.ts", 58, "Missing idempotency check when refund retries"),
+      f("src/tax/apply.ts", 120, "Rounding error on zero-cent line items"),
+      f("src/billing/old.ts", 14, "Legacy billing helper skips zero check", { outOfScope: true }),
+      f("src/tax/apply.ts", 90, "Missing null guard on currency code"),
+      { severity: "nonBlocking", path: "src/tax/apply.ts", line: 12, claim: "Rename helper for clarity" },
+    ],
+  };
+  const google: LaneVerdict = {
+    taskId: "T2",
+    lane: "google",
+    company: "google",
+    model: "gemini-4-neon",
+    findings: [
+      // Within ±3 lines (59 vs 57) + same claim -> merges with T1#1 (2 companies = Must fix).
+      f("src/tax/apply.ts", 59, "Refund path double-counts discount on multi-currency invoices"),
+      // Same claim as T1#3, but >3 lines apart (125 vs 120) -> does NOT merge.
+      f("src/tax/apply.ts", 125, "Rounding error on zero-cent line items"),
+      // Outside the brief's goal, EVEN though both Claude and Google reported it -> Follow-up!
+      f("src/billing/old.ts", 15, "Legacy billing helper skips zero check", { outOfScope: true }),
+      // Single-company blocker with failing-test repro -> Must fix!
+      f("src/tax/cache.ts", 22, "Stale cache entry returned after refund", { repro: REPRO }),
+    ],
+  };
+
+  const merged = mergeCouncil(
+    [claude, google],
+    [
+      // Cross-company check upholds T1#2 -> Must fix.
+      { taskId: "T1", n: 2, kind: "check", company: "openai", model: "gpt-6.2-sol", outcome: "upheld" },
+      // Cross-company check refutes T1#5 -> Follow-up.
+      { taskId: "T1", n: 5, kind: "check", company: "google", model: "gemini-4-neon", outcome: "refuted", why: "currency is validated at entry" },
+      // Same-company check cannot prove T1#3 -> Follow-up (unproven).
+      { taskId: "T1", n: 3, kind: "check", company: "claude", model: "claude-sonnet-5-5", outcome: "upheld" },
+    ],
+    { connectedCompanies: 3 },
+  );
+
+  // T1#1 + T2#1 merged into one Must fix listing both models and companies.
+  const twoCo = merged.find((m) => m.id === "T1#1")!;
+  expect(twoCo.bucket).toBe("must");
+  expect(twoCo.counts).toBe(true);
+  expect(twoCo.why).toBe("two");
+  expect(twoCo.companies).toEqual(["claude", "google"]);
+  expect(attributionOf(twoCo)).toBe("Opus 5.5, Gemini 4 Neon");
+  expect(merged.some((m) => m.id === "T2#1")).toBe(false);
+
+  // T1#2 had a DIFFERENT claim at line 58 (within ±3 lines of 57): did NOT merge with T1#1, and upheld by OpenAI -> Must fix.
+  const upheld = merged.find((m) => m.id === "T1#2")!;
+  expect(upheld.bucket).toBe("must");
+  expect(upheld.why).toBe("upheld");
+  expect(attributionOf(upheld)).toBe("Opus 5.5, GPT-6.2 Sol");
+
+  // T1#3 and T2#2 were >3 lines apart -> did NOT merge; T1#3 same-company check didn't count -> unproven Follow-up; T2#2 still needs proof.
+  const far1 = merged.find((m) => m.id === "T1#3")!;
+  expect(far1.bucket).toBe("followup");
+  expect(far1.why).toBe("unproven");
+  const far2 = merged.find((m) => m.id === "T2#2")!;
+  expect(far2.why).toBe("checking");
+  expect(needsProof(merged).map((m) => m.id)).toEqual(["T2#2"]);
+  expect(needsProof(merged)[0]!.needsProof).toEqual({ kind: "check", excludeCompany: "google" });
+
+  // Outside the brief's goal (even with 2 companies agreeing) -> Follow-up, never Must fix.
+  const oos = merged.find((m) => m.id === "T1#4")!;
+  expect(oos.bucket).toBe("followup");
+  expect(oos.counts).toBe(false);
+  expect(oos.why).toBe("out_of_scope");
+  expect(attributionOf(oos)).toBe("Outside the brief");
+
+  // Refuted single-company blocker -> Follow-up.
+  const refuted = merged.find((m) => m.id === "T1#5")!;
+  expect(refuted.bucket).toBe("followup");
+  expect(refuted.why).toBe("unproven");
+
+  // Single-company blocker with failing-test repro -> Must fix.
+  const proved = merged.find((m) => m.id === "T2#4")!;
+  expect(proved.bucket).toBe("must");
+  expect(proved.why).toBe("repro");
+  expect(attributionOf(proved)).toBe("Proven by a failing test");
+
+  // Non-blocking -> Note; never sent to writer.
+  const note = merged.find((m) => m.id === "T1#6")!;
+  expect(note.bucket).toBe("note");
+  expect(notesOf(merged).map((m) => m.id)).toEqual(["T1#6"]);
+  expect(followupsOf(merged).map((m) => m.id)).toEqual(["T1#3", "T1#4", "T1#5"]);
+  expect(forWriter(merged).map((w) => w.finding.path)).toEqual(["src/tax/apply.ts", "src/tax/apply.ts", "src/tax/cache.ts"]);
+
+  // With only 1 company connected, single-company blocker demands a breaker failing test (not a check).
+  const oneCo = mergeCouncil(
+    [{ taskId: "T9", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [f("a.ts", 5, "Drops webhook payload on retry")] }],
+    [],
+    { connectedCompanies: 1 },
+  );
+  expect(needsProof(oneCo)[0]!.needsProof).toEqual({ kind: "breaker", excludeCompany: "claude" });
+  expect(sameFinding(f("a.ts", 10, "Refund double-counts discount"), f("a.ts", 13, "Refund double-counts discount"))).toBe(true);
+  expect(sameFinding(f("a.ts", 10, "Refund double-counts discount"), f("a.ts", 14, "Refund double-counts discount"))).toBe(false);
+});
+
+test("code enforcement: models never block on CI-owned checks and round 2+ never raises new blockers on unchanged round-1 code", () => {
+  expect(isCiOwned({ claim: "TS2322: Type 'string' is not assignable to type 'number'" })).toBe(true);
+  expect(isCiOwned({ claim: "eslint error: unused import foo in bar.ts" })).toBe(true);
+  expect(isCiOwned({ claim: "cargo check fails: syntax error in main.rs" })).toBe(true);
+  expect(isCiOwned({ claim: "existing unit tests fail on this branch" })).toBe(true);
+  expect(isCiOwned({ claim: "Refund path double-counts discount on multi-currency invoices" })).toBe(false);
+
+  // Even when 2 companies agree on a CI-owned error, it is demoted to Note (never blocks).
+  const ciMerged = mergeCouncil(
+    [
+      { taskId: "T1", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [f("a.ts", 10, "TS2322: Type 'string' is not assignable to type 'number'")] },
+      { taskId: "T2", lane: "google", company: "google", model: "gemini-4-neon", findings: [f("a.ts", 10, "TS2322: Type 'string' is not assignable to type 'number'")] },
+    ],
+    [],
+    { connectedCompanies: 2 },
+  );
+  expect(ciMerged[0]!.bucket).toBe("note");
+  expect(ciMerged[0]!.counts).toBe(false);
+  expect(ciMerged[0]!.why).toBe("ci_owned");
+
+  // Round 2+: diff only touched lines 20-22 of a.ts.
+  const diff = [
+    "diff --git a/a.ts b/a.ts",
+    "--- a/a.ts",
+    "+++ b/a.ts",
+    "@@ -20,2 +20,3 @@",
+    " keep",
+    "+fixedLine()",
+    "+secondLine()",
+  ].join("\n");
+  const changed = parseDiffRanges(diff);
+  const earlierMust = [f("a.ts", 5, "Old must-fix on line 5 still unfixed")];
+  const round2 = mergeCouncil(
+    [
+      {
+        taskId: "T3",
+        lane: "claude",
+        company: "claude",
+        model: "claude-opus-5-5",
+        findings: [
+          // Brand-new blocker on unchanged line 10 -> demoted to Note!
+          f("a.ts", 10, "New finding on untouched round-1 code"),
+          // Earlier open must-fix on unchanged line 5 -> STILL allowed to block!
+          f("a.ts", 5, "Old must-fix on line 5 still unfixed"),
+          // Brand-new blocker on line 21 (changed since round 1) -> STILL allowed to block!
+          f("a.ts", 21, "New bug introduced in the fix"),
+        ],
+      },
+      {
+        taskId: "T4",
+        lane: "google",
+        company: "google",
+        model: "gemini-4-neon",
+        findings: [
+          f("a.ts", 10, "New finding on untouched round-1 code"),
+          f("a.ts", 5, "Old must-fix on line 5 still unfixed"),
+          f("a.ts", 21, "New bug introduced in the fix"),
+        ],
+      },
+    ],
+    [],
+    { round: 2, changedSinceRound1: changed, earlierMustFixes: earlierMust, connectedCompanies: 2 },
+  );
+  const byLine = Object.fromEntries(round2.map((m) => [m.finding.line, [m.bucket, m.why]]));
+  expect(byLine).toEqual({
+    10: ["note", "unchanged"],
+    5: ["must", "two"],
+    21: ["must", "two"],
+  });
+});
+
+test("riskOf: person paths & data deletion trigger at any size; >400 lines, Unsure:, reverts, and instructions steer; writerProfile ignored", () => {
+  const mf = (path: string) => ({ path, status: "modified" as const });
+  // 1-line migration / auth / data deletion triggers council (no 50-line floor).
+  expect(riskOf({ files: [mf("db/migrations/001.sql")], changedLines: 1, revertedFiles: [] })).toContain("touches");
+  expect(riskOf({ files: [mf("src/users/purge_records.ts")], changedLines: 2, revertedFiles: [] })).toContain("data deletion");
+  // >400 lines triggers council.
+  expect(riskOf({ files: [mf("src/ui/table.ts")], changedLines: 401, revertedFiles: [] })).toContain("401 lines");
+  // Unsure: doubt triggers council; Unsure: nothing does not.
+  expect(riskOf({ files: [mf("src/a.ts")], changedLines: 10, unsure: "cache invalidation under concurrency", revertedFiles: [] })).toContain("doubt");
+  expect(riskOf({ files: [mf("src/a.ts")], changedLines: 10, unsure: undefined, revertedFiles: [] })).toBeUndefined();
+  // 30-day revert overlap triggers council.
+  expect(riskOf({ files: [mf("src/pay/x.ts")], changedLines: 5, revertedFiles: ["src/pay/x.ts"] })).toContain("revert");
+  // writerProfile !== defaultProfile no longer triggers council!
+  expect(
+    riskOf({
+      files: [mf("src/ui/button.ts")],
+      changedLines: 10,
+      revertedFiles: [],
+      writerProfile: "fast",
+      defaultProfile: "high",
+    }),
+  ).toBeUndefined();
+  // Bot instructions steer council on and off.
+  expect(
+    riskOf({
+      files: [mf("src/tax/calc.ts")],
+      changedLines: 5,
+      revertedFiles: [],
+      instructions: ["Every model reviews anything that touches tax."],
+    }),
+  ).toContain("instructions");
+  expect(
+    riskOf({
+      files: [mf("docs/guide.md")],
+      changedLines: 500,
+      revertedFiles: [],
+      instructions: ["No council on docs/."],
+    }),
+  ).toBeUndefined();
+});
+
+test("single-company proof step: breaker refuting turns blocker into follow-up for lead and PR merges; cross-company check upholds into must-fix", async () => {
+  const mkModel = (id: string, company: "claude" | "google", name: string): AiModel => ({
+    id,
+    company,
+    name,
+    efforts: ["high"],
+    defaultEffort: "high",
+  });
+  // 1. One company connected -> unproved blocker spawns breaker proof task; breaker fails to reproduce -> follow-up to lead, PR merges.
+  const one = lab({
+    models: [mkModel("claude-opus-5-5", "claude", "Opus 5.5")],
+  });
+  one.k.pr(10, "fleetd/T10-a", { "a.ts": "export const x = 1;\n" });
+  const c1 = await one.k.enqueue(10);
+  await one.report("T50", c1.headSha, [f("a.ts", 1, "Unproved race condition in export")]);
+  // Waiting on breaker proof task T51 (not sent to writer yet!).
+  expect(one.k.host.spawns.length).toBe(2);
+  expect(one.k.host.spawns[1]!.lane).toBe("breaker");
+  expect(one.k.host.sends.length).toBe(0);
+  expect(one.k.change(10).state).toBe("reviewing");
+  // Breaker reports with no repro -> refuted -> becomes Follow-up sent to lead, PR becomes ready and merges!
+  await one.report("T51", c1.headSha, []);
+  expect(one.k.host.wakes.some((w) => w.includes("start a task:") && w.includes("Unproved race condition"))).toBe(true);
+  expect(one.k.host.sends.length).toBe(0);
+  await one.k.settle();
+  expect(one.k.change(10).state).toBe("merged");
+
+  // 2. Two companies connected -> unproved Claude blocker spawns Google check; Google upholds -> Must fix sent to writer!
+  const two = lab({
+    models: [mkModel("claude-opus-5-5", "claude", "Opus 5.5"), mkModel("gemini-4-neon", "google", "Gemini 4 Neon")],
+  });
+  two.k.pr(11, "fleetd/T11-a", { "a.ts": "export const y = 2;\n" });
+  const c2 = await two.k.enqueue(11);
+  await two.report("T50", c2.headSha, [f("a.ts", 1, "Double-counts fee on retry")], { company: "claude", model: "claude-opus-5-5" });
+  expect(two.k.host.spawns.length).toBe(2);
+  expect(two.k.host.spawns[1]!.lane).toBe("check");
+  expect(two.k.host.spawns[1]!.company).toBe("google");
+  await two.report("T51", c2.headSha, [f("a.ts", 1, "Double-counts fee on retry")], { company: "google", model: "gemini-4-neon" });
+  expect(two.k.host.sends.length).toBe(1);
+  expect(two.k.host.sends[0]![0]).toBe("T11");
+  expect(two.k.host.sends[0]![1]).toContain("Double-counts fee on retry");
+});
+
+test("round limit 3 stops at needs-you (heldFor='review'), blocks further reviews, and review_choose enforces person-only Merge as is", async () => {
+  const { k, reviews, report, toldPerson } = lab({ goal: "Add refund tax calculation without touching billing." });
+  k.pr(20, "fleetd/T20-a", { "a.ts": "line1\nline2\n" }, { body: "SECRET PR DESCRIPTION NEVER SHOWN\n\nUnsure: refund rounding" });
+  const c1 = await k.enqueue(20);
+  // Prompt shows brief's goal and Unsure line, never the PR description.
+  expect(k.host.spawns[0]!.prompt).toContain("Add refund tax calculation without touching billing.");
+  expect(k.host.spawns[0]!.prompt).toContain("refund rounding");
+  expect(k.host.spawns[0]!.prompt).not.toContain("SECRET PR DESCRIPTION NEVER SHOWN");
+
+  // Round 1 blocked (different finding each round so we hit round limit 3, not repeat limit).
+  await report("T50", c1.headSha, [
+    f("a.ts", 1, "Bug one in round one", { repro: REPRO }),
+    { severity: "nonBlocking", path: "a.ts", line: 2, claim: "Private folded note never sent to writer" },
+  ]);
+  expect(k.host.sends.at(-1)![1]).toContain("Bug one in round one");
+  expect(k.host.sends.at(-1)![1]).not.toContain("Private folded note never sent to writer");
+
+  // Round 2: delta prompt includes earlier must-fix; blocked on bug two.
+  k.pr(20, "fleetd/T20-a", { "a.ts": "line1-fix\nline2\nline3\n" });
+  await k.settle();
+  expect(k.host.spawns[1]!.prompt).toContain("This PR was reviewed before");
+  expect(k.host.spawns[1]!.prompt).toContain("Bug one in round one");
+  await report("T51", k.change(20).headSha, [f("a.ts", 3, "Bug two introduced in fix", { repro: REPRO })]);
+
+  // Round 3: blocked on bug three -> hits MAX_ROUNDS (3) -> stops at needs-you!
+  k.pr(20, "fleetd/T20-a", { "a.ts": "line1-fix\nline2\nline3-fix\nline4\n" });
+  await k.settle();
+  await report("T52", k.change(20).headSha, [f("a.ts", 4, "Bug three introduced in round 3", { repro: REPRO })]);
+
+  const held = k.change(20);
+  expect(held.state).toBe("reviewing");
+  expect(heldFor(held)).toBe("review");
+  expect(toldPerson.some((m) => m.includes("review reached 3 rounds"))).toBe(true);
+  const rec = getCouncil(k.db.conn, held.changeId);
+  expect(rec?.needsYou?.limit).toBe("rounds");
+  expect(rec?.snapshot?.verdict).toBe("needs-you");
+  expect(rec?.snapshot?.ask?.choices.map((x) => [x.id, x.personOnly ?? false])).toEqual([
+    ["split", false],
+    ["round", false],
+    ["merge", true],
+  ]);
+
+  // No new reviewer starts while held at needs-you (even on step or new push).
+  const spawnsBefore = k.host.spawns.length;
+  await k.settle();
+  expect(k.host.spawns.length).toBe(spawnsBefore);
+
+  // Lead trying "merge" is REFUSED!
+  await expect(reviews.choose(REPO, 20, "merge", { by: "lead", isPerson: false })).rejects.toThrow("Only a person may choose Merge as is.");
+
+  // Choice "round" grants 1 extra round (4 total) and sends the open must-fixes to the writer; pushing a fix starts round 4!
+  const afterRound = await reviews.choose(REPO, 20, "round", { by: "lead", isPerson: false });
+  expect(afterRound.rounds).toBe(MAX_ROUNDS + 1);
+  expect(k.host.sends.at(-1)![1]).toContain("Bug three introduced in round 3");
+  k.pr(20, "fleetd/T20-a", { "a.ts": "line1-fix\nline2\nline3-fix\nline4-fix\n" });
+  await k.settle();
+  expect(k.host.spawns.length).toBe(spawnsBefore + 1);
+
+  // Person can override lead's choice mid-flight with "merge": open must-fixes become follow-up tasks and PR merges!
+  const afterMerge = await reviews.choose(REPO, 20, "merge", { by: "Alice", isPerson: true });
+  expect(afterMerge.verdict).toBe("approved");
+  expect(k.host.wakes.some((w) => w.includes("chose Merge as is") && w.includes("start a task:"))).toBe(true);
+  await k.settle();
+  expect(k.change(20).state).toBe("merged");
+});
+
+test("same must-fix back after 2 fixes stops at once with limit='repeat' and asks the lead at once", async () => {
+  const { k, reviews, report } = lab();
+  k.pr(21, "fleetd/T21-a", { "a.ts": "v1\n" });
+  await k.enqueue(21);
+  // Round 1: must-fix A.
+  await report("T50", k.change(21).headSha, [f("a.ts", 1, "Token leak in auth header", { repro: REPRO })]);
+  // Fix 1 -> Round 2: same must-fix A comes back.
+  k.pr(21, "fleetd/T21-a", { "a.ts": "v2\n" });
+  await k.settle();
+  await report("T51", k.change(21).headSha, [f("a.ts", 1, "Token leak in auth header", { repro: REPRO })]);
+  // Fix 2 -> Round 3: same must-fix A comes back after two fixes -> stops at once with limit='repeat'!
+  k.pr(21, "fleetd/T21-a", { "a.ts": "v3\n" });
+  await k.settle();
+  await report("T52", k.change(21).headSha, [f("a.ts", 1, "Token leak in auth header", { repro: REPRO })]);
+
+  const held = k.change(21);
+  const rec = getCouncil(k.db.conn, held.changeId);
+  expect(rec?.needsYou?.limit).toBe("repeat");
+  expect(rec?.needsYou?.leadAsked).toBe(true);
+  expect(heldFor(held)).toBe("review");
+  expect(k.host.wakes.some((w) => w.includes("Decide at once with `review_choose`"))).toBe(true);
+
+  // Lead chooses "split": writer gets split instructions and trimmed PR can be reviewed and merged.
+  await reviews.choose(REPO, 21, "split", { by: "lead", isPerson: false });
+  expect(k.host.sends.at(-1)![1]).toContain("Split off everything past the brief's goal");
+  k.pr(21, "fleetd/T21-a", { "a.ts": "v4-trimmed\n" });
+  await k.settle();
+  await report("T53", k.change(21).headSha, []);
+  await k.settle();
+  expect(k.change(21).state).toBe("merged");
+});
+
+test("size budget: records firstSize/budget = first + max(120, 50%) and stops over-budget fix round BEFORE spawning reviewer", async () => {
+  expect(sizeBudget(30)).toBe(150);
+  expect(sizeBudget(400)).toBe(600);
+  expect(sizeBudget(241)).toBe(362);
+
+  const { k, reviews, report } = lab();
+  // Round 1: 10 lines -> budget is 10 + 120 = 130.
+  const tenLines = Array.from({ length: 10 }, (_, i) => `export const v${i} = ${i};`).join("\n") + "\n";
+  k.pr(22, "fleetd/T22-a", { "big.ts": tenLines });
+  const c1 = await k.enqueue(22);
+  const rec1 = getCouncil(k.db.conn, c1.changeId);
+  expect(rec1?.firstSize).toBe(10);
+  expect(rec1?.budget).toBe(130);
+
+  await report("T50", c1.headSha, [f("big.ts", 1, "Overflow on negative input", { repro: REPRO })]);
+  expect(k.host.spawns.length).toBe(1);
+
+  // Writer balloons the PR to 160 lines (> 130 budget) in the fix round!
+  const huge = Array.from({ length: 160 }, (_, i) => `export const v${i} = ${i};`).join("\n") + "\n";
+  k.pr(22, "fleetd/T22-a", { "big.ts": huge });
+  await k.settle();
+
+  // Stopped BEFORE spawning a fix-round reviewer!
+  expect(k.host.spawns.length).toBe(1);
+  const held = k.change(22);
+  expect(heldFor(held)).toBe("review");
+  const rec2 = getCouncil(k.db.conn, held.changeId);
+  expect(rec2?.needsYou?.limit).toBe("size");
+  expect(rec2?.snapshot?.size).toEqual({ first: 10, now: 160, budget: 130 });
+  expect(rec2?.snapshot?.ask?.why).toContain("10 to 160 lines");
+
+  // Choosing "round" waives the size stop on this head and spawns the reviewer.
+  await reviews.choose(REPO, 22, "round", { by: "Alice", isPerson: true });
+  expect(k.host.spawns.length).toBe(2);
+});
+
+test("review_read hides sibling council members' verdicts on the same patch, while exposing earlier rounds' blocking findings (not notes)", async () => {
+  const t = testHub();
+  const db = t.hub.db;
+  const prUrl = "https://github.com/acme/web/pull/5";
+  const sha1 = "a".repeat(40);
+  const sha2 = "b".repeat(40);
+  const insertTask = (id: string, kind: "review" | "write") =>
+    db.conn
+      .query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, data) VALUES (?1, ?2, ?3, 'W1', 'running', ?4)")
+      .run(
+        Number(id.slice(1)),
+        PROJECT.machineId,
+        PROJECT.projectId,
+        JSON.stringify({ taskId: id, projectRef: PROJECT, workstreamId: "W1", kind, state: "running", title: id, pr: prUrl }),
+      );
+  insertTask("T10", "review");
+  insertTask("T11", "review");
+  insertTask("T12", "review");
+  insertTask("T99", "write");
+
+  // Seed review tasks: T10 (round 1), T11 & T12 (siblings on patch p2 / sha2).
+  db.conn
+    .query("INSERT INTO review_tasks (task_id, change_id, role, patch_id, lane, company, model) VALUES (?1, 'X1', 'panel', ?2, ?3, ?4, ?5)")
+    .run("T10", "p1", "claude", "claude", "claude-opus-5-5");
+  db.conn
+    .query("INSERT INTO review_tasks (task_id, change_id, role, patch_id, lane, company, model) VALUES (?1, 'X1', 'panel', ?2, ?3, ?4, ?5)")
+    .run("T11", "p2", "claude", "claude", "claude-opus-5-5");
+  db.conn
+    .query("INSERT INTO review_tasks (task_id, change_id, role, patch_id, lane, company, model) VALUES (?1, 'X1', 'panel', ?2, ?3, ?4, ?5)")
+    .run("T12", "p2", "google", "google", "gemini-4-neon");
+
+  // Record round 1 verdict (1 blocking + 1 note) and T11's verdict on patch p2 (verdicts.record also stamps company/model!).
+  const v1 = await record(
+    t.hub,
+    { projectRef: PROJECT, by: "task:T10", task: "T10" },
+    {
+      prHeadSha: sha1,
+      blocking: 1,
+      nonBlocking: 1,
+      summary: "round 1",
+      findings: [
+        f("a.ts", 1, "Round 1 blocker"),
+        { severity: "nonBlocking", path: "a.ts", line: 2, claim: "Round 1 folded note" },
+      ],
+    },
+  );
+  expect([v1.company, v1.model]).toEqual(["claude", "claude-opus-5-5"]);
+  await record(
+    t.hub,
+    { projectRef: PROJECT, by: "task:T11", task: "T11" },
+    {
+      prHeadSha: sha2,
+      blocking: 1,
+      nonBlocking: 0,
+      summary: "sibling claude verdict on p2",
+      findings: [f("a.ts", 3, "Sibling secret finding on p2")],
+    },
+  );
+
+  // Sibling T12 on patch p2 CANNOT see T11's same-patch verdict, and sees only blocking findings from round 1 (never notes)!
+  const forSibling = reviewRead(t.hub, { projectRef: PROJECT, by: "task:T12", agent: { kind: "task", taskId: "T12" } }, {});
+  expect(forSibling.prs[0]!.reviews.map((v) => v.taskId)).toEqual(["T10"]);
+  expect(forSibling.prs[0]!.reviews[0]!.items?.map((x) => x.claim)).toEqual(["Round 1 blocker"]);
+
+  // A non-reviewer (the PR author T99) sees the latest head's verdict (T11 on p2), which sibling T12 was blinded from!
+  const forAuthor = reviewRead(t.hub, { projectRef: PROJECT, by: "task:T99", agent: { kind: "task", taskId: "T99" } }, {});
+  expect(forAuthor.prs[0]!.reviews.map((v) => v.taskId)).toEqual(["T11"]);
+});
+
+test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + putCouncilSnapshot", async () => {
+  const k = new Kit();
+  kits.push(k);
+  const hub = new Hub({ home: k.dir, listen: { host: "127.0.0.1", port: 0 } }, k.db, k.clock);
+  const reviews = withReviews(k.train, k.host);
+  hub.area("merge_train", () => ({ train: k.train, reviews, host: new HubHost(hub) }));
+  const tools = new Registry();
+  registerAll(tools);
+  registerLeadCalls(hub);
+  const SHA = "c".repeat(40);
+  const AT = "2026-10-22T10:00:00.000Z";
+  hub.db.conn
+    .query("INSERT INTO projects (machine_id, project_id, search, last_activity_at, data) VALUES (?1, ?2, ?2, ?3, ?4)")
+    .run(PROJECT.machineId, PROJECT.projectId, AT, JSON.stringify({ ...PROJECT, title: PROJECT.projectId, workspaceRoot: "/w" }));
+  const gh = {
+    openPulls: async () => [
+      {
+        number: 7,
+        title: "Tax fix",
+        url: `https://github.com/${REPO}/pull/7`,
+        state: "open",
+        draft: false,
+        merged: false,
+        labels: [],
+        head: { ref: "fleetd/T4-tax", sha: SHA },
+        base: { ref: "main" },
+        author: { login: "alice" },
+        createdAt: AT,
+        updatedAt: AT,
+      },
+    ],
+    pull: async () => ({
+      number: 7,
+      title: "Tax fix",
+      body: "Body",
+      url: `https://github.com/${REPO}/pull/7`,
+      state: "open",
+      draft: false,
+      merged: false,
+      labels: [],
+      head: { ref: "fleetd/T4-tax", sha: SHA },
+      base: { ref: "main" },
+      author: { login: "alice" },
+      createdAt: AT,
+      updatedAt: AT,
+      additions: 40,
+      deletions: 10,
+      changedFiles: 2,
+    }),
+    pullFiles: async () => [],
+    pullChecks: async () => [],
+    pullReviews: async () => [],
+    pullComments: async () => [],
+  };
+  hub.area("prs", (h) => new PrsGitHub(gh as unknown as ConstructorParameters<typeof PrsGitHub>[0], h.clock));
+  const records = new ChangeRecords(hub.db);
+  records.ensureTrain(REPO, PROJECT, k.clock.ms);
+  const change = records.create({
+    changeId: "",
+    repo: REPO,
+    projectRef: PROJECT,
+    workstreamId: "W1",
+    taskId: "T4",
+    prUrl: `https://github.com/${REPO}/pull/7`,
+    prNumber: 7,
+    branch: "fleetd/T4-tax",
+    headSha: SHA,
+    patchId: "p1",
+    state: "reviewing",
+    lastError: "held: needs you: Stopped after 3 rounds.",
+    reviews: [],
+    createdAt: AT,
+    updatedAt: AT,
+  } as unknown as Change);
+
+  // Seed a needs-you council snapshot via putCouncilSnapshot (same helper phone-lab.sh uses).
+  const seeded = buildCouncil({
+    round: 3,
+    extraRounds: 0,
+    lanes: [
+      { company: "claude", model: "claude-opus-5-5", verdict: "blocked" },
+      { company: "google", model: "gemini-4-neon", verdict: "blocked" },
+    ],
+    rounds: [
+      {
+        round: 3,
+        patchId: "p1",
+        headSha: SHA,
+        diffSize: 50,
+        atMs: k.clock.ms,
+        findings: [
+          toStoredFinding({
+            id: "T1#1",
+            taskId: "T1",
+            n: 1,
+            lane: "claude",
+            finding: f("src/tax/apply.ts", 57, "Refund double-counts discount", { repro: REPRO }),
+            foundBy: ["claude"],
+            members: [{ taskId: "T1", lane: "claude", company: "claude", model: "claude-opus-5-5" }],
+            companies: ["claude"],
+            bucket: "must",
+            counts: true,
+            why: "repro",
+          }),
+        ],
+      },
+    ],
+    settled: true,
+    size: { first: 50, now: 50, budget: 170 },
+    needsYou: { limit: "rounds", why: "1 must-fix finding is still open after 3 rounds.", patchId: "p1", headSha: SHA, atMs: k.clock.ms },
+    followups: [],
+    commentUrl: `https://github.com/${REPO}/pull/7#issuecomment-99`,
+    repo: REPO,
+    headSha: SHA,
+  });
+  putCouncilSnapshot(hub.db.conn, change.changeId, seeded, k.clock.ms);
+
+  // pr_list and pr_get both expose PrRow.council with proof.url, path/line, queue.heldFor: "review", and ask choices.
+  const listed = (await tools.call(hub, caller("read", true), "pr_list", { projectRef: PROJECT })) as {
+    output?: { prs: { council?: typeof seeded; queue?: { heldFor?: string } }[] };
+    error?: unknown;
+  };
+  expect(listed.error).toBeUndefined();
+  expect(listed.output!.prs[0]!.queue?.heldFor).toBe("review");
+  expect(listed.output!.prs[0]!.council?.verdict).toBe("needs-you");
+  expect(listed.output!.prs[0]!.council?.findings[0]).toMatchObject({
+    bucket: "must",
+    state: "open",
+    path: "src/tax/apply.ts",
+    line: 57,
+    by: "Proven by a failing test",
+    proof: { kind: "test", url: `https://github.com/${REPO}/pull/7#issuecomment-99` },
+  });
+  const got = (await tools.call(hub, caller("read", true), "pr_get", { repo: REPO, number: 7 })) as {
+    output?: { pr: { council?: typeof seeded; queue?: { heldFor?: string } } };
+  };
+  expect(got.output?.pr.council?.verdict).toBe("needs-you");
+  expect(got.output?.pr.queue?.heldFor).toBe("review");
+
+  // MCP tool review_choose: non-human key refused for "merge"!
+  const agentMerge = await tools.call(hub, caller("operate", false), "review_choose", { repo: REPO, number: 7, choice: "merge" });
+  expect("error" in agentMerge && agentMerge.error.kind === "tool" && agentMerge.error.error.code).toBe("forbidden");
+
+  // Lead call review_choose: lead refused for "merge"!
+  const leadHandler = leadCalls(hub).handler("review_choose")!;
+  await expect(
+    leadHandler({ projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "lead" } }, { op: "review_choose", repo: REPO, number: 7, choice: "merge" }),
+  ).rejects.toThrow("Only a person may choose Merge as is.");
+
+  // Human key via MCP tool review_choose with "merge" succeeds and returns updated council!
+  const humanMerge = (await tools.call(hub, caller("operate", true), "review_choose", { repo: REPO, number: 7, choice: "merge" })) as {
+    output?: { choice: string; council: typeof seeded; next?: string };
+    error?: unknown;
+  };
+  expect(humanMerge.error).toBeUndefined();
+  expect(humanMerge.output?.choice).toBe("merge");
+  expect(humanMerge.output?.council.verdict).toBe("approved");
+  expect(humanMerge.output?.next).toContain("moving to merge");
+});
+
+test("review.reviewer and review.delta prompts encode council rules (goal, outOfScope, CI-owned, round 1, no PR description)", () => {
+  const t = testHub();
+  const set = new Prompts(t.hub.db).current();
+  const reviewer = set.render("review.reviewer", {
+    prUrl: "https://github.com/acme/web/pull/1",
+    repo: "acme/web",
+    prNumber: 1,
+    headSha: "abc1234",
+  });
+  expect(reviewer).toContain("do not read the PR description");
+  expect(reviewer).toContain("outOfScope: true");
+  expect(reviewer).toContain("CI already checks");
+  expect(reviewer).toContain("Report everything in round 1");
+
+  const delta = set.render("review.delta", { reviewedSha: "old123", headSha: "new456" });
+  expect(delta).toContain("Review only what changed since old123");
+  expect(delta).toContain("code unchanged since round 1");
+  expect(delta).toContain("outOfScope: true");
+  expect(delta).toContain("what CI checks");
+});
