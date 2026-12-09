@@ -26,12 +26,6 @@ export const reportPieces = (result: NonNullable<Task["result"]>): readonly Repo
   });
 };
 
-const ROLE: Record<AgentRow["role"], string> = { lead: "Lead", implementer: "Writer", reader: "Reader", reviewer: "Reviewer", verifier: "Verifier", qa: "QA" };
-const KIND_ROLE: Record<Task["kind"], AgentRow["role"]> = { write: "implementer", read: "reader", review: "reviewer" };
-
-export const roleWord = (role: AgentRow["role"]): string => ROLE[role];
-export const kindRole = (kind: Task["kind"]): AgentRow["role"] => KIND_ROLE[kind];
-
 const ENDED = new Set<AgentRow["status"]>(["done", "failed", "cancelled"]);
 export const hasEnded = (row: Pick<AgentRow, "status">): boolean => ENDED.has(row.status);
 

@@ -28,7 +28,7 @@ import { AgentWork } from "./AgentWork";
 import { isOrderId, OrderView } from "./OrderView";
 import { agentDetail, alsoOnRepo, nextExpiry, otherProjects, projectGroups, type ElsewhereRow, type GroupLine, type OrderTitle } from "./model";
 import { useCompact } from "./compact";
-import { AgentMenu, StateDot } from "./parts";
+import { AgentMenu, StateDot, useProfileName } from "./parts";
 import { screenKey, SwarmField } from "./Swarm";
 import s from "./agents.module.css";
 
@@ -306,10 +306,10 @@ function ElsewhereRowView({ row }: { row: ElsewhereRow }) {
 }
 
 /**
- * Its state as a glyph and its title; under them what it is doing now. Waiting on you, its title is a step heavier. Its
- * role, its profile and where its work is (its PR, or its branch) are in its hover, beside the row. A link, so it opens
- * with the keyboard and keeps history. Its right-click menu opens it, opens it to steer while it runs (once it has
- * started), or copies its branch.
+ * Its state as a glyph, its title and the profile it runs on; under them what it is doing now. Waiting on you, its
+ * title is a step heavier. Its role and where its work is (its PR, or its branch) are in its hover, beside the row. A
+ * link, so it opens with the keyboard and keeps history. Its right-click menu opens it, opens it to steer while it runs
+ * (once it has started), or copies its branch.
  */
 export const AgentRowLink = memo(function AgentRowLink({ agent }: { agent: LiveAgent }) {
   const { row } = agent;
@@ -327,6 +327,7 @@ function AgentRow({ agent, ...rest }: { agent: LiveAgent } & ComponentProps<"a">
   const offline = useData((d) => onOfflineMachine(row, (m) => d.machines[m]?.status));
   const line = useSteadyLine(describe(row, offline));
   const fresh = useArrived(`agents:${agent.project}`, agent.id);
+  const profile = useProfileName(row.profile);
   return (
     <Tooltip content={agentDetail(row, ROLE_WORD[row.role])} side="left">
       <a {...rest} className={cx(s.row, fresh && s.arrive, row.status === "waiting" && s.waiting)} data-state={row.status} data-role={row.role}>
@@ -336,7 +337,7 @@ function AgentRow({ agent, ...rest }: { agent: LiveAgent } & ComponentProps<"a">
             {row.title}
           </Truncate>
         </span>
-        <span className={s.role}>{ROLE_WORD[row.role]}</span>
+        <span className={s.role}>{profile}</span>
         <span className={s.doing}>
           <ActivityLine line={line} />
         </span>

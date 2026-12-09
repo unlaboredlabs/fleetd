@@ -52,3 +52,19 @@ test("orders_board, order_get and agents_list read the hub's rows", async () => 
     ["T1", "queued", "App"],
   ]);
 });
+
+test("an agent's row says the profile it runs on: its own, else the workspace's default", async () => {
+  const k = kit();
+  const r = { machineId: "devbox", projectId: "app" };
+  project(k.hub, r, { title: "App" });
+  const w = storedWorkstream(k.hub, r, "fix: the cart totals");
+  TaskRecords.create(k.hub.db.conn, { ...task("T1", "write", "queued", { threadRef: null }), projectRef: r, workstreamId: w.workstreamId });
+  TaskRecords.create(k.hub.db.conn, { ...task("T2", "review", "queued", { threadRef: null, profile: "opus" }), projectRef: r, workstreamId: w.workstreamId });
+  const agents = await k.ok(key("read"), "agents_list", {});
+  expect(Object.fromEntries(agents.agents.map((a: { laneId: string; profile?: string }) => [a.laneId, a.profile]))).toEqual({ T1: "high", T2: "opus" });
+  const got = await k.ok(key("read"), "order_get", { workstreamId: w.workstreamId });
+  expect(got.order.lanes.map((l: { laneId: string; profile?: string }) => [l.laneId, l.profile]).sort()).toEqual([
+    ["T1", "high"],
+    ["T2", "opus"],
+  ]);
+});

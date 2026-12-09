@@ -293,7 +293,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
             <ListRow
               key={a.id}
               title={a.title}
-              detail={a.role === "" ? undefined : a.role}
+              detail={a.profile === "" ? undefined : a.profile}
               value={a.status}
               valueColor={toneColor(t, a.tone)}
               {...(a.title === "Lead" ? {} : { onPress: () => navigation.navigate("Agent", { key, laneId: a.id, taskId: a.taskId, title: a.title }) })}

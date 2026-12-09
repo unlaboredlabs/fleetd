@@ -30,7 +30,7 @@
   padding: 0 var(--space-3);
 }
 
-/* One agent, as a line of a dense list, not a card: its glyph in a gutter, its title and its role on one line, what
+/* One agent, as a line of a dense list, not a card: its glyph in a gutter, its title and its profile on one line, what
    it is doing now under them in the quiet size. Nothing at rest but the words; under the pointer a soft box. One that
    has ended (done, failed, paused) steps back a shade so the live ones lead. */
 .row {
@@ -364,11 +364,14 @@
   font-weight: var(--weight-medium);
   line-height: var(--leading-sm);
 }
-/* Its role at the title line's end, as a quiet word. */
+/* The profile it runs on at the title line's end, as a quiet word: a long name is cut so the title keeps the line. */
 .role {
   grid-row: 1;
   grid-column: 3;
   align-self: center;
+  max-width: 16ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--faint);
   font-family: var(--meta-font);
   font-size: var(--meta-size);

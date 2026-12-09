@@ -3,6 +3,7 @@
 // page snapshot as lines of structure. hub.ts makes it from the hub's sessions and recordings (contracts browser.rs).
 // Pure, so it is unit-tested.
 import type { AgentRole, GlyphState } from "../../ui";
+import type { ProfileName } from "../../../shared/contracts";
 import type { ProjectKey } from "../shell/routes";
 import { browserTargetName, pageName } from "../../../shared/steps";
 import { fmtElapsed, parseMs } from "../live/format";
@@ -99,7 +100,7 @@ export interface BrowserSession {
   readonly id: string;
   readonly projectRef: ProjectKey;
   /** Its agent; the role unknown for one that has finished. */
-  readonly agent: { readonly laneId: string; readonly title: string; readonly role?: AgentRole };
+  readonly agent: { readonly laneId: string; readonly title: string; readonly role?: AgentRole; readonly profile?: ProfileName | undefined };
   /** Why the agent opened it, in its words. */
   readonly purpose: string;
   /** What it shows, when not a browser: an Android emulator, an iOS simulator, a Linux desktop or the agents' Mac. */

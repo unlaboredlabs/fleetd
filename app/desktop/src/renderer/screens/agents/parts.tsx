@@ -1,8 +1,9 @@
-// The agents' small parts, shared by the list and one agent's head: the state dot, the role pill and where the work
-// is. Kept here until another screen wants them.
-import type { AgentRole, AgentRow } from "../../../shared/contracts";
+// The agents' small parts, shared by the list and one agent's head: the state dot, the profile it runs on and where
+// the work is. Kept here until another screen wants them.
+import type { AgentRole, AgentRow, ProfileName } from "../../../shared/contracts";
 import { phaseOf } from "../../../shared/glyph";
-import { ContextMenuCopy, ContextMenuItem, cx, ROLE_WORD, roleTint, StateGlyph, Truncate, type GlyphState } from "../../ui";
+import { useToolQuery } from "../../src/data/react";
+import { ContextMenuCopy, ContextMenuItem, cx, profileWord, ROLE_WORD, roleTint, StateGlyph, Truncate, type GlyphState } from "../../ui";
 import { MiddleCut } from "../live/parts";
 import { steerNext } from "../live/Steer";
 import { isFinal } from "../live/words";
@@ -29,11 +30,25 @@ export function StateDot({ status, thinking = false, still = false, seed }: { st
   );
 }
 
-/** The role's word in its tint on a faint wash of it. */
-export function RolePill({ role }: { role: AgentRole }) {
+const noInput = {};
+
+/**
+ * The profile an agent runs on, as Settings names it: its own, which the hub sends (the workspace's default for a task
+ * that recorded none), else, from a hub too old to send it, the workspace's default; undefined until that is read.
+ */
+export function useProfileName(profile: ProfileName | undefined): string | undefined {
+  const fallback = useToolQuery("profiles_list", noInput, { enabled: profile === undefined }).data?.profiles.find((p) => p.default)?.name;
+  const name = profile ?? fallback;
+  return name === undefined ? undefined : profileWord(name);
+}
+
+/** The profile it runs on, in its role's tint on a faint wash of it; its role in the hover. */
+export function ProfilePill({ role, profile }: { role: AgentRole; profile: ProfileName | undefined }) {
+  const name = useProfileName(profile);
+  if (name === undefined) return null;
   return (
-    <span className={s.pill} style={{ color: roleTint(role) }}>
-      {ROLE_WORD[role]}
+    <span className={s.pill} style={{ color: roleTint(role) }} title={ROLE_WORD[role]}>
+      {name}
     </span>
   );
 }

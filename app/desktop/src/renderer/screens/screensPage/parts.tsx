@@ -2,7 +2,7 @@
 // did last (Doing), and where it opens (the page's own route, so the view gets the page's room).
 import { Globe, Laptop, Monitor, Smartphone } from "lucide-react";
 import { StateGlyph, Text, Truncate, cx } from "../../ui";
-import { RolePill } from "../agents/parts";
+import { ProfilePill } from "../agents/parts";
 import { agoText } from "../projects/machineText";
 import { parseMs } from "../live/format";
 import { durationOf, fmtDuration, glyphOf, isLive, STATE_TONE, STATE_WORD } from "../sessions/model";
@@ -66,7 +66,7 @@ export function Meta({ screen: p, now, project = true, machine = true, time = tr
         </Truncate>
       ) : (
         <span className={s.who}>
-          <RolePill role={x.agent.role} />
+          <ProfilePill role={x.agent.role} profile={x.agent.profile} />
           <Truncate size="xs" tone="quiet" expand="none">
             {x.agent.title}
           </Truncate>

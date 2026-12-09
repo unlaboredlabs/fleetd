@@ -61,6 +61,13 @@ const PROJECT_CHANGES = 200;
 type ActivityLive = { live(r: ThreadRef): ReturnType<Lookups["live"]> };
 
 export function lookups(hub: Hub): Lookups {
+  const defaultProfile = () => {
+    try {
+      return profiles(hub).defaultProfile().name;
+    } catch {
+      return undefined;
+    }
+  };
   return {
     thread: (r) => {
       const s = executors(hub).tracked(r)?.summary;
@@ -74,15 +81,8 @@ export function lookups(hub: Hub): Lookups {
         return undefined;
       }
     },
-    leadProfile: (r) => {
-      const name = leadProfile(hub, r);
-      if (name !== undefined) return name;
-      try {
-        return profiles(hub).defaultProfile().name;
-      } catch {
-        return undefined;
-      }
-    },
+    leadProfile: (r) => leadProfile(hub, r) ?? defaultProfile(),
+    defaultProfile,
   };
 }
 
