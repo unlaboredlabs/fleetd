@@ -118,6 +118,12 @@ export const quoteOf = (text: string): string => {
   return line.length > QUOTE_MAX ? `${line.slice(0, QUOTE_MAX - 1).trimEnd()}…` : line;
 };
 
+/** Another teammate who wrote this human message in a shared chat; undefined for your own messages or hubs before people. */
+export const otherPersonOf = (item: Pick<ChatItem, "author" | "message">, me?: string): { readonly personId: string; readonly name: string } | undefined => {
+  const p = item.author === "human" ? item.message?.person : undefined;
+  return p !== undefined && me !== undefined && p.personId !== me ? p : undefined;
+};
+
 /**
  * Whether a message is a text between two bots' leads (`project_message`): rendered as just its quiet centred
  * "Message to / Message from" label until tapped to expand in place, rather than as a speech bubble.
@@ -127,7 +133,7 @@ export const isBotRelay = (item: Pick<ChatItem, "author" | "message">): boolean 
 
 /**
  * Who else wrote in the chat: another bot's lead texting this one, this bot's lead texting another's (its copy, "to"),
- * or an agent or integration. Undefined for the chat's own lead and the person.
+ * or an agent or integration. Undefined for the chat's own lead and human messages (use `otherPersonOf` for teammates).
  */
 export const senderOf = (item: Pick<ChatItem, "author" | "message">): { readonly way: "from" | "to"; readonly name: string } | undefined => {
   if (item.author !== "agent") return undefined;
@@ -302,11 +308,11 @@ export const landingOf = (
   return chat.hasOlder && !chat.failed ? "older" : undefined;
 };
 
-/** Which side a row sits on: the person's on the right, the lead's and agents' on the left, the rest centred. */
+/** Which side a row sits on: your own on the right, the lead's, agents' and teammates' on the left, the rest centred. */
 type Side = "me" | "them" | "center";
 
-const sideOf = (item: Pick<ChatItem, "author" | "kind">): Side =>
-  item.kind !== "message" ? "center" : item.author === "human" ? "me" : item.author === "system" ? "center" : "them";
+const sideOf = (item: Pick<ChatItem, "author" | "kind" | "message">, me?: string): Side =>
+  item.kind !== "message" ? "center" : item.author === "human" ? (otherPersonOf(item, me) === undefined ? "me" : "them") : item.author === "system" ? "center" : "them";
 
 export type ThreadRow =
   /** Time passed: a new day starts, or an hour since the message before (TIME_GAP_MS). Worded by timeLine. */
@@ -387,11 +393,12 @@ const msOf = (at: string): number => {
   return Number.isNaN(ms) ? 0 : ms;
 };
 
-/** Who wrote it, as grouping sees it: two agents' messages don't group, nor the lead's with an agent's. */
-const voice = (item: ChatItem): string => `${item.author}:${item.author === "agent" ? agentName(item.message) : ""}`;
+/** Who wrote it, as grouping sees it: two agents' or two teammates' messages don't group, nor the lead's with theirs. */
+const voice = (item: ChatItem): string =>
+  `${item.author}:${item.author === "agent" ? agentName(item.message) : item.author === "human" ? (item.message?.person?.personId ?? "") : ""}`;
 
-const joins = (a: ChatItem | undefined, b: ChatItem | undefined): boolean =>
-  a !== undefined && b !== undefined && sideOf(a) !== "center" && sideOf(a) === sideOf(b) && voice(a) === voice(b) && msOf(b.at) - msOf(a.at) < GROUP_MS;
+const joins = (a: ChatItem | undefined, b: ChatItem | undefined, me?: string): boolean =>
+  a !== undefined && b !== undefined && sideOf(a, me) !== "center" && sideOf(a, me) === sideOf(b, me) && voice(a) === voice(b) && msOf(b.at) - msOf(a.at) < GROUP_MS;
 
 /** A turn's reply is written just before it ends; the hub may stamp the two a moment apart either way. */
 const REPLY_SLACK_MS = 2_000;
@@ -408,6 +415,7 @@ export const threadRows = (
   worked?: { readonly since: number; readonly until: number; readonly ms?: number },
   readSeq?: number,
   clock: Pick<Clock, "timeZone"> = {},
+  me?: string,
 ): ThreadRow[] => {
   const rows: ThreadRow[] = [];
   const reply =
@@ -419,7 +427,7 @@ export const threadRows = (
   let prev: ChatItem | undefined;
   let prevDay = 0;
   let any = false;
-  const firstUnread = readSeq === undefined ? -1 : items.findIndex((i) => i.author !== "human" && i.kind === "message" && (i.message?.seq ?? 0) > readSeq);
+  const firstUnread = readSeq === undefined ? -1 : items.findIndex((i) => sideOf(i, me) === "them" && i.kind === "message" && (i.message?.seq ?? 0) > readSeq);
   for (const [i, item] of items.entries()) {
     if (i === firstUnread) rows.push({ t: "unread", id: "unread" });
     const day = dayAt(item.at, clock);
@@ -427,9 +435,9 @@ export const threadRows = (
     if (timed) rows.push({ t: "time", id: `time:${item.at}`, at: item.at });
     any = true;
     prevDay = day;
-    const side = sideOf(item);
+    const side = sideOf(item, me);
     // Under a time line a group starts afresh, so the line has a group's space below it as above.
-    const first = timed || i === firstUnread || !joins(prev, item);
+    const first = timed || i === firstUnread || !joins(prev, item, me);
     // The reply that closed an order, whenever it was: the order's whole time, as the hub stored it with the message, never
     // the last turn's seconds. A duration, as every stamp in the time column is: the column is as wide as "12:59 PM"
     // (reveal.ts), too narrow for the desktop's words.

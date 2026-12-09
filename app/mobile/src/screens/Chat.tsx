@@ -29,8 +29,8 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
-import { agentName, answersOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { botNamed, chatItems, holds, replied, useOwnTurn, useWakeHold, type AttachmentRef, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { agentName, answersOf, farFailure, farOpening, farStep, isBotRelay, otherPersonOf, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { botNamed, chatItems, holds, replied, useOwnTurn, useWakeHold, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { useHub, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview } from "../preview";
@@ -45,7 +45,8 @@ import { dispatchPrefs, usePrefs } from "../prefsStore";
 import type { DraftReply } from "../drafts";
 import { changeDraft } from "../draftsStore";
 import { chatScreens } from "../screen";
-import { openingChat, refOf, type Key, type TurnWorked } from "../store";
+import { openingChat, keyOf, refOf, type Key, type TurnWorked } from "../store";
+import { bubbleMentionsOf, mentionedBotsOf, mentionOptionsOf, mentionsMe, mentionsSupported, toMentionInputs, toOptimisticMentions, type BubbleMention, type DraftMention, type MentionOption } from "../mentions";
 import { waitsOnMe } from "../lists";
 import { parseInline } from "../markdown";
 import { space, type, useTheme, type Palette } from "../theme";
@@ -151,6 +152,8 @@ interface ThreadActions {
   readonly openMemory: () => void;
   /** Pin or Unpin on a bubble, for everyone in the chat; undefined on a hub that doesn't keep pins. */
   readonly pin: ((messageId: string, on: boolean) => void) | undefined;
+  /** Opens another bot's chat (optionally at a specific message), e.g. from a `@bot` chip or cross-bot link. */
+  readonly openBot: (key: Key, messageId?: string) => void;
 }
 
 export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "Chat">) {
@@ -243,7 +246,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // A screen has a card only while it asks for you, where it asked (screen.ts inChat); not in a window far back, which doesn't reach the newest.
   const screens = state.screens[chatKey];
   const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens)), [screens, win]);
-  const rows = useMemo(() => withScreens(threadRows(items, worked, unreadFrom), screenTimes, chat.hasOlder), [items, worked, unreadFrom, screenTimes, chat.hasOlder]);
+  const rows = useMemo(() => withScreens(threadRows(items, worked, unreadFrom, {}, me), screenTimes, chat.hasOlder), [items, worked, unreadFrom, me, screenTimes, chat.hasOlder]);
   const newestFirst = useMemo(() => [...rows].reverse(), [rows]);
   // An ask's buttons answer only while nothing of yours came after it.
   const lastHuman = items.findLastIndex((i) => i.author === "human");
@@ -629,13 +632,20 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // What you send shows at once, as in Messages, at the newest end; a reply from further up keeps the place, so the
   // next older bubble can be answered too. The composer's words go as a reply while its banner shows; a quick answer or
   // a starter never does, and leaves the banner for what you type.
-  const send = (body: string, files: readonly AttachmentRef[] = [], reply?: DraftReply, pending?: PendingFiles) => {
+  const send = (body: string, files: readonly AttachmentRef[] = [], reply?: DraftReply, pending?: PendingFiles, mentions?: readonly DraftMention[]) => {
     const out = outgoing(body, pending?.count ?? files.length, reply);
     if (out === null) return;
+    const mentionInputs = mentions !== undefined && mentions.length > 0 ? toMentionInputs(mentions) : undefined;
+    const optimisticMentions = mentions !== undefined && mentions.length > 0 ? toOptimisticMentions(mentions) : undefined;
     // A file still uploading: the message shows as sending with what's up, and goes once the rest are; one that fails
     // takes it back (the composer has put it in the box again).
     const go = () => {
-      const extra = { attachments: files, replyTo: out.replyTo };
+      const extra = {
+        attachments: files,
+        replyTo: out.replyTo,
+        ...(mentionInputs === undefined || mentionInputs.length === 0 ? {} : { mentions: mentionInputs }),
+        ...(optimisticMentions === undefined || optimisticMentions.length === 0 ? {} : { optimisticMentions }),
+      };
       if (pending === undefined) return session.send(chatKey, out.text, extra);
       const id = session.hold(chatKey, out.text, extra);
       void pending.files.then((all) => (all === undefined ? session.discard(chatKey, id) : session.release(chatKey, id, all)));
@@ -664,8 +674,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   };
 
   // What the actions read, as of the last draw.
-  const now = useRef({ items, title, send, scrollToRow, chatKey, closeWindow });
-  now.current = { items, title, send, scrollToRow, chatKey, closeWindow };
+  const now = useRef({ items, title, send, scrollToRow, chatKey, closeWindow, beside });
+  now.current = { items, title, send, scrollToRow, chatKey, closeWindow, beside };
   // A jump to a message further back than the chat holds: made once the thread has drawn it (the
   // page around it read first, chatView.ts FarWindow). One that can't be read is said, and the thread stays where it was.
   const jumping = useRef<string | null>(null);
@@ -703,7 +713,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         setMoving(true);
         void session.openAround(key, messageId);
       },
-      whoWrote: (messageId) => (now.current.items.find((i) => i.id === messageId)?.author === "human" ? "You" : now.current.title),
+      whoWrote: (messageId) => {
+        const found = now.current.items.find((i) => i.id === messageId);
+        if (found?.author !== "human") return now.current.title;
+        const p = found.message?.person;
+        return p !== undefined && me !== undefined && p.personId !== me ? p.name : "You";
+      },
       answer: (text) => now.current.send(text),
       openSkill: (name) => {
         haptics.tap();
@@ -740,6 +755,23 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
             });
           }
         : undefined,
+      openBot: (targetKey, targetMessageId) => {
+        if (targetKey === now.current.chatKey) {
+          if (targetMessageId !== undefined) {
+            if (now.current.scrollToRow((r) => r.t === "item" && r.item.message?.messageId === targetMessageId, 0.5)) return setLit(targetMessageId);
+            const chatNow = session.state.chats[targetKey];
+            jumping.current = targetMessageId;
+            if (chatNow !== undefined && holds(chatNow, targetMessageId)) return now.current.closeWindow();
+            setMoving(true);
+            void session.openAround(targetKey, targetMessageId);
+          }
+          return;
+        }
+        haptics.tap();
+        const split = now.current.beside;
+        if (split !== null) split.open(targetKey, targetMessageId);
+        else navigation.navigate("Chat", { key: targetKey, ...(targetMessageId === undefined ? {} : { messageId: targetMessageId, tap: Date.now() }) });
+      },
     }),
     [navigation, session, canPin],
   );
@@ -756,6 +788,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         row={row}
         chatKey={chatKey}
         title={title}
+        me={me}
         canAnswer={row.t === "item" && (index.get(row.item.id) ?? -1) > lastHuman}
         actions={actions}
         lit={row.t === "item" && row.item.message?.messageId !== undefined && row.item.message.messageId === lit}
@@ -766,7 +799,20 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         onLayout={at === streamAt ? measureStream : row.t === "item" && hitId !== undefined && row.item.message?.messageId === hitId ? measureHit : undefined}
       />
     ),
-    [chatKey, title, index, lastHuman, actions, lit, pinned, entering, reduce, streamAt, measureStream, hitId, measureHit, markUnread],
+    [chatKey, title, me, index, lastHuman, actions, lit, pinned, entering, reduce, streamAt, measureStream, hitId, measureHit, markUnread],
+  );
+
+  // Bots and teammates who can be `@mentioned` in this chat, read when the hub serves `chat_mentions` and refreshed
+  // if the workspace's project list changes or the link comes back.
+  const canMention = mentionsSupported(state.hub);
+  const projectListKey = useMemo(() => Object.keys(state.projects ?? {}).sort().join(","), [state.projects]);
+  const mentionablesRead = useRead(
+    () => (canMention ? session.mentions(chatKey) : Promise.resolve(undefined)),
+    [session, canMention, chatKey, projectListKey],
+  );
+  const mentionables = useMemo(
+    () => (mentionablesRead.value?.ok === true ? mentionOptionsOf(mentionablesRead.value.output) : NO_MENTIONABLES),
+    [mentionablesRead.value],
   );
 
   // The chat's reports, read once a lead's message links one, for its cards (LinkedReports), and again as one changes.
@@ -958,11 +1004,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           >
             <Composer
               chatKey={chatKey}
-              onSend={(text, files, reply, pending) => send(text, files, reply, pending)}
+              onSend={(text, files, reply, pending, mentions) => send(text, files, reply, pending, mentions)}
               upload={(bytes, name, mime, progress) => upload((tool, input, timeoutMs) => session.call(tool, input, timeoutMs), bytes, name, mime, progress)}
               bottomInset={insets.bottom}
               onStop={own && stoppable ? stop : undefined}
               onHeight={setComposerHeight}
+              mentionables={mentionables}
             />
           </EdgeEffect>
         </KeyboardDock>
@@ -994,6 +1041,8 @@ const TURN_GAP = 6;
 const TURN_BAND = TURN_LINE_HEIGHT + space.sm;
 
 const NO_PINS: readonly ChatMessagePin[] = [];
+const NO_MENTIONABLES: readonly MentionOption[] = [];
+const NO_BOT_MENTIONS: ReadonlyArray<Extract<ChatMention, { kind: "bot" }>> = [];
 /** How long a sheet takes to go down, before the thread under it moves. */
 const SHEET_GONE_MS = 350;
 
@@ -1147,6 +1196,7 @@ interface RowProps {
   readonly row: ThreadRow;
   readonly chatKey: Key;
   readonly title: string;
+  readonly me: string | undefined;
   readonly canAnswer: boolean;
   readonly actions: ThreadActions;
   readonly lit: boolean;
@@ -1162,9 +1212,9 @@ interface RowProps {
 
 /** Draws again only when its own row changed: the thread's rows are made anew with each streamed word. */
 const sameProps = (a: RowProps, b: RowProps): boolean =>
-  a.chatKey === b.chatKey && a.title === b.title && a.canAnswer === b.canAnswer && a.actions === b.actions && a.lit === b.lit && a.pinned === b.pinned && a.enter === b.enter && a.reduce === b.reduce && a.onLayout === b.onLayout && a.mark === b.mark && sameRow(a.row, b.row);
+  a.chatKey === b.chatKey && a.title === b.title && a.me === b.me && a.canAnswer === b.canAnswer && a.actions === b.actions && a.lit === b.lit && a.pinned === b.pinned && a.enter === b.enter && a.reduce === b.reduce && a.onLayout === b.onLayout && a.mark === b.mark && sameRow(a.row, b.row);
 
-const RowView = memo(function RowView({ row, chatKey, title, canAnswer, actions, lit, pinned, enter, reduce, onLayout, mark }: RowProps) {
+const RowView = memo(function RowView({ row, chatKey, title, me, canAnswer, actions, lit, pinned, enter, reduce, onLayout, mark }: RowProps) {
   const t = useTheme();
   const now = useNow();
   // Entering only as it mounts soon after it came: a row scrolled back to later shows still.
@@ -1217,7 +1267,7 @@ const RowView = memo(function RowView({ row, chatKey, title, canAnswer, actions,
       </Animated.View>
     );
   }
-  const item = <ItemView item={row.item} side={row.side} first={row.first} chatKey={chatKey} title={title} canAnswer={canAnswer} actions={actions} pinned={pinned} />;
+  const item = <ItemView item={row.item} side={row.side} first={row.first} chatKey={chatKey} title={title} me={me} canAnswer={canAnswer} actions={actions} pinned={pinned} />;
   const body =
     row.side === "center" ? (
       item
@@ -1226,16 +1276,26 @@ const RowView = memo(function RowView({ row, chatKey, title, canAnswer, actions,
         {item}
       </Revealed>
     );
-  // Another bot, an agent or an integration: named once over its group, on a line of its own that a swipe for the
-  // times leaves where it is.
-  const sender = row.first && row.side === "them" ? senderOf(row.item) : undefined;
+  // Another bot, an agent, an integration, or a teammate: named once over their group, on a line of its own that a
+  // swipe for the times leaves where it is.
+  const otherPerson = row.first && row.side === "them" ? otherPersonOf(row.item, me) : undefined;
+  const sender = row.first && row.side === "them" && otherPerson === undefined ? senderOf(row.item) : undefined;
+  const senderOrigin = row.item.author === "agent" ? row.item.message?.mentionFrom : undefined;
   return (
     <Animated.View
       {...(motion === undefined ? {} : { entering: bubbleIn(row.side === "me", motion.step, reduce) })}
       onLayout={onLayout}
       style={[lit && { backgroundColor: t.accentSoft }, styles.litRow]}
     >
-      {sender === undefined ? null : <SenderLine way={sender.way} name={sender.name} />}
+      {otherPerson !== undefined ? (
+        <SenderLine way="person" name={otherPerson.name} personId={otherPerson.personId} />
+      ) : sender === undefined ? null : (
+        <SenderLine
+          way={sender.way}
+          name={sender.name}
+          onPress={senderOrigin === undefined ? undefined : () => actions.openBot(keyOf(senderOrigin), senderOrigin.messageId)}
+        />
+      )}
       {body}
     </Animated.View>
   );
@@ -1296,6 +1356,7 @@ function ItemView({
   first,
   chatKey,
   title,
+  me,
   canAnswer,
   actions,
   pinned,
@@ -1305,6 +1366,7 @@ function ItemView({
   first: boolean;
   chatKey: Key;
   title: string;
+  me: string | undefined;
   canAnswer: boolean;
   actions: ThreadActions;
   pinned: boolean;
@@ -1344,9 +1406,17 @@ function ItemView({
   if (side === "center") return <Event text={item.text} />;
 
   const messageId = item.message?.messageId;
-  const who = item.author === "human" ? "You" : item.author === "agent" ? agentName(item.message) : title;
+  const who = item.author === "human" ? (item.message?.person !== undefined && me !== undefined && item.message.person.personId !== me ? item.message.person.name : "You") : item.author === "agent" ? agentName(item.message) : title;
   const said = { who, at: bubbleTime(item.at, now) };
   const files = attachmentBubbles(item);
+  const msgMentions = item.message?.mentions ?? (item.clientRequestId === undefined ? undefined : session.pendingMentions(item.clientRequestId));
+  const bubbleMentions = bubbleMentionsOf(msgMentions, me);
+  const mentioned = side === "them" && mentionsMe(msgMentions, me);
+  const sentToBots = item.author === "human" ? mentionedBotsOf(msgMentions) : NO_BOT_MENTIONS;
+  const mentionOrigin = item.author === "human" ? item.message?.mentionFrom : undefined;
+  const onMentionPress = (m: BubbleMention) => {
+    if (m.kind === "bot" && m.chatKey !== undefined) actions.openBot(m.chatKey);
+  };
 
   if (side === "me") {
     const note = sendNote(item);
@@ -1384,7 +1454,7 @@ function ItemView({
                   ) : (
                     <Bubble side="me">
                       {replied === undefined ? null : <Quote who={quotedWho} quote={replied.quote} onAccent onPress={quotedId === undefined ? undefined : () => actions.jumpTo(quotedId)} />}
-                      <Markdown text={words} ink={t.onAccentDeep} onAccent fit holdsBlocks={false} />
+                      <Markdown text={words} ink={t.onAccentDeep} onAccent fit holdsBlocks={false} mentions={bubbleMentions} onMentionPress={onMentionPress} />
                     </Bubble>
                   )
                 }
@@ -1401,6 +1471,11 @@ function ItemView({
             {i === files.length - 1 ? <SendWait state={item.state} at={item.at} /> : null}
           </View>
         ))}
+        {mentionOrigin !== undefined ? (
+          <MentionOriginLine origin={mentionOrigin} align="right" onOpen={actions.openBot} />
+        ) : sentToBots.length > 0 ? (
+          <SentToBots bots={sentToBots} align="right" onOpen={actions.openBot} />
+        ) : null}
         {note === undefined ? null : (
           <View style={styles.noteRow}>
             <Text style={[type.caption, styles.note, { color: retry ? t.danger : t.secondary }]}>{note}</Text>
@@ -1434,6 +1509,10 @@ function ItemView({
             when={when}
             said={said}
             answers={answers}
+            holdsBlocks={item.author !== "human"}
+            mentioned={mentioned}
+            mentions={bubbleMentions}
+            onMentionPress={onMentionPress}
           />
         );
       });
@@ -1441,12 +1520,17 @@ function ItemView({
     <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={messageId === undefined ? undefined : { id: messageId, part: 0, who }} more={more} />
   ));
   // The reports its words link, each as its card under its bubbles: publishing one posts nothing in the chat by itself.
-  const linked = streaming ? null : <LinkedReports text={item.text} onOpen={(name, version) => actions.openArtifact(name, version)} />;
+  const linked = streaming || item.author === "human" ? null : <LinkedReports text={item.text} onOpen={(name, version) => actions.openArtifact(name, version)} />;
   return (
     <View style={[styles.them, gap]}>
       {shown}
       {linked}
       {media}
+      {mentionOrigin !== undefined ? (
+        <MentionOriginLine origin={mentionOrigin} align="left" onOpen={actions.openBot} />
+      ) : sentToBots.length > 0 ? (
+        <SentToBots bots={sentToBots} align="left" onOpen={actions.openBot} />
+      ) : null}
     </View>
   );
 }
@@ -1456,15 +1540,25 @@ function ItemView({
  * for this lead's text to another bot. Small, quiet and centred, as the time line is, with as much room above as below;
  * the message itself is an ordinary bubble. The other bot's picture where the hub knows it by that name.
  */
-function SenderLine({ way, name }: { way: "from" | "to"; name: string }) {
+function SenderLine({ way, name, personId, onPress }: { way: "from" | "to" | "person"; name: string; personId?: string; onPress?: (() => void) | undefined }) {
   const t = useTheme();
   // The hub's state, read only by this line: the rest of the thread doesn't draw again with it.
   const { state } = useHub();
+  if (way === "person") {
+    return (
+      <View style={styles.sender} accessible accessibilityRole="header" accessibilityLabel={name}>
+        <Avatar person name={name} size={SENDER_AVATAR} picture={personId === undefined ? undefined : { personId }} />
+        <Text style={[type.caption, styles.senderName, { color: t.secondary }]} numberOfLines={1} maxFontSizeMultiplier={1.4}>
+          {name}
+        </Text>
+      </View>
+    );
+  }
   const bots = state.projects === undefined ? [] : Object.values(state.projects);
   const bot = bots.find((p) => p.title === name) ?? botNamed(name, bots);
   const words = way === "from" ? "Message from" : "Message to";
-  return (
-    <View style={styles.sender} accessible accessibilityRole="header" accessibilityLabel={`${words} ${name}`}>
+  const content = (
+    <>
       <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.4}>
         {words}
       </Text>
@@ -1472,7 +1566,81 @@ function SenderLine({ way, name }: { way: "from" | "to"; name: string }) {
       <Text style={[type.caption, styles.senderName, { color: t.secondary }]} numberOfLines={1} maxFontSizeMultiplier={1.4}>
         {name}
       </Text>
+    </>
+  );
+  if (onPress === undefined) {
+    return (
+      <View style={styles.sender} accessible accessibilityRole="header" accessibilityLabel={`${words} ${name}`}>
+        {content}
+      </View>
+    );
+  }
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`${words} ${name}`} hitSlop={8} onPress={onPress} style={({ pressed }) => [styles.sender, pressed && styles.pressed]}>
+      {content}
+    </Pressable>
+  );
+}
+
+/** Quiet line under a bubble that `@mentioned` another bot: "Sent to [bot] Shop", tappable to open that bot's chat. */
+function SentToBots({ bots, align, onOpen }: { bots: ReadonlyArray<Extract<ChatMention, { kind: "bot" }>>; align: "left" | "right"; onOpen: (key: Key) => void }) {
+  const t = useTheme();
+  const { state } = useHub();
+  return (
+    <View style={[styles.mentionMeta, align === "right" ? styles.mentionMetaRight : styles.mentionMetaLeft]}>
+      <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.3}>
+        Sent to
+      </Text>
+      {bots.map((b, i) => {
+        const target = keyOf(b);
+        const proj = state.projects?.[target];
+        return (
+          <Pressable
+            key={target}
+            accessibilityRole="button"
+            accessibilityLabel={`Open ${b.title}`}
+            hitSlop={6}
+            onPress={() => onOpen(target)}
+            style={({ pressed }) => [styles.mentionMetaTarget, pressed && styles.pressed]}
+          >
+            {i > 0 ? (
+              <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.3}>
+                ,
+              </Text>
+            ) : null}
+            <Avatar name={b.title} size={14} picture={proj ?? { machineId: b.machineId, projectId: b.projectId }} />
+            <Text style={[type.caption, styles.senderName, { color: t.secondary }]} numberOfLines={1} maxFontSizeMultiplier={1.3}>
+              {b.title}
+            </Text>
+          </Pressable>
+        );
+      })}
     </View>
+  );
+}
+
+/** Quiet line under a cross-bot `@mention` copy in the mentioned bot's chat: "Mentioned in [bot] Origin". */
+function MentionOriginLine({ origin, align, onOpen }: { origin: ChatMentionOrigin; align: "left" | "right"; onOpen: (key: Key, messageId?: string) => void }) {
+  const t = useTheme();
+  const { state } = useHub();
+  const target = keyOf(origin);
+  const proj = state.projects?.[target];
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Mentioned in ${origin.title}`}
+      hitSlop={6}
+      onPress={() => onOpen(target, origin.messageId)}
+      style={({ pressed }) => [styles.mentionMeta, align === "right" ? styles.mentionMetaRight : styles.mentionMetaLeft, pressed && styles.pressed]}
+    >
+      <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.3}>
+        Mentioned in
+      </Text>
+      <Avatar name={origin.title} size={14} picture={proj ?? { machineId: origin.machineId, projectId: origin.projectId }} />
+      <Text style={[type.caption, styles.senderName, { color: t.secondary }]} numberOfLines={1} maxFontSizeMultiplier={1.3}>
+        {origin.title}
+      </Text>
+    </Pressable>
   );
 }
 
@@ -1733,6 +1901,10 @@ function BubbleView({
   fit,
   said,
   answers,
+  holdsBlocks = true,
+  mentioned = false,
+  mentions,
+  onMentionPress,
 }: {
   bubble: BubbleData;
   canAnswer: boolean;
@@ -1746,6 +1918,10 @@ function BubbleView({
   said: Said;
   /** The person's message it answers, quoted over its words; tapping the quote goes to it. */
   answers?: Answers | undefined;
+  holdsBlocks?: boolean;
+  mentioned?: boolean;
+  mentions?: readonly BubbleMention[] | undefined;
+  onMentionPress?: ((mention: BubbleMention) => void) | undefined;
 }) {
   const t = useTheme();
   switch (bubble.kind) {
@@ -1763,9 +1939,9 @@ function BubbleView({
             answers === undefined && jumbo(bubble.text) > 0 ? (
               <Jumbo side="them" text={bubble.text} count={jumbo(bubble.text)} />
             ) : (
-              <Bubble side="them">
+              <Bubble side="them" mentioned={mentioned}>
                 {answers === undefined ? null : <Quote who={answers.by} quote={answers.quote} onAccent={false} onPress={() => actions.jumpTo(answers.messageId)} />}
-                <Markdown text={bubble.text} ink={t.label} fit={fit} streaming={!fit} />
+                <Markdown text={bubble.text} ink={t.label} fit={fit} streaming={!fit} holdsBlocks={holdsBlocks} mentions={mentions} onMentionPress={onMentionPress} />
               </Bubble>
             )
           }
@@ -1951,6 +2127,10 @@ const styles = StyleSheet.create({
   // As far from the bubble before it as from its own: the group's gap above, and the row's gap under it.
   sender: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs, marginTop: metrics.burstGap, paddingHorizontal: space.xl },
   senderName: { flexShrink: 1 },
+  mentionMeta: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4, marginTop: 2 },
+  mentionMetaRight: { justifyContent: "flex-end", marginRight: 4 },
+  mentionMetaLeft: { justifyContent: "flex-start", marginLeft: 4 },
+  mentionMetaTarget: { flexDirection: "row", alignItems: "center", gap: 4 },
   quote: { flexDirection: "row", gap: space.sm, borderRadius: 8, paddingVertical: 4, paddingRight: space.sm, marginBottom: 6, marginTop: 2, overflow: "hidden" },
   quoteRule: { width: 3 },
   quoteText: { flexShrink: 1 },

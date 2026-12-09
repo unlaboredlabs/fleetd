@@ -7,21 +7,35 @@
 import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
-import { useEffect, useLayoutEffect, useRef, type ComponentRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import type { AttachmentRef } from "../desktop";
 import { emptyDraft, expired, sendSlot, settled, type DraftFile, type DraftReply, type FileDone } from "../drafts";
 import { useDraft } from "../draftsStore";
+import {
+  adjustMentions,
+  caretAfterEdit,
+  groupMentionOptions,
+  insertMention,
+  mentionKey,
+  mentionTrigger,
+  removeMention,
+  uniqueMentions,
+  type DraftMention,
+  type MentionOption,
+} from "../mentions";
 import type { Key } from "../store";
 import { space, type, useTheme } from "../theme";
 import { fitPhoto, jpegName, libraryPick, refits } from "../photo";
 import { manipulator } from "../photoNative";
 import { mimeOf, pickedName, refusal, type Uploaded } from "../upload";
+import { Avatar } from "./Avatar";
 import { Glass, GlassGroup } from "./Glass";
 import { haptics } from "./haptics";
 import { afterMenu } from "./HoldMenu";
 import { Icon } from "./Icon";
+import { MentionPicker } from "./MentionPicker";
 import { MenuButton } from "./MenuButton";
 import { grows, quick, useReduceMotion } from "./motion";
 
@@ -55,34 +69,85 @@ export function Composer({
   bottomInset,
   onStop,
   onHeight,
+  mentionables = [],
   placeholder = "Message",
 }: {
   /** The chat whose draft this is: what's written, picked and quoted, kept here so typing draws only the composer. */
   chatKey: Key;
   /**
-   * The words, the files the workspace has, and the bubble they reply to. Sent while a file still uploads, `pending`
-   * says how many files it has and gives them all once up (`files` is then those up so far), or undefined when one
-   * failed: the message is back in the box then.
+   * The words, the files the workspace has, the bubble they reply to, and chosen structured `@` mentions. Sent while
+   * a file still uploads, `pending` says how many files it has and gives them all once up (`files` is then those up so
+   * far), or undefined when one failed: the message is back in the box then.
    */
-  onSend: (text: string, files: readonly AttachmentRef[], reply: DraftReply | undefined, pending?: PendingFiles) => void;
+  onSend: (
+    text: string,
+    files: readonly AttachmentRef[],
+    reply: DraftReply | undefined,
+    pending?: PendingFiles,
+    mentions?: readonly DraftMention[],
+  ) => void;
   upload: Upload;
   bottomInset: number;
   /** While the lead works: Stop in the send button's place, until something is written. */
   onStop?: (() => void) | undefined;
   /** The composer's height, for the thread to keep its last bubble clear of it. */
   onHeight?: (height: number) => void;
+  /** Bots and teammates who can be mentioned with `@` in this chat. */
+  mentionables?: readonly MentionOption[] | undefined;
   placeholder?: string;
 }) {
   const t = useTheme();
   const reduce = useReduceMotion();
   const [draft, onDraft] = useDraft(chatKey);
   const { text, files, reply } = draft;
-  const setText = (next: string) => onDraft((d) => ({ ...d, text: next }));
+  const mentions = draft.mentions ?? [];
+  const [caret, setCaret] = useState(text.length);
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const setText = (next: string) => {
+    const nextCaret = caretAfterEdit(text, next, caret);
+    setCaret(nextCaret);
+    onDraft((d) => {
+      const nextMentions = adjustMentions(d.text, next, d.mentions ?? []);
+      const { mentions: _, ...rest } = d;
+      return nextMentions.length > 0 ? { ...rest, text: next, mentions: nextMentions } : { ...rest, text: next };
+    });
+  };
   const setFiles = (change: (now: readonly DraftFile[]) => readonly DraftFile[]) => onDraft((d) => ({ ...d, files: change(d.files) }));
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const slot = sendSlot(draft, onStop !== undefined);
   const ready = slot === "send";
   const stop = slot === "stop";
+
+  const trigger = useMemo(() => mentionTrigger(text, caret, mentions), [text, caret, mentions]);
+  useEffect(() => {
+    if (dismissedAt !== null && trigger?.start !== dismissedAt) setDismissedAt(null);
+  }, [dismissedAt, trigger?.start]);
+  const mentionGroups = useMemo(
+    () => (trigger === null || trigger.start === dismissedAt || mentionables.length === 0 ? null : groupMentionOptions(trigger.query, mentionables)),
+    [trigger, dismissedAt, mentionables],
+  );
+  const pickerOpen = mentionGroups !== null && mentionGroups.all.length > 0;
+  const chips = useMemo(() => uniqueMentions(mentions), [mentions]);
+  const optionByKey = useMemo(() => new Map(mentionables.map((o) => [o.key, o])), [mentionables]);
+
+  const pickMention = (option: MentionOption) => {
+    if (trigger === null) return;
+    const next = insertMention(text, trigger, option, mentions);
+    setCaret(next.caret);
+    setDismissedAt(null);
+    onDraft((d) => ({ ...d, text: next.text, mentions: next.mentions }));
+    requestAnimationFrame(() => input.current?.focus());
+  };
+
+  const dropMention = (key: string) => {
+    haptics.tap();
+    const next = removeMention(text, mentions, key);
+    setCaret((c) => Math.min(c, next.text.length));
+    onDraft((d) => {
+      const { mentions: _, ...rest } = d;
+      return next.mentions.length > 0 ? { ...rest, text: next.text, mentions: next.mentions } : { ...rest, text: next.text };
+    });
+  };
 
   // The send button shows as the first letter is typed, on the snap curve; no bounce.
   const shown = useSharedValue(0);
@@ -91,14 +156,15 @@ export function Composer({
   }, [ready, stop, reduce, shown]);
   const sendStyle = useAnimatedStyle(() => ({ opacity: shown.value, transform: [{ scale: 0.6 + 0.4 * shown.value }] }));
 
-  // A quote comes in the same frame as the thread makes room for it: as it comes or goes, the height is read as it's
-  // laid out, not frames later from onLayout, which the menu still going away holds up. onLayout follows the rest.
+  // A quote or mention chip row comes in the same frame as the thread makes room for it: as it comes or goes, the
+  // height is read as it's laid out, not frames later from onLayout, which the menu still going away holds up.
   const bar = useRef<ComponentRef<typeof View>>(null);
   const quoting = reply !== undefined;
+  const hasChips = chips.length > 0;
   useLayoutEffect(() => {
     const height = bar.current?.getBoundingClientRect().height;
     if (height !== undefined && height > 0) onHeight?.(height);
-  }, [quoting]);
+  }, [quoting, hasChips]);
 
   // A reply picked now brings the keyboard up, once its menu has gone; one the draft held when the chat opened doesn't.
   const replyAtOpen = useRef(reply);
@@ -114,10 +180,13 @@ export function Composer({
     const go = () => {
       haptics.tap();
       const sent = fresh.files.filter((f) => f.error === undefined);
+      const sentMentions = uniqueMentions(fresh.mentions ?? []);
       // A file still going up doesn't hold the message: it shows as sending and goes once all are up.
       const up = sent.flatMap((f) => (f.ref === undefined ? [] : [f.ref]));
-      if (up.length < sent.length) onSend(text, up, fresh.reply, { count: sent.length, files: whenUp(text, sent, fresh.reply) });
-      else onSend(text, up, fresh.reply);
+      if (up.length < sent.length) onSend(text, up, fresh.reply, { count: sent.length, files: whenUp(text, sent, fresh.reply, fresh.mentions) }, sentMentions);
+      else onSend(text, up, fresh.reply, undefined, sentMentions);
+      setCaret(0);
+      setDismissedAt(null);
       onDraft(() => emptyDraft);
     };
     // A file the hub didn't take never goes quietly: the message waits for a yes.
@@ -136,11 +205,25 @@ export function Composer({
 
   // The files of a message sent while some uploaded, once each settles; one that failed puts the message back in the
   // box, after what's been written there since, with that file marked, and says so.
-  const whenUp = async (words: string, sent: readonly DraftFile[], to: DraftReply | undefined): Promise<readonly AttachmentRef[] | undefined> => {
+  const whenUp = async (
+    words: string,
+    sent: readonly DraftFile[],
+    to: DraftReply | undefined,
+    sentMentions: readonly DraftMention[] | undefined,
+  ): Promise<readonly AttachmentRef[] | undefined> => {
     const done = await Promise.all(sent.map((f) => (f.ref !== undefined ? ({ name: f.name, ref: f.ref, uploadedAt: f.uploadedAt ?? Date.now() } satisfies FileDone) : (uploads.get(f.id) ?? Promise.resolve<FileDone>({ name: f.name, error: `${f.name} didn't upload.` })))));
     const r = settled(sent, done);
     if (r.ok) return r.refs;
-    onDraft((d) => ({ text: d.text.trim() === "" ? words : `${words}\n${d.text}`, files: [...r.files, ...d.files], reply: d.reply ?? to }));
+    onDraft((d) => {
+      const mergedText = d.text.trim() === "" ? words : `${words}\n${d.text}`;
+      const restored = sentMentions ?? [];
+      return {
+        text: mergedText,
+        files: [...r.files, ...d.files],
+        reply: d.reply ?? to,
+        ...(restored.length > 0 ? { mentions: restored } : {}),
+      };
+    });
     haptics.warning();
     Alert.alert("Message not sent", `${r.why}\n\nIt's back in the box: remove the file or attach it again, then send.`);
     return undefined;
@@ -203,78 +286,128 @@ export function Composer({
   };
 
   return (
-    <View ref={bar} style={[styles.bar, { paddingBottom: Math.max(bottomInset, space.sm) }]} onLayout={(e: LayoutChangeEvent) => onHeight?.(e.nativeEvent.layout.height)}>
-      {reply === undefined ? null : (
-        <Glass style={styles.reply}>
-          <View style={[styles.replyRule, { backgroundColor: t.accent }]} />
-          <View style={styles.grow}>
-            <Text style={[type.footnote, styles.strong, { color: t.accent }]} numberOfLines={1}>
-              Reply to {reply.who}
-            </Text>
-            <Text style={[type.footnote, { color: t.secondary }]} numberOfLines={1}>
-              {reply.quote}
-            </Text>
-          </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Cancel reply" hitSlop={10} onPress={() => onDraft((d) => ({ ...d, reply: undefined }))}>
-            <Icon name="close" size={14} color={t.secondary} weight="semibold" />
-          </Pressable>
-        </Glass>
-      )}
-      <GlassGroup style={styles.row} spacing={10}>
-        <MenuButton
-          icon="plus"
-          label="Attach"
-          hint="Photos, the camera or a file"
-          size={44}
-          items={[
-            { label: "Photos", icon: "photos", presents: true, onPress: () => void pickPhotos() },
-            { label: "Camera", icon: "takePhoto", presents: true, onPress: () => void takePhoto() },
-            { label: "File", icon: "file", presents: true, onPress: () => void pickFiles() },
-          ]}
-        />
-        <Animated.View {...grows(reduce)} style={styles.grow}>
-          <Glass style={styles.field}>
-            {files.length === 0 ? null : (
-              // Not iOS's status-bar tap: the chat's StatusBarTap takes it, and two that would make it do nothing.
-              <ScrollView horizontal scrollsToTop={false} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tray} keyboardShouldPersistTaps="handled">
-                {files.map((f) => (
-                  <Thumb key={f.id} file={f} onRemove={() => setFiles((now) => now.filter((x) => x.id !== f.id))} />
-                ))}
-              </ScrollView>
-            )}
-            <View style={styles.inputRow}>
-              <TextInput
-                ref={input}
-                style={[type.body, styles.input, { color: t.label }]}
-                selectionColor={t.accent}
-                value={text}
-                onChangeText={setText}
-                placeholder={placeholder}
-                placeholderTextColor={t.secondary}
-                multiline
-                {...(Platform.OS === "web" ? { rows: 1 } : {})}
-                accessibilityLabel="Message"
-                keyboardAppearance={t.dark ? "dark" : "light"}
-              />
-              <Animated.View style={[styles.sendSlot, sendStyle]} pointerEvents={ready || stop ? "auto" : "none"}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={stop ? "Stop" : "Send"}
-                  {...(stop ? { accessibilityHint: "Stops what the lead is doing now" } : {})}
-                  accessibilityElementsHidden={!ready && !stop}
-                  importantForAccessibility={ready || stop ? "yes" : "no-hide-descendants"}
-                  onPress={stop ? onStop : send}
-                  hitSlop={8}
-                  style={({ pressed }) => [styles.send, { backgroundColor: stop ? t.label : t.accentFill }, pressed && styles.pressed]}
-                >
-                  {stop ? <View style={[styles.stopMark, { backgroundColor: t.bg }]} /> : <Icon name="send" size={16} color={t.onAccent} weight="bold" />}
-                </Pressable>
-              </Animated.View>
+    <View pointerEvents="box-none">
+      {pickerOpen ? (
+        <View style={styles.pickerWrap}>
+          <MentionPicker groups={mentionGroups} onPick={pickMention} />
+        </View>
+      ) : null}
+      <View ref={bar} style={[styles.bar, { paddingBottom: Math.max(bottomInset, space.sm) }]} onLayout={(e: LayoutChangeEvent) => onHeight?.(e.nativeEvent.layout.height)}>
+        {reply === undefined ? null : (
+          <Glass style={styles.reply}>
+            <View style={[styles.replyRule, { backgroundColor: t.accent }]} />
+            <View style={styles.grow}>
+              <Text style={[type.footnote, styles.strong, { color: t.accent }]} numberOfLines={1}>
+                Reply to {reply.who}
+              </Text>
+              <Text style={[type.footnote, { color: t.secondary }]} numberOfLines={1}>
+                {reply.quote}
+              </Text>
             </View>
+            <Pressable accessibilityRole="button" accessibilityLabel="Cancel reply" hitSlop={10} onPress={() => onDraft((d) => ({ ...d, reply: undefined }))}>
+              <Icon name="close" size={14} color={t.secondary} weight="semibold" />
+            </Pressable>
           </Glass>
-        </Animated.View>
-      </GlassGroup>
+        )}
+        <GlassGroup style={styles.row} spacing={10}>
+          <MenuButton
+            icon="plus"
+            label="Attach"
+            hint="Photos, the camera or a file"
+            size={44}
+            items={[
+              { label: "Photos", icon: "photos", presents: true, onPress: () => void pickPhotos() },
+              { label: "Camera", icon: "takePhoto", presents: true, onPress: () => void takePhoto() },
+              { label: "File", icon: "file", presents: true, onPress: () => void pickFiles() },
+            ]}
+          />
+          <Animated.View {...grows(reduce)} style={styles.grow}>
+            <Glass style={styles.field}>
+              {files.length === 0 ? null : (
+                // Not iOS's status-bar tap: the chat's StatusBarTap takes it, and two that would make it do nothing.
+                <ScrollView horizontal scrollsToTop={false} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tray} keyboardShouldPersistTaps="handled">
+                  {files.map((f) => (
+                    <Thumb key={f.id} file={f} onRemove={() => setFiles((now) => now.filter((x) => x.id !== f.id))} />
+                  ))}
+                </ScrollView>
+              )}
+              {chips.length === 0 ? null : (
+                <ScrollView horizontal scrollsToTop={false} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipTray} keyboardShouldPersistTaps="handled">
+                  {chips.map((m) => {
+                    const key = mentionKey(m);
+                    return <MentionChip key={key} mention={m} option={optionByKey.get(key)} onRemove={() => dropMention(key)} />;
+                  })}
+                </ScrollView>
+              )}
+              <View style={styles.inputRow}>
+                <TextInput
+                  ref={input}
+                  style={[type.body, styles.input, { color: t.label }]}
+                  selectionColor={t.accent}
+                  value={text}
+                  onChangeText={setText}
+                  onSelectionChange={(e) => setCaret(e.nativeEvent.selection.end)}
+                  placeholder={placeholder}
+                  placeholderTextColor={t.secondary}
+                  multiline
+                  {...(Platform.OS === "web" ? { rows: 1 } : {})}
+                  accessibilityLabel="Message"
+                  keyboardAppearance={t.dark ? "dark" : "light"}
+                />
+                <Animated.View style={[styles.sendSlot, sendStyle]} pointerEvents={ready || stop ? "auto" : "none"}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={stop ? "Stop" : "Send"}
+                    {...(stop ? { accessibilityHint: "Stops what the lead is doing now" } : {})}
+                    accessibilityElementsHidden={!ready && !stop}
+                    importantForAccessibility={ready || stop ? "yes" : "no-hide-descendants"}
+                    onPress={stop ? onStop : send}
+                    hitSlop={8}
+                    style={({ pressed }) => [styles.send, { backgroundColor: stop ? t.label : t.accentFill }, pressed && styles.pressed]}
+                  >
+                    {stop ? <View style={[styles.stopMark, { backgroundColor: t.bg }]} /> : <Icon name="send" size={16} color={t.onAccent} weight="bold" />}
+                  </Pressable>
+                </Animated.View>
+              </View>
+            </Glass>
+          </Animated.View>
+        </GlassGroup>
+      </View>
     </View>
+  );
+}
+
+/** A chosen `@` mention in the composer: its bot or person icon, `@Name`, and a tap to remove it. */
+function MentionChip({ mention, option, onRemove }: { mention: DraftMention; option: MentionOption | undefined; onRemove: () => void }) {
+  const t = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Remove mention @${mention.label}`}
+      hitSlop={6}
+      onPress={onRemove}
+      style={({ pressed }) => [styles.mentionChip, { backgroundColor: t.fillQuiet, borderColor: t.separator }, pressed && styles.pressed]}
+    >
+      {mention.kind === "bot" ? (
+        <Avatar
+          name={mention.label}
+          size={18}
+          picture={{
+            machineId: mention.machineId,
+            projectId: mention.projectId,
+            avatar: option?.kind === "bot" ? option.avatar : undefined,
+            avatarColor: option?.kind === "bot" ? option.avatarColor : undefined,
+            avatarShape: option?.kind === "bot" ? option.avatarShape : undefined,
+          }}
+        />
+      ) : (
+        <Avatar person name={mention.label} size={18} picture={{ personId: mention.personId, avatar: option?.kind === "person" ? option.avatar : undefined }} />
+      )}
+      <Text style={[type.footnote, styles.strong, { color: t.label }]} numberOfLines={1} maxFontSizeMultiplier={1.3}>
+        {`@${mention.label}`}
+      </Text>
+      <Icon name="close" size={10} color={t.secondary} weight="bold" />
+    </Pressable>
   );
 }
 
@@ -322,10 +455,23 @@ function Thumb({ file, onRemove }: { file: DraftFile; onRemove: () => void }) {
 }
 
 const styles = StyleSheet.create({
+  pickerWrap: { paddingHorizontal: space.md, paddingBottom: space.xs },
   bar: { paddingHorizontal: space.md, paddingTop: space.sm, gap: space.sm },
   row: { flexDirection: "row", alignItems: "flex-end", gap: space.sm },
   grow: { flex: 1 },
   field: { borderRadius: 22, borderCurve: "continuous", minHeight: 44, justifyContent: "center" },
+  chipTray: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: space.md, paddingTop: space.sm },
+  mentionChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingLeft: 4,
+    paddingRight: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+    borderCurve: "continuous",
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   inputRow: { flexDirection: "row", alignItems: "flex-end", paddingLeft: space.lg, paddingRight: 6 },
   input: { flex: 1, maxHeight: 140, paddingTop: 11, paddingBottom: 11, marginRight: space.xs },
   sendSlot: { marginBottom: 6 },

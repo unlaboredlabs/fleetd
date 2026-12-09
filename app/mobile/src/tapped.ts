@@ -34,7 +34,16 @@ export const tappedStack = (routes: readonly StackRoute[], at: ChatAt, tap: numb
   const keyed = (name: string, same: (params: Record<string, unknown>) => boolean) => keptOf(routes, name, same);
   const stack: TappedRoute[] = [
     { ...keyed("Home", () => true), name: "Home" },
-    { ...keyed("Chat", (p) => p.key === at.key), name: "Chat", params: { key: at.key, ...(at.requestId === undefined ? {} : { requestId: at.requestId }), tap } },
+    {
+      ...keyed("Chat", (p) => p.key === at.key),
+      name: "Chat",
+      params: {
+        key: at.key,
+        ...(at.messageId === undefined ? {} : { messageId: at.messageId }),
+        ...(at.requestId === undefined ? {} : { requestId: at.requestId }),
+        tap,
+      },
+    },
   ];
   if (at.sessionId !== undefined) {
     stack.push({ ...keyed("Screen", (p) => p.sessionId === at.sessionId), name: "Screen", params: { key: at.key, sessionId: at.sessionId } });

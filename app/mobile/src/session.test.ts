@@ -234,4 +234,57 @@ describe("Session", () => {
     await flush();
     expect(session.state.chats[KEY]?.messages.map((m) => m.text)).toEqual(["Hi", "A long one"]);
   });
+
+  it("sends structured mentions on chat_send, keeps them across a resend, and clears optimistic mentions once confirmed", async () => {
+    const hub = fakeHub();
+    const session = new Session({ hub: "http://devbox:4790", key: "k", transport: hub.transport });
+    session.start();
+    hub.ready();
+    hub.link.frame(snapshot);
+    await flush();
+
+    session.send(KEY, "Hey @storefront @Ada", {
+      mentions: [
+        { kind: "bot", machineId: "m1", projectId: "shop" },
+        { kind: "person", personId: "pr_ada" },
+      ],
+      optimisticMentions: [
+        { kind: "bot", machineId: "m1", projectId: "shop", title: "storefront" },
+        { kind: "person", personId: "pr_ada", name: "Ada" },
+      ],
+    });
+    const sendCall = hub.sentOf("call").find((c) => c.tool === "chat_send");
+    expect(sendCall?.input).toMatchObject({
+      text: "Hey @storefront @Ada",
+      mentions: [
+        { kind: "bot", machineId: "m1", projectId: "shop" },
+        { kind: "person", personId: "pr_ada" },
+      ],
+    });
+    const reqId = (sendCall?.input as { clientRequestId: string }).clientRequestId;
+    expect(session.pendingMentions(reqId)).toEqual([
+      { kind: "bot", machineId: "m1", projectId: "shop", title: "storefront" },
+      { kind: "person", personId: "pr_ada", name: "Ada" },
+    ]);
+
+    // A transient failure keeps mentions for resend.
+    hub.fail("chat_send", "unavailable", "try again");
+    await flush();
+    session.resend(KEY, reqId);
+    const resendCall = hub.sentOf("call").filter((c) => c.tool === "chat_send").at(-1);
+    expect(resendCall?.input).toMatchObject({
+      clientRequestId: reqId,
+      mentions: [
+        { kind: "bot", machineId: "m1", projectId: "shop" },
+        { kind: "person", personId: "pr_ada" },
+      ],
+    });
+
+    hub.answer("chat_send", {
+      message: { ...message(3, "Hey @storefront @Ada"), author: "human", clientRequestId: `k:${reqId}` },
+    });
+    await flush();
+    expect(session.pendingMentions(reqId)).toBeUndefined();
+    session.stop();
+  });
 });

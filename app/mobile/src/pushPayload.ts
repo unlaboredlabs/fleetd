@@ -139,7 +139,7 @@ export type Channel = keyof typeof CHANNELS;
 
 /** Where tapping a notification goes; kept on it as its data. */
 export type Route =
-  | { readonly t: "chat"; readonly key: Key }
+  | { readonly t: "chat"; readonly key: Key; readonly messageId?: string }
   | { readonly t: "approval"; readonly requestId: string; readonly key?: Key }
   /** A screen asking for the person: its live view, over its chat. */
   | { readonly t: "screen"; readonly key: Key; readonly sessionId: string }
@@ -166,7 +166,7 @@ export const routeOf = (p: PushPayload): Route | undefined => {
   const key = p.machineId !== undefined && p.projectId !== undefined ? keyOf({ machineId: p.machineId, projectId: p.projectId }) : undefined;
   if (p.kind === "approval" && p.requestId !== undefined) return key === undefined ? { t: "approval", requestId: p.requestId } : { t: "approval", requestId: p.requestId, key };
   if (key !== undefined && p.sessionId !== undefined && /^B[0-9a-f]{32}$/u.test(p.sessionId)) return { t: "screen", key, sessionId: p.sessionId };
-  return key === undefined ? undefined : { t: "chat", key };
+  return key === undefined ? undefined : { t: "chat", key, ...(p.messageId === undefined ? {} : { messageId: p.messageId }) };
 };
 
 /** The notification Android posts for a payload (iOS's extension does the same in Swift). */
@@ -193,7 +193,8 @@ export const routeFrom = (v: unknown): Route | undefined => {
   if (typeof v !== "object" || v === null) return undefined;
   const r = v as Record<string, unknown>;
   const key = str(r.key);
-  if (r.t === "chat" && key !== undefined && key.includes("/")) return { t: "chat", key };
+  const messageId = str(r.messageId);
+  if (r.t === "chat" && key !== undefined && key.includes("/")) return { t: "chat", key, ...(messageId === undefined ? {} : { messageId }) };
   const requestId = str(r.requestId);
   if (r.t === "approval" && requestId !== undefined) return key === undefined ? { t: "approval", requestId } : { t: "approval", requestId, key };
   const sessionId = str(r.sessionId);
