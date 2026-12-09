@@ -45,8 +45,8 @@ Only a few actions wait for you, depending on the bot's [approval mode](/docs/ap
 - a first visit to a site you didn't give it (a link in your own message counts as given);
 - a final Confirm or Submit on a site (`confirm_step`), and letting an automation run on its own.
 
-New bots start in **YOLO**, where none of these ask. Pick **Checker decides** or **Ask me about everything** to be
-asked. [Agent tools](/docs/reference/agent-tools#what-a-lead-does-without-asking) lists exactly what a lead may do
+New bots start at **Never**, where none of these ask. Set **Ask me before it acts** to **When unsure** or **Always** to
+be asked. [Agent tools](/docs/reference/agent-tools#what-a-lead-does-without-asking) lists exactly what a lead may do
 unasked.
 
 ## Network {#network}

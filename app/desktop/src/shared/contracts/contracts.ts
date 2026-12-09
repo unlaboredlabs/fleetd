@@ -12498,7 +12498,8 @@ export type WorktreeSetup = {
   commands?: string[];
   /**
    * Files whose contents decide what setup makes, such as lockfiles. A worktree an earlier agent set up with the
-   * same commands, while these held the same contents, is not set up again. None listed: setup always runs.
+   * same commands, while these held the same contents, is not set up again. None listed: the repo's tracked lockfiles
+   * (pnpm-lock.yaml, package-lock.json, yarn.lock, bun.lock), and with none of those either, setup always runs.
    */
   inputs?: SetupInput[];
 };

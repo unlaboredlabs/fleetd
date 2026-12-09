@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // A machine's agents, on its page in Hub › Machines: how many at once (where that comes from in its hover, what runs now
 // beside it), the slider that sets it and the way back to auto; the workspace's fleet cap beside them, an admin's alone, which a bot's slider
-// goes up to and names at its top; and Settings → Projects → Agents' project slider past
+// goes up to and names at its top; and a bot's Agents at once slider (on its Bot page) past
 // its machine's cap, which says the machine holds it, with the way to that machine's page for an owner or admin and
 // nothing more for anyone else.
 import { act } from "react";
@@ -11,7 +11,7 @@ import type { HubFrame } from "../../../shared/hub";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { UiProvider } from "../../ui";
-import { AgentsSettings, MachineCap } from "./Agents";
+import { AgentsAtOnce, MachineCap } from "./Agents";
 import { FleetCap } from "./FleetCap";
 import { WhatRunsWhere } from "./Places";
 import { domRoot } from "../dom.test-util";
@@ -113,7 +113,7 @@ const render = async (page: "hub" | "settings" | "both" = "hub", admin?: boolean
           {page === "both" ? (
             <>
               <FleetCap />
-              <AgentsSettings route={{ tab: "agents", prompt: null, for: "devbox/storefront" }} />
+              <AgentsAtOnce projectRef={storefront} />
             </>
           ) : page === "hub" ? (
             <>
@@ -126,7 +126,7 @@ const render = async (page: "hub" | "settings" | "both" = "hub", admin?: boolean
               ))}
             </>
           ) : (
-            <AgentsSettings route={{ tab: "agents", prompt: null, for: "devbox/storefront" }} />
+            <AgentsAtOnce projectRef={storefront} />
           )}
         </DataProvider>
       </UiProvider>,

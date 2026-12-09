@@ -4,7 +4,7 @@
 // setup, as without images, never a failed start.
 //
 // - Its key: the base it builds on (the hosted template's name), the commands, and the contents of setup's `inputs`
-//   (lockfiles) at the bot's base branch. A key no image has is built in the background, one build at a time on the
+//   (else the repo's tracked lockfiles) at the bot's base branch. A key no image has is built in the background, one build at a time on the
 //   machine; a build that failed isn't tried again until the key changes or a Rebuild.
 // - Where: on a hosted runner, the hosted provider's snapshot (./hosted.ts buildSnapshot).
 // - A session starts from it when its worktree's inputs give the same key: its box is made from the snapshot. When
@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { join } from "node:path";
 import type { ComputerImage, WorktreeSetup } from "../../shared/contracts.ts";
 import { nowIso, tailUtf16 } from "../util.ts";
+import { inputsOf, trackedAt, trackedIn } from "../worktree/lockfiles.ts";
 
 /** Changes when what an image holds changes, so no image of an older layout is stacked again. */
 const FORMAT = 1;
@@ -60,14 +61,14 @@ export const takesImage = (local: { branch?: string }): boolean => !!local.branc
 /** A file's contents for the key, or undefined when it isn't there. */
 type Reader = (path: string) => Uint8Array | undefined;
 
-/** The key of an image of `setup` built on `base` for `where`, its inputs as `read` gives them; undefined without
- * commands. */
-export function imageKey(setup: WorktreeSetup, base: string, where: Where, read: Reader): string | undefined {
+/** The key of an image of `setup` built on `base` for `where`, its inputs as `read` gives them (setup's own, else the
+ * tracked lockfiles `tracked` lists); undefined without commands. */
+export function imageKey(setup: WorktreeSetup, base: string, where: Where, read: Reader, tracked: () => ReadonlyArray<string>): string | undefined {
   const commands = setup.commands ?? [];
   if (!commands.length) return undefined;
   const hash = createHash("sha256").update(`format ${FORMAT}\0${where}\0${base}\0`);
   for (const c of commands) hash.update("command\0").update(c).update("\0");
-  for (const input of setup.inputs ?? []) {
+  for (const input of inputsOf(setup, tracked)) {
     hash.update("input\0").update(input);
     const bytes = read(input);
     hash.update(bytes ? createHash("sha256").update(bytes).digest() : "\0absent\0");
@@ -225,7 +226,7 @@ export class Images {
       return this.#view(project, setup);
     }
     const ref = this.#ref(project, root, base);
-    const key = imageKey(setup, b.base, b.where, atCommit(root, ref))!;
+    const key = imageKey(setup, b.base, b.where, atCommit(root, ref), trackedAt(root, ref))!;
     const k = this.#kept(project);
     if (!force && (k.ready?.key === key || k.failed?.key === key)) return this.#view(project, setup);
     this.#running.set(project, { key, startedAt: nowIso() });
@@ -306,7 +307,7 @@ export class Images {
     // A session placed elsewhere than this machine's images go starts clean.
     if (b.where !== where) return undefined;
     const ready = this.#kept(project).ready;
-    const key = imageKey(setup, b.base, b.where, fromFiles(cwd));
+    const key = imageKey(setup, b.base, b.where, fromFiles(cwd), trackedIn(cwd));
     if (!ready || ready.where !== b.where || ready.key !== key) {
       this.ensure(project, setup, false, base);
       return undefined;
