@@ -17,7 +17,7 @@ import { parsePayload, type Payload } from "./renderer-bundle";
 
 /** A page that finished loading and stayed up this long ends its bundle's trial. */
 export const TRIAL_STABLE_MS = 60_000;
-/** No fleetd window focused and nobody at the computer this long: a quiet moment to reload a window. */
+/** No keyboard or mouse input this long, with fleetd in front or not: a quiet moment to reload a window. */
 export const QUIET_IDLE_S = 120;
 
 export interface HotDeps {
@@ -42,10 +42,10 @@ export interface WindowNow {
 
 /**
  * Whether a window can reload onto the new page now: one nobody sees (hidden, minimized, or a closed window's) at once;
- * one on screen only while no fleetd window has focus and nobody used the computer for QUIET_IDLE_S.
+ * one on screen once nobody used the computer for QUIET_IDLE_S, fleetd in front too, as the app's own update installs
+ * (quiet.ts). Never mid-typing or mid-drag, and a page holding unsent work is asked first (reloadUnlessHeld).
  */
-export const quietNow = (win: WindowNow, anyFocused: boolean, idleSeconds: number): boolean =>
-  !win.visible || win.minimized || (!anyFocused && idleSeconds >= QUIET_IDLE_S);
+export const quietNow = (win: WindowNow, idleSeconds: number): boolean => !win.visible || win.minimized || idleSeconds >= QUIET_IDLE_S;
 
 /** What main asks a page before reloading it: true or false from its held.ts, null when the page has no such hook. */
 export const HELD_QUESTION = "typeof globalThis.fleetdHeldOnReload === 'function' ? globalThis.fleetdHeldOnReload() === true : null";
