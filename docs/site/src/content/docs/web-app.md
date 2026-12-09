@@ -18,9 +18,10 @@ Sign in with Google, GitHub or a code sent by email. A new workspace opens on **
    row's **Connect** offers **Sign in with Claude** (or Google, or ChatGPT) to use your own plan, and, for an owner,
    **Add a workspace key…**. Claude's menu also has **Paste a token…** for the token `claude setup-token` prints. Before
    you subscribe, a plan's sign-in reads **… after you subscribe**: it runs on fleetd's computers, so you sign in once
-   the checkout is done. A key is tested before the step ticks. On a new workspace, the one you connect becomes the
-   default profile, so the lead, its agents and reviews run on it; if you set a default yourself, it stays, and only
-   this bot's lead runs on the one you pick. Change either later in Settings › AI.
+   the checkout is done. A key is tested before the step ticks. A new workspace's **Leads** and **Agents** picks are
+   on **Auto**, so the lead, its agents and reviews run on what you connect (Claude first, if you connect more than
+   one). If the workspace's picks run on another company's model, only this bot's lead is pinned to the one you
+   connect. Change either later in Settings › AI ([Models](/docs/models#picks)).
 3. **Start**: says who merges the bot's PRs (you, by default) and how to switch, and where it runs: fleetd's computers
    on a plan (see [Billing](/docs/billing)), or **Use my own computer, free**. Buying for a business? Add your VAT
    number there, and Stripe asks for it with your address.
