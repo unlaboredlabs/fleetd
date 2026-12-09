@@ -1,6 +1,7 @@
 // One project's chat, as iOS 26's Messages draws one: the thread runs under a glass title and a
 // floating glass composer, with soft edges where it meets them. Newest at the bottom, older pages as you scroll up;
-// the person's bubbles on the right and the lead's on the left, grouped by burst with time chips between; pictures
+// the person's bubbles on the right and the lead's on the left, grouped by burst, a quiet centred time over a group once
+// an hour passed; another bot's, an agent's or an integration's as ordinary bubbles under a quiet "Message from" line; pictures
 // and files inline; the lead's text as it streams and the desktop's turn line while it works; blocks and approvals as
 // cards; a skill its lead saved as one quiet line that opens it; no screen of its agents', but one asking for you now
 // (a captcha, a sign-in) as one card where it asked, and a mark beside the title while any is live (ScreenCards.tsx),
@@ -28,8 +29,8 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
 import { arrivalsOf, ENTER_MS, rowKeyOf, type Arrival, type Arrivals } from "../arrivals";
-import { agentName, answersOf, leadLine, leadPreview, farFailure, farOpening, farStep, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, dayLine, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
-import { chatItems, holds, replied, useOwnTurn, useWakeHold, type AttachmentRef, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
+import { agentName, answersOf, farFailure, farOpening, farStep, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, sameRow, senderOf, seenSeq, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, viaNote, threadRows, withScreens, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { botNamed, chatItems, holds, replied, useOwnTurn, useWakeHold, type AttachmentRef, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem } from "../desktop";
 import { useHub, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
 import { openPreview } from "../preview";
@@ -1159,11 +1160,13 @@ const RowView = memo(function RowView({ row, chatKey, title, canAnswer, actions,
   const now = useNow();
   // Entering only as it mounts soon after it came: a row scrolled back to later shows still.
   const [motion] = useState(() => (enter !== undefined && Date.now() - enter.at < ENTER_MS ? enter : undefined));
-  if (row.t === "day") {
+  if (row.t === "time") {
     return (
       <View style={styles.timeRow} accessibilityRole="header">
-        {/* Just the date, centred and quiet, as in Messages: no capsule or rule around it. */}
-        <Text style={[type.caption, styles.strong, { color: t.secondary }]}>{dayLine(row.at, now)}</Text>
+        {/* Just the time, centred and quiet: no capsule or rule around it. */}
+        <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.4}>
+          {timeLine(row.at, now)}
+        </Text>
       </View>
     );
   }
@@ -1184,12 +1187,16 @@ const RowView = memo(function RowView({ row, chatKey, title, canAnswer, actions,
         {item}
       </Revealed>
     );
+  // Another bot, an agent or an integration: named once over its group, on a line of its own that a swipe for the
+  // times leaves where it is.
+  const sender = row.first && row.side === "them" ? senderOf(row.item) : undefined;
   return (
     <Animated.View
       {...(motion === undefined ? {} : { entering: bubbleIn(row.side === "me", motion.step, reduce) })}
       onLayout={onLayout}
       style={[lit && { backgroundColor: t.accentSoft }, styles.litRow]}
     >
+      {sender === undefined ? null : <SenderLine way={sender.way} name={sender.name} />}
       {body}
     </Animated.View>
   );
@@ -1394,72 +1401,44 @@ function ItemView({
   const media = files.map((b, i) => (
     <MediaView key={`f${String(i)}`} bubble={b} chatKey={chatKey} mine={false} actions={actions} when={when} said={said} target={messageId === undefined ? undefined : { id: messageId, part: 0, who }} more={more} />
   ));
-  const line = leadLine(item.message);
   // The reports its words link, each as its card under its bubbles: publishing one posts nothing in the chat by itself.
   const linked = streaming ? null : <LinkedReports text={item.text} onOpen={(name, version) => actions.openArtifact(name, version)} />;
   return (
     <View style={[styles.them, gap]}>
-      {first && item.author === "agent" && line === undefined ? <Text style={[type.caption, styles.by, { color: t.secondary }]}>{agentName(item.message)}</Text> : null}
-      {line === undefined ? (
-        <>
-          {shown}
-          {linked}
-          {media}
-        </>
-      ) : (
-        <LeadFold line={line} preview={leadPreview(item.text)} files={files.length}>
-          {shown}
-          {linked}
-          {media}
-        </LeadFold>
-      )}
+      {shown}
+      {linked}
+      {media}
     </View>
   );
 }
 
 /**
- * A text between two bots' leads: one quiet line, "To Company" and its first words, until tapped; then its name over the
- * whole text, as any message, which a tap folds again. Kept only while the row is drawn: it opens folded every time.
+ * Who wrote the bubbles under it when it isn't the chat's own lead: "Message from [Shop's avatar] Shop", or "Message to"
+ * for this lead's text to another bot. Small, quiet and centred, as the time line is, with as much room above as below;
+ * the message itself is an ordinary bubble. The other bot's picture where the hub knows it by that name.
  */
-function LeadFold({ line, preview, files, children }: { line: string; preview: string; files: number; children: ReactNode }) {
+function SenderLine({ way, name }: { way: "from" | "to"; name: string }) {
   const t = useTheme();
-  const reduce = useReduceMotion();
-  const [open, setOpen] = useState(false);
-  const toggle = () => {
-    haptics.tap();
-    setOpen((o) => !o);
-  };
-  const words = preview !== "" ? preview : files === 1 ? "A file" : `${String(files)} files`;
-  if (!open)
-    return (
-      <Pressable onPress={toggle} accessibilityRole="button" accessibilityState={{ expanded: false }} accessibilityLabel={`${line}: ${words}`} accessibilityHint="Shows the whole text">
-        {({ pressed }) => (
-          // A thin capsule in the bubbles' own fill, its words a footnote: an aside, not a message to read.
-          <View style={[styles.leadRow, { backgroundColor: t.bubble }, pressed && { opacity: PRESSED_OPACITY }]}>
-            <Text style={[type.footnote, styles.leadWords, { color: t.secondary }]} numberOfLines={1}>
-              <Text style={styles.strong}>{line}</Text>
-              {"  "}
-              {words}
-            </Text>
-            <Icon name="chevronDown" size={11} color={t.tertiary} weight="semibold" />
-          </View>
-        )}
-      </Pressable>
-    );
+  // The hub's state, read only by this line: the rest of the thread doesn't draw again with it.
+  const { state } = useHub();
+  const bots = state.projects === undefined ? [] : Object.values(state.projects);
+  const bot = bots.find((p) => p.title === name) ?? botNamed(name, bots);
+  const words = way === "from" ? "Message from" : "Message to";
   return (
-    <Animated.View {...(reduce ? {} : { entering: FadeIn.duration(dur.quick).easing(ease.snap) })} style={styles.leadOpen}>
-      <Pressable onPress={toggle} hitSlop={8} accessibilityRole="button" accessibilityState={{ expanded: true }} accessibilityLabel={line} accessibilityHint="Folds the text to one line" style={styles.leadHead}>
-        {({ pressed }) => (
-          <View style={[styles.leadHeadRow, pressed && { opacity: PRESSED_OPACITY }]}>
-            <Text style={[type.caption, { color: t.secondary }]}>{line}</Text>
-            <Icon name="chevronDown" size={10} color={t.tertiary} weight="semibold" style={styles.flip} />
-          </View>
-        )}
-      </Pressable>
-      {children}
-    </Animated.View>
+    <View style={styles.sender} accessible accessibilityRole="header" accessibilityLabel={`${words} ${name}`}>
+      <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.4}>
+        {words}
+      </Text>
+      <Avatar name={name} size={SENDER_AVATAR} picture={bot} />
+      <Text style={[type.caption, styles.senderName, { color: t.secondary }]} numberOfLines={1} maxFontSizeMultiplier={1.4}>
+        {name}
+      </Text>
+    </View>
   );
 }
+
+/** The sender line's avatar: about the height of its words' capitals and descenders. */
+const SENDER_AVATAR = 16;
 
 /**
  * A send still on its way, once it's slow (sendWait): the desktop's waiting mark, an open ring of cells, beside the
@@ -1936,7 +1915,8 @@ const styles = StyleSheet.create({
   titleText: { flexShrink: 1 },
   titleName: { flexDirection: "row", alignItems: "center", gap: 3 },
   titleNameText: { flexShrink: 1 },
-  timeRow: { alignItems: "center", marginTop: space.lg + space.xs, marginBottom: space.sm },
+  // As much room above as below: the group under it adds its own gap (bubble.ts burstGap) to this one's foot.
+  timeRow: { alignItems: "center", marginTop: space.lg, marginBottom: space.lg - metrics.burstGap },
   unreadBar: { alignItems: "center", paddingVertical: 5, marginTop: space.md, marginHorizontal: -space.md },
   strong: { fontWeight: "600" },
   groupGap: { marginTop: metrics.burstGap },
@@ -1950,8 +1930,9 @@ const styles = StyleSheet.create({
   note: { marginTop: 3, marginRight: 4, textAlign: "right", flexShrink: 1 },
   noteRow: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: space.sm, maxWidth: "100%" },
   them: { alignItems: "flex-start", paddingRight: 56, gap: metrics.gap },
-  // In line with the words in the bubble under it.
-  by: { marginLeft: metrics.padX, marginBottom: 1 },
+  // As far from the bubble before it as from its own: the group's gap above, and the row's gap under it.
+  sender: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs, marginTop: metrics.burstGap, paddingHorizontal: space.xl },
+  senderName: { flexShrink: 1 },
   quote: { flexDirection: "row", gap: space.sm, borderRadius: 8, paddingVertical: 4, paddingRight: space.sm, marginBottom: 6, marginTop: 2, overflow: "hidden" },
   quoteRule: { width: 3 },
   quoteText: { flexShrink: 1 },
@@ -1965,12 +1946,6 @@ const styles = StyleSheet.create({
   previewRow: { flexDirection: "row", alignItems: "center", gap: space.md },
   grow: { flex: 1 },
   pressed: { opacity: 0.7 },
-  leadRow: { flexDirection: "row", alignItems: "center", gap: space.sm, borderRadius: metrics.radius, borderCurve: "continuous", paddingHorizontal: metrics.padX, paddingVertical: 7 },
-  leadWords: { flexShrink: 1 },
-  leadOpen: { alignItems: "flex-start", gap: metrics.gap },
-  leadHead: { marginLeft: metrics.padX, marginBottom: 1 },
-  leadHeadRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  flip: { transform: [{ rotate: "180deg" }] },
   cardHead: { flexDirection: "row", alignItems: "baseline" },
   progressTrack: { height: 4, borderRadius: 2, overflow: "hidden" },
   progressFill: { height: 4, borderRadius: 2 },

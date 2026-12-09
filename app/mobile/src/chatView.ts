@@ -1,7 +1,7 @@
 // A chat as the phone lays it out, iMessage's way: a lead message of several parts is several bubbles, and its blocks
 // are cards (a pull request, a checklist, a table, an ask with its buttons, a file, a share link's preview; a chart, diff or clip is for the desktop,
-// said in words). Messages from one side in a burst group, tight; a time line goes between
-// bursts; and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
+// said in words). Messages from one side in a burst group, tight; a time line goes over a group once time passed;
+// and the desktop's turn line shows while the lead works. Pure, so it is unit-tested.
 import { emptyChat, holds, openWindow, pageWindow, windowJoins, workedFor, type Chat, type ChatHistoryOutput, type ChatItem, type ChatMessage, type ChatWindow, type HubError } from "./desktop";
 import { fenceView, parseMarkdown, previewText, UNSHOWN } from "./markdown";
 
@@ -118,19 +118,16 @@ export const quoteOf = (text: string): string => {
   return line.length > QUOTE_MAX ? `${line.slice(0, QUOTE_MAX - 1).trimEnd()}…` : line;
 };
 
-// Texts between two bots' leads (ChatMessage.lead) aren't the person's conversation: each shows as one quiet line, "To
-// Company" or "From Company" and its first words, until it is tapped open. Nothing about that is kept.
-
-/** A lead-to-lead text's line: which way it went and the other bot. Undefined for any other message. */
-export const leadLine = (m: ChatMessage | undefined): string | undefined =>
-  m?.lead === undefined ? undefined : m.lead.to !== undefined ? `To ${m.lead.to}` : `From ${m.by ?? "another bot"}`;
-
-const LEAD_PREVIEW_MAX = 140;
-
-/** A collapsed lead-to-lead text's first words: its markdown as plain words on one line, cut short. */
-export const leadPreview = (text: string): string => {
-  const words = previewText(text, { blocks: false });
-  return words.length > LEAD_PREVIEW_MAX ? `${words.slice(0, LEAD_PREVIEW_MAX - 1).trimEnd()}…` : words;
+/**
+ * Who else wrote in the chat: another bot's lead texting this one, this bot's lead texting another's (its copy, "to"),
+ * or an agent or integration. The thread names them on a quiet centred line over an ordinary bubble ("Message from
+ * Shop"). Undefined for the chat's own lead and the person.
+ */
+export const senderOf = (item: Pick<ChatItem, "author" | "message">): { readonly way: "from" | "to"; readonly name: string } | undefined => {
+  if (item.author !== "agent") return undefined;
+  const m = item.message;
+  if (m?.lead?.to !== undefined) return { way: "to", name: m.lead.to };
+  return { way: "from", name: m?.by ?? (m?.lead === undefined ? "an agent" : "another bot") };
 };
 
 /**
@@ -306,8 +303,8 @@ const sideOf = (item: Pick<ChatItem, "author" | "kind">): Side =>
   item.kind !== "message" ? "center" : item.author === "human" ? "me" : item.author === "system" ? "center" : "them";
 
 export type ThreadRow =
-  /** A new day starts: "Today", "Yesterday", a date. */
-  | { readonly t: "day"; readonly id: string; readonly at: string }
+  /** Time passed: a new day starts, or an hour since the message before (TIME_GAP_MS). Worded by timeLine. */
+  | { readonly t: "time"; readonly id: string; readonly at: string }
   /**
    * `worked`: the reply a turn ended with, how long the turn took ("4m 12s"), shown with its time (ui/Reveal.tsx).
    */
@@ -325,7 +322,7 @@ export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
   if (a === b) return true;
   if (a.t !== b.t || a.id !== b.id) return false;
   if (a.t === "item" && b.t === "item") return a.side === b.side && a.first === b.first && a.worked === b.worked && sameItem(a.item, b.item);
-  if (a.t === "day" && b.t === "day") return a.at === b.at;
+  if (a.t === "time" && b.t === "time") return a.at === b.at;
   return true;
 };
 
@@ -342,7 +339,7 @@ export const withScreens = (
 ): ThreadRow[] => {
   if (screens.length === 0) return [...rows];
   const byTime = [...screens].sort((a, b) => msOf(a.at) - msOf(b.at));
-  // Each row's next message (its own, or the one a day line or the unread bar stands over): a card goes before the
+  // Each row's next message (its own, or the one a time line or the unread bar stands over): a card goes before the
   // lines over the message after it.
   const ahead: (ChatItem | undefined)[] = [];
   for (let i = rows.length - 1, after: ChatItem | undefined; i >= 0; i -= 1) {
@@ -375,6 +372,9 @@ const sameItem = (a: ChatItem, b: ChatItem): boolean => {
 /** Messages this close together are one burst. */
 const GROUP_MS = 5 * 60_000;
 
+/** This long since the message before, the thread says the time again over the next (the desktop's rule too). */
+export const TIME_GAP_MS = 60 * 60_000;
+
 const msOf = (at: string): number => {
   const ms = Date.parse(at);
   return Number.isNaN(ms) ? 0 : ms;
@@ -393,8 +393,8 @@ const REPLY_SLACK_MS = 2_000;
  * The rows to draw, oldest first. What the lead is doing is no row: it is a line over the composer (screens/TurnLine.tsx),
  * so the thread never moves for it. `worked`: the lead's latest turn seen to its end, whose reply (its newest message
  * written in it) wears how long it took; a reply whose run closed an order wears the order's whole time instead. `readSeq`: what was read when the chat opened; the unread bar goes before the
- * first message from the other side after it. A day line goes where a new day starts, in the clock's zone, as chat
- * apps' date chips.
+ * first message from the other side after it. A time line goes over the first message, where a new day starts in the
+ * clock's zone, and where an hour passed since the message before: one quiet centred line, never one per bubble.
  */
 export const threadRows = (
   items: readonly ChatItem[],
@@ -416,11 +416,13 @@ export const threadRows = (
   for (const [i, item] of items.entries()) {
     if (i === firstUnread) rows.push({ t: "unread", id: "unread" });
     const day = dayAt(item.at, clock);
-    if (!any || day !== prevDay) rows.push({ t: "day", id: `day:${String(day)}`, at: item.at });
+    const timed = !any || day !== prevDay || (prev !== undefined && msOf(item.at) - msOf(prev.at) >= TIME_GAP_MS);
+    if (timed) rows.push({ t: "time", id: `time:${item.at}`, at: item.at });
     any = true;
     prevDay = day;
     const side = sideOf(item);
-    const first = i === firstUnread || !joins(prev, item);
+    // Under a time line a group starts afresh, so the line has a group's space below it as above.
+    const first = timed || i === firstUnread || !joins(prev, item);
     // The reply that closed an order, whenever it was: the order's whole time, as the hub stored it with the message, never
     // the last turn's seconds. A duration, as every stamp in the time column is: the column is as wide as "12:59 PM"
     // (reveal.ts), too narrow for the desktop's words.
@@ -489,25 +491,18 @@ const fmt = (ms: number, clock: Clock, options: Intl.DateTimeFormatOptions): str
 
 const clockTime = (ms: number, clock: Clock): string => fmt(ms, clock, { hour: "numeric", minute: "2-digit" });
 
-/** A thread's time line, as iMessage words it: "Today 9:41", "Yesterday 18:02", "Tuesday 9:12", "12 Oct 2026 at 9:12". */
+/**
+ * A thread's time line, small and centred over a group: "Today 10:27 AM", "Yesterday 9:02 PM", then the weekday, day and
+ * month ("Mon, Dec 7 4:15 PM" in en-US), with the year when it isn't this one. Its parts in the phone's locale's order.
+ */
 export const timeLine = (at: string, clock: Clock): string => {
   const ms = msOf(at);
   const days = daysAgo(ms, clock);
   const time = clockTime(ms, clock);
   if (days <= 0) return `Today ${time}`;
   if (days === 1) return `Yesterday ${time}`;
-  if (days < 7) return `${fmt(ms, clock, { weekday: "long" })} ${time}`;
-  return `${fmt(ms, clock, { day: "numeric", month: "short", year: "numeric" })} at ${time}`;
-};
-
-/** A day line in a thread, as chat apps draw one: "Today", "Yesterday", "Tuesday 27 October", with the year when it isn't this one. */
-export const dayLine = (at: string, clock: Clock): string => {
-  const ms = msOf(at);
-  const days = daysAgo(ms, clock);
-  if (days <= 0) return "Today";
-  if (days === 1) return "Yesterday";
   const thisYear = fmt(ms, clock, { year: "numeric" }) === fmt(clock.nowMs, clock, { year: "numeric" });
-  return fmt(ms, clock, { weekday: "long", day: "numeric", month: "long", ...(thisYear ? {} : { year: "numeric" }) });
+  return `${fmt(ms, clock, { weekday: "short", day: "numeric", month: "short", ...(thisYear ? {} : { year: "numeric" }) })} ${time}`;
 };
 
 /** A bubble's own time, small in its corner: "9:41". */
