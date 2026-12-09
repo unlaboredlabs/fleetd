@@ -30,12 +30,15 @@ type RouteParts = { tab: Tab; prompt?: string | null; for?: string | null };
 export const formatRoute = (r: RouteParts): string => toHash({ id: "settings", tab: r.tab, ...(r.prompt ? { prompt: r.prompt } : {}), ...(r.for ? { for: r.for } : {}) });
 
 /**
- * A project's pages, under tabs once a project is opened from Settings › Projects: all of that one project (`for`).
- * Projects without `for` is the list of projects.
+ * A bot's pages, under tabs once a bot is opened from Settings › Bots: Bot, Instructions & memory and Automations, all
+ * of that one bot (`for`). Projects without `for` is the list of bots.
  */
-export const PROJECT_TABS: ReadonlyArray<Tab> = ["projects", "agents", "instructions", "automations", "project-vault"];
-/** A project's page: one of its tabs, or its built-in prompts, which open from the foot of Instructions. */
-export const isProjectTab = (tab: Tab): boolean => tab === "prompts" || PROJECT_TABS.includes(tab);
+export const PROJECT_TABS: ReadonlyArray<Tab> = ["projects", "instructions", "automations"];
+/**
+ * A bot's page: one of its tabs (or a part of one), its built-in prompts, which open from the foot of Instructions, or
+ * its vault, which opens from its Environment variables (a tab of its own once).
+ */
+export const isProjectTab = (tab: Tab): boolean => tab === "prompts" || tab === "project-vault" || PROJECT_TABS.includes(pageOf(tab));
 
 /** Usage & billing's two tabs: Billing only on a fleetd cloud workspace that has it (admin/billingQuery.ts). */
 export const USAGE_TABS: ReadonlyArray<HubTab> = ["hub.usage", "hub.billing"];
@@ -45,10 +48,11 @@ export const USAGE_TABS: ReadonlyArray<HubTab> = ["hub.usage", "hub.billing"];
  * Share links and Browser address on Machines; Sign-in on People; Providers (the Workspace group's once) and the task
  * profiles (now Models) on AI; Tools & skills and Instructions on Every bot (Bot defaults' tabs once); the vault key on
  * Vault; Hub accounts (Setup's once, then the workspace's Claude key and GitHub App) on Connections, GitHub's page
- * once. Every link to one still works: it opens the page at that part, which is marked for reveal by the tab's own name.
+ * once; a bot's Agents tab on its Bot page, at its AI. Every link to one still works: it opens the page at that part, which is marked for reveal by the tab's own name.
  */
 const PART_OF: Partial<Record<Tab, Tab>> = {
   devices: "hubs",
+  agents: "projects",
   "hub.updates": "hub.machines",
   "hub.share": "hub.machines",
   "hub.browser": "hub.machines",

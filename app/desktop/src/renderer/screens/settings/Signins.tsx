@@ -2,14 +2,10 @@
 // person's screen of it, on any computer, starts signed in to the sites it signed into before. The workspace keeps
 // them, sealed, for this bot alone. Forget browser sign-ins is project_signins_forget: the workspace drops them at once,
 // with no machine online; a session open now keeps its browser but saves nothing back. Deleting the bot deletes them
-// too. It is offered unless the workspace says the bot has none (project_settings_get's signinsKept). Its skills
-// (Skills) are in its panel; the page links there.
+// too. It is offered unless the workspace says the bot has none (project_settings_get's signinsKept).
 import { useState } from "react";
 import { Button, Dialog, Text } from "../../ui";
 import { errorText, useHubCall, useLive } from "./hub";
-import { navigate } from "../shell/navigation";
-import { projectSkills } from "../shell/routes";
-import { revealNext } from "./search";
 import { DangerButton, SettingsRow } from "./parts";
 import { PROJECT_TOOLS } from "../projects/model";
 
@@ -93,27 +89,5 @@ function ForgetDialog(props: { projectRef: Ref; onClose: (forgotten: boolean) =>
         </div>
       )}
     </Dialog>
-  );
-}
-
-/** What the lead has learned to do: its skills are listed in Agents' Skills, each one's history in the panel. */
-export function SkillsSetting({ projectRef }: { projectRef: Ref }) {
-  return (
-    <SettingsRow
-      reveal="projects.skills"
-      title="Skills"
-      hint="What this bot's lead has learned to do. It saves and improves its own skills as it works; you see every change, edit, undo or turn one off."
-      control={
-        <Button
-          variant="secondary"
-          onClick={() => {
-            revealNext("agents.skills");
-            navigate(projectSkills(projectRef));
-          }}
-        >
-          Open its skills
-        </Button>
-      }
-    />
   );
 }

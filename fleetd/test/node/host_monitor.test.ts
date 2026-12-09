@@ -1,0 +1,191 @@
+// Host-side monitor (`mcp__fleetd__monitor`): arms a background command over FLEETD_MONITOR_SOCK and wakes an ACP
+// agent (Antigravity / fx.sh) with a new turn when it prints a line or exits, with no timers or sleeps.
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { handle, type LeadDeps } from "../../src/cli/agent_mcp/index.ts";
+import { HostMonitors } from "../../src/node/runner/host/monitor.ts";
+import { ACP_ENV, startSession } from "../../src/node/runner/host/session.ts";
+import type { RunnerEvent } from "../../src/node/runner/host/events.ts";
+
+const dirs: string[] = [];
+const cleanups: (() => void)[] = [];
+
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const d = mkdtempSync(join(tmpdir(), "fleetd-host-mon-"));
+  dirs.push(d);
+  return d;
+}
+
+describe("host monitor", () => {
+  test("agent-mcp monitor arms a command on HostMonitors and wakes on output and exit", async () => {
+    const dir = tempDir();
+    const wakes: string[] = [];
+    let ended = false;
+    let resolveEnded!: () => void;
+    const allEnded = new Promise<void>((r) => (resolveEnded = r));
+
+    const monitors = new HostMonitors({
+      env: process.env,
+      marker: "test-marker-1",
+      cwd: dir,
+      dir,
+      onWake: (text) => wakes.push(text),
+      onAllEnded: () => {
+        ended = true;
+        resolveEnded();
+      },
+    });
+    cleanups.push(() => monitors.stop());
+
+    const deps: LeadDeps = {
+      pwd: dir,
+      sock: "/unused.sock",
+      thread: "s1",
+      cwd: dir,
+      monitorSock: monitors.sockPath,
+      send: async () => {
+        throw new Error("monitor must not go to the hub");
+      },
+    };
+
+    const res = await handle(
+      "worker",
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "monitor", arguments: { command: 'printf "build ok\\n"', description: "check build" } },
+      },
+      deps,
+    );
+    expect(res?.result).toBeDefined();
+    const content = (res!.result as { content: { text: string }[]; isError?: boolean });
+    expect(content.isError).toBe(false);
+    expect(content.content[0]!.text).toContain('Monitor armed: "check build"');
+
+    await allEnded;
+    expect(ended).toBe(true);
+    expect(wakes.some((w) => w.includes('Monitor "check build"') && w.includes("build ok"))).toBe(true);
+  });
+
+  test("silent exit still wakes the agent so it is never stranded", async () => {
+    const dir = tempDir();
+    const wakes: string[] = [];
+    let resolveWake!: () => void;
+    const woke = new Promise<void>((r) => (resolveWake = r));
+
+    const monitors = new HostMonitors({
+      env: process.env,
+      marker: "test-marker-2",
+      cwd: dir,
+      dir,
+      onWake: (text) => {
+        wakes.push(text);
+        resolveWake();
+      },
+    });
+    cleanups.push(() => monitors.stop());
+
+    const armed = monitors.arm({ command: "true", description: "silent job" });
+    expect(armed.ok).toBe(true);
+    await woke;
+    expect(wakes[0]).toContain('Monitor "silent job" exited (code 0)');
+  });
+
+  test("an ACP session woken by its host monitor starts a second turn automatically", async () => {
+    const dir = tempDir();
+    const specFile = join(dir, "acp.json");
+    const stateFile = join(dir, "state.json");
+    const agentScript = join(dir, "fake_acp.ts");
+
+    writeFileSync(
+      specFile,
+      JSON.stringify({
+        agent: "antigravity",
+        cwd: dir,
+        addDirs: [],
+        mcpServers: [],
+        model: "gemini-2.5-pro",
+        effort: "low",
+        approval: false,
+        deny: [],
+        allow: [],
+        ask: [],
+        stateFile,
+      }),
+    );
+
+    // Fake ACP agent: on turn 1 arms a monitor over FLEETD_MONITOR_SOCK and ends turn 1;
+    // on turn 2 (the monitor wake) echoes the prompt text back as assistant text and ends turn 2.
+    writeFileSync(
+      agentScript,
+      `
+import { createInterface } from "node:readline";
+import { sendMonitorRequest } from ${JSON.stringify(join(import.meta.dir, "../../src/node/runner/host/monitor.ts"))};
+
+const rl = createInterface({ input: process.stdin });
+const out = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\\n");
+let turns = 0;
+
+rl.on("line", async (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    out({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-1", configOptions: [] } });
+  } else if (msg.method === "session/prompt") {
+    turns++;
+    const text = msg.params?.prompt?.[0]?.text ?? "";
+    if (turns === 1) {
+      const sock = process.env.FLEETD_MONITOR_SOCK!;
+      await sendMonitorRequest(sock, { command: 'printf "job done\\n"', description: "bg job" });
+      out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "armed monitor" } } } });
+      out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    } else {
+      out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "woke: " + text } } } });
+      out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+  }
+});
+`,
+    );
+
+    const events: RunnerEvent[] = [];
+    let resolveTurn2!: () => void;
+    const turn2Done = new Promise<void>((r) => (resolveTurn2 = r));
+    let endedRuns = 0;
+
+    const prevAcp = process.env[ACP_ENV];
+    process.env[ACP_ENV] = specFile;
+    cleanups.push(() => {
+      if (prevAcp === undefined) delete process.env[ACP_ENV];
+      else process.env[ACP_ENV] = prevAcp;
+    });
+
+    const session = await startSession(process.execPath, ["run", agentScript], "sess-acp-mon", "marker-acp-mon", (ev) => {
+      events.push(ev);
+      if (typeof ev === "object" && "RunEnded" in ev) {
+        endedRuns++;
+        if (endedRuns >= 2) resolveTurn2();
+      }
+    });
+    cleanups.push(() => session.close());
+
+    session.command({ Send: { run_id: "r1", text: "please wait for bg job", mode: "plain" } });
+    await turn2Done;
+
+    const monitorRun = events.find((e) => typeof e === "object" && "RunStarted" in e && e.RunStarted.run_id.startsWith("sess-acp-mon-monitor-"));
+    expect(monitorRun).toBeDefined();
+    const wokeText = events.find((e) => typeof e === "object" && "AssistantText" in e && e.AssistantText.text.includes("job done"));
+    expect(wokeText).toBeDefined();
+    const watchEnded = events.find((e) => typeof e === "object" && "WatchEnded" in e && e.WatchEnded.tool_use_id === "*");
+    expect(watchEnded).toBeDefined();
+  });
+});

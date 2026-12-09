@@ -60,7 +60,7 @@ Use it for a one-off. To hold every PR of a bot, set **Who merges** to **You**.
 
 ## How it merges {#modes}
 
-Each bot also picks how the train merges, under **Safety › How it merges**:
+While fleetd merges, each bot also picks how the train merges, under **Rules › How it merges**, below **Who merges**:
 
 - **Test, then merge** (the default): ready PRs merge in groups of up to 8. CI runs on their combined code first, so
   main stays green. If a group fails, its PRs go one at a time.
@@ -135,7 +135,7 @@ Risky means a PR that touches auth, billing or money, data deletion, migrations,
 changes over 400 lines, names a doubt in its `Unsure:` line, or touches files reverted in the last 30 days. There is no
 per-bot review level setting; steer which paths get the council in a bot's
 [instructions](/docs/what-agents-are-told#instructions) (for example, "Every model reviews anything that touches tax"
-or "No council on docs").
+or "No council on docs"). **Every model reviews every pull request.** is offered there in one click.
 
 A deterministic merge pass groups matching findings and sorts them into three buckets:
 

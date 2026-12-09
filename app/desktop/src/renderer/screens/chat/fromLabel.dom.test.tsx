@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-// A message from outside the chat's two sides (another bot's lead, an agent, this lead's own text to another bot): one
-// quiet centred line saying whom it is from or to, over its words as an ordinary bubble, never folded behind a label.
+// Texts between bots' leads render as just the centred quiet "Message to/from" label until clicked to expand in place,
+// clearly apart from ordinary lead bubbles; an agent or integration message still shows its FromLabel over an ordinary
+// bubble.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -97,22 +98,38 @@ const mount = async () => {
   await vi.waitFor(() => expect(host.querySelectorAll('[data-entry="message"]').length).toBe(MESSAGES.length));
 };
 
-it("shows each text from another bot, its lead's reply to it and an agent's message as a label over an ordinary bubble", async () => {
+it("renders bot-to-bot texts as collapsible relay rows with both bots and keeps FromLabel for non-lead agents", async () => {
   await mount();
   const rows = [...host.querySelectorAll<HTMLElement>('[data-entry="message"]')].map((el) => {
+    const relay = el.querySelector<HTMLElement>("[data-bot-relay]");
+    if (relay !== null) {
+      const btn = relay.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      return `relay:${relay.getAttribute("data-bot-relay") ?? ""} ${btn?.getAttribute("aria-label") ?? ""} [${btn?.getAttribute("aria-expanded") ?? ""}]`;
+    }
     const label = el.querySelector("[data-from]");
     const words = [...el.querySelectorAll('[data-bubble="text"]')].map((b) => b.textContent.trim()).join(" | ");
     return `${label === null ? "-" : `${label.getAttribute("data-from") ?? ""} ${label.textContent}`}: ${words}`;
   });
   expect(rows).toEqual([
-    // Two texts in a row from one bot: one label over both.
-    "from Message fromShop: Heads up: the webhook changed shape.",
-    "-: Your checkout test pins the old one.",
+    "relay:from Message from Shop [false]",
+    "relay:from Message from Shop [false]",
     "-: Thanks, updating the fixture.",
-    "to Message toShop: Done: checkout reads the new shape.",
+    "relay:to Message to Shop [false]",
     "from Message fromsandbox-watch: The sandbox is back to normal.",
   ]);
-  // Nothing to open: the words are there, not behind a folded line.
-  expect(host.querySelector("[data-system-line]")).toBeNull();
-  expect(host.textContent).not.toContain("Text from");
+  // Collapsed shows only the label (no preview text); clicking expands it in place and clicking again collapses.
+  const firstRelay = host.querySelector<HTMLElement>('[data-bot-relay="from"]');
+  const toggle = firstRelay?.querySelector<HTMLButtonElement>("button[aria-expanded]");
+  expect(firstRelay?.textContent).not.toContain("Heads up: the webhook changed shape.");
+  expect(toggle).not.toBeNull();
+  act(() => {
+    toggle?.click();
+  });
+  expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+  expect(firstRelay?.textContent).toContain("Heads up: the webhook changed shape.");
+  act(() => {
+    toggle?.click();
+  });
+  expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+  expect(firstRelay?.textContent).not.toContain("Heads up: the webhook changed shape.");
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatItem, type ChatMessage } from "./desktop";
-import { answersOf, bubbles, previewOf, replyOf, replyText, senderOf, threadRows, timeLine } from "./chatView";
+import { answersOf, bubbles, isBotRelay, previewOf, replyOf, replyText, senderOf, threadRows, timeLine } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -106,5 +106,28 @@ describe("senderOf", () => {
     expect(senderOf(said("d", at, "agent"))).toEqual({ way: "from", name: "an agent" });
     expect(senderOf(said("e", at, "lead"))).toBeUndefined();
     expect(senderOf(said("f", at, "human"))).toBeUndefined();
+  });
+});
+
+describe("bot relays", () => {
+  const at = "2026-12-07T10:00:00Z";
+  const handle = "N1" as unknown as NonNullable<ChatMessage["lead"]>["handle"];
+
+  it("identifies lead-to-lead texts and excludes non-lead agents, the own lead and the person", () => {
+    expect(isBotRelay(said("a", at, "agent", { by: "inventory", lead: { handle } }))).toBe(true);
+    expect(isBotRelay(said("b", at, "agent", { by: "storefront", lead: { handle, to: "inventory" } }))).toBe(true);
+    expect(isBotRelay(said("c", at, "agent", { by: "Email" }))).toBe(false);
+    expect(isBotRelay(said("d", at, "lead"))).toBe(false);
+    expect(isBotRelay(said("e", at, "human"))).toBe(false);
+  });
+
+  it("marks consecutive relays as afterRelay", () => {
+    const rows = threadRows([
+      said("a", "2026-12-07T10:00:00Z", "agent", { by: "inventory", lead: { handle, to: "storefront" } }),
+      said("b", "2026-12-07T10:01:00Z", "agent", { by: "storefront", lead: { handle } }),
+      said("c", "2026-12-07T10:02:00Z", "lead"),
+    ]);
+    const items = rows.filter((r) => r.t === "item");
+    expect(items.map((r) => r.afterRelay === true)).toEqual([false, true, false]);
   });
 });

@@ -99,7 +99,7 @@ export async function installFrom(
     throw new ToolError(
       "forbidden",
       "A lead installs from a remote source only.",
-      `Give owner/repo or a GitHub URL; a person can install a local one in ${botSettingsPath(undefined, "Agents")}.`,
+      `Give owner/repo or a GitHub URL; a person can install a local one in ${botSettingsPath(undefined, "Instructions & memory", "Skills")}.`,
     );
   }
   const fetched = await fetch(source);

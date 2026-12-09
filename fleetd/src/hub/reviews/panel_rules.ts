@@ -88,6 +88,9 @@ function touchesDataDeletion(file: MergeFile): boolean {
 const STEER_NO_COUNCIL = /\b(?:no|skip|never|don't|do\s+not)\s+(?:use\s+|run\s+|call\s+)?(?:the\s+)?council\b[^.\n]*?\b(?:on|for|when\s+touching|touching|touches)\s+([a-z0-9_./*-]+)/i;
 const STEER_USE_COUNCIL = /\b(?:every\s+model|all\s+models|the\s+council|council)\b[^.\n]*?\b(?:reviews?|checks?|on|for)\b[^.\n]*?\b(?:touches?|touching|in|on|for)\s+([a-z0-9_./*-]+)/i;
 const STEER_USE_COUNCIL_ALT = /\b(?:use|run|call)\s+(?:the\s+)?council\s+(?:on|for)\s+([a-z0-9_./*-]+)/i;
+/** The council on every PR, whatever it touches: "Every model reviews every pull request." (the line Settings offers). */
+const STEER_EVERY_PR =
+  /\b(?:(?:every\s+model|all\s+models|the\s+council|council)\s+reviews?|(?:use|run|call)\s+(?:the\s+)?council\s+(?:on|for))\s+(?:every|all|each|any)\s+(?:pull\s+requests?|prs?|changes?)\b/i;
 
 function topicMatchesFile(topic: string, file: MergeFile): boolean {
   const t = topic.trim().toLowerCase().replace(/[.,;:!?]+$/, "");
@@ -115,6 +118,7 @@ export function instructionCouncil(instructions: readonly string[] | undefined, 
       if (files.every((f) => topicMatchesFile(topic, f))) skip = true;
       continue;
     }
+    if (STEER_EVERY_PR.test(line)) return { force: "the bot's instructions ask for the council on every PR" };
     const yesMatch = STEER_USE_COUNCIL.exec(line) ?? STEER_USE_COUNCIL_ALT.exec(line);
     if (yesMatch?.[1]) {
       const topic = yesMatch[1].replace(/[.,;:!?]+$/, "");

@@ -1,7 +1,8 @@
 // Settings › Workspace › Audit log (#/settings/hub/audit): what was done in the workspace, newest first, by whom, on
 // which bot or item, a hundred rows a page, as `audit_list` keeps it for a year. Filters by person, bot, kind and date
 // over the table; Export writes every row they pick as CSV, the same file `fleetd audit --csv` writes
-// (shared/auditCsv.ts). Never a value or chat content: the workspace keeps none in it.
+// (shared/auditCsv.ts). Never a value or chat content: the workspace keeps none in it. Under it, what ran without asking
+// in a bot (settings/Approvals.tsx), a bot at a time: the Bot filter's, else the first.
 import { useMemo, useState } from "react";
 import type { AuditEvent, AuditListInput } from "../../../shared/contracts";
 import { auditCsv } from "../../../shared/auditCsv";
@@ -10,7 +11,8 @@ import { CallError } from "../../src/data/queries";
 import { useHub, useToolQuery } from "../../src/data/react";
 import { Button, cx, Select, Text, toast, Tooltip } from "../../ui";
 import { errorText, useHubCall, useLive } from "../settings/hub";
-import { PageHead, useProjects } from "../settings/parts";
+import { PageHead, SettingsSection, useProjects } from "../settings/parts";
+import { RanWithoutAsking } from "../settings/Approvals";
 import { ALL, actorQuiet, exportName, fullTime, inputOf, KIND_GROUPS, NO_FILTERS, RANGES, whenText, type Filters, type Range } from "./auditModel";
 import { usePeople } from "./usePeople";
 import s from "../settings/settings.module.css";
@@ -76,10 +78,34 @@ export function AuditLog() {
                 </Button>
               </div>
             ) : null}
+            <RanWithout bot={filters.bot} />
           </>
         )}
       </div>
     </div>
+  );
+}
+
+/** What ran without asking in one bot: the one picked here, else the Bot filter's, else the first by name. */
+function RanWithout({ bot }: { bot: string }) {
+  const projects = useProjects();
+  const [picked, setPicked] = useState<string | null>(null);
+  const sorted = useMemo(() => [...(projects ?? [])].sort((x, y) => x.title.localeCompare(y.title)), [projects]);
+  const keyOf = (p: { machineId: string; projectId: string }) => `${p.machineId}/${p.projectId}`;
+  const shown = sorted.find((p) => keyOf(p) === picked) ?? sorted.find((p) => p.projectId === bot) ?? sorted[0];
+  if (shown === undefined) return null;
+  return (
+    <SettingsSection
+      title="Ran without asking"
+      reveal="audit.approved"
+      aside={
+        sorted.length > 1 ? (
+          <Select aria-label="Bot whose actions ran without asking" value={keyOf(shown)} onValueChange={setPicked} options={sorted.map((p) => ({ value: keyOf(p), label: p.title }))} className={a.botPick} />
+        ) : undefined
+      }
+    >
+      <RanWithoutAsking key={keyOf(shown)} projectRef={{ machineId: shown.machineId, projectId: shown.projectId }} title={sorted.length > 1 ? "Newest first" : shown.title} />
+    </SettingsSection>
   );
 }
 

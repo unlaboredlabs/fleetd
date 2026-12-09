@@ -85,11 +85,11 @@ Each watcher's row shows its last 24 hours: how many looks and what they cost. A
 
 ## Daily check-in {#check-in}
 
-Once a day, the lead can offer to take work off your plate. It is off until you switch on **Daily check-in** in the bot's **Automations** (on the phone, in the bot's info).
+Once a day, the lead can offer to take work off your plate. A bot has none until you add it: in the bot's **Automations**, click **+** and pick **Daily check-in**. It then shows as the first row, with a switch to pause it, and **Check in now** and **Delete** in its menu.
 
 At 09:00 your time, the lead looks for open orders that stopped moving, approvals or secrets that have waited on you for over an hour, and follow-ups it promised in the chat. If it finds something, it posts one short offer with buttons, such as "Two things I can pick up: … Want me to?". Nothing starts until you tap a button or answer. On a quiet day, or one where the same things still wait as the day before, it posts nothing and costs nothing.
 
-Only a person switches it on: an admin of the workspace, as with the bot's other automations. The lead can pause it, but can't switch it on or change it.
+Only a person adds it: an admin of the workspace, as with the bot's other automations. The lead can pause it, but can't switch it on or change it.
 
 ## Nightly memory refresh {#the-nightly-memory-refresh}
 

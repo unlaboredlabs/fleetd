@@ -2129,11 +2129,21 @@ export class SessionService {
             // Its notice is queued in claude, so nothing more of it can fire; but only a turn that starts after it, or
             // one that asks the model again after it, tells the agent. A claude killed first (the Monitor's script went
             // with it, as when the whole machine's session stops) never did, so it stays kept for the wake that says it
-            // was lost.
-            live.watching.delete(body.tool_use_id);
-            this.update(id, (c) => {
-              c.row.local.monitors = (c.row.local.monitors ?? []).map((m) => (m.id === body.tool_use_id ? { ...m, ended: true as const } : m));
-            });
+            // was lost. `"*"` means all host-side monitors (`mcp__fleetd__monitor`) ended.
+            if (body.tool_use_id === "*") {
+              this.update(id, (c) => {
+                c.row.local.monitors = (c.row.local.monitors ?? []).map((m) => {
+                  if (!m.host) return m;
+                  live.watching.delete(m.id);
+                  return { ...m, ended: true as const };
+                });
+              });
+            } else {
+              live.watching.delete(body.tool_use_id);
+              this.update(id, (c) => {
+                c.row.local.monitors = (c.row.local.monitors ?? []).map((m) => (m.id === body.tool_use_id ? { ...m, ended: true as const } : m));
+              });
+            }
             break;
           case "Compacting":
             this.update(id, (c) => void (c.announce = true));
@@ -2429,10 +2439,12 @@ export class SessionService {
     let ms: number;
     let description: unknown;
     let command: true | undefined;
-    if (item.kind.type === "tool" && item.kind.toolName === "Monitor") {
+    let host: true | undefined;
+    if (item.kind.type === "tool" && (item.kind.toolName === "Monitor" || item.kind.toolName === "mcp__fleetd__monitor")) {
       const input = (item.kind.input ?? {}) as { timeout_ms?: unknown; description?: unknown };
       ms = typeof input.timeout_ms === "number" && Number.isFinite(input.timeout_ms) && input.timeout_ms >= 0 ? Math.round(input.timeout_ms) : MONITOR_DEFAULT_MS;
       description = input.description;
+      if (item.kind.toolName === "mcp__fleetd__monitor") host = true;
     } else if (item.kind.type === "command" && item.kind.background) {
       ms = BACKGROUND_MS;
       // Its title is the call's description, else its command.
@@ -2444,7 +2456,7 @@ export class SessionService {
     const now = this.#now();
     const untilMs = Math.min(now, Number.isFinite(started) ? started : now) + Math.min(ms, MONITOR_MAX_MS) + MONITOR_GRACE_MS;
     live.watching.set(item.id, untilMs);
-    const armed = { id: item.id, ...(typeof description === "string" && description !== "" ? { description } : {}), untilMs, ...(command ? { command } : {}) };
+    const armed = { id: item.id, ...(typeof description === "string" && description !== "" ? { description } : {}), untilMs, ...(command ? { command } : {}), ...(host ? { host } : {}) };
     this.update(id, (c) => {
       c.row.local.monitors = [...(c.row.local.monitors ?? []).filter((m) => m.id !== armed.id), armed];
     });

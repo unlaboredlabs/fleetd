@@ -1,6 +1,5 @@
-// Who a message from outside this chat's own two sides is from, as one quiet centred line over its ordinary bubble:
-// "Message from [avatar] Shop" for another bot's lead, an agent or an integration writing in, and "Message to [avatar]
-// Shop" for this lead's own text to another bot. Never a card and never folded: the words are the bubble under it.
+// Who a message from an agent or an integration writing in is from, as one quiet centred line over its ordinary bubble:
+// "Message from [avatar] Name". Texts between two bots' leads render as compact BotRelay rows instead (BotRelay.tsx).
 import type { ChatMessage } from "../../src/data/chat-contract";
 import { useDataIf } from "../../src/data/react";
 import { Avatar } from "../../ui";

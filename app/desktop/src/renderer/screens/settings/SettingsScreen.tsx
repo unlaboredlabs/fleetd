@@ -1,16 +1,15 @@
 // Settings (⌘, or the app menu), one window in three groups (D211), its sidebar one flat list of pages. You: General
 // (appearance, time in the app, notifications, version), Accounts (the GitHub and 1Password your work uses), AI (what
 // agents think with: your plan, the workspace's keys), Vault (the team's logins, cards and addresses, which every project's agents use), Your memory (and Import memory) and Hubs &
-// devices (this app's hubs, and the devices signed in as you with Pair a phone). Projects: the list of
-// projects, each opening its Project, Agents, Instructions & memory, Automations and Vault pages under tabs
-// (Frames.tsx), and its built-in prompts from the foot of its Instructions. Hub, for the hub's owners and admins only
+// devices (this app's hubs, and the devices signed in as you with Pair a phone). Bots: the list of bots, each opening
+// its Bot, Instructions & memory and Automations pages under tabs (Frames.tsx), its vault from its Environment
+// variables, and its built-in prompts from the foot of its Instructions. Hub, for the hub's owners and admins only
 // (admin/HubPages.tsx): what reaches every teammate's work. The route picks the page (#/settings/<tab>,
 // #/settings/hub/<page>), and a tab that was a page once opens the page that holds it now, at its part (route.ts,
 // which also has the links into one prompt). It shows in the sheet over the app (SettingsSheet.tsx), beside its index.
 import { useEffect } from "react";
 import { Automations } from "../automations";
 import { HubPage } from "../admin/HubPages";
-import { AgentsSettings } from "./Agents";
 import { AiPage } from "./Ai";
 import { DevicesSettings } from "./Devices";
 import { General } from "./General";
@@ -42,7 +41,8 @@ export function SettingsScreen() {
   useEffect(() => {
     if (route.tab !== tab) revealNext(route.tab);
   }, [route.tab, tab]);
-  const list = tab === "projects" && route.for === null;
+  // Only Bots itself is the list: a link to a part of a bot's page (its Agents tab once) with no bot opens the last one.
+  const list = route.tab === "projects" && route.for === null;
   const project = isProjectTab(tab) && !list ? projectFor(route, projects) : route.for;
   const r = { ...route, for: project };
   const page = (
@@ -63,8 +63,6 @@ export function SettingsScreen() {
         <HubsAndDevices />
       ) : tab === "projects" ? (
         <ProjectSettings key={project} route={r} />
-      ) : tab === "agents" ? (
-        <AgentsSettings key={project} route={r} />
       ) : tab === "instructions" ? (
         <Instructions key={project} route={r} />
       ) : tab === "automations" ? (
