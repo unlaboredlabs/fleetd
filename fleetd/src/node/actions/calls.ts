@@ -156,8 +156,9 @@ function projectToken(home: string, projectId: string): string | undefined {
 }
 
 /** A workspace key tried before it is saved (`claude_account_test` with `trial`): its endpoint lists one model for it,
- * which costs nothing and runs no model. `refused` when the endpoint refused the key itself; any other failure (no
- * answer, a gateway with no model list) says nothing of the key. The key is kept nowhere. */
+ * then one message of one token tells a key with no credit (`tryAccountApi`). `refused` when the endpoint refused the
+ * key itself; any other failure (no answer, a gateway with no model list, no credit) says nothing against saving it.
+ * The key is kept nowhere. */
 async function trialKey(sealed: string, endpoint: string | undefined, boxKey: NodeBoxKey | undefined): Promise<SessionOutput> {
   let key: string;
   try {

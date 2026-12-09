@@ -21,3 +21,15 @@ test("an approval collapses per request and is approvable only while open; quiet
   expect(urgent?.payload.quiet).toBeUndefined();
   expect(urgent?.collapse).not.toBe(open?.collapse);
 });
+
+test("each push goes by one of a phone's three switches", () => {
+  const msg = (text: string) => ({ messageId: "M1", author: "lead", state: "final", text, createdAt: "x" }) as never;
+  const said = (text: string) => noticeOf(ev({ type: "chat.message" }), { kind: "message", project: ref }, { ...found, message: msg(text) })?.turnsOff;
+  expect(said("Which branch should it go on?")).toBe("needsMe");
+  expect(said("Done: the fix is merged.")).toBe("finished");
+  expect(noticeOf(ev({ type: "workstream.done" }), { kind: "order", project: ref }, found)?.turnsOff).toBe("finished");
+  expect(noticeOf(ev({ type: "request.opened", attention: "loud" }), { kind: "approval", requestId: "Q1" }, found)?.turnsOff).toBe("needsMe");
+  expect(noticeOf(ev({ type: "machine.offline", attention: "loud" }), { kind: "alert" }, found)?.turnsOff).toBe("machineOffline");
+  expect(noticeOf(ev({ type: "usage.limit", attention: "loud" }), { kind: "alert" }, found)?.turnsOff).toBe("machineOffline");
+  expect(noticeOf(ev({ type: "browser.session", attention: "loud" }), { kind: "alert", sessionId: "S1" }, found)?.turnsOff).toBe("needsMe");
+});

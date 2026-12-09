@@ -1,8 +1,9 @@
 // What a phone notification says and how it reaches the relay, without the hub: the payload and its cuts, what an
 // event is pushed as (`noticeShape`, then `noticeOf` with what the hub looked up), the relay's address rules, and its
 // request and answer. index.ts reads the database, seals and posts.
-import type { ChatMessage, HubEvent, HumanRequest, PersonId, ProjectRef, PushPlatform } from "../../shared/contracts.ts";
+import type { ChatMessage, HubEvent, HumanRequest, PersonId, ProjectRef, PushNotify, PushPlatform } from "../../shared/contracts.ts";
 import { shownArgv } from "../approvals/text.ts";
+import { asksInABlock, asksQuestion } from "../chat/rules.ts";
 
 /** The longest body before the payload is cut to PUSH_PAYLOAD_MAX. */
 const BODY_MAX = 1000;
@@ -127,7 +128,46 @@ export function payloadJson(payload: PushPayload): Uint8Array {
 }
 
 /** A notification before it is addressed and sealed. */
-export type Notice = { payload: PushPayload; people: PersonId[]; collapse?: string };
+export type Notice = { payload: PushPayload; people: PersonId[]; collapse?: string; turnsOff: PushSwitch };
+
+/** A phone's notification switch (PushNotify): the one that turns a push off for that phone. */
+export type PushSwitch = keyof PushNotify;
+
+/** The events of a machine, as the desktop's own switches read them (notifier.ts MACHINE_TYPES). */
+const MACHINE_TYPES = ["machine.", "doctor.", "usage."];
+
+/**
+ * The switch a push goes by: a lead's question, an approval or anything else waiting on the person is needsMe; a lead's
+ * reply that asks nothing, an order that landed or stopped, finished; a machine's alert, machineOffline.
+ */
+export function switchOf(event: HubEvent, shape: NoticeShape, message: ChatMessage | undefined): PushSwitch {
+  if (shape.kind === "message") return message !== undefined && (asksQuestion(message.text) || asksInABlock(message)) ? "needsMe" : "finished";
+  if (shape.kind === "order") return "finished";
+  if (shape.kind === "alert" && MACHINE_TYPES.some((p) => event.type.startsWith(p))) return "machineOffline";
+  return "needsMe";
+}
+
+/** Whether a phone with switches `notify` (NULL in the database: every one on) takes a push that `turnsOff`. */
+export const takes = (notify: PushNotify | undefined, turnsOff: PushSwitch): boolean => notify?.[turnsOff] !== false;
+
+/** A phone's switches as kept (JSON, NULL for every one on): the off ones; anything unreadable is on. */
+export function readNotify(raw: string | null): PushNotify {
+  let stored: unknown;
+  try {
+    stored = raw === null ? null : JSON.parse(raw);
+  } catch {
+    stored = null;
+  }
+  const o = typeof stored === "object" && stored !== null ? (stored as Record<string, unknown>) : {};
+  return { needsMe: o["needsMe"] !== false, finished: o["finished"] !== false, machineOffline: o["machineOffline"] !== false };
+}
+
+/** The switches to keep: `next` over `was`, every one given; NULL when every one is on. */
+export function keptNotify(was: PushNotify, next: PushNotify | undefined): string | null {
+  const all = { ...readNotify(null), ...was, ...next };
+  const off = Object.fromEntries(Object.entries(all).filter(([, on]) => on === false));
+  return Object.keys(off).length === 0 ? null : JSON.stringify(off);
+}
 
 /** The project an event names: at its top level, or (chat events) in `data.projectRef`. */
 export function projectOf(event: HubEvent): ProjectRef | undefined {
@@ -290,6 +330,7 @@ export function noticeOf(event: HubEvent, shape: NoticeShape, found: NoticeFound
     },
     people,
     ...(collapse === undefined ? {} : { collapse }),
+    turnsOff: switchOf(event, shape, found.message),
   };
 }
 

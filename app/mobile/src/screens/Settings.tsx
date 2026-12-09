@@ -3,8 +3,8 @@
 // role on the hub); the workspace (how the link is and its version), the workspaces this phone keeps and the fleetd
 // account (Cloud.tsx), for an admin Restart Workspace (in the workspace's section) and Update fleetd, the Vault on a hub that has one, this phone's
 // notifications and app version, About (fleetd.sh's Privacy Policy, Terms of Service and Support, App Store 5.1.1(i), and
-// the Open Source Licences), and Disconnect where it does something the account's Sign Out doesn't (team.ts
-// disconnectShown). Everything else (connections, machines, providers, usage, memory, share links, workspace setup) is
+// the Open Source Licences), the Agent connector on a fleetd cloud team (AgentConnector.tsx), and Disconnect where it
+// does something the account's Sign Out doesn't (team.ts disconnectShown). Everything else (other connections, machines, providers, usage, memory, share links, workspace setup) is
 // the desktop's and the web's; Devices is a new sign-in notification's, and Billing and the providers' pages the chats
 // list's first run's.
 import { useFocusEffect, useNavigation, type NavigationProp } from "@react-navigation/native";
@@ -153,6 +153,11 @@ export function Settings() {
       </ListSection>
       <CloudSettings />
       <UpdateFleetd inVersion={versionShown} />
+      {paired.cloud === true ? (
+        <ListSection>
+          <ListRow title="Agent connector" onPress={() => navigation.navigate("AgentConnector")} />
+        </ListSection>
+      ) : null}
       {vaultShown(hub) ? (
         <ListSection>
           <ListRow title="Vault" onPress={() => navigation.navigate("Vault")} />
