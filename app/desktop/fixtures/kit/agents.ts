@@ -110,11 +110,21 @@ export const syncAgents = (f: Fixture): void => {
  * with its project, and each project's lead, working when its chat says so. The hub's contract for it is still on its
  * branch, so its answers are marked pending until the generated schema has it.
  */
-/** Every lane on the boards says its task profile, as a hub with profiles does: high unless a fixture chose. */
+/** The short name of the model each fixture profile runs on, as the hub sends it beside the profile. */
+const MODEL_NAME: Readonly<Record<string, string>> = { high: "Opus 5.5", medium: "Sonnet 5.5", quick: "Haiku 5.5" };
+
+/**
+ * Every lane on the boards says its task profile and its model's short name, as a hub with model picks does: high
+ * (Opus 5.5) unless a fixture chose.
+ */
 export const syncProfiles = (f: Fixture): void => {
   const mark = (out: JsonValue): JsonValue => {
     for (const card of [...arr(obj(out)["orders"]), obj(out)["order"]].filter(isObject)) {
-      for (const lane of arr(card["lanes"]).filter(isObject)) if (lane["profile"] === undefined) lane["profile"] = "high";
+      for (const lane of arr(card["lanes"]).filter(isObject)) {
+        if (lane["profile"] === undefined) lane["profile"] = "high";
+        const name = MODEL_NAME[asText(lane["profile"])];
+        if (lane["modelName"] === undefined && name !== undefined) lane["modelName"] = name;
+      }
     }
     return out;
   };
@@ -133,8 +143,8 @@ export const syncAgentsList = (f: Fixture): void => {
   for (const p of arr(f.snapshot["projects"]).filter(isObject)) {
     const ref = { machineId: asText(p["machineId"]), projectId: asText(p["projectId"]) };
     const working = chats.get(keyOf(ref))?.["leadWorking"] === true;
-    // A lead runs on the profile leads start on: the default, high, in every fixture, as the hub sends it.
-    agents.push({ laneId: `lead:${keyOf(ref)}`, role: "lead", title: "Lead", status: working ? "working" : "idle", profile: "high", projectRef: ref, projectTitle: titles.get(keyOf(ref)) ?? "" });
+    // A lead runs on the profile leads start on: the default, high (Opus 5.5), in every fixture, as the hub sends it.
+    agents.push({ laneId: `lead:${keyOf(ref)}`, role: "lead", title: "Lead", status: working ? "working" : "idle", profile: "high", modelName: "Opus 5.5", projectRef: ref, projectTitle: titles.get(keyOf(ref)) ?? "" });
   }
   for (const card of arr(obj(board)["orders"]).filter(isObject)) {
     for (const lane of arr(card["lanes"]).filter(isObject)) {
