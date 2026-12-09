@@ -55,6 +55,9 @@ few seconds and comes back as it was, its window in the same place and on the sa
 screen windows on their sessions. Until then Settings ›
 General shows **Restart to update**, and quitting installs it too.
 
+A change to the app's windows alone needs no restart: the app takes it within a couple of minutes of the build,
+and each open window reloads onto it at the same kind of quiet moment, never over a draft or a dialog.
+
 If a new version's window crashes twice in its first 10 minutes, or it twice fails to open a window, the app leaves it
 by itself for the newest build it can get, or the version it updated from, and never downloads the failing version
 again. A download that fails is tried again, after a longer wait each time, until the app is off that version.

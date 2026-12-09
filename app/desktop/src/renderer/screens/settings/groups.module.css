@@ -1,6 +1,6 @@
 /*
- * Settings' layout A, soft groups (DESIGN.md, Settings; parts.tsx): a quiet label over each section, the section one soft
- * rounded group, and rows with no lines between them. Every row sizes to its content.
+ * Settings are a document (DESIGN.md, Settings; parts.tsx): a quiet label over each section, then its rows ruled by
+ * hairlines that run the column's full width. No fill, no edge, no rounded box. Every row sizes to its content.
  */
 
 .section {
@@ -21,7 +21,7 @@
   justify-content: space-between;
   gap: var(--space-2) var(--space-4);
   min-width: 0;
-  padding: 0 0 var(--space-3);
+  padding: 0 0 var(--space-2);
 }
 .headText {
   display: flex;
@@ -32,11 +32,10 @@
 .label {
   align-self: flex-start;
   margin: 0;
-  color: var(--text);
-  font-size: 14px;
+  color: var(--quiet);
+  font-size: var(--text-xs);
   line-height: var(--leading-md);
-  font-weight: var(--weight-strong);
-  letter-spacing: -0.01em;
+  font-weight: var(--weight-medium);
 }
 /* A label or a title with a hint takes keyboard focus: its ring around its own words, clear of its letters. */
 .title {
@@ -63,16 +62,13 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border: 1px solid var(--group-edge);
-  border-radius: var(--radius-group);
-  background: var(--group);
+  border-top: 1px solid var(--hairline);
 }
-/* Rows in a group read as a table's: one hairline between two, inset from the group's edges, never across the page. */
+/* Rows in a group read as a table's: one hairline between two, across the column. */
 .group > .row + .row::before {
   content: "";
   display: block;
   height: 1px;
-  margin: 0 var(--space-4);
   background: var(--hairline);
 }
 /* ...and a row over a list in one group (Pair a phone's steps over the devices) has the same line between them. */
@@ -81,8 +77,8 @@
   content: "";
   position: absolute;
   top: 0;
-  left: var(--space-4);
-  right: var(--space-4);
+  left: 0;
+  right: 0;
   height: 1px;
   background: var(--hairline);
 }
@@ -112,7 +108,7 @@
   column-gap: var(--space-6);
   min-width: 0;
   min-height: 52px;
-  padding: 10px var(--space-4);
+  padding: 10px 0;
 }
 .rowText {
   display: flex;
@@ -136,7 +132,7 @@
   flex-direction: column;
   gap: var(--space-3);
   min-width: 0;
-  padding: 0 var(--space-4) var(--space-3);
+  padding: 0 0 var(--space-3);
 }
 .below:empty {
   display: none;
@@ -173,7 +169,7 @@
   column-gap: var(--space-3);
   min-width: 0;
   min-height: 52px;
-  padding: 10px var(--space-4);
+  padding: 10px 0;
 }
 .listRow > .control {
   flex-wrap: nowrap;
@@ -278,18 +274,19 @@
 }
 
 /* A row that opens what it names: the name's link covers the row, which lights on hover, deepens while pressed and
-   takes the focus ring. Its controls sit above the link. Its light fills the group's inside, edge to edge, and rounds
-   with the group's own corners inside its border at the list's ends. */
+   takes the focus ring. Its controls sit above the link. Its light reaches a little past the column's edges, so the
+   words keep their line and still sit inside it; the hairline over it stays on the column's. */
 .opens {
+  margin-inline: calc(-1 * var(--space-2));
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-sm);
   transition: background-color var(--dur-quick);
 }
-.list > .opens:first-child {
-  border-top-left-radius: calc(var(--radius-group) - 1px);
-  border-top-right-radius: calc(var(--radius-group) - 1px);
-}
-.list > .opens:last-child {
-  border-bottom-left-radius: calc(var(--radius-group) - 1px);
-  border-bottom-right-radius: calc(var(--radius-group) - 1px);
+.list > .opens + .opens::before,
+.list > .listRow + .opens::before,
+.list > .opens + .listRow::before {
+  left: var(--space-2);
+  right: var(--space-2);
 }
 .opens:has(.opener:hover) {
   background: var(--hover);
@@ -376,7 +373,7 @@
 /* A block, so its padding holds its room wherever it stands, not only as a flex group's child. */
 .note {
   display: block;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-3) 0;
 }
 .note:empty {
   display: none;
@@ -388,7 +385,7 @@
   flex-direction: column;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-6) var(--space-4);
+  padding: var(--space-6) 0;
 }
 
 /* A hint that explains several choices (parts.tsx, HintLines): one line each. */
@@ -448,7 +445,7 @@
 }
 /* What a marked row holds under its title (a key's field) starts where its title does, past the dot's room. */
 .row:has(.marked) > .below {
-  padding-inline-start: calc(var(--space-4) + 8px + var(--space-3));
+  padding-inline-start: calc(8px + var(--space-3));
 }
 
 /* Loading: two rows' shapes that breathe, in the group's rhythm. */
@@ -456,7 +453,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  padding: 18px var(--space-4);
+  padding: 18px 0;
 }
 .ghostRow {
   display: block;

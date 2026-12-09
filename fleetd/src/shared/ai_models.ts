@@ -141,3 +141,73 @@ export function autoGuide(models: readonly AiModel[]): string {
 
 /** A pick as the person reads it: "Auto", or "Opus 5.5, high reasoning". */
 export const pickWords = (on: RunsOn): string => `${shortName(on.model, on.fast)}, ${on.effort} reasoning`;
+
+/**
+ * What a bot's lead is told its agents run on (`lead.models`): under Auto, each model it may name with what it is for,
+ * strongest first; under a pin, that model. Pure: `on` is what Auto or the pin runs on now, `offered` the models,
+ * `hasGuide` whether the bot's Instructions hold a Models guide (which requires naming `model` in `spawn_agent`).
+ */
+export function modelsText(pick: AiPick, on: RunsOn, offered: readonly AiModel[], hasGuide = false): string {
+  if ("model" in pick) {
+    return `A person pinned this bot's agents to ${pickWords(on)}: leave \`model\` and \`reasoning\` out of \`spawn_agent\`, and name another only when the person asks for it.`;
+  }
+  const guide = autoGuide(offered);
+  const choices = offered.filter((m) => m.refused === undefined && m.fast !== true).length;
+  const lead =
+    hasGuide && choices > 1
+      ? ["This bot's agents are on Auto: pass `model` (and `reasoning` if needed) to `spawn_agent` for every write or read agent, following the Models guide in Instructions."]
+      : [
+          `This bot's agents are on Auto: you pick each one's model with \`spawn_agent\`'s \`model\` and \`reasoning\`. Leave both out for ${pickWords(on)}, the strongest connected.`,
+          "Use the strongest for design, architecture and anything subtle; a faster one only for a small, clear change with a plain spec. When in doubt, leave them out.",
+        ];
+  return [...lead, ...(guide === "" ? [] : [`The models this workspace has connected, strongest first:\n${guide}`])].join("\n");
+}
+
+/** Headings in Instructions that hold a person's model choice guide (migrated from Which profile for what). */
+const GUIDE_HEADINGS = new Set(["models", "which model for what", "which profile for what"]);
+
+/**
+ * The person's "Models" section from custom instructions (global, then bot's own), where Settings › AI moved
+ * "Which profile for what" (`## Models`). Returns undefined when none has a non-empty Models section.
+ */
+export function modelsGuide(instructions: readonly string[]): string | undefined {
+  const sections: string[] = [];
+  for (const text of instructions) {
+    const s = modelsSection(text);
+    if (s !== undefined) sections.push(s);
+  }
+  return sections.length === 0 ? undefined : sections.join("\n\n");
+}
+
+function modelsSection(text: string): string | undefined {
+  const lines = text.replace(/\r\n/gu, "\n").split("\n");
+  let level = 0;
+  let fence: string | undefined;
+  const out: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const mark = /^(`{3,}|~{3,})/.exec(trimmed)?.[1];
+    if (mark !== undefined) {
+      if (fence === undefined) fence = mark;
+      else if (mark[0] === fence[0] && mark.length >= fence.length && trimmed === mark) fence = undefined;
+    }
+    if (fence === undefined) {
+      const heading = /^(#{1,6})\s+(.+?)\s*#*$/u.exec(trimmed);
+      if (heading) {
+        const depth = heading[1]!.length;
+        const title = heading[2]!.trim().toLowerCase();
+        if (level === 0) {
+          if (GUIDE_HEADINGS.has(title)) {
+            level = depth;
+            continue;
+          }
+        } else if (depth <= level) {
+          break;
+        }
+      }
+    }
+    if (level > 0) out.push(line);
+  }
+  const body = out.join("\n").trim();
+  return body === "" ? undefined : body;
+}

@@ -1,9 +1,10 @@
 // Who merges, pushed from a bot's screen, as the desktop's Settings › Bot › Who merges: You (people merge its PRs on
 // GitHub, a new bot's default) or fleetd's merge train, one checked; while You, its risk rules below, one a line, with
-// Save in the bar once they changed. Then How it merges, as the desktop's: Test, then merge or Merge, then verify, and
-// while it merges, then verifies, a line when its main requires branches up to date, with Turn off for an admin where
-// fleetd may; while other bots share its repo, their one mode and a line saying so. Reads the bot's summary (`merges`,
-// `mergeMode`) and project_settings_get (`mergeRules`, `upToDate`, `mergeShared`); writes project_settings_set.
+// Save in the bar once they changed. While fleetd merges, How it merges, as the desktop's: Test, then merge or Merge,
+// then verify, and while it merges, then verifies, a line when its main requires branches up to date, with Turn off for
+// an admin where fleetd may; while other bots share its repo, their one mode and a line saying so. Reads the bot's
+// summary (`merges`, `mergeMode`) and project_settings_get (`mergeRules`, `upToDate`, `mergeShared`); writes
+// project_settings_set.
 import { useLayoutEffect, useState } from "react";
 import { RefreshControl, ScrollView } from "react-native";
 import {
@@ -148,15 +149,18 @@ export function WhoMerges({ navigation, route }: ChatInfoProps<"WhoMerges">) {
           </ListSection>
         </>
       ) : null}
-      <ListSection
-        header="How it merges"
-        footer={[shared === undefined ? undefined : sharedText(shared), rule === undefined ? MERGE_MODE_WORDS[mode] : upToDateText(rule, admin)].filter(Boolean).join(" ")}
-      >
-        {MERGE_MODES.map((m) => (
-          <CheckRow key={m.value} title={m.label} checked={mode === m.value} disabled={!live || locked || busy} onPress={() => void pickMode(m.value)} />
-        ))}
-        {rule !== undefined && rule.canTurnOff && admin && !locked ? <ListRow title="Stop requiring branches to be up to date" chevron={false} {...(live && !busy ? { onPress: () => void turnOff(rule.repo) } : {})} /> : null}
-      </ListSection>
+      {/* How fleetd merges: nothing to pick while people merge on GitHub. */}
+      {shown !== "fleetd" ? null : (
+        <ListSection
+          header="How it merges"
+          footer={[shared === undefined ? undefined : sharedText(shared), rule === undefined ? MERGE_MODE_WORDS[mode] : upToDateText(rule, admin)].filter(Boolean).join(" ")}
+        >
+          {MERGE_MODES.map((m) => (
+            <CheckRow key={m.value} title={m.label} checked={mode === m.value} disabled={!live || locked || busy} onPress={() => void pickMode(m.value)} />
+          ))}
+          {rule !== undefined && rule.canTurnOff && admin && !locked ? <ListRow title="Stop requiring branches to be up to date" chevron={false} {...(live && !busy ? { onPress: () => void turnOff(rule.repo) } : {})} /> : null}
+        </ListSection>
+      )}
       <Problem text={read.value?.ok === false ? errorWords(read.value.error) : error === null ? undefined : `Not changed: ${errorWords(error)}`} />
     </ScrollView>
   );

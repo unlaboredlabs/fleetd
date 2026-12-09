@@ -8,8 +8,10 @@
 import type { HubEvent, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import type { Hub } from "../api/hub.ts";
 import { leads } from "../leads/index.ts";
+import { leadWiring } from "../leads/ports.ts";
 import { oneLine } from "../leads/text.ts";
 import { events } from "../store/events.ts";
+import { store } from "../store/hub_store.ts";
 import { parseMs } from "../store/time.ts";
 import { chat } from "./index.ts";
 
@@ -21,10 +23,43 @@ export const askLine = (text: string) =>
   `- The person's message "${oneLine(text, 200) || "(files only)"}" has no reply: your turn ended without words for them (it ended with \`(quiet)\`, which posts nothing, or no text). \`(quiet)\` never answers a person's own message: answer it now, in a line or two, with what you did or found.`;
 
 /**
- * The message each project's lead was asked to answer, by project. In memory: a restart between the ask and its turn's
- * end leaves that turn as it ends, and asks nothing again, since the message is then older than the thread's last end.
+ * The message each project's lead was asked to answer, by project. `deferred`: a queued ask was dropped because a
+ * turn was already running when it flushed, so if that turn also ends quiet it still asks once (even though the
+ * message predates the earlier turn's end). In memory: a restart between the ask and its turn's end leaves that turn
+ * as it ends, and asks nothing again, since the message is then older than the thread's last end.
  */
-const asked = (hub: Hub) => hub.area("chat_unanswered", () => new Map<string, string>());
+type Asked = { messageId: string; deferred?: boolean };
+const asked = (hub: Hub) => hub.area("chat_unanswered", () => new Map<string, Asked>());
+
+/** Whether the project's lead thread is currently mid-turn, as the store last saw it. */
+function threadWorking(hub: Hub, r: ProjectRef): boolean {
+  const lead = leads(hub).records.leadGet(r);
+  if (!lead) return false;
+  const status = store(hub).threadGet({ machineId: r.machineId, threadId: lead.threadId })?.thread.status;
+  return status === "running" || status === "waiting";
+}
+
+/**
+ * Re-checks a queued `unanswered` wake at delivery: true only when the asked message is still the person's latest,
+ * not held, has no lead reply after it, and the lead isn't already mid-turn (which will either answer it or end and
+ * check again). When dropped for a running turn, marks it deferred so if that turn also ends quiet it still asks once.
+ */
+export function stillUnanswered(hub: Hub, r: ProjectRef, working = threadWorking(hub, r)): boolean {
+  const k = `${r.machineId}/${r.projectId}`;
+  const entry = asked(hub).get(k);
+  if (entry === undefined || entry.deferred) return false;
+  const c = chat(hub);
+  const m = c.lastHuman(r);
+  if (!m || m.messageId !== entry.messageId || c.isHeld(m) || c.sinceHuman(r).length > 0) {
+    asked(hub).delete(k);
+    return false;
+  }
+  if (working) {
+    asked(hub).set(k, { messageId: entry.messageId, deferred: true });
+    return false;
+  }
+  return true;
+}
 
 /** The lead thread's last end (a completed or stopped turn) before `seq`, in ms. */
 function endedBefore(hub: Hub, r: ProjectRef, threadId: string, seq: number): number | undefined {
@@ -38,6 +73,7 @@ function endedBefore(hub: Hub, r: ProjectRef, threadId: string, seq: number): nu
  * message, when the turn left it with no reply, is asked for once, then said in the chat to have none.
  */
 export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: number): void {
+  leadWiring(hub).hooks.unansweredOk ??= (p) => stillUnanswered(hub, p);
   const c = chat(hub);
   const k = `${r.machineId}/${r.projectId}`;
   const m = c.lastHuman(r);
@@ -45,13 +81,18 @@ export function unanswered(hub: Hub, r: ProjectRef, thread: ThreadRef, seq: numb
     asked(hub).delete(k);
     return;
   }
-  if (asked(hub).get(k) === m.messageId) {
+  const prev = asked(hub).get(k);
+  if (prev?.messageId === m.messageId && !prev.deferred) {
+    // The ask is still debouncing and hasn't reached the lead yet: let it flush before giving up.
+    if (leads(hub).wakes.pending(r, (t) => t.kind === "line" && t.line === "unanswered")) return;
     asked(hub).delete(k);
     c.add(r, { author: "system", text: NO_REPLY_LINE, source: `unanswered:${m.messageId}`, endsWait: true });
     return;
   }
-  const before = endedBefore(hub, r, thread.threadId, seq);
-  if (before !== undefined && (parseMs(m.createdAt) ?? 0) <= before) return;
-  asked(hub).set(k, m.messageId);
+  if (!(prev?.messageId === m.messageId && prev.deferred)) {
+    const before = endedBefore(hub, r, thread.threadId, seq);
+    if (before !== undefined && (parseMs(m.createdAt) ?? 0) <= before) return;
+  }
+  asked(hub).set(k, { messageId: m.messageId });
   leads(hub).wakes.trigger(r, { kind: "line", line: "unanswered", text: askLine(m.text) });
 }
