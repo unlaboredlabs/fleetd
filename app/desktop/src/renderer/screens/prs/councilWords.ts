@@ -79,13 +79,18 @@ export const councilTone = (council: Pick<PrCouncil, "verdict">): "needs-you" | 
 /** The PR record's review, from a workspace that sends one; an older one sends only its reviews' texts. */
 export const councilOf = (pr: { readonly council?: PrCouncil | undefined } | undefined): PrCouncil | undefined => pr?.council;
 
+/**
+ * Why a stopped review stopped, in plain words: the limit it hit. The PR page's top line says this, so the Review
+ * section's verdict line isn't said twice. A limit from a newer workspace reads as the workspace's own why.
+ */
+export const stoppedWords = (council: Pick<PrCouncil, "ask" | "line" | "rounds">): string => {
+  const limit = council.ask?.limit;
+  if (limit === "repeat") return "Stopped: the same must-fix came back after two fixes.";
+  if (limit === "size") return "Stopped: fixes grew it past its size budget.";
+  if (limit === "rounds") return `Stopped after ${String(council.rounds)} rounds of review.`;
+  return council.ask?.why ?? council.line;
+};
+
 /** A PR whose review stopped for a person says so where its state shows, before where it is in the queue. */
-export const councilState = (
-  council: PrCouncil | undefined,
-):
-  | {
-      readonly word: string;
-      readonly sentence: string;
-      readonly tone: "needs-you";
-    }
-  | undefined => (council?.verdict === "needs-you" ? { word: NEEDS_YOU, sentence: council.line, tone: "needs-you" } : undefined);
+export const councilState = (council: PrCouncil | undefined): { readonly word: string; readonly sentence: string; readonly tone: "needs-you" } | undefined =>
+  council?.verdict === "needs-you" ? { word: NEEDS_YOU, sentence: stoppedWords(council), tone: "needs-you" } : undefined;

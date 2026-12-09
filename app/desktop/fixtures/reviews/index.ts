@@ -181,7 +181,7 @@ export default defineGroup({
       size: { first: 41, now: 612, budget: 161 },
       ask: {
         why: "It grew from 41 to 612 lines; fixes may add 120.",
-        limit: "size",
+        limit: "repeat",
         choices: [
           { id: "split", label: "Split off the extra" },
           { id: "round", label: "One more round" },
@@ -211,7 +211,7 @@ export default defineGroup({
       232,
       "Gift cards apply before tax",
       "fleetd/T62-gift-card-tax",
-      { state: "reviewing", heldFor: "review" },
+      { state: "reviewing", heldFor: "review", reason: "needs you: It grew from 41 to 612 lines; fixes may add 120." },
       { state: "changes_requested", done: 0, needed: 1, blocking: 1 },
       180,
       c232,

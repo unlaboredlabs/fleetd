@@ -204,8 +204,8 @@ function Overview({ data, now, githubSaid, project }: { data: PrGetOutput; now: 
           <Text size="md" tone={SUMMARY_TONE[state.tone]} strong={state.tone === "failed" || state.tone === "needs-you"}>
             {state.sentence}
           </Text>
-          {/* Waiting for you, its Who merges line below says why. */}
-          {pr.queue?.reason !== undefined && pr.queue.reason !== "" && waitsOn(pr.queue) !== "you" ? (
+          {/* Waiting for you, its Who merges line below says why; a stopped review's why is in its Review section. */}
+          {pr.queue?.reason !== undefined && pr.queue.reason !== "" && waitsOn(pr.queue) !== "you" && council?.verdict !== "needs-you" ? (
             <Text size="sm" tone="quiet" preserveLines className={s.reason}>
               <WithCode text={pr.queue.reason} />
             </Text>

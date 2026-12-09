@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PrCouncil, PrRow } from "../../../shared/contracts";
 import { groupsOf, placeOf, primaryChoice, sizeWords } from "./councilWords";
+import { listItems, rowMeta } from "./listModel";
 import { reviewsShort, stateLine } from "./words";
 
 const council = (over: Partial<PrCouncil> = {}): PrCouncil => ({
@@ -41,17 +42,23 @@ const STOPPED = council({
 });
 
 describe("a PR's review as one verdict", () => {
-  it("says a stopped review needs you, over where the queue has it, and in its own short words", () => {
+  it("says a stopped review needs you over where the queue has it, why it stopped as its sentence, and its short words", () => {
     const r = row(STOPPED, { changeId: "X1", state: "reviewing", length: 2 });
     expect(stateLine(r)).toEqual({
       word: "needs you",
-      sentence: "Needs you: the same finding is back after two fixes.",
+      sentence: "Stopped: the same must-fix came back after two fixes.",
       tone: "needs-you",
     });
     expect(reviewsShort(r)).toEqual({
       text: "Needs you · same finding twice",
       tone: "needs-you",
     });
+  });
+
+  it("lists a stopped review under Needs a look, its hold's why not said again under the verdict", () => {
+    const r = row(STOPPED, { changeId: "X1", state: "reviewing", length: 2, heldFor: "review", reason: "needs you: Back after two fixes." });
+    expect(listItems([r]).map((i) => (i.kind === "group" ? i.label : i.kind))).toEqual(["Needs a look", "pr"]);
+    expect(rowMeta(r).why).toBeUndefined();
   });
 
   it("never puts Merge as is on a card, whatever order the workspace sends", () => {
