@@ -1,8 +1,10 @@
 // A quiet moment: when the app may restart into a downloaded update without anyone noticing, and nothing asks first.
-// That is when no fleetd window is in front, no window of its own besides the app's (a live screen, the agents' Mac
-// setup) is open, and either no window is shown at all or nobody has touched the computer for QUIET_IDLE_S. The app
-// that comes back reopens as it was: its window at the same place and route, shown without taking the focus (or
-// minimized, or not open), by update-restart.json, written just before the restart. Drafts are kept by the page itself.
+// That is when no fleetd window is in front, no other window of its own is shown (a live screen), no page holds what a
+// restart would lose (a chat draft's files, a message waiting on its upload: renderer/src/held.ts, as the web page
+// asks before it switches builds), and either no window is shown at all or nobody has touched the computer for
+// QUIET_IDLE_S. The app that comes back reopens as it was: its window at the same place and route, shown without
+// taking the focus (or minimized, or not open), by update-restart.json, written just before the restart. A draft's
+// words are kept by the page itself.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { compareVersions } from "../shared/pairing";
@@ -17,13 +19,29 @@ export interface Windows {
   readonly focused: boolean;
   /** The app's own windows shown (visible and not minimized). */
   readonly shown: number;
-  /** Windows besides the app's own, shown or not (a live screen, the agents' Mac setup): a restart would end them. */
+  /** Windows besides the app's own shown (a live screen): a restart would end them under the person. A hidden one,
+   * such as the agents' Mac menu bar popover once closed, ends unseen. */
   readonly others: number;
+  /** A page of the app's holds what a restart would lose, or didn't answer. */
+  readonly held: boolean;
 }
+
+/** A window as `windowsOf` reads it (Electron's BrowserWindow). */
+export interface Win {
+  isVisible(): boolean;
+  isMinimized(): boolean;
+}
+
+/** `main` (the app's own windows) and every window as `Windows`, but `held`, which only the pages say. */
+export const windowsOf = (main: readonly Win[], all: readonly Win[], focused: boolean): Omit<Windows, "held"> => ({
+  focused,
+  shown: main.filter((w) => w.isVisible() && !w.isMinimized()).length,
+  others: all.filter((w) => !main.includes(w) && w.isVisible()).length,
+});
 
 /** Now is a quiet moment, by the windows and the seconds since the last input. */
 export const isQuiet = (w: Windows, idleSeconds: number): boolean =>
-  !w.focused && w.others === 0 && (w.shown === 0 || idleSeconds >= QUIET_IDLE_S);
+  !w.focused && !w.held && w.others === 0 && (w.shown === 0 || idleSeconds >= QUIET_IDLE_S);
 
 /** What the app was showing when it restarted itself into `version`. */
 export interface Restart {
