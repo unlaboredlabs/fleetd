@@ -6,8 +6,8 @@ import type { ClaudeHubApi, ModelProvider } from "../../shared/contracts.ts";
 import { agyModel } from "../../node/runner/antigravity_spec.ts";
 import { fxModel } from "../../node/runner/fx_spec.ts";
 import type { ClaudeAccountStore } from "../claude_accounts/index.ts";
-import { accountFromKey, GOOGLE_WORDS, OPENAI_WORDS, type SetupWords } from "../claude_accounts/setup.ts";
-import { RUNNER_ID } from "../../shared/sandbox.ts";
+import { GOOGLE_WORDS, OPENAI_WORDS, type SetupWords } from "../claude_accounts/setup.ts";
+import { CAP_MODEL_ACCOUNTS, CAP_MODEL_SIGNIN_RENEW } from "../../shared/node_link.ts";
 
 export type Provider = {
   name: ModelProvider;
@@ -22,10 +22,11 @@ export type Provider = {
   signIn: string;
   /** What the person pastes back to finish it, mid-sentence: "the code the page shows". */
   code: string;
-  /** False when a sign-in must stay on the machine it was made on: ChatGPT's renewal token works once, so two machines
-   * holding copies would each break the other's at the next renewal. The person then signs in on each machine their
-   * work runs on, each its own sign-in (model_signin's machineId; the refusal on a machine without one says so). */
-  spreads: boolean;
+  /** What a machine must say it can do to be brought a person's sign-in, and to seal it for another. */
+  spreadsWith: string;
+  /** The sign-in changes as it is used and only the workspace renews it (./renew.ts): ChatGPT's, whose renewal token
+   * works once, so two machines renewing their copies would each break the other's. */
+  renews: boolean;
 };
 
 export const PROVIDERS: readonly Provider[] = [
@@ -37,7 +38,8 @@ export const PROVIDERS: readonly Provider[] = [
     runs: (model) => agyModel(model) !== undefined,
     signIn: "Sign in with Google",
     code: "the code the page shows",
-    spreads: true,
+    spreadsWith: CAP_MODEL_ACCOUNTS,
+    renews: false,
   },
   {
     name: "openai",
@@ -47,7 +49,8 @@ export const PROVIDERS: readonly Provider[] = [
     runs: (model) => fxModel(model) !== undefined,
     signIn: "Sign in with ChatGPT",
     code: "the whole address your browser ends on (it starts http://localhost:1455 and doesn't load)",
-    spreads: false,
+    spreadsWith: CAP_MODEL_SIGNIN_RENEW,
+    renews: true,
   },
 ];
 
@@ -57,13 +60,3 @@ export const providerFor = (name: unknown): Provider | undefined => PROVIDERS.fi
 /** The provider beside Claude that runs `model`; undefined for Claude's models. */
 export const providerOf = (model: string | undefined): Provider | undefined =>
   model === undefined ? undefined : PROVIDERS.find((p) => p.runs(model));
-
-/** How a person makes their refused sign-in again where it ran: for a provider whose sign-ins are made on each machine
- * for itself (OpenAI's), the thread's account (`key`, as thread_accounts keeps it: `openai:p_…`) a person's, on one of
- * the workspace's machines. Undefined otherwise; on fleetd's computers (RUNNER_ID) Sign in again makes it there. */
-export function signInAgainOn(key: string | undefined, machineId: string): string | undefined {
-  const [, name, account] = /^([a-z]+):(.+)$/.exec(key ?? "") ?? [];
-  const words = providerFor(name)?.words.signInAgainOn;
-  if (words === undefined || machineId === RUNNER_ID || accountFromKey(account ?? "")?.kind !== "person") return undefined;
-  return words(machineId);
-}

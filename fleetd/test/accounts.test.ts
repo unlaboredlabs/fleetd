@@ -4,7 +4,10 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { CONNECT_REFUSAL, forTask as claudeForTask, Setup, type Whose, whoseForLead } from "../src/hub/claude_accounts/index.ts";
-import { forLaunch, threadKey } from "../src/hub/model_accounts/index.ts";
+import { spread } from "../src/hub/claude_accounts/spread.ts";
+import { forLaunch, ModelAccountStore, threadKey } from "../src/hub/model_accounts/index.ts";
+import { providerFor } from "../src/hub/model_accounts/providers.ts";
+import { renewSignins } from "../src/hub/model_accounts/renew.ts";
 import { auditLog } from "../src/hub/audit/store.ts";
 import { fakeNodePort, type Link } from "../src/hub/link/node_port.ts";
 import { forTask as opForTask } from "../src/hub/onepassword/index.ts";
@@ -311,38 +314,99 @@ test("OpenAI: its own key and sign-ins route OpenAI profiles alone, apart from G
   ]);
 });
 
-test("OpenAI: each machine gets the person's ChatGPT sign-in by its own sign-in there, and a machine without one says how", async () => {
+test("OpenAI: one ChatGPT sign-in for every machine, renewed by the workspace through one machine a day ahead", async () => {
   const { hub, link, call, bob } = setup();
-  link.caps.add("model_accounts");
+  link.caps.add("model_accounts").add("model_signin_renew");
+  const at = "2026-11-08T10:00:00.000Z";
+  const now = Date.parse(at);
+  for (const m of ["lab", "mac"]) store(hub).machineUpsert({ machineId: m, name: m, nodeVersion: "1", status: "online", lastSeenAt: at, boxPubKey: `box-${m}` } as never);
+  // Each node's copy of Bob's sign-in, as the node keeps it: never trading a newer copy for an older one.
+  const copies = new Map<string, { fp: string; exp: number }>();
+  let made = 0;
   const answer = link.answer;
-  const signedInOn: string[] = [];
   link.answer = (m, c) => {
-    if (c.op !== "model_signin") return answer(m, c);
-    signedInOn.push(m);
-    return c.code === undefined ? { kind: "model_signin", loginUrl: "https://auth.openai.com/oauth/authorize?x" } : { kind: "model_signin", signedIn: "ChatGPT Plus", fingerprint: "ab34" };
+    switch (c.op) {
+      case "model_signin": {
+        if (c.code === undefined) return { kind: "model_signin", loginUrl: "https://auth.openai.com/oauth/authorize?x" };
+        copies.set(m, { fp: `s${++made}`, exp: now + 10 * 86_400_000 });
+        return { kind: "model_signin", signedIn: "ChatGPT Plus", fingerprint: copies.get(m)!.fp };
+      }
+      case "model_signin_reseal":
+        return copies.has(m) ? { kind: "secret_resealed", sealed: JSON.stringify(copies.get(m)) } : { kind: "secret_resealed" };
+      case "model_signin_secret": {
+        const set = c.set as { sealed: string } | undefined;
+        if (!set) return void copies.delete(m), { kind: "model_signin_saved" };
+        const brought = JSON.parse(set.sealed) as { fp: string; exp: number };
+        const held = copies.get(m);
+        if (!held || held.exp <= brought.exp) copies.set(m, brought);
+        return { kind: "model_signin_saved", fingerprint: copies.get(m)!.fp };
+      }
+      case "model_signin_renew": {
+        const held = copies.get(m);
+        if (held && c.renew) copies.set(m, { fp: `${held.fp}'`, exp: now + 10 * 86_400_000 });
+        const out = copies.get(m);
+        return { kind: "model_signin_renewed", ...(out ? { fingerprint: out.fp, expiresAtMs: out.exp, ...(c.renew ? { renewed: true } : {}) } : {}) };
+      }
+      default:
+        return answer(m, c);
+    }
   };
   hub.db.conn.run(`INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (3, 'lab', 'p2', 'open', '{"startedBy":{"personId":"p_bbbbbbbb","name":"Bob"}}')`);
   const gpt = (m: string) => forLaunch(hub.db, "gpt-6-luna", "W3", m, () => "runs");
+  const bobs = { provider: "openai", account: { kind: "person", personId: "p_bbbbbbbb" } } as const;
+  const sealedOn = () => new ModelAccountStore(hub.db, providerFor("openai")!).subscription("p_bbbbbbbb")?.sealedOn.map((x) => `${x.machineId}=${x.fingerprint}`);
+  const renewing = () => link.calls.filter(([, c]) => c.op === "model_signin_renew" && c.renew).map(([m]) => m);
   const callback = "http://localhost:1455/auth/callback?code=c&state=s";
+
+  // One sign-in, brought to the other machine: Bob's work runs on it on either.
   await call(bob, "model_signin", { provider: "openai" });
   await call(bob, "model_signin", { provider: "openai", code: callback });
-  const first = signedInOn[0]!;
-  const other = first === "lab" ? "mac" : "lab";
-  const bobs = { provider: "openai", account: { kind: "person", personId: "p_bbbbbbbb" } } as const;
-  expect(gpt(first)).toEqual(bobs);
-  // The sign-in isn't copied to the other machine: work there is refused with the step that mends it.
-  expect(gpt(other)).toMatchObject({ message: `The ChatGPT sign-in this runs on isn't on ${other}.`, fix: expect.stringContaining(`pick Sign in on ${other}`) });
-  // That step signs in on that machine, and both keep theirs.
-  await call(bob, "model_signin", { provider: "openai", machineId: other });
-  const both = (await call(bob, "model_signin", { provider: "openai", code: callback })) as { me: { subscription: { sealedOn: { machineId: string }[] } } };
-  expect(signedInOn).toEqual([first, first, other, other]);
-  expect(both.me.subscription.sealedOn.map((x) => x.machineId)).toEqual(["lab", "mac"]);
-  expect(gpt(other)).toEqual(bobs);
-  expect(gpt(first)).toEqual(bobs);
-  // A refused sign-in on the second machine is made again there, never on the first one "Sign in again" picks.
-  await call(bob, "model_signin", { provider: "openai", machineId: other });
+  await spread(hub);
+  expect(sealedOn()).toEqual(["lab=s1", "mac=s1"]);
+  expect(gpt("lab")).toEqual(bobs);
+  expect(gpt("mac")).toEqual(bobs);
+
+  // Not due: nothing is renewed.
+  await renewSignins(hub);
+  expect(renewing()).toEqual([]);
+  expect(sealedOn()).toEqual(["lab=s1", "mac=s1"]);
+
+  // Due within the day while mac is away: renewed once, on lab; mac holds it no more, so nothing runs on its spent copy.
+  for (const [m, c] of copies) copies.set(m, { ...c, exp: now + 3_600_000 });
+  link.online.delete("mac");
+  await renewSignins(hub);
+  expect(renewing()).toEqual(["lab"]);
+  expect(sealedOn()).toEqual(["lab=s1'"]);
+  expect(gpt("mac")).toMatchObject({ message: "The ChatGPT sign-in this runs on isn't on mac." });
+  // Back, mac is brought the renewed one rather than renew its own.
+  link.online.add("mac");
+  await spread(hub);
+  expect(copies.get("mac")?.fp).toBe("s1'");
+  expect(sealedOn()).toEqual(["lab=s1'", "mac=s1'"]);
+  expect(renewing()).toEqual(["lab"]);
+
+  // A copy fx renewed by itself on mac is the newest: the next sweep brings it to lab, renewing nothing.
+  copies.set("mac", { fp: "s1''", exp: now + 20 * 86_400_000 });
+  await renewSignins(hub);
+  expect(copies.get("lab")?.fp).toBe("s1''");
+  expect(sealedOn()).toEqual(["lab=s1''", "mac=s1''"]);
+  expect(renewing()).toEqual(["lab"]);
+
+  // A node too old to leave renewals to the workspace is never brought it, and keeps the one it holds.
+  link.can = (m, cap) => link.caps.has(cap) && !(m === "mac" && cap === "model_signin_renew");
+  copies.set("lab", { fp: "s1''", exp: now + 3_600_000 });
+  await renewSignins(hub);
+  expect(sealedOn()).toEqual(["lab=s1'''", "mac=s1''"]);
+  expect(copies.get("mac")?.fp).toBe("s1''");
+  await call(bob, "model_signin", { provider: "openai" });
   await call(bob, "model_signin", { provider: "openai", code: callback });
-  expect(signedInOn.slice(4)).toEqual([other, other]);
+  await spread(hub);
+  // Signing in anew replaces it everywhere it can be.
+  expect(sealedOn()).toEqual(["lab=s2"]);
+  expect(copies.has("mac")).toBe(false);
+  link.can = (_m, cap) => link.caps.has(cap);
+  await spread(hub);
+  expect(sealedOn()).toEqual(["lab=s2", "mac=s2"]);
   await expect(call(bob, "model_signin", { provider: "openai", machineId: "nowhere" })).rejects.toMatchObject({ code: "invalid" });
 });
 

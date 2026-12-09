@@ -17,7 +17,7 @@ import type { NodeFrame } from "../wire.ts";
 import { API_KEY_ENV, applyAccount, applyGeminiKey, applyOpenaiKey, BASE_URL_ENV, EndpointRefused, endpointSilent, envFor, geminiKey, openaiKey, hubModels, opened, putOn, resealAccount, resealTo, tryAccount, tryAccountApi, tryGeminiKey, tryOpenaiKey } from "./accounts.ts";
 import { ghRepoList, repoClone } from "./clone.ts";
 import { landedLog } from "./landed.ts";
-import { applySignin, modelSignin, resealSignin } from "./model_signin.ts";
+import { applySignin, modelSignin, renewSignin, resealSignin } from "./model_signin.ts";
 import { claudeSignin } from "./claude_signin.ts";
 import { applySecrets, MissingSecrets, resolve } from "./mcp.ts";
 import { resealBotSecrets } from "./bot_reseal.ts";
@@ -73,6 +73,7 @@ export const OPS = [
   "claude_signin",
   "model_signin_secret",
   "model_signin_reseal",
+  "model_signin_renew",
   "bot_secrets_reseal",
   "claude_account_test",
   "onepassword_token",
@@ -267,6 +268,14 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     case "model_signin_reseal": {
       const sealed = asInvalid(() => resealSignin(home, call.provider, call.personId, call.to));
       return { kind: "secret_resealed", ...(sealed ? { sealed } : {}) };
+    }
+    case "model_signin_renew": {
+      try {
+        return { kind: "model_signin_renewed", ...(await renewSignin(home, ctx.runnerEnv(), call.provider, call.personId, call.renew === true)) };
+      } catch (error) {
+        if (error instanceof CallRefusal) throw error;
+        throw invalid((error as Error).message);
+      }
     }
     case "bot_secrets_reseal": {
       // Only the workspace asks, over this node's signed link: a session call arrives no other way, and the agents'

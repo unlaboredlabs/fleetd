@@ -3,15 +3,22 @@
 // which the provider's agent runs with as its home (`agy acp --gemini-dir <folder>`, fx's FX_HOME). `model_signin` signs the person
 // in there from the app; `model_signin_reseal` seals the sign-in to another machine and `model_signin_secret` keeps one
 // sealed here (or forgets it), so it spreads as a Claude subscription does. Errors name the person, never show a value.
+//
+// A ChatGPT sign-in is renewed every few days, and each renewal spends its renewal token: two machines renewing their
+// copies would sign each other out. So only the workspace renews it, through one machine at a time, a day before it ends
+// (`model_signin_renew`, hub/model_accounts/renew.ts), and brings the renewed one to the others at once; fx on those
+// takes the file it finds renewed under it rather than renew its own (fx 0.0.18: "refresh skipped
+// reason=saved_login_replaced"). A copy brought here never replaces a newer one of the same account.
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { mkdirPrivate } from "../config.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import * as agy from "../runner/antigravity.ts";
 import * as fx from "../runner/fx.ts";
-import { Logins } from "../runner/login.ts";
+import { lastWords, Logins } from "../runner/login.ts";
 import { fingerprintOf, writeAtomic } from "../secrets/files.ts";
 import type { Env } from "../util.ts";
+import { CATALOG } from "../../shared/ai_models.ts";
 import { opened, resealTo } from "./accounts.ts";
 import { invalid } from "./refusal.ts";
 
@@ -41,13 +48,13 @@ function readSignin(dir: string): string | undefined {
   return text || undefined;
 }
 
-/** What tells one sign-in from another: agy's refresh token, which it keeps across the access tokens it refreshes;
- * ChatGPT's account, as fx changes both its tokens at each renewal. */
+/** What tells one sign-in from another: its refresh token. agy keeps it across the access tokens it refreshes; fx
+ * changes it at each renewal, so a renewed ChatGPT sign-in is a new one the other machines are brought. */
 export function signinFingerprint(text: string | undefined, provider = "google"): string | undefined {
   if (text === undefined) return undefined;
   if (provider === "openai") {
-    const account = fx.accountOf(text);
-    return account === undefined ? undefined : fingerprintOf(account);
+    const refresh = fx.isSignin(text) && fx.accountOf(text) !== undefined ? (JSON.parse(text) as { refresh_token: string }).refresh_token : undefined;
+    return refresh ? fingerprintOf(refresh) : undefined;
   }
   try {
     const refresh = (JSON.parse(text) as { token?: { refresh_token?: unknown } }).token?.refresh_token;
@@ -148,10 +155,65 @@ export function applySignin(home: string, provider: string, personId: string, se
   const text = opened(sealed, shown(personId, provider), boxKey);
   const fingerprint = signinFingerprint(text, provider);
   if (fingerprint === undefined) throw invalid(`${shown(personId, provider)} is not one ${provider === "openai" ? "fx" : "agy"} keeps`);
+  // An older copy of the ChatGPT sign-in held here never replaces the newer: its renewal token may be spent already.
+  const held = provider === "openai" ? readSignin(dir) : undefined;
+  if (held !== undefined && newer(held, text)) return signinFingerprint(held, provider);
   mkdirPrivate(join(signinFile(dir), ".."));
   writeAtomic(signinFile(dir), text);
   return fingerprint;
 }
+
+/** Whether ChatGPT sign-in `a` is the same account's as `b`, renewed later. */
+const newer = (a: string, b: string) => fx.accountOf(a) !== undefined && fx.accountOf(a) === fx.accountOf(b) && (fx.expiresAt(a) ?? 0) > (fx.expiresAt(b) ?? 0);
+
+/** How long `fx models` has to renew a sign-in. */
+const RENEW_WAIT_MS = 60_000;
+
+/**
+ * `model_signin_renew`: the person's ChatGPT sign-in held here, as its fingerprint and when its access ends (epoch
+ * ms); with `renew`, renewed first. fx renews a sign-in only within a minute of its end, so a copy marked ending now
+ * goes in a home of its own, where `fx models` renews it and asks OpenAI nothing else; the renewed one then replaces
+ * the person's, unless the person signed in anew meanwhile. Nothing when this machine holds none.
+ */
+export async function renewSignin(
+  home: string,
+  env: Env,
+  provider: string,
+  personId: string,
+  renew: boolean,
+  /** What fx gets beside its own environment, which leaves out where OpenAI is: a test's stand-in OpenAI. */
+  fxEnv: Env = {},
+): Promise<{ fingerprint?: string; expiresAtMs?: number; renewed?: true }> {
+  if (provider !== "openai") throw invalid(`only a ChatGPT sign-in is renewed by the workspace, not ${provider}'s`);
+  const dir = personDir(home, provider, personId);
+  const text = readSignin(dir);
+  const state = (t: string) => ({ fingerprint: signinFingerprint(t, provider), expiresAtMs: fx.expiresAt(t) });
+  if (text === undefined || signinFingerprint(text, provider) === undefined) return {};
+  if (!renew) return state(text);
+  const scratch = join(home, DIR, provider, `.renew-${personId}`);
+  rmSync(scratch, { recursive: true, force: true });
+  mkdirPrivate(scratch);
+  try {
+    writeAtomic(join(scratch, fx.SIGNIN_FILE), JSON.stringify({ ...(JSON.parse(text) as object), expires_at_ms: Date.now() }));
+    const spawnEnv = { ...fx.spawnEnv(env, { kind: "signin" }, scratch), FX_MODEL: RENEW_MODEL, ...fxEnv };
+    const proc = Bun.spawn([await fx.ensure(), "models"], { env: spawnEnv, cwd: scratch, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: RENEW_WAIT_MS });
+    const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    const renewed = readSignin(scratch);
+    if (renewed === undefined || signinFingerprint(renewed, provider) === undefined || signinFingerprint(renewed, provider) === signinFingerprint(text, provider)) {
+      throw new Error(`fx didn't renew ${shown(personId, provider)}: ${lastWords(`${out}\n${err}`)}`);
+    }
+    if (fx.accountOf(renewed) !== fx.accountOf(text)) throw new Error(`fx renewed ${shown(personId, provider)} as another account`);
+    // A sign-in made anew while this ran stays: it is the person's newest.
+    if (readSignin(dir) !== text) return state(readSignin(dir) ?? renewed);
+    writeAtomic(signinFile(dir), renewed);
+    return { ...state(renewed), renewed: true };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** The model `fx models` is told: it lists nothing without one. */
+const RENEW_MODEL = CATALOG.find((m) => m.company === "openai")!.id;
 
 /** `model_signin_reseal`: the person's sign-in sealed to another machine's box key; none when this machine holds none. */
 export const resealSignin = (home: string, provider: string, personId: string, to: string): string | undefined =>

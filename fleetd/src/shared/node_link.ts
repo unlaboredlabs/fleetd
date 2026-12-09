@@ -120,6 +120,9 @@ export const CAP_GEMINI_KEY_TEST = "gemini_key_test";
 /** `model_signin`, `model_signin_secret`, `model_signin_reseal` and a launch's `modelAccount`: the node keeps each person's
  * own sign-in to a provider beside Claude (Google's, for Antigravity) and runs their agents on it. */
 export const CAP_MODEL_ACCOUNTS = "model_accounts";
+/** The node renews a person's ChatGPT sign-in when the workspace asks (`model_signin_renew`) and never trades a newer
+ * copy for an older one: only such nodes are brought the sign-in, so it can be on every machine. */
+export const CAP_MODEL_SIGNIN_RENEW = "model_signin_renew";
 /** `openai_key`: the node keeps the workspace's OpenAI API key, which its agents on OpenAI run on without a bot's own. */
 export const CAP_OPENAI_KEY = "openai_key";
 /** `openai_key_test`: the node asks the key's endpoint whether the workspace's OpenAI key it holds works (one model list). */

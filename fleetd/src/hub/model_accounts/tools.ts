@@ -150,7 +150,8 @@ function machineFor(hub: Hub, s: ModelAccountStore, personId: string): string {
   const held = s.subscription(personId)?.sealedOn.map((x) => x.machineId) ?? [];
   const machines = store(hub).machinesList().filter((x) => x.agentsMac !== true);
   const ids = [...held, ...machines.map((x) => x.machineId)];
-  const found = ids.find((m) => ready(hub, m));
+  // One that can bring it to the others first (a ChatGPT sign-in goes only to nodes that leave its renewal to the workspace).
+  const found = ids.find((m) => ready(hub, m) && nodeCan(hub, m, s.provider.spreadsWith)) ?? ids.find((m) => ready(hub, m));
   if (found !== undefined) return found;
   const online = machines.find((x) => linked(hub, x.machineId));
   if (online) {
