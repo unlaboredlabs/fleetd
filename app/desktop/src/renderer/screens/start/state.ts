@@ -327,7 +327,7 @@ export function useStart(
     login: loggedOut === undefined ? null : { at: "login", ...signInOf("claude", loggedOut.machineId, loggedOut.name), ...withKey },
     ...withKey,
     ...(tokenState === undefined ? {} : { token: tokenState }),
-    ...(bought ? { signIn: signInOf("claude", RUNNER_ID, COMPUTERS) } : {}),
+    ...(bought ? { signIn: true as const } : {}),
     ...(laterOk ? { laterOk } : {}),
   });
 
@@ -606,13 +606,12 @@ export function useStart(
         }
       : { who: "owner", path: self ? "self" : "cloud", team: hub.label, repo, model, run, start, merges };
 
-  /** The computer a provider's sign-in goes to now: a joined computer's own Claude, Claude on fleetd's computers, or
-   * Google's on the computer agents run on. */
-  const signTarget = (flow: ModelProvider): string | undefined =>
-    flow !== "claude" ? googleTarget : claude.at === "login" ? loggedOut?.machineId : claude.at === "account" && claude.signIn !== undefined ? RUNNER_ID : undefined;
+  /** The computer a provider's sign-in goes to now: a joined computer's own Claude, or Google's on the computer agents
+   * run on. Sign in with Claude on fleetd's computers is Settings › AI's own control (PlanSignIn), not this. */
+  const signTarget = (flow: ModelProvider): string | undefined => (flow !== "claude" ? googleTarget : claude.at === "login" ? loggedOut?.machineId : undefined);
 
-  /** Signed in. Claude on fleetd's computers is the person's own subscription, so it is tested before the step ticks. */
-  const signedIn = async (flow: ModelProvider, machineId: string, plan: string | undefined) => {
+  /** Signed in: Google's or ChatGPT's plan, or a joined computer's own Claude. */
+  const signedIn = (flow: ModelProvider, machineId: string, plan: string | undefined) => {
     if (flow === "google") {
       setGoogleSigned((was) => new Map([...was, [machineId, plan ?? "Google"]]));
       setSigning(null);
@@ -625,20 +624,8 @@ export function useStart(
       refetch(["model_accounts_get"]);
       return;
     }
-    if (machineId !== RUNNER_ID) {
-      setLoggedIn((was) => new Set([...was, machineId]));
-      setSigning(null);
-      return;
-    }
-    setSigning({ flow, machineId, login: "checking" });
-    const failed = await call("claude_account_test", { account: "mine" }, { timeoutMs: 120_000 }).then(
-      (t) => (t.test.ok ? null : (t.test.error ?? "Claude refused the sign-in.")),
-      (e: unknown) => errorText(e),
-    );
-    if (!mounted.current) return;
-    if (failed === null) setSigning(null);
-    else setSigning({ flow, machineId, login: "start", error: failed });
-    refetch(["claude_accounts_get"]);
+    setLoggedIn((was) => new Set([...was, machineId]));
+    setSigning(null);
   };
 
   /** A provider's sign-in: its CLI's login starts on the computer, which answers the page to sign in at. */
@@ -661,7 +648,7 @@ export function useStart(
       ({ url, plan }) => {
         if (!mounted.current) return;
         if (url === undefined) {
-          void signedIn(flow, machineId, plan);
+          signedIn(flow, machineId, plan);
           return;
         }
         setSigning({ flow, machineId, login: "code", url });
@@ -684,7 +671,7 @@ export function useStart(
           ? call("model_signin", { ...OPENAI, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then((out) => out.signedIn ?? "ChatGPT sign-in")
           : call("machine_antigravity_login", { machineId, code: code.trim() }, { timeoutMs: MACHINE_WAIT_MS }).then((out) => out.signedIn ?? "Google");
     asked.then(
-      (plan) => mounted.current && void signedIn(flow, machineId, plan),
+      (plan) => mounted.current && signedIn(flow, machineId, plan),
       // A used or wrong code is spent: the sign-in starts again.
       (e: unknown) => mounted.current && setSigning({ flow, machineId, login: "start", error: errorText(e) }),
     );
