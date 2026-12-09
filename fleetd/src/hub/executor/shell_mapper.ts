@@ -132,6 +132,8 @@ export type TrackedThread = {
   mcpSkipped?: { change: McpStartChange; at: string | undefined };
   /** The steer's run that cut the latest run, if one did. */
   supersededBy?: string;
+  /** Number of tool calls made during the latest run (reported by ACP runners). */
+  toolCalls?: number;
 };
 
 export const knownRun = (t: TrackedThread) => t.runId ?? undefined;
@@ -377,6 +379,7 @@ class Applier {
       ...(session.recreatedFrom !== undefined ? { recreatedFrom: [session.recreatedFrom, session.recreatedAt] as [WorktreeSource, string | undefined] } : {}),
       ...(session.mcpChange !== undefined ? { mcpSkipped: { change: session.mcpChange, at: session.mcpSkippedAt } } : {}),
       ...(session.latestRun?.supersededBy !== undefined ? { supersededBy: session.latestRun.supersededBy } : {}),
+      ...(session.latestRun?.toolCalls !== undefined ? { toolCalls: session.latestRun.toolCalls } : {}),
     };
     this.state.threads.set(id, next);
     if (known && known.summary.projectId !== summary.projectId) this.touch(known.summary.projectId);
@@ -512,6 +515,7 @@ export function transitionEvent(t: Transition, thread: TrackedThread, machineId:
     // Which steer's run took over: the tasks area sends that steer again if it never ran.
     if (s.endCause === "superseded" && thread.supersededBy !== undefined) data.supersededBy = thread.supersededBy;
   }
+  if (t.kind === "completed" && thread.toolCalls !== undefined) data.toolCalls = thread.toolCalls;
   // What the approvals area opens an approval request from.
   if (t.kind === "waiting" && thread.pending) {
     data.permission = { requestId: thread.pending.requestId, toolName: thread.pending.toolName, summary: thread.pending.summary };

@@ -615,6 +615,8 @@ export type RunInfo = {
   supersededBy?: string;
   end?: RunEnd;
   endedBy?: string;
+  /** Number of tool calls made during this run (reported by ACP runners). */
+  toolCalls?: number;
 };
 
 export type SessionStatus = "idle" | "running" | "waiting" | "failed" | "interrupted";

@@ -153,6 +153,7 @@
     "./hub/executor/launch_call": "./fleetd/src/hub/executor/launch_call.ts",
     "./hub/executor/rules": "./fleetd/src/hub/executor/rules.ts",
     "./hub/executor/shell_mapper": "./fleetd/src/hub/executor/shell_mapper.ts",
+    "./hub/tasks/announce": "./fleetd/src/hub/tasks/announce.ts",
     "./hub/executor/thread_view": "./fleetd/src/hub/executor/thread_view.ts",
     "./hub/github_app/app_rules": "./fleetd/src/hub/github_app/app_rules.ts",
     "./hub/github_app/session_rules": "./fleetd/src/hub/github_app/session_rules.ts",
