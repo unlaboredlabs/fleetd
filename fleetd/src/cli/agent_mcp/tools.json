@@ -581,9 +581,16 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Remove one memory entry that no longer holds: entry quotes its words exactly, scope and topic as for remember, reason why. To change an entry, remember with replaces.",
+   "description": "Remove a memory entry no longer true: entry quotes its words exactly, scope and topic as for remember, reason why. To change one, remember with replaces.",
    "inputSchema": {
     "properties": {
+     "effect": {
+      "enum": [
+       "none",
+       "loosens"
+      ],
+      "type": "string"
+     },
      "entry": {
       "description": "Must match one entry of the file.",
       "maxLength": 1000,
@@ -2973,6 +2980,13 @@
    }
   },
   "forget": {
+   "/effect": {
+    "variants": [
+     "none",
+     "loosens"
+    ],
+    "expected": "string or map"
+   },
    "/entry": {
     "expected": "a string"
    },

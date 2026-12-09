@@ -1,5 +1,5 @@
 // memory_get, memory_set, memory_undo and memory_hold_answer: Settings > Memory, the chat's Undo, and an admin's Keep
-// or Don't keep on a bot memory line held for their OK (hold_rules.ts).
+// or Don't keep on a bot memory change held for their OK (hold_rules.ts). A person's own edit or Undo is never held.
 // Writes are a person's (human keys): an agent changes memory only through its lead's `remember` and `forget`. Each
 // person's own memory is theirs alone, admins included, except to delete a removed person's. The caps are an admin's;
 // the shared user.md of before people is read and edited as Your memory only on a hub with no people yet.
@@ -16,10 +16,9 @@ import { store } from "../store/hub_store.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 import { mayChangeBot } from "../api/bot_admin.ts";
 import { nowMs } from "../store/time.ts";
-import { changed, hold } from "./calls.ts";
-import { changeLoosens, holdsForAdmin, namesGate } from "./hold_rules.ts";
+import { changed } from "./calls.ts";
 import { activePeople, isIndexLine, linesOf, Memory, projectTarget, type Target, type You, youTarget, userTarget } from "./index.ts";
-import { anyAdmin, authors, held, isAdmin, personRef, taught } from "./lines.ts";
+import { authors, held, personRef, taught } from "./lines.ts";
 import { registerImportAndRefresh } from "./import.ts";
 import { lineItems, listed, putLineItems } from "./refresh_store.ts";
 import { lastTidied, pageLine, setPageLine } from "./tidy.ts";
@@ -82,25 +81,6 @@ function mayUndo(hub: Hub, caller: Caller, item: RememberedItem): void {
 }
 
 /**
- * An Undo of a bot's line as the change it makes, when it loosens what asks or merges and the caller isn't an owner
- * or admin (hold_rules.ts): undoing a "Forgot" puts its line back, undoing a "Remembered" takes its line out (and puts
- * back the one it replaced). That change is held for an admin as a forget or a remember would be, and nothing is
- * undone yet. Undefined: the Undo goes ahead.
- */
-function heldUndo(hub: Hub, caller: Caller, r: ProjectRef, item: RememberedItem): RememberedItem | undefined {
-  if (item.scope !== "project" || mayChangeBot(hub, caller, r.machineId) || !anyAdmin(hub.db)) return undefined;
-  const added = item.forgotten === true ? item.text : item.replaced;
-  const removed = item.forgotten === true ? undefined : item.text;
-  if (!holdsForAdmin(changeLoosens(added, undefined, removed), false, true)) return undefined;
-  const topic = item.topic === undefined ? {} : { topic: item.topic };
-  if (item.forgotten === true) return { scope: "project", ...topic, text: item.text };
-  if (item.replaced !== undefined) return { scope: "project", ...topic, text: item.replaced, replaced: item.text };
-  return { scope: "project", ...topic, text: item.text, forgotten: true };
-}
-
-const UNDO_HELD = "That Undo loosens what asks or merges, so it waits for an admin's OK; memory stays as it is until then.";
-
-/**
  * Undo on a "Memory refreshed" line: the change at `index`, or every change not yet undone, newest first. Each one
  * undone is marked, even when a later one can't be: that one says why. Undo all of a tidy's line whose person's memory
  * is still as the tidy left it puts it back exactly as the tidy found it.
@@ -139,7 +119,6 @@ function undoRefreshed(
   const memory = Memory.of(hub);
   let failed: unknown;
   let done = 0;
-  let waiting = 0;
   for (const i of picked) {
     const item = items[i] as RememberedItem;
     let allowed = true;
@@ -150,12 +129,6 @@ function undoRefreshed(
     }
     // Undo all leaves another person's memory alone.
     if (item.undone === true || !allowed) continue;
-    const waits = heldUndo(hub, caller, r, item);
-    if (waits) {
-      hold(hub, r, waits, caller.person);
-      waiting += 1;
-      continue;
-    }
     try {
       memory.undo(r, item);
     } catch (error) {
@@ -171,51 +144,20 @@ function undoRefreshed(
     shown(listed(items));
   }
   if (failed !== undefined) throw failed;
-  if (waiting > 0) return { ok: true as const, next: waiting === 1 ? UNDO_HELD : `${waiting} of these Undos loosen what asks or merges, so they wait for an admin's OK.` };
   return { ok: true as const, ...(done === 0 ? { next: "Already undone." } : {}) };
 }
 
-/**
- * A person's edit of a bot's memory file: each line it adds is theirs (lines.ts). From someone who isn't an owner or
- * admin, a line added that loosens what asks or merges is left out and held, and one taken out that names a gate is
- * kept and its removal held (hold_rules.ts): `text` is what to write, `holds` the changes that wait.
- */
-function projectEdit(hub: Hub, caller: Caller, memory: Memory, t: Target, edited: string): { text: string; holds: RememberedItem[] } {
-  const r = t.project as ProjectRef;
+/** A person's edit of a bot's memory file: each line it adds is theirs (lines.ts). */
+function taughtByEdit(hub: Hub, caller: Caller, memory: Memory, t: Target, edited: string): void {
   // Every line but a blank or a topic's is an entry, written with "- " or without.
-  const entryOf = (line: string) => {
+  const entries = (text: string) => linesOf(text).flatMap((line) => {
     const l = line.trimEnd();
-    return l.trim() === "" || isIndexLine(l) ? undefined : l.replace(/^(- )+/, "");
-  };
-  const entries = (text: string) => linesOf(text).flatMap((l) => entryOf(l) ?? []);
+    return l.trim() === "" || isIndexLine(l) ? [] : [l.replace(/^(- )+/, "")];
+  });
   const before = new Set(entries(memory.read(t)));
-  const after = new Set(entries(edited));
-  const person = caller.person?.personId;
-  const holding = !isAdmin(hub.db, person) && anyAdmin(hub.db);
-  const topic = t.topic === undefined ? {} : { topic: t.topic };
-  const holds: RememberedItem[] = [];
-  const out: string[] = [];
-  for (const line of linesOf(edited)) {
-    const entry = entryOf(line);
-    if (entry !== undefined && !before.has(entry)) {
-      if (holding && holdsForAdmin(changeLoosens(entry, undefined, undefined), false, true)) {
-        holds.push({ scope: "project", ...topic, text: entry });
-        continue;
-      }
-      taught(hub.db, r, t.topic, entry, person, nowMs(hub.clock));
-    }
-    out.push(line);
+  for (const entry of entries(edited)) {
+    if (!before.has(entry)) taught(hub.db, t.project as ProjectRef, t.topic, entry, caller.person?.personId, nowMs(hub.clock));
   }
-  if (holding) {
-    for (const entry of before) {
-      if (after.has(entry) || !namesGate(entry)) continue;
-      holds.push({ scope: "project", ...topic, text: entry, forgotten: true });
-      // Kept where an index line would follow it: above the topics, as `remember` puts entries.
-      const i = out.findIndex((l) => isIndexLine(l.trimEnd()));
-      out.splice(i < 0 ? out.length : i, 0, `- ${entry}`);
-    }
-  }
-  return { text: out.length === 0 ? "" : `${out.join("\n")}\n`, holds };
 }
 
 export function register(tools: Registry): void {
@@ -276,16 +218,12 @@ export function register(tools: Registry): void {
     }
     const memory = Memory.of(hub);
     if (project) {
-      const { text, holds } = projectEdit(hub, caller, memory, t, input.text);
-      memory.set(t, text);
+      taughtByEdit(hub, caller, memory, t, input.text);
+      memory.set(t, input.text);
       changed(hub, project, input.topic, caller.name);
-      for (const item of holds) hold(hub, project, item, caller.person);
       const file = memory.file(t);
       const taughtBy = authors(hub.db, project, input.topic, file.text);
-      return {
-        file: taughtBy.length > 0 ? { ...file, authors: taughtBy } : file,
-        ...(holds.length > 0 ? { next: `${holds.length === 1 ? "A change waits" : `${holds.length} changes wait`} for an admin's OK; the rest is saved.` } : {}),
-      };
+      return { file: taughtBy.length > 0 ? { ...file, authors: taughtBy } : file };
     }
     memory.set(t, input.text);
     changed(hub, project, input.topic, caller.name);
@@ -362,11 +300,6 @@ export function register(tools: Registry): void {
     }
     if (item.hold === "dropped") return { ok: true, next: "It was never kept." };
     mayUndo(hub, caller, item);
-    const waits = heldUndo(hub, caller, r, item);
-    if (waits) {
-      hold(hub, r, waits, caller.person);
-      return { ok: true, next: UNDO_HELD };
-    }
     Memory.of(hub).undo(r, item);
     changed(hub, item.scope === "project" ? r : undefined, item.topic, caller.name);
     chat(hub).setRemembered(message, { ...item, undone: true });
