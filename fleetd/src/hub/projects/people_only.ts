@@ -22,7 +22,7 @@ export const PEOPLE_ONLY: Record<PeopleOnly, string> = {
   approval_mode:
     "Only a person loosens a bot's approval mode: in the app, the chat's menu or the bot's settings. When they ask for it stricter, project_setup takes approvals.",
   sites: "Only a person allows a site: they answer the card its first visit shows, or add it in the bot's settings in the app.",
-  agents: `Only a person picks a bot's profiles and models and sets its max agents: ${botSettingsPath(undefined, "Agents")} in the app.`,
+  agents: `Only a person picks a bot's models and sets how many agents it runs at once: ${botSettingsPath(undefined, "AI")} in the app.`,
   card: "Only a person gives a bot a card: the bot's Vault in the app, on their own device.",
   vault: "Only a person adds, changes or removes vault items: the workspace vault in Settings › Vault, a bot's variables in its Vault tab. For a secret you need, call request_secret.",
   get mcp_servers() {

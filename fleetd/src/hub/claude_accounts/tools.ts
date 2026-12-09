@@ -23,8 +23,8 @@ import { accountRemoved, activePeople, administrator, me as person, refOf, RUNS_
 import { signedInAgain } from "../leads/signed_in.ts";
 import { CAP_CLAUDE_ACCOUNTS, checkSeals } from "./setup.ts";
 import { spread } from "./spread.ts";
-import { CAP_CLAUDE_KEY_TRIAL, CAP_CLAUDE_SIGNIN } from "../../shared/node_link.ts";
-import { KEY_REFUSED, KEY_REFUSED_FIX, plainRefusal } from "./refusal.ts";
+import { CAP_CLAUDE_KEY_TRIAL, CAP_CLAUDE_SIGNIN, CAP_CLAUDE_TOKEN_TRIAL } from "../../shared/node_link.ts";
+import { KEY_REFUSED, KEY_REFUSED_FIX, plainRefusal, TOKEN_REFUSED, TOKEN_REFUSED_FIX } from "./refusal.ts";
 
 export { CAP_CLAUDE_ACCOUNTS, checkSeals } from "./setup.ts";
 
@@ -142,6 +142,8 @@ export function register(tools: Registry): void {
     const seals = checkSeals(input.sealed ?? []);
     const s = accounts(hub);
     const account: ClaudeAccount = { kind: "person", personId: p.personId };
+    // A token Claude refuses is never saved: no machine gets it, and the one before it stays.
+    if (seals.length > 0 && (await tokenRefused(hub, account, seals))) throw new ToolError("invalid", TOKEN_REFUSED, TOKEN_REFUSED_FIX);
     const [held, problems] = await relay(hub, account, seals, undefined, s.subscription(p.personId)?.sealedOn ?? []);
     if (held.length === 0) throw noneTook(problems);
     const subscription = { sealedOn: held, connectedAt: isoMs(hub.clock.now()) };
@@ -251,7 +253,7 @@ export async function testAccount(hub: Hub, account: ClaudeAccount, held: Claude
   const [out, override] = await Promise.all([sessionCall(hub, machineId, { op: "claude_account_test", account }), overriding(hub, machineId)]);
   // The machine's own claude settings replace the account there: a Test that worked tried them, not the account.
   const ok = out.ok === true && override === undefined;
-  const said = [typeof out.error === "string" ? plainRefusal(out.error) : undefined, override].filter((x) => x !== undefined).join(" ") || undefined;
+  const said = [typeof out.error === "string" ? plainRefusal(out.error, account.kind) : undefined, override].filter((x) => x !== undefined).join(" ") || undefined;
   const tried: ClaudeTest = { at: isoMs(hub.clock.now()), machineId, ok, ...(!ok && said !== undefined ? { error: said } : {}) };
   // Recorded on the account as it is now; one replaced or removed meanwhile keeps its own.
   if (account.kind === "hub") {
@@ -266,7 +268,7 @@ export async function testAccount(hub: Hub, account: ClaudeAccount, held: Claude
   return tried;
 }
 
-export { KEY_REFUSED, KEY_REFUSED_FIX, plainRefusal } from "./refusal.ts";
+export { KEY_REFUSED, KEY_REFUSED_FIX, plainRefusal, TOKEN_REFUSED, TOKEN_REFUSED_FIX } from "./refusal.ts";
 
 /**
  * Whether the endpoint refuses the key in `seals` (401 or 403), tried once on the first machine that can try a key it
@@ -278,6 +280,22 @@ async function keyRefused(hub: Hub, seals: ClaudeSeal[], endpoint: string | unde
   if (!seal) return false;
   try {
     const out = await sessionCall(hub, seal.machineId, { op: "claude_account_test", account: { kind: "hub" }, trial: { sealed: seal.sealed, ...(endpoint !== undefined ? { endpoint } : {}) } });
+    return out.refused === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether Claude refuses the subscription token in `seals` (401 or 403), tried once on the first machine that can try
+ * a token it doesn't keep. Anything else (no such machine, no answer) is no refusal: the token is saved as before, and
+ * its Test says more.
+ */
+async function tokenRefused(hub: Hub, account: ClaudeAccount, seals: ClaudeSeal[]): Promise<boolean> {
+  const seal = seals.find((x) => readyOk(hub, x.machineId) && nodeCan(hub, x.machineId, CAP_CLAUDE_TOKEN_TRIAL));
+  if (!seal) return false;
+  try {
+    const out = await sessionCall(hub, seal.machineId, { op: "claude_account_test", account, trial: { sealed: seal.sealed } });
     return out.refused === true;
   } catch {
     return false;

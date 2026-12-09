@@ -2,7 +2,7 @@
 // `code` runs. Shared by the messages and the told panel. With the project, its PR mentions and artifact links
 // (`[Title](artifact:<name>)`, another bot's `artifact:<bot>/<name>`) are links that open the PR or the artifact in the panel.
 import { useMemo } from "react";
-import { InlineCode, Markdown, RefMark, RefText, Text, type TextProps } from "../../ui";
+import { InlineCode, Markdown, RefMark, RefText, Text, type MarkdownMention, type TextProps } from "../../ui";
 import { refOf } from "../../../shared/refs";
 import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
 import { artifactLinks } from "../artifacts/model";
@@ -34,11 +34,21 @@ const selectBots = (st: DataState | undefined): Bots => st?.projects;
  * A message in markdown, with its machine tokens set as code and its line breaks kept; parsed once per text. `blocks` (on unless a person wrote
  * it): its fleetd-block fences that reach here didn't show, so they are chips; a person's show as code.
  */
-export function Message({ text, project, blocks = true }: { text: string; project?: ProjectKey | undefined; blocks?: boolean }) {
+export function Message({
+  text,
+  project,
+  blocks = true,
+  mentions,
+}: {
+  text: string;
+  project?: ProjectKey | undefined;
+  blocks?: boolean;
+  mentions?: readonly MarkdownMention[] | undefined;
+}) {
   const { machineId, projectId } = project ?? {};
   const bots = useDataIf(selectBots);
   const md = useMemo(() => source(text, machineId, projectId, bots), [text, machineId, projectId, bots]);
-  return <Markdown source={md} blocks={blocks} breaks />;
+  return <Markdown source={md} blocks={blocks} breaks mentions={mentions} />;
 }
 
 /** One line of words with its `code` runs set as code, its PR links, and fleetd's ids as chips: no block markdown. */

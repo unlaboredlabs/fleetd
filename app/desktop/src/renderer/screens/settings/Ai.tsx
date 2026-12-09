@@ -339,7 +339,16 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
   const runTest = useTest();
   const hubCall = useHubCall();
   const row = useRowState();
+  const [triedTarget, setTriedTarget] = useState<"mine" | "hub_api" | undefined>(undefined);
   const team = useHub().cloud === true;
+  const setClaudeTried = (target: "mine" | "hub_api" | undefined, t: Tried | undefined) => {
+    setTriedTarget(t === undefined ? undefined : target);
+    row.setTried(t);
+  };
+  const testClaude = (target: "mine" | "hub_api") => {
+    setTriedTarget(target);
+    row.test(() => runTest(target));
+  };
   // Unread yet, no control; unreadable, the row says why instead of waiting on nothing.
   if (claude === undefined)
     return (
@@ -356,10 +365,18 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
         notices={claudeError ? <Problem text={`Couldn't read Claude's accounts: ${errorText(claudeError)}`} /> : undefined}
       />
     );
-  const view = claudeView(claude, { admin, members, nowMs, noMachine, usage: usage ?? [] });
   const me = claude.me;
   const sub = me?.subscription;
   const key = claude.hubApi;
+  // Drop a test result once the account it tried is gone, and skip its lastTest in view so a failed test never renders twice.
+  const activeTried =
+    row.tried === undefined
+      ? undefined
+      : (triedTarget === "mine" && sub === undefined) || (triedTarget === "hub_api" && key === undefined)
+        ? undefined
+        : row.tried;
+  const activeTarget = activeTried === undefined ? undefined : triedTarget;
+  const view = claudeView(claude, { admin, members, nowMs, noMachine, usage: usage ?? [], skipTest: activeTarget });
   const ways: Item[] = [
     ...(me !== undefined && sub === undefined
       ? [
@@ -370,7 +387,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
     ...(admin && key === undefined ? [{ label: "Add a workspace key…", onSelect: () => row.setPanel({ kind: "key" }) }] : []),
   ];
   const more: Item[] = [
-    ...(sub === undefined ? [] : [{ label: row.testing ? "Testing…" : "Test your plan", onSelect: () => row.test(() => runTest("mine")) }]),
+    ...(sub === undefined ? [] : [{ label: row.testing ? "Testing…" : "Test your plan", onSelect: () => testClaude("mine") }]),
     ...(sub === undefined
       ? []
       : [
@@ -378,7 +395,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
           { label: "Paste a token…", onSelect: () => row.setPanel({ kind: "token" }) },
         ]),
     ...(admin && key !== undefined
-      ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => row.test(() => runTest("hub_api")) }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
+      ? [{ label: row.testing ? "Testing…" : "Test the key", onSelect: () => testClaude("hub_api") }, { label: "Replace the key…", onSelect: () => row.setPanel({ kind: "key" }) }, ...membersItem(members, setMembers)]
       : []),
   ];
   const removes: Item[] = [
@@ -395,7 +412,10 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
                   ? "Agents started after this run on the workspace's key if you may use it; otherwise you connect again before you start work."
                   : "Every machine deletes the token. Agents started after this run on the workspace's key if you may use it; otherwise you connect again before your next order.",
                 action: "Sign out",
-                onRemove: () => hubCall("claude_subscription_remove", {}),
+                onRemove: () =>
+                  hubCall("claude_subscription_remove", {}).then(() => {
+                    if (triedTarget === "mine") setClaudeTried(undefined, undefined);
+                  }),
               }),
           },
         ]),
@@ -411,7 +431,10 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
                   ? "Leads and automations run on the workspace owner's plan from their next start; members who used the key connect their own plan."
                   : "Every machine deletes it. From their next start, leads and automations run on the workspace owner's plan, or else each machine's own Claude sign-in; members who used the key connect their own plan.",
                 action: "Remove",
-                onRemove: () => hubCall("claude_hub_api_remove", {}),
+                onRemove: () =>
+                  hubCall("claude_hub_api_remove", {}).then(() => {
+                    if (triedTarget === "hub_api") setClaudeTried(undefined, undefined);
+                  }),
               }),
           },
         ]
@@ -422,7 +445,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
     const out = await save({ account: "hub_api", ...(k === "" ? {} : { key: k }), ...(typed === undefined ? {} : { endpoint: typed }), boxes: machines.boxes });
     if (!out.ok) return out.problem;
     row.setPanel(undefined);
-    row.setTried(out.tried ?? undefined);
+    setClaudeTried("hub_api", out.tried ?? undefined);
     return null;
   };
   return (
@@ -440,7 +463,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
       notices={
         <>
           {view.notices}
-          <TestResult tried={row.tried} nowMs={nowMs} />
+          <TestResult tried={activeTried} nowMs={nowMs} />
           <Problem text={problem} />
         </>
       }
@@ -449,11 +472,11 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
         <PlanSignIn
           provider="claude"
           // Signed in: the plan is tested at once, as a pasted token is, so the row says it works or why not.
-          onDone={() => (row.setPanel(undefined), row.test(() => runTest("mine")))}
+          onDone={() => (row.setPanel(undefined), testClaude("mine"))}
           onToken={() => row.setPanel({ kind: "token" })}
         />
       ) : null}
-      {row.panel?.kind === "token" ? <ClaudeTokenForm onDone={(t) => (row.setPanel(undefined), t === undefined ? undefined : row.setTried(t ?? undefined))} /> : null}
+      {row.panel?.kind === "token" ? <ClaudeTokenForm onDone={(t) => (row.setPanel(undefined), t === undefined ? undefined : setClaudeTried("mine", t ?? undefined))} /> : null}
       {row.panel?.kind === "key" ? <KeyForm company="claude" claude saved={key} onSave={saveKey} onCancel={() => row.setPanel(undefined)} /> : null}
       {row.removing === undefined ? null : <ConfirmRemove {...row.removing} onClose={() => row.setRemoving(undefined)} />}
     </CompanyRow>
@@ -463,7 +486,7 @@ function ClaudeRow({ planLater }: { planLater: ((company: Company) => void) | un
 /** Claude's row at rest, from claude_accounts_get: its words, its hover, and what needs someone (a refusal, a pause, a failed test). */
 export function claudeView(
   data: ClaudeAccountsGetOutput,
-  opts: { admin: boolean; members: boolean | undefined; nowMs: number; noMachine: boolean; usage: ReadonlyArray<UsageStatus> },
+  opts: { admin: boolean; members: boolean | undefined; nowMs: number; noMachine: boolean; usage: ReadonlyArray<UsageStatus>; skipTest?: "mine" | "hub_api" | undefined },
 ): { words: string | undefined; hint: string; notices: ReactNode } {
   const me = data.me;
   const sub = me?.subscription;
@@ -496,7 +519,7 @@ export function claudeView(
           <HubText>{`${leadsRefused.message} ${leadsRefused.fix}`}</HubText>
         </Notice>
       )}
-      {[failed(sub?.lastTest), opts.admin ? failed(key?.lastTest) : null].map((line, i) =>
+      {[opts.skipTest === "mine" ? null : failed(sub?.lastTest), opts.admin && opts.skipTest !== "hub_api" ? failed(key?.lastTest) : null].map((line, i) =>
         line === null ? null : (
           <Notice key={i} tone="danger">
             <HubText>{line}</HubText>

@@ -8,7 +8,7 @@
 // says whom it went to.
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
 import { lazy, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { AttachmentRef, ChatAnswers, ChatClosed } from "../../../shared/contracts";
+import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";
 import { useToolQuery } from "../../src/data/react";
@@ -25,7 +25,9 @@ import {
   Text,
   Tooltip,
   Truncate,
+  type MarkdownMention,
 } from "../../ui";
+import { toHash } from "../shell/routes";
 import { useBubbleActions } from "./actions";
 import { fmtBytes, imageFit, pngDensity } from "./attachments";
 import { FileCard } from "./blocks/FileCard";
@@ -35,7 +37,7 @@ import { Block } from "./blocks/Block";
 import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
 import { MessageReceipt, ReceiptMarkView } from "./Composer";
 import { shortClock } from "./format";
-import { authorLabel, ENTER_MS, isMineRow, viaOf, type Arrival, type Row } from "./model";
+import { authorLabel, ENTER_MS, isBotRelay, isMineRow, viaOf, type Arrival, type Row } from "./model";
 import { Picture } from "./picture";
 import { plainText } from "./plain";
 import { useLooked } from "./looked";
@@ -49,9 +51,13 @@ import s from "./view.module.css";
 // A turn's stamp and its list, loaded with the first reply that has one: the chat's first load stays as it was.
 const TurnStamp = lazy(() => import("./TurnList"));
 
-// The picture viewer comes after the first chat, once the app is idle.
+// The picture viewer, bot-relay row and bot-mention target line come after the first chat, once the app is idle.
 const ImageViewerView = preloadable(() => import("./ImageViewer").then((m) => m.ImageViewer));
+const BotRelayView = preloadable(() => import("./BotRelay").then((m) => m.BotRelay));
+const MentionLineView = preloadable(() => import("./MentionLine").then((m) => m.MentionLine));
 preloadWhenIdle(ImageViewerView);
+preloadWhenIdle(BotRelayView);
+preloadWhenIdle(MentionLineView);
 
 /**
  * An attachment as a chip. A file name is a machine token (pasted-1.txt, receipt-dates.png): the code voice, cut to
@@ -157,6 +163,10 @@ function BubbleLine(props: {
   opening: boolean;
   /** Yours: drawn as your side of the chat. */
   mine: boolean;
+  /** Another person's message that `@mentioned` you: subtly marked on the bubble. */
+  mentioned?: boolean | undefined;
+  /** Structured mentions to render as inline chips inside the bubble prose. */
+  mentions?: readonly MarkdownMention[] | undefined;
   /** Your message's last bubble: its receipt mark goes beside it; true when it's your latest message. */
   receipt?: boolean | undefined;
   /** The last bubble of the reply a turn ended with: how long the turn took, a quiet stamp beside it. */
@@ -220,6 +230,7 @@ function BubbleLine(props: {
           className={cx(
             !block && !bare && s.bubble,
             !block && !bare && (mine ? s.mineBubble : s.theirs),
+            !block && !bare && !mine && props.mentioned === true && s.mentioned,
             first && s.first,
             last && s.last,
             wide && s.wide,
@@ -229,8 +240,9 @@ function BubbleLine(props: {
           )}
           data-bubble={block ? bubble.block.kind : "text"}
           data-part={bubble.key}
+          data-mentioned={!block && !bare && !mine && props.mentioned === true ? "" : undefined}
         >
-          {block ? <Block block={bubble.block} answer={props.answer} /> : jumbo ? bubble.text.trim() : <Message text={bubble.text} project={actions?.project} blocks={blocks} />}
+          {block ? <Block block={bubble.block} answer={props.answer} /> : jumbo ? bubble.text.trim() : <Message text={bubble.text} project={actions?.project} blocks={blocks} mentions={props.mentions} />}
           {/* The reports its words link, each as its card: publishing one posts nothing in the chat by itself. */}
           {!block && !jumbo && !mine && actions !== undefined ? <LinkedReports project={actions.project} text={bubble.text} /> : null}
         </div>
@@ -297,9 +309,10 @@ function AnswersQuote({ answers, after, enter }: { answers: ChatAnswers; after: 
   );
 }
 
-export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, { kind: "message" }>; mineLatest: boolean; enter?: Arrival | undefined }) {
+export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: { row: Extract<Row, { kind: "message" }>; project?: ProjectRef | undefined; mineLatest: boolean; afterRelay?: boolean | undefined; enter?: Arrival | undefined }) {
   const i = r.item;
   const actions = useBubbleActions();
+  const projectRef = project ?? actions?.project;
   const mine = isMineRow(r);
   const lead = i.author === "lead" && !r.history;
   const body = r.reply?.body;
@@ -315,9 +328,76 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
   // The chat's pictures, where the chat gives them, so the viewer steps on past this message's: read only while open.
   const chatPictures = useContext(ChatShotsContext);
   const via = viaOf(i);
-  // Another bot's lead, an agent or an integration, writing in the chat as it is now (not a past order's lines).
-  const outside = i.author === "agent" && !r.history;
+  const me = actions?.me;
+  const markdownMentions = useMemo((): readonly MarkdownMention[] | undefined => {
+    const list = i.mentions;
+    if (list === undefined || list.length === 0) return undefined;
+    return list.map((m): MarkdownMention =>
+      m.kind === "bot"
+        ? {
+            kind: "bot",
+            name: m.title,
+            href: toHash({ id: "project", project: { machineId: m.machineId, projectId: m.projectId }, message: null }),
+          }
+        : { kind: "person", name: m.name, self: me !== undefined && m.personId === me },
+    );
+  }, [i.mentions, me]);
+  const botMentions = useMemo(
+    () => (i.message?.mentionFrom !== undefined ? [] : (i.mentions ?? []).filter((m): m is Extract<ChatMention, { kind: "bot" }> => m.kind === "bot")),
+    [i.mentions, i.message?.mentionFrom],
+  );
+  const humanOrigin = i.author === "human" && !r.history ? i.message?.mentionFrom : undefined;
+  // A text between two bots' leads renders as its own compact hairline row, never a speech bubble.
+  const relay = isBotRelay(i, r.history);
+  // Another bot's mirrored `@mention` reply, an agent or an integration writing in (not past order lines or a bot relay).
+  const outside = i.author === "agent" && !r.history && !relay;
   const [viewing, setViewing] = useState<string | undefined>(undefined);
+  if (relay && projectRef !== undefined) {
+    const fullText = bubbles
+      .filter((b) => b.kind === "text")
+      .map((b) => b.text)
+      .join("\n\n");
+    return (
+      <ImageViewerContext.Provider value={shots.length > 0 ? setViewing : undefined}>
+        <div
+          ref={box}
+          className={cx(s.message, afterRelay === true ? s.messageRelay : s.messageRelayHead)}
+          data-entry="message"
+          data-author={i.author}
+          data-glide="row"
+        >
+          <Suspense fallback={null}>
+            <BotRelayView row={r} project={projectRef} enter={quote} copyText={fullText}>
+              {bubbles.map((b) => (
+                <div key={b.key} className={s.relayPart}>
+                  {b.kind === "block" ? (
+                    <Block block={b.block} answer={r.answered?.[b.key]} />
+                  ) : (
+                    <>
+                      <Message text={b.text} project={projectRef} blocks />
+                      <LinkedReports project={projectRef} text={b.text} />
+                    </>
+                  )}
+                </div>
+              ))}
+              {files ? (
+                <div className={s.attachments}>
+                  {i.attachments.map((a) => (
+                    <Attachment key={a.attachmentId} project={projectRef} file={a} />
+                  ))}
+                </div>
+              ) : null}
+            </BotRelayView>
+          </Suspense>
+          {viewing !== undefined ? (
+            <Suspense fallback={null}>
+              <ImageViewerView project={projectRef} shots={viewerShots(chatPictures?.(), shots, viewing)} at={viewing} onAt={setViewing} />
+            </Suspense>
+          ) : null}
+        </div>
+      </ImageViewerContext.Provider>
+    );
+  }
   return (
     <ImageViewerContext.Provider value={shots.length > 0 ? setViewing : undefined}>
       <div
@@ -365,6 +445,8 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
                 step={n}
                 opening={n === 0}
                 mine={mine}
+                mentioned={r.mentionedMe}
+                mentions={markdownMentions}
                 receipt={mine && n === bubbles.length - 1 ? mineLatest : undefined}
                 worked={n === bubbles.length - 1 ? r.worked : undefined}
                 closed={n === bubbles.length - 1 ? i.message?.closed : undefined}
@@ -378,6 +460,12 @@ export function MessageView({ row: r, mineLatest, enter }: { row: Extract<Row, {
               <Attachment key={a.attachmentId} project={actions.project} file={a} />
             ))}
           </div>
+        ) : null}
+        {botMentions.length > 0 || humanOrigin !== undefined ? (
+          <Suspense fallback={null}>
+            {botMentions.length > 0 ? <MentionLineView label="Sent to" bots={botMentions} enter={tail} /> : null}
+            {humanOrigin !== undefined ? <MentionLineView label="From" bots={[humanOrigin]} enter={tail} origin /> : null}
+          </Suspense>
         ) : null}
         {via !== undefined ? (
           <div className={cx(s.via, tail.className)} style={tail.style} data-via={i.message?.client}>

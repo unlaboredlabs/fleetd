@@ -44,6 +44,7 @@ export const fixtures = [
   "live-3",
   // F4: the chat composer's sends (fixtures/composer).
   "composer-sends",
+  "composer-mentions",
   // The lead's setup changes, each a line with Open and Undo (fixtures/lead).
   "lead-setup",
   // A project being cloned (fixtures/projects).
@@ -213,6 +214,25 @@ export const screens: readonly Screen[] = [
       await expect(page.locator('[data-attached="checkout-error.png"]:not([data-uploading])')).toBeVisible();
       // The receipts at rest: off the bubbles, whose hover strip would show beside them.
       await page.mouse.move(0, 0);
+    },
+  },
+  {
+    id: "chat.composer",
+    route: CHAT,
+    fixtures: ["composer-mentions"],
+    variant: "mentions",
+    open: async (page) => {
+      await page.locator('[data-screen="chat"]').waitFor({ timeout: 30_000 });
+      await expect(page.locator("[data-mentioned]")).toHaveCount(1);
+      await expect(page.locator("[data-sent-to]")).toHaveCount(1);
+      const box = page.getByRole("textbox", { name: "Message the lead" });
+      await box.click();
+      await box.pressSequentially("Ping @ch");
+      await expect(page.locator("[data-mention-picker]")).toBeVisible();
+      await box.press("Enter");
+      await expect(page.locator('[data-composer-mention="bot"]')).toHaveText("@checkout");
+      await box.pressSequentially("and @");
+      await expect(page.locator("[data-mention-picker]")).toBeVisible();
     },
   },
   {

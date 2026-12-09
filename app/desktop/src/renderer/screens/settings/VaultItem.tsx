@@ -19,6 +19,7 @@ import {
   auditLine,
   fieldsOf,
   isSecretEnv,
+  kindOf,
   orderTag,
   presentFields,
   REVEAL_MS,
@@ -103,7 +104,7 @@ export function VaultItemPanel({
   const show = () => {
     setBusy(true);
     setProblem(null);
-    void window.fleetd.vault.reveal(hub, { itemId: item.itemId, label: title, fields: sealedFields(item.kind) }).then((out) => {
+    void window.fleetd.vault.reveal(hub, { itemId: item.itemId, label: title, fields: sealedFields(kindOf(item)) }).then((out) => {
       setBusy(false);
       if (!out.ok) {
         if (out.error.code !== "cancelled") setProblem(`Couldn't show it: ${vaultErrorWords(out.error) ?? out.error.message}`);
@@ -186,7 +187,7 @@ export function VaultItemPanel({
           <GroupNote tone="danger">{problem}</GroupNote>
         </div>
       )}
-      {item.kind === "login" || item.kind === "address" ? <SitesRow item={item} /> : null}
+      {kindOf(item) === "login" || item.kind === "address" ? <SitesRow item={item} /> : null}
       {from !== undefined ? (
         <SettingsRow title="Used by" line={[`${from} shares it with this bot.`, notUsed, `Change it in ${from}'s Vault.`].filter(Boolean).join(" ")} />
       ) : shareable(item) ? (
@@ -225,7 +226,7 @@ export function VaultItemPanel({
         <GroupNote>{item.kind === "env" ? "Changing it needs permission to run the bot." : "Only its creator or an admin can change or delete it."}</GroupNote>
       ) : null}
 
-      {editing ? <VaultEditor kind={item.kind} item={item} onClose={() => setEditing(false)} onSaved={() => setEditing(false)} /> : null}
+      {editing ? <VaultEditor kind={kindOf(item)} item={item} onClose={() => setEditing(false)} onSaved={() => setEditing(false)} /> : null}
       {deleting ? <DeleteDialog item={item} onClose={() => setDeleting(false)} onDeleted={onGone} /> : null}
       {allActivity ? <ActivityDialog item={item} onClose={() => setAllActivity(false)} /> : null}
     </SettingsSection>

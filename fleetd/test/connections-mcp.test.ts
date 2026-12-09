@@ -1,12 +1,14 @@
 // Connections' custom MCP servers on the hub (W807): which bots a team server reaches, headers from vault items
-// (sealed to the machines by the hub, again when the item changes, taken back when it goes), a sign-in found when a
+// (sealed to the machines by the hub, again when the item changes, taken back when it goes), a pasted value kept in
+// the team vault as a token and never handed back, a sign-in found when a
 // URL is saved, and a Test that says it reached a tailnet server through Tailscale. A fake node and a stand-in OAuth
 // service on 127.0.0.1; nothing leaves this machine.
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { NodePort } from "../src/hub/link/node_port.ts";
 import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { syncAllVault } from "../src/hub/mcp_servers/vault_sync.ts";
-import { vaultProblem, vaultValue } from "../src/hub/mcp_servers/vault_values.ts";
+import { pastedLabel, vaultProblem, vaultValue } from "../src/hub/mcp_servers/vault_values.ts";
+import { vault } from "../src/hub/vault/index.ts";
 import type { McpServer, McpTestResult } from "../src/shared/contracts.ts";
 import { M, OTHER, PROJECT, type VaultHub, vaultHub } from "./vault-kit.ts";
 
@@ -126,6 +128,69 @@ test("a team server takes only team logins; a bot's own server its own variables
   expect(vaultValue("login", { password: "p" }, undefined, "Bearer ")).toBe("Bearer p");
   expect(vaultValue("env", { value: "v" })).toBe("v");
   expect(vaultValue("login", { username: "only" })).toBeUndefined();
+});
+
+test("a pasted header is kept in the team vault as a token, sealed to the machine, replaced in place, and never handed back", async () => {
+  const logged: unknown[][] = [];
+  const spies = (["log", "info", "warn", "error", "debug"] as const).map((m) => spyOn(console, m).mockImplementation((...a: unknown[]) => void logged.push(a)));
+  try {
+    const out = await set({
+      scope: team,
+      name: "crm",
+      transport: { type: "http", url: "http://127.0.0.1:9/mcp" },
+      headers: [
+        { kind: "paste", name: "Authorization", sealed: k.sealToHub({ value: " planted-paste-1\n" }), prefix: "Bearer " },
+        { kind: "plain", name: "X-Org", value: "acme" },
+      ],
+    });
+    // The machine got it with its prefix, and the server holds it as a vault value, as if the item had been picked.
+    expect(held.get("crm/header/Authorization")).toBe("Bearer planted-paste-1");
+    const [header] = out.server.headers!;
+    expect(header).toMatchObject({ kind: "vault", name: "Authorization", prefix: "Bearer ", label: "crm Authorization" });
+    const item = vault(k.hub).store.get(header!.itemId!)!;
+    expect(item).toMatchObject({ kind: "login", scope: "hub", label: "crm Authorization" });
+    expect(item.meta).toMatchObject({ sites: [], fields: ["password"] });
+    expect(vault(k.hub).store.open(item)).toEqual({ password: "planted-paste-1" });
+
+    // Pasted again (Replace): the same token takes the new value, and the machine gets it.
+    const again = await set({
+      scope: team,
+      name: "crm",
+      transport: { type: "http", url: "http://127.0.0.1:9/mcp" },
+      headers: [{ kind: "paste", name: "Authorization", sealed: k.sealToHub({ value: "planted-paste-2" }), prefix: "Bearer " }],
+    });
+    expect(again.server.headers![0]!.itemId).toBe(header!.itemId);
+    expect(vault(k.hub).store.open(vault(k.hub).store.get(header!.itemId!)!)).toEqual({ password: "planted-paste-2" });
+    expect(held.get("crm/header/Authorization")).toBe("Bearer planted-paste-2");
+
+    // No answer, row, list, audit row or log line holds either value.
+    const answers = [
+      out,
+      again,
+      await k.call(k.ownerDevice, "mcp_servers_get", {}),
+      await k.call(k.ownerDevice, "vault_list", {}),
+      await k.call(k.ownerDevice, "vault_get", { itemId: header!.itemId }),
+      k.hub.db.all("SELECT data FROM mcp_servers"),
+      k.hub.db.all("SELECT * FROM vault_audit"),
+      logged,
+    ];
+    for (const a of answers) expect(JSON.stringify(a)).not.toContain("planted-paste");
+  } finally {
+    for (const s of spies) s.mockRestore();
+  }
+});
+
+test("a pasted value is checked before it is kept, and named after its server and header", async () => {
+  const paste = (value: string, sealed = k.sealToHub({ value })) =>
+    set({ scope: team, name: "crm", transport: { type: "http", url: "http://127.0.0.1:9/mcp" }, headers: [{ kind: "paste", name: "Authorization", sealed }] });
+  await expect(paste("  ")).rejects.toMatchObject({ message: "Authorization: paste its value." });
+  await expect(paste("two\nlines")).rejects.toMatchObject({ message: "Authorization's value is one line." });
+  await expect(paste("x".repeat(9000))).rejects.toMatchObject({ message: "Authorization's value is at most 8 KiB." });
+  await expect(paste("x", k.sealToHub({ token: "x" }))).rejects.toMatchObject({ message: 'Authorization: the sealed value is { "value": "<token>" }.' });
+  // Refused before anything was kept.
+  expect(vault(k.hub).store.select("kind = 'login'", [])).toEqual([]);
+  expect(pastedLabel({ kind: "project", ...PROJECT }, "crm", "X-Api-Key")).toBe(`crm X-Api-Key (${PROJECT.projectId})`);
+  expect(pastedLabel(team, "a".repeat(64), "B".repeat(128))).toHaveLength(120);
 });
 
 /** A stand-in service that asks for a sign-in as MCP's authorization spec has it. */

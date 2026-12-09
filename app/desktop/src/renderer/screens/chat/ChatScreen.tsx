@@ -172,6 +172,22 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const recall = useMemo(() => items?.findLast((i) => isMine(i, me) && i.text.trim() !== "")?.text, [items, me]);
   // Once you send, the chat follows the newest message instead.
   const target = shown?.id ?? (sent === 0 ? message : undefined);
+  // A notification or cross-bot link pointing at a message older than the latest page: jump straight to its window.
+  const jumpedTo = useRef<string | undefined>(undefined);
+  const missingMessage =
+    message !== undefined &&
+    sent === 0 &&
+    view !== undefined &&
+    !view.held &&
+    view.hasOlder &&
+    !view.items.some((i) => i.id === message)
+      ? message
+      : undefined;
+  useEffect(() => {
+    if (missingMessage === undefined || jumpedTo.current === missingMessage) return;
+    jumpedTo.current = missingMessage;
+    void layerOf.chat.jump(key, missingMessage);
+  }, [missingMessage, layerOf, key]);
   const newAt = sent === 0 ? rows?.findIndex((r) => r.kind === "new") : undefined;
   const openAt = rows === undefined ? undefined : target !== undefined ? rowIndexOf(rows, target) : newAt === -1 ? undefined : newAt;
   // A chat known to hold nothing (a bot just made: its state says no message yet) is empty before its first read too,
@@ -355,6 +371,7 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
   const actions = useMemo(
     (): BubbleActions => ({
       project,
+      me,
       send: (text) => {
         onSent();
         void layer.chat.send(key, { text });
@@ -366,7 +383,7 @@ export function ChatScreen({ project, message }: { project: ProjectRef; message?
       seen,
       pins: pinActions,
     }),
-    [project, onSent, layer, key, mark, lookAt, seen, pinActions],
+    [project, me, onSent, layer, key, mark, lookAt, seen, pinActions],
   );
 
   const panel = usePanelHandle();

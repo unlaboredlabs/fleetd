@@ -12,7 +12,7 @@ import { projectKey } from "../../src/data/store";
 import type { ChatItem } from "../../src/data/chat";
 
 import { shortClock } from "./format";
-import { isMineRow, latestLabel, newestKey, rowItems, type Arrival, type Row, type TopState } from "./model";
+import { isBotRelay, isMineRow, latestLabel, newestKey, rowItems, type Arrival, type Row, type TopState } from "./model";
 import { replied as answeredIn } from "../../../shared/wake";
 import { useWakeHold } from "../../../shared/wakeHold";
 import { useChatWake } from "./wake";
@@ -172,6 +172,8 @@ const RowView = memo(function RowView(props: {
   project: ProjectRef;
   /** This is the person's newest message: its receipt shows even once sent. */
   mineLatest: boolean;
+  /** The row right before this one was also a bot-to-bot relay, so consecutive relays stack tightly. */
+  afterRelay?: boolean | undefined;
   /** It came in while the chat was open: it enters. */
   enter: Arrival | undefined;
   onLoadOlder: () => void;
@@ -249,7 +251,7 @@ const RowView = memo(function RowView(props: {
     case "inline":
       return <Inline item={r.item} enter={props.enter} />;
     case "message":
-      return <MessageView row={r} mineLatest={props.mineLatest} enter={props.enter} />;
+      return <MessageView row={r} project={project} mineLatest={props.mineLatest} afterRelay={props.afterRelay} enter={props.enter} />;
     case "fold":
       return <FoldLine row={r} project={project} render={(m) => (m.kind === "inline" ? <Inline item={m.item} enter={undefined} /> : null)} />;
     case "wake":
@@ -522,16 +524,21 @@ export function ChatList(props: {
           tabIndex={0}
           onKeyDown={(e) => chatKeys?.onChatKey(e)}
           onFocus={(e) => chatKeys?.onChatFocus(e)}
-          renderItem={(r) => (
-            <RowView
-              row={r}
-              project={props.project}
-              mineLatest={r.key === mineLatest}
-              enter={entering?.get(r.key)}
-              onLoadOlder={props.onLoadOlder}
-              onLoadNewer={inWindow?.onLoadNewer ?? noop}
-            />
-          )}
+          renderItem={(r, index) => {
+            const prev = index > 0 ? shown[index - 1] : undefined;
+            const afterRelay = prev?.kind === "message" && isBotRelay(prev.item, prev.history);
+            return (
+              <RowView
+                row={r}
+                project={props.project}
+                mineLatest={r.key === mineLatest}
+                afterRelay={afterRelay}
+                enter={entering?.get(r.key)}
+                onLoadOlder={props.onLoadOlder}
+                onLoadNewer={inWindow?.onLoadNewer ?? noop}
+              />
+            );
+          }}
         />
       </ChatShotsContext.Provider>
       {latest === undefined ? null : latestSlot ? (

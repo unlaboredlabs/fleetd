@@ -1,15 +1,17 @@
-// Settings → Projects › Automations: one project's daily check-in switch (CheckIn.tsx) and watchers (Watching.tsx) at the top, then its automations (the project picked in the sidebar), each a prompt the project's lead runs on a schedule, from a
+// Settings → Projects › Automations: one project's watchers (Watching.tsx) at the top, then its automations (the project picked in the sidebar), each a prompt the project's lead runs on a schedule, from a
 // webhook or on Run now. Each run opens an order the lead starts on its own; reviews, the merge train and approvals
 // still apply. A person makes, edits, pauses, runs and deletes them here and reads their runs, each linked to its
 // order. A webhook URL holds its secret, so the hub returns it only when it is made or rotated: shown once, here.
 // The nightly memory refresh isn't one of them: it is on the project's Instructions & memory, beside the memory it tidies.
+// New automation (+) offers the Daily check-in as a preset beside one of your own (CheckIn.tsx): added, it is the first
+// row of Automations.
 import { useEffect, useState } from "react";
 import type { Automation, ProjectRef } from "../../../shared/contracts";
 import { Button, Dialog, Field, Input, Segmented, Switch, Text, Textarea, copyText, type TextTone } from "../../ui";
 import { useToolQuery } from "../../src/data/react";
 import { parseScope, projectRefOf, type Scope } from "../settings/editor";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
-import { AddButton, GroupNote, PageHead, RowMenu, scopeName, SettingsRow, SettingsSection, useProjects } from "../settings/parts";
+import { AddMenu, GroupNote, PageHead, RowMenu, scopeName, SettingsRow, SettingsSection, useProjects } from "../settings/parts";
 import { BOT_ADMIN_ONLY, useBotLocked } from "../settings/botAdmin";
 import { replaceRoute, type SettingsRoute } from "../settings/route";
 import settings from "../settings/settings.module.css";
@@ -35,7 +37,7 @@ import {
 import s from "./automations.module.css";
 import { Runs } from "./Runs";
 import { isCheckIn, isWatcher } from "./watchModel";
-import { CheckIn } from "./CheckIn";
+import { CheckInRow, useAddCheckIn } from "./CheckIn";
 import { Watching } from "./Watching";
 
 const READS = ["automation_list", "automation_runs"] as const;
@@ -51,6 +53,7 @@ export function Automations({ route }: { route: SettingsRoute }) {
   const [url, setUrl] = useState<{ name: string; url: string } | null>(null);
   // A member sees them and runs one now; only an admin makes, changes, pauses or deletes one.
   const locked = useBotLocked();
+  const checkIn = useAddCheckIn(ref);
 
   useEffect(() => {
     replaceRoute({ tab: "automations", for: route.for });
@@ -71,18 +74,30 @@ export function Automations({ route }: { route: SettingsRoute }) {
 
   const all = list.data?.automations ?? [];
   const automations = all.filter((a) => a.watch === undefined);
+  const daily = all.find(isCheckIn);
   const name = project ? scopeName(project, projects) : null;
   return (
     <div className={settings.scroll} data-screen="settings.automations">
       <div className={settings.column}>
         <PageHead title="Automations" />
         {url ? <WebhookUrl {...url} onDone={() => setUrl(null)} /> : null}
-        {ref && list.data ? <CheckIn projectRef={ref} checkIn={all.find(isCheckIn)} /> : null}
         {ref && list.data ? <Watching projectRef={ref} watchers={all.filter(isWatcher)} watchable={list.data.watchable} /> : null}
         <SettingsSection
           title={ref && list.data ? "Automations" : undefined}
           intro={locked && ref ? BOT_ADMIN_ONLY : undefined}
-          aside={(ref && editing === "new") || locked ? undefined : <AddButton label="New automation" disabled={!ref} onClick={() => setEditing("new")} />}
+          aside={
+            (ref && editing === "new") || locked ? undefined : (
+              <AddMenu
+                label="New automation"
+                disabled={!ref}
+                items={[
+                  // Offered until the bot has one: a bot checks in once a day at most.
+                  ...(daily !== undefined || list.data === undefined ? [] : [{ label: "Daily check-in", onSelect: checkIn.add }]),
+                  { label: "Your own…", onSelect: () => setEditing("new") },
+                ]}
+              />
+            )
+          }
         >
           {list.isLoadingError ? (
             <SettingsRow
@@ -92,7 +107,9 @@ export function Automations({ route }: { route: SettingsRoute }) {
             />
           ) : null}
           {ref && editing === "new" ? <Editor projectRef={ref} onClose={() => setEditing(null)} onUrl={(u) => setUrl(u)} /> : null}
-          {list.data && automations.length === 0 && editing !== "new" ? <GroupNote>{name ? `${name} has no automations yet.` : "Pick a bot."}</GroupNote> : null}
+          {daily ? <CheckInRow checkIn={daily} locked={locked} /> : null}
+          {checkIn.problem === null ? null : <GroupNote tone="danger">{checkIn.problem}</GroupNote>}
+          {list.data && automations.length === 0 && !daily && editing !== "new" ? <GroupNote>{name ? `${name} has no automations yet.` : "Pick a bot."}</GroupNote> : null}
           {list.data === undefined && !list.isLoadingError && ref ? <GroupNote>Loading automations…</GroupNote> : null}
           {automations.length === 0 ? null : (
             <ul className={s.list} aria-label="Automations">

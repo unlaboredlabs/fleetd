@@ -235,6 +235,8 @@ export class Chat {
       }
       if (n.person !== undefined) message.person = n.person;
       if (n.lead !== undefined) message.lead = n.lead;
+      if (n.mentions !== undefined && n.mentions.length > 0) message.mentions = n.mentions;
+      if (n.mentionFrom !== undefined) message.mentionFrom = n.mentionFrom;
       if (n.for !== undefined) message.for = n.for;
       if (n.client !== undefined) message.client = n.client;
       if (n.replyTo !== undefined) message.replyTo = n.replyTo;
@@ -301,6 +303,7 @@ export class Chat {
     if (created) {
       this.landed(n.source, n.nudge, message);
       this.announce(message);
+      this.mirrorMentionReply(message);
     }
     return { message, created };
   }
@@ -597,7 +600,78 @@ export class Chat {
       out = message;
     }
     this.announce(out);
+    this.mirrorMentionReply(out);
     return out;
+  }
+
+  private projectExists(r: ProjectRef): boolean {
+    return (
+      this.db.conn
+        .query("SELECT 1 FROM projects WHERE machine_id = ?1 AND project_id = ?2")
+        .get(r.machineId, r.projectId) !== null
+    );
+  }
+
+  /**
+   * When a bot's lead lands a final reply after one or more cross-bot `@mention` human messages (since its previous
+   * final reply), mirror that reply back into each origin bot's chat as a quiet agent line with `mentionFrom`.
+   */
+  private mirrorMentionReply(reply: ChatMessage): void {
+    if (reply.author !== "lead" || reply.state !== "final" || reply.history !== undefined || reply.item !== undefined) return;
+    if (reply.text.trim() === "") return;
+    try {
+      const to = reply.projectRef;
+      const prevLeadSeq =
+        this.db.conn
+          .query<{ seq: number | null }, [string, string, number]>(
+            `SELECT MAX(seq) AS seq FROM chat_messages
+             WHERE machine_id = ?1 AND project_id = ?2 AND seq < ?3
+               AND json_extract(data, '$.author') = 'lead'
+               AND json_extract(data, '$.history') IS NULL
+               AND json_extract(data, '$.item') IS NULL
+               AND json_extract(data, '$.state') = 'final'`,
+          )
+          .get(to.machineId, to.projectId, reply.seq)?.seq ?? 0;
+      const pending = this.many(
+        `SELECT data FROM chat_messages
+         WHERE machine_id = ?1 AND project_id = ?2 AND seq > ?3 AND seq < ?4
+           AND json_extract(data, '$.author') = 'human'
+           AND json_extract(data, '$.history') IS NULL
+           AND json_extract(data, '$.mentionFrom') IS NOT NULL
+         ORDER BY seq`,
+        to.machineId,
+        to.projectId,
+        prevLeadSeq,
+        reply.seq,
+      );
+      if (pending.length === 0) return;
+      const toTitle = this.title(to) ?? to.projectId;
+      const seen = new Set<string>();
+      for (const m of pending) {
+        const origin = m.mentionFrom;
+        if (!origin) continue;
+        const from: ProjectRef = { machineId: origin.machineId, projectId: origin.projectId };
+        if (from.machineId === to.machineId && from.projectId === to.projectId) continue;
+        const k = key(from);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        if (!this.projectExists(from)) continue;
+        this.add(from, {
+          author: "agent",
+          by: toTitle,
+          text: reply.text,
+          source: `mention-reply:${to.machineId}/${to.projectId}:${reply.messageId}`,
+          mentionFrom: {
+            machineId: to.machineId,
+            projectId: to.projectId,
+            title: toTitle,
+            messageId: reply.messageId,
+          },
+        });
+      }
+    } catch (error) {
+      console.warn("chat: mention reply not mirrored:", error);
+    }
   }
 
   /** The project's title, as everything a person reads names it; never its id. */

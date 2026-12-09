@@ -9,20 +9,20 @@ Both show as cards in the bot's chat. Only you can answer them: no agent can app
 
 ## Approval modes {#modes}
 
-Each bot has an approval mode, under **Settings › Bots** › *your bot* › Bot › **Approvals**. It decides what happens when the lead wants to:
+Each bot has an approval mode, under **Settings › Bots** › *your bot* › Bot › Rules › **Ask me before it acts**. It decides what happens when the lead wants to:
 
 - send, reply, share or invite through a [connection](/docs/connections);
 - open a site for the first time;
 - click a final Confirm or Submit on a site.
 
-| Mode | What happens |
+| Ask me before it acts | What happens |
 |---|---|
-| YOLO | Nothing asks. A new bot starts here. |
-| Checker decides | A separate model checks each action. What you asked for runs; it asks you when unsure, and blocks what looks like an attack. |
-| Ask me about everything | Every such action waits for you. |
+| Never | Nothing asks. A new bot starts here. |
+| When unsure | A separate model checks each action. What you asked for runs; it asks you when unsure, and blocks what looks like an attack. |
+| Always | Every such action waits for you. |
 
-The picked mode's line shows under the choice. Shell commands never ask in any mode. A browser command that opens a site counts as opening it, even inside a longer
-command: the card names the site once, and **Allow this site** lets the lead open it from then on. **Ran without asking**, under the mode, lists every action that ran without a card.
+Hover the row to see what each answer does. Shell commands never ask in any mode. A browser command that opens a site counts as opening it, even inside a longer
+command: the card names the site once, and **Allow this site** lets the lead open it from then on. **Ran without asking**, in **Settings › Workspace › Audit log**, lists every action of a bot that ran without a card.
 
 The lead can make the mode stricter when you ask in the chat ("ask me before every send"), never looser. See [Ask the lead to change it](/docs/bots#lead-changes).
 

@@ -151,6 +151,14 @@ export function checkInput(input: McpServerSetInput): void {
       }
       continue;
     }
+    if (v.kind === "paste") {
+      // Opened and checked as the value is kept (pasted.ts): here, its shape alone.
+      if (typeof v.sealed !== "string" || !isSealedSecret(v.sealed)) throw bad(`${v.name}'s sealed is a sealed box in standard base64.`);
+      if (v.prefix !== undefined && (typeof v.prefix !== "string" || v.prefix.length > VAULT_PREFIX_MAX || /[\r\n\0]/.test(v.prefix))) {
+        throw bad(`${v.name}'s prefix is at most ${VAULT_PREFIX_MAX} characters on one line`);
+      }
+      continue;
+    }
     if (v.kind !== "secret") continue;
     if (!Array.isArray(v.sealed) || v.sealed.length === 0) throw bad(`${v.name} is sealed to no machine`);
     const machines = new Set<string>();

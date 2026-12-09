@@ -6,7 +6,7 @@ description: Keep logins, cards, addresses and variables that agents use without
 The vault keeps the logins, cards, addresses and environment variables your agents use. Agents fill them in or get
 them in their environment, but never read the values. Every use is logged.
 
-- **Workspace vault** (Settings › Vault): logins, cards and addresses. Every bot's agents may use them.
+- **Workspace vault** (Settings › Vault): logins, tokens, cards and addresses. Every bot's agents may use them.
 - **Bot variables** (Settings › Bot › Vault): environment variables for one bot's agents, or for the other bots you
   [share them with](#used-by).
 
@@ -14,12 +14,14 @@ The phone app has the same lists, under Settings › Vault and a bot's Info › 
 
 ## Add an item {#add}
 
-1. Open Settings › Vault, or a bot's Vault for a variable.
-2. Click **+** and pick a login, card, address or variable. A bot's Vault also takes a pasted `.env` file.
+1. Open Settings › Vault, or for a variable a bot's Vault, from its **Environment variables** on its Bot page.
+2. Click **+** and pick a login, token, card, address or variable. A bot's Vault also takes a pasted `.env` file.
 3. Fill it in and save.
 
 - A **login** fills only on the websites you list for it. Add its [authenticator secret](#authenticator) to fill 2FA
   codes too.
+- A **token** is a name and a value, with no website: an API key, or the bearer token of an
+  [MCP server](/docs/mcp-servers). A custom MCP's header can use it.
 - A **card** fills only at a checkout an agent is on.
 - A **variable** is secret by default: masked in lists and logs. Agents get it at their next start.
 

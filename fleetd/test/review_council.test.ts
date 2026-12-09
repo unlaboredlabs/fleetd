@@ -473,6 +473,15 @@ test("riskOf: person paths & data deletion trigger at any size; >400 lines, Unsu
   ).toBeUndefined();
 });
 
+test("riskOf: the line Settings offers, Every model reviews every pull request., calls the council on any PR; a scoped line only on its scope", () => {
+  const small = (path: string, instructions: string[]) => riskOf({ files: [{ path, status: "modified" as const }], changedLines: 5, revertedFiles: [], instructions });
+  expect(small("src/a.ts", ["Use pnpm.\nEvery model reviews every pull request."])).toContain("instructions");
+  expect(small("docs/guide.md", ["All models review every PR."])).toContain("instructions");
+  expect(small("src/a.ts", ["Use the council on every change."])).toContain("instructions");
+  expect(small("src/a.ts", ["Every model reviews anything that touches tax."])).toBeUndefined();
+  expect(small("src/a.ts", ["Use pnpm."])).toBeUndefined();
+});
+
 test("single-company proof step: breaker refuting turns blocker into follow-up for lead and PR merges; cross-company check upholds into must-fix", async () => {
   const mkModel = (id: string, company: "claude" | "google", name: string): AiModel => ({
     id,

@@ -2384,6 +2384,96 @@ export type ChatItem = SecretRequestItem & {
   kind: "command_approval";
 };
 
+/** A bot or teammate `@mentioned` in a person's chat message, with the name it had when sent. */
+export type ChatMention =
+  | {
+      kind: "bot";
+      machineId: MachineId;
+      projectId: ProjectId;
+      title: string;
+    }
+  | {
+      kind: "person";
+      name: string;
+      personId: PersonId;
+    };
+
+/** One target a person `@mentioned` in `chat_send`: another bot of this workspace, or a teammate who can see this bot. */
+export type ChatMentionInput =
+  | {
+      kind: "bot";
+      machineId: MachineId;
+      projectId: ProjectId;
+    }
+  | {
+      kind: "person";
+      personId: PersonId;
+    };
+
+/**
+ * The other bot's chat a cross-bot `@mention` message or its reply came from: on the mentioned bot's copy of the
+ * person's message (naming the chat where the person mentioned it), and on the origin chat's copy of the mentioned
+ * lead's reply (naming the bot whose lead answered).
+ */
+export type ChatMentionOrigin = {
+  machineId: MachineId;
+  /** The source message's id in that other chat, so clicking opens it there. */
+  messageId: ChatMessageId;
+  projectId: ProjectId;
+  /** That other bot's title when sent. */
+  title: string;
+};
+
+/** A bot a person may `@mention` in a bot's chat. */
+export type ChatMentionableBot = {
+  /** Its picture's id, for `project_avatar_get`, when set. */
+  avatar?: string;
+  avatarColor?: BotColor;
+  avatarShape?: BotShape;
+  machineId: MachineId;
+  projectId: ProjectId;
+  title: string;
+};
+
+/** A teammate a person may `@mention` in a bot's chat: active on the workspace and able to see this bot. */
+export type ChatMentionablePerson = {
+  /** Their picture's id, for `person_avatar_get`, when set. */
+  avatar?: string;
+  name: string;
+  personId: PersonId;
+};
+
+export type ChatMentionsInput = {
+  projectRef: ProjectRef;
+};
+
+export type ChatMentionsOutput = {
+  /** Other non-archived bots in this workspace the caller may write to, sorted by title. */
+  bots: ChatMentionableBot[];
+  next?: string;
+  /** Active people on this workspace who can see this bot, sorted by name. */
+  people: ChatMentionablePerson[];
+  truncated?: boolean;
+};
+
+/**
+ * `chat.mention`: a person `@mentioned` one or more teammates in a bot's chat. Carries `attention: "loud"` and the
+ * mentioned people in `people` (excluding the writer), so their desktop apps notify them and their phones get a push
+ * pointing straight to `messageId`.
+ */
+export type ChatMentionEventData = {
+  /** Who mentioned them. */
+  by?: PersonRef;
+  /** The message in `projectRef`'s chat that mentioned them. */
+  messageId: ChatMessageId;
+  /** The mentioned teammates who can see this bot (excluding the writer). */
+  people: PersonId[];
+  projectRef: ProjectRef;
+  seq: number;
+  /** A short one-line excerpt of the message, for the notification body. */
+  text: string;
+};
+
 export type ChatMessage = {
   /** A final lead message of one bubble (no `parts`): the person's message it answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
@@ -2426,6 +2516,10 @@ export type ChatMessage = {
    * own or all together with `memory_undo`.
    */
   memoryRefreshed?: MemoryRefreshed;
+  /** A cross-bot `@mention` copy or its mirrored reply: the other bot's chat and message it came from. */
+  mentionFrom?: ChatMentionOrigin;
+  /** A human message: the bots and teammates the person `@mentioned` as structured data. */
+  mentions?: ChatMention[];
   messageId: ChatMessageId;
   /** The lead flagged it for the person's look (`nudge`). */
   nudge?: ChatNudge;
@@ -2698,6 +2792,12 @@ export type ChatSendInput = {
   /** A human key: where it is written. Absent means the app. */
   client?: ChatClient;
   clientRequestId: string;
+  /**
+   * A human key only: bots and teammates `@mentioned` alongside the text. `@bot` delivers to that bot's lead as the
+   * person's own word and mirrors its reply back here; `@person` notifies teammates who can see this bot. Refused for
+   * agent keys, sessions, and people without access to this bot.
+   */
+  mentions?: ChatMentionInput[];
   /**
    * A human key only: while the lead works, stop its running step and deliver at once (steer_send's `now`). An
    * idle lead takes it as any message.
@@ -4141,6 +4241,7 @@ export type KnownHubEventType =
   | "chat.pins"
   | "chat.sections"
   | "chat.message_pins"
+  | "chat.mention"
   | "machine_add.step"
   | "mcp.oauth"
   | "hub.update"
@@ -5814,6 +5915,15 @@ export type McpValueSet = {
 } | {
   kind: "keep";
   name: McpValueName;
+} | {
+  kind: "paste";
+  name: McpValueName;
+  prefix?: string;
+  /**
+   * `crypto_box_seal(hubBoxKey, utf8 JSON {"value": <the pasted value>})`: the hub keeps it in the team vault as a token
+   * named after the server and this name, and saves the value as that item's.
+   */
+  sealed: SealedSecret;
 } | {
   field?: McpVaultField;
   itemId: VaultItemId;
@@ -12498,7 +12608,8 @@ export type WorktreeSetup = {
   commands?: string[];
   /**
    * Files whose contents decide what setup makes, such as lockfiles. A worktree an earlier agent set up with the
-   * same commands, while these held the same contents, is not set up again. None listed: setup always runs.
+   * same commands, while these held the same contents, is not set up again. None listed: the repo's tracked lockfiles
+   * (pnpm-lock.yaml, package-lock.json, yarn.lock, bun.lock), and with none of those either, setup always runs.
    */
   inputs?: SetupInput[];
 };
@@ -12549,6 +12660,7 @@ export interface ToolMap {
   changes_list: { input: ChangesListInput; output: ChangesListOutput };
   chat_find: { input: ChatFindInput; output: ChatFindOutput };
   chat_history: { input: ChatHistoryInput; output: ChatHistoryOutput };
+  chat_mentions: { input: ChatMentionsInput; output: ChatMentionsOutput };
   chat_message_pin: { input: ChatMessagePinInput; output: ChatMessagePinsOutput };
   chat_message_pins: { input: ChatMessagePinsInput; output: ChatMessagePinsOutput };
   chat_nudge_clear: { input: ChatNudgeClearInput; output: ChatNudgeClearOutput };
@@ -12779,6 +12891,7 @@ export interface HubEventDataMap {
   "change.ready": TrainEventData;
   "change.refused": TrainEventData;
   "change.state": ChangeStateData;
+  "chat.mention": ChatMentionEventData;
   "chat.message": ChatMessageEventData;
   "chat.message_pins": ChatMessagePinsEventData;
   "chat.pins": ChatPinsData;

@@ -4,7 +4,7 @@
 // what a call may change.
 import type { ApprovalMode, Merger, MergeMode } from "../../shared/contracts.ts";
 
-/** Loosest first: YOLO asks nothing, the checker asks when unsure, Ask me about everything asks each time. */
+/** Loosest first: Never asks nothing, When unsure asks when the checker is unsure, Always asks each time. */
 export const APPROVALS_ORDER: readonly ApprovalMode[] = ["yolo", "checker", "ask"];
 /** fleetd's train merging a PR is looser than a person merging it. */
 export const MERGES_ORDER: readonly Merger[] = ["fleetd", "people"];
@@ -17,16 +17,17 @@ export type Strictness = { approvals: ApprovalMode; merges: Merger; mergeMode: M
 /** What a call asks for: any of them. */
 export type TightenCall = Partial<Strictness>;
 
-export const LOOSER_FIX = "A person loosens a bot's settings in the app: the bot's settings, Safety.";
+export const LOOSER_FIX = "A person loosens a bot's settings in the app: the bot's settings, Rules.";
 
-/** The names the person reads, as the apps label each value. */
-export const APPROVAL_WORDS: Record<ApprovalMode, string> = { yolo: "YOLO", checker: "Checker decides", ask: "Ask me about everything" };
+/** The names the person reads, as the apps label each value: Ask me before it acts' answers (its stored values unchanged). */
+export const APPROVAL_WORDS: Record<ApprovalMode, string> = { yolo: "Never", checker: "When unsure", ask: "Always" };
 export const MERGES_WORDS: Record<Merger, string> = { fleetd: "fleetd merges", people: "You merge" };
 export const MERGE_MODE_WORDS: Record<MergeMode, string> = { verify_after: "Merge, then verify", test_first: "Test, then merge" };
 
 const ORDERS = { approvals: APPROVALS_ORDER, merges: MERGES_ORDER, mergeMode: MERGE_MODE_ORDER } as const;
 const WORDS = { approvals: APPROVAL_WORDS, merges: MERGES_WORDS, mergeMode: MERGE_MODE_WORDS } as const;
-const WHAT = { approvals: "approvals", merges: "who merges", mergeMode: "how PRs merge" } as const;
+/** Each setting as the bot's settings name it. */
+export const SETTING_WORDS = { approvals: "Ask me before it acts", merges: "Who merges", mergeMode: "How PRs merge" } as const;
 
 /** The settings a call changes, each stricter than now; a value already set changes nothing. */
 export type Tightened = { change: TightenCall } | { refused: string; fix: string; code: "invalid" | "forbidden" };
@@ -49,7 +50,7 @@ export function tighten(now: Strictness, call: TightenCall): Tightened {
       const words = WORDS[k] as Record<string, string>;
       return {
         code: "forbidden",
-        refused: `${words[to]} is looser than ${words[now[k]]}: a lead only makes ${WHAT[k]} stricter, never looser.`,
+        refused: `${SETTING_WORDS[k]}: ${words[to]} is looser than ${words[now[k]]}, and a lead only makes a bot's settings stricter, never looser.`,
         fix: LOOSER_FIX,
       };
     }

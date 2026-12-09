@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { forOthers, FALLBACK_POLICY, Notifier, type AttentionEvent, type Policy } from "./notifier";
+import { attentionEvent, forOthers, FALLBACK_POLICY, Notifier, type AttentionEvent, type Policy } from "./notifier";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-10-17T10:00:00.000Z");
@@ -79,5 +79,26 @@ describe("policy", () => {
     // A workspace from before people names no one: it shows.
     expect(forOthers(erased, undefined)).toBe(false);
     expect(forOthers({ seq: 8, type: "machine.offline", summary: "x", attention: "loud" }, "p-ada")).toBe(false);
+  });
+
+  it("notifies mentioned teammates with a direct link to the message even when the lead is idle", () => {
+    const raw = {
+      seq: 9,
+      type: "chat.mention",
+      summary: "Priya mentioned you: @Sam Ortiz can you review?",
+      attention: "loud",
+      data: { projectRef: storefront, messageId: "m42", seq: 42, people: ["p-sam"], text: "@Sam Ortiz can you review?" },
+    };
+    expect(forOthers(raw, "p-sam")).toBe(false);
+    expect(forOthers(raw, "p-priya")).toBe(true);
+    const ev = attentionEvent(raw);
+    expect(ev).not.toBeNull();
+    const n = new Notifier();
+    if (ev !== null) n.push(ev);
+    expect(n.due(T0, FALLBACK_POLICY, { stillNeeded: () => false, nameOf: () => "Storefront" })).toEqual({
+      title: "Storefront",
+      body: "Priya mentioned you: @Sam Ortiz can you review?",
+      target: { kind: "chat", machineId: "devbox", projectId: "storefront", messageId: "m42" },
+    });
   });
 });

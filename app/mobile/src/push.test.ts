@@ -10,10 +10,14 @@ import {
   androidShown,
   CATEGORIES,
   categoryOf,
+  chatAt,
   openPayload,
+  tapRoute,
   type PushDeps,
   type PushPayload,
 } from "./push";
+import { routeFrom, routeOf, shownOf } from "./pushPayload";
+import { tappedStack } from "./tapped";
 import { fromBase64, keyPairOf, seal, toBase64, type KeyPair } from "./seal";
 import { Session } from "./session";
 
@@ -213,5 +217,36 @@ describe("a notification's buttons", () => {
     const out = await act({ t: "approve", requestId: "Q4", route: r }, { ...deploy, category: "approve" }, { hub: "http://devbox:4790", key: "fld_phone", transport: hub.transport }, () => "c1");
     expect(hub.links).toEqual([]);
     expect(out).toEqual({ followUp: { title: "app", body: "Open fleetd to review it on its full card: Ship it: ./deploy.sh prod", route: r } });
+  });
+});
+
+describe("tapping a mention push notification", () => {
+  it("opens that chat straight at the mentioned message on iOS (sealed) and Android (posted route)", () => {
+    const mention: PushPayload = {
+      v: 1,
+      kind: "message",
+      title: "Shop",
+      body: "Ada mentioned you: @Sam can you check checkout?",
+      hub: "http://devbox:4790",
+      machineId: "devbox",
+      projectId: "shop",
+      messageId: "m42",
+      category: "reply",
+      at: "2026-12-09T21:00:00.000Z",
+    };
+    const sealed = sealedJson(mention);
+    // iOS: Notification Service Extension keeps `c` in APNs userInfo; tapRoute opens it and preserves messageId.
+    const iosRoute = tapRoute({}, { c: sealed }, keys);
+    expect(iosRoute).toEqual({ t: "chat", key: "devbox/shop", messageId: "m42" });
+
+    // Android: background task posts shownOf(payload).route; routeFrom preserves messageId.
+    const androidRoute = routeFrom(shownOf(mention).route);
+    expect(androidRoute).toEqual({ t: "chat", key: "devbox/shop", messageId: "m42" });
+
+    // Routing lands on Chat with both key and messageId.
+    const at = chatAt(routeOf(mention)!, undefined, true);
+    expect(at).toEqual({ key: "devbox/shop", messageId: "m42" });
+    const stack = tappedStack([{ key: "h1", name: "Home" }], at!, 7);
+    expect(stack.routes[1]).toEqual({ name: "Chat", params: { key: "devbox/shop", messageId: "m42", tap: 7 } });
   });
 });

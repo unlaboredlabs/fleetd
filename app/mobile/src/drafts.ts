@@ -4,6 +4,7 @@
 // the app runs: after a restart its upload is gone, so it would never finish. One the hub took is good until the hub
 // deletes it, 24 h after its upload if no message used it: after that it asks to be attached again (`expired`).
 import type { AttachmentRef } from "./desktop";
+import type { DraftMention } from "./mentions";
 import type { Key } from "./store";
 
 /** A file on its way into the message: a picture's own uri for its thumbnail, its progress, then the hub's reference. */
@@ -31,6 +32,8 @@ export interface Draft {
   readonly text: string;
   readonly files: readonly DraftFile[];
   readonly reply: DraftReply | undefined;
+  /** Structured `@` mentions chosen in the composer, tracked by their `[start, end)` span in `text`. */
+  readonly mentions?: readonly DraftMention[];
 }
 
 export type Drafts = Readonly<Record<Key, Draft>>;
@@ -120,6 +123,22 @@ const replyOf = (v: unknown): DraftReply | undefined => {
   return str(r.id) && num(r.part) && str(r.who) && str(r.quote) ? { id: r.id, part: r.part, who: r.who, quote: r.quote } : undefined;
 };
 
+const mentionOf = (v: unknown, text: string): DraftMention | undefined => {
+  if (typeof v !== "object" || v === null) return undefined;
+  const m = v as Record<string, unknown>;
+  if (!str(m.label) || !num(m.start) || !num(m.end)) return undefined;
+  const start = m.start;
+  const end = m.end;
+  if (start < 0 || end > text.length || text.slice(start, end) !== `@${m.label}`) return undefined;
+  if (m.kind === "bot" && str(m.machineId) && str(m.projectId)) {
+    return { kind: "bot", machineId: m.machineId, projectId: m.projectId, label: m.label, start, end };
+  }
+  if (m.kind === "person" && str(m.personId)) {
+    return { kind: "person", personId: m.personId, label: m.label, start, end };
+  }
+  return undefined;
+};
+
 /** The drafts file as read back at `now`: whatever doesn't look like a draft is left out, never thrown. */
 export const parseDrafts = (v: unknown, now: number): Drafts => {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return {};
@@ -127,11 +146,14 @@ export const parseDrafts = (v: unknown, now: number): Drafts => {
   for (const [key, raw] of Object.entries(v as Record<string, unknown>)) {
     if (typeof raw !== "object" || raw === null) continue;
     const d = raw as Record<string, unknown>;
+    const text = str(d.text) ? d.text : "";
+    const mentions = Array.isArray(d.mentions) ? d.mentions.flatMap((m) => mentionOf(m, text) ?? []) : [];
     const draft = expired(
       {
-        text: str(d.text) ? d.text : "",
+        text,
         files: Array.isArray(d.files) ? d.files.flatMap((f) => fileOf(f) ?? []) : [],
         reply: replyOf(d.reply),
+        ...(mentions.length > 0 ? { mentions } : {}),
       },
       now,
     );

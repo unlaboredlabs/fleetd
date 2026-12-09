@@ -9,7 +9,7 @@ fleetd uses the same format as [skills.sh](https://skills.sh) and Claude Code, s
 
 ## Install a skill {#install}
 
-1. Open **Settings › Bots** › *your bot* › **Agents**, then find **Skills**.
+1. Open **Settings › Bots** › *your bot* › **Instructions & memory**, then find **Skills**.
 2. Click **Install from a source…**.
 3. Enter a source:
    - `owner/repo` for every skill in a GitHub repo;

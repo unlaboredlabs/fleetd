@@ -5,6 +5,7 @@ import { fromBase64, toBase64 } from "../shared/base64";
 import { SECRET_MAX_BYTES, type EnvVarSet, type McpValueSet, type ToolInput } from "../shared/contracts";
 import type { CallOutcome, HubError, SecretOutcome } from "../shared/hub";
 import { proxyUrlProblem } from "../shared/browserAddress";
+import { claudeTokenProblem } from "../shared/claudeToken";
 import type { BrowserProxyRequest, ClaudeAccountRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, ProjectEnvRequest, SandboxKeyRequest, SecretRequest } from "../shared/ipc";
 import { settingsPath } from "../shared/settingsPages";
 
@@ -132,16 +133,36 @@ export const submitProjectEnv = async (
 
 /**
  * An MCP server to save: each secret value sealed to every machine in `boxes` (a project server's machine, or every
- * machine for a global one), then mcp_server_set. Plain values and kept secrets go as they are. The hub's answer has
- * the server with a secret by the machines that hold it, never its value.
+ * machine for a global one), and each pasted value sealed to the hub's own key (vault_status), which keeps it in the
+ * team vault; then mcp_server_set. Plain values, kept secrets and vault items go as they are. The hub's answer has
+ * the server with a secret by the machines that hold it, a pasted value as its vault item, never a value.
  */
 export const submitMcpServer = async (
   request: McpServerRequest,
-  call: (tool: "mcp_server_set", input: ToolInput<"mcp_server_set">) => Promise<CallOutcome>,
+  call: <T extends "mcp_server_set" | "vault_status">(tool: T, input: ToolInput<T>) => Promise<CallOutcome>,
 ): Promise<CallOutcome> => {
+  // The hub's own key, from vault_status, read on the first pasted value (main/vault.ts's, kept out of this module: the
+  // web app's first load splits otherwise).
+  let hub: { ok: true; key: string } | { ok: false; error: HubError } | undefined;
+  const hubKey = async (): Promise<{ ok: true; key: string } | { ok: false; error: HubError }> => {
+    const status = await call("vault_status", {});
+    if (!status.ok) return status;
+    const key = (status.output as { hubBoxKey?: unknown } | null)?.hubBoxKey;
+    if (typeof key !== "string" || fromBase64(key.trim())?.length !== 32) return { ok: false, error: { code: "failed", message: "The workspace didn't send the key that encrypts your item.", fix: "Update fleetd on the workspace, then try again." } };
+    return { ok: true, key };
+  };
   const values = async (list: McpServerRequest["env"]): Promise<{ ok: true; set: McpValueSet[] } | { ok: false; error: HubError }> => {
     const set: McpValueSet[] = [];
     for (const v of list) {
+      if (v.kind === "paste") {
+        if (v.value.includes("\0")) return refused(`${v.name}'s value holds a NUL character.`, "Remove it, then save.");
+        hub ??= await hubKey();
+        if (!hub.ok) return hub;
+        const one = await seal(hub.key, JSON.stringify({ value: v.value }));
+        if (!one.ok) return { ok: false, error: { ...one.error, message: `${v.name}: ${one.error.message}` } };
+        set.push({ kind: "paste", name: v.name, sealed: one.sealed, ...(v.prefix === undefined ? {} : { prefix: v.prefix }) });
+        continue;
+      }
       if (v.kind === "vault") {
         set.push({ kind: "vault", name: v.name, itemId: v.itemId, ...(v.field === undefined ? {} : { field: v.field }), ...(v.prefix === undefined ? {} : { prefix: v.prefix }) });
         continue;
@@ -209,25 +230,21 @@ export const submitClaudeAccount = async (
   request: ClaudeAccountRequest,
   call: <T extends "claude_hub_api_set" | "claude_subscription_set" | "gemini_key_set" | "openai_key_set">(tool: T, input: ToolInput<T>) => Promise<CallOutcome>,
 ): Promise<CallOutcome> => {
-  const raw = request.account === "mine" ? request.token : request.key;
-  const value = raw?.trim().replace(/^["']|["']$/gu, "");
+  if (request.account === "mine") {
+    const bad = claudeTokenProblem(request.token);
+    if (bad !== null) return refused(bad.message, bad.fix);
+    const token = request.token.trim().replace(/^["']|["']$/gu, "");
+    const sealed = await sealEach(request.boxes, token);
+    if (!sealed.ok) return sealed;
+    return call("claude_subscription_set", { sealed: sealed.sealed });
+  }
+  const value = request.key?.trim().replace(/^["']|["']$/gu, "");
   if (value !== undefined && (value === "" || /\s/u.test(value) || value.includes("\0"))) {
     return request.account === "hub_api"
       ? refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again from the Claude Console and paste only the key.")
       : request.account === "gemini"
         ? refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again from Google AI Studio and paste only the key.")
-        : request.account === "openai"
-          ? refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again from platform.openai.com and paste only the key.")
-          : refused("That isn't a token: it has spaces or line breaks in it.", "Run claude setup-token again and paste only the line it prints, starting sk-ant-oat.");
-  }
-  if (request.account === "mine") {
-    if (value === undefined) return refused("Paste the token first.", "Run claude setup-token and paste the line it prints.");
-    if (value.startsWith("sk-ant-api")) {
-      return refused("That's an API key, not a subscription token.", "Run claude setup-token, which signs in with your subscription, and paste the token it prints.");
-    }
-    const sealed = await sealEach(request.boxes, value);
-    if (!sealed.ok) return sealed;
-    return call("claude_subscription_set", { sealed: sealed.sealed });
+        : refused("That isn't an API key: it has spaces or line breaks in it.", "Copy the key again from platform.openai.com and paste only the key.");
   }
   const endpoint = request.endpoint === undefined ? {} : { endpoint: request.endpoint.replace(/\/+$/u, "") };
   if (endpoint.endpoint !== undefined && !/^https?:\/\/\S{1,500}$/u.test(endpoint.endpoint)) {

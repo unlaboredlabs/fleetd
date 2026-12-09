@@ -11,10 +11,12 @@ import { parseMs } from "../store/time.ts";
 import { chatStop, ensure, projectStop, send, startNow, state } from "./flow.ts";
 import { chat } from "./index.ts";
 import { FIND_LIMIT, hitText, parseWords, type Term } from "./find_rules.ts";
+import { register as registerMentions } from "./mentions.ts";
 import { register as registerPins } from "./pins.ts";
 
 export function register(tools: Registry): void {
   registerPins(tools);
+  registerMentions(tools);
   tools.add("chat_send", (hub, caller, input) => send(hub, caller, input));
 
   tools.add("chat_history", async (hub, caller, input) => {
