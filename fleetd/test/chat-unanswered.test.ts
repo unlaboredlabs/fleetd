@@ -5,10 +5,13 @@ import { expect, test } from "bun:test";
 import type { Trigger } from "../src/hub/api/lead_lines.ts";
 import { run } from "../src/hub/chat/flow.ts";
 import { chat } from "../src/hub/chat/index.ts";
-import { NO_REPLY_LINE } from "../src/hub/chat/unanswered.ts";
+import { NO_REPLY_LINE, unanswered } from "../src/hub/chat/unanswered.ts";
 import { executors } from "../src/hub/executor/index.ts";
 import { leads } from "../src/hub/leads/index.ts";
+import { Debouncer, WAKE_COALESCE_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "../src/hub/leads/lead_wakes.ts";
+import { leadWiring } from "../src/hub/leads/ports.ts";
 import { events } from "../src/hub/store/events.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import type { ThreadRef } from "../src/shared/contracts.ts";
 import type { ThreadMessage } from "../src/shared/sessions.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
@@ -77,4 +80,98 @@ test("a turn answering a person that ends with only (quiet) asks the lead once; 
   expect(lines()).toEqual(["human: retry", `system: ${NO_REPLY_LINE}`]);
   done();
 });
+
+/** A hub whose lead wakes flush only when `flush()` releases them (no timers). */
+function wakeRig() {
+  const t = testHub();
+  const { hub, clock } = t;
+  const thread: ThreadRef = { machineId: PROJECT.machineId, threadId: THREAD };
+  leads(hub).records.leadPut({ projectRef: PROJECT, threadId: THREAD, startedAt: "2026-11-08T10:00:00Z", sessionGeneration: 1 });
+  const setStatus = (status: "idle" | "running") =>
+    store(hub).threadUpsert({
+      thread: { machineId: PROJECT.machineId, threadId: THREAD, projectId: PROJECT.projectId, status, model: "claude-opus-5-5", lastProgressAt: new Date(clock.ms).toISOString() } as never,
+    });
+  setStatus("idle");
+  const waiters: (() => void)[] = [];
+  const wakes = leads(hub).wakes as { debouncer: Debouncer<Trigger> };
+  wakes.debouncer = new Debouncer(() => clock.ms, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS, WAKE_COALESCE_MS, () => new Promise<void>((r) => void waiters.push(r)));
+  const sends: string[] = [];
+  leadWiring(hub).ports.send = async (_thread, message) => {
+    sends.push(message);
+    return false;
+  };
+  const flush = async () => {
+    const due = waiters.splice(0);
+    for (const wake of due) wake();
+    // Let Debouncer's resolved promise chain finish flushInner (all in-memory, no timers).
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  };
+  const endTurn = () => {
+    clock.ms += 1000;
+    const e = events(hub).append({ at: new Date(clock.ms).toISOString(), type: "thread.completed", machineId: PROJECT.machineId, projectId: PROJECT.projectId, threadId: THREAD, summary: "done" });
+    unanswered(hub, PROJECT, thread, e.seq);
+    return e.seq;
+  };
+  return { ...t, sends, flush, endTurn, setStatus };
+}
+
+test("an unanswered wake queued by a quiet in-flight turn is dropped once a later turn already answered the message", async () => {
+  const { hub, clock, sends, flush, endTurn, done } = wakeRig();
+  // Earlier turn ended before the person wrote.
+  endTurn();
+  // The person writes while a wake turn is in flight; that wake turn finishes (quiet), queuing an unanswered wake.
+  clock.ms += 1000;
+  chat(hub).add(PROJECT, { author: "human", text: "why did every agent run on opus?", delivery: "steer" });
+  endTurn();
+  // Before the debounced wake flushes, the next turn answers the person's message.
+  clock.ms += 1000;
+  chat(hub).add(PROJECT, { author: "lead", text: "My mistake — fixing that now." });
+  endTurn();
+  // The queued wake flushes: the message already has a reply, so no false no-reply event is sent.
+  await flush();
+  expect(sends).toEqual([]);
+  done();
+});
+
+test("when a stale unanswered wake shares a batch with another trigger, only the stale unanswered line is dropped", async () => {
+  const { hub, clock, sends, flush, endTurn, done } = wakeRig();
+  endTurn();
+  clock.ms += 1000;
+  chat(hub).add(PROJECT, { author: "human", text: "why opus?", delivery: "steer" });
+  endTurn();
+  // Another real event joins the same pending wake while the lead answers the person.
+  leads(hub).wakes.trigger(PROJECT, { kind: "line", line: "task_result", text: "- T9 finished: clean diff" });
+  clock.ms += 1000;
+  chat(hub).add(PROJECT, { author: "lead", text: "Answered." });
+  await flush();
+  expect(sends).toHaveLength(1);
+  expect(sends[0]).toContain("- T9 finished: clean diff");
+  expect(sends[0]).not.toContain("has no reply");
+  done();
+});
+
+test("an unanswered wake whose flush lands while the next turn is already running is dropped, and a quiet second turn still asks once", async () => {
+  const { hub, clock, sends, flush, endTurn, setStatus, done } = wakeRig();
+  endTurn();
+  clock.ms += 1000;
+  chat(hub).add(PROJECT, { author: "human", text: "check status", delivery: "steer" });
+  // In-flight wake turn ends (quiet), queuing an unanswered wake.
+  endTurn();
+  // The next turn starts to handle the person's message before the wake flushes.
+  setStatus("running");
+  await flush();
+  expect(sends).toEqual([]);
+  // If that running turn ALSO ends (quiet), the lead is still asked once (not jumped straight to NO_REPLY_LINE).
+  setStatus("idle");
+  endTurn();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.map((m) => m.author)).toEqual(["human"]);
+  await flush();
+  expect(sends).toHaveLength(1);
+  expect(sends[0]).toContain('The person\'s message "check status" has no reply');
+  // If the asked turn ends (quiet) too, now the plain no-reply line is posted.
+  endTurn();
+  expect(chat(hub).page(PROJECT, undefined, undefined, 50).messages.at(-1)?.text).toBe(NO_REPLY_LINE);
+  done();
+});
+
 

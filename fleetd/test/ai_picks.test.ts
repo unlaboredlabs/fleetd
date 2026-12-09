@@ -5,7 +5,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { Registry } from "../src/hub/api/registry.ts";
-import { moveGuides, modelsText, picks, SHIPPED_GUIDE, withModels } from "../src/hub/projects/picks.ts";
+import { leadModels, moveGuides, modelsText, picks, SHIPPED_GUIDE, withModels } from "../src/hub/projects/picks.ts";
 import { profiles } from "../src/hub/projects/profiles.ts";
 import { INSTRUCTIONS } from "../src/hub/prompts/entry.ts";
 import { entryOr, prompts } from "../src/hub/prompts/store.ts";
@@ -13,7 +13,8 @@ import { registerAll } from "../src/hub/serve/areas.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
-import { autoModel, listModels, resolvePick, runsOnPick, shortName } from "../src/shared/ai_models.ts";
+import { autoModel, listModels, modelsGuide, resolvePick, runsOnPick, shortName } from "../src/shared/ai_models.ts";
+import { ToolError } from "../src/shared/errors.ts";
 import type { AiPicksGetOutput, AiPicksSetOutput } from "../src/shared/contracts.ts";
 import { effortsOf } from "../src/shared/efforts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
@@ -294,4 +295,57 @@ test("the migration: a changed default with no lead mark pins Leads too, as lead
   conn.run("UPDATE profiles SET is_default = (name = 'medium')");
   migrate(conn, MIGRATIONS);
   expect(rows(conn)).toEqual(["workspace/- agents: claude-opus-5-5 medium", "workspace/- leads: claude-opus-5-5 medium"]);
+});
+
+test("modelsGuide extracts the Models section from global and bot instructions and ignores code fences", () => {
+  expect(modelsGuide([])).toBeUndefined();
+  expect(modelsGuide(["Be terse.\n\n## Style\nPlain words."])).toBeUndefined();
+  expect(modelsGuide(["```\n## Models\nnot a heading\n```"])).toBeUndefined();
+  expect(
+    modelsGuide([
+      "Be terse.\n\n## Models\nOpus for UI, Neon for backend.\n\n## Tone\nShort.",
+      "## Models\nSonnet for doc fixes.",
+    ]),
+  ).toBe("Opus for UI, Neon for backend.\n\nSonnet for doc fixes.");
+});
+
+test("when a bot has a Models guide and >1 selectable model, omitting model on write/read is refused with the guide quoted; reviews and pinned bots keep using the default", () => {
+  const agents = { model: "claude-opus-5-5", fast: false, effort: "high" as const };
+  const offered = listModels(["claude", "google"]);
+  const guide = "Use claude-opus-5-5 for UI and gemini-4-neon for backend.";
+
+  // Pure resolveRunsOn: write/read without model refused, quoting the guide and offered models.
+  let err: unknown;
+  try {
+    resolveRunsOn({ kind: "write" }, agents, offered, guide);
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(ToolError);
+  expect((err as ToolError).code).toBe("invalid");
+  expect((err as ToolError).message).toContain(guide);
+  expect((err as ToolError).message).toContain("`claude-opus-5-5`");
+  expect((err as ToolError).message).toContain("`gemini-4-neon`");
+  expect((err as ToolError).fix).toContain("spawn_agent");
+  expect(() => resolveRunsOn({ kind: "read" }, agents, offered, guide)).toThrow(ToolError);
+  expect(() => resolveRunsOn({ kind: "write", reasoning: "medium" }, agents, offered, guide)).toThrow(ToolError);
+  // Naming a model succeeds, reviews keep using the default, and a single selectable model keeps defaulting.
+  expect(resolveRunsOn({ kind: "write", model: "gemini-4-neon" }, agents, offered, guide)).toMatchObject({ model: "gemini-4-neon" });
+  expect(resolveRunsOn({ kind: "review" }, agents, offered, guide)).toBe(agents);
+  expect(resolveRunsOn({ kind: "write" }, agents, [offered[0]!], guide)).toBe(agents);
+  expect(resolveRunsOn({ kind: "write" }, agents, offered, undefined)).toBe(agents);
+
+  // Hub integration: Instructions ## Models enforces explicit model under Auto, not when Agents is pinned.
+  const t = hub();
+  const e = entryOr(INSTRUCTIONS);
+  prompts(t.hub.db).save(e, "project", PROJECT, withModels(undefined, guide));
+  expect(() => spawnProfile(t.hub, PROJECT, { kind: "write" })).toThrow(guide);
+  expect(() => spawnProfile(t.hub, PROJECT, { kind: "write", reasoning: "medium" })).toThrow(guide);
+  expect(spawnProfile(t.hub, PROJECT, { kind: "write", model: "claude-sonnet-5-5" })).toBe("claude-sonnet-5-5-high");
+  expect(spawnProfile(t.hub, PROJECT, { kind: "review" })).toBe("high");
+  expect(leadModels(t.hub, PROJECT)).toContain("pass `model`");
+  expect(leadModels(t.hub, PROJECT)).not.toContain("Leave both out");
+  // Pinning the bot's Agents pick lets leads omit model again.
+  picks(t.hub).set(PROJECT, "agents", { model: "claude-sonnet-5-5", reasoning: "medium" });
+  expect(spawnProfile(t.hub, PROJECT, { kind: "write" })).toBe("claude-sonnet-5-5-medium");
 });
