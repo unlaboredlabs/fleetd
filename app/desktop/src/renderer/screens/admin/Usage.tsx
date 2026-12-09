@@ -3,8 +3,9 @@
 // what runs now; six tiles for the whole workspace against the period before; two charts on one day axis (orders
 // started beside PRs merged, then agent hours); then a row per person and per bot. A person's orders, agents, agent
 // hours and merges are those of the orders they started; their messages and approvals are their own; what no person
-// started is a quiet row of its own. On fleetd cloud, computer time and spend join each. Counts only: nothing here
-// says what anyone wrote.
+// started is a quiet row of its own. On fleetd cloud, computer time and spend join each. Last, the work that moved from
+// a person's own plan to the workspace's key when the plan hit its limit, over the last 30 days. Counts only: nothing
+// here says what anyone wrote.
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { WorkspaceUsageCounts, WorkspaceUsageOutput } from "../../../shared/contracts";
 import { useToolQuery } from "../../src/data/react";
@@ -13,6 +14,7 @@ import { columnPath } from "../factory/model";
 import { HoverCard, useWidth, type Card, type Hover } from "../factory/charts/parts";
 import { PageHead, SettingsSection } from "../settings/parts";
 import { roleWord } from "./model";
+import { ago } from "../../../shared/workspaces";
 import {
   PERIODS,
   before,
@@ -136,6 +138,7 @@ function Page({ usage, days }: { usage: WorkspaceUsageOutput; days: Period }) {
       </section>
       <People usage={usage} cloud={cloud} />
       <Bots usage={usage} cloud={cloud} />
+      <KeyFallbacks usage={usage} />
       {hover !== undefined ? <HoverCard hover={hover} /> : null}
     </>
   );
@@ -508,6 +511,36 @@ function Bots({ usage, cloud }: { usage: WorkspaceUsageOutput; cloud: boolean })
   return (
     <SettingsSection title="Bots">
       <Table label="Bots" columns={columns} rows={rows} />
+    </SettingsSection>
+  );
+}
+
+/** Work that went on on the workspace's key when its person's plan hit its limit, the last 30 days whatever the period:
+ * a line each, newest first, with its bot and when. None: no section. */
+function KeyFallbacks({ usage }: { usage: WorkspaceUsageOutput }) {
+  const lines = usage.keyFallbacks ?? [];
+  if (lines.length === 0) return null;
+  const now = Date.parse(usage.until);
+  const bot = (r: NonNullable<WorkspaceUsageOutput["keyFallbacks"]>[number]["projectRef"]) =>
+    r === undefined ? undefined : usage.bots.find((b) => b.projectRef?.machineId === r.machineId && b.projectRef.projectId === r.projectId)?.name;
+  return (
+    <SettingsSection title="Ran on the workspace key" aside={<Text size="sm" tone="quiet">Last 30 days</Text>}>
+      <ul className={u.fallbacks} aria-label="Ran on the workspace key">
+        {lines.map((l, i) => {
+          const where = bot(l.projectRef);
+          return (
+            <li key={`${l.at}-${String(i)}`} className={u.fallback}>
+              <span className={u.who}>
+                <Avatar name={l.person.name} size={22} />
+                <Text className={u.cut}>{l.text}</Text>
+              </span>
+              <Text size="sm" tone="quiet" className={u.fallbackWhen}>
+                {[where, ago(Date.parse(l.at), now)].filter((x) => x !== undefined).join(" · ")}
+              </Text>
+            </li>
+          );
+        })}
+      </ul>
     </SettingsSection>
   );
 }

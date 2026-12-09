@@ -96,6 +96,35 @@ test("a person's own Google sign-in runs their agents in its folder, never the t
   }
 });
 
+test("a person's Google plan at its limit goes on on the team's key in a new conversation; a bot's own key never does", async () => {
+  writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
+  writeFileSync(signin, "");
+  const mine = join(home.dir, "node", "model-accounts", "google", "p_bbbbbbbb");
+  mkdirSync(join(mine, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(mine, "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ token: { refresh_token: "r" } }), { mode: 0o600 });
+  const launch = (id: string) =>
+    ok("launch", { sessionId: id, projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "plan-limit: build it", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-argon", effort: "high", keyFallback: true, modelAccount: { provider: "google", account: { kind: "person", personId: "p_bbbbbbbb" } } });
+  const ended = (id: string) => until("the run to end", () => (["completed", "failed"].includes(summary(id)?.latestRun?.status ?? "") ? summary(id)?.latestRun : undefined));
+  try {
+    await launch("gl1");
+    expect((await ended("gl1")).status).toBe("completed");
+    expect(summary("gl1")?.keyFallback).toMatchObject({ provider: "google", personId: "p_bbbbbbbb" });
+    const start = JSON.parse(readFileSync(started, "utf8"));
+    expect(start.env.GEMINI_API_KEY).toBe("team-key");
+    expect(start.argv).not.toContain(mine);
+
+    await ok("project_env", { projectId: "p1", set: [{ name: "GEMINI_API_KEY", value: "bot-key" }], remove: [] });
+    await launch("gl2");
+    const run = await ended("gl2");
+    expect([run.status, run.failure?.class]).toEqual(["failed", "usage_limit"]);
+    expect(summary("gl2")?.keyFallback).toBeUndefined();
+  } finally {
+    await ok("project_env", { projectId: "p1", set: [], remove: ["GEMINI_API_KEY"] });
+    rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
+    rmSync(join(home.dir, "node", "model-accounts"), { recursive: true, force: true });
+  }
+});
+
 test("a Gemini key or endpoint in the machine's own environment never runs work on the account the workspace chose", async () => {
   writeFileSync(join(home.dir, "node", "gemini-key.json"), JSON.stringify({ value: "team-key" }), { mode: 0o600 });
   writeFileSync(join(home.dir, "claude.env"), "GEMINI_API_KEY=machine-gemini\nGOOGLE_GEMINI_BASE_URL=https://machine.devbox.example\n");

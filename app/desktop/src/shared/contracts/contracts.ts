@@ -3985,6 +3985,7 @@ export type KnownHubEventType =
   | "change.refused"
   | "usage.breaker"
   | "usage.resumed"
+  | "usage.key_fallback"
   | "doctor.changed"
   | "key.paired"
   | "prompt.changed"
@@ -11057,6 +11058,16 @@ export type UsageBreaker = {
  */
 export type UsageClass = "usage_limit" | "rate_limit" | "pool_exhausted";
 
+/** Fields `HubEvent.data` carries on usage.key_fallback: whose plan hit its limit, on which provider, and the line Usage
+ * shows. */
+export type KeyFallbackData = {
+  personId: PersonId;
+  /** `claude`, `google` or `openai`. */
+  provider: string;
+  /** "Ran on the workspace key: Bob's Claude plan hit its limit." */
+  text: string;
+};
+
 /** Fields `HubEvent.data` carries on usage.breaker and usage.resumed. */
 export type UsageEventData = {
   /** The Claude account the pause or resume is about; absent: the machine's own login. */
@@ -12056,6 +12067,17 @@ export type WorkspaceUsageNow = {
   waiting: number;
 };
 
+/** One agent's move from its person's own plan to the workspace's key. */
+export type WorkspaceUsageKeyFallback = {
+  at: Timestamp;
+  person: PersonRef;
+  projectRef?: ProjectRef;
+  /** `claude`, `google` or `openai`. */
+  provider: string;
+  /** "Ran on the workspace key: Bob's Claude plan hit its limit." */
+  text: string;
+};
+
 /** Settings › Workspace › Usage: for the workspace's owners and admins only. */
 export type WorkspaceUsageOutput = {
   /** Each bot with any count in the period, most agent time first. */
@@ -12064,6 +12086,9 @@ export type WorkspaceUsageOutput = {
   currency?: string;
   /** Every calendar day of the period, oldest first, empty days included. */
   days: WorkspaceUsageDay[];
+  /** Work on a person's own plan that went on on the workspace's key when the plan hit its limit, over the last 30 days
+   * whatever the period, newest first. */
+  keyFallbacks?: WorkspaceUsageKeyFallback[];
   /** Each person on the workspace, and each removed one with any count in the period; most agent time first. */
   members: WorkspaceUsageMember[];
   next?: string;
@@ -12488,6 +12513,7 @@ export interface HubEventDataMap {
   "thread.waiting": ThreadEventData;
   "usage.breaker": UsageEventData;
   "usage.resumed": UsageEventData;
+  "usage.key_fallback": KeyFallbackData;
   "vault.changed": VaultChangedData;
   "vault.used": VaultUsedData;
   "work.claimed": WorkEventData;
