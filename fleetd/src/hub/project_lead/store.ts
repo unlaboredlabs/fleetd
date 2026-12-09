@@ -45,7 +45,7 @@ export function kept(db: Database, r: ProjectRef): Kept | undefined {
     )
     .get(r.machineId, r.projectId);
   if (!row) return undefined;
-  const out: Kept = { review: levelOf(row.review_level) };
+  const out: Kept = {};
   if (row.created_by_key !== null) out.createdBy = { keyId: row.created_by_key, name: row.created_by_name ?? "" };
   if (row.archived_ms !== null) out.archivedAt = isoMs(row.archived_ms);
   if (row.avatar_color !== null) out.avatarColor = row.avatar_color;

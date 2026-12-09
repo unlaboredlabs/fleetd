@@ -1,8 +1,9 @@
 // A sign-in to an MCP server, as pure functions (SignIn.tsx runs it): where it stood when the person's browser opened
 // the service's page, and whether the hub's word on the server since says it finished, failed or still waits. Its
-// request to save: a server whose values are plain, kept or vault items, which main sends with nothing to seal.
+// request to save: a server whose values are plain, kept, vault items or pasted (which main seals to the hub).
 import type { McpOauth, McpServerSetInput } from "../../../shared/contracts";
 import type { McpServerRequest } from "../../../shared/ipc";
+import type { FormInput } from "./model";
 
 /** A URL's host as a sentence names it; the text itself when it isn't a URL. */
 export const hostOf = (url: string): string => {
@@ -39,14 +40,15 @@ export const signInOutcome = (
   return { kind: "failed", problem: oauth.problem ?? "The sign-in didn't finish. Try again." };
 };
 
-/** A save with no secret's value in it (a named service's, a form's whose values are vault items) as main's request. */
-export const requestOf = (input: McpServerSetInput): McpServerRequest => {
-  const values = (list: McpServerSetInput["env"]): McpServerRequest["env"] => {
+/** A save (a named service's, the form's) as main's request: a pasted value goes as typed, for main to seal. */
+export const requestOf = (input: McpServerSetInput | FormInput): McpServerRequest => {
+  const values = (list: McpServerSetInput["env"] | FormInput["env"]): McpServerRequest["env"] => {
     const out: McpServerRequest["env"] = [];
     for (const v of list ?? []) {
       if (v.kind === "plain") out.push({ kind: "plain", name: v.name, value: v.value });
       else if (v.kind === "keep") out.push({ kind: "keep", name: v.name });
       else if (v.kind === "vault") out.push(v);
+      else if (v.kind === "paste" && "value" in v) out.push({ kind: "paste", name: v.name, value: v.value, ...(v.prefix === undefined ? {} : { prefix: v.prefix }) });
     }
     return out;
   };

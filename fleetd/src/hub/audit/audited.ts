@@ -23,6 +23,7 @@ export const AUDITED_TOOLS = [
   "automation_delete",
   "project_remove",
   "approval_answer",
+  "review_choose",
   "secret_submit",
   "sign_in_dismiss",
   "mcp_server_set",

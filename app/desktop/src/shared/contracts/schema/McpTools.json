@@ -3640,6 +3640,137 @@
       ],
       "type": "object"
     },
+    "ChatMentionInput": {
+      "description": "One target a person `@mentioned` in `chat_send`: another bot of this workspace, or a teammate who can see this bot.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "bot",
+              "type": "string"
+            },
+            "machineId": {
+              "$ref": "defs.json#/$defs/MachineId"
+            },
+            "projectId": {
+              "$ref": "defs.json#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "kind",
+            "machineId",
+            "projectId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "person",
+              "type": "string"
+            },
+            "personId": {
+              "$ref": "defs.json#/$defs/PersonId"
+            }
+          },
+          "required": [
+            "kind",
+            "personId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ChatMentionableBot": {
+      "description": "A bot a person may `@mention` in a bot's chat.",
+      "properties": {
+        "avatar": {
+          "description": "Its picture's id, for `project_avatar_get`, when set.",
+          "type": "string"
+        },
+        "avatarColor": {
+          "$ref": "defs.json#/$defs/BotColor"
+        },
+        "avatarShape": {
+          "$ref": "defs.json#/$defs/BotShape"
+        },
+        "machineId": {
+          "$ref": "defs.json#/$defs/MachineId"
+        },
+        "projectId": {
+          "$ref": "defs.json#/$defs/ProjectId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "machineId",
+        "projectId",
+        "title"
+      ],
+      "type": "object"
+    },
+    "ChatMentionablePerson": {
+      "description": "A teammate a person may `@mention` in a bot's chat: active on the workspace and able to see this bot.",
+      "properties": {
+        "avatar": {
+          "description": "Their picture's id, for `person_avatar_get`, when set.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "personId": {
+          "$ref": "defs.json#/$defs/PersonId"
+        }
+      },
+      "required": [
+        "personId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ChatMentionsInput": {
+      "properties": {
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "projectRef"
+      ],
+      "type": "object"
+    },
+    "ChatMentionsOutput": {
+      "properties": {
+        "bots": {
+          "description": "Other non-archived bots in this workspace the caller may write to, sorted by title.",
+          "items": {
+            "$ref": "#/$defs/ChatMentionableBot"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": "string"
+        },
+        "people": {
+          "description": "Active people on this workspace who can see this bot, sorted by name.",
+          "items": {
+            "$ref": "#/$defs/ChatMentionablePerson"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bots",
+        "people"
+      ],
+      "type": "object"
+    },
     "ChatMessagePinsInput": {
       "properties": {
         "projectRef": {
@@ -3883,6 +4014,14 @@
         "clientRequestId": {
           "minLength": 1,
           "type": "string"
+        },
+        "mentions": {
+          "description": "A human key only: bots and teammates `@mentioned` alongside the text. `@bot` delivers to that bot's lead as the\nperson's own word and mirrors its reply back here; `@person` notifies teammates who can see this bot. Refused for\nagent keys, sessions, and people without access to this bot.",
+          "items": {
+            "$ref": "#/$defs/ChatMentionInput"
+          },
+          "maxItems": 20,
+          "type": "array"
         },
         "now": {
           "description": "A human key only: while the lead works, stop its running step and deliver at once (steer_send's `now`). An\nidle lead takes it as any message.",
@@ -9949,6 +10088,12 @@
         "chat_history.output": {
           "$ref": "#/$defs/ChatHistoryOutput"
         },
+        "chat_mentions.input": {
+          "$ref": "#/$defs/ChatMentionsInput"
+        },
+        "chat_mentions.output": {
+          "$ref": "#/$defs/ChatMentionsOutput"
+        },
         "chat_message_pin.input": {
           "$ref": "#/$defs/ChatMessagePinInput"
         },
@@ -10825,6 +10970,12 @@
         "requests_list.output": {
           "$ref": "#/$defs/RequestsListOutput"
         },
+        "review_choose.input": {
+          "$ref": "#/$defs/ReviewChooseInput"
+        },
+        "review_choose.output": {
+          "$ref": "#/$defs/ReviewChooseOutput"
+        },
         "sandbox_connect.input": {
           "$ref": "#/$defs/SandboxConnectInput"
         },
@@ -11319,6 +11470,8 @@
         "chat_find.output",
         "chat_history.input",
         "chat_history.output",
+        "chat_mentions.input",
+        "chat_mentions.output",
         "chat_message_pin.input",
         "chat_message_pin.output",
         "chat_message_pins.input",
@@ -11609,6 +11762,8 @@
         "push_relay_set.output",
         "requests_list.input",
         "requests_list.output",
+        "review_choose.input",
+        "review_choose.output",
         "sandbox_connect.input",
         "sandbox_connect.output",
         "sandbox_disconnect.input",
@@ -11951,6 +12106,31 @@
           "required": [
             "kind",
             "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A value the person pasted, sealed to the hub's own key (vault_status's hubBoxKey) as the UTF-8 JSON\n`{\"value\": \"<token>\"}`. The hub keeps it in the team vault as a token named after the server and the name\n(`<server> <name>`, a bot's own server's with ` (<projectId>)`), the one it made before when there is one, and saves\nthe value as that vault item's. Nothing returns or logs it.",
+          "properties": {
+            "kind": {
+              "const": "paste",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/McpValueName"
+            },
+            "sealed": {
+              "$ref": "#/$defs/SealedSecret"
+            },
+            "prefix": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "sealed"
           ],
           "type": "object"
         },
@@ -15059,12 +15239,273 @@
       ],
       "type": "object"
     },
+    "PrCouncil": {
+      "description": "One unified review verdict for a PR, replacing the clipped review text walls.",
+      "properties": {
+        "ask": {
+          "$ref": "#/$defs/PrCouncilAsk"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/PrCouncilFinding"
+          },
+          "type": "array"
+        },
+        "lanes": {
+          "items": {
+            "$ref": "#/$defs/PrCouncilLane"
+          },
+          "type": "array"
+        },
+        "line": {
+          "description": "The one line a person reads.",
+          "type": "string"
+        },
+        "round": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rounds": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "short": {
+          "description": "Short verdict for a chat card or PR list row.",
+          "type": "string"
+        },
+        "size": {
+          "$ref": "#/$defs/PrCouncilSize"
+        },
+        "verdict": {
+          "$ref": "#/$defs/PrCouncilVerdict"
+        }
+      },
+      "required": [
+        "verdict",
+        "line",
+        "short",
+        "round",
+        "rounds",
+        "lanes",
+        "findings"
+      ],
+      "type": "object"
+    },
+    "PrCouncilAsk": {
+      "description": "Why the review stopped at a limit, and the choices available.",
+      "properties": {
+        "choices": {
+          "items": {
+            "$ref": "#/$defs/PrCouncilChoice"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "$ref": "#/$defs/PrCouncilLimit"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "limit",
+        "why",
+        "choices"
+      ],
+      "type": "object"
+    },
+    "PrCouncilBucket": {
+      "enum": [
+        "must",
+        "followup",
+        "note"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "PrCouncilChoice": {
+      "description": "One choice button offered when a review stopped at a limit.",
+      "properties": {
+        "id": {
+          "$ref": "defs.json#/$defs/ReviewChoice"
+        },
+        "label": {
+          "type": "string"
+        },
+        "personOnly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "PrCouncilFinding": {
+      "description": "One finding after the deterministic merge pass.",
+      "properties": {
+        "after": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "bucket": {
+          "$ref": "#/$defs/PrCouncilBucket"
+        },
+        "by": {
+          "type": "string"
+        },
+        "claim": {
+          "type": "string"
+        },
+        "endLine": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "line": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "proof": {
+          "$ref": "#/$defs/PrCouncilProof"
+        },
+        "state": {
+          "$ref": "#/$defs/PrCouncilFindingState"
+        },
+        "taskId": {
+          "$ref": "defs.json#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "bucket",
+        "claim",
+        "by"
+      ],
+      "type": "object"
+    },
+    "PrCouncilFindingState": {
+      "enum": [
+        "open",
+        "fixed"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "PrCouncilLane": {
+      "description": "One company's reviewer in the council (or the single reviewer on low-risk PRs).",
+      "properties": {
+        "company": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/PrCouncilLaneVerdict"
+        }
+      },
+      "required": [
+        "company",
+        "model",
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "PrCouncilLaneVerdict": {
+      "enum": [
+        "approved",
+        "blocked",
+        "reviewing"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "PrCouncilLimit": {
+      "enum": [
+        "rounds",
+        "repeat",
+        "size"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "PrCouncilProof": {
+      "description": "How a single-company finding was proven: a failing test or another company's model check.",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "test",
+            "check"
+          ],
+          "type": "string"
+        },
+        "test": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "PrCouncilSize": {
+      "description": "Lines changed at first review, now, and the max allowed after fix rounds.",
+      "properties": {
+        "budget": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "first": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "first",
+        "now",
+        "budget"
+      ],
+      "type": "object"
+    },
+    "PrCouncilVerdict": {
+      "enum": [
+        "approved",
+        "fixing",
+        "needs-you",
+        "reviewing"
+      ],
+      "type": "string",
+      "x-open": true
+    },
     "PrHeldFor": {
-      "description": "Who a ready PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges\nand risk rules), its `hold` label to come off, or a person's approval its base requires.",
+      "description": "Who a PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges\nand risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice.",
       "enum": [
         "person",
         "hold",
-        "approval"
+        "approval",
+        "review"
       ],
       "type": "string",
       "x-open": true
@@ -15331,6 +15772,10 @@
         "checks": {
           "$ref": "#/$defs/ChecksSummary",
           "description": "Absent when GitHub wasn't reached."
+        },
+        "council": {
+          "$ref": "#/$defs/PrCouncil",
+          "description": "One unified council verdict for the PR; absent before fleetd reviews it."
         },
         "createdAt": {
           "$ref": "defs.json#/$defs/Timestamp"
@@ -18454,6 +18899,48 @@
         }
       ],
       "x-open": true
+    },
+    "ReviewChooseInput": {
+      "properties": {
+        "choice": {
+          "$ref": "defs.json#/$defs/ReviewChoice"
+        },
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitHubRepo"
+        }
+      },
+      "required": [
+        "repo",
+        "number",
+        "choice"
+      ],
+      "type": "object"
+    },
+    "ReviewChooseOutput": {
+      "properties": {
+        "choice": {
+          "$ref": "defs.json#/$defs/ReviewChoice"
+        },
+        "council": {
+          "$ref": "#/$defs/PrCouncil"
+        },
+        "next": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "choice",
+        "council"
+      ],
+      "type": "object"
     },
     "ReviewSummary": {
       "properties": {

@@ -22,6 +22,7 @@ import { NewScreen } from "./NewScreen";
 import { Payments } from "./Payments";
 import { Watcher, Watching } from "./Watching";
 import { Photo } from "./Photo";
+import { Pr } from "../pr/Pr";
 import { Rename } from "./Rename";
 import { Skill } from "./Skill";
 import { SkillEdit } from "./SkillEdit";
@@ -151,6 +152,7 @@ function ChatInfo() {
       <InfoStack.Screen name="Dms" component={Dms} options={pushed(t, "DMs Between Agents")} />
       <InfoStack.Screen name="Dm" component={Dm} options={pushed(t, "DM")} />
       <InfoStack.Screen name="Agent" component={Agent} options={pushed(t, "Agent")} />
+      <InfoStack.Screen name="Pr" component={Pr} options={{ ...pushed(t, ""), headerStyle: { backgroundColor: t.bg }, headerLargeStyle: { backgroundColor: t.bg }, contentStyle: { backgroundColor: t.bg } }} />
       <InfoStack.Screen name="Computer" component={Computer} options={pushed(t, "Computer")} />
       <InfoStack.Screen name="ComputerLog" component={ComputerLog} options={pushed(t, "Log")} />
       <InfoStack.Screen name="Vault" component={Vault} options={pushed(t, "Vault")} />

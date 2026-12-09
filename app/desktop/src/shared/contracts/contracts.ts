@@ -2384,6 +2384,96 @@ export type ChatItem = SecretRequestItem & {
   kind: "command_approval";
 };
 
+/** A bot or teammate `@mentioned` in a person's chat message, with the name it had when sent. */
+export type ChatMention =
+  | {
+      kind: "bot";
+      machineId: MachineId;
+      projectId: ProjectId;
+      title: string;
+    }
+  | {
+      kind: "person";
+      name: string;
+      personId: PersonId;
+    };
+
+/** One target a person `@mentioned` in `chat_send`: another bot of this workspace, or a teammate who can see this bot. */
+export type ChatMentionInput =
+  | {
+      kind: "bot";
+      machineId: MachineId;
+      projectId: ProjectId;
+    }
+  | {
+      kind: "person";
+      personId: PersonId;
+    };
+
+/**
+ * The other bot's chat a cross-bot `@mention` message or its reply came from: on the mentioned bot's copy of the
+ * person's message (naming the chat where the person mentioned it), and on the origin chat's copy of the mentioned
+ * lead's reply (naming the bot whose lead answered).
+ */
+export type ChatMentionOrigin = {
+  machineId: MachineId;
+  /** The source message's id in that other chat, so clicking opens it there. */
+  messageId: ChatMessageId;
+  projectId: ProjectId;
+  /** That other bot's title when sent. */
+  title: string;
+};
+
+/** A bot a person may `@mention` in a bot's chat. */
+export type ChatMentionableBot = {
+  /** Its picture's id, for `project_avatar_get`, when set. */
+  avatar?: string;
+  avatarColor?: BotColor;
+  avatarShape?: BotShape;
+  machineId: MachineId;
+  projectId: ProjectId;
+  title: string;
+};
+
+/** A teammate a person may `@mention` in a bot's chat: active on the workspace and able to see this bot. */
+export type ChatMentionablePerson = {
+  /** Their picture's id, for `person_avatar_get`, when set. */
+  avatar?: string;
+  name: string;
+  personId: PersonId;
+};
+
+export type ChatMentionsInput = {
+  projectRef: ProjectRef;
+};
+
+export type ChatMentionsOutput = {
+  /** Other non-archived bots in this workspace the caller may write to, sorted by title. */
+  bots: ChatMentionableBot[];
+  next?: string;
+  /** Active people on this workspace who can see this bot, sorted by name. */
+  people: ChatMentionablePerson[];
+  truncated?: boolean;
+};
+
+/**
+ * `chat.mention`: a person `@mentioned` one or more teammates in a bot's chat. Carries `attention: "loud"` and the
+ * mentioned people in `people` (excluding the writer), so their desktop apps notify them and their phones get a push
+ * pointing straight to `messageId`.
+ */
+export type ChatMentionEventData = {
+  /** Who mentioned them. */
+  by?: PersonRef;
+  /** The message in `projectRef`'s chat that mentioned them. */
+  messageId: ChatMessageId;
+  /** The mentioned teammates who can see this bot (excluding the writer). */
+  people: PersonId[];
+  projectRef: ProjectRef;
+  seq: number;
+  /** A short one-line excerpt of the message, for the notification body. */
+  text: string;
+};
+
 export type ChatMessage = {
   /** A final lead message of one bubble (no `parts`): the person's message it answers (see `ChatAnswers`). */
   answers?: ChatAnswers;
@@ -2426,6 +2516,10 @@ export type ChatMessage = {
    * own or all together with `memory_undo`.
    */
   memoryRefreshed?: MemoryRefreshed;
+  /** A cross-bot `@mention` copy or its mirrored reply: the other bot's chat and message it came from. */
+  mentionFrom?: ChatMentionOrigin;
+  /** A human message: the bots and teammates the person `@mentioned` as structured data. */
+  mentions?: ChatMention[];
   messageId: ChatMessageId;
   /** The lead flagged it for the person's look (`nudge`). */
   nudge?: ChatNudge;
@@ -2698,6 +2792,12 @@ export type ChatSendInput = {
   /** A human key: where it is written. Absent means the app. */
   client?: ChatClient;
   clientRequestId: string;
+  /**
+   * A human key only: bots and teammates `@mentioned` alongside the text. `@bot` delivers to that bot's lead as the
+   * person's own word and mirrors its reply back here; `@person` notifies teammates who can see this bot. Refused for
+   * agent keys, sessions, and people without access to this bot.
+   */
+  mentions?: ChatMentionInput[];
   /**
    * A human key only: while the lead works, stop its running step and deliver at once (steer_send's `now`). An
    * idle lead takes it as any message.
@@ -4141,6 +4241,7 @@ export type KnownHubEventType =
   | "chat.pins"
   | "chat.sections"
   | "chat.message_pins"
+  | "chat.mention"
   | "machine_add.step"
   | "mcp.oauth"
   | "hub.update"
@@ -5815,6 +5916,15 @@ export type McpValueSet = {
   kind: "keep";
   name: McpValueName;
 } | {
+  kind: "paste";
+  name: McpValueName;
+  prefix?: string;
+  /**
+   * `crypto_box_seal(hubBoxKey, utf8 JSON {"value": <the pasted value>})`: the hub keeps it in the team vault as a token
+   * named after the server and this name, and saves the value as that item's.
+   */
+  sealed: SealedSecret;
+} | {
   field?: McpVaultField;
   itemId: VaultItemId;
   kind: "vault";
@@ -7142,13 +7252,124 @@ export type PrGetOutput = {
   truncated?: boolean;
 };
 
-export type KnownPrHeldFor = "person" | "hold" | "approval";
+export type KnownPrHeldFor = "person" | "hold" | "approval" | "review";
 /**
- * Who a ready PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges
- * and risk rules), its `hold` label to come off, or a person's approval its base requires. KnownPrHeldFor, or a value
- * from a newer hub.
+ * Who a PR the merge train leaves alone waits for: a person to merge it on GitHub (its bot's Who merges
+ * and risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice
+ * (`review_choose`). KnownPrHeldFor, or a value from a newer hub.
  */
 export type PrHeldFor = KnownPrHeldFor | (string & {});
+
+export type KnownPrCouncilVerdict = "approved" | "fixing" | "needs-you" | "reviewing";
+/** The council's overall verdict for a PR. KnownPrCouncilVerdict, or a value from a newer hub. */
+export type PrCouncilVerdict = KnownPrCouncilVerdict | (string & {});
+
+export type KnownPrCouncilLaneVerdict = "approved" | "blocked" | "reviewing";
+/** One reviewer lane's verdict on the current round. KnownPrCouncilLaneVerdict, or a value from a newer hub. */
+export type PrCouncilLaneVerdict = KnownPrCouncilLaneVerdict | (string & {});
+
+export type KnownPrCouncilBucket = "must" | "followup" | "note";
+/** What happens to a merged finding: must fix holds the PR, follow-up becomes a task, note folds. KnownPrCouncilBucket, or a value from a newer hub. */
+export type PrCouncilBucket = KnownPrCouncilBucket | (string & {});
+
+export type KnownPrCouncilFindingState = "open" | "fixed";
+/** Whether a must-fix finding is still open or fixed in a later round. KnownPrCouncilFindingState, or a value from a newer hub. */
+export type PrCouncilFindingState = KnownPrCouncilFindingState | (string & {});
+
+export type KnownPrCouncilLimit = "rounds" | "repeat" | "size";
+/** Which review limit stopped the PR for a choice. KnownPrCouncilLimit, or a value from a newer hub. */
+export type PrCouncilLimit = KnownPrCouncilLimit | (string & {});
+
+export type KnownReviewChoice = "split" | "round" | "merge";
+/** A choice on a PR whose review stopped at a limit (`review_choose`). KnownReviewChoice, or a value from a newer hub. */
+export type ReviewChoice = KnownReviewChoice | (string & {});
+
+/** One company's reviewer in the council (or the single reviewer on low-risk PRs). */
+export type PrCouncilLane = {
+  /** Company display name: "Claude", "Google Antigravity", "OpenAI". */
+  company: string;
+  /** Model short name: "Opus 5.5", "Gemini 4 Neon", "GPT-6.2 Sol". */
+  model: string;
+  verdict: PrCouncilLaneVerdict;
+};
+
+/** How a single-company finding was proven: a failing test or another company's model check. */
+export type PrCouncilProof = {
+  command?: string;
+  kind: "test" | "check";
+  test?: string;
+  url?: string;
+};
+
+/** One finding after the deterministic merge pass. */
+export type PrCouncilFinding = {
+  /** "Fixed", "Back after 2 fixes", or the follow-up task title. */
+  after?: string;
+  /** Formatted location ("src/tax/apply.ts:57"); absent when the finding named no path. */
+  at?: string;
+  bucket: PrCouncilBucket;
+  /** Which models found it, "Proven by a failing test", or "Outside the brief". */
+  by: string;
+  claim: string;
+  endLine?: number;
+  line?: number;
+  /** Full file path relative to the repo root, for filename:line + full path hover. */
+  path?: string;
+  proof?: PrCouncilProof;
+  /** For `must` findings: whether it is still open or fixed in a later round. */
+  state?: PrCouncilFindingState;
+  /** For `followup` findings: the task id once filed. */
+  taskId?: TaskId;
+};
+
+/** Lines changed at first review, now, and the max allowed after fix rounds. */
+export type PrCouncilSize = {
+  budget: number;
+  first: number;
+  now: number;
+};
+
+/** One choice button offered when a review stopped at a limit. */
+export type PrCouncilChoice = {
+  id: ReviewChoice;
+  label: string;
+  personOnly?: boolean;
+};
+
+/** Why the review stopped at a limit, and the choices available. */
+export type PrCouncilAsk = {
+  choices: PrCouncilChoice[];
+  limit: PrCouncilLimit;
+  why: string;
+};
+
+/** One unified review verdict for a PR, replacing the clipped review text walls. */
+export type PrCouncil = {
+  ask?: PrCouncilAsk;
+  findings: PrCouncilFinding[];
+  lanes: PrCouncilLane[];
+  /** The one line a person reads. */
+  line: string;
+  round: number;
+  rounds: number;
+  /** Short verdict for a chat card or PR list row. */
+  short: string;
+  size?: PrCouncilSize;
+  verdict: PrCouncilVerdict;
+};
+
+export type ReviewChooseInput = {
+  choice: ReviewChoice;
+  number: number;
+  repo: GitHubRepo;
+};
+
+export type ReviewChooseOutput = {
+  choice: ReviewChoice;
+  council: PrCouncil;
+  next?: string;
+  truncated?: boolean;
+};
 
 export type PrLinks = {
   checks: string;
@@ -7242,6 +7463,8 @@ export type PrRow = {
   branch?: string;
   /** Absent when GitHub wasn't reached. */
   checks?: ChecksSummary;
+  /** One unified council verdict for the PR; absent before fleetd reviews it. */
+  council?: PrCouncil;
   createdAt: Timestamp;
   mergedAt?: Timestamp;
   number: number;
@@ -12436,6 +12659,7 @@ export interface ToolMap {
   changes_list: { input: ChangesListInput; output: ChangesListOutput };
   chat_find: { input: ChatFindInput; output: ChatFindOutput };
   chat_history: { input: ChatHistoryInput; output: ChatHistoryOutput };
+  chat_mentions: { input: ChatMentionsInput; output: ChatMentionsOutput };
   chat_message_pin: { input: ChatMessagePinInput; output: ChatMessagePinsOutput };
   chat_message_pins: { input: ChatMessagePinsInput; output: ChatMessagePinsOutput };
   chat_nudge_clear: { input: ChatNudgeClearInput; output: ChatNudgeClearOutput };
@@ -12582,6 +12806,7 @@ export interface ToolMap {
   push_devices_list: { input: PushDevicesListInput; output: PushDevicesListOutput };
   push_relay_set: { input: PushRelaySetInput; output: PushRelaySetOutput };
   requests_list: { input: RequestsListInput; output: RequestsListOutput };
+  review_choose: { input: ReviewChooseInput; output: ReviewChooseOutput };
   sandbox_connect: { input: SandboxConnectInput; output: SandboxState };
   sandbox_disconnect: { input: SandboxDisconnectInput; output: SandboxState };
   sandbox_get: { input: SandboxGetInput; output: SandboxState };
@@ -12665,6 +12890,7 @@ export interface HubEventDataMap {
   "change.ready": TrainEventData;
   "change.refused": TrainEventData;
   "change.state": ChangeStateData;
+  "chat.mention": ChatMentionEventData;
   "chat.message": ChatMessageEventData;
   "chat.message_pins": ChatMessagePinsEventData;
   "chat.pins": ChatPinsData;

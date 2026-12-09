@@ -1,5 +1,5 @@
 // A review's verdict as the contract checks it and as it is stored, and one key per PR (verdicts.ts records them).
-import type { ProjectRef } from "../../shared/contracts.ts";
+import type { AiCompany, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 
 /** How a reproduction proves a finding: the command run at the reviewed head, what it printed, and the test it ran. */
@@ -14,18 +14,33 @@ export type ReviewFinding = {
   /** What breaks, and the input or state that triggers it. */
   claim: string;
   evidence?: string;
+  /** True when the finding is a real bug outside the brief's goal (becomes a follow-up task, never blocks). */
+  outOfScope?: boolean;
   /** A test or command that fails at the reviewed head, run by the reviewer. */
   repro?: Repro;
+};
+
+/** One round 2+ answer on an earlier must-fix finding, keyed by its stable id (e.g. "M1"). */
+export type MustFixAnswer = {
+  id: string;
+  status: "fixed" | "open";
+  why?: string;
 };
 
 /** A review task's verdict (LeadCall.json `ReviewVerdict`). With `findings`, the counts are the list's. */
 export type ReviewVerdict = {
   taskId?: string;
   prHeadSha?: string;
+  /** Company that ran the review lane ("claude" | "google" | "openai"); stamped by the hub from the task when omitted. */
+  company?: AiCompany;
+  /** Model id that ran the review lane (e.g. "claude-opus-5-5"); stamped by the hub from the task when omitted. */
+  model?: string;
   blocking: number;
   nonBlocking: number;
   summary: string;
   findings?: ReviewFinding[];
+  /** Round 2+ fixed/open answers for each earlier must-fix id listed in the prompt. */
+  resolved?: MustFixAnswer[];
 };
 
 /** The most findings one verdict lists, and the longest of each text. */
@@ -94,6 +109,18 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
     }
     out.prHeadSha = raw.prHeadSha;
   }
+  if (raw.company != null) {
+    if (raw.company !== "claude" && raw.company !== "google" && raw.company !== "openai") {
+      throw new ToolError("invalid", "company: expected claude, google or openai");
+    }
+    out.company = raw.company;
+  }
+  if (raw.model != null) {
+    out.model = text(raw.model, "model", 1, 200);
+  }
+  if (raw.resolved != null) {
+    out.resolved = readResolved(raw.resolved);
+  }
   return out;
 }
 
@@ -127,6 +154,10 @@ export function readFindings(raw: unknown): ReviewFinding[] {
     if (f.line != null) out.line = lineNo(f.line, `${at}.line`);
     if (f.endLine != null) out.endLine = lineNo(f.endLine, `${at}.endLine`);
     if (f.evidence != null) out.evidence = text(f.evidence, `${at}.evidence`, 1, EVIDENCE_MAX);
+    if (f.outOfScope != null) {
+      if (typeof f.outOfScope !== "boolean") throw new ToolError("invalid", `${at}.outOfScope: expected a boolean`);
+      if (f.outOfScope) out.outOfScope = true;
+    }
     if (f.repro != null) {
       const r = f.repro as Record<string, unknown>;
       if (typeof r !== "object" || Array.isArray(r)) throw new ToolError("invalid", `${at}.repro: expected a command and its output`);
@@ -137,13 +168,33 @@ export function readFindings(raw: unknown): ReviewFinding[] {
   });
 }
 
+/** A verdict's `resolved` list (round 2+ fixed/open answers keyed by must-fix id); refused as `invalid` otherwise. */
+export function readResolved(raw: unknown): MustFixAnswer[] {
+  if (!Array.isArray(raw)) throw new ToolError("invalid", "resolved: expected a list");
+  if (raw.length > FINDINGS_MAX) throw new ToolError("invalid", `resolved: at most ${FINDINGS_MAX}`);
+  return raw.map((item, i) => {
+    const at = `resolved[${i}]`;
+    if (item === null || typeof item !== "object" || Array.isArray(item)) throw new ToolError("invalid", `${at}: expected an object`);
+    const r = item as Record<string, unknown>;
+    const id = text(r.id, `${at}.id`, 1, 40).trim();
+    if (id === "") throw new ToolError("invalid", `${at}.id: expected a non-empty id`);
+    if (r.status !== "fixed" && r.status !== "open") throw new ToolError("invalid", `${at}.status: expected fixed or open`);
+    const out: MustFixAnswer = { id, status: r.status };
+    if (r.why != null) out.why = text(r.why, `${at}.why`, 1, CLAIM_MAX);
+    return out;
+  });
+}
+
 /** In the contract's field order, its absent fields left out. */
 export const encode = (v: ReviewVerdict) =>
   JSON.stringify({
     ...(v.taskId !== undefined ? { taskId: v.taskId } : {}),
     ...(v.prHeadSha !== undefined ? { prHeadSha: v.prHeadSha } : {}),
+    ...(v.company !== undefined ? { company: v.company } : {}),
+    ...(v.model !== undefined ? { model: v.model } : {}),
     blocking: v.blocking,
     nonBlocking: v.nonBlocking,
     summary: v.summary,
     ...(v.findings !== undefined ? { findings: v.findings } : {}),
+    ...(v.resolved !== undefined ? { resolved: v.resolved } : {}),
   });
