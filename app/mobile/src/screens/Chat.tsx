@@ -22,7 +22,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActionSheetIOS, ActivityIndicator, Alert, AppState, findNodeHandle, FlatList, Keyboard, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken } from "react-native";
+import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken } from "react-native";
 import { KeyboardChatScrollView, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
@@ -60,6 +60,7 @@ import { Card } from "../ui/Card";
 import { Composer, type PendingFiles } from "../ui/Composer";
 import { announce } from "../ui/announce";
 import { EdgeEffect } from "../ui/EdgeEffect";
+import { BOTTOM_EDGE_TAIL, bottomEdgeFade, EDGE_TAIL, topEdgeFade } from "../ui/edgeFade";
 import { Glass } from "../ui/Glass";
 import { haptics } from "../ui/haptics";
 import { Icon } from "../ui/Icon";
@@ -120,8 +121,6 @@ const BAR_TOP_BARE = 26;
  * strip, in every strip pose (measured: 10.1 pt closed, 9.7 open beside the list).
  */
 const STRIP_TITLE_DRIFT = 10;
-/** How far under the bar the thread fades in, past the solid ground the bar stands on. */
-const TOP_FADE = 24;
 
 /** Scrolled up further than this from the newest, the button down shows. */
 const AWAY = 280;
@@ -339,9 +338,6 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   }, [navigation, chatKey, title, status, busy, project?.avatar, bot, openInfo, titleStop]);
 
   const list = useRef<FlatList<ThreadRow>>(null);
-  // The list's native tag, for the bars' scroll edge effect: it is mounted once the screen is.
-  const [listTag, setListTag] = useState<number | null>(null);
-  useEffect(() => setListTag(findNodeHandle(list.current) ?? null), []);
   const [composerHeight, setComposerHeight] = useState(60);
   // What you're writing here is the composer's (its draft, drafts.ts), so a letter typed draws the composer, not the
   // thread; a bubble's Reply sets the draft's quote, and a send brings it.
@@ -425,20 +421,6 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     if (y > AT_NEWEST && heldAt === null) setHeldAt(heldFrom);
     else if (y <= AT_NEWEST && heldAt !== null) setHeldAt(null);
   };
-  // iOS's scroll edge effect under the composer reads where the composer is only as the thread scrolls: a keyboard that
-  // goes without a scroll (a hardware keyboard taking over, an alert) could leave its blur keyboard-tall over the newest
-  // messages. A point's nudge and back once it has gone makes it read again.
-  useEffect(() => {
-    if (Platform.OS !== "ios") return;
-    const sub = Keyboard.addListener("keyboardDidHide", () => {
-      const { y, at } = scrolled.current;
-      // Still moving (a drag that took the keyboard down, gliding on): that scroll makes it read, and a nudge would stop it.
-      if (Date.now() - at < 200) return;
-      list.current?.scrollToOffset({ offset: y + 1, animated: false });
-      requestAnimationFrame(() => list.current?.scrollToOffset({ offset: y, animated: false }));
-    });
-    return () => sub.remove();
-  }, []);
   // The status bar's tap goes a screen older, as chat apps' does, never to the newest end.
   const olderByAScreen = () => {
     following.current = false;
@@ -849,6 +831,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const loading = !chat.loaded && chat.cached !== true;
   // A window's page that didn't come is said where the older ones would be, as theirs.
   const pageError = win === undefined ? olderError : opening?.error?.end === "around" ? undefined : opening?.error?.error;
+  const topFade = useMemo(() => topEdgeFade(t.thread, top, insets.top), [t.thread, top, insets.top]);
+  const bottomFade = useMemo(() => bottomEdgeFade(t.thread, composerHeight), [t.thread, composerHeight]);
   return (
     <View style={[styles.fill, { backgroundColor: t.thread }]}>
       <View style={[styles.fill, { marginLeft: stripLeft, marginRight: stripRight }]}>
@@ -936,13 +920,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           </ArtifactLinks.Provider>
         </RevealArea>
         {Platform.OS === "ios" ? (
-          // The list is upside down: the bar is over its bottom edge.
           <EdgeEffect
-            list={listTag}
-            edge="bottom"
+            side="top"
+            tail={EDGE_TAIL}
             style={[styles.topEdge, { height: top }]}
-            // Solid as far as the bar reaches, then a short fade: a bubble under the title capsule reads as gone, not cut.
-            fallback={<LinearGradient pointerEvents="none" colors={[t.thread, t.thread, withOpacity(t.thread, 0)]} locations={[0, top / (top + TOP_FADE), 1]} style={[styles.topFade, { height: top + TOP_FADE }]} />}
+            fallback={<LinearGradient pointerEvents="none" colors={topFade.colors} locations={topFade.locations} style={[styles.topFade, { height: topFade.height }]} />}
           >
             {inStrip ? null : (
               <ChatBar top={barTop} onBack={goBack} onInfo={openInfo}>
@@ -994,11 +976,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
             <TurnLine chatKey={chatKey} writing={items.at(-1)?.state === "streaming"} still={!focused} />
           </View>
           <EdgeEffect
-            list={listTag}
-            edge="top"
+            side="bottom"
+            tail={BOTTOM_EDGE_TAIL}
             fallback={
               Platform.OS === "ios" ? (
-                <LinearGradient pointerEvents="none" colors={[withOpacity(t.thread, 0), withOpacity(t.thread, 0.9)]} style={[styles.bottomFade, { height: composerHeight + space.lg }]} />
+                <LinearGradient pointerEvents="none" colors={bottomFade.colors} locations={bottomFade.locations} style={[styles.bottomFade, { height: bottomFade.height }]} />
               ) : null
             }
           >
@@ -1047,11 +1029,6 @@ const NO_BOT_MENTIONS: ReadonlyArray<Extract<ChatMention, { kind: "bot" }>> = []
 const SHEET_GONE_MS = 350;
 
 const stopId = (): string => `stop-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-
-const withOpacity = (hex: string, alpha: number): string => {
-  const n = Number.parseInt(hex.slice(1), 16);
-  return `rgba(${String((n >> 16) & 255)},${String((n >> 8) & 255)},${String(n & 255)},${String(alpha)})`;
-};
 
 /** A chat with nothing in it yet: who it is, and a few things to say to start. Turned upright: the list is upside down. */
 function EmptyThread({ picture, title, code, onPick }: { picture: Pictured | undefined; title: string; code: boolean; onPick: (text: string) => void }) {
