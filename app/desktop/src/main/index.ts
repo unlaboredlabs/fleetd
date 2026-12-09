@@ -198,7 +198,8 @@ const pageHolds = (win: BrowserWindow): Promise<boolean> =>
     new Promise<boolean>((resolve) => setTimeout(() => resolve(true), HELD_ASK_MS).unref()),
   ]).catch(() => true);
 
-/** `back`: the app restarted itself into an update, and the window comes back as it was, without the focus. */
+/** `back`: the app restarted itself into an update, and the window comes back as it was: in front if it was, else
+ * without the focus. */
 const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindow => {
   const mac = process.platform === "darwin";
   const placement = restorePlacement(LIMITS);
@@ -226,7 +227,8 @@ const createWindow = (mode: HubsMode, back: Restart | null = null): BrowserWindo
   revealWhenReady(win, () => {
     if (placement.maximized) win.maximize();
     if (placement.fullScreen) win.setFullScreen(true);
-    if (back === null) win.show();
+    // Back from a quiet restart in front if it was in front, else without the focus.
+    if (back === null || back.focused === true) win.show();
     else {
       win.showInactive();
       if (back.window === "minimized") win.minimize();
@@ -345,7 +347,8 @@ void app.whenReady().then(() => {
         // No page yet: it opens on its first screen.
       }
       const window = main === undefined ? "none" : main.isVisible() && !main.isMinimized() ? "shown" : "minimized";
-      markRestart(restartFile(), { version, at: Date.now(), window, hash, sessions: sessionWindows.kept() });
+      const focused = main?.isFocused() === true;
+      markRestart(restartFile(), { version, at: Date.now(), window, focused, hash, sessions: sessionWindows.kept() });
     },
     failed: (version) => restartFailed(restartFile(), version),
   }, onHotPage);
@@ -394,7 +397,7 @@ void app.whenReady().then(() => {
     else appWindow.focus();
   };
   const macSetupWindow = {
-    /** `b`: back from a quiet restart into an update, as it was, without the focus. */
+    /** `b`: back from a quiet restart into an update, as it was: in front if it was, else without the focus. */
     show: (b: Restart | null = null) => {
       if (appWindow !== undefined && !appWindow.isDestroyed()) appWindow.close();
       if (macWindow !== undefined && !macWindow.isDestroyed()) {
@@ -415,7 +418,7 @@ void app.whenReady().then(() => {
         webPreferences: pagePreferences(mode),
       });
       win.once("ready-to-show", () => {
-        if (b === null) return win.show();
+        if (b === null || b.focused === true) return win.show();
         win.showInactive();
         if (b.window === "minimized") win.minimize();
       });
