@@ -1350,7 +1350,6 @@ export class SessionService {
         ...(launch.orderId ? { orderId: launch.orderId } : {}),
         profile,
         ...(launch.fast ? { fast: true } : {}),
-        ...(launch.helperModel ? { helperModel: launch.helperModel } : {}),
         ...(systemPrompt ? { systemPrompt } : {}),
         ...(launch.claudeAccount ? { claudeAccount: launch.claudeAccount } : {}),
         ...(launch.modelAccount ? { modelAccount: launch.modelAccount } : {}),
@@ -1924,7 +1923,7 @@ export class SessionService {
     const prepared = skills.prepare(dir, row.local.cwd);
     env[skills.DIR_ENV] = skills.skillsDir(dir);
     const settings = join(dir, "settings.json");
-    const helperModel = row.local.helperModel ?? claude.MODEL;
+    const helperModel = claude.helperModelOf(row.summary.model);
     const ask = row.local.allowedOnly ? [] : claude.roleAsk(role, row.summary.runtimeMode);
     // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
     const compact = claude.compactHooks(role, role === "worker" ? this.#firstMessage(id) : undefined);
@@ -1992,7 +1991,6 @@ export class SessionService {
       addDirs: row.local.addDirs ?? [],
       model: row.summary.model,
       effort: row.summary.effort,
-      helperModel,
       runtimeMode: row.summary.runtimeMode,
       allowedTools: allowed,
       allowedOnly: !!row.local.allowedOnly,

@@ -656,7 +656,7 @@ function switches(): string {
   for (const [[name, value], why] of SUBAGENTS_OFF_ENV_WHY) line([name], ` = \`${value}\``, why);
   for (const [name, why] of SUBAGENTS_ON_ENV_WHY) line([name], " removed", why);
   line([AUTO_MEMORY_OFF_ENV[0]], ` = \`${AUTO_MEMORY_OFF_ENV[1]}\`, and \`autoMemoryEnabled: false\``, AUTO_MEMORY_OFF_WHY);
-  line([HELPER_MODEL_ENV], ` = \`${MODEL}\`, or the default model a workspace chose before Settings › AI`, HELPER_MODEL_WHY);
+  line([HELPER_MODEL_ENV], ` = the session's own Claude model (\`${MODEL}\` by default)`, HELPER_MODEL_WHY);
   for (const [[name, value], why] of SESSION_ENV_WHY) line([name], ` = \`${value}\``, why);
   for (const [[name, value], why] of DEFAULT_ENV_WHY) line([name], ` = \`${value}\`${DEFAULT}`, why);
   line([...PROMPT_CACHE_TTL_VARS], DEFAULT, "How long the prompt cache lasts:");
