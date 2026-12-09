@@ -1,5 +1,6 @@
-// Settings' Update section (updates.ts): the one status the desktop app shows, in the same words. Its title, one quiet
-// line and its one button, which starts at once: Update, or Try again or Start over after one that didn't go through.
+// Settings' Update fleetd section (updates.ts), for an admin and only while there is something to do or read: the one
+// status the desktop app shows, in the same words. Its title, one quiet line (the workspace's version where the status
+// has none) and its one button, which starts at once: Update, or Try again or Start over after one that didn't go through.
 // A machine gets a row only when it didn't update or is behind. It is where the chats list's word for the hub leads
 // (hubWord.ts): after an update everyone, members too, reads how it ended, without a button.
 import { ActivityIndicator, StyleSheet, View } from "react-native";
@@ -10,7 +11,7 @@ import { useAnnounce } from "../ui/announce";
 import { Button } from "../ui/Button";
 import { haptics } from "../ui/haptics";
 import { ListRow, ListSection } from "../ui/List";
-import { updateSection } from "../updates";
+import { shortVersion, updateSection } from "../updates";
 
 /** The hub's own words carry `code` marks, which a row has no way to show. */
 const plain = (text: string | undefined): string | undefined => text?.replace(/`/gu, "");
@@ -25,17 +26,21 @@ export function useUpdateStatus(): Status | null {
   return updateSection({ admin: state.admin, hub: state.hub, machines: state.machines, run, flow, ready, auto, restart: state.restart, update: state.hubUpdate, updates: serves(state, "hub_update") });
 }
 
-/** Only "Up to date", nothing to do and nothing to say: Settings' Version row says it, with no section of its own. */
-export const merelyCurrent = (status: Status | null): boolean => status !== null && status.kind === "current" && status.updatedAt === undefined && status.detail === undefined && status.action === undefined && status.rows.length === 0;
+/**
+ * Whether the section shows: an update waiting, under way, not through or just done, or a machine behind. Up to date, or
+ * a version nobody knows, says nothing on the phone.
+ */
+export const updateShown = (status: Status | null): status is Status =>
+  status !== null && (status.kind === "available" || status.kind === "updating" || status.kind === "failed" || status.updatedAt !== undefined || status.rows.length > 0);
 
-/** `inVersion`: Settings' Version row shows, and says "Up to date" itself. */
-export function UpdateFleetd({ inVersion = false }: { inVersion?: boolean }) {
+/** `version`: the workspace's own, folded in under the title where the status has no line of its own. */
+export function UpdateFleetd({ version }: { version?: string | undefined }) {
   const t = useTheme();
   const { session } = useHub();
   const status = useUpdateStatus();
   // An update as it goes and how it ended; what merely stands (up to date, one to take) is read, not announced.
   useAnnounce(status !== null && (status.kind === "updating" || status.kind === "failed" || status.updatedAt !== undefined) ? status.title : undefined);
-  if (status === null || (inVersion && merelyCurrent(status))) return null;
+  if (!updateShown(status)) return null;
 
   const action = status.action;
   const go = () => {
@@ -44,10 +49,10 @@ export function UpdateFleetd({ inVersion = false }: { inVersion?: boolean }) {
   };
   const dot = <View style={[styles.dot, { backgroundColor: t.danger }]} />;
   return (
-    <ListSection header="Update">
+    <ListSection header="Update fleetd" plain>
       <ListRow
         title={status.title}
-        detail={plain(status.detail)}
+        detail={plain(status.detail) ?? (version === undefined ? undefined : `fleetd ${shortVersion(version)}`)}
         {...(status.updatedAt === undefined ? {} : { value: clockAt(status.updatedAt) })}
         accessory={
           status.kind === "updating" ? (
