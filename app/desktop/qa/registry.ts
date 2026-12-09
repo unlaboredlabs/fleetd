@@ -256,6 +256,21 @@ export const screens: readonly Screen[] = [
       await expect(page.getByRole("menuitem", { name: "Hide", exact: true })).toBeVisible();
     },
   },
+  // The bot on screen hidden from its menu: out of sight, Hidden still folded.
+  {
+    id: "chat",
+    route: "#/project/buildbox/23bd779f-79e8-4cf9-a1ac-789afec612e4",
+    fixtures: ["sidebar-hidden"],
+    variant: "hide-open-bot",
+    open: async (page) => {
+      await page.getByRole("button", { name: /^inventory/ }).first().click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Hide", exact: true }).click();
+      const hidden = page.locator("[data-section-label='~hidden']");
+      await expect(hidden).toHaveText(/Hidden.*4/);
+      await expect(hidden).toHaveAttribute("aria-expanded", "false");
+      await expect(page.locator("section[aria-label='Bots']").getByRole("button", { name: /^inventory/ })).toHaveCount(0);
+    },
+  },
   // ...opened: its bots, and a hidden bot's menu offers Unhide.
   {
     id: "chat",

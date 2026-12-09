@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { foldKey, isFolded, shownRows, type SidebarView } from "./sidebarLayout";
+import { foldKey, isFolded, shownRows, unfoldsFor, type SidebarView } from "./sidebarLayout";
 
 const row = (key: string, hub: string, more: { pinned?: boolean; want?: boolean; title?: string; section?: string } = {}) => ({
   key,
@@ -35,5 +35,17 @@ describe("Hidden, where your hidden bots are", () => {
 
   it("doesn't fold the bots in none under Bots: that label is only for a section of yours", () => {
     expect(keys(shownRows(rows, view(), "a", new Set([foldKey("a", "~bots")])))).toEqual(["top"]);
+  });
+});
+
+describe("the open chat's section, unfolded as it shows", () => {
+  it("unfolds as the chat is opened, Hidden too, and as it moves while open, bar into Hidden", () => {
+    expect(unfoldsFor(null, "s1")).toBe(true);
+    expect(unfoldsFor(null, "~hidden")).toBe(true);
+    expect(unfoldsFor("~bots", "s1")).toBe(true);
+    // Hidden from its menu while open: out of sight, Hidden stays folded.
+    expect(unfoldsFor("~bots", "~hidden")).toBe(false);
+    expect(unfoldsFor("s1", "~hidden")).toBe(false);
+    expect(unfoldsFor("s1", "s1")).toBe(false);
   });
 });

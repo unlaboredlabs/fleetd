@@ -31,7 +31,7 @@ import { Boundary } from "../../src/Boundary";
 import { preloadScreens, ScreenHost, screenPart, SettingsSheet } from "./screens";
 import { Sidebar, SidebarTop } from "./Sidebar";
 import { useHeldRows, useSidebar } from "./sidebarState";
-import { BOTS_SECTION, showHub, shownRows, unfold, useFolded, useSidebarView, viewedHub } from "./sidebarLayout";
+import { BOTS_SECTION, showHub, shownRows, unfold, unfoldsFor, useFolded, useSidebarView, viewedHub } from "./sidebarLayout";
 import { useSidebarWidth } from "./sidebarWidth";
 import { switchHubBy } from "./hubSwipe";
 import { SidebarEdge } from "./ResizeEdge";
@@ -298,7 +298,8 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
     }
   }, [openKey, sheet, route.at, listed]);
   // A chat opened in a folded section (a notification, ⌘K, a hub's last chat) unfolds it, so it shows where it lives:
-  // once each time it is opened, so its section folded while it is open stays folded.
+  // once each time it is opened, so its section folded while it is open stays folded. One hidden while open (its menu's
+  // Hide) leaves Hidden folded: it went out of sight (unfoldsFor).
   const openRow = openKey === null || sheet ? undefined : projects?.find((p) => p.key === openKey);
   const unfoldFor = openRow === undefined || openRow.pinned ? null : `${openRow.hub}\0${openRow.section ?? BOTS_SECTION}`;
   const unfolded = useRef<string | null>(null);
@@ -307,9 +308,10 @@ function Frame({ route, away, hubs, sidebar, sheetHub }: { route: Routed; away: 
   }, [openKey]);
   useEffect(() => {
     if (unfoldFor === null || unfoldFor === unfolded.current) return;
+    const was = unfolded.current;
     unfolded.current = unfoldFor;
     const [hubId = "", section = ""] = unfoldFor.split("\0");
-    unfold(hubId, section);
+    if (unfoldsFor(was === null ? null : (was.split("\0")[1] ?? ""), section)) unfold(hubId, section);
   }, [openKey, unfoldFor]);
 
   // Before pairing, after a refused key, or on a hub of another protocol there is nothing to navigate; the
