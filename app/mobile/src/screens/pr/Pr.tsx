@@ -13,7 +13,7 @@ import { SkeletonRow } from "../../ui/Skeleton";
 import { confirmDestructive, errorWords, useRead } from "../manage/parts";
 import { choose, readPr } from "./api";
 import { Council } from "./Council";
-import { titleOf } from "./model";
+import { githubOf, titleOf } from "./model";
 
 export function Pr({ route }: ChatInfoProps<"Pr">) {
   const t = useTheme();
@@ -28,6 +28,7 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
   const pr = got?.pr;
   const council = councilOf(pr);
   const title = titleOf(pr?.title, route.params.title, number);
+  const github = githubOf(pr, repo, number);
 
   const send = async (choice: PrCouncilChoice) => {
     haptics.tap();
@@ -100,13 +101,14 @@ export function Pr({ route }: ChatInfoProps<"Pr">) {
               )}
             </View>
           )}
-          <ListSection plain>
-            <ListRow title="Open on GitHub" icon="external" onPress={() => void Linking.openURL(pr.url)} chevron={false} />
-          </ListSection>
-          {/* Read from the workspace's own record while GitHub doesn't answer: said once, quietly, at the foot. */}
-          {got?.githubError === undefined ? null : <Text style={[type.footnote, styles.edge, { color: t.secondary }]}>{got.githubError.replace(/`/gu, "")}</Text>}
         </>
       )}
+      {/* Always there, read or not: a PR the workspace can't read (it isn't reachable, or no bot lands PRs on its repo) still opens on GitHub. */}
+      <ListSection plain>
+        <ListRow title="Open on GitHub" icon="external" onPress={() => void Linking.openURL(github)} chevron={false} />
+      </ListSection>
+      {/* Read from the workspace's own record while GitHub doesn't answer: said once, quietly, at the foot. */}
+      {got?.githubError === undefined ? null : <Text style={[type.footnote, styles.edge, { color: t.secondary }]}>{got.githubError.replace(/`/gu, "")}</Text>}
     </ScrollView>
   );
 }

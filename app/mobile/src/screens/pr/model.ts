@@ -35,6 +35,10 @@ export const findingMeta = (f: PrCouncilFinding): { readonly parts: readonly { r
   return proof === undefined ? { parts } : { parts, proof };
 };
 
+/** Where it opens on GitHub: the record's link, else made from its repo and number while the workspace can't read it. */
+export const githubOf = (pr: Pick<PrRow, "url"> | undefined, repo: string, number: number): string =>
+  pr?.url !== undefined && pr.url !== "" ? pr.url : `https://github.com/${repo}/pull/${String(number)}`;
+
 /** "Round 2 of 3". */
 export const roundWords = (c: PrCouncil): string => `Round ${String(c.round)} of ${String(c.rounds)}`;
 

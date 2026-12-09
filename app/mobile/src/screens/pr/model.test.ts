@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PrCouncil, PrRow } from "../../desktop";
-import { cardFacts, findingMeta, titleOf } from "./model";
+import { cardFacts, findingMeta, githubOf, titleOf } from "./model";
 
 const row = (over: Partial<PrRow> = {}): PrRow =>
   ({
@@ -66,5 +66,10 @@ describe("a PR's one verdict on the phone", () => {
   it("keeps the chat's title while GitHub doesn't answer", () => {
     expect(titleOf("PR #232", "Gift cards larger than the order", 232)).toBe("Gift cards larger than the order");
     expect(titleOf("Gift cards: no negative tax", "Gift cards larger than the order", 232)).toBe("Gift cards: no negative tax");
+  });
+
+  it("opens on GitHub even when the workspace can't read the PR", () => {
+    expect(githubOf(undefined, "lab/storefront", 232)).toBe("https://github.com/lab/storefront/pull/232");
+    expect(githubOf(row({ url: "https://github.com/lab/storefront/pull/232" }), "lab/storefront", 232)).toBe("https://github.com/lab/storefront/pull/232");
   });
 });
