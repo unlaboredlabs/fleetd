@@ -19,7 +19,7 @@ export const RESTART_FRESH_MS = 10 * 60 * 1000;
 export interface Windows {
   /** A fleetd window has the focus. */
   readonly focused: boolean;
-  /** The app's own windows shown (visible and not minimized). */
+  /** The app's own windows and its session windows shown (visible and not minimized): the idle rule applies. */
   readonly shown: number;
   /** Windows besides the app's own and its session windows shown: a restart would end them under the person. A hidden
    * one, such as the agents' Mac menu bar popover once closed, ends unseen; a session window comes back. */
@@ -38,7 +38,7 @@ export interface Win {
  * only the pages say: a session window's too, which holds the restart only as any page does. */
 export const windowsOf = (main: readonly Win[], sessions: readonly Win[], all: readonly Win[], focused: boolean): Omit<Windows, "held"> => ({
   focused,
-  shown: main.filter((w) => w.isVisible() && !w.isMinimized()).length,
+  shown: [...main, ...sessions].filter((w) => w.isVisible() && !w.isMinimized()).length,
   others: all.filter((w) => !main.includes(w) && !sessions.includes(w) && w.isVisible()).length,
 });
 

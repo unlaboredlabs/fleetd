@@ -41,10 +41,20 @@ describe("isQuiet", () => {
     const shown = win(true);
     const minimized = win(false, true);
     const windows = windowsOf([app], [shown, minimized], [app, shown, minimized], false);
-    expect(windows).toEqual({ focused: false, shown: 0, others: 0 });
+    expect(windows).toEqual({ focused: false, shown: 1, others: 0 });
     expect(isQuiet({ ...windows, held: false }, 3600)).toBe(true);
     // Its page holds (a screen taken over, words typed): not quiet.
     expect(isQuiet({ ...windows, held: true }, 3600)).toBe(false);
+    // Minimized alone: nothing on screen, so no wait for the idle rule.
+    expect(isQuiet({ ...windowsOf([app], [minimized], [app, minimized], false), held: false }, 0)).toBe(true);
+  });
+
+  it("waits for nobody at the computer while a session window is on screen, the app's own window closed", () => {
+    const win = (visible: boolean, minimized = false) => ({ isVisible: () => visible, isMinimized: () => minimized });
+    const session = win(true);
+    const windows = windowsOf([], [session], [session], false);
+    expect(isQuiet({ ...windows, held: false }, 0)).toBe(false);
+    expect(isQuiet({ ...windows, held: false }, QUIET_IDLE_S)).toBe(true);
   });
 });
 
