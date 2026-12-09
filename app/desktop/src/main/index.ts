@@ -42,7 +42,7 @@ import { FAILURES_IN_A_ROW, guardWindow } from "./recovery";
 import { revealWhenReady } from "./reveal";
 import { harden, isOwnPage, lockSession, pageUrl } from "./security";
 import { updates } from "./updater";
-import { rendererHot } from "./renderer-hot-app";
+import { onHotPage, rendererHot } from "./renderer-hot-app";
 import { isQuiet, markRestart, restartFailed, takeRestart, windowsOf, type Restart } from "./quiet";
 import { SessionWindows } from "./sessionWindow";
 import { restorePlacement, trackPlacement } from "./windowState";
@@ -323,6 +323,7 @@ void app.whenReady().then(() => {
   }
   // Came back from installing an update at a quiet moment: the first window reopens as it was (openApp).
   let back = fixtureFile === null ? takeRestart(restartFile(), app.getVersion(), Date.now()) : null;
+  // onHotPage: a page on a renderer hot update dies on that bundle, which rolls back by itself; not this build's to judge.
   const updater = updates(fixtureFile, {
     now: async () => {
       const main = [appWindow, macWindow].filter((w) => w !== undefined && !w.isDestroyed()) as BrowserWindow[];
@@ -347,7 +348,7 @@ void app.whenReady().then(() => {
       markRestart(restartFile(), { version, at: Date.now(), window, hash, sessions: sessionWindows.kept() });
     },
     failed: (version) => restartFailed(restartFile(), version),
-  });
+  }, onHotPage);
   const presence = new PresenceSetting(join(app.getPath("userData"), "presence.json"));
   const sessionWindows = new SessionWindows((hash, back) => {
     const win = new BrowserWindow({

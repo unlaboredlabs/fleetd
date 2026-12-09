@@ -134,8 +134,10 @@ export interface QuietInstall {
  * and the next quit installs it anyway (Squirrel.Mac requires it signed by the same team). Any other Linux install is the deb (the installer only installs the
  * AppImage), which can't update itself because dpkg needs root: it only checks, and the page offers the download and
  * the command. Dev and test builds have nothing to update to; a fixture (`fixtureFile`) stands in for the feed.
+ * `hotPage` says whether a page runs a renderer hot update (renderer-hot-app.ts): its death is that bundle's, which
+ * rolls back to the built-in page, not this build's, so the guard doesn't count it.
  */
-export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updates => {
+export const updates = (fixtureFile: string | null, quiet?: QuietInstall, hotPage: (webContentsId: number) => boolean = () => false): Updates => {
   if (fixtureFile !== null) return fixtureUpdates(fixtureFile);
   if (!RELEASE_BUILD || !app.isPackaged || (process.platform !== "darwin" && process.platform !== "linux")) return unsupported();
   const url = feedUrl(process.env["FLEETD_BASE_URL"]);
@@ -279,8 +281,8 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
       guardLoaded(guard);
     });
   });
-  app.on("render-process-gone", (_event, _page, details) => {
-    if (details.reason !== "clean-exit") goBack(guardDied(guard, Date.now()));
+  app.on("render-process-gone", (_event, page, details) => {
+    if (details.reason !== "clean-exit" && !hotPage(page.id)) goBack(guardDied(guard, Date.now()));
   });
 
   let checkedAt = 0;
