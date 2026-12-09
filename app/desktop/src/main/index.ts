@@ -331,7 +331,9 @@ void app.whenReady().then(() => {
       const idle = powerMonitor.getSystemIdleTime();
       // The pages are asked only once the rest is quiet.
       if (!isQuiet({ ...windows, held: false }, idle)) return false;
-      return isQuiet({ ...windows, held: (await Promise.all(main.map(pageHolds))).some((h) => h) }, idle);
+      // A session window's page too: it holds only as any page does (a screen taken over, words typed), as it comes back.
+      const pages = [...main, ...sessionWindows.windows()];
+      return isQuiet({ ...windows, held: (await Promise.all(pages.map(pageHolds))).some((h) => h) }, idle);
     },
     restarting: (version) => {
       const main = [appWindow, macWindow].find((w) => w !== undefined && !w.isDestroyed());
@@ -342,12 +344,12 @@ void app.whenReady().then(() => {
         // No page yet: it opens on its first screen.
       }
       const window = main === undefined ? "none" : main.isVisible() && !main.isMinimized() ? "shown" : "minimized";
-      markRestart(restartFile(), { version, at: Date.now(), window, hash });
+      markRestart(restartFile(), { version, at: Date.now(), window, hash, sessions: sessionWindows.kept() });
     },
     failed: (version) => restartFailed(restartFile(), version),
   });
   const presence = new PresenceSetting(join(app.getPath("userData"), "presence.json"));
-  const sessionWindows = new SessionWindows((hash) => {
+  const sessionWindows = new SessionWindows((hash, back) => {
     const win = new BrowserWindow({
       width: 1180,
       height: 820,
@@ -359,7 +361,14 @@ void app.whenReady().then(() => {
       ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: TRAFFIC_LIGHTS } : {}),
       webPreferences: pagePreferences(mode),
     });
-    revealWhenReady(win, () => win.show());
+    revealWhenReady(win, () => {
+      if (back === undefined) win.show();
+      else {
+        // Back from a quiet restart, as it was, without the focus.
+        win.showInactive();
+        if (back === "minimized") win.minimize();
+      }
+    });
     void win.loadURL(`${pageUrl()}${hash}`);
     return win;
   });
@@ -375,6 +384,8 @@ void app.whenReady().then(() => {
   const openApp = () => {
     const b = back;
     back = null;
+    // Its session windows come back on their sessions, whatever the app's own window does.
+    if (b?.sessions !== undefined) sessionWindows.reopen(b.sessions);
     // Restarted into an update with no window open: it stays that way until the app is opened.
     if (b?.window === "none") return;
     if (agentsMac) macSetupWindow.show(b);

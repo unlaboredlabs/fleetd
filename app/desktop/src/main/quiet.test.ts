@@ -29,18 +29,22 @@ describe("isQuiet", () => {
     const app = win(true, true);
     const popover = win(false);
     expect(windowsOf([app], [], [app, popover], false)).toEqual({ focused: false, shown: 0, others: 0 });
-    const live = win(true);
-    expect(windowsOf([app], [live], [app, popover, live], false)).toEqual({ focused: false, shown: 0, others: 1 });
+    // Any other window of its own shown, not a session's: a restart would end it.
+    const other = win(true);
+    expect(windowsOf([app], [], [app, popover, other], false)).toEqual({ focused: false, shown: 0, others: 1 });
     expect(windowsOf([win(true)], [], [], true)).toMatchObject({ focused: true, shown: 1 });
   });
 
-  it("counts a session window open, even minimized: the restart would end it and the app comes back without it", () => {
+  it("holds for a session window only as for any page: being open, shown or minimized, holds nothing, as it comes back", () => {
     const win = (visible: boolean, minimized = false) => ({ isVisible: () => visible, isMinimized: () => minimized });
     const app = win(false);
-    // Minimized, as some platforms report it: not visible.
-    const session = win(false, true);
-    expect(windowsOf([app], [session], [app, session], false)).toEqual({ focused: false, shown: 0, others: 1 });
-    expect(isQuiet({ ...windowsOf([app], [session], [app, session], false), held: false }, 3600)).toBe(false);
+    const shown = win(true);
+    const minimized = win(false, true);
+    const windows = windowsOf([app], [shown, minimized], [app, shown, minimized], false);
+    expect(windows).toEqual({ focused: false, shown: 0, others: 0 });
+    expect(isQuiet({ ...windows, held: false }, 3600)).toBe(true);
+    // Its page holds (a screen taken over, words typed): not quiet.
+    expect(isQuiet({ ...windows, held: true }, 3600)).toBe(false);
   });
 });
 
@@ -70,6 +74,19 @@ describe("the restart marker", () => {
     expect(JSON.parse(readFileSync(f, "utf8"))).toMatchObject({ kind: "restart" });
     expect(takeRestart(f, "0.9.240", 1_000 + RESTART_FRESH_MS)).toBeNull();
     expect(takeRestart(join(f, "missing"), "0.9.240", 0)).toBeNull();
+  });
+
+  it("brings the session windows back on their sessions, and nothing a marker names that isn't one", () => {
+    const f = file();
+    const sessions = [
+      { hash: "#/session/devbox/p1/bs-1", window: "shown" as const },
+      { hash: "#/session/devbox/p1/bs-2?at=h1", window: "minimized" as const },
+    ];
+    markRestart(f, { version: "0.9.240", at: 1_000, window: "none", hash: "", sessions });
+    expect(takeRestart(f, "0.9.240", 2_000)?.sessions).toEqual(sessions);
+    const g = file();
+    markRestart(g, { version: "0.9.240", at: 1_000, window: "none", hash: "", sessions: [{ hash: "#/settings", window: "shown" }, { hash: "https://example.com", window: "shown" }] });
+    expect(takeRestart(g, "0.9.240", 2_000)?.sessions).toBeUndefined();
   });
 
   it("keeps only a route for the hash", () => {
