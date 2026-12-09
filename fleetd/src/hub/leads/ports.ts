@@ -58,6 +58,8 @@ export type LeadHooks = {
   /** The train's digest lines, and the work area's Elsewhere lines. */
   trainLines?(r: ProjectRef, since: string | undefined): string[] | undefined;
   elsewhere?(r: ProjectRef): string[] | undefined;
+  /** Whether a queued `unanswered` wake is still unanswered (and the lead isn't mid-turn) at delivery (chat/unanswered.ts). */
+  unansweredOk?(r: ProjectRef): boolean;
 };
 
 const unwired = (what: string) => new ToolError("failed", `${what} is not wired in this workspace yet.`);

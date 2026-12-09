@@ -59,7 +59,7 @@ import { unshown as unshownBlocks } from "./parts.ts";
 import { OFFER_SOURCE, offerOptions, tapped } from "../watchers/checkin.ts";
 import { stopOrder } from "./stop.ts";
 import { forLead, stopLine } from "./lead_text.ts";
-import { unanswered } from "./unanswered.ts";
+import { stillUnanswered, unanswered } from "./unanswered.ts";
 import { requestFor } from "./whom.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
 
@@ -1006,6 +1006,7 @@ async function ended(hub: Hub, r: ProjectRef, thread: ThreadRef, event: HubEvent
  */
 export async function run(hub: Hub): Promise<void> {
   const signal = hub.shutdown.signal;
+  leadWiring(hub).hooks.unansweredOk = (r) => stillUnanswered(hub, r, leadWorking(hub, r));
   // The cursor first: a request that moves while the start shows the open ones is an event after it, followed below.
   // Showing is safe to repeat.
   let cursor = await startup(hub);

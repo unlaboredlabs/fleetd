@@ -1792,6 +1792,7 @@ export class Tasks {
           ...(input.reviewProfile !== undefined ? { reviewProfile: input.reviewProfile } : {}),
         });
       } catch (error) {
+        if (error instanceof ToolError) throw error;
         throw leadError("invalid", `Not spawned: ${(error as Error).message}.`, "Leave `model` and `reasoning` out for the bot's Agents pick, or name one of those.");
       }
       // Its starter has no account to run it on (Claude, or Google on Antigravity): refused now, in plain words, before
