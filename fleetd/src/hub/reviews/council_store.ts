@@ -176,13 +176,13 @@ export function recordChoice(db: Database, changeId: string, choice: RecordedCho
   ).run(changeId, addRound, JSON.stringify(choice), choice.atMs);
 }
 
-/** Sets the current round number on `review_councils`. */
+/** Advances the current round number on `review_councils` (never moves backward). */
 export function setRound(db: Database, changeId: string, round: number, nowMs: number): void {
   db.query(
     `INSERT INTO review_councils (change_id, extra_rounds, round, updated_ms)
        VALUES (?1, 0, ?2, ?3)
        ON CONFLICT (change_id) DO UPDATE SET
-         round = excluded.round,
+         round = MAX(review_councils.round, excluded.round),
          updated_ms = excluded.updated_ms`,
   ).run(changeId, round, nowMs);
 }

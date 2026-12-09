@@ -817,6 +817,9 @@ export class Reviews implements ReviewGate {
       const reviews: ChangeReview[] = [{ taskId: "merge-as-is", prHeadSha: change.headSha, patchId, blocking: 0, nonBlocking: 0 }];
       return [{ ready: true, waitingForHead: false, why: "approved via Merge as is by a person" }, reviews];
     }
+    if (rec?.choice?.choice === "split" && rec.choice.patchId === patchId) {
+      return [{ ready: false, waitingForHead: true, why: "waiting for the writer to split off extra work" }, []];
+    }
     const rows = this.reviewerBoundRows(change.changeId, patchId);
     const shortPatch = patchId.slice(0, 12);
     if (rows.length === 0) {
@@ -1102,7 +1105,12 @@ export class Reviews implements ReviewGate {
     const [before, reviews] = this.gateFor(change, patchId);
     if (before.ready) return this.unlessHeld(change, { kind: "ready", reviews });
     if (before.waitingForHead) {
-      await this.advanceAndSettle(change, patchId);
+      const awaitingNewHead =
+        councilRec?.choice !== undefined &&
+        councilRec.choice.patchId === patchId &&
+        (councilRec.choice.choice === "split" ||
+          (councilRec.choice.choice === "round" && !this.sizeWaived.has(`${change.changeId}\u0000${patchId}`)));
+      if (!awaitingNewHead) await this.advanceAndSettle(change, patchId);
       return { kind: "blocked" };
     }
     if (this.reviewerBoundRows(change.changeId, patchId).length > 0) {
@@ -1614,7 +1622,8 @@ export class Reviews implements ReviewGate {
           ...c,
           lastError: `${BLOCKED}split off the extra requested by ${actor.by}`,
         }));
-        const council = this.refreshSnapshot(change, patchId, true);
+        // Never show Approved before the writer pushes the trimmed PR and its new review settles.
+        const council = this.refreshSnapshot(change, patchId, false);
         const splitText =
           "Split off everything past the brief's goal into a separate PR or follow-up task, keep this PR focused on the brief's goal within its size budget, run the quick pre-push checks, push to this PR, and stop so review continues on the rest.";
         const author = change.taskId;
@@ -1656,7 +1665,8 @@ export class Reviews implements ReviewGate {
       } else if (patchId !== "" && this.reviewerBoundRows(change.changeId, patchId).length === 0) {
         await this.spawnReviewer(change, patchId);
       }
-      return this.refreshSnapshot(change, patchId, true);
+      // Stay in "reviewing" until the extra round's review reports and settles (never "approved").
+      return this.refreshSnapshot(change, patchId, false);
     });
   }
 

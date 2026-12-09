@@ -565,10 +565,15 @@ test("round limit 3 stops at needs-you (heldFor='review'), blocks further review
   // Lead trying "merge" is REFUSED!
   await expect(reviews.choose(REPO, 20, "merge", { by: "lead", isPerson: false })).rejects.toThrow("Only a person may choose Merge as is.");
 
-  // Choice "round" grants 1 extra round (4 total) and sends the open must-fixes to the writer; pushing a fix starts round 4!
+  // Choice "round" grants 1 extra round (4 total), reads as "reviewing" (never "approved"), stays reviewing across train ticks, and sends must-fixes to the writer.
   const afterRound = await reviews.choose(REPO, 20, "round", { by: "lead", isPerson: false });
   expect(afterRound.rounds).toBe(MAX_ROUNDS + 1);
+  expect(afterRound.verdict).toBe("reviewing");
+  expect(afterRound.line).toBe("Reviewing round 3 of 4.");
   expect(k.host.sends.at(-1)![1]).toContain("Bug three introduced in round 3");
+  await k.settle();
+  expect(k.change(20).state).toBe("reviewing");
+  expect(getCouncil(k.db.conn, held.changeId)?.snapshot?.verdict).toBe("reviewing");
   k.pr(20, "fleetd/T20-a", { "a.ts": "line1-fix\nline2\nline3-fix\nline4-fix\n" });
   await k.settle();
   expect(k.host.spawns.length).toBe(spawnsBefore + 1);
@@ -603,9 +608,15 @@ test("same must-fix back after 2 fixes stops at once with limit='repeat' and ask
   expect(heldFor(held)).toBe("review");
   expect(k.host.wakes.some((w) => w.includes("Decide at once with `review_choose`"))).toBe(true);
 
-  // Lead chooses "split": writer gets split instructions and trimmed PR can be reviewed and merged.
-  await reviews.choose(REPO, 21, "split", { by: "lead", isPerson: false });
+  // Lead chooses "split": reads as "reviewing" (never "approved" and never re-enters needs-you across ticks),
+  // writer gets split instructions, and trimmed PR can be reviewed and merged.
+  const afterSplit = await reviews.choose(REPO, 21, "split", { by: "lead", isPerson: false });
+  expect(afterSplit.verdict).toBe("reviewing");
   expect(k.host.sends.at(-1)![1]).toContain("Split off everything past the brief's goal");
+  await k.settle();
+  expect(k.change(21).state).toBe("reviewing");
+  expect(heldFor(k.change(21))).toBeUndefined();
+  expect(getCouncil(k.db.conn, held.changeId)?.snapshot?.verdict).toBe("reviewing");
   k.pr(21, "fleetd/T21-a", { "a.ts": "v4-trimmed\n" });
   await k.settle();
   await report("T53", k.change(21).headSha, []);
@@ -644,9 +655,12 @@ test("size budget: records firstSize/budget = first + max(120, 50%) and stops ov
   expect(rec2?.snapshot?.size).toEqual({ first: 10, now: 160, budget: 130 });
   expect(rec2?.snapshot?.ask?.why).toContain("10 to 160 lines");
 
-  // Choosing "round" waives the size stop on this head and spawns the reviewer.
-  await reviews.choose(REPO, 22, "round", { by: "Alice", isPerson: true });
+  // Choosing "round" waives the size stop on this head, reads as "reviewing" (never "approved"), and spawns the reviewer.
+  const afterSizeRound = await reviews.choose(REPO, 22, "round", { by: "Alice", isPerson: true });
+  expect(afterSizeRound.verdict).toBe("reviewing");
   expect(k.host.spawns.length).toBe(2);
+  await k.settle();
+  expect(k.change(22).state).toBe("reviewing");
 });
 
 test("review_read hides sibling council members' verdicts on the same patch, while exposing earlier rounds' blocking findings (not notes)", async () => {
@@ -867,7 +881,27 @@ test("review_choose MCP tool & lead call + PrRow.council on pr_list/pr_get + put
     leadHandler({ projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "lead" } }, { op: "review_choose", repo: REPO, number: 7, choice: "merge" }),
   ).rejects.toThrow("Only a person may choose Merge as is.");
 
-  // Human key via MCP tool review_choose with "merge" succeeds and returns updated council!
+  // Seeded needs-you PR (no review_rounds or review_tasks rows): choosing "round" reads as "reviewing", NEVER "approved"!
+  const humanRound = (await tools.call(hub, caller("operate", true), "review_choose", { repo: REPO, number: 7, choice: "round" })) as {
+    output?: { choice: string; council: typeof seeded; next?: string };
+    error?: unknown;
+  };
+  expect(humanRound.error).toBeUndefined();
+  expect(humanRound.output?.choice).toBe("round");
+  expect(humanRound.output?.council.verdict).toBe("reviewing");
+  expect(humanRound.output?.council.line).toBe("Reviewing round 3 of 4.");
+  expect(humanRound.output?.council.short).toBe("Reviewing");
+  expect(humanRound.output?.council.rounds).toBe(4);
+  expect(humanRound.output?.council.size).toEqual({ first: 50, now: 50, budget: 170 });
+  const gotAfterRound = (await tools.call(hub, caller("read", true), "pr_get", { repo: REPO, number: 7 })) as {
+    output?: { pr: { council?: typeof seeded } };
+  };
+  expect(gotAfterRound.output?.pr.council?.verdict).toBe("reviewing");
+  // The train gate must NOT treat it as approved either.
+  expect((await reviews.again(k.train.records.get(change.changeId)!)).kind).not.toBe("ready");
+
+  // Re-seed needs-you and verify person "merge" succeeds and returns updated approved council!
+  putCouncilSnapshot(hub.db.conn, change.changeId, seeded, k.clock.ms);
   const humanMerge = (await tools.call(hub, caller("operate", true), "review_choose", { repo: REPO, number: 7, choice: "merge" })) as {
     output?: { choice: string; council: typeof seeded; next?: string };
     error?: unknown;

@@ -313,7 +313,7 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
     line = copy.line;
     short = copy.short;
     ask = copy.ask;
-  } else if (!input.settled && !input.mergedAsIs) {
+  } else if ((!input.settled || lanes.length === 0 || lanes.some((l) => l.verdict === "reviewing")) && !input.mergedAsIs) {
     verdict = "reviewing";
     line = `Reviewing round ${round} of ${roundsLimit}.`;
     short = "Reviewing";
