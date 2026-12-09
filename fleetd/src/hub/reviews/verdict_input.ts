@@ -20,6 +20,13 @@ export type ReviewFinding = {
   repro?: Repro;
 };
 
+/** One round 2+ answer on an earlier must-fix finding, keyed by its stable id (e.g. "M1"). */
+export type MustFixAnswer = {
+  id: string;
+  status: "fixed" | "open";
+  why?: string;
+};
+
 /** A review task's verdict (LeadCall.json `ReviewVerdict`). With `findings`, the counts are the list's. */
 export type ReviewVerdict = {
   taskId?: string;
@@ -32,6 +39,8 @@ export type ReviewVerdict = {
   nonBlocking: number;
   summary: string;
   findings?: ReviewFinding[];
+  /** Round 2+ fixed/open answers for each earlier must-fix id listed in the prompt. */
+  resolved?: MustFixAnswer[];
 };
 
 /** The most findings one verdict lists, and the longest of each text. */
@@ -109,6 +118,9 @@ export function readVerdict(raw: Record<string, unknown>): ReviewVerdict {
   if (raw.model != null) {
     out.model = text(raw.model, "model", 1, 200);
   }
+  if (raw.resolved != null) {
+    out.resolved = readResolved(raw.resolved);
+  }
   return out;
 }
 
@@ -156,6 +168,23 @@ export function readFindings(raw: unknown): ReviewFinding[] {
   });
 }
 
+/** A verdict's `resolved` list (round 2+ fixed/open answers keyed by must-fix id); refused as `invalid` otherwise. */
+export function readResolved(raw: unknown): MustFixAnswer[] {
+  if (!Array.isArray(raw)) throw new ToolError("invalid", "resolved: expected a list");
+  if (raw.length > FINDINGS_MAX) throw new ToolError("invalid", `resolved: at most ${FINDINGS_MAX}`);
+  return raw.map((item, i) => {
+    const at = `resolved[${i}]`;
+    if (item === null || typeof item !== "object" || Array.isArray(item)) throw new ToolError("invalid", `${at}: expected an object`);
+    const r = item as Record<string, unknown>;
+    const id = text(r.id, `${at}.id`, 1, 40).trim();
+    if (id === "") throw new ToolError("invalid", `${at}.id: expected a non-empty id`);
+    if (r.status !== "fixed" && r.status !== "open") throw new ToolError("invalid", `${at}.status: expected fixed or open`);
+    const out: MustFixAnswer = { id, status: r.status };
+    if (r.why != null) out.why = text(r.why, `${at}.why`, 1, CLAIM_MAX);
+    return out;
+  });
+}
+
 /** In the contract's field order, its absent fields left out. */
 export const encode = (v: ReviewVerdict) =>
   JSON.stringify({
@@ -167,4 +196,5 @@ export const encode = (v: ReviewVerdict) =>
     nonBlocking: v.nonBlocking,
     summary: v.summary,
     ...(v.findings !== undefined ? { findings: v.findings } : {}),
+    ...(v.resolved !== undefined ? { resolved: v.resolved } : {}),
   });

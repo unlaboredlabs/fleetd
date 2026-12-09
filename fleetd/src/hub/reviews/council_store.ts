@@ -4,7 +4,7 @@
 import type { Database } from "bun:sqlite";
 import type { PrCouncil, ReviewChoice, TaskId } from "../../shared/contracts.ts";
 import { sizeBudget } from "./panel_rules.ts";
-import type { NeedsYouState, StoredFinding, StoredFollowup, StoredRound } from "./council_view.ts";
+import { assignMustFixIds, type NeedsYouState, type StoredFinding, type StoredFollowup, type StoredRound } from "./council_view.ts";
 
 /** Recorded `review_choose` decision on a Change. */
 export type RecordedChoice = {
@@ -200,12 +200,14 @@ export function putRound(
   const rounds = listRounds(db, changeId);
   const existing = rounds.find((r) => r.patchId === patchId);
   const round = existing ? existing.round : rounds.length + 1;
+  const prior = rounds.filter((r) => r.round < round);
+  const withIds = assignMustFixIds(findings, prior);
   db.query(
     `INSERT OR REPLACE INTO review_rounds (change_id, round, patch_id, head_sha, diff_size, findings, at_ms)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
-  ).run(changeId, round, patchId, headSha, diffSize ?? null, JSON.stringify(findings), nowMs);
+  ).run(changeId, round, patchId, headSha, diffSize ?? null, JSON.stringify(withIds), nowMs);
   setRound(db, changeId, round, nowMs);
-  return { round, patchId, headSha, ...(diffSize !== undefined ? { diffSize } : {}), findings, atMs: nowMs };
+  return { round, patchId, headSha, ...(diffSize !== undefined ? { diffSize } : {}), findings: withIds, atMs: nowMs };
 }
 
 /** Lists all recorded review rounds for a Change, oldest first. */

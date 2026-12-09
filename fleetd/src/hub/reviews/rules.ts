@@ -53,7 +53,9 @@ export function reviewPrompt(
   if (reviewed !== undefined && reviewed !== change.headSha) {
     parts.push(set.render("review.delta", { reviewedSha: reviewed, headSha: change.headSha }));
     if (opts?.earlierMustFixes !== undefined && opts.earlierMustFixes.trim() !== "") {
-      parts.push(`Earlier must-fix findings to check whether they are fixed:\n${opts.earlierMustFixes.trim()}`);
+      parts.push(
+        `Earlier must-fix findings to confirm fixed — answer each id in \`report\`'s \`resolved\` list as \`fixed\` or \`open\`:\n${opts.earlierMustFixes.trim()}`,
+      );
     }
   }
   return parts.join("\n\n");

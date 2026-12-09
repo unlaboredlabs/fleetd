@@ -26,6 +26,7 @@ import {
   type Merged,
   priorMustFixRounds,
   sameFinding,
+  sameMustFix,
 } from "./panel_rules.ts";
 import type { Repro, ReviewFinding } from "./verdict_input.ts";
 
@@ -38,6 +39,8 @@ export const COUNCIL_CHOICES: readonly PrCouncilChoice[] = [
 
 /** Stored summary of one merged finding from a settled review round. */
 export type StoredFinding = {
+  /** Stable cross-round id for must-fix findings (e.g. "M1", "M2"). */
+  id?: string;
   bucket: "must" | "followup" | "note";
   claim: string;
   path?: string;
@@ -104,6 +107,7 @@ export function toStoredFinding(m: Merged): StoredFinding {
   const repro = m.proof?.repro ?? m.finding.repro;
   const proofKind = m.why === "repro" ? "test" : m.why === "upheld" ? "check" : undefined;
   return {
+    ...(m.mustFixId !== undefined ? { id: m.mustFixId } : {}),
     bucket: m.bucket,
     claim: clip(redact(m.finding.claim.trim()), 1000),
     ...(m.finding.path !== undefined ? { path: m.finding.path } : {}),
@@ -114,6 +118,43 @@ export function toStoredFinding(m: Merged): StoredFinding {
     ...(repro !== undefined ? { repro: { command: redact(repro.command), output: redact(repro.output), ...(repro.test !== undefined ? { test: redact(repro.test) } : {}) } } : {}),
     ...(proofKind !== undefined ? { proofKind } : {}),
   };
+}
+
+/**
+ * Assigns stable sequential ids (`M1`, `M2`, ...) to every `must` finding in `findings`, preserving ids already set
+ * by `mergeCouncil` (or matching an unused prior round's id when a legacy caller didn't answer by id).
+ */
+export function assignMustFixIds(findings: readonly StoredFinding[], priorRounds: readonly StoredRound[]): StoredFinding[] {
+  let maxN = 0;
+  const scan = (id: string | undefined) => {
+    const m = /^M([1-9]\d*)$/.exec(id ?? "");
+    if (m?.[1]) maxN = Math.max(maxN, Number(m[1]));
+  };
+  for (const r of priorRounds) for (const f of r.findings) scan(f.id);
+  for (const f of findings) scan(f.id);
+
+  const used = new Set<string>();
+  for (const f of findings) {
+    if (f.bucket === "must" && f.id !== undefined) used.add(f.id);
+  }
+  const priorNewestFirst = [...priorRounds].reverse();
+
+  return findings.map((f): StoredFinding => {
+    if (f.bucket !== "must") return f;
+    if (f.id !== undefined) return f;
+    for (const r of priorNewestFirst) {
+      const prev = r.findings.find(
+        (p) => p.bucket === "must" && p.id !== undefined && !used.has(p.id) && sameFinding(p, f),
+      );
+      if (prev?.id !== undefined) {
+        used.add(prev.id);
+        return { ...f, id: prev.id };
+      }
+    }
+    const id = `M${++maxN}`;
+    used.add(id);
+    return { ...f, id };
+  });
 }
 
 /** Extracts a repo-relative test file path from a repro command, if one looks present. */
@@ -262,8 +303,8 @@ export function buildCouncil(input: BuildCouncilInput): PrCouncil {
   for (const r of earlierRounds) {
     for (const prev of r.findings) {
       if (prev.bucket !== "must") continue;
-      if (currentMusts.some((c) => sameFinding(c, prev))) continue;
-      if (fixedSeen.some((x) => sameFinding(x, prev))) continue;
+      if (currentMusts.some((c) => sameMustFix(c, prev))) continue;
+      if (fixedSeen.some((x) => sameMustFix(x, prev))) continue;
       fixedSeen.push(prev);
       findings.push(toCouncilFinding(prev, { state: "fixed", after: "Fixed" }, input.commentUrl, input.repo, input.headSha));
     }

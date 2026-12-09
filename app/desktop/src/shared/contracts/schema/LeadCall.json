@@ -3495,6 +3495,35 @@
       ],
       "type": "object"
     },
+    "ReviewResolution": {
+      "description": "One round 2+ answer on an earlier must-fix finding, keyed by its stable id.",
+      "properties": {
+        "id": {
+          "description": "The earlier must-fix id from the prompt (e.g. M1).",
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "fixed",
+            "open"
+          ],
+          "type": "string"
+        },
+        "why": {
+          "description": "What shows it is fixed or still open.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ],
+      "type": "object"
+    },
     "ReviewVerdict": {
       "description": "A review task's verdict (`report`, `fleetd review verdict`), the last step of every review task. With `findings`, the\ncounts are the list's, and may be left out.",
       "properties": {
@@ -3534,6 +3563,14 @@
         "prHeadSha": {
           "$ref": "defs.json#/$defs/CommitSha",
           "description": "The head reviewed. The hub fills it in when left out: the head a train review round was given, else the PR's\nhead now; none for a judge, which reviews criteria rather than a PR."
+        },
+        "resolved": {
+          "description": "In round 2+, your fixed/open answer for each earlier must-fix id listed in the prompt.",
+          "items": {
+            "$ref": "#/$defs/ReviewResolution"
+          },
+          "maxItems": 50,
+          "type": "array"
         },
         "summary": {
           "maxLength": 4000,

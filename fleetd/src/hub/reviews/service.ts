@@ -39,6 +39,7 @@ import {
   allowedGrowth,
   attributionOf,
   blockedCompanies,
+  changedLinesBetweenDiffs,
   type CouncilLaneStatus,
   type CouncilStartOpts,
   type CouncilState,
@@ -59,7 +60,7 @@ import {
   repeatedMustFixes,
   verdictCompany,
 } from "./panel_rules.ts";
-import { buildCouncil, followupTitle, limitCopy, toStoredFinding } from "./council_view.ts";
+import { assignMustFixIds, buildCouncil, followupTitle, limitCopy, toStoredFinding } from "./council_view.ts";
 import {
   getCouncil,
   listFollowups,
@@ -395,12 +396,25 @@ export class Reviews implements ReviewGate {
     const cached = this.deltaRanges.get(key);
     if (cached !== undefined) return cached;
     try {
-      const diff = await this.train.github.diff(change.repo, round1.headSha, change.headSha);
-      const ranges = parseDiffRanges(diff);
+      // Compare each round's PR-vs-base diff so amends, force-pushes, rebases and reverted files are handled accurately.
+      const pull = await this.train.github.pull(change.repo, change.prNumber);
+      const baseSha = await this.train.github.branchSha(change.repo, pull.base.ref);
+      const [beforeDiff, afterDiff] = await Promise.all([
+        this.train.github.diff(change.repo, baseSha, round1.headSha),
+        this.train.github.diff(change.repo, baseSha, change.headSha),
+      ]);
+      const ranges = changedLinesBetweenDiffs(beforeDiff, afterDiff);
       this.deltaRanges.set(key, ranges);
       return ranges;
     } catch {
-      return undefined;
+      try {
+        const diff = await this.train.github.diff(change.repo, round1.headSha, change.headSha);
+        const ranges = parseDiffRanges(diff);
+        this.deltaRanges.set(key, ranges);
+        return ranges;
+      } catch {
+        return undefined;
+      }
     }
   }
 
@@ -466,6 +480,7 @@ export class Reviews implements ReviewGate {
         ...(company !== undefined ? { company } : {}),
         ...(model !== undefined ? { model } : {}),
         findings,
+        ...(Array.isArray(v?.resolved) && v.resolved.length > 0 ? { resolved: v.resolved } : {}),
       });
     }
     return out;
@@ -892,7 +907,7 @@ export class Reviews implements ReviewGate {
     const priorMusts = storedRounds.at(-1)?.findings.filter((f) => f.bucket === "must") ?? [];
     const earlierMustText =
       priorMusts.length > 0
-        ? priorMusts.map((f, i) => `${i + 1}. ${where(f) ? `\`${where(f)}\`: ` : ""}${f.claim}`).join("\n")
+        ? priorMusts.map((f, i) => `${f.id ?? `M${i + 1}`}: ${where(f) ? `\`${where(f)}\`: ` : ""}${f.claim}`).join("\n")
         : undefined;
     const roundNum = storedRounds.find((r) => r.patchId === patchId)?.round ?? storedRounds.length + 1;
     const repros = conflicts ? [] : this.panel.reprosBefore(change.changeId, patchId);
@@ -902,6 +917,7 @@ export class Reviews implements ReviewGate {
       const changedSinceRound1 = roundNum >= 2 ? await this.changedSinceRound1Of(change, patchId) : undefined;
       const earlierMerged = priorMusts.map((f, i): Merged => ({
         id: `prev#${i + 1}`,
+        mustFixId: f.id ?? `M${i + 1}`,
         taskId: "prev",
         n: i + 1,
         lane: "reviewer",
@@ -1482,12 +1498,13 @@ export class Reviews implements ReviewGate {
     const visibleLanes = liveState.lanes
       .filter((l) => l.lane !== "breaker" && l.lane !== "check")
       .map((l) => ({ company: l.company, model: l.model, verdict: l.verdict }));
+    const liveFindings = settled ? undefined : assignMustFixIds(liveState.merged.map(toStoredFinding), rounds);
     const council = buildCouncil({
       round: Math.max(rec?.round ?? 1, rounds.length, 1),
       extraRounds: rec?.extraRounds ?? 0,
       lanes: visibleLanes,
       rounds,
-      ...(settled ? {} : { currentFindings: liveState.merged.map(toStoredFinding) }),
+      ...(liveFindings !== undefined ? { currentFindings: liveFindings } : {}),
       settled,
       mergedAsIs,
       ...(size !== undefined ? { size } : {}),

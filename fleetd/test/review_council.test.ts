@@ -23,7 +23,7 @@ import {
 } from "../src/hub/reviews/panel_rules.ts";
 import { reviewRead } from "../src/hub/reviews/read.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
-import type { ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
+import type { MustFixAnswer, ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 import { record } from "../src/hub/reviews/verdicts.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
@@ -70,7 +70,7 @@ function lab(opts: { models?: AiModel[]; goal?: string } = {}) {
     taskId: string,
     sha: string,
     findings: ReviewFinding[],
-    extra: { summary?: string; company?: string; model?: string } = {},
+    extra: { summary?: string; company?: string; model?: string; resolved?: MustFixAnswer[] } = {},
   ) => {
     const blocking = findings.filter((x) => x.severity === "blocking").length;
     const nonBlocking = findings.length - blocking;
@@ -90,6 +90,7 @@ function lab(opts: { models?: AiModel[]; goal?: string } = {}) {
           nonBlocking,
           summary,
           findings,
+          ...(extra.resolved ? { resolved: extra.resolved } : {}),
           ...(company ? { company } : {}),
           ...(model ? { model } : {}),
         }),
@@ -930,6 +931,145 @@ test("review.reviewer and review.delta prompts encode council rules (goal, outOf
   const delta = set.render("review.delta", { reviewedSha: "old123", headSha: "new456" });
   expect(delta).toContain("Review only what changed since old123");
   expect(delta).toContain("code unchanged since round 1");
+  expect(delta).toContain("`resolved`");
   expect(delta).toContain("outOfScope: true");
   expect(delta).toContain("what CI checks");
+});
+
+test("stable must-fix ids: round 2+ matches by id, not wording — reworded still-open must-fix on unchanged lines stays must-fix and triggers repeat after 2 fixes", async () => {
+  // 1. Unit mergeCouncil tests for id-based resolution rules.
+  const onlyOtherChanged = parseDiffRanges(
+    ["diff --git a/src/other.ts b/src/other.ts", "--- a/src/other.ts", "+++ b/src/other.ts", "@@ -1,1 +1,2 @@", " a", "+b"].join("\n"),
+  );
+  const authChanged = parseDiffRanges(
+    ["diff --git a/src/auth.ts b/src/auth.ts", "--- a/src/auth.ts", "+++ b/src/auth.ts", "@@ -10,1 +10,1 @@", "-old", "+new"].join("\n"),
+  );
+  const m1 = { id: "M1", path: "src/auth.ts", line: 10, claim: "Session token leaks to stdout" };
+
+  // Reviewer's repro: M1 on unchanged line 10 is still open, completely reworded (0 shared tokens!) -> MUST stay must-fix with mustFixId "M1"!
+  const rewordedOpen = mergeCouncil(
+    [
+      {
+        taskId: "T2",
+        lane: "claude",
+        company: "claude",
+        model: "claude-opus-5-5",
+        findings: [f("src/auth.ts", 10, "Bearer credential is printed to process logs on every request")],
+        resolved: [{ id: "M1", status: "open", why: "still printed to stdout" }],
+      },
+    ],
+    [],
+    { round: 2, changedSinceRound1: onlyOtherChanged, earlierMustFixes: [m1], connectedCompanies: 2 },
+  );
+  expect(rewordedOpen.length).toBe(1);
+  expect(rewordedOpen[0]).toMatchObject({ bucket: "must", counts: true, mustFixId: "M1" });
+
+  // Answering `open` by id with findings: [] STILL keeps M1 must-fix!
+  const openWithoutFinding = mergeCouncil(
+    [
+      {
+        taskId: "T3",
+        lane: "claude",
+        company: "claude",
+        model: "claude-opus-5-5",
+        findings: [],
+        resolved: [{ id: "M1", status: "open", why: "caller still dumps the token" }],
+      },
+    ],
+    [],
+    { round: 2, changedSinceRound1: authChanged, earlierMustFixes: [m1], connectedCompanies: 2 },
+  );
+  expect(openWithoutFinding.length).toBe(1);
+  expect(openWithoutFinding[0]).toMatchObject({ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" });
+  expect(openWithoutFinding[0]!.finding.claim).toBe("Session token leaks to stdout");
+
+  // Unchanged lines with NO `fixed` answer keeps M1 open; explicit `fixed` by id marks it Fixed even on unchanged lines!
+  const unchangedSilent = mergeCouncil(
+    [{ taskId: "T4", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [] }],
+    [],
+    { round: 2, changedSinceRound1: onlyOtherChanged, earlierMustFixes: [m1], connectedCompanies: 2 },
+  );
+  expect(unchangedSilent.length).toBe(1);
+  expect(unchangedSilent[0]).toMatchObject({ bucket: "must", counts: true, mustFixId: "M1", why: "still_open" });
+
+  const unchangedFixed = mergeCouncil(
+    [
+      {
+        taskId: "T5",
+        lane: "claude",
+        company: "claude",
+        model: "claude-opus-5-5",
+        findings: [],
+        resolved: [{ id: "M1", status: "fixed", why: "caller now redacts token before logging" }],
+      },
+    ],
+    [],
+    { round: 2, changedSinceRound1: onlyOtherChanged, earlierMustFixes: [m1], connectedCompanies: 2 },
+  );
+  expect(unchangedFixed).toEqual([]);
+
+  // Changed lines with no `open` answer marks M1 Fixed.
+  const changedSilent = mergeCouncil(
+    [{ taskId: "T6", lane: "claude", company: "claude", model: "claude-opus-5-5", findings: [] }],
+    [],
+    { round: 2, changedSinceRound1: authChanged, earlierMustFixes: [m1], connectedCompanies: 2 },
+  );
+  expect(changedSilent).toEqual([]);
+
+  // 2. End-to-end hub flow: Round 1 M1 -> Round 2 unchanged lines + totally reworded + resolved: open ->
+  // stays open (NOT dropped as unchanged, NOT marked Fixed on PrCouncil) -> Round 3 totally reworded + resolved: open ->
+  // stops at once with limit='repeat' -> writer fixes -> resolved: fixed -> PR merges and M1 shows Fixed once!
+  const { k, reviews, report } = lab();
+  k.pr(29, "fleetd/T29-a", { "src/auth.ts": "log(token);\n", "src/other.ts": "v1\n" });
+  const c1 = await k.enqueue(29);
+  // src/auth.ts is a person path -> 1-company council spawns Claude (T50) + breaker (T51).
+  await report("T50", c1.headSha, [f("src/auth.ts", 1, "Session token leaks to stdout", { repro: REPRO })]);
+  await report("T51", c1.headSha, []);
+
+  // Round 2: writer only edits src/other.ts (src/auth.ts:1 is UNCHANGED!).
+  k.pr(29, "fleetd/T29-a", { "src/auth.ts": "log(token);\n", "src/other.ts": "v2\n" });
+  await k.settle();
+  // Round 2 prompt names M1 and asks for fixed/open in `resolved`.
+  expect(k.host.spawns.at(-1)!.prompt).toContain("M1:");
+  expect(k.host.spawns.at(-1)!.prompt).toContain("`resolved`");
+  await report(
+    "T52",
+    k.change(29).headSha,
+    [f("src/auth.ts", 1, "Bearer credential is printed to process logs on every request")],
+    { resolved: [{ id: "M1", status: "open", why: "src/auth.ts was untouched" }] },
+  );
+  // Stays blocked (sent back to writer), NOT dropped as unchanged, and PrCouncil shows ONE open M1 (not a false Fixed)!
+  expect(k.change(29).state).toBe("reviewing");
+  expect(k.host.sends.at(-1)![1]).toContain("Bearer credential is printed to process logs");
+  const snap2 = getCouncil(k.db.conn, c1.changeId)?.snapshot!;
+  expect(snap2.verdict).toBe("fixing");
+  expect(snap2.findings.filter((x) => x.bucket === "must" && x.state === "open").length).toBe(1);
+  expect(snap2.findings.filter((x) => x.bucket === "must" && x.state === "fixed").length).toBe(0);
+  expect(snap2.findings[0]!.after).toBe("Back after 1 fix");
+
+  // Round 3: writer still doesn't fix src/auth.ts; reviewer uses a THIRD completely different wording with resolved: open ->
+  // stops at once with limit='repeat'!
+  k.pr(29, "fleetd/T29-a", { "src/auth.ts": "log(token);\n", "src/other.ts": "v3\n" });
+  await k.settle();
+  await report(
+    "T53",
+    k.change(29).headSha,
+    [f("src/auth.ts", 1, "Credentials are dumped to stderr on incoming calls")],
+    { resolved: [{ id: "M1", status: "open", why: "still broken" }] },
+  );
+  expect(getCouncil(k.db.conn, c1.changeId)?.needsYou?.limit).toBe("repeat");
+  expect(heldFor(k.change(29))).toBe("review");
+
+  // Grant one more round, writer fixes caller, reviewer answers resolved: fixed (even without touching src/auth.ts) -> merges!
+  await reviews.choose(REPO, 29, "round", { by: "lead", isPerson: false });
+  k.pr(29, "fleetd/T29-a", { "src/auth.ts": "log(token);\n", "src/other.ts": "redactBeforeLog();\n" });
+  await k.settle();
+  await report("T54", k.change(29).headSha, [], {
+    resolved: [{ id: "M1", status: "fixed", why: "caller redacts before logging" }],
+  });
+  const snap4 = getCouncil(k.db.conn, c1.changeId)?.snapshot!;
+  expect(snap4.verdict).toBe("approved");
+  expect(snap4.findings.filter((x) => x.bucket === "must" && x.state === "fixed").length).toBe(1);
+  await k.settle();
+  expect(k.change(29).state).toBe("merged");
 });

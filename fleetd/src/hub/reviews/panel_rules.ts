@@ -4,7 +4,7 @@
 import type { AiCompany, ReviewLevel } from "../../shared/contracts.ts";
 import { companyOf, shortName } from "../../shared/ai_models.ts";
 import { matches, type MergeFile, PERSON_KINDS } from "../train/merge_rules.ts";
-import type { Repro, ReviewFinding } from "./verdict_input.ts";
+import type { MustFixAnswer, Repro, ReviewFinding } from "./verdict_input.ts";
 
 /** A review task's lane: a company council member, the single low-risk reviewer, or a proof lane (breaker / check). */
 export type Lane = "reviewer" | "claude" | "google" | "openai" | "breaker" | "second" | "check";
@@ -161,6 +161,8 @@ export type LaneVerdict = {
   company?: AiCompany;
   model?: string;
   findings: ReviewFinding[];
+  /** Round 2+ fixed/open answers for earlier must-fix ids. */
+  resolved?: MustFixAnswer[];
 };
 
 /** How a single-company blocker was checked (breaker failing test or cross-company model check). */
@@ -204,6 +206,7 @@ export type Why =
   | "two" // 2+ distinct companies agreed -> must
   | "repro" // proven by a failing test reproduction -> must
   | "upheld" // confirmed by another company's model check -> must
+  | "still_open" // earlier must-fix kept open by id (or on unchanged lines without a fixed answer) -> must
   | "checking" // single-company blocker waiting for proof (holds verdict until settled)
   | "unproven" // single-company blocker not proven (breaker couldn't reproduce or check refuted) -> followup
   | "out_of_scope" // real bug outside the brief's goal -> followup
@@ -219,6 +222,8 @@ export type Why =
 export type Merged = {
   /** `<taskId>#<n>`, n 1-based in the first lane's findings list. */
   id: string;
+  /** Stable cross-round must-fix id (e.g. "M1"), carried by id rather than wording. */
+  mustFixId?: string;
   taskId: string;
   n: number;
   lane: Lane;
@@ -244,6 +249,12 @@ export type Merged = {
   refutedWhy?: string;
 };
 
+/** An open must-fix carried from an earlier round, identified by its stable id (e.g. "M1"). */
+export type EarlierMustFix = Pick<ReviewFinding, "path" | "line" | "endLine" | "claim" | "repro"> & {
+  id?: string;
+  by?: string;
+};
+
 /** Options for the deterministic council merge pass (`mergeCouncil`). */
 export type MergeCouncilOptions = {
   /** 1-based review round for this PR. Default 1. */
@@ -255,8 +266,8 @@ export type MergeCouncilOptions = {
    * In round 2+, any new blocking finding outside these ranges (and not an earlier open must-fix) cannot block.
    */
   changedSinceRound1?: ReadonlyMap<string, readonly (readonly [number, number])[]>;
-  /** Earlier round's open must-fix findings (still allowed to block in round 2+ even on unchanged lines). */
-  earlierMustFixes?: readonly Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">[];
+  /** Earlier round's open must-fix findings (carried by stable id across rounds). */
+  earlierMustFixes?: readonly EarlierMustFix[];
 };
 
 /** Per-lane status reported by the council (`panel.ts` `stateCouncil`). */
@@ -442,6 +453,17 @@ export function sameFinding(
   return a.path === undefined && b.path === undefined && sameClaim(a, b);
 }
 
+/** Whether two must-fix records represent the same defect: matches by stable id when both have one, else `sameFinding`. */
+export function sameMustFix(
+  a: Pick<ReviewFinding, "path" | "line" | "endLine" | "claim"> & { id?: string; mustFixId?: string },
+  b: Pick<ReviewFinding, "path" | "line" | "endLine" | "claim"> & { id?: string; mustFixId?: string },
+): boolean {
+  const idA = a.mustFixId ?? a.id;
+  const idB = b.mustFixId ?? b.id;
+  if (idA !== undefined && idB !== undefined) return idA === idB;
+  return sameFinding(a, b);
+}
+
 /** Stable fingerprint for deduplicating follow-ups across rounds. */
 export function findingFingerprint(f: Pick<ReviewFinding, "path" | "line" | "claim">): string {
   const tokens = [...claimTokens(f.claim)].sort().slice(0, 8).join("-");
@@ -485,6 +507,9 @@ export function isOutOfScope(finding: Pick<ReviewFinding, "outOfScope" | "claim"
 export function parseDiffRanges(diff: string): Map<string, [number, number][]> {
   const raw = new Map<string, number[]>();
   let file: string | undefined;
+  let oldFile: string | undefined;
+  let deletedFile = false;
+  let oldLine = 0;
   let newLine = 0;
   let inHunk = false;
   const mark = (line: number) => {
@@ -499,21 +524,31 @@ export function parseDiffRanges(diff: string): Map<string, [number, number][]> {
   for (const line of diff.split(/\r?\n/)) {
     if (line.startsWith("diff --git ")) {
       file = undefined;
+      oldFile = undefined;
+      deletedFile = false;
       inHunk = false;
-      const m = /^diff --git a\/.+ b\/(.+)$/.exec(line);
-      if (m?.[1]) file = m[1];
+      const m = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
+      if (m?.[1]) oldFile = m[1];
+      if (m?.[2]) file = m[2];
+      continue;
+    }
+    if (line.startsWith("--- ")) {
+      const src = line.slice(4).trim();
+      oldFile = src === "/dev/null" ? undefined : src.startsWith("a/") ? src.slice(2) : src;
       continue;
     }
     if (line.startsWith("+++ ")) {
       const target = line.slice(4).trim();
-      file = target === "/dev/null" ? undefined : target.startsWith("b/") ? target.slice(2) : target;
+      deletedFile = target === "/dev/null";
+      file = deletedFile ? oldFile : target.startsWith("b/") ? target.slice(2) : target;
       inHunk = false;
       continue;
     }
     if (line.startsWith("@@ ")) {
-      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      if (m?.[1]) {
-        newLine = Number(m[1]);
+      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (m?.[1] && m?.[2]) {
+        oldLine = Number(m[1]);
+        newLine = Number(m[2]);
         inHunk = true;
       }
       continue;
@@ -523,15 +558,25 @@ export function parseDiffRanges(diff: string): Map<string, [number, number][]> {
       mark(newLine);
       newLine++;
     } else if (line.startsWith("-")) {
-      // Deletion at this position in the new file still marks the spot as changed.
-      mark(Math.max(newLine, 1));
+      // Deletion marks the spot as changed (entire file when deleted, else new position).
+      if (deletedFile) {
+        if (file !== undefined) raw.set(file, [1, Number.MAX_SAFE_INTEGER]);
+      } else {
+        mark(Math.max(newLine, 1));
+      }
+      oldLine++;
     } else if (line.startsWith(" ")) {
+      oldLine++;
       newLine++;
     }
   }
   const out = new Map<string, [number, number][]>();
   for (const [path, nums] of raw) {
     if (nums.length === 0) continue;
+    if (nums.includes(Number.MAX_SAFE_INTEGER)) {
+      out.set(path, [[1, Number.MAX_SAFE_INTEGER]]);
+      continue;
+    }
     nums.sort((a, b) => a - b);
     const ranges: [number, number][] = [];
     for (const n of nums) {
@@ -540,6 +585,139 @@ export function parseDiffRanges(diff: string): Map<string, [number, number][]> {
       else ranges.push([n, n]);
     }
     out.set(path, ranges);
+  }
+  return out;
+}
+
+type ParsedFileDiff = {
+  raw: string;
+  added: Map<number, string>;
+  deleted: Set<number>;
+  deletedFile: boolean;
+};
+
+function parseDiffFiles(diff: string): Map<string, ParsedFileDiff> {
+  const files = new Map<string, ParsedFileDiff>();
+  let path: string | undefined;
+  let oldPath: string | undefined;
+  let deletedFile = false;
+  let newLine = 0;
+  let inHunk = false;
+  let rawLines: string[] = [];
+  let added = new Map<number, string>();
+  let deleted = new Set<number>();
+
+  const flush = () => {
+    if (path !== undefined) {
+      files.set(path, { raw: rawLines.join("\n"), added, deleted, deletedFile });
+    }
+  };
+
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      flush();
+      path = undefined;
+      oldPath = undefined;
+      deletedFile = false;
+      inHunk = false;
+      rawLines = [];
+      added = new Map();
+      deleted = new Set();
+      const m = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
+      if (m?.[1]) oldPath = m[1];
+      if (m?.[2]) path = m[2];
+      continue;
+    }
+    if (line.startsWith("index ") || line.startsWith("old mode ") || line.startsWith("new mode ")) continue;
+    if (line.startsWith("--- ")) {
+      const src = line.slice(4).trim();
+      oldPath = src === "/dev/null" ? undefined : src.startsWith("a/") ? src.slice(2) : src;
+      rawLines.push(line);
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      const target = line.slice(4).trim();
+      deletedFile = target === "/dev/null";
+      path = deletedFile ? oldPath : target.startsWith("b/") ? target.slice(2) : target;
+      inHunk = false;
+      rawLines.push(line);
+      continue;
+    }
+    if (line.startsWith("@@ ")) {
+      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (m?.[1]) {
+        newLine = Number(m[1]);
+        inHunk = true;
+      }
+      rawLines.push(line);
+      continue;
+    }
+    if (!inHunk) continue;
+    rawLines.push(line);
+    if (line.startsWith("+")) {
+      added.set(newLine, line.slice(1));
+      newLine++;
+    } else if (line.startsWith("-")) {
+      deleted.add(Math.max(newLine, 1));
+    } else if (line.startsWith(" ")) {
+      newLine++;
+    }
+  }
+  flush();
+  return files;
+}
+
+/**
+ * Computes changed line ranges between two PR-vs-base diffs (`beforeDiff` at round 1, `afterDiff` at round 2+).
+ * Works across regular commits, amends, force-pushes, rebases onto a moved base, and reverted/deleted files.
+ */
+export function changedLinesBetweenDiffs(beforeDiff: string, afterDiff: string): Map<string, [number, number][]> {
+  const before = parseDiffFiles(beforeDiff);
+  const after = parseDiffFiles(afterDiff);
+  const paths = new Set([...before.keys(), ...after.keys()]);
+  const out = new Map<string, [number, number][]>();
+
+  const toRanges = (nums: number[]): [number, number][] => {
+    if (nums.length === 0) return [];
+    nums.sort((a, b) => a - b);
+    const ranges: [number, number][] = [];
+    for (const n of nums) {
+      const last = ranges.at(-1);
+      if (last && n <= last[1] + 1) last[1] = Math.max(last[1], n);
+      else ranges.push([n, n]);
+    }
+    return ranges;
+  };
+
+  for (const path of paths) {
+    const b = before.get(path);
+    const a = after.get(path);
+    if (b !== undefined && a === undefined) {
+      // File's changes were reverted back to base (or deleted).
+      out.set(path, [[1, Number.MAX_SAFE_INTEGER]]);
+      continue;
+    }
+    if (b === undefined && a !== undefined) {
+      if (a.deletedFile) {
+        out.set(path, [[1, Number.MAX_SAFE_INTEGER]]);
+      } else {
+        const ranges = toRanges([...a.added.keys(), ...a.deleted]);
+        if (ranges.length > 0) out.set(path, ranges);
+      }
+      continue;
+    }
+    if (!b || !a || b.raw === a.raw) continue;
+    if (a.deletedFile !== b.deletedFile) {
+      out.set(path, [[1, Number.MAX_SAFE_INTEGER]]);
+      continue;
+    }
+    const changed: number[] = [];
+    for (const [line, text] of a.added) if (b.added.get(line) !== text) changed.push(line);
+    for (const [line, text] of b.added) if (a.added.get(line) !== text) changed.push(line);
+    for (const line of a.deleted) if (!b.deleted.has(line)) changed.push(line);
+    for (const line of b.deleted) if (!a.deleted.has(line)) changed.push(line);
+    const ranges = toRanges(changed);
+    if (ranges.length > 0) out.set(path, ranges);
   }
   return out;
 }
@@ -576,6 +754,22 @@ const LANE_ORDER: Record<Lane, number> = {
   check: 6,
 };
 
+type EarlierAnswer = {
+  verdict: LaneVerdict;
+  company: AiCompany;
+  member: FoundBy;
+  answer: MustFixAnswer;
+};
+
+type EarlierState = {
+  em: EarlierMustFix;
+  openAnswers: EarlierAnswer[];
+  fixedAnswers: EarlierAnswer[];
+  explicitOpen: boolean;
+  explicitFixed: boolean;
+  status: "open" | "fixed" | "unspecified";
+};
+
 type Candidate = {
   id: string;
   taskId: string;
@@ -587,6 +781,7 @@ type Candidate = {
   members: FoundBy[];
   companies: AiCompany[];
   refs: { taskId: string; n: number }[];
+  earlier?: EarlierState;
 };
 
 function addDistinctClaim(claims: string[], raw: string): void {
@@ -599,8 +794,10 @@ function addDistinctClaim(claims: string[], raw: string): void {
 /**
  * The deterministic merge pass (`reviews-redesign` sections 3 & 6):
  * 1. Dedupe findings within ±3 lines and making the same claim, listing every model/company that found it.
- * 2. Enforce in code: CI-owned findings (types, lint, tests, build) never block; round 2+ new blockers on code
- *    unchanged since round 1 never block.
+ * 2. Enforce in code: earlier must-fixes are resolved by stable id (any "open" answer keeps them must-fix whatever
+ *    the wording; Fixed only when reviewers say "fixed" by id, or its lines changed and no reviewer says "open");
+ *    CI-owned findings (types, lint, tests, build) never block; round 2+ new blockers on code unchanged since round 1
+ *    never block.
  * 3. Vote into three buckets:
  *    - Outside the brief's goal -> Follow-up
  *    - 2+ distinct companies -> Must fix
@@ -618,11 +815,68 @@ export function mergeCouncil(
     .filter((v) => v.lane !== "check")
     .sort((a, b) => (LANE_ORDER[a.lane] ?? 9) - (LANE_ORDER[b.lane] ?? 9));
 
+  if (sorted.length === 0) return [];
+
   const seenCompanies = new Set<AiCompany>();
   for (const v of sorted) {
     if (v.lane !== "breaker") seenCompanies.add(verdictCompany(v));
   }
   const connectedCompanies = Math.max(opts.connectedCompanies ?? seenCompanies.size, 1);
+
+  // Collect round 2+ explicit fixed/open answers keyed by stable must-fix id.
+  const answersById = new Map<string, EarlierAnswer[]>();
+  for (const v of sorted) {
+    if (!v.resolved || v.resolved.length === 0) continue;
+    const company = verdictCompany(v);
+    const member: FoundBy = { lane: v.lane, company, ...(v.model !== undefined ? { model: v.model } : {}), taskId: v.taskId };
+    for (const answer of v.resolved) {
+      let list = answersById.get(answer.id);
+      if (!list) {
+        list = [];
+        answersById.set(answer.id, list);
+      }
+      list.push({ verdict: v, company, member, answer });
+    }
+  }
+
+  const earlierStates: EarlierState[] = (round >= 2 ? (opts.earlierMustFixes ?? []) : []).map((em) => {
+    const answers = em.id !== undefined ? (answersById.get(em.id) ?? []) : [];
+    const openAnswers = answers.filter((a) => a.answer.status === "open");
+    const fixedAnswers = answers.filter((a) => a.answer.status === "fixed");
+    const explicitOpen = openAnswers.length > 0;
+    const explicitFixed = fixedAnswers.length > 0 && !explicitOpen;
+    const status: "open" | "fixed" | "unspecified" = explicitOpen
+      ? "open"
+      : explicitFixed
+        ? "fixed"
+        : opts.changedSinceRound1 !== undefined
+          ? onChangedLines(em, opts.changedSinceRound1)
+            ? "fixed"
+            : "open"
+          : "unspecified";
+    return { em, openAnswers, fixedAnswers, explicitOpen, explicitFixed, status };
+  });
+
+  const matchEarlierForFinding = (v: LaneVerdict, finding: ReviewFinding): EarlierState | undefined => {
+    if (round < 2 || finding.severity !== "blocking" || earlierStates.length === 0) return undefined;
+    const near = (em: EarlierMustFix): boolean => {
+      if (em.path !== undefined && em.line !== undefined && finding.path !== undefined && finding.line !== undefined) {
+        return samePlace(em, finding);
+      }
+      if (em.path !== undefined && finding.path !== undefined) return em.path === finding.path;
+      return sameFinding(em, finding);
+    };
+    // 1. This reviewer explicitly answered `open` for an earlier must-fix at the same place -> match regardless of wording.
+    const ownOpen = earlierStates.find(
+      (es) => es.explicitOpen && es.openAnswers.some((a) => a.verdict.taskId === v.taskId) && near(es.em),
+    );
+    if (ownOpen) return ownOpen;
+    // 2. Another reviewer in this round explicitly answered `open` for an earlier must-fix at the same place.
+    const anyOpen = earlierStates.find((es) => es.explicitOpen && near(es.em));
+    if (anyOpen) return anyOpen;
+    // 3. Fallback when no explicit id answer was given: match an open earlier must-fix by sameFinding.
+    return earlierStates.find((es) => es.status === "open" && sameFinding(es.em, finding));
+  };
 
   const candidates: Candidate[] = [];
   for (const v of sorted) {
@@ -631,13 +885,15 @@ export function mergeCouncil(
     v.findings.forEach((finding, i) => {
       const n = i + 1;
       const blocking = finding.severity === "blocking";
+      const matchedEarlier = matchEarlierForFinding(v, finding);
       const dup = candidates.find(
         (c) =>
           (c.finding.severity === "blocking") === blocking &&
           !c.members.some((m) => m.taskId === v.taskId) &&
-          sameFinding(c.finding, finding),
+          ((matchedEarlier !== undefined && c.earlier === matchedEarlier) || sameFinding(c.finding, finding)),
       );
       if (dup) {
+        if (dup.earlier === undefined && matchedEarlier !== undefined) dup.earlier = matchedEarlier;
         if (!dup.foundBy.includes(v.lane)) dup.foundBy.push(v.lane);
         dup.members.push(member);
         if (v.lane !== "breaker" && !dup.companies.includes(company)) dup.companies.push(company);
@@ -665,11 +921,14 @@ export function mergeCouncil(
         members: [member],
         companies: v.lane === "breaker" ? [] : [company],
         refs: [{ taskId: v.taskId, n }],
+        ...(matchedEarlier !== undefined ? { earlier: matchedEarlier } : {}),
       });
     });
   }
 
-  return candidates.map((c): Merged => {
+  const coveredEarlier = new Set<EarlierState>();
+
+  const out: Merged[] = candidates.map((c): Merged => {
     const proof = proofs.find((p) => c.refs.some((r) => r.taskId === p.taskId && r.n === p.n));
     const combinedClaim = c.claims.length > 1 ? c.claims.join(" / ") : c.finding.claim;
     const mergedFinding: ReviewFinding = {
@@ -689,6 +948,33 @@ export function mergeCouncil(
       companies: c.companies,
     };
 
+    // 0. Earlier must-fix still open (answered `open` by id, or unchanged lines without a `fixed` answer):
+    // stays Must fix whatever the wording, never dropped by unchanged-code or rewording heuristics.
+    if (c.earlier !== undefined && c.earlier.status === "open") {
+      coveredEarlier.add(c.earlier);
+      const foundBy = [...c.foundBy];
+      const members = [...c.members];
+      const companies = [...c.companies];
+      for (const a of c.earlier.openAnswers) {
+        if (!members.some((m) => m.taskId === a.member.taskId)) members.push(a.member);
+        if (!foundBy.includes(a.verdict.lane)) foundBy.push(a.verdict.lane);
+        if (a.verdict.lane !== "breaker" && !companies.includes(a.company)) companies.push(a.company);
+      }
+      const hasRepro = mergedFinding.repro !== undefined || (proof?.outcome === "upheld" && proof.repro !== undefined);
+      const why: Why = companies.length >= 2 ? "two" : hasRepro ? "repro" : "still_open";
+      return {
+        ...base,
+        ...(c.earlier.em.id !== undefined ? { mustFixId: c.earlier.em.id } : {}),
+        foundBy,
+        members,
+        companies,
+        bucket: "must",
+        counts: true,
+        why,
+        ...(proof ? { proof } : {}),
+      };
+    }
+
     // 1. Non-blocking findings: outside the brief -> Follow-up; the rest -> Note.
     if (c.finding.severity !== "blocking") {
       if (isOutOfScope(c.finding)) return { ...base, bucket: "followup", counts: false, why: "out_of_scope" };
@@ -705,23 +991,32 @@ export function mergeCouncil(
       return { ...base, bucket: "followup", counts: false, why: "out_of_scope" };
     }
 
-    // 4. Round 2+: no new blocker on code unchanged since round 1 (earlier open must-fixes still count).
+    // 4. Round 2+: no new blocker on code unchanged since round 1 (open earlier must-fixes already handled in step 0).
     if (round >= 2 && opts.changedSinceRound1 !== undefined) {
-      const earlier = opts.earlierMustFixes ?? [];
-      const isEarlier = earlier.some((e) => sameFinding(e, c.finding));
-      if (!isEarlier && !onChangedLines(c.finding, opts.changedSinceRound1)) {
+      if (!onChangedLines(c.finding, opts.changedSinceRound1)) {
         return { ...base, bucket: "note", counts: false, why: "unchanged" };
       }
     }
 
+    const inheritEarlierId = (): string | undefined => {
+      const legacy = earlierStates.find(
+        (es) => !es.explicitFixed && es.em.id !== undefined && !coveredEarlier.has(es) && sameFinding(es.em, mergedFinding),
+      );
+      if (!legacy) return undefined;
+      coveredEarlier.add(legacy);
+      return legacy.em.id;
+    };
+
     // 5. Two or more distinct companies agreed -> Must fix.
     if (c.companies.length >= 2) {
-      return { ...base, bucket: "must", counts: true, why: "two" };
+      const mustFixId = inheritEarlierId();
+      return { ...base, ...(mustFixId !== undefined ? { mustFixId } : {}), bucket: "must", counts: true, why: "two" };
     }
 
     // 6. Proven by a failing test reproduction (from a reviewer or breaker) -> Must fix.
     if (c.finding.repro !== undefined || (proof?.outcome === "upheld" && proof.repro !== undefined)) {
-      return { ...base, bucket: "must", counts: true, why: "repro", ...(proof ? { proof } : {}) };
+      const mustFixId = inheritEarlierId();
+      return { ...base, ...(mustFixId !== undefined ? { mustFixId } : {}), bucket: "must", counts: true, why: "repro", ...(proof ? { proof } : {}) };
     }
 
     // 7. Breaker-only finding with no failing test never blocks and gets no second check -> Follow-up.
@@ -739,7 +1034,8 @@ export function mergeCouncil(
       // With 2+ companies connected, another company's check upholds it.
       const crossCompany = connectedCompanies > 1 && proof.kind !== "breaker" && (proof.company === undefined || proof.company !== finderCompany);
       if (crossCompany) {
-        return { ...base, bucket: "must", counts: true, why: "upheld", proof };
+        const mustFixId = inheritEarlierId();
+        return { ...base, ...(mustFixId !== undefined ? { mustFixId } : {}), bucket: "must", counts: true, why: "upheld", proof };
       }
       return { ...base, bucket: "followup", counts: false, why: "unproven", proof };
     }
@@ -757,6 +1053,63 @@ export function mergeCouncil(
     // Proof has not answered yet: holds the verdict until it settles.
     return { ...base, bucket: "followup", counts: false, why: "checking", needsProof: need };
   });
+
+  // Synthesize any earlier must-fix that stayed open (explicit `open` answer without a matching finding,
+  // or unchanged lines with no `fixed` answer) so it is never silently dropped.
+  for (const es of earlierStates) {
+    if (es.status !== "open" || coveredEarlier.has(es)) continue;
+    const firstOpen = es.openAnswers[0];
+    const openMembers: FoundBy[] =
+      es.openAnswers.length > 0
+        ? es.openAnswers.map((a) => a.member)
+        : sorted
+            .filter((v) => v.lane !== "breaker")
+            .slice(0, 1)
+            .map((v) => ({
+              lane: v.lane,
+              company: verdictCompany(v),
+              ...(v.model !== undefined ? { model: v.model } : {}),
+              taskId: v.taskId,
+            }));
+    const openCompanies: AiCompany[] = [];
+    const openLanes: Lane[] = [];
+    for (const mem of openMembers) {
+      if (!openLanes.includes(mem.lane)) openLanes.push(mem.lane);
+      if (mem.lane !== "breaker" && !openCompanies.includes(mem.company)) openCompanies.push(mem.company);
+    }
+    const openWhy = es.openAnswers
+      .map((a) => a.answer.why?.trim())
+      .filter((w): w is string => Boolean(w))
+      .join(" / ");
+    const primaryTaskId = firstOpen?.verdict.taskId ?? sorted[0]!.taskId;
+    const primaryLane = firstOpen?.verdict.lane ?? sorted[0]!.lane;
+    const finding: ReviewFinding = {
+      severity: "blocking",
+      ...(es.em.path !== undefined ? { path: es.em.path } : {}),
+      ...(es.em.line !== undefined ? { line: es.em.line } : {}),
+      ...(es.em.endLine !== undefined ? { endLine: es.em.endLine } : {}),
+      claim: es.em.claim,
+      ...(openWhy !== "" ? { evidence: openWhy } : {}),
+      ...(es.em.repro !== undefined ? { repro: es.em.repro } : {}),
+    };
+    out.push({
+      id: `${primaryTaskId}#${es.em.id ?? "earlier"}`,
+      ...(es.em.id !== undefined ? { mustFixId: es.em.id } : {}),
+      taskId: primaryTaskId,
+      n: 0,
+      lane: primaryLane,
+      finding,
+      claims: [es.em.claim],
+      foundBy: openLanes,
+      members: openMembers,
+      companies: openCompanies,
+      bucket: "must",
+      counts: true,
+      why: "still_open",
+    });
+  }
+
+  return out;
 }
 
 /** Backward-compatible entry point calling the deterministic council merge pass. */
@@ -827,14 +1180,14 @@ export function forWriter(merged: readonly Merged[]): { finding: ReviewFinding; 
     .map((m) => ({ finding: m.finding, by: attributionOf(m) }));
 }
 
-/** How many earlier rounds already had `finding` as an open must-fix. */
+/** How many earlier rounds already had `finding` as an open must-fix (matches by stable id first, else `sameFinding`). */
 export function priorMustFixRounds(
-  finding: Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">,
-  priorRounds: readonly (readonly Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">[])[],
+  finding: Pick<ReviewFinding, "path" | "line" | "endLine" | "claim"> & { id?: string; mustFixId?: string },
+  priorRounds: readonly (readonly (Pick<ReviewFinding, "path" | "line" | "endLine" | "claim"> & { id?: string; mustFixId?: string })[])[],
 ): number {
   let count = 0;
   for (const roundFindings of priorRounds) {
-    if (roundFindings.some((prev) => sameFinding(prev, finding))) count++;
+    if (roundFindings.some((prev) => sameMustFix(prev, finding))) count++;
   }
   return count;
 }
@@ -842,7 +1195,11 @@ export function priorMustFixRounds(
 /** Must-fixes in the current round that have already come back after `REPEAT_FIXES` (2) fixes. */
 export function repeatedMustFixes(
   current: readonly Merged[],
-  priorRounds: readonly (readonly Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">[])[],
+  priorRounds: readonly (readonly (Pick<ReviewFinding, "path" | "line" | "endLine" | "claim"> & { id?: string; mustFixId?: string })[])[],
 ): Merged[] {
-  return current.filter((m) => m.bucket === "must" && priorMustFixRounds(m.finding, priorRounds) >= REPEAT_FIXES);
+  return current.filter(
+    (m) =>
+      m.bucket === "must" &&
+      priorMustFixRounds({ ...m.finding, ...(m.mustFixId !== undefined ? { mustFixId: m.mustFixId } : {}) }, priorRounds) >= REPEAT_FIXES,
+  );
 }

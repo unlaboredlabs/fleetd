@@ -9,7 +9,7 @@ import { profiles } from "../projects/profiles.ts";
 import { emit, task as readTask } from "../train/seams.ts";
 import { encode, prKey, readVerdict, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
 
-export { prKey, readVerdict, type ReviewFinding, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
+export { type MustFixAnswer, prKey, readVerdict, type ReviewFinding, type ReviewVerdict, type VerdictCaller } from "./verdict_input.ts";
 
 /** The head a review task reviewed when it didn't say (checks/hub_ports.rs `reviewed_head`). */
 export type ReviewedHead = (task: Task) => Promise<string | undefined>;
@@ -77,8 +77,9 @@ export async function record(hub: Hub, caller: VerdictCaller, input: ReviewVerdi
 /** Lead call `review_verdict`: records it and says how the reviewer ends. */
 export async function leadReviewVerdict(hub: Hub, caller: VerdictCaller, raw: Record<string, unknown>): Promise<Record<string, unknown>> {
   const verdict = await record(hub, caller, readVerdict(raw));
+  const stillOpen = verdict.resolved?.some((r) => r.status === "open") ?? false;
   const next =
-    verdict.blocking === 0
+    verdict.blocking === 0 && !stillOpen
       ? "end with your one-paragraph result and stop; this commit will not be reviewed again."
       : "end with your one-paragraph result listing each blocking finding, then stop; the lead gets it.";
   return { verdict, next };

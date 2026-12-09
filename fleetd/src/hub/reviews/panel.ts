@@ -53,7 +53,7 @@ import {
   lowRiskReviewer,
   strongestOf,
 } from "./second.ts";
-import type { Repro, ReviewFinding } from "./verdict_input.ts";
+import type { MustFixAnswer, Repro, ReviewFinding } from "./verdict_input.ts";
 
 /** How often a lane starts on one patch, limits aside, before it holds the PR. */
 export const LANE_TRIES = 2;
@@ -151,12 +151,7 @@ export type CouncilStartOpts = {
 };
 
 /** Options passed through to `mergeCouncil` (matches `panel_rules.ts` seam). */
-export type MergeCouncilOptions = {
-  round?: number;
-  connectedCompanies?: number;
-  changedSinceRound1?: ReadonlyMap<string, readonly (readonly [number, number])[]>;
-  earlierMustFixes?: readonly Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">[];
-};
+export type MergeCouncilOptions = panelRules.MergeCouncilOptions;
 
 /** Where a patch's council (or single low-risk reviewer) stands (matches `panel_rules.ts` seam). */
 export type CouncilState = {
@@ -186,6 +181,7 @@ type CouncilVerdict = {
   company?: AiCompany;
   model?: string;
   findings: ReviewFinding[];
+  resolved?: MustFixAnswer[];
 };
 
 type ProofAnswer = {
@@ -340,8 +336,12 @@ export function memberPrompt(
     parts.push(set.render("review.delta", { reviewedSha: opts.reviewedSha, headSha: change.headSha }));
   }
   if (opts.earlierMustFixes && opts.earlierMustFixes.length > 0) {
-    const items = opts.earlierMustFixes.map((m, idx) => `${idx + 1}. ${findingText(m.finding, undefined)}`).join("\n");
-    parts.push(`Earlier must-fix findings to confirm fixed (do not raise new blockers on unchanged round-1 code):\n${items}`);
+    const items = opts.earlierMustFixes
+      .map((m, idx) => `${m.mustFixId ?? `M${idx + 1}`}: ${findingText(m.finding, undefined)}`)
+      .join("\n");
+    parts.push(
+      `Earlier must-fix findings to confirm fixed — answer each id in \`report\`'s \`resolved\` list as \`fixed\` or \`open\` (do not raise new blockers on unchanged round-1 code):\n${items}`,
+    );
   }
   if (opts.repros && opts.repros.length > 0) {
     parts.push(Panel.reprosPrompt(set, [...opts.repros]));
@@ -508,8 +508,8 @@ export class Panel {
     return t === undefined || !["done", "failed", "cancelled"].includes(t.state);
   }
 
-  /** The newest verdict `taskId` bound to the patch, its findings and optional company/model metadata. */
-  private verdictDetails(taskId: string, patchId: string): { findings: ReviewFinding[]; company?: AiCompany; model?: string } | undefined {
+  /** The newest verdict `taskId` bound to the patch, its findings, resolved answers, and optional company/model metadata. */
+  private verdictDetails(taskId: string, patchId: string): { findings: ReviewFinding[]; resolved?: MustFixAnswer[]; company?: AiCompany; model?: string } | undefined {
     const b = this.db
       .query<{ pr_head_sha: string }, [string, string]>("SELECT pr_head_sha FROM review_bindings WHERE task_id = ?1 AND patch_id = ?2 ORDER BY rowid DESC LIMIT 1")
       .get(taskId, patchId);
@@ -519,19 +519,28 @@ export class Panel {
       .get(taskId, b.pr_head_sha);
     try {
       const v = row
-        ? (JSON.parse(row.data) as { findings?: ReviewFinding[]; blocking?: number; summary?: string; company?: unknown; model?: unknown })
+        ? (JSON.parse(row.data) as { findings?: ReviewFinding[]; resolved?: MustFixAnswer[]; blocking?: number; summary?: string; company?: unknown; model?: unknown })
         : undefined;
       const company = v?.company === "claude" || v?.company === "google" || v?.company === "openai" ? v.company : undefined;
       const model = typeof v?.model === "string" && v.model ? v.model : undefined;
-      if (Array.isArray(v?.findings)) return { findings: v.findings, ...(company ? { company } : {}), ...(model ? { model } : {}) };
-      if ((v?.blocking ?? 0) > 0) {
+      const resolved = Array.isArray(v?.resolved) && v.resolved.length > 0 ? v.resolved : undefined;
+      if (Array.isArray(v?.findings)) {
         return {
-          findings: [{ severity: "blocking", claim: oneLine(v?.summary ?? "", 1000) || "(no summary)" }],
+          findings: v.findings,
+          ...(resolved ? { resolved } : {}),
           ...(company ? { company } : {}),
           ...(model ? { model } : {}),
         };
       }
-      return { findings: [], ...(company ? { company } : {}), ...(model ? { model } : {}) };
+      if ((v?.blocking ?? 0) > 0) {
+        return {
+          findings: [{ severity: "blocking", claim: oneLine(v?.summary ?? "", 1000) || "(no summary)" }],
+          ...(resolved ? { resolved } : {}),
+          ...(company ? { company } : {}),
+          ...(model ? { model } : {}),
+        };
+      }
+      return { findings: [], ...(resolved ? { resolved } : {}), ...(company ? { company } : {}), ...(model ? { model } : {}) };
     } catch {}
     return { findings: [] };
   }
@@ -583,6 +592,7 @@ export class Panel {
         company,
         ...(model ? { model } : {}),
         findings: details?.findings ?? [],
+        ...(details?.resolved ? { resolved: details.resolved } : {}),
       };
     });
   }
@@ -744,7 +754,10 @@ export class Panel {
       let verdict: "approved" | "blocked" | "reviewing" = "reviewing";
       if (s.reported && boundRow) {
         const v = verdicts.find((x) => x.taskId === boundRow.taskId);
-        verdict = v?.findings.some((f) => f.severity === "blocking") ? "blocked" : "approved";
+        verdict =
+          v?.findings.some((f) => f.severity === "blocking") || v?.resolved?.some((r) => r.status === "open")
+            ? "blocked"
+            : "approved";
       } else if (s.held !== undefined) {
         missing.push({ lane, why: s.held });
       } else {
