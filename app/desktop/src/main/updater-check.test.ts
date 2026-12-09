@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { UpdatesState } from "../shared/updates";
 
 const { fake } = vi.hoisted(() => ({
@@ -8,16 +11,28 @@ const { fake } = vi.hoisted(() => ({
       emit: (event: string, info: unknown) => boolean;
       quitAndInstall: () => void;
       options: unknown;
+      feedUrl: string | null;
+      allowDowngrade: boolean;
+      downloads: string[];
       disableDifferentialDownload: boolean;
     },
     /** The feed's version, and how many checks read it. */
     feed: "0.6.0",
     checks: 0,
+    /** The version the app runs, its data directory (a fresh one per test), and the app's event listeners. */
+    version: "0.5.0",
+    data: "",
+    on: new Map<string, (...args: unknown[]) => void>(),
   },
 }));
 
 vi.mock("electron", () => ({
-  app: { isPackaged: true, getVersion: () => "0.5.0", getPath: () => process.env["TMPDIR"] ?? "/tmp" },
+  app: {
+    isPackaged: true,
+    getVersion: () => fake.version,
+    getPath: () => fake.data,
+    on: (event: string, listener: (...args: unknown[]) => void) => void fake.on.set(event, listener),
+  },
   shell: { openExternal: vi.fn() },
 }));
 vi.mock("./build", () => ({ RELEASE_BUILD: true }));
@@ -30,6 +45,17 @@ vi.mock("electron-updater", async () => {
     autoDownload = true;
     autoInstallOnAppQuit = true;
     quitAndInstall = vi.fn();
+    allowDowngrade = false;
+    channel: string | null = null;
+    feedUrl: string | null = null;
+    downloads: string[] = [];
+    setFeedURL(options: { url: string }) {
+      this.feedUrl = options.url;
+    }
+    downloadUpdate() {
+      this.downloads.push(fake.feed);
+      return Promise.resolve([]);
+    }
     constructor(readonly options: unknown) {
       super();
       fake.last = this;
@@ -57,6 +83,9 @@ describe("updates()", () => {
     process.env["APPIMAGE"] = "/tmp/fleetd.AppImage";
     fake.feed = "0.6.0";
     fake.checks = 0;
+    fake.version = "0.5.0";
+    fake.data = mkdtempSync(join(process.env["TMPDIR"] ?? tmpdir(), "updater-check-"));
+    fake.on.clear();
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -100,6 +129,43 @@ describe("updates()", () => {
     await vi.advanceTimersByTimeAsync(CHECK_EVERY_MS);
     expect(fake.last?.quitAndInstall).toHaveBeenCalledOnce();
     expect(handle.state().app.kind).toBe("ready");
+  });
+
+  it("never downloads a version that went bad on this app before", async () => {
+    writeFileSync(join(fake.data, "update-guard.json"), JSON.stringify({ version: "0.5.0", firstRunAt: 0, bad: 0, loading: false, skipped: ["0.6.0"] }));
+    const handle = updates(null);
+    handle.check();
+    await flush();
+    expect(fake.last?.downloads).toEqual([]);
+    expect(handle.state().app.kind).toBe("current");
+    fake.feed = "0.6.1";
+    handle.check();
+    await flush();
+    expect(fake.last?.downloads).toEqual(["0.6.1"]);
+  });
+
+  it("goes back to the build it came from when the new one's page dies twice, at once and by that build's feed", async () => {
+    // Updated from 0.9.230 into 0.9.231 a minute ago.
+    fake.version = "0.9.231+20261209.e25a8d4";
+    writeFileSync(join(fake.data, "update-guard.json"), JSON.stringify({ version: "0.9.230+20261209.aaaaaaa", firstRunAt: Date.now() - 60_000, bad: 0, loading: false, skipped: [] }));
+    const restarting = vi.fn();
+    const handle = updates(null, { now: () => Promise.resolve(false), restarting, failed: () => false });
+    handle.start();
+    await flush();
+    const gone = fake.on.get("render-process-gone");
+    gone?.({}, {}, { reason: "clean-exit" });
+    gone?.({}, {}, { reason: "crashed" });
+    await flush();
+    expect(fake.last?.feedUrl).toBeNull();
+    gone?.({}, {}, { reason: "oom" });
+    await flush();
+    expect(fake.last?.feedUrl).toBe("https://github.com/unlaboredlabs/fleetd/releases/download/build-0.9.230");
+    expect(fake.last?.allowDowngrade).toBe(true);
+    // Not quiet, and still at once: this build is failing under the person.
+    fake.last?.emit("update-downloaded", { version: "0.9.230+20261209.aaaaaaa" });
+    expect(restarting).toHaveBeenCalledWith("0.9.230+20261209.aaaaaaa");
+    expect(fake.last?.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+    expect(handle.state().app.kind).not.toBe("ready");
   });
 
   it("leaves an update whose quiet restart failed once to a quit", async () => {
