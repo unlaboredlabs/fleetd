@@ -1,4 +1,4 @@
-// Settings › Hub › GitHub (#/settings/hub/github, GithubPage.tsx; the setup guide's GitHub step holds it too): the hub's own GitHub App (D190),
+// Settings › Workspace › Connections' GitHub (#/settings/hub/github, admin/HubPages.tsx; the setup guide's GitHub step holds it too): the hub's own GitHub App (D190),
 // which does the hub's work on GitHub (the train's reads, rebases, statuses and merges, and the PR pages) on the
 // repositories it is installed on. Create GitHub App goes through main (window.fleetd.github.createApp): it posts the
 // hub's manifest to GitHub from a page on 127.0.0.1 and hands GitHub's code to github_app_create, so the App's keys go
@@ -64,7 +64,9 @@ export const reachWords = (i: GithubInstallation): string => {
 
 const installUrl = (app: GithubApp): string => `https://github.com/apps/${app.slug}/installations/new`;
 
-export function AdminGithub() {
+/** `title`: the section's, on a page that holds more than GitHub (Connections). */
+export function AdminGithub({ title }: { title?: string } = {}) {
+  const named = title === undefined ? {} : { title };
   const live = useLive();
   const { id: hub, cloud: onCloud } = useHub();
   const cloud = onCloud === true;
@@ -86,7 +88,7 @@ export function AdminGithub() {
     const text = !live ? "Not connected. Connect to a workspace to set up GitHub." : read.error !== null ? errorText(read.error) : "Loading…";
     const old = read.error instanceof CallError && lacksTool(read.error.error);
     return (
-      <SettingsSection reveal="admin.github">
+      <SettingsSection reveal="admin.github" {...named}>
         <GroupNote tone={read.error !== null && !old ? "danger" : "quiet"}>{old ? "This workspace is too old for a GitHub App. Update fleetd on the workspace first." : text}</GroupNote>
       </SettingsSection>
     );
@@ -94,14 +96,14 @@ export function AdminGithub() {
   const app = read.data.app;
   if (app === undefined && !creates) {
     return (
-      <SettingsSection reveal="admin.github">
+      <SettingsSection reveal="admin.github" {...named}>
         <GroupNote>GitHub isn&apos;t set up on this service.</GroupNote>
       </SettingsSection>
     );
   }
   return (
     <>
-      <SettingsSection reveal="admin.github">
+      <SettingsSection reveal="admin.github" {...named}>
         {app === undefined ? <NoApp removed={removed} /> : cloud ? <CloudApp app={app} me={read.data.me} back={back} /> : <AppStatus app={app} onRemoved={setRemoved} />}
       </SettingsSection>
       {creates ? <Create info={read.data} /> : null}

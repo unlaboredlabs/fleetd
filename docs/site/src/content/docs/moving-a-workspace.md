@@ -45,7 +45,7 @@ a machine only once that machine is online and joined: until then `fleetd doctor
 
 You need Admin on every machine.
 
-1. In the app, open **Settings › Workspace › Move to the cloud**.
+1. In the app, open **Settings › Workspace › Machines › Move to the cloud**.
 2. Sign in to fleetd cloud. The move goes into an empty workspace of yours, or a new one.
 3. Click **Move**. fleetd cloud first checks that the workspace fits. Then the workspace pauses its bots, packs its
    data and uploads it. The sheet shows how far each step is.

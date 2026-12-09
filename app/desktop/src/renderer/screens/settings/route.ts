@@ -37,22 +37,34 @@ export const PROJECT_TABS: ReadonlyArray<Tab> = ["projects", "agents", "instruct
 /** A project's page: one of its tabs, or its built-in prompts, which open from the foot of Instructions. */
 export const isProjectTab = (tab: Tab): boolean => tab === "prompts" || PROJECT_TABS.includes(tab);
 
-/** Hub › Every project's pages, under tabs as a project's are: Agents, Instructions and Vault. */
-export const EVERY_PROJECT: ReadonlyArray<HubTab> = ["hub.agents", "hub.instructions", "hub.vault"];
+/** Usage & billing's two tabs: Billing only on a fleetd cloud workspace that has it (admin/billingQuery.ts). */
+export const USAGE_TABS: ReadonlyArray<HubTab> = ["hub.usage", "hub.billing"];
 
 /**
- * The tabs that were pages of their own and are now a part of another: Your devices on Hubs & devices, Updates on
- * Machines, Providers (the Workspace group's once) and the task profiles (now Models) on AI, Tools & skills on Every
- * project › Agents, Hub accounts (Setup's once, then the workspace's Claude key and GitHub App) on GitHub, the Claude
- * key being Providers' now. Every link to one still works: it opens
- * the page at that part, which is marked for reveal by the tab's own name.
+ * The tabs that were pages of their own and are now a part of another: Your devices on Workspaces & devices; Updates,
+ * Share links and Browser address on Machines; Sign-in on People; Providers (the Workspace group's once) and the task
+ * profiles (now Models) on AI; Tools & skills and Instructions on Every bot (Bot defaults' tabs once); the vault key on
+ * Vault; Hub accounts (Setup's once, then the workspace's Claude key and GitHub App) on Connections, GitHub's page
+ * once. Every link to one still works: it opens the page at that part, which is marked for reveal by the tab's own name.
  */
-const PART_OF: Partial<Record<Tab, Tab>> = { devices: "hubs", "hub.updates": "hub.machines", "hub.providers": "ai", "hub.profiles": "ai", "hub.tools": "hub.agents", "hub.accounts": "hub.github" };
+const PART_OF: Partial<Record<Tab, Tab>> = {
+  devices: "hubs",
+  "hub.updates": "hub.machines",
+  "hub.share": "hub.machines",
+  "hub.browser": "hub.machines",
+  "hub.signin": "hub.people",
+  "hub.providers": "ai",
+  "hub.profiles": "ai",
+  "hub.tools": "hub.agents",
+  "hub.instructions": "hub.agents",
+  "hub.vault": "vault",
+  "hub.accounts": "hub.github",
+};
 /** The page a tab is on: itself, unless it is a part of another. */
 export const pageOf = (tab: Tab): Tab => PART_OF[tab] ?? tab;
 
-/** One of Every project's pages, or the hub-wide built-in prompts, which open from the foot of its Instructions. */
-export const isEveryProject = (tab: Tab): tab is HubTab => tab === "hub.prompts" || EVERY_PROJECT.some((t) => t === pageOf(tab));
+/** Every bot, or the workspace-wide built-in prompts, which open from the foot of its Instructions. */
+export const isEveryProject = (tab: Tab): tab is HubTab => tab === "hub.prompts" || pageOf(tab) === "hub.agents";
 
 const last = new Map<Tab, string>();
 /** The project the project pages last showed: each of them opens on it. */

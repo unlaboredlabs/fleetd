@@ -89,7 +89,7 @@ function show(apps: GithubApps) {
   if (app) describe(app);
   else {
     println(
-      `This workspace has no GitHub App yet: \`fleetd github-app create\`, or ${settingsPath()} › GitHub in the app.\nUntil then the workspace's gh uses this machine's own login.`,
+      `This workspace has no GitHub App yet: \`fleetd github-app create\`, or ${settingsPath("Connections")} in the app.\nUntil then the workspace's gh uses this machine's own login.`,
     );
   }
 }

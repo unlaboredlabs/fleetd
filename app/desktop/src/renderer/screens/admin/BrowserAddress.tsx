@@ -1,11 +1,11 @@
-// Settings › Workspace › Browser address on a fleetd cloud workspace, for its owners and admins (the workspace refuses
-// anyone else): where the browsers of its sessions on fleetd's computers go out. Off (the computers' own addresses, by
-// default), Through my computer (one of the workspace's own machines, while it's online, so sites see its home
-// address), or My own proxy (a URL an admin pastes, sealed in main to the workspace's key: shared/browserAddress.ts,
-// main/secret.ts). Under the choice, how they go out now: the address sites see, and why they can't while they can't
-// (the machine is offline), when browser sessions fail rather than go out from the computers' own address. A
-// self-hosted workspace has no such page: its browsers run on its own machines.
-import { useEffect, useState } from "react";
+// Settings › Workspace › Machines › Browser address (#/settings/hub/browser, a part of Machines) on a fleetd cloud
+// workspace, for its owners and admins (the workspace refuses anyone else): where the browsers of its sessions on
+// fleetd's computers go out. Off (the computers' own addresses, by default), Through my computer (one of the workspace's
+// own machines, while it's online, so sites see its home address), or My own proxy (a URL an admin pastes, sealed in
+// main to the workspace's key: shared/browserAddress.ts, main/secret.ts). Under the choice, the address sites see now,
+// and why they can't while they can't (the machine is offline). Nothing shows where it can't be used: a self-hosted
+// workspace (its browsers run on its own machines) or a workspace that doesn't serve it yet.
+import { useState } from "react";
 import type { BrowserEgressState } from "../../../shared/contracts";
 import { choiceOf, EGRESS_CHOICES, type EgressChoice, nowLine, proxyShown, proxyUrlProblem } from "../../../shared/browserAddress";
 import { CallError } from "../../src/data/queries";
@@ -13,9 +13,9 @@ import { lacksTool } from "../../src/data/errors";
 import { useDataLayer, useHub, useToolQuery } from "../../src/data/react";
 import { Button, SecretInput, Select, Text } from "../../ui";
 import { useNow } from "../live";
-import { navigate } from "../shell/navigation";
 import { errorText, useHubCall, useRefetch } from "../settings/hub";
-import { GroupNote, PageHead, SettingsRow, SettingsSection } from "../settings/parts";
+import { Part } from "../settings/Frames";
+import { GroupNote, SettingsRow, SettingsSection } from "../settings/parts";
 import { whenText } from "./auditModel";
 import s from "../settings/settings.module.css";
 
@@ -24,45 +24,27 @@ const noInput = {};
 export function BrowserAddress() {
   const hub = useHub();
   const read = useToolQuery("browser_egress_get", noInput, { enabled: hub.cloud === true });
-  // A link here on a self-hosted workspace lands on People: its browsers run on its own machines.
-  useEffect(() => {
-    if (hub.cloud !== true) navigate({ id: "settings", tab: "hub.people", at: hub.id }, { replace: true });
-  }, [hub.cloud, hub.id]);
-  if (hub.cloud !== true) return null;
+  if (hub.cloud !== true || read.isPending) return null;
+  if (read.isError && read.error instanceof CallError && lacksTool(read.error.error)) return null;
   return (
-    <div className={s.scroll} data-screen="settings.hub.browser">
-      <div className={s.column}>
-        <PageHead title="Browser address" />
-        <Text tone="quiet">
-          Websites see the address your agents' browsers connect from. fleetd's computers change address, so sites may ask you to sign in again or show
-          captchas. Send browser traffic through your own computer or proxy instead, and sites always see the same address. Only browser traffic goes this way.
-        </Text>
-        {read.isPending ? (
-          <SettingsSection>
-            <GroupNote>Loading…</GroupNote>
-          </SettingsSection>
-        ) : read.isError ? (
-          <SettingsSection>
-            {read.error instanceof CallError && lacksTool(read.error.error) ? (
-              <GroupNote>This workspace can't send browser traffic through another address yet.</GroupNote>
-            ) : (
-              <GroupNote
-                tone="danger"
-                action={
-                  <Button size="sm" onClick={() => void read.refetch()}>
-                    Try again
-                  </Button>
-                }
-              >
-                {`Couldn't load where browser traffic goes: ${errorText(read.error)}`}
-              </GroupNote>
-            )}
-          </SettingsSection>
-        ) : (
-          <Body state={read.data} />
-        )}
-      </div>
-    </div>
+    <Part reveal="hub.browser" screen="settings.hub.browser">
+      {read.isError ? (
+        <SettingsSection title="Browser address">
+          <GroupNote
+            tone="danger"
+            action={
+              <Button size="sm" onClick={() => void read.refetch()}>
+                Try again
+              </Button>
+            }
+          >
+            {`Couldn't load where browser traffic goes: ${errorText(read.error)}`}
+          </GroupNote>
+        </SettingsSection>
+      ) : (
+        <Body state={read.data} />
+      )}
+    </Part>
   );
 }
 
@@ -124,11 +106,10 @@ function Body({ state }: { state: BrowserEgressState }) {
   };
   const machineChanged = kept !== "machine" || machine !== state.machineId;
   return (
-    <>
-      <SettingsSection title="Browser traffic">
+    <SettingsSection title="Browser address">
         <SettingsRow
           title="Send browser traffic through"
-          line="For agents on fleetd's computers. Agents on your own computers always use their own address."
+          hint="Websites see the address your agents' browsers connect from. fleetd's computers change address, so sites may ask you to sign in again or show captchas. Send browser traffic through your own computer or proxy instead, and sites always see the same address. Only browser traffic goes this way, and only for agents on fleetd's computers: agents on your own computers always use their own address."
           control={
             <Select
               aria-label="Send browser traffic through"
@@ -201,8 +182,6 @@ function Body({ state }: { state: BrowserEgressState }) {
           </SettingsRow>
         ) : null}
         {change.error === null ? null : <GroupNote tone="danger">{change.error}</GroupNote>}
-      </SettingsSection>
-      <SettingsSection title="Right now">
         <SettingsRow
           title="Address sites see"
           line={state.problem ?? nowLine(state)}
@@ -216,7 +195,6 @@ function Body({ state }: { state: BrowserEgressState }) {
         {state.changedAt === undefined ? null : (
           <SettingsRow title="Last changed" line={`${whenText(state.changedAt, now)}${state.changedBy === undefined ? "" : ` by ${state.changedBy}`}`} />
         )}
-      </SettingsSection>
-    </>
+    </SettingsSection>
   );
 }

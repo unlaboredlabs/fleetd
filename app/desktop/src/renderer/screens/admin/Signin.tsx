@@ -1,11 +1,11 @@
-// Settings › Workspace › Sign-in on a fleetd cloud workspace, for its owners and admins (the workspace refuses anyone
-// else): the one sign-in method its admins and members must use, from each person's next sign-in, and that owners
-// are let in however they sign in; its email
-// domains, each added and verified on WorkOS's domain verification page, which the workspace's answer opens in the
-// browser (main: src/main/cloud/signin.ts); and whether people of its verified domains join by themselves. A
-// self-hosted workspace has no such page: its sign-in is its own.
+// Settings › Workspace › People's Sign-in, on a fleetd cloud workspace, for its owners and admins (the workspace refuses
+// anyone else): the one sign-in method its admins and members must use, from each person's next sign-in, and that
+// owners are let in however they sign in (said in the method's hint); its email domains, each added and verified on
+// WorkOS's domain verification page, which the workspace's answer opens in the browser (main: src/main/cloud/signin.ts);
+// and whether people of its verified domains join by themselves. It was a page of its own once: a link to it lands
+// here. A self-hosted workspace has none of it: its sign-in is its own.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { PairFailure } from "../../../shared/pairing";
 import {
   atDomains,
@@ -21,9 +21,8 @@ import {
 } from "../../../shared/signin";
 import { Button, Select, toast } from "../../ui";
 import { useHub } from "../../src/data/react";
-import { navigate } from "../shell/navigation";
-import { GroupNote, PageHead, SettingsRow, SettingsSection, SwitchRow } from "../settings/parts";
-import s from "../settings/settings.module.css";
+import { Part } from "../settings/Frames";
+import { GroupNote, SettingsRow, SettingsSection, SwitchRow } from "../settings/parts";
 
 const said = (f: PairFailure): string => (f.fix === undefined ? f.message : `${f.message} ${f.fix}`);
 
@@ -46,40 +45,34 @@ function useSignin(enabled: boolean) {
   });
 }
 
-export function SigninPage() {
-  const hub = useHub();
-  const read = useSignin(hub.cloud === true);
-  // A link here on a self-hosted workspace lands on People: there is nothing of the cloud's to set.
-  useEffect(() => {
-    if (hub.cloud !== true) navigate({ id: "settings", tab: "hub.people", at: hub.id }, { replace: true });
-  }, [hub.cloud, hub.id]);
-  if (hub.cloud !== true) return null;
+/** People's sign-in sections, on a fleetd cloud workspace; nothing on a self-hosted one. */
+export function Signin() {
+  const cloud = useHub().cloud === true;
+  const read = useSignin(cloud);
+  if (!cloud) return null;
   return (
-    <div className={s.scroll} data-screen="settings.hub.signin">
-      <div className={s.column}>
-        <PageHead title="Sign-in" />
-        {read.isPending ? (
-          <SettingsSection>
-            <GroupNote>Loading…</GroupNote>
-          </SettingsSection>
-        ) : read.isError ? (
-          <SettingsSection>
-            <GroupNote
-              tone="danger"
-              action={
-                <Button size="sm" onClick={() => void read.refetch()}>
-                  Try again
-                </Button>
-              }
-            >
-              {`Couldn't read the workspace's sign-in: ${read.error.message}`}
-            </GroupNote>
-          </SettingsSection>
-        ) : (
-          <SigninBody state={read.data} />
-        )}
-      </div>
-    </div>
+    <Part reveal="hub.signin" screen="settings.hub.signin">
+      {read.isPending ? (
+        <SettingsSection title="Sign-in">
+          <GroupNote>Loading…</GroupNote>
+        </SettingsSection>
+      ) : read.isError ? (
+        <SettingsSection title="Sign-in">
+          <GroupNote
+            tone="danger"
+            action={
+              <Button size="sm" onClick={() => void read.refetch()}>
+                Try again
+              </Button>
+            }
+          >
+            {`Couldn't read the workspace's sign-in: ${read.error.message}`}
+          </GroupNote>
+        </SettingsSection>
+      ) : (
+        <SigninBody state={read.data} />
+      )}
+    </Part>
   );
 }
 
@@ -130,13 +123,13 @@ function SigninBody({ state }: { state: SigninState }) {
   );
   return (
     <>
-      <SettingsSection>
+      <SettingsSection title="Sign-in">
         <SettingsRow
-          title="Sign-in method"
-          hint={requireLine(state.require)}
+          title="Sign in with"
+          hint={`${requireLine(state.require)} ${BREAK_GLASS}`}
           control={
             <Select
-              aria-label="Sign-in method"
+              aria-label="Sign in with"
               value={requireChoice(state.require)}
               options={REQUIRE_CHOICES}
               disabled={busy}
@@ -149,7 +142,6 @@ function SigninBody({ state }: { state: SigninState }) {
           data={{ "data-require": state.require ?? "any" }}
         />
         {error === null ? null : <GroupNote tone="danger">{error}</GroupNote>}
-        <GroupNote>{BREAK_GLASS}</GroupNote>
       </SettingsSection>
       <SettingsSection
         title="Email domains"

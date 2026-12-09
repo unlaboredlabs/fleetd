@@ -103,7 +103,7 @@ export function ghAuth(outcome: CmdOutcome, version?: CmdOutcome, installGh = "s
       "fail",
       "gh is not logged in on the workspace's machine; the merge train and PR checks need it until the workspace has its GitHub App.",
       manual(
-        `Log gh in on the workspace's machine, or create the workspace's GitHub App in ${settingsPath()} › GitHub`,
+        `Log gh in on the workspace's machine, or create the workspace's GitHub App in ${settingsPath("Connections")}`,
         "gh auth login",
       ),
     );
@@ -287,11 +287,11 @@ export function githubApp(app: GithubApp): DoctorCheck {
       "github_app",
       "warn",
       `The workspace's GitHub App "${app.name}" isn't installed on any repository yet.`,
-      fix(`Install it on ${settingsPath()} › GitHub, then Test`),
+      fix(`Install it on ${settingsPath("Connections")}, then Test`),
     );
   }
   const t = app.lastTest;
-  if (t && !t.ok) return hubEntry("github_app", "fail", t.said, fix(`Check it on ${settingsPath()} › GitHub, then Test`));
+  if (t && !t.ok) return hubEntry("github_app", "fail", t.said, fix(`Check it on ${settingsPath("Connections")}, then Test`));
   if (t) return hubEntry("github_app", "ok", t.said);
   const places = installations.map((i) => i.account);
   return hubEntry("github_app", "ok", `The workspace's GitHub App "${app.name}" is installed on ${places.join(", ")}.`);

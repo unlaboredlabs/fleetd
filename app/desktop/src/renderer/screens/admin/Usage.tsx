@@ -9,7 +9,7 @@
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { WorkspaceUsageCounts, WorkspaceUsageOutput } from "../../../shared/contracts";
 import { useToolQuery } from "../../src/data/react";
-import { Avatar, Segmented, Text, cx } from "../../ui";
+import { Avatar, Button, Segmented, Text, cx } from "../../ui";
 import { columnPath } from "../factory/model";
 import { HoverCard, useWidth, type Card, type Hover } from "../factory/charts/parts";
 import { PageHead, SettingsSection } from "../settings/parts";
@@ -50,7 +50,7 @@ const savedPeriod = (): Period => {
   return PERIODS.find((p) => p === v) ?? 30;
 };
 
-export function Usage() {
+export function Usage({ foot }: { foot?: ReactNode } = {}) {
   const [days, setDays] = useState<Period>(savedPeriod);
   const tz = useMemo(() => viewerZone(), []);
   const query = useToolQuery("workspace_usage", { days, tz }, { keepPrevious: true });
@@ -81,6 +81,7 @@ export function Usage() {
             <Page usage={data} days={days} />
           </div>
         )}
+        {foot}
       </div>
     </div>
   );
@@ -488,8 +489,35 @@ function People({ usage, cloud }: { usage: WorkspaceUsageOutput; cloud: boolean 
     });
   }
   return (
-    <SettingsSection title="People" hint="A person's orders, agents, agent hours and merges are those of the orders they started; their messages and approvals are their own. Work that automations or the merge train started, and leads' time outside any order, belong to no one.">
-      <Table label="People" columns={columns} rows={rows} />
+    <Folded
+      title="People"
+      hint="A person's orders, agents, agent hours and merges are those of the orders they started; their messages and approvals are their own. Work that automations or the merge train started, and leads' time outside any order, belong to no one."
+      columns={columns}
+      rows={rows}
+    />
+  );
+}
+
+/** Rows a table shows folded: the hub sends them busiest first, so the top five are the ones that matter. */
+export const FOLD_AT = 5;
+
+/** A table of people or bots, folded to its busiest five with Show all at its title's end. */
+function Folded({ title, hint, columns, rows }: { title: string; hint?: string; columns: Col[]; rows: Row[] }) {
+  const [all, setAll] = useState(false);
+  const folds = rows.length > FOLD_AT;
+  return (
+    <SettingsSection
+      title={title}
+      hint={hint}
+      aside={
+        folds ? (
+          <Button size="sm" variant="ghost" aria-expanded={all} onClick={() => setAll((a) => !a)}>
+            {all ? "Show fewer" : `Show all ${String(rows.length)}`}
+          </Button>
+        ) : undefined
+      }
+    >
+      <Table label={title} columns={columns} rows={folds && !all ? rows.slice(0, FOLD_AT) : rows} />
     </SettingsSection>
   );
 }
@@ -508,11 +536,7 @@ function Bots({ usage, cloud }: { usage: WorkspaceUsageOutput; cloud: boolean })
       </Text>
     ),
   }));
-  return (
-    <SettingsSection title="Bots">
-      <Table label="Bots" columns={columns} rows={rows} />
-    </SettingsSection>
-  );
+  return <Folded title="Bots" columns={columns} rows={rows} />;
 }
 
 /** Each provider's plan, as a person reads it (the hub's claude_accounts/fallback.ts). */

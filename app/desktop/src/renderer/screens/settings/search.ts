@@ -1,11 +1,11 @@
 // Settings search: every page and option by its own name, plus the words people use for it ("dark", "theme"), so
 // typing in the sidebar's field narrows to the option and opening one lands on it. Matching is pure and tested; the
 // reveal is a one-shot "focus this option" that the page showing it takes up when it renders.
-import { HUB_PAGES } from "../../../shared/settingsPages";
+import { HUB_PAGES, MOVE_TO_CLOUD } from "../../../shared/settingsPages";
 import { openMove } from "../admin/moveOpen";
 import { openConnections } from "../connections/state";
 import { revealNext } from "./reveal";
-import { isEveryProject, isHubTab, pageOf, tabHref, type Tab } from "./route";
+import { isHubTab, pageOf, tabHref, type Tab } from "./route";
 
 export { revealNext, useReveal } from "./reveal";
 
@@ -16,8 +16,8 @@ export interface SettingsOption {
   readonly tab: Tab;
   readonly keywords?: ReadonlyArray<string>;
   /**
-   * It isn't a page's: Connections (D653) holds it, and opening it opens that sheet; or it's Move to the cloud, the
-   * Workspace group's last row, and opening it opens the move's sheet.
+   * It isn't a page's: Connections (D653) holds it, and opening it opens that sheet; or it's Move to the cloud, at the
+   * foot of Machines, and opening it opens Machines and the move's sheet over it.
    */
   readonly opens?: "connections" | "move";
 }
@@ -40,14 +40,14 @@ export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
   "hub.usage": "Usage",
   "hub.machines": "Machines",
   "hub.providers": "AI",
-  "hub.github": "GitHub",
+  "hub.github": "Connections",
   "hub.billing": "Billing",
   "hub.signin": "Sign-in",
   "hub.browser": "Browser address",
   "hub.audit": "Audit log",
   "hub.share": "Share links",
   "hub.updates": "Updates",
-  "hub.agents": "Agents",
+  "hub.agents": "Every bot",
   "hub.profiles": "Models",
   "hub.tools": "Tools & skills",
   "hub.instructions": "Instructions",
@@ -59,13 +59,16 @@ export const PAGE_LABEL: Readonly<Record<Tab, string>> = {
 
 /**
  * Where a search result is, beside its name: the page that holds it (route.ts's pageOf, for what was a page once),
- * and for a Hub page its group, as the sidebar and Every project's tabs nest them.
+ * and for a Workspace page its group, as the sidebar nests them; Billing and the built-in prompts under the page they
+ * open from.
  */
 export const pagePath = (tab: Tab): string => {
   const on = pageOf(tab);
   if (on === "project-vault") return "Bot › Vault";
   if (!isHubTab(on)) return PAGE_LABEL[on];
-  return `${isEveryProject(on) ? "Bot defaults" : "Workspace"} › ${PAGE_LABEL[on]}`;
+  if (on === "hub.billing") return `Workspace › ${HUB_PAGES.usage} › ${PAGE_LABEL[on]}`;
+  if (on === "hub.prompts") return `Workspace › ${HUB_PAGES.everyBot} › ${PAGE_LABEL[on]}`;
+  return `Workspace › ${PAGE_LABEL[on]}`;
 };
 
 const page = (tab: Tab, keywords: ReadonlyArray<string>): SettingsOption => ({ key: tab, label: PAGE_LABEL[tab], tab, keywords });
@@ -192,30 +195,24 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   { key: "hub.caps", label: "Machine max agents", tab: "hub.machines", keywords: ["max agents", "machine cap", "limit", "at once"] },
   { key: "hub.fleet-cap", label: "Max agents for all bots", tab: "hub.machines", keywords: ["fleet cap", "max agents", "agent limit", "workspace", "all bots", "at once"] },
   { key: "hub.sandboxes", label: "Providers", tab: "hub.machines", keywords: ["providers", "sandbox", "sandboxes", "hosted", "api key", "limit", "at once", "cloud", "capacity", "connect"] },
-  {
-    key: "hub.provided",
-    label: "fleetd's computers",
-    tab: "hub.machines",
-    keywords: ["fleetd's computers", "computers", "computer time", "hosted", "cloud", "size", "asleep", "awake", "at once", "plan", "vm", "sandbox"],
-  },
   { key: "hub.where", label: "What runs where", tab: "hub.machines", keywords: ["what runs where", "where agents run", "where screens run", "route", "routing", "browser", "linux desktop", "android", "ios simulator", "mac", "your machines"] },
   // Read-only: only `fleetd init --listen` on the workspace's computer changes it. A fleetd cloud workspace has none.
   { key: "hub.listen", label: "Where the workspace listens", tab: "hub.machines", keywords: ["address", "listen", "url", "tailnet", "lan", "reach", "--listen"] },
   { key: "hub.recordings", label: "Screen recordings", tab: "hub.machines", keywords: ["recordings", "retention", "keep", "days", "screens"] },
   { key: "hub.update_speed", label: "Update speed", tab: "hub.machines", keywords: ["update speed", "fast", "steady", "stable", "edge", "channel", "rollout"] },
   { key: "hub.updates", label: PAGE_LABEL["hub.updates"], tab: "hub.machines", keywords: ["update", "upgrade", "update automatically", "automatic updates", "auto update", "update now", "fleetd update", "release", "version", "build"] },
-  { key: "hub.agents", label: "Agents for every bot", tab: "hub.agents", keywords: ["bot defaults", "defaults", "every bot", "workspace-wide", "hub-wide"] },
+  page("hub.agents", ["bot defaults", "defaults", "every bot", "all bots", "workspace-wide", "hub-wide"]),
   { key: "hub.tools", label: PAGE_LABEL["hub.tools"], tab: "hub.agents", keywords: ["every bot", "workspace-wide", "hub-wide", "global"] },
   { key: "hub.skills", label: "Workspace-wide skills", tab: "hub.agents", keywords: ["skill", "skills", "SKILL.md", "skills.sh", "global", "every bot"] },
   { key: "hub.instructions", label: "Instructions for every bot", tab: "hub.instructions", keywords: ["custom instructions", "rules", "global", "workspace-wide", "hub-wide"] },
-  { key: "vault.key", label: "Vault key", tab: "hub.vault", keywords: ["vault key", "recovery code", "rotate", "unlock", "passphrase", "locked"] },
+  { key: "hub.vault", label: "Vault key", tab: "hub.vault", keywords: ["vault key", "recovery code", "rotate", "unlock", "passphrase", "locked"] },
   // Its page opens the setup guide itself (admin/HubPages.tsx).
   page("hub.setup", ["setup", "guided setup", "first run", "fleetd init", "steps"]),
-  page("hub.github", ["github", "github app", "repositories", "repos", "install"]),
+  page("hub.github", ["connections", "github", "github app", "repositories", "repos", "install"]),
   // Workspace accounts was a page once, then a part of Setup: its name finds the GitHub App, the account it still holds.
   { key: "admin.github", label: "GitHub App", tab: "hub.github", keywords: ["github", "app", "manifest", "installation", "webhook", "workspace accounts"] },
-  // The Workspace group's last row, a sheet of its own (admin/MoveToCloud.tsx); `tab` only keeps it the admins'.
-  { key: "hub.move", label: HUB_PAGES.move, tab: "hub.machines", opens: "move", keywords: ["move", "cloud", "fleetd cloud", "migrate", "migration", "upload", "hosted"] },
+  // The foot of Machines, a sheet of its own (admin/MoveToCloud.tsx).
+  { key: "hub.move", label: MOVE_TO_CLOUD, tab: "hub.machines", opens: "move", keywords: ["move", "cloud", "fleetd cloud", "migrate", "migration", "upload", "hosted"] },
 ];
 
 const VAULT_TABS: ReadonlyArray<Tab> = ["vault", "project-vault", "hub.vault"];
@@ -223,9 +220,9 @@ const VAULT_TABS: ReadonlyArray<Tab> = ["vault", "project-vault", "hub.vault"];
 /**
  * What `administers` may find: everyone gets You and Projects; only an owner or admin, the Hub group too. The Vault's
  * pages only on a hub that serves it (`vault`); Sign-in and Browser address only on a fleetd cloud workspace (`signin`), and where the
- * workspace listens only on a self-hosted one; Billing, and a bot's spend limit, only on a fleetd cloud team (`billing`), where Machines holds
- * fleetd's computers in place of the providers a team connects with its own key (admin/Provided.tsx). Move to the
- * cloud only where its row shows (`move`, MoveToCloud.tsx's useMoveShown).
+ * workspace listens only on a self-hosted one; Billing, and a bot's spend limit, only on a fleetd cloud team (`billing`),
+ * where Machines has no providers a team connects with its own key. Move to the cloud only where its row shows (`move`,
+ * MoveToCloud.tsx's useMoveShown).
  */
 export const optionsFor = (administers: boolean, vault = true, billing = false, signin = false, move = false): ReadonlyArray<SettingsOption> =>
   OPTIONS.filter(
@@ -235,7 +232,7 @@ export const optionsFor = (administers: boolean, vault = true, billing = false, 
       (vault || !VAULT_TABS.includes(o.tab)) &&
       (billing || (o.tab !== "hub.billing" && o.key !== "projects.limit")) &&
       (signin ? o.key !== "hub.listen" : o.tab !== "hub.signin" && o.tab !== "hub.browser") &&
-      o.key !== (billing ? "hub.sandboxes" : "hub.provided"),
+      (!billing || o.key !== "hub.sandboxes"),
   );
 
 const words = (q: string) => q.toLowerCase().split(/\s+/u).filter(Boolean);
@@ -262,9 +259,9 @@ export function searchSettings(query: string, options: ReadonlyArray<SettingsOpt
     .map((x) => x.o);
 }
 
-/** Where a result is, beside its name: Connections, or the page that holds it; none for a page itself or Move to the cloud. */
+/** Where a result is, beside its name: Connections, or the page that holds it; none for a page itself. */
 export const whereOf = (o: SettingsOption): string | null =>
-  o.opens === "connections" ? (o.key === "connections" ? null : "Connections") : o.opens === "move" || o.key === o.tab ? null : pagePath(o.tab);
+  o.opens === "connections" ? (o.key === "connections" ? null : "Connections") : o.key === o.tab && pageOf(o.tab) === o.tab ? null : pagePath(o.tab);
 
 /** Opens an option: its page, then focus on the option itself; one of Connections', that sheet; Move to the cloud, its sheet. */
 export function openOption(o: SettingsOption) {
@@ -274,6 +271,7 @@ export function openOption(o: SettingsOption) {
   }
   if (o.opens === "move") {
     openMove();
+    window.location.hash = tabHref(o.tab);
     return;
   }
   revealNext(o.key !== o.tab ? o.key : null);

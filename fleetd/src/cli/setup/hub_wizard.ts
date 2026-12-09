@@ -290,7 +290,7 @@ async function hubClaude(ui: Ui, list: Checklist, account: string | undefined): 
  * right here. */
 async function ghCheck(ui: Ui, list: Checklist): Promise<boolean> {
   if (which("gh") === undefined) {
-    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("GitHub")}, or ${ghInstall(install("gh"))})`);
+    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("Connections")}, or ${ghInstall(install("gh"))})`);
     return false;
   }
   const version = ghVersion(hubEnvRun("gh", ["--version"])?.stdout ?? "");
@@ -309,7 +309,7 @@ async function ghCheck(ui: Ui, list: Checklist): Promise<boolean> {
     }
     // Not asked now: nothing before the first PR needs GitHub, and the app asks for it there.
     void offered;
-    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("GitHub")}, or gh auth login)`);
+    list.skipped("GitHub", `later: the first PR needs it (${settingsPath("Connections")}, or gh auth login)`);
     return false;
   }
 }

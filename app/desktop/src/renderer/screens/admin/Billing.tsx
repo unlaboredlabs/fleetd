@@ -8,7 +8,7 @@
 // at all, and a team has none until fleetd's computers are on for it (`useBillingShown`): no entry, no search result,
 // and a link to it lands on People.
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   billingOn,
   buys,
@@ -144,7 +144,7 @@ function useOpen() {
   return { busy, open, business, setBusiness };
 }
 
-export function Billing() {
+export function Billing({ foot }: { foot?: ReactNode } = {}) {
   const hub = useHub();
   const read = useBilling(hub.cloud === true);
   const [taken] = useState(() => takeBillingReturn(hub.id));
@@ -170,10 +170,10 @@ export function Billing() {
   useEffect(() => {
     if (waiting && nowMs - back.atMs < PAID_WAIT_MS) void refetch();
   }, [waiting, back, nowMs, refetch]);
-  // No page that only says there is nothing here: a link to Billing where it isn't lands on People instead.
+  // No page that only says there is nothing here: a link to Billing where it isn't lands on Usage instead.
   const none = hub.cloud !== true || (read.data !== undefined && !billingOn(read.data));
   useEffect(() => {
-    if (none) navigate({ id: "settings", tab: "hub.people", at: hub.id }, { replace: true });
+    if (none) navigate({ id: "settings", tab: "hub.usage", at: hub.id }, { replace: true });
   }, [none, hub.id]);
   if (none) return null;
   return (
@@ -200,6 +200,7 @@ export function Billing() {
         ) : (
           <BillingBody state={read.data} nowMs={nowMs} paid={paidLine(back?.said ?? null, read.data, nowMs - (back?.atMs ?? nowMs))} />
         )}
+        {foot}
       </div>
     </div>
   );

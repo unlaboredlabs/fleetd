@@ -1,32 +1,27 @@
 // Settings (⌘, or the app menu) is one sheet over the app (D211): the chat and its sidebar stay where they were under
 // it, and closing it (its ×, Esc) returns to them. In the sheet, an index of pages on a quiet surface of its own, and
 // the page beside it: its head in the sheet's header zone, on the index title's line, the page scrolling under it.
-// The index is three groups, each under its label. You: General, Accounts, Vault, Memory, Hubs & devices. Bots: All
-// bots, then each bot by its picture and name, opening its pages under tabs (Frames.tsx). Workspace, for the hub's
-// owners and admins only: first Setup guide, no page but the first run's guide opened again (setup/reopen.ts), saying
-// how many required steps are left; then People, Usage, Machines, Providers (what agents run on, the workspace's
-// Claude key among them), GitHub (the workspace's GitHub App), Billing (a fleetd cloud team's, once fleetd's computers
-// are on for it), Sign-in, Audit log, Share links and Bot defaults; last, Move to the cloud on a self-hosted workspace
-// this app can move, or on a fleetd cloud team its owner's Delete workspace, in red. Vault shows
-// only on a hub that serves it. A search at the index's head narrows to an option by name. A page that became a part
-// of another (route.ts) has no entry: its links open the page that holds it.
+// The index is three groups, each under its label. You: General, Account, AI, Vault, Memory, Workspaces & devices.
+// Bots: All bots, then each bot by its picture and name, opening its pages under tabs (Frames.tsx). Workspace, for its
+// owners and admins only: Setup guide first while required steps are left (no page but the first run's guide opened
+// again, setup/reopen.ts); then People (sign-in among them on a fleetd cloud workspace), Connections (GitHub and the
+// apps bots reach), Machines (updates, share links, browser address and Move to the cloud among them), Usage & billing
+// (Billing a tab of it on a fleetd cloud team that has it, Delete workspace at its foot), Audit log and Every bot. Vault
+// shows only on a workspace that serves it. A search at the index's head narrows to an option by name. A page that
+// became a part of another (route.ts) has no entry: its links open the page that holds it.
 import {
   Brain,
   ChartColumn,
-  GitPullRequest,
-  Globe,
-  CreditCard,
   Sparkle,
   Layers,
   LayoutGrid,
   ListChecks,
-  Link2,
   LockKeyhole,
   MonitorSmartphone,
+  Plug,
   Search,
   ScrollText,
   Server,
-  ShieldCheck,
   SlidersHorizontal,
   UserRound,
   Users,
@@ -45,8 +40,7 @@ import type { HubView } from "../../src/data/hubs";
 import { HubScope, useData, useHub, useToolQuery } from "../../src/data/react";
 import { useBillingShown } from "../admin/billingQuery";
 import { HUB_PAGES as HUB_PAGES_SHOWN, YOU_PAGES } from "../../../shared/settingsPages";
-import { DeleteTeamItem, useDeletesTeam } from "../admin/DeleteTeam";
-import { MoveItem, useMoveShown } from "../admin/MoveToCloud";
+import { useMoveShown } from "../admin/MoveToCloud";
 import { guideBadge, guideScreen } from "../setup/reopen";
 import { hasStart } from "../start/kept";
 import { StartLeft } from "../start/startLeft";
@@ -81,22 +75,18 @@ const YOU: ReadonlyArray<{ tab: Tab; label: string; icon: ReactNode }> = [
   { tab: "hubs", label: YOU_PAGES.hubs, icon: <MonitorSmartphone /> },
 ];
 
-/** The Hub group's pages; Bot defaults opens on its first tab. */
+/** The Workspace group's pages. */
 const HUB_PAGES: ReadonlyArray<{
   tab: HubTab;
   label: string;
   icon: ReactNode;
 }> = [
   { tab: "hub.people", label: HUB_PAGES_SHOWN.people, icon: <Users /> },
-  { tab: "hub.usage", label: HUB_PAGES_SHOWN.usage, icon: <ChartColumn /> },
+  { tab: "hub.github", label: HUB_PAGES_SHOWN.connections, icon: <Plug /> },
   { tab: "hub.machines", label: HUB_PAGES_SHOWN.machines, icon: <Server /> },
-  { tab: "hub.github", label: HUB_PAGES_SHOWN.github, icon: <GitPullRequest /> },
-  { tab: "hub.billing", label: HUB_PAGES_SHOWN.billing, icon: <CreditCard /> },
-  { tab: "hub.signin", label: HUB_PAGES_SHOWN.signin, icon: <ShieldCheck /> },
-  { tab: "hub.browser", label: HUB_PAGES_SHOWN.browserAddress, icon: <Globe /> },
+  { tab: "hub.usage", label: HUB_PAGES_SHOWN.usage, icon: <ChartColumn /> },
   { tab: "hub.audit", label: HUB_PAGES_SHOWN.audit, icon: <ScrollText /> },
-  { tab: "hub.share", label: HUB_PAGES_SHOWN.share, icon: <Link2 /> },
-  { tab: "hub.agents", label: HUB_PAGES_SHOWN.botDefaults, icon: <Layers /> },
+  { tab: "hub.agents", label: HUB_PAGES_SHOWN.everyBot, icon: <Layers /> },
 ];
 
 /** The bots the index lists by name; past them, All bots has the rest. */
@@ -210,9 +200,10 @@ type Entry = {
 };
 
 /**
- * The Setup guide row, first in the Workspace group: the first run's guide, opened again, even once it's done. On a
- * self-hosted workspace its required steps (setup_list); on a fleetd cloud team with Get started (hasStart), Get
- * started's steps (`startLeft`). It says how many are left, or Done once none is (guideBadge).
+ * The Setup guide row, first in the Workspace group while required steps are left: the first run's guide, opened again.
+ * On a self-hosted workspace its required steps (setup_list); on a fleetd cloud team with Get started (hasStart), Get
+ * started's steps (`startLeft`). It says how many are left (guideBadge). Done, the row goes; Settings search still
+ * opens the guide.
  */
 function useGuideEntry(administers: boolean, startLeft: number | null): Entry | null {
   const hub = useHub();
@@ -221,6 +212,7 @@ function useGuideEntry(administers: boolean, startLeft: number | null): Entry | 
   if (!administers) return null;
   if (!served && !hasStart(hub)) return null;
   const left = served ? (setup.data?.requiredLeft ?? null) : startLeft;
+  if (left === null || left <= 0) return null;
   return {
     key: "hub.setup",
     label: HUB_PAGES_SHOWN.setup,
@@ -242,6 +234,8 @@ function useEntries(startLeft: number | null) {
   const billing = useBillingShown(administers);
   // Sign-in is a fleetd cloud workspace's alone: its sign-in is the cloud's.
   const signin = cloud === true;
+  // Usage & billing, or Usage alone where there is no billing.
+  const usageLabel = billing ? HUB_PAGES_SHOWN.usage : "Usage";
   const guide = useGuideEntry(administers, startLeft);
   const projects = useProjects();
   const on = pageOf(route.tab);
@@ -279,11 +273,11 @@ function useEntries(startLeft: number | null) {
       };
     }),
   ];
-  const pages: Entry[] = HUB_PAGES.filter((p) => (billing || p.tab !== "hub.billing") && (signin || (p.tab !== "hub.signin" && p.tab !== "hub.browser"))).map((p) => ({
+  const pages: Entry[] = HUB_PAGES.map((p) => ({
     key: p.tab,
-    label: p.label,
+    label: p.tab === "hub.usage" ? usageLabel : p.label,
     icon: p.icon,
-    current: p.tab === "hub.agents" ? isEveryProject(on) : on === p.tab,
+    current: p.tab === "hub.agents" ? isEveryProject(on) : p.tab === "hub.usage" ? on === "hub.usage" || on === "hub.billing" : on === p.tab,
     go: () => navigate({ id: "settings", tab: p.tab, at: id }),
   }));
   const hub: Entry[] | null = administers ? (guide === null ? pages : [guide, ...pages]) : null;
@@ -350,8 +344,7 @@ function Index() {
 /** The sheet's index: its title on the page title's line, a search, then the three groups. */
 function IndexOf({ startLeft }: { startLeft: number | null }) {
   const { you, bots, hub, administers, vault, billing, signin } = useEntries(startLeft);
-  const deletes = useDeletesTeam();
-  const moves = useMoveShown(administers) !== undefined && !deletes;
+  const moves = useMoveShown(administers) !== undefined;
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
   const results = searchSettings(query, optionsFor(administers, vault, billing, signin, moves));
@@ -388,9 +381,7 @@ function IndexOf({ startLeft }: { startLeft: number | null }) {
           <Group id="settings-you" label="You" entries={you} />
           <Group id="settings-bots" label="Bots" entries={bots} />
           {hub === null ? null : (
-            <Group id="settings-hub" label="Workspace" entries={hub}>
-              {deletes ? <DeleteTeamItem className={cx(n.item, n.danger)} iconClassName={n.itemIcon} labelClassName={n.itemLabel} /> : <MoveItem className={n.item} iconClassName={n.itemIcon} labelClassName={n.itemLabel} />}
-            </Group>
+            <Group id="settings-hub" label="Workspace" entries={hub} />
           )}
         </>
       )}
