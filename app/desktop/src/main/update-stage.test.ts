@@ -18,6 +18,9 @@ describe("update stage", () => {
     expect(pulled({ builds: [{ appVersion: v, pulledAt: "2026-11-23T15:00:00Z" }] }, v)).toBe(true);
     expect(pulled({ builds: [{ appVersion: v, pulledAt: "2026-11-23T15:00:00Z" }, { appVersion: v }] }, v)).toBe(false);
     expect(pulled({ builds: [] }, v)).toBe(false);
+    // The app pulled alone (its error reports): one carrier's appPulledAt is enough.
+    expect(pulled({ builds: [{ appVersion: v, appPulledAt: "2026-11-23T15:00:00Z" }, { appVersion: v }] }, v)).toBe(true);
+    expect(pulled({ builds: [{ appVersion: "0.9.1+x", appPulledAt: "2026-11-23T15:00:00Z" }, { appVersion: v }] }, v)).toBe(false);
     expect(pulled(null, v)).toBe(false);
   });
 });
