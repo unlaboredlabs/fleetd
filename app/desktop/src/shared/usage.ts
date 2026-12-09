@@ -42,6 +42,20 @@ export const money = (cents: number, currency: string): string => {
   }
 };
 
+/** Review USD amount: "$1.42", "<$0.01", "$0.00", prefixed with "~" when estimated from token counts. */
+export const usd = (amount: number, estimated = false): string => {
+  const prefix = estimated ? "~" : "";
+  if (amount > 0 && amount < 0.005) return `${prefix}<$0.01`;
+  return `${prefix}${money(Math.round(amount * 100), "USD")}`;
+};
+
+/** Compact token count: "840", "12.4k", "1.4M". */
+export const tokens = (n: number): string => {
+  if (n < 1_000) return count(n);
+  if (n < 1_000_000) return `${(n / 1_000).toFixed(n < 100_000 ? 1 : 0).replace(/\.0$/u, "")}k`;
+  return `${(n / 1_000_000).toFixed(n < 100_000_000 ? 1 : 0).replace(/\.0$/u, "")}M`;
+};
+
 export type Better = "up" | "down" | "none";
 
 export interface Change {

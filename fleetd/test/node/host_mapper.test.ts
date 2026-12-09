@@ -12,6 +12,7 @@ import { StreamMapper, type Classify, type Now } from "../../src/node/runner/hos
 import { decode, type Input, type Line } from "../../src/node/runner/host/protocol.ts";
 import type { SpanWire } from "../../src/node/runner/host/spans.ts";
 import { sessionInUse } from "../../src/node/runner/claude.ts";
+import { reviewUsage } from "../../src/hub/workspace_usage/read.ts";
 
 export const FIXTURES = join(import.meta.dir, "../fixtures/runner");
 const AT = "2026-10-18T10:00:00.000Z";
@@ -377,4 +378,65 @@ test("a turn the model refused fails as refused, from the stream's stop reason, 
   const [[runId, outcome]] = runEnds(r.events) as [[string, RunOutcome]];
   expect(runId).toBe("00000000-0000-4000-8000-0000000000c1");
   expect(typeof outcome === "object" && "Failed" in outcome).toBe(true);
+});
+
+test("multi-turn and resumed Claude sessions emit per-run costUsd deltas so Usage Review never double-counts cumulative total_cost_usd", () => {
+  // Real 2-turn recorded fixture (total_cost_usd 0.00012009 then cumulative 0.00032223).
+  const steer = replay("claude-2.1.302-steer-boundary.jsonl");
+  const steerRunSpans = steer.spans.filter((s) => s.kind === "run");
+  expect(steerRunSpans.map((s) => s.extra?.costUsd)).toEqual([0.00012, 0.000202]);
+  const steerUsage = reviewUsage(
+    steerRunSpans.map((s) => ({
+      model: s.extra?.model ?? "claude-haiku-5-5",
+      profile: null,
+      ms: s.endMs - s.startMs,
+      extra: JSON.stringify(s.extra),
+    })),
+  );
+  expect(steerUsage?.costUsd).toBe(0.000322);
+
+  // Two turns in one review session (e.g. nudged reviewer): running totals 1.0 then 1.5 -> per-run deltas 1.0 and 0.5 -> Usage Review total 1.5 (not 2.5).
+  const mapper = new StreamMapper("rev-1", () => undefined);
+  mapper.feed(decode({ type: "system", subtype: "init", model: "claude-opus-5-5", cwd: "/w", session_id: "s1" })!, nowAt(100));
+  const runTurn = (m: StreamMapper, id: string, start: number, end: number, extra: Record<string, unknown>) => {
+    m.send(id, "review", "plain", nowAt(start));
+    m.feed(decode({ type: "command_lifecycle", command_uuid: id, state: "started" })!, nowAt(start + 10));
+    return m.feed(
+      decode({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        result: "done",
+        user_message_uuid: id,
+        usage: { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        ...extra,
+      })!,
+      nowAt(end),
+    );
+  };
+  const t1 = runTurn(mapper, "r1", 200, 1200, { total_cost_usd: 1.0 });
+  const t2 = runTurn(mapper, "r2", 1300, 2300, { total_cost_usd: 1.5 });
+  const spans = [...t1.events, ...t2.events].flatMap((e) => (typeof e === "object" && "Spans" in e ? e.Spans : [])).filter((s) => s.kind === "run");
+  expect(spans.map((s) => s.extra?.costUsd)).toEqual([1, 0.5]);
+  const summary = reviewUsage(spans.map((s) => ({ model: s.extra?.model ?? null, profile: null, ms: s.endMs - s.startMs, extra: JSON.stringify(s.extra) })));
+  expect(summary?.costUsd).toBe(1.5);
+
+  // Resumed session WITH model_usage_since_last_result: reports exact per-turn cost (0.5) on turn 1 even though total_cost_usd is 1.5.
+  const resumedExact = new StreamMapper("rev-2", () => undefined, () => {}, undefined, undefined, true);
+  resumedExact.feed(decode({ type: "system", subtype: "init", model: "claude-opus-5-5", cwd: "/w", session_id: "s2" })!, nowAt(100));
+  const rExact = runTurn(resumedExact, "r1", 200, 1200, {
+    total_cost_usd: 1.5,
+    model_usage_since_last_result: { "claude-opus-5-5": { costUSD: 0.5 } },
+  });
+  const exactSpan = rExact.events.flatMap((e) => (typeof e === "object" && "Spans" in e ? e.Spans : [])).find((s) => s.kind === "run");
+  expect(exactSpan?.extra?.costUsd).toBe(0.5);
+
+  // Resumed session WITHOUT model_usage_since_last_result: omits cumulative 1.5 on turn 1 (no double-count), emits delta 0.35 on turn 2.
+  const resumedLegacy = new StreamMapper("rev-3", () => undefined, () => {}, undefined, undefined, true);
+  resumedLegacy.feed(decode({ type: "system", subtype: "init", model: "claude-opus-5-5", cwd: "/w", session_id: "s3" })!, nowAt(100));
+  const rLeg1 = runTurn(resumedLegacy, "r1", 200, 1200, { total_cost_usd: 1.5 });
+  const rLeg2 = runTurn(resumedLegacy, "r2", 1300, 2300, { total_cost_usd: 1.85 });
+  const legSpans = [...rLeg1.events, ...rLeg2.events].flatMap((e) => (typeof e === "object" && "Spans" in e ? e.Spans : [])).filter((s) => s.kind === "run");
+  expect(legSpans[0]?.extra?.costUsd).toBeUndefined();
+  expect(legSpans[1]?.extra?.costUsd).toBe(0.35);
 });

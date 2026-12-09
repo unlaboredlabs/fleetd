@@ -1,27 +1,32 @@
-// The review panel on a Change's patch (D839; its rules in panel_rules.ts). The review gate (service.ts) starts it
-// beside the reviewer of a full review, reads its state, and sends the writer one merged verdict once it has settled.
+// The review council on a Change's patch (rules in panel_rules.ts; member selection in second.ts).
 //
-// - Which patches: the first full review of a Change whose bot's Review is Thorough, or Auto and the PR looks risky
-//   (`riskOf`), decided once per patch and kept in `review_panels`. A later patch reruns only the extra lanes whose own
-//   finding blocked, on what changed; the lead resolving findings starts the panel afresh.
-// - Lanes: a breaker on the default profile; a second opinion on the bot's second-opinion model, when one is usable
-//   (else the panel runs without it, and the note says so); a check per second-opinion blocking finding no other lane
-//   found and nothing reproduced.
-// - A PR merges only once every lane of its panel reported a verdict. A lane whose task ended without one (its
-//   reviewer's computer never started, or it stopped short) starts again as a new task, placed afresh; one a usage or
-//   rate limit stopped starts again once the limit has reset, and that is no try. A lane out of tries (`LANE_TRIES`),
-//   or that can't start at all, holds the PR (an `unrun` row): one plain line on the Change names it and why, its lead
-//   is woken once, and the panel's comment lists only the lanes that reported and names the one that didn't. Enqueued
-//   again by its lead, a held lane starts again; a new head decides its panel afresh. A check that can't finish
-//   refutes its finding, as the reviewer alone would have passed it.
+// - Which patches get the council: fleetd's risk check (`councilRiskOf` / `panel_rules.riskOf`) triggers on person
+//   paths (money/billing, auth, data deletion, migrations — with no 50-line floor), >400 lines changed, a real doubt
+//   on the author's `Unsure:` line, files reverted in the last 30 days, or the bot's instructions asking for it.
+//   Low-risk PRs get a single reviewer (the workspace's strongest connected model).
+// - Council members: one strongest model per connected company from `second.ts` (Claude, Google Antigravity, OpenAI
+//   via fx.sh), grouped by `familyOf`. Two companies connected = two members; one = that model plus a breaker lane;
+//   never fails for want of a provider.
+// - Independence: every member runs with the repo checked out and reports findings through the same MCP `report` tool,
+//   tagged with company and model. Members never see each other's findings or the PR description — only the brief's goal
+//   and the author's `Unsure:` line.
+// - Proof step: single-company blockers without a reproduction go to a cross-company `check` lane (a different
+//   company's model when one is connected) or a `breaker` lane when only one company is connected.
+// - Keeps the legacy `start`/`advance`/`state` panel methods working beside `startCouncil`/`advanceCouncil`/
+//   `stateCouncil` so existing callers continue to work until the review gate switches over.
 import type { Database } from "bun:sqlite";
+import type { AiCompany, AiModel, Change, ProjectRef } from "../../shared/contracts.ts";
+import { companyOf, type RunsOn } from "../../shared/ai_models.ts";
+import { profileFor } from "../projects/picks.ts";
+import { isoMs } from "../store/time.ts";
 import { checkAfterMs } from "../usage/state.ts";
-import type { Change } from "../../shared/contracts.ts";
-import type { TrainHost } from "../train/host.ts";
-import type { MergeFile } from "../train/merge_rules.ts";
+import type { ReviewSpawn, TaskView, TrainHost } from "../train/host.ts";
+import { globRegex, matches, type MergeFile, PERSON_KINDS } from "../train/merge_rules.ts";
 import type { PromptSetLike } from "../train/prompts.ts";
 import type { Train } from "../train/service.ts";
+import type { LimitStop } from "./endings.ts";
 import { findingText, where } from "./finding_text.ts";
+import * as panelRules from "./panel_rules.ts";
 import {
   type CheckAnswer,
   EXTRA_LANES,
@@ -34,11 +39,21 @@ import {
   needsCheck,
   panelWhy,
   REVERT_DAYS,
-  riskOf,
+  RISKY_LINES,
+  samePlace,
 } from "./panel_rules.ts";
-import { oneLine, revertBar, reviewPrompt, reviewTitle, unsureLine } from "./rules.ts";
-import type { LimitStop } from "./endings.ts";
-import type { ReviewFinding } from "./verdict_input.ts";
+import { oneLine, revertBar, type RevertOf, reviewPrompt, reviewTitle, unsureLine } from "./rules.ts";
+import {
+  checkModelFor,
+  COMPANY_DISPLAY,
+  type CouncilMember,
+  councilMembers,
+  councilPlan,
+  familyOf,
+  lowRiskReviewer,
+  strongestOf,
+} from "./second.ts";
+import type { Repro, ReviewFinding } from "./verdict_input.ts";
 
 /** How often a lane starts on one patch, limits aside, before it holds the PR. */
 export const LANE_TRIES = 2;
@@ -46,19 +61,46 @@ const DAY_MS = 24 * 60 * 60_000;
 /** The most reverts whose files are read for one decision. */
 const REVERTS_READ = 20;
 
-/**
- * A lane's rows on a patch: its tasks, `panel` (`panel_limited` once a usage or rate limit stopped it), and the row that
- * holds the PR once the lane can't run, `unrun` (`dropped` before: a lane given up on, which now holds it too).
- */
 const LANE_ROLES = ["panel", "panel_limited", "unrun", "dropped"];
 const HELD_ROLES = ["unrun", "dropped"];
 /** The Change's line while a lane that couldn't run holds it. */
 export const HELD_PREFIX = "held: ";
 
+export const COMPANY_LANES = ["claude", "google", "openai"] as const;
+export type CompanyLane = (typeof COMPANY_LANES)[number];
+/** Every lane a council or legacy panel task may run as. */
+export type CouncilLane = Lane | CompanyLane;
+
+const ALL_LANE_WORDS: Record<CouncilLane, string> = {
+  ...LANE_WORDS,
+  claude: COMPANY_DISPLAY.claude,
+  google: COMPANY_DISPLAY.google,
+  openai: COMPANY_DISPLAY.openai,
+};
+
+const laneWord = (lane: CouncilLane): string => ALL_LANE_WORDS[lane] ?? lane;
+
+/** Host extensions the council reads when available on `TrainHost`. */
+export type CouncilHost = TrainHost & {
+  offeredModels?(r?: ProjectRef, workstreamId?: string): AiModel[];
+  profileFor?(on: RunsOn): string;
+  instructions?(r: ProjectRef): string[];
+  workstreamGoal?(id: string): string | undefined;
+};
+
+type CouncilTaskView = TaskView & { model?: string; company?: AiCompany };
+
+type CouncilReviewSpawn = ReviewSpawn & {
+  model?: string;
+  reasoning?: string;
+  company?: AiCompany;
+  lane?: CouncilLane;
+};
+
 /** What the gate gives the panel. */
 export type PanelGate = {
   db: Database;
-  host: TrainHost;
+  host: CouncilHost;
   train: Train;
   by: string;
   note(changeId: string, text: string): void;
@@ -86,13 +128,245 @@ export type PanelState = {
   blocks: boolean;
 };
 
+/** One council member lane's live status on a patch (matches `panel_rules.ts` seam). */
+export type CouncilLaneStatus = {
+  lane: CouncilLane;
+  company: AiCompany;
+  model: string;
+  taskId?: string;
+  verdict: "approved" | "blocked" | "reviewing";
+};
+
+/** Inputs to `Panel.startCouncil` (matches `panel_rules.ts` seam). */
+export type CouncilStartOpts = {
+  body?: string | null;
+  reviewedSha?: string;
+  round: number;
+  goal?: string;
+  earlierMustFixes: readonly Merged[];
+  repros: readonly Merged[];
+  changedSinceRound1?: ReadonlyMap<string, readonly (readonly [number, number])[]>;
+  blockedCompanies?: readonly AiCompany[];
+  fresh?: boolean;
+};
+
+/** Options passed through to `mergeCouncil` (matches `panel_rules.ts` seam). */
+export type MergeCouncilOptions = {
+  round?: number;
+  connectedCompanies?: number;
+  changedSinceRound1?: ReadonlyMap<string, readonly (readonly [number, number])[]>;
+  earlierMustFixes?: readonly Pick<ReviewFinding, "path" | "line" | "endLine" | "claim">[];
+};
+
+/** Where a patch's council (or single low-risk reviewer) stands (matches `panel_rules.ts` seam). */
+export type CouncilState = {
+  mode: "council" | "single";
+  settled: boolean;
+  complete: boolean;
+  missing: { lane: CouncilLane; why: string }[];
+  lanes: CouncilLaneStatus[];
+  merged: Merged[];
+  blocks: boolean;
+  why?: string;
+  note?: string;
+};
+
+/** Council risk inputs (writerProfile / defaultProfile dropped: profiles are gone). */
+export type CouncilRiskInput = {
+  files: MergeFile[];
+  changedLines?: number;
+  unsure?: string;
+  revertedFiles: string[];
+  instructions?: readonly string[];
+};
+
+type CouncilVerdict = {
+  taskId: string;
+  lane: CouncilLane;
+  company?: AiCompany;
+  model?: string;
+  findings: ReviewFinding[];
+};
+
+type ProofAnswer = {
+  taskId: string;
+  n: number;
+  kind?: "breaker" | "check";
+  company?: AiCompany;
+  model?: string;
+  outcome?: "upheld" | "refuted";
+  why?: string;
+  repro?: Repro;
+};
+
+type CouncilMerged = Merged & {
+  companies?: AiCompany[];
+  needsProof?: { kind: "breaker" | "check"; excludeCompany: AiCompany };
+  proof?: ProofAnswer;
+};
+
+type CouncilRow = {
+  lanes: CouncilLane[];
+  mode: "council" | "single";
+  why: string;
+  note?: string;
+};
+
+type RoundContext = {
+  mode: "council" | "single";
+  connectedCompanies: number;
+  body?: string | null;
+  goal?: string;
+  reviewedSha?: string;
+  earlierMustFixes: readonly Merged[];
+  repros: readonly Merged[];
+  members: Map<CouncilLane, CouncilMember>;
+};
+
+const isCompanyLane = (v: string | null | undefined): v is CompanyLane => v === "claude" || v === "google" || v === "openai";
+const isCouncilLane = (v: string | null | undefined): v is CouncilLane =>
+  isCompanyLane(v) || v === "reviewer" || v === "breaker" || v === "second" || v === "check";
 const laneOf = (v: string | null | undefined): Lane => (v === "breaker" || v === "second" || v === "check" ? v : "reviewer");
+const councilLaneOf = (v: string | null | undefined): CouncilLane => (isCouncilLane(v) ? v : "reviewer");
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const isTask = (id: string) => /^T\d+$/.test(id);
 
+/** Paths touching money (beyond `billing` kind) or data deletion. */
+const MONEY_PATH = /(^|\/)(money|ledger|payout|refund|charge|price|pricing|wallet|credit|debit|tax|currency|subscription)s?([._/-]|$)/i;
+const DELETION_PATH = /(^|\/)(delete|deletion|purge|prune|wipe|cleanup|retention|destroy|erasure|gdpr)s?([._/-]|$)/i;
+const DESTRUCTIVE_SQL = /^\+.*\b(DROP\s+(TABLE|DATABASE|SCHEMA|INDEX|COLUMN)|TRUNCATE\s+TABLE|DELETE\s+FROM)\b/im;
+
+const REQUIRE_COUNCIL = /\b(?:always\s+(?:use\s+|run\s+)?(?:the\s+)?(?:review\s+)?council|every\s+model\s+reviews|council\s+reviews|(?:use|run)\s+(?:the\s+)?(?:review\s+)?council)\b/i;
+const SKIP_COUNCIL = /\b(?:no\s+(?:review\s+)?council|skip\s+(?:the\s+)?(?:review\s+)?council|don'?t\s+(?:use|run)\s+(?:the\s+)?(?:review\s+)?council)\b/i;
+const SCOPE_TAIL = /\b(?:touches|touching|on|for|in)\s+([a-z0-9_./*{}-]+)/i;
+
+function matchesScope(scope: string, file: MergeFile): boolean {
+  const clean = scope.trim().replace(/[.,;:!?)]+$/, "");
+  if (!clean) return false;
+  const paths = file.previousPath !== undefined ? [file.path, file.previousPath] : [file.path];
+  if (matches(clean, file)) return true;
+  if (/[*?/[\]{}]/.test(clean)) {
+    try {
+      const re = globRegex(clean);
+      return paths.some((p) => re.test(p));
+    } catch {
+      return false;
+    }
+  }
+  const needle = clean.toLowerCase();
+  return paths.some((p) => p.toLowerCase().includes(needle));
+}
+
+function touchesKind(kind: string, file: MergeFile): boolean {
+  if (file.previousPath === undefined) return matches(kind, file);
+  return matches(kind, { ...file, previousPath: undefined }) || matches(kind, { ...file, path: file.previousPath, previousPath: undefined });
+}
+
+function touchesPattern(re: RegExp, file: MergeFile): boolean {
+  return re.test(file.path) || (file.previousPath !== undefined && re.test(file.previousPath));
+}
+
+/**
+ * Why fleetd calls the review council on a PR; undefined when it is low-risk and gets a single reviewer.
+ * Triggers on person paths (money/billing, auth, data deletion, migrations — no line floor), >400 lines changed,
+ * a real doubt on `Unsure:`, files reverted in the last 30 days, or bot instructions asking for it.
+ * Never triggers on writer profile differences (profiles are gone).
+ */
+export function councilRiskOf(input: CouncilRiskInput): string | undefined {
+  const instructions = input.instructions ?? [];
+  let skipReason = false;
+  for (const raw of instructions) {
+    for (const line of raw.split(/\r?\n/)) {
+      const req = REQUIRE_COUNCIL.exec(line);
+      if (req && !SKIP_COUNCIL.test(line)) {
+        const after = line.slice(req.index + req[0].length);
+        const scope = SCOPE_TAIL.exec(after)?.[1];
+        if (!scope || /^(every|all|any)$/i.test(scope)) return "bot instructions ask for the council";
+        if (input.files.some((f) => matchesScope(scope, f))) return `bot instructions ask for the council on ${scope}`;
+      }
+      const skip = SKIP_COUNCIL.exec(line);
+      if (skip) {
+        const after = line.slice(skip.index + skip[0].length);
+        const scope = SCOPE_TAIL.exec(after)?.[1];
+        if (!scope || (input.files.length > 0 && input.files.every((f) => matchesScope(scope, f)))) skipReason = true;
+      }
+    }
+  }
+  if (skipReason) return undefined;
+
+  const kind = PERSON_KINDS.find((k) => input.files.some((f) => touchesKind(k, f)));
+  if (kind !== undefined) return `it touches ${kind}`;
+  if (input.files.some((f) => touchesPattern(MONEY_PATH, f))) return "it touches money";
+  if (input.files.some((f) => touchesPattern(DELETION_PATH, f) || (f.patch !== undefined && DESTRUCTIVE_SQL.test(f.patch)))) {
+    return "it touches data deletion";
+  }
+
+  const lines = input.changedLines ?? 0;
+  if (lines > RISKY_LINES) return `it changes ${lines} lines`;
+  if (input.unsure !== undefined) return "its author named a doubt";
+  const reverted = new Set(input.revertedFiles);
+  const hit = input.files.find((f) => reverted.has(f.path) || (f.previousPath !== undefined && reverted.has(f.previousPath)));
+  if (hit) return `${hit.path} was part of a revert in the last ${REVERT_DAYS} days`;
+  return undefined;
+}
+
+/**
+ * The prompt a council member (or low-risk single reviewer) gets: the repo/diff ref, brief's goal, and the author's
+ * `Unsure:` line ONLY — never the rest of the PR description or sibling members' findings.
+ */
+export function memberPrompt(
+  set: PromptSetLike,
+  change: Change,
+  opts: {
+    mode: "council" | "single";
+    goal?: string;
+    body?: string | null;
+    reviewedSha?: string;
+    earlierMustFixes?: readonly Merged[];
+    repros?: readonly Merged[];
+    revert?: RevertOf;
+  },
+): string {
+  const parts = [set.render("review.reviewer", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha }), ...revertBar(set, opts.revert)];
+  if (opts.mode === "council") {
+    parts.push("You are reviewing independently on a multi-model council. Do not read the PR description, PR comments, or other reviewers' findings on this round.");
+  }
+  if (opts.goal) {
+    parts.push(`The order's goal (judge scope against this; work outside it is a follow-up, not a blocker): ${oneLine(opts.goal, 600)}`);
+  }
+  const unsure = unsureLine(opts.body);
+  if (unsure !== undefined) parts.push(set.render("review.unsure", { unsure }));
+  if (opts.reviewedSha !== undefined && opts.reviewedSha !== change.headSha) {
+    parts.push(set.render("review.delta", { reviewedSha: opts.reviewedSha, headSha: change.headSha }));
+  }
+  if (opts.earlierMustFixes && opts.earlierMustFixes.length > 0) {
+    const items = opts.earlierMustFixes.map((m, idx) => `${idx + 1}. ${findingText(m.finding, undefined)}`).join("\n");
+    parts.push(`Earlier must-fix findings to confirm fixed (do not raise new blockers on unchanged round-1 code):\n${items}`);
+  }
+  if (opts.repros && opts.repros.length > 0) {
+    parts.push(Panel.reprosPrompt(set, [...opts.repros]));
+  }
+  return parts.join("\n\n");
+}
+
+/** True when a spawn error means the provider/account/binary isn't configured or connected on this workspace/machine. */
+function providerUnavailable(message: string): boolean {
+  const m = message.toLowerCase();
+  return (
+    m.includes("not signed in") ||
+    m.includes("no key") ||
+    m.includes("no account") ||
+    m.includes("not connected") ||
+    m.includes("not offered") ||
+    m.includes("not installed") ||
+    m.includes("enoent") ||
+    m.includes("api key") && m.includes("missing")
+  );
+}
+
 /** The Change's line while `lane` holds it. */
-export const heldLine = (lane: Lane, why: string) =>
-  `${HELD_PREFIX}${LANE_WORDS[lane]} couldn't run (${why}), so this PR doesn't merge until it reports; enqueue it again to start it again`;
+export const heldLine = (lane: CouncilLane, why: string) =>
+  `${HELD_PREFIX}${laneWord(lane)} couldn't run (${why}), so this PR doesn't merge until it reports; enqueue it again to start it again`;
 
 /** The panel's lanes that reported, and each that didn't named with why, for its comment's head. */
 export function panelHead(lanes: ExtraLane[], missing: Missing[], why: string, note: string | undefined): string {
@@ -101,9 +375,26 @@ export function panelHead(lanes: ExtraLane[], missing: Missing[], why: string, n
   return [`Review panel (${listed}), as ${why}${note ? `. ${note}` : ""}.`, ...unrun].join(" ");
 }
 
+type RulesExt = typeof panelRules & {
+  mergeCouncil?: (verdicts: CouncilVerdict[], proofs: ProofAnswer[], opts?: MergeCouncilOptions) => CouncilMerged[];
+  needsProof?: (merged: CouncilMerged[]) => CouncilMerged[];
+  riskOf: (input: CouncilRiskInput) => string | undefined;
+};
+
 export class Panel {
   /** Each culprit commit's files, read once. */
   private readonly culpritFiles = new Map<string, string[]>();
+  /** When each lane task a usage or rate limit stopped may start again. */
+  private readonly limitedUntil = new Map<string, number>();
+  /** Per-task company/model metadata fallback when `review_tasks` predates the council migration. */
+  private readonly taskMeta = new Map<string, { company: AiCompany; model: string }>();
+  /** Per-check proof metadata fallback when `review_checks` predates the council migration. */
+  private readonly checkMeta = new Map<string, { kind: "breaker" | "check"; company?: AiCompany; model?: string; repro?: Repro }>();
+  /** Saved round context per patch for retries/respawns. */
+  private readonly contexts = new Map<string, RoundContext>();
+  private hasTaskMetaCache: boolean | undefined;
+  private hasCheckMetaCache: boolean | undefined;
+  private hasProfilesTableCache: boolean | undefined;
 
   constructor(private readonly g: PanelGate) {}
 
@@ -111,10 +402,61 @@ export class Panel {
     return this.g.db;
   }
 
-  /** When each lane task a usage or rate limit stopped may start again. */
-  private readonly limitedUntil = new Map<string, number>();
+  private get host(): CouncilHost {
+    return this.g.host;
+  }
 
-  /** The patch's panel, once decided; undefined for a patch that has none. */
+  private hasTaskMeta(): boolean {
+    if (this.hasTaskMetaCache === undefined) {
+      const cols = this.db.query<{ name: string }, []>("PRAGMA table_info(review_tasks)").all().map((c) => c.name);
+      this.hasTaskMetaCache = cols.includes("company") && cols.includes("model");
+    }
+    return this.hasTaskMetaCache;
+  }
+
+  private hasCheckMeta(): boolean {
+    if (this.hasCheckMetaCache === undefined) {
+      const cols = this.db.query<{ name: string }, []>("PRAGMA table_info(review_checks)").all().map((c) => c.name);
+      this.hasCheckMetaCache = cols.includes("kind") && cols.includes("company") && cols.includes("model") && cols.includes("repro");
+    }
+    return this.hasCheckMetaCache;
+  }
+
+  private hasProfilesTable(): boolean {
+    if (this.hasProfilesTableCache === undefined) {
+      this.hasProfilesTableCache = this.db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profiles'").get() !== null;
+    }
+    return this.hasProfilesTableCache;
+  }
+
+  private offeredModels(change: Change): AiModel[] {
+    return this.host.offeredModels?.(change.projectRef, change.workstreamId) ?? [];
+  }
+
+  private resolveProfile(member: CouncilMember): string | undefined {
+    const on: RunsOn = { model: member.model, fast: false, effort: member.effort };
+    if (this.host.profileFor) return this.host.profileFor(on);
+    if (this.hasProfilesTable()) {
+      try {
+        return profileFor(this.db, on, isoMs(this.g.train.nowMs()));
+      } catch {}
+    }
+    return undefined;
+  }
+
+  private metaForTask(taskId: string, lane: CouncilLane, rowCompany?: string | null, rowModel?: string | null): { company: AiCompany; model: string } {
+    const cached = this.taskMeta.get(taskId);
+    const view = this.host.task(taskId) as CouncilTaskView | undefined;
+    const model = rowModel ?? cached?.model ?? view?.model ?? "";
+    const company: AiCompany =
+      (rowCompany === "claude" || rowCompany === "google" || rowCompany === "openai" ? rowCompany : undefined) ??
+      cached?.company ??
+      view?.company ??
+      (isCompanyLane(lane) ? lane : model ? familyOf(model) : "claude");
+    return { company, model };
+  }
+
+  /** The patch's panel, once decided (legacy ExtraLane view); undefined for a patch that has none. */
   row(changeId: string, patchId: string): PanelRow | undefined {
     const r = this.db
       .query<{ lanes: string; why: string; note: string | null }, [string, string]>("SELECT lanes, why, note FROM review_panels WHERE change_id = ?1 AND patch_id = ?2")
@@ -124,8 +466,29 @@ export class Panel {
     return { lanes, why: r.why, ...(r.note !== null ? { note: r.note } : {}) };
   }
 
-  /** The patch's lane tasks (not the reviewer), oldest first, with their role. */
-  private tasks(changeId: string, patchId: string, lane: Lane): { taskId: string; role: string }[] {
+  /** The patch's council (or single low-risk reviewer) row; undefined for a patch with none (or a legacy panel). */
+  councilRow(changeId: string, patchId: string): CouncilRow | undefined {
+    const r = this.db
+      .query<{ lanes: string; why: string; note: string | null }, [string, string]>("SELECT lanes, why, note FROM review_panels WHERE change_id = ?1 AND patch_id = ?2")
+      .get(changeId, patchId);
+    if (!r) return undefined;
+    const lanes = r.lanes.split(",").filter((l): l is CouncilLane => isCouncilLane(l));
+    const isSingle = r.why === "" && lanes.length === 1 && (lanes[0] === "reviewer" || isCompanyLane(lanes[0]));
+    if (!isSingle && !lanes.some((l) => isCompanyLane(l))) return undefined;
+    const mode: "council" | "single" = isSingle ? "single" : "council";
+    return { lanes, mode, why: r.why, ...(r.note !== null ? { note: r.note } : {}) };
+  }
+
+  /** The patch's lane tasks (not the legacy reviewer), oldest first, with their role and optional company/model. */
+  private tasks(changeId: string, patchId: string, lane: CouncilLane): { taskId: string; role: string; company?: string | null; model?: string | null }[] {
+    if (this.hasTaskMeta()) {
+      return this.db
+        .query<{ task_id: string; role: string; company: string | null; model: string | null }, [string, string, string]>(
+          "SELECT task_id, role, company, model FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND lane = ?3 ORDER BY rowid",
+        )
+        .all(changeId, patchId, lane)
+        .map((r) => ({ taskId: r.task_id, role: r.role, company: r.company, model: r.model }));
+    }
     return this.db
       .query<{ task_id: string; role: string }, [string, string, string]>(
         "SELECT task_id, role FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND lane = ?3 ORDER BY rowid",
@@ -143,8 +506,8 @@ export class Panel {
     return t === undefined || !["done", "failed", "cancelled"].includes(t.state);
   }
 
-  /** The newest verdict `taskId` bound to the patch, its findings listed (an older counts-only one made into one). */
-  private verdictOf(taskId: string, patchId: string): ReviewFinding[] | undefined {
+  /** The newest verdict `taskId` bound to the patch, its findings and optional company/model metadata. */
+  private verdictDetails(taskId: string, patchId: string): { findings: ReviewFinding[]; company?: AiCompany; model?: string } | undefined {
     const b = this.db
       .query<{ pr_head_sha: string }, [string, string]>("SELECT pr_head_sha FROM review_bindings WHERE task_id = ?1 AND patch_id = ?2 ORDER BY rowid DESC LIMIT 1")
       .get(taskId, patchId);
@@ -153,15 +516,29 @@ export class Panel {
       .query<{ data: string }, [string, string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 AND sha = ?2 ORDER BY n DESC LIMIT 1")
       .get(taskId, b.pr_head_sha);
     try {
-      const v = row ? (JSON.parse(row.data) as { findings?: ReviewFinding[]; blocking?: number; summary?: string }) : undefined;
-      if (Array.isArray(v?.findings)) return v.findings;
-      // A verdict that listed nothing but blocked: one finding of its summary, so the reviewer's still blocks.
-      if ((v?.blocking ?? 0) > 0) return [{ severity: "blocking", claim: oneLine(v?.summary ?? "", 1000) || "(no summary)" }];
+      const v = row
+        ? (JSON.parse(row.data) as { findings?: ReviewFinding[]; blocking?: number; summary?: string; company?: unknown; model?: unknown })
+        : undefined;
+      const company = v?.company === "claude" || v?.company === "google" || v?.company === "openai" ? v.company : undefined;
+      const model = typeof v?.model === "string" && v.model ? v.model : undefined;
+      if (Array.isArray(v?.findings)) return { findings: v.findings, ...(company ? { company } : {}), ...(model ? { model } : {}) };
+      if ((v?.blocking ?? 0) > 0) {
+        return {
+          findings: [{ severity: "blocking", claim: oneLine(v?.summary ?? "", 1000) || "(no summary)" }],
+          ...(company ? { company } : {}),
+          ...(model ? { model } : {}),
+        };
+      }
+      return { findings: [], ...(company ? { company } : {}), ...(model ? { model } : {}) };
     } catch {}
-    return [];
+    return { findings: [] };
   }
 
-  /** Every lane's verdict on the patch: the reviewer's (any that counts) and each extra lane's. */
+  private verdictOf(taskId: string, patchId: string): ReviewFinding[] | undefined {
+    return this.verdictDetails(taskId, patchId)?.findings;
+  }
+
+  /** Every lane's verdict on the patch (legacy LaneVerdict list). */
   private verdicts(changeId: string, patchId: string): LaneVerdict[] {
     const rows = this.db
       .query<{ task_id: string; lane: string | null }, [string, string]>(
@@ -171,6 +548,40 @@ export class Panel {
       )
       .all(changeId, patchId);
     return rows.map((r) => ({ taskId: r.task_id, lane: laneOf(r.lane), findings: this.verdictOf(r.task_id, patchId) ?? [] }));
+  }
+
+  /** Every council member/breaker lane's verdict on the patch, tagged with company and model. */
+  private councilVerdicts(changeId: string, patchId: string): CouncilVerdict[] {
+    const rows = this.hasTaskMeta()
+      ? this.db
+          .query<{ task_id: string; lane: string | null; company: string | null; model: string | null }, [string, string]>(
+            `SELECT DISTINCT t.task_id, t.lane, t.company, t.model FROM review_tasks t JOIN review_bindings b ON b.task_id = t.task_id
+               WHERE t.change_id = ?1 AND b.patch_id = ?2 AND t.role NOT IN ('resolved', 'superseded') AND COALESCE(t.lane, 'reviewer') != 'check'
+               ORDER BY t.rowid`,
+          )
+          .all(changeId, patchId)
+      : this.db
+          .query<{ task_id: string; lane: string | null }, [string, string]>(
+            `SELECT DISTINCT t.task_id, t.lane FROM review_tasks t JOIN review_bindings b ON b.task_id = t.task_id
+               WHERE t.change_id = ?1 AND b.patch_id = ?2 AND t.role NOT IN ('resolved', 'superseded') AND COALESCE(t.lane, 'reviewer') != 'check'
+               ORDER BY t.rowid`,
+          )
+          .all(changeId, patchId)
+          .map((r) => ({ ...r, company: null as string | null, model: null as string | null }));
+    return rows.map((r) => {
+      const lane = councilLaneOf(r.lane);
+      const details = this.verdictDetails(r.task_id, patchId);
+      const meta = this.metaForTask(r.task_id, lane, r.company, r.model);
+      const company = details?.company ?? meta.company;
+      const model = details?.model ?? (meta.model || undefined);
+      return {
+        taskId: r.task_id,
+        lane,
+        company,
+        ...(model ? { model } : {}),
+        findings: details?.findings ?? [],
+      };
+    });
   }
 
   private checks(): CheckAnswer[] {
@@ -185,18 +596,77 @@ export class Panel {
       }));
   }
 
-  /** The patch's findings merged, whatever the panel's state. */
+  private proofAnswers(): ProofAnswer[] {
+    if (this.hasCheckMeta()) {
+      return this.db
+        .query<
+          { task_id: string; n: number; kind: string | null; company: string | null; model: string | null; outcome: string | null; why: string | null; repro: string | null },
+          []
+        >("SELECT task_id, n, kind, company, model, outcome, why, repro FROM review_checks")
+        .all()
+        .map((r) => {
+          let repro: Repro | undefined;
+          if (r.repro) {
+            try {
+              repro = JSON.parse(r.repro) as Repro;
+            } catch {}
+          }
+          const company = r.company === "claude" || r.company === "google" || r.company === "openai" ? r.company : undefined;
+          return {
+            taskId: r.task_id,
+            n: r.n,
+            ...(r.kind === "breaker" || r.kind === "check" ? { kind: r.kind } : {}),
+            ...(company ? { company } : {}),
+            ...(r.model ? { model: r.model } : {}),
+            ...(r.outcome === "upheld" || r.outcome === "refuted" ? { outcome: r.outcome } : {}),
+            ...(r.why !== null ? { why: r.why } : {}),
+            ...(repro ? { repro } : {}),
+          };
+        });
+    }
+    return this.checks().map((c) => {
+      const meta = this.checkMeta.get(`${c.taskId}#${c.n}`);
+      return {
+        ...c,
+        ...(meta?.kind ? { kind: meta.kind } : {}),
+        ...(meta?.company ? { company: meta.company } : {}),
+        ...(meta?.model ? { model: meta.model } : {}),
+        ...(meta?.repro ? { repro: meta.repro } : {}),
+      };
+    });
+  }
+
+  /** The patch's findings merged (legacy). */
   merged(changeId: string, patchId: string): Merged[] {
     return mergeFindings(this.verdicts(changeId, patchId), this.checks());
   }
 
+  /** Merges council verdicts using `panel_rules.mergeCouncil` when present, else a compatible local fallback. */
+  private mergeCouncilVerdicts(
+    verdicts: CouncilVerdict[],
+    proofs: ProofAnswer[],
+    opts?: MergeCouncilOptions,
+  ): CouncilMerged[] {
+    const ext = panelRules as RulesExt;
+    if (typeof ext.mergeCouncil === "function") {
+      return ext.mergeCouncil(verdicts, proofs, opts);
+    }
+    return fallbackMergeCouncil(verdicts, proofs, opts);
+  }
+
+  private proofPending(merged: CouncilMerged[]): CouncilMerged[] {
+    const ext = panelRules as RulesExt;
+    if (typeof ext.needsProof === "function") return ext.needsProof(merged);
+    return merged.filter((m) => m.why === "checking");
+  }
+
   /** One lane's rows on the patch, oldest first: its tasks, and the row that holds it. */
-  private laneRows(changeId: string, patchId: string, lane: Lane): { taskId: string; role: string }[] {
+  private laneRows(changeId: string, patchId: string, lane: CouncilLane): { taskId: string; role: string; company?: string | null; model?: string | null }[] {
     return this.tasks(changeId, patchId, lane).filter((t) => LANE_ROLES.includes(t.role));
   }
 
   /** How a lane stands on the patch: reported (a task of it bound a verdict), held (why), or neither yet. */
-  private standing(changeId: string, patchId: string, lane: Lane): { reported: boolean; held?: string } {
+  private standing(changeId: string, patchId: string, lane: CouncilLane): { reported: boolean; held?: string } {
     const rows = this.laneRows(changeId, patchId, lane);
     if (rows.some((t) => isTask(t.taskId) && this.bound(t.taskId, patchId))) return { reported: true };
     if (!rows.some((t) => HELD_ROLES.includes(t.role))) return { reported: false };
@@ -215,7 +685,7 @@ export class Panel {
   }
 
   /** Why a lane that just failed to start holds the PR: its last task's end, or that it couldn't start at all. */
-  private notStarted(changeId: string, patchId: string, lane: Lane): string {
+  private notStarted(changeId: string, patchId: string, lane: CouncilLane): string {
     const tasks = this.laneRows(changeId, patchId, lane).filter((t) => t.role === "panel" && isTask(t.taskId));
     return tasks.length > 0 ? this.heldWhy(tasks) : "it couldn't start";
   }
@@ -227,7 +697,7 @@ export class Panel {
     return row.lanes.every((lane) => this.standing(changeId, patchId, lane).reported);
   }
 
-  /** Where the patch's panel stands; undefined for a patch with none. */
+  /** Where the patch's legacy panel stands; undefined for a patch with none. */
   state(changeId: string, patchId: string): PanelState | undefined {
     const row = this.row(changeId, patchId);
     if (!row) return undefined;
@@ -244,9 +714,291 @@ export class Panel {
     return { settled: concluded && checked, complete: concluded && missing.length === 0 && checked, missing, merged, blocks: merged.some((m) => m.counts) };
   }
 
+  /** Where the patch's council (or low-risk single reviewer) stands; undefined when none started on `patchId`. */
+  stateCouncil(changeId: string, patchId: string, opts?: MergeCouncilOptions): CouncilState | undefined {
+    const row = this.councilRow(changeId, patchId);
+    if (!row) return undefined;
+    const verdicts = this.councilVerdicts(changeId, patchId);
+    const proofs = this.proofAnswers();
+    const ctx = this.contexts.get(this.contextKey(changeId, patchId));
+    const companyCount = row.lanes.filter((l) => isCompanyLane(l)).length;
+    const merged = this.mergeCouncilVerdicts(verdicts, proofs, {
+      connectedCompanies: opts?.connectedCompanies ?? ctx?.connectedCompanies ?? Math.max(companyCount, 1),
+      ...opts,
+    });
+    const missing: { lane: CouncilLane; why: string }[] = [];
+    const lanes: CouncilLaneStatus[] = [];
+    let concluded = true;
+    for (const lane of row.lanes) {
+      const s = this.standing(changeId, patchId, lane);
+      const rows = this.laneRows(changeId, patchId, lane).filter((t) => isTask(t.taskId));
+      const boundRow = [...rows].reverse().find((t) => this.bound(t.taskId, patchId));
+      const latest = boundRow ?? rows.at(-1);
+      const planned = ctx?.members.get(lane);
+      const meta = latest ? this.metaForTask(latest.taskId, lane, latest.company, latest.model) : undefined;
+      const company: AiCompany = meta?.company ?? planned?.company ?? (isCompanyLane(lane) ? lane : "claude");
+      const model = meta?.model || planned?.model || "";
+      let verdict: "approved" | "blocked" | "reviewing" = "reviewing";
+      if (s.reported && boundRow) {
+        const v = verdicts.find((x) => x.taskId === boundRow.taskId);
+        verdict = v?.findings.some((f) => f.severity === "blocking") ? "blocked" : "approved";
+      } else if (s.held !== undefined) {
+        missing.push({ lane, why: s.held });
+      } else {
+        concluded = false;
+      }
+      lanes.push({
+        lane,
+        company,
+        model,
+        ...(latest ? { taskId: latest.taskId } : {}),
+        verdict,
+      });
+    }
+    const checked = this.proofPending(merged).length === 0;
+    return {
+      mode: row.mode,
+      settled: concluded && checked,
+      complete: concluded && missing.length === 0 && checked,
+      missing,
+      lanes,
+      merged,
+      blocks: merged.some((m) => m.counts),
+      ...(row.why ? { why: row.why } : {}),
+      ...(row.note ? { note: row.note } : {}),
+    };
+  }
+
   /**
-   * Decides the patch's panel when its reviewer starts a full review: a row, and its lanes started. `body` is the PR's
-   * description. Nothing for a patch already decided, nor for a bot on Standard.
+   * Starts the review council (or single strongest reviewer on a low-risk PR) on `patchId`.
+   * Returns `true` when it spawned the round's member(s), `false` if this patch already started.
+   */
+  async startCouncil(change: Change, patchId: string, opts: CouncilStartOpts): Promise<boolean> {
+    if (this.councilRow(change.changeId, patchId)) return false;
+    const models = this.offeredModels(change);
+    const pull = await this.pull(change);
+    const body = opts.body !== undefined ? opts.body : pull?.body;
+    const goal = opts.goal ?? this.host.workstreamGoal?.(change.workstreamId);
+
+    let mode: "council" | "single";
+    let why = "";
+    let members: CouncilMember[] = [];
+    let withBreaker = false;
+    let reviewedSha = opts.reviewedSha;
+
+    const earlier = this.db
+      .query<{ patch_id: string; why: string }, [string, string]>(
+        "SELECT patch_id, why FROM review_panels WHERE change_id = ?1 AND patch_id != ?2 ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(change.changeId, patchId);
+
+    if (opts.round > 1 && !opts.fresh) {
+      const blockedCompanies = opts.blockedCompanies ?? (earlier ? this.blockedCompaniesOf(change.changeId, earlier.patch_id) : []);
+      if (blockedCompanies.length > 0 && (earlier === null || earlier.why !== "")) {
+        mode = "council";
+        why = earlier?.why || "blocking findings from the previous round";
+        const seen = new Set<AiCompany>();
+        for (const c of blockedCompanies) {
+          if (seen.has(c)) continue;
+          seen.add(c);
+          const m = strongestOf(models, c);
+          if (m) members.push(m);
+        }
+        if (members.length === 0) members = [lowRiskReviewer(models)];
+      } else {
+        mode = earlier && earlier.why !== "" ? "council" : "single";
+        why = mode === "council" ? earlier!.why : "";
+        members = [lowRiskReviewer(models)];
+      }
+      reviewedSha = reviewedSha ?? this.reviewedBefore(change.changeId, patchId);
+    } else {
+      const risky = await this.risk(change, body);
+      const plan = councilPlan(models, risky !== undefined);
+      mode = risky !== undefined ? "council" : "single";
+      why = risky ?? "";
+      members = plan.members;
+      withBreaker = plan.breaker;
+      reviewedSha = undefined;
+    }
+
+    const memberLane = (m: CouncilMember): CouncilLane => (mode === "single" ? "reviewer" : m.company);
+    const plannedLanes: CouncilLane[] = [...members.map(memberLane), ...(withBreaker ? (["breaker"] as const) : [])];
+    const memberByLane = new Map<CouncilLane, CouncilMember>();
+    for (const m of members) memberByLane.set(memberLane(m), m);
+    if (withBreaker && members[0]) memberByLane.set("breaker", members[0]);
+
+    const ctx: RoundContext = {
+      mode,
+      connectedCompanies: councilMembers(models).length,
+      body,
+      ...(goal !== undefined ? { goal } : {}),
+      ...(reviewedSha !== undefined ? { reviewedSha } : {}),
+      earlierMustFixes: opts.earlierMustFixes,
+      repros: opts.repros,
+      members: memberByLane,
+    };
+    this.contexts.set(this.contextKey(change.changeId, patchId), ctx);
+
+    this.db
+      .query("INSERT OR IGNORE INTO review_panels (change_id, patch_id, lanes, why, note) VALUES (?1, ?2, ?3, ?4, ?5)")
+      .run(change.changeId, patchId, plannedLanes.join(","), mode === "single" ? "" : why, null);
+
+    const activeLanes: CouncilLane[] = [...plannedLanes];
+    const notes: string[] = [];
+    const set = this.g.train.prompts.current(change.projectRef);
+    const revert = this.g.train.records.revertIn(change.repo, change.prNumber);
+
+    for (const member of members) {
+      const lane = memberLane(member);
+      const prompt = memberPrompt(set, change, {
+        mode,
+        ...(goal !== undefined ? { goal } : {}),
+        body,
+        ...(reviewedSha !== undefined ? { reviewedSha } : {}),
+        earlierMustFixes: opts.earlierMustFixes,
+        repros: opts.repros,
+        ...(revert !== undefined ? { revert } : {}),
+      });
+      const title = mode === "single" ? reviewTitle(pull?.title, change.prNumber) : councilTitle(pull?.title, change.prNumber, member.companyName);
+      const first = await this.spawnCouncilTask(change, patchId, lane, title, prompt, member);
+      if (first.ok) continue;
+      if (first.unavailable && activeLanes.filter((l) => isCompanyLane(l)).length > 1) {
+        const idx = activeLanes.indexOf(lane);
+        if (idx >= 0) activeLanes.splice(idx, 1);
+        notes.push(`${member.companyName} wasn't available, so the council ran without it.`);
+        continue;
+      }
+      const second = await this.spawnCouncilTask(change, patchId, lane, title, prompt, member);
+      if (second.ok) continue;
+      if (second.unavailable && activeLanes.filter((l) => isCompanyLane(l)).length > 1) {
+        const idx = activeLanes.indexOf(lane);
+        if (idx >= 0) activeLanes.splice(idx, 1);
+        notes.push(`${member.companyName} wasn't available, so the council ran without it.`);
+        continue;
+      }
+      await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
+    }
+
+    // If a multi-company council shrank down to 1 connected company at spawn time, add the breaker lane.
+    const activeCompanies = activeLanes.filter((l) => isCompanyLane(l));
+    if (mode === "council" && members.length > 1 && activeCompanies.length === 1 && !activeLanes.includes("breaker")) {
+      activeLanes.push("breaker");
+      const fallback = memberByLane.get(activeCompanies[0]!) ?? members[0];
+      if (fallback) memberByLane.set("breaker", fallback);
+      withBreaker = true;
+    }
+
+    if (withBreaker && activeLanes.includes("breaker")) {
+      const breakerMember = memberByLane.get("breaker") ?? members[0] ?? lowRiskReviewer(models);
+      const prompt = this.breakerPrompt(set, change, {
+        ...(goal !== undefined ? { goal } : {}),
+        body,
+        ...(reviewedSha !== undefined ? { reviewedSha } : {}),
+        ...(revert !== undefined ? { revert } : {}),
+      });
+      const title = testingTitle(pull?.title, change.prNumber);
+      const first = await this.spawnCouncilTask(change, patchId, "breaker", title, prompt, breakerMember);
+      if (!first.ok) {
+        const second = await this.spawnCouncilTask(change, patchId, "breaker", title, prompt, breakerMember);
+        if (!second.ok) await this.hold(change, patchId, "breaker", this.notStarted(change.changeId, patchId, "breaker"));
+      }
+    }
+
+    const note = notes.length > 0 ? notes.join(" ") : undefined;
+    if (activeLanes.join(",") !== plannedLanes.join(",") || note !== undefined) {
+      this.db
+        .query("UPDATE review_panels SET lanes = ?3, note = ?4 WHERE change_id = ?1 AND patch_id = ?2")
+        .run(change.changeId, patchId, activeLanes.join(","), note ?? null);
+    }
+
+    if (mode === "council") {
+      this.g.note(
+        change.changeId,
+        `review council: ${activeLanes.map((l) => laneWord(l)).join(", ")}, as ${why}${note ? `; ${note}` : ""}`,
+      );
+    }
+    return true;
+  }
+
+  /**
+   * Advances the council on `patchId`: retries failed/limited member lanes, and once member lanes conclude,
+   * spawns proof lanes (a different company's model for `check`, or a `breaker` when only one company is connected)
+   * for any single-company blocker returned by `needsProof`.
+   */
+  async advanceCouncil(change: Change, patchId: string, opts?: MergeCouncilOptions): Promise<void> {
+    const row = this.councilRow(change.changeId, patchId);
+    if (!row) return;
+    const models = this.offeredModels(change);
+    const ctx = this.contexts.get(this.contextKey(change.changeId, patchId));
+    const pull = await this.pull(change);
+    const set = this.g.train.prompts.current(change.projectRef);
+
+    for (const lane of row.lanes) {
+      const rows = this.laneRows(change.changeId, patchId, lane);
+      if (rows.some((t) => HELD_ROLES.includes(t.role))) continue;
+      const tasks = rows.filter((t) => t.role === "panel" || t.role === "panel_limited");
+      if (tasks.some((t) => this.bound(t.taskId, patchId) || this.live(t.taskId))) continue;
+      const last = tasks.at(-1);
+      if (last === undefined) continue;
+      if (last.role === "panel_limited") {
+        if (this.g.train.nowMs() < (this.limitedUntil.get(last.taskId) ?? 0)) continue;
+      } else if (tasks.filter((t) => t.role === "panel").length >= LANE_TRIES) {
+        await this.hold(change, patchId, lane, this.heldWhy(tasks.filter((t) => t.role === "panel")));
+        continue;
+      }
+      const member =
+        ctx?.members.get(lane) ??
+        (isCompanyLane(lane) ? strongestOf(models, lane) : undefined) ??
+        lowRiskReviewer(models);
+      const reviewed = ctx?.reviewedSha ?? this.reviewedBefore(change.changeId, patchId);
+      const goal = ctx?.goal ?? this.host.workstreamGoal?.(change.workstreamId);
+      const body = ctx?.body !== undefined ? ctx.body : pull?.body;
+      const revert = this.g.train.records.revertIn(change.repo, change.prNumber);
+      const prompt =
+        lane === "breaker"
+          ? this.breakerPrompt(set, change, { ...(goal !== undefined ? { goal } : {}), body, ...(reviewed !== undefined ? { reviewedSha: reviewed } : {}), ...(revert !== undefined ? { revert } : {}) })
+          : memberPrompt(set, change, {
+              mode: row.mode,
+              ...(goal !== undefined ? { goal } : {}),
+              body,
+              ...(reviewed !== undefined ? { reviewedSha: reviewed } : {}),
+              earlierMustFixes: ctx?.earlierMustFixes ?? [],
+              repros: ctx?.repros ?? [],
+              ...(revert !== undefined ? { revert } : {}),
+            });
+      const title =
+        lane === "breaker"
+          ? testingTitle(pull?.title, change.prNumber)
+          : row.mode === "single"
+            ? reviewTitle(pull?.title, change.prNumber)
+            : councilTitle(pull?.title, change.prNumber, member.companyName);
+      const res = await this.spawnCouncilTask(change, patchId, lane, title, prompt, member);
+      if (!res.ok) await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
+    }
+
+    // Wait until every member lane has reported (or been held) so cross-company agreement resolves before spawning proofs.
+    const lanesConcluded = row.lanes.every((lane) => {
+      const s = this.standing(change.changeId, patchId, lane);
+      return s.reported || s.held !== undefined;
+    });
+    if (lanesConcluded) {
+      const state = this.stateCouncil(change.changeId, patchId, opts);
+      if (state) {
+        for (const m of this.proofPending(state.merged as CouncilMerged[])) {
+          await this.proof(change, patchId, m, models);
+        }
+      }
+    }
+
+    const held = this.stateCouncil(change.changeId, patchId, opts)?.missing[0];
+    if (held !== undefined && this.g.lastError(change.changeId)?.startsWith("review ")) {
+      this.g.note(change.changeId, heldLine(held.lane, held.why));
+    }
+  }
+
+  /**
+   * Decides the patch's legacy panel when its reviewer starts a full review: a row, and its lanes started.
+   * Kept for callers still on the legacy `Panel.start` path.
    */
   async start(change: Change, patchId: string, body: string | null | undefined, reviewedSha: string | undefined): Promise<void> {
     if (this.row(change.changeId, patchId)) return;
@@ -256,12 +1008,8 @@ export class Panel {
     let lanes: ExtraLane[];
     let why: string | undefined;
     const resolvedHere = this.db.query("SELECT 1 FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND role = 'resolved' LIMIT 1").get(change.changeId, patchId) !== null;
-    // An earlier head's panel counts only once each of its lanes reported: one the writer's push overtook (its lanes
-    // superseded before they reported), or a lane that couldn't run, never reviewed anything, so this head is decided
-    // afresh.
     const later = earlier !== undefined && earlier !== null && !resolvedHere && this.reported(change.changeId, earlier.patch_id);
     if (later) {
-      // A later head: only the lanes whose own finding blocked look again, at what changed.
       const merged = this.merged(change.changeId, earlier.patch_id);
       lanes = EXTRA_LANES.filter((lane) => merged.some((m) => m.counts && m.why !== "reviewer" && m.foundBy.includes(lane)));
       why = lanes.length > 0 ? "its own finding blocked the last head" : undefined;
@@ -270,7 +1018,6 @@ export class Panel {
       const risky = level === "auto" ? await this.risk(change, body) : undefined;
       why = panelWhy(level, () => risky);
       lanes = [...EXTRA_LANES];
-      // A fresh panel reviews the whole PR, not what changed since the reviewer's last head.
       reviewedSha = undefined;
     }
     if (why === undefined || lanes.length === 0) return;
@@ -286,15 +1033,14 @@ export class Panel {
       .run(change.changeId, patchId, lanes.join(","), why, note ?? null);
     this.g.note(change.changeId, `review panel: ${lanes.map((l) => LANE_WORDS[l]).join(" and ")} beside the reviewer, as ${why}${note ? `; ${note}` : ""}`);
     for (const lane of lanes) {
-      // One that fails to start starts again at once, placed afresh; failing again, it holds the PR.
       if (await this.spawn(change, patchId, lane, reviewedSha, second?.profile)) continue;
       if (await this.spawn(change, patchId, lane, reviewedSha, second?.profile)) continue;
       await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
     }
   }
 
-  /** Why Auto gives the PR the panel, from GitHub; undefined when it isn't risky, or GitHub didn't say. */
-  private async risk(change: Change, body: string | null | undefined): Promise<string | undefined> {
+  /** Why fleetd calls the council on this PR, from GitHub and bot instructions; undefined when low-risk. */
+  async risk(change: Change, body: string | null | undefined): Promise<string | undefined> {
     const github = this.g.train.github;
     let files: MergeFile[] = [];
     let changedLines: number | undefined;
@@ -305,16 +1051,17 @@ export class Panel {
     } catch (error) {
       console.warn(`reviews: the panel's risk of ${change.changeId} not read: ${(error as Error).message}`);
     }
-    const author = change.taskId === undefined ? undefined : this.g.host.task(change.taskId);
     const unsure = unsureLine(body);
-    return riskOf({
+    const instructions = this.host.instructions?.(change.projectRef) ?? [];
+    const input: CouncilRiskInput = {
       files,
       ...(changedLines !== undefined ? { changedLines } : {}),
       ...(unsure !== undefined ? { unsure } : {}),
-      ...(author?.profile !== undefined ? { writerProfile: author.profile } : {}),
-      ...(this.g.host.defaultProfile?.(change.projectRef) !== undefined ? { defaultProfile: this.g.host.defaultProfile!(change.projectRef)! } : {}),
       revertedFiles: await this.revertedFiles(change.repo),
-    });
+      ...(instructions.length > 0 ? { instructions } : {}),
+    };
+    const ext = panelRules as RulesExt;
+    return typeof ext.mergeCouncil === "function" ? ext.riskOf(input) : councilRiskOf(input);
   }
 
   /** The files of the commits the train reverted on `repo` in the last REVERT_DAYS days. */
@@ -345,7 +1092,28 @@ export class Panel {
     return out;
   }
 
-  /** Starts one lane's task on the patch; false when it couldn't start. */
+  private breakerPrompt(
+    set: PromptSetLike,
+    change: Change,
+    opts: { goal?: string; body?: string | null; reviewedSha?: string; finding?: ReviewFinding; revert?: RevertOf },
+  ): string {
+    const vars = { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha };
+    const parts = [set.render("review.breaker", vars), ...revertBar(set, opts.revert)];
+    if (opts.goal) parts.push(`The order's goal: ${oneLine(opts.goal, 600)}`);
+    if (opts.finding) {
+      parts.push(
+        `Focus on proving whether this single-reviewer finding is a real bug at this head by writing and running a failing test (\`repro\`). If you reproduce it, report it as blocking with its \`repro\`; if it is not reachable or cannot be reproduced, report 0 blocking findings and explain why.\n\n${findingText(opts.finding, undefined)}`,
+      );
+    }
+    const unsure = unsureLine(opts.body);
+    if (unsure !== undefined) parts.push(set.render("review.unsure", { unsure }));
+    if (opts.reviewedSha !== undefined && opts.reviewedSha !== change.headSha) {
+      parts.push(set.render("review.delta", { reviewedSha: opts.reviewedSha, headSha: change.headSha }));
+    }
+    return parts.join("\n\n");
+  }
+
+  /** Starts one legacy lane's task on the patch; false when it couldn't start. */
   private async spawn(change: Change, patchId: string, lane: ExtraLane, reviewedSha: string | undefined, secondProfile: string | undefined): Promise<boolean> {
     const set = this.g.train.prompts.current(change.projectRef);
     const pull = await this.pull(change);
@@ -374,6 +1142,59 @@ export class Panel {
     }
   }
 
+  private insertTask(taskId: string, changeId: string, patchId: string, lane: CouncilLane, company?: AiCompany, model?: string): void {
+    if (company && model) this.taskMeta.set(taskId, { company, model });
+    if (this.hasTaskMeta()) {
+      this.db
+        .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane, company, model) VALUES (?1, ?2, 'panel', ?3, ?4, ?5, ?6)")
+        .run(taskId, changeId, patchId, lane, company ?? null, model ?? null);
+    } else {
+      this.db
+        .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane) VALUES (?1, ?2, 'panel', ?3, ?4)")
+        .run(taskId, changeId, patchId, lane);
+    }
+  }
+
+  private async spawnCouncilTask(
+    change: Change,
+    patchId: string,
+    lane: CouncilLane,
+    title: string,
+    prompt: string,
+    member: CouncilMember,
+  ): Promise<{ ok: boolean; taskId?: string; unavailable?: boolean }> {
+    const profile = this.resolveProfile(member);
+    const spawn: CouncilReviewSpawn = {
+      projectRef: change.projectRef,
+      by: this.g.by,
+      workstreamId: change.workstreamId,
+      title,
+      prompt,
+      pr: change.prUrl,
+      ...(profile !== undefined ? { profile } : {}),
+      model: member.model,
+      reasoning: member.effort,
+      company: member.company,
+      lane,
+    };
+    let task: TaskView;
+    try {
+      task = await this.g.host.spawnReview(spawn);
+    } catch (error) {
+      const msg = (error as Error).message;
+      this.g.note(change.changeId, `review council: ${laneWord(lane)} didn't start: ${msg}`);
+      return { ok: false, unavailable: providerUnavailable(msg) };
+    }
+    if (task.state === "failed") {
+      const tail = task.resultTail ?? "";
+      this.g.note(change.changeId, `review council: ${laneWord(lane)} ${task.taskId} failed to start: ${tail}`);
+      if (lane !== "check" && task.taskId !== "") this.insertTask(task.taskId, change.changeId, patchId, lane, member.company, member.model);
+      return { ok: false, taskId: task.taskId || undefined, unavailable: providerUnavailable(tail) };
+    }
+    if (task.taskId !== "") this.insertTask(task.taskId, change.changeId, patchId, lane, member.company, member.model);
+    return { ok: task.taskId !== "", taskId: task.taskId || undefined };
+  }
+
   private async start1(change: Change, patchId: string, lane: Lane, title: string, prompt: string, profile: string | undefined): Promise<boolean> {
     let task;
     try {
@@ -392,31 +1213,21 @@ export class Panel {
     }
     if (task.state === "failed") {
       this.g.note(change.changeId, `review panel: ${LANE_WORDS[lane]} ${task.taskId} failed to start: ${task.resultTail ?? ""}`);
-      // A lane's counts as a try, and its end says why the lane holds the PR if it can't start again.
-      if (lane !== "check" && task.taskId !== "") {
-        this.db
-          .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane) VALUES (?1, ?2, 'panel', ?3, ?4)")
-          .run(task.taskId, change.changeId, patchId, lane);
-      }
+      if (lane !== "check" && task.taskId !== "") this.insertTask(task.taskId, change.changeId, patchId, lane);
       return false;
     }
-    this.db
-      .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane) VALUES (?1, ?2, 'panel', ?3, ?4)")
-      .run(task.taskId, change.changeId, patchId, lane);
+    this.insertTask(task.taskId, change.changeId, patchId, lane);
     return task.taskId !== "";
   }
 
   /**
-   * Moves the patch's panel on: a lane whose task ended without a verdict starts again as a new task, once, then holds
-   * the PR; one a usage or rate limit stopped starts again once the limit has reset, no try. Each blocking finding that
-   * needs a check gets one.
+   * Moves the patch's legacy panel on: retries failed/limited lanes and checks unproved second-opinion findings.
    */
   async advance(change: Change, patchId: string): Promise<void> {
     const row = this.row(change.changeId, patchId);
     if (!row) return;
     for (const lane of row.lanes) {
       const rows = this.laneRows(change.changeId, patchId, lane);
-      // Held: it stays so until its lead enqueues it again or a new head comes.
       if (rows.some((t) => HELD_ROLES.includes(t.role))) continue;
       const tasks = rows.filter((t) => t.role === "panel" || t.role === "panel_limited");
       if (tasks.some((t) => this.bound(t.taskId, patchId) || this.live(t.taskId))) continue;
@@ -428,13 +1239,11 @@ export class Panel {
         await this.hold(change, patchId, lane, this.heldWhy(tasks.filter((t) => t.role === "panel")));
         continue;
       }
-      // Started again as a new task, which its placement puts where it can run.
       const reviewed = this.reviewedBefore(change.changeId, patchId);
       const started = await this.spawn(change, patchId, lane, reviewed, this.g.host.secondOpinion?.(change.projectRef)?.profile);
       if (!started) await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
     }
     for (const m of needsCheck(this.merged(change.changeId, patchId))) await this.check(change, patchId, m);
-    // A held lane's line stays the Change's over another lane's note since (a limit's): it is why the PR doesn't merge.
     const held = this.state(change.changeId, patchId)?.missing[0];
     if (held !== undefined && this.g.lastError(change.changeId)?.startsWith("review panel: ")) this.g.note(change.changeId, heldLine(held.lane, held.why));
   }
@@ -449,11 +1258,62 @@ export class Panel {
       .get(changeId, patchId)?.pr_head_sha;
   }
 
-  /** Starts the check of one extra lane's finding, once; one that can't start refutes it, so it never holds the PR. */
+  /** Starts a proof step for a single-company blocker: a different company's model (`check`) when connected, else `breaker`. */
+  private async proof(change: Change, patchId: string, m: CouncilMerged, models: AiModel[]): Promise<void> {
+    const excludeCompanies: AiCompany[] = m.needsProof?.excludeCompany
+      ? [m.needsProof.excludeCompany]
+      : m.companies && m.companies.length > 0
+        ? [...m.companies]
+        : [this.metaForTask(m.taskId, councilLaneOf(m.lane)).company];
+    const checker = checkModelFor(models, excludeCompanies);
+    const kind: "breaker" | "check" = m.needsProof?.kind === "breaker" || checker === undefined ? "breaker" : "check";
+    const member = kind === "check" ? checker! : lowRiskReviewer(models);
+
+    const fresh = this.hasCheckMeta()
+      ? this.db
+          .query("INSERT OR IGNORE INTO review_checks (task_id, n, kind, company, model) VALUES (?1, ?2, ?3, ?4, ?5)")
+          .run(m.taskId, m.n, kind, member.company, member.model).changes === 1
+      : this.db.query("INSERT OR IGNORE INTO review_checks (task_id, n) VALUES (?1, ?2)").run(m.taskId, m.n).changes === 1;
+
+    if (!fresh) {
+      const row = this.db.query<{ check_task: string | null; outcome: string | null }, [string, number]>("SELECT check_task, outcome FROM review_checks WHERE task_id = ?1 AND n = ?2").get(m.taskId, m.n);
+      if (row && row.outcome === null && row.check_task !== null && !this.live(row.check_task) && !this.bound(row.check_task, patchId)) {
+        this.answer(m.taskId, m.n, "refuted", "its proof step ended without an answer");
+      }
+      return;
+    }
+
+    this.checkMeta.set(`${m.taskId}#${m.n}`, { kind, company: member.company, model: member.model });
+    const set = this.g.train.prompts.current(change.projectRef);
+    const revert = this.g.train.records.revertIn(change.repo, change.prNumber);
+    const at = where(m.finding);
+    const prompt =
+      kind === "breaker"
+        ? this.breakerPrompt(set, change, { finding: m.finding, ...(revert !== undefined ? { revert } : {}) })
+        : [
+            set.render("review.check", {
+              prUrl: change.prUrl,
+              repo: change.repo,
+              prNumber: change.prNumber,
+              headSha: change.headSha,
+              finding: findingText(m.finding, undefined),
+            }),
+            ...revertBar(set, revert),
+          ].join("\n\n");
+    const title =
+      kind === "breaker"
+        ? oneLine(`Proving a finding${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80)
+        : oneLine(`Checking a finding (${member.companyName})${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80);
+
+    const res = await this.spawnCouncilTask(change, patchId, "check", title, prompt, member);
+    if (!res.ok || res.taskId === undefined) return this.answer(m.taskId, m.n, "refuted", "its proof step couldn't start");
+    this.db.query("UPDATE review_checks SET check_task = ?3 WHERE task_id = ?1 AND n = ?2").run(m.taskId, m.n, res.taskId);
+  }
+
+  /** Starts the legacy check of one extra lane's finding, once; one that can't start refutes it, so it never holds the PR. */
   private async check(change: Change, patchId: string, m: Merged): Promise<void> {
     const fresh = this.db.query("INSERT OR IGNORE INTO review_checks (task_id, n) VALUES (?1, ?2)").run(m.taskId, m.n).changes === 1;
     if (!fresh) {
-      // Its check ended without answering: refuted, as the reviewer alone would have passed it.
       const row = this.db.query<{ check_task: string | null; outcome: string | null }, [string, number]>("SELECT check_task, outcome FROM review_checks WHERE task_id = ?1 AND n = ?2").get(m.taskId, m.n);
       if (row && row.outcome === null && row.check_task !== null && !this.live(row.check_task) && !this.bound(row.check_task, patchId)) {
         this.answer(m.taskId, m.n, "refuted", "its check ended without an answer");
@@ -479,24 +1339,47 @@ export class Panel {
     this.db.query("UPDATE review_checks SET check_task = ?3 WHERE task_id = ?1 AND n = ?2").run(m.taskId, m.n, task);
   }
 
-  private answer(taskId: string, n: number, outcome: "upheld" | "refuted", why: string): void {
-    this.db
-      .query("UPDATE review_checks SET outcome = ?3, why = ?4, at_ms = ?5 WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL")
-      .run(taskId, n, outcome, why, this.g.train.nowMs());
+  private answer(taskId: string, n: number, outcome: "upheld" | "refuted", why: string, repro?: Repro): void {
+    const key = `${taskId}#${n}`;
+    if (repro) {
+      const existing = this.checkMeta.get(key);
+      if (existing) existing.repro = repro;
+    }
+    if (this.hasCheckMeta()) {
+      this.db
+        .query("UPDATE review_checks SET outcome = ?3, why = ?4, at_ms = ?5, repro = COALESCE(?6, repro) WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL")
+        .run(taskId, n, outcome, why, this.g.train.nowMs(), repro ? JSON.stringify(repro) : null);
+    } else {
+      this.db
+        .query("UPDATE review_checks SET outcome = ?3, why = ?4, at_ms = ?5 WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL")
+        .run(taskId, n, outcome, why, this.g.train.nowMs());
+    }
   }
 
-  /** A check's verdict: a blocking finding upholds the one it checked, none refutes it, the summary saying why. */
-  answered(checkTask: string, blocking: number, summary: string): void {
+  /** A check or breaker proof's verdict: a blocking finding upholds the one it checked, none refutes it. */
+  answered(checkTask: string, blocking: number, summary: string, repro?: Repro): void {
     const row = this.db.query<{ task_id: string; n: number }, [string]>("SELECT task_id, n FROM review_checks WHERE check_task = ?1").get(checkTask);
     if (!row) return;
-    this.answer(row.task_id, row.n, blocking > 0 ? "upheld" : "refuted", oneLine(summary, 300));
+    const foundRepro = repro ?? (blocking > 0 ? this.reproFromVerdict(checkTask) : undefined);
+    this.answer(row.task_id, row.n, blocking > 0 ? "upheld" : "refuted", oneLine(summary, 300), foundRepro);
+  }
+
+  private reproFromVerdict(taskId: string): Repro | undefined {
+    const row = this.db.query<{ data: string }, [string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 ORDER BY n DESC LIMIT 1").get(taskId);
+    if (!row) return undefined;
+    try {
+      const v = JSON.parse(row.data) as { findings?: ReviewFinding[] };
+      return v.findings?.find((f) => f.severity === "blocking" && f.repro !== undefined)?.repro;
+    } catch {
+      return undefined;
+    }
   }
 
   /**
    * A lane task ended without a verdict: one a usage or rate limit stopped starts again once it has reset, and is no
-   * try; else `advance` starts it again or holds the PR. A check's refutes its finding.
+   * try; else `advance` / `advanceCouncil` starts it again or holds the PR. A check's refutes its finding.
    */
-  ended(change: Change, patchId: string, taskId: string, lane: Lane, limit: LimitStop | undefined): void {
+  ended(change: Change, patchId: string, taskId: string, lane: CouncilLane, limit: LimitStop | undefined): void {
     if (lane === "check") {
       const row = this.db.query<{ task_id: string; n: number }, [string]>("SELECT task_id, n FROM review_checks WHERE check_task = ?1").get(taskId);
       if (row) this.answer(row.task_id, row.n, "refuted", limit ? "a usage limit stopped its check" : "its check ended without an answer");
@@ -507,11 +1390,11 @@ export class Panel {
     const limited = this.tasks(change.changeId, patchId, lane).filter((t) => t.role === "panel_limited").length;
     const at = limit.resetMs ?? this.g.train.nowMs() + checkAfterMs(limited - 1);
     this.limitedUntil.set(taskId, at);
-    this.g.note(change.changeId, `review panel: ${LANE_WORDS[lane]} ${taskId} was stopped by a usage or rate limit; it starts again at ${new Date(at).toISOString()}, and the PR waits for it`);
+    this.g.note(change.changeId, `review panel: ${laneWord(lane)} ${taskId} was stopped by a usage or rate limit; it starts again at ${new Date(at).toISOString()}, and the PR waits for it`);
   }
 
   /** A lane that can't run holds the PR, by a row of its own: its line once on the Change, and its lead woken once. */
-  private async hold(change: Change, patchId: string, lane: Lane, why: string): Promise<void> {
+  private async hold(change: Change, patchId: string, lane: CouncilLane, why: string): Promise<void> {
     const id = `unrun:${change.changeId}:${patchId}:${lane}`;
     const first = this.db.query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane) VALUES (?1, ?2, 'unrun', ?3, ?4)").run(id, change.changeId, patchId, lane).changes === 1;
     if (!first) return;
@@ -525,46 +1408,101 @@ export class Panel {
   }
 
   /**
-   * Its lead enqueued the Change again while a lane of the patch's panel holds it: each held lane starts again, as a
-   * new task, with its tries counted afresh (one that never had a task too); still unable to start, it holds the PR
-   * again. False when no lane holds it.
+   * Its lead enqueued the Change again while a lane of the patch's panel/council holds it: each held lane starts again,
+   * as a new task, with its tries counted afresh. False when no lane holds it.
    */
   async retryHeld(change: Change, patchId: string): Promise<boolean> {
-    const row = this.row(change.changeId, patchId);
-    if (!row) return false;
-    const held = row.lanes.filter((lane) => {
+    const council = this.councilRow(change.changeId, patchId);
+    const legacy = council ? undefined : this.row(change.changeId, patchId);
+    const lanes: CouncilLane[] | undefined = council?.lanes ?? legacy?.lanes;
+    if (!lanes) return false;
+    const held = lanes.filter((lane) => {
       const s = this.standing(change.changeId, patchId, lane);
       return !s.reported && s.held !== undefined;
     });
     if (held.length === 0) return false;
+    const isCouncil = council !== undefined;
+    const models = isCouncil ? this.offeredModels(change) : [];
+    const ctx = this.contexts.get(this.contextKey(change.changeId, patchId));
+    const pull = isCouncil ? await this.pull(change) : undefined;
+    const set = this.g.train.prompts.current(change.projectRef);
+
     for (const lane of held) {
-      // Its hold row goes, so failing again holds the PR again, saying so; its tasks count no more.
       for (const t of this.laneRows(change.changeId, patchId, lane)) {
         if (t.role === "unrun") this.db.query("DELETE FROM review_tasks WHERE task_id = ?1").run(t.taskId);
         else this.db.query("UPDATE review_tasks SET role = 'resolved' WHERE task_id = ?1").run(t.taskId);
       }
-      const reviewed = this.reviewedBefore(change.changeId, patchId);
-      const started = await this.spawn(change, patchId, lane, reviewed, this.g.host.secondOpinion?.(change.projectRef)?.profile);
-      if (!started) await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
+      const reviewed = ctx?.reviewedSha ?? this.reviewedBefore(change.changeId, patchId);
+      if (isCouncil) {
+        const member =
+          ctx?.members.get(lane) ??
+          (isCompanyLane(lane) ? strongestOf(models, lane) : undefined) ??
+          lowRiskReviewer(models);
+        const goal = ctx?.goal ?? this.host.workstreamGoal?.(change.workstreamId);
+        const body = ctx?.body !== undefined ? ctx.body : pull?.body;
+        const revert = this.g.train.records.revertIn(change.repo, change.prNumber);
+        const prompt =
+          lane === "breaker"
+            ? this.breakerPrompt(set, change, { ...(goal !== undefined ? { goal } : {}), body, ...(reviewed !== undefined ? { reviewedSha: reviewed } : {}), ...(revert !== undefined ? { revert } : {}) })
+            : memberPrompt(set, change, {
+                mode: council.mode,
+                ...(goal !== undefined ? { goal } : {}),
+                body,
+                ...(reviewed !== undefined ? { reviewedSha: reviewed } : {}),
+                earlierMustFixes: ctx?.earlierMustFixes ?? [],
+                repros: ctx?.repros ?? [],
+                ...(revert !== undefined ? { revert } : {}),
+              });
+        const title =
+          lane === "breaker"
+            ? testingTitle(pull?.title, change.prNumber)
+            : council.mode === "single"
+              ? reviewTitle(pull?.title, change.prNumber)
+              : councilTitle(pull?.title, change.prNumber, member.companyName);
+        const res = await this.spawnCouncilTask(change, patchId, lane, title, prompt, member);
+        if (!res.ok) await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
+      } else {
+        const started = await this.spawn(change, patchId, lane as ExtraLane, reviewed, this.g.host.secondOpinion?.(change.projectRef)?.profile);
+        if (!started) await this.hold(change, patchId, lane, this.notStarted(change.changeId, patchId, lane));
+      }
     }
     return true;
   }
 
-  /** The lead resolved the patch's findings: its panel starts afresh with the next reviewer. */
+  /** The lead resolved the patch's findings: its panel/council starts afresh with the next round. */
   reset(changeId: string, patchId: string): void {
+    this.contexts.delete(this.contextKey(changeId, patchId));
     this.db.transaction(() => {
       this.db.query("UPDATE review_tasks SET role = 'resolved' WHERE change_id = ?1 AND patch_id = ?2 AND lane IS NOT NULL").run(changeId, patchId);
       this.db.query("DELETE FROM review_panels WHERE change_id = ?1 AND patch_id = ?2").run(changeId, patchId);
     })();
   }
 
-  /** The earlier rounds' reproductions that blocked: the reviewer of a new head runs each again. */
+  /** The earlier rounds' reproductions that blocked: the next round runs each again. */
   reprosBefore(changeId: string, patchId: string): Merged[] {
     const earlier = this.db
       .query<{ patch_id: string }, [string, string]>("SELECT patch_id FROM review_panels WHERE change_id = ?1 AND patch_id != ?2 ORDER BY rowid DESC LIMIT 1")
       .get(changeId, patchId);
     if (!earlier) return [];
-    return this.merged(changeId, earlier.patch_id).filter((m) => m.counts && m.finding.repro !== undefined);
+    const council = this.stateCouncil(changeId, earlier.patch_id);
+    const list = council ? council.merged : this.merged(changeId, earlier.patch_id);
+    return list.filter((m) => m.counts && m.finding.repro !== undefined);
+  }
+
+  private blockedCompaniesOf(changeId: string, patchId: string): AiCompany[] {
+    const state = this.stateCouncil(changeId, patchId);
+    if (!state) return [];
+    const out: AiCompany[] = [];
+    for (const m of state.merged as CouncilMerged[]) {
+      if (!m.counts) continue;
+      const companies = m.companies ?? [this.metaForTask(m.taskId, councilLaneOf(m.lane)).company];
+      for (const c of companies) if (!out.includes(c)) out.push(c);
+    }
+    return out;
+  }
+
+  private contextKey(changeId: string, patchId: string): string {
+    return `${changeId}\u0000${patchId}`;
   }
 
   /** The reviewer's part that runs `repros` again. */
@@ -573,5 +1511,83 @@ export class Panel {
   }
 }
 
+/**
+ * Fallback council merge pass used when running against `panel_rules.ts` before `mergeCouncil` lands:
+ * 2+ companies agreeing => must fix (`why: "two"`); single-company blocker with `repro` => must fix (`why: "repro"`);
+ * single-company blocker without `repro` => proof step (`why: "checking"`, `needsProof: { kind, excludeCompany }`).
+ * Applies uniformly across single-reviewer and council PRs per `reviews-redesign` section 3.
+ */
+function fallbackMergeCouncil(
+  verdicts: CouncilVerdict[],
+  proofs: ProofAnswer[],
+  opts?: MergeCouncilOptions,
+): CouncilMerged[] {
+  const connected = opts?.connectedCompanies ?? 1;
+  const order: CouncilLane[] = ["claude", "google", "openai", "reviewer", "breaker", "second"];
+  const sorted = [...verdicts]
+    .filter((v) => v.lane !== "check")
+    .sort((a, b) => order.indexOf(a.lane) - order.indexOf(b.lane));
+  const out: CouncilMerged[] = [];
+  for (const v of sorted) {
+    const company: AiCompany = v.company ?? (isCompanyLane(v.lane) ? v.lane : v.model ? companyOf(v.model) : "claude");
+    v.findings.forEach((finding, i) => {
+      const n = i + 1;
+      const blocking = finding.severity === "blocking";
+      const same = blocking
+        ? out.find((m) => m.finding.severity === "blocking" && samePlace(m.finding, finding) && (v.lane === "breaker" || !(m.companies ?? []).includes(company)))
+        : undefined;
+      if (same) {
+        const lane = v.lane as Lane;
+        if (!same.foundBy.includes(lane)) same.foundBy.push(lane);
+        if (!(same.companies ?? []).includes(company)) same.companies = [...(same.companies ?? []), company];
+        if (finding.repro !== undefined && same.finding.repro === undefined) {
+          same.finding = { ...same.finding, repro: finding.repro };
+          same.counts = true;
+          same.why = "repro";
+          delete same.needsProof;
+        } else if ((same.companies ?? []).length >= 2 && !same.counts) {
+          same.counts = true;
+          same.why = "two";
+          delete same.needsProof;
+        }
+        return;
+      }
+      const proof = proofs.find((p) => p.taskId === v.taskId && p.n === n);
+      let judged: Pick<CouncilMerged, "counts" | "why" | "refutedWhy" | "needsProof" | "proof">;
+      if (!blocking) {
+        judged = { counts: false, why: "non_blocking" };
+      } else if (finding.repro !== undefined) {
+        judged = { counts: true, why: "repro" };
+      } else if (v.lane === "breaker") {
+        judged = { counts: false, why: "advisory" };
+      } else if (proof?.outcome === "upheld") {
+        judged = { counts: true, why: "upheld", proof };
+      } else if (proof?.outcome === "refuted") {
+        judged = { counts: false, why: "refuted", proof, ...(proof.why !== undefined ? { refutedWhy: proof.why } : {}) };
+      } else {
+        judged = {
+          counts: false,
+          why: "checking",
+          needsProof: { kind: connected <= 1 ? "breaker" : "check", excludeCompany: company },
+        };
+      }
+      out.push({
+        id: `${v.taskId}#${n}`,
+        taskId: v.taskId,
+        n,
+        lane: v.lane as Lane,
+        finding,
+        foundBy: [v.lane as Lane],
+        companies: [company],
+        ...judged,
+      });
+    });
+  }
+  return out;
+}
+
 const breakingTitle = (prTitle: string | undefined, n: number) => reviewTitle(prTitle, n).replace(/^Checking/, "Breaking");
 const secondTitle = (prTitle: string | undefined, n: number) => reviewTitle(prTitle, n).replace(/^Checking/, "Second opinion on");
+const testingTitle = (prTitle: string | undefined, n: number) => oneLine(reviewTitle(prTitle, n).replace(/^Checking/, "Testing"), 80);
+const councilTitle = (prTitle: string | undefined, n: number, companyName: string) =>
+  oneLine(reviewTitle(prTitle, n).replace(/^Checking/, `Reviewing (${companyName})`), 80);

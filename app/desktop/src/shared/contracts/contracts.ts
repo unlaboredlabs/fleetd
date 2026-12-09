@@ -10172,6 +10172,8 @@ export type SpanExtra = {
   check?: string;
   /** `gap`: how many spans were lost. */
   count?: number;
+  /** `run`: this run's reported API cost in USD (per-run delta, never a cumulative session total), when known. */
+  costUsd?: number;
   decidedBy?: DecidedBy;
   durationApiMs?: number;
   /** `run`: the result line's `duration_ms` and `duration_api_ms`. */
@@ -10182,6 +10184,8 @@ export type SpanExtra = {
   inputTokens?: number;
   /** `wait.request`: the secret's key. */
   key?: string;
+  /** `run`: the model id that ran the turn, when known. */
+  model?: string;
   /** The node's own start stamp, kept when the clock offset was above 100 ms. */
   nodeStartMs?: number;
   outputTokens?: number;
@@ -12230,6 +12234,44 @@ export type WorkspaceUsageKeyFallback = {
   text: string;
 };
 
+/** One model lane's review usage and cost over the period (Usage › Review). */
+export type WorkspaceUsageReviewLane = {
+  /** Agents' working time (thinking, tools, starting up) in milliseconds. */
+  agentMs: number;
+  /** The model's company (`claude`, `google`, `openai`). */
+  company: AiCompany;
+  /** Plain company name (`Claude`, `Google Antigravity`, `OpenAI`). */
+  companyName: string;
+  /** Cost in USD (reported by the runner where available, else estimated from tokens). */
+  costUsd: number;
+  /** True when any run in this lane had no runner-reported cost and used token pricing. */
+  estimated?: boolean;
+  /** Input tokens (uncached + cached) across the lane's runs. */
+  inputTokens: number;
+  /** The model id (e.g. `claude-opus-5-5`, `gemini-4-neon`, `gpt-6.2-sol`). */
+  model: string;
+  /** Plain model name (e.g. `Opus 5.5`, `Gemini 4 Neon`, `GPT-6.2 Sol`). */
+  modelName: string;
+  /** Output tokens across the lane's runs. */
+  outputTokens: number;
+  /** Review runs completed in the period. */
+  runs: number;
+};
+
+/** Settings › Workspace › Usage › Review: review runs and cost per model lane over the period. */
+export type WorkspaceUsageReview = {
+  /** Total working time of review runs over the period, in milliseconds. */
+  agentMs: number;
+  /** Total review cost in USD across all lanes. */
+  costUsd: number;
+  /** True when any lane's cost includes token-based estimates. */
+  estimated?: boolean;
+  /** One row per `(company, model)` lane with runs in the period, highest cost first. */
+  lanes: WorkspaceUsageReviewLane[];
+  /** Total review runs over the period. */
+  runs: number;
+};
+
 /** Settings › Workspace › Usage: for the workspace's owners and admins only. */
 export type WorkspaceUsageOutput = {
   /** Each bot with any count in the period, most agent time first. */
@@ -12247,6 +12289,8 @@ export type WorkspaceUsageOutput = {
   now: WorkspaceUsageNow;
   /** The period of the same length just before, for the whole workspace. */
   previous: WorkspaceUsageCounts;
+  /** Review runs and cost per model lane over the period; absent when no review ran. */
+  review?: WorkspaceUsageReview;
   since: Timestamp;
   /** The whole workspace over the period. */
   total: WorkspaceUsageCounts;

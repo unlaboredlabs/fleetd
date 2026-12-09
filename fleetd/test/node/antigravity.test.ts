@@ -254,3 +254,25 @@ test("every agent-mcp tool's patterns compile in RE2, as Antigravity reads tool 
   expect(repeats("^(a(b{0,9})?){1,20}$")).toBe(180);
 });
 
+test("Antigravity ACP runs emit Spans with model, tokens, tool spans, and permission waits for Usage", async () => {
+  const run = await Run.fresh({ model: "gemini-4-neon", approval: true });
+  expect((await run.turn("r-tokens", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
+  run.session.command({ Send: { run_id: "r-spans", text: "cmd ls", mode: "plain" } });
+  await until(() => of(run.events, "PermissionRequest").length > 0, "permission requested");
+  const req = of(run.events, "PermissionRequest")[0]!.PermissionRequest;
+  run.session.command({ Answer: { request_id: req.request_id, decision: { behavior: "allow" }, by: "human" } });
+  await until(() => run.ended("r-spans") !== undefined, "run ends");
+  const spans = of(run.events, "Spans").flatMap((e) => e.Spans);
+  const tokenRun = spans.find((s) => s.kind === "run" && s.runId === "r-tokens");
+  expect(tokenRun?.extra).toMatchObject({
+    model: "gemini-4-neon",
+    inputTokens: 7,
+    cacheReadTokens: 2,
+    cacheWriteTokens: 0,
+    runOutputTokens: 3,
+  });
+  expect(spans.some((s) => s.kind === "tool.bash" && s.label === "ls" && s.runId === "r-spans")).toBe(true);
+  expect(spans.some((s) => s.kind === "wait.permission" && s.extra?.decidedBy === "human" && s.runId === "r-spans")).toBe(true);
+  await run.end();
+});
+

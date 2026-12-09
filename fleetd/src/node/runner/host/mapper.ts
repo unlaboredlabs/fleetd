@@ -137,6 +137,9 @@ export class StreamMapper {
   #coldSent = new Set<string>();
   /** A run whose message claude starts after its cold compaction: its `started` continues the run. */
   #afterCold: string | undefined;
+  #model: string | undefined;
+  /** Latest cumulative `result.total_cost_usd` seen in this claude process, to compute per-run deltas. */
+  #lastTotalCostUsd: number | undefined;
 
   constructor(
     readonly sessionId: string,
@@ -145,6 +148,8 @@ export class StreamMapper {
     /** Undefined: a send never compacts first (the cache's life is unknown). */
     readonly coldCompact?: ColdCompact,
     lastCall?: ModelCall,
+    /** True when this claude process started with `--resume` (its first `total_cost_usd` includes earlier turns). */
+    readonly resumed = false,
   ) {
     this.#spans = new SpanBuilder(sessionId);
     this.#lastCall = lastCall;
@@ -421,6 +426,7 @@ export class StreamMapper {
           this.#warnedCapabilities = true;
           this.warn(`claude's stream-json lacks ${JSON.stringify(missing)}; interrupts and queued sends may misbehave`);
         }
+        if (system.model) this.#model = system.model;
         events.push({
           Init: {
             version: system.claude_code_version ?? "",
@@ -738,12 +744,13 @@ export class StreamMapper {
     const runId = (named !== undefined && !joined.includes(named) ? named : undefined) ?? this.#activeRun ?? named ?? this.#openRuns[0];
     if (runId === undefined) return;
     remove(joined, runId);
+    const costUsd = this.#runCostUsd(result);
     const usage: RunUsage | undefined = result.usage && {
       inputTokens: result.usage.input_tokens,
       outputTokens: result.usage.output_tokens,
       cacheReadInputTokens: result.usage.cache_read_input_tokens,
       cacheCreationInputTokens: result.usage.cache_creation_input_tokens,
-      ...(result.total_cost_usd !== undefined ? { costUsd: result.total_cost_usd } : {}),
+      ...(costUsd !== undefined ? { costUsd } : {}),
     };
     const aborted = !!result.terminal_reason?.startsWith("aborted");
     const cut = aborted || (this.#interrupt !== undefined && result.subtype === "error_during_execution");
@@ -780,6 +787,28 @@ export class StreamMapper {
     for (const run of joined) this.#endRun(run, outcome, undefined, [undefined, undefined], now, events);
   }
 
+  /**
+   * This run's USD cost (never a cumulative session total): prefers Claude's per-turn `model_usage_since_last_result`
+   * when present, else subtracts the previous cumulative `total_cost_usd`. On the very first result of a `--resume`
+   * process without per-turn breakdown, records the cumulative baseline and omits `costUsd` so earlier turns are never
+   * counted twice.
+   */
+  #runCostUsd(result: ResultLine): number | undefined {
+    const total = typeof result.total_cost_usd === "number" && Number.isFinite(result.total_cost_usd) && result.total_cost_usd >= 0 ? result.total_cost_usd : undefined;
+    if (result.run_cost_usd !== undefined && Number.isFinite(result.run_cost_usd) && result.run_cost_usd >= 0) {
+      if (total !== undefined) this.#lastTotalCostUsd = Math.max(this.#lastTotalCostUsd ?? 0, total);
+      return result.run_cost_usd;
+    }
+    if (total === undefined) return undefined;
+    if (this.resumed && this.#lastTotalCostUsd === undefined) {
+      this.#lastTotalCostUsd = total;
+      return undefined;
+    }
+    const prev = this.#lastTotalCostUsd ?? 0;
+    this.#lastTotalCostUsd = Math.max(prev, total);
+    return Math.max(0, total - prev);
+  }
+
   #endRun(runId: string, outcome: RunOutcome, usage: RunUsage | undefined, durations: [number | undefined, number | undefined], now: Now, events: RunnerEvent[]): void {
     // A tool call the run never finished (killed mid-tool) must not stay "running" forever.
     const cut = [...this.#tools].filter(([, t]) => t.runId === undefined || t.runId === runId).map(([id]) => id).sort();
@@ -801,7 +830,7 @@ export class StreamMapper {
       events.push({ Item: item });
     }
     const spanStatus: SpanStatus = outcome === "Interrupted" || "Superseded" in (outcome as object) ? "cancelled" : "Completed" in (outcome as object) ? "ok" : "failed";
-    const spans = this.#spans.runEnded(runId, spanStatus, durations, now.ms, usage);
+    const spans = this.#spans.runEnded(runId, spanStatus, durations, now.ms, usage, this.#model);
     if (spans.length) events.push({ Spans: spans });
     remove(this.#openRuns, runId);
     remove(this.#steersWaiting, runId);
