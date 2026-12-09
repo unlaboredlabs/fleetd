@@ -119,7 +119,7 @@ export function AgentWork({ id }: { id: string }) {
           <Text size="xs" tone={STATE_TONE[agentState(row.status)]} strong={row.status === "waiting"}>
             {STATE_WORD[row.status]}
           </Text>
-          <ProfilePill role={row.role} profile={row.profile} />
+          <ProfilePill role={row.role} profile={row.profile} modelName={row.modelName} />
           <span className={s.order}>
             {order === undefined ? null : (
               <Truncate size="xs" tone="quiet">
