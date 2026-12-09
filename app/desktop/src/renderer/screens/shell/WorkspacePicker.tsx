@@ -127,7 +127,7 @@ export function Picker({ ask, list, now }: { ask: PickAsk; list: ReadonlyArray<W
               navigate({ id: "settings", tab: "hubs" });
             }}
           >
-            {"Settings › Workspaces & devices"}
+            {"Settings › Account"}
           </Button>
           .
         </Text>

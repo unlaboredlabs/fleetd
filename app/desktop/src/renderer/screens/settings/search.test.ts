@@ -15,7 +15,7 @@ describe("settings search", () => {
     const marked = new Set<string>();
     for (const file of files(screens)) {
       const text = readFileSync(file, "utf8");
-      for (const re of [/reveal="([^"]+)"/gu, /reveal=\{[^}]*?"([^"]+)"/gu, /useReveal<[^>]*>\("([^"]+)"\)/gu]) {
+      for (const re of [/reveal="([^"]+)"/gu, /reveal=\{[^}]*?"([^"]+)"/gu, /useReveal<[^>]*>\("([^"]+)"[,)]/gu]) {
         for (const m of text.matchAll(re)) if (m[1] !== undefined) marked.add(m[1]);
       }
     }

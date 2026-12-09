@@ -72,7 +72,7 @@ work; the rest of the workspace carries on.
 - **All of them**: Billing lists every limit set, and opens where each is set.
 
 Members don't see others' limits. A member with a limit sees theirs, and this month's spend against it, in Settings ›
-You › **Workspaces & devices**.
+You › **Account**.
 
 ## When computers stop {#stops}
 

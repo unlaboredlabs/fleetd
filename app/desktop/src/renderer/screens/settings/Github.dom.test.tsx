@@ -122,7 +122,7 @@ const click = async (el: HTMLElement) => {
   await settle();
 };
 
-describe("Settings › Accounts › GitHub", () => {
+describe("Settings › Account › GitHub", () => {
 
   it("offers Connect again on a lapsed connection, and Disconnect revokes", async () => {
     me = { ...sam, lapsed: true };

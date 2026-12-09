@@ -164,7 +164,7 @@ export function modelSignedOutLine(words: { account: (a: ClaudeAccount) => strin
  * the node's words, else that it stopped working, and where a person connects their own instead. */
 export function machineSignedOutLine(title: string, why?: string): string {
   const said = why?.trim() ? why.trim().replace(/([^.!?])$/, "$1.") : `${title}'s sign-in on this bot's machine stopped working.`;
-  const fix = said.includes("Settings") ? "" : ` Connect yours in Settings › Accounts › ${title}.`;
+  const fix = said.includes("Settings") ? "" : ` Connect yours in Settings › AI › ${title}.`;
   return `${said}${fix} The lead carries on by itself once that's done.`;
 }
 

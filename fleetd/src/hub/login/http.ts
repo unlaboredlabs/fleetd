@@ -257,7 +257,7 @@ export const logout: Route = (req, { hub }) => {
     hub.auth.keys.revoke(caller.keyId);
   } catch (error) {
     console.error("logout:", error);
-    return failure(500, "internal", "The workspace could not revoke the key.", "Sign it out in the app (Settings › Workspaces & devices) instead.");
+    return failure(500, "internal", "The workspace could not revoke the key.", "Sign it out in the app (Settings › Account) instead.");
   }
   if (caller.person !== undefined) {
     announce(hub, { ...change("device_revoked", caller.person, caller.person), keyId: caller.keyId }, `${caller.name} of ${caller.person.name} signed out`);

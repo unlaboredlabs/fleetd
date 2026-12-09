@@ -408,7 +408,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
       }
     >
       {noToken ? (
-        <Text size="sm">Importing reads your 1Password with your service account token, which isn&apos;t saved yet. Add it under Settings › Accounts › 1Password, then come back.</Text>
+        <Text size="sm">Importing reads your 1Password with your service account token, which isn&apos;t saved yet. Add it under Settings › Account › 1Password, then come back.</Text>
       ) : (
         <div className={v.form}>
           <form

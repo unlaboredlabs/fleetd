@@ -10,7 +10,7 @@ from their card. Secrets, people and most workspace settings stay in the desktop
 
 ## Pair it {#pair}
 
-1. In the desktop app, open **Settings › Workspaces & devices** and click **Pair a phone**. Or run `fleetd pair` on the workspace.
+1. In the desktop app, open **Settings › Account** and click **Pair a phone**. Or run `fleetd pair` on the workspace.
    Either shows a QR code.
 2. In the phone app, tap **Scan QR Code** and point the camera at it.
 

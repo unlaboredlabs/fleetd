@@ -104,7 +104,7 @@ it("opens the workspace's name and color as its own page in the list's place, an
   expect(page.querySelector("[role='radiogroup'][aria-label='Color']")).not.toBeNull();
   expect(row().closest("[hidden]")).not.toBeNull();
   act(() => {
-    must(document.querySelector<HTMLButtonElement>("button[aria-label='Back to Workspaces & devices']"), "back").click();
+    must(document.querySelector<HTMLButtonElement>("button[aria-label='Back to Account']"), "back").click();
   });
   expect(document.querySelector("[data-screen='settings.hubs.name']")).toBeNull();
   expect(row().closest("[hidden]")).toBeNull();

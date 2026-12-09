@@ -53,10 +53,10 @@ const pages: Command[] = [
   },
   {
     id: "go:settings.accounts",
-    title: "Accounts",
-    detail: "The Claude account and GitHub your work runs on",
+    title: "Account",
+    detail: "Your name, fleetd account, GitHub, 1Password, workspaces and devices",
     group: "settings",
-    keywords: ["claude", "github", "account", "subscription", "connections"],
+    keywords: ["github", "1password", "account", "accounts", "profile", "name", "connections", "workspaces", "devices"],
     run: () => go(tabHref("accounts")),
   },
   {
@@ -70,14 +70,14 @@ const pages: Command[] = [
   {
     id: "go:settings.devices",
     title: "Your devices",
-    detail: "Workspaces & devices: the devices signed in as you, and Pair a phone",
+    detail: "Account: the devices signed in as you, and Pair a phone",
     group: "settings",
     keywords: ["phone", "pair", "qr", "mobile", "devices"],
     run: () => go(tabHref("devices")),
   },
   {
     id: "go:settings.hubs",
-    title: "Workspaces & devices",
+    title: "Workspaces",
     detail: onWeb() ? "Your fleetd account's workspaces, and your devices" : "The workspaces this app is paired with, and your devices",
     group: "settings",
     keywords: ["hub", "hubs", "pair", "add a workspace", "connections"],

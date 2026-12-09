@@ -5,10 +5,9 @@
 // New screen at the label's end, and the ones that ended under a fold. Then, folded, what is elsewhere: Also on this
 // repo (the live work on its repo and base that isn't the project's, read-only) and Other projects (their agents,
 // under their names). The rows come from the data layer (agents_list, browser_sessions and work_list, refetched on
-// events, merged with the live feed) and the orders' titles from the board, so nothing here polls. In compact mode
-// (Settings › General) the tab is only the swarm (Swarm.tsx): the project's agents and its live screens as marks.
+// events, merged with the live feed) and the orders' titles from the board, so nothing here polls.
 import { LayoutGrid } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { memo, useEffect, useMemo, useRef, type ComponentProps } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { useData, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
@@ -27,9 +26,7 @@ import { panelRoute, toHash, type ProjectKey } from "../shell/routes";
 import { AgentWork } from "./AgentWork";
 import { isOrderId, OrderView } from "./OrderView";
 import { agentDetail, alsoOnRepo, nextExpiry, otherProjects, projectGroups, type ElsewhereRow, type GroupLine, type OrderTitle } from "./model";
-import { useCompact } from "./compact";
 import { AgentMenu, StateDot, useModelWord } from "./parts";
-import { screenKey, SwarmField } from "./Swarm";
 import s from "./agents.module.css";
 
 const ALL = {} as const;
@@ -133,9 +130,6 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
   const [othersOpen, toggleOthers] = useFold(`agents:${project}:projects`);
   const [recentOpen, toggleRecent] = useFold(`agents:${project}:recent`);
   const toggles = { repo: toggleRepo, projects: toggleOthers, recent: toggleRecent };
-  // Compact mode (Settings › General): the tab is one swarm of marks, the project's agents and its live screens.
-  const compact = useCompact();
-  const [stop, setStop] = useState<string>();
   const opened = { repo: repoOpen, projects: othersOpen, recent: recentOpen };
 
   const items = useMemo((): readonly Item[] | undefined => {
@@ -155,14 +149,6 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
     // Nothing of its own at work, with something under it: one quiet line where its agents would be.
     return agents.length === 0 && out.length > 0 ? [{ note: "No agents are working." }, ...out] : out;
   }, [agents, screensOn, groups, waits, recentOpen, repo, repoOpen, others, othersOpen]);
-  // Compact: the project's agents, then its live screens (those asking you first), and nothing else of the list's.
-  const swarm = useMemo(() => {
-    const live = screensOn ? groups.filter((g) => g.group !== "recent").flatMap((g) => g.sessions) : [];
-    return { agents: (agents ?? []).filter((a): a is LiveAgent => !isLine(a)), screens: live };
-  }, [agents, screensOn, groups]);
-  // The field's one Tab stop: the mark last focused while it is still there, else the first.
-  const marks = useMemo(() => [...swarm.agents.map((a) => a.id), ...swarm.screens.map(screenKey)], [swarm]);
-  const tabStop = stop !== undefined && marks.includes(stop) ? stop : marks[0];
   // Folding is a new view, not rows leaving: its rows go at once, with no fade.
   const shown = useLeavers(items, keyOf, `${project}:${String(repoOpen)}:${String(othersOpen)}:${String(recentOpen)}`);
   // Rows that join the list later enter once; those it opened with, or scrolled to, don't.
@@ -179,7 +165,7 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
   }, [there]);
 
   return (
-    <div className={s.pane} data-screen={at === "screens" ? "sessions" : "agents"} data-swarm-root="">
+    <div className={s.pane} data-screen={at === "screens" ? "sessions" : "agents"}>
       {notLive ? (
         <span className={s.liveness} role="status">
           <Dot color="var(--warning)" />
@@ -202,14 +188,6 @@ function AgentList({ project: ref, at }: { project: ProjectKey; at: "screens" | 
       ) : items === undefined ? (
         // A failed read says so above; the skeleton then waits for Retry, it doesn't claim to be loading.
         <Skeleton busy={!query.isError} />
-      ) : compact ? (
-        marks.length === 0 ? (
-          <PanelEmpty title="No agents are working" line="The agents the lead starts show here as they work." />
-        ) : (
-          <div className={s.list}>
-            <SwarmField agents={swarm.agents} screens={swarm.screens} stop={tabStop} onStop={setStop} />
-          </div>
-        )
       ) : items.length === 0 ? (
         <PanelEmpty title="No agents are working" line="The agents the lead starts show here as they work." />
       ) : (

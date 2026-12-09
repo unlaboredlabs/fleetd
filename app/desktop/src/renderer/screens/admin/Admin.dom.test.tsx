@@ -190,7 +190,7 @@ it("shows Settings' Hub group to an owner or admin, and to nobody else; the main
     await render(info, "settings");
     expect(hubGroup() !== null, JSON.stringify(info)).toBe(shown);
     // You and Projects are everyone's.
-    expect(host.querySelector("nav[aria-label='Settings']")?.textContent).toContain("Accounts");
+    expect(host.querySelector("nav[aria-label='Settings']")?.textContent).toContain("Account");
     act(() => root.unmount());
     root = createRoot(host);
     await render(info, "sidebar");

@@ -54,7 +54,7 @@ Claude's page shows. Your subscription runs only the work you start, never a tea
   presses **Install it on repositories** and picks the repositories fleetd works on.
 - **A workspace you run yourself:** create the workspace's own GitHub App in the same place. See [GitHub](/docs/github).
 
-Then each person connects their own account in **Settings › Accounts › GitHub**, so agents open pull requests as them.
+Then each person connects their own account in **Settings › Account › GitHub**, so agents open pull requests as them.
 
 ### What can the GitHub App do? {#github-app}
 
@@ -97,7 +97,7 @@ workspace you run yourself, you send them the link. See [People](/docs/people#in
 
 ### How do I delete my account? {#delete-account}
 
-On fleetd cloud: **Settings › You › Workspaces & devices › fleetd account › Delete account**. It deletes the
+On fleetd cloud: **Settings › You › Account › fleetd account › Delete account**. It deletes the
 workspaces you own, with their bots, chats and vault. Cancel a paid plan first. See the
 [Privacy Policy](https://fleetd.sh/privacy#retention) for what's kept.
 

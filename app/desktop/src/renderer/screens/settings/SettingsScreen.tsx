@@ -1,13 +1,15 @@
 // Settings (⌘, or the app menu), one window in three groups (D211), its sidebar one flat list of pages. You: General
-// (appearance, time in the app, notifications, version), Accounts (the GitHub and 1Password your work uses), AI (what
-// agents think with: your plan, the workspace's keys), Vault (the team's logins, cards and addresses, which every project's agents use), Your memory (and Import memory) and Hubs &
-// devices (this app's hubs, and the devices signed in as you with Pair a phone). Bots: the list of bots, each opening
+// (appearance, time in the app, notifications, the app's version), Account (your name, your fleetd account, the GitHub
+// and 1Password your work uses, the workspaces this app is on and the devices signed in as you, with Pair a phone), AI
+// (what agents think with: your plan, the workspace's keys), Memory (and Import memory) and Vault (the team's logins,
+// cards and addresses, which every bot's agents use). Bots: the list of bots, each opening
 // its Bot, Instructions & memory and Automations pages under tabs (Frames.tsx), its vault from its Environment
 // variables, and its built-in prompts from the foot of its Instructions. Hub, for the hub's owners and admins only
 // (admin/HubPages.tsx): what reaches every teammate's work. The route picks the page (#/settings/<tab>,
 // #/settings/hub/<page>), and a tab that was a page once opens the page that holds it now, at its part (route.ts,
 // which also has the links into one prompt). It shows in the sheet over the app (SettingsSheet.tsx), beside its index.
 import { useEffect } from "react";
+import { YOU_PAGES } from "../../../shared/settingsPages";
 import { Automations } from "../automations";
 import { HubPage } from "../admin/HubPages";
 import { AiPage } from "./Ai";
@@ -17,6 +19,7 @@ import { GithubSettings } from "./Github";
 import { HubsSettings } from "./Hubs";
 import { CloudAccountSettings } from "./CloudAccount";
 import { ImportMemory } from "./ImportMemory";
+import { YourName } from "./Name";
 import { DetailHost } from "./ListDetail";
 import { Instructions } from "./Instructions";
 import { YourMemory } from "./Memory";
@@ -53,15 +56,13 @@ export function SettingsScreen() {
       ) : tab === "general" ? (
         <General />
       ) : tab === "accounts" ? (
-        <YourAccounts />
+        <Account />
       ) : tab === "ai" ? (
         <AiPage />
       ) : tab === "vault" ? (
         <TeamVault />
       ) : tab === "your-memory" ? (
         <YourMemoryPage />
-      ) : tab === "hubs" ? (
-        <HubsAndDevices />
       ) : tab === "projects" ? (
         <ProjectSettings key={project} route={r} />
       ) : tab === "instructions" ? (
@@ -92,16 +93,30 @@ export function SettingsScreen() {
   );
 }
 
-/** The accounts your own work uses: your GitHub and your 1Password. Your AI plans are on AI. Nobody else's work uses them. */
-function YourAccounts() {
+/**
+ * You, as fleetd knows you: your name, your fleetd account, the GitHub and 1Password your own work uses (your AI plans
+ * are on AI), the workspaces this app is on and the devices signed in as you. Workspaces & devices and Your devices
+ * were pages of their own: a link to either lands on its part.
+ */
+function Account() {
   return (
     <div className={s.scroll} data-screen="settings.accounts">
       <div className={s.column}>
-        <PageHead title="Accounts" />
+        <PageHead title={YOU_PAGES.accounts} />
         <SettingsSection>
+          <YourName />
+        </SettingsSection>
+        <CloudAccountSettings />
+        <SettingsSection title="Connected">
           <GithubSettings />
           <OnePasswordSettings />
         </SettingsSection>
+        <Part reveal="hubs" screen="settings.hubs">
+          <HubsSettings />
+        </Part>
+        <Part reveal="devices" screen="settings.devices">
+          <DevicesSettings />
+        </Part>
       </div>
     </div>
   );
@@ -115,25 +130,6 @@ function YourMemoryPage() {
         <PageHead title="Memory" />
         <YourMemory />
         <ImportMemory />
-      </div>
-    </div>
-  );
-}
-
-/**
- * The hubs this app is paired with, and the devices signed in as you on them (and Pair a phone). Your devices was a page
- * of its own: a link to it lands on its part.
- */
-function HubsAndDevices() {
-  return (
-    <div className={s.scroll} data-screen="settings.hubs">
-      <div className={s.column}>
-        <PageHead title="Workspaces & devices" />
-        <CloudAccountSettings />
-        <HubsSettings />
-        <Part reveal="devices" screen="settings.devices">
-          <DevicesSettings />
-        </Part>
       </div>
     </div>
   );
