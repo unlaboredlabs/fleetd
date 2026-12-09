@@ -1,72 +1,62 @@
-// A text between two bots' leads (project_message), shown the same way whether sent or received: a compact hairline
-// row with both bots' avatars and direction ("Engineering → Project Orvo"), a quiet two-line preview and its time,
-// clearly apart from speech bubbles addressed to you. Tapping expands it in place to the full formatted message.
+// A text between two bots' leads (project_message), shown the same quiet way whether sent or received: the centred
+// quiet label ("Message to [avatar] Shop" or "Message from [avatar] Shop") paired tightly with a muted two-line
+// preview beneath it as one borderless unit, clearly apart from speech bubbles addressed to you. Tapping expands it
+// in place to the full formatted message in a quiet block.
 import * as Clipboard from "expo-clipboard";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import Animated, { FadeIn, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import Animated, { FadeIn } from "react-native-reanimated";
 import { bubble as metrics } from "../bubble";
-import { bubbleTime, fullTime, relayEndpoints, relayPreview } from "../chatView";
+import { bubbleTime, fullTime, relayPreview, senderOf } from "../chatView";
 import { botNamed, type ChatItem } from "../desktop";
 import { useHub } from "../hubContext";
 import { spokenText } from "../spoken";
-import type { Key } from "../store";
 import { space, type, useTheme } from "../theme";
-import { useNow } from "./time";
 import { Avatar, type Pictured } from "../ui/Avatar";
 import { haptics } from "../ui/haptics";
 import { HoldMenu } from "../ui/HoldMenu";
-import { Icon } from "../ui/Icon";
 import { Markdown } from "../ui/Markdown";
 import type { MenuItem } from "../ui/Menu";
-import { dur, ease, PRESSED_OPACITY, quick, useReduceMotion } from "../ui/motion";
+import { dur, ease, PRESSED_OPACITY, useReduceMotion } from "../ui/motion";
 import { LinkedReports } from "./artifacts/ArtifactCard";
+import { useNow } from "./time";
 
-/** The bot avatar beside each name in the route header (matches desktop's 16 px). */
+/** The bot avatar beside the name in the label: matches SenderLine's 16 pt. */
 export const RELAY_AVATAR = 16;
 
-/** Small corners, clearly distinct from speech bubbles' 18 pt radius. */
+/** Small corners for the opened quiet block, clearly distinct from speech bubbles' 18 pt radius. */
 const RELAY_RADIUS = 10;
 
 /** Expanded state that survives inverted-list recycling while the app runs. */
 const opened = new Set<string>();
 
-/** Two bots and the direction between them: `[avatar] From → [avatar] To`. Shared with bot mentions. */
-export function BotRoute({
-  from,
-  to,
-  fromBot,
-  toBot,
+/** The quiet centred label: "Message to [avatar] Name" or "Message from [avatar] Name". Shared with bot mentions. */
+export function BotRelayLabel({
+  way,
+  name,
+  bot,
 }: {
-  from: string;
-  to: string;
-  fromBot?: Pictured | undefined;
-  toBot?: Pictured | undefined;
+  way: "from" | "to";
+  name: string;
+  bot?: Pictured | undefined;
 }) {
   const t = useTheme();
+  const words = way === "to" ? "Message to" : "Message from";
   return (
-    <View style={styles.route}>
-      <View style={styles.end}>
-        <Avatar name={from} size={RELAY_AVATAR} picture={fromBot} />
-        <Text style={[type.footnote, styles.name, { color: t.label }]} numberOfLines={1} maxFontSizeMultiplier={1.4}>
-          {from}
-        </Text>
-      </View>
-      <Icon name="arrowRight" size={12} color={t.secondary} />
-      <View style={styles.end}>
-        <Avatar name={to} size={RELAY_AVATAR} picture={toBot} />
-        <Text style={[type.footnote, styles.name, { color: t.label }]} numberOfLines={1} maxFontSizeMultiplier={1.4}>
-          {to}
-        </Text>
-      </View>
+    <View style={styles.label}>
+      <Text style={[type.caption, { color: t.quiet }]} maxFontSizeMultiplier={1.4}>
+        {words}
+      </Text>
+      <Avatar name={name} size={RELAY_AVATAR} picture={bot} />
+      <Text style={[type.caption, styles.name, { color: t.secondary }]} numberOfLines={1} maxFontSizeMultiplier={1.4}>
+        {name}
+      </Text>
     </View>
   );
 }
 
 export function BotRelayRow({
   item,
-  chatKey,
-  title,
   afterRelay,
   more,
   onSelectText,
@@ -74,9 +64,7 @@ export function BotRelayRow({
   media,
 }: {
   item: ChatItem;
-  chatKey: Key;
-  title: string;
-  /** True when the message right before this one was also a bot-to-bot relay, so consecutive relays stack tightly. */
+  /** True when the message right before this one was also a bot-to-bot relay, so consecutive relays stack cleanly. */
   afterRelay: boolean;
   /** Pin or Unpin menu actions. */
   more?: readonly MenuItem[] | undefined;
@@ -89,20 +77,11 @@ export function BotRelayRow({
   const now = useNow();
   const reduce = useReduceMotion();
   const { state } = useHub();
-  const current = state.projects?.[chatKey];
   const bots = state.projects === undefined ? [] : Object.values(state.projects);
-  const { from, to, sent } = relayEndpoints(item, current?.title ?? title);
-  const lookup = (name: string) => bots.find((p) => p.title === name) ?? botNamed(name, bots);
-  const fromBot = sent && current !== undefined && current.title === from ? current : lookup(from);
-  const toBot = !sent && current !== undefined ? current : lookup(to);
+  const sender = senderOf(item) ?? { way: "from" as const, name: "another bot" };
+  const bot = bots.find((p) => p.title === sender.name) ?? botNamed(sender.name, bots);
 
   const [open, setOpen] = useState(() => opened.has(item.id));
-  const spin = useSharedValue(open ? 180 : 0);
-  useEffect(() => {
-    spin.value = reduce ? (open ? 180 : 0) : withTiming(open ? 180 : 0, quick);
-  }, [open, reduce, spin]);
-  const chevronStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${String(spin.value)}deg` }] }));
-
   const toggle = () => {
     haptics.tap();
     if (open) opened.delete(item.id);
@@ -113,7 +92,8 @@ export function BotRelayRow({
   const preview = relayPreview(item.text);
   const time = bubbleTime(item.at, now);
   const when = fullTime(item.at, now);
-  const openFill = t.dark ? "rgba(255,255,255,0.03)" : "rgba(15,23,32,0.02)";
+  const heading = `${sender.way === "to" ? "Message to" : "Message from"} ${sender.name}`;
+  const previewInk = t.dark ? t.quiet : t.secondary;
 
   const menu: MenuItem[] = [
     ...(item.text.trim() === ""
@@ -132,46 +112,25 @@ export function BotRelayRow({
     ...(more ?? []),
   ];
 
-  const header = (
-    <View style={styles.head}>
-      <BotRoute from={from} to={to} fromBot={fromBot} toBot={toBot} />
-      <View style={styles.meta}>
-        <Text style={[type.caption, styles.time, { color: t.tertiary }]} maxFontSizeMultiplier={1.4}>
-          {time}
-        </Text>
-        <Animated.View style={chevronStyle}>
-          <Icon name="chevronDown" size={12} color={t.tertiary} />
-        </Animated.View>
-      </View>
-    </View>
-  );
-
-  const card = (
-    <View
-      style={[
-        styles.card,
-        {
-          borderColor: t.separator,
-          backgroundColor: open ? openFill : "transparent",
-        },
-      ]}
-    >
+  const content = (
+    <View style={styles.unit}>
       {open ? (
         <Pressable
           onPress={toggle}
+          hitSlop={8}
           accessibilityRole="button"
-          accessibilityLabel={`${from} to ${to}, ${time}`}
+          accessibilityLabel={heading}
           accessibilityHint="Folds the message"
           accessibilityState={{ expanded: true }}
-          style={({ pressed }) => [styles.top, pressed && { opacity: PRESSED_OPACITY }]}
+          style={({ pressed }) => [styles.labelButton, pressed && { opacity: PRESSED_OPACITY }]}
         >
-          {header}
+          <BotRelayLabel way={sender.way} name={sender.name} bot={bot} />
         </Pressable>
       ) : (
-        <View style={styles.top}>
-          {header}
+        <View style={styles.folded}>
+          <BotRelayLabel way={sender.way} name={sender.name} bot={bot} />
           {preview === "" ? null : (
-            <Text style={[type.footnote, styles.preview, { color: t.secondary }]} numberOfLines={2}>
+            <Text style={[type.footnote, styles.preview, { color: previewInk }]} numberOfLines={2}>
               {preview}
             </Text>
           )}
@@ -180,7 +139,7 @@ export function BotRelayRow({
       {open ? (
         <Animated.View
           entering={FadeIn.duration(reduce ? 0 : dur.quick).easing(ease.snap)}
-          style={[styles.body, { borderTopColor: t.separator }]}
+          style={[styles.body, { backgroundColor: t.fillQuiet }]}
         >
           {item.text.trim() === "" ? null : <Markdown text={item.text} ink={t.label} ground={t.bg} />}
           <LinkedReports text={item.text} onOpen={onOpenArtifact} />
@@ -200,11 +159,11 @@ export function BotRelayRow({
         align="left"
         onPress={open ? undefined : toggle}
         accessibilityRole={open ? undefined : "button"}
-        accessibilityLabel={`${from} to ${to}, ${spokenText(item.text)}, ${time}`}
+        accessibilityLabel={`${heading}, ${spokenText(item.text)}, ${time}`}
         accessibilityHint={open ? undefined : "Shows the whole message"}
         accessibilityState={open ? undefined : { expanded: false }}
       >
-        {card}
+        {content}
       </HoldMenu>
     </View>
   );
@@ -212,58 +171,43 @@ export function BotRelayRow({
 
 const styles = StyleSheet.create({
   rowGap: { marginTop: metrics.burstGap },
-  afterRelay: { marginTop: space.sm },
-  card: {
-    borderWidth: 1,
-    borderRadius: RELAY_RADIUS,
-    borderCurve: "continuous",
-    overflow: "hidden",
-  },
-  top: {
-    paddingHorizontal: space.md,
-    paddingVertical: 10,
-    gap: 6,
-  },
-  head: {
-    flexDirection: "row",
+  afterRelay: { marginTop: space.md },
+  unit: {
     alignItems: "center",
-    justifyContent: "space-between",
-    gap: space.sm,
+    paddingHorizontal: space.sm,
   },
-  route: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    minWidth: 0,
-  },
-  end: {
-    flexDirection: "row",
+  folded: {
     alignItems: "center",
     gap: 5,
-    flexShrink: 1,
-    minWidth: 0,
+    paddingVertical: 4,
+    paddingHorizontal: space.sm,
+    maxWidth: "100%",
+  },
+  labelButton: {
+    paddingVertical: 4,
+    paddingHorizontal: space.sm,
+  },
+  label: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.xs,
+    maxWidth: "100%",
   },
   name: {
-    fontWeight: "500",
     flexShrink: 1,
   },
-  meta: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-  time: {
-    fontVariant: ["tabular-nums"],
-  },
   preview: {
+    textAlign: "center",
     lineHeight: 18,
   },
   body: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: space.md,
-    paddingTop: 10,
-    paddingBottom: space.md,
+    alignSelf: "stretch",
+    marginTop: 6,
+    borderRadius: RELAY_RADIUS,
+    borderCurve: "continuous",
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     gap: space.sm,
   },
 });

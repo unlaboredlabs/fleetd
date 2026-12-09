@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChatItem, type ChatMessage } from "./desktop";
-import { answersOf, bubbles, isBotRelay, previewOf, relayEndpoints, relayPreview, replyOf, replyText, senderOf, threadRows, timeLine } from "./chatView";
+import { answersOf, bubbles, isBotRelay, previewOf, relayPreview, replyOf, replyText, senderOf, threadRows, timeLine } from "./chatView";
 
 const message = (text: string, parts?: ChatMessage["parts"]): ChatMessage => ({
   messageId: "m1",
@@ -119,19 +119,6 @@ describe("bot relays", () => {
     expect(isBotRelay(said("c", at, "agent", { by: "Email" }))).toBe(false);
     expect(isBotRelay(said("d", at, "lead"))).toBe(false);
     expect(isBotRelay(said("e", at, "human"))).toBe(false);
-  });
-
-  it("resolves from → to identically for both sent and received copies", () => {
-    expect(relayEndpoints(said("a", at, "agent", { by: "inventory", lead: { handle } }), "storefront")).toEqual({
-      from: "inventory",
-      to: "storefront",
-      sent: false,
-    });
-    expect(relayEndpoints(said("b", at, "agent", { by: "inventory", lead: { handle, to: "storefront" } }), "inventory")).toEqual({
-      from: "inventory",
-      to: "storefront",
-      sent: true,
-    });
   });
 
   it("strips markdown into a clean folded preview and marks consecutive relays as afterRelay", () => {

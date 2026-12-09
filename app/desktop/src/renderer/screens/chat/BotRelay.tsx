@@ -1,24 +1,23 @@
-// A text between two bots' leads (project_message), shown the same way whether sent or received: a compact hairline
-// row with both bots' avatars and direction ("Engineering → Project Orvo"), a quiet two-line preview and its time,
-// clearly apart from speech bubbles addressed to you. Pressing expands it in place to the full formatted message.
-import { ArrowRight, ChevronDown, Pin, PinOff } from "lucide-react";
+// A text between two bots' leads (project_message), shown the same quiet way whether sent or received: the centred
+// quiet label ("Message to [avatar] Shop" or "Message from [avatar] Shop") paired tightly with a muted two-line
+// preview beneath it as one borderless unit, clearly apart from speech bubbles addressed to you. Pressing expands it
+// in place to the full formatted message in a quiet block.
+import { Pin, PinOff } from "lucide-react";
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ProjectSummary } from "../../../shared/contracts";
 import type { ChatItem } from "../../src/data/chat";
-import type { ChatMessage } from "../../src/data/chat-contract";
 import { useDataIf } from "../../src/data/react";
-import { projectKey } from "../../src/data/store";
 import { Avatar, ContextMenu, ContextMenuCopy, ContextMenuItem, ContextMenuSeparator, cx } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { useBubbleActions } from "./actions";
-import { shortClock } from "./format";
+import { fromOf } from "./FromLabel";
 import type { Row } from "./model";
 import { plainText } from "./plain";
 import { markOf, useShown } from "./shown";
 import type { ProjectRef } from "./slots";
 import s from "./view.module.css";
 
-/** The bot avatar beside each name in the route header. */
+/** The bot avatar beside the name in the label: matches FromLabel's 16 px. */
 export const RELAY_AVATAR = 16;
 
 const opened = new Set<string>();
@@ -27,23 +26,7 @@ const opened = new Set<string>();
 export const isBotRelay = (item: Pick<ChatItem, "author" | "message">, history = false): boolean =>
   !history && item.author === "agent" && item.message?.lead !== undefined;
 
-export interface RelayEndpoints {
-  readonly from: string;
-  readonly to: string;
-  /** True when this chat's own lead sent the message (`lead.to` is set). */
-  readonly sent: boolean;
-}
-
-/** Both ends of a bot-to-bot text: always `from → to`, in both the sender's and the receiver's chat. */
-export const relayEndpoints = (m: ChatMessage | undefined, currentTitle?: string): RelayEndpoints => {
-  const to = m?.lead?.to;
-  if (to !== undefined) {
-    return { from: m?.by ?? currentTitle ?? "This bot", to, sent: true };
-  }
-  return { from: m?.by ?? "Another bot", to: currentTitle ?? "This bot", sent: false };
-};
-
-/** Plain one-paragraph preview for the folded row: markdown marks and bullet prefixes out, blank lines collapsed. */
+/** Plain one-paragraph preview for the folded unit: markdown marks and bullet prefixes out, blank lines collapsed. */
 export const relayPreview = (text: string): string =>
   plainText(text)
     .split("\n")
@@ -51,28 +34,22 @@ export const relayPreview = (text: string): string =>
     .filter((line) => line !== "")
     .join(" ");
 
-/** Two bots and the direction between them: `[avatar] From → [avatar] To`. Shared with bot mentions. */
-export function BotRoute({
-  from,
+/** The quiet centred label: "Message to [avatar] Name" or "Message from [avatar] Name". Shared with bot mentions. */
+export function BotRelayLabel({
   to,
-  fromBot,
-  toBot,
+  name,
+  bot,
 }: {
-  from: string;
-  to: string;
-  fromBot?: ProjectSummary | undefined;
-  toBot?: ProjectSummary | undefined;
+  to: boolean;
+  name: string;
+  bot?: ProjectSummary | undefined;
 }) {
   return (
-    <span className={s.relayRoute}>
-      <span className={s.relayEnd}>
-        {fromBot !== undefined ? <ProjectAvatar project={fromBot} size={RELAY_AVATAR} className={s.relayAvatar} /> : <Avatar name={from} size={RELAY_AVATAR} className={s.relayAvatar} />}
-        <span className={s.relayName}>{from}</span>
-      </span>
-      <ArrowRight className={s.relayArrow} aria-hidden />
-      <span className={s.relayEnd}>
-        {toBot !== undefined ? <ProjectAvatar project={toBot} size={RELAY_AVATAR} className={s.relayAvatar} /> : <Avatar name={to} size={RELAY_AVATAR} className={s.relayAvatar} />}
-        <span className={s.relayName}>{to}</span>
+    <span className={s.relayLabel}>
+      <span>{to ? "Message to" : "Message from"}</span>
+      <span className={s.fromWho}>
+        {bot !== undefined ? <ProjectAvatar project={bot} size={RELAY_AVATAR} className={s.fromAvatar} /> : <Avatar name={name} size={RELAY_AVATAR} className={s.fromAvatar} />}
+        <span className={s.fromName}>{name}</span>
       </span>
     </span>
   );
@@ -96,7 +73,6 @@ function useRelayOpen(id: string, jumpSeq: number | undefined): [boolean, () => 
 
 export function BotRelay({
   row,
-  project,
   enter,
   previewText,
   copyText,
@@ -112,18 +88,8 @@ export function BotRelay({
 }) {
   const item = row.item;
   const actions = useBubbleActions();
-  const current = useDataIf((d) => d?.projects[projectKey(project)]);
-  const { from, to, sent } = relayEndpoints(item.message, current?.title);
-  const fromBot = useDataIf((d) => {
-    if (d === undefined) return undefined;
-    if (sent && current !== undefined && current.title === from) return current;
-    return Object.values(d.projects).find((p) => p.title === from);
-  });
-  const toBot = useDataIf((d) => {
-    if (d === undefined) return undefined;
-    if (!sent && current !== undefined) return current;
-    return Object.values(d.projects).find((p) => p.title === to);
-  });
+  const { name, to } = fromOf(item.message);
+  const bot = useDataIf((d) => (d === undefined ? undefined : Object.values(d.projects).find((p) => p.title === name)));
 
   const mark = markOf(actions?.shown, item.id, "0") ?? markOf(actions?.shown, item.id);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -131,11 +97,11 @@ export function BotRelay({
   const [open, toggle] = useRelayOpen(item.id, mark?.n);
 
   const preview = relayPreview(previewText);
-  const time = shortClock(item.at);
   const words = copyText.trim() !== "";
   const pins = actions?.pins;
   const pinnable = pins !== undefined && item.message !== undefined && item.state === "sent";
   const pinned = pinnable && pins.pinned.has(item.id);
+  const heading = `${to ? "Message to" : "Message from"} ${name}`;
 
   const menu = () => (
     <>
@@ -162,16 +128,6 @@ export function BotRelay({
     }
   };
 
-  const head = (
-    <span className={s.relayHead}>
-      <BotRoute from={from} to={to} fromBot={fromBot} toBot={toBot} />
-      <span className={s.relayMeta}>
-        {time === "" ? null : <span className={s.relayTime}>{time}</span>}
-        <ChevronDown className={cx(s.relayChevron, open && s.relayChevronOpen)} aria-hidden />
-      </span>
-    </span>
-  );
-
   return (
     <div className={cx(s.relayLine, enter.className)} style={enter.style} data-line="">
       <ContextMenu menu={menu} disabled={!words && !pinnable}>
@@ -180,7 +136,7 @@ export function BotRelay({
           tabIndex={-1}
           onKeyDown={onKeyDown}
           className={cx(s.relay, open && s.relayOpen, shown && s.waited)}
-          data-bot-relay={sent ? "to" : "from"}
+          data-bot-relay={to ? "to" : "from"}
           data-bubble="relay"
           data-part="0"
         >
@@ -188,10 +144,10 @@ export function BotRelay({
             type="button"
             className={cx(s.relayToggle, open && s.relayToggleOpen)}
             aria-expanded={open}
-            aria-label={`${from} to ${to}${time === "" ? "" : `, ${time}`}`}
+            aria-label={heading}
             onClick={toggle}
           >
-            {head}
+            <BotRelayLabel to={to} name={name} bot={bot} />
             {!open && preview !== "" ? <span className={s.relayPreview}>{preview}</span> : null}
           </button>
           {open ? <div className={s.relayBody}>{children}</div> : null}

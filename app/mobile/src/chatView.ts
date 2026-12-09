@@ -119,28 +119,13 @@ export const quoteOf = (text: string): string => {
 };
 
 /**
- * Whether a message is a text between two bots' leads (`project_message`): rendered as a compact hairline relay row
- * showing both bots and direction, rather than a speech bubble under a sender line.
+ * Whether a message is a text between two bots' leads (`project_message`): rendered under its quiet centred
+ * "Message to / Message from" label with a folded two-line preview, rather than as a speech bubble.
  */
 export const isBotRelay = (item: Pick<ChatItem, "author" | "message">): boolean =>
   item.author === "agent" && item.message?.lead !== undefined;
 
-export interface RelayEndpoints {
-  readonly from: string;
-  readonly to: string;
-  /** True when this chat's own lead sent the message (`lead.to` is set). */
-  readonly sent: boolean;
-}
-
-/** Both ends of a bot-to-bot text: always `from → to`, in both the sender's and the receiver's chat. */
-export const relayEndpoints = (item: Pick<ChatItem, "message">, currentTitle?: string): RelayEndpoints => {
-  const m = item.message;
-  const to = m?.lead?.to;
-  if (to !== undefined) return { from: m?.by ?? currentTitle ?? "This bot", to, sent: true };
-  return { from: m?.by ?? "Another bot", to: currentTitle ?? "This bot", sent: false };
-};
-
-/** One-paragraph plain preview for the folded bot-to-bot row. */
+/** One-paragraph plain preview for the folded bot-to-bot unit. */
 export const relayPreview = (text: string): string => previewText(text, { blocks: true });
 
 /**

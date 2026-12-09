@@ -1200,8 +1200,6 @@ const RowView = memo(function RowView({ row, chatKey, title, canAnswer, actions,
       >
         <BotRelayRow
           item={row.item}
-          chatKey={chatKey}
-          title={title}
           afterRelay={row.afterRelay === true}
           more={more}
           onSelectText={actions.selectText}

@@ -111,10 +111,10 @@ it("renders bot-to-bot texts as collapsible relay rows with both bots and keeps 
     return `${label === null ? "-" : `${label.getAttribute("data-from") ?? ""} ${label.textContent}`}: ${words}`;
   });
   expect(rows).toEqual([
-    expect.stringMatching(/^relay:from Shop to storefront.* \[false\]$/),
-    expect.stringMatching(/^relay:from Shop to storefront.* \[false\]$/),
+    "relay:from Message from Shop [false]",
+    "relay:from Message from Shop [false]",
     "-: Thanks, updating the fixture.",
-    expect.stringMatching(/^relay:to storefront to Shop.* \[false\]$/),
+    "relay:to Message to Shop [false]",
     "from Message fromsandbox-watch: The sandbox is back to normal.",
   ]);
   // Clicking a relay row expands it in place and keeps its preview folded until opened.
