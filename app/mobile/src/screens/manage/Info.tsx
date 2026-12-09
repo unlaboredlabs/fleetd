@@ -107,7 +107,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
   const status = state.machines.find((m) => m.machineId === p.machineId)?.status;
   // Read again once the link is live: one read before it (a launch opening on the cached chats) answers offline.
   const info = useInfo(key, (part) => readInfo(session, p, Date.now(), { skills: false, dms }, part), [session, key, dms, live, status]);
-  // Back from Agent Profiles or Rename: read again (the first focus is the mount's read).
+  // Back from a screen it pushed: read again (the first focus is the mount's read).
   const { reload } = info;
   const shown = useRef(false);
   useFocusEffect(
@@ -263,7 +263,7 @@ function Page({ project: p, navigation }: { project: ProjectSummary; navigation:
             <ListRow
               key={a.id}
               title={a.title}
-              detail={a.profile === "" ? undefined : a.profile}
+              detail={a.model === "" ? undefined : a.model}
               value={a.status}
               valueColor={toneColor(t, a.tone)}
               {...(a.title === "Lead" ? {} : { onPress: () => navigation.navigate("Agent", { key, laneId: a.id, taskId: a.taskId, title: a.title }) })}

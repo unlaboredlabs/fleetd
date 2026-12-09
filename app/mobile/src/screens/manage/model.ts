@@ -1,6 +1,6 @@
 // What a project's screens show and offer, from the hub's answers: pure, so the tests pin them. The hub checks every
 // call; these say in the desktop's words what a delete does.
-import { byProviderOf, deleteWords as eraseWords, leadOf, RUNNER_ID, settingsPath, tilde, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProfilesListOutput, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
+import { deleteWords as eraseWords, RUNNER_ID, settingsPath, tilde, type AgentRow, type OffReason, type OrderCard, type PrRow, type ProjectSettings, type ProjectSummary, type TodoItem } from "../../desktop";
 import type { Machine } from "../../store";
 
 /** A machine by its name; on a fleetd cloud team, its hosted runner is fleetd's computers, not a machine of the team's. */
@@ -34,6 +34,38 @@ const STATUS: Record<AgentRow["status"], string> = {
   parked: "Paused at the usage limit",
 };
 
+/** What an agent or task ran on, as the hub says it: its model's short name (`modelName`, from hubs with Leads and
+ * Agents picks), else its raw id (`model`, older hubs), and fast mode, which is its own model to a person. */
+export interface RanOn {
+  readonly model?: string | undefined;
+  readonly modelName?: string | undefined;
+  readonly fast?: boolean | undefined;
+}
+
+/** A word of a model id as a person reads it, capitalized. */
+const idWord = (w: string): string => w.charAt(0).toUpperCase() + w.slice(1);
+
+/**
+ * The model's short name, as agent rows show it ("Opus 5.5", "GPT-6.2 Sol", "Gemini 4 Neon"), never a profile's name:
+ * the hub's own `modelName`, else made from the id an older hub sends. "Fast" follows a model on fast mode.
+ */
+export const modelWords = (r: RanOn): string => {
+  const fast = (name: string) => (r.fast === true && !/ Fast$/u.test(name) ? `${name} Fast` : name);
+  if (r.modelName !== undefined && r.modelName !== "") return fast(r.modelName);
+  if (r.model === undefined || r.model === "") return "";
+  const id = r.model.replace(/^(antigravity|openai)\//u, "");
+  // gpt-6.2-sol: GPT-6.2 Sol.
+  const gpt = /^gpt-([^-]+)(.*)$/u.exec(id);
+  if (gpt !== null) return fast([`GPT-${gpt[1] ?? ""}`, ...(gpt[2] ?? "").split("-").filter((w) => w !== "").map(idWord)].join(" "));
+  if (id.startsWith("claude-")) {
+    // claude-opus-5-5, or a dated claude-opus-4-8-20260101: its family, then its version's numbers joined by dots.
+    const words = id.slice("claude-".length).split("-").filter((w) => !/^\d{8}$/u.test(w));
+    const version = words.filter((w) => /^\d+$/u.test(w)).join(".");
+    return fast([...words.filter((w) => !/^\d+$/u.test(w)).map(idWord), ...(version === "" ? [] : [version])].join(" "));
+  }
+  return fast(id.split("-").map(idWord).join(" "));
+};
+
 const ENDED = new Set<AgentRow["status"]>(["done", "failed", "cancelled"]);
 
 export type Tone = "accent" | "warning" | "danger" | "quiet";
@@ -43,8 +75,8 @@ export interface AgentLine {
   /** Its task, which its page opens by once it ended. */
   readonly taskId?: string | undefined;
   readonly title: string;
-  /** The profile it runs on, as Settings names it; "" from a hub too old to send it. */
-  readonly profile: string;
+  /** The model it runs on, by its short name ("Opus 5.5"); "" when the hub doesn't say. */
+  readonly model: string;
   readonly status: string;
   readonly tone: Tone;
 }
@@ -60,7 +92,7 @@ export const agentLines = (agents: readonly AgentRow[]): AgentLine[] =>
       id: a.laneId,
       taskId: a.taskId,
       title: a.role === "lead" ? "Lead" : a.title,
-      profile: a.profile ?? "",
+      model: modelWords(a),
       status: a.statusReason !== undefined && a.status !== "working" ? `${STATUS[a.status]}: ${a.statusReason}` : STATUS[a.status],
       tone: statusTone(a.status),
     }));
@@ -135,75 +167,6 @@ export const checklist = (items: readonly TodoItem[]): Checklist => {
     more: Math.max(0, sorted.length - CHECKLIST_SHOWN),
   };
 };
-
-export interface ProfileLine {
-  readonly name: string;
-  readonly checked: boolean;
-  /** The hub's default: always allowed, so it can't be unchecked. */
-  readonly fixed: boolean;
-}
-
-/**
- * Each of the hub's profiles, checked for each its agents may run on. Nothing of a profile's own words: which profile
- * is for what is one text for them all (Which profile for what, on a computer's Settings › Providers), and a profile
- * from an older hub may still carry its old note, which isn't shown.
- */
-export const profileLines = (view: ProfilesListOutput): ProfileLine[] => {
-  const allowedNames = view.allowed ?? [];
-  return view.profiles.map((p) => ({ name: p.name, checked: p.default || allowedNames.includes(p.name), fixed: p.default }));
-};
-
-/** The value on its Agent Profiles row: the allowed ones by name, or how many. */
-export const profilesValue = (view: ProfilesListOutput): string => {
-  const on = profileLines(view).filter((p) => p.checked);
-  return on.length <= 2 ? on.map((p) => p.name).join(", ") : `${String(on.length)} allowed`;
-};
-
-/** The Lead Model line that follows the hub's lead profile: no profile can be named it. */
-export const LEAD_HUB = "@hub";
-
-export interface LeadLine {
-  readonly value: string;
-  readonly title: string;
-  readonly checked: boolean;
-  readonly disabled: boolean;
-  /** Why it can't be picked: what claude said when it refused its model. */
-  readonly why?: string;
-  /** Its provider's name, which its section is headed by; none for Hub default. */
-  readonly group?: string;
-}
-
-/**
- * Its lead's model: the hub's lead profile first, then each of the hub's profiles by provider, checked on the one its
- * lead starts on. Profiles alone, never a bare model: a new one is made under its provider on the desktop or the web.
- */
-export const leadLines = (view: ProfilesListOutput): LeadLine[] => {
-  const pick = view.leadProfile ?? LEAD_HUB;
-  return [
-    { value: LEAD_HUB, title: `Workspace default (${leadOf(view.profiles)?.name ?? ""})`, checked: pick === LEAD_HUB, disabled: false },
-    ...byProviderOf(view.profiles).map(
-      ({ profile: p, group }): LeadLine => ({ value: p.name, title: p.name, checked: pick === p.name, disabled: p.refused !== undefined, ...(p.refused === undefined ? {} : { why: p.refused }), group }),
-    ),
-  ];
-};
-
-/** The lines in runs of one group each, in order: Hub default's alone, then a provider's each. */
-export const leadSections = (lines: ReadonlyArray<LeadLine>): { group: string | undefined; lines: LeadLine[] }[] => {
-  const runs: { group: string | undefined; lines: LeadLine[] }[] = [];
-  for (const l of lines) {
-    const last = runs[runs.length - 1];
-    if (last !== undefined && last.group === l.group) last.lines.push(l);
-    else runs.push({ group: l.group, lines: [l] });
-  }
-  return runs;
-};
-
-/** Its Restart Lead row: offered whichever profile its lead runs on (a stuck lead starts again on its own), or waiting on
- * its turn while its machine can't stop it. */
-export const leadRestartRow = (view: ProfilesListOutput): "offer" | "waits" => (view.leadRestarting === true ? "waits" : "offer");
-
-/** The value on its Lead Model row. */
-export const leadValue = (view: ProfilesListOutput): string => view.leadProfile ?? "Workspace default";
 
 export interface DeleteWords {
   readonly title: string;
