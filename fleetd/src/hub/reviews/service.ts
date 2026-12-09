@@ -46,6 +46,7 @@ import {
   followupsOf,
   forWriter,
   type Lane,
+  LANE_WORDS,
   type LaneVerdict,
   MAX_ROUNDS,
   mergeCouncil,
@@ -1434,7 +1435,17 @@ export class Reviews implements ReviewGate {
   private buildGitHubSummary(change: Change, patchId: string, state: CouncilState): string {
     const parts: string[] = [];
     const row = this.panel.row(change.changeId, patchId);
-    if (row) {
+    const councilRow = this.panel.councilRow(change.changeId, patchId);
+    if (councilRow && councilRow.mode === "council") {
+      const missingLanes = new Set(state.missing.map((m) => m.lane));
+      const reported = councilRow.lanes.filter((l) => !missingLanes.has(l)).map((l) => LANE_WORDS[l] ?? l);
+      const unrun = state.missing.map((m) => {
+        const w = LANE_WORDS[m.lane] ?? m.lane;
+        const cap = w[0] ? w[0].toUpperCase() + w.slice(1) : w;
+        return `${cap} didn't report (${m.why}): this PR doesn't merge until it does.`;
+      });
+      parts.push([`Review council (${reported.join(", ")}), as ${councilRow.why}${councilRow.note ? `. ${councilRow.note}` : ""}.`, ...unrun].join(" "));
+    } else if (row) {
       const legacyMissing = state.missing.filter((m): m is { lane: "breaker" | "second"; why: string } => m.lane === "breaker" || m.lane === "second");
       parts.push(panelHead(row.lanes, legacyMissing, row.why, row.note));
     }
@@ -1468,10 +1479,13 @@ export class Reviews implements ReviewGate {
     const commentUrl = reviewCommentUrl(this.db, change.repo, change.prNumber, prKey(change.prUrl));
     const liveState = state ?? this.councilState(change, patchId, this.cachedDeltaRanges(change, patchId));
     const mergedAsIs = rec?.choice?.choice === "merge" && rec.choice.isPerson;
+    const visibleLanes = liveState.lanes
+      .filter((l) => l.lane !== "breaker" && l.lane !== "check")
+      .map((l) => ({ company: l.company, model: l.model, verdict: l.verdict }));
     const council = buildCouncil({
       round: Math.max(rec?.round ?? 1, rounds.length, 1),
       extraRounds: rec?.extraRounds ?? 0,
-      lanes: liveState.lanes.map((l) => ({ company: l.company, model: l.model, verdict: l.verdict })),
+      lanes: visibleLanes,
       rounds,
       ...(settled ? {} : { currentFindings: liveState.merged.map(toStoredFinding) }),
       settled,

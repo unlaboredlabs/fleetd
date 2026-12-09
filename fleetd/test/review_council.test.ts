@@ -524,25 +524,26 @@ test("round limit 3 stops at needs-you (heldFor='review'), blocks further review
   expect(k.host.spawns[0]!.prompt).toContain("refund rounding");
   expect(k.host.spawns[0]!.prompt).not.toContain("SECRET PR DESCRIPTION NEVER SHOWN");
 
-  // Round 1 blocked (different finding each round so we hit round limit 3, not repeat limit).
+  // Round 1 blocked (PR has Unsure: so 1-company council spawns Claude T50 + breaker T51).
   await report("T50", c1.headSha, [
     f("a.ts", 1, "Bug one in round one", { repro: REPRO }),
     { severity: "nonBlocking", path: "a.ts", line: 2, claim: "Private folded note never sent to writer" },
   ]);
+  await report("T51", c1.headSha, []);
   expect(k.host.sends.at(-1)![1]).toContain("Bug one in round one");
   expect(k.host.sends.at(-1)![1]).not.toContain("Private folded note never sent to writer");
 
-  // Round 2: delta prompt includes earlier must-fix; blocked on bug two.
-  k.pr(20, "fleetd/T20-a", { "a.ts": "line1-fix\nline2\nline3\n" });
+  // Round 2: delta prompt includes earlier must-fix (only blocking company Claude T52 reruns); blocked on bug two.
+  k.pr(20, "fleetd/T20-a", { "a.ts": "line1-fix\nline2\nline3\n" }, { body: "SECRET PR DESCRIPTION NEVER SHOWN\n\nUnsure: refund rounding" });
   await k.settle();
-  expect(k.host.spawns[1]!.prompt).toContain("This PR was reviewed before");
-  expect(k.host.spawns[1]!.prompt).toContain("Bug one in round one");
-  await report("T51", k.change(20).headSha, [f("a.ts", 3, "Bug two introduced in fix", { repro: REPRO })]);
+  expect(k.host.spawns.at(-1)!.prompt).toContain("This PR was reviewed before");
+  expect(k.host.spawns.at(-1)!.prompt).toContain("Bug one in round one");
+  await report("T52", k.change(20).headSha, [f("a.ts", 3, "Bug two introduced in fix", { repro: REPRO })]);
 
   // Round 3: blocked on bug three -> hits MAX_ROUNDS (3) -> stops at needs-you!
-  k.pr(20, "fleetd/T20-a", { "a.ts": "line1-fix\nline2\nline3-fix\nline4\n" });
+  k.pr(20, "fleetd/T20-a", { "a.ts": "line1-fix\nline2\nline3-fix\nline4\n" }, { body: "SECRET PR DESCRIPTION NEVER SHOWN\n\nUnsure: refund rounding" });
   await k.settle();
-  await report("T52", k.change(20).headSha, [f("a.ts", 4, "Bug three introduced in round 3", { repro: REPRO })]);
+  await report("T53", k.change(20).headSha, [f("a.ts", 4, "Bug three introduced in round 3", { repro: REPRO })]);
 
   const held = k.change(20);
   expect(held.state).toBe("reviewing");

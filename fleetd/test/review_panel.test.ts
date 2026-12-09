@@ -7,7 +7,8 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { blockedLanes, forWriter, type LaneVerdict, mergeFindings } from "../src/hub/reviews/panel_rules.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import type { ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
-import type { ReviewLevel } from "../src/shared/contracts.ts";
+import { listModels } from "../src/shared/ai_models.ts";
+import type { AiCompany } from "../src/shared/contracts.ts";
 import { Kit } from "./train_kit.ts";
 
 setDefaultTimeout(30_000);
@@ -64,13 +65,11 @@ afterEach(() => {
   kits = [];
 });
 
-function lab(level: ReviewLevel, second: string | null = "neon") {
+function lab(companies: AiCompany[] = ["claude", "google"]) {
   const k = new Kit();
   kits.push(k);
   const host = k.host as unknown as Record<string, unknown>;
-  host.reviewLevel = () => level;
-  host.secondOpinion = () => (second === null ? { line: "No profile on another provider, so risky PRs get no second opinion." } : { profile: second, line: "Picked automatically." });
-  host.defaultProfile = () => "high";
+  host.offeredModels = () => listModels(companies);
   const reviews = withReviews(k.train, k.host);
   const notes: string[] = [];
   const note = k.train.note.bind(k.train);
@@ -100,37 +99,35 @@ function lab(level: ReviewLevel, second: string | null = "neon") {
   return { k, reviews, verdict, ended, failed, notes };
 }
 
-test("Thorough: the breaker and the second opinion start beside the reviewer; clean from all three, it merges", async () => {
-  const { k, verdict } = lab("thorough");
-  k.pr(7, "fleetd/T7-a", { "a.md": "a\n" });
+test("Risky PR council: connected companies start side by side; clean from all members, it merges", async () => {
+  const { k, verdict } = lab(["claude", "google", "openai"]);
+  k.pr(7, "fleetd/T7-a", { "db/migrations/001.sql": "create table x(id int);\n" });
   const change = await k.enqueue(7);
-  expect(k.host.spawns.map((s) => [s.title, s.profile])).toEqual([
-    ["Checking: PR 7", undefined],
-    ["Breaking: PR 7", undefined],
-    ["Second opinion on: PR 7", "neon"],
+  expect(k.host.spawns.map((s) => s.title)).toEqual([
+    "Reviewing (Claude): PR 7",
+    "Reviewing (Google Antigravity): PR 7",
+    "Reviewing (OpenAI): PR 7",
   ]);
-  expect(k.host.spawns[1]!.prompt).toContain("A finding of yours blocks only when you prove it");
-  expect(k.host.spawns[2]!.prompt).toContain("You are this PR's second opinion");
-  // The reviewer passes it: it still waits for the panel.
+  // One member passes it: it still waits for the rest of the council.
   await verdict("T50", change.headSha, []);
   expect(k.change(7).state).toBe("reviewing");
   await verdict("T51", change.headSha, [{ severity: "nonBlocking", claim: "a nit" }]);
   expect(k.change(7).state).toBe("reviewing");
   await verdict("T52", change.headSha, []);
-  expect(k.change(7)).toMatchObject({ state: "ready", reviews: [{ taskId: "T50", blocking: 0 }] });
+  expect(k.change(7)).toMatchObject({ state: "ready" });
   await k.settle();
   expect(k.change(7).state).toBe("merged");
 });
 
-test("a lane that ends twice without a verdict holds the PR, never merged on the reviewer alone; no second opinion is said plainly", async () => {
-  const { k, verdict, ended, notes } = lab("thorough", null);
-  k.pr(9, "fleetd/T9-a", { "a.md": "a\n" });
+test("a lane that ends twice without a verdict holds the PR, never merged on one member alone; single-company council runs the failing-test check", async () => {
+  const { k, verdict, ended, notes } = lab(["claude"]);
+  k.pr(9, "fleetd/T9-a", { "db/migrations/001.sql": "create table x(id int);\n" });
   const change = await k.enqueue(9);
-  expect(k.host.spawns.map((s) => s.title)).toEqual(["Checking: PR 9", "Breaking: PR 9"]);
-  expect(notes.some((n) => n.includes("No profile on another provider, so risky PRs get no second opinion."))).toBe(true);
+  expect(k.host.spawns.map((s) => s.title)).toEqual(["Reviewing (Claude): PR 9", "Testing: PR 9"]);
+  expect(notes.some((n) => n.includes("review council: Claude, the failing-test check"))).toBe(true);
   await verdict("T50", change.headSha, []);
   await ended("T51", "I ran out of ideas");
-  expect(k.host.spawns.map((s) => s.title).at(-1)).toBe("Breaking: PR 9");
+  expect(k.host.spawns.map((s) => s.title).at(-1)).toBe("Testing: PR 9");
   expect(k.change(9).state).toBe("reviewing");
   await ended("T52", "still nothing");
   expect(k.change(9)).toMatchObject({
@@ -141,52 +138,50 @@ test("a lane that ends twice without a verdict holds the PR, never merged on the
   expect(k.change(9).state).toBe("reviewing");
 });
 
-test("a lane whose reviewer fails to start is started again; failing again, the PR is held, never merged, and its comment names it", async () => {
-  const { k, verdict, failed, reviews } = lab("thorough");
-  k.pr(13, "fleetd/T13-a", { "a.md": "a\n" });
+test("a council member that fails to start is started again; failing again, the PR is held, never merged, and its comment names it", async () => {
+  const { k, verdict, failed, reviews } = lab(["claude", "google"]);
+  k.pr(13, "fleetd/T13-a", { "db/migrations/001.sql": "create table x(id int);\n" });
   const change = await k.enqueue(13);
   await verdict("T50", change.headSha, []);
-  await verdict("T51", change.headSha, []);
-  await failed("T52", "Its computer didn't start in 60 minutes of trying: the box's guest didn't answer the dial within 5 s");
+  await failed("T51", "Its computer didn't start in 60 minutes of trying: the box's guest didn't answer the dial within 5 s");
   // Started again, as a new task its placement puts afresh.
-  expect([k.host.spawns.at(-1)!.title, k.host.spawns.at(-1)!.profile]).toEqual(["Second opinion on: PR 13", "neon"]);
+  expect(k.host.spawns.at(-1)!.title).toBe("Reviewing (Google Antigravity): PR 13");
   expect(k.change(13).state).toBe("reviewing");
-  await failed("T53", "Its computer didn't start in 60 minutes of trying: the box's link dropped");
-  const held = "held: the second model couldn't run (T53 failed: Its computer didn't start in 60 minutes of trying: the box's link dropped), so this PR doesn't merge until it reports; enqueue it again to start it again";
+  await failed("T52", "Its computer didn't start in 60 minutes of trying: the box's link dropped");
+  const held = "held: Google Antigravity couldn't run (T52 failed: Its computer didn't start in 60 minutes of trying: the box's link dropped), so this PR doesn't merge until it reports; enqueue it again to start it again";
   expect(k.change(13)).toMatchObject({ state: "reviewing", lastError: held });
-  expect(k.host.wakes.filter((w) => w.includes("the second model couldn't run")).length).toBe(1);
+  expect(k.host.wakes.filter((w) => w.includes("Google Antigravity couldn't run")).length).toBe(1);
   await k.settle();
   expect(k.change(13).state).toBe("reviewing");
-  expect(k.host.spawns.length).toBe(4);
+  expect(k.host.spawns.length).toBe(3);
   // Its comment lists only the reviewers that reported, and names the one that didn't.
   await reviews.posted();
   const comment = k.gh.pulls.get(13)!.comments.at(-1)!;
-  expect(comment).toContain("Review panel (the reviewer, the failing-test check), as the bot's review is Thorough.");
-  expect(comment).toContain("The second model didn't report (T53 failed: Its computer didn't start in 60 minutes of trying: the box's link dropped): this PR doesn't merge until it does.");
+  expect(comment).toContain("Review council (Claude)");
+  expect(comment).toContain("Google Antigravity didn't report (T52 failed: Its computer didn't start in 60 minutes of trying: the box's link dropped): this PR doesn't merge until it does.");
   // Enqueued again, the held lane starts again; once it reports clean, the PR merges.
   await k.enqueue(13);
-  expect(k.host.spawns.map((s) => s.title).at(-1)).toBe("Second opinion on: PR 13");
-  await verdict("T54", change.headSha, []);
+  expect(k.host.spawns.map((s) => s.title).at(-1)).toBe("Reviewing (Google Antigravity): PR 13");
+  await verdict("T53", change.headSha, []);
   expect(k.change(13).state).toBe("ready");
   await reviews.posted();
-  expect(k.gh.pulls.get(13)!.comments.at(-1)!).toContain("Review panel (the reviewer, the failing-test check, the second model), as the bot's review is Thorough.");
+  expect(k.gh.pulls.get(13)!.comments.at(-1)!).toContain("Review council (Claude, Google Antigravity)");
 });
 
-test("a push before the panel reported starts the whole panel afresh on the new head; it never merges on the reviewer alone", async () => {
-  const { k, verdict } = lab("thorough");
-  k.pr(11, "fleetd/T11-a", { "a.md": "a\n" });
+test("a push before the council reported starts the whole council afresh on the new head; it never merges on one member alone", async () => {
+  const { k, verdict } = lab(["claude", "google"]);
+  k.pr(11, "fleetd/T11-a", { "db/migrations/001.sql": "create table x(id int);\n" });
   await k.enqueue(11);
-  expect(k.host.spawns.map((s) => s.title)).toEqual(["Checking: PR 11", "Breaking: PR 11", "Second opinion on: PR 11"]);
+  expect(k.host.spawns.map((s) => s.title)).toEqual(["Reviewing (Claude): PR 11", "Reviewing (Google Antigravity): PR 11"]);
   // The writer pushes a CI fix before any lane reported: those lanes are overtaken.
-  k.pr(11, "fleetd/T11-a", { "b.md": "b\n" });
+  k.pr(11, "fleetd/T11-a", { "db/migrations/001.sql": "create table x(id int);\n", "b.md": "b\n" });
   await k.settle();
-  expect(k.host.spawns.slice(3).map((s) => s.title)).toEqual(["Checking: PR 11", "Breaking: PR 11", "Second opinion on: PR 11"]);
-  // The fresh breaker reviews the whole PR, not a delta from a head it never saw.
-  expect(k.host.spawns[4]!.prompt).not.toContain("This PR was reviewed before");
+  expect(k.host.spawns.slice(2).map((s) => s.title)).toEqual(["Reviewing (Claude): PR 11", "Reviewing (Google Antigravity): PR 11"]);
+  // The fresh reviewers review the whole PR, not a delta from a head they never saw.
+  expect(k.host.spawns[3]!.prompt).not.toContain("This PR was reviewed before");
   const head = k.change(11).headSha;
-  await verdict("T53", head, []);
+  await verdict("T52", head, []);
   expect(k.change(11).state).toBe("reviewing");
-  await verdict("T54", head, []);
-  await verdict("T55", head, []);
+  await verdict("T53", head, []);
   expect(k.change(11).state).toBe("ready");
 });

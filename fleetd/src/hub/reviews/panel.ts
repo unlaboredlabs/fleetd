@@ -479,19 +479,21 @@ export class Panel {
     return { lanes, mode, why: r.why, ...(r.note !== null ? { note: r.note } : {}) };
   }
 
-  /** The patch's lane tasks (not the legacy reviewer), oldest first, with their role and optional company/model. */
+  /** The patch's lane tasks (including retry reviewers when `lane === "reviewer"`), oldest first, excluding proof tasks. */
   private tasks(changeId: string, patchId: string, lane: CouncilLane): { taskId: string; role: string; company?: string | null; model?: string | null }[] {
+    const laneCond = lane === "reviewer" ? "(lane = ?3 OR lane IS NULL)" : "lane = ?3";
+    const notProof = lane === "check" ? "" : " AND task_id NOT IN (SELECT check_task FROM review_checks WHERE check_task IS NOT NULL)";
     if (this.hasTaskMeta()) {
       return this.db
         .query<{ task_id: string; role: string; company: string | null; model: string | null }, [string, string, string]>(
-          "SELECT task_id, role, company, model FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND lane = ?3 ORDER BY rowid",
+          `SELECT task_id, role, company, model FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND ${laneCond}${notProof} ORDER BY rowid`,
         )
         .all(changeId, patchId, lane)
         .map((r) => ({ taskId: r.task_id, role: r.role, company: r.company, model: r.model }));
     }
     return this.db
       .query<{ task_id: string; role: string }, [string, string, string]>(
-        "SELECT task_id, role FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND lane = ?3 ORDER BY rowid",
+        `SELECT task_id, role FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND ${laneCond}${notProof} ORDER BY rowid`,
       )
       .all(changeId, patchId, lane)
       .map((r) => ({ taskId: r.task_id, role: r.role }));
@@ -550,20 +552,21 @@ export class Panel {
     return rows.map((r) => ({ taskId: r.task_id, lane: laneOf(r.lane), findings: this.verdictOf(r.task_id, patchId) ?? [] }));
   }
 
-  /** Every council member/breaker lane's verdict on the patch, tagged with company and model. */
+  /** Every council member/breaker lane's verdict on the patch, tagged with company and model (excluding proof tasks). */
   private councilVerdicts(changeId: string, patchId: string): CouncilVerdict[] {
+    const notProof = "AND t.task_id NOT IN (SELECT check_task FROM review_checks WHERE check_task IS NOT NULL)";
     const rows = this.hasTaskMeta()
       ? this.db
           .query<{ task_id: string; lane: string | null; company: string | null; model: string | null }, [string, string]>(
             `SELECT DISTINCT t.task_id, t.lane, t.company, t.model FROM review_tasks t JOIN review_bindings b ON b.task_id = t.task_id
-               WHERE t.change_id = ?1 AND b.patch_id = ?2 AND t.role NOT IN ('resolved', 'superseded') AND COALESCE(t.lane, 'reviewer') != 'check'
+               WHERE t.change_id = ?1 AND b.patch_id = ?2 AND t.role NOT IN ('resolved', 'superseded') AND COALESCE(t.lane, 'reviewer') != 'check' ${notProof}
                ORDER BY t.rowid`,
           )
           .all(changeId, patchId)
       : this.db
           .query<{ task_id: string; lane: string | null }, [string, string]>(
             `SELECT DISTINCT t.task_id, t.lane FROM review_tasks t JOIN review_bindings b ON b.task_id = t.task_id
-               WHERE t.change_id = ?1 AND b.patch_id = ?2 AND t.role NOT IN ('resolved', 'superseded') AND COALESCE(t.lane, 'reviewer') != 'check'
+               WHERE t.change_id = ?1 AND b.patch_id = ?2 AND t.role NOT IN ('resolved', 'superseded') AND COALESCE(t.lane, 'reviewer') != 'check' ${notProof}
                ORDER BY t.rowid`,
           )
           .all(changeId, patchId)
@@ -662,7 +665,7 @@ export class Panel {
 
   /** One lane's rows on the patch, oldest first: its tasks, and the row that holds it. */
   private laneRows(changeId: string, patchId: string, lane: CouncilLane): { taskId: string; role: string; company?: string | null; model?: string | null }[] {
-    return this.tasks(changeId, patchId, lane).filter((t) => LANE_ROLES.includes(t.role));
+    return this.tasks(changeId, patchId, lane).filter((t) => LANE_ROLES.includes(t.role) || (lane === "reviewer" && t.role === "reviewer"));
   }
 
   /** How a lane stands on the patch: reported (a task of it bound a verdict), held (why), or neither yet. */
@@ -1305,7 +1308,7 @@ export class Panel {
         ? oneLine(`Proving a finding${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80)
         : oneLine(`Checking a finding (${member.companyName})${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80);
 
-    const res = await this.spawnCouncilTask(change, patchId, "check", title, prompt, member);
+    const res = await this.spawnCouncilTask(change, patchId, kind, title, prompt, member);
     if (!res.ok || res.taskId === undefined) return this.answer(m.taskId, m.n, "refuted", "its proof step couldn't start");
     this.db.query("UPDATE review_checks SET check_task = ?3 WHERE task_id = ?1 AND n = ?2").run(m.taskId, m.n, res.taskId);
   }
@@ -1539,13 +1542,16 @@ function fallbackMergeCouncil(
       if (same) {
         const lane = v.lane as Lane;
         if (!same.foundBy.includes(lane)) same.foundBy.push(lane);
+        same.members.push({ lane, company, ...(v.model !== undefined ? { model: v.model } : {}), taskId: v.taskId });
         if (!(same.companies ?? []).includes(company)) same.companies = [...(same.companies ?? []), company];
         if (finding.repro !== undefined && same.finding.repro === undefined) {
           same.finding = { ...same.finding, repro: finding.repro };
+          same.bucket = "must";
           same.counts = true;
           same.why = "repro";
           delete same.needsProof;
         } else if ((same.companies ?? []).length >= 2 && !same.counts) {
+          same.bucket = "must";
           same.counts = true;
           same.why = "two";
           delete same.needsProof;
@@ -1553,19 +1559,20 @@ function fallbackMergeCouncil(
         return;
       }
       const proof = proofs.find((p) => p.taskId === v.taskId && p.n === n);
-      let judged: Pick<CouncilMerged, "counts" | "why" | "refutedWhy" | "needsProof" | "proof">;
+      let judged: Pick<CouncilMerged, "bucket" | "counts" | "why" | "refutedWhy" | "needsProof" | "proof">;
       if (!blocking) {
-        judged = { counts: false, why: "non_blocking" };
+        judged = { bucket: "note", counts: false, why: "non_blocking" };
       } else if (finding.repro !== undefined) {
-        judged = { counts: true, why: "repro" };
+        judged = { bucket: "must", counts: true, why: "repro" };
       } else if (v.lane === "breaker") {
-        judged = { counts: false, why: "advisory" };
+        judged = { bucket: "followup", counts: false, why: "advisory" };
       } else if (proof?.outcome === "upheld") {
-        judged = { counts: true, why: "upheld", proof };
+        judged = { bucket: "must", counts: true, why: "upheld", proof };
       } else if (proof?.outcome === "refuted") {
-        judged = { counts: false, why: "refuted", proof, ...(proof.why !== undefined ? { refutedWhy: proof.why } : {}) };
+        judged = { bucket: "followup", counts: false, why: "refuted", proof, ...(proof.why !== undefined ? { refutedWhy: proof.why } : {}) };
       } else {
         judged = {
+          bucket: "followup",
           counts: false,
           why: "checking",
           needsProof: { kind: connected <= 1 ? "breaker" : "check", excludeCompany: company },
@@ -1578,6 +1585,7 @@ function fallbackMergeCouncil(
         lane: v.lane as Lane,
         finding,
         foundBy: [v.lane as Lane],
+        members: [{ lane: v.lane as Lane, company, ...(v.model !== undefined ? { model: v.model } : {}), taskId: v.taskId }],
         companies: [company],
         ...judged,
       });
