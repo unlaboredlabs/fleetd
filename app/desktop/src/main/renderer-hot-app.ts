@@ -6,7 +6,7 @@ import { asError } from "../shared/scrub";
 import type { AppLog } from "./applog";
 import { RELEASE_BUILD } from "./build";
 import { contractOf } from "./renderer-bundle";
-import { quietNow, RendererHot } from "./renderer-hot";
+import { HELD_QUESTION, heldBy, quietNow, RendererHot } from "./renderer-hot";
 import { RendererStore, type Running } from "./renderer-store";
 import { isOwnPage } from "./security";
 import { feedUrl } from "./update-feed";
@@ -81,14 +81,17 @@ export const rendererHot = (log: AppLog): HotApp | null => {
   const asking = new Set<number>();
   /**
    * Reloads the page unless it holds what a reload loses (renderer/src/held.ts: a draft's attached files, a message
-   * waiting on its upload); no answer within HELD_ASK_MS counts as holding. A held page waits for the next quiet look.
+   * waiting on its upload); no answer within HELD_ASK_MS, or a page without the hook, counts as holding (heldBy). A
+   * page that can't be asked (gone) holds nothing. A held page waits for the next quiet look.
    */
   const reloadUnlessHeld = async (page: WebContents): Promise<void> => {
     if (asking.has(page.id)) return;
     asking.add(page.id);
     try {
-      const answer = page.executeJavaScript("globalThis.fleetdHeldOnReload?.() === true").then(
-        (held: unknown) => held === true,
+      // Going back to the built-in page (a rollback or a pull) moves a page that never came up; else no hook holds.
+      const goingBack = hot.version() === null;
+      const answer = page.executeJavaScript(HELD_QUESTION).then(
+        (said: unknown) => heldBy(said, goingBack),
         () => false,
       );
       const late = new Promise<boolean>((resolve) => void setTimeout(() => resolve(true), HELD_ASK_MS).unref());

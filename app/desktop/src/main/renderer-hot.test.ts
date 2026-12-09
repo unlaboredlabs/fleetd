@@ -2,9 +2,10 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { pack, sha256, signManifest, type Manifest, type Payload } from "./renderer-bundle";
-import { quietNow, RendererHot, TRIAL_STABLE_MS } from "./renderer-hot";
+import { HELD_QUESTION, heldBy, quietNow, RendererHot, TRIAL_STABLE_MS } from "./renderer-hot";
 import { RendererStore, TRIAL_LAUNCHES, type Running } from "./renderer-store";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -205,5 +206,22 @@ describe("a quiet moment", () => {
     expect(quietNow({ visible: true, minimized: false }, true, 600)).toBe(false);
     expect(quietNow({ visible: true, minimized: false }, false, 30)).toBe(false);
     expect(quietNow({ visible: true, minimized: false }, false, 120)).toBe(true);
+  });
+});
+
+describe("a page's unsent work", () => {
+  it("keeps it from reloading while held, and when it can't say, unless the windows go back to the built-in page", () => {
+    // The question as main sends it, run against a page whose held.ts set `hook` (or didn't).
+    const ask = (hook: unknown): unknown => runInNewContext(HELD_QUESTION, hook === undefined ? {} : { fleetdHeldOnReload: hook });
+    expect(ask(() => true)).toBe(true);
+    expect(ask(() => false)).toBe(false);
+    expect(ask(undefined)).toBeNull();
+    expect(heldBy(true, false)).toBe(true);
+    expect(heldBy(true, true)).toBe(true);
+    expect(heldBy(false, false)).toBe(false);
+    // A page built without the hook may hold a draft's files: it waits.
+    expect(heldBy(null, false)).toBe(true);
+    // A broken bundle's page may never have loaded held.ts: the rollback still moves it.
+    expect(heldBy(null, true)).toBe(false);
   });
 });

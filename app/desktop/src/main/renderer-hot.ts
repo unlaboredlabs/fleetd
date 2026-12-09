@@ -47,6 +47,15 @@ export interface WindowNow {
 export const quietNow = (win: WindowNow, anyFocused: boolean, idleSeconds: number): boolean =>
   !win.visible || win.minimized || (!anyFocused && idleSeconds >= QUIET_IDLE_S);
 
+/** What main asks a page before reloading it: true or false from its held.ts, null when the page has no such hook. */
+export const HELD_QUESTION = "typeof globalThis.fleetdHeldOnReload === 'function' ? globalThis.fleetdHeldOnReload() === true : null";
+
+/**
+ * Whether a page's answer to HELD_QUESTION keeps it from reloading. A page with no hook may hold anything, so it waits,
+ * unless the windows are going back to the built-in page: a broken bundle's page may never have come up far enough.
+ */
+export const heldBy = (answer: unknown, goingBack: boolean): boolean => answer === true || (answer !== false && !goingBack);
+
 /** The path under out/renderer an app://fleetd/ URL names ("" is index.html), or null for another origin or a bad path. */
 export const pathOf = (url: string): string | null => {
   if (originOf(url) !== APP_ORIGIN) return null;
