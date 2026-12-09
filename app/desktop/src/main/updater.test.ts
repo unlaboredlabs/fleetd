@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({
-  app: { isPackaged: true, getVersion: () => "0.5.0" },
+  app: { isPackaged: true, getVersion: () => "0.5.0", getPath: () => process.env["TMPDIR"] ?? "/tmp", on: vi.fn() },
   shell: { openExternal: vi.fn() },
 }));
 vi.mock("./build", () => ({ RELEASE_BUILD: true }));

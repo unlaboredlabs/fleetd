@@ -8,6 +8,7 @@ import { compareVersions } from "../shared/pairing";
 import { RELEASE_BUILD } from "./build";
 import { feedUrl } from "./update-feed";
 import { failureReason } from "./update-messages";
+import { buildFeed, guardDied, guardLoaded, guardSkip, guardSkips, guardStart, type Verdict } from "./update-guard";
 import { feedExists, fetchRelease, readJson } from "./update-release";
 import { bucketOf, channelNow, pulled, rolloutId, stageChannel } from "./update-stage";
 import { step, type UpdateEffect, type UpdateInput } from "./update-state";
@@ -136,6 +137,10 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
   const url = feedUrl(process.env["FLEETD_BASE_URL"]);
   const deb = process.platform === "linux" && process.env["APPIMAGE"] === undefined;
   let updater: MacUpdater | AppImageUpdater | DebUpdater | null = null;
+  // The app's own stop on a bad build (update-guard.ts): judged from this start on, by its pages' deaths and loads.
+  const guard = join(app.getPath("userData"), "update-guard.json");
+  /** The version the app goes back to, once its guard said so: the regular checks stop. */
+  let backTo: string | null = null;
   const h = holder({ kind: "idle" }, deb, (effect) => {
     if (effect === "quit-and-install") updater?.quitAndInstall();
     if (effect === "open-download") void shell.openExternal(`${url}/${DEB}`);
@@ -155,12 +160,18 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
     const u = process.platform === "darwin" ? new MacUpdater(options) : deb ? new DebUpdater(options) : new AppImageUpdater(options);
     stage = stageChannel(bucketOf(rolloutId(join(app.getPath("userData"), "rollout-id"))));
     u.allowDowngrade = false;
-    u.autoDownload = !deb;
+    // Downloaded here, unless the guard skips the version (it went bad on this app before).
+    u.autoDownload = false;
     u.autoInstallOnAppQuit = !deb;
     u.on("update-available", ({ version }) => {
+      if (backTo === null && guardSkips(guard, version)) {
+        h.send({ type: "none" });
+        return;
+      }
       // The deb's update check (desktop-update-check.sh) waits for this line.
       if (deb) console.info(`update notice: fleetd ${version} is available as ${DEB}`);
       h.send({ type: "available", version });
+      if (!deb) u.downloadUpdate().catch(() => undefined); // "error" says why
     });
     u.on("update-not-available", () => h.send({ type: "none" }));
     // electron-updater reports every chunk; the page's percent changes at most once a second.
@@ -171,7 +182,17 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
       progressAt = now;
       h.send({ type: "progress", percent });
     });
-    u.on("update-downloaded", ({ version }) => h.send({ type: "downloaded", version }));
+    u.on("update-downloaded", ({ version }) => {
+      if (backTo !== null) {
+        // Back to the build before, at once: this one is failing under the person.
+        if (version !== backTo) return;
+        console.info(`update: going back to ${version}`);
+        quiet?.restarting(version);
+        u.quitAndInstall(true, true);
+        return;
+      }
+      h.send({ type: "downloaded", version });
+    });
     u.on("error", (error) => h.send({ type: "error", reason: failureReason(error) }));
     updater = u;
     return true;
@@ -183,8 +204,41 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
       return false;
     }));
 
+  /** The guard said this version is bad: skip it, and install `to` from its own build's feed. */
+  const goBack = (v: Verdict): void => {
+    if (v.kind !== "back" || backTo !== null || deb) return;
+    const feed = buildFeed(url, v.to);
+    guardSkip(guard, app.getVersion());
+    if (feed === undefined) {
+      console.warn(`update: ${app.getVersion()} is failing, and ${v.to} has no feed of its own to go back by`);
+      return;
+    }
+    backTo = v.to;
+    console.warn(`update: ${app.getVersion()} is failing here; going back to ${v.to}`);
+    void loaded().then((ok) => {
+      if (!ok || updater === null) return;
+      updater.setFeedURL({ provider: "generic", url: feed, useMultipleRangeRequest: false });
+      updater.channel = "latest";
+      updater.allowDowngrade = true;
+      updater.checkForUpdates().catch((error: unknown) => console.warn("going back failed:", error instanceof Error ? error.message : error));
+    });
+  };
+  const started = guardStart(guard, app.getVersion(), Date.now());
+  let pageLoaded = false;
+  app.on("web-contents-created", (_event, page) => {
+    page.on("did-finish-load", () => {
+      if (pageLoaded) return;
+      pageLoaded = true;
+      guardLoaded(guard);
+    });
+  });
+  app.on("render-process-gone", (_event, _page, details) => {
+    if (details.reason !== "clean-exit") goBack(guardDied(guard, Date.now()));
+  });
+
   let checkedAt = 0;
   const run = (manual: boolean): void => {
+    if (backTo !== null) return;
     checkedAt = Date.now();
     h.send({ type: "check", manual });
     // The hub's newest build, read on every check: the hub can fall behind while this app is current.
@@ -237,6 +291,7 @@ export const updates = (fixtureFile: string | null, quiet?: QuietInstall): Updat
 
   return {
     start: () => {
+      goBack(started);
       run(false);
       setInterval(() => {
         if (Date.now() - checkedAt >= CHECK_EVERY_MS) run(false);
