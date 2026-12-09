@@ -253,6 +253,10 @@ export type SessionCall =
   /** A person's own sign-in to a provider (node/actions/model_signin.ts): starts it (answers `loginUrl`, or `signedIn`
    * when one is held already), or with `code` finishes it. Answers `model_signin`. */
   | { op: "model_signin"; provider: string; personId: PersonId; code?: string }
+  /** Sign in with Claude (node/actions/claude_signin.ts): starts `claude setup-token` for the person (answers
+   * `loginUrl`), or with `code` finishes it and keeps the token it prints as their subscription (answers its
+   * `fingerprint`). Answers `claude_signin`. */
+  | { op: "claude_signin"; personId: PersonId; code?: string }
   /** That sign-in, sealed by another machine (`set.sealed`), kept; forgotten without `set`. Answers `model_signin_saved`. */
   | { op: "model_signin_secret"; provider: string; personId: PersonId; set?: { sealed: SealedSecret } }
   /** That sign-in sealed to `to`, another machine's box key (hub/claude_accounts/spread.ts). Answers `secret_resealed`. */
@@ -481,6 +485,7 @@ export type SessionOutput =
   | { kind: "claude_account_saved"; fingerprint?: SecretFingerprint }
   | { kind: "gemini_key_saved"; fingerprint?: SecretFingerprint }
   | { kind: "model_signin"; loginUrl?: string; signedIn?: string; fingerprint?: SecretFingerprint }
+  | { kind: "claude_signin"; loginUrl?: string; fingerprint?: SecretFingerprint }
   | { kind: "model_signin_saved"; fingerprint?: SecretFingerprint; signedIn?: string }
   | { kind: "openai_key_saved"; fingerprint?: SecretFingerprint }
   | { kind: "claude_account_resealed"; sealed?: SealedSecret }

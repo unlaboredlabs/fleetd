@@ -75,6 +75,7 @@ export const SESSION_CALLS = [
   "openai_key_test",
   "onepassword_token_reseal",
   "model_signin",
+  "claude_signin",
   "model_signin_secret",
   "model_signin_reseal",
   "bot_secrets_reseal",
