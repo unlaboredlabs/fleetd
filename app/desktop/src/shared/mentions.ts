@@ -157,36 +157,19 @@ export function uniqueTargets(mentions: readonly DraftMention[]): MentionTarget[
   return out;
 }
 
-/** Rebuilds `DraftMention[]` spans from a message's text and structured targets (e.g. when editing a failed send). */
+/** Rebuilds `DraftMention[]` spans from a queued/refused message's text and structured targets on Edit. */
 export function draftMentionsFrom(text: string, targets: readonly MentionTarget[]): DraftMention[] {
   if (targets.length === 0 || !text.includes("@")) return [];
   const ordered = [...targets].filter((t) => t.name !== "").sort((a, b) => b.name.length - a.name.length);
-  const lowerText = text.toLowerCase();
+  const lower = text.toLowerCase();
   const out: DraftMention[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const at = text.indexOf("@", i);
-    if (at === -1) break;
-    if (at > 0 && !BEFORE_AT.test(text.slice(0, at))) {
-      i = at + 1;
-      continue;
-    }
-    let matched: { readonly target: MentionTarget; readonly end: number } | undefined;
-    for (const target of ordered) {
-      const needle = `@${target.name.toLowerCase()}`;
-      if (!lowerText.startsWith(needle, at)) continue;
-      const end = at + needle.length;
-      const after = text[end];
-      if (after !== undefined && WORD_CHAR.test(after)) continue;
-      matched = { target, end };
-      break;
-    }
-    if (matched === undefined) {
-      i = at + 1;
-      continue;
-    }
-    out.push({ start: at, end: matched.end, target: matched.target });
-    i = matched.end;
+  for (let i = 0; (i = text.indexOf("@", i)) !== -1; ) {
+    const hit =
+      i === 0 || BEFORE_AT.test(text.slice(0, i))
+        ? ordered.find((t) => lower.startsWith(`@${t.name.toLowerCase()}`, i) && !WORD_CHAR.test(text[i + 1 + t.name.length] ?? ""))
+        : undefined;
+    if (hit === undefined) i++;
+    else out.push({ start: i, end: (i += 1 + hit.name.length), target: hit });
   }
   return out;
 }

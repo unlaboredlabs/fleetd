@@ -111,7 +111,9 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
   const pastes = useRef(0);
   const mentionsServed = useData((st) => st.features.includes(MENTIONS_FEATURE));
   const [mentionCaret, setMentionCaret] = useState(0);
-  const mountMentionPicker = mentionsServed && (draft.text.includes("@") || draftMentions.length > 0);
+  const mountMentionPicker = (mentionsServed && draft.text.includes("@")) || draftMentions.length > 0 || (draft.pendingMentions?.length ?? 0) > 0;
+  const hydrateMentions = (restored: readonly DraftMention[]) =>
+    setDraft((d) => ({ ...d, pendingMentions: undefined, ...(restored.length > 0 ? { mentions: restored } : { mentions: undefined }) }));
   const applyMention = (edit: MentionEdit) => {
     pendingCaret.current = { text: edit.text, caret: edit.caret };
     setMentionCaret(edit.caret);
@@ -203,7 +205,10 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
       if (up?.ok === true) files.push(up.ref);
     }
     // The words leave the box at once; the layer's item holds them (queued when offline, with Edit to take back).
-    const sentMentions = draftMentions.length === 0 ? [] : (mentionBridge.current?.toChatMentions(draftMentions) ?? fallbackChatMentions(draftMentions));
+    const sentMentions =
+      draftMentions.length > 0
+        ? (mentionBridge.current?.toChatMentions(draftMentions) ?? fallbackChatMentions(draftMentions))
+        : (draft.pendingMentions ?? []);
     const keepMentions = draftMentions;
     setDraft(() => ({ text: "", attached: [] }));
     onSent?.(replyTo !== undefined);
@@ -359,6 +364,8 @@ export function ChatComposer({ project, onSent, autoFocus, recall, replyTo, onCa
               text={draft.text}
               caret={mentionCaret}
               mentions={draftMentions}
+              pendingMentions={draft.pendingMentions}
+              onHydrate={hydrateMentions}
               onApply={applyMention}
               bridgeRef={mentionBridge}
             />
@@ -537,8 +544,8 @@ export function MessageReceipt({ project, item, latest = false }: { project: Pro
   const act = (a: Act) => {
     if (crid === undefined) return;
     if (a === "resend") return void chat.retry(projectKey, crid);
-    // The words and files go back in the box (after any already there); the message goes.
-    if (a === "edit") drafts.restore(projectKey, item.text, item.attachments);
+    // The words, files and structured mentions go back in the box (after any already there); the message goes.
+    if (a === "edit") drafts.restore(projectKey, item.text, item.attachments, item.mentions);
     chat.discard(projectKey, crid);
   };
   return (

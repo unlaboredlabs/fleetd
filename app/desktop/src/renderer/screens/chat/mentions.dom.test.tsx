@@ -205,3 +205,100 @@ it("opens the @ picker, inserts inline chips, sends structured mentions, and mar
   expect(sentInputs[0]?.text).toBe("Ask @Billing to check retries");
   expect(sentInputs[0]?.mentions).toEqual([{ kind: "bot", machineId: BILLING_REF.machineId, projectId: BILLING_REF.projectId }]);
 });
+
+it("restores structured mentions and inline chips when clicking Edit on a refused send", async () => {
+  let sendFrame: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+  const sentInputs: ChatSendInput[] = [];
+  let failNext = true;
+  const page = {
+    messages: [],
+    moreBefore: false,
+    moreAfter: false,
+    state: { projectRef: project, needsYou: false, leadWorking: false, lastSeq: 0 },
+  };
+  const hub: HubApi = {
+    call: (tool, input) => {
+      if (tool === "chat_send") {
+        const i = input as ChatSendInput;
+        sentInputs.push(i);
+        if (failNext) {
+          failNext = false;
+          return Promise.resolve({ ok: false, error: { code: "forbidden", message: "Refused" } } as never);
+        }
+        return Promise.resolve({
+          ok: true,
+          output: {
+            message: msg(1, {
+              person: SAM,
+              text: i.text,
+              clientRequestId: `key:${i.clientRequestId}`,
+              mentions: [{ kind: "bot", machineId: BILLING_REF.machineId, projectId: BILLING_REF.projectId, title: "Billing" }],
+            }),
+          },
+        } as never);
+      }
+      const output =
+        tool === "chat_history"
+          ? page
+          : tool === "hub_info"
+            ? { busy: [], me: { ...SAM, role: "member", createdAt: AT } }
+            : tool === "chat_mentions"
+              ? { bots: [{ machineId: BILLING_REF.machineId, projectId: BILLING_REF.projectId, title: "Billing" }], people: [SAM] }
+              : tool === "requests_list"
+                ? { requests: [] }
+                : tool === "skills_list"
+                  ? { skills: [] }
+                  : {};
+      return Promise.resolve({ ok: true, output } as never);
+    },
+    subscribe: (l) => ((sendFrame = l), () => undefined),
+    resync: () => Promise.resolve(),
+    focus: () => Promise.resolve(),
+    chat: () => Promise.resolve(),
+  };
+
+  const layer = createDataLayer(hub);
+  root = createRoot(host);
+  act(() => {
+    root?.render(
+      <DataProvider layer={layer}>
+        <TooltipProvider>
+          <ChatScreen project={project} />
+        </TooltipProvider>
+      </DataProvider>,
+    );
+  });
+  act(() => {
+    const liveFrame = live();
+    sendFrame(liveFrame.t === "state" && liveFrame.state.phase === "live" ? { t: "state", state: { ...liveFrame.state, features: ["chat_mentions"] } } : liveFrame);
+    sendFrame(snapshot(1));
+    layer.chat.open("devbox/storefront");
+  });
+  await vi.waitFor(() => expect(host.querySelector("[data-composer] textarea")).not.toBeNull());
+
+  const box = host.querySelector<HTMLTextAreaElement>("[data-composer] textarea");
+  if (box === null) throw new Error("expected composer textarea");
+  act(() => setBoxValue(box, "@bi"));
+  await vi.waitFor(() => expect(host.querySelectorAll("[data-mention-option]").length).toBe(1));
+  act(() => {
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  act(() => setBoxValue(box, "@Billing please deploy"));
+  act(() => {
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  // First send is refused: receipt offers Edit.
+  await vi.waitFor(() => expect(host.querySelector('[data-receipt="failed"]')).not.toBeNull());
+  const editBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-receipt="failed"] button')].find((b) => b.textContent === "Edit");
+  if (editBtn === undefined) throw new Error("expected Edit button on failed receipt");
+  act(() => editBtn.click());
+
+  // Words AND inline mention chip are restored, and re-sending preserves structured `mentions`.
+  expect(box.value).toBe("@Billing please deploy");
+  expect(host.querySelector('[data-composer-mention="bot"]')?.textContent).toBe("@Billing");
+  act(() => {
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await vi.waitFor(() => expect(sentInputs.length).toBe(2));
+  expect(sentInputs[1]?.mentions).toEqual([{ kind: "bot", machineId: BILLING_REF.machineId, projectId: BILLING_REF.projectId }]);
+});

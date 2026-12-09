@@ -148,12 +148,12 @@
   white-space: pre-wrap;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-color: transparent transparent;
 }
-.mirror::-webkit-scrollbar {
-  background: transparent;
-}
-.mirror::-webkit-scrollbar-thumb {
+/* Keep base.css's 10 px ::-webkit-scrollbar gutter (never set scrollbar-color, which disables ::-webkit-scrollbar in
+   Chromium and shifts wrapping on macOS overlay / Linux classic scrollbars), hiding only its visual thumb. */
+.mirror::-webkit-scrollbar,
+.mirror::-webkit-scrollbar-thumb,
+.mirror::-webkit-scrollbar-track {
   background: transparent;
 }
 

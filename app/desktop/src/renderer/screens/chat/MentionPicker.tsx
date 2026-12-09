@@ -7,6 +7,7 @@ import type { ChatMention, ChatMentionableBot, ChatMentionablePerson, ProjectRef
 import { filterMentionables, insertMention } from "../../../shared/mentionPicker";
 import {
   backspaceMention,
+  draftMentionsFrom,
   mentionKey,
   mentionToken,
   reconcileMentions,
@@ -60,13 +61,31 @@ export interface MentionPickerProps {
   readonly text: string;
   readonly caret: number;
   readonly mentions: readonly DraftMention[];
+  readonly pendingMentions?: readonly ChatMention[] | undefined;
+  readonly onHydrate?: (restored: readonly DraftMention[]) => void;
   readonly onApply: (edit: MentionEdit) => void;
   readonly bridgeRef: { current: MentionBridge | null };
 }
 
-export function MentionPicker({ project, text, caret, mentions, onApply, bridgeRef }: MentionPickerProps) {
+export function MentionPicker({ project, text, caret, mentions, pendingMentions, onHydrate, onApply, bridgeRef }: MentionPickerProps) {
   const live = useData((st) => st.hub.phase === "live");
-  const list = useToolQuery("chat_mentions", { projectRef: project }, { enabled: live });
+  const served = useData((st) => st.features.includes("chat_mentions"));
+  const list = useToolQuery("chat_mentions", { projectRef: project }, { enabled: live && served });
+
+  // Hydrate structured mentions restored via Edit on a queued/refused send into inline chip spans.
+  useLayoutEffect(() => {
+    if (pendingMentions === undefined || pendingMentions.length === 0 || onHydrate === undefined) return;
+    const targets: MentionTarget[] = pendingMentions.map((m) =>
+      m.kind === "bot"
+        ? { kind: "bot", machineId: m.machineId, projectId: m.projectId, name: m.title }
+        : { kind: "person", personId: m.personId, name: m.name },
+    );
+    const rebuilt = draftMentionsFrom(text, targets);
+    const merged = [...mentions];
+    for (const r of rebuilt) if (!merged.some((m) => m.start < r.end && m.end > r.start)) merged.push(r);
+    merged.sort((a, b) => a.start - b.start);
+    onHydrate(merged);
+  }, [pendingMentions, text, mentions, onHydrate]);
 
   const candidates = useMemo((): readonly MentionOption[] => {
     const data = list.data;

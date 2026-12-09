@@ -8,7 +8,7 @@
 // says whom it went to.
 import { Paperclip, Pin, PinOff, Reply, Send } from "lucide-react";
 import { Fragment, lazy, Suspense, useContext, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention, ChatMentionOrigin } from "../../../shared/contracts";
+import type { AttachmentRef, ChatAnswers, ChatClosed, ChatMention } from "../../../shared/contracts";
 import { PREVIEW_SIDE } from "../../../shared/transfer";
 import type { ChatItem } from "../../src/data/chat";
 import { useDataIf, useToolQuery } from "../../src/data/react";
@@ -311,8 +311,15 @@ function AnswersQuote({ answers, after, enter }: { answers: ChatAnswers; after: 
 
 const MINI_AVATAR = 16;
 
+interface BotLinkTarget {
+  readonly machineId: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly messageId?: string | undefined;
+}
+
 /** A bot chip inside the quiet "Sent to …" / "From …" line under a bubble, opening that bot's chat (or message). */
-function BotRefLink({ machineId, projectId, title, messageId }: { machineId: string; projectId: string; title: string; messageId?: string | undefined }) {
+function BotRefLink({ machineId, projectId, title, messageId }: BotLinkTarget) {
   const live = useDataIf((d) => d?.projects[projectKey({ machineId, projectId })]);
   const label = live?.title ?? title;
   const href = toHash({ id: "project", project: { machineId, projectId }, message: messageId ?? null });
@@ -324,27 +331,27 @@ function BotRefLink({ machineId, projectId, title, messageId }: { machineId: str
   );
 }
 
-/** Quiet line under a bubble naming each bot a mention was delivered to. */
-function SentToBots({ bots, enter }: { bots: ReadonlyArray<Extract<ChatMention, { kind: "bot" }>>; enter: { className?: string | undefined; style?: CSSProperties | undefined } }) {
+/** Quiet line under a bubble naming each bot a mention went to ("Sent to …") or came from ("From …"). */
+function MentionLine({
+  label,
+  bots,
+  enter,
+  origin,
+}: {
+  label: string;
+  bots: readonly BotLinkTarget[];
+  enter: { className?: string | undefined; style?: CSSProperties | undefined };
+  origin?: boolean;
+}) {
   return (
-    <div className={cx(s.sentTo, enter.className)} style={enter.style} data-sent-to="">
-      <span>Sent to</span>
+    <div className={cx(s.sentTo, enter.className)} style={enter.style} data-sent-to={origin ? undefined : ""} data-mention-from={origin ? "" : undefined}>
+      <span>{label}</span>
       {bots.map((b, idx) => (
         <Fragment key={`${b.machineId}/${b.projectId}`}>
           {idx > 0 ? <span aria-hidden>,</span> : null}
-          <BotRefLink machineId={b.machineId} projectId={b.projectId} title={b.title} />
+          <BotRefLink {...b} />
         </Fragment>
       ))}
-    </div>
-  );
-}
-
-/** Quiet line under a cross-bot `@mention` human message in the mentioned bot's chat, linking back to the origin. */
-function MentionedFrom({ origin, enter }: { origin: ChatMentionOrigin; enter: { className?: string | undefined; style?: CSSProperties | undefined } }) {
-  return (
-    <div className={cx(s.sentTo, enter.className)} style={enter.style} data-mention-from="">
-      <span>From</span>
-      <BotRefLink machineId={origin.machineId} projectId={origin.projectId} title={origin.title} messageId={origin.messageId} />
     </div>
   );
 }
@@ -499,8 +506,8 @@ export function MessageView({ row: r, project, mineLatest, afterRelay, enter }: 
             ))}
           </div>
         ) : null}
-        {botMentions.length > 0 ? <SentToBots bots={botMentions} enter={tail} /> : null}
-        {humanOrigin !== undefined ? <MentionedFrom origin={humanOrigin} enter={tail} /> : null}
+        {botMentions.length > 0 ? <MentionLine label="Sent to" bots={botMentions} enter={tail} /> : null}
+        {humanOrigin !== undefined ? <MentionLine label="From" bots={[humanOrigin]} enter={tail} origin /> : null}
         {via !== undefined ? (
           <div className={cx(s.via, tail.className)} style={tail.style} data-via={i.message?.client}>
             <Send size={12} aria-hidden />

@@ -5,7 +5,7 @@
 
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { AttachmentMime, AttachmentRef } from "../../../shared/contracts";
+import type { AttachmentMime, AttachmentRef, ChatMention } from "../../../shared/contracts";
 import type { DraftMention } from "../../../shared/mentions";
 import type { DataLayer } from "../../src/data/queries";
 import { useDataLayer } from "../../src/data/react";
@@ -35,6 +35,8 @@ export interface Draft {
   readonly attached: readonly Attached[];
   /** Chosen `@` mentions in `text` (by `[start, end)` span), kept across navigation. */
   readonly mentions?: readonly DraftMention[] | undefined;
+  /** Structured mentions restored from Edit on a queued/refused send, hydrated into spans by `MentionPicker`. */
+  readonly pendingMentions?: readonly ChatMention[] | undefined;
   /** Why the last attach or send didn't go, in a sentence. */
   readonly error?: string;
 }
@@ -51,7 +53,7 @@ export interface Drafts {
   /** A file whose upload failed, uploaded again in its place. */
   retry(key: string, local: number): void;
   /** A message that didn't go, back in the box: its words after any already there, and its files, already uploaded. */
-  restore(key: string, text: string, files: readonly AttachmentRef[], mentions?: readonly DraftMention[]): void;
+  restore(key: string, text: string, files: readonly AttachmentRef[], mentions?: readonly ChatMention[]): void;
   /**
    * A message sent while some of `attached` still uploaded, its files once each has: all uploaded, their references in
    * order; else undefined, and the message is back in the box (`text` and its files, a failed one with Try again)
@@ -74,7 +76,8 @@ export function uploadsDone(attached: readonly Attached[], ups: readonly (Upload
   return { ok: true, refs };
 }
 
-const isEmpty = (d: Draft) => d.text === "" && d.attached.length === 0 && (d.mentions?.length ?? 0) === 0 && d.error === undefined;
+const isEmpty = (d: Draft) =>
+  d.text === "" && d.attached.length === 0 && (d.mentions?.length ?? 0) === 0 && (d.pendingMentions?.length ?? 0) === 0 && d.error === undefined;
 
 /** Merges restored mentions after any text already in the box (shifting offsets when appended after `\n\n`). */
 const mergedMentions = (existing: Draft, restored: readonly DraftMention[] | undefined): readonly DraftMention[] | undefined => {
@@ -140,12 +143,12 @@ export function createDrafts(layer: Pick<DataLayer, "call">, saved: Readonly<Rec
       set(key, (d) => {
         const room = Math.max(0, MAX_ATTACHMENTS - d.attached.length);
         const left = files.length - room;
-        const nextMentions = mergedMentions(d, mentions);
+        const pending = mentions !== undefined && mentions.length > 0 ? [...(d.pendingMentions ?? []), ...mentions] : d.pendingMentions;
         return {
           ...d,
           text: d.text.trim() === "" ? text : `${d.text}\n\n${text}`,
           attached: [...d.attached, ...files.slice(0, room).map((ref): Attached => ({ local: nextLocal++, name: ref.name, bytes: ref.bytes, upload: { ok: true, ref } }))],
-          ...(nextMentions === undefined ? {} : { mentions: nextMentions }),
+          ...(pending !== undefined && pending.length > 0 ? { pendingMentions: pending } : {}),
           ...(left > 0 ? { error: `A message carries at most ${MAX_ATTACHMENTS} files; ${left} of its files didn’t fit.` } : {}),
         };
       }),
