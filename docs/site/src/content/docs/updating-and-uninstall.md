@@ -52,6 +52,9 @@ installs itself at the next quiet moment: no fleetd window in front and nobody a
 window open at all. The app restarts and comes back as it was, its window in the same place and on the same screen,
 without taking the focus. Until then Settings › General shows **Restart to update**, and quitting installs it too.
 
+If a new version's window crashes twice in its first 10 minutes, or it twice fails to open a window, the app goes back
+to the version it updated from by itself, and never downloads the failing version again.
+
 - **Check for Updates…** is in the fleetd menu on macOS, in Help on Linux, and in the command palette.
 - The Linux `.deb` package can't update itself: the app shows the download and the install command.
 
