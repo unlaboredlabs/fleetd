@@ -141,6 +141,7 @@ const MACHINE_TYPES = ["machine.", "doctor.", "usage."];
  * reply that asks nothing, an order that landed or stopped, finished; a machine's alert, machineOffline.
  */
 export function switchOf(event: HubEvent, shape: NoticeShape, message: ChatMessage | undefined): PushSwitch {
+  if (shape.kind === "mention") return "needsMe";
   if (shape.kind === "message") return message !== undefined && (asksQuestion(message.text) || asksInABlock(message)) ? "needsMe" : "finished";
   if (shape.kind === "order") return "finished";
   if (shape.kind === "alert" && MACHINE_TYPES.some((p) => event.type.startsWith(p))) return "machineOffline";
@@ -228,6 +229,8 @@ export function approvalNotice(r: HumanRequest): [string, PushCategory | undefin
 export type NoticeShape =
   /** A lead's final chat message: as the event carries it, else its `seq` in the project's chat (too big for the event). */
   | { kind: "message"; project: ProjectRef; message?: ChatMessage; seq?: number }
+  /** A person `@mentioned` one or more teammates in a bot's chat (`chat.mention`). */
+  | { kind: "mention"; project: ProjectRef; messageId: string; byName: string; text: string }
   /** An order that landed or stopped. */
   | { kind: "order"; project?: ProjectRef }
   /** A request that opened. */
@@ -240,6 +243,14 @@ export function noticeShape(event: HubEvent): NoticeShape | undefined {
   const project = projectOf(event);
   const data = event.data as Record<string, unknown> | undefined;
   const text = (k: string) => (typeof data?.[k] === "string" ? (data[k] as string) : undefined);
+  if (event.type === "chat.mention") {
+    if (!project) return undefined;
+    const messageId = text("messageId");
+    if (messageId === undefined) return undefined;
+    const by = data?.by as { name?: unknown } | undefined;
+    const rawName = typeof by?.name === "string" ? by.name.split(/[\s\u0085]+/u).filter(Boolean).join(" ") : "";
+    return { kind: "mention", project, messageId, byName: rawName || "Someone", text: text("text") ?? "" };
+  }
   if (event.type === "chat.message") {
     if (!project) return undefined;
     if (!data || data.author !== "lead" || data.state !== "final") return undefined;
@@ -290,6 +301,12 @@ export function noticeOf(event: HubEvent, shape: NoticeShape, found: NoticeFound
     messageId = m.messageId;
     category = "reply";
     body = m.text;
+  } else if (shape.kind === "mention") {
+    messageId = shape.messageId;
+    category = "reply";
+    collapse = collapseKey(`mention/${shape.project.machineId}/${shape.project.projectId}/${shape.messageId}`);
+    const excerpt = shape.text.trim();
+    body = excerpt === "" ? `${shape.byName} mentioned you` : `${shape.byName} mentioned you: ${excerpt}`;
   } else if (shape.kind === "approval") {
     requestId = shape.requestId;
     collapse = collapseKey(`request/${shape.requestId}`);
@@ -314,7 +331,7 @@ export function noticeOf(event: HubEvent, shape: NoticeShape, found: NoticeFound
   return {
     payload: {
       v: 1,
-      kind: shape.kind,
+      kind: shape.kind === "mention" ? "message" : shape.kind,
       title: cut(title, 80),
       body,
       hub: found.hubUrl,

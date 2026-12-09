@@ -24,6 +24,7 @@ import { openRequests } from "../approvals/index.ts";
 import { Requests } from "../approvals/store.ts";
 import { base32 } from "../auth/nodes.ts";
 import { chat } from "../chat/index.ts";
+import { personCanSee } from "../chat/mentions.ts";
 import { orderPerson, requestFor } from "../chat/whom.ts";
 import { boxKey } from "../auth/box_key.ts";
 import { decisions } from "../ledger/decisions.ts";
@@ -232,6 +233,11 @@ function peopleFor(hub: Hub, event: HubEvent, shape: NoticeShape, message: ChatM
   const told = event.type === "project.erased" ? (event.data as { people?: unknown } | undefined)?.people : undefined;
   if (Array.isArray(told)) {
     return told.filter((p): p is string => typeof p === "string" && c.query("SELECT 1 FROM people WHERE person_id = ? AND removed_ms IS NULL").get(p) !== null);
+  }
+  if (shape.kind === "mention") {
+    const told = (event.data as { people?: unknown } | undefined)?.people;
+    if (!Array.isArray(told)) return [];
+    return told.filter((p): p is string => typeof p === "string" && personCanSee(hub, p, shape.project));
   }
   if (shape.kind === "message") return forOrRecipients(c, message?.for, shape.project);
   if (shape.kind === "approval") return forOrRecipients(c, request ? requestFor(hub, request) : undefined, shape.project);

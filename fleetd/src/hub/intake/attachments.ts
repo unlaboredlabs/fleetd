@@ -673,6 +673,39 @@ export function claim(hub: Hub, ids: readonly AttachmentId[], project: ProjectRe
 }
 
 /**
+ * Clones each attachment row for another bot (`project`), sharing the same content-addressed `sha256` on disk so
+ * placing it there never moves ownership away from the original bot. Returns the new `AttachmentRef`s for that bot.
+ */
+export function copyFor(hub: Hub, ids: readonly AttachmentId[], project: ProjectRef): AttachmentRef[] {
+  if (ids.length === 0) return [];
+  const target = projectKey(project);
+  const now = hub.clock.now();
+  return hub.db.transaction((c) => {
+    const read = c.query<Row, [number]>("SELECT sha256, name, mime, bytes, by, width, height FROM attachments WHERE n = ?");
+    const insert = c.query<{ n: number }, [string, string, string, number, string, number, string, number | null, number | null]>(
+      "INSERT INTO attachments (sha256, name, mime, bytes, by, created_ms, project, width, height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n",
+    );
+    const out: AttachmentRef[] = [];
+    for (const id of ids) {
+      const r = read.get(numberOf(id));
+      const mime = r && mimeOf(r.mime);
+      if (!r || !mime) continue;
+      const inserted = insert.get(r.sha256, r.name, r.mime, r.bytes, r.by, now, target, r.width, r.height);
+      if (!inserted) continue;
+      out.push({ attachmentId: `F${inserted.n}`, name: line(r.name), mime, bytes: r.bytes, ...sizeIn(r) });
+    }
+    return out;
+  });
+}
+
+/** Removes cloned attachment rows when their message raced with an existing copy (leaves shared blobs intact). */
+export function dropRows(hub: Hub, ids: readonly AttachmentId[]): void {
+  if (ids.length === 0) return;
+  const del = hub.db.conn.query("DELETE FROM attachments WHERE n = ?");
+  for (const id of ids) del.run(numberOf(id));
+}
+
+/**
  * Whether attachment `id` is project `r`'s own (a file a person gave it, or an image its lead or tasks made with
  * `chat_file`); if so it is marked the project's, kept past the unused-upload cleanup and read by the app, as `show`
  * marks a message's.

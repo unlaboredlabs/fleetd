@@ -12,6 +12,7 @@ import * as oauth from "../mcp_oauth/index.ts";
 import { discover, offersSignIn } from "../mcp_oauth/oauth.ts";
 import { suffix as tailnetSuffix } from "../tailnet/index.ts";
 import { vault } from "../vault/index.ts";
+import { keepPasted } from "./pasted.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import { administers } from "../people/roles.ts";
@@ -126,7 +127,7 @@ const ready = (hub: Hub, m: string) => linked(hub, m) && nodeCan(hub, m, CAP_MCP
 const byMachine = (a: { machineId: string }, b: { machineId: string }) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0);
 
 async function set(hub: Hub, caller: Caller, given: McpServerSetInput) {
-  const input = toTeamsOwn(hub, given);
+  let input = toTeamsOwn(hub, given);
   const scope = checkScope(input.scope);
   const s = mcpServers(hub);
   const before = s.get(scope, input.name);
@@ -173,6 +174,11 @@ async function set(hub: Hub, caller: Caller, given: McpServerSetInput) {
     const place = scope.kind === "global" ? "for every bot" : "in this bot";
     throw new ToolError("invalid", `There are already ${MCP_SERVERS_MAX} MCP servers ${place}, the most fleetd takes.`, "Remove one first.");
   }
+  // A value pasted in the form goes into the team vault first, once every check above passed: from here on it is that
+  // item's vault value, as if the person had picked it.
+  const pastedEnv = await keepPasted(hub, caller, scope, input.name, "env", input.env);
+  const pastedHeaders = await keepPasted(hub, caller, scope, input.name, "header", input.headers);
+  input = { ...input, ...(pastedEnv !== undefined ? { env: pastedEnv } : {}), ...(pastedHeaders !== undefined ? { headers: pastedHeaders } : {}) };
   const savedSecret = (field: McpField, name: string): McpValue | undefined =>
     before ? valuesOf(before).find(([f, v]) => f === field && v.name === name && v.kind === "secret")?.[1] : undefined;
   // A vault value saved before from the same item, which its machines keep until the sync seals it again.

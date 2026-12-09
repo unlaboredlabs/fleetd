@@ -8,6 +8,8 @@ import type {
   ChatDelivery,
   ChatHistorySource,
   ChatItem,
+  ChatMention,
+  ChatMentionOrigin,
   ChatMessage,
   ChatNudge,
   ChatReplyTo,
@@ -63,6 +65,10 @@ export type NewMessage = {
   by?: string;
   /** An agent message that is one bot's lead texting another's (`project_message`). */
   lead?: LeadText;
+  /** Structured `@bot` and `@person` mentions carried by a human message. */
+  mentions?: ChatMention[];
+  /** Cross-bot `@mention` copy or mirrored reply: the other bot's chat and message it came from. */
+  mentionFrom?: ChatMentionOrigin;
   person?: PersonRef;
   /** A lead message's or item's person (`ChatMessage.for`); absent on a lead's final message: the hub works it out. */
   for?: PersonRef;
@@ -107,6 +113,8 @@ export function serialize(m: ChatMessage): string {
     "delivery",
     "by",
     "lead",
+    "mentions",
+    "mentionFrom",
     "person",
     "for",
     "client",

@@ -1,8 +1,8 @@
 // Connections (D653), as pure functions for both apps: what the sheet's Connected strip counts, the custom MCPs it
 // lists (every server at no named entry's URL: the team's, and a bot's own), which bots use one in words, a Test's plain
 // result, a tailnet host (reached through the Tailscale connection with nothing extra), and the custom MCP form's draft
-// turned into the request main sends (mcp_server_set). Headers and env come from vault items, which the hub seals to
-// the machines itself: the app never holds their values. Imports the hub's contract types and pure modules alone, so
+// turned into the request main sends (mcp_server_set). A header's or variable's value is pasted in the form (main seals
+// it to the hub, which keeps it in the team vault) or a saved vault item; the hub seals it to the machines itself. Imports the hub's contract types and pure modules alone, so
 // the phone reads it as it is.
 import type { McpServer, McpServerSetInput, McpTestResult, McpValueSet, ProjectRef, TailnetState } from "../../../shared/contracts";
 import { onTailnet } from "../../../shared/claudeEndpoint";
@@ -167,17 +167,44 @@ export const needsSignIn = (server: McpServer, tested?: Tested): boolean => {
  * signed-out server back from every bot, so a switch left on would promise a server that can't work). */
 export const onForBots = (server: McpServer, tested?: Tested): boolean => server.enabled && !needsSignIn(server, tested);
 
-/** One header or env variable of the form: its name and the vault item it takes its value from, or a plain value. */
+/**
+ * One header or env variable of the form: its name and its value, which is one of: pasted here (`paste`, sealed into
+ * the vault on save), the vault item it takes its value from (`itemId`), a secret saved before the vault (`keep`), or
+ * a plain value (`plain`). A saved one shows as set, with Replace to paste another.
+ */
 export interface DraftValue {
   readonly name: string;
-  /** A vault item; "" while none is picked. A value saved before the vault (a sealed secret) is `keep`. */
+  /** A vault item; "" while none is picked. */
   readonly itemId: string;
+  /** The vault item's name as the server's list gave it. */
+  readonly label?: string;
   readonly prefix: string;
-  /** Saved as a secret before: kept as it is unless an item is picked. */
+  /** Saved as a secret before: kept as it is unless a value is pasted or an item picked. */
   readonly keep?: true;
-  /** A plain value, not a secret (`LOG_LEVEL=1`): sent as typed. Absent: the value is a vault item. */
+  /** A plain value, not a secret (`LOG_LEVEL=1`): sent as typed. */
   readonly plain?: string;
+  /** A value pasted here, kept in the team vault on save. Empty beside a saved value: that one stays. */
+  readonly paste?: string;
 }
+
+/** A new header or variable's value: pasted. */
+export const pasteValue = (name: string, prefix: string): DraftValue => ({ name, itemId: "", prefix, paste: "" });
+
+/** How the form shows a value: a field to paste in, a plain one, or set (a vault item or a saved secret). */
+export const valueMode = (v: DraftValue): "paste" | "plain" | "set" =>
+  v.plain !== undefined ? "plain" : v.paste === undefined && (v.itemId !== "" || v.keep === true) ? "set" : "paste";
+
+/** A value pasted in the form, as main's request has it: main seals it to the hub, which keeps it in the team vault. */
+export interface PastedValue {
+  readonly kind: "paste";
+  readonly name: string;
+  readonly value: string;
+  readonly prefix?: string;
+}
+/** A value the form saves: as mcp_server_set has it, or pasted. */
+export type FormValue = Exclude<McpValueSet, { kind: "paste" }> | PastedValue;
+/** What the form saves: mcp_server_set's input with its pasted values not yet sealed. */
+export type FormInput = Omit<McpServerSetInput, "env" | "headers"> & { env: FormValue[]; headers: FormValue[] };
 
 export interface Draft {
   readonly kind: "url" | "command";
@@ -206,7 +233,7 @@ export const draftOf = (server: McpServer): Draft => {
     named: true,
     values: values.map((v) =>
       v.kind === "vault"
-        ? { name: v.name, itemId: v.itemId ?? "", prefix: v.prefix ?? "" }
+        ? { name: v.name, itemId: v.itemId ?? "", prefix: v.prefix ?? "", ...(v.label === undefined ? {} : { label: v.label }) }
         : v.kind === "secret"
           ? { name: v.name, itemId: "", prefix: "", keep: true as const }
           : { name: v.name, itemId: "", prefix: "", plain: v.value ?? "" },
@@ -299,16 +326,17 @@ export const toInput = (
   draft: Draft,
   editing: McpServer | null,
   taken: ReadonlyArray<string>,
-): { ok: true; input: McpServerSetInput } | { ok: false; problem: string } => {
+): { ok: true; input: FormInput } | { ok: false; problem: string } => {
   const name = nameOf(draft);
   const named = serverNameProblem(name, editing?.name === name ? [] : taken);
   if (named !== null) return { ok: false, problem: named };
   const command = draft.kind === "command";
   const seen = new Set<string>();
-  const values: McpValueSet[] = [];
+  const values: FormValue[] = [];
   for (const v of draft.values) {
     const n = v.name.trim();
-    if (n === "" && v.itemId === "" && (v.plain ?? "") === "") continue;
+    const pasted = v.paste?.trim() ?? "";
+    if (n === "" && v.itemId === "" && v.keep !== true && (v.plain ?? "") === "" && pasted === "") continue;
     if (!(command ? ENV : HEADER).test(n)) return { ok: false, problem: command ? `${n || "A variable"} isn't a variable name.` : `${n || "A header"} isn't a header name.` };
     if (seen.has(n.toLowerCase())) return { ok: false, problem: `${n} is there twice.` };
     seen.add(n.toLowerCase());
@@ -316,11 +344,14 @@ export const toInput = (
       if (v.plain.includes("\0") || (!command && /[\r\n]/u.test(v.plain))) return { ok: false, problem: `${n}'s value can't hold a line break or NUL.` };
       // A key in plain text would sit in the hub's list for anyone to read, and without its Bearer: it comes from the
       // vault. One a server was saved with before is kept as it is.
-      if (!command && isKeyHeader(n) && !savedPlain(editing, n, v.plain)) return { ok: false, problem: `${n} is a key: pick it from the vault.` };
+      if (!command && isKeyHeader(n) && !savedPlain(editing, n, v.plain)) return { ok: false, problem: `${n} is a key: paste it as a token.` };
       values.push({ kind: "plain", name: n, value: v.plain });
+    } else if (pasted !== "") {
+      if (pasted.includes("\0") || (!command && /[\r\n]/u.test(pasted))) return { ok: false, problem: `${n}'s value can't hold a line break or NUL.` };
+      values.push({ kind: "paste", name: n, value: pasted, ...(v.prefix === "" ? {} : { prefix: v.prefix }) });
     } else if (v.itemId !== "") values.push({ kind: "vault", name: n, itemId: v.itemId, ...(v.prefix === "" ? {} : { prefix: v.prefix }) });
     else if (v.keep === true) values.push({ kind: "keep", name: n });
-    else return { ok: false, problem: `Pick ${n}'s value from the vault.` };
+    else return { ok: false, problem: `Paste ${n}'s value.` };
   }
   let transport: McpServerSetInput["transport"];
   if (command) {
@@ -352,7 +383,7 @@ export const toInput = (
   };
 };
 
-/** Whether a header carries a key: Authorization, whose value comes from the vault with its prefix. */
+/** Whether a header carries a key: Authorization, whose value is a token (pasted or saved) with its prefix. */
 export const isKeyHeader = (name: string): boolean => name.trim().toLowerCase() === "authorization";
 
 /** Whether `editing` already holds this header as this plain value: one saved before the vault, sent back as it was. */
