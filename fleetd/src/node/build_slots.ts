@@ -144,9 +144,8 @@ export function install(home: string, exe: string[]): string {
   return writeWrapper(home, "cargo", `#!/bin/sh\n${WRAPPER_LINE}\nexec ${exe.map(quoted).join(" ")} ${COMMAND} ${quoted(home)} "$@"\n`);
 }
 
-/** Writes `script` as `name` in binDir, unless it already says the same; its path. */
-export function writeWrapper(home: string, name: string, script: string): string {
-  const bin = binDir(home);
+/** Writes `script` as `name` in `bin` (binDir by default), unless it already says the same; its path. */
+export function writeWrapper(home: string, name: string, script: string, bin = binDir(home)): string {
   mkdirSync(bin, { recursive: true, mode: 0o700 });
   const wrapper = join(bin, name);
   let old: string | undefined;

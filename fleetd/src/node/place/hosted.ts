@@ -33,6 +33,7 @@ import { NAMES, troubleLine, troubleOf } from "../../shared/sandbox.ts";
 import { configDir, sessionFile } from "../runner/claude.ts";
 import { HostLink, LaunchError, PROTOCOL, type HostHandlers, type Launch, type Registration } from "../runner/host.ts";
 import { ACCOUNT_CLEARS } from "../actions/accounts.ts";
+import { binDir as bunCopiesDir } from "../bun_copies.ts";
 import type { Box } from "../sandbox/box.ts";
 import { boxes, type BoxRecord, type Boxes, EXTEND_MS, LIFETIME_MS } from "../sandbox/remote/boxes.ts";
 import { fetchNew, keepMirrored, mirror, mtimeOf, named, prepare, readChatFile, sh, syncIn, syncOut } from "../sandbox/remote/files.ts";
@@ -211,10 +212,11 @@ export function forwardedPorts(env: Record<string, string | undefined>): number[
   return [...new Set(out.filter((p) => p > 0 && p < 65536))];
 }
 
-/** The machine's PATH for the box: what fleetd keeps off inside boxes left out (the build slots' wrapper), and the
- * box's own dirs after it. */
+/** The machine's PATH for the box: what fleetd keeps off inside boxes left out (the build slots' and bun's wrappers),
+ * and the box's own dirs after it. */
 export function boxPath(path: string | undefined, home: string): string {
-  const parts = (path ?? "").split(":").filter((p) => p && !p.startsWith(join(home, "build-slots")));
+  const off = [join(home, "build-slots"), bunCopiesDir(home)];
+  const parts = (path ?? "").split(":").filter((p) => p && !off.some((o) => p.startsWith(o)));
   for (const p of BOX_PATH.split(":")) if (!parts.includes(p)) parts.push(p);
   return parts.join(":");
 }
@@ -755,8 +757,8 @@ export function hostedPlace(provider: ProviderId, session: string, dir: string, 
     // A box's user may be root, where claude skips its prompts only in a sandbox it is told of.
     const boxEnv = { ...env, PATH, IS_SANDBOX: "1" };
     // What the launch names under the node's home, but for what has its own way in (the worktree, the scratch dir,
-    // the hosts' dirs) or stays off inside boxes (the build slots).
-    const skip = [join(home, "hosts"), join(home, "tmp"), join(home, "worktrees"), join(home, "build-slots"), launch.cwd];
+    // the hosts' dirs) or stays off inside boxes (the build slots, the bun wrapper).
+    const skip = [join(home, "hosts"), join(home, "tmp"), join(home, "worktrees"), join(home, "build-slots"), bunCopiesDir(home), launch.cwd];
     await prepare(box, [env.HOME ?? "", env.TMPDIR ?? "", dirname(env.FLEETD_NODE_SOCK ?? "")]);
     stages.done("dirs");
     // The session's MCP config and hooks run this node's fleetd by its path here: in the box, that path is the fleetd
