@@ -25,17 +25,20 @@ test("edge publishes a main commit only once CI passed on it, and builds that co
   expect(release.jobs.publish.if).toContain("!contains(needs.*.result, 'failure')");
   expect(release.jobs["desktop-renderer-publish"].needs).toContain("ci");
   expect(release.jobs["desktop-renderer-publish"].if).toContain("(needs.ci.result == 'success' || needs.ci.result == 'skipped')");
-  // A CI re-run that passes builds that run's commit; a first pass's is already building from its push.
+  // A CI re-run that passes builds that run's commit, only while it is still main's newest (github.sha, for a
+  // workflow_run): an older one would take the waiting place of the newer commit's build. A first pass's commit is
+  // already building from its push.
   expect(edge.on.workflow_run).toEqual({ workflows: [yaml("ci.yml").name], types: ["completed"], branches: ["main"] });
   const job = edge.jobs.edge;
   expect(job.if).toContain("github.event.workflow_run.conclusion == 'success'");
   expect(job.if).toContain("github.event.workflow_run.event == 'push'");
   expect(job.if).toContain("github.event.workflow_run.run_attempt > 1");
+  expect(job.if).toContain("github.event.workflow_run.head_sha == github.sha");
   // A CI completion that builds nothing never takes the one waiting place in release-edge, where it would cancel the
   // push build waiting there: its own group, by the same test as the job's.
   const group = String(edge.concurrency.group).replace(/\s+/g, " ");
   expect(group).toContain(
-    "github.event_name == 'workflow_run' && !(github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt > 1) && format('edge-noop-{0}', github.run_id)",
+    "github.event_name == 'workflow_run' && !(github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt > 1 && github.event.workflow_run.head_sha == github.sha) && format('edge-noop-{0}', github.run_id)",
   );
   expect(group.indexOf("edge-noop-")).toBeLessThan(group.indexOf("'release-edge'"));
   expect(job.with.sha).toBe("${{ github.event.workflow_run.head_sha || '' }}");
