@@ -167,10 +167,23 @@ test("a person's new thread on a ready PR sends it back to review; a new comment
 });
 
 test("the agent's verdict is posted on the PR as one comment, edited on each re-review; never an approval", async () => {
-  const { k, verdict, posted, reviews } = lab();
+  const { k, posted, reviews } = lab();
+  const report = async (taskId: string, sha: string, findings: unknown[], summary = "clean") => {
+    const blocking = findings.filter((f) => (f as { severity?: string }).severity === "blocking").length;
+    const nonBlocking = findings.length - blocking;
+    k.db.conn
+      .query("INSERT INTO review_verdicts (task_id, pr_key, sha, blocking, at_ms, data) VALUES (?, NULL, ?, ?, 0, ?)")
+      .run(taskId, sha, blocking, JSON.stringify({ taskId, prHeadSha: sha, blocking, nonBlocking, summary, findings }));
+    await reviews.handle({ seq: 0, eventType: "review.verdict", data: { taskId, prHeadSha: sha, blocking, nonBlocking } });
+  };
   k.pr(10, "fleetd/T10-a", { "a.md": "a\n" });
   const change = await k.enqueue(10);
-  await verdict("T50", change.headSha, 2, "a.md:1 blocking: leaks the key");
+  const repro = { command: "bun test a.test.ts", output: "fail" };
+  await report("T50", change.headSha, [
+    { severity: "blocking", path: "a.md", line: 1, claim: "a.md:1 blocking: leaks the key", repro },
+    { severity: "blocking", path: "a.md", line: 10, claim: "a.md:10 blocking: misses auth check", repro },
+    { severity: "nonBlocking", path: "a.md", line: 2, claim: "nit: rename" },
+  ]);
   await reviews.posted();
   expect(posted.map((p) => [p.method, p.path])).toEqual([["POST", `repos/${REPO}/issues/10/comments`]]);
   const first = posted[0]!.body;
@@ -182,7 +195,7 @@ test("the agent's verdict is posted on the PR as one comment, edited on each re-
   await k.train.step(REPO);
   const moved = k.change(10);
   expect(moved.headSha).not.toBe(change.headSha);
-  await verdict("T51", moved.headSha, 0, "clean");
+  await report("T51", moved.headSha, [{ severity: "nonBlocking", path: "b.md", line: 1, claim: "nit" }]);
   await reviews.posted();
   expect(posted.map((p) => [p.method, p.path])).toEqual([
     ["POST", `repos/${REPO}/issues/10/comments`],

@@ -42,7 +42,10 @@ export function reviewRead(hub: Hub, caller: LeadCaller, call: { pr?: unknown })
   const out: { prs: PrReviews[]; next?: string } = {
     prs: prs.map((pr) => {
       const people = openOf(hub.db.conn, pr).map(peopleFinding);
-      return { pr, reviews: latest(hub.db, pr), ...(people.length > 0 ? { people } : {}) };
+      // A council reviewer on a patch must never read sibling council members' findings on the same patch
+      // (and never carries notes from earlier rounds into the next round).
+      const blindPatch = task !== undefined && reviewer ? patchOfReviewTask(hub.db, task) : undefined;
+      return { pr, reviews: latest(hub.db, pr, blindPatch ? { excludePatchId: blindPatch, blockingOnly: true } : undefined), ...(people.length > 0 ? { people } : {}) };
     }),
   };
   if (prs.length === 0) {
@@ -118,7 +121,7 @@ export function openBlocking(db: HubDb, pr: string): string {
 }
 
 /** The PR's latest reviews: each review task's newest verdict on the newest head reviewed, newest first. */
-export function latest(db: HubDb, pr: string): ReviewFindings[] {
+export function latest(db: HubDb, pr: string, opts?: { excludePatchId?: string; blockingOnly?: boolean }): ReviewFindings[] {
   let rows: { task_id: string; sha: string; at_ms: number; data: string }[];
   try {
     rows = db.conn
@@ -129,6 +132,15 @@ export function latest(db: HubDb, pr: string): ReviewFindings[] {
   } catch (error) {
     console.warn(`review_read: verdicts not read: ${error}`);
     return [];
+  }
+  if (opts?.excludePatchId !== undefined) {
+    const excluded = new Set(
+      db.conn
+        .query<{ task_id: string }, [string]>("SELECT task_id FROM review_tasks WHERE patch_id = ?1")
+        .all(opts.excludePatchId)
+        .map((r) => r.task_id),
+    );
+    rows = rows.filter((r) => !excluded.has(r.task_id));
   }
   const head = rows[0]?.sha;
   if (head === undefined) return [];
@@ -143,23 +155,35 @@ export function latest(db: HubDb, pr: string): ReviewFindings[] {
       continue;
     }
   }
-  // A panel's lanes on this head, merged as the gate merges them: each extra lane's blocking finding says if it counts.
-  const verdicts: LaneVerdict[] = kept.map(({ r, v, lane }) => ({ taskId: r.task_id, lane, findings: Array.isArray(v.findings) ? v.findings : [] }));
-  const merged = kept.some((k) => k.lane !== "reviewer") ? mergeFindings(verdicts, checksOf(db, kept.map((k) => k.r.task_id))) : [];
+  // A council's lanes on this head, merged as the gate merges them: each blocking finding says if it counts.
+  const verdicts: LaneVerdict[] = kept.map(({ r, v, lane }) => ({
+    taskId: r.task_id,
+    lane,
+    ...(v.company !== undefined ? { company: v.company } : {}),
+    ...(v.model !== undefined ? { model: v.model } : {}),
+    findings: Array.isArray(v.findings) ? v.findings : [],
+  }));
+  const merged = mergeFindings(verdicts, checksOf(db, kept.map((k) => k.r.task_id)));
   return kept.map(({ r, v, lane }) => {
-    const items: ReviewItem[] | undefined = Array.isArray(v.findings) && v.findings.length > 0
-      ? v.findings.map((f, i) => {
-          const item: ReviewItem = redactFinding(f);
-          const m = lane !== "reviewer" && f.severity === "blocking" ? (merged.find((x) => x.id === `${r.task_id}#${i + 1}`) ?? merged.find((x) => x.foundBy.includes(lane) && samePlace(x.finding, f))) : undefined;
-          return m ? { ...item, counts: m.counts, why: m.why } : item;
-        })
-      : undefined;
+    const rawFindings = Array.isArray(v.findings) ? v.findings : [];
+    const filtered = opts?.blockingOnly ? rawFindings.filter((f) => f.severity === "blocking") : rawFindings;
+    const items: ReviewItem[] | undefined =
+      filtered.length > 0
+        ? filtered.map((f, i) => {
+            const item: ReviewItem = redactFinding(f);
+            const m =
+              f.severity === "blocking"
+                ? (merged.find((x) => x.id === `${r.task_id}#${i + 1}`) ?? merged.find((x) => x.foundBy.includes(lane) && samePlace(x.finding, f)))
+                : undefined;
+            return m ? { ...item, counts: m.counts, why: m.why } : item;
+          })
+        : undefined;
     return {
       taskId: r.task_id,
       ...(lane !== "reviewer" ? { lane } : {}),
       ...(v.prHeadSha !== undefined ? { prHeadSha: v.prHeadSha } : {}),
       blocking: v.blocking,
-      nonBlocking: v.nonBlocking,
+      nonBlocking: opts?.blockingOnly ? 0 : v.nonBlocking,
       findings: clip(redact(v.summary), 4000),
       ...(items !== undefined ? { items: sorted(items) } : {}),
       at: isoMs(r.at_ms),
@@ -167,24 +191,52 @@ export function latest(db: HubDb, pr: string): ReviewFindings[] {
   });
 }
 
-/** A review task's lane: the reviewer's unless the panel's. */
+/** The patch id a train/council review task is reviewing; undefined for a manual review task. */
+function patchOfReviewTask(db: HubDb, taskId: string): string | undefined {
+  try {
+    return db.conn.query<{ patch_id: string }, [string]>("SELECT patch_id FROM review_tasks WHERE task_id = ?1").get(taskId)?.patch_id ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A review task's lane: the reviewer's unless a council or proof lane. */
 function laneOf(db: HubDb, taskId: string): Lane {
   try {
     const v = db.conn.query<{ lane: string | null }, [string]>("SELECT lane FROM review_tasks WHERE task_id = ?1").get(taskId)?.lane;
-    return v === "breaker" || v === "second" || v === "check" ? v : "reviewer";
+    return v === "breaker" || v === "second" || v === "check" || v === "claude" || v === "google" || v === "openai" ? v : "reviewer";
   } catch {
     return "reviewer";
   }
 }
 
-/** The checks' answers on these tasks' findings. */
+/** The proofs' answers on these tasks' findings. */
 function checksOf(db: HubDb, tasks: string[]): CheckAnswer[] {
   try {
     return db.conn
-      .query<{ task_id: string; n: number; outcome: string | null; why: string | null }, []>("SELECT task_id, n, outcome, why FROM review_checks")
+      .query<{ task_id: string; n: number; kind: string | null; company: string | null; model: string | null; outcome: string | null; why: string | null; repro: string | null }, []>(
+        "SELECT task_id, n, kind, company, model, outcome, why, repro FROM review_checks",
+      )
       .all()
       .filter((c) => tasks.includes(c.task_id))
-      .map((c) => ({ taskId: c.task_id, n: c.n, ...(c.outcome === "upheld" || c.outcome === "refuted" ? { outcome: c.outcome } : {}), ...(c.why !== null ? { why: c.why } : {}) }));
+      .map((c) => {
+        let repro;
+        if (c.repro) {
+          try {
+            repro = JSON.parse(c.repro);
+          } catch {}
+        }
+        return {
+          taskId: c.task_id,
+          n: c.n,
+          ...(c.kind === "breaker" || c.kind === "check" ? { kind: c.kind } : {}),
+          ...(c.company === "claude" || c.company === "google" || c.company === "openai" ? { company: c.company } : {}),
+          ...(c.model !== null ? { model: c.model } : {}),
+          ...(c.outcome === "upheld" || c.outcome === "refuted" ? { outcome: c.outcome } : {}),
+          ...(c.why !== null ? { why: c.why } : {}),
+          ...(repro !== undefined ? { repro } : {}),
+        };
+      });
   } catch {
     return [];
   }

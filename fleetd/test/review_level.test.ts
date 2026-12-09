@@ -5,10 +5,8 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
 import { Registry } from "../src/hub/api/registry.ts";
-import { profiles } from "../src/hub/projects/profiles.ts";
 import { reviewLevelOf, reviewSecondOf } from "../src/hub/project_lead/store.ts";
 import { NO_SECOND, secondOpinion } from "../src/hub/reviews/second.ts";
-import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { listModels } from "../src/shared/ai_models.ts";
 import { registerAll } from "../src/hub/serve/areas.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
@@ -32,72 +30,45 @@ test("the migration keeps every bot a workspace has on Standard; a bot made afte
   expect(reviewLevelOf(conn, { machineId: "devbox", projectId: "new" })).toBe("auto");
 });
 
-test("project_settings_set: a person sets any level and the second opinion; a lead only a deeper level", async () => {
+test("review level and second opinion settings are removed; older apps sending them are ignored without erroring", async () => {
   const t = testHub();
   const tools = new Registry();
   registerAll(tools);
-  const call = async (input: unknown, human = true): Promise<ProjectSettingsSetOutput> => {
-    const out = (await tools.call(t.hub, caller(human ? "operate" : "admin", human), "project_settings_set", input)) as {
-      output?: ProjectSettingsSetOutput;
+  const call = async (tool: string, input: unknown, human = true): Promise<any> => {
+    const out = (await tools.call(t.hub, caller(human ? "operate" : "admin", human), tool, input)) as {
+      output?: unknown;
       error?: { message?: string; error?: Error };
     };
     if (out.error) throw new Error(out.error.error?.message ?? out.error.message ?? "refused");
     return out.output!;
   };
-  // Made after the migration: Auto.
-  expect(store(t.hub).projectGet(PROJECT)?.review).toBe("auto");
-  // Claude alone connected: the second opinion runs on its strongest model, as the reviewer's own.
-  const first = await call({ ...PROJECT, review: "thorough" }, false);
-  expect(first.next).toContain("a breaker and a second opinion");
-  expect(store(t.hub).projectGet(PROJECT)?.review).toBe("thorough");
-  expect(first.settings.secondOpinion).toMatchObject({
-    model: "claude-opus-5-5",
-    modelName: "Opus 5.5",
-    picked: false,
-    line: "Picked automatically: Opus 5.5, the strongest on Claude, as no other company has one connected.",
-  });
-  expect(first.settings.secondOpinionModels?.map((m) => m.id)).toEqual(["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5", "claude-haiku-5-5"]);
-  // An older app still picks among profiles: those on a model it may pick.
-  expect(first.settings.secondOpinionChoices).toEqual(["high", "medium"]);
-  await expect(call({ ...PROJECT, review: "standard" }, false)).rejects.toThrow("Only a person makes a bot's review lighter");
-  await call({ ...PROJECT, review: "standard" });
-  expect(reviewLevelOf(t.hub.db.conn, PROJECT)).toBe("standard");
-  // Back to auto is kept as none.
-  await call({ ...PROJECT, review: "auto" });
-  expect(t.hub.db.conn.query("SELECT review_level FROM project_settings WHERE project_id = ?1").get(PROJECT.projectId)).toEqual({ review_level: null });
+  // ProjectSummary no longer exposes a per-bot review level, and project_settings_get omits second opinion fields.
+  expect(store(t.hub).projectGet(PROJECT)?.review).toBeUndefined();
+  const initial = await call("project_settings_get", PROJECT);
+  expect(initial.settings.secondOpinion).toBeUndefined();
+  expect(initial.settings.secondOpinionChoices).toBeUndefined();
+  expect(initial.settings.secondOpinionModels).toBeUndefined();
 
-  // Google and OpenAI connected: another company's strongest, Google's first.
-  const keys = new ClaudeAccountStore(t.hub.db);
-  keys.putGeminiKey({ sealedOn: [] } as never);
-  keys.putOpenaiKey({ sealedOn: [] } as never);
-  const read = await call({ ...PROJECT, review: "auto" });
-  expect(read.settings.secondOpinion).toMatchObject({
-    model: "gemini-4-neon",
-    picked: false,
-    line: "Picked automatically: Gemini 4 Neon, the strongest on Google, as the reviewer runs on Claude.",
-  });
-  // Every model, whatever its company: another company's first, strongest first, then the reviewer's own.
-  expect(read.settings.secondOpinionModels?.map((m) => m.id).slice(0, 3)).toEqual(["gemini-4-neon", "gpt-6.2-sol", "gemini-4-argon"]);
-  expect(read.settings.secondOpinionModels?.at(-1)?.id).toBe("claude-haiku-5-5");
-  const sol = { model: "gpt-6.2-sol", reasoning: "high" };
-  await expect(call({ ...PROJECT, reviewSecondOpinionModel: sol }, false)).rejects.toThrow("Only a person picks");
-  await expect(call({ ...PROJECT, reviewSecondOpinionModel: { model: "claude-opus-5-5", fast: true, reasoning: "high" } })).rejects.toThrow(
-    "Opus 5.5 Fast can't give a second opinion: fast modes give none.",
-  );
-  await expect(call({ ...PROJECT, reviewSecondOpinion: "nope" })).rejects.toThrow("can't give a second opinion");
-  // A pick on any company is the one the train's panel runs its second opinion on, on a profile of its model and level.
+  // Older apps (human or agent) sending review or reviewSecondOpinion* succeed without erroring or mutating DB.
+  const a = (await call("project_settings_set", { ...PROJECT, review: "thorough" }, false)) as ProjectSettingsSetOutput;
+  expect(a.next).toContain("review settings are gone");
+  expect(a.settings.secondOpinion).toBeUndefined();
+  expect(t.hub.db.conn.query("SELECT review_level FROM project_settings WHERE project_id = ?1").get(PROJECT.projectId)).toBeNull();
+
+  const b = (await call("project_settings_set", { ...PROJECT, review: "standard" }, true)) as ProjectSettingsSetOutput;
+  expect(b.next).toContain("review settings are gone");
+
+  const c = (await call("project_settings_set", { ...PROJECT, reviewSecondOpinionModel: { model: "gpt-6.2-sol", reasoning: "high" } }, false)) as ProjectSettingsSetOutput;
+  expect(c.next).toContain("review settings are gone");
+  expect(reviewSecondOf(t.hub.db.conn, PROJECT)).toBeUndefined();
+
+  await call("project_settings_set", { ...PROJECT, reviewSecondOpinion: "medium" }, true);
+  await call("project_settings_set", { ...PROJECT, reviewSecondOpinionAuto: true }, true);
+
+  // Even when an existing database row had review_level='standard' or 'thorough', HubHost always runs by risk ("auto").
+  t.hub.db.conn.query("INSERT OR REPLACE INTO project_settings (machine_id, project_id, review_level) VALUES (?1, ?2, 'standard')").run(PROJECT.machineId, PROJECT.projectId);
   const host = new HubHost(t.hub);
-  const picked = await call({ ...PROJECT, reviewSecondOpinionModel: sol });
-  expect(picked.settings.secondOpinion).toMatchObject({ ...sol, modelName: "GPT-6.2 Sol", picked: true, line: "Your pick." });
-  const on = profiles(t.hub).byName(host.secondOpinion(PROJECT).profile!);
-  expect([on?.model, on?.effort]).toEqual(["gpt-6.2-sol", "high"]);
-  // An older app picks a profile: its model and level.
-  const old = await call({ ...PROJECT, reviewSecondOpinion: "medium" });
-  expect(old.settings.secondOpinion).toMatchObject({ model: "claude-opus-5-5", reasoning: "medium", picked: true, profile: "medium" });
-  expect(host.secondOpinion(PROJECT).profile).toBe("medium");
-  const auto = await call({ ...PROJECT, reviewSecondOpinionAuto: true });
-  expect(auto.settings.secondOpinion?.model).toBe("gemini-4-neon");
-  expect(profiles(t.hub).byName(host.secondOpinion(PROJECT).profile!)?.model).toBe("gemini-4-neon");
+  expect(host.reviewLevel(PROJECT)).toBe("auto");
 });
 
 test("a pick the workspace no longer offers falls back to fleetd's, and says so; with no model, no second opinion", () => {

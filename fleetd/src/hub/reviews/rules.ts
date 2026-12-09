@@ -31,9 +31,9 @@ export const revertBar = (set: PromptSetLike, revert: RevertOf | undefined): str
   revert === undefined ? [] : [set.render("review.revert", { culprit: revert.culpritSha.slice(0, 9), check: revert.check, redSha: revert.redSha.slice(0, 9) })];
 
 /**
- * A reviewer's prompt: the PR diff ref; the author's `Unsure:` line from the PR's `body`, to judge; `reviewed`, an
- * earlier round's head, starts a re-review from what changed; `revert`, a revert the train opened, its bar. The body
- * and the revert are required so a caller can't drop either.
+ * A reviewer's prompt: the PR diff ref, the revert bar (for a train revert) or brief's goal (when passed),
+ * the author's `Unsure:` line from the PR's `body` (never the rest of the PR description), and for rounds 2+
+ * the earlier reviewed head + open must-fixes. The body and the revert are required so a caller can't drop either.
  */
 export function reviewPrompt(
   set: PromptSetLike,
@@ -41,12 +41,23 @@ export function reviewPrompt(
   reviewed: string | undefined,
   body: string | null | undefined,
   revert: RevertOf | undefined,
+  opts?: { goal?: string; earlierMustFixes?: string },
 ): string {
   const parts = [set.render("review.reviewer", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha })];
   parts.push(...revertBar(set, revert));
+  if (revert === undefined && opts?.goal !== undefined && opts.goal.trim() !== "") {
+    parts.push(`The brief's goal (judge scope against this; real bugs outside it are follow-ups with outOfScope: true, not blockers):\n${opts.goal.trim()}`);
+  }
   const unsure = unsureLine(body);
   if (unsure !== undefined) parts.push(set.render("review.unsure", { unsure }));
-  if (reviewed !== undefined && reviewed !== change.headSha) parts.push(set.render("review.delta", { reviewedSha: reviewed, headSha: change.headSha }));
+  if (reviewed !== undefined && reviewed !== change.headSha) {
+    parts.push(set.render("review.delta", { reviewedSha: reviewed, headSha: change.headSha }));
+    if (opts?.earlierMustFixes !== undefined && opts.earlierMustFixes.trim() !== "") {
+      parts.push(
+        `Earlier must-fix findings to confirm fixed — answer each id in \`report\`'s \`resolved\` list as \`fixed\` or \`open\`:\n${opts.earlierMustFixes.trim()}`,
+      );
+    }
+  }
   return parts.join("\n\n");
 }
 
@@ -122,9 +133,9 @@ export function toolsFailed(tail: string): boolean {
 
 export type FindingsVerdict = { taskId: string; prHeadSha: string; blocking: number; nonBlocking: number; summary: string };
 
-/** The message that sends blocking findings back to the task that wrote the code. */
+/** The message that sends must-fix findings back to the task that wrote the code (never notes or follow-ups). */
 export function findingsMessage(set: PromptSetLike, change: Change, v: FindingsVerdict): string {
-  const problem = `review ${v.taskId} at ${v.prHeadSha.slice(0, 12)} found ${v.blocking} blocking finding${v.blocking === 1 ? "" : "s"} (${v.nonBlocking} non-blocking)`;
+  const problem = `review at ${v.prHeadSha.slice(0, 12)} found ${v.blocking} must-fix finding${v.blocking === 1 ? "" : "s"}`;
   return fixYourPr(set, change, problem, v.summary);
 }
 

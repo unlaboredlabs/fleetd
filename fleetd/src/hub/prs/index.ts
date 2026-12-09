@@ -1,11 +1,16 @@
 // The PR views: a project's PRs (`pr_list`) and one PR in detail (`pr_get`,
 // `pr_files`, `pr_diff`). Joins the merge queue's Changes, the review gate's verdicts and the task that wrote each PR
 // with what GitHub says, read through `PrsGitHub`'s short cache. Read-only; owns no table and runs no loop.
-import type { Change, ChangeState, PrQueueStep, PrReviewEntry, ProjectRef, Task } from "../../shared/contracts.ts";
+import type { AiCompany, Change, ChangeState, PrCouncil, PrQueueStep, PrReviewEntry, ProjectRef, Task } from "../../shared/contracts.ts";
+import { companyOf } from "../../shared/ai_models.ts";
 import { redact } from "../../shared/redact.ts";
 import type { Hub } from "../api/hub.ts";
 import { AppGh } from "../github_app/gh.ts";
 import { githubApps } from "../github_app/index.ts";
+import { profiles } from "../projects/profiles.ts";
+import { readCouncilSnapshot, reviewCommentUrl } from "../reviews/council_store.ts";
+import { buildCouncil, toStoredFinding } from "../reviews/council_view.ts";
+import { type Lane, type LaneVerdict, mergeCouncil, sizeBudget } from "../reviews/panel_rules.ts";
 import { openOf } from "../reviews/people.ts";
 import { prKey, type ReviewVerdict } from "../reviews/verdicts.ts";
 import { ChangeRecords } from "../train/records.ts";
@@ -72,8 +77,72 @@ export function fillCtx(hub: Hub, ctx: RowCtx, repos: string[]): void {
 }
 
 /**
- * What holds each open Change's current change in review: the blocking findings bound to its patch (its head's, before
- * the patch is known) that the lead didn't resolve, and people's open reviews on GitHub. Both went to its writer.
+ * Populates `ctx.councils` with each Change's unified `PrCouncil` object (from `review_councils` snapshot when
+ * stored, else synthesized from recorded agent verdicts so older/pre-council PRs render in the same shape).
+ */
+export function fillCouncils(hub: Hub, ctx: RowCtx, changes: Change[], liveSizes?: ReadonlyMap<string, number>): void {
+  for (const c of changes) {
+    if (ctx.councils.has(c.changeId)) continue;
+    const liveSize = liveSizes?.get(c.changeId);
+    const snap = readCouncilSnapshot(hub.db.conn, c.changeId);
+    if (snap !== undefined) {
+      const updated: PrCouncil =
+        liveSize !== undefined && snap.size !== undefined ? { ...snap, size: { ...snap.size, now: liveSize } } : snap;
+      ctx.councils.set(c.changeId, updated);
+      continue;
+    }
+    const vs = verdicts(hub, c.prUrl);
+    if (vs.length === 0) continue;
+    const newestSha = vs[0]!.sha;
+    const seen = new Set<string>();
+    const laneVerdicts: LaneVerdict[] = [];
+    const lanes: { company: AiCompany; model: string; verdict: "approved" | "blocked" | "reviewing" }[] = [];
+    for (const v of vs) {
+      if (v.sha !== newestSha || seen.has(v.taskId)) continue;
+      seen.add(v.taskId);
+      const t = ctx.tasksById.get(v.taskId);
+      let model = v.verdict.model;
+      if (model === undefined && t?.profile !== undefined) {
+        try {
+          model = profiles(hub).byName(t.profile)?.model;
+        } catch {}
+      }
+      model ??= "claude-opus-5-5";
+      const company: AiCompany = v.verdict.company ?? companyOf(model);
+      const lane: Lane = company === "claude" ? "claude" : company === "google" ? "google" : company === "openai" ? "openai" : "reviewer";
+      const findings = Array.isArray(v.verdict.findings)
+        ? v.verdict.findings
+        : v.verdict.blocking > 0
+          ? [{ severity: "blocking" as const, claim: clip(v.verdict.summary, 500) }]
+          : [];
+      laneVerdicts.push({ taskId: v.taskId, lane, company, model, findings });
+      lanes.push({ company, model, verdict: v.verdict.blocking > 0 ? "blocked" : "approved" });
+    }
+    const merged = mergeCouncil(laneVerdicts, []);
+    const stored = merged.map(toStoredFinding);
+    const commentUrl = reviewCommentUrl(hub.db.conn, c.repo, c.prNumber, prKey(c.prUrl));
+    const size = liveSize !== undefined ? { first: liveSize, now: liveSize, budget: sizeBudget(liveSize) } : undefined;
+    ctx.councils.set(
+      c.changeId,
+      buildCouncil({
+        round: 1,
+        extraRounds: 0,
+        lanes,
+        rounds: [{ round: 1, patchId: c.patchId ?? "", headSha: newestSha, findings: stored, atMs: 0 }],
+        settled: true,
+        ...(size !== undefined ? { size } : {}),
+        followups: [],
+        ...(commentUrl !== undefined ? { commentUrl } : {}),
+        repo: c.repo,
+        headSha: newestSha,
+      }),
+    );
+  }
+}
+
+/**
+ * What holds each open Change's current change in review: the council's open must-fix count (else raw blocking
+ * bindings) and people's open reviews on GitHub.
  */
 export function fillHolds(hub: Hub, ctx: RowCtx, changes: Change[]): void {
   const findings = hub.db.conn.query<{ n: number | null }, [string, string, string]>(
@@ -82,11 +151,16 @@ export function fillHolds(hub: Hub, ctx: RowCtx, changes: Change[]): void {
   );
   for (const c of changes) {
     if (TERMINAL_STATES.includes(c.state) || ctx.holds.has(c.changeId)) continue;
+    const council = ctx.councils.get(c.changeId);
     let blocking = 0;
-    try {
-      blocking = findings.get(c.changeId, c.patchId ?? "", c.headSha)?.n ?? 0;
-    } catch (error) {
-      console.warn(`prs: review findings not read: ${error}`);
+    if (council !== undefined) {
+      blocking = council.findings.filter((f) => f.bucket === "must" && f.state === "open").length;
+    } else {
+      try {
+        blocking = findings.get(c.changeId, c.patchId ?? "", c.headSha)?.n ?? 0;
+      } catch (error) {
+        console.warn(`prs: review findings not read: ${error}`);
+      }
     }
     const people = openOf(hub.db.conn, c.prUrl).length;
     if (blocking > 0 || people > 0) ctx.holds.set(c.changeId, { blocking, people });

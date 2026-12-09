@@ -6,6 +6,7 @@ import type { ChecksSummary, PrAuthor, PrCheck, PrReviewEntry, PrRow } from "../
 import { profileWord } from "../../ui/primitives/profiles";
 import { ROLE_WORD } from "../../ui/primitives/roles";
 import { clockFormat } from "../../../shared/clock";
+import { councilOf, councilState, councilTone } from "./councilWords";
 
 /** A state word's colour: the ui kit's status tones. */
 export type Tone = "needs-you" | "failed" | "working" | "quiet" | "idle" | "done";
@@ -92,10 +93,13 @@ const queueSentence = (q: NonNullable<PrRow["queue"]>): string => {
 };
 
 /** Where the PR is on its way to main: GitHub's state, then fleetd's queue for an open PR. */
-export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRow, "review" | "author">>): StateLine => {
+export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRow, "review" | "author" | "council">>): StateLine => {
   if (pr.state === "merged") return { word: "merged", sentence: "Merged.", tone: "done" };
   if (pr.state === "closed") return { word: "closed", sentence: "Closed without merging.", tone: "idle" };
   if (pr.state === "draft") return { word: "draft", sentence: "A draft, not ready for review yet.", tone: "quiet" };
+  // Its review stopped at a limit and waits for a person's choice: that is where it stands, whatever the queue says.
+  const stopped = councilState(councilOf(pr));
+  if (stopped !== undefined) return stopped;
   const q = pr.queue;
   const known = q === undefined ? undefined : QUEUE[q.state];
   if (q === undefined || known === undefined) return { word: "open", sentence: "Open. fleetd isn't merging it.", tone: "quiet" };
@@ -171,7 +175,7 @@ export const checkTook = (c: PrCheck): string | undefined => {
   return Number.isNaN(start) || Number.isNaN(end) || end < start ? undefined : duration(end - start);
 };
 
-type ReviewOf = Pick<PrRow, "review"> & Partial<Pick<PrRow, "author" | "queue">>;
+type ReviewOf = Pick<PrRow, "review"> & Partial<Pick<PrRow, "author" | "queue" | "council">>;
 
 /**
  * What holds it in review and who has it, "1 finding, back with its writer", "on GitHub, no agent on them": its review's
@@ -187,6 +191,9 @@ const heldHint = (pr: ReviewOf): { readonly text: string; readonly tone: Tone } 
 
 /** "Changes requested · 2 findings, back with its writer", "Reviews 1 of 3", "Approved"; undefined when nothing asks for a review. */
 export const reviewsWord = (pr: ReviewOf): { readonly text: string; readonly tone: Tone } | undefined => {
+  // A workspace that sends the review as one verdict says it in its own short words: "Approved by 3 · 1 follow-up".
+  const council = councilOf(pr);
+  if (council !== undefined) return { text: council.short, tone: councilTone(council) };
   const r = pr.review;
   const held = heldHint(pr);
   if (held !== undefined) return { text: `Changes requested · ${held.text}`, tone: held.tone };
@@ -199,7 +206,7 @@ export const reviewsWord = (pr: ReviewOf): { readonly text: string; readonly ton
 
 /** A list row's and a PR card's review, beside its state word: without "Changes requested" when that word says it. */
 export const reviewsShort = (pr: ReviewOf): { readonly text: string; readonly tone: Tone } | undefined =>
-  (pr.queue?.state === "reviewing" ? heldHint(pr) : undefined) ?? reviewsWord(pr);
+  (pr.queue?.state === "reviewing" && councilOf(pr) === undefined ? heldHint(pr) : undefined) ?? reviewsWord(pr);
 
 // The app's one word per role (ui ROLE_WORD), with the article a line starts with.
 const ROLE: Readonly<Partial<Record<string, string>>> = {

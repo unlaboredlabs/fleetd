@@ -1,38 +1,18 @@
 // The merge train's review gate. Each time a Change enters `reviewing` the
-// train hands it over with its current patch id; the gate spawns one fresh blocker-only reviewer for that patch through
-// Tasks and answers pending, or ready when a clean verdict is already bound to it. Every verdict is bound to the patch
-// id of the head it reviewed, and only verdicts bound to the Change's current patch id count. Blocking findings go back
-// to the author task and the Change waits for a new head.
-//
-// A reviewer that ends without a recorded verdict never counts as approval. One whose turn ended is first asked once,
-// in its own thread, to finish and report; when that turn ends without a verdict too, a new reviewer starts, `RETRIES`
-// times per patch, then no more until a new head. A reviewer still on an older patch when the Change moves on is
-// stopped, and what it reports later is ignored.
-//
-// A new patch after an approved head is re-reviewed by what changed (`classify`): a clean rebase carries the approval
-// over, a conflict resolution gets a short review of those files, anything else a full review. A reviewer whose
-// fleetd tools failed is not counted against `RETRIES`: a new one starts after a doubling wait, or at once after any
-// review records a verdict. Nor is one a usage or rate limit stopped (`limitStop`): the next starts once the limit has
-// reset. The lead resolving blocking findings without a new patch enqueues the Change again: those findings count no
-// more (`resolved`), and a fresh full review of the same patch starts; so does enqueuing one whose reviewers stalled.
-//
-// People's reviews on GitHub (people.ts) hold a Change as blocking findings do: a clean patch is ready only once a read
-// at most `FRESH_MS` old shows none of theirs open. Each new one goes to the author task as review findings, and one that
-// opens while the Change is in the train sends it back to review, and a held Change's re-review never rides the train
-// (`rereview`). The hold lifts when GitHub says it is answered: the person approved, or their review was dismissed, or
-// their threads were resolved. Each verdict is also posted on the PR (post.ts).
-//
-// A bot's Review setting can give a patch a panel beside its reviewer (panel.ts, D839): the reviewer keeps exactly its
-// power, the panel's extra lanes only add blocking findings, and a patch with a panel is ready only once the panel has
-// settled; its writer then gets one merged "Fix your PR". After `CAP_ROUNDS` blocked rounds of one Change, its lead is
-// woken once to step in with the writer; the Change stays blocked until a review is clean.
+// train hands it over with its current patch id; the gate runs one reviewer (low-risk PRs) or a council of one model
+// per connected company (risky PRs, via panel.ts), merges findings deterministically (panel_rules.ts), enforces hard
+// limits (3 rounds, repeat must-fix after 2 fixes, size budget max(120, 50% of first diff)), holds at `needs-you`
+// until `review_choose`, sends follow-ups to the lead as tasks, and keeps notes folded off the writer.
 import type { Database } from "bun:sqlite";
-import type { Change, ChangeReview } from "../../shared/contracts.ts";
+import type { AiCompany, Change, ChangeReview, PrCouncil, PrCouncilSize } from "../../shared/contracts.ts";
+import { autoModel, companyOf, COMPANIES } from "../../shared/ai_models.ts";
+import { ToolError } from "../../shared/errors.ts";
 import { tellWriter } from "../train/back.ts";
 import { prNote, prReviewNotRecorded, prReviewStalled } from "../train/events.ts";
-import type { TrainGitHub } from "../train/github.ts";
+import type { Pull, TrainGitHub } from "../train/github.ts";
 import type { EventView, TrainHost } from "../train/host.ts";
 import { Mutex } from "../train/mutex.ts";
+import { NEEDS_YOU_PREFIX } from "../train/notes.ts";
 import { short } from "../train/rules.ts";
 import { reviewed } from "../train/batch.ts";
 import { fixYourPr, RESOLVED, RESTARTED, type ReviewGate, type Train, type Verdict } from "../train/service.ts";
@@ -43,11 +23,8 @@ import { compare, type Rebase } from "./rebase.ts";
 import { checkAfterMs } from "../usage/state.ts";
 import { isoMs } from "../store/time.ts";
 import {
-  type BoundReview,
   conflictsPrompt,
   findingsMessage,
-  gate,
-  type Gate,
   oneLine,
   reviewPrompt,
   reviewTitle,
@@ -56,36 +33,96 @@ import {
   unreportedMessage,
 } from "./rules.ts";
 import { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, toolsWait } from "./carry.ts";
-import { findingsText as listText, verdictText } from "./finding_text.ts";
+import { findingText, findingsText as listText, where } from "./finding_text.ts";
 import { heldLine, Panel, panelHead } from "./panel.ts";
-import { forWriter, type Lane } from "./panel_rules.ts";
-import type { ReviewFinding } from "./verdict_input.ts";
+import {
+  allowedGrowth,
+  attributionOf,
+  blockedCompanies,
+  changedLinesBetweenDiffs,
+  type CouncilLaneStatus,
+  type CouncilStartOpts,
+  type CouncilState,
+  findingFingerprint,
+  followupsOf,
+  forWriter,
+  type Lane,
+  LANE_WORDS,
+  type LaneVerdict,
+  MAX_ROUNDS,
+  mergeCouncil,
+  type MergeCouncilOptions,
+  type Merged,
+  needsProof,
+  notesOf,
+  parseDiffRanges,
+  type ProofAnswer,
+  repeatedMustFixes,
+  verdictCompany,
+} from "./panel_rules.ts";
+import { assignMustFixIds, buildCouncil, followupTitle, limitCopy, toStoredFinding } from "./council_view.ts";
+import {
+  getCouncil,
+  listFollowups,
+  listRounds,
+  putRound,
+  recordChoice,
+  recordFollowup,
+  recordSize,
+  reviewCommentUrl,
+  setNeedsYou,
+  setRound,
+  setSnapshot,
+} from "./council_store.ts";
+import { prKey, type Repro, type ReviewFinding, type ReviewVerdict } from "./verdict_input.ts";
 
 export { carries, carryOutcome, filesOf, outcomeOfRow, type Rebased, RETRIES, TOOLS_RETRIES, TOOLS_RETRY_FIRST_MS, TOOLS_RETRY_MAX_MS, toolsWait } from "./carry.ts";
 
 /** Recorded as the spawner of review tasks and the sender of findings. */
 export const REVIEWS_BY = "hub:reviews";
-/** The start of a Change's `lastError` while blocking findings on its patch hold it in review until a new head. */
+/** The start of a Change's `lastError` while must-fix findings on its patch hold it in review until a new head. */
 export const BLOCKED = "waiting for a new head: ";
 /** The start of a Change's `lastError` while its reviewer waits out a usage or rate limit. */
 export const LIMITED = "review limited";
-/** `resolved`'s note when its lead's enqueue starts a held panel lane again. */
-export const RETRIED_LANE = "the review panel's lane that couldn't run starts again; the PR merges once it reports";
+/** `resolved`'s note when its lead's enqueue starts a held lane again. */
+export const RETRIED_LANE = "the review council's lane that couldn't run starts again; the PR merges once it reports";
 
 const LANDED_MAX = 100;
 
-/** Blocked rounds of one Change before its lead is woken to step in. */
-export const CAP_ROUNDS = 3;
+/** Hard round limit before stopping and asking via `needs-you` (`review_choose`). */
+export const CAP_ROUNDS = MAX_ROUNDS;
 
 export const FOLLOWED = ["review.verdict", "task.completed", "task.failed", "task.cancelled"];
+
+/** Optional council hooks implemented by panel.ts (council lanes PR); fallback runs cleanly before it lands. */
+type CouncilPanel = Panel & {
+  startCouncil?(change: Change, patchId: string, opts: CouncilStartOpts): Promise<boolean>;
+  advanceCouncil?(change: Change, patchId: string, opts?: MergeCouncilOptions): Promise<void>;
+  stateCouncil?(changeId: string, patchId: string, opts?: MergeCouncilOptions): CouncilState | undefined;
+};
 
 /** How a patch's reviewer that ended without a verdict counts: a try, its tools failing, or a usage or rate limit. */
 type Ending = "reviewer" | "tools_failed" | "limited";
 
 /** A review task the gate spawned: its Change, the patch its round was for, its lane, and whether it counts no more. */
-type Round = { changeId: string; patchId: string; lane: Lane; ignored: boolean };
+type Round = { changeId: string; patchId: string; lane: Lane; company?: AiCompany; model?: string; ignored: boolean };
 
 const ended = (state: string) => state === "done" || state === "failed" || state === "cancelled";
+
+const parseLane = (v: string | null | undefined): Lane =>
+  v === "breaker" || v === "second" || v === "check" || v === "claude" || v === "google" || v === "openai" ? v : "reviewer";
+
+const parseCompany = (v: string | null | undefined): AiCompany | undefined =>
+  v === "claude" || v === "google" || v === "openai" ? v : undefined;
+
+/** Counts added + deleted lines in a unified diff (excluding file header lines `+++`/`---`). */
+export function countDiffLines(diff: string): number {
+  let n = 0;
+  for (const line of diff.split(/\r?\n/)) {
+    if ((line.startsWith("+") && !line.startsWith("+++")) || (line.startsWith("-") && !line.startsWith("---"))) n++;
+  }
+  return n;
+}
 
 export class Reviews implements ReviewGate {
   private readonly lock = new Mutex();
@@ -99,9 +136,15 @@ export class Reviews implements ReviewGate {
   private readonly toldBroken = new Set<string>();
   private readonly stopped = new AbortController();
   readonly people: People;
-  readonly panel: Panel;
-  /** The patches whose settled panel's verdict was posted, as this hub saw it. */
+  readonly panel: CouncilPanel;
+  /** The patches whose settled verdict was posted, as this hub saw it. */
   private readonly panelPosted = new Set<string>();
+  /** Cached diff line counts per `(changeId, headSha)`. */
+  private readonly diffSizes = new Map<string, number>();
+  /** Cached round-1-to-head changed line ranges per `(changeId, round1Head, headSha)`. */
+  private readonly deltaRanges = new Map<string, Map<string, [number, number][]>>();
+  /** Patches explicitly granted "One more round" after tripping the size budget, so they aren't stopped twice. */
+  private readonly sizeWaived = new Set<string>();
   /** The verdicts being posted on their PRs, one after another. */
   private posting: Promise<void> = Promise.resolve();
 
@@ -179,10 +222,6 @@ export class Reviews implements ReviewGate {
     }
   }
 
-  /**
-   * New findings of people's go to the writer; open ones send a reviewed Change in the train back to review (one whose
-   * re-review still runs is sent back by the gate, when the train asks it); answered, it is ready.
-   */
   private async afterPeopleRead(changeId: string): Promise<void> {
     const change = this.train.records.get(changeId);
     if (!change || !WATCHED.includes(change.state)) return;
@@ -197,7 +236,6 @@ export class Reviews implements ReviewGate {
     }
   }
 
-  /** People's findings on the Change's PR not sent yet go to its author task, as the reviewer's blocking ones do. */
   private async sendPeople(change: Change, open: PersonFinding[]): Promise<void> {
     const fresh = this.people.unsent(change.prUrl, open);
     if (fresh.length === 0) return;
@@ -215,16 +253,13 @@ export class Reviews implements ReviewGate {
     this.holdNote(change, `${why}; sent to ${author}`);
   }
 
-  /**
-   * The hold's note on a Change in review, unless the reviewer's blocking findings already say why it waits. Anywhere
-   * else its note is the train's own (a failed or timed-out CI, a conflict), which the train reads back.
-   */
   private holdNote(change: Change, text: string): void {
     const now = this.train.records.get(change.changeId);
-    if (now?.state === "reviewing" && !now.lastError?.startsWith(BLOCKED)) this.note(change.changeId, text);
+    if (now?.state === "reviewing" && !now.lastError?.startsWith(BLOCKED) && !now.lastError?.startsWith(NEEDS_YOU_PREFIX)) {
+      this.note(change.changeId, text);
+    }
   }
 
-  /** `v`, a ready verdict, unless people's reviews on GitHub hold the Change: then pending in review, else blocked. */
   private async unlessHeld(change: Change, v: Verdict): Promise<Verdict> {
     await this.people.read(change.repo, FRESH_MS);
     const open = this.people.open(change.prUrl);
@@ -232,7 +267,6 @@ export class Reviews implements ReviewGate {
     await this.sendPeople(change, open);
     const why = `${PEOPLE_HOLD}${holdWhy(open)}`;
     if (!this.train.records.get(change.changeId)?.lastError?.startsWith(why)) this.holdNote(change, why);
-    // In review it waits there; in the train, `blocked` sends it back to review rather than holding the line.
     const state = this.train.records.get(change.changeId)?.state ?? change.state;
     return state === "reviewing" ? { kind: "pending" } : { kind: "blocked" };
   }
@@ -244,16 +278,23 @@ export class Reviews implements ReviewGate {
 
   private roundOf(taskId: string): Round | undefined {
     const row = this.db
-      .query<{ change_id: string; patch_id: string; role: string; lane: string | null }, [string]>(
-        "SELECT change_id, patch_id, role, lane FROM review_tasks WHERE task_id = ?1",
+      .query<{ change_id: string; patch_id: string; role: string; lane: string | null; company: string | null; model: string | null }, [string]>(
+        "SELECT change_id, patch_id, role, lane, company, model FROM review_tasks WHERE task_id = ?1",
       )
       .get(taskId);
     if (!row) return undefined;
-    const lane: Lane = row.lane === "breaker" || row.lane === "second" || row.lane === "check" ? row.lane : "reviewer";
-    return { changeId: row.change_id, patchId: row.patch_id, lane, ignored: row.role === "superseded" || row.role === "resolved" || row.role === "dropped" };
+    const lane = parseLane(row.lane);
+    const company = parseCompany(row.company);
+    return {
+      changeId: row.change_id,
+      patchId: row.patch_id,
+      lane,
+      ...(company !== undefined ? { company } : {}),
+      ...(row.model !== null ? { model: row.model } : {}),
+      ignored: row.role === "superseded" || row.role === "resolved" || row.role === "dropped",
+    };
   }
 
-  /** The reviewers spawned for this patch of the Change, oldest first. */
   private reviewers(changeId: string, patchId: string): string[] {
     return this.db
       .query<{ task_id: string }, [string, string]>(
@@ -263,7 +304,6 @@ export class Reviews implements ReviewGate {
       .map((r) => r.task_id);
   }
 
-  /** This patch's reviewers that ended or still work, oldest first, each with how it counts. */
   private rounds(changeId: string, patchId: string): [string, Ending][] {
     return this.db
       .query<{ task_id: string; role: Ending }, [string, string]>(
@@ -278,7 +318,6 @@ export class Reviews implements ReviewGate {
     return this.train.nowMs();
   }
 
-  /** Not ended, or not known now: an unread task is never taken for a dead one. */
   private live(taskId: string): boolean {
     const t = this.host.task(taskId);
     return t === undefined || !ended(t.state);
@@ -288,7 +327,6 @@ export class Reviews implements ReviewGate {
     this.db.query("INSERT OR REPLACE INTO review_patch_ids (change_id, head_sha, patch_id) VALUES (?1, ?2, ?3)").run(changeId, sha, patchId);
   }
 
-  /** The patch id of `sha`: known from the train for heads it handed over, else computed as the train computes it. */
   private async patchFor(change: Change, sha: string): Promise<string> {
     const known = this.db
       .query<{ patch_id: string }, [string, string]>("SELECT patch_id FROM review_patch_ids WHERE change_id = ?1 AND head_sha = ?2")
@@ -300,32 +338,459 @@ export class Reviews implements ReviewGate {
     return patchId;
   }
 
-  /** Whether the lead resolved findings on this patch of the Change. */
   private resolvedOn(changeId: string, patchId: string): boolean {
     return (
       this.db.query("SELECT 1 FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND role = 'resolved' LIMIT 1").get(changeId, patchId) !== null
     );
   }
 
+  /** Distinct connected companies for `change`, from `TrainHost.offeredModels` (falling back to verdicts). */
+  private connectedCompaniesFor(change: Change, verdicts: readonly LaneVerdict[]): AiCompany[] {
+    const offered = this.host.offeredModels?.(change.projectRef, change.workstreamId);
+    if (offered !== undefined) {
+      const usable = offered.filter((m) => m.fast !== true && m.refused === undefined);
+      const companies = COMPANIES.filter((c) => usable.some((m) => m.company === c));
+      if (companies.length > 0) return companies;
+    }
+    const seen = new Set<AiCompany>();
+    for (const v of verdicts) if (v.lane !== "breaker" && v.lane !== "check") seen.add(verdictCompany(v));
+    return seen.size > 0 ? [...seen] : ["claude"];
+  }
+
+  /** Computes the PR's changed-line count at `change.headSha` (from pull detail, or counting unified diff lines). */
+  private async diffSizeOf(change: Change, pull?: Pull): Promise<number | undefined> {
+    const key = `${change.changeId}\u0000${change.headSha}`;
+    const cached = this.diffSizes.get(key);
+    if (cached !== undefined) return cached;
+    let p = pull;
+    if (!p) {
+      try {
+        p = await this.train.github.pull(change.repo, change.prNumber);
+      } catch {
+        return undefined;
+      }
+    }
+    let size: number | undefined;
+    if (typeof p.additions === "number" && typeof p.deletions === "number") {
+      size = Math.max(p.additions + p.deletions, 0);
+    } else {
+      try {
+        const baseSha = await this.train.github.branchSha(change.repo, p.base.ref);
+        const diff = await this.train.github.diff(change.repo, baseSha, change.headSha);
+        size = countDiffLines(diff);
+      } catch {
+        size = undefined;
+      }
+    }
+    if (size !== undefined) this.diffSizes.set(key, size);
+    return size;
+  }
+
+  /** Changed line ranges since round 1's head, for enforcing no new blockers on unchanged code in rounds 2+. */
+  private async changedSinceRound1Of(change: Change, patchId: string): Promise<Map<string, [number, number][]> | undefined> {
+    const rounds = listRounds(this.db, change.changeId);
+    if (rounds.length === 0) return undefined;
+    const round1 = rounds[0]!;
+    if (round1.patchId === patchId) return undefined;
+    const key = `${change.changeId}\u0000${round1.headSha}\u0000${change.headSha}`;
+    const cached = this.deltaRanges.get(key);
+    if (cached !== undefined) return cached;
+    try {
+      // Compare each round's PR-vs-base diff so amends, force-pushes, rebases and reverted files are handled accurately.
+      const pull = await this.train.github.pull(change.repo, change.prNumber);
+      const baseSha = await this.train.github.branchSha(change.repo, pull.base.ref);
+      const [beforeDiff, afterDiff] = await Promise.all([
+        this.train.github.diff(change.repo, baseSha, round1.headSha),
+        this.train.github.diff(change.repo, baseSha, change.headSha),
+      ]);
+      const ranges = changedLinesBetweenDiffs(beforeDiff, afterDiff);
+      this.deltaRanges.set(key, ranges);
+      return ranges;
+    } catch {
+      try {
+        const diff = await this.train.github.diff(change.repo, round1.headSha, change.headSha);
+        const ranges = parseDiffRanges(diff);
+        this.deltaRanges.set(key, ranges);
+        return ranges;
+      } catch {
+        return undefined;
+      }
+    }
+  }
+
+  /** Builds `MergeCouncilOptions` for `patchId`. */
+  private mergeOptions(
+    change: Change,
+    patchId: string,
+    verdicts: readonly LaneVerdict[],
+    changedSinceRound1?: Map<string, [number, number][]>,
+  ): MergeCouncilOptions {
+    const stored = listRounds(this.db, change.changeId);
+    const existingIdx = stored.findIndex((r) => r.patchId === patchId);
+    const round = existingIdx >= 0 ? stored[existingIdx]!.round : stored.length + 1;
+    const prior = existingIdx >= 0 ? stored.slice(0, existingIdx) : stored;
+    const earlierMustFixes = prior.at(-1)?.findings.filter((f) => f.bucket === "must") ?? [];
+    const connected = this.connectedCompaniesFor(change, verdicts).length;
+    return {
+      round,
+      connectedCompanies: connected,
+      ...(round >= 2 && changedSinceRound1 !== undefined ? { changedSinceRound1 } : {}),
+      ...(earlierMustFixes.length > 0 ? { earlierMustFixes } : {}),
+    };
+  }
+
+  /** Reads all non-check verdicts bound to `patchId`, each tagged with company and model. */
+  private boundVerdicts(changeId: string, patchId: string): LaneVerdict[] {
+    const rows = this.db
+      .query<{ task_id: string; lane: string | null; company: string | null; model: string | null; pr_head_sha: string }, [string, string]>(
+        `SELECT DISTINCT t.task_id, t.lane, t.company, t.model, b.pr_head_sha
+           FROM review_tasks t JOIN review_bindings b ON b.task_id = t.task_id
+           WHERE t.change_id = ?1 AND b.patch_id = ?2
+             AND t.role NOT IN ('resolved', 'superseded')
+             AND COALESCE(t.lane, 'reviewer') != 'check'
+           ORDER BY t.rowid`,
+      )
+      .all(changeId, patchId);
+    // Exclude tasks spawned purely as proof breakers (tracked in review_checks.check_task).
+    const proofTasks = new Set(
+      this.db
+        .query<{ check_task: string | null }, []>("SELECT check_task FROM review_checks WHERE check_task IS NOT NULL")
+        .all()
+        .flatMap((r) => (r.check_task ? [r.check_task] : [])),
+    );
+    const out: LaneVerdict[] = [];
+    for (const r of rows) {
+      if (proofTasks.has(r.task_id)) continue;
+      const vRow = this.db
+        .query<{ data: string }, [string, string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 AND sha = ?2 ORDER BY n DESC LIMIT 1")
+        .get(r.task_id, r.pr_head_sha);
+      let v: ReviewVerdict | undefined;
+      try {
+        v = vRow ? (JSON.parse(vRow.data) as ReviewVerdict) : undefined;
+      } catch {}
+      const taskInfo = this.host.task(r.task_id);
+      const model = v?.model ?? r.model ?? taskInfo?.model;
+      const company = v?.company ?? parseCompany(r.company) ?? taskInfo?.company ?? (model ? companyOf(model) : undefined);
+      let findings: ReviewFinding[] = [];
+      if (Array.isArray(v?.findings)) findings = v.findings;
+      else if ((v?.blocking ?? 0) > 0) findings = [{ severity: "blocking", claim: oneLine(v?.summary ?? "", 1000) || "(no summary)" }];
+      out.push({
+        taskId: r.task_id,
+        lane: parseLane(r.lane),
+        ...(company !== undefined ? { company } : {}),
+        ...(model !== undefined ? { model } : {}),
+        findings,
+        ...(Array.isArray(v?.resolved) && v.resolved.length > 0 ? { resolved: v.resolved } : {}),
+      });
+    }
+    return out;
+  }
+
+  /** Reads all proof answers (`review_checks`) for tasks in `taskIds`. */
+  private proofsOf(taskIds: readonly string[]): ProofAnswer[] {
+    if (taskIds.length === 0) return [];
+    const set = new Set(taskIds);
+    return this.db
+      .query<
+        { task_id: string; n: number; kind: string | null; company: string | null; model: string | null; outcome: string | null; why: string | null; repro: string | null },
+        []
+      >("SELECT task_id, n, kind, company, model, outcome, why, repro FROM review_checks")
+      .all()
+      .filter((r) => set.has(r.task_id))
+      .map((r) => {
+        let repro: Repro | undefined;
+        if (r.repro) {
+          try {
+            repro = JSON.parse(r.repro) as Repro;
+          } catch {}
+        }
+        const company = parseCompany(r.company);
+        return {
+          taskId: r.task_id,
+          n: r.n,
+          ...(r.kind === "breaker" || r.kind === "check" ? { kind: r.kind } : {}),
+          ...(company !== undefined ? { company } : {}),
+          ...(r.model !== null ? { model: r.model } : {}),
+          ...(r.outcome === "upheld" || r.outcome === "refuted" ? { outcome: r.outcome } : {}),
+          ...(r.why !== null ? { why: r.why } : {}),
+          ...(repro !== undefined ? { repro } : {}),
+        };
+      });
+  }
+
+  /** Computes the current patch's `CouncilState` (using `panel.stateCouncil` when present, else built-in merge pass). */
+  private councilState(change: Change, patchId: string, changedSinceRound1?: Map<string, [number, number][]>): CouncilState {
+    const verdicts = this.boundVerdicts(change.changeId, patchId);
+    const opts = this.mergeOptions(change, patchId, verdicts, changedSinceRound1);
+    const fromPanel = this.panel.stateCouncil?.(change.changeId, patchId, opts);
+    if (fromPanel !== undefined) return fromPanel;
+
+    const proofs = this.proofsOf(verdicts.map((v) => v.taskId));
+    const merged = mergeCouncil(verdicts, proofs, opts);
+    const waitingProof = needsProof(merged).length > 0;
+    const panelRow = this.panel.row(change.changeId, patchId);
+    const legacyPanel = panelRow ? this.panel.state(change.changeId, patchId) : undefined;
+    const reviewerBound = this.reviewerBoundRows(change.changeId, patchId).length > 0;
+    const settled = reviewerBound && !waitingProof && (legacyPanel === undefined || legacyPanel.settled);
+    const missing = legacyPanel?.missing ?? [];
+    const complete = settled && missing.length === 0;
+
+    // Build per-lane chips (one per distinct company/task on this patch, excluding breaker/check internal lanes).
+    const lanes = this.buildLanes(change, patchId, verdicts, merged);
+    const mode: "council" | "single" = panelRow !== undefined || lanes.length > 1 ? "council" : "single";
+    return {
+      mode,
+      settled,
+      complete,
+      missing,
+      lanes,
+      merged,
+      blocks: merged.some((m) => m.counts),
+      ...(panelRow?.why !== undefined ? { why: panelRow.why } : {}),
+      ...(panelRow?.note !== undefined ? { note: panelRow.note } : {}),
+    };
+  }
+
+  /** Builds per-member lane chips for the PR's current patch (never listing internal breaker/check lanes). */
+  private buildLanes(change: Change, patchId: string, verdicts: readonly LaneVerdict[], merged: readonly Merged[]): CouncilLaneStatus[] {
+    const proofTasks = new Set(
+      this.db
+        .query<{ check_task: string | null }, []>("SELECT check_task FROM review_checks WHERE check_task IS NOT NULL")
+        .all()
+        .flatMap((r) => (r.check_task ? [r.check_task] : [])),
+    );
+    const rows = this.db
+      .query<{ task_id: string; lane: string | null; company: string | null; model: string | null }, [string, string]>(
+        `SELECT task_id, lane, company, model FROM review_tasks
+           WHERE change_id = ?1 AND patch_id = ?2
+             AND role IN ('reviewer', 'panel', 'panel_limited')
+             AND COALESCE(lane, 'reviewer') NOT IN ('check', 'breaker')
+           ORDER BY rowid`,
+      )
+      .all(change.changeId, patchId);
+
+    const byKey = new Map<string, CouncilLaneStatus>();
+    for (const r of rows) {
+      if (proofTasks.has(r.task_id)) continue;
+      const lane = parseLane(r.lane);
+      const bound = verdicts.find((v) => v.taskId === r.task_id);
+      const taskInfo = this.host.task(r.task_id);
+      const model = bound?.model ?? r.model ?? taskInfo?.model ?? this.defaultModelId(change);
+      const company = bound?.company ?? parseCompany(r.company) ?? taskInfo?.company ?? companyOf(model);
+      const key = `${company}:${model}`;
+      let verdict: "approved" | "blocked" | "reviewing" = "reviewing";
+      if (bound) {
+        const blocked = merged.some(
+          (m) => m.bucket === "must" && (m.members.some((mem) => mem.taskId === r.task_id) || m.companies.includes(company)),
+        );
+        verdict = blocked ? "blocked" : "approved";
+      }
+      byKey.set(key, { lane, company, model, taskId: r.task_id, verdict });
+    }
+    return [...byKey.values()];
+  }
+
+  private defaultModelId(change: Change): string {
+    const offered = this.host.offeredModels?.(change.projectRef, change.workstreamId);
+    if (offered && offered.length > 0) {
+      const companies = COMPANIES.filter((c) => offered.some((m) => m.company === c && m.fast !== true && m.refused === undefined));
+      if (companies.length > 0) return autoModel(companies).model;
+    }
+    return "claude-opus-5-5";
+  }
+
+  /**
+   * Spawns proof tasks (breaker failing test or cross-company model check) for any single-company blocker waiting on
+   * proof (`why === "checking"`). Used when `panel.advanceCouncil` is not yet provided.
+   */
+  private async ensureProofs(change: Change, patchId: string, merged: readonly Merged[]): Promise<boolean> {
+    let settledAny = false;
+    const set = this.train.prompts.current(change.projectRef);
+    const offered = (this.host.offeredModels?.(change.projectRef, change.workstreamId) ?? []).filter(
+      (m) => m.fast !== true && m.refused === undefined,
+    );
+
+    for (const m of needsProof(merged)) {
+      const need = m.needsProof;
+      const fresh =
+        this.db
+          .query("INSERT OR IGNORE INTO review_checks (task_id, n, kind) VALUES (?1, ?2, ?3)")
+          .run(m.taskId, m.n, need.kind).changes === 1;
+      if (!fresh) {
+        const row = this.db
+          .query<{ check_task: string | null; outcome: string | null }, [string, number]>(
+            "SELECT check_task, outcome FROM review_checks WHERE task_id = ?1 AND n = ?2",
+          )
+          .get(m.taskId, m.n);
+        if (row && row.outcome === null && row.check_task !== null && !this.live(row.check_task) && !this.isBound(row.check_task, patchId)) {
+          this.answerProof(m.taskId, m.n, "refuted", "its proof task ended without an answer");
+          settledAny = true;
+        }
+        continue;
+      }
+
+      // Pick another company's strongest model for "check", or fall back to "breaker" if none is available.
+      const otherModel = need.kind === "check" ? offered.find((x) => x.company !== need.excludeCompany) : undefined;
+      const kind: "breaker" | "check" = otherModel !== undefined ? "check" : "breaker";
+      this.db.query("UPDATE review_checks SET kind = ?3 WHERE task_id = ?1 AND n = ?2").run(m.taskId, m.n, kind);
+
+      const findingStr = findingText(m.finding, undefined);
+      const at = where(m.finding);
+      let prompt: string;
+      let title: string;
+      let lane: Lane;
+      let spawnModel: string | undefined;
+      let spawnCompany: AiCompany | undefined;
+
+      if (kind === "check" && otherModel !== undefined) {
+        lane = "check";
+        spawnModel = otherModel.id;
+        spawnCompany = otherModel.company;
+        prompt = set.render("review.check", {
+          prUrl: change.prUrl,
+          repo: change.repo,
+          prNumber: change.prNumber,
+          headSha: change.headSha,
+          finding: findingStr,
+        });
+        title = oneLine(`Checking a finding${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80);
+      } else {
+        lane = "breaker";
+        spawnModel = this.defaultModelId(change);
+        spawnCompany = companyOf(spawnModel);
+        prompt = [
+          set.render("review.breaker", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha }),
+          `Focus on reproducing this single finding with a failing test:\n${findingStr}`,
+        ].join("\n\n");
+        title = oneLine(`Proving a finding${at !== undefined ? ` at ${at}` : ""} on PR #${change.prNumber}`, 80);
+      }
+
+      let task;
+      try {
+        task = await this.host.spawnReview({
+          projectRef: change.projectRef,
+          by: REVIEWS_BY,
+          workstreamId: change.workstreamId,
+          title,
+          prompt,
+          pr: change.prUrl,
+          ...(spawnModel !== undefined ? { model: spawnModel } : {}),
+          ...(spawnCompany !== undefined ? { company: spawnCompany } : {}),
+          lane,
+        });
+      } catch {
+        this.answerProof(m.taskId, m.n, "refuted", "its proof task couldn't start");
+        settledAny = true;
+        continue;
+      }
+      if (task.state === "failed" || task.taskId === "") {
+        this.answerProof(m.taskId, m.n, "refuted", "its proof task failed to start");
+        settledAny = true;
+        continue;
+      }
+      const actualModel = task.model ?? spawnModel;
+      const actualCompany = task.company ?? spawnCompany ?? (actualModel ? companyOf(actualModel) : undefined);
+      this.db
+        .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, lane, company, model) VALUES (?1, ?2, 'panel', ?3, ?4, ?5, ?6)")
+        .run(task.taskId, change.changeId, patchId, lane, actualCompany ?? null, actualModel ?? null);
+      this.db
+        .query("UPDATE review_checks SET check_task = ?3, kind = ?4, company = ?5, model = ?6 WHERE task_id = ?1 AND n = ?2")
+        .run(m.taskId, m.n, task.taskId, kind, actualCompany ?? null, actualModel ?? null);
+    }
+    return settledAny;
+  }
+
+  private isBound(taskId: string, patchId: string): boolean {
+    return this.db.query("SELECT 1 FROM review_bindings WHERE task_id = ?1 AND patch_id = ?2 LIMIT 1").get(taskId, patchId) !== null;
+  }
+
+  private answerProof(
+    taskId: string,
+    n: number,
+    outcome: "upheld" | "refuted",
+    why: string,
+    extra?: { company?: AiCompany; model?: string; repro?: Repro },
+  ): void {
+    this.db
+      .query(
+        `UPDATE review_checks SET
+           outcome = ?3,
+           why = ?4,
+           at_ms = ?5,
+           company = COALESCE(?6, company),
+           model = COALESCE(?7, model),
+           repro = COALESCE(?8, repro)
+         WHERE task_id = ?1 AND n = ?2 AND outcome IS NULL`,
+      )
+      .run(
+        taskId,
+        n,
+        outcome,
+        why,
+        this.nowMs(),
+        extra?.company ?? null,
+        extra?.model ?? null,
+        extra?.repro !== undefined ? JSON.stringify(extra.repro) : null,
+      );
+  }
+
+  /** Records a proof task's verdict (check or proof breaker) into `review_checks`. Returns true if it was a proof task. */
+  private recordProofVerdict(
+    checkTaskId: string,
+    sha: string,
+    blocking: number,
+    summary: string,
+    company: AiCompany | undefined,
+    model: string | undefined,
+  ): boolean {
+    const row = this.db
+      .query<{ task_id: string; n: number; kind: string | null }, [string]>(
+        "SELECT task_id, n, kind FROM review_checks WHERE check_task = ?1",
+      )
+      .get(checkTaskId);
+    if (!row) return false;
+    const vRow = this.db
+      .query<{ data: string }, [string, string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 AND sha = ?2 ORDER BY n DESC LIMIT 1")
+      .get(checkTaskId, sha);
+    let findings: ReviewFinding[] = [];
+    try {
+      const parsed = vRow ? (JSON.parse(vRow.data) as ReviewVerdict) : undefined;
+      if (Array.isArray(parsed?.findings)) findings = parsed.findings;
+    } catch {}
+    const repro = findings.find((f) => f.severity === "blocking" && f.repro !== undefined)?.repro;
+    if (row.kind === "breaker") {
+      if (repro !== undefined) {
+        this.answerProof(row.task_id, row.n, "upheld", oneLine(summary, 300), { company, model, repro });
+      } else {
+        this.answerProof(row.task_id, row.n, "refuted", "couldn't reproduce with a failing test", { company, model });
+      }
+    } else {
+      this.answerProof(row.task_id, row.n, blocking > 0 ? "upheld" : "refuted", oneLine(summary, 300), {
+        company,
+        model,
+        ...(repro !== undefined ? { repro } : {}),
+      });
+    }
+    return true;
+  }
+
   /**
    * `ReviewGate.resolved`: the findings holding the patch, or the reviewers that ended without a verdict until it
-   * stalled, count no more, and a new reviewer starts a full review. Its note, or undefined when neither holds it.
+   * stalled, count no more, and a new reviewer starts a full review. Never bypasses a `needs-you` hold (must use `review_choose`).
    */
   async resolved(change: Change): Promise<string | undefined> {
     return this.lock.run(async () => {
       const patchId = change.patchId;
       if (patchId === undefined) return undefined;
+      if (getCouncil(this.db, change.changeId)?.needsYou !== undefined) return undefined;
       const findings = this.gateFor(change, patchId)[0].waitingForHead;
       const stalled =
         !findings &&
         !this.rounds(change.changeId, patchId).some(([t]) => this.live(t)) &&
         this.db.query("SELECT 1 FROM review_stalls WHERE change_id = ?1 AND patch_id = ?2").get(change.changeId, patchId) !== null;
       if (!findings && !stalled) {
-        // A lane of its panel that couldn't run holds it: enqueued again, that lane starts again, and its verdict is
-        // posted afresh once it reports.
         if (!(await this.panel.retryHeld(change, patchId))) return undefined;
         this.panelPosted.delete(`${change.changeId}\u0000${patchId}`);
-        // One that still can't start holds it again: its line is the Change's, not the enqueue's.
         const still = this.panel.state(change.changeId, patchId)?.missing[0];
         return still === undefined ? RETRIED_LANE : heldLine(still.lane, still.why);
       }
@@ -338,68 +803,159 @@ export class Reviews implements ReviewGate {
         c.query("DELETE FROM review_stalls WHERE change_id = ?1 AND patch_id = ?2").run(change.changeId, patchId);
         c.query("DELETE FROM review_blocked WHERE change_id = ?1 AND patch_id = ?2").run(change.changeId, patchId);
       });
-      // The panel starts afresh beside the new reviewer.
       this.panel.reset(change.changeId, patchId);
       await this.spawnReviewer(change, patchId);
       return findings ? RESOLVED : RESTARTED;
     });
   }
 
-  /**
-   * The verdicts bound to `patchId`, as the gate and `markReady` take them: the reviewer's, as before, and the patch's
-   * panel when it has one: ready only once it settled with nothing that counts blocking; a counting finding of the
-   * panel's holds the patch until a new head, as the reviewer's do.
-   */
-  private gateFor(change: Change, patchId: string): [Gate, ChangeReview[]] {
-    const [reviewer, reviews] = this.reviewerGate(change, patchId);
-    const panel = this.panel.state(change.changeId, patchId);
-    if (!panel) return [reviewer, reviews];
-    if (reviewer.waitingForHead) return [reviewer, reviews];
-    if (panel.blocks) return [{ ready: false, waitingForHead: true, why: "the review panel's findings block it; waiting for a new head" }, reviews];
-    // Ready only once every lane reported: a lane that couldn't run holds it, never counted as passed.
-    if (reviewer.ready && !panel.complete) return [{ ready: false, waitingForHead: false, why: "waiting for the review panel" }, reviews];
-    return [reviewer, reviews];
-  }
-
-  /** The reviewer's verdicts bound to `patchId`, without the panel's. */
-  private reviewerGate(change: Change, patchId: string): [Gate, ChangeReview[]] {
-    const rows = this.db
+  private reviewerBoundRows(changeId: string, patchId: string) {
+    return this.db
       .query<{ task_id: string; pr_head_sha: string; blocking: number; non_blocking: number }, [string, string]>(
         `SELECT b.task_id, b.pr_head_sha, b.blocking, b.non_blocking
            FROM review_bindings b JOIN review_tasks t ON t.task_id = b.task_id
-           WHERE t.change_id = ?1 AND b.patch_id = ?2 AND t.role != 'resolved' AND t.lane IS NULL`,
+           WHERE t.change_id = ?1 AND b.patch_id = ?2 AND t.role != 'resolved'
+             AND (t.lane IS NULL OR t.lane IN ('reviewer', 'claude', 'google', 'openai'))`,
       )
-      .all(change.changeId, patchId);
-    const bound: BoundReview[] = rows.map((r) => ({ taskId: r.task_id, patchId, blocking: r.blocking }));
-    const reviews: ChangeReview[] = rows.map((r) => ({ taskId: r.task_id, prHeadSha: r.pr_head_sha, patchId, blocking: r.blocking, nonBlocking: r.non_blocking }));
-    return [gate(patchId, bound), reviews];
+      .all(changeId, patchId);
   }
 
-  /** Spawns a reviewer for this patch; the task id when it started. One the node refused to start is not counted. */
+  /**
+   * The gate for `patchId`: ready only once the council (or single reviewer + proof step) settled with 0 must-fixes
+   * and no `needs-you` hold, or a person accepted open findings via "Merge as is".
+   */
+  private gateFor(change: Change, patchId: string): [{ ready: boolean; waitingForHead: boolean; why: string }, ChangeReview[]] {
+    const rec = getCouncil(this.db, change.changeId);
+    if (rec?.needsYou !== undefined) {
+      return [{ ready: false, waitingForHead: true, why: `needs you: ${rec.needsYou.why}` }, []];
+    }
+    if (rec?.choice?.choice === "merge" && rec.choice.isPerson && rec.choice.patchId === patchId) {
+      const reviews: ChangeReview[] = [{ taskId: "merge-as-is", prHeadSha: change.headSha, patchId, blocking: 0, nonBlocking: 0 }];
+      return [{ ready: true, waitingForHead: false, why: "approved via Merge as is by a person" }, reviews];
+    }
+    if (rec?.choice?.choice === "split" && rec.choice.patchId === patchId) {
+      return [{ ready: false, waitingForHead: true, why: "waiting for the writer to split off extra work" }, []];
+    }
+    const rows = this.reviewerBoundRows(change.changeId, patchId);
+    const shortPatch = patchId.slice(0, 12);
+    if (rows.length === 0) {
+      return [{ ready: false, waitingForHead: false, why: `waiting for a clean review of patch ${shortPatch}` }, []];
+    }
+    const state = this.councilState(change, patchId, this.cachedDeltaRanges(change, patchId));
+    if (!state.settled) {
+      return [{ ready: false, waitingForHead: false, why: "waiting for the review council" }, []];
+    }
+    if (state.blocks) {
+      const mustCount = state.merged.filter((m) => m.counts).length;
+      return [{ ready: false, waitingForHead: true, why: `${mustCount} must-fix finding${mustCount === 1 ? "" : "s"} holding patch ${shortPatch}; waiting for a new head` }, []];
+    }
+    if (!state.complete) {
+      return [{ ready: false, waitingForHead: false, why: "waiting for a held review lane" }, []];
+    }
+    const cleanReviews: ChangeReview[] = rows.map((r) => ({
+      taskId: r.task_id,
+      prHeadSha: r.pr_head_sha,
+      patchId,
+      blocking: 0,
+      nonBlocking: r.non_blocking,
+    }));
+    return [{ ready: true, waitingForHead: false, why: `review council approved patch ${shortPatch}` }, cleanReviews];
+  }
+
+  private cachedDeltaRanges(change: Change, patchId: string): Map<string, [number, number][]> | undefined {
+    const rounds = listRounds(this.db, change.changeId);
+    if (rounds.length === 0 || rounds[0]!.patchId === patchId) return undefined;
+    return this.deltaRanges.get(`${change.changeId}\u0000${rounds[0]!.headSha}\u0000${change.headSha}`);
+  }
+
+  /** Spawns the round's reviewer(s) for `patchId` (checking size budget first on fix rounds). */
   private async spawnReviewer(change: Change, patchId: string): Promise<string | undefined> {
     const reviewedRow = this.db
       .query<{ pr_head_sha: string }, [string, string]>(
         `SELECT b.pr_head_sha FROM review_bindings b JOIN review_tasks t ON t.task_id = b.task_id
-           WHERE t.change_id = ?1 AND b.patch_id != ?2 AND t.lane IS NULL ORDER BY b.rowid DESC LIMIT 1`,
+           WHERE t.change_id = ?1 AND b.patch_id != ?2 AND (t.lane IS NULL OR t.lane IN ('reviewer', 'claude', 'google', 'openai'))
+           ORDER BY b.rowid DESC LIMIT 1`,
       )
       .get(change.changeId, patchId);
-    let pull: { title: string; body?: string | null } | undefined;
+    let pull: Pull | undefined;
     try {
       pull = await this.train.github.pull(change.repo, change.prNumber);
     } catch {
       pull = undefined;
     }
-    const set = this.train.prompts.current(change.projectRef);
     const resolved = this.resolvedOn(change.changeId, patchId);
-    const reviewed = resolved ? undefined : reviewedRow?.pr_head_sha;
     const rebased = resolved ? undefined : this.rebased(change.changeId, patchId);
     const conflicts = rebased?.outcome.kind === "conflicts";
-    // The earlier rounds' failing tests run again, so a panel's reproductions become a regression check.
+
+    // Track firstSize/budget at round 1, and enforce size budget on fix rounds (round 2+) before spawning reviewers!
+    const storedRounds = listRounds(this.db, change.changeId);
+    const isFixRound = !conflicts && storedRounds.length > 0 && !storedRounds.some((r) => r.patchId === patchId);
+    const diffSize = conflicts ? undefined : await this.diffSizeOf(change, pull);
+    if (diffSize !== undefined) {
+      const rec = recordSize(this.db, change.changeId, diffSize, this.nowMs());
+      const waiveKey = `${change.changeId}\u0000${patchId}`;
+      if (isFixRound && rec.firstSize !== undefined && rec.budget !== undefined && diffSize > rec.budget && !this.sizeWaived.has(waiveKey)) {
+        const why = `It grew from ${rec.firstSize} to ${diffSize} lines; fixes may add ${allowedGrowth(rec.firstSize)}.`;
+        await this.enterNeedsYou(change, patchId, "size", why, false);
+        return undefined;
+      }
+    }
+
+    const set = this.train.prompts.current(change.projectRef);
+    const reviewed = resolved ? undefined : reviewedRow?.pr_head_sha;
+    const goal = this.host.workstreamGoal?.(change.workstreamId);
+    const priorMusts = storedRounds.at(-1)?.findings.filter((f) => f.bucket === "must") ?? [];
+    const earlierMustText =
+      priorMusts.length > 0
+        ? priorMusts.map((f, i) => `${f.id ?? `M${i + 1}`}: ${where(f) ? `\`${where(f)}\`: ` : ""}${f.claim}`).join("\n")
+        : undefined;
+    const roundNum = storedRounds.find((r) => r.patchId === patchId)?.round ?? storedRounds.length + 1;
     const repros = conflicts ? [] : this.panel.reprosBefore(change.changeId, patchId);
+
+    // If panel.ts implements the full council hook (`startCouncil`), delegate member spawning to it.
+    if (!conflicts && this.panel.startCouncil !== undefined) {
+      const changedSinceRound1 = roundNum >= 2 ? await this.changedSinceRound1Of(change, patchId) : undefined;
+      const earlierMerged = priorMusts.map((f, i): Merged => ({
+        id: `prev#${i + 1}`,
+        mustFixId: f.id ?? `M${i + 1}`,
+        taskId: "prev",
+        n: i + 1,
+        lane: "reviewer",
+        finding: { severity: "blocking", claim: f.claim, ...(f.path ? { path: f.path } : {}), ...(f.line ? { line: f.line } : {}), ...(f.endLine ? { endLine: f.endLine } : {}), ...(f.repro ? { repro: f.repro } : {}) },
+        foundBy: ["reviewer"],
+        members: [],
+        companies: [],
+        bucket: "must",
+        counts: true,
+        why: "two",
+      }));
+      const prevPatchId = storedRounds.at(-1)?.patchId;
+      const prevBlocked = prevPatchId ? blockedCompanies(this.councilState(change, prevPatchId).merged) : undefined;
+      const started = await this.panel.startCouncil(change, patchId, {
+        body: pull?.body,
+        reviewedSha: reviewed,
+        round: roundNum,
+        goal,
+        earlierMustFixes: earlierMerged,
+        repros,
+        changedSinceRound1,
+        blockedCompanies: prevBlocked,
+        fresh: resolved,
+      });
+      if (started) {
+        setRound(this.db, change.changeId, roundNum, this.nowMs());
+        this.refreshSnapshot(change, patchId, false);
+        return "council";
+      }
+    }
+
     const prompt =
       rebased?.outcome.kind === "conflicts"
         ? conflictsPrompt(set, change, { reviewedSha: rebased.fromHead, reviewedBase: rebased.fromBase, base: rebased.base, files: rebased.outcome.files })
-        : [reviewPrompt(set, change, reviewed, pull?.body, this.train.records.revertIn(change.repo, change.prNumber)), ...(repros.length > 0 ? [Panel.reprosPrompt(set, repros)] : [])].join("\n\n");
+        : [
+            reviewPrompt(set, change, reviewed, pull?.body, this.train.records.revertIn(change.repo, change.prNumber), { goal, earlierMustFixes: earlierMustText }),
+            ...(repros.length > 0 ? [Panel.reprosPrompt(set, repros)] : []),
+          ].join("\n\n");
     let task;
     try {
       task = await this.host.spawnReview({
@@ -412,7 +968,6 @@ export class Reviews implements ReviewGate {
       });
     } catch (error) {
       const why = `could not spawn the reviewer: ${(error as Error).message}`;
-      // A closed workstream never gets a reviewer: the Change leaves the train and the lead hears why.
       if (this.host.workstream(change.workstreamId)?.open === false) {
         await this.train.abandon(change, `${why} Enqueue it for an open workstream to land it.`);
       } else this.note(change.changeId, why);
@@ -422,21 +977,23 @@ export class Reviews implements ReviewGate {
       this.note(change.changeId, `the reviewer ${task.taskId} failed to start: ${task.resultTail ?? ""}`);
       return undefined;
     }
+    const model = task.model ?? this.defaultModelId(change);
+    const company = task.company ?? companyOf(model);
     this.db
-      .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id) VALUES (?1, ?2, 'reviewer', ?3)")
-      .run(task.taskId, change.changeId, patchId);
-    // A full review gets the panel beside it when the bot's Review setting says so: never a conflicts review.
+      .query("INSERT OR IGNORE INTO review_tasks (task_id, change_id, role, patch_id, company, model) VALUES (?1, ?2, 'reviewer', ?3, ?4, ?5)")
+      .run(task.taskId, change.changeId, patchId, company, model);
+    setRound(this.db, change.changeId, roundNum, this.nowMs());
     if (!conflicts) {
       try {
         await this.panel.start(change, patchId, pull?.body, reviewed);
       } catch (error) {
-        this.note(change.changeId, `review panel not started: ${(error as Error).message}; the reviewer reviews it alone`);
+        this.note(change.changeId, `review council not started: ${(error as Error).message}; the reviewer reviews it alone`);
       }
     }
+    this.refreshSnapshot(change, patchId, false);
     return task.taskId;
   }
 
-  /** The Change is at `patchId` now: its reviewers of an older patch that gave no verdict are stopped. */
   private async supersede(change: Change, patchId: string): Promise<void> {
     const stale = this.db
       .query<{ task_id: string }, [string, string]>(
@@ -457,19 +1014,18 @@ export class Reviews implements ReviewGate {
     }
   }
 
-  /** How the Change's new patch is re-reviewed against its last reviewed head, when that head is clean. */
   private async classify(change: Change, patchId: string): Promise<Rebased | undefined> {
     const approved = this.db
       .query<{ task_id: string; pr_head_sha: string; patch_id: string }, [string, string]>(
         `SELECT b.task_id, b.pr_head_sha, b.patch_id FROM review_bindings b
            JOIN review_tasks t ON t.task_id = b.task_id
-           WHERE t.change_id = ?1 AND b.patch_id != ?2 AND t.lane IS NULL ORDER BY b.rowid DESC LIMIT 1`,
+           WHERE t.change_id = ?1 AND b.patch_id != ?2 AND (t.lane IS NULL OR t.lane IN ('reviewer', 'claude', 'google', 'openai'))
+           ORDER BY b.rowid DESC LIMIT 1`,
       )
       .get(change.changeId, patchId);
     if (!approved) return undefined;
     const fromTask = approved.task_id;
     const fromHead = approved.pr_head_sha;
-    // Blocking findings open on the last reviewed head: only a full review clears them.
     if (!this.gateFor(change, approved.patch_id)[0].ready) return undefined;
     const github = this.train.github;
     const repo = change.repo;
@@ -493,7 +1049,6 @@ export class Reviews implements ReviewGate {
     return rebased(outcome);
   }
 
-  /** How `patchId` is re-reviewed, as recorded. */
   private rebased(changeId: string, patchId: string): Rebased | undefined {
     const row = this.db
       .query<{ from_task: string; from_head: string; from_base: string; base: string; outcome: string; files: string }, [string, string]>(
@@ -505,7 +1060,6 @@ export class Reviews implements ReviewGate {
     return { fromTask: row.from_task, fromHead: row.from_head, fromBase: row.from_base, base: row.base, outcome };
   }
 
-  /** `classify`, read once per patch and recorded: an unchanged patch is bound the approval it carries. Whether it carried. */
   private async carried(change: Change, patchId: string): Promise<boolean> {
     if (this.rebased(change.changeId, patchId)) return false;
     let r: Rebased | undefined;
@@ -551,26 +1105,50 @@ export class Reviews implements ReviewGate {
     });
   }
 
-  /** Where the review of the Change's patch stands, starting what it lacks. Under the gate's lock. */
   private async round(change: Change, patchId: string): Promise<Verdict> {
+    // Needs-you holds the PR like a person's hold: no new reviews start until `review_choose` is called.
+    const councilRec = getCouncil(this.db, change.changeId);
+    if (councilRec?.needsYou !== undefined) {
+      const holdLine = `${NEEDS_YOU_PREFIX}${councilRec.needsYou.why}`;
+      const live = this.train.records.get(change.changeId);
+      if (live && live.state === "reviewing" && live.lastError !== holdLine) {
+        this.train.update(change.changeId, ["reviewing"], (c) => ({ ...c, lastError: holdLine }));
+      }
+      return { kind: "blocked" };
+    }
+
     await this.supersede(change, patchId);
+    await this.changedSinceRound1Of(change, patchId);
     const [before, reviews] = this.gateFor(change, patchId);
     if (before.ready) return this.unlessHeld(change, { kind: "ready", reviews });
     if (before.waitingForHead) {
-      // Its panel may still owe the writer the merged findings.
-      await this.panel.advance(change, patchId);
-      await this.settle(change, patchId);
+      const awaitingNewHead =
+        councilRec?.choice !== undefined &&
+        councilRec.choice.patchId === patchId &&
+        (councilRec.choice.choice === "split" ||
+          (councilRec.choice.choice === "round" && !this.sizeWaived.has(`${change.changeId}\u0000${patchId}`)));
+      if (!awaitingNewHead) await this.advanceAndSettle(change, patchId);
       return { kind: "blocked" };
     }
-    // The reviewer passed it and the panel still works: it moves the panel on, and waits.
-    if (this.reviewerGate(change, patchId)[0].ready) {
-      await this.panel.advance(change, patchId);
-      await this.settle(change, patchId);
+    if (this.reviewerBoundRows(change.changeId, patchId).length > 0) {
+      await this.advanceAndSettle(change, patchId);
       return { kind: "pending" };
     }
     const rounds = this.rounds(change.changeId, patchId);
-    // One still at work owes the verdict.
     if (rounds.some(([t]) => this.live(t))) return { kind: "pending" };
+    // Check if council member lanes (spawned via panel.startCouncil) are still running.
+    if (this.panel.stateCouncil !== undefined) {
+      const active = this.db
+        .query<{ task_id: string }, [string, string]>(
+          "SELECT task_id FROM review_tasks WHERE change_id = ?1 AND patch_id = ?2 AND role IN ('panel', 'panel_limited')",
+        )
+        .all(change.changeId, patchId)
+        .some((r) => this.live(r.task_id));
+      if (active) {
+        await this.advanceAndSettle(change, patchId);
+        return { kind: "pending" };
+      }
+    }
     const lastRound = rounds.at(-1);
     if (!lastRound) {
       if (!this.resolvedOn(change.changeId, patchId) && (await this.carried(change, patchId))) {
@@ -607,7 +1185,6 @@ export class Reviews implements ReviewGate {
     return { kind: "pending" };
   }
 
-  /** Asks `last`, a reviewer whose turn ended without a verdict, once in its own thread to finish and report. */
   private async nudge(change: Change, last: string): Promise<boolean> {
     if (this.host.task(last)?.state !== "done") return false;
     const first = this.db.query("UPDATE review_tasks SET nudged = 1 WHERE task_id = ?1 AND nudged = 0").run(last).changes === 1;
@@ -626,7 +1203,6 @@ export class Reviews implements ReviewGate {
     return true;
   }
 
-  /** The patch's last reviewer couldn't use fleetd's tools: a new one starts once its wait is over or a verdict came. */
   private async afterBroken(change: Change, patchId: string, last: string, failed: number): Promise<void> {
     const endedAt = this.brokenAt.get(last) ?? 0;
     const fixed = this.verdictAt > endedAt;
@@ -642,14 +1218,12 @@ export class Reviews implements ReviewGate {
     }
   }
 
-  /** The patch's last reviewer was stopped by a usage or rate limit: a new one starts once the limit has reset. */
   private async afterLimit(change: Change, patchId: string, last: string): Promise<void> {
     if (this.nowMs() < (this.limitedUntil.get(last) ?? 0)) return;
     const next = await this.spawnReviewer(change, patchId);
     if (next !== undefined) this.note(change.changeId, `${LIMITED} for ${last}; it has reset: ${next} reviews it now`);
   }
 
-  /** `failed` reviewers in a row couldn't use fleetd's tools: the lead hears once, across restarts. */
   private async toolsStalled(change: Change, patchId: string, last: string, failed: number): Promise<void> {
     if (this.db.query("INSERT OR IGNORE INTO review_stalls (change_id, patch_id) VALUES (?1, ?2)").run(change.changeId, patchId).changes !== 1) return;
     this.note(
@@ -660,12 +1234,10 @@ export class Reviews implements ReviewGate {
     await this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
   }
 
-  /** The reviewer's final text, which may well say it approved: only a recorded verdict counts. */
   private finalText(task: string): string {
     return this.host.task(task)?.resultTail ?? "";
   }
 
-  /** The lead hears once, across restarts, that the patch's reviewers keep ending without a verdict. */
   private async stalled(change: Change, patchId: string, last: string, tries: number): Promise<void> {
     if (this.db.query("INSERT OR IGNORE INTO review_stalls (change_id, patch_id) VALUES (?1, ?2)").run(change.changeId, patchId).changes !== 1) return;
     this.note(
@@ -675,12 +1247,10 @@ export class Reviews implements ReviewGate {
     await this.host.wakeLead(change.projectRef, prReviewStalled(change.changeId, change.prUrl, last, tries, this.finalText(last)));
   }
 
-  /** The train's pass over a Change still in reviewing at the same head. */
   async again(change: Change): Promise<Verdict> {
     return this.lock.run(async () => (change.patchId === undefined ? { kind: "pending" } : this.round(change, change.patchId)));
   }
 
-  /** Marks the Change ready once its current patch has a clean review and people's reviews hold it no more. */
   private async evaluate(changeId: string): Promise<void> {
     const change = this.train.records.get(changeId);
     if (!change || change.state !== "reviewing" || change.patchId === undefined) return;
@@ -695,7 +1265,6 @@ export class Reviews implements ReviewGate {
 
   private async onVerdict(data: Record<string, unknown>): Promise<void> {
     const taskId = typeof data.taskId === "string" ? data.taskId : "";
-    // A reviewer of a patch the Change has moved past was stopped; what it says counts for nothing.
     const round = this.roundOf(taskId);
     if (!round || round.ignored) return;
     const change = this.train.records.get(round.changeId);
@@ -703,8 +1272,9 @@ export class Reviews implements ReviewGate {
     const sha = typeof data.prHeadSha === "string" ? data.prHeadSha : "";
     const blocking = typeof data.blocking === "number" ? data.blocking : 0;
     const nonBlocking = typeof data.nonBlocking === "number" ? data.nonBlocking : 0;
+    const company = parseCompany(typeof data.company === "string" ? data.company : undefined) ?? round.company;
+    const model = typeof data.model === "string" ? data.model : round.model;
     let patchId = await this.patchFor(change, sha);
-    // The heads its approval carried to hold its findings too: a carry never clears a blocking finding.
     const carriedTo = this.train.records.db.transaction((c) => {
       c.query("INSERT OR REPLACE INTO review_bindings (task_id, pr_head_sha, patch_id, blocking, non_blocking) VALUES (?1, ?2, ?3, ?4, ?5)").run(
         taskId,
@@ -725,105 +1295,426 @@ export class Reviews implements ReviewGate {
     });
     this.verdictAt = this.nowMs();
     this.train.reviewRecorded();
-    // Findings on an older patch were already overtaken by a new head, unless its approval carried to this one.
     patchId = carriedTo ?? patchId;
-    // A check's answer upholds or refutes the one finding it checked.
-    if (round.lane === "check") this.panel.answered(taskId, blocking, this.summaryOf(taskId, sha));
-    // A patch with a panel waits for it all, then gets one merged verdict.
-    if (this.panel.row(round.changeId, patchId)) {
-      await this.panel.advance(change, patchId);
-      await this.settle(change, patchId);
-      return;
+
+    // Record proof task answers (cross-company check or breaker proof).
+    const wasProof = this.recordProofVerdict(taskId, sha, blocking, this.summaryOf(taskId, sha), company, model);
+    if (round.lane === "check" && !wasProof) this.panel.answered(taskId, blocking, this.summaryOf(taskId, sha));
+
+    await this.advanceAndSettle(change, patchId);
+  }
+
+  /** Advances proof lanes / council retries, then settles the patch once every lane and proof has answered. */
+  private async advanceAndSettle(change: Change, patchId: string): Promise<void> {
+    if (getCouncil(this.db, change.changeId)?.needsYou !== undefined) return;
+    const changedSinceRound1 = await this.changedSinceRound1Of(change, patchId);
+    const verdicts = this.boundVerdicts(change.changeId, patchId);
+    const opts = this.mergeOptions(change, patchId, verdicts, changedSinceRound1);
+
+    if (this.panel.advanceCouncil !== undefined) {
+      await this.panel.advanceCouncil(change, patchId, opts);
+    } else {
+      // Spawn proof tasks (breaker or cross-company check) for single-company blockers BEFORE legacy panel.advance.
+      const preState = this.councilState(change, patchId, changedSinceRound1);
+      await this.ensureProofs(change, patchId, preState.merged);
+      if (this.panel.row(change.changeId, patchId)) {
+        await this.panel.advance(change, patchId);
+      }
     }
-    if (round.lane !== "reviewer") return;
-    if (change.patchId === patchId || change.headSha === sha) this.post(change, taskId, sha, blocking, nonBlocking);
-    // Sent back mid-review, the Change keeps no patch, but its writer is at work on that very head: they go to it.
-    const parked = change.state === "needs_rebase" && change.patchId === undefined && change.headSha === sha;
-    if (blocking > 0 && (parked || change.patchId === patchId)) {
-      const summary = this.findingsOn(change, patchId, taskId, sha);
-      const waiting = `${BLOCKED}${taskId} found ${blocking} blocking at ${short(sha)}`;
-      // A parked Change keeps why it was sent back: the log has it instead.
-      const note = (text: string) => (parked ? console.warn(`reviews: findings on parked ${change.changeId}: ${text}`) : this.note(change.changeId, text));
-      const author = change.taskId;
-      if (!parked) await this.blockedRound(change, patchId);
-      if (author === undefined) return note(`${waiting}; no author task to send them to: ${summary}`);
-      if (!parked) this.note(change.changeId, `${waiting}; sent to ${author}`);
-      const text = findingsMessage(this.train.prompts.forTask(change.projectRef, author), change, {
-        taskId,
-        prHeadSha: sha,
-        blocking,
-        nonBlocking,
-        summary: `${summary}\n\n\`review_read\` reads these findings again, whole.`,
-      });
-      const failed = await tellWriter(this.train, change, author, text, REVIEWS_BY);
-      if (failed !== undefined) note(`${waiting}; sending them to ${author} failed: ${failed}`);
-      return;
-    }
-    await this.evaluate(round.changeId);
+    await this.settleCouncil(change, patchId, changedSinceRound1);
   }
 
   /**
-   * The patch's panel, once settled: its merged verdict is posted on the PR, and its writer gets one "Fix your PR" with
-   * every finding that counts (once per patch), or the Change is marked ready when none does.
+   * Settles the patch once every lane reported (or is held) and every proof answered:
+   * - stores the settled round in `review_rounds`
+   * - sends new follow-ups to the bot's lead as tasks to start
+   * - posts the full review comment on GitHub (where notes live)
+   * - enforces repeat-must-fix-twice and round limit (entering `needs-you` when hit)
+   * - sends ONLY Must-fix findings to the writer (never notes or follow-ups)
+   * - marks ready when 0 must-fixes remain.
    */
-  private async settle(change: Change, patchId: string): Promise<void> {
-    const state = this.panel.state(change.changeId, patchId);
-    if (!state?.settled) return;
+  private async settleCouncil(change: Change, patchId: string, changedSinceRound1?: Map<string, [number, number][]>): Promise<void> {
     const now = this.train.records.get(change.changeId) ?? change;
-    if (now.patchId !== patchId) return;
-    // The reviewer's verdict is part of it: until it comes, the panel waits with it.
-    if (this.reviewerGate(change, patchId)[1].length === 0) return;
-    const row = this.panel.row(change.changeId, patchId);
-    const listed = forWriter(state.merged);
-    const blocking = state.merged.filter((m) => m.counts).length;
-    // It lists only the lanes that reported, and names each that didn't.
-    const head = panelHead(row?.lanes ?? [], state.missing, row?.why ?? "the bot's Review setting asks", row?.note ?? undefined);
-    const text = [head, listText(listed.map((l) => l.finding), (f) => listed.find((l) => l.finding === f)?.by)].filter(Boolean).join("\n\n");
-    const key = `${change.changeId}\u0000${patchId}`;
-    if (!this.panelPosted.has(key)) {
-      this.panelPosted.add(key);
-      this.postText(change, now.headSha, blocking, state.merged.length - blocking, text);
+    const parked = now.state === "needs_rebase" && now.patchId === undefined && now.headSha === change.headSha;
+    if (!parked && now.patchId !== patchId) return;
+
+    const state = this.councilState(now, patchId, changedSinceRound1);
+    if (!state.settled) {
+      this.refreshSnapshot(now, patchId, false, state);
+      return;
     }
-    if (!state.blocks) return this.evaluate(change.changeId);
-    // One message per blocked patch, across restarts.
-    if (!(await this.blockedRound(change, patchId))) return;
+
+    const diffSize = await this.diffSizeOf(now);
+    if (diffSize !== undefined) recordSize(this.db, now.changeId, diffSize, this.nowMs());
+    const storedFindings = state.merged.map(toStoredFinding);
+    const settledRound =
+      state.complete || state.blocks
+        ? putRound(this.db, now.changeId, patchId, now.headSha, diffSize, storedFindings, this.nowMs())
+        : undefined;
+
+    // 1. Follow-ups go to the bot's lead as tasks to start (deduplicated per Change).
+    const newFollowups = this.collectNewFollowups(now.changeId, followupsOf(state.merged));
+    if (newFollowups.length > 0) {
+      const lines = newFollowups.map((f) => `- start a task: ${f.title}${f.at ? ` (\`${f.at}\`)` : ""} — ${f.claim}`).join("\n");
+      const text = `review follow-up${newFollowups.length === 1 ? "" : "s"} (PR continues):\n${lines}`;
+      try {
+        await this.host.wakeLead(now.projectRef, prNote(now.changeId, now.prUrl, text));
+      } catch (error) {
+        console.warn(`reviews: follow-ups for ${now.changeId} not sent to lead: ${(error as Error).message}`);
+      }
+    }
+
+    // 2. Post full verdict (including notes & follow-ups) on GitHub comment once per patch.
+    const mustFixes = state.merged.filter((m) => m.bucket === "must");
+    const nonBlockingCount = state.merged.length - mustFixes.length;
+    const postKey = `${now.changeId}\u0000${patchId}`;
+    if (!this.panelPosted.has(postKey)) {
+      this.panelPosted.add(postKey);
+      const commentBody = this.buildGitHubSummary(now, patchId, state);
+      this.postText(now, now.headSha, mustFixes.length, nonBlockingCount, commentBody);
+    }
+
+    // 3. Clean (0 must-fixes): save approved snapshot and mark ready (only when complete — no held missing lane).
+    if (mustFixes.length === 0) {
+      this.refreshSnapshot(now, patchId, state.complete, state);
+      if (state.complete) await this.evaluate(now.changeId);
+      return;
+    }
+
+    // 4. Blocked (1+ must-fixes): check hard limits BEFORE sending back to the writer!
+    const councilRec = getCouncil(this.db, now.changeId);
+    const roundsLimit = MAX_ROUNDS + (councilRec?.extraRounds ?? 0);
+    const allRounds = listRounds(this.db, now.changeId);
+    const thisRoundNum = settledRound?.round ?? allRounds.length;
+    const priorMusts = allRounds
+      .filter((r) => r.round < thisRoundNum)
+      .map((r) => r.findings.filter((f) => f.bucket === "must"));
+    const repeats = repeatedMustFixes(state.merged, priorMusts);
+
+    if (!parked && repeats.length > 0) {
+      const size = this.sizeOf(now.changeId);
+      const why =
+        size !== undefined && size.now > size.budget
+          ? `It grew from ${size.first} to ${size.now} lines; fixes may add ${allowedGrowth(size.first)}.`
+          : "The same must-fix is back after two fixes.";
+      await this.enterNeedsYou(now, patchId, "repeat", why, true, state);
+      return;
+    }
+
+    if (!parked && thisRoundNum >= roundsLimit) {
+      const why = `${mustFixes.length} must-fix ${mustFixes.length === 1 ? "finding is" : "findings are"} still open after ${roundsLimit} rounds.`;
+      await this.enterNeedsYou(now, patchId, "rounds", why, false, state);
+      return;
+    }
+
+    // 5. Under limits: send ONLY Must-fix findings to the writer (once per blocked patch, never notes or follow-ups).
+    this.refreshSnapshot(now, patchId, true, state);
+    if (!parked) {
+      const fresh = this.db
+        .query("INSERT OR IGNORE INTO review_blocked (change_id, patch_id, at_ms) VALUES (?1, ?2, ?3)")
+        .run(now.changeId, patchId, this.nowMs()).changes === 1;
+      if (!fresh) return;
+    }
+    const writerItems = forWriter(state.merged);
+    const mustText = listText(
+      writerItems.map((w) => w.finding),
+      (f) => writerItems.find((w) => w.finding === f)?.by,
+    );
+    const waiting = `${BLOCKED}review found ${mustFixes.length} must-fix at ${short(now.headSha)}`;
+    const note = (text: string) => (parked ? console.warn(`reviews: findings on parked ${now.changeId}: ${text}`) : this.note(now.changeId, text));
     const author = now.taskId;
-    const waiting = `${BLOCKED}the review panel found ${blocking} blocking at ${short(now.headSha)}`;
-    if (author === undefined) return this.note(change.changeId, `${waiting}; no author task to send them to`);
-    this.note(change.changeId, `${waiting}; sent to ${author}`);
-    const problem = `its review panel at ${short(now.headSha)} found ${blocking} blocking finding${blocking === 1 ? "" : "s"} (${state.merged.length - blocking} non-blocking)`;
-    const message = fixYourPr(this.train.prompts.forTask(change.projectRef, author), now, problem, `${text}\n\n\`review_read\` reads each reviewer's findings again, whole.`);
+    if (author === undefined) return note(`${waiting}; no author task to send them to`);
+    if (!parked) this.note(now.changeId, `${waiting}; sent to ${author}`);
+    const message = findingsMessage(this.train.prompts.forTask(now.projectRef, author), now, {
+      taskId: mustFixes[0]?.taskId ?? "",
+      prHeadSha: now.headSha,
+      blocking: mustFixes.length,
+      nonBlocking: 0,
+      summary: `${mustText}\n\n\`review_read\` reads these findings again, whole.`,
+    });
     const failed = await tellWriter(this.train, now, author, message, REVIEWS_BY);
-    if (failed !== undefined) this.note(change.changeId, `${waiting}; sending them to ${author} failed: ${failed}`);
+    if (failed !== undefined) note(`${waiting}; sending them to ${author} failed: ${failed}`);
+  }
+
+  private collectNewFollowups(changeId: string, items: readonly Merged[]): { title: string; at?: string; claim: string }[] {
+    const out: { title: string; at?: string; claim: string }[] = [];
+    for (const m of items) {
+      const fp = findingFingerprint(m.finding);
+      const title = followupTitle(m.finding.claim);
+      if (recordFollowup(this.db, changeId, fp, title, this.nowMs())) {
+        out.push({ title, at: where(m.finding), claim: oneLine(m.finding.claim, 300) });
+      }
+    }
+    return out;
+  }
+
+  private buildGitHubSummary(change: Change, patchId: string, state: CouncilState): string {
+    const parts: string[] = [];
+    const row = this.panel.row(change.changeId, patchId);
+    const councilRow = this.panel.councilRow(change.changeId, patchId);
+    if (councilRow && councilRow.mode === "council") {
+      const missingLanes = new Set(state.missing.map((m) => m.lane));
+      const reported = councilRow.lanes.filter((l) => !missingLanes.has(l)).map((l) => LANE_WORDS[l] ?? l);
+      const unrun = state.missing.map((m) => {
+        const w = LANE_WORDS[m.lane] ?? m.lane;
+        const cap = w[0] ? w[0].toUpperCase() + w.slice(1) : w;
+        return `${cap} didn't report (${m.why}): this PR doesn't merge until it does.`;
+      });
+      parts.push([`Review council (${reported.join(", ")}), as ${councilRow.why}${councilRow.note ? `. ${councilRow.note}` : ""}.`, ...unrun].join(" "));
+    } else if (row) {
+      const legacyMissing = state.missing.filter((m): m is { lane: "breaker" | "second"; why: string } => m.lane === "breaker" || m.lane === "second");
+      parts.push(panelHead(row.lanes, legacyMissing, row.why, row.note));
+    }
+    const must = state.merged.filter((m) => m.bucket === "must");
+    const fu = followupsOf(state.merged);
+    const notes = notesOf(state.merged);
+    if (must.length > 0) {
+      parts.push(`Must fix:\n${must.map((m, i) => findingText(m.finding, i + 1, attributionOf(m))).join("\n")}`);
+    }
+    if (fu.length > 0) {
+      parts.push(`Follow-up (filed as tasks):\n${fu.map((m) => findingText(m.finding, undefined, attributionOf(m))).join("\n")}`);
+    }
+    if (notes.length > 0) {
+      parts.push(`Notes:\n${notes.map((m) => findingText(m.finding, undefined, attributionOf(m))).join("\n")}`);
+    }
+    return parts.join("\n\n") || "No blocking findings.";
+  }
+
+  private sizeOf(changeId: string): PrCouncilSize | undefined {
+    const rec = getCouncil(this.db, changeId);
+    if (rec?.firstSize === undefined || rec.budget === undefined) return undefined;
+    return { first: rec.firstSize, now: rec.lastSize ?? rec.firstSize, budget: rec.budget };
+  }
+
+  /** Rebuilds and stores the `PrCouncil` snapshot for `change`. */
+  private refreshSnapshot(change: Change, patchId: string, settled: boolean, state?: CouncilState): PrCouncil {
+    const rec = getCouncil(this.db, change.changeId);
+    const rounds = listRounds(this.db, change.changeId);
+    const followups = listFollowups(this.db, change.changeId);
+    const size = this.sizeOf(change.changeId);
+    const commentUrl = reviewCommentUrl(this.db, change.repo, change.prNumber, prKey(change.prUrl));
+    const liveState = state ?? this.councilState(change, patchId, this.cachedDeltaRanges(change, patchId));
+    const mergedAsIs = rec?.choice?.choice === "merge" && rec.choice.isPerson;
+    const visibleLanes = liveState.lanes
+      .filter((l) => l.lane !== "breaker" && l.lane !== "check")
+      .map((l) => ({ company: l.company, model: l.model, verdict: l.verdict }));
+    const liveFindings = settled ? undefined : assignMustFixIds(liveState.merged.map(toStoredFinding), rounds);
+    const council = buildCouncil({
+      round: Math.max(rec?.round ?? 1, rounds.length, 1),
+      extraRounds: rec?.extraRounds ?? 0,
+      lanes: visibleLanes,
+      rounds,
+      ...(liveFindings !== undefined ? { currentFindings: liveFindings } : {}),
+      settled,
+      mergedAsIs,
+      ...(size !== undefined ? { size } : {}),
+      ...(rec?.needsYou !== undefined ? { needsYou: rec.needsYou } : {}),
+      followups,
+      ...(commentUrl !== undefined ? { commentUrl } : {}),
+      repo: change.repo,
+      headSha: change.headSha,
+    });
+    setSnapshot(this.db, change.changeId, council, this.nowMs());
+    return council;
   }
 
   /**
-   * Records a blocked round of the Change's patch: false when it was already recorded. At the `CAP_ROUNDS`th, its lead is
-   * woken once to step in with the writer; the Change stays blocked until a review is clean.
+   * Stops the review at a limit: sets `needs-you`, holds the PR like a person's hold (`heldFor: "review"`),
+   * updates the `PrCouncil` snapshot, and notifies the person (and for same-must-fix-twice, asks the lead at once).
    */
-  private async blockedRound(change: Change, patchId: string): Promise<boolean> {
-    const fresh = this.db.query("INSERT OR IGNORE INTO review_blocked (change_id, patch_id, at_ms) VALUES (?1, ?2, ?3)").run(change.changeId, patchId, this.nowMs()).changes === 1;
-    if (!fresh) return false;
-    const rounds = this.db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM review_blocked WHERE change_id = ?1").get(change.changeId)?.n ?? 0;
-    if (rounds < CAP_ROUNDS) return true;
-    const first = this.db.query("INSERT OR IGNORE INTO review_escalations (change_id, rounds, at_ms) VALUES (?1, ?2, ?3)").run(change.changeId, rounds, this.nowMs()).changes === 1;
-    if (!first) return true;
-    const text =
-      `its review blocked ${rounds} rounds in a row, so the writer and its reviewers aren't converging. Step in with the writer: ` +
-      "read the findings (`review_read`), then re-brief it, split the PR, or resolve findings that are wrong (enqueue it again). " +
-      "It stays blocked and nothing merges until a review is clean.";
-    this.note(change.changeId, `review blocked ${rounds} rounds; the lead was woken to step in`);
+  private async enterNeedsYou(
+    change: Change,
+    patchId: string,
+    limit: "rounds" | "repeat" | "size",
+    why: string,
+    askLeadAtOnce: boolean,
+    state?: CouncilState,
+  ): Promise<void> {
+    const existing = getCouncil(this.db, change.changeId)?.needsYou;
+    if (existing !== undefined && existing.patchId === patchId && existing.limit === limit) return;
+    setNeedsYou(
+      this.db,
+      change.changeId,
+      { limit, why, patchId, headSha: change.headSha, atMs: this.nowMs(), ...(askLeadAtOnce ? { leadAsked: true } : {}) },
+      this.nowMs(),
+    );
+    const council = this.refreshSnapshot(change, patchId, true, state);
+    const hold = `${NEEDS_YOU_PREFIX}${why}`;
+    this.train.update(change.changeId, ["reviewing"], (c) => ({ ...c, lastError: hold }));
+
+    const copy = limitCopy(limit, {
+      rounds: council.rounds,
+      openMust: council.findings.filter((f) => f.bucket === "must" && f.state === "open").length,
+      ...(council.size ? { size: council.size } : {}),
+      customWhy: why,
+    });
+    this.host.tellPerson?.(change.projectRef, `${change.repo}#${change.prNumber} — ${copy.line} ${copy.ask.why}`);
+
+    const leadText = askLeadAtOnce
+      ? `${copy.line} ${copy.ask.why} Decide at once with \`review_choose\` (${change.repo}#${change.prNumber}): pick \`split\` (writer moves extra work to a new PR/task) or \`round\` (one more round). Only a person may choose \`merge\`, and a person can override your choice.`
+      : `${copy.line} ${copy.ask.why} Held for a choice via \`review_choose\` (\`split\`, \`round\`, or \`merge\` by a person).`;
     try {
-      await this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, text));
+      await this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, leadText));
     } catch (error) {
-      console.warn(`reviews: the lead of ${change.changeId} not woken after ${rounds} blocked rounds: ${(error as Error).message}`);
+      console.warn(`reviews: lead not woken for needs-you on ${change.changeId}: ${(error as Error).message}`);
     }
-    return true;
   }
 
-  /** Posts the verdict on the PR, after the ones before it; a refusal is logged and holds nothing. */
-  private post(change: Change, taskId: string, sha: string, blocking: number, nonBlocking: number): void {
-    this.postText(change, sha, blocking, nonBlocking, this.summaryOf(taskId, sha));
+  /**
+   * Executes a `review_choose` choice (`split`, `round`, or person-only `merge`) on a PR stopped at a limit,
+   * or allows a person to override a lead's earlier choice while the PR is still open.
+   */
+  async choose(
+    repo: string,
+    prNumber: number,
+    choice: "split" | "round" | "merge",
+    actor: { by: string; isPerson: boolean },
+  ): Promise<PrCouncil> {
+    return this.lock.run(async () => {
+      if (choice === "merge" && !actor.isPerson) {
+        throw new ToolError("forbidden", "Only a person may choose Merge as is.", "Ask the person to choose Merge as is on the PR, or pick split or round.");
+      }
+      const change = this.train.records.openFor(repo, prNumber);
+      if (!change) {
+        throw new ToolError("not_found", `No open PR ${repo}#${prNumber} on the merge train.`, "pr_list shows the bot's open PRs.");
+      }
+      const rec = getCouncil(this.db, change.changeId);
+      const isOverride = rec?.needsYou === undefined && actor.isPerson && rec?.choice !== undefined && !rec.choice.isPerson;
+      if (rec?.needsYou === undefined && !isOverride) {
+        throw new ToolError("invalid", `${repo}#${prNumber} isn't waiting on a review choice.`, "Only a PR stopped at a review limit takes review_choose.");
+      }
+      const prevLimit = rec?.needsYou?.limit;
+      const patchId = change.patchId ?? rec?.needsYou?.patchId ?? "";
+
+      recordChoice(this.db, change.changeId, {
+        choice,
+        by: actor.by,
+        isPerson: actor.isPerson,
+        patchId,
+        atMs: this.nowMs(),
+      });
+
+      this.host.appendEvent(change.projectRef, "review.choice", `${change.changeId} review choice: ${choice} by ${actor.by}`, {
+        changeId: change.changeId,
+        workstreamId: change.workstreamId,
+        repo: change.repo,
+        prNumber: change.prNumber,
+        choice,
+        by: actor.by,
+        isPerson: actor.isPerson,
+        override: isOverride,
+      });
+
+      // Cancel any running reviewers if a person is overriding a lead's choice mid-flight.
+      if (isOverride) await this.cancelActiveReviewers(change, `Overridden by ${actor.by} (${choice})`);
+
+      if (choice === "merge") {
+        // Turn every open must-fix into a follow-up task via the lead, then let the PR merge!
+        const latestRound = listRounds(this.db, change.changeId).at(-1);
+        const openMusts = latestRound?.findings.filter((f) => f.bucket === "must") ?? [];
+        const newFollowups: { title: string; at?: string; claim: string }[] = [];
+        for (const f of openMusts) {
+          const fp = findingFingerprint(f);
+          const title = followupTitle(f.claim);
+          if (recordFollowup(this.db, change.changeId, fp, title, this.nowMs())) {
+            newFollowups.push({ title, at: where(f), claim: oneLine(f.claim, 300) });
+          }
+        }
+        if (newFollowups.length > 0) {
+          const lines = newFollowups.map((f) => `- start a task: ${f.title}${f.at ? ` (\`${f.at}\`)` : ""} — ${f.claim}`).join("\n");
+          try {
+            await this.host.wakeLead(
+              change.projectRef,
+              prNote(change.changeId, change.prUrl, `${actor.by} chose Merge as is; open must-fix became follow-up:\n${lines}`),
+            );
+          } catch (error) {
+            console.warn(`reviews: merge-as-is follow-ups for ${change.changeId} not sent to lead: ${(error as Error).message}`);
+          }
+        }
+        // Clear the needs-you hold note and mark the PR ready to merge!
+        this.train.update(change.changeId, ["reviewing"], (c) => {
+          const { lastError: _, ...rest } = c;
+          return rest;
+        });
+        const council = this.refreshSnapshot(change, patchId, true);
+        await this.evaluate(change.changeId);
+        this.train.kick(change.repo);
+        return council;
+      }
+
+      if (choice === "split") {
+        // Ensure at least 1 round remains for reviewing the trimmed PR once the writer splits off the extra.
+        const afterRec = getCouncil(this.db, change.changeId);
+        const roundsLimit = MAX_ROUNDS + (afterRec?.extraRounds ?? 0);
+        if ((afterRec?.round ?? 1) >= roundsLimit) {
+          this.db.query("UPDATE review_councils SET extra_rounds = extra_rounds + 1 WHERE change_id = ?1").run(change.changeId);
+        }
+        this.train.update(change.changeId, ["reviewing"], (c) => ({
+          ...c,
+          lastError: `${BLOCKED}split off the extra requested by ${actor.by}`,
+        }));
+        // Never show Approved before the writer pushes the trimmed PR and its new review settles.
+        const council = this.refreshSnapshot(change, patchId, false);
+        const splitText =
+          "Split off everything past the brief's goal into a separate PR or follow-up task, keep this PR focused on the brief's goal within its size budget, run the quick pre-push checks, push to this PR, and stop so review continues on the rest.";
+        const author = change.taskId;
+        if (author !== undefined) {
+          const msg = fixYourPr(this.train.prompts.forTask(change.projectRef, author), change, `${actor.by} chose Split off the extra`, splitText);
+          await tellWriter(this.train, change, author, msg, REVIEWS_BY);
+        } else {
+          await this.host.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, `${actor.by} chose Split off the extra: ${splitText}`));
+        }
+        return council;
+      }
+
+      // choice === "round" ("One more round"):
+      this.train.update(change.changeId, ["reviewing"], (c) => {
+        const { lastError: _, ...rest } = c;
+        return prevLimit === "size" ? rest : { ...rest, lastError: `${BLOCKED}one more round granted by ${actor.by}` };
+      });
+
+      if (prevLimit === "size" && patchId !== "") {
+        // Stopped before reviewing this head because of size: waive size for this head and review it now.
+        this.sizeWaived.add(`${change.changeId}\u0000${patchId}`);
+        await this.spawnReviewer(change, patchId);
+        return this.refreshSnapshot(change, patchId, false);
+      }
+
+      // Stopped after reviewing (rounds or repeat): send open must-fixes back to the writer for one more fix round.
+      const latestRound = listRounds(this.db, change.changeId).at(-1);
+      const openMusts = latestRound?.findings.filter((f) => f.bucket === "must") ?? [];
+      const mustLines = openMusts.map((f, i) => `${i + 1}. ${where(f) ? `\`${where(f)}\`: ` : ""}${f.claim} (${f.by})`).join("\n");
+      const author = change.taskId;
+      if (author !== undefined && openMusts.length > 0) {
+        const msg = fixYourPr(
+          this.train.prompts.forTask(change.projectRef, author),
+          change,
+          `${actor.by} granted one more review round (${openMusts.length} must-fix remaining)`,
+          `${mustLines}\n\nThis is the extra round; the limit will hit again after it.`,
+        );
+        await tellWriter(this.train, change, author, msg, REVIEWS_BY);
+      } else if (patchId !== "" && this.reviewerBoundRows(change.changeId, patchId).length === 0) {
+        await this.spawnReviewer(change, patchId);
+      }
+      // Stay in "reviewing" until the extra round's review reports and settles (never "approved").
+      return this.refreshSnapshot(change, patchId, false);
+    });
+  }
+
+  private async cancelActiveReviewers(change: Change, reason: string): Promise<void> {
+    const active = this.db
+      .query<{ task_id: string }, [string]>(
+        "SELECT task_id FROM review_tasks WHERE change_id = ?1 AND role IN ('reviewer', 'panel', 'panel_limited')",
+      )
+      .all(change.changeId)
+      .map((r) => r.task_id);
+    for (const taskId of active) {
+      this.db.query("UPDATE review_tasks SET role = 'superseded' WHERE task_id = ?1").run(taskId);
+      if (!this.live(taskId)) continue;
+      try {
+        await this.host.cancelTask(change.projectRef, REVIEWS_BY, taskId, reason);
+      } catch {}
+    }
   }
 
   private postText(change: Change, sha: string, blocking: number, nonBlocking: number, summary: string): void {
@@ -836,39 +1727,43 @@ export class Reviews implements ReviewGate {
     });
   }
 
-  /** Every verdict posted so far is on its PR, or was refused. */
   posted(): Promise<void> {
     return this.posting;
   }
 
-  /** What `taskId` recorded at `sha`, whole: its findings, blocking first, then its summary. */
   private summaryOf(taskId: string, sha: string): string {
     const row = this.db
       .query<{ data: string }, [string, string]>("SELECT data FROM review_verdicts WHERE task_id = ?1 AND sha = ?2 ORDER BY n DESC LIMIT 1")
       .get(taskId, sha);
     try {
-      const v = row ? (JSON.parse(row.data) as { summary?: unknown; findings?: unknown }) : undefined;
-      if (typeof v?.summary === "string") return verdictText({ summary: v.summary, ...(Array.isArray(v.findings) ? { findings: v.findings as ReviewFinding[] } : {}) });
+      const v = row ? (JSON.parse(row.data) as { summary?: unknown }) : undefined;
+      if (typeof v?.summary === "string") return v.summary;
     } catch {}
     return "(the verdict had no summary)";
   }
 
-  /** Every finding on the patch, `taskId`'s at `sha` first, then each other review bound to it. */
-  private findingsOn(change: Change, patchId: string, taskId: string, sha: string): string {
-    const [, reviews] = this.gateFor(change, patchId);
-    const parts = [this.summaryOf(taskId, sha)];
-    for (const r of reviews.filter((r) => r.taskId !== taskId)) {
-      parts.push(`${r.taskId} (${r.blocking} blocking, ${r.nonBlocking} non-blocking):\n${this.summaryOf(r.taskId, r.prHeadSha)}`);
-    }
-    return parts.join("\n\n");
-  }
-
-  /** A review task ended, perhaps without the verdict it owed: then the current patch gets a new reviewer. */
   private async onTaskEnded(event: EventView): Promise<void> {
     const taskId = typeof (event.data as { taskId?: unknown })?.taskId === "string" ? (event.data as { taskId: string }).taskId : "";
     const round = this.roundOf(taskId);
     if (!round) return;
     const bound = this.db.query("SELECT 1 FROM review_bindings WHERE task_id = ?1 LIMIT 1").get(taskId) !== null;
+
+    // If a proof task (breaker or check) ended without reporting a verdict, refute its finding so the round settles!
+    const proofRow = this.db
+      .query<{ task_id: string; n: number; outcome: string | null }, [string]>(
+        "SELECT task_id, n, outcome FROM review_checks WHERE check_task = ?1",
+      )
+      .get(taskId);
+    if (proofRow) {
+      if (!bound && proofRow.outcome === null) {
+        const limit = limitStop(this.finalText(taskId), this.nowMs());
+        this.answerProof(proofRow.task_id, proofRow.n, "refuted", limit ? "a usage limit stopped its proof check" : "its proof check ended without an answer");
+      }
+      const change = this.train.records.get(round.changeId);
+      if (change && change.patchId === round.patchId) await this.advanceAndSettle(change, round.patchId);
+      return;
+    }
+
     if (round.lane !== "reviewer") return this.panelTaskEnded(round, taskId, bound);
     await this.evaluate(round.changeId);
     if (bound || round.ignored) return;
@@ -877,7 +1772,6 @@ export class Reviews implements ReviewGate {
     const limit = limitStop(tail, this.nowMs());
     const broken = !limit && toolsFailed(tail);
     if (limit) {
-      // Not a try: nothing it said counts, and the next reviewer starts at the reset, or on the usage layer's backoff.
       this.db.query("UPDATE review_tasks SET role = 'limited' WHERE task_id = ?1").run(taskId);
       const limited = this.rounds(round.changeId, round.patchId).filter(([, e]) => e === "limited").length;
       const at = limit.resetMs ?? this.nowMs() + checkAfterMs(limited - 1);
@@ -892,7 +1786,6 @@ export class Reviews implements ReviewGate {
         `${TOOLS_FAILED}: the reviewer ${taskId} couldn't use fleetd's tools to record its verdict, saying "${oneLine(tail, 200)}"; a new reviewer starts within ${Math.ceil(toolsWait(failed) / 60_000)} min, or as soon as another review records a verdict`,
       );
     } else this.note(round.changeId, `verdict not recorded: the reviewer ${taskId} ended (${how}) without one`);
-    // The Change still waits on this patch's review: in review, or in the train with its re-review alongside CI.
     const change = this.train.records.get(round.changeId);
     if (!change || !["reviewing", "rebasing", "ci", "merging"].includes(change.state) || change.patchId !== round.patchId) return;
     const key = `${round.changeId}\u0000${round.patchId}`;
@@ -904,13 +1797,11 @@ export class Reviews implements ReviewGate {
     if ((await this.round(change, round.patchId)).kind === "ready") await this.evaluate(round.changeId);
   }
 
-  /** A panel lane's task ended: one with no verdict starts again or holds the PR, and a settled panel is acted on. */
   private async panelTaskEnded(round: Round, taskId: string, bound: boolean): Promise<void> {
     const change = this.train.records.get(round.changeId);
     if (!change || change.patchId !== round.patchId) return;
     if (!bound && !round.ignored) this.panel.ended(change, round.patchId, taskId, round.lane, limitStop(this.finalText(taskId), this.nowMs()));
-    await this.panel.advance(change, round.patchId);
-    await this.settle(change, round.patchId);
+    await this.advanceAndSettle(change, round.patchId);
   }
 
   async handle(event: EventView): Promise<void> {
@@ -928,14 +1819,11 @@ export class Reviews implements ReviewGate {
   rereview(change: Change): boolean {
     const patchId = change.patchId;
     if (patchId === undefined || this.people.open(change.prUrl).length > 0) return false;
+    if (getCouncil(this.db, change.changeId)?.needsYou !== undefined) return false;
     return !this.gateFor(change, patchId)[0].waitingForHead && this.reviewers(change.changeId, patchId).some((t) => this.live(t));
   }
 }
 
-/**
- * Whether the approved head's commits `dropped`, below the PR's own, are on `base` already: the last is an ancestor
- * of it, or `base` gained since `from` one commit with their patch, or a commit with each one's patch.
- */
 async function onBase(github: TrainGitHub, repo: string, base: string, from: string, dropped: string[]): Promise<boolean> {
   const last = dropped.at(-1);
   if (last === undefined) return true;
@@ -945,7 +1833,6 @@ async function onBase(github: TrainGitHub, repo: string, base: string, from: str
   if (!landed || landed.commits.length === 0 || landed.commits.length > LANDED_MAX) return false;
   const patches = new Set<string>();
   for (const sha of landed.commits) {
-    // A commit with no diff of its own lands nothing.
     try {
       patches.add(await github.commitPatchId(repo, sha));
     } catch {}
