@@ -12,8 +12,9 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { readBilling, type BillingState, type LimitOf } from "../../shared/billing";
 import { readSignin, type SigninChange, type SigninState } from "../../shared/signin";
+import { readConnectorAnswer, type Connection, type ConnectorList, type ConnectorRequest } from "../../shared/connector";
 import { orderedWorkspaces } from "../../shared/workspaces";
-import type { Arrival, BillingCapOutcome, BillingLimitOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, BillingOpenOutcome, BillingOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../../shared/cloud";
+import type { Arrival, BillingCapOutcome, BillingLimitOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, BillingOpenOutcome, BillingOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, FinishOutcome, NewWorkspaceOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../../shared/cloud";
 import type { AccountsInvite } from "../../shared/contracts";
 import type { Cloud } from "./index";
 
@@ -70,6 +71,8 @@ export const CloudSection = z.object({
   billingFailure: Failure.optional(),
   /** The team's sign-in, as `GET /accounts/v1/signin` answers it (read through shared/signin.ts's readSignin). */
   signin: z.unknown().optional(),
+  /** The Agent connector, as `GET /accounts/v1/connections` answers it; a key made, a change or a disconnect are kept. */
+  connector: z.unknown().optional(),
   /** New workspace is refused so, as the cloud would (the most one person may make). Absent: refused as sample data. */
   newWorkspaceFailure: Failure.optional(),
   /** Delete account is refused so, as the cloud would (the only owner of a workspace with others in it). */
@@ -109,6 +112,7 @@ export class FixtureCloud implements Cloud {
   #arrival: Arrival | null = null;
   #billing: BillingState | null;
   #signin: SigninState | null;
+  #connector: ConnectorList | null;
 
   constructor(section: CloudSection | null) {
     this.#section = section;
@@ -118,6 +122,9 @@ export class FixtureCloud implements Cloud {
     if (section?.billing !== undefined && this.#billing === null) throw new Error("The fixture's cloud.billing isn't a GET /billing/v1 answer.");
     this.#signin = section?.signin === undefined ? null : readSignin(section.signin);
     if (section?.signin !== undefined && this.#signin === null) throw new Error("The fixture's cloud.signin isn't a GET /accounts/v1/signin answer.");
+    const listed = section?.connector === undefined ? null : readConnectorAnswer({ op: "list" }, section.connector);
+    if (section?.connector !== undefined && listed?.op !== "list") throw new Error("The fixture's cloud.connector isn't a GET /accounts/v1/connections answer.");
+    this.#connector = listed?.op === "list" ? listed.list : null;
   }
 
   state(): CloudState {
@@ -330,6 +337,46 @@ export class FixtureCloud implements Cloud {
     if (change.domainJoin === true && !now.domains.some((d) => d.state === "verified")) return Promise.resolve(failed({ code: "no_domain", message: "Verify an email domain first." }));
     this.#signin = { ...now, ...(change.require === undefined ? {} : { require: change.require }), ...(change.domainJoin === undefined ? {} : { domainJoin: change.domainJoin }) };
     return Promise.resolve({ ok: true, signin: this.#signin });
+  }
+
+  // A made key and a webhook's secret are made up, on the fixtures' clock; Test answers as a receiver that took it.
+  connector(_hub: string, request: ConnectorRequest): Promise<ConnectorOutcome> {
+    const now = this.#connector;
+    if (!this.#team() || now === null) return Promise.resolve(failed({ code: "", message: "That workspace isn't one of your fleetd cloud workspaces." }));
+    const ok = (answer: Extract<ConnectorOutcome, { ok: true }>["answer"]): Promise<ConnectorOutcome> => Promise.resolve({ ok: true, answer });
+    const of = (id: string) => now.connections.find((c) => c.id === id);
+    const put = (c: Connection) => (this.#connector = { ...now, connections: now.connections.map((x) => (x.id === c.id ? c : x)) });
+    const missing = failed({ code: "not_found", message: "That connection is gone." });
+    switch (request.op) {
+      case "list":
+        return ok({ op: "list", list: now });
+      case "make": {
+        const key = `fld_fixture${String(this.#next++).padStart(8, "0")}`;
+        const connection: Connection = { id: `con_fixture${String(this.#next)}`, name: request.name, via: "key", access: request.access, bots: request.bots, createdAt: "2026-10-19T10:30:00.000Z", lastUsedAt: null, webhook: null };
+        this.#connector = { ...now, connections: [...now.connections, connection] };
+        return ok({ op: "make", connection, key, prompt: `Connect yourself to fleetd, where my bots work.\n\n1. Add the MCP server ${now.address} with the header Authorization: Bearer ${key}.` });
+      }
+      case "change": {
+        const c = of(request.id);
+        if (c === undefined) return Promise.resolve(missing);
+        const next = { ...c, ...(request.access === undefined ? {} : { access: request.access }), ...(request.bots === undefined ? {} : { bots: request.bots }) };
+        put(next);
+        return ok({ op: "change", connection: next });
+      }
+      case "disconnect":
+        this.#connector = { ...now, connections: now.connections.filter((c) => c.id !== request.id) };
+        return ok({ op: "disconnect" });
+      case "webhook": {
+        const c = of(request.id);
+        if (c === undefined) return Promise.resolve(missing);
+        const fresh = request.url !== null && request.url !== c.webhook?.url;
+        const next = { ...c, webhook: request.url === null ? null : { url: request.url } };
+        put(next);
+        return ok({ op: "webhook", connection: next, secret: fresh ? "whsec_Zml4dHVyZS1zZWNyZXQtZm9yLXNob3Rz" : null });
+      }
+      case "test":
+        return of(request.id)?.webhook == null ? Promise.resolve(failed({ code: "invalid", message: "Set a webhook address first." })) : ok({ op: "test", ok: true, message: "Your receiver answered 200." });
+    }
   }
 
   signinDomain(): Promise<SigninDomainOutcome> {

@@ -1,6 +1,7 @@
 // Connections (D653), on the typical hub as Sam (its owner). connections-tailnet: Paper connected and a custom MCP on
-// the tailnet, added and tested through Tailscale.
-import { Fixture } from "../kit/fixture.ts";
+// the tailnet, added and tested through Tailscale. connections-connector: the same on a fleetd cloud workspace, with
+// the Agent connector's group: Claude and ChatGPT signed in, and a key for Hermes with a webhook.
+import { Fixture, PROTOCOL } from "../kit/fixture.ts";
 import { defineGroup } from "../kit/group.ts";
 import type { JsonObject } from "../kit/json.ts";
 import { answerHub, sam } from "../admin/index.ts";
@@ -57,6 +58,39 @@ const connections = (base: Fixture, name: string, note: string, opts: { team: Js
   return f;
 };
 
+/** On the cloud workspace acme: the Agent connector, as `GET /accounts/v1/connections` answers it. */
+const onCloud = (f: Fixture): Fixture => {
+  f.state = { phase: "live", hub: "https://acme.fleetd.dev", protocol: PROTOCOL };
+  f.label = "acme";
+  const at = (minutes: number) => new Date(Date.parse(f.now) - minutes * 60_000).toISOString();
+  const row = (id: string, name: string, via: string, used: number | null, more: JsonObject = {}): JsonObject => ({
+    id,
+    name,
+    via,
+    access: "send",
+    bots: null,
+    createdAt: at(9 * 24 * 60),
+    lastUsedAt: used === null ? null : at(used),
+    webhook: null,
+    ...more,
+  });
+  f.cloud = {
+    email: "sam@example.com",
+    hub: true,
+    connector: {
+      address: "https://acme.fleetd.dev/mcp",
+      canManage: true,
+      connections: [
+        row("con_claude01", "Claude", "oauth", 3),
+        row("con_chatgpt1", "ChatGPT", "oauth", 26 * 60, { access: "read" }),
+        row("con_script01", "deploy-script", "key", 4 * 24 * 60, { webhook: { url: "https://ci.example.com/hooks/fleetd", lastError: "Your receiver answered 503." } }),
+        row("con_hermes01", "Hermes", "key", null, { webhook: { url: "https://hermes.example.com/fleetd" } }),
+      ],
+    },
+  };
+  return f;
+};
+
 export default defineGroup({
   fixtures: (base) => {
     const typical = base("typical");
@@ -67,6 +101,7 @@ export default defineGroup({
     };
     return [
       added(connections(typical, "connections-tailnet", "A custom MCP on the tailnet, added and tested through the Tailscale connection.", { team: [paper], tailnet: TAILNET_ON })),
+      onCloud(connections(typical, "connections-connector", "On a fleetd cloud workspace: the Agent connector with two apps signed in and a key.", { team: [paper], tailnet: TAILNET_ON })),
     ];
   },
 });

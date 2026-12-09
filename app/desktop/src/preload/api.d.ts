@@ -5,7 +5,8 @@ import type { CallOutcome, ConnectOutcome, DownloadOutcome, DropInfo, HubError, 
 import type { HubColor, HubEntry, HubId, PairTarget } from "../shared/hubs";
 import type { LimitOf } from "../shared/billing";
 import type { SigninChange } from "../shared/signin";
-import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome } from "../shared/cloud";
+import type { BillingCapOutcome, BillingLimitOutcome, BillingOpen, BillingOpenOutcome, BillingOutcome, BillingWarningsOutcome, SigninDomainOutcome, SigninOutcome, CloudState, ConnectComputerOutcome, DeleteTeamOutcome, NewWorkspaceOutcome, ConnectGithubOutcome, FinishOutcome, GithubReposOutcome, InstallGithubOutcome, InviteOutcome, InviteRequest, InvitesOutcome, MoveOutcome, MoveTarget, WorkspaceChoice, RevokeInviteOutcome, SignInOutcome, SignOutOutcome, AccountPreviewOutcome, DeleteAccountOutcome, ConnectorOutcome } from "../shared/cloud";
+import type { ConnectorRequest } from "../shared/connector";
 import type { BrowserProxyRequest, ChatScope, ClaudeAccountRequest, ErrorReport, FileRequest, GithubAppRequest, McpOauthClientRequest, McpServerRequest, OnePasswordRequest, OrderFocus, ProjectEnvRequest, SandboxKeyRequest, SecretRequest, SessionWindowRequest, VaultCopyRequest, VaultRevealOutcome, VaultRevealRequest, VaultSaveRequest, VaultUnlockRequest } from "../shared/ipc";
 import type { JoinHere, ThisComputer } from "../shared/joinHere";
 import type { MacHealthRead, MacHubUpdateOutcome, MacJoin, MacLeaveOutcome, MacPane, MacRedeemOutcome, MacRedeemRequest, MacRestartOutcome, MacSetupStatus } from "../shared/macSetup";
@@ -256,6 +257,8 @@ export interface FleetdApi {
     signinSet(hub: HubId, change: SigninChange): Promise<SigninOutcome>;
     /** Opens the page that adds and verifies a cloud team's email domain in the browser. Never rejects. */
     signinDomain(hub: HubId): Promise<SigninDomainOutcome>;
+    /** The Agent connector on a cloud team: its address and connections, and making, changing and disconnecting them. Never rejects. */
+    connector(hub: HubId, request: ConnectorRequest): Promise<ConnectorOutcome>;
     /** Skip for now on a cloud team's Get started, kept with the person on every device. Never rejects. */
     startLater?(hub: HubId): Promise<void>;
     /** The repositories fleetd's GitHub App reaches for a cloud team, for Get started's picker. Never rejects. */
