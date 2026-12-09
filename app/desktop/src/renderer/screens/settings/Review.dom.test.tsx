@@ -98,9 +98,21 @@ it("goes back to Auto from a person's pick", async () => {
   expect(calls.find((c) => c.tool === "project_settings_set")?.input).toEqual({ ...BOT, reviewSecondOpinionAuto: true });
 });
 
-it("says under the row when a person's pick can't be used now", async () => {
-  await render({ ...AUTO, line: "Your pick Opus 5.5 can't be used now, so fleetd picked Gemini 4 Argon, the strongest on Google Antigravity, as no other company has a usable one." });
+it("says under the row when a person's pick can't be used now, and Auto drops it", async () => {
+  const calls: Call[] = [];
+  await render({ ...AUTO, line: "Your pick Opus 5.5 can't be used now, so fleetd picked Gemini 4 Argon, the strongest on Google Antigravity, as no other company has a usable one." }, MODELS, calls);
   expect(row()).toContain("Your pick Opus 5.5 can't be used now");
+  expect(picker("Second opinion")?.textContent).toBe("Auto · Gemini 4 Argon");
+  // Auto shows, yet picking it is what drops the person's pick for good.
+  await choose("Second opinion", "Auto · Gemini 4 Argon");
+  expect(calls.find((c) => c.tool === "project_settings_set")?.input).toEqual({ ...BOT, reviewSecondOpinionAuto: true });
+});
+
+it("sends nothing when Auto is picked again while it is fleetd's own pick", async () => {
+  const calls: Call[] = [];
+  await render(AUTO, MODELS, calls);
+  await choose("Second opinion", "Auto · Gemini 4 Argon");
+  expect(calls.some((c) => c.tool === "project_settings_set")).toBe(false);
 });
 
 it("offers Connect when no model can give one", async () => {

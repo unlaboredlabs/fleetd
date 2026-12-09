@@ -219,6 +219,11 @@ export function ModelPick(props: {
   auto: string;
   value: AiPick | undefined;
   workspace?: string;
+  /**
+   * Auto shows, unchecked, and can be picked: a person's pick the hub can't use now stands behind it until it is (a
+   * picker sends nothing for its own value again).
+   */
+  autoAgain?: boolean;
   disabled: boolean;
   onChange: (p: AiPick | null) => void;
 }) {
@@ -236,11 +241,12 @@ export function ModelPick(props: {
       <Select
         aria-label={props.label}
         className={a.model}
-        value={value === undefined ? WORKSPACE : pickKey(value)}
+        value={props.autoAgain === true ? "" : value === undefined ? WORKSPACE : pickKey(value)}
+        {...(props.autoAgain === true ? { placeholder: props.auto === "" ? "Auto" : `Auto · ${props.auto}` } : {})}
         options={options}
         disabled={props.disabled}
         onValueChange={(v) => {
-          if (v === (value === undefined ? WORKSPACE : pickKey(value))) return;
+          if (v === (value === undefined ? WORKSPACE : pickKey(value)) && props.autoAgain !== true) return;
           onChange(v === WORKSPACE ? null : pickOf(v, models, value));
         }}
       />
