@@ -94,10 +94,10 @@ const pages: Command[] = [
       go(tabHref("general"));
     },
   },
-  // A setting by its own name, typed rather than listed, so "max agents" finds it.
+  // A setting by its own name, typed rather than listed, so "agents at once" or "max agents" finds it.
   ...(
     [
-      ["Max agents", "How many of a bot's agents run at once", "agents", ["agents", "limit", "at once", "cap", "concurrency"]],
+      ["Agents at once", "How many of a bot's agents run at once", "agents", ["max agents", "agents", "limit", "at once", "cap", "concurrency"]],
       ["Workspace", "The connection to the workspace, and disconnecting", "hubs", ["connection", "disconnect", "key"]],
     ] as const
   ).map(

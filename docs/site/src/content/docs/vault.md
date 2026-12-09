@@ -14,7 +14,7 @@ The phone app has the same lists, under Settings › Vault and a bot's Info › 
 
 ## Add an item {#add}
 
-1. Open Settings › Vault, or a bot's Vault for a variable.
+1. Open Settings › Vault, or for a variable a bot's Vault, from its **Environment variables** on its Bot page.
 2. Click **+** and pick a login, token, card, address or variable. A bot's Vault also takes a pasted `.env` file.
 3. Fill it in and save.
 
