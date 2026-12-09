@@ -36,14 +36,15 @@ In **Settings › Workspace › Billing › Manage billing**, on Stripe's page. 
 
 ### Where do I get an API key? {#api-key}
 
-In Anthropic's Console, under **API keys**. Then an owner or admin adds it in **Settings › Workspace › Providers ›
-Anthropic**. Make a key for fleetd alone, and set a spend limit on it at Anthropic. See
+In Anthropic's Console, under **API keys**. Then an owner or admin adds it in **Settings › AI**: **Connect** on the
+Claude row, then **Add a workspace key**. Make a key for fleetd alone, and set a spend limit on it at Anthropic. See
 [Claude accounts](/docs/people#claude).
 
 ### Can I use my Claude subscription instead? {#subscription}
 
-Yes, for your own work. Run `claude setup-token` on a computer signed in to Claude, then paste the token in
-**Settings › You › Accounts › Claude**. Your subscription runs only the work you start, never a teammate's. See
+Yes, for your own work. In **Settings › AI**, use **Connect** on the Claude row and pick your plan: run
+`claude setup-token` on a computer signed in to Claude and paste the token it prints. Your subscription runs only the
+work you start, never a teammate's. See
 [Connect your subscription](/docs/people#subscription).
 
 ## GitHub {#github}

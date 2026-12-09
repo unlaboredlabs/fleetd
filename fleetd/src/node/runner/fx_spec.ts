@@ -7,7 +7,6 @@
 // endpoint of its own (`OPENAI_API_KEY`, `OPENAI_BASE_URL`), as its home's settings.json says.
 import type { Effort } from "../../shared/contracts.ts";
 import type { RunFailure } from "../../shared/sessions.ts";
-import { settingsPath } from "../../shared/settings_path.ts";
 import { type AcpSpec, mcpServers } from "./antigravity_spec.ts";
 export { signInUrl } from "./sign_in_url.ts";
 
@@ -230,16 +229,16 @@ export const PLAN_LIMIT_TEXT = "Your ChatGPT plan's usage limit is reached.";
 /** An API key's rate limit fx kept retrying on past KEY_LIMIT_WAIT_MS: the host cancels the turn and the workspace
  * tries it again shortly, never as a plan's limit. */
 export const KEY_RATE_TEXT = "OpenAI is limiting how fast requests go on the API key this runs on; it runs again shortly.";
-export const SIGNIN_TEXT = "The ChatGPT sign-in this runs on has expired or was removed. Sign in to ChatGPT again in Settings › Accounts › OpenAI.";
-export const KEY_TEXT = `OpenAI refused the API key this runs on. Check the workspace's OpenAI key in ${settingsPath("Providers")}.`;
+export const SIGNIN_TEXT = "The ChatGPT sign-in this runs on has expired or was removed. Sign in to ChatGPT again in Settings › AI.";
+export const KEY_TEXT = `OpenAI refused the API key this runs on. Check the workspace's OpenAI key in Settings › AI.`;
 /** fx's words are the same whether OpenAI is briefly down or refused the sign-in for good (fx 0.0.18 keeps it either
  * way), and fx then retries for about an hour without saying so: read as a sign-in to make again, so the person hears
  * at once; the next message starts fx afresh, so after a brief outage sending it again is enough. */
-export const RENEW_TEXT = "The ChatGPT sign-in this runs on couldn't be renewed. Sign in to ChatGPT again in Settings › Accounts › OpenAI, or, if OpenAI was only briefly down, send the message again.";
+export const RENEW_TEXT = "The ChatGPT sign-in this runs on couldn't be renewed. Sign in to ChatGPT again in Settings › AI, or, if OpenAI was only briefly down, send the message again.";
 /** The node holds no sign-in for the person the work runs on. */
-export const SIGNIN_MISSING_TEXT = "This machine doesn't hold the ChatGPT sign-in this runs on. Sign in to ChatGPT again in Settings › Accounts › OpenAI while it is online.";
+export const SIGNIN_MISSING_TEXT = "This machine doesn't hold the ChatGPT sign-in this runs on. Sign in to ChatGPT again in Settings › AI while it is online.";
 /** The node holds no workspace key, though the workspace chose it. */
-export const KEY_MISSING_TEXT = `This machine doesn't hold the workspace's OpenAI key. Save it again in ${settingsPath("Providers")} while the machine is online.`;
+export const KEY_MISSING_TEXT = `This machine doesn't hold the workspace's OpenAI key. Save it again in Settings › AI while the machine is online.`;
 export const CREDIT_TEXT = "The OpenAI API key this runs on is out of credit.";
 
 /**

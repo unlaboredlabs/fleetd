@@ -1,4 +1,4 @@
-// Google's sign-in, one flow wherever it is offered: a machine's page, Settings › Hub › Providers' Google row, and
+// Google's sign-in, one flow wherever it is offered: a machine's page, Settings › AI's Google Antigravity row (a machine's own sign-in, from its menu), and
 // beside a model picker whose pick is one of Google's while Google isn't connected (GoogleConnect). Sign in asks the
 // machine (machine_antigravity_login), which says the plan it is signed in on, or starts `agy acp --login` (installing
 // agy first where there is none) and answers the Google page to sign in at. The person opens it on this device and
@@ -10,12 +10,9 @@ import type { AntigravityStatusOutput, ProjectRef } from "../../../shared/contra
 import { googleConnected } from "../../../shared/agentProviders";
 import { FLEETD } from "../../../shared/provided";
 import { RUNNER_ID } from "../../../shared/providers";
-import { useCloudTeam, useData, useDataLayer, useHub, useToolQuery } from "../../src/data/react";
+import { useData, useToolQuery } from "../../src/data/react";
 import { CallError } from "../../src/data/queries";
-import { CLOUD_NOT_READY, ConfirmRemove, Problem, useMachines } from "./claudeParts";
-import { sealedLine } from "./claudeModel";
-import { settingsPath } from "../../../shared/settingsPages";
-import { Button, copyText, Field, Input, SecretInput, Text, Truncate } from "../../ui";
+import { Button, copyText, Field, Input, Text, Truncate } from "../../ui";
 import { MACHINE_WAIT_MS } from "../admin/machines";
 import { useAdministers } from "../admin/role";
 import { openExternal } from "../prs/PrDetail";
@@ -48,8 +45,8 @@ export const agySignInWait = (machineId: string, runner: boolean): number => (ru
 export const signInFailed = (provider: string, e: unknown): string =>
   e instanceof CallError && e.error.code === "timeout" ? `${whose(provider)} sign-in link didn't come in time.` : errorText(e);
 
-/** The reveal key of Google's row on Settings › Hub › Providers, where every link to Google's setup lands. */
-export const GOOGLE_REVEAL = "hub.providers.google";
+/** Where every link to Google's setup lands: Settings › AI's companies. */
+export const GOOGLE_REVEAL = "ai";
 
 /** A sign-in started on a machine: the page to open on this device (Open, Copy), and the code it shows. */
 export function SignInForm(props: {
@@ -246,10 +243,10 @@ export const useMachineName = () => {
   return (machineId: string): string => (team[machineId]?.runner === true || machineId === RUNNER_ID ? FLEETD : (team[machineId]?.name ?? machineId));
 };
 
-/** Opens Settings › Hub › Providers at Google's row. */
+/** Opens Settings › AI at its companies. */
 export const openGoogle = () => {
   revealNext(GOOGLE_REVEAL);
-  navigate({ id: "settings", tab: "hub.providers" });
+  navigate({ id: "settings", tab: "ai" });
 };
 
 /**
@@ -260,7 +257,6 @@ export const openGoogle = () => {
  */
 export function GoogleConnect({ project, flush = false }: { project?: ProjectRef | undefined; flush?: boolean }) {
   const admin = useAdministers();
-  const cloud = useCloudTeam();
   const live = useLive();
   const { status, machines } = useGoogle();
   const name = useMachineName();
@@ -274,7 +270,7 @@ export function GoogleConnect({ project, flush = false }: { project?: ProjectRef
   return (
     <SettingsRow
       title="Google isn't connected"
-      hint={admin ? undefined : `An owner or admin signs Google in, or adds a Gemini key, in ${settingsPath(cloud, "Providers")}.`}
+      hint={admin ? undefined : `An owner or admin signs Google in, or adds a Gemini key, in Settings › AI.`}
       data={{ "data-google-connect": "" }}
       flush={flush}
       control={
@@ -290,108 +286,5 @@ export function GoogleConnect({ project, flush = false }: { project?: ProjectRef
         ) : undefined
       }
     />
-  );
-}
-
-/** Where a Gemini key comes from. */
-const AI_STUDIO_KEYS = "https://aistudio.google.com/apikey";
-
-/**
- * The team's Gemini API key (gemini_key_set): sealed in the app's main process to each machine agents run on, never
- * shown again. Agents on Google whose bot has no GEMINI_API_KEY of its own run on it. Add key… opens its form in place
- * (the key, and an endpoint for a gateway of its own); once saved, where it is held, Change and Remove.
- */
-export function GeminiKeyRow({ status }: { status: AntigravityStatusOutput | undefined }) {
-  const { hub } = useDataLayer();
-  const cloud = useHub().cloud === true;
-  const machines = useMachines();
-  const live = useLive();
-  const hubCall = useHubCall();
-  const refetch = useRefetch();
-  const key = status?.teamKey;
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState("");
-  const [endpoint, setEndpoint] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [removing, setRemoving] = useState(false);
-  const changed = value.trim() !== "" || (key !== undefined && endpoint.trim() !== (key.endpoint ?? ""));
-  const submit = () => {
-    if (cloud && machines.boxes.length === 0 && value.trim() !== "") return setProblem(CLOUD_NOT_READY);
-    setBusy(true);
-    setProblem(null);
-    const request = { account: "gemini" as const, ...(value.trim() === "" ? {} : { key: value }), ...(endpoint.trim() === "" ? {} : { endpoint: endpoint.trim() }), boxes: machines.boxes };
-    void window.fleetd.secret
-      .claudeAccount(hub, request)
-      .then(
-        (out) => (out.ok ? null : "problem" in out ? String(out.problem) : errorText(new CallError(out.error))),
-        (e: unknown) => errorText(e),
-      )
-      .then((failed) => {
-        setBusy(false);
-        if (failed !== null) return setProblem(failed);
-        setValue("");
-        setEditing(false);
-        refetch(["antigravity_status", "model_accounts_get"]);
-      });
-  };
-  const open = editing;
-  return (
-    <SettingsRow
-      title="Gemini API key"
-      hint="The workspace's key from Google AI Studio. Agents on Google use it unless their bot has its own key or endpoint. It's stored encrypted on each machine and never shown again; agents get it as an environment variable, hidden in what they report, and it's sent only to Google or to the endpoint saved here."
-      line={key === undefined ? null : `${sealedLine(key.sealedOn)}${key.endpoint === undefined ? "" : ` Through ${key.endpoint}.`}`}
-      data={{ "data-row": "gemini-key" }}
-      control={
-        editing ? undefined : key === undefined ? (
-          <Button size="sm" disabled={!live} onClick={() => (setEndpoint(""), setEditing(true))}>
-            Add key…
-          </Button>
-        ) : (
-          <>
-            <Button size="sm" variant="ghost" disabled={!live} onClick={() => (setEndpoint(key.endpoint ?? ""), setEditing(true))}>
-              Change
-            </Button>
-            <Button size="sm" variant="ghost" disabled={!live} onClick={() => setRemoving(true)}>
-              Remove
-            </Button>
-          </>
-        )
-      }
-    >
-      {open ? (
-        <>
-          <div className={s.inline}>
-            <Button size="sm" variant="ghost" onClick={() => void window.fleetd.openExternal(AI_STUDIO_KEYS)}>
-              Google AI Studio › API keys
-            </Button>
-          </div>
-          <Field label="API key" description={key === undefined ? undefined : "Leave it empty to keep the saved key."}>
-            <SecretInput mono aria-label="Gemini API key" value={value} disabled={busy} onChange={(e) => setValue(e.target.value)} />
-          </Field>
-          <Field label="Endpoint">
-            <Input mono aria-label="Gemini endpoint" value={endpoint} disabled={busy} autoComplete="off" spellCheck={false} placeholder="Google's own" onChange={(e) => setEndpoint(e.target.value)} />
-          </Field>
-          <div className={s.inline}>
-            <Button variant="primary" disabled={busy || !live || (key === undefined ? value.trim() === "" : !changed)} onClick={submit}>
-              {busy ? "Saving…" : "Save"}
-            </Button>
-            <Button variant="ghost" disabled={busy} onClick={() => (setEditing(false), setValue(""), setProblem(null))}>
-              Cancel
-            </Button>
-          </div>
-        </>
-      ) : null}
-      <Problem text={problem} />
-      {removing ? (
-        <ConfirmRemove
-          title="Remove the workspace's Gemini key?"
-          description="Every machine deletes it. From their next start, agents on Google use their bot's own key, or else the machine's Google sign-in."
-          action="Remove"
-          onRemove={() => hubCall("gemini_key_remove", {}).then(() => refetch(["antigravity_status", "model_accounts_get"]))}
-          onClose={() => setRemoving(false)}
-        />
-      ) : null}
-    </SettingsRow>
   );
 }

@@ -172,14 +172,14 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
       parts: [
         part(
           "Give the workspace an API key",
-          "Bots' leads and work nobody started run on it, and so does anyone who picks the workspace's API in Settings › " +
-            "Accounts › Claude. Machines then need no Claude login of their own.",
+          "Bots' leads and work nobody started run on it, and so does a person's work once their plan hits its limit, if " +
+            "members may use it. Machines then need no Claude login of their own.",
           [link("Claude Console › API keys", "https://console.anthropic.com/settings/keys")],
           [
             value("Key name", name),
             plain(
               "Where",
-              `Paste it on ${settingsPath()} › Providers › Anthropic, where the app encrypts it on your device, or give it to fleetd init ` +
+              `Paste it in Settings › AI, where the app encrypts it on your device, or give it to fleetd init ` +
                 "--step claude on the workspace's machine. The address is Anthropic's own unless you type a gateway's.",
             ),
           ],
@@ -187,7 +187,7 @@ export function guides(hub: string, version = VERSION): HubSetupStep[] {
         part(
           "Or connect your own subscription",
           "Without a workspace key, leads and work nobody started run on the owner's subscription. Paste the token in " +
-            "Settings › Accounts › Claude; the app encrypts it on your device.",
+            "Settings › AI; the app encrypts it on your device.",
           [],
           [command("On any computer with claude", "claude setup-token")],
         ),

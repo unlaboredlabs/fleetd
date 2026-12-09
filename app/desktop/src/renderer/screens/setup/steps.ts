@@ -43,7 +43,7 @@ const admin = (place: string, cloud: boolean): Place | undefined => {
   const open = (...parts: string[]) => `Open ${[adminGroup(cloud), ...parts].join(" › ")}`;
   switch (place) {
     case "claude":
-      return { label: open("Providers", "Anthropic"), screen: { id: "settings", tab: "hub.providers" }, reveal: "admin.claude" };
+      return { label: "Open Settings › AI", screen: { id: "settings", tab: "ai" }, reveal: "ai" };
     case "github":
       return { label: open("GitHub"), screen: { id: "settings", tab: "hub.github" }, reveal: "admin.github" };
     case "machines":

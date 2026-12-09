@@ -1,5 +1,5 @@
 // A lead whose last turn Claude refused for its sign-in (`signed_out` in ./cut_off.ts) carries on by itself once its
-// account changes (Settings › Accounts › Claude, OpenAI or Google Antigravity, or a workspace key, saved or removed, which leaves the
+// account changes (Settings › AI: a plan on Claude, OpenAI or Google Antigravity, or a workspace key, saved or removed, which leaves the
 // owner's subscription or the machine's own login): a wake, once per change, to each lead whose thread's newest end is
 // that refusal. Nothing else wakes it, so a sign-in that stays
 // broken never loops.

@@ -59,21 +59,6 @@ export function googleConnected(status: AntigravityStatusOutput | undefined, pro
   return status.machines.every((m) => m.checked) ? "no" : "unknown";
 }
 
-/** How Google is connected, in a few words: "API key", "Signed in · Google AI Pro", "API key in 2 bots", some of them,
- * or nothing. */
-export function googleWords(status: AntigravityStatusOutput | undefined): string | undefined {
-  if (status === undefined) return undefined;
-  const plan = status.machines.find((m) => m.signedIn !== undefined)?.signedIn;
-  const keys = status.keyIn.length;
-  const parts = [
-    status.teamKey === undefined ? null : "API key",
-    plan === undefined ? null : `Signed in · ${plan}`,
-    keys === 0 || status.teamKey !== undefined ? null : `API key in ${keys === 1 ? "1 bot" : `${keys} bots`}`,
-  ];
-  const said = parts.filter((p) => p !== null).join(" · ");
-  return said === "" ? undefined : said;
-}
-
 /** The name a profile made from a model takes: the model's id where that fits a profile name and is free. */
 export function profileNameFor(model: string, profiles: ReadonlyArray<Pick<Profile, "name">>): string {
   const base = model

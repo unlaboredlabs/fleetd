@@ -34,13 +34,13 @@ type Way = { account: ClaudeAccount; held?: string[]; barred?: string };
 export type SetupWords = {
   /** The account some work needs: "The workspace's API key". */
   account: (a: ClaudeAccount) => string;
-  /** How it is set up: "Connect the subscription in Settings › Accounts › Claude". */
+  /** How it is set up: "Connect the subscription in Settings › AI". */
   connect: (a: ClaudeAccount) => string;
   /** A person's order with no way to run. */
   refusal: string;
   /** How a person connects their own, mid-sentence. */
   subscribe: string;
-  /** Where they do it: "Settings › Accounts › Claude". */
+  /** Where they do it: "Settings › AI". */
   place: string;
   /** How a person's own sign-in gets onto one machine, for a provider whose sign-ins are made on each machine for
    * itself rather than spread (OpenAI's). */
@@ -52,31 +52,31 @@ export type SetupWords = {
 export const CLAUDE_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's API key" : "The Claude subscription this runs on"),
   connect: (a) =>
-    a.kind === "hub" ? "Save the workspace's API key on the Workspace pages of the app's Settings" : "Connect the subscription in Settings › Accounts › Claude",
+    a.kind === "hub" ? "Save the workspace's API key in Settings › AI" : "Connect the subscription in Settings › AI",
   refusal: CONNECT_REFUSAL,
-  subscribe: "connect your subscription in Settings › Accounts › Claude (paste the token `claude setup-token` prints)",
-  place: "Settings › Accounts › Claude",
+  subscribe: "connect your subscription in Settings › AI (paste the token `claude setup-token` prints)",
+  place: "Settings › AI",
 };
 
 export const GOOGLE_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's Gemini key" : "The Google sign-in this runs on"),
   connect: (a) =>
     a.kind === "hub"
-      ? "Save the workspace's Gemini key on the Workspace pages of the app's Settings"
-      : "Sign in with Google in Settings › Accounts › Google Antigravity",
+      ? "Save the workspace's Gemini key in Settings › AI"
+      : "Sign in with Google in Settings › AI",
   refusal: "Connect your Google Antigravity to start this order.",
-  subscribe: "sign in with Google in Settings › Accounts › Google Antigravity",
-  place: "Settings › Accounts › Google Antigravity",
+  subscribe: "sign in with Google in Settings › AI",
+  place: "Settings › AI",
 };
 
 export const OPENAI_WORDS: SetupWords = {
   account: (a) => (a.kind === "hub" ? "The workspace's OpenAI key" : "The ChatGPT sign-in this runs on"),
   connect: (a) =>
-    a.kind === "hub" ? "Save the workspace's OpenAI key on the Workspace pages of the app's Settings" : "Sign in with ChatGPT in Settings › Accounts › OpenAI",
+    a.kind === "hub" ? "Save the workspace's OpenAI key in Settings › AI" : "Sign in with ChatGPT in Settings › AI",
   refusal: "Connect your OpenAI to start this order.",
-  subscribe: "sign in with ChatGPT in Settings › Accounts › OpenAI",
-  place: "Settings › Accounts › OpenAI",
-  signInOn: (machine) => `Sign in with ChatGPT on ${machine} too: in Settings › Accounts › OpenAI, pick Sign in on ${machine}, while ${machine} is online.`,
+  subscribe: "sign in with ChatGPT in Settings › AI",
+  place: "Settings › AI",
+  signInOn: (machine) => `Sign in with ChatGPT on ${machine} too: in Settings › AI, pick Sign in on ${machine} in OpenAI's menu, while ${machine} is online.`,
   signInAgainOn: (machine) => `This ran on ${machine}, so pick Sign in on ${machine} there.`,
 };
 

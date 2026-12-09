@@ -27,7 +27,7 @@ const HINT = [
   REVIEW_GATE,
 ] as const;
 
-const openProviders = () => navigate({ id: "settings", tab: "hub.providers" });
+const openProviders = () => navigate({ id: "settings", tab: "ai" });
 
 /** `settings` undefined: project_settings_get hasn't answered yet. */
 export function ReviewSetting({ projectRef, level, settings, locked = false }: { projectRef: Ref; level: ReviewLevel; settings: ProjectSettings | undefined; locked?: boolean }) {
