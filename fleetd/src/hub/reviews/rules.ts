@@ -20,12 +20,30 @@ export function gate(patchId: string, reviews: BoundReview[]): Gate {
     : { ready: false, waitingForHead: false, why: `waiting for a clean review of patch ${short}` };
 }
 
+/** What a revert the merge train opened reverts (`ChangeRecords.revertIn`): its reviewers judge it by that. */
+export type RevertOf = { culpritSha: string; check: string; redSha: string };
+
+/**
+ * The bar a train revert's reviewers judge it by, in place of its order's brief, which is the reverted PR's: it applies
+ * cleanly, restores the check to green, and breaks nothing else. Empty for any other PR.
+ */
+export const revertBar = (set: PromptSetLike, revert: RevertOf | undefined): string[] =>
+  revert === undefined ? [] : [set.render("review.revert", { culprit: revert.culpritSha.slice(0, 9), check: revert.check, redSha: revert.redSha.slice(0, 9) })];
+
 /**
  * A reviewer's prompt: the PR diff ref; the author's `Unsure:` line from the PR's `body`, to judge; `reviewed`, an
- * earlier round's head, starts a re-review from what changed. The body is required so a caller can't drop the line.
+ * earlier round's head, starts a re-review from what changed; `revert`, a revert the train opened, its bar. The body
+ * and the revert are required so a caller can't drop either.
  */
-export function reviewPrompt(set: PromptSetLike, change: Change, reviewed: string | undefined, body: string | null | undefined): string {
+export function reviewPrompt(
+  set: PromptSetLike,
+  change: Change,
+  reviewed: string | undefined,
+  body: string | null | undefined,
+  revert: RevertOf | undefined,
+): string {
   const parts = [set.render("review.reviewer", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha })];
+  parts.push(...revertBar(set, revert));
   const unsure = unsureLine(body);
   if (unsure !== undefined) parts.push(set.render("review.unsure", { unsure }));
   if (reviewed !== undefined && reviewed !== change.headSha) parts.push(set.render("review.delta", { reviewedSha: reviewed, headSha: change.headSha }));

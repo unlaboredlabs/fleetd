@@ -7,7 +7,7 @@
 //
 // At a launch on the provider's models the hub works out whose work it is (an order's starter, else the workspace's),
 // sends the account in the launch (`modelAccount`) and records it per thread under the provider's name.
-import type { ClaudeAccount, ClaudeChoice, ModelSubscription } from "../../shared/contracts.ts";
+import type { ClaudeAccount, ModelSubscription } from "../../shared/contracts.ts";
 import type { ModelAccount } from "../../shared/sessions.ts";
 import { ClaudeAccountStore, launchAccount, type NodeAccounts, type Refusal, Setup, whoseForTask } from "../claude_accounts/index.ts";
 import { activePeople } from "../claude_accounts/people.ts";
@@ -72,23 +72,6 @@ export class ModelAccountStore {
       if (s) out.set(r.account, this.present(s, machines));
     }
     return out;
-  }
-
-  choice(person: string): ClaudeChoice | undefined {
-    const row = this.db.conn
-      .query<{ choice: string }, [string, string]>("SELECT choice FROM model_choices WHERE provider = ? AND person_id = ?")
-      .get(this.provider.name, person);
-    return row?.choice === "subscription" || row?.choice === "hub_api" ? row.choice : undefined;
-  }
-
-  setChoice(person: string, choice: ClaudeChoice | undefined): void {
-    if (choice === undefined) {
-      this.db.conn.query("DELETE FROM model_choices WHERE provider = ? AND person_id = ?").run(this.provider.name, person);
-      return;
-    }
-    this.db.conn
-      .query("INSERT INTO model_choices (provider, person_id, choice) VALUES (?, ?, ?) ON CONFLICT (provider, person_id) DO UPDATE SET choice = excluded.choice")
-      .run(this.provider.name, person, choice);
   }
 
   /** Everything `Setup.runsOn` reads for this provider, as it is now: its workspace key and Claude's switch. */
