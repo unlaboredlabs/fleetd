@@ -17,6 +17,9 @@ import type {
 } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
+import { ClaudeAccountStore } from "../claude_accounts/index.ts";
+import { keyFallbackMove } from "../claude_accounts/fallback.ts";
+import { getOn } from "../people/store.ts";
 import { ProfileStore } from "../projects/profiles.ts";
 import { executorHooks } from "./hooks.ts";
 import { events, type NewEvent } from "../store/events.ts";
@@ -526,6 +529,7 @@ export class Executors {
     if (event.type === "caught_up") return this.caughtUpNow(machineId);
     this.followActive(machineId, event);
     this.flagRefused(machineId, event);
+    this.recordKeyFallback(machineId, event);
     if (event.type === "steer") {
       const { type: _type, ...receipt } = event;
       this.sinks.steer?.(machineId, receipt);
@@ -629,6 +633,33 @@ export class Executors {
         }
       } catch (error) {
         console.warn("a refused model was not flagged:", error);
+      }
+    }
+  }
+
+  /** A session on a person's own plan that went on on the workspace's key at the plan's limit: its thread now runs on
+   * the key, and Usage gets a line (claude_accounts/fallback.ts). */
+  private recordKeyFallback(machineId: MachineId, event: MachineEvent): void {
+    const sessions = event.type === "snapshot" ? event.sessions : event.type === "session_updated" ? [event] : [];
+    for (const s of sessions) {
+      if (s.keyFallback === undefined) continue;
+      try {
+        const accounts = new ClaudeAccountStore(this.hub.db);
+        const name = getOn(this.hub.db.conn, s.keyFallback.personId)?.name ?? "A member";
+        const move = keyFallbackMove(accounts.threadAccountKey(machineId, s.sessionId), s.keyFallback, name);
+        if (move === undefined) continue;
+        accounts.setThreadAccountKey(machineId, s.sessionId, move.account);
+        this.append({
+          at: s.keyFallback.at,
+          type: "usage.key_fallback",
+          machineId,
+          projectId: s.projectId,
+          threadId: s.sessionId,
+          summary: jsPrefix(move.data.text, 200),
+          data: move.data,
+        });
+      } catch (error) {
+        console.warn("a move to the workspace's key was not recorded:", error);
       }
     }
   }

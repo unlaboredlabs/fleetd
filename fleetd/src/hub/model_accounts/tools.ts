@@ -121,11 +121,9 @@ export function register(tools: Registry): void {
 /** A person's setup on the provider, as the tools show it. */
 export function personModel(setup: Setup, p: Person): PersonModel {
   const id = p.personId;
-  const choice = setup.choices.get(id);
   const subscription = setup.subscriptions.get(id) as ModelSubscription | undefined;
   return {
     person: refOf(p),
-    ...(choice !== undefined ? { choice } : {}),
     ...(subscription !== undefined ? { subscription } : {}),
     mayUseHubApi: setup.mayUseHubApi(id),
     runsOn: setup.runsOn({ person: id }),

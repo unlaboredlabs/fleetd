@@ -1,12 +1,14 @@
 // The executor against a fake node link (crates/fleetd/src/hub/executor/fake_node_tests.rs's link side), and the
 // tools on its caches (executor/tools.rs), and fleetd_status's quiet hours (hub/attention).
 import { expect, test } from "bun:test";
+import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { executorHooks } from "../src/hub/executor/hooks.ts";
 import { executors, type HubToNodeSession } from "../src/hub/executor/index.ts";
+import { ensureOwnerOn, refOf } from "../src/hub/people/store.ts";
 import { pruneOrphans } from "../src/hub/project_lead/erase.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import type { Machine } from "../src/shared/contracts.ts";
+import type { Machine, WorkspaceUsageOutput } from "../src/shared/contracts.ts";
 import type { SessionSummary } from "../src/shared/sessions.ts";
 import { AT, key, kit } from "./work-kit.ts";
 
@@ -160,3 +162,36 @@ test("project_get offline is the cache as of the last sighting; hooks add their 
   }
 });
 
+
+test("a session that went on on the workspace's key at its plan's limit moves its thread there once, with a line in Usage", async () => {
+  const k = kit();
+  const bob = ensureOwnerOn(k.hub.db.conn, "Bob", k.clock.now());
+  store(k.hub).machineUpsert(machine());
+  const node = fakeNode(k);
+  await node.ex.awaitLive("devbox");
+  node.event({ type: "snapshot", projects: [{ projectId: "app", title: "App", workspaceRoot: "/w/app", updatedAt: AT }], sessions: [session("s1")] });
+  await settle();
+  const accounts = new ClaudeAccountStore(k.hub.db);
+  accounts.setThreadAccount("devbox", "s1", { kind: "person", personId: bob.personId });
+  const moved = session("s1", { status: "running", keyFallback: { provider: "claude", personId: bob.personId, at: AT } });
+  node.event({ type: "session_updated", ...moved });
+  // The node says so in each summary from then on: recorded once.
+  node.event({ type: "session_updated", ...moved, status: "idle" });
+  await settle();
+  expect(accounts.threadAccountKey("devbox", "s1")).toBe("hub");
+  expect(events(k.hub).page(0, ["usage.key_fallback"]).events.map((e) => [e.threadId, e.data])).toEqual([
+    ["s1", { personId: bob.personId, provider: "claude", text: "Ran on the workspace key: Bob's Claude plan hit its limit." }],
+  ]);
+
+  k.clock.ms += 1000;
+  const usage = await k.ok<WorkspaceUsageOutput>(key("admin", { human: true, person: refOf(bob) }), "workspace_usage", { days: 7, tz: "UTC" });
+  expect(usage.keyFallbacks).toEqual([
+    {
+      at: AT,
+      person: { personId: bob.personId, name: "Bob" },
+      projectRef: { machineId: "devbox", projectId: "app" },
+      provider: "claude",
+      text: "Ran on the workspace key: Bob's Claude plan hit its limit.",
+    },
+  ]);
+});

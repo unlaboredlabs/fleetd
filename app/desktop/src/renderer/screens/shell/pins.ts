@@ -17,16 +17,26 @@ const KEPT = "fleetd.sidebarPins";
 /** The most chats pinned, as the hub and the phone allow (CHAT_PINS_MAX). */
 export const PINS_MAX = 9;
 
+/** A row as the sidebar holds it while the pointer is over the list (sidebarState.ts holdRows): its key, and the
+ * section it was in then (undefined: none). */
+export interface HeldRow {
+  readonly key: string;
+  readonly section: string | undefined;
+}
+
 /**
  * `rows` as the sidebar shows them: the ones `pins` names first, as it names them, then the rest by `at` (an ISO time),
  * newest first, then by title: the ones in none of your sections, then each of `sections` (their ids, in your order;
  * sections.ts) with its own. `held`, while the pointer is over the list, keeps the unpinned rows where they were (by
- * key) among their own, so none moves under it; a row it doesn't know goes after them.
+ * key) among their own, so none moves under it; a row it doesn't know goes after them. A row held in another section
+ * than it is in now was moved there by the person (Unhide, Move to section, a drag) and takes its own place among them
+ * at once, as it will once the pointer leaves: before the first one held there that comes after it in the list's
+ * order (the ones that want you first, then newest first).
  */
-export const arranged = <R extends { readonly key: string; readonly at: string; readonly project: { readonly title: string }; readonly section?: string | undefined }>(
+export const arranged = <R extends { readonly key: string; readonly at: string; readonly project: { readonly title: string }; readonly section?: string | undefined; readonly want?: unknown }>(
   rows: ReadonlyArray<R>,
   pins: readonly string[] | undefined,
-  held?: readonly string[],
+  held?: readonly HeldRow[],
   sections?: readonly string[],
 ): R[] => {
   const pinAt = new Map((pins ?? []).map((k, i) => [k, i]));
@@ -37,9 +47,25 @@ export const arranged = <R extends { readonly key: string; readonly at: string; 
     .filter((r) => !pinAt.has(r.key))
     .sort((a, b) => group(a) - group(b) || b.at.localeCompare(a.at) || a.project.title.localeCompare(b.project.title) || a.key.localeCompare(b.key));
   if (held === undefined) return [...pinned, ...byActivity];
-  const heldAt = new Map(held.map((k, i) => [k, i]));
-  const rank = (r: R) => heldAt.get(r.key) ?? held.length;
-  return [...pinned, ...byActivity.sort((a, b) => group(a) - group(b) || rank(a) - rank(b))];
+  const heldAt = new Map(held.map((h, i) => [h.key, { at: i, section: h.section }]));
+  const moved = (r: R) => {
+    const was = heldAt.get(r.key);
+    return was !== undefined && was.section !== r.section;
+  };
+  const rank = (r: R) => heldAt.get(r.key)?.at ?? held.length;
+  const stay = byActivity.filter((r) => !moved(r)).sort((a, b) => group(a) - group(b) || rank(a) - rank(b));
+  if (!byActivity.some(moved)) return [...pinned, ...stay];
+  // The list's order once nothing holds it (sidebarLayout.ts sortRows), group by group, in each the ones that want you first.
+  const natural = new Map(byActivity.toSorted((a, b) => group(a) - group(b) || Number(b.want !== undefined) - Number(a.want !== undefined)).map((r, i) => [r, i]));
+  const order = (r: R) => natural.get(r) ?? 0;
+  const come = byActivity.filter(moved).sort((a, b) => order(a) - order(b));
+  const merged: R[] = [];
+  let i = 0;
+  for (const r of stay) {
+    for (let c = come[i]; c !== undefined && order(c) < order(r); c = come[++i]) merged.push(c);
+    merged.push(r);
+  }
+  return [...pinned, ...merged, ...come.slice(i)];
 };
 
 const kept = keptPerHub(KEPT, (raw): readonly string[] | undefined => (Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string") : undefined));

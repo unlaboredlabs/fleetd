@@ -2573,6 +2573,11 @@
           "type": "string"
         },
         {
+          "const": "usage.key_fallback",
+          "description": "A person's own plan hit its usage limit and their agent went on on the workspace's key; `data` is KeyFallbackData.",
+          "type": "string"
+        },
+        {
           "const": "doctor.changed",
           "description": "M11: doctor checks changed status; `data.changes` lists `{ id, from, to }` (from absent on the first run).",
           "type": "string"

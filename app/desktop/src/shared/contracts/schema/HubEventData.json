@@ -565,6 +565,9 @@
         "usage.resumed": {
           "$ref": "#/$defs/UsageEventData"
         },
+        "usage.key_fallback": {
+          "$ref": "#/$defs/KeyFallbackData"
+        },
         "vault.changed": {
           "$ref": "#/$defs/VaultChangedData"
         },
@@ -650,6 +653,7 @@
         "thread.waiting",
         "usage.breaker",
         "usage.resumed",
+        "usage.key_fallback",
         "vault.changed",
         "vault.used",
         "work.claimed",
@@ -659,6 +663,32 @@
         "workstream.done",
         "workstream.running",
         "workstream.state"
+      ],
+      "type": "object"
+    },
+    "KeyFallbackData": {
+      "description": "Fields `HubEvent.data` carries on usage.key_fallback: whose plan hit its limit, on which provider, and the line Usage shows.",
+      "properties": {
+        "personId": {
+          "$ref": "defs.json#/$defs/PersonId"
+        },
+        "provider": {
+          "description": "`claude`, `google` or `openai`.",
+          "maxLength": 32,
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "description": "\"Ran on the workspace key: Bob's Claude plan hit its limit.\"",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "personId",
+        "provider",
+        "text"
       ],
       "type": "object"
     },

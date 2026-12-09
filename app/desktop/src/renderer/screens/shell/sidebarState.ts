@@ -3,6 +3,7 @@
 // as you last left it.
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { isPanelTab, type PanelTab } from "../panel/tabs";
+import type { HeldRow } from "./pins";
 
 export const NARROW_PX = 1000;
 
@@ -101,19 +102,20 @@ export function usePanel(): PanelState {
 
 /**
  * The sidebar's rows held where they are while the pointer is over its list (Sidebar.tsx): a chat with new activity
- * keeps its place until the pointer leaves, then glides to it, so a row never moves under a click. Row keys, in the
- * order they were on show; null while nothing holds them.
+ * keeps its place until the pointer leaves, then glides to it, so a row never moves under a click. The rows (their
+ * keys and sections), in the order they were on show; null while nothing holds them. One the person moves to another
+ * section still goes to its place at once (pins.ts arranged).
  */
-let held: readonly string[] | null = null;
+let held: readonly HeldRow[] | null = null;
 const holders = new Set<() => void>();
 
-export const holdRows = (keys: readonly string[] | null): void => {
-  if (held === keys) return;
-  held = keys;
+export const holdRows = (rows: readonly HeldRow[] | null): void => {
+  if (held === rows) return;
+  held = rows;
   for (const h of holders) h();
 };
 
-export const useHeldRows = (): readonly string[] | null =>
+export const useHeldRows = (): readonly HeldRow[] | null =>
   useSyncExternalStore(
     (onChange) => {
       holders.add(onChange);

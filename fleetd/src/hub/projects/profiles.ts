@@ -23,11 +23,11 @@ import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import type { Chosen } from "./chosen.ts";
 import { settingsPath } from "../../shared/settings_path.ts";
+import { EFFORTS, effortsOf } from "../../shared/efforts.ts";
 
 export type { Chosen } from "./chosen.ts";
 
 export const PROFILES_MAX = 50;
-const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
 
 /** fleetd's own list of current Claude models, for a hub without an API key or whose endpoint lists none. */
 export const BUILTIN_MODELS: [string, string][] = [
@@ -520,7 +520,8 @@ export function register(tools: Registry): void {
       ...(pick ? { leadProfile: pick.name } : {}),
       ...(restart === "now" ? { leadRestart: true } : {}),
       ...(restart === "due" ? { leadRestarting: true } : {}),
-      models: offered.slice(0, 200),
+      // Each with the levels it really takes, so the Reasoning picker offers no level its runner ignores.
+      models: offered.slice(0, 200).map((m) => ({ ...m, efforts: effortsOf(m.id) })),
       modelsFrom,
       efforts: EFFORTS,
     };

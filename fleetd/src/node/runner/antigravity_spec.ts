@@ -3,6 +3,7 @@
 // it with (./host/acp.ts), and the sign-in's command. Box side (docs/CONTRIBUTING.md "The package"): what reads this
 // machine (the installed agy, its install, whether it is signed in) is ./antigravity.ts.
 import type { Effort } from "../../shared/contracts.ts";
+import { effortOn } from "../../shared/efforts.ts";
 export { signInUrl } from "./sign_in_url.ts";
 
 type Env = Record<string, string>;
@@ -60,8 +61,10 @@ export function agyModel(model: string): string | undefined {
   return model.startsWith("gemini-") ? model : undefined;
 }
 
-/** The thinking level of a profile's effort: Antigravity's highest is `xhigh`. */
-export const thinking = (effort: Effort) => (effort === "max" ? "xhigh" : effort);
+/** The thinking level of a profile's effort on its model, as agy's `thought_level` takes it: Gemini 4 Neon and Hydrogen
+ * go up to `xhigh`, the rest to `high` (shared/efforts.ts); a level the model lacks runs the nearest below, where agy
+ * would ignore it and run the model's default. */
+export const thinking = (model: string, effort: Effort) => effortOn(model, effort);
 
 export const KEY_ENV = "GEMINI_API_KEY";
 export const ENDPOINT_ENV = "GOOGLE_GEMINI_BASE_URL";
@@ -146,7 +149,7 @@ export function spec(o: {
     mcpServers: mcpServers(o.mcpConfig),
     ...(o.systemPrompt ? { systemPrompt: o.systemPrompt } : {}),
     model: agyModel(o.model) ?? o.model,
-    effort: thinking(o.effort),
+    effort: thinking(o.model, o.effort),
     ...(o.auth.kind === "key" ? { authMethod: "gemini-api-key" } : {}),
     approval: o.approval,
     deny: o.deny,

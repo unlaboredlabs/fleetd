@@ -15220,6 +15220,14 @@
         "displayName": {
           "type": "string"
         },
+        "efforts": {
+          "description": "The reasoning levels it takes, lowest first, none for a model without effort; absent from older hubs (`efforts`\nin the app's shared/efforts.ts).",
+          "items": {
+            "$ref": "#/$defs/Effort"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
         "fast": {
           "description": "Claude Code offers fast mode on it.",
           "type": "boolean"
@@ -15376,7 +15384,7 @@
           "type": "array"
         },
         "efforts": {
-          "description": "Every level Claude Code's `--effort` takes; a model without one runs the nearest below.",
+          "description": "Every level Claude Code's `--effort` takes; a model without one runs the nearest below (each model's own:\n`ProfileModel.efforts`).",
           "items": {
             "$ref": "#/$defs/Effort"
           },
@@ -24696,6 +24704,39 @@
       ],
       "type": "object"
     },
+    "WorkspaceUsageKeyFallback": {
+      "description": "One agent's move from its person's own plan to the workspace's key.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "person": {
+          "$ref": "defs.json#/$defs/PersonRef"
+        },
+        "projectRef": {
+          "$ref": "defs.json#/$defs/ProjectRef"
+        },
+        "provider": {
+          "description": "`claude`, `google` or `openai`.",
+          "maxLength": 32,
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "description": "\"Ran on the workspace key: Bob's Claude plan hit its limit.\"",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "person",
+        "provider",
+        "text"
+      ],
+      "type": "object"
+    },
     "WorkspaceUsageMember": {
       "description": "A person's usage over the period.",
       "properties": {
@@ -24770,6 +24811,14 @@
             "$ref": "#/$defs/WorkspaceUsageDay"
           },
           "maxItems": 90,
+          "type": "array"
+        },
+        "keyFallbacks": {
+          "description": "Work on a person's own plan that went on on the workspace's key when the plan hit its limit, over the last 30 days whatever the period, newest first.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceUsageKeyFallback"
+          },
+          "maxItems": 50,
           "type": "array"
         },
         "members": {

@@ -119,14 +119,6 @@ export class ClaudeAccountStore {
     }
   }
 
-  private choices(): Map<string, ClaudeChoice> {
-    const out = new Map<string, ClaudeChoice>();
-    for (const r of this.db.conn.query<{ person_id: string; choice: string }, []>("SELECT person_id, choice FROM claude_choices").all()) {
-      if (r.choice === "subscription" || r.choice === "hub_api") out.set(r.person_id, r.choice);
-    }
-    return out;
-  }
-
   /** The hub-wide switches; no row is the default. */
   settings(): ClaudeSettings {
     const row = this.db.conn.query<{ value: number }, [string]>("SELECT value FROM claude_settings WHERE key = ?").get(MEMBERS_USE_HUB_API);
@@ -172,7 +164,6 @@ export class ClaudeAccountStore {
       this.hubApi(),
       this.settings(),
       this.subscriptions(),
-      this.choices(),
       people.find((p) => p.role === "owner")?.personId,
       new Map(people.map((p) => [p.personId, p.role])),
     );
