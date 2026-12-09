@@ -18,12 +18,20 @@ export type LeadStart = { system: string; first: string };
 /** Both as one text, as a node that can't take a system prompt gets them, and as the session's pin records them. */
 export const whole = (s: LeadStart) => `${s.system.trimEnd()}\n\n${s.first}`;
 
-/** `folder`: the folder of a project with no repo, for `assistant.start`; undefined for any other project. */
+/** Which profile for what, as a bot's lead gets it: the bot's own text when it has one, else the workspace's. */
+export const guideFor = (own: string | undefined, workspace: string): string =>
+  own !== undefined && own.trim() !== "" ? own.trim() : workspace.trim();
+
+/**
+ * `folder`: the folder of a project with no repo, for `assistant.start`; undefined for any other project. `guide`: which
+ * profile for what (`guideFor`), shown under the profiles.
+ */
 export function renderLeadStart(
   set: PromptSet,
   r: ProjectRef,
   title: string,
   profiles: Profile[],
+  guide: string,
   digest: string,
   memory: string,
   people: string,
@@ -41,8 +49,9 @@ export function renderLeadStart(
   const def = profiles.find((p) => p.default);
   let profileText = "";
   if (def && profiles.length > 1 && folder === undefined) {
-    const lines = profiles.map((p) => `- \`${p.name}\`${p.default ? " (default)" : ""}: ${p.note}`);
-    profileText = `\n\n${set.render("lead.profiles", { default: def.name, profiles: lines.join("\n") }).trimEnd()}`;
+    const lines = profiles.map((p) => `- \`${p.name}\`${p.default ? " (default)" : ""}`);
+    const which = guide.trim() === "" ? "Which profile for what: not written down, so keep to the default unless the person names another." : `Which profile for what, in the person's words:\n${guide.trim()}`;
+    profileText = `\n\n${set.render("lead.profiles", { default: def.name, profiles: `${lines.join("\n")}\n\n${which}` }).trimEnd()}`;
   }
   const [voice, automations] =
     folder !== undefined ? [set.render("assistant.voice", {}), ""] : [set.render("lead.voice", {}), `\n\n${AUTOMATIONS}`];

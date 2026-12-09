@@ -32,21 +32,29 @@ fleetd project set devbox/storefront --max-agents default
 
 ## Profiles {#profiles}
 
-A profile is a model, an effort level and a short note on what it's for. Every agent runs on one. A new workspace has two:
+A profile is a model and an effort level. Every agent runs on one. A new workspace has two:
 
 | Profile | Model | For |
 |---|---|---|
 | high (default) | Opus 5.5, high effort | Most work, every review |
 | medium | Opus 5.5, medium effort | Mechanical work: renames, moves, doc fixes |
 
-The lead reads each profile's note and picks one per piece of work. Work that fails review twice on another profile is redone on the default.
+The lead picks a profile for each piece of work from **Which profile for what**, one text on top of Settings ›
+Workspace › **Providers**: plain words on which profile suits which work, such as `medium: renames, doc fixes and
+cleanup.` A new workspace starts with a line for each of its two profiles. Work that fails review twice on another
+profile is redone on the default.
+
+A bot can have its own text instead, in Settings › Bots › *your bot* › Agents › **Which profile for what**. Leave it
+empty and the bot follows the workspace's. Its lead reads the text when it next starts fresh.
 
 ### Change profiles {#change-profiles}
 
 - **Which profiles a bot may use:** Settings › Bots › *your bot* › Agents › **Allowed profiles**.
 - **Add or edit a profile:** Settings › Workspace › **Providers** (owners and admins). Each provider lists its profiles under
   it: click one to edit it, or **+** on the provider's row to add one. Pick its model (that provider's), effort (low to
-  max), fast mode and note.
+  max) and fast mode.
+- **Which profile for what:** on top of Providers for the workspace (owners and admins); on a bot's Agents page for that
+  bot alone.
 - **The default profile:** Settings › Workspace › Bot defaults › Agents › **Default profile**. Reviews and work that names
   no profile run on it.
 

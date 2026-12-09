@@ -105,6 +105,15 @@ const sectioned = (f: Fixture, pinned: readonly string[], sections: Readonly<Rec
     .answer("chat_sections_get", {}, { sections: Object.entries(sections).map(([name, chats], i) => ({ id: `s${String(i + 1)}`, name, chats: chats.map((t) => chatRef(f, t)) })) })
     .answer("chat_sections_set", undefined, { sections: [] });
 
+/** `f` with these chats pinned and these sections, each a name over its chats' titles; Hidden's id is the apps' own. A
+ * change to either is taken: a pinned bot hidden is unpinned. */
+const withHidden = (f: Fixture, pinned: readonly string[], sections: Readonly<Record<string, readonly string[]>>): Fixture =>
+  f
+    .answer("chat_pins_get", {}, { pins: pinned.map((t) => chatRef(f, t)), set: true })
+    .answer("chat_pins_set", undefined, { pins: [] })
+    .answer("chat_sections_get", {}, { sections: Object.entries(sections).map(([name, chats], i) => ({ id: name === "Hidden" ? "~hidden" : `s${String(i + 1)}`, name, chats: chats.map((t) => chatRef(f, t)) })) })
+    .answer("chat_sections_set", undefined, { sections: [] });
+
 const ACME_SECTIONS = { Clients: ["billing", "checkout", "inventory", "mobile"], Later: ["docs", "search"] } as const;
 
 /** Every project's title in `f` renamed by `titles`, wherever a row names it beside its project (the showcase's too). */
@@ -166,6 +175,15 @@ const manyHubs = (base: (name: "typical" | "status-rows") => Fixture): Fixture =
   return f;
 };
 
+/**
+ * Hidden (W1358): status-rows' bots, with Clients and three hidden, mobile among them waiting on you, so Hidden, folded
+ * until opened, shows its dot.
+ */
+const hidden = (base: (name: "typical" | "status-rows") => Fixture): Fixture => {
+  const f = colored(Fixture.from(reasons(base("status-rows")), "sidebar-hidden", "Sidebar: Clients, and three bots in Hidden, mobile waiting on you."));
+  return withHidden(f, ["storefront"], { Clients: ["billing", "checkout"], Hidden: ["mobile", "docs", "search"] });
+};
+
 export default defineGroup({
-  fixtures: (base) => [ hubs(base, false), manyHubs(base)],
+  fixtures: (base) => [ hubs(base, false), manyHubs(base), hidden(base)],
 });
