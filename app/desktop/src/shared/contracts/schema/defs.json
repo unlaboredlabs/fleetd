@@ -2723,6 +2723,11 @@
           "type": "string"
         },
         {
+          "const": "ai_picks.changed",
+          "description": "The workspace's or a bot's Leads or Agents pick changed (`ai_picks_set`, or an older app's profile\nedit): `data.projectRef` (a bot's), `data.part`. ai_picks_get reads them.",
+          "type": "string"
+        },
+        {
           "const": "skills.changed",
           "description": "A hub-kept skill was created, edited, installed, updated or deleted: `data.scope`, `data.projectRef` (project\nscope), `data.names`, `data.by`. skills_list reads them.",
           "type": "string"

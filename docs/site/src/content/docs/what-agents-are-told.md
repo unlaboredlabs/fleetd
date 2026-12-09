@@ -176,7 +176,7 @@ Generated from fleetd's code. `fleetd prompts show <id>` prints one.
 | `review.revert` | after Reviewer, and after each review panel lane's own prompt, when the PR is a revert the merge train opened of a merge that turned a check red |
 | `review.repros` | after Reviewer, when a review panel's earlier round proved a blocking bug with a failing test or command |
 | `review.breaker` | beside Reviewer, on a PR its bot's Review setting gives the panel: Thorough, or a risky PR on Auto |
-| `review.second` | after Reviewer, to a review panel's second opinion, which runs on the bot's second-opinion profile |
+| `review.second` | after Reviewer, to a review panel's second opinion, which runs on the bot's second-opinion model |
 | `review.check` | for each blocking finding only a second opinion raised, with no reproduction: upheld it blocks, refuted it doesn't |
 | `review.conflicts` | instead of Reviewer when a rebase of an approved PR changed its own lines only where the base changed them too |
 

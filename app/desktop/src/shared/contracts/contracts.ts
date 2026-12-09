@@ -456,10 +456,14 @@ export type AgentLane = {
   branch?: string;
   effort?: Effort;
   endedAt?: Timestamp;
+  /** It runs in its model's fast mode. */
+  fast?: true;
   laneId: string;
   /** Live values at snapshot time. */
   live?: LiveLane;
   model?: string;
+  /** The model's short name (Sonnet 5.5, GPT-6.2 Sol Fast): the one it reports, else the one it started on. Absent from older hubs. */
+  modelName?: string;
   pr?: PrRef;
   /** What it runs on: a task's own profile; a lead the one leads start on. Absent from older hubs. */
   profile?: ProfileName;
@@ -533,10 +537,14 @@ export type AgentRow = {
   branch?: string;
   effort?: Effort;
   endedAt?: Timestamp;
+  /** It runs in its model's fast mode. */
+  fast?: true;
   laneId: string;
   /** Live values at snapshot time. */
   live?: LiveLane;
   model?: string;
+  /** The model's short name (Sonnet 5.5, GPT-6.2 Sol Fast): the one it reports, else the one it started on. Absent from older hubs. */
+  modelName?: string;
   pr?: PrRef;
   /** What it runs on: a task's own profile; a lead the one leads start on. Absent from older hubs. */
   profile?: ProfileName;
@@ -663,6 +671,10 @@ export type AiPicksGetOutput = {
   autoLead?: AiModelRef;
   /** With a bot: its own picks. */
   bot?: AiBotPicks;
+  /** With a bot: its lead runs on another model than its Leads pick now (the apps offer Restart lead). */
+  leadRestart?: true;
+  /** With a bot: its lead was asked to restart and waits on its turn or its machine (Restarts after its turn). */
+  leadRestarting?: true;
   /** The workspace's Leads pick. */
   leads: AiPick;
   /** What a pick may name: connected companies' models, the newest of each family. */
@@ -4120,6 +4132,7 @@ export type KnownHubEventType =
   | "automation.run"
   | "checklist.changed"
   | "skills.changed"
+  | "ai_picks.changed"
   | "artifacts.changed"
   | "browser.session"
   | "screen.wait"
@@ -7993,14 +8006,29 @@ export type MergeMode = "test_first" | "verify_after";
  */
 export type ReviewLevel = "standard" | "auto" | "thorough";
 
-/** Which profile gives a bot's panel its second opinion, from the hub, which the train and every app go by. */
+/** Which model gives a bot's panel its second opinion, from the hub, which the train and every app go by. */
 export type SecondOpinion = {
+  /** Its fast mode. */
+  fast?: true;
   /** What it means, in one short plain sentence, to show under the picker. */
   line: string;
-  /** A person picked it (`project_settings_set` reviewSecondOpinion); false: fleetd picked it. */
+  /** The model it runs on; absent: no model can give one, so the panel runs without it, and from older hubs. */
+  model?: ModelName;
+  /** The model's short name: "Gemini 4 Neon". */
+  modelName?: string;
+  /** A person picked it (`project_settings_set` reviewSecondOpinionModel); false: fleetd picked it. */
   picked: boolean;
-  /** The profile it runs on; absent: no usable profile, so the panel runs without one. */
+  /** For apps from before Settings › AI: the profile it runs on, when one has its model and level. */
   profile?: ProfileName;
+  /** Its reasoning level. */
+  reasoning?: Effort;
+};
+
+/** A person's pick of a second opinion's model. */
+export type SecondOpinionPick = {
+  fast?: true;
+  model: ModelName;
+  reasoning: Effort;
 };
 
 /**
@@ -8104,9 +8132,11 @@ export type ProjectSettings = {
   repo?: RepoName;
   /** Its panel's second opinion. Absent from older hubs. */
   secondOpinion?: SecondOpinion;
-  /** The profiles a person may pick for the second opinion: every usable one, whatever its provider. Absent from
-   * older hubs. */
+  /** For apps from before Settings › AI: the profiles a person may pick for the second opinion. */
   secondOpinionChoices?: ProfileName[];
+  /** The models a person may pick for the second opinion, another company's first, strongest first. Absent from older
+   * hubs. */
+  secondOpinionModels?: AiModel[];
   /** What runs in each new worktree before its agent starts; no commands when none are set. */
   setup: WorktreeSetup;
   /**
@@ -8172,8 +8202,11 @@ export type ProjectSettingsSetInput = {
   repo?: RepoName;
   /** How deeply the train reviews its PRs from now on. A person sets any level; a lead only a deeper one. */
   review?: ReviewLevel;
-  /** The profile its panel's second opinion runs on from now on: one of `secondOpinionChoices`. A person's key only. */
+  /** For apps from before Settings › AI: the profile whose model and level its second opinion runs on from now on. */
   reviewSecondOpinion?: ProfileName;
+  /** The model its panel's second opinion runs on from now on: one of `secondOpinionModels`, at a level it takes. A
+   * person's key only. */
+  reviewSecondOpinionModel?: SecondOpinionPick;
   /** Drop the person's pick: fleetd picks the second opinion again. A person's key only. */
   reviewSecondOpinionAuto?: boolean;
   /** Replaces the setup; no commands turns it off. */

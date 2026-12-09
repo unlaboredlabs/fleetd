@@ -4,7 +4,7 @@
 // - Which patches: the first full review of a Change whose bot's Review is Thorough, or Auto and the PR looks risky
 //   (`riskOf`), decided once per patch and kept in `review_panels`. A later patch reruns only the extra lanes whose own
 //   finding blocked, on what changed; the lead resolving findings starts the panel afresh.
-// - Lanes: a breaker on the default profile; a second opinion on the bot's second-opinion profile, when one is usable
+// - Lanes: a breaker on the default profile; a second opinion on the bot's second-opinion model, when one is usable
 //   (else the panel runs without it, and the note says so); a check per second-opinion blocking finding no other lane
 //   found and nothing reproduced.
 // - A PR merges only once every lane of its panel reported a verdict. A lane whose task ended without one (its
@@ -278,7 +278,7 @@ export class Panel {
     let note: string | undefined;
     if (lanes.includes("second") && second?.profile === undefined) {
       lanes = lanes.filter((l) => l !== "second");
-      note = second?.line ?? "No usable profile, so no second opinion.";
+      note = second?.line ?? "No model can give one, so no second opinion.";
     }
     if (lanes.length === 0) return;
     this.db

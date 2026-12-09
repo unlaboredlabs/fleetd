@@ -54,12 +54,13 @@ export const SAMPLES = {
   // Self-hosted: the machine's checkouts and gh's list; with gh logged out, only the machine's.
   "self-repo": { ...self, repo: { ...pick, local: true }, model: { picked: "claude", claude: { at: "done", what: "Logged in on devbox" }, google: googleSignIn, openai: openaiSignIn }, run: machine },
   "self-repo-no-github": { ...self, repo: { ...pick, repos: REPOS.slice(0, 2), local: true, noGithub: true }, model: { picked: "claude", claude: { at: "done", what: "Logged in on devbox" }, google: googleSignIn, openai: openaiSignIn }, run: machine },
-  // 2. A model: Claude and Antigravity side by side. Claude: a subscription's token (or the workspace's API key).
+  // 2. A model: Claude and Antigravity side by side. Claude: Sign in with Claude after the checkout, a pasted token
+  // (testing, refused), or the workspace's API key.
   model: { ...owner, repo: picked, model, run: buy },
   "model-claude-testing": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, token: { busy: true, testing: true } } }, run: buy },
   "model-claude-refused": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, token: { error: "Claude refused this token: it expired or was revoked. Run claude setup-token again." } } }, run: buy },
   "model-claude-key-refused": { ...owner, repo: picked, model: { ...model, claude: { ...claudeOpen, key: { error: "Claude refused this key: it isn't a valid API key. Copy the key again from the Claude Console." } } }, run: buy },
-  // ...Claude's own sign-in on fleetd's computers, once bought.
+  // ...Sign in with Claude on fleetd's computers, once bought.
   "model-claude-signin": { ...owner, repo: picked, model: { ...model, claude: { at: "account", provider: FLEETD_COMPUTERS, signIn: { machine: FLEETD_COMPUTERS, login: "start" } } }, run: { at: "fleetd", what: "Solo plan" } },
   // ...or a computer of their own whose claude is logged out.
   "model-claude-login": { ...owner, repo: picked, model: { ...model, claude: { at: "login", machine: "devbox", login: "start" } }, run: { at: "own", computer: { at: "ready", machine: "devbox" }, fleetd: true } },

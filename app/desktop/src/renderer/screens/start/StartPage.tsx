@@ -1,7 +1,7 @@
 // Get started (model.ts): one page, the bot and a line of what fleetd is about to do for the person, then three steps,
 // one open at a time: a repo, a model (Claude or Antigravity, side by side), Start. A step done is its title and what it ended on, one still to come its
 // title alone. Nothing to read at rest but the open step's own words; a command only where nothing else can do it
-// (`claude setup-token` for a subscription, a computer of the person's own joining). Skip for now goes to the app; the
+// (a computer of the person's own joining; `claude setup-token` only behind Claude's Paste a token instead). Skip for now goes to the app; the
 // You menu keeps a quiet Finish setting up until no step is left. Opened again with every step done, it says Back to
 // the app.
 import { settingsPath } from "../../../shared/settingsPages";
@@ -394,13 +394,15 @@ function Later({ actions }: { actions: StartActions }) {
 }
 
 /**
- * Claude: the person's subscription (the token `claude setup-token` prints, or on fleetd's computers once bought,
- * Claude's own sign-in) or the workspace's API key, pasted here; a computer whose claude is logged out logs in from
- * here instead. Claude only ever runs inside Claude Code.
+ * Claude: the person's own Claude, by Sign in with Claude (on fleetd's computers once bought, tested before the step
+ * ticks; before that, after Start's checkout), a pasted token as the fallback, or the workspace's API key; a computer
+ * whose claude is logged out logs in from here instead. Claude only ever runs inside Claude Code.
  */
 function Claude({ step, actions }: { step: ClaudeStep; actions: StartActions }) {
   // A key saved and not working yet opens on it, with its Test's words.
   const [way, setWay] = useState<"key" | "own">(step.at === "account" && step.key !== undefined && step.token === undefined ? "key" : "own");
+  // Paste a token instead: open while a token is being saved or was refused, or where no sign-in can run yet nor later.
+  const [pasting, setPasting] = useState(step.at === "account" && step.token !== undefined);
   if (step.at === "wait") return <Waiting>Waiting for the workspace&apos;s computer</Waiting>;
   if (step.at === "done") return null;
   if (step.at === "key") return <ClaudeKey state={step.key} actions={actions} />;
@@ -413,12 +415,33 @@ function Claude({ step, actions }: { step: ClaudeStep; actions: StartActions }) 
         <ClaudeKey state={step.key} actions={actions} />
       ) : step.at === "login" ? (
         <Login step={step} provider="claude" actions={actions} />
-      ) : step.signIn !== undefined ? (
-        <Login step={step.signIn} provider="claude" actions={actions} />
-      ) : (
+      ) : pasting || (step.signIn === undefined && step.laterOk !== true) ? (
         <>
           <Token state={step.token} actions={actions} />
-          {step.laterOk === true ? <Later actions={actions} /> : null}
+          {step.signIn !== undefined || step.laterOk === true ? (
+            <div>
+              <Button variant="link" onClick={() => setPasting(false)}>
+                Sign in with Claude instead
+              </Button>
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {step.signIn !== undefined ? (
+            <Login step={step.signIn} provider="claude" actions={actions} />
+          ) : (
+            <div className={s.actions}>
+              <Button variant="primary" size="md" onClick={actions.onModelLater}>
+                Sign in with Claude after you subscribe
+              </Button>
+            </div>
+          )}
+          <div>
+            <Button variant="link" onClick={() => setPasting(true)}>
+              Paste a token instead
+            </Button>
+          </div>
         </>
       )}
     </>
@@ -649,7 +672,7 @@ function ClaudeKey({ state, actions }: { state: KeyState | undefined; actions: S
 
 /** A provider's own sign-in on a computer, in its words: Claude's login or Google's. */
 const SIGN_IN_WORDS: Record<ModelProvider, { readonly who: string; readonly start: string; readonly page: string }> = {
-  claude: { who: "Claude", start: "Log in to Claude", page: "Claude's sign-in page" },
+  claude: { who: "Claude", start: "Sign in with Claude", page: "Claude's sign-in page" },
   google: { who: "Google", start: "Sign in with Google", page: "Google's sign-in page" },
   openai: { who: "ChatGPT", start: "Sign in with ChatGPT", page: "ChatGPT's sign-in page" },
 };

@@ -339,7 +339,7 @@ export const ENTRIES: RegistryEntry[] = [
     group: "reviews_and_checks",
     audience: "task",
     title: "Second opinion",
-    sentWhen: "after Reviewer, to a review panel's second opinion, which runs on the bot's second-opinion profile",
+    sentWhen: "after Reviewer, to a review panel's second opinion, which runs on the bot's second-opinion model",
     default: dReviewSecond,
     placeholders: "",
     rules: [],
