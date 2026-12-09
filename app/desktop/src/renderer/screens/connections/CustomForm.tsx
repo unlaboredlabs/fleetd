@@ -1,20 +1,39 @@
 // Connections › Custom MCP, in the sheet's place: a URL or a command, its name (made from what was typed until the
-// person types one), headers or env variables whose values are vault items (the hub seals them to the machines; the
-// app never holds them), and which bots use it. Add saves it for the team (mcp_server_set) and tests it at once
+// person types one), headers or env variables whose values are pasted right there (main seals each to the hub, which
+// keeps it in the team vault as a token named after the server and the header; a saved one shows as set, with Replace),
+// or, as a small second choice, a saved token or variable; and which bots use it. Add saves it for the team (mcp_server_set) and tests it at once
 // (mcp_server_test): a plain line says what came back. A server that offers OAuth goes to its sign-in, then is
 // tested. A URL on the tailnet is reached through the Tailscale connection: the form says so, or that Tailscale
 // isn't connected yet, with Connect right there for an admin. An admin adds a command or headers; anyone adds a URL
 // that signs in, as the hub allows.
-import { X } from "lucide-react";
+import { KeySquare, Lock, X } from "lucide-react";
 import { useState } from "react";
 import type { McpServer, McpServerSetOutput, VaultItemSummary } from "../../../shared/contracts";
 import { CallError } from "../../src/data/queries";
 import { useData, useDataLayer, useToolQuery } from "../../src/data/react";
-import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuSeparator, MenuTrigger, Segmented, Select, Tooltip } from "../../ui";
+import { Button, Field, Input, Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, SecretInput, Segmented, Select, Tooltip } from "../../ui";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
+import { isToken } from "../settings/vaultModel";
 import type { Tailnet } from "../settings/Tailscale";
 import { TailscaleMark } from "./marks";
-import { draftOf, emptyDraft, isKeyHeader, isTailnetHost, nameOf, needsSignIn, pickedText, suggestedName, testLine, toggleBot, toInput, type Draft, type DraftValue, type Tested } from "./model";
+import {
+  draftOf,
+  emptyDraft,
+  isKeyHeader,
+  isTailnetHost,
+  nameOf,
+  needsSignIn,
+  pasteValue,
+  pickedText,
+  suggestedName,
+  testLine,
+  toggleBot,
+  toInput,
+  valueMode,
+  type Draft,
+  type DraftValue,
+  type Tested,
+} from "./model";
 import { Problem, SignInDialog } from "./SignIn";
 import { requestOf } from "./signInModel";
 import c from "./connections.module.css";
@@ -32,23 +51,25 @@ const KINDS = [
   { value: "command", label: "Command" },
 ] as const;
 
-/** The value picker's first choice: a plain value typed in the form, not a vault item. */
-const PLAIN = "plain:";
-
 const PREFIXES = [
   { value: "bearer", label: "Bearer" },
   { value: "none", label: "No prefix" },
 ] as const;
 
-/** The vault items a value may come from: the team's logins and variables, and a bot's own variables for its own server. */
+/** The saved items a value may come from: the team's tokens, and a bot's own variables for its own server. Never a
+ * website's login: its password is for that site. */
 function useItems(server: McpServer | null): VaultItemSummary[] {
   const live = useLive();
   const team = useToolQuery("vault_list", {}, { enabled: live });
   const scope = server?.scope;
   const own = useToolQuery("vault_list", scope?.kind === "project" ? { machineId: scope.machineId, projectId: scope.projectId } : {}, { enabled: live && scope?.kind === "project" });
-  const usable = (i: VaultItemSummary) => i.deletedMs === undefined && (i.kind === "login" || i.kind === "env");
-  return [...(team.data?.items ?? []).filter((i) => usable(i) && i.scope === "hub"), ...(scope?.kind === "project" ? (own.data?.items ?? []).filter((i) => usable(i) && i.scope === "project") : [])];
+  const tokens = (team.data?.items ?? []).filter((i) => i.deletedMs === undefined && i.scope === "hub" && isToken(i));
+  const variables = scope?.kind === "project" ? (own.data?.items ?? []).filter((i) => i.deletedMs === undefined && i.scope === "project" && i.kind === "env") : [];
+  return [...tokens, ...variables].sort((a, b) => itemName(a).localeCompare(itemName(b)));
 }
+
+/** A saved item as the picker names it: a variable by its name. */
+const itemName = (i: VaultItemSummary): string => (i.kind === "env" ? (i.envName ?? i.label) : i.label);
 
 export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyArray<string>; bots: ReadonlyArray<Bot>; tailnet: Tailnet; admin: boolean; onDone: () => void }) {
   const { editing, admin } = props;
@@ -118,16 +139,7 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
   const result = tested === null || signInWanted ? null : testLine(tested, "machineId" in tested ? (machines[tested.machineId]?.name ?? tested.machineId) : "", phase.kind === "tested" ? phase.server : undefined);
   const busy = phase.kind === "saving" || phase.kind === "testing" || phase.kind === "signin";
   const putValue = (ix: number, value: DraftValue) => change({ values: draft.values.map((v, i) => (i === ix ? value : v)) });
-  const setValue = (ix: number, next: Partial<DraftValue>) => change({ values: draft.values.map((v, i) => (i === ix ? { ...v, ...next } : v)) });
-  /** A value's source: a plain value typed here, or a vault item. */
-  const setSource = (ix: number, v: DraftValue, source: string) => {
-    const { plain: _was, ...rest } = v;
-    putValue(ix, source === PLAIN ? { ...rest, itemId: "", plain: "" } : { ...rest, itemId: source });
-  };
-  const addValue = () => change({ values: [...draft.values, { name: command ? "" : draft.values.length === 0 ? "Authorization" : "", itemId: "", prefix: command || draft.values.length > 0 ? "" : "Bearer " }] });
-  const vaultOptions = items.map((i) => ({ value: i.itemId, label: i.kind === "env" ? (i.envName ?? i.label) : i.label }));
-  // A key (Authorization) comes from the vault, with its prefix; any other value may be plain text too.
-  const optionsFor = (v: DraftValue) => (!command && isKeyHeader(v.name) && v.plain === undefined ? vaultOptions : [{ value: PLAIN, label: "Plain value" }, ...vaultOptions]);
+  const addValue = () => change({ values: [...draft.values, command ? pasteValue("", "") : draft.values.length === 0 ? pasteValue("Authorization", "Bearer ") : pasteValue("", "")] });
 
   return (
     <>
@@ -163,27 +175,15 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
                 </Button>
               </div>
               {draft.values.map((v, ix) => (
-                <div key={ix} className={c.value}>
-                  <Input mono aria-label={command ? "Variable" : "Header"} placeholder={command ? "API_TOKEN" : "Authorization"} value={v.name} onChange={(e) => setValue(ix, { name: e.target.value })} />
-                  {!command && isKeyHeader(v.name) && v.plain === undefined ? (
-                    <Select aria-label="Prefix" className={c.prefix} options={PREFIXES} value={v.prefix === "" ? "none" : "bearer"} onValueChange={(p) => setValue(ix, { prefix: p === "bearer" ? "Bearer " : "" })} />
-                  ) : null}
-                  <Select
-                    aria-label={`${v.name || "Value"}'s value`}
-                    className={c.item}
-                    options={optionsFor(v)}
-                    value={v.plain !== undefined ? PLAIN : v.itemId === "" ? undefined : v.itemId}
-                    placeholder={v.keep === true ? "Saved key" : optionsFor(v).length === 0 ? "No vault items yet" : "From the vault"}
-                    disabled={optionsFor(v).length === 0}
-                    onValueChange={(source) => setSource(ix, v, source)}
-                  />
-                  {v.plain === undefined ? null : (
-                    <Input mono aria-label={`${v.name || "Value"} value`} className={c.item} placeholder="value" value={v.plain} onChange={(e) => setValue(ix, { plain: e.target.value })} />
-                  )}
-                  <Button size="sm" variant="ghost" iconOnly aria-label={`Remove ${v.name || "this one"}`} onClick={() => change({ values: draft.values.filter((_, i) => i !== ix) })}>
-                    <X aria-hidden />
-                  </Button>
-                </div>
+                <ValueRow
+                  key={ix}
+                  value={v}
+                  command={command}
+                  server={nameOf(draft)}
+                  items={items}
+                  onChange={(next) => putValue(ix, next)}
+                  onRemove={() => change({ values: draft.values.filter((_, i) => i !== ix) })}
+                />
               ))}
             </section>
           ) : (
@@ -274,6 +274,87 @@ export function CustomForm(props: { editing: McpServer | null; taken: ReadonlyAr
         />
       ) : null}
     </>
+  );
+}
+
+/**
+ * A header or variable: its name, and its value pasted here (a password field; a key header's prefix beside it), set
+ * (Replace pastes another), or typed plain. The key button beside it picks a saved token or variable instead, and
+ * turns a value that isn't a key into plain text and back.
+ */
+function ValueRow(props: { value: DraftValue; command: boolean; server: string; items: ReadonlyArray<VaultItemSummary>; onChange: (v: DraftValue) => void; onRemove: () => void }) {
+  const { value: v, command, onChange } = props;
+  const name = v.name.trim();
+  const key = !command && isKeyHeader(name);
+  const mode = valueMode(v);
+  const replacing = mode === "paste" && (v.itemId !== "" || v.keep === true);
+  const picked = props.items.find((i) => i.itemId === v.itemId);
+  // A token the hub made from a pasted value is named after the server and the header: "Set" says it all.
+  const from = picked === undefined ? v.label : itemName(picked);
+  const shownFrom = from !== undefined && from !== `${props.server} ${name}` ? from : undefined;
+  const { paste: _p, plain: _t, keep: _k, label: _l, ...base } = v;
+  return (
+    <div className={c.value} data-value={mode}>
+      <Input mono aria-label={command ? "Variable" : "Header"} placeholder={command ? "API_TOKEN" : "Authorization"} value={v.name} onChange={(e) => onChange({ ...v, name: e.target.value })} />
+      {key && mode !== "plain" ? (
+        <Select aria-label="Prefix" className={c.prefix} options={PREFIXES} value={v.prefix === "" ? "none" : "bearer"} onValueChange={(p) => onChange({ ...v, prefix: p === "bearer" ? "Bearer " : "" })} />
+      ) : null}
+      {mode === "set" ? (
+        <span className={c.set}>
+          <span className={c.setText}>
+            <Lock aria-hidden />
+            Set
+            {shownFrom === undefined ? null : <span className={c.setFrom}>from {shownFrom}</span>}
+          </span>
+          <Button size="sm" variant="ghost" aria-label={`Replace ${name || "the value"}`} onClick={() => onChange({ ...v, paste: "" })}>
+            Replace
+          </Button>
+        </span>
+      ) : mode === "plain" ? (
+        <Input mono aria-label={`${name || "Value"}'s value`} className={c.item} placeholder="value" value={v.plain} onChange={(e) => onChange({ ...v, plain: e.target.value })} />
+      ) : (
+        <SecretInput
+          mono
+          aria-label={`${name || "Value"}'s value`}
+          className={c.item}
+          placeholder={replacing ? "Paste the new one" : key || name === "" ? "Paste token" : "Paste value"}
+          autoFocus={replacing}
+          value={v.paste ?? ""}
+          onChange={(e) => onChange({ ...v, paste: e.target.value })}
+        />
+      )}
+      <Menu>
+        <Tooltip content="Use a saved item">
+          <MenuTrigger asChild>
+            <Button size="sm" variant="ghost" iconOnly aria-label={`Use a saved item for ${name || "this one"}`}>
+              <KeySquare aria-hidden />
+            </Button>
+          </MenuTrigger>
+        </Tooltip>
+        <MenuContent align="end" className={c.menu}>
+          <MenuLabel>Use a saved item</MenuLabel>
+          {props.items.length === 0 ? <MenuItem disabled>No saved tokens yet</MenuItem> : null}
+          {props.items.map((i) => (
+            <MenuItem key={i.itemId} onSelect={() => onChange({ ...base, itemId: i.itemId, label: itemName(i) })}>
+              {itemName(i)}
+            </MenuItem>
+          ))}
+          {key ? null : (
+            <>
+              <MenuSeparator />
+              {mode === "plain" ? (
+                <MenuItem onSelect={() => onChange({ ...base, itemId: "", paste: "" })}>Paste it as a secret</MenuItem>
+              ) : (
+                <MenuItem onSelect={() => onChange({ ...base, itemId: "", plain: "" })}>Not a secret: type it plain</MenuItem>
+              )}
+            </>
+          )}
+        </MenuContent>
+      </Menu>
+      <Button size="sm" variant="ghost" iconOnly aria-label={`Remove ${name || "this one"}`} onClick={props.onRemove}>
+        <X aria-hidden />
+      </Button>
+    </div>
   );
 }
 

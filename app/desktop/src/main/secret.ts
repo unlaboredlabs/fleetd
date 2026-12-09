@@ -132,16 +132,36 @@ export const submitProjectEnv = async (
 
 /**
  * An MCP server to save: each secret value sealed to every machine in `boxes` (a project server's machine, or every
- * machine for a global one), then mcp_server_set. Plain values and kept secrets go as they are. The hub's answer has
- * the server with a secret by the machines that hold it, never its value.
+ * machine for a global one), and each pasted value sealed to the hub's own key (vault_status), which keeps it in the
+ * team vault; then mcp_server_set. Plain values, kept secrets and vault items go as they are. The hub's answer has
+ * the server with a secret by the machines that hold it, a pasted value as its vault item, never a value.
  */
 export const submitMcpServer = async (
   request: McpServerRequest,
-  call: (tool: "mcp_server_set", input: ToolInput<"mcp_server_set">) => Promise<CallOutcome>,
+  call: <T extends "mcp_server_set" | "vault_status">(tool: T, input: ToolInput<T>) => Promise<CallOutcome>,
 ): Promise<CallOutcome> => {
+  // The hub's own key, from vault_status, read on the first pasted value (main/vault.ts's, kept out of this module: the
+  // web app's first load splits otherwise).
+  let hub: { ok: true; key: string } | { ok: false; error: HubError } | undefined;
+  const hubKey = async (): Promise<{ ok: true; key: string } | { ok: false; error: HubError }> => {
+    const status = await call("vault_status", {});
+    if (!status.ok) return status;
+    const key = (status.output as { hubBoxKey?: unknown } | null)?.hubBoxKey;
+    if (typeof key !== "string" || fromBase64(key.trim())?.length !== 32) return { ok: false, error: { code: "failed", message: "The workspace didn't send the key that encrypts your item.", fix: "Update fleetd on the workspace, then try again." } };
+    return { ok: true, key };
+  };
   const values = async (list: McpServerRequest["env"]): Promise<{ ok: true; set: McpValueSet[] } | { ok: false; error: HubError }> => {
     const set: McpValueSet[] = [];
     for (const v of list) {
+      if (v.kind === "paste") {
+        if (v.value.includes("\0")) return refused(`${v.name}'s value holds a NUL character.`, "Remove it, then save.");
+        hub ??= await hubKey();
+        if (!hub.ok) return hub;
+        const one = await seal(hub.key, JSON.stringify({ value: v.value }));
+        if (!one.ok) return { ok: false, error: { ...one.error, message: `${v.name}: ${one.error.message}` } };
+        set.push({ kind: "paste", name: v.name, sealed: one.sealed, ...(v.prefix === undefined ? {} : { prefix: v.prefix }) });
+        continue;
+      }
       if (v.kind === "vault") {
         set.push({ kind: "vault", name: v.name, itemId: v.itemId, ...(v.field === undefined ? {} : { field: v.field }), ...(v.prefix === undefined ? {} : { prefix: v.prefix }) });
         continue;

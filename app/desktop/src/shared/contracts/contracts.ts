@@ -5916,6 +5916,15 @@ export type McpValueSet = {
   kind: "keep";
   name: McpValueName;
 } | {
+  kind: "paste";
+  name: McpValueName;
+  prefix?: string;
+  /**
+   * `crypto_box_seal(hubBoxKey, utf8 JSON {"value": <the pasted value>})`: the hub keeps it in the team vault as a token
+   * named after the server and this name, and saves the value as that item's.
+   */
+  sealed: SealedSecret;
+} | {
   field?: McpVaultField;
   itemId: VaultItemId;
   kind: "vault";
