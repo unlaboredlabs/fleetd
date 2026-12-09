@@ -35,6 +35,20 @@ test("a spawn is refused for a closed order, an unknown profile, and past the fa
   );
   k.hub.db.conn.query("UPDATE workstreams SET data = json_set(data, '$.state', 'done') WHERE n = 1").run();
   expect(await refusal(k.spawn("x"))).toBe("invalid: Workstream W1 is done; tasks run only for open workstreams.");
+  // A ToolError from spawnProfile (e.g. missing model under a Models guide) keeps its exact message and fix.
+  k.hub.db.conn.query("UPDATE workstreams SET data = json_set(data, '$.state', 'open') WHERE n = 1").run();
+  k.ports.spawnProfile = () => {
+    throw new ToolError("invalid", "Not spawned: name `model` — guide says Neon.", "Pick from the guide.");
+  };
+  let guideErr: unknown;
+  try {
+    await k.spawn("x");
+  } catch (e) {
+    guideErr = e;
+  }
+  expect(guideErr).toBeInstanceOf(ToolError);
+  expect((guideErr as ToolError).message).toBe("Not spawned: name `model` — guide says Neon.");
+  expect((guideErr as ToolError).fix).toBe("Pick from the guide.");
 });
 
 test("a run that completes ends the task done, wakes its lead, and finds its branch's PR on the host", async () => {
