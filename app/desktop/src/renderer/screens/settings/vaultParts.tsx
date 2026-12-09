@@ -1,6 +1,6 @@
 // What the Vault's pages share: each kind's icon, a project's name, the reads a change refetches, a failed call in the
 // person's words, and moving a set-aside item.
-import { Braces, CreditCard, KeyRound, MapPin } from "lucide-react";
+import { Braces, CreditCard, KeyRound, KeySquare, MapPin } from "lucide-react";
 import { useCallback, type ReactNode } from "react";
 import type { CallOutcome } from "../../../shared/hub";
 import { CallError } from "../../src/data/queries";
@@ -23,6 +23,7 @@ export function useProjectName(): (machineId: string, projectId: string) => stri
 
 export const KIND_ICON: Readonly<Record<string, ReactNode>> = {
   login: <KeyRound />,
+  token: <KeySquare />,
   card: <CreditCard />,
   address: <MapPin />,
   env: <Braces />,

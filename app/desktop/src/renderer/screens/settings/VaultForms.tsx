@@ -12,7 +12,7 @@ import { navigate } from "../shell/navigation";
 import { useHubCall, useRefetch } from "./hub";
 import { parseDotEnv, withKind, type EnvKind } from "./projectModel";
 import { VAULT_READS, vaultError } from "./vaultParts";
-import { brandName, brandOf, check, clearable, draftOf, emptyDraft, fieldsOf, kindWords, placeOf, secretLine, titleOf, vaultErrorWords, type Draft, type Whose } from "./vaultModel";
+import { brandName, brandOf, check, clearable, draftOf, emptyDraft, fieldsOf, kindWords, placeOf, secretLine, titleOf, vaultErrorWords, type Draft, type ItemKind, type Whose } from "./vaultModel";
 import s from "./settings.module.css";
 import v from "./vault.module.css";
 import { onWeb } from "../../src/web";
@@ -67,7 +67,7 @@ function SecretInput(props: {
 }
 
 /** Add an item of `kind` to the page `whose` (the team's when absent), or edit `item` without revealing it. */
-export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onSaved }: { whose?: Whose; kind: VaultKind; item?: VaultItemSummary; onClose: () => void; onSaved: (item: VaultItemSummary) => void }) {
+export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onSaved }: { whose?: Whose; kind: ItemKind; item?: VaultItemSummary; onClose: () => void; onSaved: (item: VaultItemSummary) => void }) {
   const { hub } = useDataLayer();
   const refetch = useRefetch();
   const editing = item !== undefined;
@@ -108,9 +108,10 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
     const c = checked.value;
     void window.fleetd.vault
       .save(hub, {
-        ...(item === undefined ? { kind: kind as VaultSaveRequest["kind"], ...placeOf(whose) } : { itemId: item.itemId }),
+        // A token is a login with no website, so nothing fills it on a site.
+        ...(item === undefined ? { kind: (kind === "token" ? "login" : kind) as VaultSaveRequest["kind"], ...placeOf(whose) } : { itemId: item.itemId }),
         label: c.label,
-        ...(kind === "login" || kind === "address" ? { sites: [...c.sites] } : {}),
+        ...(kind === "login" || kind === "address" || kind === "token" ? { sites: [...c.sites] } : {}),
         ...(c.envName === undefined ? {} : { envName: c.envName }),
         ...(c.secret === undefined ? {} : { secret: c.secret }),
         ...(Object.keys(c.fields).length === 0 ? {} : { fields: c.fields }),
@@ -174,6 +175,13 @@ export function VaultEditor({ whose = { kind: "team" }, kind, item, onClose, onS
                 onCheckedChange={(secret) => setDraft((d) => ({ ...d, secret }))}
               />
             )}
+          </>
+        ) : kind === "token" ? (
+          <>
+            <Field label="Name" description="What it is for, so you know it when you pick it.">
+              <Input autoFocus value={draft.label} placeholder="Linear API key" onChange={(e) => setDraft((d) => ({ ...d, label: e.target.value }))} />
+            </Field>
+            <SecretInput label="Token" mono value={f("password")} masked editing={editing} placeholder="Paste token" onChange={set("password")} />
           </>
         ) : (
           <>
