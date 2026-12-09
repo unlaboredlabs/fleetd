@@ -92,6 +92,12 @@ jobs:
         run: |
           end=$(( $(date +%s) + 340 * 60 ))
           while :; do
+            # Each tick runs main's newest rollout code, not the code the ticker started with: a ticker runs for up to
+            # 340 minutes and, one at a time, holds every newer one back, so one started before a change to how builds
+            # move kept writing the feeds by the old rules for hours (on Dec 9, the desktop app's stages for 3 hours
+            # after they were dropped). A fetch that fails ticks with the code it has.
+            git fetch -q origin main && git checkout -q --detach FETCH_HEAD ||
+              echo "::warning::couldn't fetch main: this tick runs $(git rev-parse --short HEAD)'s rollout code"
             # The cloud's fleetd may be newer than this checkout knows: the gate fetches what it lacks.
             bun .github/release/rollout.ts tick
             bun .github/release/rollout.ts moving || { echo "nothing is moving: the ticker ends"; break; }

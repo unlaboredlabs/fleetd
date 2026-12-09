@@ -3,7 +3,8 @@ title: Builds & rollout
 description: How every build of fleetd gets its version, is checked on a throwaway workspace and the cloud, and rolls out in stages, with self-checks and automatic rollback.
 ---
 
-Every change to fleetd that passes its tests becomes a release, and releases reach workspaces in stages.
+Every change to fleetd that passes its tests becomes a release, and releases reach workspaces in stages. A change's
+build starts as soon as it merges, while its tests run on `main`, and goes out only once they passed.
 
 ## Versions {#numbers}
 
