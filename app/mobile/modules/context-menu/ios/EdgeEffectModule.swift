@@ -1,10 +1,11 @@
-// Progressive scroll-edge blur behind floating chat chrome (the top islands and the bottom composer):
-// UIKit's UIScrollEdgeEffect does not blur an inverted UIScrollView (scaleY: -1), and gradient-masked
-// UIVisualEffectViews drop their backdrop blur on iOS 26/27. Instead, this view lays out 28 contiguous,
-// non-overlapping, pixel-aligned UIVisualEffectView bands (alpha = 1, no mask) whose blur radius ramps
-// smoothly from 0 at the thread edge to deep Gaussian blur at the screen edge via
-// UIViewPropertyAnimator.fractionComplete (100% public UIKit API). Because bands never overlap, each
-// pixel takes only one material pass (zero stepped tint bands over dark bubbles), while the fine ~4 pt
+// Progressive scroll-edge blur rendered as a leaf backdrop view behind floating chat chrome (the top
+// islands and the bottom composer; layered in a plain RN View by ui/EdgeEffect.tsx so Fabric never mounts
+// React children onto this view). UIKit's UIScrollEdgeEffect does not blur an inverted UIScrollView
+// (scaleY: -1), and gradient-masked UIVisualEffectViews drop their backdrop blur on iOS 26/27. Instead,
+// this view lays out 28 contiguous, non-overlapping, pixel-aligned UIVisualEffectView bands (alpha = 1,
+// no mask) whose blur radius ramps smoothly from 0 at the thread edge to deep Gaussian blur at the screen
+// edge via UIViewPropertyAnimator.fractionComplete (100% public UIKit API). Because bands never overlap,
+// each pixel takes only one material pass (zero stepped tint bands over dark bubbles), while the fine ~4 pt
 // slices produce a continuous Apple-style progressive blur. Animators are created only after bands have
 // non-zero frames and rebuilt whenever bounds change (rotation, Duo fold/unfold, composer growth),
 // on foreground return, and on light/dark trait changes; hidden under Reduce Transparency.
@@ -56,6 +57,8 @@ final class EdgeEffectView: ExpoView {
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     clipsToBounds = false
+    isUserInteractionEnabled = false
+    isAccessibilityElement = false
     addSubview(container)
     for _ in 0..<Self.bandCount {
       let band = UIVisualEffectView(effect: nil)
@@ -121,8 +124,6 @@ final class EdgeEffectView: ExpoView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // Keep the progressive blur stack behind React Native's eased tint fade and floating glass capsules.
-    if subviews.first !== container { sendSubviewToBack(container) }
 
     let w = bounds.width
     let h = bounds.height
