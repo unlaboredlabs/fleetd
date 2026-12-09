@@ -22,9 +22,9 @@ export function agentToolLine(name: string, args: Record<string, unknown>): stri
 export const agentMessageLine = (to: ReadonlyArray<string>, text: string) => agentToolLine("agent_message", { to, text });
 
 /**
- * Three agents under one order, and four messages between them with every outcome: delivered (to a running agent),
- * refused (to an id the project has none of), not_woken (to one that finished), woke (an answer to one that asked) and
- * one to two agents at once. Returns the agents' ids.
+ * Three agents under one order, and four messages between them: delivered (to a running agent), refused (to an id
+ * the project has none of), woke (to one that finished, batched, and an answer to one that asked) and one to two agents
+ * at once. Returns the agents' ids.
  */
 export async function seedAgentMessages(f: Factory): Promise<{ readonly taskIds: ReadonlyArray<string> }> {
   const w = f.workstream("Retry failed uploads.");
@@ -72,9 +72,9 @@ export async function agentMessages(f: Factory) {
     .slice()
     .reverse()
     .map((m) => (m.to as Array<Body>).map((t) => `${t.taskId}:${t.outcome}`).join(" "));
-  // The first two reached the limiter running (T999 is no agent); the third found it finished, and the fourth answered
-  // what the errors agent asked.
-  const want = [`${limiter}:delivered`, `${limiter}:delivered T999:refused`, `${limiter}:not_woken`, `${errors}:woke`];
+  // The first two reached the limiter running (T999 is no agent); the third found it finished and wakes it, and the
+  // fourth answered what the errors agent asked.
+  const want = [`${limiter}:delivered`, `${limiter}:delivered T999:refused`, `${limiter}:woke`, `${errors}:woke`];
   check(JSON.stringify(outcomes) === JSON.stringify(want), `outcomes ${JSON.stringify(outcomes)}, want ${JSON.stringify(want)}`);
   const limiterThread = ((await f.task(limiter)).threadRef as Body).threadId as string;
   check(

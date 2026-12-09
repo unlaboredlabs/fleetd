@@ -305,12 +305,12 @@
         },
         {
           "const": "woke",
-          "description": "The recipient had ended its turn waiting for an answer (`ask_lead`), and this continued it.",
+          "description": "The recipient had finished in an open order (waiting for an answer, a wait_ci or Monitor of its own, or nothing), and\nthis woke it, batched with what else was sent to it by then.",
           "type": "string"
         },
         {
           "const": "not_woken",
-          "description": "The recipient has finished and isn't waiting on the sender: kept for a run something else starts (a Monitor or\nwait_ci of its own, its lead), since an agent never restarts a finished agent.",
+          "description": "The recipient failed, or is a review that filed its verdict, and agents don't wake those: kept for a run its lead\nstarts.",
           "type": "string"
         },
         {

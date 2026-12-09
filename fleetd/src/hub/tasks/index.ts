@@ -303,9 +303,11 @@ export class Tasks {
     // Recoveries a restart cut short still go at their time, unless their machine's breaker holds them.
     this.restoreBreakers();
     for (const stored of this.tryDb(() => TaskRecords.queued(this.db)) ?? []) this.resumeAt(stored.task.recovery);
-    // Messages a restart cut the wake of still wake their agent, if it still waits.
-    for (const taskId of this.tryDb(() => this.db.query<{ id: string }, []>("SELECT DISTINCT task_id AS id FROM steers WHERE held = 1 AND stage = 'queued'").all()) ?? []) {
-      if (this.waitingOn(taskId.id) !== undefined) this.wakeHeld(taskId.id);
+    // Messages a restart cut the wake of still wake their agent: one that still waits, or one a message was told it woke.
+    const held = `SELECT s.task_id AS id, MAX(EXISTS (SELECT 1 FROM agent_message_to t WHERE t.steer_n = s.n AND t.outcome = 'woke')) AS woke
+                  FROM steers s WHERE s.held = 1 AND s.stage = 'queued' AND s.task_id IS NOT NULL GROUP BY s.task_id`;
+    for (const row of this.tryDb(() => this.db.query<{ id: string; woke: number }, []>(held).all()) ?? []) {
+      if (row.woke === 1 || this.waitingOn(row.id) !== undefined) this.wakeForMessage(row.id);
     }
     // Ended tasks that still wait ended their last turn quietly: their lead hears when that wait goes with no turn after.
     for (const task of this.tryDb(() => TaskRecords.waitingDone(this.db, this.nowIso())) ?? []) {
@@ -2146,9 +2148,21 @@ export class Tasks {
     return this.wakesDue.has(taskId);
   }
 
-  /** Other agents' messages wait for an ended task that still waits (its wait_ci, a Monitor): one wake carries every
-   * one sent within `wakeBatchMs`, at most one per `wakeGapMs`. It continues the task in its own thread, as its lead
-   * does, and touches neither wait: its wait_ci stays open and its claude, with its Monitor, takes the turn. */
+  /** Another agent's message, held for a done task of an open order, wakes it (`wakeHeld`'s batch): one that still
+   * waits (its wait_ci, a Monitor) says on what. A review that waits on nothing has filed its verdict, and isn't
+   * woken; nor is a task that failed or was cancelled, or one of a closed order. Undefined: it isn't woken. */
+  wakeForMessage(taskId: TaskId): { on?: string; inMs: number } | undefined {
+    const task = this.tryDb(() => TaskRecords.get(this.db, taskId)?.task);
+    if (task?.state !== "done" || this.closedOrder(task)) return undefined;
+    const on = this.waitingOn(taskId);
+    if (on === undefined && task.kind === "review") return undefined;
+    this.wakeHeld(taskId);
+    return { ...(on !== undefined ? { on } : {}), inMs: this.wakeInMs(taskId) };
+  }
+
+  /** Other agents' messages wait for a done task: one wake carries every one sent within `wakeBatchMs`, at most one per
+   * `wakeGapMs`, so two agents can't wake each other faster than that. It continues the task in its own thread, as its
+   * lead does, and touches no wait of its: its wait_ci stays open and its claude, with its Monitor, takes the turn. */
   wakeHeld(taskId: TaskId): void {
     if (this.wakesDue.has(taskId) || this.hub.shutdown.signal.aborted) return;
     const timer = setTimeout(() => {
