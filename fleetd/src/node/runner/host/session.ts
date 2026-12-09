@@ -132,19 +132,19 @@ export function claudeDriver(mapper: StreamMapper): Driver {
 }
 
 /** The ACP driver of the spec `FLEETD_ACP` names (../antigravity.ts), resuming the conversation its state file keeps. */
-function acpDriver(spec: AcpSpec): Driver {
+function acpDriver(sessionId: string, spec: AcpSpec): Driver {
   let resume: string | undefined;
   try {
     resume = readFileSync(spec.stateFile, "utf8").trim() || undefined;
   } catch {}
-  const acp = new AcpDriver(spec, resume, classify, (id) => writeFileSync(spec.stateFile, id), warn);
+  const acp = new AcpDriver(spec, resume, classify, (id) => writeFileSync(spec.stateFile, id), warn, sessionId);
   return {
     start: () => acp.start(),
     line: (raw, now) => acp.line(raw, now),
     send: (runId, text, mode) => acp.send(runId, text, mode, systemNow()),
     stop: () => acp.stop(systemNow()),
     withdraw: (runId) => acp.withdraw(runId),
-    answer: (requestId, decision) => acp.answer(requestId, decision),
+    answer: (requestId, decision, by, now) => acp.answer(requestId, decision, by, now),
     hasOpenRun: () => acp.hasOpenRun(),
     interrupt: () => acp.interrupt(),
     stopping: () => acp.stopping(),
@@ -162,7 +162,7 @@ export async function startSession(program: string, given: string[], sessionId: 
   // A claude resumes without the turns the model refused at its conversation's end, which it would send again.
   const args = acpSpec ? given : withoutRefused(env, given, process.cwd(), (line) => process.stderr.write(`${nowIso()} INFO ${line}\n`));
   const spec = acpSpec ? (JSON.parse(readFileSync(acpSpec, "utf8")) as AcpSpec) : undefined;
-  const driver = spec ? acpDriver(spec) : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd())));
+  const driver = spec ? acpDriver(sessionId, spec) : claudeDriver(mapper ?? new StreamMapper(sessionId, classify, warn, ...coldStart(env, args, process.cwd())));
   // agy on a Gemini key whose endpoint names agy's model otherwise talks to it through a relay that renames it.
   const relay = spec ? await geminiRelay(spec, env) : undefined;
   const child = spawn(program, args, {

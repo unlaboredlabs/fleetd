@@ -249,3 +249,55 @@ test("the sign-in's pasted address goes back to fx's own callback, and its plan 
   expect(fx.planOf(file({ "https://api.openai.com/auth": { chatgpt_plan_type: "plus" } }))).toBe("ChatGPT Plus");
   expect(fx.planOf(file({}))).toBe("ChatGPT");
 });
+
+test("fx ACP runs emit Spans with model, tokens, reported costUsd and MCP tool spans for Usage", async () => {
+  const run = await Run.fresh({ model: "gpt-6.2-sol" });
+  expect((await run.turn("r-fx-tokens", "hi")).outcome).toEqual({ Completed: { text: "hello" } });
+  expect((await run.turn("r-fx-span", "mcp fleetd report")).outcome).toEqual({ Completed: { text: "allow_once" } });
+  const spans = of(run.events, "Spans").flatMap((e) => e.Spans);
+  const envelope = spans.find((s) => s.kind === "run" && s.runId === "r-fx-tokens");
+  expect(envelope).toBeDefined();
+  expect(envelope?.extra).toMatchObject({
+    model: "gpt-6.2-sol",
+    inputTokens: 7,
+    cacheReadTokens: 2,
+    cacheWriteTokens: 0,
+    runOutputTokens: 3,
+  });
+  expect(spans.some((s) => s.kind === "tool.mcp" && s.extra?.tool === "mcp__fleetd__report" && s.runId === "r-fx-span")).toBe(true);
+  await run.end();
+
+  // Direct AcpDriver check: reported costUsd from usage_update / result carries into the run span.
+  const driver = new AcpDriver(
+    {
+      agent: "fx",
+      cwd: root,
+      addDirs: [],
+      mcpServers: [],
+      stateFile: join(root, "s"),
+      model: "gpt-6.2-sol",
+      effort: "high",
+      approval: false,
+      allow: [],
+      ask: [],
+      deny: [],
+    },
+    undefined,
+    classify,
+    () => {},
+    () => {},
+    "sess-fx",
+  );
+  const t = (ms: number) => ({ ms, at: new Date(ms).toISOString() });
+  driver.start();
+  driver.line(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { agentInfo: { version: "0.0.18" } } }), t(1000));
+  driver.line(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { sessionId: "s1", configOptions: [] } }), t(1100));
+  driver.send("r-cost", "review", "plain", t(1200));
+  driver.line(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "usage_update", cost: { amount: 0.0425 } } } }), t(1500));
+  const out = driver.line(
+    JSON.stringify({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn", usage: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 400, cacheWriteTokens: 0 } } }),
+    t(2000),
+  )!;
+  const runSpan = of(out.events, "Spans").flatMap((e) => e.Spans).find((s) => s.kind === "run");
+  expect(runSpan?.extra).toMatchObject({ model: "gpt-6.2-sol", costUsd: 0.0425, inputTokens: 1000, runOutputTokens: 200 });
+});

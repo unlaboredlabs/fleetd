@@ -82,6 +82,7 @@ const text = (s: string | undefined, max: number) => (s ? headUtf16(s, max) : un
 const uint = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : undefined);
 
 const count = (n: number | undefined) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined);
+const usd = (n: number | undefined) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.round(n * 1e6) / 1e6 : undefined);
 
 function extraOf(fields: SpanExtra): SpanExtra {
   const out: Record<string, unknown> = {};
@@ -268,7 +269,7 @@ export class SpanBuilder {
 
   /** The run ended at `ms`: whatever it left open is cut, every span of the run comes back with its exclusive time, and
    * the uncovered time is `runner.other`. Nothing when the run never started. */
-  runEnded(run: string, status: SpanStatus, durations: [number | undefined, number | undefined], ms: number, usage?: RunUsage): SpanWire[] {
+  runEnded(run: string, status: SpanStatus, durations: [number | undefined, number | undefined], ms: number, usage?: RunUsage, model?: string): SpanWire[] {
     const open = this.#runs.get(run);
     if (!open) return [];
     const isActive = this.#active === run;
@@ -297,7 +298,7 @@ export class SpanBuilder {
     }
     if (isActive) this.#active = undefined;
     this.#runs.delete(run);
-    return finish(this.session, run, open, status, durations, ms, usage);
+    return finish(this.session, run, open, status, durations, ms, usage, model);
   }
 }
 
@@ -310,6 +311,7 @@ function finish(
   [durationMs, durationApiMs]: [number | undefined, number | undefined],
   end: number,
   usage?: RunUsage,
+  model?: string,
 ): SpanWire[] {
   const start = Math.min(open.start, end);
   for (const l of open.leaves) {
@@ -336,16 +338,17 @@ function finish(
     if (l.parent === undefined) l.parent = runKey;
     out.push(wire(session, run, l, excl[i]));
   });
-  // The run's tokens, for what each kind of task costs (a review's tokens: hub/metrics/escapes_store.ts).
+  // The run's tokens, cost and model, for what each kind of task costs (review lanes in Usage, escapes_store.ts).
   const tokens = usage
     ? {
         inputTokens: count(usage.inputTokens),
         cacheReadTokens: count(usage.cacheReadInputTokens),
         cacheWriteTokens: count(usage.cacheCreationInputTokens),
         runOutputTokens: count(usage.outputTokens),
+        costUsd: usd(usage.costUsd),
       }
     : {};
-  const envelope = leaf(runKey, "run", undefined, start, end, undefined, status, extraOf({ durationMs, durationApiMs, ...tokens }), true);
+  const envelope = leaf(runKey, "run", undefined, start, end, undefined, status, extraOf({ durationMs, durationApiMs, ...tokens, model: text(model, 120) }), true);
   out.push(wire(session, run, envelope, 0));
   // Rust sorts by (start, key) with byte order on the key.
   return out.sort((a, b) => a.startMs - b.startMs || Buffer.compare(Buffer.from(a.key), Buffer.from(b.key)));

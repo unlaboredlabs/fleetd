@@ -137,6 +137,7 @@ export class StreamMapper {
   #coldSent = new Set<string>();
   /** A run whose message claude starts after its cold compaction: its `started` continues the run. */
   #afterCold: string | undefined;
+  #model: string | undefined;
 
   constructor(
     readonly sessionId: string,
@@ -421,6 +422,7 @@ export class StreamMapper {
           this.#warnedCapabilities = true;
           this.warn(`claude's stream-json lacks ${JSON.stringify(missing)}; interrupts and queued sends may misbehave`);
         }
+        if (system.model) this.#model = system.model;
         events.push({
           Init: {
             version: system.claude_code_version ?? "",
@@ -801,7 +803,7 @@ export class StreamMapper {
       events.push({ Item: item });
     }
     const spanStatus: SpanStatus = outcome === "Interrupted" || "Superseded" in (outcome as object) ? "cancelled" : "Completed" in (outcome as object) ? "ok" : "failed";
-    const spans = this.#spans.runEnded(runId, spanStatus, durations, now.ms, usage);
+    const spans = this.#spans.runEnded(runId, spanStatus, durations, now.ms, usage, this.#model);
     if (spans.length) events.push({ Spans: spans });
     remove(this.#openRuns, runId);
     remove(this.#steersWaiting, runId);
