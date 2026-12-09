@@ -1,0 +1,123 @@
+// A PR, pushed from its card in a chat, as the desktop's PR page reads it: its title and where it is on its way to
+// main, then State, Checks, Review (the short verdict) and Size (amber over budget), then its review as one verdict
+// (Council.tsx) and Open on GitHub at the foot. Reads pr_get; a person's choice when the review stopped for them is
+// review_choose, then read again.
+import { useState } from "react";
+import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { checksWord, choiceWords, councilOf, councilState, councilTone, reviewsShort, sizeWords, stateLine, type PrCouncilChoice } from "../../desktop";
+import { useHub, type ChatInfoProps } from "../../hubContext";
+import { space, type, useTheme } from "../../theme";
+import { haptics } from "../../ui/haptics";
+import { ListRow, ListSection } from "../../ui/List";
+import { SkeletonRow } from "../../ui/Skeleton";
+import { confirmDestructive, errorWords, useRead } from "../manage/parts";
+import { choose, readPr } from "./api";
+import { Council } from "./Council";
+import { titleOf } from "./model";
+
+export function Pr({ route }: ChatInfoProps<"Pr">) {
+  const t = useTheme();
+  const { session, state } = useHub();
+  const { repo, number } = route.params;
+  const read = useRead(() => readPr(session, repo, number), [session, repo, number]);
+  const [choosing, setChoosing] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<PrCouncilChoice | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const live = state.hub.phase === "live";
+  const got = read.value?.ok === true ? read.value.value : undefined;
+  const pr = got?.pr;
+  const council = councilOf(pr);
+  const title = titleOf(pr?.title, route.params.title, number);
+
+  const send = async (choice: PrCouncilChoice) => {
+    haptics.tap();
+    setChoosing(choice.id);
+    setError(null);
+    const r = await choose(session, repo, number, choice.id);
+    setChoosing(null);
+    if (!r.ok) {
+      haptics.warning();
+      setError(`Not sent: ${errorWords(r.error)}`);
+      return;
+    }
+    haptics.success();
+    setChosen(choice);
+    read.reload();
+  };
+  // Merging with a must-fix open is a person's call on the record: asked once more, as a merge can't be taken back.
+  const onChoose = (choice: PrCouncilChoice) =>
+    choice.personOnly === true
+      ? confirmDestructive({ title: `${choiceWords(choice)}?`, message: "The open finding becomes a follow-up task.", button: choiceWords(choice), onConfirm: () => void send(choice) })
+      : void send(choice);
+
+  // A review stopped for a person says so where its state shows, as the desktop's (councilWords.ts).
+  const shownState = councilState(council) ?? (pr === undefined ? undefined : stateLine(pr));
+  const checks = pr?.checks === undefined ? undefined : checksWord(pr.checks);
+  const tone = council === undefined ? undefined : councilTone(council);
+  const review = council !== undefined ? { text: council.short, color: tone === "needs-you" ? t.warning : tone === "failed" ? t.danger : undefined } : pr === undefined ? undefined : reviewsShort(pr);
+  const size = council?.size === undefined ? undefined : sizeWords(council.size);
+
+  return (
+    <ScrollView
+      contentInsetAdjustmentBehavior="automatic"
+      contentContainerStyle={styles.page}
+      style={{ backgroundColor: t.bg }}
+      refreshControl={<RefreshControl refreshing={false} onRefresh={read.reload} tintColor={t.secondary} />}
+    >
+      <View style={styles.top}>
+        <Text style={[type.title2, { color: t.label }]} selectable>
+          {title}
+        </Text>
+        <Text style={[type.subhead, styles.tabular, { color: t.secondary }]}>{`${repo} #${String(number)}`}</Text>
+      </View>
+
+      {pr === undefined ? (
+        read.value?.ok === false ? (
+          <Text style={[type.footnote, styles.edge, { color: t.danger }]} accessibilityRole="alert">
+            {errorWords(read.value.error)}
+          </Text>
+        ) : (
+          <View style={[styles.skeleton, styles.edge]}>
+            <SkeletonRow />
+            <SkeletonRow wide={0.4} />
+          </View>
+        )
+      ) : (
+        <>
+          <ListSection plain>
+            {shownState === undefined ? null : <ListRow title="State" value={shownState.word} valueColor={shownState.tone === "needs-you" ? t.warning : undefined} />}
+            {checks === undefined ? null : <ListRow title="Checks" value={checks.text} valueColor={checks.tone === "failed" ? t.danger : undefined} />}
+            {review === undefined ? null : <ListRow title={council === undefined ? "Reviews" : "Review"} value={review.text} valueColor={"color" in review ? review.color : undefined} />}
+            {size === undefined ? null : <ListRow title="Size" value={size.text} valueColor={size.over ? t.warning : undefined} />}
+          </ListSection>
+          {council === undefined ? null : (
+            <View style={styles.council}>
+              <Council council={council} choosing={choosing} chosen={council.ask === undefined ? null : chosen} onChoose={live ? onChoose : undefined} />
+              {error === null ? null : (
+                <Text style={[type.footnote, styles.sent, { color: t.danger }]} accessibilityRole="alert">
+                  {error}
+                </Text>
+              )}
+            </View>
+          )}
+          <ListSection plain>
+            <ListRow title="Open on GitHub" icon="external" onPress={() => void Linking.openURL(pr.url)} chevron={false} />
+          </ListSection>
+          {/* Read from the workspace's own record while GitHub doesn't answer: said once, quietly, at the foot. */}
+          {got?.githubError === undefined ? null : <Text style={[type.footnote, styles.edge, { color: t.secondary }]}>{got.githubError.replace(/`/gu, "")}</Text>}
+        </>
+      )}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  // The rows' sections keep their own edge (List.tsx); the title, the verdict and the lines between them keep the same.
+  page: { paddingBottom: space.xxl },
+  edge: { marginHorizontal: space.lg, marginTop: space.lg },
+  top: { gap: 2, paddingTop: space.sm, paddingHorizontal: space.lg },
+  council: { marginHorizontal: space.lg, marginTop: space.xl },
+  sent: { marginTop: space.sm },
+  tabular: { fontVariant: ["tabular-nums"] },
+  skeleton: { gap: space.md },
+});

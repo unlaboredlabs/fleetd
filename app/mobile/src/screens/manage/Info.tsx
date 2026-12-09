@@ -6,7 +6,7 @@
 // sent each other: screens/dms); its To-do (its checklist); then Who merges (WhoMerges.tsx), its Memory while lines wait
 // for this person's OK, its Screens (ScreenList.tsx) and the chat's Artifacts (screens/artifacts). Archive Bot and
 // Delete Bot are quiet links at the foot; Delete opens a sheet that erases everything fleetd keeps for it, with a
-// tickbox for its folder, once its name is typed (TypedDelete). Its name, repos, setup, AI picks, review, approvals,
+// tickbox for its folder, once its name is typed (TypedDelete). Its name, repos, setup, AI picks, approvals,
 // payments, vault, skills, check-in and browser sign-ins are the desktop's and the web's.
 import { StackActions, useFocusEffect } from "@react-navigation/native";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
