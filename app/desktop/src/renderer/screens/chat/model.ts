@@ -17,11 +17,12 @@ export type Row =
    * `reread` once connected, until this connection's latest page lands.
    */
   | { readonly kind: "top"; readonly key: "top"; readonly state: TopState }
+  /** Over the first message of a day: its day and time, "Today 10:27 AM", one quiet centred line. */
   | { readonly kind: "day"; readonly key: string; readonly label: string }
   /** The bot in the reply's place while your message waits on it (WakeRow.tsx), after the rows; `writing`: the reply
    * streams; `shown`: the bot is drawn, else its slot is kept empty (shared/wakeHold.ts). */
   | { readonly kind: "wake"; readonly key: "wake"; readonly writing: boolean; readonly shown: boolean }
-  /** The clock time over a message that comes after a long pause on the same day. */
+  /** Over a message that comes after a long pause on the same day: the day and time, "Today 2:05 PM", as a day's line. */
   | { readonly kind: "time"; readonly key: string; readonly label: string }
   /**
    * `history`: written before the chat existed (an old order, a note, a steer), shown as the conversation it was.
@@ -70,7 +71,7 @@ export const heldLabel = (offline: boolean, asOf: string | undefined): string =>
 
 /** Messages from one author this close together read as one turn: the name and time show once. */
 const GROUP_MS = 5 * 60_000;
-/** A pause this long on one day puts the time over the message that ends it, as a messaging app does. */
+/** A pause this long on one day puts the day and time over the message that ends it, as a messaging app does. */
 const PAUSE_MS = 60 * 60_000;
 /** A turn's reply is written just before it ends; the hub may stamp the two a moment apart either way. */
 const REPLY_SLACK_MS = 2_000;
@@ -227,9 +228,12 @@ export function chatRows(i: RowsInput): Row[] {
   };
   const reply = i.items.findLastIndex((item) => item.author === "lead" && item.kind === "message" && item.state !== "streaming" && inTurn(item));
   const worked = turn === undefined ? undefined : `Worked for ${workedFor(turn.ms ?? turn.until - turn.since)}`;
-  const day = (iso: string, d: string) => {
+  // A day's line and a pause's say the same: the day and the time ("Today 10:27 AM"), never a day and then a time.
+  const stampLabel = (iso: string, clock: string) => (clock === "" ? dayLabel(iso, i.nowMs, i.timeZone) : `${dayLabel(iso, i.nowMs, i.timeZone)} ${clock}`);
+  const day = (iso: string, at: Stamp) => {
+    const d = at.day;
     if (d === lastDay) return;
-    out.push({ kind: "day", key: `day:${d}`, label: dayLabel(iso, i.nowMs, i.timeZone) });
+    out.push({ kind: "day", key: `day:${d}`, label: stampLabel(iso, at.clock) });
     lastDay = d;
     prev = undefined;
   };
@@ -245,9 +249,9 @@ export function chatRows(i: RowsInput): Row[] {
     if (history && !inHistory) out.push({ kind: "history", key: `history:${item.id}` });
     inHistory = history;
     const at = stampOf(item.at, i.nowMs, i.timeZone);
-    day(item.at, at.day);
+    day(item.at, at);
     if (before !== undefined && at.clock !== "" && lastDay === before.day && at.ms - before.ms > PAUSE_MS) {
-      out.push({ kind: "time", key: `time:${rowKeyOf(item)}`, label: at.clock });
+      out.push({ kind: "time", key: `time:${rowKeyOf(item)}`, label: stampLabel(item.at, at.clock) });
       prev = undefined;
     }
     before = at;
@@ -267,8 +271,6 @@ export function chatRows(i: RowsInput): Row[] {
       const run =
         prev === undefined ||
         prev.kind !== "message" ||
-        // After a text with another bot (a label, SystemLine.tsx), a new turn: the label sits in the gap between turns.
-        prev.message?.lead !== undefined ||
         authorLabel(prev, i.me, i.names) !== label ||
         Date.parse(item.at) - Date.parse(prev.at) > GROUP_MS;
       const closed = item.message?.closed;

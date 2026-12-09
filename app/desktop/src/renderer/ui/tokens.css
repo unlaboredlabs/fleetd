@@ -56,9 +56,9 @@
   --fill: #eff1f3;
   --fill-hover: #e9ebee;
   --border: #d6dade;
-  /* The lead's chat bubbles: a grey step under --hover's, so a bubble reads as one without a border. Yours are
-     --accent-deep. */
-  --bubble: #edeff2;
+  /* The lead's chat bubbles: a soft neutral grey a few steps under the page, so a bubble reads as one without a border
+     and never as a hard block. The phone's is the same. Yours are --accent-deep. */
+  --bubble: #f2f3f4;
   /* A Settings group: one soft fill under a section's rows, no lines between them (DESIGN.md). Controls on it are
      --raised. */
   --group: #ffffff;
@@ -163,7 +163,7 @@
   --fill: #1d1f23;
   --fill-hover: #23252a;
   --border: #33363d;
-  --bubble: #1d1e22;
+  --bubble: #1c1d21;
   --group: #0f1013;
   --group-edge: #212328;
   --danger-fill: #b5332e;
