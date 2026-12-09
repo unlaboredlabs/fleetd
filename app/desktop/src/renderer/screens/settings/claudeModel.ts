@@ -1,13 +1,10 @@
 // Which Claude account work runs on (teams step 8, D200), in a person's words: Settings › Accounts › Claude (each person's own
 // choice and subscription) and Settings › Hub › Providers › Anthropic (the hub's API key, who may use it, what leads run on) read
 // claude_accounts_get and say it the same way. Pure, so the wording is tested without a hub.
-import type { ClaudeAccount, ClaudeChoice, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, PersonClaude, PersonRef, UsageBreaker, UsageStatus } from "../../../shared/contracts";
+import type { ClaudeAccount, ClaudeRunsOn, ClaudeSealedOn, ClaudeTest, PersonRef, UsageBreaker, UsageStatus } from "../../../shared/contracts";
 import type { ClaudeAccountRequest } from "../../../shared/ipc";
 import { RUNNER_ID } from "../../../shared/providers";
 import { when } from "../live/when";
-
-/** The plain line for someone with nothing to run on, as the brief and spawn_agent say it. */
-export const CONNECT = "Connect your Claude to start orders";
 
 /** The steps for a subscription's token, and the token's look, said the same on both pages. */
 export const SETUP_TOKEN = "claude setup-token";
@@ -54,26 +51,6 @@ export function theirRunsOn(runsOn: ClaudeRunsOn, noMachine = false): string {
       return "Nothing to run on";
   }
 }
-
-/** The radio a person's choice shows: what they picked, else what the default lands on now. */
-export function shownChoice(me: Pick<PersonClaude, "choice" | "runsOn">): ClaudeChoice | undefined {
-  if (me.choice !== undefined) return me.choice;
-  if (me.runsOn.kind !== "account") return undefined;
-  return me.runsOn.account.kind === "hub" ? "hub_api" : "subscription";
-}
-
-/**
- * Whether a provider's row shows Runs on, the same rule on every provider's (Claude's, Google's, OpenAI's): the person
- * may use the workspace's key; or none is saved yet and they will once one is (they administer the workspace, or its
- * members may use it), so the switch is there before the key; or they picked the key before it was turned off for them,
- * so they see why it no longer runs.
- */
-export function offersHubApi(me: Pick<PersonClaude, "choice" | "mayUseHubApi">, keySaved: boolean, membersUseHubApi: boolean, administers: boolean): boolean {
-  return me.mayUseHubApi || me.choice === "hub_api" || (!keySaved && (membersUseHubApi || administers));
-}
-
-/** The workspace's key is picked but none is saved yet: its agents on the provider wait for one. */
-export const waitsForKey = (me: Pick<PersonClaude, "choice" | "runsOn">, keySaved: boolean): boolean => !keySaved && shownChoice(me) === "hub_api";
 
 /** A place a secret is kept or tried, as the person reads it: the hosted runner's machine is fleetd's computers. */
 const placeName = (machineId: string): string => (machineId === RUNNER_ID ? "fleetd's computers" : machineId);
