@@ -190,7 +190,7 @@ In the environment of every claude fleetd starts, unless a line says otherwise. 
 - `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` removed (*forced*): Agent teams: fleetd starts agents itself.
 - `CLAUDE_CODE_COORDINATOR_MODE` removed (*forced*): Coordinator mode turns a session into one that only hands work to subagents.
 - `CLAUDE_CODE_DISABLE_AUTO_MEMORY` = `1`, and `autoMemoryEnabled: false` (*forced*): fleetd decides what each agent is told. Notes claude keeps per folder would carry stale text from one agent to the next.
-- `ANTHROPIC_DEFAULT_HAIKU_MODEL` = the default profile's model (`claude-opus-5-5` unless you chose another) (*forced*): claude's background calls (like session titles) use the default profile's model, not Haiku.
+- `ANTHROPIC_DEFAULT_HAIKU_MODEL` = `claude-opus-5-5`, or the default model a workspace chose before Settings › AI (*forced*): claude's background calls (like session titles) run on it, not on Haiku. The Leads and Agents picks don't change it.
 - `DISABLE_AUTOUPDATER` = `1` (*forced*): Keeps the claude version fleetd tested. An update mid-run would swap it under a live session.
 - `CLAUDE_CODE_STARTUP_FAILURE_RESULTS` = `1`: A failed start comes back as a result fleetd can read and show.
 - `ENABLE_TOOL_SEARCH` = `true`, unless your environment or `claude.env` sets it: Tools load when used, not on every request. fleetd's own tools always load at start.
