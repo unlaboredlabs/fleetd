@@ -1,9 +1,10 @@
-// `fleetd project add|list|stop|remove|set|profiles|repo` and `fleetd machine set`:
+// `fleetd project add|list|stop|remove|set|models|repo` and `fleetd machine set`:
 // the hub's add-a-project service (project_discover and project_add) from a terminal, a project's or the fleet's
 // settings, and a project's repos.
 import { readFileSync } from "node:fs";
 import { normalize, resolve as resolvePath } from "node:path";
 import { ArgError, parse, type Parsed } from "./args.ts";
+import type { AiModel, AiPick, Effort } from "../shared/contracts.ts";
 import { clientRequestId, homeDir, isTty, ioMessage, println, readSetup, resolveHome, s, tilde } from "./common.ts";
 import type { McpClient } from "./mcp_client.ts";
 import { call, Out, Stop } from "./out.ts";
@@ -28,16 +29,13 @@ const SPEC = {
     "pause-extras": "bool",
     "fleet-cap": "str",
     "key-file": "str",
+    // Taken to say what replaced it: allowed profiles are gone.
     profiles: "str",
     merges: "str",
     "merge-mode": "str",
-    model: "str",
-    effort: "str",
-    fast: "str",
-    rename: "str",
-    default: "bool",
-    lead: "bool",
-    delete: "bool",
+    leads: "str",
+    agents: "str",
+    reasoning: "str",
     name: "str",
     new: "str",
     // Still taken from older scripts, and needs nothing now: a new bot's folder is a git repo unless --no-git.
@@ -181,11 +179,13 @@ function describe(inspect: any): string {
   return lines.join("\n");
 }
 
-const VERBS = ["add", "list", "remove", "archive", "unarchive", "stop", "set", "profiles", "profile", "repo"];
+const VERBS = ["add", "list", "remove", "archive", "unarchive", "stop", "set", "models", "repo"];
+const PROFILES_GONE = "project profiles and project profile are gone: project models shows and picks the models leads and agents run on";
 
 export async function projectCommand(argv: string[]): Promise<number> {
   const verb = argv[0];
   if (verb === undefined) return usage("missing project command");
+  if (verb === "profiles" || verb === "profile") return usage(PROFILES_GONE);
   if (!VERBS.includes(verb)) return usage(`unknown project command '${verb}'`);
   const v = parse(argv.slice(1), SPEC);
   if (v instanceof ArgError) return usage(v.message);
@@ -197,9 +197,10 @@ export async function projectCommand(argv: string[]): Promise<number> {
   try {
     const picksMerges = verb === "set" && (v.str("merges") !== undefined || v.str("merge-mode") !== undefined);
     // These speak for the person: their human key, from --key-file or this computer's fleetd login.
-    const speaks = verb === "stop" || verb === "profile" || picksMerges;
+    const picksModels = verb === "models" && (v.str("leads") !== undefined || v.str("agents") !== undefined);
+    const speaks = verb === "stop" || picksModels || picksMerges;
     if (!speaks && keyFile !== undefined) {
-      return usage("--key-file is for project stop, project profile and project set --merges or --merge-mode");
+      return usage("--key-file is for project stop, project models --leads or --agents and project set --merges or --merge-mode");
     }
     let signed: { url: string; key: string } | undefined;
     let noSignIn: string | undefined;
@@ -251,11 +252,8 @@ export async function projectCommand(argv: string[]): Promise<number> {
       case "set":
         await set(client, out, v);
         break;
-      case "profiles":
-        await profiles(client, v);
-        break;
-      case "profile":
-        await profile(client, out, v);
+      case "models":
+        await models(client, out, v);
         break;
       default:
         await repo(client, out, v);
@@ -415,96 +413,99 @@ function countOf(v: Parsed, name: string): number | undefined {
   return parsed;
 }
 
-/** The hub's profiles for a person, a line each, and with a project's allowed list, which it allows. */
-export function profilesLines(view: any): string[] {
-  const allowed: string[] | undefined = Array.isArray(view?.allowed)
-    ? view.allowed.filter((a: unknown) => typeof a === "string")
-    : undefined;
-  const lines: string[] = [];
-  for (const p of Array.isArray(view?.profiles) ? view.profiles : []) {
-    const name = s(p, "/name");
-    const marks: string[] = [];
-    if (p.default === true) marks.push("default");
-    if (p.lead === true) marks.push("lead");
-    if (p.fast === true) marks.push("fast");
-    if (allowed) marks.push(allowed.includes(name) ? "allowed" : "not allowed");
-    const m = marks.length === 0 ? "" : ` (${marks.join(", ")})`;
-    lines.push(`${padEnd(name, 10)} ${s(p, "/model")} at ${s(p, "/effort")}${m}`);
-    if (typeof p.refused === "string") lines.push(`           ! ${p.refused}`);
-  }
-  const guide = typeof view?.guide === "string" ? view.guide.trim() : "";
-  if (guide !== "") lines.push("", "Which profile for what:", ...guide.split("\n").map((l: string) => `  ${l}`));
-  return lines;
-}
-
 /** `format!("{x:<w$}")`: pads by characters. */
 export const padEnd = (text: string, width: number) => text + " ".repeat(Math.max(0, width - [...text].length));
 export const padStart = (text: string, width: number) => " ".repeat(Math.max(0, width - [...text].length)) + text;
 
-async function profiles(client: McpClient, v: Parsed) {
-  const input: Record<string, unknown> = {};
+/** A model's short name ("Opus 5.5 Fast"), or its id when the list doesn't have it. */
+function modelWords(ref: any, models: AiModel[]): string {
+  const model = typeof ref?.model === "string" ? ref.model : "?";
+  const fast = ref?.fast === true;
+  return models.find((m) => m.id === model && (m.fast === true) === fast)?.name ?? (fast ? `${model} fast` : model);
+}
+
+/** A pick, in words: "Auto", or a model's short name and its reasoning level. */
+function pickWords(pick: any, models: AiModel[]): string {
+  if (pick?.auto === true) return "Auto";
+  return `${modelWords(pick, models)} at ${typeof pick?.reasoning === "string" ? pick.reasoning : "?"}`;
+}
+
+/** ai_picks_get's answer, a line each: Leads and Agents (a bot's own, or the workspace's it follows), then the models a pick may name. */
+export function modelsLines(view: any, bot: boolean): string[] {
+  const models: AiModel[] = Array.isArray(view?.models) ? view.models : [];
+  const lines: string[] = [];
+  for (const [label, part] of [["Leads", "leads"], ["Agents", "agents"]] as const) {
+    const own = bot ? view?.bot?.[part] : undefined;
+    const pick = own ?? view?.[part];
+    let words = pickWords(pick, models);
+    if (pick?.auto === true && part === "agents") words += ": each lead picks for each agent";
+    else if (pick?.auto === true && view?.autoLead !== undefined) words += `: ${modelWords(view.autoLead, models)} now`;
+    if (bot) words += own !== undefined ? " (this bot's own)" : " (the workspace's)";
+    lines.push(`${padEnd(label, 8)} ${words}`);
+  }
+  if (models.length > 0) {
+    const width = Math.max(...models.map((m) => [...m.name].length));
+    const idWidth = Math.max(...models.map((m) => [...m.id].length));
+    lines.push("", "Models:");
+    for (const m of models) {
+      lines.push(`  ${padEnd(m.name, width)}  ${padEnd(m.id, idWidth)}  ${m.efforts.join(", ")} (starts at ${m.defaultEffort})`);
+      if (typeof m.refused === "string") lines.push(`  ! ${m.refused}`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * `--leads` or `--agents`'s pick: auto; workspace (a bot's only: back to the workspace's, null); or a model by its
+ * short name ("Opus 5.5", "Opus 5.5 Fast") or id, at --reasoning or the level it starts at.
+ */
+export function pickFlag(flag: string, value: string, reasoning: string | undefined, models: AiModel[], bot: boolean): AiPick | null {
+  const v = value.trim();
+  if (v.toLowerCase() === "auto") return { auto: true };
+  if (v.toLowerCase() === "workspace") {
+    if (!bot) throw new ArgError(`--${flag} workspace is for a bot: the workspace's own pick is auto or a model`);
+    return null;
+  }
+  const lower = v.toLowerCase();
+  const model =
+    models.find((m) => m.name.toLowerCase() === lower) ??
+    models.find((m) => m.id === v && m.fast !== true) ??
+    models.find((m) => m.id === v);
+  if (model === undefined) {
+    const names = models.map((m) => m.name).join(", ");
+    throw new ArgError(`--${flag} takes auto${bot ? ", workspace" : ""} or a model: ${names === "" ? "none is connected" : names}`);
+  }
+  const level = reasoning ?? model.defaultEffort;
+  if (!(model.efforts as string[]).includes(level)) {
+    throw new ArgError(`${model.name} takes --reasoning ${model.efforts.join(", ")}, got '${level}'`);
+  }
+  return { model: model.id, ...(model.fast === true ? { fast: true as const } : {}), reasoning: level as Effort };
+}
+
+async function models(client: McpClient, out: Out, v: Parsed) {
+  const at: { machineId?: string; projectId?: string } = {};
   if (v.positionals.length > 0) {
     const [machine, project] = await find(client, v);
-    input.projectRef = { machineId: machine, projectId: s(project, "/projectId") };
+    Object.assign(at, { machineId: machine, projectId: s(project, "/projectId") });
   }
-  for (const line of profilesLines(await call(client, "profiles_list", input))) println(line);
-}
-
-/** profile_create's or profile_update's input from the flags: `id` updates that profile, none creates `name`. */
-export function profileInput(
-  name: string,
-  id: number | undefined,
-  flags: [string, string][],
-  isDefault: boolean,
-  lead: boolean,
-): Record<string, unknown> {
-  const input: Record<string, unknown> = id === undefined ? { name } : { id };
-  for (const [flag, value] of flags) {
-    if (flag === "model") input[flag] = value;
-    else if (flag === "rename") input.name = value;
-    else if (flag === "effort") {
-      if (!["low", "medium", "high", "xhigh", "max"].includes(value)) {
-        throw new ArgError(`--effort takes low, medium, high, xhigh or max, got '${value}'`);
-      }
-      input.effort = value;
-    } else if (flag === "fast") {
-      if (value !== "on" && value !== "off") throw new ArgError(`--fast takes on or off, got '${value}'`);
-      input.fast = value === "on";
-    }
-  }
-  if (isDefault) input.default = true;
-  if (lead) input.lead = true;
-  if (id === undefined) {
-    if (input.model === undefined || input.effort === undefined) {
-      throw new ArgError(`a new profile ${name} needs --model and --effort`);
-    }
-  }
-  return input;
-}
-
-async function profile(client: McpClient, out: Out, v: Parsed) {
-  const name = v.positionals[0];
-  if (name === undefined) throw new Stop(2, "give the profile's name");
-  const view = await call(client, "profiles_list", {});
-  const found = (Array.isArray(view?.profiles) ? view.profiles : []).find((p: any) => p?.name === name);
-  const id = typeof found?.id === "number" ? (found.id as number) : undefined;
-  let body;
-  if (v.flag("delete")) {
-    if (id === undefined) throw new Stop(2, `no profile is named ${name}`);
-    body = await call(client, "profile_delete", { id });
-  } else {
-    const flags = (["model", "effort", "fast", "rename"] as const)
-      .map((f) => [f, v.str(f)] as [string, string | undefined])
-      .filter((f): f is [string, string] => f[1] !== undefined);
-    let input;
+  const bot = at.projectId !== undefined;
+  const sets = (["leads", "agents"] as const)
+    .map((part) => [part, v.str(part)] as const)
+    .filter((p): p is readonly ["leads" | "agents", string] => p[1] !== undefined);
+  const reasoning = v.str("reasoning");
+  if (sets.length === 0 && reasoning !== undefined) throw new Stop(2, "--reasoning goes with --leads or --agents <model>");
+  let view = await call(client, "ai_picks_get", at);
+  if (sets.length > 0) {
+    const asked: [string, AiPick | null][] = [];
     try {
-      input = profileInput(name, id, flags, v.flag("default"), v.flag("lead"));
+      for (const [part, value] of sets) asked.push([part, pickFlag(part, value, reasoning, view?.models ?? [], bot)]);
     } catch (error) {
       throw new Stop(2, (error as Error).message);
     }
-    body = await call(client, id === undefined ? "profile_create" : "profile_update", input);
+    for (const [part, pick] of asked) view = await call(client, "ai_picks_set", { ...at, part, pick });
+    out.success(typeof view?.next === "string" ? view.next : "Set.");
   }
-  out.success(typeof body?.next === "string" ? body.next : "Done.");
+  for (const line of modelsLines(view, bot)) println(line);
 }
 
 /** `--merges`: you (people merge the bot's PRs, as the app's Who merges says it) or fleetd. */
@@ -524,25 +525,19 @@ export function mergeModeFlag(value: string | undefined): "test_first" | "verify
 }
 
 async function set(client: McpClient, out: Out, v: Parsed) {
-  const profilesFlag = v.str("profiles");
-  const allowed =
-    profilesFlag === undefined
-      ? undefined
-      : profilesFlag
-          .split(",")
-          .map((p) => p.trim())
-          .filter((p) => p !== "" && p !== "none");
+  if (v.str("profiles") !== undefined) {
+    throw new Stop(2, "--profiles is gone: a bot's agents may run on any model; project models <machine>/<bot> --agents <model> pins one");
+  }
   // null: back to its machine's cap within the fleet cap.
   const merges = mergesFlag(v.str("merges"));
   const mergeMode = mergeModeFlag(v.str("merge-mode"));
   const maxAgents: number | null | undefined = v.str("max-agents") === "default" ? null : countOf(v, "max-agents");
   const fleetCap = countOf(v, "fleet-cap");
-  if (allowed !== undefined || merges !== undefined || mergeMode !== undefined) {
+  if (merges !== undefined || mergeMode !== undefined) {
     const [machine, project] = await find(client, v);
     const body = await call(client, "project_set", {
       machineId: machine,
       projectId: s(project, "/projectId"),
-      ...(allowed !== undefined ? { profiles: allowed } : {}),
       ...(merges !== undefined ? { merges } : {}),
       ...(mergeMode !== undefined ? { mergeMode } : {}),
     });
@@ -561,13 +556,13 @@ async function set(client: McpClient, out: Out, v: Parsed) {
     if (maxAgents === null) input.project.followDefault = true;
     else input.project.maxAgents = maxAgents;
   } else if (target !== undefined) {
-    if (allowed === undefined && merges === undefined && mergeMode === undefined) {
-      throw new Stop(2, "give --max-agents <n>, --profiles <names>, --merges you|fleetd or --merge-mode test|verify for the bot");
+    if (merges === undefined && mergeMode === undefined) {
+      throw new Stop(2, "give --max-agents <n>, --merges you|fleetd or --merge-mode test|verify for the bot");
     }
   } else if (maxAgents !== undefined) {
     throw new Stop(2, "--max-agents needs the bot as <machine>/<bot>");
   } else if (fleetCap === undefined) {
-    throw new Stop(2, "give --max-agents <n> or --profiles <names> with a bot, or --fleet-cap <n>");
+    throw new Stop(2, "give --max-agents <n>, --merges or --merge-mode with a bot, or --fleet-cap <n>");
   }
   const body = await call(client, "cap_set", input);
   out.success(typeof body?.next === "string" ? body.next : "Set.");

@@ -71,3 +71,7 @@ export function accountRemoved(hub: Hub, person: PersonRef, what: string): void 
     console.warn("people.changed event not recorded:", e);
   }
 }
+
+/** What an older app hears when it sets Runs on (claude_choice_set, model_choice_set), gone with Settings › AI. */
+export const RUNS_ON_GONE =
+  "Runs on is gone: each person's agents run on their own plan first, then the workspace's key when the plan hits its limit (if members may use it). Nothing was changed; see Settings › AI.";
