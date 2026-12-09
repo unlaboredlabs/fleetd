@@ -41,10 +41,16 @@ export function rolloutId(path: string): string {
   return id;
 }
 
-/** The app `version` runs is only in builds pulled from the rollout (rollout.json): it goes back to the one before. */
+/**
+ * The app `version` runs was pulled from the rollout (rollout.json): every build that carries it was pulled, or the app
+ * itself (`appPulledAt` on any build that carries it: .github/release/rollout.ts `app-pull`). It goes back to the one before.
+ */
 export function pulled(rollout: unknown, version: string): boolean {
   const builds = (rollout as { builds?: unknown } | null)?.builds;
   if (!Array.isArray(builds)) return false;
-  const mine = builds.filter((b): b is { appVersion?: unknown; pulledAt?: unknown } => b !== null && typeof b === "object" && (b as { appVersion?: unknown }).appVersion === version);
-  return mine.length > 0 && mine.every((b) => typeof b.pulledAt === "string");
+  const mine = builds.filter(
+    (b): b is { appVersion?: unknown; pulledAt?: unknown; appPulledAt?: unknown } =>
+      b !== null && typeof b === "object" && (b as { appVersion?: unknown }).appVersion === version,
+  );
+  return mine.length > 0 && (mine.every((b) => typeof b.pulledAt === "string") || mine.some((b) => typeof b.appPulledAt === "string"));
 }
