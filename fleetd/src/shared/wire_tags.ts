@@ -78,6 +78,7 @@ export const SESSION_CALLS = [
   "claude_signin",
   "model_signin_secret",
   "model_signin_reseal",
+  "model_signin_renew",
   "bot_secrets_reseal",
   "claude_account_test",
   "one_password_token",

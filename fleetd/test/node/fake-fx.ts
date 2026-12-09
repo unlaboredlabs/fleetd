@@ -6,8 +6,8 @@
 // again on a plan's limit, as fx does, until it is cancelled; anything else thinks, streams "hello" and ends. A prompt
 // while one runs is refused, as fx refuses. `initialize` refuses as fx does without a ChatGPT sign-in when
 // $FX_SIGNED_OUT is set, and as it does when renewing its sign-in was refused when $FX_RENEW_REFUSED is. `login`
-// prints the sign-in page and waits.
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+// prints the sign-in page and waits; `models` renews the sign-in when it is due.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 if (process.argv[2] === "--version") {
   process.stdout.write("0.0.18\n");
@@ -18,6 +18,25 @@ if (process.argv[2] === "login") {
   process.stdout.write("Open this URL to sign in with Codex:\nhttps://auth.openai.com/oauth/authorize?response_type=code&state=s\n\nWaiting for browser authorization...\n");
   setInterval(() => {}, 60_000);
   await new Promise(() => {});
+}
+// `fx models`: renews the sign-in in $FX_HOME first when it ends within a minute, as fx does (a new refresh token,
+// ten more days), unless $FX_RENEW_REFUSED; then lists nothing, as with no ChatGPT behind it.
+if (process.argv[2] === "models") {
+  const file = `${process.env.FX_HOME}/chatgpt-auth.json`;
+  const signin = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>) : undefined;
+  if (!signin) {
+    process.stderr.write("fx models: fx needs a Codex subscription login for this model. Run fx login codex.\n");
+    process.exit(1);
+  }
+  if (Number(signin.expires_at_ms) - Date.now() < 60_000) {
+    if (process.env.FX_RENEW_REFUSED) {
+      process.stderr.write("fx models: Credential refresh is temporarily unavailable\n");
+      process.exit(1);
+    }
+    writeFileSync(file, JSON.stringify({ ...signin, refresh_token: `${String(signin.refresh_token)}'`, expires_at_ms: Date.now() + 10 * 86_400_000 }));
+  }
+  process.stderr.write("fx models: could not list models: Unavailable\n");
+  process.exit(1);
 }
 // What it was started with, for the node's launch test: $FX_START gets its argv and environment.
 if (process.env.FX_START) writeFileSync(process.env.FX_START, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));
